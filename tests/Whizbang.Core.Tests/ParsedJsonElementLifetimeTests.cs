@@ -23,8 +23,6 @@ namespace Whizbang.Core.Tests;
 /// reachable from the test when the collection runs; only the returned element survives.
 /// </remarks>
 [Category("Serialization")]
-// It forces collections, which would end a ThreadAllocationMeter hold another test has in place, so it runs apart from them.
-[NotInParallel("AllocationMeasurement")]
 public class ParsedJsonElementLifetimeTests {
   [Test]
   public async Task JsonElementHelper_FromString_ElementOutlivesTheCallAsync() {

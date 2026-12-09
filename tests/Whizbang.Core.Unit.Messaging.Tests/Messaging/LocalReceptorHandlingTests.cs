@@ -19,7 +19,7 @@ namespace Whizbang.Core.Tests.Messaging;
 /// <code-under-test>src/Whizbang.Core/Messaging/ReceptorHandling.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Messaging/LocalReceptorHandlingScope.cs</code-under-test>
 [Category("Messaging")]
-[NotInParallel("LocalReceptorHandlingAllocation")] // the thread's allocation counter the measurement reads
+[NotInParallel] // ThreadAllocationMeter counts only in a test that runs alone: no other test's code on this thread
 public class LocalReceptorHandlingTests {
   private const string SERVICE = "orders";
   private const string OUTER = "Ns.OuterReceptor";

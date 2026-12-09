@@ -16,7 +16,7 @@ namespace Whizbang.Core.Tests;
 /// any thread can hide it, and a hold that ends early fails as itself; nothing is measured twice.
 /// </summary>
 /// <code-under-test>tests/Whizbang.Core.Tests/Helpers/ThreadAllocationMeter.cs</code-under-test>
-[NotInParallel("AllocationMeasurement")]
+[NotInParallel]
 public class ThreadAllocationMeterTests {
   private const int TIMES = 1_000;
 
@@ -39,7 +39,8 @@ public class ThreadAllocationMeterTests {
 
     var allocated = ThreadAllocationMeter.AllocatedBy(() => calls++, TIMES);
 
-    await Assert.That(calls).IsEqualTo(TIMES + 2).Because("two warm calls, then the counted ones");
+    await Assert.That(calls % TIMES).IsEqualTo(0).Because("warm passes and the count are each exactly the counted size");
+    await Assert.That(calls).IsGreaterThanOrEqualTo(2 * TIMES).Because("at least one warm pass, then the counted one");
     await Assert.That(allocated).IsEqualTo(0L);
   }
 
@@ -63,7 +64,7 @@ public class ThreadAllocationMeterTests {
     await Assert.That(calls).IsEqualTo(0).Because("nothing is run that could not be counted");
   }
 
-  // A method compiled on the measuring thread while the call was counted means the warm calls did not run the counted
+  // A method compiled on the measuring thread while the call was counted means the warm passes did not run the counted
   // path, so the count holds the runtime's work, not only the call's: the meter fails as that, not as an allocation.
   [Test]
   public async Task AMethodCompiledOnTheThreadWhileCounting_FailsAsItself_NotAsAnAllocationAsync() {
@@ -71,7 +72,8 @@ public class ThreadAllocationMeterTests {
     var calls = 0;
 
     await Assert.That(() => ThreadAllocationMeter.AllocatedBy(() => {
-      if (++calls == 3) {
+      // The second call of the counted pass: the one warm pass compiled nothing, so the count follows it.
+      if (++calls == TIMES + 2) {
         meter.Compiled++;
       }
     }, TIMES, meter.Runtime))
@@ -79,10 +81,9 @@ public class ThreadAllocationMeterTests {
       .WithMessageContaining("1 method(s) were compiled");
   }
 
-  // A method compiled during the warm calls is what they are for, and is not counted against the call: the first fills
-  // what the call caches, the second runs the path a cache hit takes.
+  // What the warm passes compile and allocate is what they are for, and is not counted against the call.
   [Test]
-  public async Task WhatTheWarmCallsCompileAndAllocate_IsNotCountedAsync() {
+  public async Task WhatTheWarmPassesCompileAndAllocate_IsNotCountedAsync() {
     var meter = new FakeRuntime();
     var calls = 0;
 
@@ -102,10 +103,99 @@ public class ThreadAllocationMeterTests {
 
     var allocated = ThreadAllocationMeter.AllocatedBy(() => meter.Allocated += 8, TIMES, meter.Runtime);
 
-    await Assert.That(allocated).IsEqualTo(8L * TIMES).Because("the warm calls' eight bytes each are not counted");
+    await Assert.That(allocated).IsEqualTo(8L * TIMES).Because("the warm pass's eight bytes a call are not counted");
   }
 
-  // The collection a weak-cache test asks for runs after the warm calls and before the count starts, so what the
+  // A path the call first takes on a later call (a branch reached on the 500th, a cache that fills after some calls) is
+  // taken by a warm pass, because each warm pass is the counted pass itself: on the real runtime its method is compiled
+  // during the first pass, the second compiles nothing, and the count holds the call's allocations alone. Two warm
+  // calls, the meter's warm-up before, left that compile inside the count (#2997's CI failure had this shape).
+  [Test]
+  public async Task OnTheRealRuntime_APathFirstTakenOnALaterCall_IsCompiledBeforeTheCountAsync() {
+    var calls = 0;
+
+    var allocated = ThreadAllocationMeter.AllocatedBy(() => {
+      if (++calls % TIMES == TIMES / 2) {
+        _firstTakenOnALaterCall();
+      }
+    }, TIMES);
+
+    await Assert.That(allocated).IsEqualTo(0L);
+  }
+
+  [Test]
+  public async Task WarmPasses_AreMadeUntilOneCompilesNothing_ThenTheCountAsync() {
+    var meter = new FakeRuntime();
+    var calls = 0;
+
+    var allocated = ThreadAllocationMeter.AllocatedBy(() => {
+      // A method compiled in each of the first two passes, as a path first reached late in a pass would be.
+      if (++calls is TIMES / 2 or TIMES + (TIMES / 2)) {
+        meter.Compiled++;
+      }
+    }, TIMES, meter.Runtime);
+
+    await Assert.That(calls).IsEqualTo(4 * TIMES).Because("two passes compiled, the third compiled nothing, then the count");
+    await Assert.That(allocated).IsEqualTo(0L);
+  }
+
+  // A call whose every pass compiles something has no steady path, so no count of it could hold only its allocations:
+  // the meter says so after its last warm pass, without counting.
+  [Test]
+  public async Task ACallThatNeverStopsCompiling_FailsAsItself_WithoutCountingAsync() {
+    var meter = new FakeRuntime();
+    var calls = 0;
+
+    await Assert.That(() => ThreadAllocationMeter.AllocatedBy(() => {
+      calls++;
+      meter.Compiled++;
+    }, TIMES, meter.Runtime))
+      .Throws<InvalidOperationException>()
+      .WithMessageContaining("never settles");
+    await Assert.That(calls).IsEqualTo(ThreadAllocationMeter.MAX_WARM_PASSES * TIMES);
+    await Assert.That(meter.Events.Contains("count")).IsFalse();
+  }
+
+  // Another test running at the same time can run its own code on the measuring thread (a listener's callback for a
+  // source the call writes to), so the meter counts only in a test that runs alone.
+  [Test]
+  public async Task InATestThatDoesNotRunAlone_TheMeterRefusesToCount_WithoutCallingAsync() {
+    var meter = new FakeRuntime { RunsAlone = false };
+    var calls = 0;
+
+    await Assert.That(() => ThreadAllocationMeter.AllocatedBy(() => calls++, TIMES, meter.Runtime))
+      .Throws<InvalidOperationException>()
+      .WithMessageContaining("[NotInParallel] with no key");
+    await Assert.That(calls).IsEqualTo(0);
+  }
+
+  // The container's dynamic engine compiles a resolver on another thread and installs it at a moment no test chooses, so
+  // its first run lands on the measuring thread at an iteration that depends on load (#2997): the meter refuses to count
+  // with it on.
+  [Test]
+  public async Task WithTheContainersDynamicEngineOn_TheMeterRefusesToCount_WithoutCallingAsync() {
+    var meter = new FakeRuntime { ResolverCompilationOff = false };
+    var calls = 0;
+
+    await Assert.That(() => ThreadAllocationMeter.AllocatedBy(() => calls++, TIMES, meter.Runtime))
+      .Throws<InvalidOperationException>()
+      .WithMessageContaining("DisableDynamicEngine");
+    await Assert.That(calls).IsEqualTo(0);
+  }
+
+  [Test]
+  public async Task TheProcess_RunsWithTheContainersDynamicEngineOffAsync() {
+    await Assert.That(MeterRuntime.Real.ResolverCompilationOff()).IsTrue()
+      .Because("this assembly's project sets DisableDynamicEngine, so no resolver is compiled while a call is counted");
+  }
+
+  [Test]
+  public async Task ThisTest_RunsAlone_AndNoTestContextIsNotAloneAsync() {
+    await Assert.That(MeterRuntime.Real.RunsAlone()).IsTrue().Because("the class carries [NotInParallel] with no key");
+    await Assert.That(MeterRuntime.RunsAloneIn(null)).IsFalse().Because("outside a test nothing says it runs alone");
+  }
+
+  // The collection a weak-cache test asks for runs after the warm passes and before the count starts, so what the
   // collection itself does on the thread is never counted, and the first counted call is the first after it.
   [Test]
   public async Task AfterACollection_TheCollectionRunsBetweenTheWarmCallAndTheCountAsync() {
@@ -120,7 +210,7 @@ public class ThreadAllocationMeterTests {
 
     string[] order = ["call", "call", "collect", "count", "call", "call", "count"];
     await Assert.That(meter.Events).IsEquivalentTo(order)
-      .Because("warm calls, collection, then the counted calls between two readings of the meter");
+      .Because("a warm pass, the collection, then the counted calls between two readings of the meter");
     await Assert.That(allocated).IsEqualTo(64L).Because("the first call after the collection rebuilt what it emptied");
   }
 
@@ -195,7 +285,7 @@ public class ThreadAllocationMeterTests {
 
     _ = ThreadAllocationMeter.ExtraAfterCollectionBy(() => meter.Events.Add("call"), meter.Runtime);
 
-    string[] order = ["call", "call", "hold", "call", "count", "call", "count", "release", "collect", "count", "call", "count"];
+    string[] order = ["call", "hold", "call", "count", "call", "count", "release", "collect", "count", "call", "count"];
     await Assert.That(meter.Events).IsEquivalentTo(order);
   }
 
@@ -208,14 +298,14 @@ public class ThreadAllocationMeterTests {
     var calls = 0;
 
     await Assert.That(() => ThreadAllocationMeter.ExtraAfterCollectionBy(() => {
-      if (++calls == 3) {
+      if (++calls == 2) {
         meter.Runtime.Collect();
       }
       meter.GetOrRebuild();
     }, meter.Runtime))
       .Throws<InvalidOperationException>()
       .WithMessageContaining("A collection ran while collections were held off");
-    await Assert.That(calls).IsEqualTo(4).Because("two warm calls, the refill and the uncollected count; nothing after");
+    await Assert.That(calls).IsEqualTo(3).Because("the warm pass, the refill and the uncollected count; nothing after");
   }
 
   [Test]
@@ -234,7 +324,7 @@ public class ThreadAllocationMeterTests {
     var calls = 0;
 
     await Assert.That(() => ThreadAllocationMeter.ExtraAfterCollectionBy(() => {
-      if (++calls == 4) {
+      if (++calls == 3) {
         meter.Compiled++;
       }
     }, meter.Runtime))
@@ -354,6 +444,8 @@ public class ThreadAllocationMeterTests {
 
     public FakeRuntime() {
       Runtime = new MeterRuntime(
+        () => RunsAlone,
+        () => ResolverCompilationOff,
         () => TieredCompilationOff,
         () => {
           Events.Add("count");
@@ -387,6 +479,10 @@ public class ThreadAllocationMeterTests {
 
     public bool TieredCompilationOff { get; init; } = true;
 
+    public bool RunsAlone { get; init; } = true;
+
+    public bool ResolverCompilationOff { get; init; } = true;
+
     /// <summary>The hold starts with a collection of its own, as the runtime's may.</summary>
     public bool HoldCollects { get; init; }
 
@@ -405,5 +501,11 @@ public class ThreadAllocationMeterTests {
         _valueHeld = true;
       }
     }
+  }
+
+  // Called only by the test of a path first taken on a later call, so it is compiled the first time that call takes it.
+  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+  private static void _firstTakenOnALaterCall() {
+    // Empty on purpose: what matters is that the runtime compiles it the first time a call reaches it.
   }
 }

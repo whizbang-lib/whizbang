@@ -21,7 +21,7 @@ namespace Whizbang.Core.Tests.Validation;
 /// </summary>
 [Category("Validation")]
 [Category("GuidOrdering")]
-[NotInParallel("AllocationMeasurement")]
+[NotInParallel] // ThreadAllocationMeter counts only in a test that runs alone: no other test's code on this thread
 public class GuidOrderingStreamIdByTypeTests {
   private const int ITERATIONS = 1_000;
   private const string ENTRY_POINT = "Test.Append";

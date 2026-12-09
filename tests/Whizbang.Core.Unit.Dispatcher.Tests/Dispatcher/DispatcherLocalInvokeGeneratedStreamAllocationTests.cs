@@ -28,7 +28,7 @@ namespace Whizbang.Core.Tests.Dispatcher;
 /// <code-under-test>src/Whizbang.Core/Dispatcher.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Messaging/GeneratedStreamAssignments.cs</code-under-test>
 [Category("Dispatcher")]
-[NotInParallel("StreamIdExtractorRegistry")] // the process-wide stream id extractor registry, and the thread's allocation counter the measurement reads
+[NotInParallel] // ThreadAllocationMeter counts only in a test that runs alone: no other test's code on this thread
 public class DispatcherLocalInvokeGeneratedStreamAllocationTests {
   private const int ITERATIONS = 1_000;
 

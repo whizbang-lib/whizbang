@@ -597,6 +597,7 @@ public class WakeSetTests {
   }
 
   [Test]
+  [NotInParallel] // ThreadAllocationMeter counts only in a test that runs alone: no other test's code on this thread
   public async Task AnIdlePark_AllocatesNothingAsync() {
     var clock = new ManualClock();
     using var set = new WakeSet(clock, CancellationToken.None);

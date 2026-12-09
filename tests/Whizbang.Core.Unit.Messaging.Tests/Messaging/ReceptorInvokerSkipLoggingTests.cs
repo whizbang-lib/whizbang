@@ -25,7 +25,7 @@ namespace Whizbang.Core.Tests.Messaging;
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Messaging/ReceptorInvoker.cs</code-under-test>
 [Category("Core")]
-[NotInParallel("AllocationMeasurement")]
+[NotInParallel] // ThreadAllocationMeter counts only in a test that runs alone: no other test's code on this thread
 public class ReceptorInvokerSkipLoggingTests {
   private const string SERVICE_NAME = "svc-skip-probe";
 

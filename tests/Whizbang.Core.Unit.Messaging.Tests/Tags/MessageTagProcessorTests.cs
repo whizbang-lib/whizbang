@@ -1788,6 +1788,7 @@ public class MessageTagProcessorTests {
   /// and pushed a service to 90 percent of its memory limit while reporting that the payload was big.
   /// </remarks>
   [Test]
+  [NotInParallel] // ThreadAllocationMeter counts only in a test that runs alone: no other test's code on this thread
   public async Task PayloadByteLength_DoesNotAllocateInProportionToThePayloadAsync() {
     var big = JsonSerializer.SerializeToElement(new Dictionary<string, string> { ["Body"] = new string('x', 2_000_000) });
     var bytes = 0;

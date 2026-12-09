@@ -183,6 +183,7 @@ public class WhizbangIdDocumentFormTests {
   /// and a method compiled on the thread while they are counted fails the count as itself rather than as an allocation.
   /// </remarks>
   [Test]
+  [NotInParallel] // ThreadAllocationMeter counts only in a test that runs alone: no other test's code on this thread
   public async Task ReadingTheForm_AllocatesNothing_WhateverTheScopeAsync() {
     var database = $"alloc-{TrackedGuid.New().Value}";
     WhizbangIdDocumentForm.Open(database, "orders");

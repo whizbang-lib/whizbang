@@ -18,7 +18,7 @@ namespace Whizbang.Core.Tests.Dispatch.Policy;
 /// <code-under-test>src/Whizbang.Core/Dispatch/Policy/DispatchPolicy.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Dispatch/Policy/DispatchPolicyEngine.cs</code-under-test>
 /// <docs>fundamentals/dispatcher/dispatch-policy#performance</docs>
-[NotInParallel("AllocationMeasurement")]
+[NotInParallel] // ThreadAllocationMeter counts only in a test that runs alone: no other test's code on this thread
 public class DispatchPolicyAllocationTests {
   private const int ITERATIONS = 1_000;
 

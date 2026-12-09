@@ -18,6 +18,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 /// <docs>fundamentals/identity/whizbang-ids#stored-form-switch</docs>
 [Category("Unit")]
 [Category("Shard2")]
+[NotInParallel] // ThreadAllocationMeter counts only in a test that runs alone: no other test's code on this thread
 public class StrongIdDocumentTargetAllocationTests {
   public sealed class Row {
     public Guid Id { get; set; }

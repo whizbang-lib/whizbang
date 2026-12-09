@@ -23,7 +23,7 @@ namespace Whizbang.Core.Tests.Tags;
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Dispatcher.cs</code-under-test>
 /// <docs>fundamentals/messages/message-tags#processing</docs>
-[NotInParallel("AllocationMeasurement")]
+[NotInParallel] // ThreadAllocationMeter counts only in a test that runs alone: no other test's code on this thread
 public class DispatcherTagProcessingLoggingTests {
   private const int ITERATIONS = 1_000;
 

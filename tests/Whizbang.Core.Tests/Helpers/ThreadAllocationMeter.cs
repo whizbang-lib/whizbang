@@ -3,6 +3,7 @@
 
 using System.Runtime;
 using System.Runtime.CompilerServices;
+using TUnit.Core;
 
 namespace Whizbang.Core.Tests.Helpers;
 
@@ -13,22 +14,40 @@ namespace Whizbang.Core.Tests.Helpers;
 /// <para>
 /// <see cref="GC.GetAllocatedBytesForCurrentThread"/> counts every managed allocation on the thread, the runtime's own
 /// included. The runtime allocates on a thread the first time that thread runs a piece of code: compiling it, loading
-/// a type it names, running a static constructor, filling a lazily built runtime cache. Warm calls pay all of that
-/// before the count starts, but only when the counted calls run the very code the warm calls ran. Two warm calls are
-/// made: the first fills what the call caches, the second runs the path every later call takes. With tiered
+/// a type it names, running a static constructor, filling a lazily built runtime cache. Warm passes pay all of that
+/// before the count starts, but only when the counted calls run the very code the warm passes ran. Each warm pass is
+/// the counted pass itself (the same number of calls), and passes are made until one compiles nothing on this thread,
+/// so every path the count will take, a branch first taken on a later call included, has run first; a call whose
+/// passes keep compiling fails as that after <see cref="MAX_WARM_PASSES"/>. With tiered
 /// compilation on they do not: a method is promoted after a number of calls and its optimized code, compiled on a
-/// background thread, is installed at a moment no test chooses, so the counted calls run code the warm calls never ran,
+/// background thread, is installed at a moment no test chooses, so the counted calls run code the warm passes never ran,
 /// and its first run does that runtime work inside the count. It was counted as 1,160 bytes against a stream id check
 /// and 4.8 to 8.1 KB against a form read that allocate nothing, in a few runs of many under coverage or CPU load.
 /// </para>
 /// <para>
 /// The meter therefore counts only in a process that runs with tiered compilation off (the test project's
 /// <c>&lt;TieredCompilation&gt;false&lt;/TieredCompilation&gt;</c>): every method is compiled once, fully optimized, by
-/// the warm calls, and never replaced. It refuses to count otherwise, and fails a count during which a method was
-/// compiled on the measuring thread, because that means the warm calls did not run the counted path. Both failures name
-/// themselves, so runtime work is never reported as an allocation. A collection a test asks for runs after the warm calls
+/// the warm passes, and never replaced. It refuses to count otherwise, and fails a count during which a method was
+/// compiled on the measuring thread, because that means the warm passes did not run the counted path. Both failures name
+/// themselves, so runtime work is never reported as an allocation. A collection a test asks for runs after the warm passes
 /// and before the count, so the count starts with the first call after it and holds nothing the collection did.
 /// Nothing depends on timing: the answer is the call's allocations, on every run.
+/// </para>
+/// <para>
+/// Tiered compilation is not the only thing that replaces code in the background. The dependency injection container's
+/// dynamic engine compiles a service's resolver on a thread-pool thread after its first resolutions and installs it
+/// whenever that finishes; the first call that runs it compiles the dynamic method on the calling thread. A dispatcher
+/// invoke resolves its receptor on every call, so that compile landed on the 6th to the 9th invoke in measured runs and,
+/// under load in CI, inside the count (#2997: "1 method(s) were compiled", <c>dynamicClass::ResolveService</c>). The
+/// meter therefore also counts only with that engine off
+/// (<c>Microsoft.Extensions.DependencyInjection.DisableDynamicEngine</c>, as under AOT, where it is always off).
+/// </para>
+/// <para>
+/// The meter also counts only in a test that runs alone (<c>[NotInParallel]</c> with no key). Code another test runs
+/// can land on the measuring thread: an <see cref="System.Diagnostics.ActivityListener"/> or a
+/// <see cref="System.Diagnostics.Metrics.MeterListener"/> another test registered for a source the call writes to runs
+/// its callback on the thread that starts the activity or records the measurement, and another test's forced
+/// collection would end the meter's hold on collections.
 /// </para>
 /// <para>
 /// <see cref="ExtraAfterCollectionBy(Action)"/> answers what a collection costs a call: the runtime keeps some values
@@ -41,7 +60,7 @@ namespace Whizbang.Core.Tests.Helpers;
 /// </para>
 /// </remarks>
 internal static class ThreadAllocationMeter {
-  /// <summary>The bytes <paramref name="call"/> allocates on this thread over <paramref name="times"/> calls, after two warm calls.</summary>
+  /// <summary>The bytes <paramref name="call"/> allocates on this thread over <paramref name="times"/> calls, after its warm passes.</summary>
   /// <param name="call">The call, run synchronously on the measuring thread.</param>
   /// <param name="times">How many calls are counted.</param>
   /// <returns>The bytes the counted calls allocated.</returns>
@@ -54,13 +73,13 @@ internal static class ThreadAllocationMeter {
   /// <returns>The bytes the counted calls allocated.</returns>
   public static long AllocatedBy(Action call, int times, MeterRuntime runtime) {
     _ready(call, times, runtime);
-    _warm(call);
+    _warm(call, times, runtime);
     return _count(call, times, runtime);
   }
 
   /// <summary>
   /// The bytes <paramref name="call"/> allocates on this thread over <paramref name="times"/> calls made right after a
-  /// full collection, which runs after two warm calls and outside the count: a call that rebuilds a value the runtime
+  /// full collection, which runs after the warm passes and outside the count: a call that rebuilds a value the runtime
   /// holds weakly (a type's name, for one) is caught on every run, and the collection's own work is never counted.
   /// </summary>
   /// <param name="call">The call, run synchronously on the measuring thread.</param>
@@ -76,7 +95,7 @@ internal static class ThreadAllocationMeter {
   /// <returns>The bytes the counted calls allocated.</returns>
   public static long AllocatedAfterCollectionBy(Action call, int times, MeterRuntime runtime) {
     _ready(call, times, runtime);
-    _warm(call);
+    _warm(call, times, runtime);
     runtime.Collect();
     return _count(call, times, runtime);
   }
@@ -113,7 +132,7 @@ internal static class ThreadAllocationMeter {
   /// <returns>The bytes the call allocated after the collection, less the bytes it allocated with collections held off.</returns>
   public static long ExtraAfterCollectionBy(Action call, MeterRuntime runtime) {
     _ready(call, 1, runtime);
-    _warm(call);
+    _warm(call, 1, runtime);
     var uncollected = _countWithCollectionsHeld(call, runtime);
     runtime.Collect();
     return _count(call, 1, runtime) - uncollected;
@@ -161,12 +180,42 @@ internal static class ThreadAllocationMeter {
         "test project): with it on, the code a counted call runs is replaced at a moment no test chooses, and the first " +
         "run of the new code does runtime work on this thread that would be counted against the call.");
     }
+    if (!runtime.ResolverCompilationOff()) {
+      throw new InvalidOperationException(
+        "Allocations are counted only with the dependency injection container's dynamic engine off " +
+        "(<RuntimeHostConfigurationOption Include=\"Microsoft.Extensions.DependencyInjection.DisableDynamicEngine\" " +
+        "Value=\"true\" /> in the test project): with it on, a service's resolver is compiled on another thread and " +
+        "installed whenever that finishes, and its first run compiles it on this thread inside the count.");
+    }
+    if (!runtime.RunsAlone()) {
+      throw new InvalidOperationException(
+        "Allocations are counted only in a test that runs alone ([NotInParallel] with no key): another test running at " +
+        "the same time can run its own code on this thread (an ActivityListener or MeterListener callback for a source " +
+        "the call writes to) or force a collection, and that would be counted against the call.");
+    }
   }
 
-  // The first call fills what the call caches; the second runs the path every later call takes.
-  private static void _warm(Action call) {
-    call();
-    call();
+  /// <summary>How many warm passes the meter makes, at most, before it gives up on a call whose path never settles.</summary>
+  public const int MAX_WARM_PASSES = 5;
+
+  // Passes of exactly the counted size, until one compiles nothing on this thread: every path the counted pass will take
+  // (a cache filled on the first call, a branch first taken on a later one) has then run and been compiled, because the
+  // counted pass is the same calls again. A call whose passes keep compiling fails as that, naming it.
+  private static void _warm(Action call, int times, MeterRuntime runtime) {
+    var compiled = 0L;
+    for (var pass = 1; pass <= MAX_WARM_PASSES; pass++) {
+      var before = runtime.CompiledMethods();
+      for (var i = 0; i < times; i++) {
+        call();
+      }
+      compiled = runtime.CompiledMethods() - before;
+      if (compiled == 0) {
+        return;
+      }
+    }
+    throw new InvalidOperationException(
+      $"Warm pass {MAX_WARM_PASSES} of {times} call(s) still compiled {compiled} method(s) on this thread, so the " +
+      "call's path never settles and no count of it would hold only its own allocations.");
   }
 
   private static long _count(Action call, int times, MeterRuntime runtime) {
@@ -190,6 +239,8 @@ internal static class ThreadAllocationMeter {
 /// What the <see cref="ThreadAllocationMeter"/> counts with. <see cref="Real"/> is the runtime; the meter's own tests
 /// drive it with one whose readings they set.
 /// </summary>
+/// <param name="RunsAlone">Whether the current test runs alone, with no other test running at the same time.</param>
+/// <param name="ResolverCompilationOff">Whether the dependency injection container's dynamic engine is off.</param>
 /// <param name="TieredCompilationOff">Whether the process runs with tiered compilation off.</param>
 /// <param name="AllocatedBytes">The bytes allocated so far on the measuring thread.</param>
 /// <param name="CompiledMethods">The methods compiled so far on the measuring thread.</param>
@@ -197,6 +248,8 @@ internal static class ThreadAllocationMeter {
 /// <param name="HoldCollections">Holds every collection off until released; false when the runtime refuses.</param>
 /// <param name="ReleaseCollections">Ends the hold; false when no hold was in place to the end (a collection ended it).</param>
 internal sealed record MeterRuntime(
+    Func<bool> RunsAlone,
+    Func<bool> ResolverCompilationOff,
     Func<bool> TieredCompilationOff,
     Func<long> AllocatedBytes,
     Func<long> CompiledMethods,
@@ -214,12 +267,24 @@ internal sealed record MeterRuntime(
   /// confirmed <see cref="GC.Collect()"/>, and a no-GC region as the hold.
   /// </summary>
   public static MeterRuntime Real { get; } = new(
+    static () => RunsAloneIn(TestContext.Current),
+    static () => AppContext.TryGetSwitch("Microsoft.Extensions.DependencyInjection.DisableDynamicEngine", out var off) && off,
     static () => AppContext.TryGetSwitch("System.Runtime.TieredCompilation", out var tiered) && !tiered,
     GC.GetAllocatedBytesForCurrentThread,
     static () => System.Runtime.JitInfo.GetCompiledMethodCount(currentThread: true),
     static () => CollectConfirmed(GC.Collect),
     static () => GC.TryStartNoGCRegion(HOLD_BUDGET),
     _releaseNoGcRegion);
+
+  /// <summary>
+  /// Whether <paramref name="test"/> runs alone: it carries a <c>[NotInParallel]</c> with no key, which TUnit runs with
+  /// no other test at the same time.
+  /// </summary>
+  /// <param name="test">The test's context, or null outside a test.</param>
+  /// <returns>True when the test runs alone.</returns>
+  public static bool RunsAloneIn(TestContext? test) =>
+    test?.Parallelism.Constraints.Any(constraint =>
+      constraint is NotInParallelConstraint { NotInParallelConstraintKeys.Count: 0 }) == true;
 
   /// <summary>
   /// Runs <paramref name="collect"/> and confirms by its signal that a full collection ran: an object nothing

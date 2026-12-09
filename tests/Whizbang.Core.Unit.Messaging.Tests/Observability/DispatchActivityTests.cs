@@ -18,7 +18,7 @@ namespace Whizbang.Core.Tests.Observability;
 /// collection; with a listener the activity carries the name the dispatcher always gave it.
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Observability/WhizbangActivitySource.cs</code-under-test>
-[NotInParallel("AllocationMeasurement")]
+[NotInParallel] // ThreadAllocationMeter counts only in a test that runs alone: no other test's code on this thread
 public class DispatchActivityTests {
   private const int ITERATIONS = 1_000;
 
