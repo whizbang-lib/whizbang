@@ -18,6 +18,16 @@ internal sealed record LegacyChildCandidate(Guid EventId, Guid? CausationId, str
   string? TenantScope, Guid StreamId);
 
 /// <summary>
+/// One event an origin wrote before the legacy boundary under a composite prefix an asker holds children under (#2962), as
+/// <c>wh_legacy_child_copies</c> returns it.
+/// </summary>
+/// <param name="PrefixOf">An id under the prefix that was read (the prefix is its first 80 bits).</param>
+/// <param name="Candidate">The event.</param>
+/// <param name="Truncated">True when the read under the prefix stopped at its bound, so more events may lie under it.</param>
+/// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
+internal sealed record LegacyChildCopy(Guid PrefixOf, LegacyChildCandidate Candidate, bool Truncated);
+
+/// <summary>
 /// Places a composite child a receiver holds under the id it derived before #2266 (#2868). Before #2266 a child id hashed
 /// the child's type name exactly as the deriving path rendered it (<see cref="CompositeChildIdentity.LegacyForChild"/>); a
 /// receiver's typed expansion hashed its assembly-qualified name, version included, while the origin stored the child under
@@ -97,6 +107,81 @@ internal static class LegacyCompositeChildIds {
       }
     }
     return matches;
+  }
+
+  /// <summary>
+  /// Places the composite children a receiver holds under the ids it derived before #2266 by their exact correspondence with
+  /// the origin's own copies under the composite's prefix (#2962), with no hash: whatever cause the copies' first hops name,
+  /// whatever rendering of the type the receiver hashed, and however each side numbered the children.
+  /// <para>
+  /// Per prefix, events both sides hold under one id are left out (they are placed by that id), and the origin's events of
+  /// types the receiver holds none of are left out (a consumer keeps only the types it consumes). What remains must
+  /// correspond exactly: the same count; in ordinal order, the same version-free type at every rank; no two events of
+  /// either side at one ordinal field (two copies of one child, or ordinals past the 12-bit field, which cannot be ordered);
+  /// and the receiver's ordinal at or past the origin's at every rank, by a lead that never falls back. That last is the
+  /// one way the two numberings can differ: an origin that numbered its copies over the composite's non-null children,
+  /// against a receiver that numbered them by place in the composite, nulls included. The receiver's k-th child is then
+  /// the origin's k-th copy. Anything else (an event one side lacks, a type out of place, a read cut off at its bound)
+  /// leaves the whole prefix unknown: a misplaced event is worse than an unknown one.
+  /// </para>
+  /// </summary>
+  /// <param name="unknown">The asked ids the origin does not hold: only these are answered.</param>
+  /// <param name="held">Everything the receiver holds from the origin under the prefixes it sent (<see cref="RequestOriginPositions.HeldUnderAskedPrefixes"/>).</param>
+  /// <param name="copies">The events the origin wrote under those prefixes (<c>wh_legacy_child_copies</c>).</param>
+  /// <returns>Per unknown asked id that corresponds, the origin's copy of it.</returns>
+  /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/LegacyCompositeChildIdsTests.cs:MatchByCorrespondence_TheNullGapShape_PlacesEachChildAtItsOwnCopy_ByRankAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/LegacyCompositeChildIdsTests.cs:MatchByCorrespondence_AnythingButAnExactCorrespondence_LeavesThePrefixUnknownAsync</tests>
+  internal static Dictionary<Guid, LegacyChildCandidate> MatchByCorrespondence(
+      IReadOnlyCollection<Guid> unknown, IReadOnlyList<HeldEvent> held, IEnumerable<LegacyChildCopy> copies) {
+    ArgumentNullException.ThrowIfNull(unknown);
+    ArgumentNullException.ThrowIfNull(held);
+    ArgumentNullException.ThrowIfNull(copies);
+    var asked = unknown.ToHashSet();
+    var read = copies.GroupBy(c => _prefix(c.PrefixOf)).ToDictionary(g => g.Key, g => g.ToList());
+    var matches = new Dictionary<Guid, LegacyChildCandidate>();
+    foreach (var prefix in held.GroupBy(h => _prefix(h.EventId))) {
+      if (!prefix.Any(h => asked.Contains(h.EventId)) || !read.TryGetValue(prefix.Key, out var origin) || origin.Exists(c => c.Truncated)) {
+        continue;
+      }
+      var heldIds = prefix.Select(h => h.EventId).ToHashSet();
+      var originIds = origin.Select(c => c.Candidate.EventId).ToHashSet();
+      List<HeldEvent> receiver = [.. prefix.Where(h => !originIds.Contains(h.EventId)).DistinctBy(h => h.EventId)
+        .OrderBy(h => _ordinalField(h.EventId))];
+      var types = receiver.Select(h => EventTypeMatchingHelper.NormalizeTypeName(h.EventType)).ToHashSet(StringComparer.Ordinal);
+      List<LegacyChildCandidate> own = [.. origin.Select(c => c.Candidate).DistinctBy(c => c.EventId)
+        .Where(c => !heldIds.Contains(c.EventId) && types.Contains(EventTypeMatchingHelper.NormalizeTypeName(c.EventType)))
+        .OrderBy(c => _ordinalField(c.EventId))];
+      if (!_corresponds(receiver, own)) {
+        continue;
+      }
+      for (var k = 0; k < receiver.Count; k++) {
+        if (asked.Contains(receiver[k].EventId)) {
+          matches[receiver[k].EventId] = own[k];
+        }
+      }
+    }
+    return matches;
+  }
+
+  // Same count; the same type at every rank in ordinal order; no ordinal field twice on either side; the receiver's ordinal
+  // at or past the origin's by a lead that never falls back (nulls before a child only ever add to the receiver's count).
+  private static bool _corresponds(List<HeldEvent> receiver, List<LegacyChildCandidate> origin) {
+    if (receiver.Count != origin.Count || !receiver.Select(h => EventTypeMatchingHelper.NormalizeTypeName(h.EventType))
+        .SequenceEqual(origin.Select(c => EventTypeMatchingHelper.NormalizeTypeName(c.EventType)), StringComparer.Ordinal)) {
+      return false;
+    }
+    var lead = 0;
+    for (var k = 0; k < receiver.Count; k++) {
+      var theirs = _ordinalField(receiver[k].EventId);
+      var ours = _ordinalField(origin[k].EventId);
+      var repeated = k > 0 && (theirs == _ordinalField(receiver[k - 1].EventId) || ours == _ordinalField(origin[k - 1].EventId));
+      if (repeated || theirs - ours < lead) {
+        return false;
+      }
+      lead = theirs - ours;
+    }
+    return true;
   }
 
   // Every candidate's recomputed pre-#2266 id, per composite; null where two candidates recompute one id.

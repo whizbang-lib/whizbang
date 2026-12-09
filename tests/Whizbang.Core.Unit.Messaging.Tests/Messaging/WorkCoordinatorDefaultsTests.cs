@@ -866,6 +866,41 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task IntegrityTakeDrillCursorAsync_ForTypes_WithoutProviderSupport_ReadsTheWindowsCursorAsync() {
+    var kept = Guid.NewGuid();
+    IWorkCoordinator coordinator = new WindowCursorCoordinator { Kept = kept };
+
+    var result = await coordinator.IntegrityTakeDrillCursorAsync(Guid.Empty, 0, ["Contracts.TypeX"]);
+
+    await Assert.That(result).IsEqualTo(kept)
+      .Because("an engine without per-type cursors answers the window's cursor, as it did before #2966");
+  }
+
+  [Test]
+  public async Task IntegritySaveDrillCursorAsync_ForTypes_WithoutProviderSupport_KeepsTheWindowsCursorAsync() {
+    var coordinator = new WindowCursorCoordinator();
+    var resume = Guid.NewGuid();
+
+    await ((IWorkCoordinator)coordinator).IntegritySaveDrillCursorAsync(Guid.Empty, 0, ["Contracts.TypeX"], resume, DateTimeOffset.MinValue);
+
+    await Assert.That(coordinator.Kept).IsEqualTo(resume);
+  }
+
+  /// <summary>#2966: an engine that keeps only the window's drill cursor.</summary>
+  private sealed class WindowCursorCoordinator : MinimalWorkCoordinator, IWorkCoordinator {
+    public Guid? Kept { get; set; }
+
+    Task<Guid?> IWorkCoordinator.IntegrityTakeDrillCursorAsync(Guid originServiceId, long windowSince, CancellationToken cancellationToken) =>
+      Task.FromResult(Kept);
+
+    Task IWorkCoordinator.IntegritySaveDrillCursorAsync(
+        Guid originServiceId, long windowSince, Guid resumeAfterStreamId, DateTimeOffset now, CancellationToken cancellationToken) {
+      Kept = resumeAfterStreamId;
+      return Task.CompletedTask;
+    }
+  }
+
+  [Test]
   public async Task GetIntegrityLedgerSummaryAsync_WithoutProviderSupport_UsesInheritedDefaultAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

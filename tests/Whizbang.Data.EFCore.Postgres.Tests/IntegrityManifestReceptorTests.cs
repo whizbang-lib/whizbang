@@ -3681,12 +3681,32 @@ public partial class IntegrityManifestReceptorTests {
     /// <summary>#2211: the drill cursors kept per (origin, window start).</summary>
     public Dictionary<(Guid Origin, long Since), Guid> DrillCursors { get; } = [];
 
+    /// <summary>#2966: the drill cursors kept per (origin, window start, type), as the store keeps them.</summary>
+    public Dictionary<(Guid Origin, long Since, string Type), Guid> DrillTypeCursors { get; } = [];
+
     public Task<Guid?> IntegrityTakeDrillCursorAsync(Guid originServiceId, long windowSince, CancellationToken cancellationToken = default) =>
       Task.FromResult(DrillCursors.Remove((originServiceId, windowSince), out var cursor) ? cursor : (Guid?)null);
+
+    // As the store answers: every type's cursor is taken; the smallest when each type had one, else none.
+    public Task<Guid?> IntegrityTakeDrillCursorAsync(
+        Guid originServiceId, long windowSince, IReadOnlyList<string> eventTypes, CancellationToken cancellationToken = default) {
+      var taken = eventTypes.Distinct(StringComparer.Ordinal)
+        .Select(t => DrillTypeCursors.Remove((originServiceId, windowSince, t), out var c) ? c : (Guid?)null).ToList();
+      return Task.FromResult(taken.Count > 0 && taken.All(c => c is not null) ? taken.Min() : null);
+    }
 
     public Task IntegritySaveDrillCursorAsync(
         Guid originServiceId, long windowSince, Guid resumeAfterStreamId, DateTimeOffset now, CancellationToken cancellationToken = default) {
       DrillCursors[(originServiceId, windowSince)] = resumeAfterStreamId;
+      return Task.CompletedTask;
+    }
+
+    public Task IntegritySaveDrillCursorAsync(
+        Guid originServiceId, long windowSince, IReadOnlyList<string> eventTypes, Guid resumeAfterStreamId, DateTimeOffset now,
+        CancellationToken cancellationToken = default) {
+      foreach (var type in eventTypes) {
+        DrillTypeCursors[(originServiceId, windowSince, type)] = resumeAfterStreamId;
+      }
       return Task.CompletedTask;
     }
 

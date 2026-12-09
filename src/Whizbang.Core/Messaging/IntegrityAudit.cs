@@ -318,6 +318,15 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   public long? RewrittenFrom { get; init; }
 
   /// <summary>
+  /// #2964: the rewrites after <see cref="RewrittenSinceGeneration"/> by event type (<see cref="IntegrityRewriteScope"/>), so
+  /// a consumer lowers its seal only for a rewrite of a type it consumes, and otherwise keeps it and adopts the generation.
+  /// <see cref="RewrittenFrom"/> stays the lowest of them all, for a consumer that predates this field. Null from an origin
+  /// that predates it, or that cannot vouch: the consumer then uses <see cref="RewrittenFrom"/>, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-rewrite-lowers-only-the-seals-of-the-types-it-touched</docs>
+  public IntegrityRewriteScope? RewriteScope { get; init; }
+
+  /// <summary>
   /// #2107: true when the origin shortened the window at its <see cref="StreamIntegrityOptions.MaxAuditWindowSequences"/>,
   /// or (#2813) so that a type-level answer fits one chunk: <see cref="ComputedThrough"/> is the end of the slice it
   /// answered, not its settled head, and more settled history follows. A consumer that seals a clean capped window asks
@@ -551,7 +560,37 @@ public sealed record ScheduledIntegritySweep : ICommand {
 /// <param name="RewrittenFrom">The lowest rewritten position after it; null when nothing was rewritten.</param>
 /// <docs>resilience/stream-integrity</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginRewriteFloorSqlTests.cs</tests>
-public sealed record IntegrityHistoryRewrite(long SinceGeneration, long? RewrittenFrom);
+public sealed record IntegrityHistoryRewrite(long SinceGeneration, long? RewrittenFrom) {
+  /// <summary>
+  /// #2964: what the rewrites after <see cref="SinceGeneration"/> touched, by event type, so a consumer lowers its seal
+  /// only for a rewrite of a type it consumes. Null from an engine that does not record it: every rewrite then counts.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-rewrite-lowers-only-the-seals-of-the-types-it-touched</docs>
+  public IntegrityRewriteScope? Scope { get; init; }
+}
+
+/// <summary>
+/// #2964: what an origin's rewrites of its own lane since a generation touched, by event type. A rewrite the origin knows
+/// the types of (a sealed epoch refolded because events of it changed: the buckets whose digest changed name them) is
+/// recorded per type; any other rewrite (a range of history, whatever it held) is recorded without types and lowers every
+/// consumer's seal. A consumer's floor is the lowest of <see cref="UnscopedFrom"/> and the floors of the types it consumes;
+/// none of them means nothing it verified was rewritten.
+/// </summary>
+/// <docs>resilience/stream-integrity#a-rewrite-lowers-only-the-seals-of-the-types-it-touched</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginRewriteTypeScopeSqlTests.cs</tests>
+public sealed record IntegrityRewriteScope {
+  /// <summary>The lowest position a rewrite whose types are not known touched; null when every rewrite named its types.</summary>
+  public long? UnscopedFrom { get; init; }
+
+  /// <summary>Per event type (the stored name, as digests carry it), the lowest position a rewrite of it touched.</summary>
+  public List<IntegrityTypeRewrite> Types { get; init; } = [];
+}
+
+/// <summary>#2964: the lowest position of an origin's own lane a rewrite of one event type touched.</summary>
+/// <param name="EventType">The stored event type name, as the origin's digests carry it.</param>
+/// <param name="RewrittenFrom">The lowest position a rewrite of it touched.</param>
+/// <docs>resilience/stream-integrity#a-rewrite-lowers-only-the-seals-of-the-types-it-touched</docs>
+public sealed record IntegrityTypeRewrite(string EventType, long RewrittenFrom);
 
 /// <summary>
 /// Stream-integrity #80-B: the result of a NEGOTIATED-SCOPE digest read — digests for a sequence

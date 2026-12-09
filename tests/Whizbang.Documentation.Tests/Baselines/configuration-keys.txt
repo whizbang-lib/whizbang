@@ -330,6 +330,8 @@ Whizbang:ReceivedStreamResequence:BatchSize
 Whizbang:ReceivedStreamResequence:Enabled
 Whizbang:ReceivedStreamResequence:Interval
 Whizbang:ReceivedStreamResequence:MaxStreamsPerCycle
+Whizbang:Redelivery:MaxArchiveBytesPerAnswer
+Whizbang:Redelivery:MaxArchiveObjectsPerAnswer
 Whizbang:Redelivery:MaxBytesPerComposite
 Whizbang:Redelivery:MaxEventsPerRequest
 Whizbang:Redelivery:MaxInnerEventsPerComposite

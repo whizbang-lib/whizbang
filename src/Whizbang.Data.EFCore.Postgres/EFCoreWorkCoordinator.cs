@@ -80,6 +80,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   private const string P_STREAM_ID = "p_stream_id";
   private const string P_STREAM_IDS = "p_stream_ids";
   private const string P_TYPES = "p_types";
+  private const string P_RESUME = "p_resume";
   private const string P_EVENT_TYPES = "p_event_types";
   private const string P_SINCE = "p_since";
   private const string P_UNTIL = "p_until";
@@ -1338,6 +1339,86 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <remarks>#2966 (migration 1174): the cursors of the walk's types, taken in one statement; a walk resumes after the
+  /// smallest, in the store's uuid order, which is the order the origin pages streams in. Null on any failure (logged):
+  /// the walk starts from the window's first stream.</remarks>
+  public async Task<Guid?> IntegrityTakeDrillCursorAsync(
+      Guid originServiceId, long windowSince, IReadOnlyList<string> eventTypes, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(eventTypes);
+    var types = eventTypes.Distinct(StringComparer.Ordinal).ToArray();
+    try {
+      return await _withCoordinatorCommandAsync<Guid?>(async (cmd, schema) => {
+        cmd.CommandText = $"""
+          WITH taken AS (
+            DELETE FROM {schema}.wh_integrity_drill_type_cursors c
+            WHERE c.origin_service_id = @p_origin AND c.window_since = @p_since AND c.event_type = ANY(@p_types)
+            RETURNING c.event_type, c.resume_after_stream_id
+          )
+          SELECT CASE WHEN count(*) = cardinality(@p_types)
+                      THEN (array_agg(t.resume_after_stream_id ORDER BY t.resume_after_stream_id))[1] END
+          FROM taken t
+          """;
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, windowSince));
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) { Value = types });
+        return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is Guid cursor ? cursor : null;
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the walk starts from the first stream.
+      _log.LogWarning(ex,
+        "Integrity drill cursors for origin {OriginServiceId}, window from {WindowSince}, could not be read; the walk starts from the window's first stream.",
+        originServiceId, windowSince);
+#pragma warning restore CA1848
+      return null;
+    }
+  }
+
+  /// <inheritdoc />
+  /// <remarks>#2966 (migration 1174): one row per type, replacing each type's cursor of the window; the origin's cursors of
+  /// windows below its seal go in the same statement, as 382's do. A failure is logged and keeps nothing: the next walk of
+  /// those types starts from the window's first stream.</remarks>
+  public async Task IntegritySaveDrillCursorAsync(
+      Guid originServiceId, long windowSince, IReadOnlyList<string> eventTypes, Guid resumeAfterStreamId, DateTimeOffset now,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(eventTypes);
+    var types = eventTypes.Distinct(StringComparer.Ordinal).ToArray();
+    try {
+      _ = await _withCoordinatorCommandAsync<int>(async (cmd, schema) => {
+        cmd.CommandText = $"""
+          WITH dead AS (
+            DELETE FROM {schema}.wh_integrity_drill_type_cursors c
+            USING {schema}.wh_integrity_seals s
+            WHERE c.origin_service_id = @p_origin AND s.origin_service_id = @p_origin AND c.window_since < s.sealed_through
+              AND c.window_since <> @p_since
+          )
+          INSERT INTO {schema}.wh_integrity_drill_type_cursors
+            (origin_service_id, window_since, event_type, resume_after_stream_id, saved_at)
+          SELECT @p_origin, @p_since, t, @p_resume, @p_now FROM unnest(@p_types) AS t
+          ON CONFLICT (origin_service_id, window_since, event_type) DO UPDATE SET
+            resume_after_stream_id = EXCLUDED.resume_after_stream_id,
+            saved_at = EXCLUDED.saved_at
+          """;
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, windowSince));
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) { Value = types });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_RESUME, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = resumeAfterStreamId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, now));
+        return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the next walk starts from the first stream.
+      _log.LogWarning(ex,
+        "Integrity drill cursors for origin {OriginServiceId}, window from {WindowSince}, could not be kept; the next walk of its types starts from the window's first stream.",
+        originServiceId, windowSince);
+#pragma warning restore CA1848
+    }
+  }
+
+  /// <inheritdoc />
   /// <remarks>A failure is logged and keeps nothing: the next drill-down starts from the window's first stream.</remarks>
   public async Task IntegritySaveDrillCursorAsync(
       Guid originServiceId, long windowSince, Guid resumeAfterStreamId, DateTimeOffset now, CancellationToken cancellationToken = default) {
@@ -1360,7 +1441,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
           """;
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, windowSince));
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_resume", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = resumeAfterStreamId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_RESUME, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = resumeAfterStreamId });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, now));
         return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       }, cancellationToken).ConfigureAwait(false);
@@ -4003,11 +4084,14 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken);
 
   /// <inheritdoc />
+  /// <remarks>#2964 (migration 1172): read through <c>wh_integrity_history_rewrite_scope</c>, which answers 408's floor and,
+  /// over the same log rows, the rewrites since by type (<see cref="IntegrityHistoryRewrite.Scope"/>).</remarks>
   public Task<IntegrityHistoryRewrite?> GetIntegrityHistoryRewriteAsync(long sinceGeneration, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
 #pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
       cmd.CommandText =
-        $"SELECT vouched, rewritten_from FROM {BuildSchemaQualifiedName(schema, "wh_integrity_history_rewrite")}(@p_since)";
+        "SELECT vouched, rewritten_from, unscoped_from, rewritten_types, type_floors " +
+        $"FROM {BuildSchemaQualifiedName(schema, "wh_integrity_history_rewrite_scope")}(@p_since)";
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceGeneration));
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -4016,7 +4100,15 @@ public class EFCoreWorkCoordinator<TDbContext>(
         return null;   // the rewrite log does not reach back to the asked generation.
       }
       long? rewrittenFrom = reader.IsDBNull(1) ? null : reader.GetInt64(1);
-      return new IntegrityHistoryRewrite(sinceGeneration, rewrittenFrom);
+      // #2964: the rewrites since by type; no row since names none.
+      string[] types = reader.IsDBNull(3) ? [] : reader.GetFieldValue<string[]>(3);
+      long[] floors = reader.IsDBNull(4) ? [] : reader.GetFieldValue<long[]>(4);
+      return new IntegrityHistoryRewrite(sinceGeneration, rewrittenFrom) {
+        Scope = new IntegrityRewriteScope {
+          UnscopedFrom = reader.IsDBNull(2) ? null : reader.GetInt64(2),
+          Types = [.. types.Zip(floors, (type, floor) => new IntegrityTypeRewrite(type, floor))],
+        },
+      };
     }, cancellationToken);
 
   /// <inheritdoc />
@@ -4595,7 +4687,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       AddDigestFilterParams(cmd, originServiceId, eventTypes);
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, through.Value));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_resume", NpgsqlTypes.NpgsqlDbType.Uuid) {
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_RESUME, NpgsqlTypes.NpgsqlDbType.Uuid) {
         Value = (object?)resumeAfterStreamId ?? DBNull.Value
       });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_LIMIT, pageBound + 1));
@@ -5466,12 +5558,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         AND (@p_to_seq::bigint IS NULL OR es.commit_sequence <= @p_to_seq)
         -- not the digest rule: an at-most-once event is never redelivered, whatever counts it
         AND COALESCE(es.flags, 0) & {AT_MOST_ONCE_FLAG} = 0
-        AND (@p_authored_by::text IS NULL OR (
-          es.origin_service_id IS NULL
-          AND COALESCE(NULLIF(lower(btrim(COALESCE(
-                (eb.metadata -> 'Hops') -> 0 -> 'si' ->> 'sn',
-                (eb.metadata -> 'Hops') -> 0 -> 'ServiceInstance' ->> 'ServiceName'))), ''), 'unknown')
-              IN ('unknown', lower(btrim(@p_authored_by::text)))))
+        AND (@p_authored_by::text IS NULL OR {Whizbang.Data.Postgres.RedeliverySql.WrittenBy("es.origin_service_id", "eb.metadata", "@p_authored_by::text")})
       """;
     var normalize = BuildSchemaQualifiedName(schema, NORMALIZE_EVENT_TYPE_FUNCTION);
     string sql;

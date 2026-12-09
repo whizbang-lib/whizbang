@@ -898,6 +898,74 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
       .Because("an asker with no catalog cannot render its types, and an older origin ignores the field anyway");
   }
 
+  /// <summary>
+  /// #2962: for each asked event the origin already answered unknown, the ask carries every event held from that origin under
+  /// the event's composite prefix (asked or not, positioned or not), version-free, catalog or not: the origin places a
+  /// composite's children only when its copies correspond to that whole set. An event never answered unknown adds nothing,
+  /// and a prefix holding the bound or more is left out and logged, so its children stay unknown.
+  /// </summary>
+  [Test]
+  public async Task Step_SendsEveryEventHeldFromTheOriginUnderThePrefixOfEachUnknownAnswer_AndLeavesOutAPrefixAtTheBoundAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var other = TrackedGuid.New().Value;
+    var composite = TrackedGuid.New().Value;
+    var crowded = TrackedGuid.New().Value;
+    // A stored name with its version, as an older writer stored it.
+    var versioned = TYPE + ", Version=1.65.0.0, Culture=neutral, PublicKeyToken=null";
+    var asked = await _seedAtAsync(conn, CompositeChildIdentity.ForChild(composite, 0, "a"), origin, null, TYPE);
+    var sibling = await _seedAtAsync(conn, CompositeChildIdentity.ForChild(composite, 2, "b"), origin, 77, versioned);
+    _ = await _seedAtAsync(conn, CompositeChildIdentity.ForChild(composite, 3, "c"), other, 78, TYPE);
+    var plain = await _seedAsync(conn, origin, null, minutesAgo: 20);
+    var crowdedFirst = Guid.Empty;
+    for (var i = 0; i < OriginPositionStore.MAX_HELD_PER_PREFIX; i++) {
+      var id = await _seedAtAsync(conn, CompositeChildIdentity.ForChild(crowded, i, "d"), origin, 100 + i, TYPE);
+      crowdedFirst = i == 0 ? id : crowdedFirst;
+    }
+    await _execWithAsync(conn, "UPDATE wh_event_store SET origin_commit_sequence = NULL WHERE event_id = @id", ("id", crowdedFirst));
+    await _execWithAsync(conn, """
+      INSERT INTO wh_origin_position_unknown (event_id, origin_service_id, recorded_at, answers)
+      VALUES (@a, @o, '2000-01-01T00:00:00Z', 3), (@c, @o, '2000-01-01T00:00:00Z', 1)
+      """, ("a", asked), ("c", crowdedFirst), ("o", origin));
+    var transport = new IntegrityWireTransport();
+    var tracker = new IntegrityGapTracker();
+    tracker.RecordCheckpoint(origin, "origin-svc", _t0, "origin.requests");
+    await using var bare = _services(new StreamIntegrityOptions(), transport, tracker, metrics: null);
+    var logger = new ListLogger();
+
+    _ = await new OriginPositionFillStep(logger).FillAsync(bare, CancellationToken.None);
+
+    var request = _request(transport.Published.Single());
+    await Assert.That(request.EventIds).IsEquivalentTo([asked, plain, crowdedFirst])
+      .Because("precondition: the unpositioned events are asked, answered unknown long before the fill's clock or never");
+    await Assert.That(request.HeldUnderAskedPrefixes).IsEquivalentTo(
+      [new HeldEvent(asked, TYPE), new HeldEvent(sibling, TYPE)])
+      .Because("the asked unknown event's prefix, all of it held from that origin, version-free; nothing for the rest");
+    await Assert.That(logger.Entries.Any(e => e.Level == LogLevel.Warning && e.Message.Contains("1 composite prefix", StringComparison.Ordinal)
+        && e.Message.Contains(origin.ToString(), StringComparison.Ordinal)))
+      .IsTrue().Because("a prefix left out says so");
+  }
+
+  // An event held from `origin` under the given id, positioned at `originSequence` there or not.
+  private static async Task<Guid> _seedAtAsync(NpgsqlConnection conn, Guid id, Guid origin, long? originSequence, string type) {
+    await _execWithAsync(conn, """
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, scope,
+                                  commit_sequence, created_at, origin_service_id, origin_commit_sequence)
+      VALUES (@id, @id, @id, 'TestAggregate', 1, @t, NULL, nextval('wh_commit_seq'), NOW() - INTERVAL '30 minutes', @o, @seq);
+      INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES (@id, '{}'::jsonb, '{}'::jsonb);
+      """, ("id", id), ("t", type), ("o", origin), ("seq", (object?)originSequence ?? DBNull.Value));
+    return id;
+  }
+
+  private static async Task _execWithAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] args) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = sql;
+    foreach (var (name, value) in args) {
+      cmd.Parameters.AddWithValue(name, value);
+    }
+    await cmd.ExecuteNonQueryAsync();
+  }
+
   private static RequestOriginPositions _request((Whizbang.Core.Observability.IMessageEnvelope Envelope, TransportDestination Destination, string? EnvelopeType) published) =>
     (RequestOriginPositions)JsonSerializer.Deserialize(
       ((Whizbang.Core.Observability.MessageEnvelope<JsonElement>)published.Envelope).Payload.GetRawText(),

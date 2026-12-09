@@ -29,6 +29,12 @@ public sealed record OriginPositionAsk(Guid OriginServiceId, IReadOnlyList<Guid>
   public int PassedIneligible { get; init; }
 }
 
+/// <summary>#2962: what a position ask carries of the composite prefixes of its events the origin answered unknown before.</summary>
+/// <param name="Held">Every event held from the origin under those prefixes (<see cref="RequestOriginPositions.HeldUnderAskedPrefixes"/>).</param>
+/// <param name="PrefixesLeftOut">Prefixes holding the bound or more, left out: their children stay unknown.</param>
+/// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
+public sealed record OriginPositionHeldSet(IReadOnlyList<HeldEvent> Held, int PrefixesLeftOut);
+
 /// <summary>What an origin answered for one asked event (#2544).</summary>
 /// <param name="EventId">The event.</param>
 /// <param name="State"><c>positioned</c>, <c>unstamped</c>, <c>archived</c> or <c>unknown</c>.</param>
@@ -93,6 +99,20 @@ public sealed class OriginPositionStore {
   /// events derived beside them fit.
   /// </summary>
   public const int MAX_CANDIDATES_PER_COMPOSITE = 20_000;
+
+  /// <summary>
+  /// #2962: the most events read under one composite prefix, from the store and from the archive table each, when an
+  /// origin places a composite's children by their correspondence with the asker's. A read that reaches it leaves the
+  /// prefix's children unknown, since what lies past it is not compared.
+  /// </summary>
+  public const int MAX_COPIES_PER_PREFIX = 128;
+
+  /// <summary>
+  /// #2962: the most events an asker sends as held under one composite prefix
+  /// (<see cref="RequestOriginPositions.HeldUnderAskedPrefixes"/>). A prefix holding more is left out of the ask and logged,
+  /// and its children stay unknown.
+  /// </summary>
+  public const int MAX_HELD_PER_PREFIX = 64;
 
   private readonly PostgresArchiveConnection _database;
   private readonly string _prefix;
@@ -317,12 +337,8 @@ public sealed class OriginPositionStore {
     PositionsOfAsync(eventIds, catalog, askerRenderings, archive: null, cancellationToken);
 
   /// <summary>
-  /// The origin's whole answer to a position ask: what its store and archive table say about each asked event
-  /// (<c>wh_origin_positions_of</c>); for an asked id it does not know, the position of the composite child a receiver
-  /// derived that id for before #2266, recomputed with <paramref name="catalog"/> and <paramref name="askerRenderings"/>
-  /// (#2868); and, for what is still unknown after that, not placed yet while <paramref name="archive"/> is reading back
-  /// objects archived before it kept positions (#2863). The legacy match comes first: an event the origin holds under
-  /// another id is placed now, not answered not placed yet until the read-back finishes.
+  /// The origin's answer to a position ask from an asker that sends no stored types (see
+  /// <see cref="PositionsOfAsync(IReadOnlyList{Guid}, IMessageTypeCatalog?, IReadOnlyList{string}?, IReadOnlyList{HeldEvent}?, PostgresObjectArchiveStore?, CancellationToken)"/>).
   /// </summary>
   /// <param name="eventIds">The asked events; at most <see cref="MAX_EVENTS_PER_ANSWER"/> are looked up.</param>
   /// <param name="catalog">This service's message types, or null.</param>
@@ -332,11 +348,46 @@ public sealed class OriginPositionStore {
   /// <returns>One lookup per distinct id looked up.</returns>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ArchivedEventPositionsTests.cs:PositionsOf_WhileObjectsAwaitTheirPositions_ALegacyChildIdIsStillPlaced_AndOnlyAnEventFoundNowhereWaitsAsync</tests>
+  public Task<IReadOnlyList<OriginPositionLookup>> PositionsOfAsync(IReadOnlyList<Guid> eventIds, IMessageTypeCatalog? catalog,
+      IReadOnlyList<string>? askerRenderings, PostgresObjectArchiveStore? archive, CancellationToken cancellationToken) =>
+    PositionsOfAsync(eventIds, catalog, askerRenderings, held: null, archive, cancellationToken);
+
+  /// <summary>
+  /// The origin's whole answer to a position ask: what its store and archive table say about each asked event
+  /// (<c>wh_origin_positions_of</c>); for an asked id it does not know, the composite child a receiver derived that id for
+  /// before #2266; and, for what is still unknown after that, not placed yet while <paramref name="archive"/> is reading back
+  /// objects archived before it kept positions (#2863). The legacy match comes first: an event the origin holds under another
+  /// id is placed now, not answered not placed yet until the read-back finishes.
+  /// <para>
+  /// From an asker that sends <paramref name="held"/> (#2962), the children under each composite prefix it holds are placed
+  /// by their correspondence with this service's own copies there (<c>wh_legacy_child_copies</c>): the same count of the
+  /// types the asker holds, the same type at every rank in ordinal order, each asker ordinal at or past the copy's and never
+  /// falling back; each child then gets the copy of its rank. Anything less leaves the prefix unknown. From an asker that
+  /// sends none, the pre-#2266 id is recomputed with <paramref name="catalog"/> and <paramref name="askerRenderings"/> as
+  /// before (#2868).
+  /// </para>
+  /// </summary>
+  /// <param name="eventIds">The asked events; at most <see cref="MAX_EVENTS_PER_ANSWER"/> are looked up.</param>
+  /// <param name="catalog">This service's message types, or null.</param>
+  /// <param name="askerRenderings">The asker's renderings of the types it asked about (<see cref="RequestOriginPositions.TypeRenderings"/>), or null.</param>
+  /// <param name="held">What the asker holds under the prefixes of the asked ids answered unknown before (<see cref="RequestOriginPositions.HeldUnderAskedPrefixes"/>), or null.</param>
+  /// <param name="archive">This service's object archive store, or null when it has none.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>One lookup per distinct id looked up.</returns>
+  /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LegacyCompositeChildPositionSqlTests.Correspondence.cs:PositionsOf_TheNullGapShape_PlacesEveryHeldChildAtItsOwnCopy_ByRankAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LegacyCompositeChildPositionSqlTests.Correspondence.cs:PositionsOf_AReceiverMissingAChild_LeavesThePrefixUnknownAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LegacyCompositeChildPositionSqlTests.Correspondence.cs:PositionsOf_WithoutAHeldSetTheAnswerIsAsBefore_AndWithOneTheCorrespondenceAloneDecidesAsync</tests>
   public async Task<IReadOnlyList<OriginPositionLookup>> PositionsOfAsync(IReadOnlyList<Guid> eventIds, IMessageTypeCatalog? catalog,
-      IReadOnlyList<string>? askerRenderings, PostgresObjectArchiveStore? archive, CancellationToken cancellationToken) {
+      IReadOnlyList<string>? askerRenderings, IReadOnlyList<HeldEvent>? held, PostgresObjectArchiveStore? archive,
+      CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(eventIds);
     var lookups = await _storedPositionsAsync(eventIds, cancellationToken).ConfigureAwait(false);
-    lookups = await _placeLegacyChildrenAsync(lookups, catalog, askerRenderings, cancellationToken).ConfigureAwait(false);
+    // #2962: an asker that sends what it holds is answered by correspondence alone. The #2868 hash names a lone match, which
+    // has the same blind spot as a match by ordinal (the next sibling where the numberings differ), so it is not run for it.
+    lookups = held is null
+      ? await _placeLegacyChildrenAsync(lookups, catalog, askerRenderings, cancellationToken).ConfigureAwait(false)
+      : await _placeByCorrespondenceAsync(lookups, held, cancellationToken).ConfigureAwait(false);
     return await _notPlacedYetWhileReadingBackAsync(lookups, archive, cancellationToken).ConfigureAwait(false);
   }
 
@@ -367,6 +418,44 @@ public sealed class OriginPositionStore {
     var matches = LegacyCompositeChildIds.Match(unknown,
       await _legacyCandidatesAsync(unknown, cancellationToken).ConfigureAwait(false),
       LegacyCompositeChildIds.Renderings(catalog, askerRenderings));
+    return await _answeredWithAsync(lookups, matches, cancellationToken).ConfigureAwait(false);
+  }
+
+  // #2962: the unknown asked ids among what the asker holds are answered with the copies they correspond to by rank.
+  private async Task<List<OriginPositionLookup>> _placeByCorrespondenceAsync(List<OriginPositionLookup> lookups,
+      IReadOnlyList<HeldEvent> held, CancellationToken cancellationToken) {
+    var heldIds = held.Select(h => h.EventId).ToHashSet();
+    var unknown = lookups.Where(l => l.State == UNKNOWN && heldIds.Contains(l.EventId)).Select(l => l.EventId).ToArray();
+    if (unknown.Length == 0) {
+      return lookups;
+    }
+    var matches = LegacyCompositeChildIds.MatchByCorrespondence(unknown, held,
+      await _legacyCopiesAsync(unknown, cancellationToken).ConfigureAwait(false));
+    return await _answeredWithAsync(lookups, matches, cancellationToken).ConfigureAwait(false);
+  }
+
+  // #2962: the events this service wrote before the legacy boundary under each prefix of the given ids, read bounded.
+  private async Task<List<LegacyChildCopy>> _legacyCopiesAsync(Guid[] unknown, CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new NpgsqlCommand(
+      $"SELECT prefix_of, event_id, event_type, state, commit_sequence, tenant_scope, stream_id, truncated FROM {_prefix}wh_legacy_child_copies($1, $2)",
+      connection);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = unknown });
+    command.Parameters.AddWithValue(MAX_COPIES_PER_PREFIX);
+    var copies = new List<LegacyChildCopy>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      copies.Add(new LegacyChildCopy(reader.GetGuid(0),
+        new LegacyChildCandidate(reader.GetGuid(1), CausationId: null, reader.GetString(2), reader.GetString(3),
+          reader.IsDBNull(4) ? null : reader.GetInt64(4), reader.IsDBNull(5) ? null : reader.GetString(5), reader.GetGuid(6)),
+        reader.GetBoolean(7)));
+    }
+    return copies;
+  }
+
+  // Each matched asked id answered with its copy's state and position.
+  private async Task<List<OriginPositionLookup>> _answeredWithAsync(List<OriginPositionLookup> lookups,
+      Dictionary<Guid, LegacyChildCandidate> matches, CancellationToken cancellationToken) {
     if (matches.Count == 0) {
       return lookups;
     }
@@ -445,6 +534,43 @@ public sealed class OriginPositionStore {
       }
     }
     return renderings;
+  }
+
+  /// <summary>
+  /// #2962: the asker's side. For the composite prefix (first 80 bits) of each of <paramref name="eventIds"/> that
+  /// <paramref name="originServiceId"/> answered unknown before, every event held from that origin under the prefix, with
+  /// the version-free type it is stored under (<c>wh_legacy_held_children</c>), sent with the position ask so the origin can
+  /// place the composite's children by an exact correspondence. A prefix holding <see cref="MAX_HELD_PER_PREFIX"/> or more
+  /// is left out and counted, and its children stay unknown.
+  /// </summary>
+  /// <param name="originServiceId">The origin asked.</param>
+  /// <param name="eventIds">The events asked about.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The held events, and how many prefixes were left out at the bound.</returns>
+  /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Step_SendsEveryEventHeldFromTheOriginUnderThePrefixOfEachUnknownAnswer_AndLeavesOutAPrefixAtTheBoundAsync</tests>
+  public async Task<OriginPositionHeldSet> HeldUnderAskedPrefixesAsync(Guid originServiceId, IReadOnlyList<Guid> eventIds,
+      CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(eventIds);
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new NpgsqlCommand(
+      $"SELECT event_ids, event_types, truncated FROM {_prefix}wh_legacy_held_children($1, $2, $3)", connection);
+    command.Parameters.AddWithValue(originServiceId);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = eventIds.ToArray() });
+    command.Parameters.AddWithValue(MAX_HELD_PER_PREFIX);
+    var held = new List<HeldEvent>();
+    var leftOut = 0;
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      if (reader.GetBoolean(2)) {
+        leftOut++;
+        continue;
+      }
+      var ids = reader.GetFieldValue<Guid[]>(0);
+      var types = reader.GetFieldValue<string[]>(1);
+      held.AddRange(ids.Select((id, i) => new HeldEvent(id, EventTypeMatchingHelper.NormalizeTypeName(types[i]))));
+    }
+    return new OriginPositionHeldSet(held, leftOut);
   }
 
   // #2868: the events this service wrote under each unknown id's composite, before the legacy boundary.

@@ -378,6 +378,8 @@ public sealed partial class IntegrityManifestRequestReceptor(
           OriginGeneration = originGeneration,
           RewrittenSinceGeneration = rewrite?.SinceGeneration,
           RewrittenFrom = rewrite?.RewrittenFrom,
+          // #2964: and by type, so a consumer lowers its seal only for a rewrite of a type it consumes.
+          RewriteScope = rewrite?.Scope,
           HistoryMovedReason = historyMovedReason,
           WindowCapped = windowCapped,
           WindowNumber = message.WindowNumber,
@@ -828,6 +830,24 @@ public sealed partial class IntegrityManifestReceptor(
     return _gateMetrics;
   }
 
+  /// <summary>
+  /// #2964: how far this service's seal for the answering origin must fall: the lowest position a rewrite since the
+  /// generation it recorded touched, among the rewrites whose types are not known and those of a type this service keeps.
+  /// Null when none of them touched anything it verified: the guard then adopts the generation and keeps the seal. An answer
+  /// without the scope (an origin that predates it) gives the whole floor, as before.
+  /// </summary>
+  /// <param name="message">The origin's answer.</param>
+  /// <param name="keeps">Whether this service keeps (and so compares) a type.</param>
+  /// <returns>The floor, or null.</returns>
+  /// <docs>resilience/stream-integrity#a-rewrite-lowers-only-the-seals-of-the-types-it-touched</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.RewriteScope.cs</tests>
+  internal static long? RewriteFloorFor(IntegrityManifest message, Predicate<string> keeps) {
+    if (message.RewriteScope is not { } scope) {
+      return message.RewrittenFrom;
+    }
+    return scope.Types.Where(t => keeps(t.EventType)).Select(t => (long?)t.RewrittenFrom).Append(scope.UnscopedFrom).Min();
+  }
+
   [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Comparing a manifest decides first whether to act at all (collaborators wired, not our own manifest, generation coherent, the level), then per digest whether it matches, whether it falls inside the settle window, and whether the difference is a deficit worth stamping for repair. Each stage narrows the set the next one walks, and the settle rule needs both sides' timestamps.")]
   private async Task _handleCoreAsync(IntegrityManifest message, CancellationToken cancellationToken) {
     await using var scope = scopeFactory.CreateAsyncScope();
@@ -875,9 +895,10 @@ public sealed partial class IntegrityManifestReceptor(
     // and folds were aligned to the OLD world, and comparing them would alarm on deliberate
     // change. The guard resets the seal once; the next audit re-verifies from the beginning.
     if (message.OriginGeneration is long carriedGeneration) {
-      // #2262: with the origin's rewrite floor, the guard lowers the seal only as far as the rewrite reached.
+      // #2262: with the origin's rewrite floor, the guard lowers the seal only as far as the rewrite reached. #2964: and
+      // only for a rewrite of a type this service consumes.
       var rewrite = message.RewrittenSinceGeneration is long rewrittenSince
-        ? new IntegrityHistoryRewrite(rewrittenSince, message.RewrittenFrom)
+        ? new IntegrityHistoryRewrite(rewrittenSince, RewriteFloorFor(message, keeps))
         : null;
       var coherent = await coordinator.EnsureIntegritySealGenerationAsync(
         message.OriginServiceId, carriedGeneration, rewrite, cancellationToken).ConfigureAwait(false);
@@ -1652,9 +1673,11 @@ public sealed partial class IntegrityManifestReceptor(
       // #2211: the next drill-down of this window resumes here. Dropping the cursor restarted every audit's walk at the
       // window's first stream, so a window wider than the budget had the same leading streams compared and repaired at
       // every audit and the streams after them never. A re-check walks the window of its own rows and keeps none.
+      // #2966: kept per type of the walk: the drilled types rotate, and another set of types must not resume past streams
+      // it never compared.
       if (!message.Recheck) {
         await services.GetRequiredService<IWorkCoordinator>().IntegritySaveDrillCursorAsync(
-          message.OriginServiceId, message.SinceSequence ?? 0, cursor, now, cancellationToken).ConfigureAwait(false);
+          message.OriginServiceId, message.SinceSequence ?? 0, types, cursor, now, cancellationToken).ConfigureAwait(false);
       }
       return;
     }
@@ -2070,9 +2093,10 @@ public sealed partial class IntegrityManifestReceptor(
     Guid? resumeAfter = null;
     if (message.ComputedThrough is long walkUntil) {
       // #2211: a drill-down starts a new walk of its window, with a fresh page budget, from where the last walk the
-      // budget stopped left off (the cursor is taken, so it is used once).
+      // budget stopped left off (the cursor is taken, so it is used once). #2966: the last walk of these types: after the
+      // smallest of their cursors, or from the first stream when one of them has none.
       _pagesFollowed.TryRemove((message.OriginServiceId, since, walkUntil), out _);
-      resumeAfter = await coordinator.IntegrityTakeDrillCursorAsync(message.OriginServiceId, since, cancellationToken)
+      resumeAfter = await coordinator.IntegrityTakeDrillCursorAsync(message.OriginServiceId, since, drillDown, cancellationToken)
         .ConfigureAwait(false);
     }
     var envelope = new MessageEnvelope<RequestIntegrityManifest> {

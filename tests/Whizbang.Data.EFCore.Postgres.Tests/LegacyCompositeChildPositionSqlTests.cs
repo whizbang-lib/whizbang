@@ -31,7 +31,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
 [Category("Integration")]
 [Category("Shard5")]
-public class LegacyCompositeChildPositionSqlTests : EFCoreTestBase {
+public partial class LegacyCompositeChildPositionSqlTests : EFCoreTestBase {
   private const string STORED = "System.String, System.Private.CoreLib";
   private static readonly Guid _received = Guid.Parse("0b000000-0000-0000-0000-0000000000b1");
 
@@ -231,8 +231,10 @@ public class LegacyCompositeChildPositionSqlTests : EFCoreTestBase {
       ["Hops"] = new[] { new Dictionary<string, string> { ["ca"] = causation.ToString("D"), ["ts"] = "2026-11-01T00:00:00Z" } },
     });
 
-  private static async Task<Guid> _writeAsync(NpgsqlConnection conn, Guid id, Guid composite, Guid stream, int version,
-      Guid? origin = null, string createdAt = "NOW() - INTERVAL '1 hour'", bool stamped = true, bool scoped = true, bool body = true) {
+  // The first hop names `cause`: the composite in the #2868 fixtures, the inbound command on the shape real origins hold.
+  private static async Task<Guid> _writeAsync(NpgsqlConnection conn, Guid id, Guid cause, Guid stream, int version,
+      Guid? origin = null, string createdAt = "NOW() - INTERVAL '1 hour'", bool stamped = true, bool scoped = true, bool body = true,
+      string type = STORED) {
     var scope = scoped ? "jsonb_build_object('t', 'tenant-a')" : "NULL";
     var sequence = stamped ? "nextval('wh_commit_seq')" : "NULL";
     var bodyRow = body ? "INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES (@id, '{}'::jsonb, @meta::jsonb);" : string.Empty;
@@ -241,8 +243,8 @@ public class LegacyCompositeChildPositionSqlTests : EFCoreTestBase {
         (event_id, stream_id, aggregate_id, aggregate_type, event_type, scope, version, commit_sequence, created_at, origin_service_id)
       VALUES (@id, @stream, @stream, 'Thing', @type, {scope}, @version, {sequence}, {createdAt}, @origin);
       {bodyRow}
-      """, ("id", id), ("stream", stream), ("type", STORED), ("version", version), ("origin", (object?)origin ?? DBNull.Value),
-      ("meta", _metadata(composite)));
+      """, ("id", id), ("stream", stream), ("type", type), ("version", version), ("origin", (object?)origin ?? DBNull.Value),
+      ("meta", _metadata(cause)));
     return id;
   }
 
@@ -290,7 +292,7 @@ public class LegacyCompositeChildPositionSqlTests : EFCoreTestBase {
     await cmd.ExecuteNonQueryAsync();
   }
 
-  private sealed record PlanNode(string Type, string? Relation, long RowsReturned);
+  private sealed record PlanNode(string Type, string? Relation, long RowsReturned, long RowsRemoved = 0);
 
   private static async Task<List<PlanNode>> _plansAsync(NpgsqlConnection conn, Func<Task> body) {
     var notices = new List<string>();
@@ -327,7 +329,9 @@ public class LegacyCompositeChildPositionSqlTests : EFCoreTestBase {
     nodes.Add(new PlanNode(
       node.GetProperty("Node Type").GetString()!,
       node.TryGetProperty("Relation Name", out var relation) ? relation.GetString() : null,
-      (long)(node.GetProperty("Actual Rows").GetDouble() * node.GetProperty("Actual Loops").GetDouble())));
+      (long)(node.GetProperty("Actual Rows").GetDouble() * node.GetProperty("Actual Loops").GetDouble()),
+      node.TryGetProperty("Rows Removed by Filter", out var removed)
+        ? (long)(removed.GetDouble() * node.GetProperty("Actual Loops").GetDouble()) : 0));
   }
 
   private sealed class Catalog(params Type[] types) : IMessageTypeCatalog {

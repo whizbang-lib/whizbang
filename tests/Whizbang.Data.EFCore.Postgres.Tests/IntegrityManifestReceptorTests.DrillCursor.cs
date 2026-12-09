@@ -21,7 +21,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// next audit's drill-down started from the first stream again, so the same leading streams were compared and repaired
 /// every audit and the streams past the budget never were. The stopped walk now keeps its cursor, and the next
 /// drill-down of the window resumes after it (once: a walk that ends leaves none, and the next starts from the first
-/// stream).
+/// stream). #2966: the cursor is kept per type of the walk (<c>IntegrityManifestReceptorTests.DrillCursorTypes.cs</c>).
 /// </summary>
 public partial class IntegrityManifestReceptorTests {
   private const long CURSOR_SINCE = 100;
@@ -74,7 +74,7 @@ public partial class IntegrityManifestReceptorTests {
       .Because("the next audit compares the streams past where the budget stopped the last walk, not the same leading streams");
     await Assert.That(asks[1].SinceSequence).IsEqualTo(CURSOR_SINCE);
     await Assert.That(asks[1].UntilSequence).IsEqualTo(CURSOR_THROUGH);
-    await Assert.That(coordinator.DrillCursors).IsEmpty().Because("a cursor is used once");
+    await Assert.That(coordinator.DrillTypeCursors).IsEmpty().Because("a cursor is used once");
   }
 
   [Test]
@@ -82,7 +82,7 @@ public partial class IntegrityManifestReceptorTests {
     var (coordinator, transport, receptor) = _cursorFixture(maxPages: 0);
     var stream = TrackedGuid.New().Value;
     coordinator.ReceivedDigests = [_digest(stream, 41, 42, 5)];
-    coordinator.DrillCursors[(coordinator.OriginId, CURSOR_SINCE)] = TrackedGuid.New().Value;
+    coordinator.DrillTypeCursors[(coordinator.OriginId, CURSOR_SINCE, "Contracts.TypeX")] = TrackedGuid.New().Value;
 
     await receptor.HandleAsync(_typeAnswer(coordinator));               // resumes
     await receptor.HandleAsync(_streamPage(coordinator, stream, null)); // and reaches the window's last stream
@@ -120,14 +120,14 @@ public partial class IntegrityManifestReceptorTests {
 
     await receptor.HandleAsync(_streamPage(coordinator, stream, TrackedGuid.New().Value) with { Recheck = true });
 
-    await Assert.That(coordinator.DrillCursors).IsEmpty()
+    await Assert.That(coordinator.DrillTypeCursors).IsEmpty()
       .Because("a re-check walks the window of its own rows; the audit's drill-down must not resume from it");
   }
 
   [Test]
   public async Task DrillCursor_AnUnwindowedDrillDown_TakesNoCursorAsync() {
     var (coordinator, transport, receptor) = _cursorFixture(maxPages: 0);
-    coordinator.DrillCursors[(coordinator.OriginId, 0)] = TrackedGuid.New().Value;
+    coordinator.DrillTypeCursors[(coordinator.OriginId, 0, "Contracts.TypeX")] = TrackedGuid.New().Value;
     coordinator.ReceivedTypeDigests = [_typeDigest("Contracts.TypeX", 99, 98, 5)];
 
     await receptor.HandleAsync(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 41, 42, 5)], ManifestLevel.Types));
@@ -135,7 +135,7 @@ public partial class IntegrityManifestReceptorTests {
     var ask = _streamAsks(transport).Single();
     await Assert.That(ask.Windowed).IsFalse();
     await Assert.That(ask.ResumeAfterStreamId).IsNull().Because("a full-history drill-down is not paged, so it has no walk to resume");
-    await Assert.That(coordinator.DrillCursors.Count).IsEqualTo(1).Because("nothing was taken");
+    await Assert.That(coordinator.DrillTypeCursors.Count).IsEqualTo(1).Because("nothing was taken");
   }
 
   [Test]
@@ -147,12 +147,12 @@ public partial class IntegrityManifestReceptorTests {
     var sp = _provider(coordinator, transport, new StreamIntegrityOptions { PublishReportEvents = false }, tracker: new IntegrityGapTracker());
     var receptor = new IntegrityManifestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
     var kept = TrackedGuid.New().Value;
-    coordinator.DrillCursors[(coordinator.OriginId, CURSOR_SINCE)] = kept;
+    coordinator.DrillTypeCursors[(coordinator.OriginId, CURSOR_SINCE, "Contracts.TypeX")] = kept;
 
     await receptor.HandleAsync(_typeAnswer(coordinator));
 
     await Assert.That(_streamAsks(transport)).IsEmpty();
-    await Assert.That(coordinator.DrillCursors[(coordinator.OriginId, CURSOR_SINCE)]).IsEqualTo(kept)
+    await Assert.That(coordinator.DrillTypeCursors[(coordinator.OriginId, CURSOR_SINCE, "Contracts.TypeX")]).IsEqualTo(kept)
       .Because("a drill-down that never left must not use up the cursor");
   }
 }
