@@ -39,7 +39,11 @@ public class TwoServicePurgedStreamPositionsTests : EFCoreTestBase {
     foreach (var id in ids) {
       positions.Add(await TwoServiceHarness.CountAsync(h.Origin, "SELECT commit_sequence FROM wh_event_store WHERE event_id = @id", ("id", id)));
     }
-    const string BUCKET = "SELECT COALESCE(SUM(digest_lo # digest_hi # event_count), 0) FROM wh_stream_digests WHERE stream_id = @s";
+    // A fingerprint of the stream's buckets as the origin answers them: each bucket's digest and count.
+    const string BUCKET = """
+      SELECT COALESCE(bit_xor(hashtextextended(event_type || ':' || digest_lo || ':' || digest_hi || ':' || event_count, 0)), 0)
+      FROM wh_stream_digests WHERE stream_id = @s
+      """;
     var bucketBefore = await TwoServiceHarness.CountAsync(h.Origin, BUCKET, ("s", item));
 
     await TwoServiceHarness.CountAsync(h.Origin,
