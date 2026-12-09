@@ -170,6 +170,44 @@ public class RedefinedFunctionsCarryEveryBranchTests {
     await Assert.That(string.Join(' ', definitions["fn"][0].Lines)).Contains("branch_one_audit");
   }
 
+  /// <summary>903 moves fn's body to fn_body, leaving fn a wrapper that calls it.</summary>
+  private static string _moved(string body) => """
+    CREATE OR REPLACE FUNCTION __SCHEMA__.fn(p_id UUID) RETURNS VOID AS $$
+    BEGIN
+      PERFORM __SCHEMA__.fn_body(p_id);
+    END;
+    $$ LANGUAGE plpgsql;
+    """ + "\n" + body.Replace("__SCHEMA__.fn(", "__SCHEMA__.fn_body(", StringComparison.Ordinal);
+
+  private static readonly Dictionary<string, string> _fnMovedToBody = new(StringComparer.Ordinal) { ["fn"] = "fn_body" };
+
+  [Test]
+  public async Task ABodyMovedToAnotherFunction_IsCheckedWhereItNowLives_SoTheWrapperLosesNothingAsync() {
+    (string, string)[] migrations = [("100_Base", BASE), ("901_BranchOne", BRANCH_ONE), ("902_BranchTwo", BRANCH_TWO),
+      ("903_Both", BOTH), ("904_Moved", _moved(BOTH))];
+
+    var unmapped = FunctionRedefinitionLineage.LostChanges(migrations, 900);
+    var mapped = FunctionRedefinitionLineage.LostChanges(migrations, 900, _fnMovedToBody);
+
+    await Assert.That(unmapped).IsNotEmpty().Because("precondition: read by name alone, the wrapper carries neither branch");
+    await Assert.That(mapped).IsEmpty().Because("both branches' changes live on in fn_body, where fn's body moved");
+  }
+
+  [Test]
+  public async Task ABodyMovedToAnotherFunction_ThatDropsABranchesChange_IsReportedAgainstItsNewHomeAsync() {
+    // The move copies branch two's definition and so drops branch one's statement.
+    (string, string)[] migrations = [("100_Base", BASE), ("901_BranchOne", BRANCH_ONE), ("902_BranchTwo", BRANCH_TWO),
+      ("903_Moved", _moved(BRANCH_TWO))];
+
+    var lost = FunctionRedefinitionLineage.LostChanges(migrations, 900, _fnMovedToBody);
+
+    await Assert.That(lost.Count).IsEqualTo(1);
+    await Assert.That(lost[0].Function).IsEqualTo("fn");
+    await Assert.That(lost[0].Migration).IsEqualTo("901_BranchOne");
+    await Assert.That(lost[0].FinalMigration).IsEqualTo("903_Moved");
+    await Assert.That(lost[0].Fragment).Contains("branch_one_audit");
+  }
+
   // ── the rule, over the migrations this library ships ──────────────────────
 
   [Test]

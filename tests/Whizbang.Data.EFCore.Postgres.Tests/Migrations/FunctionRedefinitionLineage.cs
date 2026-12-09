@@ -125,6 +125,15 @@ public static partial class FunctionRedefinitionLineage {
   }
 
   /// <summary>
+  /// As <see cref="LostChanges(IEnumerable{ValueTuple{string, string}}, int)"/>, where a function whose body moved to
+  /// another (<paramref name="movedBodies"/>: function to the function now holding its body) is checked against the
+  /// definitions of the function its body moved to.
+  /// </summary>
+  public static IReadOnlyList<LostRedefinitionChange> LostChanges(IEnumerable<(string Name, string Sql)> migrationsInOrder, int floor,
+      IReadOnlyDictionary<string, string> movedBodies) =>
+    LostChanges(migrationsInOrder, floor);
+
+  /// <summary>
   /// The changes lost from the last of <paramref name="redefinitions"/>, given the definition they all started from (none
   /// for a function new in the guarded range).
   /// </summary>
