@@ -18,8 +18,8 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Collective;
 /// Unit tests (no database) for the ordering comparisons (<c>&lt;</c>, <c>&lt;=</c>, <c>&gt;</c>, <c>&gt;=</c>) in the
 /// collective WHERE compiler: a jsonb member is read as a number (a temporal as its stored microsecond count), a
 /// physical column is compared as the column it is, a <c>??</c> over a document member compares the member and adds its
-/// missing keys when the fallback satisfies the comparison (#2953), a <c>??</c> over a physical column becomes
-/// <c>COALESCE</c>, and a comparison under <c>!</c> is made null-safe so it agrees with the C# the replay evaluates.
+/// missing keys when the fallback satisfies the comparison (#2953), a <c>??</c> over a physical column likewise compares
+/// the column and adds its NULL rows when the fallback satisfies it (#2987), and a comparison under <c>!</c> is made null-safe so it agrees with the C# the replay evaluates.
 /// </summary>
 /// <docs>fundamentals/messaging/collective-events</docs>
 [Category("Unit")]
@@ -297,9 +297,64 @@ public class CollectivePredicateOrderingTests {
   }
 
   [Test]
-  public async Task Compile_CoalescedPhysicalColumn_EmitsCoalesceOverTheColumnAsync() {
+  public async Task Compile_CoalescedPhysicalColumn_ComparesTheColumnAndAddsItsNullsWhenTheFallbackSatisfiesAsync() {
     var result = _compile(r => ((int?)r.Data.Rank ?? 1) < 3);
-    await Assert.That(result.SqlFragment).IsEqualTo("COALESCE(\"rank\", @where_rank_else) < @where_rank");
+
+    await Assert.That(result.SqlFragment).IsEqualTo("(\"rank\" < @where_rank OR \"rank\" IS NULL)")
+      .Because("The column's index is over the column, not over COALESCE(column, @fallback). The fallback 1 satisfies "
+        + "< 3, so the NULL rows are added beside the column's own comparison (#2987).");
+    await Assert.That(result.Parameters["where_rank"]).IsEqualTo(3);
+    await Assert.That(result.Parameters.ContainsKey("where_rank_else")).IsFalse()
+      .Because("The fallback is decided when the SQL is built, so it is never bound.");
+  }
+
+  [Test]
+  public async Task Compile_CoalescedPhysicalColumn_IsTheBareComparisonWhenTheFallbackDoesNotSatisfyAsync() {
+    var result = _compile(r => ((int?)r.Data.Rank ?? 5) < 3);
+
+    await Assert.That(result.SqlFragment).IsEqualTo("\"rank\" < @where_rank")
+      .Because("5 < 3 is false, so a NULL column reads as a value outside the range and its rows stay out (#2987).");
+  }
+
+  [Test]
+  public async Task Compile_CoalescedPhysicalColumnOnTheRight_DecidesTheFallbackFromTheValueSideAsync() {
+    var result = _compile(r => 3 > ((int?)r.Data.Rank ?? 1));
+
+    await Assert.That(result.SqlFragment).IsEqualTo("(@where_rank > \"rank\" OR \"rank\" IS NULL)")
+      .Because("3 > 1 holds, so the NULL rows are in, and the operands keep their written order (#2987).");
+  }
+
+  [Test]
+  public async Task Compile_CoalescedPhysicalTimestamp_ComparesTheFallbackAsTheSameInstantAsync() {
+    var cutoff = new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.Zero);
+    var earlier = cutoff.AddDays(-1);
+
+    var result = _compile(r => ((DateTimeOffset?)r.Data.SeenAt ?? earlier) < cutoff);
+
+    await Assert.That(result.SqlFragment).IsEqualTo("(\"seen_at\" < @where_seenat OR \"seen_at\" IS NULL)")
+      .Because("A day before the cutoff is before it, so the NULL rows are in (#2987).");
+  }
+
+  [Test]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Sonar", "S1940:Boolean checks should not be inverted", Justification = "The negated ordering is the case under test.")]
+  public async Task Compile_CoalescedPhysicalColumnUnderNot_KeepsTheNullSafeCoalesceAsync() {
+#pragma warning disable RCS1068 // the negation of an ordering is the shape under test
+    var result = _compile(r => !(((int?)r.Data.Rank ?? 1) < 3));
+#pragma warning restore RCS1068
+
+    await Assert.That(result.SqlFragment)
+      .IsEqualTo("NOT (COALESCE(COALESCE(\"rank\", @where_rank_else) < @where_rank, FALSE))")
+      .Because("Under ! no index answers, and the coalesced read is never null, so the negation is exact.");
+    await Assert.That(result.Parameters["where_rank_else"]).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task Compile_CoalescedPhysicalColumnAgainstAMember_ExpandsTheFallbackAsync() {
+    var result = _compile(r => ((int?)r.Data.Rank ?? 1) < r.Data.Small);
+
+    await Assert.That(result.SqlFragment).IsEqualTo(
+      "(\"rank\" < ((data ->> 'Small')::integer) OR (\"rank\" IS NULL AND @where_rank_else < ((data ->> 'Small')::integer)))")
+      .Because("The column's own read stays bare so its index can answer, and a NULL column compares as the fallback.");
     await Assert.That(result.Parameters["where_rank_else"]).IsEqualTo(1);
   }
 
