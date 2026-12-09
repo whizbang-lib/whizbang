@@ -40,7 +40,35 @@ public static class DataProtectionServiceCollectionExtensions {
       KeyFetchTimeout = sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.KeyFetchTimeout,
       IndexKeyStore = sp.GetRequiredService<SubjectKeyStoreBacking>().Store,
     }));
+    _addErasure(services);
     return services;
+  }
+
+  // #2980: the erase API, and the follower of the key store's erasure feed every instance runs. With a storage driver's
+  // ledger, locator and rows registered, the follower also cascades each erasure in this service's database.
+  private static void _addErasure(IServiceCollection services) {
+    services.TryAddSingleton(sp => Options.Create(SubjectErasureFollowerOptions.Read(sp.GetService<IConfiguration>())));
+    services.TryAddSingleton<ISubjectEraser>(sp => new SubjectEraser(
+      sp.GetRequiredService<ISubjectKeyStore>(), sp.GetService<ISubjectStreamLocator>(), sp.GetService<Signals.ISignalBus>()));
+    services.TryAddSingleton<ISubjectErasureCascade>(sp => new SubjectErasureCascade(
+      sp.GetRequiredService<ISubjectStreamLocator>(), sp.GetRequiredService<ISubjectErasureRows>(),
+      sp.GetRequiredService<IServiceScopeFactory>(),
+      sp.GetRequiredService<IOptions<DataProtectionOptions>>().Value.DefaultProjectionStorage,
+      sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectErasureCascade>>()));
+    services.TryAddSingleton(sp => new SubjectErasureFollower(
+      sp.GetRequiredService<ISubjectKeyStore>(), sp.GetRequiredService<ISubjectKeyCache>(),
+      sp.GetRequiredService<IOptions<SubjectErasureFollowerOptions>>(),
+      sp.GetService<ISubjectErasureLedger>(),
+      sp.GetService<ISubjectErasureRows>() is null || sp.GetService<ISubjectStreamLocator>() is null
+        ? null
+        : sp.GetRequiredService<ISubjectErasureCascade>(),
+      sp.GetService<Signals.ISignalBus>(), sp.GetService<TimeProvider>(),
+      sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectErasureFollower>>()));
+    // A stalled cascade, or a feed it cannot read, shows in the service's health as degraded.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Health.IWhizbangHealthSource, SubjectErasureHealthSource>(
+      static sp => new SubjectErasureHealthSource(sp.GetRequiredService<SubjectErasureFollower>())));
+    // Coordinate: a service that was down catches up on the erasures it missed before it accepts commands.
+    Startup.WhizbangWorkerServiceCollectionExtensions.AddWhizbangWorker(services, Startup.StartupStage.Coordinate, static sp => sp.GetRequiredService<SubjectErasureFollower>());
   }
 
   /// <summary>
@@ -92,6 +120,12 @@ internal sealed class LocallyRevokingSubjectKeyStore(ISubjectKeyStore inner, ISu
 
   public ValueTask<IReadOnlyList<SubjectKeyRef>> DescribeAsync(SubjectKeySelector selector, CancellationToken cancellationToken = default) =>
     inner.DescribeAsync(selector, cancellationToken);
+
+  public ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) =>
+    inner.GetErasureSequenceAsync(cancellationToken);
+
+  public ValueTask<IReadOnlyList<SubjectErasure>> ReadErasuresAsync(long afterSequence, int max, CancellationToken cancellationToken = default) =>
+    inner.ReadErasuresAsync(afterSequence, max, cancellationToken);
 
   public ValueTask<IReadOnlyDictionary<ProtectedIndexSlice, SubjectKey>> GetOrCreateIndexKeysAsync(
       IReadOnlyCollection<ProtectedIndexSlice> slices, CancellationToken cancellationToken = default) =>

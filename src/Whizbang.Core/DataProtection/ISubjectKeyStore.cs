@@ -60,6 +60,29 @@ public interface ISubjectKeyStore {
     SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default);
 
   /// <summary>
+  /// The sequence of the newest entry in the store's erasure feed (#2980), or 0 when nothing has been erased. A service
+  /// compares it with its own cursor to learn that it has erasures to apply.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The feed's head.</returns>
+  /// <docs>fundamentals/security/subject-data-protection#the-erasure-feed</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/PostgresSubjectKeyStoreErasureFeedTests.cs</tests>
+  ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default);
+
+  /// <summary>
+  /// The erasure feed's entries after <paramref name="afterSequence"/>, oldest first, at most <paramref name="max"/>
+  /// (#2980). A destroy appends its entry in the same transaction that removes the keys; a dry run appends nothing.
+  /// </summary>
+  /// <param name="afterSequence">The last sequence the caller has applied; 0 reads from the start.</param>
+  /// <param name="max">The most entries to return.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The entries, in sequence order.</returns>
+  /// <docs>fundamentals/security/subject-data-protection#the-erasure-feed</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/PostgresSubjectKeyStoreErasureFeedTests.cs</tests>
+  ValueTask<IReadOnlyList<SubjectErasure>> ReadErasuresAsync(
+    long afterSequence, int max, CancellationToken cancellationToken = default);
+
+  /// <summary>
   /// The index keys of <paramref name="slices"/>, creating and keeping a new key for each one that has none (#2918). An index
   /// key belongs to a (class, purpose), not a subject: it keys the hash a hashed lookup on a protected perspective model
   /// member compares, so one key serves every subject, and no subject's erasure destroys it. A provider that holds no index

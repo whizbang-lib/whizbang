@@ -194,7 +194,7 @@ public class StreamDispositionStepTests {
       IPerspectiveRunner? runner = null, IReadOnlyList<StreamCursorPosition>? cursors = null,
       StreamDispositionReadiness candidateReadiness = StreamDispositionReadiness.Ready, bool sealSucceeds = true,
       Func<List<string>, IStreamPrefixTruncator>? truncatorFor = null, IBookClosingHandler? closingHandler = null, IBookCloser? closer = null,
-      IWorkCoordinator? coordinator = null) {
+      IWorkCoordinator? coordinator = null, Action<IServiceCollection>? configure = null) {
     var log = new List<string>();
     var ledger = new Ledger(log, due ?? [new DueStreamDisposition(_stream, readiness)]) {
       Cursors = cursors ?? [new("Orders", _cursorEvent)],
@@ -230,6 +230,7 @@ public class StreamDispositionStepTests {
     if (coordinator is not null) {
       services.AddSingleton(coordinator);
     }
+    configure?.Invoke(services);
     return new Harness(log, ledger, store, purger, new ListLogger(), services.BuildServiceProvider());
   }
 
@@ -501,7 +502,8 @@ public class StreamDispositionStepTests {
   }
 
   [Test]
-  public async Task CryptoShred_Defers_AndLogsAsync() {
+  public async Task CryptoShred_WhoseStreamCannotBeChecked_Defers_AndLogsAsync() {
+    // No coordinator: the stream's events cannot be listed, so whether its keys are destroyed cannot be told.
     var h = _harness(hookFor: log => new Hook(log, DestructionResult.Proceed(Disposition.CryptoShred)));
 
     await h.RunAsync();
@@ -510,6 +512,53 @@ public class StreamDispositionStepTests {
     await Assert.That(h.Purger.Requests).IsEmpty();
     await Assert.That(h.Ledger.Moved).IsEquivalentTo([(_stream, (DateTimeOffset?)_now.AddSeconds(BACKOFF_SECONDS))]);
     await Assert.That(h.Logger.Entries.Exists(e => e.Level == LogLevel.Warning && e.Message.Contains("CryptoShred", StringComparison.Ordinal))).IsTrue();
+  }
+
+  [Test]
+  public async Task CryptoShred_WhileAKeyOfTheStreamIsLive_Defers_AndOnceDestroyed_PurgesAsADeletePurgesAsync() {
+    var subject = Guid.CreateVersion7();
+    var noteId = Guid.CreateVersion7();
+    var coordinator = new EventsCoordinator([new EphemeralDestructionTarget(noteId, _stream, Whizbang.Core.Tests.Workers.CryptoShredDoubles.NoteType())]);
+    var stored = new Whizbang.Core.Tests.Workers.CryptoShredDoubles.StoredEvents([(noteId, new Whizbang.Core.Tests.Workers.CryptoShredDoubles.NoteTaken(subject, null))]);
+    var live = new Whizbang.Core.Tests.Workers.CryptoShredDoubles.KeyStore(
+      [new Whizbang.Core.DataProtection.SubjectKeyRef(subject, Whizbang.Core.Attributes.DataClass.PersonalData)]);
+    var held = _harness(hookFor: log => new Hook(log, DestructionResult.Proceed(Disposition.CryptoShred)), coordinator: coordinator,
+      configure: s => s.AddSingleton<IEventStore>(stored).AddSingleton<Whizbang.Core.DataProtection.ISubjectKeyStore>(live));
+    var shredded = _harness(hookFor: log => new Hook(log, DestructionResult.Proceed(Disposition.CryptoShred)), coordinator: coordinator,
+      configure: s => s.AddSingleton<IEventStore>(stored)
+        .AddSingleton<Whizbang.Core.DataProtection.ISubjectKeyStore>(new Whizbang.Core.Tests.Workers.CryptoShredDoubles.KeyStore([])));
+
+    await held.RunAsync();
+    await shredded.RunAsync();
+
+    await Assert.That(held.Purger.Requests).IsEmpty();
+    await Assert.That(held.Ledger.Moved).IsEquivalentTo([(_stream, (DateTimeOffset?)_now.AddSeconds(BACKOFF_SECONDS))]);
+    await Assert.That(held.Logger.Entries.Exists(e => e.Level == LogLevel.Warning && e.Message.Contains("subject key", StringComparison.Ordinal))).IsTrue();
+    await Assert.That(shredded.Purger.Requests).Count().IsEqualTo(1).Because("every key is destroyed: what is left is unreadable, and goes");
+    await Assert.That(shredded.Log).Contains("purge");
+  }
+
+  [Test]
+  public async Task CryptoShred_WhenTheKeyStoreDoesNotAnswer_PurgesNothingAsync() {
+    var noteId = Guid.CreateVersion7();
+    var h = _harness(hookFor: log => new Hook(log, DestructionResult.Proceed(Disposition.CryptoShred)),
+      coordinator: new EventsCoordinator([new EphemeralDestructionTarget(noteId, _stream, Whizbang.Core.Tests.Workers.CryptoShredDoubles.NoteType())]),
+      configure: s => s
+        .AddSingleton<IEventStore>(new Whizbang.Core.Tests.Workers.CryptoShredDoubles.StoredEvents(
+          [(noteId, new Whizbang.Core.Tests.Workers.CryptoShredDoubles.NoteTaken(Guid.CreateVersion7(), null))]))
+        .AddSingleton<Whizbang.Core.DataProtection.ISubjectKeyStore>(new Whizbang.Core.Tests.Workers.CryptoShredDoubles.KeyStore([], down: true)));
+
+    await h.RunAsync();
+
+    await Assert.That(h.Purger.Requests).IsEmpty().Because("unavailable is not erased");
+    await Assert.That(h.Ledger.Moved).Count().IsEqualTo(1).Because("the stream is deferred and comes back");
+  }
+
+  /// <summary>A coordinator that lists the given events as the stream's.</summary>
+  private sealed class EventsCoordinator(EphemeralDestructionTarget[] events) : Whizbang.Core.Tests.Workers.NoOpWorkCoordinator, IWorkCoordinator {
+    Task<IReadOnlyList<EphemeralDestructionTarget>> IWorkCoordinator.GetStreamTruncateTargetsAsync(
+        Guid streamId, long throughVersion, CancellationToken cancellationToken) =>
+      Task.FromResult<IReadOnlyList<EphemeralDestructionTarget>>(events);
   }
 
   [Test]

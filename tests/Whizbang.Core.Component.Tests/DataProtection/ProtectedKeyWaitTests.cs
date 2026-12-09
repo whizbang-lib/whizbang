@@ -65,5 +65,11 @@ public class ProtectedKeyWaitTests {
 
     public ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyManyAsync(SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default) =>
       throw new NotSupportedException();
+
+    public ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException();
+
+    public ValueTask<IReadOnlyList<SubjectErasure>> ReadErasuresAsync(long afterSequence, int max, CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException();
   }
 }

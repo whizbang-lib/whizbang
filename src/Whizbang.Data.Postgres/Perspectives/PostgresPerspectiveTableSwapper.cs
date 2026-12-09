@@ -105,6 +105,12 @@ public sealed class PostgresPerspectiveTableSwapper(
     // replay shares its vectors as the live table does and every reference it writes is checked.
     await _executeAsync(conn, tx, $"SELECT {PgIdentifier.Qualify(schema, "wh_attach_shared_vectors")}(@live, @shadow)",
       cancellationToken, ("live", liveTable), (nameof(shadow), shadow)).ConfigureAwait(false);
+    // #2980: a protected read model's shadow records its subjects from its first row, as the live table does, so the
+    // table swapped in is its own erasure locator; the same change the startup step makes, from the same place.
+    if (DataProtection.PerspectiveSubjectIds.ArgumentsForTable(liveTable) is { } arguments) {
+      await DataProtection.PerspectiveSubjectIds.ApplyAsync(conn, tx, PgIdentifier.QualifyPrefix(schema), shadow, liveTable, arguments,
+        cancellationToken).ConfigureAwait(false);
+    }
     await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
     return shadow;
   }

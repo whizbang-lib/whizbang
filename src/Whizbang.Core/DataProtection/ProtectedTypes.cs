@@ -59,6 +59,9 @@ public static class ProtectedTypes {
     Type Type, Func<object, Guid?[]> ReadSubjects, string[] SubjectJsonNames, ProtectedMember[] Members,
     (string DataClass, string? Purpose)[] Slices) {
     public bool Document { get; init; }
+
+    // #2980: the subject id members' own names, which a physical field is registered by; the JSON names when not given.
+    public string[] SubjectMemberNames { get; init; } = SubjectJsonNames;
   }
 
   private static readonly ConcurrentDictionary<Type, Registration> _byType = new();
@@ -98,6 +101,34 @@ public static class ProtectedTypes {
     ArgumentNullException.ThrowIfNull(members);
     var slices = members.Select(static m => (m.DataClass, string.IsNullOrEmpty(m.Purpose) ? null : m.Purpose)).Distinct().ToArray();
     var registration = new Registration(type, subjectIdsOf, subjectJsonNames, members, slices) { Document = true };
+    if (_byType.TryAdd(type, registration)) {
+      _byName.TryAdd(TypeNameFormatter.FormatClrTypeName(type), registration);
+    }
+  }
+
+  /// <summary>
+  /// Registers a perspective model with protected members, naming its subject id members as well as their JSON names, so
+  /// a subject id stored as a physical field is found in its column (#2980). Called by generated code; the first
+  /// registration of a type is kept.
+  /// </summary>
+  /// <param name="type">The model type.</param>
+  /// <param name="subjectIdsOf">Reads the model's subject ids, one per subject id member in declaration order.</param>
+  /// <param name="subjectJsonNames">The JSON names the subject id members are written under, in the same order.</param>
+  /// <param name="members">The protected members.</param>
+  /// <param name="subjectMemberNames">The subject id members' own names, in the same order.</param>
+  [EditorBrowsable(EditorBrowsableState.Never)]
+  public static void RegisterDocument(
+      Type type, Func<object, Guid?[]> subjectIdsOf, string[] subjectJsonNames, ProtectedMember[] members, string[] subjectMemberNames) {
+    ArgumentNullException.ThrowIfNull(type);
+    ArgumentNullException.ThrowIfNull(subjectIdsOf);
+    ArgumentNullException.ThrowIfNull(subjectJsonNames);
+    ArgumentNullException.ThrowIfNull(members);
+    ArgumentNullException.ThrowIfNull(subjectMemberNames);
+    var slices = members.Select(static m => (m.DataClass, string.IsNullOrEmpty(m.Purpose) ? null : m.Purpose)).Distinct().ToArray();
+    var registration = new Registration(type, subjectIdsOf, subjectJsonNames, members, slices) {
+      Document = true,
+      SubjectMemberNames = subjectMemberNames,
+    };
     if (_byType.TryAdd(type, registration)) {
       _byName.TryAdd(TypeNameFormatter.FormatClrTypeName(type), registration);
     }
@@ -251,6 +282,24 @@ public static class ProtectedTypes {
   internal static Guid? SubjectAt(Guid?[] subjects, int index) =>
     index >= 0 && index < subjects.Length ? subjects[index] : null;
 
+  /// <summary>
+  /// Where each subject id of a perspective model is stored, in order (#2980): its column, when it is a physical field kept
+  /// out of the document, otherwise its name in the document.
+  /// </summary>
+  internal static IReadOnlyList<SubjectSource> SubjectSourcesOf(Type type) {
+    if (!_byType.TryGetValue(type, out var registration)) {
+      return [];
+    }
+    var sources = new SubjectSource[registration.SubjectJsonNames.Length];
+    for (var i = 0; i < sources.Length; i++) {
+      sources[i] = Perspectives.PerspectivePhysicalFieldRegistry.TryResolve(type, registration.SubjectMemberNames[i], out var field)
+        && !field.InDocument
+        ? new SubjectSource(registration.SubjectJsonNames[i], field.ColumnName)
+        : new SubjectSource(registration.SubjectJsonNames[i], null);
+    }
+    return sources;
+  }
+
   /// <summary>The exception for a protected member whose subject is unset.</summary>
   internal static ProtectedDataException SubjectMissing(Type type, string member) =>
     new($"{TypeNameFormatter.DisplayName(type)}.{member} is protected, but its subject id is not set: a protected value is "
@@ -278,3 +327,8 @@ public static class ProtectedTypes {
     return distinct;
   }
 }
+
+/// <summary>Where one subject id of a perspective model is stored (#2980).</summary>
+/// <param name="JsonName">Its name in the document (and in a snapshot of the model).</param>
+/// <param name="Column">Its column, when it is a physical field kept out of the document; otherwise null.</param>
+internal readonly record struct SubjectSource(string JsonName, string? Column);

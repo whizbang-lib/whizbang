@@ -21,8 +21,9 @@ namespace Whizbang.Core.DataProtection;
 /// <docs>fundamentals/security/subject-data-protection#protected-projections</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedDocumentFieldConverterTests.cs</tests>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public sealed class ProtectedDocumentFieldConverter<T>(ProtectedMember member, JsonTypeInfo<T> inner) : JsonConverter<T> {
-  private readonly ProtectedMember _member = member ?? throw new ArgumentNullException(nameof(member));
+public sealed class ProtectedDocumentFieldConverter<T>(ProtectedMember member, JsonTypeInfo<T> inner) : JsonConverter<T>, IProtectedDocumentMember {
+  /// <inheritdoc />
+  public ProtectedMember Member { get; } = member ?? throw new ArgumentNullException(nameof(member));
   private readonly JsonTypeInfo<T> _inner = inner ?? throw new ArgumentNullException(nameof(inner));
 
   /// <inheritdoc />
@@ -31,5 +32,17 @@ public sealed class ProtectedDocumentFieldConverter<T>(ProtectedMember member, J
 
   /// <inheritdoc />
   public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) =>
-    ProtectedDocuments.Write(writer, _member, value, _inner);
+    ProtectedDocuments.Write(writer, Member, value, _inner);
+}
+
+/// <summary>
+/// The protected model member a document converter stores (#2980): how the erasure cascade learns the name a member is
+/// stored under, from the serializer metadata, without reflection.
+/// </summary>
+/// <docs>fundamentals/security/subject-data-protection#the-erasure-cascade</docs>
+/// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedDocumentFieldConverterTests.cs</tests>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public interface IProtectedDocumentMember {
+  /// <summary>The member, as registered.</summary>
+  ProtectedMember Member { get; }
 }
