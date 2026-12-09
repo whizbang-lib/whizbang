@@ -228,13 +228,14 @@ public class CollectivePredicateStoreTypeTests {
   }
 
   [Test]
-  public async Task CharContains_BindsEachCharacterAndANullAsNullAsync() {
+  public async Task CharContains_BindsEachCharacterAndTestsANullBesideThemAsync() {
     var wanted = new List<char?> { null, 'y' };
 
     var result = _compile(r => wanted.Contains(r.Data.MaybeLetter));
 
-    await Assert.That(result.Parameters["where_maybeletter_0"]).IsNull();
-    await Assert.That(result.Parameters["where_maybeletter_1"]).IsEqualTo("y");
+    await Assert.That(result.Parameters.Count).IsEqualTo(1)
+      .Because("a null in the list is a null test, never a bound value IN can match nothing with (#2998)");
+    await Assert.That(result.Parameters["where_maybeletter_0"]).IsEqualTo("y");
   }
 
   [Test]

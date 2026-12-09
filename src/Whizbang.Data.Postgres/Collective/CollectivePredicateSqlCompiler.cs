@@ -96,6 +96,14 @@ public sealed record ReferencedJsonPath(string Table, string ColumnExpression);
 /// becomes <c>("score" &lt; @p OR "score" IS NULL)</c>.
 /// </para>
 /// <para>
+/// <strong>A null in a <c>Contains</c> list.</strong> <c>IN</c> never matches a NULL, so a listed null is never bound into
+/// it: for a member that can read as null it becomes <c>(&lt;read&gt; IN (…) OR &lt;read&gt; IS NULL)</c>, or
+/// <c>&lt;read&gt; IS NULL</c> alone, which the member's index answers; a member with a declared default never reads as
+/// null, so the null matches nothing there. Under <c>!</c> a membership that can be NULL is made false before it is
+/// negated, <c>NOT (COALESCE(&lt;membership&gt;, FALSE))</c>, so <c>!wanted.Contains(x)</c> selects a row whose member is
+/// null or unlisted exactly as the replay does (#2998).
+/// </para>
+/// <para>
 /// <strong>Unsupported (throws <see cref="NotSupportedException"/>):</strong> disjunctions, arbitrary
 /// top-level/system columns (e.g. <c>row.Version</c>), nested <c>EXISTS</c>, ordering over the row id or over a
 /// member that is neither numeric nor temporal, or comparisons not rooted at a known row parameter.
@@ -659,7 +667,8 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     _ => value.ToString(),
   };
 
-  // <values>.Contains(row.Data.X) → row.data->>'X' IN (@p0, @p1, …).
+  // <values>.Contains(row.Data.X) → row.data->>'X' IN (@p0, @p1, …), with OR row.data->>'X' IS NULL when the list holds a
+  // null and the member can read as null (#2998).
   [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Contains arrives in three shapes (the two-argument and three-argument static forms and the instance form) and only the three-argument form with a null comparer is translatable. The shapes are the overload set.")]
   private static void _compileContains(
       MethodCallExpression mc, Ctx ctx, string prefix, StringBuilder sql, Dictionary<string, object?> parameters,
@@ -707,20 +716,35 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     var expand = !ctx.Negated && item.AbsentAs is not null;
     var known = expand ? _bind(item.AbsentAs, item)! : null;
     var absentListed = false;
+    var nullListed = false;
     var names = new List<string>();
-    var i = 0;
     foreach (var v in values) {
-      var name = _uniqueName(parameters, $"{prefix}_{item.PropName.ToLowerInvariant()}_{i}");
       var bound = _bind(v, item);
+      // IN never matches a NULL, so a listed null is never bound into it: it is a null test beside the list (#2998).
+      if (bound is null) {
+        nullListed = true;
+        continue;
+      }
+      var name = _uniqueName(parameters, $"{prefix}_{item.PropName.ToLowerInvariant()}_{names.Count}");
       parameters[name] = bound;
       absentListed |= known is not null && _holds("=", _compareKnown(known, bound));
       names.Add(_placeholder(item, name));
-      i++;
     }
 
+    // A member that reads a NULL as null matches a listed null; one with a declared default never reads as null.
+    var nullable = item.AbsentAs is null;
     var read = expand ? item.Sql : _withDeclaredDefault(item, prefix, parameters);
+    if (names.Count == 0 && nullListed && nullable) {
+      sql.Append(item.Sql).Append(" IS NULL");
+      return;
+    }
     var membership = read + " IN (" + (names.Count == 0 ? "NULL" : string.Join(", ", names)) + ")";
-    sql.Append(absentListed ? _orAbsent(membership, item.Sql) : membership);
+    if (absentListed || (nullListed && nullable)) {
+      membership = _orAbsent(membership, item.Sql);
+    }
+    // Under a NOT, membership that can be NULL (a NULL read, or IN (NULL)) is made false before it is negated: C#'s
+    // !wanted.Contains(x) is true for a value it does not list, SQL's NOT (NULL) is NULL and drops the row (#2998).
+    sql.Append(ctx.Negated && (nullable || names.Count == 0) ? "COALESCE(" + membership + ", FALSE)" : membership);
   }
 
   // q.Of<TOther>().Any(s => s.Id == r.Id && …) → EXISTS (SELECT 1 FROM <TOther table> s WHERE …).

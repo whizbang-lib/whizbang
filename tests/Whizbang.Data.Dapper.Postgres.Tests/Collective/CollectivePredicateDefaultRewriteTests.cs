@@ -153,8 +153,8 @@ public class CollectivePredicateDefaultRewriteTests {
 
     var result = _compile(r => wanted.Contains(r.Data.Status));
 
-    await Assert.That(result.SqlFragment).IsEqualTo("data->>'Status' IN (@where_status_0)")
-      .Because("an absent key reads as Draft, which is not null, and NULL IN (NULL) holds for no row either");
+    await Assert.That(result.SqlFragment).IsEqualTo("data->>'Status' IN (NULL)")
+      .Because("an absent key reads as Draft, which is not null, so a listed null matches no row; it is never bound (#2998)");
   }
 
   [Test]
