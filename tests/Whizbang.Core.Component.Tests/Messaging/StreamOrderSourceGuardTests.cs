@@ -70,6 +70,13 @@ public partial class StreamOrderSourceGuardTests {
       "keyset paging over flagged rows of every stream: a page boundary, never a stream position"),
     ("PostgresFanoutChildRefiler.cs", "ORDER BY es.event_id LIMIT $2",
       "the same keyset page's order"),
+    // #2962: a composite's children put in the order of the ordinal field their derived ids carry (bits 80 to 91), matched
+    // rank by rank against the origin's copies under the same composite prefix: a child's place in its composite, never a
+    // stream position.
+    ("LegacyCompositeChildIds.cs", ".OrderBy(h => _ordinalField(h.EventId))",
+      "the receiver's children of one composite in the order of their ordinal field, compared rank by rank (#2962)"),
+    ("LegacyCompositeChildIds.cs", ".OrderBy(c => _ordinalField(c.EventId))",
+      "the origin's copies of one composite in the order of their ordinal field, compared rank by rank (#2962)"),
   ];
 
   // A sort keyed on an id, an id comparison, or the retired helper.
