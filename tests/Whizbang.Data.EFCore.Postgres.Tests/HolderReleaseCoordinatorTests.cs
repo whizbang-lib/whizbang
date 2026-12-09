@@ -7,8 +7,8 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
-using Whizbang.Core.Serialization;
 using Whizbang.Core.Notifications;
+using Whizbang.Core.Serialization;
 using Whizbang.Data.Postgres.Notifications;
 using static Whizbang.Data.EFCore.Postgres.Tests.HolderReleaseFixture;
 

@@ -10,8 +10,8 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Startup;
-using Whizbang.Core.Workers;
 using Whizbang.Core.Tests.Startup;
+using Whizbang.Core.Workers;
 
 namespace Whizbang.Core.Tests.Workers;
 

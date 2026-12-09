@@ -60,15 +60,15 @@ public class ClaimIntakeIndexSqlTests : EFCoreTestBase {
     await Assert.That(read).IsLessThanOrEqualTo(READ_BUDGET)
       .Because($"A's claim read {read} inbox index entries beside B's {PEER_ROWS_PER_BAND * _bands.Length} rows in B's partitions; "
         + "its intake windows and its idle probe read only its own ranges and the ranges of no recorded owner");
-    var window = plans.Single(p => !p.Text.Contains("claim_orphaned_inbox(", StringComparison.Ordinal)
+    var (_, windowPlan) = plans.Single(p => !p.Text.Contains("claim_orphaned_inbox(", StringComparison.Ordinal)
       && p.Text.Contains("claimable AS MATERIALIZED", StringComparison.Ordinal));
     foreach (var index in _intakeIndexes) {
-      await Assert.That(window.Plan).Contains(index).Because($"a lane reads its own owner range and the no-owner range: {index}");
+      await Assert.That(windowPlan).Contains(index).Because($"a lane reads its own owner range and the no-owner range: {index}");
     }
-    var idleProbe = plans.Single(p => p.Text.Contains("MIN(i.received_at)", StringComparison.Ordinal));
-    await Assert.That(idleProbe.Plan).Contains("idx_inbox_state_owner_intake_idle")
+    var (_, idlePlan) = plans.Single(p => p.Text.Contains("MIN(i.received_at)", StringComparison.Ordinal));
+    await Assert.That(idlePlan).Contains("idx_inbox_state_owner_intake_idle")
       .Because("the idle band's admission reads the head of the claimer's own range");
-    await Assert.That(idleProbe.Plan).Contains("idx_inbox_state_no_intake_idle")
+    await Assert.That(idlePlan).Contains("idx_inbox_state_no_intake_idle")
       .Because("and the head of the no-owner range");
   }
 
