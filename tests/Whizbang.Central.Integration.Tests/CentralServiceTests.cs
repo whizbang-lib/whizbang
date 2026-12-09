@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -34,6 +35,10 @@ public class CentralServiceTests {
   private const string AUDIENCE = "api://whizbang-central";
   private static readonly RSA _externalKey = RSA.Create(2048);
 
+  // Every token here is minted, exchanged and checked on this clock: the central service, its directory, the services'
+  // clients and the cloud identity all run on it, so no expiry depends on when the test runs.
+  private static readonly DateTimeOffset _start = DateTimeOffset.Parse("2031-06-01T12:00:00Z", System.Globalization.CultureInfo.InvariantCulture);
+
   private static async Task<WebApplication> _centralAsync(KeyDatabase database, Action<IServiceCollection>? more = null) {
     var builder = WebApplication.CreateSlimBuilder();
     builder.WebHost.UseTestServer();
@@ -44,6 +49,7 @@ public class CentralServiceTests {
       ["Whizbang:Central:TrustedIssuers:0:Jwks"] =
         $$"""{"keys":[{"kty":"RSA","kid":"ext-1","n":"{{Base64Url.EncodeToString(rsa.Modulus)}}","e":"{{Base64Url.EncodeToString(rsa.Exponent)}}"}]}""",
     });
+    builder.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(_start));
     builder.Services.AddWhizbangCentral(keyDatabase: database.Configure);
     more?.Invoke(builder.Services);
     var app = builder.Build();
@@ -63,6 +69,7 @@ public class CentralServiceTests {
       ["Whizbang:Central:Client:TokenScope"] = key is null ? "api://whizbang-central/.default" : null,
       ["Whizbang:Central:Client:Timeout"] = "00:00:05",
     }).Build());
+    services.AddSingleton(central.Services.GetRequiredService<TimeProvider>());
     more?.Invoke(services);
     services.AddWhizbangCentralClient();
     if (address == "http://localhost/") {
@@ -140,7 +147,7 @@ public class CentralServiceTests {
     var enrollment = central.Services.GetRequiredService<ICentralEnrollment>();
     await enrollment.EnrollAsync("reports", key.ExportSubjectPublicKeyInfoPem(), [CentralGrants.KEYS_READ]);
     await using var reports = _service(central, "reports", null, null,
-      static services => services.AddSingleton<TokenCredential>(new ExternalIdentity("workload-reports")));
+      services => services.AddSingleton<TokenCredential>(new ExternalIdentity("workload-reports", central.Services.GetRequiredService<TimeProvider>())));
     var store = reports.GetRequiredService<ISubjectKeyStore>();
     var reference = new SubjectKeyRef(Guid.CreateVersion7(), "PersonalData");
 
@@ -195,10 +202,10 @@ public class CentralServiceTests {
   }
 
   /// <summary>A cloud identity whose tokens the trusted issuer signs: RS256, for the configured audience.</summary>
-  private sealed class ExternalIdentity(string subject) : TokenCredential {
+  private sealed class ExternalIdentity(string subject, TimeProvider clock) : TokenCredential {
     public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) {
       var header = Base64Url.EncodeToString(Encoding.UTF8.GetBytes("""{"alg":"RS256","kid":"ext-1"}"""));
-      var expires = DateTimeOffset.UtcNow.AddHours(1);
+      var expires = clock.GetUtcNow().AddHours(1);
       var payload = Base64Url.EncodeToString(Encoding.UTF8.GetBytes(
         $$"""{"iss":"{{ISSUER}}","aud":"{{AUDIENCE}}","sub":"{{subject}}","exp":{{expires.ToUnixTimeSeconds()}}}"""));
 #pragma warning disable S5542 // RS256 is PKCS #1 v1.5 by definition (RFC 7518): the external issuer signs this way.

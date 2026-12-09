@@ -14,7 +14,8 @@ namespace Whizbang.Central;
 /// <summary>
 /// The central service's own tables, in the key database beside the keys (#2852): never in an application service's own
 /// database, so the hosted shape keeps the same separation the key store does. Created on first use, like the key store's
-/// tables, so a dedicated host needs no startup pipeline.
+/// tables, so a dedicated host needs no startup pipeline. Every time it writes comes from its <see cref="TimeProvider"/>,
+/// the same clock the token issuer reads, never the database server's.
 /// </summary>
 internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDisposable {
   private readonly NpgsqlDataSource _dataSource;
@@ -111,8 +112,8 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
   public async ValueTask<bool> RevokeAsync(Guid credentialId, CancellationToken cancellationToken = default) {
     await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
     await using var command = _dataSource.CreateCommand(
-      $"UPDATE {_schema}.wh_central_credentials SET revoked_at = now() WHERE credential_id = $1 AND revoked_at IS NULL");
-    command.Parameters.Add(new NpgsqlParameter { Value = credentialId });
+      $"UPDATE {_schema}.wh_central_credentials SET revoked_at = $2 WHERE credential_id = $1 AND revoked_at IS NULL");
+    _add(command, credentialId, _timeProvider.GetUtcNow());
     return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
   }
 
@@ -189,7 +190,8 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
   public async ValueTask<bool> RecordAssertionAsync(string assertionId, DateTimeOffset expiresAt, CancellationToken cancellationToken) {
     // Expired ids go as new ones arrive: an expired assertion is refused for its expiry, so its id need not be kept.
     await using var batch = _dataSource.CreateBatch();
-    batch.BatchCommands.Add(_command($"DELETE FROM {_schema}.wh_central_assertions WHERE expires_at < now() - interval '1 hour'"));
+    batch.BatchCommands.Add(_command($"DELETE FROM {_schema}.wh_central_assertions WHERE expires_at < $1",
+      _timeProvider.GetUtcNow().AddHours(-1)));
     batch.BatchCommands.Add(_command(
       $"INSERT INTO {_schema}.wh_central_assertions (assertion_id, expires_at) VALUES ($1, $2) ON CONFLICT DO NOTHING",
       assertionId, expiresAt));
@@ -224,23 +226,25 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
 
   public async ValueTask<long> BeginDestroyAsync(CentralCaller caller, SubjectKeySelector selector, CancellationToken cancellationToken) {
     await using var command = _dataSource.CreateCommand(
-      $"INSERT INTO {_schema}.wh_central_destroy_audit (caller, identity, selector) VALUES ($1, $2, $3) RETURNING id");
+      $"INSERT INTO {_schema}.wh_central_destroy_audit (caller, identity, selector, requested_at) VALUES ($1, $2, $3, $4) RETURNING id");
     _add(command, caller.Service, caller.Identity);
     command.Parameters.Add(new NpgsqlParameter {
       NpgsqlDbType = NpgsqlDbType.Jsonb,
       Value = JsonSerializer.Serialize(SelectorWire.From(selector), CentralJsonContext.Default.SelectorWire),
     });
+    command.Parameters.Add(new NpgsqlParameter { Value = _timeProvider.GetUtcNow() });
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
   public async ValueTask CompleteDestroyAsync(long id, IReadOnlyList<SubjectKeyRef> removed, CancellationToken cancellationToken) {
     await using var command = _dataSource.CreateCommand(
-      $"UPDATE {_schema}.wh_central_destroy_audit SET removed = $2, completed_at = now() WHERE id = $1");
+      $"UPDATE {_schema}.wh_central_destroy_audit SET removed = $2, completed_at = $3 WHERE id = $1");
     command.Parameters.Add(new NpgsqlParameter { Value = id });
     command.Parameters.Add(new NpgsqlParameter {
       NpgsqlDbType = NpgsqlDbType.Jsonb,
       Value = JsonSerializer.Serialize(new RefsResponse([.. removed.Select(KeyRefWire.From)]), CentralJsonContext.Default.RefsResponse),
     });
+    command.Parameters.Add(new NpgsqlParameter { Value = _timeProvider.GetUtcNow() });
     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 
