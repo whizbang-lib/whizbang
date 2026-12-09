@@ -21,6 +21,7 @@ namespace Whizbang.Core.Perspectives;
 /// </remarks>
 /// <docs>fundamentals/perspectives/fold-on-read</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/StreamModelTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/Perspectives/StreamModelComponentTests.cs</tests>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/StreamModelScopeTests.cs</tests>
 public sealed class StreamModel<TModel> : IStreamModel<TModel> where TModel : class {
   private readonly IPerspectiveStreamFold<TModel> _fold;

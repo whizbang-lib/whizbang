@@ -65,7 +65,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   private readonly IntegrityWireDispatcher _consumerDispatcher = new();
   private readonly List<Guid> _restored = [];
   private readonly List<Guid> _redelivered = [];
-  private readonly Dictionary<Guid, (TwoServiceEmit Emit, long Seq)> _emitted = [];
+  private readonly Dictionary<Guid, (TwoServiceEmit Emit, long Seq, long Version)> _emitted = [];
   private readonly Dictionary<string, EventFlags> _markers;
   private string _originDbName = "";
   private NpgsqlDataSource? _originDataSource;
@@ -194,10 +194,28 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// sequences. Ids are ordered, so a later event is also the newer one by id and by the origin's sequence, unless an
   /// event names its own id (a derived one, which sorts at its cause).</summary>
   public async Task<Guid[]> EmitAsync(params TwoServiceEmit[] events) {
+    var ids = await _emitOnAsync(Origin, events);
+    await using var conn = await _openAsync(Origin);
+    for (var i = 0; i < events.Length; i++) {
+      var seq = await _scalarAsync(conn, "SELECT commit_sequence FROM wh_event_store WHERE event_id = @id", ("id", ids[i]));
+      var version = await _scalarAsync(conn, "SELECT version FROM wh_event_store WHERE event_id = @id", ("id", ids[i]));
+      _emitted[ids[i]] = (events[i], seq, version);
+    }
+    return ids;
+  }
+
+  /// <summary>
+  /// Events the CONSUMER writes itself (its own lane, no origin) through its own outbox emit chain, as a service that
+  /// appends an audit event of its own to a stream for each event it receives on it, so the consumer numbers the stream
+  /// differently from the origin. Returns the ids.
+  /// </summary>
+  public Task<Guid[]> EmitOnConsumerAsync(params TwoServiceEmit[] events) => _emitOnAsync(Consumer, events);
+
+  private async Task<Guid[]> _emitOnAsync(TwoServiceStore store, TwoServiceEmit[] events) {
     Guid[] minted = [.. Enumerable.Range(0, events.Length).Select(_ => (Guid)TrackedGuid.New()).Order()];
     Guid[] ids = [.. events.Select((e, i) => e.Id ?? minted[i])];
     _clock = _clock.AddMinutes(1);
-    await using var conn = await _openAsync(Origin);
+    await using var conn = await _openAsync(store);
     var instanceId = (Guid)TrackedGuid.New();
     for (var i = 0; i < events.Length; i++) {
       await _executeAsync(conn, """
@@ -221,27 +239,25 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       _ = await emit.ExecuteScalarAsync();
     }
     await _executeAsync(conn, "SELECT stamp_pending_commit_sequences(1000)");
-    for (var i = 0; i < events.Length; i++) {
-      var seq = await _scalarAsync(conn, "SELECT commit_sequence FROM wh_event_store WHERE event_id = @id", ("id", ids[i]));
-      _emitted[ids[i]] = (events[i], seq);
-    }
     return ids;
   }
 
   /// <summary>Delivers emitted events to the consumer live, in the order given: through its inbox, with the key and flags
   /// the wire carries and the origin's identity. <paramref name="withSequence"/> false delivers them without the origin's
   /// commit sequence (zero on the wire), as an origin that does not stamp one sends them (held without a sequence). Returns the ids
-  /// stored.</summary>
-  public async Task<List<Guid>> DeliverAsync(IReadOnlyList<Guid> ids, bool withSequence = true) {
+  /// stored. <paramref name="withStreamVersion"/> true also carries the version the origin appended each event at
+  /// (#2800), as a live delivery from a current origin does.</summary>
+  public async Task<List<Guid>> DeliverAsync(IReadOnlyList<Guid> ids, bool withSequence = true, bool withStreamVersion = false) {
     var stored = new List<Guid>();
     foreach (var id in ids) {
-      var (e, seq) = _emitted[id];
-      stored.AddRange(await _storeOnConsumerAsync([_inboxRow(id, e, withSequence ? seq : 0, restoreIfMissing: false)]));
+      var (e, seq, version) = _emitted[id];
+      stored.AddRange(await _storeOnConsumerAsync(
+        [_inboxRow(id, e, withSequence ? seq : 0, restoreIfMissing: false, withStreamVersion ? version : null)]));
     }
     return stored;
   }
 
-  private InboxMessage _inboxRow(Guid id, TwoServiceEmit e, long seq, bool restoreIfMissing) {
+  private InboxMessage _inboxRow(Guid id, TwoServiceEmit e, long seq, bool restoreIfMissing, long? streamVersion = null) {
     using var payload = JsonDocument.Parse(e.Payload);
     var envelope = new MessageEnvelope<JsonElement> {
       MessageId = MessageId.From(id),
@@ -250,6 +266,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
       SourceServiceId = OriginId,
       SourceCommitSequence = seq,
+      SourceStreamVersion = streamVersion,
     };
     return new InboxMessage {
       MessageId = id,
@@ -263,6 +280,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       Metadata = new EnvelopeMetadata { MessageId = envelope.MessageId, Hops = [], SupersedingKey = e.Key },
       SourceServiceId = OriginId,
       SourceCommitSequence = seq,
+      SourceStreamVersion = streamVersion,
       RestoreIfMissing = restoreIfMissing,
     };
   }
@@ -297,17 +315,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     return [.. after.Except(before)];
   }
 
-  private static async Task<HashSet<Guid>> _idsPresentAsync(NpgsqlConnection conn, Guid[] ids) {
-    await using var cmd = conn.CreateCommand();
-    cmd.CommandText = "SELECT event_id FROM wh_event_store WHERE event_id = ANY(@ids)";
-    cmd.Parameters.AddWithValue(nameof(ids), ids);
-    var set = new HashSet<Guid>();
-    await using var reader = await cmd.ExecuteReaderAsync();
-    while (await reader.ReadAsync()) {
-      set.Add(reader.GetGuid(0));
-    }
-    return set;
-  }
+  private static Task<HashSet<Guid>> _idsPresentAsync(NpgsqlConnection conn, Guid[] ids) => IntegrityServiceNode.IdsPresentAsync(conn, ids);
 
   // ----- the audit -----
 
@@ -324,6 +332,8 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       EventTypes = eventTypes,
       Level = audit == TwoServiceAudit.Streams ? ManifestLevel.Streams : ManifestLevel.Types,
       Windowed = audit == TwoServiceAudit.TypesWindowed,
+      // As the audit worker asks (#2927): an answer aligned to the origin's epoch grid is read as asked.
+      AlignsToEpochs = audit == TwoServiceAudit.TypesWindowed,
       SinceSequence = audit == TwoServiceAudit.TypesWindowed ? await SealAsync() : 0,
     };
     await _originRequestReceptor.HandleAsync(ask);
@@ -372,7 +382,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     var worker = new RepairDrainWorker(
       _consumerProvider!.GetRequiredService<IServiceScopeFactory>(),
       _consumerProvider!.GetRequiredService<IOptions<StreamIntegrityOptions>>(), NullLogger<RepairDrainWorker>.Instance,
-      at is DateTimeOffset now ? new FixedClock(now) : null);
+      at is DateTimeOffset now ? new IntegrityServiceNode.FixedClock(now) : null);
     await worker.DrainOnceAsync(CancellationToken.None);
     await _pumpUntilQuietAsync();
   }
@@ -385,7 +395,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     var worker = new IntegrityLedgerRecheckWorker(
       _consumerProvider!.GetRequiredService<IServiceScopeFactory>(),
       _consumerProvider!.GetRequiredService<IOptions<StreamIntegrityOptions>>(), NullLogger<IntegrityLedgerRecheckWorker>.Instance,
-      new FixedClock(new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+      new IntegrityServiceNode.FixedClock(new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero)));
     await worker.RecheckOnceAsync(CancellationToken.None);
     await _pumpUntilQuietAsync();
   }
@@ -623,101 +633,28 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     return (string)(await cmd.ExecuteScalarAsync())!;
   }
 
-  private async Task<Guid> _localServiceIdAsync(TwoServiceStore store) {
-    await using var ctx = new WorkCoordinationDbContext(store.Options);
-    return await new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, _json).GetLocalServiceIdAsync();
-  }
+  private Task<Guid> _localServiceIdAsync(TwoServiceStore store) => IntegrityServiceNode.LocalServiceIdAsync(store, _json);
 
+  /// <summary>One side's services, built as every integrity harness builds a service (<see cref="IntegrityServiceNode.BuildProvider"/>).</summary>
   private ServiceProvider _buildProvider(
       TwoServiceStore store, IntegrityWireTransport transport, IntegrityWireDispatcher dispatcher, string serviceName,
       StreamIntegrityOptions options, IntegrityGapTracker? tracker,
       IReadOnlyList<string>? consumedEventTypes = null, TimeProvider? clock = null, IRuleFingerprintSource? rules = null,
-      StreamIntegrityMetrics? metrics = null, RedeliveryPumpOptions? pump = null) {
-    var services = new ServiceCollection();
-    if (pump is not null) {
-      services.AddSingleton(pump);
-    }
-    if (metrics is not null) {
-      services.AddSingleton(metrics);
-    }
-    // #2362: each side's rules and its own pair guard, as the turnkey registration gives every service.
-    services.AddSingleton(rules ?? CatalogRuleFingerprintSource.Empty);
-    services.AddSingleton(sp => new IntegrityPairGuard(sp.GetRequiredService<IRuleFingerprintSource>(), Options.Create(options),
-      NullLogger<IntegrityPairGuard>.Instance, sp.GetService<TimeProvider>()));
-    // #2544: the maintenance-cycle integrity work reaches each side's own database the way the driver registers it.
-    services.AddSingleton(new PostgresArchiveConnection(async ct => {
-      var connection = new NpgsqlConnection(store.ConnectionString);
-      await connection.OpenAsync(ct);
-      return connection;
-    }, "public"));
-    services.AddScoped<IWorkCoordinator>(_ =>
-      new EFCoreWorkCoordinator<WorkCoordinationDbContext>(new WorkCoordinationDbContext(store.Options), _json));
-    services.AddSingleton<ITransport>(transport);
-    services.AddSingleton<IDispatcher>(dispatcher);
-    services.AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(_json));
-    services.AddSingleton<IServiceInstanceProvider>(new IntegrityWireInstance(serviceName));
-    services.AddSingleton(Options.Create(options));
-    // The durable, coordinator-backed ledger the turnkey registration uses.
-    services.AddSingleton<IIntegrityRepairLedger>(sp =>
-      new CoordinatorIntegrityRepairLedger(sp.GetRequiredService<IServiceScopeFactory>()));
-    services.AddSingleton<IConsumerRegistry>(new Whizbang.Testing.Workers.PermissiveReceptorRegistryQuery());
-    if (consumedEventTypes is not null) {
-      services.AddSingleton<IConsumerRegistry>(new ConsumedTypes(consumedEventTypes));
-    }
-    if (clock is not null) {
-      services.AddSingleton(clock);
-    }
-    // The consumer's catalog: what the fan-out derives a redelivered child's flags from, by its type name.
-    services.AddSingleton<IEventMarkerResolver>(new Markers(_markers));
-    if (tracker is not null) {
-      services.AddSingleton(tracker);
-    }
-    var consumerOptions = new TransportConsumerOptions();
-    consumerOptions.Destinations.Add(new TransportDestination(CONSUMER_TOPIC));
-    services.AddSingleton(consumerOptions);
-    return services.BuildServiceProvider();
-  }
+      StreamIntegrityMetrics? metrics = null, RedeliveryPumpOptions? pump = null) =>
+    IntegrityServiceNode.BuildProvider(new IntegrityProviderSpec(store, transport, dispatcher, serviceName, options, tracker, CONSUMER_TOPIC,
+      _json, _markers) {
+      ConsumedEventTypes = consumedEventTypes,
+      Clock = clock,
+      Rules = rules,
+      Metrics = metrics,
+      Pump = pump,
+    });
 
-  private static async Task<NpgsqlConnection> _openAsync(TwoServiceStore store) {
-    var conn = new NpgsqlConnection(store.ConnectionString);
-    await conn.OpenAsync();
-    return conn;
-  }
+  private static Task<NpgsqlConnection> _openAsync(TwoServiceStore store) => IntegrityServiceNode.OpenAsync(store);
 
-  private static async Task _executeAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) {
-    await using var cmd = conn.CreateCommand();
-    cmd.CommandText = sql;
-    foreach (var (name, value) in parameters) {
-      cmd.Parameters.AddWithValue(name, value);
-    }
-    _ = await cmd.ExecuteNonQueryAsync();
-  }
+  private static Task _executeAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) =>
+    IntegrityServiceNode.ExecuteAsync(conn, sql, parameters);
 
-  private static async Task<long> _scalarAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) {
-    await using var cmd = conn.CreateCommand();
-    cmd.CommandText = sql;
-    foreach (var (name, value) in parameters) {
-      cmd.Parameters.AddWithValue(name, value);
-    }
-    return Convert.ToInt64(await cmd.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
-  }
-
-  /// <summary>A clock that always reads one instant.</summary>
-  private sealed class FixedClock(DateTimeOffset now) : TimeProvider {
-    public override DateTimeOffset GetUtcNow() => now;
-  }
-
-  /// <summary>A consumer that consumes exactly the given event types, and keeps everything it receives.</summary>
-  private sealed class ConsumedTypes(IReadOnlyList<string> types) : IConsumerRegistry {
-    public bool HasAnyConsumer(string messageType) => true;
-
-    public IReadOnlyList<ConsumedMessageInfo> GetConsumedMessages() => [.. types.Select(t => new ConsumedMessageInfo(t, IsEvent: true))];
-  }
-
-  /// <summary>The flags the consumer's catalog declares, by CLR name, as a generated catalog would answer.</summary>
-  private sealed class Markers(Dictionary<string, EventFlags> byName) : IEventMarkerResolver {
-    public EventFlags? Resolve(string clrTypeName) => byName.TryGetValue(clrTypeName, out var flags) ? flags : null;
-
-    public EventFlags? Resolve(Type type) => null;
-  }
+  private static Task<long> _scalarAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) =>
+    IntegrityServiceNode.ScalarAsync(conn, sql, parameters);
 }

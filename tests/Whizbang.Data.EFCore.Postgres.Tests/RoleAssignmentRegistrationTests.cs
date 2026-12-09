@@ -187,6 +187,56 @@ public class RoleAssignmentRegistrationTests : EFCoreTestBase {
     return services;
   }
 
+  /// <summary>
+  /// #2935: the registered <c>roles</c> health component keeps a read for the configured observe interval on the host's
+  /// clock, so a probe every few seconds does not read every role's assignment each time. Roles released right after a
+  /// read are reported once the interval has passed, not before.
+  /// </summary>
+  [Test]
+  [Timeout(120000)]
+  public async Task TheRegisteredRolesHealthComponent_KeepsARead_ForTheConfiguredObserveInterval_OnTheHostsClockAsync(
+      CancellationToken cancellationToken) {
+    var pod = new Pod();
+    var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+    await using var dataSource = new NpgsqlDataSourceBuilder(ConnectionString).Build();
+    await using (var ctx = CreateDbContext()) {
+      var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, JsonContextRegistry.CreateCombinedOptions());
+      await coordinator.RecordHeartbeatAsync(new HeartbeatRequest(pod.InstanceId, pod.ServiceName, pod.HostName, 1), cancellationToken);
+    }
+    var settings = new Dictionary<string, string?> { ["Whizbang:Database:InstanceAssignment:ObserveInterval"] = "00:01:00" };
+    var services = _driverOnly(pod, dataSource, settings, before: s => s.AddSingleton<TimeProvider>(time));
+    await using var provider = services.BuildServiceProvider();
+    var elector = provider.GetRequiredService<IDutyElector>();
+    var options = provider.GetRequiredService<IOptions<RoleAssignmentOptions>>().Value;
+    var grants = new List<IDutyGrant>();
+    foreach (var role in options.Roles.Where(r => options.Manages(r) && !options.IsEpisodic(r))) {
+      var attempt = await elector.TryAcquireAsync(role, cancellationToken);
+      await Assert.That(attempt.Grant).IsNotNull().Because($"precondition: this instance takes '{role}' ({attempt.Detail})");
+      grants.Add(attempt.Grant!);
+    }
+    // The registered factory, invoked as the host would; resolving every health source would build ones this fixture does
+    // not wire up.
+    var health = (Whizbang.Core.Health.RoleAssignmentHealthSource)services
+      .Single(d => d.ServiceType == typeof(Whizbang.Core.Health.IWhizbangHealthSource)
+        && d.ImplementationFactory?.Method.ReturnType == typeof(Whizbang.Core.Health.RoleAssignmentHealthSource))
+      .ImplementationFactory!(provider);
+
+    var held = await health.ReportAsync(cancellationToken);
+    await provider.GetServices<Whizbang.Core.RunControl.IReleasesHeldRoles>().Single().ReleaseAllAsync(cancellationToken);
+    time.Advance(TimeSpan.FromSeconds(59));
+    var kept = await health.ReportAsync(cancellationToken);
+    time.Advance(TimeSpan.FromSeconds(1));
+    var reread = await health.ReportAsync(cancellationToken);
+
+    await Assert.That(held.State).IsEqualTo(Whizbang.Core.Health.ComponentState.Operational)
+      .Because($"precondition: this instance holds every standing role ({held.Detail})");
+    await Assert.That(kept.Detail).IsEqualTo(held.Detail)
+      .Because("inside the configured interval (one minute) the probe reports the kept read, not a new one");
+    await Assert.That(reread.State).IsEqualTo(Whizbang.Core.Health.ComponentState.Degraded)
+      .Because($"after the interval the probe reads again and sees the released roles ({reread.Detail})");
+    GC.KeepAlive(grants);
+  }
+
   [Test]
   [Timeout(120000)]
   public async Task TheDriver_HoldsDutiesByAssignment_WithoutAnExplicitCall_AndTheStamperIsARoleAsync(CancellationToken cancellationToken) {

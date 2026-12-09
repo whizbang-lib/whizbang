@@ -111,17 +111,25 @@ public static partial class FunctionRedefinitionLineage {
   /// The changes lost from the final definition of every function that migrations numbered <paramref name="floor"/> or
   /// above define more than once. The definition in effect below the floor is the common starting point.
   /// </summary>
-  public static IReadOnlyList<LostRedefinitionChange> LostChanges(IEnumerable<(string Name, string Sql)> migrationsInOrder, int floor) {
-    var lost = new List<LostRedefinitionChange>();
-    foreach (var (function, definitions) in DefinitionsByFunction(migrationsInOrder)) {
-      var below = definitions.LastOrDefault(d => _numberOf(d.Migration) < floor);
-      var guarded = definitions.Where(d => _numberOf(d.Migration) >= floor).ToList();
-      if (guarded.Count < 2) {
-        continue;
-      }
-      lost.AddRange(LostChanges(function, below, guarded));
+  public static IReadOnlyList<LostRedefinitionChange> LostChanges(IEnumerable<(string Name, string Sql)> migrationsInOrder, int floor) =>
+    _lostChanges(DefinitionsByFunction(migrationsInOrder), floor);
+
+  /// <summary>
+  /// As <see cref="LostChanges(IEnumerable{ValueTuple{string, string}}, int)"/>, where a function whose body moved to
+  /// another (<paramref name="movedBodies"/>: function to the function now holding its body) is checked against the
+  /// definitions of the function its body moved to.
+  /// </summary>
+  public static IReadOnlyList<LostRedefinitionChange> LostChanges(IEnumerable<(string Name, string Sql)> migrationsInOrder, int floor,
+      IReadOnlyDictionary<string, string> movedBodies) {
+    var definitions = DefinitionsByFunction(migrationsInOrder).ToDictionary(d => d.Key, d => d.Value, StringComparer.Ordinal);
+    foreach (var (function, movedTo) in movedBodies) {
+      var source = definitions[function];
+      var target = definitions[movedTo];
+      // The function's own definitions up to the move, then its body's: from the move on, the wrapper carries no body.
+      var moved = _numberOf(target[0].Migration);
+      definitions[function] = [.. source.Where(d => _numberOf(d.Migration) < moved), .. target];
     }
-    return lost;
+    return _lostChanges(definitions, floor);
   }
 
   /// <summary>
@@ -170,6 +178,19 @@ public static partial class FunctionRedefinitionLineage {
       foreach (var fragment in _changeFragments(before, definition.Lines, finalTokens).Distinct(StringComparer.Ordinal)) {
         lost.Add(new LostRedefinitionChange(function, definition.Migration, fragment, final.Migration));
       }
+    }
+    return lost;
+  }
+
+  private static List<LostRedefinitionChange> _lostChanges(IReadOnlyDictionary<string, List<Definition>> definitionsByFunction, int floor) {
+    var lost = new List<LostRedefinitionChange>();
+    foreach (var (function, definitions) in definitionsByFunction) {
+      var below = definitions.LastOrDefault(d => _numberOf(d.Migration) < floor);
+      var guarded = definitions.Where(d => _numberOf(d.Migration) >= floor).ToList();
+      if (guarded.Count < 2) {
+        continue;
+      }
+      lost.AddRange(LostChanges(function, below, guarded));
     }
     return lost;
   }

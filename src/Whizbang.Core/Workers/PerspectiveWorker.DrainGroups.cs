@@ -310,7 +310,7 @@ public partial class PerspectiveWorker {
         // Phase H step 6 slice 4: cursor-inversion detector, now scoped to the fresh remainder
         // so cursor-flush-race events don't masquerade as real inversions.
         pair.InversionAnchor = _resolveInversionAnchor(
-          freshEvents, batchContext.RawByEventId, pair.LastProcessedEventId, pair.LastProcessedCommitSequence);
+          freshEvents, batchContext.RawByEventId, pair.LastProcessedEventId, pair.LastProcessedCommitSequence, perspectiveName);
       }
 
       // freshEvents is what we'll apply (or rewind around).
@@ -428,24 +428,25 @@ public partial class PerspectiveWorker {
     long? anchorCommitSequence = pair.BatchContext.RawByEventId[inversionAnchor]
       .Select(raw => raw.CommitSequence)
       .FirstOrDefault(seq => seq.HasValue);
-    // Slice 26.16 instrumentation: emit detailed inversion diagnostics so we can
-    // classify the residual ~400 inversions per consumer import. Captures whether the
-    // commit_sequence detector or the event_id fallback fired, the gap, and the
-    // partition counts so we can spot cooldown misses.
-    long? pendingSeq = anchorCommitSequence;
-    LogInversionDiagnostics(
-      _logger,
-      streamId,
-      perspectiveName,
-      inversionAnchor,
-      pair.LastProcessedEventId ?? Guid.Empty,
-      pendingSeq ?? -1,
-      pair.LastProcessedCommitSequence ?? -1,
-      pair.CooledCount,
-      pair.FilteredEvents.Count);
     if (pair.RewindFlagged) {
+      // #2934: a writer flagged this rewind and named its trigger; nothing was compared, so there are no inversion
+      // diagnostics to log, only the flag and its trigger.
       LogFlaggedRewindTriggered(_logger, streamId, perspectiveName, inversionAnchor, pair.FilteredEvents.Count);
     } else {
+      // Slice 26.16 instrumentation: emit detailed inversion diagnostics so we can
+      // classify the residual ~400 inversions per consumer import. Captures whether the
+      // commit_sequence detector or the event_id fallback fired, the gap, and the
+      // partition counts so we can spot cooldown misses.
+      LogInversionDiagnostics(
+        _logger,
+        streamId,
+        perspectiveName,
+        inversionAnchor,
+        pair.LastProcessedEventId ?? Guid.Empty,
+        anchorCommitSequence ?? -1,
+        pair.LastProcessedCommitSequence ?? -1,
+        pair.CooledCount,
+        pair.FilteredEvents.Count);
       LogRewindTriggered(_logger, streamId, perspectiveName, inversionAnchor, pair.LastProcessedEventId ?? Guid.Empty);
     }
     // Through the same helper the rewind work-item path uses, so this rewind is counted and

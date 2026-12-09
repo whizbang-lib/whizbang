@@ -173,6 +173,8 @@ internal sealed partial class LifecycleTrackingState(
       var scopeFactory = scopedProvider.GetRequiredService<IServiceScopeFactory>();
       var detachedCt = DetachedStageCancellation.HostStopping(scopedProvider);
       var detachedTask = Task.Run(async () => {
+        // Not part of the unit of work of the step that started it; its own handling holds its writes (#2944)
+        DispatchOutboxCollector.ClearForDetachedWork();
         try {
           await using var detachedScope = scopeFactory.CreateAsyncScope();
           await SecurityContextHelper.EstablishFullContextAsync(_envelope, detachedScope.ServiceProvider, detachedCt);

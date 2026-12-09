@@ -91,13 +91,17 @@ public partial class DapperWorkCoordinator(
   /// Calls complete_perspective_cursor_work SQL function directly without full work batch processing.
   /// </summary>
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperHolderReleaseTests.cs:Deregister_ThroughTheCoordinator_TheOwnerOfWhatItReleasedHearsItAsync</tests>
   public async Task DeregisterInstanceAsync(Guid instanceId, CancellationToken cancellationToken = default) {
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var connection = __scope.Attributed;
     var prefix = await _prefixAsync(connection, cancellationToken);
+    // #2958: the release queues a doorbell for each live owner of what it released; rung after the call commits.
+    using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
     await connection.ExecuteAsync(
       new CommandDefinition(
         $"SELECT {prefix}deregister_instance(@instanceId)", new { instanceId }, commandTimeout: CoordinatorCommandTimeout.SECONDS, cancellationToken: cancellationToken));
+    await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
   }
 
   /// <inheritdoc />
@@ -174,6 +178,8 @@ public partial class DapperWorkCoordinator(
       await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
       var connection = __scope.Attributed;
       var prefix = await _prefixAsync(connection, cancellationToken);
+      // #2937: the call says in its own response whether it queued a doorbell; the ring runs only when it did.
+      using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
       var now = DateTimeOffset.UtcNow;
       // #2832: a delivery whose derived id another emission holds is dead-lettered by the store and counted here.
       using (DerivedIdCollisionNotices.Watch(__scope.Connection, _metrics, _logger)) {
@@ -187,7 +193,7 @@ public partial class DapperWorkCoordinator(
           commandTimeout: CoordinatorCommandTimeout.SECONDS);
       }
       // #720: ring the doorbells the store queued, after its commit.
-      await Whizbang.Data.Postgres.DoorbellRinger.RingAsync(__scope.Connection, prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
+      await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
     }, logger: _logger, cancellationToken: cancellationToken);
   }
 
@@ -213,6 +219,8 @@ public partial class DapperWorkCoordinator(
       await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
       var connection = __scope.Attributed;
       var prefix = await _prefixAsync(connection, cancellationToken);
+      // #2937: the call says in its own response whether it queued a doorbell; the ring runs only when it did.
+      using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
       var now = DateTimeOffset.UtcNow;
 
       // The store runs exactly as StoreInboxMessagesAsync runs it — same function, same
@@ -230,10 +238,59 @@ public partial class DapperWorkCoordinator(
         new { observedIds },
         commandTimeout: CoordinatorCommandTimeout.SECONDS);
       // #720: ring the doorbells the store queued, after its commit.
-      await Whizbang.Data.Postgres.DoorbellRinger.RingAsync(__scope.Connection, prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
+      await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
     }, logger: _logger, cancellationToken: cancellationToken);
 
     return Whizbang.Core.Messaging.InboxRedeliveryObservation.ParseProjection(projection);
+  }
+
+  /// <summary>
+  /// #2958: the same store, counting the stored rows that are work the receiving instance could claim now
+  /// (<see cref="Whizbang.Data.Postgres.InboxStoreWorkSql"/>), and reading the redelivery observations after it when asked,
+  /// exactly as <see cref="StoreInboxMessagesWithObservationsAsync"/> reads them.
+  /// </summary>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperInboxStoreWorkForInstanceTests.cs</tests>
+  public async Task<Whizbang.Core.Messaging.InboxStoreReport> StoreInboxMessagesForInstanceAsync(
+      InboxMessage[] messages,
+      int partitionCount,
+      Guid instanceId,
+      bool readObservations,
+      CancellationToken cancellationToken = default) {
+    if (messages.Length == 0) {
+      return new Whizbang.Core.Messaging.InboxStoreReport([], 0);
+    }
+
+    var json = _serializeNewInboxMessages(messages);
+    var observedIds = Array.ConvertAll(messages, static m => m.MessageId);
+    var work = 0;
+    string? projection = null;
+
+    await PostgresDeadlockRetry.ExecuteAsync(async () => {
+      await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
+      var connection = __scope.Attributed;
+      var prefix = await _prefixAsync(connection, cancellationToken);
+      // #2937: the call says in its own response whether it queued a doorbell; the ring runs only when it did.
+      using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
+      var now = DateTimeOffset.UtcNow;
+      // #2832: a delivery whose derived id another emission holds is dead-lettered by the store and counted here.
+      using (DerivedIdCollisionNotices.Watch(__scope.Connection, _metrics, _logger)) {
+        work = await connection.ExecuteScalarAsync<int>(
+          Whizbang.Data.Postgres.InboxStoreWorkSql.StoreCountingWork(prefix),
+          new { messages = json, now, partitionCount, instanceId },
+          commandTimeout: CoordinatorCommandTimeout.SECONDS);
+      }
+      if (readObservations) {
+        projection = await connection.ExecuteScalarAsync<string>(
+          Whizbang.Data.Postgres.InboxRedeliveryObservationSql.ObservationQuery(prefix),
+          new { observedIds },
+          commandTimeout: CoordinatorCommandTimeout.SECONDS);
+      }
+      // #720: ring the doorbells the store queued, after its commit.
+      await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
+    }, logger: _logger, cancellationToken: cancellationToken);
+
+    return new Whizbang.Core.Messaging.InboxStoreReport(
+      readObservations ? Whizbang.Core.Messaging.InboxRedeliveryObservation.ParseProjection(projection) : [], work);
   }
 
   public async Task StoreOutboxMessagesAsync(
@@ -253,6 +310,8 @@ public partial class DapperWorkCoordinator(
       await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
       var connection = __scope.Attributed;
       var prefix = await _prefixAsync(connection, cancellationToken);
+      // #2937: the call says in its own response whether it queued a doorbell; the ring runs only when it did.
+      using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
       var now = DateTimeOffset.UtcNow;
       // #2832: every derived-id collision the store refuses, raised or dead-lettered, is counted from its notice.
       using (DerivedIdCollisionNotices.Watch(__scope.Connection, _metrics, _logger)) {
@@ -266,7 +325,7 @@ public partial class DapperWorkCoordinator(
           commandTimeout: CoordinatorCommandTimeout.SECONDS);
       }
       // #720: ring the doorbells the store queued, after its commit.
-      await Whizbang.Data.Postgres.DoorbellRinger.RingAsync(__scope.Connection, prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
+      await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
     }, logger: _logger, cancellationToken: cancellationToken))))));
   }
 
@@ -505,8 +564,8 @@ public partial class DapperWorkCoordinator(
     var now = DateTimeOffset.UtcNow;
     var results = await connection.QueryAsync<StreamEventRow>(
       // 576 (#2551): the read that carries each event's version, its stream position; 902 (#2788): and each row's cursor
-      // generation.
-      $"SELECT * FROM {prefix}get_stream_events_with_cursor_generation(@p_instance_id, @p_stream_ids, @p_now)",
+      // generation; 1052 (#2933): and each row's place against the cursor in its origin's order.
+      $"SELECT * FROM {prefix}get_stream_events_with_origin_order(@p_instance_id, @p_stream_ids, @p_now)",
       new { p_instance_id = instanceId, p_stream_ids = streamIds, p_now = now },
       commandTimeout: CoordinatorCommandTimeout.SECONDS);
 
@@ -525,6 +584,7 @@ public partial class DapperWorkCoordinator(
       Failures = r.out_failures,
       Version = r.out_version,
       CursorGeneration = r.out_cursor_generation,
+      FollowsCursorAt = r.out_follows_cursor_at,
     })], cancellationToken).ConfigureAwait(false);
 
     // #2556: each fetched piece of work is recorded under its stream's claimed tenure, which its result then names.
@@ -605,12 +665,34 @@ public partial class DapperWorkCoordinator(
     => FetchInboxBatchAsync(streamIds, instanceId, maxPerStream, null, cancellationToken);
 
   /// <inheritdoc />
-  public async Task<IReadOnlyList<InboxBatchRow>> FetchInboxBatchAsync(
+  public Task<IReadOnlyList<InboxBatchRow>> FetchInboxBatchAsync(
     IReadOnlyList<Guid> streamIds,
     Guid instanceId,
     int maxPerStream,
     long? maxBytes,
-    CancellationToken cancellationToken = default) {
+    CancellationToken cancellationToken = default)
+    => _fetchInboxBatchAsync(streamIds, instanceId, maxPerStream, maxBytes, storePartitionCount: null, cancellationToken);
+
+  /// <inheritdoc />
+  /// <docs>fundamentals/work-coordinator/per-stream-drain#the-drain-stores-what-it-fetches</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperDrainStoreTests.cs</tests>
+  public Task<IReadOnlyList<InboxBatchRow>> FetchInboxBatchStoredAsync(
+    IReadOnlyList<Guid> streamIds,
+    Guid instanceId,
+    int maxPerStream,
+    long? maxBytes,
+    int partitionCount,
+    CancellationToken cancellationToken = default)
+    => _fetchInboxBatchAsync(streamIds, instanceId, maxPerStream, maxBytes, partitionCount, cancellationToken);
+
+  // #2958: with a partition count, the drain's storing fetch (1142), which stores the streams' held, unstored events first.
+  private async Task<IReadOnlyList<InboxBatchRow>> _fetchInboxBatchAsync(
+    IReadOnlyList<Guid> streamIds,
+    Guid instanceId,
+    int maxPerStream,
+    long? maxBytes,
+    int? storePartitionCount,
+    CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(streamIds);
     if (streamIds.Count == 0) {
       return [];
@@ -620,16 +702,20 @@ public partial class DapperWorkCoordinator(
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var connection = __scope.Attributed;
     var prefix = await _prefixAsync(connection, cancellationToken);
+    using var steppedAside = Whizbang.Data.Postgres.InboxDrainStoreSql.Watch(__scope.Connection, _logger);
     var rows = await connection.QueryAsync<InboxBatchRowDto>(
       // 576 (#2551): the fetch that ranks each stream in stream order and returns the rank; 740 (#2633): and the
       // derivation scheme each row's first claim recorded.
-      $"SELECT * FROM {prefix}{Whizbang.Data.Postgres.InboxDerivationSchemeSql.FETCH_FUNCTION}(@p_stream_ids, @p_instance_id, @p_max_per_stream, @p_max_bytes)",
+      storePartitionCount is null
+        ? $"SELECT * FROM {prefix}{Whizbang.Data.Postgres.InboxDerivationSchemeSql.FETCH_FUNCTION}(@p_stream_ids, @p_instance_id, @p_max_per_stream, @p_max_bytes)"
+        : $"SELECT * FROM {prefix}{Whizbang.Data.Postgres.InboxDrainStoreSql.FETCH_FUNCTION}(@p_stream_ids, @p_instance_id, @p_max_per_stream, @p_max_bytes, @p_partition_count)",
       // NULL = count bound only, the pre-byte-budget behavior.
       new {
         p_stream_ids = streamArr,
         p_instance_id = instanceId,
         p_max_per_stream = maxPerStream,
         p_max_bytes = maxBytes,
+        p_partition_count = storePartitionCount,
       },
       commandTimeout: CoordinatorCommandTimeout.SECONDS);
 
@@ -931,6 +1017,17 @@ public partial class DapperWorkCoordinator(
     var prefix = await _prefixAsync(__scope.Connection, cancellationToken);
     await Whizbang.Data.Postgres.RetentionSettingsWriter.WriteAsync(__scope.Connection, prefix + "wh_settings", settings, cancellationToken)
       .ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  /// <docs>fundamentals/work-coordinator/claim-loop#the-safety-sweep</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperHolderReleaseTests.cs:ReleaseLapsedLeases_ThroughTheCoordinator_ReleasesTheStray_AndTheOwnerHearsItAsync</tests>
+  public async Task<int> ReleaseLapsedLeasesAsync(TimeSpan grace, CancellationToken cancellationToken = default) {
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
+    var prefix = await _prefixAsync(__scope.Connection, cancellationToken);
+    return await Whizbang.Data.Postgres.LapsedLeaseSweep.RunAsync(
+      __scope.Connection, prefix + Whizbang.Data.Postgres.LapsedLeaseSweep.FUNCTION_NAME, prefix + DoorbellRinger.FUNCTION_NAME, grace,
+      _logger, cancellationToken).ConfigureAwait(false);
   }
 
   /// <inheritdoc />
@@ -1316,6 +1413,7 @@ public partial class DapperWorkCoordinator(
   }
 
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperHolderReleaseTests.cs:AcknowledgeHandover_ThroughTheCoordinator_TheNewOwnerHearsItAsync</tests>
   public async Task<IReadOnlyList<int>> AcknowledgeHandoverAsync(
     Guid instanceId, IReadOnlyList<PartitionHandover> handovers, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(handovers);
@@ -1326,10 +1424,14 @@ public partial class DapperWorkCoordinator(
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var connection = __scope.Attributed;
     var prefix = await _prefixAsync(connection, cancellationToken);
-    return [.. await connection.QueryAsync<int>(
+    // #2958: the flip queues a doorbell for the new owner of each partition it flipped; rung after the call commits.
+    using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
+    IReadOnlyList<int> flipped = [.. await connection.QueryAsync<int>(
       $"SELECT partition_number FROM {prefix}wh_acknowledge_handover(@Id, @Partitions, @Epochs)",
       new { Id = instanceId, Partitions = handovers.Select(h => h.Partition).ToArray(), Epochs = handovers.Select(h => h.Epoch).ToArray() },
       commandTimeout: CoordinatorCommandTimeout.SECONDS)];
+    await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
+    return flipped;
   }
 
   /// <inheritdoc />
@@ -1399,6 +1501,8 @@ public partial class DapperWorkCoordinator(
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var connection = __scope.Attributed;
     var prefix = await _prefixAsync(connection, cancellationToken);
+    // #2937: the call says in its own response whether it queued a doorbell; the ring runs only when it did.
+    using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
     using (CoordinatorOwnershipNotices.WatchFencedWrites(__scope.Connection, _metrics, _logger, nameof(CompletePerspectiveAsync))) {
       await connection.ExecuteAsync(
         $"SELECT {prefix}complete_perspective(@Cursors::jsonb, @Ids, @DebugMode, @Epochs)",
@@ -1407,7 +1511,7 @@ public partial class DapperWorkCoordinator(
     }
     TenureFill.Forget(_tenures, eventWorkIds);
     // #720: ring the doorbells the completion queued, after its commit.
-    await Whizbang.Data.Postgres.DoorbellRinger.RingAsync(__scope.Connection, prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
+    await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
   }
 
   /// <inheritdoc />
@@ -1467,13 +1571,15 @@ public partial class DapperWorkCoordinator(
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var connection = __scope.Attributed;
     var prefix = await _prefixAsync(connection, cancellationToken);
+    // #2937: the call says in its own response whether it queued a doorbell; the ring runs only when it did.
+    using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
     using (CoordinatorOwnershipNotices.WatchFencedWrites(__scope.Connection, _metrics, _logger, nameof(CommitHandlerResultAsync))) {
       await connection.ExecuteAsync(
         $"SELECT {prefix}commit_handler_result(@Payload::jsonb)", new { Payload = payload },
         commandTimeout: CoordinatorCommandTimeout.SECONDS);
     }
     // #720: ring the doorbells the commit queued, after the commit.
-    await Whizbang.Data.Postgres.DoorbellRinger.RingAsync(__scope.Connection, prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
+    await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
   }
 
   /// <inheritdoc />
@@ -1496,6 +1602,8 @@ public partial class DapperWorkCoordinator(
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var connection = __scope.Attributed;
     var prefix = await _prefixAsync(connection, cancellationToken);
+    // #2937: the call says in its own response whether it queued a doorbell; the ring runs only when it did.
+    using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
     IEnumerable<HandlerBatchRow> rows;
     using (CoordinatorOwnershipNotices.WatchFencedWrites(__scope.Connection, _metrics, _logger, nameof(CommitHandlerBatchAsync))) {
       rows = await connection.QueryAsync<HandlerBatchRow>(
@@ -1504,7 +1612,7 @@ public partial class DapperWorkCoordinator(
         commandTimeout: CoordinatorCommandTimeout.SECONDS);
     }
     // #720: ring the doorbells the commits queued, after the commits.
-    await Whizbang.Data.Postgres.DoorbellRinger.RingAsync(__scope.Connection, prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
+    await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
     // 570 (#2556): tier 0 is the fenced outcome: nothing committed, and the message stays for the current owner.
     return [.. rows.Select(r => new HandlerBatchResult(r.HandlerId, r.Success, r.ErrorMessage, Fenced: r.Tier == FENCED_TIER))];
   }
@@ -1524,6 +1632,8 @@ public partial class DapperWorkCoordinator(
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var connection = __scope.Attributed;
     var prefix = await _prefixAsync(connection, cancellationToken);
+    // #2937: the call says in its own response whether it queued a doorbell; the ring runs only when it did.
+    using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
     using (CoordinatorOwnershipNotices.WatchFencedWrites(__scope.Connection, _metrics, _logger, nameof(FlushCompletionsAsync))) {
       await connection.ExecuteAsync(
         $"SELECT {prefix}flush_completions(@Outbox, @Cursors::jsonb, @Persp, @Failures::jsonb, @OutboxEpochs, @PerspEpochs)",
@@ -1540,7 +1650,7 @@ public partial class DapperWorkCoordinator(
     }
     TenureFill.Forget(_tenures, outboxIds.Concat(perspIds).Concat(TenureFill.WorkOf(failures)));
     // #720: ring the doorbells the flush queued, after its commit.
-    await Whizbang.Data.Postgres.DoorbellRinger.RingAsync(__scope.Connection, prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
+    await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
   }
 
   /// <inheritdoc />
@@ -1594,6 +1704,8 @@ public partial class DapperWorkCoordinator(
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var connection = __scope.Attributed;
     var prefix = await _prefixAsync(connection, cancellationToken);
+    // #2937: the call says in its own response whether it queued a doorbell; the ring runs only when it did.
+    using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
     // 196 (#1226): the claim no longer writes this instance's registration row; it raises a notice
     // when the row is missing or stale, and the caller registers after the claim.
     var registrationStale = false;
@@ -1622,7 +1734,8 @@ public partial class DapperWorkCoordinator(
           "c.source AS Source, c.work_id AS WorkId, c.work_stream_id AS StreamId",
           prefix + "claim_work(@Id, @Svc, @Host, @Pid, @Max, @Part, @Lease, @Fresh, @Rows, @Steal, @Persp, "
           + "p_assignment_epoch => @AssignmentEpoch, p_assignment_revision => @AssignmentRevision, p_alive_lock_held => @AliveLockHeld, "
-          + "p_lifecycle_phase => @LifecyclePhase, p_acquire_inbox => @AcquireInbox, p_derivation_scheme => @DerivationScheme)",
+          + "p_lifecycle_phase => @LifecyclePhase, p_acquire_inbox => @AcquireInbox, p_derivation_scheme => @DerivationScheme, "
+          + "p_drain_stores => @DrainStores)",
           "@Id", "@Part", epochColumn: "PartitionEpoch", partitionColumn: "TenurePartition"),
         new {
           Id = request.InstanceId,
@@ -1648,6 +1761,8 @@ public partial class DapperWorkCoordinator(
           request.AcquireInbox,
           // 740 (#2633): this build's derivation scheme, stamped on an inbox row's first claim.
           DerivationScheme = Whizbang.Data.Postgres.InboxDerivationSchemeSql.CurrentScheme,
+          // 1120 (#2958, D5): whether the caller's drain stores what it fetches; the claim then runs no store pass.
+          request.DrainStores,
         },
         commandTimeout: CoordinatorCommandTimeout.SECONDS);
     } finally {
@@ -1664,10 +1779,8 @@ public partial class DapperWorkCoordinator(
         "DapperWorkCoordinator.ClaimWorkAsync: full envelope deserialization for outbox/inbox lands in Phase C polish. " +
         "Until then this coordinator claims perspective streams only; the EF Core work coordinator claims outbox and inbox work.");
     }
-    if (perspectiveStreamIds.Count > 0) {
-      // #720: a claim that leased work may have queued ownership doorbells; ring them after its commit.
-      await Whizbang.Data.Postgres.DoorbellRinger.RingAsync(__scope.Connection, prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
-    }
+    // #720: a claim that leased work may have queued ownership doorbells; ring them after its commit (#2937: only then).
+    await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
     return TenureFill.RecordClaim(_tenures, new WorkBatch {
       OutboxWork = [],
       InboxWork = [],
@@ -1827,6 +1940,10 @@ internal class StreamEventRow {
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3459:Unassigned members should be removed",
     Justification = "Hydrated by Dapper at runtime via column name mapping; not visible to static analysis.")]
   public long? out_cursor_generation { get; set; }
+  // 1052 (#2933): the cursor's commit sequence when the row is below it yet follows it in its origin's order.
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3459:Unassigned members should be removed",
+    Justification = "Hydrated by Dapper at runtime via column name mapping; not visible to static analysis.")]
+  public long? out_follows_cursor_at { get; set; }
 }
 
 /// <summary>

@@ -33,8 +33,10 @@ public partial class IntegrityManifestReceptorTests {
   /// </summary>
   private static async Task<(AuditCoordinator Coordinator, CaptureTransport Transport)> _answerTypeRichAsync(
       RequestIntegrityManifest ask, double typesPerSequence, long settledHead, int maxWindow = 1_000,
-      Func<long, long?, WindowedDigestResult?>? fold = null, Whizbang.Core.Routing.RoutingOptions? routing = null) {
+      Func<long, long?, WindowedDigestResult?>? fold = null, Whizbang.Core.Routing.RoutingOptions? routing = null,
+      IntegrityEpochGrid? grid = null) {
     var coordinator = new AuditCoordinator {
+      EpochGrid = grid,
       WindowedTypeFor = fold ?? ((since, until) => {
         var end = Math.Min(until ?? long.MaxValue, settledHead);
         return new WindowedDigestResult { Digests = _manyTypes((int)((end - since) * typesPerSequence)), ComputedThrough = end };

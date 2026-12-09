@@ -212,6 +212,7 @@ Whizbang:EventStore:RetiredTypes:BatchStreams
 Whizbang:EventStore:RetiredTypes:MaxBatchesPerCycle
 Whizbang:EventStore:RetiredTypes:Names:*
 Whizbang:Guardrails:EnableChaosHooks
+Whizbang:Guardrails:HeldWritesWarningThreshold
 Whizbang:Guardrails:OnDoubleFire
 Whizbang:Guardrails:PersistInvocations
 Whizbang:Guardrails:ReceptorInvocationTracking
@@ -511,6 +512,7 @@ Whizbang:StreamIntegrity:MaxManifestPagesPerAudit
 Whizbang:StreamIntegrity:MaxOutstandingRepairAnswers
 Whizbang:StreamIntegrity:MaxReattributionBatchesPerPass
 Whizbang:StreamIntegrity:MaxRepairAttemptsPerBucket
+Whizbang:StreamIntegrity:MaxRepairDrainAdmissionsPerComparison
 Whizbang:StreamIntegrity:MaxRepairDrainBacklog
 Whizbang:StreamIntegrity:OriginPositionFill:BatchSize
 Whizbang:StreamIntegrity:OriginPositionFill:CatchUpBacklog

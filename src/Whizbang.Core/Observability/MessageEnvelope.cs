@@ -215,6 +215,17 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   [System.Text.Json.Serialization.JsonIgnore]
   public bool IsFirstInLocalStream { get; set; }
 
+  /// <summary>
+  /// Per perspective, the commit sequence of the cursor's event this event follows in the stream's order although it was
+  /// stored below it (#2933), as the drain fetch judged it (<c>StreamEventData.FollowsCursorAt</c>); null when no
+  /// perspective's fetch did. The perspective runner applies such an event, neither dropping it as applied nor rewinding
+  /// for it, only when the value is the commit sequence its row records. NOT serialized, derived at read time.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#after-the-cursor-in-its-origins-order</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/FollowsCursorOrderTests.cs</tests>
+  [System.Text.Json.Serialization.JsonIgnore]
+  internal IReadOnlyDictionary<string, long>? FollowsCursorAt { get; set; }
+
   /// <inheritdoc />
   [System.Text.Json.Serialization.JsonIgnore]
   public Messaging.EventFlags Flags { get; init; } = Messaging.EventFlags.None;

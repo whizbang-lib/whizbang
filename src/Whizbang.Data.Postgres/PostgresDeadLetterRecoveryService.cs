@@ -255,8 +255,10 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
   /// <inheritdoc />
   /// <remarks>
   /// An outbox or perspective dead letter re-enters through its store, stored with this service's partition count
-  /// (#1722); the store claims the dead letter, and the completion settles it.
+  /// (#1722); the store claims the dead letter, and the completion settles it. #2949: an outbox dead letter whose message
+  /// id is not a UUIDv7 is settled PermanentlyFailed instead, and logged once.
   /// </remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PreTimeOrderedOccurrenceRecoveryTests.cs:TheRecoveryService_LogsOneLine_NamingTheDeadLetterAndTheIdAsync</tests>
   public async Task<bool> RecoverAsync(Guid deadLetterId, CancellationToken ct = default) {
     using var __ = await _acquireAsync(ct).ConfigureAwait(false);
     await using var call = await _callAsync($"SELECT {_fn("wh_recover_dead_letter")}(@id, @partitions)", ct).ConfigureAwait(false);
@@ -264,6 +266,8 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
     call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("partitions", NpgsqlTypes.NpgsqlDbType.Integer) { Value = _partitionCount });
     // #2832: a recovered message re-enters its store; when it still collides the store refuses it again, and says so.
     using var collisions = DerivedIdCollisionNotices.Watch((Npgsql.NpgsqlConnection)call.Connection, _collisionMetrics, _logger);
+    // #2949: a message whose id dispatch refuses is settled, not re-entered; the recovery says so once.
+    using var unrecoverable = UnrecoverableMessageIdNotices.Watch((Npgsql.NpgsqlConnection)call.Connection, _logger);
     var result = await call.Command.ExecuteScalarAsync(ct).ConfigureAwait(false);
     return result is bool b && b;
   }

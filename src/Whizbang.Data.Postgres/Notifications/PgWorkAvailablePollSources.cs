@@ -12,12 +12,21 @@ namespace Whizbang.Data.Postgres.Notifications;
 
 /// <summary>
 /// Pull source for <see cref="WorkOutboxAvailableSignal"/>, and the first of the three concrete
-/// Postgres pull sources for the work-available signal types. Each of them
-/// supplies a small <c>EXISTS</c> query against its work table scoped to this pod's
-/// <see cref="IServiceInstanceProvider.InstanceId"/>. The shared plumbing (connection resolve,
+/// Postgres pull sources for the work-available signal types. Each asks the one question
+/// <c>wh_claimable_work_exists</c> answers for its queue: is there work this pod's
+/// <see cref="IServiceInstanceProvider.InstanceId"/> could take now (#2958). The shared plumbing (connection resolve,
 /// parameter bind, error logging) lives on <see cref="PgWorkAvailablePollSourceBase{TSignal}"/>.
 /// </summary>
+/// <remarks>
+/// Work the instance could take now is an unowned row that is due, in a partition it owns (ownership by map) or on a
+/// stream no other instance holds, idle-band work only once the band is admitted by its time bound, or a lease of its
+/// own that ran out. Work it holds under a live lease is not new: every claim re-offers it, so counting it made a
+/// source true on every tick and woke the claim loop for nothing. A row not yet due, a withheld idle-band row and a row
+/// in another instance's partition were the same.
+/// </remarks>
 /// <docs>fundamentals/signal-bus/signal-bus</docs>
+/// <docs>fundamentals/work-coordinator/claim-loop#pull-sources</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PgWorkAvailablePollSourceClaimableWorkTests.cs</tests>
 public sealed class PgOutboxWorkAvailablePollSource(
   TimeProvider clock,
   IOptions<WhizbangNotificationOptions> options,
@@ -32,15 +41,7 @@ public sealed class PgOutboxWorkAvailablePollSource(
   TimeSpan.FromMilliseconds(WorkAvailablePollDefaults.INTERVAL_MILLISECONDS),
   options, configuration, instanceProvider, logger, connectionStringFallback, signalingGate, notificationDataSource) {
   /// <inheritdoc />
-  protected override string DetectSql => @"
-    SELECT EXISTS (
-      SELECT 1
-      FROM wh_outbox o
-      JOIN wh_active_streams s ON s.stream_id = o.stream_id
-      WHERE s.assigned_instance_id = @instance_id
-        AND o.processed_at IS NULL
-      LIMIT 1
-    )";
+  protected override string DetectSql => "SELECT wh_claimable_work_exists(0::smallint, @instance_id, now())";
 }
 
 /// <summary>Pull source for <see cref="WorkInboxAvailableSignal"/>.</summary>
@@ -58,15 +59,7 @@ public sealed class PgInboxWorkAvailablePollSource(
   TimeSpan.FromMilliseconds(WorkAvailablePollDefaults.INTERVAL_MILLISECONDS),
   options, configuration, instanceProvider, logger, connectionStringFallback, signalingGate, notificationDataSource) {
   /// <inheritdoc />
-  protected override string DetectSql => @"
-    SELECT EXISTS (
-      SELECT 1
-      FROM wh_inbox_state i
-      JOIN wh_active_streams s ON s.stream_id = i.stream_id
-      WHERE s.assigned_instance_id = @instance_id
-        AND i.processed_at IS NULL
-      LIMIT 1
-    )";
+  protected override string DetectSql => "SELECT wh_claimable_work_exists(1::smallint, @instance_id, now())";
 }
 
 /// <summary>Pull source for <see cref="WorkPerspectiveAvailableSignal"/>.</summary>
@@ -84,25 +77,7 @@ public sealed class PgPerspectiveWorkAvailablePollSource(
   TimeSpan.FromMilliseconds(WorkAvailablePollDefaults.INTERVAL_MILLISECONDS),
   options, configuration, instanceProvider, logger, connectionStringFallback, signalingGate, notificationDataSource) {
   /// <inheritdoc />
-  protected override string DetectSql => @"
-    SELECT EXISTS (
-      SELECT 1
-      FROM wh_perspective_events e
-      WHERE e.processed_at IS NULL
-        AND (
-          -- Orphaned/unleased work (e.g. cascade-created rows with instance_id NULL, or an expired
-          -- lease): no wh_active_streams owner yet, so it must wake SOME instance to run claim_work
-          -- (claim_orphaned assigns it via partition-modulo). Without this, orphaned perspective work
-          -- is invisible to the backstop and never claimed when the bus is wired (no adaptive poll).
-          e.instance_id IS NULL OR e.lease_expiry < NOW()
-          -- Work already leased to this instance's owned stream.
-          OR EXISTS (
-            SELECT 1 FROM wh_active_streams s
-            WHERE s.stream_id = e.stream_id AND s.assigned_instance_id = @instance_id
-          )
-        )
-      LIMIT 1
-    )";
+  protected override string DetectSql => "SELECT wh_claimable_work_exists(2::smallint, @instance_id, now())";
 }
 
 internal static class WorkAvailablePollDefaults {

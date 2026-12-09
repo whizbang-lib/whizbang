@@ -119,6 +119,8 @@ public partial class CoordinationSourceGuardTests {
   /// </summary>
   private static readonly Dictionary<string, string> _sqlLeaseAllowlist = new(StringComparer.Ordinal) {
     ["_role_lapse_reason"] = "the role's lease, and past it the one liveness rule through _role_holder_kept_live (#2140)",
+    ["_role_lapse_reason_given_eviction"] = "_role_lapse_reason's rule with the tombstone test passed in, so the status reads the "
+      + "tombstones once (#2935); the lease, and past it the one liveness rule through _role_holder_kept_live",
     ["wh_assert_role_epoch"] = "the fence: the role's lease, and past it the one liveness rule through _role_holder_kept_live (#2140)",
     ["wh_role_assignment_status"] = "reports a held role whose holder is past its lease, its backend's statement and its "
       + "progress window (through _role_holder_kept_live) and is kept only because no peer can take it (#2593); it judges "
@@ -405,6 +407,7 @@ public partial class CoordinationSourceGuardTests {
     var sql = _latestSqlFunctions();
 
     await Assert.That(sql["_role_lapse_reason"]).Contains("_role_holder_kept_live(");
+    await Assert.That(sql["_role_lapse_reason_given_eviction"]).Contains("_role_holder_kept_live(");
     await Assert.That(sql["wh_assert_role_epoch"]).Contains("_role_holder_kept_live(");
     await Assert.That(sql["_role_holder_kept_live"]).Contains("wh_instance_is_live(");
     await Assert.That(_leaseVerdict().IsMatch(sql["_role_holder_kept_live"])).IsFalse()

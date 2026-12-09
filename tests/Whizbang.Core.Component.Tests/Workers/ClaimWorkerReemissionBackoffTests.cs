@@ -495,20 +495,69 @@ public class ClaimWorkerReemissionBackoffTests {
   public async Task RepeatedWorkSet_DoorbellDuringTheRepeatClaim_IsKeptForTheNextClaim_WhichSkipsTheNapAsync() {
     var coord = new ReemittingCoordinator();
     var napsStarted = 0;
+    var napsBeforeTheThirdClaim = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
     var (worker, cts) = await _startTenMinuteLoopAsync(coord, w => {
       w.SpacingNapStarted += _ => Interlocked.Increment(ref napsStarted);
       // Mid-claim, deterministically: the ring lands while the second claim, a repeat, is still running.
       coord.DuringClaim = call => {
         if (call == 2) {
           w.SignalNewWork();
+        } else if (call == 3) {
+          // Read inside the third claim: the naps between the second claim and this one. Read after the third claim's
+          // signal instead, it raced the nap that correctly follows the third claim (a repeat that no doorbell reached,
+          // #2958), so the test failed whenever the loop got there first.
+          napsBeforeTheThirdClaim.TrySetResult(Volatile.Read(ref napsStarted));
         }
       };
     });
     using (cts) {
-      await coord.ThirdCallSignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+      var naps = await napsBeforeTheThirdClaim.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-      await Assert.That(Volatile.Read(ref napsStarted)).IsEqualTo(0)
+      await Assert.That(naps).IsEqualTo(0)
         .Because("the doorbell that rang during the repeat claim was kept, so no spacing nap held the next claim back");
+      await cts.CancelAsync();
+      await worker.StopAsync(CancellationToken.None);
+    }
+  }
+
+  /// <summary>
+  /// A doorbell kept for the next claim is spent by it (#2958): once that claim has run, a repeat that no new doorbell
+  /// reached is spaced out again. The doorbell that rang during claim 2 brings claim 3 at once; claim 3 re-offers the
+  /// same set and nothing rings during it, so the loop naps before claim 4.
+  /// </summary>
+  /// <remarks>
+  /// The kept doorbell was put back after every repeat claim, not only after the one it rang during, so one ring kept
+  /// the loop from spacing an entire streak of repeats. Woken many times a second by its own drains and flushes, a
+  /// service re-claimed nine to twenty times a second, each a full claim, and eight repeats (the #724 release) passed in
+  /// under a second.
+  /// </remarks>
+  [Test]
+  public async Task AKeptDoorbell_IsSpentByTheClaimItBrings_SoTheNextRepeatIsSpacedOutAsync() {
+    var coord = new ReemittingCoordinator();
+    var afterThirdClaim = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var (worker, cts) = await _startTenMinuteLoopAsync(coord, w => {
+      coord.DuringClaim = call => {
+        if (call == 2) {
+          w.SignalNewWork();
+        }
+      };
+      // Whichever comes first once claim 3 has run: the spacing nap, or the wait that follows a skipped nap.
+      w.SpacingNapStarted += _ => {
+        if (coord.ClaimCallTimes.Count >= 3) {
+          afterThirdClaim.TrySetResult("nap");
+        }
+      };
+      w.WakeWaitStarted += _ => {
+        if (coord.ClaimCallTimes.Count >= 3) {
+          afterThirdClaim.TrySetResult("wait without a nap");
+        }
+      };
+    });
+    using (cts) {
+      var first = await afterThirdClaim.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+      await Assert.That(first).IsEqualTo("nap")
+        .Because("claim 3 spent the doorbell that brought it; a repeat no new doorbell reached is spaced out (#635)");
       await cts.CancelAsync();
       await worker.StopAsync(CancellationToken.None);
     }

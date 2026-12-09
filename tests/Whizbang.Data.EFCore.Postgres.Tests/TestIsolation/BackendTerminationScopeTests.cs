@@ -68,6 +68,9 @@ public partial class BackendTerminationScopeTests {
     var statements = Directory.EnumerateFiles(testsDirectory, "*.cs", SearchOption.AllDirectories)
       .Where(path => !path.Contains($"{separator}obj{separator}", StringComparison.Ordinal)
         && !path.Contains($"{separator}bin{separator}", StringComparison.Ordinal)
+        // A project that emits its generated sources writes them to .whizbang/cache: build output that embeds the
+        // library's migrations, whose terminations end the backends the library recorded, not a test's statements.
+        && !path.Contains($"{separator}.whizbang{separator}cache{separator}", StringComparison.Ordinal)
         && !path.EndsWith(nameof(BackendTerminationScopeTests) + ".cs", StringComparison.Ordinal))
       .SelectMany(path => {
         var text = File.ReadAllText(path);

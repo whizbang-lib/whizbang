@@ -69,7 +69,8 @@ public partial class QueuedPerspectiveWorkCarriesItsStreamVersionGuardTests {
     var queuing = functions.Where(f => QueuesWork().IsMatch(f.Value)).Select(f => f.Key).ToList();
 
     foreach (var expected in new[] {
-        "_emit_event_store_chain", "_emit_event_store_chain_for_inbox", "store_perspective_events",
+        // #2958: the inbox chain queues through its body, _wh_emit_received_events, which the wrapper and the drain call.
+        "_emit_event_store_chain", "_wh_emit_received_events", "store_perspective_events",
         "_wh_rewind_perspectives_from", "wh_resequence_stream" }) {
       await Assert.That(queuing).Contains(expected).Because($"precondition: {expected} queues perspective work");
     }

@@ -50,6 +50,22 @@ public sealed class ProcessWideOptionsBindingTests {
   }
 
   /// <summary>
+  /// #2782: a receptor handling that holds its writes past 5 s warns by default, and an operator can move the threshold or
+  /// turn the warning off. Fails if the default flips.
+  /// </summary>
+  [Test]
+  public async Task HeldWritesWarningThreshold_Unconfigured_IsFiveSeconds_AndTheKeyMovesItAsync() {
+    await using var unconfigured = _workers([]);
+    await using var configured = _workers(new() { ["Whizbang:Guardrails:HeldWritesWarningThreshold"] = "00:00:30" });
+
+    await Assert.That(unconfigured.GetRequiredService<IOptions<WhizbangOptions>>().Value.Guardrails.HeldWritesWarningThreshold)
+      .IsEqualTo(TimeSpan.FromSeconds(5));
+    await Assert.That(new WhizbangGuardrailsOptions().HeldWritesWarningThreshold).IsEqualTo(TimeSpan.FromSeconds(5));
+    await Assert.That(configured.GetRequiredService<IOptions<WhizbangOptions>>().Value.Guardrails.HeldWritesWarningThreshold)
+      .IsEqualTo(TimeSpan.FromSeconds(30));
+  }
+
+  /// <summary>
   /// #2110 (owner decision, 2026-11-06): the history of a type that becomes [Superseding] is reconciled by default, and an
   /// operator can turn it off. Fails if the default flips.
   /// </summary>
