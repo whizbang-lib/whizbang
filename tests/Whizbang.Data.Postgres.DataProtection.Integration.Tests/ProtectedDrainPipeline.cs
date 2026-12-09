@@ -125,7 +125,8 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
   /// A service provider of its own: a key cache that holds nothing yet, the stores, the generated runners, and a snapshot
   /// taken at every event.
   /// </summary>
-  public async Task<ServiceProvider> ServicesAsync(Func<ISubjectKeyStore, ISubjectKeyStore>? wrapKeyStore = null) {
+  public async Task<ServiceProvider> ServicesAsync(
+      Func<ISubjectKeyStore, ISubjectKeyStore>? wrapKeyStore = null, Action<IServiceCollection>? configure = null) {
     var jsonOptions = JsonContextRegistry.CreateCombinedOptions();
     var table = await TableAsync();
     var snapshotSource = new NpgsqlDataSourceBuilder(_service.ConnectionString).Build();
@@ -134,6 +135,8 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
     services.AddLogging();
+    // First, so a test's own registration (a clock it drives, retention policies) wins over the turnkey ones below.
+    configure?.Invoke(services);
     services.AddScoped(sp => new ProtectedDrainDbContext(_contextOptions(sp)));
     services.AddScoped<IWorkCoordinator>(sp => new EFCoreWorkCoordinator<ProtectedDrainDbContext>(
       sp.GetRequiredService<ProtectedDrainDbContext>(), jsonOptions));
@@ -159,15 +162,28 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
     // workers by hand (ProtectedDrainWorkers), so the container's own, never started, is not registered.
     services.RemoveAll<PerspectiveWorker>();
     // The erasure cascade's work in this service's database (#2980), as both drivers register it.
-    var erasureStore = new PostgresSubjectErasureStore(async ct => {
+    Func<CancellationToken, ValueTask<NpgsqlConnection>> erasureStoreOpener = async ct => {
       var connection = new NpgsqlConnection(_service.ConnectionString);
       await connection.OpenAsync(ct);
       return connection;
-    });
+    };
+    var erasureStore = new PostgresSubjectErasureStore(erasureStoreOpener, timeProvider: services
+      .Where(d => d.ServiceType == typeof(ErasureClock)).Select(d => (ErasureClock)d.ImplementationInstance!).SingleOrDefault());
     services.AddSingleton(erasureStore);
     services.AddSingleton<ISubjectStreamLocator>(erasureStore);
     services.AddSingleton<ISubjectErasureLedger>(erasureStore);
     services.AddSingleton<ISubjectErasureRows>(erasureStore);
+    // #3009: the temporal engine's schedules and the named locks in this service's database, and the pending scheduled
+    // erasures read back from the schedules, as both drivers register them.
+    var notifications = Options.Create(new WhizbangNotificationOptions { DirectConnectionString = _service.ConnectionString });
+    var noConfiguration = new ConfigurationBuilder().Build();
+    services.AddSingleton<Whizbang.Core.Temporal.IScheduleManager>(new Whizbang.Data.Postgres.Notifications.PgScheduleManager(
+      notifications, noConfiguration, ProtectedDrainWorkers.Instance, Options.Create(new ClaimWorkerOptions()),
+      Options.Create(new Whizbang.Core.Temporal.TemporalOptions()),
+      NullLogger<Whizbang.Data.Postgres.Notifications.PgScheduleManager>.Instance));
+    services.AddSingleton<IPendingSubjectErasureCatalog>(new PostgresPendingSubjectErasureCatalog(erasureStoreOpener));
+    services.AddSingleton<Whizbang.Core.Locks.INamedLockStore>(
+      new Whizbang.Data.Postgres.OperatingMode.PgOperatingStateStore(notifications, noConfiguration));
     services.AddWhizbangSubjectKeyDatabase(options => {
       options.ConnectionString = _keys.ConnectionString;
       options.KeyEncryptionKey = _keyEncryptionKey;

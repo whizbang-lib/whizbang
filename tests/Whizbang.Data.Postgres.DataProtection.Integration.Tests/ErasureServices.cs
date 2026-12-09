@@ -86,8 +86,9 @@ internal sealed class ErasureService : IAsyncDisposable {
   /// <paramref name="withWorkers"/>, and its key store wrapped by <paramref name="wrapKeyStore"/> when given.
   /// </summary>
   public static async Task<ErasureService> StartAsync(ProtectedDrainDatabases databases, CancellationToken ct,
-      Func<ISubjectKeyStore, ISubjectKeyStore>? wrapKeyStore = null, bool withWorkers = false, bool ownsDatabases = false) {
-    var services = await databases.ServicesAsync(wrapKeyStore);
+      Func<ISubjectKeyStore, ISubjectKeyStore>? wrapKeyStore = null, bool withWorkers = false, bool ownsDatabases = false,
+      Action<IServiceCollection>? configure = null) {
+    var services = await databases.ServicesAsync(wrapKeyStore, configure);
     var connection = new NpgsqlConnection(databases.ConnectionString);
     await connection.OpenAsync(ct);
     ProtectedDrainWorkers? workers = null;
