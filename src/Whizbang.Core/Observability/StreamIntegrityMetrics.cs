@@ -193,6 +193,20 @@ public sealed class StreamIntegrityMetrics {
   public const string REFUSED_TOO_LARGE = "too_large";
 
   /// <summary>
+  /// #2970: the reason an archived event was left out of a redelivery answer: the archive object holding it is missing,
+  /// unreadable, fails its check, or does not hold it although the archive's index places it there.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#repair-reads-the-archive-through</docs>
+  public const string REFUSED_ARCHIVE_UNREADABLE = "archive_unreadable";
+
+  /// <summary>
+  /// #2970: the <c>kind</c> of a redelivery answer that stopped at the origin's archive read budget
+  /// (<c>RedeliveryPumpOptions.MaxArchiveObjectsPerAnswer</c>, <c>MaxArchiveBytesPerAnswer</c>).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#repair-reads-the-archive-through</docs>
+  public const string CAPPED_ARCHIVE_BUDGET = "archive_budget";
+
+  /// <summary>
   /// #2704: events an origin left out of a redelivery answer because they cannot be shipped: tagged by reason
   /// (<c>too_large</c>: the event alone serializes over the transport's message size limit and no body offload is
   /// configured). The rest of the answer ships; the receiver never marks the event's stream covered by it.
@@ -546,7 +560,7 @@ public sealed class StreamIntegrityMetrics {
       description: "Events selected and shipped in redelivery bundles as an origin");
     RedeliveryEventsRefused = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.redelivery_events_refused",
-      description: "Events an origin left out of a redelivery answer because they cannot be shipped; tagged by reason (too_large)");
+      description: "Events an origin left out of a redelivery answer because they cannot be shipped; tagged by reason (too_large | archive_unreadable)");
     ManifestPagesFollowed = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.manifest_pages_followed",
       description: "Windowed stream pages followed via the resume cursor");
@@ -677,7 +691,7 @@ public sealed class StreamIntegrityMetrics {
       description: "Paced backfills that ended; tagged by outcome (complete | unanswered)");
     RedeliveryAnswersCapped = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.redelivery_answers_capped",
-      description: "Redelivery answers stopped at the origin's event bound with more selected; tagged by kind (window | ordinary)");
+      description: "Redelivery answers stopped at the origin's event bound with more selected, or at its archive read budget; tagged by kind (window | ordinary | archive_budget)");
     _ = meter.CreateObservableGauge(
       "whizbang.stream_integrity.unaudited_seals",
       () => Volatile.Read(ref _unauditedSeals),
@@ -922,8 +936,8 @@ public sealed class StreamIntegrityMetrics {
   ];
 
   private static readonly string[] _backfillOutcomes = ["complete", "unanswered"];
-  private static readonly string[] _cappedKinds = ["window", "ordinary"];
-  private static readonly string[] _refusalReasons = [REFUSED_TOO_LARGE];
+  private static readonly string[] _cappedKinds = ["window", "ordinary", CAPPED_ARCHIVE_BUDGET];
+  private static readonly string[] _refusalReasons = [REFUSED_TOO_LARGE, REFUSED_ARCHIVE_UNREADABLE];
 
   private volatile BackfillGaugeSnapshot _backfill = BackfillGaugeSnapshot.Empty;
 

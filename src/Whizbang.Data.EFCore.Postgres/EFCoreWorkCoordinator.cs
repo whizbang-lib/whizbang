@@ -5558,12 +5558,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         AND (@p_to_seq::bigint IS NULL OR es.commit_sequence <= @p_to_seq)
         -- not the digest rule: an at-most-once event is never redelivered, whatever counts it
         AND COALESCE(es.flags, 0) & {AT_MOST_ONCE_FLAG} = 0
-        AND (@p_authored_by::text IS NULL OR (
-          es.origin_service_id IS NULL
-          AND COALESCE(NULLIF(lower(btrim(COALESCE(
-                (eb.metadata -> 'Hops') -> 0 -> 'si' ->> 'sn',
-                (eb.metadata -> 'Hops') -> 0 -> 'ServiceInstance' ->> 'ServiceName'))), ''), 'unknown')
-              IN ('unknown', lower(btrim(@p_authored_by::text)))))
+        AND (@p_authored_by::text IS NULL OR {Whizbang.Data.Postgres.RedeliverySql.WrittenBy("es.origin_service_id", "eb.metadata", "@p_authored_by::text")})
       """;
     var normalize = BuildSchemaQualifiedName(schema, NORMALIZE_EVENT_TYPE_FUNCTION);
     string sql;

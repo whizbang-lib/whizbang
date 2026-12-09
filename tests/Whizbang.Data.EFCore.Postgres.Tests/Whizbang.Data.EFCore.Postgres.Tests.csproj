@@ -100,6 +100,8 @@
     <!-- #2559: one helper publishes a known partition map, shared with the Dapper tests. -->
     <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/Fixtures/PublishedPartitionMap.cs" Link="Shared/Fixtures/PublishedPartitionMap.cs" />
     <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/Fixtures/LegacyMigrationLedgers/LegacyMigrationLedger.cs" Link="Shared/Fixtures/LegacyMigrationLedgers/LegacyMigrationLedger.cs" />
+    <!-- #2970: the in-memory archive object store the archive coordinator tests run on, shared with the Dapper tests. -->
+    <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/InMemoryArchiveObjectStore.cs" Link="Shared/Archival/InMemoryArchiveObjectStore.cs" />
     <None Include="../Whizbang.Data.Dapper.Postgres.Tests/Fixtures/LegacyMigrationLedgers/**/*.tsv" Link="Fixtures/LegacyMigrationLedgers/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

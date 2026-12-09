@@ -72,6 +72,24 @@ public sealed class RedeliveryPumpOptions {
   /// </summary>
   /// <docs>resilience/stream-integrity#a-repair-answer-fits-the-transport</docs>
   public int TransportHeadroomBytes { get; set; } = 16_384;
+
+  /// <summary>
+  /// #2970: the most archive objects one redelivery answer reads through for events this service wrote and has archived
+  /// (<see cref="IArchivedRedeliverySource"/>). An object holds a run of one stream's events, up to the archive's chunk
+  /// size, and is read whole however few of its events the answer needs, so this bounds what one answer costs storage and
+  /// memory. An answer that reaches it stops there, names what it left partial, and the next ask goes on. 0 turns the
+  /// read-through off: answers select from the live store only, as before. Default 32.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#repair-reads-the-archive-through</docs>
+  public int MaxArchiveObjectsPerAnswer { get; set; } = 32;
+
+  /// <summary>
+  /// #2970: the most stored (compressed) archive bytes one redelivery answer reads, measured from the sizes the archive
+  /// recorded for its objects before any is read. The answer's first object is read whatever its size, so an answer always
+  /// makes progress. Default 64 MiB.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#repair-reads-the-archive-through</docs>
+  public long MaxArchiveBytesPerAnswer { get; set; } = 64L * 1024 * 1024;
 }
 
 /// <summary>
