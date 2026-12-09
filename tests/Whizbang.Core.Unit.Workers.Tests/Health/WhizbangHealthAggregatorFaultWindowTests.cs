@@ -129,7 +129,8 @@ public class WhizbangHealthAggregatorFaultWindowTests {
     gate.SetException(new InvalidOperationException("connection reset"));
     clock.Advance(TimeSpan.FromSeconds(20));
     var thrown = await aggregator.EvaluateAsync(HealthProbe.Readiness, CancellationToken.None);
-    clock.Advance(TimeSpan.FromSeconds(8));
+    // The window opened when the first deadline elapsed, 2s in; 30s later the outage is past it.
+    clock.Advance(TimeSpan.FromSeconds(10));
     var past = await aggregator.EvaluateAsync(HealthProbe.Readiness, CancellationToken.None);
 
     await Assert.That(timedOut.Components.Single().State).IsEqualTo(ComponentState.Degraded);

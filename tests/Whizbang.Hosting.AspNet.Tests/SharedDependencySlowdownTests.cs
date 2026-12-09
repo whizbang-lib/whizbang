@@ -50,6 +50,8 @@ public class SharedDependencySlowdownTests {
     await using var fleet = await Fleet.StartAsync(clock, database, instances: 2, cancellationToken);
 
     var before = await fleet.ProbeReadinessAsync(advanceBy: null, cancellationToken);
+    // Past the roles component's kept read, so the next probe reads the roles from the database again.
+    clock.Advance(TimeSpan.FromSeconds(1));
     database.Switch(DatabaseMode.Slow);
     var slow = await fleet.ProbeReadinessAsync(advanceBy: _sourceTimeout, cancellationToken);
     clock.Advance(TimeSpan.FromSeconds(10));
@@ -186,11 +188,14 @@ public class SharedDependencySlowdownTests {
     }
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) {
+      // Registered first and counted after: counted first, a test could advance the clock in between, before the timer
+      // existed, and the deadline would then never elapse.
+      var timer = base.CreateTimer(callback, state, dueTime, period);
       if (dueTime == _sourceTimeout) {
         Interlocked.Increment(ref _armed);
         _signal.Writer.TryWrite(true);
       }
-      return base.CreateTimer(callback, state, dueTime, period);
+      return timer;
     }
   }
 
