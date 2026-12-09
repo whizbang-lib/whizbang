@@ -71,8 +71,8 @@ public sealed record ReferencedJsonPath(string Table, string ColumnExpression);
 /// none (an unsigned long). A temporal member is stored as its microsecond count
 /// (<see cref="CanonicalTemporalFormat"/>), so the value is bound as the same count and the comparison is exact to the
 /// microsecond; a key still holding a rendering makes Postgres refuse the statement rather than answer it wrongly. A
-/// nullable member's missing key, or a JSON null, reads as SQL <c>NULL</c> and compares as null — the comparison is
-/// false, as a lifted comparison with a null operand is in C# — and under <c>!</c> it is made false before the negation
+/// nullable member's missing key, or a JSON null, reads as SQL <c>NULL</c> and compares as null (the comparison is
+/// false, as a lifted comparison with a null operand is in C#), and under <c>!</c> it is made false before the negation
 /// (<c>NOT (COALESCE(a &lt; b, FALSE))</c>) so that <c>!(null &lt; 5)</c> is true in SQL exactly as in the replay. The row
 /// id cannot be ordered: Postgres orders a uuid by its bytes and .NET orders a Guid by its fields, so the two paths
 /// would disagree.
