@@ -647,7 +647,10 @@ public static class WorkerPipelineExtensions {
       sp.GetRequiredService<IEventMarkerResolver>(),
       // #2329: a retired type is turned away at receive, so it is never stored again and integrity never compares it.
       retired: sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Messaging.RetiredEventTypesOptions>>(),
-      catalog: sp.GetRequiredService<IMessageTypeCatalog>()));
+      catalog: sp.GetRequiredService<IMessageTypeCatalog>(),
+      // #2854: this host's tag hooks, so a type it uses only through a tag hook (a tag declared in a shared contracts
+      // assembly) is kept at the receive boundary, as the excluded-event-types check already counts it consumed.
+      coreOptions: sp.GetService<Whizbang.Core.Configuration.WhizbangCoreOptions>()));
 
     // Poison detector (topology arc phase 8.5). Turnkey by construction: the valve it replaces —
     // the broker's MaxDeliveryCount, and every transport branch reading the same counter — cannot

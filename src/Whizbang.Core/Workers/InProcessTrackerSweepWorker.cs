@@ -73,10 +73,22 @@ public sealed partial class InProcessTrackerSweepWorker(
   /// <inheritdoc />
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
     using var timer = new PeriodicTimer(SweepInterval, _timeProvider);
+    await SweepUntilStoppedAsync(timer, stoppingToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// The sweep loop on <paramref name="timer"/>: one pass per tick until the host stops or the timer is disposed.
+  /// </summary>
+  /// <remarks>
+  /// A disposed timer answers every wait with false at once, so the loop ends on that answer; a loop that ignored it
+  /// would sweep again and again without a tick and never let the host's stop return (#2883).
+  /// </remarks>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InProcessTrackerSweepWorkerTests.cs:SweepLoop_WhenItsTimerIsDisposed_EndsWithoutSweepingAsync</tests>
+  /// <param name="timer">The timer the loop ticks on.</param>
+  /// <param name="stoppingToken">Ends the loop when the host stops.</param>
+  internal async Task SweepUntilStoppedAsync(PeriodicTimer timer, CancellationToken stoppingToken) {
     try {
-      // Ends only when the host stops: the timer is never disposed while the loop runs, so a tick is never false.
-      while (true) {
-        _ = await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false);
+      while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false)) {
         Swept(SweepOnce());
       }
     } catch (OperationCanceledException) {

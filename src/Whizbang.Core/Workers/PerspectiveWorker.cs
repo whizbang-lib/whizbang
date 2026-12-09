@@ -4286,6 +4286,11 @@ public partial class PerspectiveWorker(
             + "for the next lease, read again once the rebuild releases the stream or its hold lapses")]
   static partial void LogPairHeldByRebuild(ILogger logger, string perspectiveName, Guid streamId);
 
+  [LoggerMessage(EventId = 98, Level = LogLevel.Information,
+    Message = "Perspective {PerspectiveName} on stream {StreamId}: the write was fenced, since the partition's ownership moved on "
+            + "after its work was claimed; nothing was written and the current owner applies the work")]
+  static partial void LogDrainPairFenced(ILogger logger, string perspectiveName, Guid streamId);
+
   [LoggerMessage(EventId = 97, Level = LogLevel.Debug,
     Message = "Perspective {PerspectiveName} on stream {StreamId} wrote nothing: its cursor moved on since it was read (a rewind "
             + "or a rebuild was asked for meanwhile). Its events are left for the next lease, which reads the cursor again")]

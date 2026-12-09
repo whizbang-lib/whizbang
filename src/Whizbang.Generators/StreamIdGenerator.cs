@@ -23,6 +23,7 @@ public class StreamIdGenerator : IIncrementalGenerator {
   private const string SNIPPET_FILE = "StreamIdSnippets.cs";
   private const string PLACEHOLDER_EVENT_TYPE = "__EVENT_TYPE__";
   private const string PLACEHOLDER_INDEX = "__INDEX__";
+  private const string STREAM_ID_LOCAL = "streamId";
   private const string PLACEHOLDER_PROPERTY_NAME = "__PROPERTY_NAME__";
   private const string PLACEHOLDER_COMMAND_TYPE = "__COMMAND_TYPE__";
   private const string TYPE_STRING = "string";
@@ -400,6 +401,8 @@ public class StreamIdGenerator : IIncrementalGenerator {
     _reportStreamIdDiagnostics(context, events, eventsWithoutStreamId);
     _reportGenerateStreamIdOnInitOnly(context, events, commands);
 
+    _reportCommandStreamIdDiscovered(context, commands);
+
     // Load and prepare template
     var template = TemplateUtilities.GetEmbeddedTemplate(
         typeof(StreamIdGenerator).Assembly,
@@ -408,26 +411,12 @@ public class StreamIdGenerator : IIncrementalGenerator {
     template = TemplateUtilities.ReplaceHeaderRegion(typeof(StreamIdGenerator).Assembly, template);
     template = TemplateUtilities.ReplaceRegion(template, "NAMESPACE", $"namespace {namespaceName};");
 
-    // Generate GetGenerationPolicy dispatch cases (events AND commands)
-    template = _generateGenerationPolicyRegion(template, events, commands);
-
-    // Generate event dispatch and extractors
-    template = _generateEventRegions(template, events);
-
-    // Generate command dispatch and extractors
-    template = _generateCommandRegions(template, context, commands);
-
-    // Generate the object-typed (OTHER) regions for composites — IMessage-not-IEvent types carrying [StreamId].
-    template = _generateOtherRegions(template, composites);
-
-    // Generate SetStreamId dispatch cases
-    template = _generateSetStreamIdRegion(template, events, commands);
-
-    // Generate GetStreamIdType dispatch cases (#2072)
-    template = _generateStreamIdTypeRegion(template, events, commands, composites);
-
-    // Generate the per-type table and its writers (#1905, #1908)
-    template = _generateTypeTableRegions(template, events, commands, composites);
+    // The per-type members go into nested classes of bounded size, cut from the most-derived-first lists, and every
+    // dispatch asks the classes in that order (#2859).
+    var classes = _extractorClasses(events, commands, composites);
+    template = _generateDispatchRegions(template, classes);
+    template = TemplateUtilities.ReplaceRegion(template, "EXTRACTOR_CLASSES",
+        string.Join("\n\n", classes.Select(_renderExtractorClass)));
 
     // Generate [ModuleInitializer] registration code
     template = _generateModuleInitializerRegion(template, events, commands, composites);
@@ -515,185 +504,76 @@ public class StreamIdGenerator : IIncrementalGenerator {
   }
 
   /// <summary>
-  /// Generates the GENERATION_POLICY_DISPATCH region for events and commands with [GenerateStreamId], and a
-  /// "do not generate" case for each type that declines a base type's policy (see
-  /// <see cref="_declinesInheritedGenerate"/>). The inputs are most-derived first, so each case precedes its base's.
+  /// The most message types one nested extractor class holds. Each costs the class up to three methods (its extractor,
+  /// its Guid extractor and its writer) and the class's closure class up to two (its table entry's reader and writer), so
+  /// a class stays near 1,500 methods and its closure class near 1,000, far below the 65,535 a .NET type can hold (#2859).
+  /// A class also checks at most this many types in each dispatch method, which keeps each method's frame small.
   /// </summary>
-  /// <tests>tests/Whizbang.Generators.Tests/StreamIdDerivedFirstGeneratorTests.cs:ADerivedTypeWithItsOwnStreamIdAndNoGenerateStreamId_DoesNotInheritTheBasesGenerateStreamIdAsync</tests>
-  private static string _generateGenerationPolicyRegion(
-      string template,
-      ImmutableArray<StreamIdInfo> eventsWithStreamId,
-      ImmutableArray<CommandStreamIdInfo> commandsWithStreamId) {
+  private const int MESSAGE_TYPES_PER_EXTRACTOR_CLASS = 512;
 
-    var eventsWithPolicy = eventsWithStreamId.Where(e => e.HasGenerate || e.DeclinesInheritedGenerate).ToImmutableArray();
-    var commandsWithPolicy = commandsWithStreamId.Where(c => c.HasGenerate || c.DeclinesInheritedGenerate).ToImmutableArray();
+  /// <summary>The kind of message a nested extractor class holds, which decides its snippets and its dispatch.</summary>
+  private enum ExtractorKind {
+    /// <summary>Events: resolved and written through <c>IEvent</c>.</summary>
+    Event,
 
-    if (eventsWithPolicy.IsEmpty && commandsWithPolicy.IsEmpty) {
-      return TemplateUtilities.ReplaceRegion(template, "GENERATION_POLICY_DISPATCH", "");
-    }
+    /// <summary>Commands: resolved and written through <c>ICommand</c>.</summary>
+    Command,
 
-    var generationPolicySnippet = TemplateUtilities.ExtractSnippet(
-        typeof(StreamIdGenerator).Assembly,
-        SNIPPET_FILE,
-        "GENERATION_POLICY_CASE"
-    );
-
-    var generationPolicyCode = new StringBuilder();
-    generationPolicyCode.AppendLine("// Type-based dispatch for generation policy");
-
-    foreach (var info in eventsWithPolicy) {
-      var caseCode = generationPolicySnippet
-          .Replace(PLACEHOLDER_EVENT_TYPE, info.EventType)
-          .Replace("__SHOULD_GENERATE__", _csharpBool(info.HasGenerate))
-          .Replace("__ONLY_IF_EMPTY__", _csharpBool(info.OnlyIfEmpty));
-      generationPolicyCode.AppendLine(caseCode);
-    }
-
-    foreach (var info in commandsWithPolicy) {
-      var caseCode = generationPolicySnippet
-          .Replace(PLACEHOLDER_EVENT_TYPE, info.CommandType)
-          .Replace("__SHOULD_GENERATE__", _csharpBool(info.HasGenerate))
-          .Replace("__ONLY_IF_EMPTY__", _csharpBool(info.OnlyIfEmpty));
-      generationPolicyCode.AppendLine(caseCode);
-    }
-
-    return TemplateUtilities.ReplaceRegion(template, "GENERATION_POLICY_DISPATCH", generationPolicyCode.ToString().TrimEnd());
-  }
-
-  /// <summary>The C# literal for <paramref name="value"/>.</summary>
-  private static string _csharpBool(bool value) => value ? "true" : "false";
-
-  /// <summary>
-  /// Generates event dispatch, extractor, and try-extract regions.
-  /// </summary>
-  private static string _generateEventRegions(
-      string template,
-      ImmutableArray<StreamIdInfo> eventsWithStreamId) {
-
-    if (eventsWithStreamId.IsEmpty) {
-      template = TemplateUtilities.ReplaceRegion(template, "RESOLVE_EVENT_DISPATCH", "");
-      template = TemplateUtilities.ReplaceRegion(template, "TRY_RESOLVE_EVENT_DISPATCH", "");
-      template = TemplateUtilities.ReplaceRegion(template, "EVENT_EXTRACTORS", "");
-      template = TemplateUtilities.ReplaceRegion(template, "TRY_EXTRACT_METHODS", "");
-      return template;
-    }
-
-    template = _generateEventDispatchCases(template, eventsWithStreamId);
-    template = _generateEventTryDispatchCases(template, eventsWithStreamId);
-    template = _generateEventExtractors(template, eventsWithStreamId);
-    template = _generateEventTryExtractors(template, eventsWithStreamId);
-    return template;
+    /// <summary>Composites: resolved as Guids through the object-typed dispatch only, and never written.</summary>
+    Composite,
   }
 
   /// <summary>
-  /// Generates RESOLVE_EVENT_DISPATCH region with type-based dispatch cases.
+  /// One nested extractor class: its name, its kind, the message types it holds in dispatch order, and the types among
+  /// them it gives a table entry (all of them, except a command that is also an event, whose entry is the event's).
   /// </summary>
-  private static string _generateEventDispatchCases(string template, ImmutableArray<StreamIdInfo> eventsWithStreamId) {
-    var dispatchSnippet = TemplateUtilities.ExtractSnippet(
-        typeof(StreamIdGenerator).Assembly, SNIPPET_FILE, "DISPATCH_CASE");
-
-    var dispatchCode = new StringBuilder();
-    dispatchCode.AppendLine("// Type-based dispatch to correct extractor");
-    for (int i = 0; i < eventsWithStreamId.Length; i++) {
-      var caseCode = dispatchSnippet
-          .Replace(PLACEHOLDER_EVENT_TYPE, eventsWithStreamId[i].EventType)
-          .Replace(PLACEHOLDER_INDEX, i.ToString(CultureInfo.InvariantCulture));
-      dispatchCode.AppendLine(caseCode);
-    }
-    return TemplateUtilities.ReplaceRegion(template, "RESOLVE_EVENT_DISPATCH", dispatchCode.ToString().TrimEnd());
-  }
+  private sealed record ExtractorClass(string Name, ExtractorKind Kind, ImmutableArray<StreamIdInfo> Types, ImmutableArray<StreamIdInfo> TableTypes);
 
   /// <summary>
-  /// Generates TRY_RESOLVE_EVENT_DISPATCH region with Guid? dispatch cases.
+  /// The nested extractor classes: each list, already most derived first, cut in order into slices of at most
+  /// <see cref="MESSAGE_TYPES_PER_EXTRACTOR_CLASS"/> types. Because the slices keep the list's order and the dispatch asks
+  /// them in turn, a derived type's check still precedes its base's when the two land in different classes (#1893).
   /// </summary>
-  private static string _generateEventTryDispatchCases(string template, ImmutableArray<StreamIdInfo> eventsWithStreamId) {
-    var tryDispatchSnippet = TemplateUtilities.ExtractSnippet(
-        typeof(StreamIdGenerator).Assembly, SNIPPET_FILE, "TRY_DISPATCH_CASE");
-
-    var tryDispatchCode = new StringBuilder();
-    tryDispatchCode.AppendLine("// Type-based dispatch returning Guid?");
-    for (int i = 0; i < eventsWithStreamId.Length; i++) {
-      var caseCode = tryDispatchSnippet
-          .Replace(PLACEHOLDER_EVENT_TYPE, eventsWithStreamId[i].EventType)
-          .Replace(PLACEHOLDER_INDEX, i.ToString(CultureInfo.InvariantCulture));
-      tryDispatchCode.AppendLine(caseCode);
-    }
-    return TemplateUtilities.ReplaceRegion(template, "TRY_RESOLVE_EVENT_DISPATCH", tryDispatchCode.ToString().TrimEnd());
+  /// <tests>tests/Whizbang.Generators.Component.Tests/StreamIdExtractorsMethodLimitTests.cs</tests>
+  private static List<ExtractorClass> _extractorClasses(
+      ImmutableArray<StreamIdInfo> events,
+      ImmutableArray<CommandStreamIdInfo> commands,
+      ImmutableArray<StreamIdInfo> composites) {
+    var eventTypes = new HashSet<string>(events.Select(static e => e.EventType), StringComparer.Ordinal);
+    var classes = new List<ExtractorClass>();
+    _addSlices(classes, "EventExtractors", ExtractorKind.Event, events, static _ => true);
+    _addSlices(classes, "CommandExtractors", ExtractorKind.Command, [.. commands.Select(_asStreamIdInfo)],
+        c => !eventTypes.Contains(c.EventType));
+    _addSlices(classes, "CompositeExtractors", ExtractorKind.Composite, composites, static _ => true);
+    return classes;
   }
 
-  /// <summary>
-  /// Generates EVENT_EXTRACTORS region with per-event extractor methods.
-  /// </summary>
-  private static string _generateEventExtractors(string template, ImmutableArray<StreamIdInfo> eventsWithStreamId) {
-    var extractorsCode = new StringBuilder();
-    for (int i = 0; i < eventsWithStreamId.Length; i++) {
-      var info = eventsWithStreamId[i];
-      var simpleName = info.EventType.Split('.')[^1].Replace(PLACEHOLDER_GLOBAL, "");
-
-      var isNullable = info.PropertyType.EndsWith("?", StringComparison.Ordinal) ||
-                      info.PropertyType.Contains(TYPE_STRING) ||
-                      info.PropertyType.Contains("String");
-
-      var extractorSnippet = TemplateUtilities.ExtractSnippet(
-          typeof(StreamIdGenerator).Assembly, SNIPPET_FILE,
-          isNullable ? "EXTRACTOR_NULLABLE" : "EXTRACTOR_NON_NULLABLE");
-
-      var extractorCode = extractorSnippet
-          .Replace(PLACEHOLDER_EVENT_TYPE, info.EventType)
-          .Replace("__EVENT_NAME__", simpleName)
-          .Replace(PLACEHOLDER_PROPERTY_NAME, info.PropertyName);
-
-      if (i > 0) {
-        extractorsCode.AppendLine();
-      }
-      extractorsCode.Append(extractorCode);
+  private static void _addSlices(
+      List<ExtractorClass> classes, string prefix, ExtractorKind kind, ImmutableArray<StreamIdInfo> types,
+      Func<StreamIdInfo, bool> hasTableEntry) {
+    for (var start = 0; start < types.Length; start += MESSAGE_TYPES_PER_EXTRACTOR_CLASS) {
+      var slice = types.Skip(start).Take(MESSAGE_TYPES_PER_EXTRACTOR_CLASS).ToImmutableArray();
+      var name = prefix + (start / MESSAGE_TYPES_PER_EXTRACTOR_CLASS).ToString(CultureInfo.InvariantCulture);
+      classes.Add(new ExtractorClass(name, kind, slice, [.. slice.Where(hasTableEntry)]));
     }
-    return TemplateUtilities.ReplaceRegion(template, "EVENT_EXTRACTORS", extractorsCode.ToString().TrimEnd());
   }
 
-  /// <summary>
-  /// Generates TRY_EXTRACT_METHODS region with per-event TryExtractAsGuid methods.
-  /// </summary>
-  private static string _generateEventTryExtractors(string template, ImmutableArray<StreamIdInfo> eventsWithStreamId) {
-    var tryExtractorsCode = new StringBuilder();
-    for (int i = 0; i < eventsWithStreamId.Length; i++) {
-      var info = eventsWithStreamId[i];
-      var simpleName = info.EventType.Split('.')[^1].Replace(PLACEHOLDER_GLOBAL, "");
-
-      var tryExtractorSnippetName = _getTryExtractorSnippetName(info.PropertyType, info.IsPropertyValueType);
-      var tryExtractorSnippet = TemplateUtilities.ExtractSnippet(
-          typeof(StreamIdGenerator).Assembly, SNIPPET_FILE, tryExtractorSnippetName);
-
-      var tryExtractorCode = tryExtractorSnippet
-          .Replace(PLACEHOLDER_EVENT_TYPE, info.EventType)
-          .Replace("__EVENT_NAME__", simpleName)
-          .Replace(PLACEHOLDER_PROPERTY_NAME, info.PropertyName);
-
-      if (i > 0) {
-        tryExtractorsCode.AppendLine();
-      }
-      tryExtractorsCode.Append(tryExtractorCode);
-    }
-    return TemplateUtilities.ReplaceRegion(template, "TRY_EXTRACT_METHODS", tryExtractorsCode.ToString().TrimEnd());
-  }
+  /// <summary>A command's stream id in the shape an event's takes, so one renderer serves both.</summary>
+  private static StreamIdInfo _asStreamIdInfo(CommandStreamIdInfo command) =>
+    new(command.CommandType, command.PropertyName, command.PropertyType, command.IsPropertyValueType, command.HasGenerate,
+        command.OnlyIfEmpty, command.IsPropertyInitOnly, command.PropertyLocation, command.InheritanceDepth,
+        command.DeclinesInheritedGenerate) {
+      StrongIdType = command.StrongIdType,
+      StrongIdSettable = command.StrongIdSettable,
+      InheritFromClauses = command.InheritFromClauses,
+      EffectivePolicy = command.EffectivePolicy,
+    };
 
   /// <summary>
-  /// Generates command dispatch, extractor, and try-extract regions.
+  /// Reports the command stream ids discovered, one diagnostic each.
   /// </summary>
-  private static string _generateCommandRegions(
-      string template,
-      SourceProductionContext context,
-      ImmutableArray<CommandStreamIdInfo> commandsWithStreamId) {
-
-    if (commandsWithStreamId.IsEmpty) {
-      template = TemplateUtilities.ReplaceRegion(template, "RESOLVE_COMMAND_DISPATCH", "");
-      template = TemplateUtilities.ReplaceRegion(template, "TRY_RESOLVE_COMMAND_DISPATCH", "");
-      template = TemplateUtilities.ReplaceRegion(template, "COMMAND_EXTRACTORS", "");
-      return template;
-    }
-
-    // Report diagnostics for commands with stream IDs
-    foreach (var info in commandsWithStreamId) {
+  private static void _reportCommandStreamIdDiscovered(SourceProductionContext context, ImmutableArray<CommandStreamIdInfo> commands) {
+    foreach (var info in commands) {
       var simpleName = info.CommandType.Split('.')[^1].Replace(PLACEHOLDER_GLOBAL, "");
       context.ReportDiagnostic(Diagnostic.Create(
           DiagnosticDescriptors.CommandStreamIdDiscovered,
@@ -702,204 +582,165 @@ public class StreamIdGenerator : IIncrementalGenerator {
           info.PropertyName
       ));
     }
-
-    template = _generateCommandDispatchCases(template, commandsWithStreamId);
-    template = _generateCommandTryDispatchCases(template, commandsWithStreamId);
-    template = _generateCommandExtractorsAndTryExtractors(template, commandsWithStreamId);
-    return template;
   }
 
   /// <summary>
-  /// Generates RESOLVE_COMMAND_DISPATCH region.
+  /// Fills each public dispatch method of <c>StreamIdExtractors</c> with one call per nested class that can answer it,
+  /// in class order: events, then commands, then composites, each most derived first. A class answers with whether it
+  /// knows the type, so a type it knows whose answer is null or false (an unparseable stream id, a refused value, a
+  /// declined policy) stops the dispatch rather than falling through to a base type's class.
   /// </summary>
-  private static string _generateCommandDispatchCases(string template, ImmutableArray<CommandStreamIdInfo> commandsWithStreamId) {
-    var commandDispatchSnippet = TemplateUtilities.ExtractSnippet(
-        typeof(StreamIdGenerator).Assembly, SNIPPET_FILE, "COMMAND_DISPATCH_CASE");
-
-    var commandDispatchCode = new StringBuilder();
-    commandDispatchCode.AppendLine("// Type-based dispatch to correct command extractor");
-    for (int i = 0; i < commandsWithStreamId.Length; i++) {
-      var caseCode = commandDispatchSnippet
-          .Replace(PLACEHOLDER_COMMAND_TYPE, commandsWithStreamId[i].CommandType)
-          .Replace(PLACEHOLDER_INDEX, i.ToString(CultureInfo.InvariantCulture));
-      commandDispatchCode.AppendLine(caseCode);
-    }
-    return TemplateUtilities.ReplaceRegion(template, "RESOLVE_COMMAND_DISPATCH", commandDispatchCode.ToString().TrimEnd());
-  }
-
-  /// <summary>
-  /// Generates TRY_RESOLVE_COMMAND_DISPATCH region.
-  /// </summary>
-  private static string _generateCommandTryDispatchCases(string template, ImmutableArray<CommandStreamIdInfo> commandsWithStreamId) {
-    var commandTryDispatchSnippet = TemplateUtilities.ExtractSnippet(
-        typeof(StreamIdGenerator).Assembly, SNIPPET_FILE, "COMMAND_TRY_DISPATCH_CASE");
-
-    var commandTryDispatchCode = new StringBuilder();
-    commandTryDispatchCode.AppendLine("// Type-based dispatch returning Guid? for commands");
-    for (int i = 0; i < commandsWithStreamId.Length; i++) {
-      var caseCode = commandTryDispatchSnippet
-          .Replace(PLACEHOLDER_COMMAND_TYPE, commandsWithStreamId[i].CommandType)
-          .Replace(PLACEHOLDER_INDEX, i.ToString(CultureInfo.InvariantCulture));
-      commandTryDispatchCode.AppendLine(caseCode);
-    }
-    return TemplateUtilities.ReplaceRegion(template, "TRY_RESOLVE_COMMAND_DISPATCH", commandTryDispatchCode.ToString().TrimEnd());
-  }
-
-  /// <summary>
-  /// Generates COMMAND_EXTRACTORS region (both extract and try-extract methods).
-  /// </summary>
-  private static string _generateCommandExtractorsAndTryExtractors(string template, ImmutableArray<CommandStreamIdInfo> commandsWithStreamId) {
-    var commandExtractorsCode = new StringBuilder();
-
-    // Generate command extractor methods
-    for (int i = 0; i < commandsWithStreamId.Length; i++) {
-      var info = commandsWithStreamId[i];
-      var simpleName = info.CommandType.Split('.')[^1].Replace(PLACEHOLDER_GLOBAL, "");
-
-      var isNullable = info.PropertyType.EndsWith("?", StringComparison.Ordinal) ||
-                      info.PropertyType.Contains(TYPE_STRING) ||
-                      info.PropertyType.Contains("String");
-
-      var extractorSnippet = TemplateUtilities.ExtractSnippet(
-          typeof(StreamIdGenerator).Assembly, SNIPPET_FILE,
-          isNullable ? "COMMAND_EXTRACTOR_NULLABLE" : "COMMAND_EXTRACTOR_NON_NULLABLE");
-
-      var extractorCode = extractorSnippet
-          .Replace(PLACEHOLDER_COMMAND_TYPE, info.CommandType)
-          .Replace("__COMMAND_NAME__", simpleName)
-          .Replace(PLACEHOLDER_PROPERTY_NAME, info.PropertyName);
-
-      if (i > 0) {
-        commandExtractorsCode.AppendLine();
+  /// <tests>tests/Whizbang.Generators.Component.Tests/StreamIdExtractorsMethodLimitTests.cs:Generator_LargeMessageSet_EveryMessageAnswersThroughEveryEntryPointAsync</tests>
+  private static string _generateDispatchRegions(string template, List<ExtractorClass> classes) {
+    var resolveEvent = new StringBuilder();
+    var resolveCommand = new StringBuilder();
+    var tryEvent = new StringBuilder();
+    var tryCommand = new StringBuilder();
+    var tryOther = new StringBuilder();
+    var policy = new StringBuilder();
+    var set = new StringBuilder();
+    var type = new StringBuilder();
+    var entries = new StringBuilder();
+    for (var i = 0; i < classes.Count; i++) {
+      var c = classes[i];
+      var n = i.ToString(CultureInfo.InvariantCulture);
+      type.AppendLine($"if ({c.Name}.GetStreamIdType(messageType) is {{ }} type{n}) {{\n      return type{n};\n    }}");
+      entries.AppendLine($"..{c.Name}.TypeEntries(),");
+      switch (c.Kind) {
+        case ExtractorKind.Event:
+          resolveEvent.AppendLine(_matchedCall($"{c.Name}.Resolve(@event)", STREAM_ID_LOCAL + n));
+          tryEvent.AppendLine(_matchedCall($"{c.Name}.TryResolveAsGuid(@event)", STREAM_ID_LOCAL + n));
+          break;
+        case ExtractorKind.Command:
+          resolveCommand.AppendLine(_matchedCall($"{c.Name}.Resolve(command)", STREAM_ID_LOCAL + n));
+          tryCommand.AppendLine(_matchedCall($"{c.Name}.TryResolveAsGuid(command)", STREAM_ID_LOCAL + n));
+          break;
+        default:
+          tryOther.AppendLine(_matchedCall($"{c.Name}.TryResolveAsGuid(message)", STREAM_ID_LOCAL + n));
+          continue;
       }
-      commandExtractorsCode.Append(extractorCode);
+      policy.AppendLine(_matchedCall($"{c.Name}.GetGenerationPolicy(message)", "policy" + n));
+      set.AppendLine($"if ({c.Name}.SetStreamId(message, streamId, sourceStreamIdType) is {{ }} set{n}) {{\n      return set{n};\n    }}");
     }
 
-    // Generate TryExtractAsGuid methods for commands
-    for (int i = 0; i < commandsWithStreamId.Length; i++) {
-      var info = commandsWithStreamId[i];
-      var simpleName = info.CommandType.Split('.')[^1].Replace(PLACEHOLDER_GLOBAL, "");
+    template = TemplateUtilities.ReplaceRegion(template, "RESOLVE_EVENT_DISPATCH", resolveEvent.ToString().TrimEnd());
+    template = TemplateUtilities.ReplaceRegion(template, "RESOLVE_COMMAND_DISPATCH", resolveCommand.ToString().TrimEnd());
+    template = TemplateUtilities.ReplaceRegion(template, "TRY_RESOLVE_EVENT_DISPATCH", tryEvent.ToString().TrimEnd());
+    template = TemplateUtilities.ReplaceRegion(template, "TRY_RESOLVE_COMMAND_DISPATCH", tryCommand.ToString().TrimEnd());
+    template = TemplateUtilities.ReplaceRegion(template, "TRY_RESOLVE_OTHER_DISPATCH", tryOther.ToString().TrimEnd());
+    template = TemplateUtilities.ReplaceRegion(template, "GENERATION_POLICY_DISPATCH", policy.ToString().TrimEnd());
+    template = TemplateUtilities.ReplaceRegion(template, "SET_STREAM_ID_DISPATCH", set.ToString().TrimEnd());
+    template = TemplateUtilities.ReplaceRegion(template, "GET_STREAM_ID_TYPE_DISPATCH", type.ToString().TrimEnd());
+    return TemplateUtilities.ReplaceRegion(template, "TYPE_ENTRIES", entries.ToString().TrimEnd());
+  }
 
-      var tryExtractorSnippetName = _getCommandTryExtractorSnippetName(info.PropertyType, info.IsPropertyValueType);
-      var tryExtractorSnippet = TemplateUtilities.ExtractSnippet(
-          typeof(StreamIdGenerator).Assembly, SNIPPET_FILE, tryExtractorSnippetName);
+  /// <summary>A call to a class's dispatch method that returns its answer when the class knows the type.</summary>
+  private static string _matchedCall(string call, string local) =>
+    $"if ({call} is (true, var {local})) {{\n      return {local};\n    }}";
 
-      var tryExtractorCode = tryExtractorSnippet
-          .Replace(PLACEHOLDER_COMMAND_TYPE, info.CommandType)
-          .Replace("__COMMAND_NAME__", simpleName)
-          .Replace(PLACEHOLDER_PROPERTY_NAME, info.PropertyName);
-
-      commandExtractorsCode.AppendLine();
-      commandExtractorsCode.Append(tryExtractorCode);
+  /// <summary>
+  /// One nested extractor class: its dispatch methods over its own types, its slice of the per-type table with the table
+  /// entries' writers, and each type's extractors.
+  /// </summary>
+  /// <tests>tests/Whizbang.Generators.Tests/StreamIdTypeTableGeneratorTests.cs</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/StreamIdDerivedFirstGeneratorTests.cs</tests>
+  private static string _renderExtractorClass(ExtractorClass extractorClass) {
+    var kind = extractorClass.Kind;
+    var types = extractorClass.Types;
+    var prefix = kind == ExtractorKind.Command ? "COMMAND_" : "";
+    var tryCases = kind == ExtractorKind.Composite
+        ? _cases(types, "OTHER_TRY_DISPATCH_CASE", PLACEHOLDER_EVENT_TYPE)
+        : _cases(types, prefix + "TRY_DISPATCH_CASE", _typePlaceholder(kind));
+    var members = new StringBuilder();
+    var (entries, setters) = _tableSlice(extractorClass);
+    members.Append(setters);
+    foreach (var info in types) {
+      if (kind != ExtractorKind.Composite) {
+        members.AppendLine(_extractor(info, kind));
+      }
+      members.AppendLine(_tryExtractor(info, kind));
     }
 
-    return TemplateUtilities.ReplaceRegion(template, "COMMAND_EXTRACTORS", commandExtractorsCode.ToString().TrimEnd());
+    var snippet = kind == ExtractorKind.Composite ? "COMPOSITE_EXTRACTOR_CLASS" : "MESSAGE_EXTRACTOR_CLASS";
+    return TemplateUtilities.ExtractSnippet(typeof(StreamIdGenerator).Assembly, SNIPPET_FILE, snippet)
+        .Replace("__CLASS_NAME__", extractorClass.Name)
+        .Replace("__MESSAGE_INTERFACE__", kind == ExtractorKind.Command ? "ICommand" : "IEvent")
+        .Replace("__PARAMETER__", kind == ExtractorKind.Command ? "command" : "@event")
+        .Replace("__RESOLVE_CASES__", kind == ExtractorKind.Composite ? "" : _cases(types, prefix + "DISPATCH_CASE", _typePlaceholder(kind)))
+        .Replace("__TRY_RESOLVE_CASES__", tryCases)
+        .Replace("__POLICY_CASES__", kind == ExtractorKind.Composite ? "" : _policyCases(types))
+        .Replace("__SET_CASES__", kind == ExtractorKind.Composite ? "" : _setCases(types, kind))
+        .Replace("__STREAM_ID_TYPE_CASES__", _streamIdTypeCases(types))
+        .Replace("__TYPE_ENTRIES__", entries)
+        .Replace("__MEMBERS__", members.ToString().TrimEnd());
+  }
+
+  /// <summary>The placeholder a kind's snippets name the message type with.</summary>
+  private static string _typePlaceholder(ExtractorKind kind) =>
+    kind == ExtractorKind.Command ? PLACEHOLDER_COMMAND_TYPE : PLACEHOLDER_EVENT_TYPE;
+
+  /// <summary>One dispatch case per type, numbered within the class.</summary>
+  private static string _cases(ImmutableArray<StreamIdInfo> types, string snippetName, string typePlaceholder) {
+    var snippet = TemplateUtilities.ExtractSnippet(typeof(StreamIdGenerator).Assembly, SNIPPET_FILE, snippetName);
+    var code = new StringBuilder();
+    for (var i = 0; i < types.Length; i++) {
+      code.AppendLine(snippet
+          .Replace(typePlaceholder, types[i].EventType)
+          .Replace(PLACEHOLDER_INDEX, i.ToString(CultureInfo.InvariantCulture)));
+    }
+    return code.ToString().TrimEnd();
   }
 
   /// <summary>
-  /// Generates the object-typed OTHER regions for composites: the TRY_RESOLVE_OTHER_DISPATCH cases (matched
-  /// in <c>TryResolveAsGuid(object?)</c>) and their TryExtractAsGuid methods (OTHER_EXTRACTORS). A composite
-  /// is IMessage-not-IEvent, so it never matches the IEvent/ICommand fast paths — its [StreamId] is resolved
-  /// here so producer-side fan-out routes the inner events onto the composite's declared stream.
+  /// The generation-policy cases: one for each type with [GenerateStreamId], and a "do not generate" case for each type
+  /// that declines a base type's policy (see <see cref="_declinesInheritedGenerate"/>). The types are most derived first,
+  /// so each case precedes its base's.
   /// </summary>
-  private static string _generateOtherRegions(
-      string template,
-      ImmutableArray<StreamIdInfo> compositesWithStreamId) {
-
-    if (compositesWithStreamId.IsEmpty) {
-      template = TemplateUtilities.ReplaceRegion(template, "TRY_RESOLVE_OTHER_DISPATCH", "");
-      template = TemplateUtilities.ReplaceRegion(template, "OTHER_EXTRACTORS", "");
-      return template;
-    }
-
-    var otherDispatchSnippet = TemplateUtilities.ExtractSnippet(
-        typeof(StreamIdGenerator).Assembly, SNIPPET_FILE, "OTHER_TRY_DISPATCH_CASE");
-
-    var dispatchCode = new StringBuilder();
-    dispatchCode.AppendLine("// Type-based dispatch for composites (IMessage-not-IEvent carrying [StreamId])");
-    for (int i = 0; i < compositesWithStreamId.Length; i++) {
-      var caseCode = otherDispatchSnippet
-          .Replace(PLACEHOLDER_EVENT_TYPE, compositesWithStreamId[i].EventType)
-          .Replace(PLACEHOLDER_INDEX, i.ToString(CultureInfo.InvariantCulture));
-      dispatchCode.AppendLine(caseCode);
-    }
-    template = TemplateUtilities.ReplaceRegion(template, "TRY_RESOLVE_OTHER_DISPATCH", dispatchCode.ToString().TrimEnd());
-
-    var extractorsCode = new StringBuilder();
-    for (int i = 0; i < compositesWithStreamId.Length; i++) {
-      var info = compositesWithStreamId[i];
-      var simpleName = info.EventType.Split('.')[^1].Replace(PLACEHOLDER_GLOBAL, "");
-
-      var tryExtractorSnippetName = _getTryExtractorSnippetName(info.PropertyType, info.IsPropertyValueType);
-      var tryExtractorSnippet = TemplateUtilities.ExtractSnippet(
-          typeof(StreamIdGenerator).Assembly, SNIPPET_FILE, tryExtractorSnippetName);
-
-      var tryExtractorCode = tryExtractorSnippet
+  /// <tests>tests/Whizbang.Generators.Tests/StreamIdDerivedFirstGeneratorTests.cs:ADerivedTypeWithItsOwnStreamIdAndNoGenerateStreamId_DoesNotInheritTheBasesGenerateStreamIdAsync</tests>
+  private static string _policyCases(ImmutableArray<StreamIdInfo> types) {
+    var snippet = TemplateUtilities.ExtractSnippet(typeof(StreamIdGenerator).Assembly, SNIPPET_FILE, "GENERATION_POLICY_CASE");
+    var code = new StringBuilder();
+    foreach (var info in types.Where(static t => t.HasGenerate || t.DeclinesInheritedGenerate)) {
+      code.AppendLine(snippet
           .Replace(PLACEHOLDER_EVENT_TYPE, info.EventType)
-          .Replace("__EVENT_NAME__", simpleName)
-          .Replace(PLACEHOLDER_PROPERTY_NAME, info.PropertyName);
-
-      if (i > 0) {
-        extractorsCode.AppendLine();
-      }
-      extractorsCode.Append(tryExtractorCode);
+          .Replace("__SHOULD_GENERATE__", _csharpBool(info.HasGenerate))
+          .Replace("__ONLY_IF_EMPTY__", _csharpBool(info.OnlyIfEmpty)));
     }
-    return TemplateUtilities.ReplaceRegion(template, "OTHER_EXTRACTORS", extractorsCode.ToString().TrimEnd());
+    return code.ToString().TrimEnd();
   }
 
   /// <summary>
-  /// Generates SET_STREAM_ID_DISPATCH region for events and commands with a mutable Guid or strong-id [StreamId]
-  /// property. A strong id is checked against the source's stream-id type and built with its <c>From</c> (#2072).
+  /// The SetStreamId cases for the types with a mutable Guid or strong-id [StreamId] property. A strong id is checked
+  /// against the source's stream-id type and built with its <c>From</c> (#2072).
   /// </summary>
   /// <tests>tests/Whizbang.Generators.Tests/StrongIdStreamInheritanceGeneratorTests.cs</tests>
-  private static string _generateSetStreamIdRegion(
-      string template,
-      ImmutableArray<StreamIdInfo> eventsWithStreamId,
-      ImmutableArray<CommandStreamIdInfo> commandsWithStreamId) {
-
-    var setStreamIdCode = new StringBuilder();
-    var hasSetterCases = false;
+  private static string _setCases(ImmutableArray<StreamIdInfo> types, ExtractorKind kind) {
+    var code = new StringBuilder();
     var strongIdIndex = 0;
-
-    var eventIndex = 0;
-    foreach (var info in eventsWithStreamId) {
-      if (info.StrongIdSettable && !info.IsPropertyInitOnly) {
-        setStreamIdCode.AppendLine(_strongIdSetterCase(info.EventType, info.PropertyName, info.StrongIdType!, info.InheritFromClauses, strongIdIndex++));
-        hasSetterCases = true;
-      } else if (_isGuidProperty(info.PropertyType) && !info.IsPropertyInitOnly) {
-        var setEventSnippet = TemplateUtilities.ExtractSnippet(
-            typeof(StreamIdGenerator).Assembly, SNIPPET_FILE, "SET_STREAM_ID_EVENT_CASE");
-        var caseCode = setEventSnippet
-            .Replace(PLACEHOLDER_EVENT_TYPE, info.EventType)
-            .Replace(PLACEHOLDER_PROPERTY_NAME, info.PropertyName)
-            .Replace(PLACEHOLDER_INDEX, eventIndex.ToString(CultureInfo.InvariantCulture));
-        setStreamIdCode.AppendLine(caseCode);
-        hasSetterCases = true;
+    for (var i = 0; i < types.Length; i++) {
+      var info = types[i];
+      if (info.IsPropertyInitOnly) {
+        continue;
       }
-      eventIndex++;
-    }
-
-    var commandIndex = 0;
-    foreach (var info in commandsWithStreamId) {
-      if (info.StrongIdSettable && !info.IsPropertyInitOnly) {
-        setStreamIdCode.AppendLine(_strongIdSetterCase(info.CommandType, info.PropertyName, info.StrongIdType!, info.InheritFromClauses, strongIdIndex++));
-        hasSetterCases = true;
-      } else if (_isGuidProperty(info.PropertyType) && !info.IsPropertyInitOnly) {
-        var setCommandSnippet = TemplateUtilities.ExtractSnippet(
-            typeof(StreamIdGenerator).Assembly, SNIPPET_FILE, "SET_STREAM_ID_COMMAND_CASE");
-        var caseCode = setCommandSnippet
-            .Replace(PLACEHOLDER_COMMAND_TYPE, info.CommandType)
-            .Replace(PLACEHOLDER_PROPERTY_NAME, info.PropertyName)
-            .Replace(PLACEHOLDER_INDEX, commandIndex.ToString(CultureInfo.InvariantCulture));
-        setStreamIdCode.AppendLine(caseCode);
-        hasSetterCases = true;
+      if (info.StrongIdSettable) {
+        code.AppendLine(_strongIdSetterCase(info.EventType, info.PropertyName, info.StrongIdType!, info.InheritFromClauses, strongIdIndex++));
+      } else if (_isGuidProperty(info.PropertyType)) {
+        code.AppendLine(_guidSetterCase(info, kind, i));
       }
-      commandIndex++;
     }
-
-    return TemplateUtilities.ReplaceRegion(template, "SET_STREAM_ID_DISPATCH",
-        hasSetterCases ? setStreamIdCode.ToString().TrimEnd() : "");
+    return code.ToString().TrimEnd();
   }
+
+  /// <summary>The setter case for a Guid stream id, in the snippet of the type's kind.</summary>
+  private static string _guidSetterCase(StreamIdInfo info, ExtractorKind kind, int index) =>
+    TemplateUtilities.ExtractSnippet(typeof(StreamIdGenerator).Assembly, SNIPPET_FILE,
+        kind == ExtractorKind.Command ? "SET_STREAM_ID_COMMAND_CASE" : "SET_STREAM_ID_EVENT_CASE")
+      .Replace(_typePlaceholder(kind), info.EventType)
+      .Replace(PLACEHOLDER_PROPERTY_NAME, info.PropertyName)
+      .Replace(PLACEHOLDER_INDEX, index.ToString(CultureInfo.InvariantCulture));
+
+  /// <summary>The C# literal for <paramref name="value"/>.</summary>
+  private static string _csharpBool(bool value) => value ? "true" : "false";
 
   /// <summary>
   /// One setter case for a strong-id stream id: the source's stream-id type must be null (a plain Guid), the id's own
@@ -915,110 +756,96 @@ public class StreamIdGenerator : IIncrementalGenerator {
       .Replace(PLACEHOLDER_INDEX, index.ToString(CultureInfo.InvariantCulture));
 
   /// <summary>
-  /// Generates the GET_STREAM_ID_TYPE_DISPATCH region: for each event, command and composite, most derived first, the
-  /// strong-id type of its stream id, or <c>typeof(Guid)</c> for one that is not a strong id, so a derived type's own
-  /// Guid stream id is not reported as its base's strong id (#2072). Every type the extractor knows gets an answer, so
-  /// the registry, which takes the first extractor's answer, never asks a base type's assembly about a derived type this
-  /// assembly extracts: the stream id's type comes from the extractor that extracts its value.
+  /// The stream-id type cases: for each type, most derived first, the strong-id type of its stream id, or
+  /// <c>typeof(Guid)</c> for one that is not a strong id, so a derived type's own Guid stream id is not reported as its
+  /// base's strong id (#2072). Every type the extractor knows gets an answer, so the registry, which takes the first
+  /// extractor's answer, never asks a base type's assembly about a derived type this assembly extracts.
   /// </summary>
   /// <tests>tests/Whizbang.Generators.Tests/StrongIdStreamInheritanceGeneratorTests.cs:GetStreamIdType_ReportsTheStrongIdOfEachMessageTypeAsync</tests>
   /// <tests>tests/Whizbang.Generators.Tests/StrongIdStreamInheritanceGeneratorTests.cs:AnAssemblyWithOnlyGuidStreamIds_ReportsGuidForEachAsync</tests>
   /// <tests>tests/Whizbang.Generators.Tests/StrongIdStreamInheritanceGeneratorTests.cs:ADerivedGuidStreamIdInAnotherAssembly_IsNotReportedAsItsBasesStrongIdAsync</tests>
-  private static string _generateStreamIdTypeRegion(
-      string template,
-      ImmutableArray<StreamIdInfo> eventsWithStreamId,
-      ImmutableArray<CommandStreamIdInfo> commandsWithStreamId,
-      ImmutableArray<StreamIdInfo> compositesWithStreamId) {
-    var cases = eventsWithStreamId.Select(e => (e.EventType, e.StrongIdType))
-      .Concat(commandsWithStreamId.Select(c => (EventType: c.CommandType, c.StrongIdType)))
-      .Concat(compositesWithStreamId.Select(c => (c.EventType, c.StrongIdType)))
-      .ToList();
+  private static string _streamIdTypeCases(ImmutableArray<StreamIdInfo> types) {
     var snippet = TemplateUtilities.ExtractSnippet(typeof(StreamIdGenerator).Assembly, SNIPPET_FILE, "STREAM_ID_TYPE_CASE");
     var code = new StringBuilder();
-    foreach (var (messageType, strongIdType) in cases) {
+    foreach (var info in types) {
       code.AppendLine(snippet
-        .Replace(PLACEHOLDER_MESSAGE_TYPE, messageType)
-        .Replace("__STREAM_ID_TYPE__", $"typeof({strongIdType ?? "global::System.Guid"})"));
+        .Replace(PLACEHOLDER_MESSAGE_TYPE, info.EventType)
+        .Replace("__STREAM_ID_TYPE__", $"typeof({info.StrongIdType ?? "global::System.Guid"})"));
     }
-    return TemplateUtilities.ReplaceRegion(template, "GET_STREAM_ID_TYPE_DISPATCH", code.ToString().TrimEnd());
+    return code.ToString().TrimEnd();
   }
 
   /// <summary>
-  /// Generates the TYPE_ENTRIES and TYPE_ENTRY_SETTERS regions: one table entry per message type, ordered by type name,
+  /// A class's slice of the per-type table and the writers its entries use: one entry per type the class gives one,
   /// holding the type's own reader, stream-id type, effective policy and, when its stream id can be written, a writer of
-  /// its own (#1905, #1908). A type that is both an event and a command gets the event's entry, as the event dispatch
-  /// answers first today.
+  /// its own (#1905, #1908).
   /// </summary>
   /// <tests>tests/Whizbang.Generators.Tests/StreamIdTypeTableGeneratorTests.cs</tests>
-  private static string _generateTypeTableRegions(
-      string template,
-      ImmutableArray<StreamIdInfo> eventsWithStreamId,
-      ImmutableArray<CommandStreamIdInfo> commandsWithStreamId,
-      ImmutableArray<StreamIdInfo> compositesWithStreamId) {
-    var rows = eventsWithStreamId.Select(e => new TableRow(e.EventType, "TryExtractAsGuid", e.StrongIdType, e.EffectivePolicy,
-          _setterCase(new SetterSource(e.EventType, e.PropertyName, e.PropertyType, e.IsPropertyInitOnly, e.StrongIdSettable, e.StrongIdType, e.InheritFromClauses), "SET_STREAM_ID_EVENT_CASE", PLACEHOLDER_EVENT_TYPE)))
-      .Concat(commandsWithStreamId.Select(c => new TableRow(c.CommandType, "TryExtractAsGuidFromCommand", c.StrongIdType, c.EffectivePolicy,
-          _setterCase(new SetterSource(c.CommandType, c.PropertyName, c.PropertyType, c.IsPropertyInitOnly, c.StrongIdSettable, c.StrongIdType, c.InheritFromClauses), "SET_STREAM_ID_COMMAND_CASE", PLACEHOLDER_COMMAND_TYPE))))
-      .Concat(compositesWithStreamId.Select(c => new TableRow(c.EventType, "TryExtractAsGuid", c.StrongIdType, c.EffectivePolicy, null)))
-      .GroupBy(r => r.MessageType, StringComparer.Ordinal)
-      .Select(g => g.First())
-      .OrderBy(r => r.MessageType, StringComparer.Ordinal)
-      .ToList();
-
+  private static (string Entries, string Setters) _tableSlice(ExtractorClass extractorClass) {
     var entrySnippet = TemplateUtilities.ExtractSnippet(typeof(StreamIdGenerator).Assembly, SNIPPET_FILE, "TYPE_ENTRY");
     var setterSnippet = TemplateUtilities.ExtractSnippet(typeof(StreamIdGenerator).Assembly, SNIPPET_FILE, "TYPE_ENTRY_SETTER");
+    var extractor = extractorClass.Kind == ExtractorKind.Command ? "TryExtractAsGuidFromCommand" : "TryExtractAsGuid";
     var entries = new StringBuilder();
     var setters = new StringBuilder();
-    for (var i = 0; i < rows.Count; i++) {
-      var row = rows[i];
+    for (var i = 0; i < extractorClass.TableTypes.Length; i++) {
+      var info = extractorClass.TableTypes[i];
       var index = i.ToString(CultureInfo.InvariantCulture);
       var set = "null";
-      if (row.SetterCase is { } setterCase) {
+      if (_setterCase(info, extractorClass.Kind) is { } setterCase) {
         set = $"static (message, streamId, sourceStreamIdType) => SetStreamIdOf{index}(message, streamId, sourceStreamIdType)";
         setters.AppendLine(setterSnippet
           .Replace("__SETTER_CASE__", setterCase)
           .Replace(PLACEHOLDER_INDEX, index));
       }
       entries.AppendLine(entrySnippet
-        .Replace(PLACEHOLDER_MESSAGE_TYPE, row.MessageType)
-        .Replace("__EXTRACT__", row.Extractor)
-        .Replace("__STREAM_ID_TYPE__", row.StrongIdType ?? "global::System.Guid")
-        .Replace("__SHOULD_GENERATE__", _csharpBool(row.Policy.ShouldGenerate))
-        .Replace("__ONLY_IF_EMPTY__", _csharpBool(row.Policy.OnlyIfEmpty))
+        .Replace(PLACEHOLDER_MESSAGE_TYPE, info.EventType)
+        .Replace("__EXTRACT__", extractor)
+        .Replace("__STREAM_ID_TYPE__", info.StrongIdType ?? "global::System.Guid")
+        .Replace("__SHOULD_GENERATE__", _csharpBool(info.EffectivePolicy.ShouldGenerate))
+        .Replace("__ONLY_IF_EMPTY__", _csharpBool(info.EffectivePolicy.OnlyIfEmpty))
         .Replace("__SET__", set));
     }
-
-    template = TemplateUtilities.ReplaceRegion(template, "TYPE_ENTRIES", entries.ToString().TrimEnd());
-    return TemplateUtilities.ReplaceRegion(template, "TYPE_ENTRY_SETTERS", setters.ToString().TrimEnd());
+    return (entries.ToString().TrimEnd(), setters.ToString());
   }
-
-  /// <summary>One row of the per-type table, before it is rendered.</summary>
-  private sealed record TableRow(
-      string MessageType, string Extractor, string? StrongIdType, (bool ShouldGenerate, bool OnlyIfEmpty) Policy, string? SetterCase);
 
   /// <summary>
-  /// The setter case for one type, the same one the type-ordered <c>SetStreamId</c> uses (a strong id through its
-  /// <c>From</c>, a Guid directly), or null when the stream id cannot be written.
+  /// The setter case for one table entry, the same one the type-ordered <c>SetStreamId</c> uses (a strong id through its
+  /// <c>From</c>, a Guid directly), or null when the stream id cannot be written. A composite's never is.
   /// </summary>
-  private static string? _setterCase(SetterSource source, string guidSnippet, string typePlaceholder) {
-    if (source.InitOnly) {
+  private static string? _setterCase(StreamIdInfo info, ExtractorKind kind) {
+    if (kind == ExtractorKind.Composite || info.IsPropertyInitOnly) {
       return null;
     }
-    if (source.StrongIdSettable) {
-      return _strongIdSetterCase(source.MessageType, source.PropertyName, source.StrongIdType!, source.InheritFromClauses, 0);
+    if (info.StrongIdSettable) {
+      return _strongIdSetterCase(info.EventType, info.PropertyName, info.StrongIdType!, info.InheritFromClauses, 0);
     }
-    return _isGuidProperty(source.PropertyType)
-      ? TemplateUtilities.ExtractSnippet(typeof(StreamIdGenerator).Assembly, SNIPPET_FILE, guidSnippet)
-          .Replace(typePlaceholder, source.MessageType)
-          .Replace(PLACEHOLDER_PROPERTY_NAME, source.PropertyName)
-          .Replace(PLACEHOLDER_INDEX, "0")
-      : null;
+    return _isGuidProperty(info.PropertyType) ? _guidSetterCase(info, kind, 0) : null;
   }
 
-  /// <summary>The stream id property of one message type, as the setter case for its table row needs it.</summary>
-  private sealed record SetterSource(
-      string MessageType, string PropertyName, string PropertyType, bool InitOnly, bool StrongIdSettable,
-      string? StrongIdType, string InheritFromClauses);
+  /// <summary>The extractor of one event or command, which throws for a null or empty stream id.</summary>
+  private static string _extractor(StreamIdInfo info, ExtractorKind kind) {
+    var simpleName = info.EventType.Split('.')[^1].Replace(PLACEHOLDER_GLOBAL, "");
+    var isNullable = info.PropertyType.EndsWith("?", StringComparison.Ordinal) ||
+                     info.PropertyType.Contains(TYPE_STRING) ||
+                     info.PropertyType.Contains("String");
+    var prefix = kind == ExtractorKind.Command ? "COMMAND_" : "";
+    return TemplateUtilities.ExtractSnippet(typeof(StreamIdGenerator).Assembly, SNIPPET_FILE,
+          prefix + (isNullable ? "EXTRACTOR_NULLABLE" : "EXTRACTOR_NON_NULLABLE"))
+      .Replace(_typePlaceholder(kind), info.EventType)
+      .Replace(kind == ExtractorKind.Command ? "__COMMAND_NAME__" : "__EVENT_NAME__", simpleName)
+      .Replace(PLACEHOLDER_PROPERTY_NAME, info.PropertyName);
+  }
+
+  /// <summary>The Guid extractor of one event, command or composite.</summary>
+  private static string _tryExtractor(StreamIdInfo info, ExtractorKind kind) {
+    var simpleName = info.EventType.Split('.')[^1].Replace(PLACEHOLDER_GLOBAL, "");
+    var prefix = kind == ExtractorKind.Command ? "COMMAND_" : "";
+    return TemplateUtilities.ExtractSnippet(typeof(StreamIdGenerator).Assembly, SNIPPET_FILE,
+          prefix + _getTryExtractorSnippetName(info.PropertyType, info.IsPropertyValueType))
+      .Replace(_typePlaceholder(kind), info.EventType)
+      .Replace(kind == ExtractorKind.Command ? "__COMMAND_NAME__" : "__EVENT_NAME__", simpleName)
+      .Replace(PLACEHOLDER_PROPERTY_NAME, info.PropertyName);
+  }
 
   /// <summary>
   /// Generates MODULE_INITIALIZER_REGISTRATION region.
@@ -1039,7 +866,7 @@ public class StreamIdGenerator : IIncrementalGenerator {
   }
 
   /// <summary>
-  /// Determines which TRY_EXTRACTOR snippet to use based on property type.
+  /// Determines which TRY_EXTRACTOR snippet to use based on property type; a command's takes the COMMAND_ prefix.
   /// </summary>
   /// <param name="propertyTypeName">The fully qualified property type name</param>
   /// <param name="isValueType">Whether the property type is a value type (struct)</param>
@@ -1072,42 +899,6 @@ public class StreamIdGenerator : IIncrementalGenerator {
     // For nullable value types and other reference types
     return "TRY_EXTRACTOR_OTHER";
   }
-
-  /// <summary>
-  /// Determines which COMMAND_TRY_EXTRACTOR snippet to use based on property type.
-  /// </summary>
-  /// <param name="propertyTypeName">The fully qualified property type name</param>
-  /// <param name="isValueType">Whether the property type is a value type (struct)</param>
-  private static string _getCommandTryExtractorSnippetName(string propertyTypeName, bool isValueType) {
-    // Normalize the type name for comparison
-    var normalizedType = propertyTypeName
-        .Replace(PLACEHOLDER_GLOBAL, "")
-        .Replace("System.", "");
-
-    // Check for Guid types
-    if (normalizedType is "Guid" or "System.Guid") {
-      return "COMMAND_TRY_EXTRACTOR_GUID";
-    }
-
-    if (normalizedType is "Guid?" or "System.Guid?" or "Nullable<Guid>" or "Nullable<System.Guid>") {
-      return "COMMAND_TRY_EXTRACTOR_NULLABLE_GUID";
-    }
-
-    // Check for string types (reference type, can be null)
-    if (normalizedType.Contains(TYPE_STRING, StringComparison.OrdinalIgnoreCase)) {
-      return "COMMAND_TRY_EXTRACTOR_STRING";
-    }
-
-    // Value types (structs including Vogen value objects) cannot be null-checked
-    // Use VALUE_TYPE snippet which calls ToString() directly
-    if (isValueType && !normalizedType.EndsWith("?", StringComparison.Ordinal)) {
-      return "COMMAND_TRY_EXTRACTOR_VALUE_TYPE";
-    }
-
-    // For nullable value types and other reference types
-    return "COMMAND_TRY_EXTRACTOR_OTHER";
-  }
-
   /// <summary>
   /// Checks if a property type is a Guid (for SetStreamId generation).
   /// </summary>

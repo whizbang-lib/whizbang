@@ -78,10 +78,10 @@ public class DapperCollectiveUnitTests {
 
   [Test]
   public async Task ScopeFilter_GreaterThan_CompilesToANumericComparisonAsync() {
-    // Once refused; ordering comparisons are supported now (#965), reading the key as a number.
+    // Once refused; ordering comparisons are supported now (#965), reading the key as its store type (#2823).
     Expression<Func<PerspectiveRow<JobModel>, bool>> filter = row => row.Data.ViewCount > 5;
     var result = CollectivePredicateSqlCompiler<JobModel>.Compile(filter);
-    await Assert.That(result.SqlFragment).IsEqualTo("(data->>'ViewCount')::numeric > @where_viewcount");
+    await Assert.That(result.SqlFragment).IsEqualTo("((data ->> 'ViewCount')::integer) > @where_viewcount");
     await Assert.That(result.Parameters["where_viewcount"]).IsEqualTo(5L);
   }
 
@@ -183,13 +183,14 @@ public class DapperCollectiveUnitTests {
       filter, parameterPrefix: "where", outerTableName: "wh_per_job");
 
     await Assert.That(result.SqlFragment).IsEqualTo(
-      "EXISTS (SELECT 1 FROM wh_per_status s WHERE (s.id = wh_per_job.id AND s.data->>'Status' IN (@where_status_0, @where_status_1, @where_status_2)))");
+      "EXISTS (SELECT 1 FROM wh_per_status s WHERE (s.id = wh_per_job.id AND ((s.data ->> 'Status')::integer) IN (@where_status_0, @where_status_1, @where_status_2)))");
     // Enum values serialize to their UNDERLYING INT (Draft=0, Approved=1, Published=2) — EF's
-    // ComplexProperty().ToJson() stores a plain enum as its number, so `data->>'Status'` is "0"/"1"/"2", NOT
-    // the name. Compiling to the name would match zero rows (a production collective template bug).
-    await Assert.That(result.Parameters["where_status_0"]).IsEqualTo("0");
-    await Assert.That(result.Parameters["where_status_1"]).IsEqualTo("1");
-    await Assert.That(result.Parameters["where_status_2"]).IsEqualTo("2");
+    // ComplexProperty().ToJson() stores a plain enum as its number, so the member is read as that number's store type
+    // and bound as the number, NOT the name. Compiling to the name would match zero rows (a production collective
+    // template bug).
+    await Assert.That(result.Parameters["where_status_0"]).IsEqualTo(0L);
+    await Assert.That(result.Parameters["where_status_1"]).IsEqualTo(1L);
+    await Assert.That(result.Parameters["where_status_2"]).IsEqualTo(2L);
   }
 
   [Test]

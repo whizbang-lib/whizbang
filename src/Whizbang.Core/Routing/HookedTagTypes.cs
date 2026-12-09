@@ -13,6 +13,16 @@ namespace Whizbang.Core.Routing;
 /// <docs>fundamentals/dispatcher/routing#excluded-event-types</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/ExcludedEventTypeTagHookTests.cs</tests>
 internal static class HookedTagTypes {
+  /// <summary>
+  /// The tag attributes this host has hooks for, from its core options; empty without them. The receive gate and the
+  /// excluded-event-types check both read the host's hooks through this one place (#2854), so they cannot disagree.
+  /// </summary>
+  /// <param name="coreOptions">The host's core options, or null when none are registered.</param>
+  /// <returns>The hooked tag attribute types.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/ExcludedEventTypeTagHookTests.cs:DefaultDiscardPolicy_AndExcludedEventTypeCheck_AgreeOnWhatATagHookKeepsAsync</tests>
+  internal static HashSet<Type> AttributesOf(Configuration.WhizbangCoreOptions? coreOptions) =>
+    coreOptions?.Tags.HookRegistrations.Select(hook => hook.AttributeType).ToHashSet() ?? [];
+
   /// <summary>True when <paramref name="payloadTypeName"/> carries a tag whose attribute is in <paramref name="hookedTagAttributes"/>.</summary>
   /// <param name="payloadTypeName">The payload type name, in any form <see cref="EventTypeMatchingHelper"/> compares.</param>
   /// <param name="hookedTagAttributes">The tag attribute types this host has hooks for.</param>

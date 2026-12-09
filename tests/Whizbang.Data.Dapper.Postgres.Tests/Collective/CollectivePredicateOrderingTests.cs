@@ -17,8 +17,9 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Collective;
 /// <summary>
 /// Unit tests (no database) for the ordering comparisons (<c>&lt;</c>, <c>&lt;=</c>, <c>&gt;</c>, <c>&gt;=</c>) in the
 /// collective WHERE compiler: a jsonb member is read as a number (a temporal as its stored microsecond count), a
-/// physical column is compared as the column it is, a <c>??</c> coalesce becomes <c>COALESCE</c>, and a comparison
-/// under <c>!</c> is made null-safe so it agrees with the C# the replay evaluates.
+/// physical column is compared as the column it is, a <c>??</c> over a document member compares the member and adds its
+/// missing keys when the fallback satisfies the comparison (#2953), a <c>??</c> over a physical column becomes
+/// <c>COALESCE</c>, and a comparison under <c>!</c> is made null-safe so it agrees with the C# the replay evaluates.
 /// </summary>
 /// <docs>fundamentals/messaging/collective-events</docs>
 [Category("Unit")]
@@ -68,36 +69,37 @@ public class CollectivePredicateOrderingTests {
   // ── The four operators over a jsonb number ──────────────────────────────
 
   [Test]
-  public async Task Compile_LessThanOnAJsonbNumber_ReadsTheKeyAsANumericAsync() {
+  public async Task Compile_LessThanOnAJsonbNumber_ReadsTheKeyAsItsStoreTypeAsync() {
     var result = _compile(r => r.Data.Ordinal < 5);
 
-    await Assert.That(result.SqlFragment).IsEqualTo("(data->>'Ordinal')::numeric < @where_ordinal")
-      .Because("->> is text, and text orders '10' before '9'. The comparison has to be numeric.");
+    await Assert.That(result.SqlFragment).IsEqualTo("((data ->> 'Ordinal')::bigint) < @where_ordinal")
+      .Because("->> is text, and text orders '10' before '9'. The comparison reads the member as its store type, the "
+        + "expression an [Indexed] member's index is built over (#2823).");
     await Assert.That(result.Parameters["where_ordinal"]).IsEqualTo(5L);
   }
 
   [Test]
   public async Task Compile_LessThanOrEqual_EmitsLessThanOrEqualAsync() {
     var result = _compile(r => r.Data.Ordinal <= 5);
-    await Assert.That(result.SqlFragment).IsEqualTo("(data->>'Ordinal')::numeric <= @where_ordinal");
+    await Assert.That(result.SqlFragment).IsEqualTo("((data ->> 'Ordinal')::bigint) <= @where_ordinal");
   }
 
   [Test]
   public async Task Compile_GreaterThan_EmitsGreaterThanAsync() {
     var result = _compile(r => r.Data.Ordinal > 5);
-    await Assert.That(result.SqlFragment).IsEqualTo("(data->>'Ordinal')::numeric > @where_ordinal");
+    await Assert.That(result.SqlFragment).IsEqualTo("((data ->> 'Ordinal')::bigint) > @where_ordinal");
   }
 
   [Test]
   public async Task Compile_GreaterThanOrEqual_EmitsGreaterThanOrEqualAsync() {
     var result = _compile(r => r.Data.Ordinal >= 5);
-    await Assert.That(result.SqlFragment).IsEqualTo("(data->>'Ordinal')::numeric >= @where_ordinal");
+    await Assert.That(result.SqlFragment).IsEqualTo("((data ->> 'Ordinal')::bigint) >= @where_ordinal");
   }
 
   [Test]
   public async Task Compile_ValueOnTheLeft_KeepsTheOperandOrderAsync() {
     var result = _compile(r => 5 < r.Data.Ordinal);
-    await Assert.That(result.SqlFragment).IsEqualTo("@where_ordinal < (data->>'Ordinal')::numeric");
+    await Assert.That(result.SqlFragment).IsEqualTo("@where_ordinal < ((data ->> 'Ordinal')::bigint)");
     await Assert.That(result.Parameters["where_ordinal"]).IsEqualTo(5L);
   }
 
@@ -112,15 +114,15 @@ public class CollectivePredicateOrderingTests {
   public async Task Compile_OrderingInsideAnAndChain_ComposesWithEqualityAsync() {
     var result = _compile(r => r.Scope.TenantId == "t-1" && r.Data.Ordinal < 9);
     await Assert.That(result.SqlFragment)
-      .IsEqualTo("(scope->>'t' = @where_tenantid AND (data->>'Ordinal')::numeric < @where_ordinal)");
+      .IsEqualTo("(scope->>'t' = @where_tenantid AND ((data ->> 'Ordinal')::bigint) < @where_ordinal)");
   }
 
   [Test]
-  public async Task Compile_OrderingOnAJsonbPath_RecordsTheNumericExpressionAsAnIndexCandidateAsync() {
+  public async Task Compile_OrderingOnAJsonbPath_RecordsTheTypedExpressionAsAnIndexCandidateAsync() {
     var result = _compile(r => r.Data.Ordinal < 5);
     await Assert.That(result.ReferencedJsonPaths)
-      .IsEquivalentTo([new ReferencedJsonPath(TABLE, "(data->>'Ordinal')::numeric")])
-      .Because("A btree index over the text extraction cannot serve a numeric range; the candidate must be the expression the WHERE compares.");
+      .IsEquivalentTo([new ReferencedJsonPath(TABLE, "((data ->> 'Ordinal')::bigint)")])
+      .Because("A btree index over the text extraction cannot serve a numeric range; the candidate must be the expression the WHERE compares, the one an [Indexed] member's index is built over (#2823).");
   }
 
   // ── Numeric binding ─────────────────────────────────────────────────────
@@ -165,7 +167,7 @@ public class CollectivePredicateOrderingTests {
   [Test]
   public async Task Compile_EnumMember_BindsItsUnderlyingNumberAsync() {
     var result = _compile(r => r.Data.Stage > Stage.Draft);
-    await Assert.That(result.SqlFragment).IsEqualTo("(data->>'Stage')::numeric > @where_stage");
+    await Assert.That(result.SqlFragment).IsEqualTo("((data ->> 'Stage')::integer) > @where_stage");
     await Assert.That(result.Parameters["where_stage"]).IsEqualTo(0L)
       .Because("A document stores an enumeration as its underlying number.");
   }
@@ -184,7 +186,7 @@ public class CollectivePredicateOrderingTests {
     var cutoff = new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.FromHours(2));
     var result = _compile(r => r.Data.ActivatedAt < cutoff);
 
-    await Assert.That(result.SqlFragment).IsEqualTo("(data->>'ActivatedAt')::numeric < @where_activatedat");
+    await Assert.That(result.SqlFragment).IsEqualTo("((data ->> 'ActivatedAt')::bigint) < @where_activatedat");
     await Assert.That(result.Parameters["where_activatedat"]).IsEqualTo(CanonicalTemporalFormat.ToEpochMicroseconds(cutoff))
       .Because("A document stores an instant as microseconds since the epoch, so the bound value must be the same number.");
   }
@@ -220,20 +222,27 @@ public class CollectivePredicateOrderingTests {
   // ── Missing keys, null and coalescing ───────────────────────────────────
 
   [Test]
-  public async Task Compile_CoalescedMember_EmitsCoalesceWithTheDefaultBoundAsync() {
+  public async Task Compile_CoalescedMember_AddsTheMissingKeysWhenTheFallbackSatisfiesTheComparisonAsync() {
     var result = _compile(r => (r.Data.MaybeOrdinal ?? 0) < 7);
 
     await Assert.That(result.SqlFragment)
-      .IsEqualTo("COALESCE((data->>'MaybeOrdinal')::numeric, @where_maybeordinal_else) < @where_maybeordinal")
-      .Because("A missing key reads as null; ?? is how a caller says what a missing key counts as.");
-    await Assert.That(result.Parameters["where_maybeordinal_else"]).IsEqualTo(0L);
+      .IsEqualTo("(((data ->> 'MaybeOrdinal')::bigint) < @where_maybeordinal OR ((data ->> 'MaybeOrdinal')::bigint) IS NULL)")
+      .Because("A missing key reads as null; ?? is how a caller says what a missing key counts as, and 0 < 7, so the "
+        + "missing keys are in, while the member's own read, the one an index is built over, is compared (#2953).");
     await Assert.That(result.Parameters["where_maybeordinal"]).IsEqualTo(7L);
   }
 
   [Test]
-  public async Task Compile_CoalescedToDefault_BindsTheTypesDefaultAsync() {
+  public async Task Compile_CoalescedToDefault_ComparesTheTypesDefaultAsync() {
     var result = _compile(r => (r.Data.MaybeOrdinal ?? default) < 7);
-    await Assert.That(result.Parameters["where_maybeordinal_else"]).IsEqualTo(0L);
+    await Assert.That(result.SqlFragment).EndsWith("OR ((data ->> 'MaybeOrdinal')::bigint) IS NULL)");
+  }
+
+  [Test]
+  public async Task Compile_CoalescedToANull_IsTheBareComparisonAsync() {
+    long? none = null;
+    var result = _compile(r => (r.Data.MaybeOrdinal ?? none) < 7);
+    await Assert.That(result.SqlFragment).IsEqualTo("((data ->> 'MaybeOrdinal')::bigint) < @where_maybeordinal");
   }
 
   [Test]
@@ -258,7 +267,7 @@ public class CollectivePredicateOrderingTests {
 #pragma warning restore RCS1068
 
     await Assert.That(result.SqlFragment)
-      .IsEqualTo("NOT (COALESCE((data->>'MaybeOrdinal')::numeric < @where_maybeordinal, FALSE))")
+      .IsEqualTo("NOT (COALESCE(((data ->> 'MaybeOrdinal')::bigint) < @where_maybeordinal, FALSE))")
       .Because("In C# !(null < 5) is true. In SQL NOT (NULL) is NULL and drops the row, so the comparison must be made "
         + "false before it is negated or live and replay disagree on every row with a missing key.");
   }
@@ -303,7 +312,7 @@ public class CollectivePredicateOrderingTests {
 
     await Assert.That(result.SqlFragment).IsEqualTo(
       "EXISTS (SELECT 1 FROM wh_per_sibling s WHERE (s.id = wh_per_ordered.id AND "
-      + "(s.data->>'Ordinal')::numeric < (wh_per_ordered.data->>'Ordinal')::numeric))");
+      + "((s.data ->> 'Ordinal')::bigint) < ((wh_per_ordered.data ->> 'Ordinal')::bigint)))");
     await Assert.That(result.Parameters.Count).IsEqualTo(0);
   }
 
@@ -317,7 +326,7 @@ public class CollectivePredicateOrderingTests {
   [Test]
   public async Task Compile_PhysicalNumberAgainstJsonbNumber_ComparesAsync() {
     var result = _compile(r => r.Data.Rank < r.Data.Ordinal);
-    await Assert.That(result.SqlFragment).IsEqualTo("\"rank\" < (data->>'Ordinal')::numeric");
+    await Assert.That(result.SqlFragment).IsEqualTo("\"rank\" < ((data ->> 'Ordinal')::bigint)");
   }
 
   // ── Refusals ────────────────────────────────────────────────────────────
