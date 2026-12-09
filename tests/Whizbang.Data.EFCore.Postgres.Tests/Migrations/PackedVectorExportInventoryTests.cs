@@ -98,6 +98,11 @@ public partial class PackedVectorExportInventoryTests {
     ["src/Whizbang.Data.Postgres/PostgresTableArchiveStore.cs"] = (1, Use.StorageCopy,
       "the archive tier's table reads, read back through the archive-aware event store, typed"),
     ["src/Whizbang.Data.Postgres/StreamPrefixTruncateSql.cs"] = (1, Use.StorageCopy, "reads the archived prefix for the archive tier"),
+    ["src/Whizbang.Data.Postgres/PostgresArchivedRedeliverySource.cs"] = (2, Use.Export,
+      "#2970: a redelivery answer reads the origin's archive through and sends the bodies to a peer, so the archive "
+      + "table's rows and every archive object's lines pass through the wire form"),
+    ["src/Whizbang.Data.Postgres/ConcurrentIndexBuild.cs"] = (2, Use.InProcess,
+      "#2970: names the archive table for the two indexes a redelivery answer's archive selection reads through; it reads no body"),
   };
 
   [Test]
