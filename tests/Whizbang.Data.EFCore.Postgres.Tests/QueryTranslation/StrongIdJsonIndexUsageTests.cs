@@ -402,7 +402,10 @@ public class StrongIdJsonIndexUsageTests {
     await Assert.That(where.SqlFragment).IsEqualTo("data->>'Status' = data->>'Label'");
   }
 
-  /// <summary>A strong id with a declared default reads an absent key as that default, as the replay does (#1044).</summary>
+  /// <summary>
+  /// A strong id with a declared default reads an absent key as that default, as the replay does (#1044): compared with
+  /// the default, the absent keys are added to the member's own read rather than coalesced into it (#2953).
+  /// </summary>
   [Test]
   public async Task CollectiveEquality_OnAnAbsentStrongId_ReadsItsDeclaredDefaultAsync() {
     PerspectiveMemberDefaultRegistry.Register(typeof(DefaultedDocument), nameof(DefaultedDocument.Absent), _parent);
@@ -410,7 +413,7 @@ public class StrongIdJsonIndexUsageTests {
 
     var (found, sql, _) = await _collectiveAsync<DefaultedDocument>(r => r.Data.Absent == parent);
 
-    await Assert.That(sql).Contains("COALESCE", StringComparison.Ordinal);
+    await Assert.That(sql).EndsWith("::uuid) IS NULL)", StringComparison.Ordinal);
     await Assert.That(found.Count).IsEqualTo(ROWS + 2).Because(sql);
   }
 }

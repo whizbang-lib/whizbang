@@ -39,7 +39,6 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 /// <docs>fundamentals/messaging/collective-events</docs>
 [Category("Integration")]
 [Category("Shard5")]
-[NotInParallel("PerspectiveMemberDefaultRegistry")]
 public class CollectiveDefaultedIndexUsageTests {
   private const string TABLE = "wh_per_defaulted_index";
   private const string SIBLING_TABLE = "wh_per_defaulted_sibling";
@@ -76,6 +75,14 @@ public class CollectiveDefaultedIndexUsageTests {
   private string _databaseName = null!;
   private string _connectionString = null!;
 
+  static CollectiveDefaultedIndexUsageTests() {
+    // What the perspective runner's [ModuleInitializer] registers for members whose declarations carry initializers.
+    // The models are this class's own, so the registrations are never removed and no other test reads them.
+    PerspectiveMemberDefaultRegistry.Register(typeof(DefaultedDocument), nameof(DefaultedDocument.Status), "Draft");
+    PerspectiveMemberDefaultRegistry.Register(typeof(DefaultedDocument), nameof(DefaultedDocument.Ordinal), 5L);
+    PerspectiveMemberDefaultRegistry.Register(typeof(SiblingDocument), nameof(SiblingDocument.Ordinal), 5L);
+  }
+
   private static ImmutableArray<JsonIndexInfo> _declaredIndexes<TModel>() {
     var trusted = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
     var compilation = CSharpCompilation.Create(
@@ -95,11 +102,6 @@ public class CollectiveDefaultedIndexUsageTests {
 
   [Before(Test)]
   public async Task SetupAsync() {
-    // What the perspective runner's [ModuleInitializer] registers for members whose declarations carry initializers.
-    PerspectiveMemberDefaultRegistry.Register(typeof(DefaultedDocument), nameof(DefaultedDocument.Status), "Draft");
-    PerspectiveMemberDefaultRegistry.Register(typeof(DefaultedDocument), nameof(DefaultedDocument.Ordinal), 5L);
-    PerspectiveMemberDefaultRegistry.Register(typeof(SiblingDocument), nameof(SiblingDocument.Ordinal), 5L);
-
     await SharedPostgresContainer.InitializeAsync();
     _databaseName = (await PerTestDatabaseFactory.CreateAsync("dflt_index")).Name;
     _connectionString = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
@@ -134,9 +136,6 @@ public class CollectiveDefaultedIndexUsageTests {
 
   [After(Test)]
   public async Task TeardownAsync() {
-    PerspectiveMemberDefaultRegistry.Register(typeof(DefaultedDocument), nameof(DefaultedDocument.Status), null);
-    PerspectiveMemberDefaultRegistry.Register(typeof(DefaultedDocument), nameof(DefaultedDocument.Ordinal), null);
-    PerspectiveMemberDefaultRegistry.Register(typeof(SiblingDocument), nameof(SiblingDocument.Ordinal), null);
     if (_databaseName is not null) {
       await PerTestDatabaseFactory.DropAsync(_databaseName);
     }
