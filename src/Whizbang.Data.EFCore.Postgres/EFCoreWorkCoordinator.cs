@@ -4348,6 +4348,15 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken);
 
   /// <inheritdoc />
+  /// <remarks>One primary-key read of <c>wh_integrity_known_origins</c> (#2961).</remarks>
+  public Task<long?> GetIntegrityAnnouncedHeadAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
+    _withCoordinatorCommandAsync(async (cmd, schema) => {
+      cmd.CommandText = $"SELECT last_commit_sequence FROM {schema}.wh_integrity_known_origins WHERE origin_service_id = @p_origin";
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as long?;
+    }, cancellationToken);
+
+  /// <inheritdoc />
   public Task AdvanceIntegritySealAsync(Guid originServiceId, long through, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync<int>(async (cmd, schema) => {
       // GREATEST: monotonic by construction — a late or replayed advance can only move forward.

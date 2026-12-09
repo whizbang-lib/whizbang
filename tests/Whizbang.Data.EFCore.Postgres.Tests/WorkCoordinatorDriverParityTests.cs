@@ -86,6 +86,7 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.IntegrityAddLedgerTallyAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.GetIntegrityOriginGenerationAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.GetIntegritySealAsync)] = INTEGRITY,
+    [nameof(IWorkCoordinator.GetIntegrityAnnouncedHeadAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.GetIntegritySealGenerationAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.GetIntegritySettledMaxAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.GetOriginReattributionWindowAsync)] = INTEGRITY,
