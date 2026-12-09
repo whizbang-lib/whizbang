@@ -8,6 +8,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -194,8 +195,16 @@ public class MapModeStarvationSqlTests : EFCoreTestBase {
     return connection;
   }
 
-  /// <summary>Registers A and B live and supporting ownership by map, elects A, publishes [A], turns the switch on.</summary>
+  /// <summary>
+  /// Registers A and B live and supporting ownership by map, elects A, publishes [A], turns the switch on, and builds the
+  /// indexes a running service builds after the migrations: the intake windows read by owner only once their split indexes
+  /// are valid (_wh_intake_indexes_ready); before that the claim keeps its earlier, bounded window
+  /// (ClaimIntakeIndexSqlTests.BeforeTheIntakeIndexesAreBuilt_AClaimReadsItsWindowsAsBefore_BoundedAsync).
+  /// </summary>
   private static async Task<long> _mapModeAsync(NpgsqlConnection conn) {
+    foreach (var index in ConcurrentIndexBuild.FrameworkIndexes.Where(i => i.Table is "wh_inbox_state" or "wh_outbox" or "wh_perspective_events")) {
+      await ConcurrentIndexBuild.EnsureAsync(conn, "public", index, 300);
+    }
     await _heartbeatAsync(conn, _a);
     await _heartbeatAsync(conn, _b);
     var epoch = Convert.ToInt64(await _scalarAsync<object>(conn,

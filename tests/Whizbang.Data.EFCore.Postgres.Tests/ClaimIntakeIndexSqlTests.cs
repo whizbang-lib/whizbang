@@ -162,6 +162,41 @@ public class ClaimIntakeIndexSqlTests : EFCoreTestBase {
     }
   }
 
+  /// <summary>
+  /// Right after a deploy the split intake indexes are not yet built (they are built concurrently after the migrations), and
+  /// the claim must not pay for that: until they are valid it reads its intake windows and its idle probe as before C7,
+  /// through the arrival indexes they replace (_wh_intake_indexes_ready). The owner range has no index to stop at before
+  /// then, and reading it walked every other owner's backlog on every claim. Bounded is all this state promises: a peer's
+  /// older backlog may fill the window, as it did before C7, until the build finishes.
+  /// </summary>
+  [Test]
+  [Timeout(300000)]
+  public async Task BeforeTheIntakeIndexesAreBuilt_AClaimReadsItsWindowsAsBefore_BoundedAsync(CancellationToken cancellationToken) {
+    await using var conn = await _openAsync(cancellationToken);
+    await _mapModeAsync(conn);
+    foreach (var (priority, _) in _bands) {
+      await _eventsAsync(conn, partition: 1, intakeOwner: _b, priority, UNOWNED_ROWS_PER_BAND, cancellationToken);
+      await _eventsAsync(conn, partition: 2, intakeOwner: _a, priority, 2, cancellationToken);
+    }
+    await _outboxAndPerspectiveAsync(conn, partition: 1, intakeOwner: _b, PEER_ROWS, cancellationToken);
+    await _outboxAndPerspectiveAsync(conn, partition: 2, intakeOwner: _a, OWN_ROWS, cancellationToken);
+    await _execAsync(conn, "VACUUM (ANALYZE) wh_inbox, wh_inbox_state, wh_outbox, wh_perspective_events", cancellationToken);
+    var before = await _countersAsync(conn, cancellationToken);
+
+    _ = await _claimPlansAsync(conn, _a, maxOutboxRows: CLAIM, maxPerspectiveStreams: CLAIM, analyze: false, cancellationToken);
+
+    var after = await _countersAsync(conn, cancellationToken);
+    using (Assert.Multiple()) {
+      foreach (var (table, budget) in new[] {
+          ("wh_inbox_state", INBOX_UNOWNED_READ_BUDGET), ("wh_outbox", OUTBOX_READ_BUDGET), ("wh_perspective_events", PERSPECTIVE_READ_BUDGET) }) {
+        var read = after[table + ":rows"] - before[table + ":rows"];
+        await Assert.That(read).IsLessThanOrEqualTo(budget)
+          .Because($"A's claim visited {read} rows and index entries of {table} with only the migrations' indexes, beside "
+            + "B's backlog in B's partitions");
+      }
+    }
+  }
+
   // --- helpers -----------------------------------------------------------------------------------------
 
   private const int PEER_ROWS = 20000;
