@@ -31,7 +31,11 @@ public class ClaimIntakeIndexSqlTests : EFCoreTestBase {
   private const long READ_BUDGET = 150;
   private static readonly Guid _a = new("00000000-0000-0000-0000-00000000000a");
   private static readonly Guid _b = new("00000000-0000-0000-0000-00000000000b");
-  private static readonly string[] _intakeIndexes = ["idx_inbox_state_intake_standard", "idx_inbox_state_intake_background", "idx_inbox_state_intake_idle"];
+  // Each lane's index is split in two: the rows with an intake owner by owner, and the rows with none by arrival.
+  private static readonly string[] _intakeIndexes = [
+    "idx_inbox_state_owner_intake_standard", "idx_inbox_state_no_intake_standard",
+    "idx_inbox_state_owner_intake_background", "idx_inbox_state_no_intake_background",
+    "idx_inbox_state_owner_intake_idle", "idx_inbox_state_no_intake_idle"];
   private static readonly (int Priority, string Band)[] _bands = [(150, "standard"), (250, "background"), (450, "idle")];
 
   [Test]
@@ -59,11 +63,13 @@ public class ClaimIntakeIndexSqlTests : EFCoreTestBase {
     var window = plans.Single(p => !p.Text.Contains("claim_orphaned_inbox(", StringComparison.Ordinal)
       && p.Text.Contains("claimable AS MATERIALIZED", StringComparison.Ordinal));
     foreach (var index in _intakeIndexes) {
-      await Assert.That(window.Plan).Contains(index).Because($"the {index} lane reads its owner-led index");
+      await Assert.That(window.Plan).Contains(index).Because($"a lane reads its own owner range and the no-owner range: {index}");
     }
     var idleProbe = plans.Single(p => p.Text.Contains("MIN(i.received_at)", StringComparison.Ordinal));
-    await Assert.That(idleProbe.Plan).Contains("idx_inbox_state_intake_idle")
-      .Because("the idle band's admission reads the head of each owner range of the idle index");
+    await Assert.That(idleProbe.Plan).Contains("idx_inbox_state_owner_intake_idle")
+      .Because("the idle band's admission reads the head of the claimer's own range");
+    await Assert.That(idleProbe.Plan).Contains("idx_inbox_state_no_intake_idle")
+      .Because("and the head of the no-owner range");
   }
 
   /// <summary>
