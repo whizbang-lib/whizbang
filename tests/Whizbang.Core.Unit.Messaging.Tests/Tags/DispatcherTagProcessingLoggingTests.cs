@@ -44,7 +44,7 @@ public class DispatcherTagProcessingLoggingTests {
   public async Task TagProcessingDisabled_WithDebugOff_AllocatesNothingAsync() {
     var dispatcher = _createDispatcher(new CountingTagProcessor(), LogLevel.Information, options => options.EnableTagProcessing = false);
 
-    var allocated = _measure(dispatcher);
+    var (allocated, _) = _measure(dispatcher);
 
     await Assert.That(allocated).IsEqualTo(0L)
       .Because("the step runs after every dispatch; with debug off its log calls must not build argument arrays");
@@ -57,7 +57,7 @@ public class DispatcherTagProcessingLoggingTests {
       options.TagProcessingMode = TagProcessingMode.AsLifecycleStage;
     });
 
-    var allocated = _measure(dispatcher);
+    var (allocated, _) = _measure(dispatcher);
 
     await Assert.That(allocated).IsEqualTo(0L)
       .Because("logging the processing mode must not box the enum while debug is off");
@@ -70,7 +70,7 @@ public class DispatcherTagProcessingLoggingTests {
       options.TagProcessingMode = TagProcessingMode.AfterReceptorCompletion;
     });
 
-    var allocated = _measure(dispatcher);
+    var (allocated, _) = _measure(dispatcher);
 
     await Assert.That(allocated).IsEqualTo(0L);
   }
@@ -83,10 +83,10 @@ public class DispatcherTagProcessingLoggingTests {
       options.TagProcessingMode = TagProcessingMode.AfterReceptorCompletion;
     });
 
-    var allocated = _measure(dispatcher);
+    var (allocated, calls) = _measure(dispatcher);
 
-    await Assert.That(processor.InvocationCount).IsEqualTo(ITERATIONS + 2)
-      .Because("the measured path must be the one that reaches the processor, both warm-up calls included");
+    await Assert.That(processor.InvocationCount).IsEqualTo(calls)
+      .Because("the measured path must be the one that reaches the processor, on every call the meter made");
     await Assert.That(allocated).IsEqualTo(0L);
   }
 
@@ -242,11 +242,15 @@ public class DispatcherTagProcessingLoggingTests {
   /// it does is counted, and the <see cref="ThreadAllocationMeter"/> counts only the calls' own allocations (#2886,
   /// #2955).
   /// </remarks>
-  private static long _measure(global::Whizbang.Core.Dispatcher dispatcher) {
+  private static (long Allocated, int Calls) _measure(global::Whizbang.Core.Dispatcher dispatcher) {
     var message = new LoggingProbeCommand(Guid.CreateVersion7());
     var messageType = typeof(LoggingProbeCommand);
-    return ThreadAllocationMeter.AllocatedAfterCollectionBy(
-      () => _runSynchronously(dispatcher.ProcessTagsIfEnabledAsync(message, messageType)), ITERATIONS);
+    var calls = 0;
+    var allocated = ThreadAllocationMeter.AllocatedAfterCollectionBy(() => {
+      calls++;
+      _runSynchronously(dispatcher.ProcessTagsIfEnabledAsync(message, messageType));
+    }, ITERATIONS);
+    return (allocated, calls);
   }
 
   private static void _runSynchronously(ValueTask pending) {

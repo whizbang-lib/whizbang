@@ -50,14 +50,16 @@ public class TypeNameLookupAllocationTests {
   [Test]
   public async Task IsControlPlane_WireFormName_AllocatesNothingAsync() {
     var controlPlane = TypeNameFormatter.Format(typeof(IntegrityCheckpoint));
+    var calls = 0;
     var hits = 0;
     var allocated = ThreadAllocationMeter.AllocatedBy(() => {
+      calls++;
       hits += ControlPlaneTypeRegistry.IsControlPlane(controlPlane) ? 1 : 0;
       hits += ControlPlaneTypeRegistry.IsControlPlane(WIRE_FORM) ? 1 : 0;
     }, ITERATIONS);
 
-    await Assert.That(hits).IsEqualTo(ITERATIONS + 2)
-      .Because("the framework checkpoint is control-plane and the domain event is not, on the warm calls and every counted one");
+    await Assert.That(hits).IsEqualTo(calls)
+      .Because("the framework checkpoint is control-plane and the domain event is not, on every call the meter made");
     await Assert.That(allocated).IsEqualTo(0L)
       .Because("the check runs on every received row");
   }
