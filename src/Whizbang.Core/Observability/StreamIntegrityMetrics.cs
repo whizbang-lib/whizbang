@@ -348,6 +348,21 @@ public sealed class StreamIntegrityMetrics {
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   public PassiveCounter<long> OriginPositionsUnfilled { get; }
 
+  /// <summary>
+  /// #2979: received events placed in an epoch by verification, their origin having purged them before it kept positions,
+  /// tagged by <c>origin</c>.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-purged-before-its-position-was-kept-is-placed-by-verification</docs>
+  public PassiveCounter<long> EventsPlacedByVerification { get; }
+
+  /// <summary>
+  /// #2979: single-epoch verification answers settled, tagged by <c>origin</c> and <c>outcome</c>: <c>placed</c> (the
+  /// epoch verified), <c>not_verified</c> (nothing placed; the epoch stays unsettled and reported) or <c>nothing_left</c>
+  /// (no asked event was still placeable).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-purged-before-its-position-was-kept-is-placed-by-verification</docs>
+  public PassiveCounter<long> PlacementVerifications { get; }
+
   /// <summary>#2544: perspective cursors rewound because a filled position changed the order of a stream they applied.</summary>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   public PassiveCounter<long> OriginPositionRewinds { get; }
@@ -645,6 +660,12 @@ public sealed class StreamIntegrityMetrics {
     OriginPositionsUnfilled = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_positions_not_filled",
       description: "Position answers that filled nothing; tagged by origin and answer (not_yet_stamped | unknown)");
+    EventsPlacedByVerification = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.events_placed",
+      description: "Received events placed in an epoch by verification, purged by their origin before it kept positions; tagged by origin");
+    PlacementVerifications = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.placement_verifications",
+      description: "Single-epoch verification answers settled; tagged by origin and outcome (placed | not_verified | nothing_left)");
     OriginPositionRewinds = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_position_rewinds",
       description: "Perspective cursors rewound because a filled origin position changed a stream's order");

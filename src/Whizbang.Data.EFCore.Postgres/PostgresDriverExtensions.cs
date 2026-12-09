@@ -517,6 +517,12 @@ public static class PostgresDriverExtensions {
         // <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, OriginPositionFillStep>(
           OriginPositionFillStep.FromServices));
+        // TURNKEY: the maintenance step that settles, by verification, the received events an origin purged before it kept
+        // positions (#2979): it proves their streams, asks the origin's digest of each epoch they belong to, and places them
+        // only when the epoch verifies. Idle-gated and under the maintainer turn.
+        // <docs>resilience/stream-integrity#an-event-purged-before-its-position-was-kept-is-placed-by-verification</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, VerifiedPlacementStep>(
+          VerifiedPlacementStep.FromServices));
         // TURNKEY: an operator's exclusion of received events from integrity checks (#2588): the API, and the maintenance
         // step that applies its queued requests in bounded batches under the maintainer duty, idle-gated.
         // <docs>resilience/integrity-exclusions</docs>
