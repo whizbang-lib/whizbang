@@ -9,6 +9,8 @@ namespace Whizbang.Central;
 /// What the central service keeps besides keys (#2852): enrolled services and credentials, external identities, its own
 /// signing keys (wrapped), the assertions it has accepted (so none is used twice) and the destroy audit.
 /// </summary>
+/// <docs>fundamentals/security/central-service#enrollment</docs>
+/// <docs>fundamentals/security/central-service#destroy-audit</docs>
 internal interface ICentralDirectory : ICentralEnrollment {
   /// <summary>Creates the tables when they do not exist; idempotent, and retried after a failure.</summary>
   ValueTask EnsureReadyAsync(CancellationToken cancellationToken);
