@@ -80,7 +80,7 @@ public sealed class PartitionHandoverWorkerLoopTests {
     var passes = new PassRecorder();
     var worker = _worker(coordinator, time, signals: bus, backstop: _backstop);
     var asks = new AsksAtEachPass(coordinator);
-    worker.PassCompleted += asks.Record;
+    worker.PassCompleted += _ => asks.Record();
     worker.PassCompleted += passes.Record;
 
     await worker.StartAsync(cancellationToken);
@@ -188,7 +188,7 @@ public sealed class PartitionHandoverWorkerLoopTests {
     var worker = _worker(coordinator, time);
     worker.PassCompleted += _ => throw new InvalidOperationException("a monitoring handler failed");
     var asks = new AsksAtEachPass(coordinator);
-    worker.PassCompleted += asks.Record;
+    worker.PassCompleted += _ => asks.Record();
     worker.PassCompleted += passes.Record;
 
     await worker.StartAsync(cancellationToken);
@@ -388,7 +388,7 @@ public sealed class PartitionHandoverWorkerLoopTests {
     private readonly Lock _gate = new();
     private readonly List<int> _asks = [];
 
-    public void Record(PartitionHandoverPass pass) {
+    public void Record() {
       lock (_gate) {
         _asks.Add(coordinator.Asks);
       }
