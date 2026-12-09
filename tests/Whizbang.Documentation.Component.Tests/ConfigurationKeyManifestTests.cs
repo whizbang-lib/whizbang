@@ -78,6 +78,8 @@ public class ConfigurationKeyManifestTests {
       // An archive replica (#2870), in the new section and the earlier one: the list index is the consumer's.
       [$"Whizbang:Storage:AzureBlob:Archive:Replicas:{ConfigurationKeyRecorder.PLACEHOLDER}:ContainerName"] = "manifest-replica",
       [$"Whizbang:Archive:AzureBlob:Replicas:{ConfigurationKeyRecorder.PLACEHOLDER}:ContainerName"] = "manifest-replica",
+      // #2852: a trusted external issuer of the central service: the list index is the consumer's.
+      [$"Whizbang:Central:TrustedIssuers:{ConfigurationKeyRecorder.PLACEHOLDER}:Issuer"] = "https://manifest.example",
     };
     foreach (var (key, value) in values ?? new Dictionary<string, string>()) {
       seeds[key] = value;
@@ -123,6 +125,9 @@ public class ConfigurationKeyManifestTests {
     // driver's and is never built here.
     services.AddWhizbangHeavyWorkAdmission(_ => throw new InvalidOperationException("the manifest harness builds no admission"));
     services.AddGraphQLServer().AddWhizbangStartupStatus();
+    // #2852: the central service, as a host that holds the role registers it (its client is composed apart below: one
+    // service never registers both).
+    Whizbang.Central.CentralServiceCollectionExtensions.AddWhizbangCentral(services);
 
     await using var provider = services.BuildServiceProvider();
     foreach (var optionsType in _configuredOptionsTypes(services)) {
@@ -177,6 +182,13 @@ public class ConfigurationKeyManifestTests {
     // #2980: the erasure feed follower's options are read from configuration by a factory registered as IOptions<>.
     _tryResolve(() => provider.GetService<IOptions<Whizbang.Core.DataProtection.SubjectErasureFollowerOptions>>()?.Value,
       "SubjectErasureFollowerOptions");
+
+    // #2852: the central-service client, composed as a service that calls the central service registers it.
+    var client = new ServiceCollection().AddSingleton<IConfiguration>(configuration);
+    Whizbang.Central.Client.CentralClientServiceCollectionExtensions.AddWhizbangCentralClient(client);
+    await using (var clientProvider = client.BuildServiceProvider()) {
+      _tryResolve(() => clientProvider.GetService<Whizbang.Central.Client.CentralClientOptions>(), "CentralClientOptions");
+    }
 
     // The managed-object reconcile reads its settings by hand at schema initialization and in its maintenance step.
     _tryResolve(() => Whizbang.Data.Postgres.Schema.ManagedSchemaSettings.Read(configuration), "ManagedSchemaSettings");

@@ -24,6 +24,8 @@ import { execFileSync } from 'child_process';
 import { gunzipSync } from 'zlib';
 
 const CANDIDATES = [
+  'SoftwareExtravaganza.Whizbang.Central',
+  'SoftwareExtravaganza.Whizbang.Central.Client',
   'SoftwareExtravaganza.Whizbang.CLI',
   'SoftwareExtravaganza.Whizbang.Core',
   'SoftwareExtravaganza.Whizbang.Data.Dapper.Custom',
