@@ -1077,3 +1077,111 @@ exit 0
     $r.Calls | Where-Object { $_ -like 'dotnet test*' } | Should -BeNullOrEmpty
   }
 }
+
+# -ProjectFilter and -ExcludeProjectFilter are one rule at every step (#2974): a regular expression matched against the
+# project name, never its path. The script used to match the .csproj path when it built, counted or ran -Coverage, and
+# the DLL file name when it discovered what to run, and it ignored an exclude given without -ProjectFilter or -Tag. A
+# pattern that selects no project now fails before anything builds, naming the pattern.
+Describe 'Run-Tests.ps1 selects projects by name at every step (#2974)' -Skip:$NoPosixShell {
+  BeforeAll {
+    $script:Passing = @'
+Test run summary: Passed! - A.Tests.dll (net10.0|arm64)
+  total: 3
+  failed: 0
+  succeeded: 3
+  skipped: 0
+'@
+
+    # The fake repository with two Unit projects in the solution, A.Tests and B.Tests, both tagged Fake. Built in
+    # Release unless -Unbuilt.
+    function New-TwoProjectRepo([switch]$Unbuilt) {
+      $repo = New-FakeRepo
+      $dir = Join-Path $repo 'tests' 'B.Tests'
+      New-Item -ItemType Directory -Path $dir -Force | Out-Null
+      Set-Content -LiteralPath (Join-Path $dir 'B.Tests.csproj') -Value '<Project><PropertyGroup><IsTestProject>true</IsTestProject><WhizbangTestType>Unit</WhizbangTestType><WhizbangTestTags>Fake</WhizbangTestTags></PropertyGroup></Project>'
+      Set-Content -LiteralPath (Join-Path $repo 'Whizbang.slnx') -Value '<Solution><Project Path="tests/A.Tests/A.Tests.csproj" /><Project Path="tests/B.Tests/B.Tests.csproj" /></Solution>'
+      if (-not $Unbuilt) {
+        foreach ($name in 'A.Tests', 'B.Tests') {
+          $bin = Join-Path $repo 'tests' $name 'bin' 'Release' 'net10.0'
+          New-Item -ItemType Directory -Path $bin -Force | Out-Null
+          New-Item -ItemType File -Path (Join-Path $bin "$name.dll") -Force | Out-Null
+        }
+      }
+      $repo
+    }
+
+    # The projects a run ran: its `dotnet test --test-modules` modules and its `dotnet run --project` projects.
+    function Get-RanProject([string[]]$Calls) {
+      @(foreach ($call in $Calls) {
+          if ($call -match '^dotnet test .*--test-modules (\S+)') {
+            $Matches[1] -split ';' | Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) }
+          } elseif ($call -match '^dotnet run --project (\S+)') {
+            [IO.Path]::GetFileNameWithoutExtension($Matches[1])
+          }
+        }) | Sort-Object -Unique
+    }
+  }
+
+  It 'runs <Runs> for <Case>' -ForEach @(
+    @{ Case = 'an exclude-only Unit run'; Extra = @('-Mode', 'Unit', '-ExcludeProjectFilter', '^B\.Tests$'); Runs = @('A.Tests') }
+    @{ Case = 'an exclude-only AiUnit run'; Extra = @('-Mode', 'AiUnit', '-ExcludeProjectFilter', '^B\.Tests$'); Runs = @('A.Tests') }
+    @{ Case = 'an anchored include'; Extra = @('-Mode', 'Unit', '-ProjectFilter', '^B\.Tests$'); Runs = @('B.Tests') }
+    @{ Case = 'an include and an exclude'; Extra = @('-Mode', 'Unit', '-ProjectFilter', 'Tests$', '-ExcludeProjectFilter', '^A\.'); Runs = @('B.Tests') }
+    @{ Case = 'an anchored include with a tag'; Extra = @('-Mode', 'Unit', '-Tag', 'Fake', '-ProjectFilter', '^B\.Tests$'); Runs = @('B.Tests') }
+    @{ Case = 'an anchored exclude with a tag'; Extra = @('-Mode', 'Unit', '-Tag', 'Fake', '-ExcludeProjectFilter', '^B\.Tests$'); Runs = @('A.Tests') }
+    @{ Case = 'an exclude-only -Coverage run'; Extra = @('-Mode', 'Unit', '-Coverage', '-ExcludeProjectFilter', '^B\.Tests$'); Runs = @('A.Tests') }
+    @{ Case = 'an anchored include in a -Coverage run'; Extra = @('-Mode', 'Unit', '-Coverage', '-ProjectFilter', '^A\.Tests$'); Runs = @('A.Tests') }
+  ) {
+    $repo = New-TwoProjectRepo
+    $r = Invoke-RunTests -Repo $repo -Arguments (@('-Configuration', 'Release', '-NoBuild') + $Extra) -TestOutput $Passing
+    @(Get-RanProject $r.Calls) | Should -Be $Runs
+    $r.ExitCode | Should -Be 0
+  }
+
+  It 'fails <Case> before building anything, naming the pattern' -ForEach @(
+    @{ Case = 'a path-shaped include'; Extra = @('-ProjectFilter', 'B\.Tests[/\\]'); Says = "-ProjectFilter 'B\.Tests[/\\]' selects no test project" }
+    @{ Case = 'a path-shaped exclude'; Extra = @('-ExcludeProjectFilter', 'B\.Tests[/\\]'); Says = "-ExcludeProjectFilter 'B\.Tests[/\\]' excludes no test project" }
+    @{ Case = 'an include and exclude that leave nothing'; Extra = @('-ProjectFilter', 'B', '-ExcludeProjectFilter', 'Tests'); Says = "-ProjectFilter 'B' and -ExcludeProjectFilter 'Tests' together leave no test project" }
+    @{ Case = 'a path-shaped include with -Coverage'; Extra = @('-Coverage', '-ProjectFilter', 'tests[/\\]B'); Says = "-ProjectFilter 'tests[/\\]B' selects no test project" }
+    @{ Case = 'a path-shaped include with -CountTests'; Extra = @('-CountTests', '-ProjectFilter', 'tests[/\\]B'); Says = "-ProjectFilter 'tests[/\\]B' selects no test project" }
+  ) {
+    $repo = New-TwoProjectRepo -Unbuilt
+    $r = Invoke-RunTests -Repo $repo -Arguments (@('-Mode', 'Unit', '-Configuration', 'Release') + $Extra) -TestOutput $Passing
+    $r.ExitCode | Should -Be 1
+    $r.Output | Should -Match ([regex]::Escape($Says))
+    $r.Output | Should -Not -Match 'ScriptHalted'
+    ($r.Calls -join "`n") | Should -Not -Match '(?m)^dotnet (build|test|run) '
+  }
+
+  It 'writes the refusal as a workflow error under GitHub Actions' {
+    $repo = New-TwoProjectRepo -Unbuilt
+    # Invoke-RunTests clears GITHUB_ACTIONS for the child, so this run sets it itself, with the fakes first on PATH.
+    $script = Join-Path $repo 'scripts' 'Run-Tests.ps1'
+    $bin = Join-Path $repo '.fake' 'bin'
+    $command = "`$env:GITHUB_ACTIONS = 'true'; `$env:PATH = '$bin' + [IO.Path]::PathSeparator + `$env:PATH; & '$script' -Mode Unit -ProjectFilter 'Nope'; exit `$LASTEXITCODE"
+    $out = & pwsh -NoProfile -Command $command 2>&1 | Out-String
+    $LASTEXITCODE | Should -Be 1
+    $out | Should -Match "::error::-ProjectFilter 'Nope' selects no test project"
+  }
+}
+
+# -Cleanup is ignored since #2952, and a caller that passes it through a shell or a remote runner hands it over as text:
+# `pwsh -File Run-Tests.ps1 -Cleanup '$false'` arrives as the string '$false', which a [bool] parameter refuses with
+# "Cannot convert value System.String to type System.Boolean" before the run starts.
+Describe 'Run-Tests.ps1 accepts -Cleanup as text' -Skip:$NoPosixShell {
+  It 'runs with -Cleanup <Value> and <Warns>' -ForEach @(
+    @{ Value = '$false'; Warns = 'no warning'; Expected = $false }
+    @{ Value = 'false'; Warns = 'no warning'; Expected = $false }
+    @{ Value = '0'; Warns = 'no warning'; Expected = $false }
+    @{ Value = '$true'; Warns = 'the -FullCleanup warning'; Expected = $true }
+    @{ Value = 'true'; Warns = 'the -FullCleanup warning'; Expected = $true }
+    @{ Value = '1'; Warns = 'the -FullCleanup warning'; Expected = $true }
+  ) {
+    $repo = New-FakeRepo
+    Set-Built $repo 'Release'
+    $r = Invoke-RunTests -Repo $repo -Arguments @('-Mode', 'Unit', '-Configuration', 'Release', '-NoBuild', '-Cleanup', $Value)
+    $r.Output | Should -Not -Match 'Cannot convert'
+    $r.ExitCode | Should -Be 0
+    ($r.Output -match '-FullCleanup') | Should -Be $Expected
+  }
+}

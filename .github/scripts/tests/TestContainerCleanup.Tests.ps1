@@ -94,4 +94,13 @@ Describe 'Get-CleanupParameterWarning' {
   ) {
     Get-CleanupParameterWarning -Bound $Bound -Value $Value | Should -BeNullOrEmpty
   }
+
+  # A caller passing -Cleanup through a shell or a remote runner hands it over as text (#2974).
+  It 'warns for <Value> passed as text' -ForEach @(@{ Value = '$true' }, @{ Value = 'true' }, @{ Value = 'TRUE' }, @{ Value = '1' }, @{ Value = 1 }) {
+    Get-CleanupParameterWarning -Bound $true -Value $Value | Should -Match '-FullCleanup'
+  }
+
+  It 'says nothing for <Value> passed as text' -ForEach @(@{ Value = '$false' }, @{ Value = 'false' }, @{ Value = '0' }, @{ Value = 0 }, @{ Value = '' }) {
+    Get-CleanupParameterWarning -Bound $true -Value $Value | Should -BeNullOrEmpty
+  }
 }
