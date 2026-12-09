@@ -101,7 +101,7 @@ public partial class IntegrityManifestReceptorTests {
 
     var asks = _streamAsks(transport);
     await Assert.That(asks.Select(a => a.ResumeAfterStreamId!.Value)).IsEquivalentTo(cursors.Take(8))
-      .Because("the budget counts distinct pages: eight follow-ups reach eight pages, not two pages asked four times each");
+      .Because("the budget counts distinct pages: eight follow-ups reach eight pages, not the first page asked six times and the second twice");
     await Assert.That(_counterTotal(metrics.ManifestPagesCapped.Instrument)).IsEqualTo(1L)
       .Because("the walk stops at the budget once, not once per chunk of the page it stopped at");
     await Assert.That(coordinator.DrillTypeCursors.Values.Distinct()).IsEquivalentTo([cursors[8]])
