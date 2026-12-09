@@ -1179,8 +1179,8 @@ jobs:
       packages: read   # the CI image mirror (reusable workflow needs it)
     # The three Postgres-tagged projects run sequentially inside one job (shared containers),
     # and EFCore alone is ~87% of it — so EFCore is sliced five ways by shard category while
-    # Dapper and Soak ride their own runners, as does the protected-event drain project (#2918), whose name keeps it
-    # out of the EFCore and Dapper filters. Every tagged project appears in exactly one shard;
+    # Dapper and Soak ride their own runners, as do the protected-event drain project (#2918) and the central service's
+    # (#2852), whose names keep them out of the EFCore and Dapper filters. Every tagged project appears in exactly one shard;
     # ShardCoverageGuardTests fails the build if a class carries no shard category, which would
     # otherwise mean it silently runs in no shard at all. Classes are placed by measured cost, not
     # test count: scripts/Measure-TestShards.ps1 (ai-docs/test-sharding.md) proposes the moves, and
@@ -1212,6 +1212,9 @@ jobs:
             testFilter: ''
           - shard: data-protection
             projectFilter: 'Postgres\.DataProtection'
+            testFilter: ''
+          - shard: central
+            projectFilter: 'Central\.Integration'
             testFilter: ''
     uses: ./.github/workflows/reusable-test-postgres.yml
     with:

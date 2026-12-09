@@ -116,9 +116,9 @@ the tags that were already broken, each with a reason.
 
 ## Projects
 
-### Unit (42)
+### Unit (44)
 
-`tests/`: `Whizbang.CLI.Tests`, `Whizbang.Core.Tests`, `Whizbang.Core.Unit.DataProtection.Tests`,
+`tests/`: `Whizbang.Central.Client.Tests`, `Whizbang.Central.Tests`, `Whizbang.CLI.Tests`, `Whizbang.Core.Tests`, `Whizbang.Core.Unit.DataProtection.Tests`,
 `Whizbang.Core.Unit.Dispatcher.Tests`, `Whizbang.Core.Unit.Messaging.Tests`, `Whizbang.Core.Unit.Perspectives.Tests`,
 `Whizbang.Core.Unit.Workers.Tests`, `Whizbang.Data.Schema.Tests`,
 `Whizbang.Data.Tests`, `Whizbang.Documentation.Tests`, `Whizbang.Execution.Tests`,
@@ -151,10 +151,11 @@ despite the name, a unit project),
 
 `samples/CustomerFanOut/`: `CustomerFanOut.Sample.Tests` (the fan-out sample through the public API).
 
-### Component (17)
+### Component (18)
 
 | Project | Purpose |
 |---------|---------|
+| `Whizbang.Central.Component.Tests` | The central service's endpoints on an in-process test server, called by the real client over an in-memory directory and key store (#2852) |
 | `Whizbang.CLI.Component.Tests` | Component tests of the CLI audit that read and write the real file system (a temporary audit workspace and its fixtures), moved out of `Whizbang.CLI.Tests` |
 | `Whizbang.Core.Component.Tests` | Component tests of `Whizbang.Core` (workers, dispatcher, lifecycle and perspective pipelines on real threads and hosted workers, and the tests that read files or measure the real clock), moved out of `Whizbang.Core.Tests` |
 | `Whizbang.Documentation.Component.Tests` | Component tests of the documentation contracts that start hosted services and read files (the configuration-key manifest), moved out of `Whizbang.Documentation.Tests` |
@@ -173,13 +174,14 @@ despite the name, a unit project),
 | `Whizbang.Transports.HotChocolate.Component.Tests` | Component tests of the HotChocolate transport that run a second async flow, moved out of `Whizbang.Transports.HotChocolate.Tests` |
 | `Whizbang.Transports.RabbitMQ.Component.Tests` | Component tests of the RabbitMQ transport (real consumer threads, flush loops and drainers against in-process channel doubles), moved out of `Whizbang.Transports.RabbitMQ.Tests` |
 
-### Integration (16)
+### Integration (17)
 
 | Project | Tags | Suite |
 |---------|------|-------|
 | `Whizbang.Data.EFCore.Postgres.Tests` | Postgres;Docker;Data | PostgreSQL (five shards) |
 | `Whizbang.Data.Dapper.Postgres.Tests` | Postgres;Docker;Data | PostgreSQL |
 | `Whizbang.Data.Postgres.DataProtection.Integration.Tests` | Postgres;Docker;Data | PostgreSQL (its own leg): live drains of protected events, kept out of the shared projects because a protected event read there stops their hosts from starting without a key store (#2918, as #2900) |
+| `Whizbang.Central.Integration.Tests` | Postgres;Docker;Data | PostgreSQL (its own leg): the central service over a real key database, its directory tables, and services calling it in both hosting shapes (#2852) |
 | `Whizbang.Transports.RabbitMQ.Integration.Tests` | RabbitMQ;Docker;Messaging | RabbitMQ |
 | `ECommerce.RabbitMQ.Integration.Tests` | RabbitMQ;Docker;Messaging;ECommerce | RabbitMQ |
 | `ECommerce.Lifecycle.Integration.Tests` | RabbitMQ;Docker;Lifecycle | RabbitMQ |

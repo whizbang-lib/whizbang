@@ -1,0 +1,52 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Whizbang.Central.Client;
+using Whizbang.Core.DataProtection;
+using Whizbang.Core.Offloads;
+using Whizbang.Core.OperatingMode;
+using Whizbang.Data.Postgres.DataProtection;
+
+namespace Whizbang.Central;
+
+/// <summary>Registers the central service.</summary>
+/// <docs>fundamentals/security/central-service#hosting-shapes</docs>
+/// <tests>tests/Whizbang.Central.Component.Tests/CentralEndpointsTests.cs</tests>
+public static class CentralServiceCollectionExtensions {
+  /// <summary>
+  /// Makes this service the deployment's central service (#2852): binds <see cref="WhizbangCentralOptions"/> from
+  /// <c>Whizbang:Central</c>, then applies <paramref name="configure"/>; keeps keys in the separate key database
+  /// (<c>AddWhizbangSubjectKeyDatabase</c>, configured from <c>Whizbang:DataProtection:KeyDatabase</c> and
+  /// <paramref name="keyDatabase"/>), which is also this service's own <see cref="ISubjectKeyStore"/>, in process; and
+  /// registers the token issuer, the enrollment directory (<see cref="ICentralEnrollment"/>) and the metrics. Map the
+  /// endpoints with <c>MapWhizbangCentral()</c>.
+  /// </summary>
+  /// <remarks>
+  /// It composes into a dedicated host or into an application service, which then holds the role beside its own work. A
+  /// service holding the role registers no central-service client: registering both fails here, whichever comes first. The
+  /// central tables live in the key database, never in the hosting service's own; the key database's own-database refusal
+  /// still applies. A second call adds nothing.
+  /// </remarks>
+  /// <param name="services">The service collection.</param>
+  /// <param name="configure">Sets the central service's options in code; wins over configuration.</param>
+  /// <param name="keyDatabase">Sets the key database's options in code; wins over configuration.</param>
+  /// <returns>The service collection.</returns>
+  /// <exception cref="InvalidOperationException">The service also registers a central-service client.</exception>
+  public static IServiceCollection AddWhizbangCentral(this IServiceCollection services, Action<WhizbangCentralOptions>? configure = null,
+      Action<SubjectKeyDatabaseOptions>? keyDatabase = null) {
+    throw new NotImplementedException();
+  }
+
+  /// <summary>The key database's key encryption key, which wraps the signing keys as it wraps every data key.</summary>
+  internal static IMessageBodyKeyWrapper KeyWrapperOf(SubjectKeyDatabaseOptions options) =>
+    options.KeyWrapper ?? (string.IsNullOrWhiteSpace(options.KeyEncryptionKey?.Reveal())
+      ? throw new InvalidOperationException(
+        $"The central service has no key encryption key: set {SubjectKeyDatabaseOptions.SECTION}:KeyEncryptionKey (32 bytes in "
+        + "base64, from a secret store) or a KeyWrapper. Its signing keys are never stored unwrapped.")
+      : new LocalAesKeyWrapper(options.KeyEncryptionKeyId, Convert.FromBase64String(options.KeyEncryptionKey.Reveal())));
+}
