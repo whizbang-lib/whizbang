@@ -24,7 +24,7 @@ internal sealed class PostgresCentralKeyDestroyer(PostgresSubjectKeyStore store,
   internal static string RequestedBy(long auditId) => $"central-audit:{auditId.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
 
   public async ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyAsync(SubjectKeySelector selector, long auditId, CancellationToken cancellationToken) {
-    var removed = await store.DestroyManyAsync(selector, (string?)null, cancellationToken).ConfigureAwait(false);
+    var removed = await store.DestroyManyAsync(selector, RequestedBy(auditId), cancellationToken).ConfigureAwait(false);
     cache.Revoke(removed);
     return removed;
   }

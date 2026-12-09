@@ -82,10 +82,10 @@ public static class CentralEndpoints {
       _indexKeysAsync, static (r, head) => r with { ErasureSequence = head }));
     // The erasure feed (#2852) needs keys:read, the grant every service that reads protected data holds: a service must
     // follow the feed to drop and cascade what was erased, and the feed carries references, never key material.
-    _ = (CentralRoutes.ERASURE_SEQUENCE, _keys(OPERATION_ERASURE_SEQUENCE, [CentralGrants.KEYS_READ],
+    group.MapGet(CentralRoutes.ERASURE_SEQUENCE, _keys(OPERATION_ERASURE_SEQUENCE, [CentralGrants.KEYS_READ],
       static _ => ValueTask.FromResult<FeedQuery?>(FeedQuery.None), CentralJsonContext.Default.ErasureSequenceResponse,
       static (_, _, _, _) => ValueTask.FromResult((new ErasureSequenceResponse(0), 0)), static (r, head) => r with { ErasureSequence = head }));
-    _ = (CentralRoutes.ERASURES, _keys(OPERATION_ERASURES, [CentralGrants.KEYS_READ],
+    group.MapGet(CentralRoutes.ERASURES, _keys(OPERATION_ERASURES, [CentralGrants.KEYS_READ],
       _readFeedQueryAsync, CentralJsonContext.Default.ErasuresResponse, _erasuresAsync, static (r, head) => r with { ErasureSequence = head }));
     return group;
   }
@@ -261,7 +261,7 @@ public static class CentralEndpoints {
       }
       try {
         var (response, keys) = await handle(server, caller, request, http.RequestAborted).ConfigureAwait(false);
-        var head = 0L;
+        var head = await server.Store.GetErasureSequenceAsync(http.RequestAborted).ConfigureAwait(false);
         server.Metrics.Request(caller.Service, operation, OK, keys);
         await _writeAsync(http, StatusCodes.Status200OK, withHead(response, head), responseInfo).ConfigureAwait(false);
       } catch (ArgumentException ex) {

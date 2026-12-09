@@ -127,7 +127,13 @@ public sealed partial class SubjectErasureFollower(
   /// <docs>fundamentals/security/central-service#the-erasure-feed</docs>
   /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectErasureFollowerTests.cs</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/DataProtection/SubjectErasureFollowerLoopTests.cs</tests>
-  public bool SequenceSeen(long sequence) => sequence < long.MinValue;
+  public bool SequenceSeen(long sequence) {
+    if (!_raiseHeadSeen(sequence)) {
+      return false;
+    }
+    _ring.Set();
+    return true;
+  }
 
   /// <inheritdoc />
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {

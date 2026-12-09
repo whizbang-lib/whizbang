@@ -56,13 +56,14 @@ public sealed class CentralSubjectKeyStore : ISubjectKeyStore {
 
   /// <inheritdoc />
   /// <remarks>Needs <c>keys:read</c>. A central service that does not answer is unavailable, never a head of 0.</remarks>
-  public ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException();
+  public async ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) =>
+    (await _getAsync(CentralRoutes.ERASURE_SEQUENCE, CentralJsonContext.Default.ErasureSequenceResponse, cancellationToken)
+      .ConfigureAwait(false)).ErasureSequence;
 
   /// <inheritdoc />
   /// <remarks>Needs <c>keys:read</c>. A central service that does not answer is unavailable, never an empty page.</remarks>
   public async ValueTask<IReadOnlyList<SubjectErasure>> ReadErasuresAsync(long afterSequence, int max, CancellationToken cancellationToken = default) {
-    throw new NotImplementedException();
+    ArgumentOutOfRangeException.ThrowIfNegativeOrZero(max);
     var query = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{CentralRoutes.ERASURES}?after={afterSequence}&max={max}");
     var response = await _getAsync(query, CentralJsonContext.Default.ErasuresResponse, cancellationToken).ConfigureAwait(false);
     return [.. response.Erasures.Select(static e => e.ToErasure())];
@@ -163,6 +164,7 @@ public sealed class CentralSubjectKeyStore : ISubjectKeyStore {
       { Status: HttpStatusCode.BadRequest } => throw new ArgumentException($"The central service refused the request: {reply.Refusal}."),
       _ => throw new CentralAccessDeniedException($"The central service refused {path}: {reply.Refusal}."),
     };
+    ErasureSequenceSeen?.Invoke(value.ErasureSequence);
     return value;
   }
 }
