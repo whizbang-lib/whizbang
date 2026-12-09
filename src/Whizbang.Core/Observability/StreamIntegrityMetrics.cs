@@ -343,6 +343,14 @@ public sealed class StreamIntegrityMetrics {
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   public PassiveCounter<long> OriginPositionsFilled { get; }
 
+  /// <summary>#2994: received events named in a request for their origin stream version, tagged by <c>origin</c>.</summary>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  public PassiveCounter<long> OriginStreamVersionsRequested { get; }
+
+  /// <summary>#2994: received events given the origin stream version an origin's answer carried, tagged by <c>origin</c>.</summary>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  public PassiveCounter<long> OriginStreamVersionsFilled { get; }
+
   /// <summary>#2544: position answers that did not fill, tagged by <c>origin</c> and <c>answer</c>: <c>not_yet_stamped</c>
   /// (asked again on the next lap) or <c>unknown</c> (never asked again).</summary>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
@@ -642,6 +650,12 @@ public sealed class StreamIntegrityMetrics {
     OriginPositionsFilled = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_positions_filled",
       description: "Received events whose missing origin position an origin's answer filled; tagged by origin");
+    OriginStreamVersionsRequested = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_stream_versions_requested",
+      description: "Received events named in requests for their origin stream version; tagged by origin");
+    OriginStreamVersionsFilled = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_stream_versions_filled",
+      description: "Received events given the origin stream version an origin's answer carried; tagged by origin");
     OriginPositionsUnfilled = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_positions_not_filled",
       description: "Position answers that filled nothing; tagged by origin and answer (not_yet_stamped | unknown)");

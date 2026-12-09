@@ -35,8 +35,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 [Category("Migrations")]
 [Category("Shard3")]
 public partial class OriginVersionBeforeSequenceGuardTests {
-  private const string SEQUENCE = @"(?:origin_commit_sequence|origin_seq|source_commit_sequence|p_origin_sequence|p_other_origin_sequence|v_origin_sequence)";
-  private const string VERSION = @"(?:origin_stream_version|origin_ver|source_stream_version|v_origin_version)";
+  private const string SEQUENCE = "(?:origin_commit_sequence|origin_seq|source_commit_sequence|p_origin_sequence|p_other_origin_sequence|v_origin_sequence)";
+  private const string VERSION = "(?:origin_stream_version|origin_ver|source_stream_version|v_origin_version)";
 
   [GeneratedRegex(SEQUENCE, RegexOptions.IgnoreCase)]
   private static partial Regex Sequence();

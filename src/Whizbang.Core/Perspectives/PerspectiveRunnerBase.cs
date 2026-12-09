@@ -496,7 +496,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     };
     sources.AddRange(rekeyedSources);
     return await RunWithEventsAsync(
-        rowStreamId, perspectiveName, null, global::Whizbang.Core.Perspectives.RebuildRowRouting.Merge(sources), cancellationToken);
+        rowStreamId, perspectiveName, null,
+        global::Whizbang.Core.Perspectives.RebuildRowRouting.Merge(sources, await _streamOrderRuleAsync(cancellationToken)), cancellationToken);
   }
 
   /// <inheritdoc/>
@@ -533,7 +534,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       ApplyPass pass,
       CancellationToken cancellationToken) {
 
-    events = _orderForApply(events);
+    events = await _orderForApplyAsync(events, cancellationToken);
 
     // Lost-update guard (issue #928). The apply reads the row, folds the batch in memory and writes the
     // whole row back; a writer that commits in between (a collective apply, a second apply of this
@@ -593,14 +594,22 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// stream's first committed event last whenever that event carried the highest id, and checkpointed on it (#1331).
   /// The live drain applies the stream in its stream order, the version each event carries (#2551), never by id.
   /// </summary>
-  private static IReadOnlyList<MessageEnvelope<IEvent>> _orderForApply(IReadOnlyList<MessageEnvelope<IEvent>> events) {
+  private async ValueTask<IReadOnlyList<MessageEnvelope<IEvent>>> _orderForApplyAsync(
+      IReadOnlyList<MessageEnvelope<IEvent>> events, CancellationToken cancellationToken) {
     if (events.Count > 1) {
       events = global::Whizbang.Core.Messaging.ProcessingModeAccessor.Current is global::Whizbang.Core.Messaging.ProcessingMode.Rebuild
-          ? global::Whizbang.Core.Perspectives.ReplayEventOrder.Order(events)
+          ? global::Whizbang.Core.Perspectives.ReplayEventOrder.Order(events, await _streamOrderRuleAsync(cancellationToken))
           : global::Whizbang.Core.Messaging.StreamOrder.InStreamOrder(events);
     }
     return events;
   }
+
+  /// <summary>
+  /// The stream order rule in force for this service's store (#2994), asked once per replay. A host with no source has
+  /// no earlier release sharing its store, and takes the accepted rule.
+  /// </summary>
+  private ValueTask<global::Whizbang.Core.Perspectives.StreamOrderRule> _streamOrderRuleAsync(CancellationToken cancellationToken) =>
+    global::Whizbang.Core.Perspectives.StreamOrderRules.InForceAsync(_serviceProvider, cancellationToken);
 
   /// <summary>
   /// How many times one batch is re-read and re-applied when its write is refused because the row moved.
@@ -681,7 +690,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       global::Whizbang.Core.Perspectives.IPerspectiveBatchState? batchState,
       CancellationToken cancellationToken = default) {
 
-    events = _orderForApply(events);
+    events = await _orderForApplyAsync(events, cancellationToken);
     var read = await _readBatchAsync(
         new BatchRequest(streamId, perspectiveName, lastProcessedEventId, events, [], Preparing: true, batchState), cancellationToken);
     if (read.State is null) {
@@ -2179,7 +2188,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     if (state.BackgroundTasks.Count > 0) {
       await Task.WhenAll(state.BackgroundTasks);
     }
-    var earliest = global::Whizbang.Core.Perspectives.ReplayEventOrder.Order(state.ProcessedEvents)[0];
+    var earliest = global::Whizbang.Core.Perspectives.ReplayEventOrder.Order(
+        state.ProcessedEvents, await _streamOrderRuleAsync(cancellationToken))[0];
     _logger.LogWarning(
         "[diag.write.refused] {PerspectiveName} stream {StreamId}: the row is past the batch starting at event {EventId}; rewinding so the batch is folded rather than reported applied",
         perspectiveName,
@@ -3091,7 +3101,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     // (#1964).
     if ((snapshot.ArchivedThroughVersion is null || await _deletedArchiveExtentAsync(streamId, cancellationToken) is null)
         && !global::Whizbang.Core.Perspectives.ReplayFloor.Qualifies(
-          await _streamAsReplayedAsync(streamId, cancellationToken), snapshot.SnapshotVersion, triggeringEventId)) {
+          await _streamAsReplayedAsync(streamId, cancellationToken), snapshot.SnapshotVersion, triggeringEventId,
+          await _streamOrderRuleAsync(cancellationToken))) {
       var refusedSnapshotEventId = snapshot.SnapshotEventId;
       var refusedSnapshotVersion = snapshot.SnapshotVersion;
       // The refusal is the one line this replay logs.
@@ -3478,7 +3489,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     // stamped, else id order. The inversion detector is commit-sequence-authoritative, and an id-ordered replay
     // would silently undo newer writes. The rule lives in ReplayEventOrder, which the rebuild shares.
     if (events.Count > 1) {
-      events = [.. global::Whizbang.Core.Perspectives.ReplayEventOrder.Order(events)];
+      events = [.. global::Whizbang.Core.Perspectives.ReplayEventOrder.Order(events, await _streamOrderRuleAsync(cancellationToken))];
     }
 
     // The row's collectives committed after the replay's start, merged among the stream's events in commit order (#1956).
@@ -3981,7 +3992,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
             perspectiveName, streamId, MAX_REWIND_CATCH_UP_ITERATIONS);
         break;
       }
-      var read = new global::Whizbang.Core.Perspectives.LastInReplayOrder(static e => e.GetCurrentScope()?.Scope is not null);
+      var read = new global::Whizbang.Core.Perspectives.LastInReplayOrder(
+          await _streamOrderRuleAsync(cancellationToken), static e => e.GetCurrentScope()?.Scope is not null);
       var readAnchor = new global::Whizbang.Core.Perspectives.StreamReadAnchor();
       await foreach (var envelope in _eventStore.ReadPolymorphicAsync(streamId, anchorEventId, eventTypes, cancellationToken)) {
         if (!DecidesTheRowAlone(envelope.Payload)) {
@@ -3996,8 +4008,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       if (read.Count == 0) {
         break;
       }
-      var last = read.Last!;
-      if (_applyAlone(perspective, streamId, last) is not { } applied) {
+      // #2994: the events kept cannot always say which is last (LastInReplayOrder); the stream is then folded in full.
+      if (read.Last is not { } last || _applyAlone(perspective, streamId, last) is not { } applied) {
         return null;
       }
       outcome.UpdatedModel = applied;
@@ -4379,7 +4391,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
 
     // Every event up to the boundary, in the order a replay folds them (#2379).
     var through = global::Whizbang.Core.Perspectives.ReplayEventOrder.Order(
-        [.. read.Where(e => e.LocalStreamVersion is long version && version <= boundaryVersion)]);
+        [.. read.Where(e => e.LocalStreamVersion is long version && version <= boundaryVersion)],
+        await _streamOrderRuleAsync(cancellationToken));
     // #2456: the row's collectives through the boundary, and the mark that says which ones the snapshot holds.
     var (folded, collectivesMark, collectivesStart) = await _collectivesThroughBoundaryAsync(floor, model is not null, through, cancellationToken);
     // The live apply's own fold (#2246), so the boundary model is folded exactly as the row was: a purge stays purged

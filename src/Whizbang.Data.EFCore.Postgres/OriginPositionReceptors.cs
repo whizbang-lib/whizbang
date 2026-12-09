@@ -67,9 +67,13 @@ public sealed partial class RequestOriginPositionsReceptor(
           TenantScope = l.TenantScope, EventType = l.EventType, StreamId = l.StreamId,
           // #2865: where it counts a superseding event's key in its own lane.
           SlotPlace = l.SlotPlace,
+          // #2994: the version it appended the event at, the asker's origin stream version for it.
+          StreamVersion = l.StreamVersion,
         })],
       NotYetStamped = [.. lookups.Where(l => l.State == "unstamped").Select(l => l.EventId)],
       Unknown = [.. lookups.Where(l => l.State == "unknown").Select(l => l.EventId)],
+      // #2994: this release answers each position with its stream version.
+      AnswersStreamVersions = true,
     };
     var envelope = new MessageEnvelope<OriginPositionsAnswer> {
       Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
@@ -154,7 +158,9 @@ public sealed partial class OriginPositionsAnswerReceptor(
       metrics.OriginPositionsUnfilled.Add(message.Unknown.Count, origin, new KeyValuePair<string, object?>("answer", "unknown"));
       metrics.OriginPositionRewinds.Add(result.PerspectivesRewound);
       metrics.OriginPositionRewindsSkipped.Add(result.RewindsSkipped);
+      metrics.OriginStreamVersionsFilled.Add(result.StreamVersionsFilled, origin);
     }
+    await _settleStreamVersionsAsync(services, store, message, result.StreamVersionsFilled, now, cancellationToken).ConfigureAwait(false);
     if (result.FirstSkippedRewind is { } first) {
       LogRewindsSkipped(logger, result.RewindsSkipped, first.PerspectiveName, first.StreamId, first.TriggerEventId);
     }
@@ -162,6 +168,29 @@ public sealed partial class OriginPositionsAnswerReceptor(
     LogFilled(logger, result.Filled, message.Positions.Count, message.OriginServiceName, message.OriginServiceId,
       message.NotYetStamped.Count, result.UnknownRecorded, message.Unknown.Count - result.UnknownRecorded,
       result.StreamsReordered, result.PerspectivesRewound);
+  }
+
+  /// <summary>
+  /// #2994: says how many received events the answer gave their origin stream version, and, for an answer from an origin
+  /// of an earlier release (it carries no versions and does not say it answers them), sets that origin's version walk
+  /// back to the first event it named and holds it for the fill's lap pause, so the history is asked again once the
+  /// origin is upgraded.
+  /// </summary>
+  private async Task _settleStreamVersionsAsync(
+      IServiceProvider services, OriginPositionStore store, OriginPositionsAnswer message, int filled, DateTimeOffset now,
+      CancellationToken cancellationToken) {
+    if (filled > 0) {
+      LogStreamVersionsFilled(logger, filled, message.OriginServiceName, message.OriginServiceId);
+    }
+    if (message.AnswersStreamVersions || message.Positions.Count == 0) {
+      return;
+    }
+    var options = services.GetService<IOptions<StreamIntegrityOptions>>()?.Value ?? new StreamIntegrityOptions();
+    var askAgainAt = now + options.OriginPositionFill.LapPause;
+    if (await store.AskVersionsAgainAsync(message.OriginServiceId, [.. message.Positions.Select(p => p.EventId)], askAgainAt, cancellationToken)
+        .ConfigureAwait(false)) {
+      LogStreamVersionsNotAnswered(logger, message.OriginServiceName, message.OriginServiceId, askAgainAt);
+    }
   }
 
   /// <summary>
@@ -237,6 +266,16 @@ public sealed partial class OriginPositionsAnswerReceptor(
     Message = "The answer from '{OriginServiceName}' ({OriginServiceId}) named {Count} event(s) excluded from integrity: their " +
               "marks are settled, and their positions are not filled (#2588)")]
   static partial void LogExclusionsSettled(ILogger logger, int count, string? originServiceName, Guid originServiceId);
+
+  [LoggerMessage(EventId = 9, Level = LogLevel.Information,
+    Message = "Gave {Count} received event(s) the origin stream version '{OriginServiceName}' ({OriginServiceId}) answered " +
+              "(#2994). The received-stream re-sequence stores each stream whose order they change and rewinds its perspectives")]
+  static partial void LogStreamVersionsFilled(ILogger logger, int count, string? originServiceName, Guid originServiceId);
+
+  [LoggerMessage(EventId = 10, Level = LogLevel.Information,
+    Message = "'{OriginServiceName}' ({OriginServiceId}) runs a release that answers no origin stream versions (#2994): its " +
+              "received history is asked for them again from {AskAgainAt}, and is ordered by commit sequence until it answers")]
+  static partial void LogStreamVersionsNotAnswered(ILogger logger, string? originServiceName, Guid originServiceId, DateTimeOffset askAgainAt);
 
   [LoggerMessage(EventId = 2, Level = LogLevel.Warning,
     Message = "Origin positions answered by {OriginServiceId} received, but no database connection is registered; ignored")]

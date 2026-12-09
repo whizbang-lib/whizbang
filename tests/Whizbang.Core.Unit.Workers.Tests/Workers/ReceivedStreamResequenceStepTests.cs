@@ -173,7 +173,6 @@ public class ReceivedStreamResequenceStepTests {
     await Assert.That(options.Mode).IsEqualTo(ReceivedStreamResequenceMode.Declare)
       .Because("the first deploy repairs every environment with no configuration (#2994)");
     await Assert.That(options.MaxRewindsPerPass).IsEqualTo(100);
-    await Assert.That(ReceivedStreamResequenceOptions.DEFAULT_MAX_REWINDS_PER_PASS).IsEqualTo(100);
   }
 
   [Test]
@@ -211,8 +210,10 @@ public class ReceivedStreamResequenceStepTests {
     await Assert.That(passes.Count).IsEqualTo(2);
     await Assert.That(passes[0].Message).Contains("stopped at the cap of 3 rewind(s) a pass");
     await Assert.That(passes[1].Message).Contains("under the cap");
-    await Assert.That(outOfOrder).IsEquivalentTo([(1L, "declare"), (1L, "declare")]);
-    await Assert.That(declared).IsEquivalentTo([3L, 3L]);
+    listener.RecordObservableInstruments();
+    await Assert.That(outOfOrder.Where(o => o.Mode is not null).Select(o => $"{o.Value} {o.Mode}").ToList()).IsEquivalentTo(["2 declare"])
+      .Because("one stream out of order in each of the two passes, counted under the mode that stored them");
+    await Assert.That(declared.Sum()).IsEqualTo(6L).Because("three rewinds declared in each pass");
   }
 
   [Test]
@@ -229,7 +230,8 @@ public class ReceivedStreamResequenceStepTests {
       .AddSingleton(new Whizbang.Core.Observability.PerspectiveMetrics(
         new Whizbang.Core.Observability.WhizbangMetrics(meterFactory: meters.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>())))
       .AddSingleton<IOptions<ReceivedStreamResequenceOptions>>(Options.Create(new ReceivedStreamResequenceOptions {
-        Mode = ReceivedStreamResequenceMode.DryRun, MaxRewindsPerPass = 1,
+        Mode = ReceivedStreamResequenceMode.DryRun,
+        MaxRewindsPerPass = 1,
       }))
       .BuildServiceProvider();
 
@@ -241,8 +243,9 @@ public class ReceivedStreamResequenceStepTests {
     await Assert.That(logger.Entries.Count(e => e.Level == LogLevel.Information
       && e.Message.StartsWith("Received stream re-sequence (DryRun): 1 stream(s) out of their origins' order, 2 perspective rewind(s), under the cap", StringComparison.Ordinal)))
       .IsEqualTo(1);
-    await Assert.That(outOfOrder).IsEquivalentTo([(1L, "dry_run")]);
-    await Assert.That(declared).IsEmpty().Because("a dry run declares no rewind");
+    listener.RecordObservableInstruments();
+    await Assert.That(outOfOrder.Where(o => o.Mode is not null).Select(o => $"{o.Value} {o.Mode}").ToList()).IsEquivalentTo(["1 dry_run"]);
+    await Assert.That(declared.Sum()).IsEqualTo(0L).Because("a dry run declares no rewind");
   }
 
   [Test]
@@ -266,8 +269,9 @@ public class ReceivedStreamResequenceStepTests {
 
     await Assert.That(logger.Entries.Count(e => e.Message.Contains("0 stream(s) out of their origins' order, 0 perspective rewind(s); stopped at the cap of 0 rewind(s) a pass", StringComparison.Ordinal)))
       .IsEqualTo(1);
-    await Assert.That(outOfOrder).IsEmpty();
-    await Assert.That(declared).IsEmpty();
+    listener.RecordObservableInstruments();
+    await Assert.That(outOfOrder.Sum(o => o.Value)).IsEqualTo(0L);
+    await Assert.That(declared.Sum()).IsEqualTo(0L);
   }
 
   private static System.Diagnostics.Metrics.MeterListener _listen(

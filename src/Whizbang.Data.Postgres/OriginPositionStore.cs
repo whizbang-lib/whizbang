@@ -45,7 +45,11 @@ public sealed record OriginPositionHeldSet(IReadOnlyList<HeldEvent> Held, int Pr
 /// <param name="SlotPlace">#2865: for a superseding event it holds, where it counts the key in its own lane.</param>
 /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
 public sealed record OriginPositionLookup(Guid EventId, string State, long? CommitSequence, string? TenantScope = null,
-  string? EventType = null, Guid? StreamId = null, long? SlotPlace = null);
+  string? EventType = null, Guid? StreamId = null, long? SlotPlace = null) {
+  /// <summary>#2994: the version it appended the event at in its stream, for an event it wrote and holds; null otherwise.</summary>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  public long? StreamVersion { get; init; }
+}
 
 /// <summary>What applying one origin's position answer did (#2544).</summary>
 /// <param name="Filled">Positions filled (only ever NULL ones).</param>
@@ -59,7 +63,15 @@ public sealed record OriginPositionLookup(Guid EventId, string State, long? Comm
 /// <param name="FirstSkippedRewind">The first skipped rewind, for the log line that reports them; null when none was.</param>
 /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
 public sealed record OriginPositionFillResult(int Filled, int UnknownRecorded, int StreamsReordered, int PerspectivesRewound,
-  int RewindsSkipped = 0, OriginPositionSkippedRewind? FirstSkippedRewind = null);
+  int RewindsSkipped = 0, OriginPositionSkippedRewind? FirstSkippedRewind = null) {
+  /// <summary>
+  /// #2994: received events given the origin stream version the answer carried, where they held none. Zero while stream
+  /// order rule 1 is in force. No rewind is declared for them here: the received-stream re-sequence stores each stream
+  /// whose order the versions change and rewinds its perspectives, capped per pass.
+  /// </summary>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  public int StreamVersionsFilled { get; init; }
+}
 
 /// <summary>
 /// #2818: an event its origin answered unknown at least the resolution bound's number of times: excluded from integrity by
@@ -214,6 +226,56 @@ public sealed class OriginPositionStore {
       return null;
     }
     return new OriginPositionAsk(reader.GetGuid(0), reader.GetFieldValue<Guid[]>(1), LapEnded: false);
+  }
+
+  /// <summary>
+  /// #2994: takes the next batch of one origin's received events that hold a commit sequence and no origin stream version
+  /// (<c>wh_origin_version_ask</c>), advancing that origin's walk past the rows it read. Nothing while stream order rule 1
+  /// is in force.
+  /// </summary>
+  /// <param name="batchSize">The most events the batch names.</param>
+  /// <param name="maxRead">The most rows the batch reads: it reads past the rows that already hold a version.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The batch, or null when nothing is asked: rule 1 is in force, no origin is held, or the origin whose turn
+  /// it is has no event left without a version among the rows read.</returns>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:Ask_NamesTheReceivedEventsThatHoldASequenceAndNoVersion_InTheOriginsOrder_AndAdvancesPastWhatItReadAsync</tests>
+  public async Task<OriginPositionAsk?> AskVersionsAsync(int batchSize, int maxRead, DateTimeOffset now, CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new NpgsqlCommand(
+      $"SELECT origin_service_id, event_ids FROM {_prefix}wh_origin_version_ask($1, $2, $3)", connection);
+    command.Parameters.AddWithValue(batchSize);
+    command.Parameters.AddWithValue(maxRead);
+    command.Parameters.AddWithValue(now);
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      return null;
+    }
+    var ids = reader.GetFieldValue<Guid[]>(1);
+    return ids.Length == 0 ? null : new OriginPositionAsk(reader.GetGuid(0), ids, LapEnded: false);
+  }
+
+  /// <summary>
+  /// #2994: an origin of an earlier release answered without stream versions (<c>wh_origin_version_ask_again</c>): its
+  /// version walk is set back to the first of <paramref name="eventIds"/> still held from it with a commit sequence and
+  /// no version, and held until <paramref name="notBefore"/>, so its history is asked again once it is upgraded.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="eventIds">The events its answer named.</param>
+  /// <param name="notBefore">When the origin may be asked again.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>True when the walk was set back; false when no named event still lacks a version.</returns>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:AnAnswerFromAnOriginOfAnEarlierRelease_SetsTheWalkBack_AndWaits_SoItsHistoryIsAskedAgainAsync</tests>
+  public async Task<bool> AskVersionsAgainAsync(Guid originServiceId, IReadOnlyList<Guid> eventIds, DateTimeOffset notBefore,
+      CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_origin_version_ask_again($1, $2, $3)", connection);
+    command.Parameters.AddWithValue(originServiceId);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = eventIds.ToArray() });
+    command.Parameters.AddWithValue(notBefore);
+    return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is long;
   }
 
   /// <summary>
@@ -395,7 +457,7 @@ public sealed class OriginPositionStore {
   private async Task<List<OriginPositionLookup>> _storedPositionsAsync(IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand(
-      $"SELECT event_id, state, commit_sequence, tenant_scope, event_type, stream_id, slot_place FROM {_prefix}wh_origin_positions_of($1)", connection);
+      $"SELECT event_id, state, commit_sequence, tenant_scope, event_type, stream_id, slot_place, stream_version FROM {_prefix}wh_origin_positions_of($1)", connection);
     var asked = eventIds.Take(MAX_EVENTS_PER_ANSWER).ToArray();
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = asked });
     var lookups = new List<OriginPositionLookup>();
@@ -403,7 +465,10 @@ public sealed class OriginPositionStore {
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       lookups.Add(new OriginPositionLookup(reader.GetGuid(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt64(2),
         reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4),
-        reader.IsDBNull(5) ? null : reader.GetGuid(5), reader.IsDBNull(6) ? null : reader.GetInt64(6)));
+        reader.IsDBNull(5) ? null : reader.GetGuid(5), reader.IsDBNull(6) ? null : reader.GetInt64(6)) {
+        // #2994: the version it appended the event at, which the asker stores as the event's origin stream version.
+        StreamVersion = reader.IsDBNull(7) ? null : reader.GetInt64(7),
+      });
     }
     return lookups;
   }
@@ -618,6 +683,8 @@ public sealed class OriginPositionStore {
     }
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+    // #2994: whether a filled position reorders a stream is judged by the stream order rule in force.
+    var rule = await StreamOrderGate.RuleAsync(connection, transaction, _prefix, cancellationToken).ConfigureAwait(false);
     var streams = new Dictionary<Guid, List<(StoredStreamEvent Event, string Type)>>();
     await using (var plan = new NpgsqlCommand(
       $"SELECT stream_id, event_id, version, origin_commit_sequence, event_type, origin_stream_version FROM {_prefix}wh_origin_position_fill_plan($1, $2)",
@@ -642,7 +709,7 @@ public sealed class OriginPositionStore {
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
         var stream = reader.GetGuid(0);
         var types = reader.IsDBNull(2) ? null : reader.GetFieldValue<string[]>(2);
-        if (ReceivedStreamOrder.FirstSlotTheFillChanges(_eventsRead(streams[stream], types), fills) is StoredStreamEvent first) {
+        if (ReceivedStreamOrder.FirstSlotTheFillChanges(_eventsRead(streams[stream], types), fills, rule) is StoredStreamEvent first) {
           rewinds.Add((stream, reader.GetString(1), first.EventId));
         }
       }
@@ -668,8 +735,26 @@ public sealed class OriginPositionStore {
         rewinds.Select(r => r.Stream).Concat(skipped.Select(r => r.StreamId)).Distinct().Count(),
         reader.GetInt32(2), skipped.Count, skipped.FirstOrDefault());
     }
+    result = result with { StreamVersionsFilled = await _fillStreamVersionsAsync(connection, transaction, answer, cancellationToken).ConfigureAwait(false) };
     await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     return result;
+  }
+
+  /// <summary>
+  /// #2994: writes the origin stream version each answered position carries on the event it names, where the event holds
+  /// none (<c>wh_fill_origin_stream_versions</c>). An answer from an older origin carries none, and nothing is asked.
+  /// </summary>
+  private async Task<int> _fillStreamVersionsAsync(
+      NpgsqlConnection connection, NpgsqlTransaction transaction, OriginPositionsAnswer answer, CancellationToken cancellationToken) {
+    var versioned = answer.Positions.Where(p => p.StreamVersion is > 0).ToList();
+    if (versioned.Count == 0) {
+      return 0;
+    }
+    await using var fill = new NpgsqlCommand($"SELECT {_prefix}wh_fill_origin_stream_versions($1, $2, $3)", connection, transaction);
+    fill.Parameters.AddWithValue(answer.OriginServiceId);
+    fill.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = versioned.Select(p => p.EventId).ToArray() });
+    fill.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = versioned.Select(p => p.StreamVersion!.Value).ToArray() });
+    return (int)(await fill.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
   /// <summary>

@@ -12,6 +12,7 @@ using Whizbang.Core.Messaging;
 using Whizbang.Core.Perspectives;
 using Whizbang.Core.Serialization;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
@@ -158,8 +159,9 @@ public class StreamOrderGateSqlTests : EFCoreTestBase {
     Whizbang.Data.Dapper.Postgres.ServiceCollectionExtensions.AddWhizbangPostgres(dapper, ConnectionString, _json);
 
     await Assert.That(dapper.Any(d => d.ServiceType == typeof(IStreamOrderRuleSource))).IsTrue();
-    await Assert.That(dapper.Any(d => d.ServiceType == typeof(Whizbang.Core.Workers.IMaintenanceStep)
-      && d.ImplementationType == typeof(StreamOrderGateStep))).IsTrue();
+    // Registered by its factory, whose return type names it.
+    await Assert.That(dapper.Any(d => d.ServiceType == typeof(IMaintenanceStep)
+      && d.ImplementationFactory?.Method.ReturnType == typeof(StreamOrderGateStep))).IsTrue();
   }
 
   private ServiceProvider _services(string? schema = "public") =>

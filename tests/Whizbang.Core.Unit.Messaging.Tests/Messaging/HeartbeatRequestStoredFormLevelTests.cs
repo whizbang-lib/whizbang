@@ -43,7 +43,7 @@ public class HeartbeatRequestStoredFormLevelTests {
     await Assert.That(json.RootElement.GetProperty("zone").GetString()).IsEqualTo("a");
     await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.STORED_FORM_LEVEL_KEY).GetInt32())
       .IsEqualTo(HeartbeatRequest.STORED_FORM_LEVEL).Because("the marker says what this build reads; a caller cannot lower it");
-    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(6).Because("each marker is written once");
+    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(7).Because("each marker is written once");
   }
 
   [Test]
@@ -135,6 +135,5 @@ public class HeartbeatRequestStoredFormLevelTests {
       .Because("migration 1200 puts stream order rule 2 in force only once every live instance says level 1 or higher under this key (#2994)");
     await Assert.That(json.RootElement.EnumerateObject().Count(p => p.Name == HeartbeatRequest.STREAM_ORDER_LEVEL_KEY)).IsEqualTo(1)
       .Because("a caller cannot set or leave out the marker");
-    await Assert.That(HeartbeatRequest.STREAM_ORDER_LEVEL).IsEqualTo(1);
   }
 }

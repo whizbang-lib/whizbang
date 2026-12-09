@@ -137,6 +137,24 @@ public sealed record HeartbeatRequest(
   public const int READ_CONTRACT_LEVEL = 1;
 
   /// <summary>
+  /// The key in the registry row's metadata that says which stream order rules this instance folds a received stream by
+  /// (#2994). A release before it writes none, which the stream order gate reads as "folds by rule 1": the origin's commit
+  /// sequence first.
+  /// </summary>
+  /// <docs>fundamentals/event-store/origin-version-order#the-rule-version</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:StreamOrderLevel_IsOne_TheLevelThatOrdersByOriginStreamVersionAsync</tests>
+  public const string STREAM_ORDER_LEVEL_KEY = "stream_order_level";
+
+  /// <summary>
+  /// The stream order level this build supports: 1 folds, stores and re-sequences one origin's events by their origin
+  /// stream version once the store's rule is 2 (<see cref="Whizbang.Core.Perspectives.StreamOrderRule.VersionFirst"/>,
+  /// #2994). Monotonic: a later stream order rule raises it, never this one.
+  /// </summary>
+  /// <docs>fundamentals/event-store/origin-version-order#the-rule-version</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:StreamOrderLevel_IsOne_TheLevelThatOrdersByOriginStreamVersionAsync</tests>
+  public const int STREAM_ORDER_LEVEL = 1;
+
+  /// <summary>
   /// The metadata key of the largest shared vector field state number this instance has read (#2631,
   /// <see cref="Whizbang.Core.Perspectives.SharedVectorFields.ObservedSequence"/>, which the driver passes to
   /// <see cref="MetadataJson(long)"/> for the store it beats in): a field turned off has its read view
@@ -171,6 +189,7 @@ public sealed record HeartbeatRequest(
   /// <see cref="PARTITION_OWNERSHIP_LEVEL_KEY"/> set to <see cref="PARTITION_OWNERSHIP_LEVEL"/> (#2555),
   /// <see cref="STRONG_ID_DOCUMENT_LEVEL_KEY"/> set to <see cref="STRONG_ID_DOCUMENT_LEVEL"/> (#2518),
   /// <see cref="READ_CONTRACT_LEVEL_KEY"/> set to <see cref="READ_CONTRACT_LEVEL"/> (#2773),
+  /// <see cref="STREAM_ORDER_LEVEL_KEY"/> set to <see cref="STREAM_ORDER_LEVEL"/> (#2994),
   /// <see cref="SHARED_VECTOR_FIELDS_OBSERVED_KEY"/> set to <paramref name="sharedVectorFieldsObserved"/> (#2631), and
   /// <see cref="STRONG_ID_DOCUMENT_FORM_KEY"/> when <paramref name="writesUuidStrings"/> (#2518): a driver whose store
   /// writes a strongly-typed id as its UUID string whatever the gate says (the Dapper driver) passes true. Every driver writes
@@ -192,7 +211,7 @@ public sealed record HeartbeatRequest(
         foreach (var property in given.EnumerateObject()
                    .Where(p => p.Name is not (STORED_FORM_LEVEL_KEY or PARTITION_OWNERSHIP_LEVEL_KEY
                      or STRONG_ID_DOCUMENT_LEVEL_KEY or SHARED_VECTOR_FIELDS_OBSERVED_KEY or STRONG_ID_DOCUMENT_FORM_KEY
-                     or READ_CONTRACT_LEVEL_KEY))) {
+                     or READ_CONTRACT_LEVEL_KEY or STREAM_ORDER_LEVEL_KEY))) {
           property.WriteTo(writer);
         }
       }
@@ -200,6 +219,7 @@ public sealed record HeartbeatRequest(
       writer.WriteNumber(PARTITION_OWNERSHIP_LEVEL_KEY, PARTITION_OWNERSHIP_LEVEL);
       writer.WriteNumber(STRONG_ID_DOCUMENT_LEVEL_KEY, STRONG_ID_DOCUMENT_LEVEL);
       writer.WriteNumber(READ_CONTRACT_LEVEL_KEY, READ_CONTRACT_LEVEL);
+      writer.WriteNumber(STREAM_ORDER_LEVEL_KEY, STREAM_ORDER_LEVEL);
       writer.WriteNumber(SHARED_VECTOR_FIELDS_OBSERVED_KEY, sharedVectorFieldsObserved);
       if (writesUuidStrings) {
         writer.WriteString(STRONG_ID_DOCUMENT_FORM_KEY, STRONG_ID_DOCUMENT_FORM_UUID_STRING);

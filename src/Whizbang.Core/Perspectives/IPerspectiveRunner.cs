@@ -300,7 +300,9 @@ public interface IPerspectiveRunner {
     string perspectiveName,
     IReadOnlyList<IReadOnlyList<MessageEnvelope<IEvent>>> rekeyedSources,
     CancellationToken cancellationToken = default
-  ) => await RunWithEventsAsync(rowStreamId, perspectiveName, null, RebuildRowRouting.Merge(rekeyedSources), cancellationToken);
+  ) => await RunWithEventsAsync(
+    // A runner with no store shares one with no earlier release, so it takes the accepted rule (#2994).
+    rowStreamId, perspectiveName, null, RebuildRowRouting.Merge(rekeyedSources, StreamOrderRule.VersionFirst), cancellationToken);
 
   /// <summary>
   /// Rewinds a perspective by restoring from the nearest snapshot before the triggering event,

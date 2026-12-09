@@ -83,6 +83,14 @@ public sealed record OriginPosition(Guid EventId, long CommitSequence) {
   public Guid? StreamId { get; init; }
 
   /// <summary>
+  /// #2994: the version the origin appended the event at in its stream, for an event it wrote and still holds. The asker
+  /// stores it as the event's origin stream version where it holds none, so received history from before events carried
+  /// their version is ordered by it. Null from an older origin, and for an event the origin keeps only as a position.
+  /// </summary>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  public long? StreamVersion { get; init; }
+
+  /// <summary>
   /// #2865: for a superseding event, the place the origin counts its key at in its own lane (its first copy's place, or
   /// the place a cut carried it at). An asker whose copy counts the key at another place moves it there. Null for any
   /// other event, and from an origin that predates the field.
@@ -119,6 +127,14 @@ public sealed record OriginPositionsAnswer : ICommand, IControlPlaneMessage {
 
   /// <summary>The asked events the origin cannot place: never written there, or gone without a sequence.</summary>
   public IReadOnlyList<Guid> Unknown { get; init; } = [];
+
+  /// <summary>
+  /// #2994: true from an origin whose release answers each position with the stream version it appended the event at
+  /// (<see cref="OriginPosition.StreamVersion"/>). An origin of an earlier release sends none and leaves this false; the
+  /// asker then asks that origin's history for its versions again later, so either service can be upgraded first.
+  /// </summary>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  public bool AnswersStreamVersions { get; init; }
 }
 
 /// <summary>
@@ -205,6 +221,17 @@ public sealed class OriginPositionFillOptions {
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EligibleOnly.cs:Ask_ReadsPastRowsItDoesNotAsk_UpToItsReadBound_SoABatchIsNotSpentOnThemAsync</tests>
   public int MaxRowsReadPerBatch { get; set; } = 2_000;
+
+  /// <summary>
+  /// The requests one maintenance cycle sends for the origin stream versions of received events stored without one
+  /// (<c>...:OriginPositionFill:StreamVersionBatchesPerCycle</c>, default 10, #2994). They have a budget of their own, so
+  /// a backlog of missing positions never starves them and they never spend its requests. Each request names up to
+  /// <see cref="BatchSize"/> events and reads up to <see cref="MaxRowsReadPerBatch"/> rows. Nothing is asked while stream
+  /// order rule 1 is in force. Zero or less asks for none.
+  /// </summary>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:Step_AsksForStreamVersions_WithinItsOwnBudget_AndTheAnswerFillsThemAsync</tests>
+  public int StreamVersionBatchesPerCycle { get; set; } = 10;
 }
 
 /// <summary>

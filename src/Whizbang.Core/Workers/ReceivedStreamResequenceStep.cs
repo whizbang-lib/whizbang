@@ -73,15 +73,44 @@ public sealed partial class ReceivedStreamResequenceStep(ILogger logger) : IMain
     if (_nextLapAt is { } due && now < due) {
       return null;
     }
+    var dryRun = options.Mode == ReceivedStreamResequenceMode.DryRun;
     var report = await resequencer.ResequenceAsync(new ReceivedStreamResequenceRequest {
       RequestedBy = REQUESTED_BY,
       Reason = REASON,
       BatchSize = options.BatchSize,
       MaxStreams = options.MaxStreamsPerCycle,
       StartAfterStreamId = _resumeAfter,
+      // #2994: a dry run only counts; a declaring pass stops at its cap on rewinds and resumes there.
+      DryRun = dryRun,
+      MaxRewinds = dryRun ? null : options.MaxRewindsPerPass,
     }, cancellationToken).ConfigureAwait(false);
+    _count(services.GetService<Whizbang.Core.Observability.PerspectiveMetrics>(), report);
     _resumeAfter = report.ResumeAfterStreamId;
     _nextLapAt = _resumeAfter is null ? now + options.Interval : null;
+    _log(report, options.MaxRewindsPerPass);
+    return report;
+  }
+
+  // #2994: what the pass found and declared, by mode.
+  private static void _count(Whizbang.Core.Observability.PerspectiveMetrics? metrics, ReceivedStreamResequenceReport report) {
+    if (metrics is null || report.Resequenced.Count == 0) {
+      return;
+    }
+    var mode = new KeyValuePair<string, object?>("mode", report.DryRun ? "dry_run" : "declare");
+    metrics.ReceivedStreamResequenceOutOfOrder.Add(report.Resequenced.Count, mode);
+    if (!report.DryRun) {
+      metrics.ReceivedStreamResequenceDeclared.Add(report.Rewinds);
+    }
+  }
+
+  private void _log(ReceivedStreamResequenceReport report, int maxRewindsPerPass) {
+    var mode = report.DryRun ? "DryRun" : "Declare";
+    // #2994: one line for a pass that found streams out of order, or stopped at its cap on rewinds.
+    if (report.RewindCapReached) {
+      LogPassAtTheCap(_logger, mode, report.Resequenced.Count, report.Rewinds, maxRewindsPerPass);
+    } else if (report.Resequenced.Count > 0) {
+      LogPass(_logger, mode, report.Resequenced.Count, report.Rewinds);
+    }
     // A run that changed or left something is Information; a quiet one is Debug.
 #pragma warning disable CA1873 // guarded by the IsEnabled checks, which the rule does not see through
     if (report.Resequenced.Count > 0 || report.Skipped.Count > 0) {
@@ -92,8 +121,19 @@ public sealed partial class ReceivedStreamResequenceStep(ILogger logger) : IMain
       LogQuiet(_logger, report.Format());
     }
 #pragma warning restore CA1873
-    return report;
   }
+
+  [LoggerMessage(EventId = 3, Level = LogLevel.Information,
+    Message = "Received stream re-sequence ({Mode}): {Streams} stream(s) out of their origins' order, {Rewinds} perspective "
+      + "rewind(s), under the cap. A dry run stores and declares nothing: set Whizbang:ReceivedStreamResequence:Mode to "
+      + "Declare (the default) to store them and rewind their perspectives (#2994)")]
+  static partial void LogPass(ILogger logger, string mode, int streams, int rewinds);
+
+  [LoggerMessage(EventId = 4, Level = LogLevel.Information,
+    Message = "Received stream re-sequence ({Mode}): {Streams} stream(s) out of their origins' order, {Rewinds} perspective "
+      + "rewind(s); stopped at the cap of {MaxRewindsPerPass} rewind(s) a pass (Whizbang:ReceivedStreamResequence:"
+      + "MaxRewindsPerPass) and resumes there on the next pass (#2994)")]
+  static partial void LogPassAtTheCap(ILogger logger, string mode, int streams, int rewinds, int maxRewindsPerPass);
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "{Report}")]
   static partial void LogRan(ILogger logger, string report);

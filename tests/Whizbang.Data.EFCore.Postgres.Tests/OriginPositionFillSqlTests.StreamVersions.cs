@@ -223,6 +223,7 @@ public partial class OriginPositionFillSqlTests {
       && e.Message.Contains("for the stream versions of 2 received event(s)", StringComparison.Ordinal))).IsEqualTo(1);
     await Assert.That(logger.Entries.Any(e => e.Message.Contains(unaudited.ToString(), StringComparison.Ordinal))).IsTrue()
       .Because("the origin nothing audits is named, once");
+    listener.RecordObservableInstruments();
     await Assert.That(requested.Sum()).IsEqualTo(2L);
 
     // The next cycle takes the audited origin's remaining events in one batch, and finds nothing left for the other.
@@ -247,7 +248,9 @@ public partial class OriginPositionFillSqlTests {
     var receptor = new Whizbang.Data.EFCore.Postgres.OriginPositionsAnswerReceptor(services.GetRequiredService<IServiceScopeFactory>(), logger);
 
     await receptor.HandleAsync(new OriginPositionsAnswer {
-      OriginServiceId = origin, OriginServiceName = "origin-svc", Positions = [new OriginPosition(held, 10) { StreamVersion = 4 }],
+      OriginServiceId = origin,
+      OriginServiceName = "origin-svc",
+      Positions = [new OriginPosition(held, 10) { StreamVersion = 4 }],
     });
     // An origin of an earlier release answers the position alone.
     await receptor.HandleAsync(new OriginPositionsAnswer { OriginServiceId = origin, Positions = [new OriginPosition(held, 10)] });
@@ -273,12 +276,18 @@ public partial class OriginPositionFillSqlTests {
     var origin = TrackedGuid.New().Value;
     var first = await _seedAsync(conn, origin, 10, minutesAgo: 9);
     var second = await _seedAsync(conn, origin, 20, minutesAgo: 8);
-    await using var services = _services(new StreamIntegrityOptions(), null, null, null);
+    // A host that registers no integrity options: the fill's defaults, a lap pause of 30 minutes.
+    await using var services = new ServiceCollection()
+      .AddSingleton(_connection())
+      .AddSingleton<TimeProvider>(new Microsoft.Extensions.Time.Testing.FakeTimeProvider(_t0))
+      .BuildServiceProvider();
     var clock = services.GetRequiredService<TimeProvider>().GetUtcNow();
     var logger = new AnswerLogger();
     var receptor = new Whizbang.Data.EFCore.Postgres.OriginPositionsAnswerReceptor(services.GetRequiredService<IServiceScopeFactory>(), logger);
     OriginPositionsAnswer earlierRelease = new() {
-      OriginServiceId = origin, OriginServiceName = "origin-svc", Positions = [new OriginPosition(first, 10), new OriginPosition(second, 20)],
+      OriginServiceId = origin,
+      OriginServiceName = "origin-svc",
+      Positions = [new OriginPosition(first, 10), new OriginPosition(second, 20)],
     };
 
     // A position answer that arrives before the walk has asked the origin changes nothing.
@@ -290,7 +299,8 @@ public partial class OriginPositionFillSqlTests {
     var askedAgain = await _store().AskVersionsAsync(10, 10, clock.AddMinutes(30), CancellationToken.None);
     // The origin, upgraded, answers one version and says the other event is one it no longer holds.
     await receptor.HandleAsync(earlierRelease with {
-      AnswersStreamVersions = true, Positions = [new OriginPosition(first, 10) { StreamVersion = 3 }, new OriginPosition(second, 20)],
+      AnswersStreamVersions = true,
+      Positions = [new OriginPosition(first, 10) { StreamVersion = 3 }, new OriginPosition(second, 20)],
     });
     var afterTheUpgrade = await _store().AskVersionsAsync(10, 10, clock.AddHours(2), CancellationToken.None);
 
