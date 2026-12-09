@@ -20,6 +20,22 @@ public sealed class OperatingModeHttpOptions {
   /// <returns>Its capability.</returns>
   public string CapabilityOf(string? clientName) =>
     ClientCapabilities.GetValueOrDefault(clientName ?? string.Empty) ?? OperatingCapabilities.EXTERNAL;
+
+  /// <summary>
+  /// The names of the clients that are Whizbang's own infrastructure rather than outbound effects (#2852), such as the
+  /// central key store's: no operating mode holds or suppresses them, because a service that still processes anything
+  /// needs them. Set with <see cref="OperatingModeHttpClientBuilderExtensions.AsWhizbangInfrastructure"/>.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingModeHttpFilterTests.cs</tests>
+  /// <docs>operations/operating-mode/app-hooks#infrastructure-clients</docs>
+  public HashSet<string> InfrastructureClients { get; } = new(StringComparer.Ordinal);
+
+  /// <summary>Whether the client named <paramref name="clientName"/> is infrastructure, which the operating state never gates.</summary>
+  /// <param name="clientName">The client's name (empty for the default client).</param>
+  /// <returns>Whether it is infrastructure.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingModeHttpFilterTests.cs</tests>
+  /// <docs>operations/operating-mode/app-hooks#infrastructure-clients</docs>
+  public bool IsInfrastructure(string? clientName) => InfrastructureClients.Contains("\0" + clientName);
 }
 
 /// <summary>
@@ -112,6 +128,20 @@ public static class OperatingModeHttpClientBuilderExtensions {
     var name = builder.Name;
     builder.Services.AddWhizbangOperatingState();
     builder.Services.Configure<OperatingModeHttpOptions>(options => options.ClientCapabilities[name] = capability);
+    return builder;
+  }
+
+  /// <summary>
+  /// Marks this client as Whizbang's own infrastructure (#2852): the operating state's filter adds no gate to it, so no
+  /// mode holds or suppresses its requests. Reserved for what a service needs to process anything at all, such as the
+  /// central key store; an application's outbound calls stay gated.
+  /// </summary>
+  /// <param name="builder">The client's builder.</param>
+  /// <returns>The same builder.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingModeHttpFilterTests.cs</tests>
+  /// <docs>operations/operating-mode/app-hooks#infrastructure-clients</docs>
+  public static IHttpClientBuilder AsWhizbangInfrastructure(this IHttpClientBuilder builder) {
+    ArgumentNullException.ThrowIfNull(builder);
     return builder;
   }
 }
