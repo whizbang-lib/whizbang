@@ -268,17 +268,18 @@ public class RedeliveryArchiveReadThroughTests {
     var archive = new FakeArchive();
     _ = archive.Hold(_s1, 1, 1, firstVersion: 1);
     var kept = archive.Hold(_s2, 1, 2, firstVersion: 1);
+    var later = archive.Hold(_s1, 2, 3, firstVersion: 2);
     archive.Unreadable.Add((_s1, 1));
     var serializer = new CaptureSerializer();
     await using var sp = _provider(new FakeCoordinator(), serializer, archive);
 
     await _receptor(sp).HandleAsync(_window(TrackedGuid.New().Value, from: null));
 
-    await Assert.That(serializer.Composites.Single().InnerEventIds).IsEquivalentTo([kept]);
+    await Assert.That(serializer.Composites.Single().InnerEventIds).IsEquivalentTo([kept, later]);
     await Assert.That(serializer.Composites.Single().AnsweredPartialStreamIds).IsEquivalentTo([_s1])
-      .Because("the window passes the unreadable event and says its stream was carried only in part");
+      .Because("the window passes the unreadable event and says the stream it carried the rest of only in part");
     var answer = serializer.Answers.Single().Payload;
-    await Assert.That(answer.StoppedAtCommitSequence).IsEqualTo(2L);
+    await Assert.That(answer.StoppedAtCommitSequence).IsEqualTo(3L);
     await Assert.That(answer.HasMore).IsFalse().Because("the window does not stop on an unreadable object for good");
   }
 

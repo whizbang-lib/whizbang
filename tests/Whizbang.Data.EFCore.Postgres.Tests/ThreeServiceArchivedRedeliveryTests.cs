@@ -27,11 +27,12 @@ public class ThreeServiceArchivedRedeliveryTests : EFCoreTestBase {
   private const int EVENTS = 30;
   private const int EPOCH_WIDTH = 10;
   private const int WINDOW = 50;
+  private const int BULK = 5;
 
   [Test]
   public async Task AConsumerMissingPartOfAStreamTheOriginArchived_IsRepairedFromTheArchive_AndItsSealPassesItAsync() {
     await using var h = await ThreeServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [TYPE],
-      configure: o => o.MaxAuditWindowSequences = WINDOW);
+      configure: _scaled);
     var (ids, lost) = await _archivedStreamAsync(h);
     var last = await ThreeServiceHarness.CountAsync(h.A.Store,
       "SELECT MAX(commit_sequence) FROM wh_event_archive WHERE event_id = ANY(@ids)", ("ids", ids));
@@ -52,7 +53,7 @@ public class ThreeServiceArchivedRedeliveryTests : EFCoreTestBase {
   [Test]
   public async Task TheRepairedEvents_CarryThePositionsAndVersionsTheOriginRecordedAtArchiveTime_AsLiveRedeliveryWouldAsync() {
     await using var h = await ThreeServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [TYPE],
-      configure: o => o.MaxAuditWindowSequences = WINDOW);
+      configure: _scaled);
     var (_, lost) = await _archivedStreamAsync(h);
 
     await h.AuditAsync(h.C, h.A, TwoServiceAudit.TypesWindowed, TYPE);
@@ -63,10 +64,20 @@ public class ThreeServiceArchivedRedeliveryTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// A writes <see cref="EVENTS"/> events on one stream; B receives every one, C every one but each fourth. A closes the
-  /// epochs that hold them (width <see cref="EPOCH_WIDTH"/>), archives the stream whole, and then writes one more event on
-  /// another stream, delivered to both, so its settled head lies above the archived history. Returns the stream's ids and
-  /// those C never received.
+  /// The real shape scaled down: an audit window of <see cref="WINDOW"/> positions, and a type-level deficit of at least
+  /// <see cref="BULK"/> events asked for as one bulk backfill of the type over the window, as the issue's deficits of
+  /// thousands were (the default threshold is 1,000).
+  /// </summary>
+  private static void _scaled(Whizbang.Core.Messaging.StreamIntegrityOptions o) {
+    o.MaxAuditWindowSequences = WINDOW;
+    o.BulkBackfillThresholdEvents = BULK;
+  }
+
+  /// <summary>
+  /// A writes <see cref="EVENTS"/> events on one stream; B receives every one, C every one but each fourth. A writes one
+  /// more event on another stream, delivered to both, so its settled head lies above the stream; closes the epochs that
+  /// hold the stream (width <see cref="EPOCH_WIDTH"/>), so all of it lies under its closed frontier, as on the issue's
+  /// origin; and archives the stream whole. Returns the stream's ids and those C never received.
   /// </summary>
   private static async Task<(Guid[] Ids, Guid[] Lost)> _archivedStreamAsync(ThreeServiceHarness h) {
     await ThreeServiceHarness.ExecuteAsync(h.A.Store, $"""
@@ -81,6 +92,8 @@ public class ThreeServiceArchivedRedeliveryTests : EFCoreTestBase {
     await h.DeliverAsync(h.A, h.B, ids);
     Guid[] lost = [.. ids.Where((_, i) => i % 4 == 3)];
     await h.DeliverAsync(h.A, h.C, [.. ids.Except(lost)]);
+    // A writes on: its settled head lies above the stream, whose epochs then close, all of it under the closed frontier.
+    await h.WriteAndDeliverAsync(h.A, [h.B, h.C], new ThreeServiceEmit((Guid)TrackedGuid.New(), TYPE, PAYLOAD));
     await ThreeServiceHarness.ExecuteAsync(h.A.Store, """
       UPDATE wh_stream_digests SET updated_at = NOW() - INTERVAL '2 hours';
       SELECT close_digest_epochs(NOW(), 0, 1000);
@@ -90,7 +103,6 @@ public class ThreeServiceArchivedRedeliveryTests : EFCoreTestBase {
       ("s", stream))).IsEqualTo(0L).Because("precondition: A archived the stream whole");
     await Assert.That(await ThreeServiceHarness.CountAsync(h.A.Store, "SELECT COUNT(*) FROM wh_event_archive WHERE stream_id = @s",
       ("s", stream))).IsEqualTo((long)EVENTS).Because("precondition: A's archive holds every event of it");
-    await h.WriteAndDeliverAsync(h.A, [h.B, h.C], new ThreeServiceEmit((Guid)TrackedGuid.New(), TYPE, PAYLOAD));
     await h.CheckpointAsync(h.A, h.B);
     await h.CheckpointAsync(h.A, h.C);
     return (ids, lost);
