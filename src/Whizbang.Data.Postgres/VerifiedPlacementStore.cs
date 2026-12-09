@@ -17,7 +17,7 @@ namespace Whizbang.Data.Postgres;
 /// <param name="EpochWidth">The lane's epoch width.</param>
 /// <param name="EventIds">The events.</param>
 /// <docs>resilience/stream-integrity#an-event-purged-before-its-position-was-kept-is-placed-by-verification</docs>
-/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementStepTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.cs</tests>
 public sealed record VerifiedPlacementGroup(string TenantScope, string EventType, long Epoch, long EpochWidth, IReadOnlyList<Guid> EventIds);
 
 /// <summary>#2979: an origin's type-level answer that may answer a verification ask.</summary>
@@ -48,7 +48,7 @@ public sealed record VerifiedPlacementOutcome(string Outcome, string TenantScope
 /// types to prove, the candidate groups, the asks, and the settlement of an answer.
 /// </summary>
 /// <docs>resilience/stream-integrity#an-event-purged-before-its-position-was-kept-is-placed-by-verification</docs>
-/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementStepTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceVerifiedPlacementTests.cs</tests>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2077:Formatting SQL queries is security-sensitive", Justification = "Only the schema prefix is formatted in, built by SqlText.Identifier; every value is a bound parameter.")]
 public sealed class VerifiedPlacementStore {

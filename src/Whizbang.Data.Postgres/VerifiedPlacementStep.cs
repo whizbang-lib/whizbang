@@ -20,7 +20,7 @@ namespace Whizbang.Data.Postgres;
 /// <param name="VerificationAsks">Single-epoch type asks sent to verify placements.</param>
 /// <param name="Status"><c>done</c>, <c>budget</c> (the cycle's asks ran out first), or <c>skipped (...)</c>.</param>
 /// <docs>resilience/stream-integrity#an-event-purged-before-its-position-was-kept-is-placed-by-verification</docs>
-/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementStepTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.cs</tests>
 public readonly record struct VerifiedPlacementCycle(int ProofAsks, int VerificationAsks, string Status);
 
 /// <summary>
@@ -48,7 +48,7 @@ public readonly record struct VerifiedPlacementCycle(int ProofAsks, int Verifica
 /// </para>
 /// </remarks>
 /// <docs>resilience/stream-integrity#an-event-purged-before-its-position-was-kept-is-placed-by-verification</docs>
-/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementStepTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceVerifiedPlacementTests.cs</tests>
 public sealed partial class VerifiedPlacementStep : IMaintenanceStep {
   private readonly ILogger _logger;
