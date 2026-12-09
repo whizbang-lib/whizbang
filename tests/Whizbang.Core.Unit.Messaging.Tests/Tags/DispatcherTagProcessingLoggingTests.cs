@@ -11,6 +11,7 @@ using Whizbang.Core.Configuration;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Security;
 using Whizbang.Core.Tags;
+using Whizbang.Core.Tests.Helpers;
 using Whizbang.Core.Unit.Messaging.Tests.Generated;
 
 namespace Whizbang.Core.Tests.Tags;
@@ -84,8 +85,8 @@ public class DispatcherTagProcessingLoggingTests {
 
     var allocated = _measure(dispatcher);
 
-    await Assert.That(processor.InvocationCount).IsEqualTo(ITERATIONS + 1)
-      .Because("the measured path must be the one that reaches the processor, warm-up included");
+    await Assert.That(processor.InvocationCount).IsEqualTo(ITERATIONS + 2)
+      .Because("the measured path must be the one that reaches the processor, both warm-up calls included");
     await Assert.That(allocated).IsEqualTo(0L);
   }
 
@@ -233,24 +234,19 @@ public class DispatcherTagProcessingLoggingTests {
   /// the whole loop stays on this thread.
   /// </summary>
   /// <remarks>
-  /// A full collection runs inside the measured window, every time. The runtime keeps some per-type caches (the one
-  /// behind <c>Type.Name</c>, for one) behind weak handles, so a collection drops them and the next read rebuilds
-  /// them on the reading thread. Whether another test's allocations happened to trigger a collection during the
-  /// window used to decide the result; collecting here means a path that leans on such a cache is caught on every
-  /// run, and a path that does not is measured at zero on every run. <c>GC.Collect</c> itself allocates nothing on
-  /// the calling thread.
+  /// A full collection runs between the warm call and the count, every time. The runtime keeps some per-type caches
+  /// (the one behind <c>Type.Name</c>, for one) behind weak handles, so a collection drops them and the next read
+  /// rebuilds them on the reading thread. Whether another test's allocations happened to trigger a collection during
+  /// the window used to decide the result; collecting here means a path that leans on such a cache is caught on every
+  /// run, and a path that does not is measured at zero on every run. The collection is outside the count, so nothing
+  /// it does is counted, and the <see cref="ThreadAllocationMeter"/> counts only the calls' own allocations (#2886,
+  /// #2955).
   /// </remarks>
   private static long _measure(global::Whizbang.Core.Dispatcher dispatcher) {
     var message = new LoggingProbeCommand(Guid.CreateVersion7());
     var messageType = typeof(LoggingProbeCommand);
-    _runSynchronously(dispatcher.ProcessTagsIfEnabledAsync(message, messageType));
-
-    var before = GC.GetAllocatedBytesForCurrentThread();
-    GC.Collect();
-    for (var i = 0; i < ITERATIONS; i++) {
-      _runSynchronously(dispatcher.ProcessTagsIfEnabledAsync(message, messageType));
-    }
-    return GC.GetAllocatedBytesForCurrentThread() - before;
+    return ThreadAllocationMeter.AllocatedAfterCollectionBy(
+      () => _runSynchronously(dispatcher.ProcessTagsIfEnabledAsync(message, messageType)), ITERATIONS);
   }
 
   private static void _runSynchronously(ValueTask pending) {

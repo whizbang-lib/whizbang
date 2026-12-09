@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Tests.Helpers;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
 
@@ -25,13 +26,8 @@ public class PerspectiveWorkerBatchCompositionLoggingTests {
     using var factory = _factory(LogLevel.Information, new CapturingLoggerProvider());
     var logger = factory.CreateLogger<PerspectiveWorker>();
     var (batch, groups) = _batchOf(groupCount: 16);
-    PerspectiveWorker.LogBatchComposition(logger, batch, groups);
 
-    var before = GC.GetAllocatedBytesForCurrentThread();
-    for (var i = 0; i < ITERATIONS; i++) {
-      PerspectiveWorker.LogBatchComposition(logger, batch, groups);
-    }
-    var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    var allocated = ThreadAllocationMeter.AllocatedBy(() => PerspectiveWorker.LogBatchComposition(logger, batch, groups), ITERATIONS);
 
     await Assert.That(allocated).IsEqualTo(0L)
       .Because("the batch description is debug-only; with debug off it must not box a value per group");

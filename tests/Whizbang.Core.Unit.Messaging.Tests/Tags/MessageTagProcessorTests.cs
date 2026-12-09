@@ -1790,11 +1790,8 @@ public class MessageTagProcessorTests {
   [Test]
   public async Task PayloadByteLength_DoesNotAllocateInProportionToThePayloadAsync() {
     var big = JsonSerializer.SerializeToElement(new Dictionary<string, string> { ["Body"] = new string('x', 2_000_000) });
-    _ = MessageTagProcessor.PayloadByteLength(big);  // warm the path so first-call costs are not counted
-
-    var before = GC.GetAllocatedBytesForCurrentThread();
-    var bytes = MessageTagProcessor.PayloadByteLength(big);
-    var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    var bytes = 0;
+    var allocated = ThreadAllocationMeter.AllocatedBy(() => bytes = MessageTagProcessor.PayloadByteLength(big), 1);
 
     await Assert.That(bytes).IsGreaterThan(2_000_000);
     await Assert.That(allocated).IsLessThan(1024)
