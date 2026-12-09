@@ -135,6 +135,12 @@ public partial class MigrationTransactionBoundaryGuardTests {
       "454 (#2350): wh_reconcile_redelivered_bundles with a satisfied count; reads error from wh_inbox_state (alias ist) "
       + "for both the refused and the satisfied children; wh_inbox supplies only message_id, stream_id, scope and "
       + "message_type, none of which moved",
+    ["_wh_emit_received_events"] =
+      "1142 (#2958): _emit_event_store_chain_for_inbox's body (1053, enumerated and redirected by 162) under a new name, "
+      + "which that wrapper and the drain's store pass both call; 1143 and 1144 redefine it: status, attempts, "
+      + "failure_reason, error, chain_emitted_at, processed_at, lease_expiry, instance_id and partition_number are read "
+      + "from wh_inbox_state (alias ist); wh_inbox (aliases i, bi, src) supplies the message, its body, metadata, scope, "
+      + "priority, arrival and source columns, none of which moved",
     ["wh_drop_exhausted_inbox_rows"] =
       "350 (#2117): reads processed_at and attempts from wh_inbox_state (alias s), and in debug mode stamps processed_at "
       + "there; wh_inbox is only the row deleted, matched by message_id, which did not move",
