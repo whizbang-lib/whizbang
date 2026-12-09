@@ -16,8 +16,10 @@ namespace Whizbang.Data.Postgres.DataProtection;
 /// whatever stream a row is keyed by.
 /// </summary>
 /// <remarks>
-/// Runs on the instance that holds the migrator duty, after <c>Migrate</c>, blocking; the others wait for it. The table
-/// changes run as the schema role when one is configured, since it owns the tables. Every statement is idempotent. The
+/// Runs on every instance after <c>Migrate</c>, blocking. A table that already has the column, its index and the trigger
+/// as declared is only read from the catalog, so a normal start takes no lock. Otherwise the changes run in one transaction
+/// that the column's change opens with the table's exclusive lock, so instances starting together take turns, and as the
+/// schema role when one is configured, since it owns the tables. Every statement is idempotent. The
 /// trigger is <c>wh_perspective_row_subject_ids</c> (migration 1091), given the model's subject id member names.
 /// </remarks>
 /// <docs>fundamentals/security/subject-data-protection#the-erasure-cascade</docs>
@@ -58,8 +60,6 @@ public sealed class PerspectiveSubjectIdsStartupStep : IStartupStep {
     Name = STEP_NAME,
     // After the migrations, which create the trigger's function.
     DependsOn = [FrameworkStartupSteps.MIGRATE],
-    // The migrator alone changes the tables; the other instances wait for it, as they wait for the schema.
-    RequiredCapability = StartupDuties.MIGRATOR,
     Blocking = true,
   };
 
@@ -88,19 +88,35 @@ public sealed class PerspectiveSubjectIdsStartupStep : IStartupStep {
       .Select(static m => (m.Table, ProtectedTypes.SubjectJsonNamesOf(m.Model)))
       .OrderBy(static t => t.Table, StringComparer.Ordinal)];
 
-  // The column, its index and the trigger.
+  // The column, its index and the trigger: read from the catalog first, and changed only when one is missing or the
+  // trigger names other members. The change opens with ALTER TABLE, whose exclusive lock makes a second instance wait.
   private async Task _ensureAsync(string table, IReadOnlyList<string> names, CancellationToken cancellationToken) {
     var qualified = _here.Prefix + PgIdentifier.RequireBare(table, nameof(table));
     var index = "wh_sid_" + ((ulong)FnvHash64.Compute(table)).ToString("x16", System.Globalization.CultureInfo.InvariantCulture);
     var arguments = string.Join(", ", names.Select(static n => "'" + n.Replace("'", "''", StringComparison.Ordinal) + "'"));
     await using var connection = await _here.OpenForSchema(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"""
-      ALTER TABLE {qualified} ADD COLUMN IF NOT EXISTS subject_ids UUID[];
-      CREATE INDEX IF NOT EXISTS {index} ON {qualified} USING GIN (subject_ids) WHERE subject_ids IS NOT NULL;
-      CREATE OR REPLACE TRIGGER wh_subject_ids BEFORE INSERT OR UPDATE OF data ON {qualified}
-        FOR EACH ROW EXECUTE FUNCTION {_here.Prefix}wh_perspective_row_subject_ids({arguments});
-      """, connection);
-    await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    await using (var check = new NpgsqlCommand($"""
+        SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = '{qualified}'::regclass AND attname = 'subject_ids' AND NOT attisdropped)
+          AND EXISTS (SELECT 1 FROM pg_class i JOIN pg_index x ON x.indexrelid = i.oid WHERE x.indrelid = '{qualified}'::regclass AND i.relname = $1)
+          AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = '{qualified}'::regclass AND tgname = 'wh_subject_ids'
+            AND pg_get_triggerdef(oid) LIKE '%' || $2 || '%')
+        """, connection)) {
+      check.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = index });
+      check.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = $"wh_perspective_row_subject_ids({arguments})" });
+      if ((bool)(await check.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!) {
+        return;
+      }
+    }
+    await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+    await using (var command = new NpgsqlCommand($"""
+        ALTER TABLE {qualified} ADD COLUMN IF NOT EXISTS subject_ids UUID[];
+        CREATE INDEX IF NOT EXISTS {index} ON {qualified} USING GIN (subject_ids) WHERE subject_ids IS NOT NULL;
+        CREATE OR REPLACE TRIGGER wh_subject_ids BEFORE INSERT OR UPDATE OF data ON {qualified}
+          FOR EACH ROW EXECUTE FUNCTION {_here.Prefix}wh_perspective_row_subject_ids({arguments});
+        """, connection, transaction)) {
+      await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
   }
 
   // Rows written before the trigger, in id order and batches; a row that names no subject stays NULL and is passed by.
