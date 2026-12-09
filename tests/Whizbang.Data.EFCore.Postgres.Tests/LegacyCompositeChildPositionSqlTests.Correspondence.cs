@@ -266,6 +266,50 @@ public partial class LegacyCompositeChildPositionSqlTests {
     await Assert.That(held.Single(h => h != mine).Truncated).IsTrue().Because("a range at its bound says so, and is not sent");
   }
 
+  /// <summary>
+  /// #2991: an event this service excluded from integrity (an operator's exclusion, or a duplicate child excluded by rule,
+  /// #2818) is not one the origin is asked to place; sent, it made the held count differ from the origin's copies and left the
+  /// whole prefix unknown. It is left out of the held set from the store and the archive table alike, and still counts
+  /// towards the read's bound, which the origin's read of its own copies counts the same way.
+  /// </summary>
+  [Test]
+  public async Task Held_LeaveOutAnEventExcludedFromIntegrity_ButStillCountItTowardsTheBoundAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var composite = TrackedGuid.New().Value;
+    var crowded = TrackedGuid.New().Value;
+    var stream = TrackedGuid.New().Value;
+    var asked = await _writeAsync(conn, _legacy(composite, 0, _olderContract), composite, stream, 1, origin: origin, stamped: false);
+    var sibling = await _writeAsync(conn, _legacy(composite, 2, _olderContract), composite, stream, 2, origin: origin);
+    var excluded = await _writeAsync(conn, _legacy(composite, 3, _olderContract), composite, stream, 3, origin: origin, stamped: false);
+    await _execAsync(conn, "UPDATE wh_event_store SET flags = COALESCE(flags, 0) | 256 WHERE event_id = @id", ("id", excluded));
+    var archivedExcluded = CompositeChildIdentity.ForChild(composite, 5, "archived");
+    await _execAsync(conn, """
+      INSERT INTO wh_event_archive (event_id, stream_id, event_type, event_data, metadata, scope, version, created_at, commit_sequence, origin_service_id, flags)
+      VALUES (@id, @stream, @type, '{}'::jsonb, '{}'::jsonb, NULL, 5, NOW() - INTERVAL '1 hour', 5, @origin, 256)
+      """, ("id", archivedExcluded), ("stream", stream), ("type", INT), ("origin", origin));
+    var crowdedAsked = Guid.Empty;
+    for (var i = 0; i < OriginPositionStore.MAX_HELD_PER_PREFIX; i++) {
+      var id = await _writeAsync(conn, _legacy(crowded, i, _olderContract), crowded, stream, 10 + i, origin: origin, stamped: false);
+      crowdedAsked = i == 0 ? id : crowdedAsked;
+      if (i == 1) {
+        await _execAsync(conn, "UPDATE wh_event_store SET flags = 256 WHERE event_id = @id", ("id", id));
+      }
+    }
+    await _execAsync(conn, """
+      INSERT INTO wh_origin_position_unknown (event_id, origin_service_id, answers) VALUES (@a, @o, 3), (@c, @o, 1)
+      """, ("a", asked), ("c", crowdedAsked), ("o", origin));
+
+    var held = await _heldAsync(conn, origin, asked, crowdedAsked);
+
+    var mine = held.Single(h => h.EventIds.Contains(asked));
+    await Assert.That(mine.EventIds).IsEquivalentTo([asked, sibling])
+      .Because("an event excluded from integrity is nothing the origin has to place, in the store or the archive");
+    await Assert.That(mine.Truncated).IsFalse();
+    await Assert.That(held.Single(h => h != mine).Truncated).IsTrue()
+      .Because("the bound counts every event under the prefix, excluded or not, as the origin's read of its copies does");
+  }
+
   [Test]
   public async Task TheRequestReceptor_PlacesTheNullGapShape_WithTheHeldSetTheAskerSentAsync() {
     await using var conn = await _openAsync();

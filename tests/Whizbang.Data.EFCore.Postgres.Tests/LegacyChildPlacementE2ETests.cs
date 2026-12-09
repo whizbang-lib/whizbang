@@ -56,6 +56,27 @@ public class LegacyChildPlacementE2ETests : EFCoreTestBase {
     await _assertPlacedAsync(h, copies, held);
   }
 
+  /// <summary>
+  /// #2991: the receiver also holds the origin's copy of the first child under the origin's own id (a repair delivered it),
+  /// so its legacy child of the same event was excluded from integrity as a duplicate (#2818). The excluded duplicate is
+  /// not sent with the held set, the copy both sides hold is set aside, and the remaining children correspond to the
+  /// origin's remaining copies, so they are placed. Sent, it made the receiver hold one child more than the origin's copies
+  /// and left every child of the composite unknown.
+  /// </summary>
+  [Test]
+  public async Task TheNullGapShape_WithAnExcludedDuplicateChild_PlacesTheRemainingChildrenAsync() {
+    await using var h = await TwoServiceHarness.CreateAsync(ConnectionString, DbContextOptions, []);
+    var (copies, held) = await _heldUnderTheirPre2266IdsAsync(h);
+    await h.DeliverUnderAsync(copies[0], copies[0]);
+    await TwoServiceHarness.ExecuteAsync(h.Consumer,
+      "UPDATE wh_event_store SET flags = COALESCE(flags, 0) | 256 WHERE event_id = @id", ("id", held[0]));
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, "DELETE FROM wh_origin_position_unknown WHERE event_id = @id", ("id", held[0]));
+
+    await h.RunConsumerPositionFillAsync();
+
+    await _assertPlacedAsync(h, copies[1..], held[1..]);
+  }
+
   // The composite was [A, null, B, C]: the origin's copies at its ordinals 0, 1, 2, the receiver's children at 0, 2, 3, each
   // answered unknown three times, the last more than a day ago.
   private static async Task<(Guid[] Copies, Guid[] Held)> _heldUnderTheirPre2266IdsAsync(TwoServiceHarness h) {
