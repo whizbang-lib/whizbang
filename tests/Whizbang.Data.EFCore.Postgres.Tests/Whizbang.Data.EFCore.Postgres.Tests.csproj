@@ -77,6 +77,11 @@
     <!-- Suppress CA1707: Test method names use underscores for readability (Given_When_Then pattern) -->
     <!-- Suppress pre-existing code style warnings -->
     <NoWarn>$(NoWarn);CA1707;IDE1006;CA1816;CA1822;CA1859;CA1860</NoWarn>
+    <!-- Every method is compiled once, fully optimized, on its first call, and never replaced. The allocation tests count
+         the bytes one thread allocates with ThreadAllocationMeter, which counts only with this off, so the counted calls
+         run the code their warm call compiled and nothing the runtime does when it promotes a method is counted
+         against them (#2886, #2955). -->
+    <TieredCompilation>false</TieredCompilation>
   </PropertyGroup>
 
 
@@ -103,5 +108,9 @@
     <!-- #2970: the in-memory archive object store the archive coordinator tests run on, shared with the Dapper tests. -->
     <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/InMemoryArchiveObjectStore.cs" Link="Shared/Archival/InMemoryArchiveObjectStore.cs" />
     <None Include="../Whizbang.Data.Dapper.Postgres.Tests/Fixtures/LegacyMigrationLedgers/**/*.tsv" Link="Fixtures/LegacyMigrationLedgers/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- The allocation meter the Core test assemblies share (#2886, #2955): compiled in, so there is one copy. -->
+  <ItemGroup>
+    <Compile Include="../Whizbang.Core.Tests/Helpers/ThreadAllocationMeter.cs" Link="Shared/Helpers/ThreadAllocationMeter.cs" />
   </ItemGroup>
 </Project>

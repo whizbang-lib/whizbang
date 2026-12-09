@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Whizbang.Core.Perspectives;
+using Whizbang.Core.Tests.Helpers;
 using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Core.Tests.Perspectives;
@@ -13,6 +14,8 @@ namespace Whizbang.Core.Tests.Perspectives;
 /// <docs>fundamentals/identity/whizbang-ids#stored-form</docs>
 /// <code-under-test>src/Whizbang.Core/Perspectives/WhizbangIdDocumentForm.cs</code-under-test>
 public class WhizbangIdDocumentFormTests {
+  private const int READS = 10_000;
+
   [Test]
   public async Task AProcessThatKnowsNoSchema_WritesTheObjectFormAsync() {
     var state = new WhizbangIdDocumentFormState();
@@ -175,61 +178,30 @@ public class WhizbangIdDocumentFormTests {
   /// inside a scope that names several schemas, inside one that names one, and outside any (#2518).
   /// </summary>
   /// <remarks>
-  /// The count is this thread's allocated bytes, so it holds only while nothing but the read runs on the thread. This
-  /// assembly runs with tiered compilation off (its project file): every method on the read path is compiled once,
-  /// fully optimized, by the warm read, and none is promoted mid-loop, which does runtime work on the calling thread
-  /// that was counted against the read under CPU load. The test asserts both: the setting holds, and no method was
-  /// compiled on this thread while a read was counted.
+  /// Counted by the <see cref="ThreadAllocationMeter"/>, which counts only the reads' own allocations (#2886): this
+  /// assembly runs with tiered compilation off (its project file), so the reads run the code the warm reads compiled,
+  /// and a method compiled on the thread while they are counted fails the count as itself rather than as an allocation.
   /// </remarks>
   [Test]
   public async Task ReadingTheForm_AllocatesNothing_WhateverTheScopeAsync() {
-    await Assert.That(AppContext.TryGetSwitch("System.Runtime.TieredCompilation", out var tiered) && !tiered).IsTrue()
-      .Because("precondition: the project turns tiered compilation off, so no method is promoted while a read is counted");
     var database = $"alloc-{TrackedGuid.New().Value}";
     WhizbangIdDocumentForm.Open(database, "orders");
     WhizbangIdDocumentForm.Open(database, "audit");
+    var open = true;
+    void read() => open &= WhizbangIdDocumentForm.WritesUuidString;
 
-    Reading several, one, unscoped;
+    long several, one, unscoped;
     using (WhizbangIdDocumentForm.WritingTo(database, ["orders", "audit"])) {
-      several = _allocatedReading(10_000);
+      several = ThreadAllocationMeter.AllocatedBy(read, READS);
     }
     using (WhizbangIdDocumentForm.WritingTo(database, "orders")) {
-      one = _allocatedReading(10_000);
+      one = ThreadAllocationMeter.AllocatedBy(read, READS);
     }
-    unscoped = _allocatedReading(10_000);
+    unscoped = ThreadAllocationMeter.AllocatedBy(read, READS);
 
-    await Assert.That((several.Compiled, one.Compiled, unscoped.Compiled)).IsEqualTo((0L, 0L, 0L))
-      .Because("precondition: nothing was compiled on this thread while a read was counted");
-    await Assert.That(several.Allocated).IsEqualTo(0L).Because("the document write path reads the form once per id");
-    await Assert.That(one.Allocated).IsEqualTo(0L);
-    await Assert.That(unscoped.Allocated).IsEqualTo(0L);
-  }
-
-  /// <summary>The bytes one thread allocated over a counted run of reads, and the methods compiled on it meanwhile.</summary>
-  private readonly record struct Reading(long Allocated, long Compiled);
-
-  /// <summary>
-  /// The bytes this thread allocates reading the form <paramref name="reads"/> times, after one warm read that compiles
-  /// everything the read calls, and the methods compiled on this thread while they were counted.
-  /// </summary>
-  /// <remarks>
-  /// Compiled fully optimized once, at entry, whatever the runtime's tiering: a tiered loop of this length is replaced
-  /// on the stack mid-loop, and that compilation runs on this thread.
-  /// </remarks>
-  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
-  private static Reading _allocatedReading(int reads) {
-    // The warm read, and a first call of each counter, so the count covers the reads alone.
-    var open = WhizbangIdDocumentForm.WritesUuidString;
-    _ = GC.GetAllocatedBytesForCurrentThread();
-    var compiled = System.Runtime.JitInfo.GetCompiledMethodCount(currentThread: true);
-    var before = GC.GetAllocatedBytesForCurrentThread();
-    for (var i = 0; i < reads; i++) {
-      open &= WhizbangIdDocumentForm.WritesUuidString;
-    }
-    var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-    compiled = System.Runtime.JitInfo.GetCompiledMethodCount(currentThread: true) - compiled;
-    GC.KeepAlive(open);
-    return new Reading(allocated, compiled);
+    await Assert.That(several).IsEqualTo(0L).Because("the document write path reads the form once per id");
+    await Assert.That(one).IsEqualTo(0L);
+    await Assert.That(unscoped).IsEqualTo(0L);
   }
 
   [Test]

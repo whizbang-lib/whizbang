@@ -33,13 +33,8 @@ public class TypeNameLookupAllocationTests {
 
   [Test]
   public async Task NormalizeTypeName_WireForm_AllocatesNothingAsync() {
-    _ = EventTypeMatchingHelper.NormalizeTypeName(WIRE_FORM);
 
-    var before = GC.GetAllocatedBytesForCurrentThread();
-    for (var i = 0; i < ITERATIONS; i++) {
-      _ = EventTypeMatchingHelper.NormalizeTypeName(WIRE_FORM);
-    }
-    var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    var allocated = ThreadAllocationMeter.AllocatedBy(() => _ = EventTypeMatchingHelper.NormalizeTypeName(WIRE_FORM), ITERATIONS);
 
     await Assert.That(allocated).IsEqualTo(0L);
   }
@@ -55,19 +50,14 @@ public class TypeNameLookupAllocationTests {
   [Test]
   public async Task IsControlPlane_WireFormName_AllocatesNothingAsync() {
     var controlPlane = TypeNameFormatter.Format(typeof(IntegrityCheckpoint));
-    _ = ControlPlaneTypeRegistry.IsControlPlane(controlPlane);
-    _ = ControlPlaneTypeRegistry.IsControlPlane(WIRE_FORM);
-
-    var before = GC.GetAllocatedBytesForCurrentThread();
     var hits = 0;
-    for (var i = 0; i < ITERATIONS; i++) {
+    var allocated = ThreadAllocationMeter.AllocatedBy(() => {
       hits += ControlPlaneTypeRegistry.IsControlPlane(controlPlane) ? 1 : 0;
       hits += ControlPlaneTypeRegistry.IsControlPlane(WIRE_FORM) ? 1 : 0;
-    }
-    var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    }, ITERATIONS);
 
-    await Assert.That(hits).IsEqualTo(ITERATIONS)
-      .Because("the framework checkpoint is control-plane and the domain event is not, on every call");
+    await Assert.That(hits).IsEqualTo(ITERATIONS + 2)
+      .Because("the framework checkpoint is control-plane and the domain event is not, on the warm calls and every counted one");
     await Assert.That(allocated).IsEqualTo(0L)
       .Because("the check runs on every received row");
   }

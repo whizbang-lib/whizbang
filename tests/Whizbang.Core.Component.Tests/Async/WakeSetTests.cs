@@ -8,6 +8,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Async;
+using Whizbang.Core.Tests.Helpers;
 using Whizbang.Testing.Async;
 
 namespace Whizbang.Core.Tests.Async;
@@ -601,17 +602,20 @@ public class WakeSetTests {
     using var set = new WakeSet(clock, CancellationToken.None);
     set.Add(Channel.CreateUnbounded<int>().Reader);
     set.Add(new WakeSignal());
+    // The park the meter counts is the one the warm passes made, so every method it runs is compiled before the count.
+    ValueTask<Wake> waiting = default;
+    void park() => waiting = set.WaitAsync(_poll);
     for (var warm = 0; warm < 3; warm++) {
-      var w = set.WaitAsync(_poll);
+      park();
+      var pass = waiting;
       clock.Timer!.Fire();
-      await w;
+      await pass;
     }
 
-    var before = GC.GetAllocatedBytesForCurrentThread();
-    var waiting = set.WaitAsync(_poll);
-    var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    var allocated = ThreadAllocationMeter.Count(park);
+    var counted = waiting;
     clock.Timer!.Fire();
-    await waiting;
+    await counted;
 
     await Assert.That(allocated).IsEqualTo(0L)
       .Because("an idle pass reuses the pending waits, the timer and the awaitable");

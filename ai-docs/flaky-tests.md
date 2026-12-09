@@ -529,6 +529,46 @@ asserted `IsCompleted == false`) rather than a signal raced against a cancellati
 
 ---
 
+## Pattern 12: An Allocation Count That Holds the Runtime's Work, Not Only the Call's
+
+### Symptoms
+- A test that asserts a call allocates nothing (`GC.GetAllocatedBytesForCurrentThread()` around a warmed loop) fails
+  once in many runs with a few hundred bytes to a few KB, under coverage or CPU load, on a branch that does not touch
+  the code it measures (#2886: 4.8 to 8.1 KB against a form read; #2955: 1,160 bytes against a stream id check)
+- The same test passes every time when its class runs alone
+
+### Root Cause
+The thread's allocation count holds every managed allocation on the thread, including the runtime's own: compiling
+a method, loading a type it names, filling a lazily built runtime cache. A warm call pays all of that before the
+count starts, but only if the counted calls run the very code the warm call ran. With tiered compilation on (the
+default) they do not: a method is promoted after some calls, its optimized code is compiled on a background thread and
+installed at a moment no test chooses, and the first run of the new code does runtime work on the measuring thread.
+Measured on #2886's test: 5 of 18 loaded runs failed with tiering on, 1 of 18 with only on-stack replacement off, 0 of
+18 with tiering off. A collection placed inside the counted window adds its own work to the count as well.
+
+### Fix - CORRECT
+Count with `ThreadAllocationMeter` (`tests/Whizbang.Core.Tests/Helpers`), in a test project that sets
+`<TieredCompilation>false</TieredCompilation>`:
+
+```csharp
+var allocated = ThreadAllocationMeter.AllocatedBy(() => validator.ValidateAppend(stream, envelope, ENTRY_POINT), 1_000);
+var afterGc = ThreadAllocationMeter.AllocatedAfterCollectionBy(() => _ = TypeNameFormatter.SimpleName(type), 1_000);
+await Assert.That(allocated).IsEqualTo(0L);
+```
+
+The meter makes two warm calls itself (the first fills what the call caches, the second runs the steady path),
+refuses to count with tiered compilation on, fails a count during which a method was compiled on the measuring thread
+(the warm-up missed the counted path), and runs a requested collection between the warm calls and the count. Each
+failure names itself, so runtime work never reads as an allocation, and a real allocation is counted exactly (one
+`new object()` per call over 1,000 calls is 24,000 bytes on 64-bit, every run). For a call whose warm-up is more than
+a call of itself, warm it through the same delegate and use `ThreadAllocationMeter.Count`.
+
+### Rule
+Never compare an allocation count against a tolerance or retry it: count with the meter, assert the exact value, and
+keep collections out of the counted window.
+
+---
+
 ## Files Modified in Flaky Test Fixes (January 2025)
 
 | File | Fix Applied |
