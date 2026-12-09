@@ -221,6 +221,7 @@ Whizbang:Guardrails:ReceptorInvocationTracking
 Whizbang:GuidOrderingViolationSeverity
 Whizbang:Health:Components:*
 Whizbang:Health:Default
+Whizbang:Health:FaultAfter
 Whizbang:Health:SourceTimeout
 Whizbang:HeavyWork:Enabled
 Whizbang:HeavyWork:MaxBackendShare

@@ -6,6 +6,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Observability;
+using Whizbang.Core.Tests.Helpers;
 
 namespace Whizbang.Core.Tests.Observability;
 
@@ -17,7 +18,7 @@ namespace Whizbang.Core.Tests.Observability;
 /// collection; with a listener the activity carries the name the dispatcher always gave it.
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Observability/WhizbangActivitySource.cs</code-under-test>
-[NotInParallel("AllocationMeasurement")]
+[NotInParallel] // ThreadAllocationMeter counts only in a test that runs alone: no other test's code on this thread
 public class DispatchActivityTests {
   private const int ITERATIONS = 1_000;
 
@@ -29,13 +30,9 @@ public class DispatchActivityTests {
     await Assert.That(source.HasListeners()).IsFalse().Because("the measurement needs a source nothing listens to");
     _ = WhizbangActivitySource.StartForType(source, "Dispatch", typeof(DispatchActivityProbe));
 
-    var before = GC.GetAllocatedBytesForCurrentThread();
-    GC.Collect();
     Activity? last = null;
-    for (var i = 0; i < ITERATIONS; i++) {
-      last = WhizbangActivitySource.StartForType(source, "Dispatch", typeof(DispatchActivityProbe), "(Outbox)");
-    }
-    var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    var allocated = ThreadAllocationMeter.AllocatedAfterCollectionBy(
+      () => last = WhizbangActivitySource.StartForType(source, "Dispatch", typeof(DispatchActivityProbe), "(Outbox)"), ITERATIONS);
 
     await Assert.That(last).IsNull();
     await Assert.That(allocated).IsEqualTo(0L);

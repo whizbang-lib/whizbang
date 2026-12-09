@@ -18,7 +18,7 @@ namespace Whizbang.Core.Tests.Messaging;
 /// <code-under-test>src/Whizbang.Core/Messaging/EventTypeMatchingHelper.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Messaging/ControlPlaneTypeRegistry.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/TypeNameFormatter.cs</code-under-test>
-[NotInParallel("AllocationMeasurement")]
+[NotInParallel] // ThreadAllocationMeter counts only in a test that runs alone: no other test's code on this thread
 public class TypeNameLookupAllocationTests {
   private const int ITERATIONS = 1_000;
   private const string WIRE_FORM = "Company.Contracts.Orders.Events.OrderPlaced, Company.Contracts.Orders";
@@ -33,13 +33,8 @@ public class TypeNameLookupAllocationTests {
 
   [Test]
   public async Task NormalizeTypeName_WireForm_AllocatesNothingAsync() {
-    _ = EventTypeMatchingHelper.NormalizeTypeName(WIRE_FORM);
 
-    var before = GC.GetAllocatedBytesForCurrentThread();
-    for (var i = 0; i < ITERATIONS; i++) {
-      _ = EventTypeMatchingHelper.NormalizeTypeName(WIRE_FORM);
-    }
-    var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    var allocated = ThreadAllocationMeter.AllocatedBy(() => _ = EventTypeMatchingHelper.NormalizeTypeName(WIRE_FORM), ITERATIONS);
 
     await Assert.That(allocated).IsEqualTo(0L);
   }
@@ -55,19 +50,16 @@ public class TypeNameLookupAllocationTests {
   [Test]
   public async Task IsControlPlane_WireFormName_AllocatesNothingAsync() {
     var controlPlane = TypeNameFormatter.Format(typeof(IntegrityCheckpoint));
-    _ = ControlPlaneTypeRegistry.IsControlPlane(controlPlane);
-    _ = ControlPlaneTypeRegistry.IsControlPlane(WIRE_FORM);
-
-    var before = GC.GetAllocatedBytesForCurrentThread();
+    var calls = 0;
     var hits = 0;
-    for (var i = 0; i < ITERATIONS; i++) {
+    var allocated = ThreadAllocationMeter.AllocatedBy(() => {
+      calls++;
       hits += ControlPlaneTypeRegistry.IsControlPlane(controlPlane) ? 1 : 0;
       hits += ControlPlaneTypeRegistry.IsControlPlane(WIRE_FORM) ? 1 : 0;
-    }
-    var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    }, ITERATIONS);
 
-    await Assert.That(hits).IsEqualTo(ITERATIONS)
-      .Because("the framework checkpoint is control-plane and the domain event is not, on every call");
+    await Assert.That(hits).IsEqualTo(calls)
+      .Because("the framework checkpoint is control-plane and the domain event is not, on every call the meter made");
     await Assert.That(allocated).IsEqualTo(0L)
       .Because("the check runs on every received row");
   }
@@ -79,7 +71,7 @@ public class TypeNameLookupAllocationTests {
   /// </summary>
   [Test]
   public async Task NamespaceOf_AfterCollections_AllocatesNothingAsync() {
-    var extra = WeakNameCacheProbe.ExtraBytesAfterCollections(() => _ = TypeNameFormatter.NamespaceOf(typeof(IntegrityCheckpoint)));
+    var extra = ThreadAllocationMeter.ExtraAfterCollectionBy(() => _ = TypeNameFormatter.NamespaceOf(typeof(IntegrityCheckpoint)));
 
     await Assert.That(extra).IsEqualTo(0L);
   }

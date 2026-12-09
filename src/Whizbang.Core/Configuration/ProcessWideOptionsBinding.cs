@@ -331,6 +331,9 @@ internal static class ProcessWideOptionsBinding {
     if (section.SourceTimeout is { } timeout) {
       options.SourceTimeout = timeout;
     }
+    if (section.FaultAfter is { } faultAfter) {
+      options.FaultAfter = faultAfter;
+    }
     foreach (var (component, policy) in section.Components) {
       options.Components[component] = _healthPolicy(policy, $"Whizbang:Health:Components:{component}");
     }
@@ -410,5 +413,6 @@ internal sealed class CoreConfigurationSection {
 internal sealed class HealthConfigurationSection {
   public string? Default { get; set; }
   public TimeSpan? SourceTimeout { get; set; }
+  public TimeSpan? FaultAfter { get; set; }
   public Dictionary<string, string> Components { get; } = new(StringComparer.Ordinal);
 }

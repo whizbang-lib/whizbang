@@ -18,7 +18,7 @@ namespace Whizbang.Core.Tests.Messaging;
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/TypeNameFormatter.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Messaging/EventTypeMatchingHelper.cs</code-under-test>
-[NotInParallel("AllocationMeasurement")]
+[NotInParallel] // ThreadAllocationMeter counts only in a test that runs alone: no other test's code on this thread
 public class TypeNameFormatterCachingTests {
   private const int ITERATIONS = 1_000;
 
@@ -56,14 +56,8 @@ public class TypeNameFormatterCachingTests {
   [Arguments(Form.FormatOrDisplay)]
   public async Task EveryForm_AfterTheFirstRead_AllocatesNothingEvenAfterACollectionAsync(Form form) {
     var type = typeof(GenericNamingProbe<NestedNamingProbe>);
-    _ = _render(form, type);
 
-    var before = GC.GetAllocatedBytesForCurrentThread();
-    GC.Collect();
-    for (var i = 0; i < ITERATIONS; i++) {
-      _ = _render(form, type);
-    }
-    var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    var allocated = ThreadAllocationMeter.AllocatedAfterCollectionBy(() => _ = _render(form, type), ITERATIONS);
 
     await Assert.That(allocated).IsEqualTo(0L)
       .Because($"{form} is read on per-message paths; it must be rendered once per type, not on each read or after each collection");
@@ -154,7 +148,7 @@ public class TypeNameFormatterCachingTests {
     await Assert.That(EventTypeMatchingHelper.IsEventType($"{unversioned}, Version=9.9.9.9", events)).IsTrue();
     await Assert.That(EventTypeMatchingHelper.IsEventType("Elsewhere.NotAnEvent, Elsewhere", events)).IsFalse();
 
-    var extra = WeakNameCacheProbe.ExtraBytesAfterCollections(
+    var extra = ThreadAllocationMeter.ExtraAfterCollectionBy(
       () => _ = EventTypeMatchingHelper.IsEventType("Elsewhere.NotAnEvent, Elsewhere", events));
     await Assert.That(extra).IsEqualTo(0L);
   }

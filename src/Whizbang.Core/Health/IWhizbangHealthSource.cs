@@ -24,4 +24,19 @@ public interface IWhizbangHealthSource {
 
   /// <summary>Reports this resource's current state. Must not throw for an intentional state.</summary>
   ValueTask<ComponentHealth> ReportAsync(CancellationToken cancellationToken);
+
+  /// <summary>
+  /// The worst state this source can report. The aggregator never reports the component worse than this, a source that
+  /// does not answer included. Default <see cref="ComponentState.Faulted"/>: a source that declares nothing can report
+  /// anything.
+  /// </summary>
+  /// <remarks>
+  /// A source whose contract is "never Faulted" (a role nobody holds, this instance's partition share) declares
+  /// <see cref="ComponentState.Degraded"/>, so a slow database read cannot turn it into a second, louder failure beside
+  /// the database's own component (#2960).
+  /// </remarks>
+  /// <docs>resilience/managed-resource-health</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:ASourceWithADegradedCeiling_IsNeverFaulted_EvenPastTheWindowAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:ASourcesOwnAnswer_IsHeldToItsCeilingAsync</tests>
+  ComponentState WorstState => ComponentState.Faulted;
 }
