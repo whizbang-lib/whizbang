@@ -386,7 +386,7 @@ the verification discipline that goes with it.
 `NOW()` is the start time of the **current transaction**. A seed written by one autocommit
 statement and a decision made by the next are two transactions, so the gap the function reads is
 the seeded gap **plus however long the test took between them**. Against the doorbell debounce's
-windows (50 ms floor, 100 ms rapid gap, 30 s heartbeat liveness) that is a race the test loses
+windows (50 ms floor, 200 ms rapid gap since migration 1112, 30 s heartbeat liveness) that is a race the test loses
 whenever the runner stalls.
 
 ### Fix - CORRECT

@@ -244,6 +244,55 @@ public partial class DapperWorkCoordinator(
     return Whizbang.Core.Messaging.InboxRedeliveryObservation.ParseProjection(projection);
   }
 
+  /// <summary>
+  /// #2958: the same store, counting the stored rows that are work the receiving instance could claim now
+  /// (<see cref="Whizbang.Data.Postgres.InboxStoreWorkSql"/>), and reading the redelivery observations after it when asked,
+  /// exactly as <see cref="StoreInboxMessagesWithObservationsAsync"/> reads them.
+  /// </summary>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperInboxStoreWorkForInstanceTests.cs</tests>
+  public async Task<Whizbang.Core.Messaging.InboxStoreReport> StoreInboxMessagesForInstanceAsync(
+      InboxMessage[] messages,
+      int partitionCount,
+      Guid instanceId,
+      bool readObservations,
+      CancellationToken cancellationToken = default) {
+    if (messages.Length == 0) {
+      return new Whizbang.Core.Messaging.InboxStoreReport([], 0);
+    }
+
+    var json = _serializeNewInboxMessages(messages);
+    var observedIds = Array.ConvertAll(messages, static m => m.MessageId);
+    var work = 0;
+    string? projection = null;
+
+    await PostgresDeadlockRetry.ExecuteAsync(async () => {
+      await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
+      var connection = __scope.Attributed;
+      var prefix = await _prefixAsync(connection, cancellationToken);
+      // #2937: the call says in its own response whether it queued a doorbell; the ring runs only when it did.
+      using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
+      var now = DateTimeOffset.UtcNow;
+      // #2832: a delivery whose derived id another emission holds is dead-lettered by the store and counted here.
+      using (DerivedIdCollisionNotices.Watch(__scope.Connection, _metrics, _logger)) {
+        work = await connection.ExecuteScalarAsync<int>(
+          Whizbang.Data.Postgres.InboxStoreWorkSql.StoreCountingWork(prefix),
+          new { messages = json, now, partitionCount, instanceId },
+          commandTimeout: CoordinatorCommandTimeout.SECONDS);
+      }
+      if (readObservations) {
+        projection = await connection.ExecuteScalarAsync<string>(
+          Whizbang.Data.Postgres.InboxRedeliveryObservationSql.ObservationQuery(prefix),
+          new { observedIds },
+          commandTimeout: CoordinatorCommandTimeout.SECONDS);
+      }
+      // #720: ring the doorbells the store queued, after its commit.
+      await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
+    }, logger: _logger, cancellationToken: cancellationToken);
+
+    return new Whizbang.Core.Messaging.InboxStoreReport(
+      readObservations ? Whizbang.Core.Messaging.InboxRedeliveryObservation.ParseProjection(projection) : [], work);
+  }
+
   public async Task StoreOutboxMessagesAsync(
     OutboxMessage[] messages,
     int partitionCount,
@@ -1685,7 +1734,8 @@ public partial class DapperWorkCoordinator(
           "c.source AS Source, c.work_id AS WorkId, c.work_stream_id AS StreamId",
           prefix + "claim_work(@Id, @Svc, @Host, @Pid, @Max, @Part, @Lease, @Fresh, @Rows, @Steal, @Persp, "
           + "p_assignment_epoch => @AssignmentEpoch, p_assignment_revision => @AssignmentRevision, p_alive_lock_held => @AliveLockHeld, "
-          + "p_lifecycle_phase => @LifecyclePhase, p_acquire_inbox => @AcquireInbox, p_derivation_scheme => @DerivationScheme)",
+          + "p_lifecycle_phase => @LifecyclePhase, p_acquire_inbox => @AcquireInbox, p_derivation_scheme => @DerivationScheme, "
+          + "p_drain_stores => @DrainStores)",
           "@Id", "@Part", epochColumn: "PartitionEpoch", partitionColumn: "TenurePartition"),
         new {
           Id = request.InstanceId,
@@ -1711,6 +1761,8 @@ public partial class DapperWorkCoordinator(
           request.AcquireInbox,
           // 740 (#2633): this build's derivation scheme, stamped on an inbox row's first claim.
           DerivationScheme = Whizbang.Data.Postgres.InboxDerivationSchemeSql.CurrentScheme,
+          // 1120 (#2958, D5): whether the caller's drain stores what it fetches; the claim then runs no store pass.
+          request.DrainStores,
         },
         commandTimeout: CoordinatorCommandTimeout.SECONDS);
     } finally {

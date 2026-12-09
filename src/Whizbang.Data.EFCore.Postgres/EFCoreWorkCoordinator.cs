@@ -4982,7 +4982,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       "c.source, c.work_id, c.work_stream_id, c.partition_number, c.destination, c.message_type, c.envelope_type, "
       + "c.message_data, c.metadata, c.status, c.attempts, c.is_newly_stored, c.is_orphaned, c.perspective_name, c.priority, "
       + "c.received_at",
-      $"{functionName}(@p_id, @p_svc, @p_host, @p_pid, @p_max, @p_part, @p_lease, @p_fresh, @p_rows, @p_steal, @p_persp, @p_idle_settled, @p_idle_trickle_after, @p_idle_trickle_slice, @p_idle_force_after, @p_outbox_rows, @p_outbox_run, @p_assignment_epoch, @p_assignment_revision, @p_alive_lock_held, @p_lifecycle_phase, @p_acquire_inbox, @p_derivation_scheme)",
+      $"{functionName}(@p_id, @p_svc, @p_host, @p_pid, @p_max, @p_part, @p_lease, @p_fresh, @p_rows, @p_steal, @p_persp, @p_idle_settled, @p_idle_trickle_after, @p_idle_trickle_slice, @p_idle_force_after, @p_outbox_rows, @p_outbox_run, @p_assignment_epoch, @p_assignment_revision, @p_alive_lock_held, @p_lifecycle_phase, @p_acquire_inbox, @p_derivation_scheme, @p_drain_stores)",
       "@p_id", "@p_part");
     if (request.IncludeOutstanding) {
       // #635: the outstanding-budget counts ride the claim's round trip as a second result set,
@@ -5039,6 +5039,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     cmd.Parameters.Add(new NpgsqlParameter("p_derivation_scheme", NpgsqlTypes.NpgsqlDbType.Smallint) {
       Value = Whizbang.Data.Postgres.InboxDerivationSchemeSql.CurrentScheme,
     });
+    // 1120 (#2958, D5): whether the caller's drain stores what it fetches; the claim then runs no store pass of its own.
+    cmd.Parameters.Add(new NpgsqlParameter("p_drain_stores", NpgsqlTypes.NpgsqlDbType.Boolean) { Value = request.DrainStores });
 
     var rows = new List<WorkBatchRow>();
     OutstandingWork? outstanding = null;
@@ -5052,7 +5054,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
     var assignmentStale = false;
     // #2554: in map mode the claim found no valid partition map, so it claimed nothing and the instance waits.
     var mapUnavailable = false;
+    // #2958: the inbox rows the claim's acquisition leased; null when the claim does not say.
+    int? inboxAcquired = null;
     void OnClaimNotice(object? sender, NpgsqlNoticeEventArgs e) {
+      inboxAcquired = Whizbang.Data.Postgres.ClaimAcquisitionNotices.AddInboxAcquired(e.Notice.MessageText, inboxAcquired);
       mapUnavailable |= string.Equals(e.Notice.MessageText, Whizbang.Data.Postgres.CoordinatorOwnershipNotices.PARTITION_MAP_UNAVAILABLE, StringComparison.Ordinal);
       outboxAcquisitionFull |= string.Equals(e.Notice.MessageText, OutboxClaimNotices.ACQUISITION_FULL, StringComparison.Ordinal);
       registrationStale |= string.Equals(e.Notice.MessageText, OutboxClaimNotices.REGISTRATION_STALE, StringComparison.Ordinal);
@@ -5132,6 +5137,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       InboxStreams = ClaimedInboxStreamFolder.Fold(rows),
       Outstanding = outstanding,
       OutboxAcquisitionFull = outboxAcquisitionFull,
+      InboxRowsAcquired = inboxAcquired,
       InstanceRegistrationStale = registrationStale,
       PartitionAssignmentStale = assignmentStale,
       PartitionMapUnavailable = mapUnavailable,
@@ -6793,6 +6799,71 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, logger: _logger, cancellationToken: cancellationToken);
 
     return Whizbang.Core.Messaging.InboxRedeliveryObservation.ParseProjection(projection);
+  }
+
+  /// <summary>
+  /// #2958: the same store, counting the stored rows that are work the receiving instance could claim now
+  /// (<see cref="Whizbang.Data.Postgres.InboxStoreWorkSql"/>), and reading the redelivery observations in the same
+  /// command when asked. Runs in the caller's transaction when one is open, as <see cref="StoreInboxMessagesAsync"/> does.
+  /// </summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/InboxStoreWorkForInstanceSqlTests.cs</tests>
+  public async Task<Whizbang.Core.Messaging.InboxStoreReport> StoreInboxMessagesForInstanceAsync(
+      InboxMessage[] messages,
+      int partitionCount,
+      Guid instanceId,
+      bool readObservations,
+      CancellationToken cancellationToken = default) {
+    if (messages.Length == 0) {
+      return new Whizbang.Core.Messaging.InboxStoreReport([], 0);
+    }
+
+    Whizbang.Core.Messaging.EmptyStreamIdGuard.ThrowIfAnyHasEmptyStreamId(messages, _emptyStreamIdPolicy);
+
+    var json = _serializeNewInboxMessages(messages);
+    var schema = _resolveSchema(typeof(OutboxRecord));
+    var prefix = BuildSchemaQualifiedName(schema, string.Empty);
+    var sql = Whizbang.Data.Postgres.InboxStoreWorkSql.StoreCountingWork(prefix);
+    if (readObservations) {
+      sql += "; " + Whizbang.Data.Postgres.InboxRedeliveryObservationSql.ObservationQuery(prefix);
+    }
+
+    var observedIds = Array.ConvertAll(messages, static m => m.MessageId);
+    var work = 0;
+    string? projection = null;
+    await PostgresDeadlockRetry.ExecuteAsync(async () => {
+      var connection = (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection();
+      await using var scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(connection, cancellationToken);
+      // #2937: the store says in its own response whether it queued a doorbell.
+      using var doorbells = DoorbellRinger.Watch(scope.Connection);
+      await using var cmd = scope.Connection.CreateCoordinatorCommand();
+      cmd.Transaction = _dbContext.Database.CurrentTransaction?.GetDbTransaction() as Npgsql.NpgsqlTransaction;
+      cmd.CommandText = sql;
+      cmd.Parameters.AddWithValue(nameof(messages), json);
+      cmd.Parameters.AddWithValue("now", DateTime.UtcNow);
+      cmd.Parameters.AddWithValue(nameof(partitionCount), partitionCount);
+      cmd.Parameters.AddWithValue(nameof(instanceId), instanceId);
+      if (readObservations) {
+        cmd.Parameters.AddWithValue(nameof(observedIds), observedIds);
+      }
+      // #2832: a delivery whose derived id another emission holds is dead-lettered by the store and counted here.
+      using (Whizbang.Data.Postgres.DerivedIdCollisionNotices.Watch(scope.Connection, _metrics, _logger))
+      await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
+        // An aggregate with no GROUP BY returns exactly one row, and so does the observation projection.
+        await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+        work = reader.GetInt32(0);
+        if (readObservations) {
+          await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
+          await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+          projection = reader.GetString(0);
+        }
+      }
+      // #720: ring the doorbells the store queued, after its commit. Inside the caller's transaction they are owed, and
+      // the calls that follow ring them (#2937).
+      await doorbells.RingIfQueuedAsync(BuildSchemaQualifiedName(schema, DoorbellRinger.FUNCTION_NAME), cmd.Transaction is not null, _logger, cancellationToken);
+    }, logger: _logger, cancellationToken: cancellationToken);
+
+    return new Whizbang.Core.Messaging.InboxStoreReport(
+      readObservations ? Whizbang.Core.Messaging.InboxRedeliveryObservation.ParseProjection(projection) : [], work);
   }
 
   public async Task StoreOutboxMessagesAsync(

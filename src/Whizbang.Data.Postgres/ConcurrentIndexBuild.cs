@@ -74,7 +74,9 @@ public static partial class ConcurrentIndexBuild {
   /// priority-led index, so the claim reads only the leases that ran out (#2345), and the perspective claim's three
   /// indexes rebuilt with each queued row's stream version (#2800): the per-stream walk in the stream's version order in
   /// place of 161's index by id, the ordering probe per perspective in that order in place of 009's (which duplicated the
-  /// unique key), and the window covering the version in place of 157's. The first one's predicate also names
+  /// unique key), and the window covering the version in place of 157's; and the inbox's three event intake lanes keyed by
+  /// intake owner (#2958), so a claimer reads its own partitions' rows and the unowned ones as ranges, in place of the
+  /// arrival-ordered lanes of 150 and 167. The first one's predicate also names
   /// <c>event_type IS NOT NULL</c>, which every row satisfies (the column is NOT NULL) but only a query filtering on the
   /// type implies, so the planner never offers it to a commit-sequence probe that names no type.
   /// </summary>
@@ -135,6 +137,27 @@ public static partial class ConcurrentIndexBuild {
       PENDING_ROWS,
       "Pending perspective work by urgency (157), covering each row's stream version (#2800): the claim's window reads the version its ordering probe compares without a heap fetch, so the window stays index-only. Replaces idx_perspective_event_urgency. Built concurrently after the migrations.",
       Replaces: "idx_perspective_event_urgency"),
+    new ConcurrentIndexDefinition(
+      "wh_inbox_state",
+      "idx_inbox_state_intake_standard",
+      "(intake_owner, received_at, message_id) INCLUDE (stream_id, instance_id, lease_expiry, scheduled_for, partition_number)",
+      "processed_at IS NULL AND is_event = TRUE AND priority >= 100 AND priority <= 199",
+      "Pending standard-band inbox events by intake owner, then arrival (#2958): a claimer's intake window reads its own partitions' rows, and the rows with no intake owner, each as one range, so another owner's backlog never fills its window. Replaces idx_inbox_state_pending_arrival_standard (150) with the same band predicate. Built concurrently after the migrations.",
+      Replaces: "idx_inbox_state_pending_arrival_standard"),
+    new ConcurrentIndexDefinition(
+      "wh_inbox_state",
+      "idx_inbox_state_intake_background",
+      "(intake_owner, received_at, message_id) INCLUDE (stream_id, instance_id, lease_expiry, scheduled_for, partition_number)",
+      "processed_at IS NULL AND is_event = true AND priority > 199 AND priority <= 399",
+      "Pending background-band inbox events by intake owner, then arrival (#2958). Replaces idx_inbox_state_pending_arrival_background (167) with the same band predicate. Built concurrently after the migrations.",
+      Replaces: "idx_inbox_state_pending_arrival_background"),
+    new ConcurrentIndexDefinition(
+      "wh_inbox_state",
+      "idx_inbox_state_intake_idle",
+      "(intake_owner, received_at, message_id) INCLUDE (stream_id, instance_id, lease_expiry, scheduled_for, partition_number)",
+      "processed_at IS NULL AND is_event = true AND priority > 399",
+      "Pending idle-band inbox events by intake owner, then arrival (#2958). Replaces idx_inbox_state_pending_arrival_idle (167) with the same band predicate; the idle-admission probe reads the oldest per owner range. Built concurrently after the migrations.",
+      Replaces: "idx_inbox_state_pending_arrival_idle"),
   ];
 
   /// <summary>Ensures <paramref name="index"/> exists in <paramref name="schema"/> and is valid, building it concurrently.</summary>
