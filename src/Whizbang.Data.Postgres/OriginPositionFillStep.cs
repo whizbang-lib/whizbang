@@ -165,6 +165,11 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
         LogNotAudited(_logger, ask.EventIds.Count, ask.OriginServiceId);
         continue;
       }
+      // #2962: and, for the asked events it answered unknown before, all that is held from it under their composites.
+      var held = await store.HeldUnderAskedPrefixesAsync(ask.OriginServiceId, ask.EventIds, cancellationToken).ConfigureAwait(false);
+      if (held.PrefixesLeftOut > 0) {
+        LogHeldPrefixesLeftOut(_logger, held.PrefixesLeftOut, origin.Name, ask.OriginServiceId, OriginPositionStore.MAX_HELD_PER_PREFIX);
+      }
       var envelope = new MessageEnvelope<RequestOriginPositions> {
         Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
         MessageId = new MessageId(TrackedGuid.New()),
@@ -174,6 +179,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
           EventIds = ask.EventIds,
           RequestId = TrackedGuid.New(),
           TypeRenderings = catalog is null ? null : await store.TypeRenderingsAsync(ask.EventIds, catalog, cancellationToken).ConfigureAwait(false),
+          HeldUnderAskedPrefixes = held.Held,
         },
         Hops = [ControlPlaneHop.Create(typeof(RequestOriginPositions), instanceProvider, clock.GetUtcNow())],
         DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
@@ -305,4 +311,10 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
   [LoggerMessage(EventId = 6, Level = LogLevel.Debug,
     Message = "Origin position fill {Status}: nothing to fill (#2862)")]
   static partial void LogNothingToFill(ILogger logger, string status);
+
+  [LoggerMessage(EventId = 7, Level = LogLevel.Warning,
+    Message = "{Count} composite prefix(es) of events origin '{OriginServiceName}' ({OriginServiceId}) answered unknown hold " +
+              "{Bound} or more events from it, so what is held under them is not sent and the children there stay unknown: " +
+              "the origin places a composite's children only by an exact correspondence with all of them (#2962)")]
+  static partial void LogHeldPrefixesLeftOut(ILogger logger, int count, string originServiceName, Guid originServiceId, int bound);
 }
