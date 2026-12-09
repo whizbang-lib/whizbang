@@ -59,6 +59,18 @@
 --              decided through wh_i_own on what the window reads (a row whose recorded owner is stale is the maintainer's to
 --              re-stamp).
 --
+--              The outbox and perspective acquisitions read the same way (the owner extended C7 to all three queues; 1143
+--              records their intake owner). The outbox's unowned window reads two ranges by arrival, the claimer's own intake
+--              and the rows of no recorded owner, through idx_outbox_intake_arrival (built after the migrations, replacing
+--              idx_outbox_pending_arrival); its expired lane is unchanged. The perspective window, which read unowned and
+--              lapsed events through one urgency index in (priority, event id) order, reads three lanes: the claimer's own
+--              intake and the events of no recorded owner, each in urgency order through idx_perspective_event_intake_urgency
+--              (built after the migrations, replacing idx_perspective_event_urgency_versioned), and the lapsed leases by
+--              expiry (idx_perspective_lease_expiry; the claimer's own by its holder index while the sweep runs, C6). Every
+--              lane is a bounded read of its own, so none is an inner scan repeated per row of another read
+--              (ClaimIntakeIndexSqlTests). Each lane keeps the window's bound, so the window is at most two (outbox, three
+--              lanes in all) or three (perspective) bounds wide, as the inbox's lanes are.
+--
 --              Cost: four index probes of a 10,000-row table per acquisition instead of reading all of it, and two key reads
 --              of wh_settings for the sweep's mark; no write added. A peer that joins is seen on the next claim (the flag is
 --              read on every call).
@@ -67,7 +79,7 @@
 --           the index)
 -- Dependencies: 565 (wh_partition_ownership), 566 (idx_partition_ownership_active_owner, wh_partitions_i_own), 571
 --               (handing_over), 610 (the publish), 740, 897, 923 (the acquisitions' last words), 1141 (wh_inbox_state.intake_owner, read
---               at run time), 1140
+--               at run time), 1143 (wh_outbox.intake_owner and wh_perspective_events.intake_owner, read at run time), 1140
 --               (wh_lapsed_lease_sweep_is_fresh, read at run time: a later number, resolved when the claim runs)
 -- Objects: idx_partition_ownership_not_active, _wh_i_own_every_partition, claim_orphaned_outbox, claim_orphaned_inbox,
 --          claim_orphaned_perspective_events
@@ -116,6 +128,9 @@ COMMENT ON FUNCTION __SCHEMA__._wh_i_own_every_partition(UUID) IS
 SELECT __SCHEMA__.drop_all_overloads('claim_orphaned_outbox');
 
 -- <docs>fundamentals/work-coordinator/claim-loop</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MapModeStarvationSqlTests.cs:Outbox_APeerBacklogOlderThanTheWindow_DoesNotHideTheClaimersDueRowAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MapModeStarvationSqlTests.cs:OutboxAndPerspective_ARowOfNoRecordedOwner_IsStillTakenByThePartitionsOwnerAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimIntakeIndexSqlTests.cs:OutboxAndPerspectiveWindows_ReadEachOwnerRangeOnce_AndNoPeerRowAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxAcquisitionWindowSqlTests.cs:ClaimOrphanedOutbox_BacklogOwnedByALivePeer_CostFollowsTheBatchNotTheBacklogAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxAcquisitionWindowSqlTests.cs:ClaimOrphanedOutbox_AnExpiredLeaseBehindAPeerBacklog_IsStillReclaimedAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxAcquisitionWindowSqlTests.cs:ClaimOrphanedOutbox_UnownedStreamInsideTheWindow_IsTakenFromItsHeadAsync</tests>
@@ -249,12 +264,26 @@ BEGIN
   -- A row deferred into the future is not claimable and does not take a place in the window, as in
   -- the inbox: a parked row (scheduled_for = infinity) must never be able to fill it.
   scanned AS MATERIALIZED (
+    -- 1121 (#2958, C7): the unowned rows in two ranges, the claimer's own intake (map mode) and the rows of no recorded
+    -- owner (legacy mode, an older writer, a re-queue), each by arrival, so another owner's older backlog never fills the
+    -- claimer's window.
     (SELECT o.message_id AS s_message_id, o.stream_id AS s_stream_id, o.created_at AS s_created_at,
             o.partition_number AS s_partition_number
      FROM __SCHEMA__.wh_outbox o
      WHERE o.processed_at IS NULL
        AND o.coalesce_group IS NULL
        AND o.instance_id IS NULL
+       AND v_map AND o.intake_owner = p_instance_id
+       AND (o.scheduled_for IS NULL OR o.scheduled_for <= p_now)
+     ORDER BY o.created_at, o.message_id
+     LIMIT v_window)
+    UNION ALL
+    (SELECT o.message_id, o.stream_id, o.created_at, o.partition_number
+     FROM __SCHEMA__.wh_outbox o
+     WHERE o.processed_at IS NULL
+       AND o.coalesce_group IS NULL
+       AND o.instance_id IS NULL
+       AND o.intake_owner IS NULL
        AND (o.scheduled_for IS NULL OR o.scheduled_for <= p_now)
      ORDER BY o.created_at, o.message_id
      LIMIT v_window)
@@ -558,6 +587,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__.claim_orphaned_outbox(UUID, INTEGER, INTEGER, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER, TIMESTAMPTZ, INTEGER, INTEGER, INTEGER, BOOLEAN, SMALLINT[]) IS
+  '1121 (#2958, C7): the unowned window reads the claimer''s own intake (intake_owner, map mode) and rows of no recorded owner, never another owner''s. '
   '1121 (#2958): in map mode a claimer that owns every partition (_wh_i_own_every_partition) reads no ownership set, and '
   'while the safety sweep runs (wh_lapsed_lease_sweep_is_fresh) its expired-lease window reads only its own lapsed leases. '
   'Acquires unowned/abandoned pending outbox rows for an instance (see 024 for the ownership rationale, 115 for the '
@@ -1526,6 +1556,9 @@ SELECT __SCHEMA__.drop_all_overloads('claim_orphaned_perspective_events');
 -- <docs>fundamentals/work-coordinator/claim-loop</docs>
 -- <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveClaimStreamOrderSqlTests.cs</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MapModeStarvationSqlTests.cs:Perspective_APeerBacklogAheadOfTheWindow_DoesNotHideTheClaimersEventAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MapModeStarvationSqlTests.cs:OutboxAndPerspective_ARowOfNoRecordedOwner_IsStillTakenByThePartitionsOwnerAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimIntakeIndexSqlTests.cs:OutboxAndPerspectiveWindows_ReadEachOwnerRangeOnce_AndNoPeerRowAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/StreamOrderNeverByIdGuardTests.cs:NoStoreReceiveOrReplayFunction_OrdersAStreamById_InItsLatestDefinitionAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ActiveStreamLeaseExpirySqlTests.cs:ClaimOrphanedPerspectiveEvents_LeasesTheStream_WithTheRowLeaseExpiryAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimLedgerLockOrderSqlTests.cs:ClaimOrphanedPerspectiveEvents_RefreshedAndPinnedStreams_TakesTheirLedgerRowsInOneStreamOrderAsync</tests>
@@ -1638,24 +1671,64 @@ BEGIN
         AND NOT v_all_mine  -- 1121: every partition is the claimer's
     ),
     head AS (
+      (-- 1121 (#2958, C7): the claimer's own intake (map mode), the first range of its owner-led urgency index.
       SELECT
-        pe.event_work_id,
-        pe.stream_id,
-        pe.perspective_name,
-        pe.event_id,
-        pe.partition_number,
-        pe.priority,
-        -- 923 (#2800): the window row's place in its stream, for the ordering probe below.
-        pe.stream_version
-      FROM __SCHEMA__.wh_perspective_events pe
-      -- 1121 (C6): another holder's lapsed lease only without a fresh sweep (see v_own_lapsed_only).
-      WHERE (pe.instance_id IS NULL OR (pe.lease_expiry < p_now AND (NOT v_own_lapsed_only OR pe.instance_id = p_instance_id)))
-        AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
-        AND pe.processed_at IS NULL
-        -- 1121 (Q10): the idle band only when admitted; a constant at plan time, so the window then stops at priority 399.
-        AND (p_idle_admitted OR pe.priority <= 399)
-      ORDER BY pe.priority, pe.event_id
-      LIMIT GREATEST(p_max_streams, 1) * 8
+         pe.event_work_id,
+         pe.stream_id,
+         pe.perspective_name,
+         pe.event_id,
+         pe.partition_number,
+         pe.priority,
+         -- 923 (#2800): the window row's place in its stream, for the ordering probe below.
+         pe.stream_version
+       FROM __SCHEMA__.wh_perspective_events pe
+       WHERE pe.instance_id IS NULL AND v_map AND pe.intake_owner = p_instance_id
+         AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
+         AND pe.processed_at IS NULL
+         -- 1121 (Q10): the idle band only when admitted; a constant at plan time, so the window then stops at priority 399.
+         AND (p_idle_admitted OR pe.priority <= 399)
+       ORDER BY pe.priority, pe.event_id
+       LIMIT GREATEST(p_max_streams, 1) * 8)
+      UNION ALL
+      (-- 1121 (C7): the events of no recorded owner (legacy mode, an older writer, a re-queue).
+      SELECT
+         pe.event_work_id,
+         pe.stream_id,
+         pe.perspective_name,
+         pe.event_id,
+         pe.partition_number,
+         pe.priority,
+         -- 923 (#2800): the window row's place in its stream, for the ordering probe below.
+         pe.stream_version
+       FROM __SCHEMA__.wh_perspective_events pe
+       WHERE pe.instance_id IS NULL AND pe.intake_owner IS NULL
+         AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
+         AND pe.processed_at IS NULL
+         -- 1121 (Q10): the idle band only when admitted; a constant at plan time, so the window then stops at priority 399.
+         AND (p_idle_admitted OR pe.priority <= 399)
+       ORDER BY pe.priority, pe.event_id
+       LIMIT GREATEST(p_max_streams, 1) * 8)
+      UNION ALL
+      (-- 1121 (C7): the lapsed leases, earliest first (the lease-expiry index; the claimer's own, by its holder
+       -- index, while the sweep runs, C6), as the inbox's and the outbox's expired lanes are read.
+      SELECT
+         pe.event_work_id,
+         pe.stream_id,
+         pe.perspective_name,
+         pe.event_id,
+         pe.partition_number,
+         pe.priority,
+         -- 923 (#2800): the window row's place in its stream, for the ordering probe below.
+         pe.stream_version
+       FROM __SCHEMA__.wh_perspective_events pe
+       WHERE pe.instance_id IS NOT NULL AND pe.lease_expiry < p_now
+         AND (NOT v_own_lapsed_only OR pe.instance_id = p_instance_id)
+         AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
+         AND pe.processed_at IS NULL
+         -- 1121 (Q10): the idle band only when admitted; a constant at plan time, so the window then stops at priority 399.
+         AND (p_idle_admitted OR pe.priority <= 399)
+       ORDER BY pe.lease_expiry
+       LIMIT GREATEST(p_max_streams, 1) * 8)
     ),
     claimable_events AS (
       -- The events of the window this instance may claim (orphaned or unleased, owned or unowned).
@@ -1940,21 +2013,55 @@ BEGIN
       AND NOT v_all_mine  -- 1121: every partition is the claimer's
   ),
   head AS (
+    (-- 1121 (#2958, C7): the claimer's own intake (map mode), the first range of its owner-led urgency index.
     SELECT
-      pe.event_work_id,
-      pe.stream_id,
-      pe.perspective_name,
-      pe.event_id,
-      pe.partition_number,
-      pe.priority
-    FROM __SCHEMA__.wh_perspective_events pe
-    -- 1121 (C6): another holder's lapsed lease only without a fresh sweep (see v_own_lapsed_only).
-    WHERE (pe.instance_id IS NULL OR (pe.lease_expiry < p_now AND (NOT v_own_lapsed_only OR pe.instance_id = p_instance_id)))
-      AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
-      AND pe.processed_at IS NULL
-      AND (p_idle_admitted OR pe.priority <= 399)  -- 1121 (Q10): see the ordered branch
-    ORDER BY pe.priority, pe.event_id
-    LIMIT GREATEST(p_max_streams, 1) * 8
+       pe.event_work_id,
+       pe.stream_id,
+       pe.perspective_name,
+       pe.event_id,
+       pe.partition_number,
+       pe.priority
+     FROM __SCHEMA__.wh_perspective_events pe
+     WHERE pe.instance_id IS NULL AND v_map AND pe.intake_owner = p_instance_id
+       AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
+       AND pe.processed_at IS NULL
+       AND (p_idle_admitted OR pe.priority <= 399)  -- 1121 (Q10): see the ordered branch
+     ORDER BY pe.priority, pe.event_id
+     LIMIT GREATEST(p_max_streams, 1) * 8)
+    UNION ALL
+    (-- 1121 (C7): the events of no recorded owner (legacy mode, an older writer, a re-queue).
+    SELECT
+       pe.event_work_id,
+       pe.stream_id,
+       pe.perspective_name,
+       pe.event_id,
+       pe.partition_number,
+       pe.priority
+     FROM __SCHEMA__.wh_perspective_events pe
+     WHERE pe.instance_id IS NULL AND pe.intake_owner IS NULL
+       AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
+       AND pe.processed_at IS NULL
+       AND (p_idle_admitted OR pe.priority <= 399)  -- 1121 (Q10): see the ordered branch
+     ORDER BY pe.priority, pe.event_id
+     LIMIT GREATEST(p_max_streams, 1) * 8)
+    UNION ALL
+    (-- 1121 (C7): the lapsed leases, earliest first (the lease-expiry index; the claimer's own, by its holder
+     -- index, while the sweep runs, C6), as the inbox's and the outbox's expired lanes are read.
+    SELECT
+       pe.event_work_id,
+       pe.stream_id,
+       pe.perspective_name,
+       pe.event_id,
+       pe.partition_number,
+       pe.priority
+     FROM __SCHEMA__.wh_perspective_events pe
+     WHERE pe.instance_id IS NOT NULL AND pe.lease_expiry < p_now
+       AND (NOT v_own_lapsed_only OR pe.instance_id = p_instance_id)
+       AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
+       AND pe.processed_at IS NULL
+       AND (p_idle_admitted OR pe.priority <= 399)  -- 1121 (Q10): see the ordered branch
+     ORDER BY pe.lease_expiry
+     LIMIT GREATEST(p_max_streams, 1) * 8)
   ),
   claimable_events AS (
     -- The events of the window this instance may claim (orphaned or unleased, owned or unowned).
@@ -2197,6 +2304,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__.claim_orphaned_perspective_events(UUID, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER, INTEGER, INTEGER, INTEGER, BOOLEAN, SMALLINT[], BOOLEAN) IS
+  '1121 (#2958, C7): the window reads the claimer''s own intake (intake_owner, map mode) and events of no recorded owner, never another owner''s, each in urgency order, and the lapsed leases by expiry. '
   '1121 (#2958, Q10): p_idle_admitted = FALSE acquires no idle-band event (priority above 399), as the inbox withholds the band (167, 170). '
   '1121 (#2958): in map mode a claimer that owns every partition (_wh_i_own_every_partition) reads no ownership set, and '
   'while the safety sweep runs (wh_lapsed_lease_sweep_is_fresh) its expired-lease window reads only its own lapsed leases. '

@@ -115,6 +115,27 @@ public class MapModeStarvationSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task OutboxAndPerspective_ARowOfNoRecordedOwner_IsStillTakenByThePartitionsOwnerAsync() {
+    // An older writer, a dead-letter recovery or a rewind queued the row with no intake owner; every claimer reads such a
+    // row through the range of no recorded owner, and only the partition's owner takes it.
+    await using var conn = await _openAsync();
+    var epoch = await _mapModeAsync(conn);
+    await _publishAsync(conn, epoch, [_a, _b]);
+    var outbox = (Guid)TrackedGuid.New();
+    var perspective = (Guid)TrackedGuid.New();
+    await _outboxRowsAsync(conn, A_PARTITION, 1, "INTERVAL '1 minute'", outbox);
+    await _perspectiveEventsAsync(conn, A_PARTITION, 1, "ffffffff", perspective);
+    await _execAsync(conn, "UPDATE wh_outbox SET intake_owner = NULL WHERE message_id = @id", ("id", outbox));
+    await _execAsync(conn, "UPDATE wh_perspective_events SET intake_owner = NULL WHERE event_work_id = @id", ("id", perspective));
+
+    await _claimAsync(conn, _b);
+    await _claimAsync(conn, _a);
+
+    await Assert.That(await _holderOfAsync(conn, "wh_outbox", "message_id", outbox)).IsEqualTo(_a);
+    await Assert.That(await _holderOfAsync(conn, "wh_perspective_events", "event_work_id", perspective)).IsEqualTo(_a);
+  }
+
+  [Test]
   public async Task OutboxAndPerspective_APeerBacklogInsideTheWindow_LeavesTheClaimersRowsToItAsync() {
     await using var conn = await _openAsync();
     var epoch = await _mapModeAsync(conn);
@@ -134,31 +155,35 @@ public class MapModeStarvationSqlTests : EFCoreTestBase {
 
   /// <summary>
   /// <paramref name="count"/> pending, unowned outbox rows, one stream each, in the partition, created <paramref name="age"/>
-  /// ago (oldest first by a microsecond each); the first one's id is <paramref name="firstId"/> when given.
+  /// ago (oldest first by a microsecond each), under the partition's owner as their intake owner as the store writes them
+  /// (1143); the first one's id is <paramref name="firstId"/> when given.
   /// </summary>
   private static Task _outboxRowsAsync(NpgsqlConnection conn, int partition, int count, string age, Guid? firstId = null) =>
     _execAsync(conn, $$"""
       INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at,
-        stream_id, partition_number)
+        stream_id, partition_number, intake_owner)
       SELECT CASE WHEN g = 1 AND @first::uuid IS NOT NULL THEN @first::uuid ELSE gen_random_uuid() END,
-             'topic', 'TestEvent', '{}', '{}', 0, 0, NOW() - {{age}} + g * INTERVAL '1 microsecond', gen_random_uuid(), @partition
+             'topic', 'TestEvent', '{}', '{}', 0, 0, NOW() - {{age}} + g * INTERVAL '1 microsecond', gen_random_uuid(), @partition,
+             @owner
       FROM generate_series(1, @count) g
-      """, ("partition", partition), ("count", count), ("first", (object?)firstId ?? DBNull.Value));
+      """, ("partition", partition), ("count", count), ("first", (object?)firstId ?? DBNull.Value), ("owner", _ownerOf(partition)));
 
   /// <summary>
-  /// <paramref name="count"/> pending, unowned perspective events of one priority, one stream each, in the partition. The
+  /// <paramref name="count"/> pending, unowned perspective events of one priority, one stream each, in the partition, under
+  /// the partition's owner as their intake owner as the store writes them (1143). The
   /// window orders by priority, then event id, so each event's id leads with <paramref name="idPrefix"/> (eight hex
   /// digits) and counts up; the first one's work id is <paramref name="firstId"/> when given.
   /// </summary>
   private static Task _perspectiveEventsAsync(NpgsqlConnection conn, int partition, int count, string idPrefix, Guid? firstId = null) =>
     _execAsync(conn, """
       INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts,
-        created_at, priority)
+        created_at, priority, intake_owner)
       SELECT CASE WHEN g = 1 AND @first::uuid IS NOT NULL THEN @first::uuid ELSE gen_random_uuid() END,
              gen_random_uuid(), 'TestPerspective', (@prefix || '-0000-7000-8000-' || lpad(g::text, 12, '0'))::uuid,
-             @partition, 0, 0, NOW(), 150
+             @partition, 0, 0, NOW(), 150, @owner
       FROM generate_series(1, @count) g
-      """, ("partition", partition), ("count", count), ("prefix", idPrefix), ("first", (object?)firstId ?? DBNull.Value));
+      """, ("partition", partition), ("count", count), ("prefix", idPrefix), ("first", (object?)firstId ?? DBNull.Value),
+      ("owner", _ownerOf(partition)));
 
   private static async Task<Guid?> _holderOfAsync(NpgsqlConnection conn, string table, string key, Guid id) =>
     await _scalarAsync<object>(conn, $"SELECT instance_id FROM {table} WHERE {key} = @id", ("id", id)) is Guid holder ? holder : null;

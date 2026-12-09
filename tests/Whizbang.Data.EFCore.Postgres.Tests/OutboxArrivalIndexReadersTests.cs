@@ -5,20 +5,24 @@ using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Data.Postgres;
 using static Whizbang.Data.EFCore.Postgres.Tests.HolderReleaseFixture;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
-/// Which installed statements read <c>idx_outbox_pending_arrival</c> (#2958, round 6 C7): before an owner-led index
-/// replaces it, every statement that reads pending outbox rows is run once over a backlog shaped like a timer service's
-/// (unowned rows scheduled days ahead on many streams, beside rows the instance holds), and the index's scan count is read
-/// after each. The answer is the set of statements the replacement must serve.
+/// Which installed statements read the outbox's intake indexes (#2958, round 6 C7): <c>idx_outbox_owner_intake</c> and
+/// <c>idx_outbox_no_intake</c>, the pair that replaces <c>idx_outbox_pending_arrival</c>, whose only reader was the claim's
+/// outbox intake window. With the pair built, every statement that reads pending outbox rows is run once over a backlog
+/// shaped like a timer service's (rows scheduled days ahead on many streams, half recorded under a peer's intake and half
+/// under none, beside rows the instance holds), and the pair's scan count is read after each. Only the claim's window may
+/// read them: any other reader of pending outbox rows by arrival would have lost its index when the swap dropped the old one.
 /// </summary>
 /// <docs>fundamentals/work-coordinator/partition-assignment#the-intake-owner</docs>
 [Category("Shard5")]
 public class OutboxArrivalIndexReadersTests : EFCoreTestBase {
-  private const string INDEX = "idx_outbox_pending_arrival";
+  private const string REPLACED = "idx_outbox_pending_arrival";
+  private static readonly string[] _intakeIndexes = ["idx_outbox_owner_intake", "idx_outbox_no_intake"];
 
   [Test]
   public async Task EveryStatementThatReadsPendingOutboxRows_IsMeasuredAgainstTheArrivalIndexAsync() {
@@ -26,9 +30,9 @@ public class OutboxArrivalIndexReadersTests : EFCoreTestBase {
     _ = await MapModeAsync(conn);
     await ExecAsync(conn, """
       INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at,
-                             stream_id, partition_number, scheduled_for)
+                             stream_id, partition_number, scheduled_for, intake_owner)
       SELECT gen_random_uuid(), 'timers', 'TimerDue', '{}', '{}', 1, 0, NOW() - INTERVAL '1 hour' + g * INTERVAL '1 ms',
-             s.id, g % 10000, NOW() + (1 + g % 7) * INTERVAL '1 day'
+             s.id, g % 10000, NOW() + (1 + g % 7) * INTERVAL '1 day', CASE WHEN g % 2 = 0 THEN @b END
       FROM generate_series(1, 120000) g CROSS JOIN LATERAL (SELECT gen_random_uuid() AS id) s;
       INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at,
                              stream_id, partition_number, instance_id, lease_expiry)
@@ -38,14 +42,20 @@ public class OutboxArrivalIndexReadersTests : EFCoreTestBase {
       INSERT INTO wh_active_streams (stream_id, partition_number, assigned_instance_id, lease_expiry, last_activity_at)
       SELECT o.stream_id, o.partition_number, @a, NOW() + INTERVAL '5 minutes', NOW() FROM wh_outbox o WHERE o.instance_id = @a
       ON CONFLICT (stream_id) DO NOTHING;
-      ANALYZE wh_outbox; ANALYZE wh_active_streams;
-      """, ("a", A));
+      """, ("a", A), ("b", B));
+    foreach (var index in ConcurrentIndexBuild.FrameworkIndexes.Where(i => i.Table == "wh_outbox")) {
+      await ConcurrentIndexBuild.EnsureAsync(conn, "public", index, 300);
+    }
+    await ExecAsync(conn, "ANALYZE wh_outbox; ANALYZE wh_active_streams");
+    await Assert.That(await ScalarAsync<long>(conn, "SELECT COUNT(*) FROM pg_indexes WHERE indexname = @i", ("i", REPLACED)))
+      .IsEqualTo(0L).Because("precondition: the pair replaced the arrival index");
     var held = await ScalarAsync<Guid>(conn, "SELECT stream_id FROM wh_outbox WHERE instance_id = @a LIMIT 1", ("a", A));
     var timer = await ScalarAsync<Guid>(conn, "SELECT stream_id FROM wh_outbox WHERE instance_id IS NULL LIMIT 1");
 
     var statements = new (string Name, string Sql)[] {
-      // The control: a read the index is built for. Zero here means the measurement, not the readers, is broken.
-      ("control: oldest pending row", "SELECT message_id FROM wh_outbox WHERE processed_at IS NULL AND coalesce_group IS NULL ORDER BY created_at, message_id LIMIT 1"),
+      // The controls: a read each index is built for. Zero here means the measurement, not the readers, is broken.
+      ("control: oldest pending row of no intake owner", "SELECT message_id FROM wh_outbox WHERE processed_at IS NULL AND coalesce_group IS NULL AND intake_owner IS NULL ORDER BY created_at, message_id LIMIT 1"),
+      ("control: oldest pending row of B's intake", $"SELECT message_id FROM wh_outbox WHERE processed_at IS NULL AND coalesce_group IS NULL AND intake_owner = '{B}' ORDER BY created_at, message_id LIMIT 1"),
       ("claim_work", $"SELECT count(*) FROM claim_work(p_instance_id => '{A}', p_service_name => 'test', p_host_name => 'test-host', p_process_id => 1, p_max_streams => 25, p_partition_count => 10000, p_lease_seconds => 300, p_max_rows => 100)"),
       ("_wh_claim_has_work", "SELECT _wh_claim_has_work()"),
       ("_wh_claim_acquisition_open(0)", "SELECT _wh_claim_acquisition_open(0::smallint, NOW())"),
@@ -73,24 +83,25 @@ public class OutboxArrivalIndexReadersTests : EFCoreTestBase {
       var before = await _scansAsync(conn);
       await ExecAsync(conn, sql);
       var after = await _scansAsync(conn);
-      Console.WriteLine($"{name}: {after - before} scans of {INDEX}");
+      Console.WriteLine($"{name}: {after - before} scans of the outbox intake indexes");
       if (after > before) {
         readers.Add(name);
       }
     }
 
     Console.WriteLine($"readers: {string.Join(", ", readers)}");
-    await Assert.That(readers).Contains("control: oldest pending row").Because("the measurement must see the index's own read");
-    // The claim's outbox intake window (897's unowned rows by arrival) is the index's only reader, so an owner-led
-    // replacement with the same predicate, read by the claim's owner-led window, serves every statement that read it.
+    await Assert.That(readers).Contains("control: oldest pending row of no intake owner").Because("the measurement must see each index's own read");
+    await Assert.That(readers).Contains("control: oldest pending row of B's intake");
+    // The claim's outbox intake window was the arrival index's only reader before the swap, and is the pair's only one after.
     await Assert.That(readers.Where(r => !r.StartsWith("control", StringComparison.Ordinal) && !r.StartsWith("claim_work", StringComparison.Ordinal)))
-      .IsEmpty().Because("a reader outside the claim's window would lose its index when the replacement drops it");
+      .IsEmpty().Because("a reader outside the claim's window lost its index when the pair replaced the arrival index");
   }
 
   private static async Task<long> _scansAsync(NpgsqlConnection conn) {
     await ExecAsync(conn, "SELECT pg_stat_force_next_flush()");
     await ExecAsync(conn, "SELECT pg_stat_clear_snapshot()");
     return await ScalarAsync<long>(conn,
-      "SELECT idx_scan FROM pg_stat_user_indexes WHERE indexrelname = @i AND schemaname = current_schema()", ("i", INDEX));
+      "SELECT COALESCE(SUM(idx_scan), 0)::bigint FROM pg_stat_user_indexes WHERE indexrelname = ANY(@i) AND schemaname = current_schema()",
+      ("i", _intakeIndexes));
   }
 }

@@ -148,7 +148,9 @@ public class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
       .Because("the walk reads the stream in its version order from the index, never the whole stream sorted");
     await Assert.That(claim).Contains("on idx_perspective_stream_probe").Or.Contains("using idx_perspective_stream_probe")
       .Because("each ordering probe reads the perspective's rows before one as a range of the index");
-    await Assert.That(claim).Contains("Index Only Scan using idx_perspective_event_urgency_versioned")
+    // #2958: the window's index is split by intake owner; this queue's work records none, so the window reads the
+    // no-owner half, which covers the version as the single index did.
+    await Assert.That(claim).Contains("Index Only Scan using idx_perspective_event_no_intake")
       .Because("the window reads each row's version from the index it walks");
     await Assert.That(claim).DoesNotContain("using idx_perspective_stream_pending").And.DoesNotContain("on idx_perspective_stream_pending")
       .Because("the plan, not the query text, which names the earlier index in its comments");
