@@ -22,10 +22,16 @@ internal static class PostgresSubjectErasureRegistration {
   internal static void Register(IServiceCollection services) {
     services.TryAddSingleton(static sp => {
       var connection = sp.GetRequiredService<PostgresArchiveConnection>();
-      return new PostgresSubjectErasureStore(connection.Open, connection.Schema);
+      return new PostgresSubjectErasureStore(connection.Open, connection.Schema, sp.GetService<TimeProvider>());
     });
     services.TryAddSingleton<ISubjectStreamLocator>(static sp => sp.GetRequiredService<PostgresSubjectErasureStore>());
     services.TryAddSingleton<ISubjectErasureLedger>(static sp => sp.GetRequiredService<PostgresSubjectErasureStore>());
     services.TryAddSingleton<ISubjectErasureRows>(static sp => sp.GetRequiredService<PostgresSubjectErasureStore>());
+    // The read models record their subjects in their own rows, so the cascade finds a row keyed by any stream.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Startup.IStartupStep, PerspectiveSubjectIdsStartupStep>(
+      static sp => {
+        var connection = sp.GetRequiredService<PostgresArchiveConnection>();
+        return new PerspectiveSubjectIdsStartupStep(connection.Open, connection.Schema);
+      }));
   }
 }

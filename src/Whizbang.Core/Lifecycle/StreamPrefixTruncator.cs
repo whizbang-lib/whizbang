@@ -313,20 +313,8 @@ public sealed partial class StreamPrefixTruncator(IWorkCoordinator coordinator, 
   /// registered to ask. A key store that does not answer throws, aborting the truncate: unavailable is not erased.
   /// </summary>
   private async Task<bool> _keysStillLiveAsync(IServiceProvider services, Guid streamId, long throughVersion, CancellationToken cancellationToken) {
-    List<Type> protectedEvents = [.. DataProtection.ProtectedTypes.Types().Where(static t => !DataProtection.ProtectedTypes.IsDocument(t))];
-    var lookup = EventTypeMatchingHelper.BuildTypeLookup(protectedEvents);
     var targets = await _coordinator.GetStreamTruncateTargetsAsync(streamId, throughVersion, cancellationToken).ConfigureAwait(false);
-    var protectedTargets = targets.Count(t => EventTypeMatchingHelper.TryResolveType(lookup, t.EventType, out _));
-    if (protectedTargets == 0) {
-      return false;
-    }
-    var envelopes = await DestructionStageReceptors.LoadAsync(services, targets, lookup, cancellationToken).ConfigureAwait(false);
-    List<DataProtection.SubjectKeyRef> refs = [.. envelopes
-      .SelectMany(static e => DataProtection.ProtectedTypes.ReadRefsFor(e.Payload.GetType(), DataProtection.ProtectedTypes.SubjectIdsOf(e.Payload)!))
-      .Distinct()];
-    var live = envelopes.Count < protectedTargets || services.GetService<DataProtection.ISubjectKeyStore>() is not { } keys
-      ? protectedTargets
-      : (await keys.GetManyAsync(refs, cancellationToken).ConfigureAwait(false)).Count;
+    var live = await CryptoShredKeys.LiveAsync(services, targets, cancellationToken).ConfigureAwait(false);
     if (live == 0) {
       return false;
     }

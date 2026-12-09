@@ -148,7 +148,7 @@ public class MaintenanceWorkerDispositionTests {
       .RunMaintenanceOnceAsync(CancellationToken.None);
 
     await Assert.That(coordinator.Holds).IsEmpty().Because("nothing in the batch is sealed under a key, so nothing waits on one (#2980)");
-    await Assert.That(log).Contains("reap");
+    await Assert.That(log).IsEquivalentTo(["before", "reap", "after"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
   }
 
   [Test]
@@ -167,7 +167,7 @@ public class MaintenanceWorkerDispositionTests {
 
     await Assert.That(coordinator.Holds).Count().IsEqualTo(1);
     await Assert.That(coordinator.Holds[0].Until).IsEqualTo(_now.AddSeconds(BACKOFF_SECONDS));
-    await Assert.That(log).DoesNotContain("reap");
+    await Assert.That(log).DoesNotContain("after").Because("nothing was destroyed, so nothing is announced as destroyed");
     await Assert.That(logger.Entries.Exists(e => e.Level == LogLevel.Warning && e.Message.Contains("CryptoShred", StringComparison.Ordinal)
       && e.Message.Contains("subject key", StringComparison.Ordinal))).IsTrue();
   }
@@ -184,7 +184,7 @@ public class MaintenanceWorkerDispositionTests {
     }).RunMaintenanceOnceAsync(CancellationToken.None);
 
     await Assert.That(coordinator.Holds).IsEmpty();
-    await Assert.That(log).Contains("reap");
+    await Assert.That(log).IsEquivalentTo(["before", "reap", "after"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
   }
 
   [Test]
@@ -201,7 +201,7 @@ public class MaintenanceWorkerDispositionTests {
     await Assert.That(coordinator.Holds).Count().IsEqualTo(1)
       .Because("unavailable is not erased: the batch waits, and is never forced through the failure path's delete");
     await Assert.That(coordinator.Failures).IsEqualTo(0);
-    await Assert.That(log).DoesNotContain("reap");
+    await Assert.That(log).DoesNotContain("after");
   }
 
   [Test]

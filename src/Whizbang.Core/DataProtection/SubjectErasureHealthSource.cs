@@ -25,6 +25,14 @@ public sealed class SubjectErasureHealthSource(SubjectErasureFollower follower) 
   public string Component => COMPONENT_NAME;
 
   /// <inheritdoc />
-  public ValueTask<ComponentHealth> ReportAsync(CancellationToken cancellationToken) =>
-    throw new NotImplementedException(_follower.ToString() + CultureInfo.InvariantCulture);
+  public ValueTask<ComponentHealth> ReportAsync(CancellationToken cancellationToken) {
+    var fault = _follower.Fault;
+    if (fault is null) {
+      return ValueTask.FromResult(new ComponentHealth(ComponentState.Operational, "following the erasure feed"));
+    }
+    var since = fault.Since.ToString("O", CultureInfo.InvariantCulture);
+    return ValueTask.FromResult(new ComponentHealth(ComponentState.Degraded, fault.StalledAt is { } sequence
+      ? $"the cascade of erasure {sequence.ToString(CultureInfo.InvariantCulture)} has failed since {since}: {fault.Reason}"
+      : $"the erasure feed cannot be followed since {since}: {fault.Reason}"));
+  }
 }

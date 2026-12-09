@@ -35,7 +35,7 @@ public static class SubjectKeyDatabaseServiceCollectionExtensions {
       configure?.Invoke(options);
       return options;
     });
-    services.TryAddSingleton(sp => new PostgresSubjectKeyStore(sp.GetRequiredService<SubjectKeyDatabaseOptions>()));
+    services.TryAddSingleton(sp => new PostgresSubjectKeyStore(sp.GetRequiredService<SubjectKeyDatabaseOptions>(), sp.GetService<TimeProvider>()));
     services.AddWhizbangSubjectKeyStore(sp => sp.GetRequiredService<PostgresSubjectKeyStore>());
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IStartupStep, SubjectKeyDatabaseStartupStep>(sp =>
       new SubjectKeyDatabaseStartupStep(sp.GetRequiredService<PostgresSubjectKeyStore>(), sp.GetService<PostgresArchiveConnection>())));

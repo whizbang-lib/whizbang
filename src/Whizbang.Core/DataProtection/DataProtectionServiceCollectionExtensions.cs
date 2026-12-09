@@ -64,6 +64,9 @@ public static class DataProtectionServiceCollectionExtensions {
         : sp.GetRequiredService<ISubjectErasureCascade>(),
       sp.GetService<Signals.ISignalBus>(), sp.GetService<TimeProvider>(),
       sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectErasureFollower>>()));
+    // A stalled cascade, or a feed it cannot read, shows in the service's health as degraded.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Health.IWhizbangHealthSource, SubjectErasureHealthSource>(
+      static sp => new SubjectErasureHealthSource(sp.GetRequiredService<SubjectErasureFollower>())));
     // Coordinate: a service that was down catches up on the erasures it missed before it accepts commands.
     Startup.WhizbangWorkerServiceCollectionExtensions.AddWhizbangWorker(services, Startup.StartupStage.Coordinate, static sp => sp.GetRequiredService<SubjectErasureFollower>());
   }

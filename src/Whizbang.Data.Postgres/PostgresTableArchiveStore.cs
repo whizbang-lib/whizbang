@@ -122,6 +122,11 @@ public sealed partial class PostgresTableArchiveStore(
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
     var result = new ArchiveRestoreResult(reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2));
+    await reader.DisposeAsync().ConfigureAwait(false);
+    if (string.Equals(result.Status, ArchiveStatus.RESTORED, StringComparison.Ordinal)) {
+      // #2980: the restored events name their subjects again, so the erasure cascade reaches the stream.
+      await DataProtection.RestoredSubjectIds.FillAsync(connection, null, _prefix, streamId, cancellationToken).ConfigureAwait(false);
+    }
     LogRestore(_logger, streamId, result.Status, result.EventsRestored, result.OriginGeneration);
     return result;
   }

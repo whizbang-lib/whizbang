@@ -285,19 +285,21 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
         UPDATE {_erasureHeadTable} SET sequence = sequence + 1 WHERE id AND EXISTS (SELECT 1 FROM removed) RETURNING sequence),
       appended AS (
         INSERT INTO {_erasureTable}
-          (sequence, selector_subjects, selector_classes, selector_purposes, removed_subjects, removed_classes, removed_purposes)
-        SELECT head.sequence, $1, $2, $3, array_agg(r.subject_id), array_agg(r.data_class), array_agg(r.purpose)
+          (sequence, selector_subjects, selector_classes, selector_purposes, removed_subjects, removed_classes, removed_purposes,
+           erased_at)
+        SELECT head.sequence, $1, $2, $3, array_agg(r.subject_id), array_agg(r.data_class), array_agg(r.purpose), $4
         FROM head CROSS JOIN removed r GROUP BY head.sequence
         RETURNING sequence)
       SELECT subject_id, data_class, purpose FROM removed
       """);
     _addSelector(command, selector);
+    // Dated on the store's clock, so a feed's times are the deployment's and a test can drive them.
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = _time.GetUtcNow().UtcDateTime });
     return await _readRefsAsync(command, cancellationToken).ConfigureAwait(false);
   }
 
   /// <inheritdoc />
   public async ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) {
-    _ = _time;
     await using var command = _dataSource.CreateCommand($"SELECT sequence FROM {_erasureHeadTable} WHERE id");
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }

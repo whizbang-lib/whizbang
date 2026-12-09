@@ -54,6 +54,8 @@ public sealed partial class SubjectErasureFollower(
   private readonly SemaphoreSlim _pollGate = new(1, 1);
   private readonly Async.WakeSignal _ring = new();
   private long _evictedThrough = -1;
+  private SubjectErasureFollowerFault? _fault;
+  private long? _cascading;
 
   /// <summary>The last feed sequence whose keys this instance has dropped from its cache; -1 before the first poll.</summary>
   public long EvictedThrough => Interlocked.Read(ref _evictedThrough);
@@ -69,7 +71,7 @@ public sealed partial class SubjectErasureFollower(
   /// store this instance cannot reach, or an erasure whose cascade keeps failing (a perspective that cannot fold a redacted
   /// value, for example). <see cref="SubjectErasureHealthSource"/> reports it as degraded.
   /// </summary>
-  public SubjectErasureFollowerFault? Fault => EvictedThrough < -1 ? new(null, string.Empty, DateTimeOffset.MinValue) : null;
+  public SubjectErasureFollowerFault? Fault => Volatile.Read(ref _fault);
 
   /// <summary>Raised after every poll that failed, with why; the next poll tries again.</summary>
   public event Action<Exception>? PollFailed;
@@ -83,17 +85,23 @@ public sealed partial class SubjectErasureFollower(
   public async Task<SubjectErasureFollowerProgress> PollAsync(CancellationToken cancellationToken = default) {
     await _pollGate.WaitAsync(cancellationToken).ConfigureAwait(false);
     try {
-      var head = await _store.GetErasureSequenceAsync(cancellationToken).ConfigureAwait(false);
-      await _evictAsync(head, cancellationToken).ConfigureAwait(false);
-      long? cursor = null;
-      if (_ledger is not null) {
-        cursor = _cascade is null
-          ? await _ledger.GetCursorAsync(cancellationToken).ConfigureAwait(false)
-          : await _cascadeAsync(_ledger, _cascade, head, cancellationToken).ConfigureAwait(false);
+      try {
+        var head = await _store.GetErasureSequenceAsync(cancellationToken).ConfigureAwait(false);
+        await _evictAsync(head, cancellationToken).ConfigureAwait(false);
+        long? cursor = null;
+        if (_ledger is not null) {
+          cursor = _cascade is null
+            ? await _ledger.GetCursorAsync(cancellationToken).ConfigureAwait(false)
+            : await _cascadeAsync(_ledger, _cascade, head, cancellationToken).ConfigureAwait(false);
+        }
+        var progress = new SubjectErasureFollowerProgress(head, EvictedThrough, cursor);
+        Volatile.Write(ref _fault, null);
+        Polled?.Invoke(progress);
+        return progress;
+      } catch (Exception ex) when (ex is not OperationCanceledException) {
+        _recordFault(ex);
+        throw;
       }
-      var progress = new SubjectErasureFollowerProgress(head, EvictedThrough, cursor);
-      Polled?.Invoke(progress);
-      return progress;
     } finally {
       _pollGate.Release();
     }
@@ -162,10 +170,21 @@ public sealed partial class SubjectErasureFollower(
           await bus.PublishAsync(new SubjectErasedSignal(
             erasure.Sequence.ToString(System.Globalization.CultureInfo.InvariantCulture)), cancellationToken: cancellationToken).ConfigureAwait(false);
         }
+        _cascading = erasure.Sequence;
         var outcome = await cascade.CascadeAsync(erasure, cancellationToken).ConfigureAwait(false);
         await claim.CompleteAsync(erasure, outcome, cancellationToken).ConfigureAwait(false);
+        _cascading = null;
       }
     }
+  }
+
+  // The first failure dates the fault; while the same erasure keeps failing (or the poll itself), it keeps that date.
+  private void _recordFault(Exception failure) {
+    var stalledAt = _cascading;
+    _cascading = null;
+    var earlier = Volatile.Read(ref _fault);
+    var since = earlier is not null && earlier.StalledAt == stalledAt ? earlier.Since : _time.GetUtcNow();
+    Volatile.Write(ref _fault, new SubjectErasureFollowerFault(stalledAt, failure.Message, since));
   }
 
   private ValueTask _onErased(SubjectErasedSignal signal) {

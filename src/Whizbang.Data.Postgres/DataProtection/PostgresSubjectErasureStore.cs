@@ -46,7 +46,6 @@ public sealed class PostgresSubjectErasureStore(
 
   /// <inheritdoc />
   public async ValueTask<long> GetCursorAsync(CancellationToken cancellationToken = default) {
-    _ = _time;
     await using var connection = await _open(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand($"SELECT sequence FROM {_prefix}wh_subject_erasure_cursor WHERE id", connection);
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
@@ -61,7 +60,7 @@ public sealed class PostgresSubjectErasureStore(
       await using var command = new NpgsqlCommand(
         $"SELECT sequence FROM {_prefix}wh_subject_erasure_cursor WHERE id FOR UPDATE SKIP LOCKED", connection, transaction);
       if (await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is long cursor) {
-        return new Claim(connection, transaction, cursor, _prefix, TimeProvider.System);
+        return new Claim(connection, transaction, cursor, _prefix, _time);
       }
     } catch {
       await _closeAsync(connection, transaction).ConfigureAwait(false);
@@ -74,8 +73,13 @@ public sealed class PostgresSubjectErasureStore(
   /// <inheritdoc />
   public async ValueTask<IReadOnlyList<Guid>> RowsAmongAsync(
       string table, IReadOnlyCollection<Guid> streams, IReadOnlyCollection<Guid>? subjects, CancellationToken cancellationToken = default) =>
-    await _guidsAsync($"SELECT id FROM {_table(table)} WHERE id = ANY($1) ORDER BY id", [_uuids(streams)], cancellationToken)
-      .ConfigureAwait(false);
+    subjects is null
+      ? await _guidsAsync($"SELECT id FROM {_table(table)} WHERE id = ANY($1) ORDER BY id", [_uuids(streams)], cancellationToken)
+        .ConfigureAwait(false)
+      // && on the row's subject_ids GIN index (PerspectiveSubjectIdsStartupStep); IS NOT NULL matches its predicate.
+      : await _guidsAsync(
+        $"SELECT id FROM {_table(table)} WHERE id = ANY($1) OR (subject_ids IS NOT NULL AND subject_ids && $2) ORDER BY id",
+        [_uuids(streams), _uuids(subjects)], cancellationToken).ConfigureAwait(false);
 
   /// <inheritdoc />
   public ValueTask<int> PurgeRowsAsync(string table, IReadOnlyCollection<Guid> rows, CancellationToken cancellationToken = default) =>
@@ -105,14 +109,63 @@ public sealed class PostgresSubjectErasureStore(
 
   /// <inheritdoc />
   public ValueTask<int> RedactRowsAsync(
-      string table, IReadOnlyCollection<Guid> rows, IReadOnlyList<ProtectedMemberRedaction> redactions, CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException();
+      string table, IReadOnlyCollection<Guid> rows, IReadOnlyList<ProtectedMemberRedaction> redactions, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(redactions);
+    // The version moves, so a write prepared from the row before the redaction is refused rather than restoring it.
+    return _redactAsync(
+      $"UPDATE {_table(table)} SET data = data - $1, version = version + 1 WHERE id = ANY($2) AND {_erased("data")} RETURNING id::text",
+      _uuids(rows), redactions, cancellationToken);
+  }
 
   /// <inheritdoc />
   public ValueTask<int> RedactSnapshotsAsync(
       string perspectiveName, IReadOnlyCollection<Guid> streams, IReadOnlyList<ProtectedMemberRedaction> redactions,
-      CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException();
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(redactions);
+    // A snapshot stores the model under "$payload"; one taken by an earlier release may store it at the top.
+    const string MODEL = "COALESCE(snapshot_data->'$payload', snapshot_data)";
+    return _redactAsync(
+      $"UPDATE {_prefix}wh_perspective_snapshots SET snapshot_data = CASE WHEN snapshot_data ? '$payload' "
+      + "THEN jsonb_set(snapshot_data, ARRAY['$payload'], (snapshot_data->'$payload') - $1) ELSE snapshot_data - $1 END "
+      + $"WHERE stream_id = ANY($2) AND perspective_name = $7 AND {_erased(MODEL)} "
+      + "RETURNING stream_id::text || ':' || snapshot_event_id::text",
+      _uuids(streams), redactions, cancellationToken, perspectiveName);
+  }
+
+  // A member of the document is the erased subject's when it is sealed under an erased key of its class and purpose
+  // (its envelope names the key), or when it is plaintext and the model's subject id member names an erased subject.
+  // $1 the member, $3 the subjects (text), $4 the class, $5 the purpose ('' for none), $6 the subject id member's name.
+  private static string _erased(string document) => $"""
+    ((jsonb_typeof({document}->$1) = 'object' AND {document}->$1 ? 'ct'
+        AND lower({document}->$1->>'sub') = ANY($3) AND {document}->$1->>'cls' = $4 AND COALESCE({document}->$1->>'pur', '') = $5)
+      OR ($6::text IS NOT NULL AND {document} ? $1 AND NOT (jsonb_typeof({document}->$1) = 'object' AND {document}->$1 ? 'ct')
+        AND lower({document}->>$6::text) = ANY($3)))
+    """;
+
+  // One statement per member, on one connection; a row or snapshot changed for several members counts once.
+  private async ValueTask<int> _redactAsync(
+      string sql, NpgsqlParameter ids, IReadOnlyList<ProtectedMemberRedaction> redactions, CancellationToken cancellationToken,
+      string? perspectiveName = null) {
+    var changed = new HashSet<string>(StringComparer.Ordinal);
+    await using var connection = await _open(cancellationToken).ConfigureAwait(false);
+    foreach (var redaction in redactions) {
+      await using var command = new NpgsqlCommand(sql, connection);
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = redaction.JsonName });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = ids.NpgsqlDbType, Value = ids.Value });
+      command.Parameters.Add(_texts([.. redaction.Subjects.Select(static s => s.ToString("D"))]));
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = redaction.DataClass });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = redaction.Purpose ?? string.Empty });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)redaction.SubjectJsonName ?? DBNull.Value });
+      if (perspectiveName is not null) {
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = perspectiveName });
+      }
+      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        changed.Add(reader.GetString(0));
+      }
+    }
+    return changed.Count;
+  }
 
   private string _table(string table) => _prefix + PgIdentifier.RequireBare(table, nameof(table));
 
