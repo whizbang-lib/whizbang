@@ -466,7 +466,7 @@ public class RedeliveryArchiveReadThroughTests {
         ObjectsRead++;
         if (Unreadable.Contains(group.Key)) {
           unreadable.AddRange(group);
-          failed.Add(new ArchivedObjectFailure(group.Key.Item1, group.Key.Item2, "gone"));
+          failed.Add(new ArchivedObjectFailure(group.Key.Stream, group.Key.FirstVersion, "gone"));
           continue;
         }
         events.AddRange(group.Select(p => _held.Single(h => h.Position.EventId == p.EventId).Event));

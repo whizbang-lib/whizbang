@@ -107,19 +107,13 @@ public sealed record ArchivedObjectFailure(Guid StreamId, long FirstVersion, str
 /// </summary>
 /// <docs>resilience/stream-integrity#repair-reads-the-archive-through</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ArchivedRedeliveryBudgetTests.cs</tests>
-public sealed class ArchivedRedeliveryBudget {
-  /// <summary>A budget of <paramref name="maxObjects"/> objects and <paramref name="maxBytes"/> stored bytes.</summary>
-  /// <param name="maxObjects">The most objects the answer reads; 0 or less reads none.</param>
-  /// <param name="maxBytes">The most stored bytes the answer reads, past its first object.</param>
-  public ArchivedRedeliveryBudget(int maxObjects, long maxBytes) {
-    ObjectsLeft = Math.Max(0, maxObjects);
-    _bytesLeft = maxBytes;
-  }
-
-  private long _bytesLeft;
+/// <param name="maxObjects">The most objects the answer reads; 0 or less reads none.</param>
+/// <param name="maxBytes">The most stored bytes the answer reads, past its first object.</param>
+public sealed class ArchivedRedeliveryBudget(int maxObjects, long maxBytes) {
+  private long _bytesLeft = maxBytes;
 
   /// <summary>Objects the answer may still read.</summary>
-  public int ObjectsLeft { get; private set; }
+  public int ObjectsLeft { get; private set; } = Math.Max(0, maxObjects);
 
   /// <summary>Objects read so far.</summary>
   public int ObjectsRead { get; private set; }
