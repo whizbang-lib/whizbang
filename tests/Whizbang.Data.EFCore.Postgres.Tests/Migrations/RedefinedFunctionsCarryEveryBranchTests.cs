@@ -76,6 +76,15 @@ public class RedefinedFunctionsCarryEveryBranchTests {
     $$ LANGUAGE plpgsql;
     """;
 
+  /// <summary>
+  /// Functions whose body a migration moved to another function, leaving a wrapper that calls it: each is checked against
+  /// the definitions of the function its body now lives in.
+  /// </summary>
+  private static readonly Dictionary<string, string> _movedBodies = new(StringComparer.Ordinal) {
+    // 1142 (#2958): the inbox chain's body, which the drain's store pass also calls, filtered to its streams.
+    ["_emit_event_store_chain_for_inbox"] = "_wh_emit_received_events",
+  };
+
   private static IReadOnlyList<LostRedefinitionChange> _lost(params (string Name, string Sql)[] migrations) =>
     FunctionRedefinitionLineage.LostChanges(migrations, 900);
 
@@ -214,7 +223,13 @@ public class RedefinedFunctionsCarryEveryBranchTests {
   public async Task EveryFunctionRedefinedMoreThanOnce_FinalDefinitionCarriesEveryRedefinitionsChangeAsync() {
     var migrations = new PostgresMigrationProvider().GetMigrations().Select(m => (m.Name, m.Sql)).ToList();
 
-    var lost = FunctionRedefinitionLineage.LostChanges(migrations, FIRST_GUARDED_MIGRATION);
+    var definitions = FunctionRedefinitionLineage.DefinitionsByFunction(migrations);
+    foreach (var (function, movedTo) in _movedBodies) {
+      await Assert.That(string.Join(' ', definitions[function][^1].Lines)).Contains(movedTo)
+        .Because($"{function}'s body moved to {movedTo}, so its final definition calls it");
+    }
+
+    var lost = FunctionRedefinitionLineage.LostChanges(migrations, FIRST_GUARDED_MIGRATION, _movedBodies);
 
     await Assert.That(lost).IsEmpty()
       .Because("a redefinition copies the function's last word, carrying every earlier migration's change; these were dropped:\n"
