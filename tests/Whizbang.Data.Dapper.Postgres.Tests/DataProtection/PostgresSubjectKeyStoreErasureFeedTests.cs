@@ -93,6 +93,73 @@ public class PostgresSubjectKeyStoreErasureFeedTests {
   }
 
   [Test]
+  public async Task AKeysAge_IsDatedOnTheStoresClock_AndAnAgeBoundSelectsOnlyOlderKeysAsync() {
+    await using var store = await _readyStoreAsync();
+    SubjectKeyRef older = new(Guid.CreateVersion7(), DataClass.PersonalData);
+    SubjectKeyRef newer = new(Guid.CreateVersion7(), DataClass.PersonalData);
+    await store.GetOrCreateManyAsync([older]);
+    _clock.Advance(TimeSpan.FromDays(30));
+    await store.GetOrCreateManyAsync([newer, older]);
+    var bound = new SubjectKeySelector { Classes = [DataClass.PersonalData], Purposes = [null], CreatedBefore = _start.AddDays(30) };
+
+    var described = await store.DescribeAsync(bound);
+    var fetched = await store.GetManyAsync(bound);
+    var atItsCreation = await store.DescribeAsync(bound with { CreatedBefore = _start });
+    var preview = await store.DestroyManyAsync(bound, dryRun: true);
+    var removed = await store.DestroyManyAsync(bound with { Origin = SubjectErasureOrigin.Retention });
+
+    await Assert.That(described).IsEquivalentTo([older]).Because("the newer key was created at the bound, not before it");
+    await Assert.That(fetched.Keys).IsEquivalentTo([older]);
+    await Assert.That(atItsCreation).IsEmpty().Because("asking for a key again never makes it younger, and 'before' is strict");
+    await Assert.That(preview).IsEquivalentTo([older]);
+    await Assert.That(removed).IsEquivalentTo([older]);
+    await Assert.That(await store.DescribeAsync(new SubjectKeySelector { Classes = [DataClass.PersonalData] })).IsEquivalentTo([newer]);
+    var entry = (await store.ReadErasuresAsync(0, 10)).Single();
+    await Assert.That(entry.Selector.CreatedBefore).IsEqualTo(_start.AddDays(30));
+    await Assert.That(entry.Selector.Origin).IsEqualTo(SubjectErasureOrigin.Retention);
+  }
+
+  [Test]
+  public async Task AnEntry_RecordsWhyItsErasureRan_AndOnDemandWhenNothingSaysOtherwiseAsync() {
+    await using var store = await _readyStoreAsync();
+    var alice = Guid.CreateVersion7();
+    var bob = Guid.CreateVersion7();
+    await store.GetOrCreateManyAsync([new SubjectKeyRef(alice, DataClass.PersonalData), new SubjectKeyRef(bob, DataClass.PersonalData)]);
+
+    await store.DestroyAllAsync(alice);
+    await store.DestroyManyAsync(SubjectKeySelector.ForSubject(bob) with { Origin = SubjectErasureOrigin.Scheduled });
+
+    var feed = await store.ReadErasuresAsync(0, 10);
+    await Assert.That(feed.Select(e => e.Selector.Origin)).IsEquivalentTo([SubjectErasureOrigin.OnDemand, SubjectErasureOrigin.Scheduled]);
+    await Assert.That(feed.All(e => e.Selector.CreatedBefore is null)).IsTrue();
+  }
+
+  [Test]
+  public async Task AFeedCreatedBeforeOriginsWereRecorded_GainsTheColumns_AndItsEntriesReadAsOnDemandAsync() {
+    await using var connection = new NpgsqlConnection(_keyConnectionString);
+    var subject = Guid.CreateVersion7();
+    // The feed table as the release before this one created it, holding one entry.
+    await connection.ExecuteAsync("""
+      CREATE TABLE wh_subject_erasures (
+        sequence BIGINT PRIMARY KEY, selector_subjects UUID[], selector_classes TEXT[], selector_purposes TEXT[],
+        removed_subjects UUID[] NOT NULL, removed_classes TEXT[] NOT NULL, removed_purposes TEXT[] NOT NULL,
+        erased_at TIMESTAMPTZ NOT NULL DEFAULT now());
+      CREATE TABLE wh_subject_erasure_head (id BOOLEAN PRIMARY KEY DEFAULT true CHECK (id), sequence BIGINT NOT NULL);
+      INSERT INTO wh_subject_erasure_head (id, sequence) VALUES (true, 1);
+      INSERT INTO wh_subject_erasures (sequence, selector_subjects, removed_subjects, removed_classes, removed_purposes)
+      VALUES (1, ARRAY[@subject], ARRAY[@subject], ARRAY['PersonalData'], ARRAY['']);
+      """, new { subject });
+
+    await using var store = await _readyStoreAsync();
+    await store.EnsureSchemaAsync();
+    var earlier = (await store.ReadErasuresAsync(0, 10)).Single();
+
+    await Assert.That(earlier.Selector.Origin).IsEqualTo(SubjectErasureOrigin.OnDemand);
+    await Assert.That(earlier.Selector.CreatedBefore).IsNull();
+    await Assert.That(earlier.Removed).IsEquivalentTo([new SubjectKeyRef(subject, DataClass.PersonalData)]);
+  }
+
+  [Test]
   public async Task AnOpenAxis_IsKeptOpen_InTheRecordedSelectorAsync() {
     await using var store = await _readyStoreAsync();
     var subject = Guid.CreateVersion7();
