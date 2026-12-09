@@ -899,35 +899,71 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// #2962: the ask carries the version-free type the asker stores each asked event under, grouped by type, with or without a
-  /// catalog: an origin that does not hold an asked id places a composite child the asker derived another id for by its
-  /// composite prefix, ordinal and that type. A stored name with a version is sent without it.
+  /// #2962: for each asked event the origin already answered unknown, the ask carries every event held from that origin under
+  /// the event's composite prefix (asked or not, positioned or not), version-free, catalog or not: the origin places a
+  /// composite's children only when its copies correspond to that whole set. An event never answered unknown adds nothing,
+  /// and a prefix holding the bound or more is left out and logged, so its children stay unknown.
   /// </summary>
   [Test]
-  public async Task Step_SendsTheVersionFreeStoredTypeOfEachAskedEvent_GroupedByTypeAsync() {
+  public async Task Step_SendsEveryEventHeldFromTheOriginUnderThePrefixOfEachUnknownAnswer_AndLeavesOutAPrefixAtTheBoundAsync() {
     await using var conn = await _openAsync();
     var origin = TrackedGuid.New().Value;
+    var other = TrackedGuid.New().Value;
+    var composite = TrackedGuid.New().Value;
+    var crowded = TrackedGuid.New().Value;
 #pragma warning disable RS0030 // a stored name with its version, as an older writer stored it
     var versioned = typeof(string).AssemblyQualifiedName!;
 #pragma warning restore RS0030
-    var first = await _seedAsync(conn, origin, null, minutesAgo: 30, type: "System.String, System.Private.CoreLib");
-    var second = await _seedAsync(conn, origin, null, minutesAgo: 29, type: versioned);
-    var third = await _seedAsync(conn, origin, null, minutesAgo: 28);
+    var asked = await _seedAtAsync(conn, CompositeChildIdentity.ForChild(composite, 0, "a"), origin, null, versioned);
+    var sibling = await _seedAtAsync(conn, CompositeChildIdentity.ForChild(composite, 2, "b"), origin, 77, TYPE);
+    _ = await _seedAtAsync(conn, CompositeChildIdentity.ForChild(composite, 3, "c"), other, 78, TYPE);
+    var plain = await _seedAsync(conn, origin, null, minutesAgo: 20);
+    var crowdedFirst = Guid.Empty;
+    for (var i = 0; i < OriginPositionStore.MAX_HELD_PER_PREFIX; i++) {
+      var id = await _seedAtAsync(conn, CompositeChildIdentity.ForChild(crowded, i, "d"), origin, 100 + i, TYPE);
+      crowdedFirst = i == 0 ? id : crowdedFirst;
+    }
+    await _execWithAsync(conn, "UPDATE wh_event_store SET origin_commit_sequence = NULL WHERE event_id = @id", ("id", crowdedFirst));
+    await _execWithAsync(conn, """
+      INSERT INTO wh_origin_position_unknown (event_id, origin_service_id, recorded_at, answers)
+      VALUES (@a, @o, NOW() - INTERVAL '2 days', 3), (@c, @o, NOW() - INTERVAL '2 days', 1)
+      """, ("a", asked), ("c", crowdedFirst), ("o", origin));
     var transport = new IntegrityWireTransport();
     var tracker = new IntegrityGapTracker();
     tracker.RecordCheckpoint(origin, "origin-svc", _t0, "origin.requests");
     await using var bare = _services(new StreamIntegrityOptions(), transport, tracker, metrics: null);
+    var logger = new ListLogger();
 
-    _ = await new OriginPositionFillStep(NullLogger.Instance).FillAsync(bare, CancellationToken.None);
+    _ = await new OriginPositionFillStep(logger).FillAsync(bare, CancellationToken.None);
 
-    var asked = _request(transport.Published.Single()).AskedTypes;
-    await Assert.That(asked).IsNotNull().Because("every ask carries the types, catalog or not");
-    await Assert.That(asked!.Count).IsEqualTo(2);
-    await Assert.That(asked.Single(g => g.EventType == "System.String, System.Private.CoreLib").EventIds).IsEquivalentTo([first, second])
-      .Because("the versioned stored name is sent version-free, under the same type");
-    await Assert.That(asked.Single(g => g.EventType == TYPE).EventIds).IsEquivalentTo([third]);
-    await Assert.That(await new OriginPositionStore(_connection()).TypeRenderingsAsync([first, second], new StringCatalog(), CancellationToken.None))
-      .IsEquivalentTo([versioned]).Because("the renderings come from the same read: each distinct stored name the catalog knows, rendered");
+    var request = _request(transport.Published.Single());
+    await Assert.That(request.EventIds).Contains(plain).Because("precondition: an event never answered unknown is asked as well");
+    await Assert.That(request.HeldUnderAskedPrefixes).IsEquivalentTo(
+      [new HeldEvent(asked, "System.String, System.Private.CoreLib"), new HeldEvent(sibling, TYPE)])
+      .Because("the asked unknown event's prefix, all of it held from that origin, version-free; nothing for the rest");
+    await Assert.That(logger.Entries.Any(e => e.Level == LogLevel.Warning && e.Message.Contains("1 composite prefix", StringComparison.Ordinal)
+        && e.Message.Contains(origin.ToString(), StringComparison.Ordinal)))
+      .IsTrue().Because("a prefix left out says so");
+  }
+
+  // An event held from `origin` under the given id, positioned at `originSequence` there or not.
+  private static async Task<Guid> _seedAtAsync(NpgsqlConnection conn, Guid id, Guid origin, long? originSequence, string type) {
+    await _execWithAsync(conn, """
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, scope,
+                                  commit_sequence, created_at, origin_service_id, origin_commit_sequence)
+      VALUES (@id, @id, @id, 'TestAggregate', 1, @t, NULL, nextval('wh_commit_seq'), NOW() - INTERVAL '30 minutes', @o, @seq);
+      INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES (@id, '{}'::jsonb, '{}'::jsonb);
+      """, ("id", id), ("t", type), ("o", origin), ("seq", (object?)originSequence ?? DBNull.Value));
+    return id;
+  }
+
+  private static async Task _execWithAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] args) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = sql;
+    foreach (var (name, value) in args) {
+      cmd.Parameters.AddWithValue(name, value);
+    }
+    await cmd.ExecuteNonQueryAsync();
   }
 
   private static RequestOriginPositions _request((Whizbang.Core.Observability.IMessageEnvelope Envelope, TransportDestination Destination, string? EnvelopeType) published) =>

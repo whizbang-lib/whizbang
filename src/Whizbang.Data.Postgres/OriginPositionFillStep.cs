@@ -165,8 +165,6 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
         LogNotAudited(_logger, ask.EventIds.Count, ask.OriginServiceId);
         continue;
       }
-      // #2962: and the version-free type each asked event is stored under, read in the same pass.
-      var types = await store.AskTypesAsync(ask.EventIds, catalog, cancellationToken).ConfigureAwait(false);
       var envelope = new MessageEnvelope<RequestOriginPositions> {
         Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
         MessageId = new MessageId(TrackedGuid.New()),
@@ -175,8 +173,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
           Topic = topic,
           EventIds = ask.EventIds,
           RequestId = TrackedGuid.New(),
-          TypeRenderings = types.Renderings,
-          AskedTypes = types.AskedTypes,
+          TypeRenderings = catalog is null ? null : await store.TypeRenderingsAsync(ask.EventIds, catalog, cancellationToken).ConfigureAwait(false),
         },
         Hops = [ControlPlaneHop.Create(typeof(RequestOriginPositions), instanceProvider, clock.GetUtcNow())],
         DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },

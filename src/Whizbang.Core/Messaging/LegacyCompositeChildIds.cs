@@ -18,14 +18,14 @@ internal sealed record LegacyChildCandidate(Guid EventId, Guid? CausationId, str
   string? TenantScope, Guid StreamId);
 
 /// <summary>
-/// One event an origin wrote under an asked id's composite prefix and ordinal (#2962), as
+/// One event an origin wrote before the legacy boundary under a composite prefix an asker holds children under (#2962), as
 /// <c>wh_legacy_child_copies</c> returns it.
 /// </summary>
-/// <param name="AskedId">The asked id whose prefix and ordinal the event shares.</param>
+/// <param name="PrefixOf">An id under the prefix that was read (the prefix is its first 80 bits).</param>
 /// <param name="Candidate">The event.</param>
-/// <param name="Truncated">True when the read under the asked id stopped at its bound, so more events may share it.</param>
+/// <param name="Truncated">True when the read under the prefix stopped at its bound, so more events may lie under it.</param>
 /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
-internal sealed record LegacyChildCopy(Guid AskedId, LegacyChildCandidate Candidate, bool Truncated);
+internal sealed record LegacyChildCopy(Guid PrefixOf, LegacyChildCandidate Candidate, bool Truncated);
 
 /// <summary>
 /// Places a composite child a receiver holds under the id it derived before #2266 (#2868). Before #2266 a child id hashed
@@ -109,62 +109,11 @@ internal static class LegacyCompositeChildIds {
     return matches;
   }
 
-  /// <summary>
-  /// The event each asked id names by its composite prefix, its ordinal and the version-free type the asker stores it
-  /// under (#2962), with no hash: the origin's copy of a composite child the asker derived another id for before #2266,
-  /// whatever cause the copy's first hop records and whatever rendering of the type the asker hashed. Under one prefix and
-  /// ordinal the origin can hold more than the child (an event derived from one of the composite's children keeps its first
-  /// 80 bits; ordinals past the 12-bit field share it; one child can have been stored twice), so an asked id is named only
-  /// when exactly one event there has its type and the read under it was not cut off at its bound.
-  /// </summary>
-  /// <param name="copies">The events the origin wrote at each asked id's prefix and ordinal (<c>wh_legacy_child_copies</c>).</param>
-  /// <param name="askedTypes">Per asked id, the type the asker stores it under (<see cref="AskedTypesById"/>).</param>
-  /// <returns>Per asked id that matched, the event it names.</returns>
-  /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
-  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/LegacyCompositeChildIdsTests.cs:MatchByOrdinalAndType_TheRealShape_NamesTheOneCopyAtThePrefixOrdinalAndTypeAsync</tests>
-  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/LegacyCompositeChildIdsTests.cs:MatchByOrdinalAndType_TwoCopiesOfTheAskedType_NameNeitherAsync</tests>
-  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/LegacyCompositeChildIdsTests.cs:MatchByOrdinalAndType_ACopyOfAnotherType_NamesNothing_AndTheAskedTypeDisambiguatesAsync</tests>
-  internal static Dictionary<Guid, LegacyChildCandidate> MatchByOrdinalAndType(
-      IEnumerable<LegacyChildCopy> copies, IReadOnlyDictionary<Guid, string> askedTypes) {
-    ArgumentNullException.ThrowIfNull(copies);
-    ArgumentNullException.ThrowIfNull(askedTypes);
-    var matches = new Dictionary<Guid, LegacyChildCandidate>();
-    foreach (var asked in copies.GroupBy(c => c.AskedId)) {
-      if (!askedTypes.TryGetValue(asked.Key, out var type) || asked.Any(c => c.Truncated)) {
-        continue;
-      }
-      var wanted = EventTypeMatchingHelper.NormalizeTypeName(type);
-      var prefix = _prefix(asked.Key);
-      var ordinal = _ordinalField(asked.Key);
-      var ofType = asked
-        .Select(c => c.Candidate)
-        .Where(c => _prefix(c.EventId) == prefix && _ordinalField(c.EventId) == ordinal
-          && string.Equals(EventTypeMatchingHelper.NormalizeTypeName(c.EventType), wanted, StringComparison.Ordinal))
-        .DistinctBy(c => c.EventId)
-        .Take(2)
-        .ToList();
-      if (ofType.Count == 1) {
-        matches[asked.Key] = ofType[0];
-      }
-    }
-    return matches;
-  }
-
-  /// <summary>
-  /// Per asked id, the version-free type the asker stores it under, from <see cref="RequestOriginPositions.AskedTypes"/>
-  /// (#2962). An id named under more than one type keeps the first, which no asker sends; a group without ids names none.
-  /// </summary>
-  /// <param name="groups">The asker's groups, or null from an asker that predates them.</param>
-  /// <returns>The lookup; empty without groups.</returns>
-  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/LegacyCompositeChildIdsTests.cs:AskedTypesById_MapsEachAskedIdToItsGroupsType_FirstGroupWinningAsync</tests>
-  internal static Dictionary<Guid, string> AskedTypesById(IReadOnlyList<AskedEventsOfType>? groups) {
-    var byId = new Dictionary<Guid, string>();
-    foreach (var group in groups ?? []) {
-      foreach (var id in group.EventIds ?? []) {
-        byId.TryAdd(id, group.EventType);
-      }
-    }
-    return byId;
+  /// <summary>RED stub (#2962).</summary>
+  internal static Dictionary<Guid, LegacyChildCandidate> MatchByCorrespondence(
+      IReadOnlyCollection<Guid> unknown, IReadOnlyList<HeldEvent> held, IEnumerable<LegacyChildCopy> copies) {
+    _ = (unknown, held, copies);
+    return [];
   }
 
   // Every candidate's recomputed pre-#2266 id, per composite; null where two candidates recompute one id.

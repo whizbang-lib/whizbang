@@ -13,10 +13,11 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
 /// #2962, end to end over two real Postgres stores and the real integrity receptors (<see cref="TwoServiceHarness"/>): a
-/// receiver holds a composite's child under the id it derived before #2266, hashing its own build's rendering of the type at
-/// a contract version neither side renders now. The origin stored the child under an id of its own whose first hop names the
-/// inbound command, and never stored the composite. The origin answered the id unknown until the receiver stopped asking but
-/// once a day; the next daily ask carries the type the receiver stores the event under, and the origin places it.
+/// receiver holds a composite's children under the ids it derived before #2266, hashing its own build's rendering of the type
+/// at a contract version neither side renders now. The origin stored them under ids of its own, numbered over the non-null
+/// children, each first hop naming the inbound command, and never stored the composite, which held a null inner event. The
+/// origin answered the ids unknown until the receiver asked only once a day; the next daily ask carries every child the
+/// receiver holds under the prefix, and the origin places each at its own copy.
 /// </summary>
 /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
 [Category("Integration")]
@@ -28,35 +29,67 @@ public class LegacyChildPlacementE2ETests : EFCoreTestBase {
   private const string PAYLOAD = """{"k":"v"}""";
 
   [Test]
-  public async Task AChildHeldUnderItsPre2266Id_AnsweredUnknownThreeTimes_IsPlacedOnTheNextDailyAskAsync() {
+  public async Task TheNullGapShape_AnsweredUnknownThreeTimes_IsPlacedChildByChildOnTheNextDailyAskAsync() {
     await using var h = await TwoServiceHarness.CreateAsync(ConnectionString, DbContextOptions, []);
-    var command = (Guid)TrackedGuid.New();
-    var composite = (Guid)TrackedGuid.New();
-    var stream = (Guid)TrackedGuid.New();
-    var copy = (await h.EmitAsync(new TwoServiceEmit(stream, DURABLE, 0, null, PAYLOAD, CompositeChildIdentity.ForChild(composite, 0, DURABLE))))[0];
-    await TwoServiceHarness.ExecuteAsync(h.Origin, """
-      UPDATE wh_event_body SET metadata = jsonb_build_object('Hops', jsonb_build_array(jsonb_build_object('ca', @command::text)))
-      WHERE event_id = @id
-      """, ("id", copy), ("command", command));
-    await TwoServiceHarness.ExecuteAsync(h.Origin, "UPDATE wh_legacy_child_id_boundary SET written_before = NOW()");
-    var held = _legacy(composite, 0, OLDER_BUILD);
-    await Assert.That((await h.DeliverUnderAsync(copy, held, withSequence: false)).Single()).IsEqualTo(held);
-    await h.CheckpointAsync();
-    // Answered unknown three times, the last more than a day ago: the daily re-ask is due.
-    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
-      INSERT INTO wh_origin_position_unknown (event_id, origin_service_id, recorded_at, answers)
-      VALUES (@id, @origin, NOW() - INTERVAL '2 days', 3)
-      """, ("id", held), ("origin", h.OriginId));
+    var (copies, held) = await _heldUnderTheirPre2266IdsAsync(h);
 
     var cycle = await h.RunConsumerPositionFillAsync();
 
-    await Assert.That(cycle.Requested).IsEqualTo(1L);
+    await Assert.That(cycle.Requested).IsEqualTo(3L);
+    await _assertPlacedAsync(h, copies, held);
+  }
+
+  /// <summary>
+  /// One child per ask: the held set travels with every ask, so each request carries the whole prefix and is answered
+  /// exactly, wherever the batch boundaries fall.
+  /// </summary>
+  [Test]
+  public async Task APrefixSplitAcrossAskBatches_IsPlacedInEveryBatchAsync() {
+    await using var h = await TwoServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [],
+      configure: o => o.OriginPositionFill.BatchSize = 1);
+    var (copies, held) = await _heldUnderTheirPre2266IdsAsync(h);
+
+    var cycle = await h.RunConsumerPositionFillAsync();
+
+    await Assert.That(cycle.Requested).IsEqualTo(3L);
+    await Assert.That(cycle.Batches).IsGreaterThanOrEqualTo(3).Because("precondition: one child per ask");
+    await _assertPlacedAsync(h, copies, held);
+  }
+
+  // The composite was [A, null, B, C]: the origin's copies at its ordinals 0, 1, 2, the receiver's children at 0, 2, 3, each
+  // answered unknown three times, the last more than a day ago.
+  private static async Task<(Guid[] Copies, Guid[] Held)> _heldUnderTheirPre2266IdsAsync(TwoServiceHarness h) {
+    var command = (Guid)TrackedGuid.New();
+    var composite = (Guid)TrackedGuid.New();
+    var stream = (Guid)TrackedGuid.New();
+    var copies = await h.EmitAsync([.. Enumerable.Range(0, 3)
+      .Select(k => new TwoServiceEmit(stream, DURABLE, 0, null, PAYLOAD, CompositeChildIdentity.ForChild(composite, k, DURABLE)))]);
+    await TwoServiceHarness.ExecuteAsync(h.Origin, """
+      UPDATE wh_event_body SET metadata = jsonb_build_object('Hops', jsonb_build_array(jsonb_build_object('ca', @command::text)))
+      WHERE event_id = ANY(@ids)
+      """, ("ids", copies), ("command", command));
+    await TwoServiceHarness.ExecuteAsync(h.Origin, "UPDATE wh_legacy_child_id_boundary SET written_before = NOW()");
+    Guid[] held = [_legacy(composite, 0, OLDER_BUILD), _legacy(composite, 2, OLDER_BUILD), _legacy(composite, 3, OLDER_BUILD)];
+    for (var k = 0; k < 3; k++) {
+      await Assert.That((await h.DeliverUnderAsync(copies[k], held[k], withSequence: false)).Single()).IsEqualTo(held[k]);
+    }
+    await h.CheckpointAsync();
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      INSERT INTO wh_origin_position_unknown (event_id, origin_service_id, recorded_at, answers)
+      SELECT id, @origin, NOW() - INTERVAL '2 days', 3 FROM unnest(@ids) AS id
+      """, ("ids", held), ("origin", h.OriginId));
+    return (copies, held);
+  }
+
+  private static async Task _assertPlacedAsync(TwoServiceHarness h, Guid[] copies, Guid[] held) {
+    for (var k = 0; k < copies.Length; k++) {
+      await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer,
+        "SELECT COALESCE(origin_commit_sequence, -1) FROM wh_event_store WHERE event_id = @id", ("id", held[k])))
+        .IsEqualTo(await TwoServiceHarness.CountAsync(h.Origin, "SELECT commit_sequence FROM wh_event_store WHERE event_id = @id", ("id", copies[k])))
+        .Because($"the receiver's child {k} is placed at the origin's copy {k}, not at the copy sharing its ordinal");
+    }
     await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer,
-      "SELECT COALESCE(origin_commit_sequence, -1) FROM wh_event_store WHERE event_id = @id", ("id", held)))
-      .IsEqualTo(await TwoServiceHarness.CountAsync(h.Origin, "SELECT commit_sequence FROM wh_event_store WHERE event_id = @id", ("id", copy)))
-      .Because("the origin placed the held id at its own copy of the child, and the receiver filled that position");
-    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer,
-      "SELECT COUNT(*) FROM wh_origin_position_unknown WHERE event_id = @id", ("id", held))).IsEqualTo(0L)
+      "SELECT COUNT(*) FROM wh_origin_position_unknown WHERE event_id = ANY(@ids)", ("ids", held))).IsEqualTo(0L)
       .Because("a positioned event is no longer one its origin cannot place");
   }
 
