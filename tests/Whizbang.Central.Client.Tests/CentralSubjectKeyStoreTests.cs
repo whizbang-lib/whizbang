@@ -1,0 +1,255 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Net;
+using System.Text.Json;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using Whizbang.Core.DataProtection;
+
+namespace Whizbang.Central.Client.Tests;
+
+/// <summary>
+/// #2852: the central-service key store as a service sees it. Every operation is one batched, authenticated call; a key the
+/// central service answers is absent is erased; a central service that does not answer is a transient failure, never an
+/// empty answer, so nothing is redacted and no protected value is written in plaintext.
+/// </summary>
+/// <code-under-test>src/Whizbang.Central.Client/CentralSubjectKeyStore.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Central.Client/CentralHttp.cs</code-under-test>
+public class CentralSubjectKeyStoreTests {
+  private static readonly Guid _subject = Guid.Parse("0193b0a0-0000-7000-8000-000000000001");
+  private static readonly SubjectKeyRef _personal = new(_subject, "PersonalData");
+  private static readonly SubjectKeyRef _marketing = new(_subject, "PersonalData", "Marketing");
+  private static readonly byte[] _material = [.. Enumerable.Range(0, 32).Select(static i => (byte)i)];
+
+  private static string _keyJson(SubjectKeyRef reference, Guid dekId) =>
+    $$"""{"ref":{"subject":"{{reference.Subject}}","class":"{{reference.DataClass}}","purpose":{{(reference.Purpose is null ? "null" : $"\"{reference.Purpose}\"")}}},"dekId":"{{dekId}}","version":1,"material":"{{Convert.ToBase64String(_material)}}"}""";
+
+  private static (CentralSubjectKeyStore Store, FakeCentral Central, CountingTokens Tokens) _store() {
+    var central = new FakeCentral();
+    var tokens = new CountingTokens();
+    return (new CentralSubjectKeyStore(new FakeHttpClients(central), tokens), central, tokens);
+  }
+
+  [Test]
+  public async Task GetOrCreateMany_SendsTheRefsOnce_InOneAuthenticatedHttp2Call_AndReturnsTheKeysAsync() {
+    var (store, central, tokens) = _store();
+    var personal = Guid.CreateVersion7();
+    var marketing = Guid.CreateVersion7();
+    central.OnJson(CentralRoutes.GET_OR_CREATE, $$"""{"keys":[{{_keyJson(_personal, personal)}},{{_keyJson(_marketing, marketing)}}]}""");
+
+    var keys = await store.GetOrCreateManyAsync([_personal, _marketing, _personal]);
+
+    await Assert.That(keys.Count).IsEqualTo(2);
+    await Assert.That(keys[_personal].DekId).IsEqualTo(personal);
+    await Assert.That(keys[_marketing].DekId).IsEqualTo(marketing);
+    await Assert.That(keys[_marketing].Material.ToArray().SequenceEqual(_material)).IsTrue();
+    await Assert.That(central.Requests.Count).IsEqualTo(1);
+    await Assert.That(central.Requests[0].Authorization).IsEqualTo("Bearer cached");
+    await Assert.That(central.Requests[0].Version).IsEqualTo(HttpVersion.Version20);
+    var refs = central.Body(0).GetProperty("refs");
+    await Assert.That(refs.GetArrayLength()).IsEqualTo(2);
+    await Assert.That(refs[1].GetProperty("purpose").GetString()).IsEqualTo("Marketing");
+    await Assert.That(tokens.Calls).IsEquivalentTo([false]);
+  }
+
+  [Test]
+  public async Task GetMany_AKeyTheCentralServiceDoesNotReturn_IsAbsent_WhichIsErasedAsync() {
+    var (store, central, _) = _store();
+    var personal = Guid.CreateVersion7();
+    central.OnJson(CentralRoutes.GET, $$"""{"keys":[{{_keyJson(_personal, personal)}}]}""");
+
+    var keys = await store.GetManyAsync([_personal, _marketing]);
+
+    await Assert.That(keys.ContainsKey(_personal)).IsTrue();
+    await Assert.That(keys.ContainsKey(_marketing)).IsFalse();
+    await Assert.That(central.Requests[0].Path).IsEqualTo(CentralRoutes.GET);
+  }
+
+  [Test]
+  public async Task NoRefs_MakeNoCallAsync() {
+    var (store, central, tokens) = _store();
+
+    await Assert.That((await store.GetOrCreateManyAsync([])).Count).IsEqualTo(0);
+    await Assert.That((await store.GetManyAsync([])).Count).IsEqualTo(0);
+
+    await Assert.That(central.Requests.Count).IsEqualTo(0);
+    await Assert.That(tokens.Calls.Count).IsEqualTo(0);
+  }
+
+  [Test]
+  public async Task Unreachable_IsUnavailable_NeverAnEmptyAnswerAsync() {
+    var (store, central, _) = _store();
+    central.On(CentralRoutes.GET, static (_, _) => throw new HttpRequestException("connection refused"));
+    central.On(CentralRoutes.GET_OR_CREATE, static (_, _) => throw new HttpRequestException("connection refused"));
+
+    var read = await Assert.That(async () => await store.GetManyAsync([_personal])).Throws<CentralServiceUnavailableException>();
+    var write = await Assert.That(async () => await store.GetOrCreateManyAsync([_personal])).Throws<CentralServiceUnavailableException>();
+
+    await Assert.That(read!.Message).Contains("could not be reached");
+    await Assert.That(read.InnerException).IsTypeOf<HttpRequestException>();
+    await Assert.That(write!.Message).Contains(FakeCentral.Address.Host);
+  }
+
+  [Test]
+  [Arguments(HttpStatusCode.InternalServerError)]
+  [Arguments(HttpStatusCode.ServiceUnavailable)]
+  [Arguments(HttpStatusCode.BadGateway)]
+  [Arguments(HttpStatusCode.RequestTimeout)]
+  [Arguments(HttpStatusCode.TooManyRequests)]
+  public async Task AServerThatFails_IsUnavailable_WithItsReasonAsync(HttpStatusCode status) {
+    var (store, central, _) = _store();
+    central.OnJson(CentralRoutes.GET, """{"error":"backend","message":"the key database is down"}""", status);
+
+    var thrown = await Assert.That(async () => await store.GetManyAsync([_personal])).Throws<CentralServiceUnavailableException>();
+
+    await Assert.That(thrown!.Message).Contains(((int)status).ToString(System.Globalization.CultureInfo.InvariantCulture));
+    await Assert.That(thrown.Message).Contains("the key database is down");
+  }
+
+  [Test]
+  public async Task ATimeout_IsUnavailable_ButTheCallersCancellationIsNotAsync() {
+    var (store, central, _) = _store();
+    central.On(CentralRoutes.GET, static (_, _) => throw new TaskCanceledException("timed out"));
+
+    var timedOut = await Assert.That(async () => await store.GetManyAsync([_personal])).Throws<CentralServiceUnavailableException>();
+    using var canceled = new CancellationTokenSource();
+    await canceled.CancelAsync();
+    var stopped = await Assert.That(async () => await store.GetManyAsync([_personal], canceled.Token)).Throws<OperationCanceledException>();
+
+    await Assert.That(timedOut!.Message).Contains("in time");
+    await Assert.That(stopped).IsNotTypeOf<CentralServiceUnavailableException>();
+  }
+
+  [Test]
+  public async Task ABodyThatIsNotTheProtocol_IsUnavailable_NeverAnEmptyAnswerAsync() {
+    var (store, central, _) = _store();
+    central.OnJson(CentralRoutes.GET, "<html>proxy</html>");
+    central.OnJson(CentralRoutes.GET_OR_CREATE, "null");
+
+    var garbled = await Assert.That(async () => await store.GetManyAsync([_personal])).Throws<CentralServiceUnavailableException>();
+    var empty = await Assert.That(async () => await store.GetOrCreateManyAsync([_personal])).Throws<CentralServiceUnavailableException>();
+
+    await Assert.That(garbled!.Message).Contains("not its protocol");
+    await Assert.That(empty!.Message).Contains("no body");
+  }
+
+  [Test]
+  public async Task ARefusedToken_IsRefreshedOnce_AndTheCallRepeatedAsync() {
+    var (store, central, tokens) = _store();
+    central.On(CentralRoutes.GET, static (_, token) => token == "cached"
+      ? new HttpResponseMessage(HttpStatusCode.Unauthorized)
+      : FakeCentral.Json("""{"keys":[]}"""));
+
+    var keys = await store.GetManyAsync([_personal]);
+
+    await Assert.That(keys.Count).IsEqualTo(0);
+    await Assert.That(tokens.Calls).IsEquivalentTo([false, true]);
+    await Assert.That(central.Requests.Select(static r => r.Authorization ?? string.Empty)).IsEquivalentTo(["Bearer cached", "Bearer refreshed-2"]);
+  }
+
+  [Test]
+  public async Task ATokenRefusedTwice_OrAMissingGrant_IsAccessDeniedAsync() {
+    var (store, central, _) = _store();
+    central.On(CentralRoutes.GET, static (_, _) => new HttpResponseMessage(HttpStatusCode.Unauthorized));
+    central.OnJson(CentralRoutes.DESCRIBE, """{"error":"forbidden","message":"orders lacks keys:describe"}""", HttpStatusCode.Forbidden);
+
+    var unauthorized = await Assert.That(async () => await store.GetManyAsync([_personal])).Throws<CentralAccessDeniedException>();
+    var forbidden = await Assert.That(async () => await store.DescribeAsync(SubjectKeySelector.ForSubject(_subject))).Throws<CentralAccessDeniedException>();
+
+    await Assert.That(unauthorized!.Message).Contains("401");
+    await Assert.That(forbidden!.Message).Contains("orders lacks keys:describe");
+  }
+
+  [Test]
+  public async Task ABadRequest_IsAnArgumentError_WithTheCentralServicesReason_OrItsStatusAsync() {
+    var (store, central, _) = _store();
+    central.OnJson(CentralRoutes.DESCRIBE, """{"error":"bad_request","message":"no subject"}""", HttpStatusCode.BadRequest);
+    central.OnJson(CentralRoutes.GET, "not json", HttpStatusCode.BadRequest);
+    central.On(CentralRoutes.GET_OR_CREATE, static (_, _) => new HttpResponseMessage(HttpStatusCode.BadRequest));
+
+    var described = await Assert.That(async () => await store.DescribeAsync(SubjectKeySelector.ForSubject(_subject))).Throws<ArgumentException>();
+    var read = await Assert.That(async () => await store.GetManyAsync([_personal])).Throws<ArgumentException>();
+    var created = await Assert.That(async () => await store.GetOrCreateManyAsync([_personal])).Throws<ArgumentException>();
+
+    await Assert.That(described!.Message).Contains("no subject");
+    await Assert.That(read!.Message).Contains("400");
+    await Assert.That(created!.Message).Contains("400");
+  }
+
+  [Test]
+  public async Task Selectors_GetDescribeAndDestroy_CarryTheSelectorAndTheDryRunAsync() {
+    var (store, central, _) = _store();
+    var personal = Guid.CreateVersion7();
+    central.OnJson(CentralRoutes.GET, $$"""{"keys":[{{_keyJson(_personal, personal)}}]}""");
+    central.OnJson(CentralRoutes.DESCRIBE, $$"""{"refs":[{"subject":"{{_subject}}","class":"PersonalData"}]}""");
+    central.OnJson(CentralRoutes.DESTROY, $$"""{"refs":[{"subject":"{{_subject}}","class":"PersonalData","purpose":"Marketing"}]}""");
+
+    var warmed = await store.GetManyAsync(SubjectKeySelector.ForClass(_subject, "PersonalData"));
+    var described = await store.DescribeAsync(new SubjectKeySelector { Classes = ["PersonalData"] });
+    var previewed = await store.DestroyManyAsync(SubjectKeySelector.ForPurpose(_subject, "PersonalData", "Marketing"), dryRun: true);
+
+    await Assert.That(warmed[_personal].DekId).IsEqualTo(personal);
+    await Assert.That(described).IsEquivalentTo([_personal]);
+    await Assert.That(previewed).IsEquivalentTo([_marketing]);
+    var get = central.Body(0).GetProperty("selector");
+    await Assert.That(get.GetProperty("subjects")[0].GetGuid()).IsEqualTo(_subject);
+    await Assert.That(get.TryGetProperty("purposes", out _)).IsFalse();
+    await Assert.That(central.Body(1).GetProperty("selector").TryGetProperty("subjects", out _)).IsFalse();
+    await Assert.That(central.Body(2).GetProperty("dryRun").GetBoolean()).IsTrue();
+    await Assert.That(central.Body(2).GetProperty("selector").GetProperty("purposes")[0].GetString()).IsEqualTo("Marketing");
+  }
+
+  [Test]
+  public async Task AFullyOpenSelector_IsRefusedBeforeAnyCall_ForAReadOrADestroyAsync() {
+    var (store, central, _) = _store();
+
+    await Assert.That(async () => await store.GetManyAsync(new SubjectKeySelector())).Throws<ArgumentException>();
+    await Assert.That(async () => await store.DestroyManyAsync(new SubjectKeySelector())).Throws<ArgumentException>();
+
+    await Assert.That(central.Requests.Count).IsEqualTo(0);
+  }
+
+  [Test]
+  public async Task IndexKeys_AreFetchedPerSliceOnce_AndReturnedBySliceAsync() {
+    var (store, central, _) = _store();
+    var dek = Guid.CreateVersion7();
+    central.OnJson(CentralRoutes.INDEX_KEYS,
+      $$"""{"keys":[{"slice":{"class":"PersonalData","purpose":null},"dekId":"{{dek}}","version":1,"material":"{{Convert.ToBase64String(_material)}}"}]}""");
+
+    var keys = await store.GetOrCreateIndexKeysAsync([new ProtectedIndexSlice("PersonalData", null), new ProtectedIndexSlice("PersonalData", null)]);
+
+    await Assert.That(keys[new ProtectedIndexSlice("PersonalData", null)].DekId).IsEqualTo(dek);
+    await Assert.That(central.Body(0).GetProperty("slices").GetArrayLength()).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task ThroughTheKeyCache_AnUnavailableCentralService_NeitherRedactsAReadNorLetsAWriteThroughAsync() {
+    // The pipeline reads and writes through the cache; a key the cache could not fetch must not become a redaction.
+    var (store, central, _) = _store();
+    central.On(CentralRoutes.GET, static (_, _) => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+    central.On(CentralRoutes.GET_OR_CREATE, static (_, _) => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+    var cache = new SubjectKeyCache(store, Options.Create(new SubjectKeyCacheOptions()), new FakeTimeProvider());
+
+    await Assert.That(async () => await cache.AcquireAsync([_personal])).Throws<CentralServiceUnavailableException>();
+    await Assert.That(async () => await cache.AcquireOrCreateAsync([_personal])).Throws<CentralServiceUnavailableException>();
+  }
+
+  [Test]
+  public async Task Arguments_AreCheckedAsync() {
+    var (store, _, tokens) = _store();
+
+    await Assert.That(() => new CentralSubjectKeyStore(null!, tokens)).Throws<ArgumentNullException>();
+    await Assert.That(() => new CentralSubjectKeyStore(new FakeHttpClients(new FakeCentral()), null!)).Throws<ArgumentNullException>();
+    await Assert.That(async () => await store.GetOrCreateManyAsync(null!)).Throws<ArgumentNullException>();
+    await Assert.That(async () => await store.GetManyAsync((IReadOnlyCollection<SubjectKeyRef>)null!)).Throws<ArgumentNullException>();
+    await Assert.That(async () => await store.GetManyAsync((SubjectKeySelector)null!)).Throws<ArgumentNullException>();
+    await Assert.That(async () => await store.DescribeAsync(null!)).Throws<ArgumentNullException>();
+    await Assert.That(async () => await store.DestroyManyAsync(null!)).Throws<ArgumentNullException>();
+    await Assert.That(async () => await store.GetOrCreateIndexKeysAsync(null!)).Throws<ArgumentNullException>();
+    await Assert.That(JsonSerializer.Serialize(new ErrorResponse("e", "m"), CentralJsonContext.Default.ErrorResponse)).Contains("\"message\":\"m\"");
+  }
+}

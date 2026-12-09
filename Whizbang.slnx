@@ -9,6 +9,7 @@
     <Project Path="benchmarks/Whizbang.Benchmarks/Whizbang.Benchmarks.csproj" />
   </Folder>
   <Folder Name="/samples/" />
+  </Folder>
   <Folder Name="/samples/CollectiveEvents/">
     <Project Path="samples/CollectiveEvents/CollectiveEvents.Sample.csproj" />
   </Folder>
@@ -84,11 +85,13 @@
     <Project Path="src/Whizbang.Offloads.AzureBlob/Whizbang.Offloads.AzureBlob.csproj" />
     <Project Path="src/Whizbang.Archive.AzureBlob/Whizbang.Archive.AzureBlob.csproj" />
     <Project Path="src/Whizbang.Storage.AzureBlob/Whizbang.Storage.AzureBlob.csproj" />
+    <Project Path="src/Whizbang.Central.Client/Whizbang.Central.Client.csproj" />
   </Folder>
   <Folder Name="/test-diagnostics/">
     <Project Path="test-diagnostics/DiagnosticsTest.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Whizbang.Central.Client.Tests/Whizbang.Central.Client.Tests.csproj" />
     <Project Path="tests/Whizbang.CLI.Tests/Whizbang.CLI.Tests.csproj" />
     <Project Path="tests/Whizbang.CLI.Component.Tests/Whizbang.CLI.Component.Tests.csproj" />
     <Project Path="tests/Whizbang.Core.Component.Tests/Whizbang.Core.Component.Tests.csproj" />
