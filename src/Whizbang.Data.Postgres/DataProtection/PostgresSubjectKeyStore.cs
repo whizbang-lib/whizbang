@@ -262,6 +262,14 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
   }
 
   /// <inheritdoc />
+  public ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) =>
+    throw new NotImplementedException();
+
+  /// <inheritdoc />
+  public ValueTask<IReadOnlyList<SubjectErasure>> ReadErasuresAsync(long afterSequence, int max, CancellationToken cancellationToken = default) =>
+    throw new NotImplementedException();
+
+  /// <inheritdoc />
   public ValueTask DisposeAsync() => _dataSource.DisposeAsync();
 
   private const string SELECTOR_FILTER =

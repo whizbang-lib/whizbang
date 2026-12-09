@@ -70,6 +70,25 @@ public class DataProtectionServiceCollectionExtensionsTests {
   }
 
   [Test]
+  public async Task TheRegisteredStore_PassesTheErasureFeedThroughAsync() {
+    var backing = new FakeSubjectKeyStore();
+    var services = new ServiceCollection();
+    services.AddWhizbangSubjectKeyStore(_ => backing);
+    await using var provider = services.BuildServiceProvider();
+    var store = provider.GetRequiredService<ISubjectKeyStore>();
+    var reference = new SubjectKeyRef(Guid.CreateVersion7(), DataClass.Health);
+    await store.GetOrCreateManyAsync([reference]);
+    await store.DestroyManyAsync(SubjectKeySelector.ForSubject(reference.Subject));
+
+    var head = await store.GetErasureSequenceAsync();
+    var feed = await store.ReadErasuresAsync(0, 10);
+
+    await Assert.That(head).IsEqualTo(1L);
+    await Assert.That(feed).Count().IsEqualTo(1);
+    await Assert.That(feed[0].Removed).IsEquivalentTo([reference]);
+  }
+
+  [Test]
   public async Task AnApplicationsOwnCipher_IsKept_AndArgumentsAreCheckedAsync() {
     var own = new AesGcmFieldCipher();
     var services = new ServiceCollection();
