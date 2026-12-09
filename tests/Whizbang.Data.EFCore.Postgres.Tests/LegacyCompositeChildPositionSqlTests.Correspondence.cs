@@ -54,6 +54,27 @@ public partial class LegacyCompositeChildPositionSqlTests {
     }
   }
 
+  /// <summary>
+  /// #2991: a child placed by exact correspondence is answered with its copy's own id, so the asker can fold it under the
+  /// id the origin folds at that position. An event the origin holds under the asked id itself is answered without one.
+  /// </summary>
+  [Test]
+  public async Task PositionsOf_AChildPlacedByCorrespondence_IsAnsweredWithItsCopysOwnId_AndADirectAnswerWithNoneAsync() {
+    await using var conn = await _openAsync();
+    var (composite, copies) = await _originWroteAsync(conn, STORED, STORED, STORED);
+    Guid[] held = [_legacy(composite, 0, _olderContract), _legacy(composite, 2, _olderContract), _legacy(composite, 3, _olderContract)];
+
+    var answer = await new OriginPositionStore(_connection()).PositionsOfAsync([.. held, copies[0]], new Catalog(typeof(string)),
+      [_versioned], [.. held.Select(h => new HeldEvent(h, STORED))], archive: null, CancellationToken.None);
+
+    for (var k = 0; k < 3; k++) {
+      await Assert.That(answer.Single(l => l.EventId == held[k]).OriginEventId).IsEqualTo(copies[k])
+        .Because($"the receiver's child {k} is the origin's copy {k}, which the origin folds under its own id");
+    }
+    await Assert.That(answer.Single(l => l.EventId == copies[0]).OriginEventId).IsNull()
+      .Because("an event asked for by the origin's own id needs no other id");
+  }
+
   [Test]
   public async Task PositionsOf_AReceiverMissingAChild_LeavesThePrefixUnknownAsync() {
     await using var conn = await _openAsync();
@@ -339,6 +360,45 @@ public partial class LegacyCompositeChildPositionSqlTests {
     await Assert.That(answer.Unknown).IsEmpty();
     await Assert.That(answer.Positions.Single().EventId).IsEqualTo(held[1]);
     await Assert.That(answer.Positions.Single().CommitSequence).IsEqualTo(await _sequenceAsync(conn, copies[1]));
+    await Assert.That(answer.Positions.Single().OriginEventId).IsEqualTo(copies[1])
+      .Because("#2991: the copy's own id travels with the position, through the framework's generated JSON context");
+  }
+
+  /// <summary>
+  /// #2991, both mixed-version directions of the optional field, on the real type through the framework's generated JSON
+  /// context: an answer from an origin that predates it reads with no origin id, and an answer carrying it reads on a
+  /// receiver that does not know it (an unknown member is ignored), with everything else as sent.
+  /// </summary>
+  [Test]
+  public async Task OriginPosition_TheOriginsId_IsOptional_InBothMixedVersionDirectionsAsync() {
+    var json = JsonContextRegistry.CreateCombinedOptions();
+    var info = json.GetTypeInfo(typeof(OriginPositionsAnswer));
+    var copy = TrackedGuid.New().Value;
+    var asked = TrackedGuid.New().Value;
+    var withId = new OriginPositionsAnswer {
+      OriginServiceId = TrackedGuid.New().Value,
+      Positions = [new OriginPosition(asked, 42) { OriginEventId = copy }],
+      NotYetStamped = [],
+      Unknown = [],
+    };
+    var withoutId = withId with { Positions = [new OriginPosition(asked, 42)] };
+
+    var fromAnOlderOrigin = (OriginPositionsAnswer)JsonSerializer.Deserialize(JsonSerializer.Serialize(withoutId, info), info)!;
+    var node = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(withId, info))!.AsObject();
+    var position = node.Single(m => string.Equals(m.Key, nameof(OriginPositionsAnswer.Positions), StringComparison.OrdinalIgnoreCase))
+      .Value!.AsArray()[0]!.AsObject();
+    var originIdName = position.Single(m => string.Equals(m.Key, nameof(OriginPosition.OriginEventId), StringComparison.OrdinalIgnoreCase)).Key;
+    var carried = position[originIdName]!.DeepClone();
+    position.Remove(originIdName);
+    position["aFieldThisReceiverDoesNotKnow"] = carried;
+    var onAnOlderReceiver = (OriginPositionsAnswer)JsonSerializer.Deserialize(node.ToJsonString(), info)!;
+    var roundTrip = (OriginPositionsAnswer)JsonSerializer.Deserialize(JsonSerializer.Serialize(withId, info), info)!;
+
+    await Assert.That(fromAnOlderOrigin.Positions.Single().OriginEventId).IsNull();
+    await Assert.That(fromAnOlderOrigin.Positions.Single().CommitSequence).IsEqualTo(42L);
+    await Assert.That(onAnOlderReceiver.Positions.Single().CommitSequence).IsEqualTo(42L)
+      .Because("a member the receiver does not know is ignored, not refused");
+    await Assert.That(roundTrip.Positions.Single().OriginEventId).IsEqualTo(copy);
   }
 
   // ── fixture ───────────────────────────────────────────────────────────
