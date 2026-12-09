@@ -1147,3 +1147,37 @@ rather than on release day. Projects never name a framework; source generators a
 `netstandard2.0` as Roslyn requires. The libraries build both frameworks even day to day because pack
 does not rebuild: it packs the tested build, so whatever develop builds is what its alpha ships.
 
+## Roslyn builds
+
+The analyzers and source generators are built against two Roslyn versions (#2989), set once in
+`Directory.Packages.props` (`WhizbangRoslynLatestVersion`, `WhizbangRoslynBaselineVersion`):
+
+| Build | Roslyn | Serves | Built |
+|---|---|---|---|
+| Latest | 5.12 (the .NET 11.0.100 SDK) | consumers on the .NET 11 SDK; this repository's own builds and tests | every build |
+| Baseline | 5.0 (the .NET 10.0.100 SDK) | consumers on any .NET 10 SDK | every build |
+
+A compiler cannot load an analyzer built against a newer Roslyn than its own (CS8032, and the generated code is then
+missing), so every package carries both: the baseline in `analyzers/dotnet/roslyn5.0/cs` and the latest in
+`analyzers/dotnet/roslyn5.12/cs`, and the SDK loads the newest folder its compiler can. Each shipped Roslyn project
+`src/<name>/<name>.csproj` has a twin, `<name>.RoslynBaseline.csproj`, that imports it and builds the same source against
+the baseline, to `bin/RoslynBaseline/` with its lock file in `RoslynBaseline/packages.lock.json`; the project references
+its twin, so building the project builds both, and its package carries both (`WhizbangPackRoslynBuilds`,
+`Directory.Build.targets`). A new analyzer or generator project gets a twin the same way; `RoslynBuilds.Tests.ps1`
+(script-tests) fails until it has one.
+
+Both builds are compiled on every build, alphas included, rather than the baseline on releases only: an alpha is packed
+from develop's build and consumed by projects still on the .NET 10 SDK, which could not load a latest-only package. The
+compile costs a few seconds per generator, in parallel with the rest of `Build · Compile`.
+
+The tests follow the target frameworks. The generator test suites and the build-cost benchmark set
+`WhizbangRoslynFollowsFramework`: their `net11.0` build tests the latest build under Roslyn 5.12, and their `net10.0`
+build, which a release build adds, compiles against Roslyn 5.0 and loads the baseline build of every generator. A release
+therefore tests both builds under the compiler each serves, in the `net10.0` and `net11.0` legs it already runs, with no
+extra test job.
+
+`verify-packages` runs `.github/scripts/Test-AnalyzerPackageLayout.ps1` on every pack and publish: each package's
+analyzers must sit in exactly the two versioned folders, with the same files in each, and each assembly must reference the
+Roslyn its folder names. Move the latest with the SDK in `global.json`; move the baseline only when the packages stop
+supporting the SDK it serves.
+
