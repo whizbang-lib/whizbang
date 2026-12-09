@@ -88,7 +88,9 @@ public sealed record ReferencedJsonPath(string Table, string ColumnExpression);
 /// <c>data-&gt;&gt;'Status' &lt;&gt; @p</c>. A null test on such a member is <c>FALSE</c> (or <c>TRUE</c> for
 /// <c>!=</c>), since it is never null. A comparison of two members expands a defaulted side:
 /// <c>(a = b OR (a IS NULL AND @default = b))</c>. Under <c>!</c>, where no index answers, the member is read as
-/// <c>COALESCE(&lt;read&gt;, @default)</c>. A <c>??</c> over a physical column stays <c>COALESCE(column, @p)</c>.
+/// <c>COALESCE(&lt;read&gt;, @default)</c>. A <c>??</c> over a physical column is decided the same way, over the column
+/// itself, the expression its index is built over (#2987): <c>(r.Data.Score ?? 0) &lt; 5</c> on a <c>[PhysicalField]</c>
+/// becomes <c>("score" &lt; @p OR "score" IS NULL)</c>.
 /// </para>
 /// <para>
 /// <strong>Unsupported (throws <see cref="NotSupportedException"/>):</strong> disjunctions, arbitrary
@@ -382,7 +384,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
 
   /// <summary>
   /// An ordered column compared with a value, the operands in their written order. A column that reads an absent key
-  /// as a known value (a declared default, or a <c>??</c> fallback) is compared through its own read, the expression
+  /// or a NULL as a known value (a declared default, or a <c>??</c> fallback) is compared through its own read, the expression
   /// its index is built over, with <c>OR &lt;read&gt; IS NULL</c> added exactly when the known value satisfies the
   /// comparison (#2953); under a negation the read is coalesced instead.
   /// </summary>
@@ -409,7 +411,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
 
   /// <summary>
   /// An ordering operand that is a column: its SQL, what it is, which decides how a value binds, and the value it reads
-  /// an absent document key as, if any: its declared default or a <c>??</c> fallback.
+  /// an absent document key or a NULL column as, if any: its declared default or a <c>??</c> fallback.
   /// </summary>
   private readonly record struct OrderedColumn(string Sql, ResolvedColumn Column, OrderingScale Scale, object? AbsentAs);
 
@@ -440,17 +442,13 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
       throw new NotSupportedException(
         "A ?? in a collective ordering comparison must coalesce a scope/data field: (row.Data.X ?? 0) < value.");
     }
-    if (inner.Column.Kind == ColumnKind.Physical) {
-      var fallback = _bindOrderedValue(inner, coalesce.Right, "_else", prefix, parameters);
-      return inner with { Sql = "COALESCE(" + inner.Sql + ", " + fallback + ")" };
-    }
     return inner.AbsentAs is null ? inner with { AbsentAs = _evaluateValue(coalesce.Right) } : inner;
   }
 
-  // A column for an ordering comparison, or null when the operand is a value. A `??` over a document member records its
-  // fallback as the value an absent key reads as, unless the member already reads one as its declared default, which
-  // is never null, so the ?? never applies. A `??` over a physical column becomes COALESCE(column, @fallback), the
-  // fallback bound on the column's terms.
+  // A column for an ordering comparison, or null when the operand is a value. A `??` records its fallback as the value a
+  // NULL read stands for: a document member's absent key or JSON null, or a physical column's NULL (#2987), so the
+  // comparison is written over the column's own read, the expression its index is built over. A document member that
+  // already reads an absent key as its declared default is never null, so the ?? never applies to it.
   private static OrderedColumn? _tryOrderedOperand(
       Expression e, Ctx ctx, string prefix, Dictionary<string, object?> parameters, List<ReferencedJsonPath> refs) {
     while (e is UnaryExpression { NodeType: ExpressionType.Convert } convert) {
@@ -496,13 +494,8 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     }
   }
 
-  // Binds the value an ordered column is compared with (or coalesced to) and returns its placeholder.
-  private static string _bindOrderedValue(
-      in OrderedColumn column, Expression valueExpr, string suffix, string prefix, Dictionary<string, object?> parameters) =>
-    _bindOrderedConstant(column, _evaluateValue(valueExpr), suffix, prefix, parameters);
-
-  // The same binding for a value already in hand rather than still inside an expression tree — a member's declared
-  // default arrives from the registry, not from the predicate.
+  // Binds a value an ordered column is compared with, or reads a NULL as, on the column's terms, and returns its
+  // placeholder.
   private static string _bindOrderedConstant(
       in OrderedColumn column, object? value, string suffix, string prefix, Dictionary<string, object?> parameters) {
     var name = _uniqueName(parameters, $"{prefix}_{column.Column.PropName.ToLowerInvariant()}{suffix}");
