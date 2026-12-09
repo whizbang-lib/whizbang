@@ -62,8 +62,11 @@ public sealed record ReferencedJsonPath(string Table, string ColumnExpression);
 /// <c>[Indexed]</c> index is built over, for an equality, a <c>Contains</c>, an ordering and a null test alike, so the
 /// index answers each (#2823): <c>((data -&gt;&gt; 'X')::integer)</c> for an int, <c>::uuid</c> for a Guid,
 /// <c>::boolean</c> for a bool, <c>::bigint</c> for a temporal, and so on; the value binds as the scalar the document
-/// stores. A string, and a type no index is built for, is compared as text; a <c>char</c> binds as the one-character
-/// string it is stored as, not as the code point C# compares it by (#2954).
+/// stores. A string, and a type no index is built for, is compared as text. A <c>char</c> is read as
+/// <c>((data -&gt;&gt; 'X')::character(1))</c>, the cast Entity Framework compares it through, so one index answers both
+/// (#2986), and binds as the one-character string it is stored as, not as the code point C# compares it by (#2954), cast
+/// to <c>character(1)</c> in the SQL: bound as text, PostgreSQL would compare the two as text and the index would go
+/// unused.
 /// </para>
 /// <para>
 /// <strong>Ordering.</strong> A jsonb member is compared as a number, because <c>-&gt;&gt;</c> is text and text orders
@@ -104,6 +107,9 @@ public sealed record ReferencedJsonPath(string Table, string ColumnExpression);
 [SuppressMessage("AOT", "IL3050:RequiresDynamicCode", Justification = "Compiles captured-value sub-expressions; values come from compile-time selector metadata, not runtime type scanning.")]
 [SuppressMessage("Design", "CA1000:Do not declare static members on generic types", Justification = "Matches the established Whizbang.Data.Postgres pattern of generic-over-TModel static compilers.")]
 public static class CollectivePredicateSqlCompiler<TModel> where TModel : class {
+  // The store type a char is read as: the cast Entity Framework compares a char through (#2986).
+  private const string CHAR_STORE_TYPE = "character(1)";
+
   /// <summary>Compiled <c>WHERE</c> fragment + the named parameters it binds + the jsonb column paths it
   /// filters on (§7 — btree expression-index candidates).</summary>
   public sealed record CompiledWhereClause(
@@ -254,7 +260,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
 
     var paramName = _uniqueName(parameters, $"{prefix}_{column.PropName.ToLowerInvariant()}");
     parameters[paramName] = _bind(value, column);
-    sql.Append(columnSql).Append(' ').Append(op).Append(" @").Append(paramName);
+    sql.Append(columnSql).Append(' ').Append(op).Append(' ').Append(_placeholder(column, paramName));
   }
 
   /// <summary>
@@ -275,7 +281,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     var paramName = _uniqueName(parameters, $"{prefix}_{column.PropName.ToLowerInvariant()}");
     var bound = _bind(value, column);
     parameters[paramName] = bound;
-    var comparison = column.Sql + " " + op + " @" + paramName;
+    var comparison = column.Sql + " " + op + " " + _placeholder(column, paramName);
     sql.Append(_holds(op, _compareKnown(_bind(absent, column)!, bound))
       ? _orAbsent(comparison, column.Sql)
       : comparison);
@@ -319,8 +325,18 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     }
     var paramName = _uniqueName(parameters, $"{prefix}_{column.PropName.ToLowerInvariant()}_else");
     parameters[paramName] = _bind(absent, column);
-    return "@" + paramName;
+    return _placeholder(column, paramName);
   }
+
+  // A bound value's placeholder, cast to the column's type where the bound text would otherwise turn the comparison into
+  // one of text: a char read as character(1) compared with a text parameter is compared as text, and its index, built
+  // over the character(1) cast, goes unused (#2986). Every other bound value already arrives as the column's type.
+  private static string _placeholder(in ResolvedColumn column, string paramName) =>
+    column is { Kind: ColumnKind.JsonTyped, MemberType: var member } && _isChar(member!)
+      ? "@" + paramName + "::" + CHAR_STORE_TYPE
+      : "@" + paramName;
+
+  private static bool _isChar(Type type) => (Nullable.GetUnderlyingType(type) ?? type) == typeof(char);
 
   /// <summary>
   /// How a known value compares with a bound one, as PostgreSQL compares them: numbers on the wider of their two types
@@ -610,8 +626,9 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     },
     // An id binds as its Guid; a Guid compared with an id (which converts to one implicitly) binds as itself.
     { Kind: ColumnKind.StrongId } => value is IWhizbangId id ? id.ToGuid() : value,
+    // A char binds as its text whether it is read through its cast or not; the placeholder carries the cast.
+    { MemberType: var member } when _isChar(member!) => _toCharText(value),
     { Kind: ColumnKind.JsonTyped } => _toStoredScalar(value),
-    { MemberType: var member } when (Nullable.GetUnderlyingType(member!) ?? member) == typeof(char) => _toCharText(value),
     _ => _toJsonbText(value),
   };
 
@@ -697,7 +714,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
       var bound = _bind(v, item);
       parameters[name] = bound;
       absentListed |= known is not null && _holds("=", _compareKnown(known, bound));
-      names.Add("@" + name);
+      names.Add(_placeholder(item, name));
       i++;
     }
 
@@ -835,8 +852,8 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
   /// The PostgreSQL type a member's stored value is compared as, or null for a member compared as text: the cast an
   /// <c>[Indexed]</c> member's index is built over, type for type (<c>JsonIndexDiscovery.CastFor</c>). A number is read
   /// as the integer or floating type of its width, an enumeration as its underlying number's, a Guid as a uuid, a bool
-  /// as a boolean, and a temporal as the bigint microsecond count it is stored as. A string, and a type no index can be
-  /// built for (an unsigned long, say), stays text. <c>CollectiveJsonIndexUsageTests</c> fails when the two drift.
+  /// as a boolean, a char as <c>character(1)</c>, and a temporal as the bigint microsecond count it is stored as. A
+  /// string, and a type no index can be built for (an unsigned long, say), stays text. <c>CollectiveJsonIndexUsageTests</c> fails when the two drift.
   /// </summary>
   private static string? _storeTypeOf(Type memberType) {
     var type = Nullable.GetUnderlyingType(memberType) ?? memberType;
@@ -851,6 +868,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     }
     return Type.GetTypeCode(type) switch {
       TypeCode.Boolean => "boolean",
+      TypeCode.Char => CHAR_STORE_TYPE,
       TypeCode.Byte or TypeCode.SByte or TypeCode.Int16 => "smallint",
       TypeCode.Int32 or TypeCode.UInt16 => "integer",
       TypeCode.Int64 or TypeCode.UInt32 => "bigint",

@@ -71,6 +71,7 @@ public static class JsonIndexDiscovery {
     return type.SpecialType switch {
       SpecialType.System_String => JsonIndexCast.None,
       SpecialType.System_Boolean => JsonIndexCast.Bool,
+      SpecialType.System_Char => JsonIndexCast.Character,
       SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_Int16 => JsonIndexCast.Int2,
       SpecialType.System_Int32 or SpecialType.System_UInt16 => JsonIndexCast.Int4,
       SpecialType.System_Int64 or SpecialType.System_UInt32 => JsonIndexCast.Int8,
