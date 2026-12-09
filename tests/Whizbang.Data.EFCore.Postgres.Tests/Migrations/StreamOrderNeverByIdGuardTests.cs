@@ -73,11 +73,12 @@ public partial class StreamOrderNeverByIdGuardTests {
   /// Exact allowed texts, per function, with why each is the one documented fallback: an event that carries no origin
   /// position, placed by its id the way the replay places it (#2379; ReplayEventOrder in C#). Nothing else is allowed.
   /// </summary>
+  // 1142 (#2958): the inbox store pass's body moved to _wh_emit_received_events, where its fallbacks are read.
   private static readonly (string Function, string Text, string Reason)[] _allowed = [
-    ("_emit_event_store_chain_for_inbox", "p.message_id > k.message_id",
+    ("_wh_emit_received_events", "p.message_id > k.message_id",
       "the replay's rule for an event that carries no origin position (#2379), after its origin stream version (#2800): "
       + "it goes before the first of its origin's positioned events it precedes, by id only when either carries no version"),
-    ("_emit_event_store_chain_for_inbox", "o.event_id > se.event_id",
+    ("_wh_emit_received_events", "o.event_id > se.event_id",
       "the same fallback for the straggler: when neither a commit sequence nor an origin version orders the two (#2788, "
       + "#2800), the replay places the event by id among all of its origin's events"),
     ("claim_orphaned_perspective_events", "ORDER BY pe.event_id LIMIT COALESCE(",
@@ -92,7 +93,8 @@ public partial class StreamOrderNeverByIdGuardTests {
     var guarded = _guardedFunctions(_migrations(_migrationsDirectory()));
 
     foreach (var expected in new[] {
-        "_emit_event_store_chain", "_emit_event_store_chain_for_inbox", "store_outbox_messages", "_wh_sealed_stream_refusals",
+        // 1142 (#2958): the inbox store pass's body is _wh_emit_received_events; _emit_event_store_chain_for_inbox only calls it.
+        "_emit_event_store_chain", "_wh_emit_received_events", "store_outbox_messages", "_wh_sealed_stream_refusals",
         "_wh_mixed_stream_refusals", "_wh_archived_stream_refusals", "get_stream_events", "fetch_inbox_batch" }) {
       await Assert.That(guarded.Keys).Contains(expected)
         .Because($"precondition: {expected} is among the functions read");
