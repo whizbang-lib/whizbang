@@ -245,7 +245,9 @@ public static class CentralEndpoints {
     try {
       await _server(http).Directory.MapExternalIdentityAsync(request.Issuer, request.Subject, request.Service, http.RequestAborted).ConfigureAwait(false);
       http.Response.StatusCode = StatusCodes.Status204NoContent;
-    } catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) {
+    } catch (ArgumentException ex) {
+      await _errorAsync(http, StatusCodes.Status400BadRequest, "bad_request", ex.Message).ConfigureAwait(false);
+    } catch (InvalidOperationException ex) {
       await _errorAsync(http, StatusCodes.Status400BadRequest, "bad_request", ex.Message).ConfigureAwait(false);
     }
   }

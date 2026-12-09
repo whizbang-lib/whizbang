@@ -90,6 +90,10 @@ public class CentralTokenServiceTests {
     var (neither, both) = (await central.Tokens.ExchangeAsync(new TokenRequest(null, null), CancellationToken.None),
       await central.Tokens.ExchangeAsync(new TokenRequest(reused, "x"), CancellationToken.None));
     await Assert.That(neither.Refusal).Contains("exactly one");
+    var (_, emptyAssertion) = await central.Tokens.ExchangeAsync(new TokenRequest("", null), CancellationToken.None);
+    var (_, emptyExternal) = await central.Tokens.ExchangeAsync(new TokenRequest(null, ""), CancellationToken.None);
+    await Assert.That(emptyAssertion).Contains("exactly one");
+    await Assert.That(emptyExternal).Contains("exactly one");
     await Assert.That(both.Refusal).Contains("exactly one");
   }
 
@@ -132,6 +136,7 @@ public class CentralTokenServiceTests {
       (central.External(claims: new() { ["iss"] = "https://evil.example" }), "not a trusted issuer"),
       (central.External(claims: new() { ["iss"] = null }), "not a trusted issuer"),
       (central.External(keyId: "unknown"), "not signed by a key"),
+      (central.External(keyId: null), "not signed by a key"),
       (central.External(key: stranger), "not signed by a key"),
       (central.External(algorithm: "HS256"), "not signed by a key"),
       (central.External(claims: new() { ["aud"] = "api://other" }), "not addressed"),
@@ -179,11 +184,11 @@ public class CentralTokenServiceTests {
     var (firstToken, _) = await central.Tokens.ExchangeAsync(new TokenRequest(null, token), CancellationToken.None);
     var (tooSoonToken, _) = await central.Tokens.ExchangeAsync(new TokenRequest(null, token), CancellationToken.None);
     central.Clock.Advance(TimeSpan.FromMinutes(1));
-    var refetched = await central.Tokens.ExchangeAsync(new TokenRequest(null, token), CancellationToken.None);
+    var (refetchedToken, _) = await central.Tokens.ExchangeAsync(new TokenRequest(null, token), CancellationToken.None);
 
     await Assert.That(firstToken).IsNull();
     await Assert.That(tooSoonToken).IsNull();
-    await Assert.That(refetched.Token).IsNotNull();
+    await Assert.That(refetchedToken).IsNotNull();
     await Assert.That(keys.Fetched).IsEqualTo(2);
   }
 
@@ -191,6 +196,10 @@ public class CentralTokenServiceTests {
   public async Task AnIssuerWithNoKeysConfigured_FailsNamingTheSetting_AndAnEmptyKeySetHoldsNoKeyAsync() {
     using var central = new CentralFixture(static o => o.TrustedIssuers[0].Jwks = null);
     using var empty = new CentralFixture(static o => o.TrustedIssuers[0].Jwks = "null");
+    using var emptyAtAddress = new CentralFixture(static o => {
+      o.TrustedIssuers[0].Jwks = null;
+      o.TrustedIssuers[0].JwksUri = new Uri("https://login.example/keys");
+    }, new IssuerKeys("null"));
 
     var refused = await Assert.That(async () => await central.Tokens.ExchangeAsync(new TokenRequest(null, central.External()), CancellationToken.None))
       .Throws<InvalidOperationException>();
@@ -198,6 +207,8 @@ public class CentralTokenServiceTests {
 
     await Assert.That(refused!.Message).Contains("Whizbang:Central:TrustedIssuers");
     await Assert.That(noneRefusal).Contains("not signed by a key");
+    var (_, noneAtAddress) = await emptyAtAddress.Tokens.ExchangeAsync(new TokenRequest(null, emptyAtAddress.External()), CancellationToken.None);
+    await Assert.That(noneAtAddress).Contains("not signed by a key");
   }
 
   [Test]
@@ -213,6 +224,7 @@ public class CentralTokenServiceTests {
     var exp = central.Clock.GetUtcNow().AddMinutes(5).ToUnixTimeSeconds();
 
     await Assert.That(await central.Tokens.ValidateAsync(null, CancellationToken.None)).IsNull();
+    await Assert.That(await central.Tokens.ValidateAsync("e30.e30.c2ln", CancellationToken.None)).IsNull();
     await Assert.That(await central.Tokens.ValidateAsync(token!.AccessToken + "x", CancellationToken.None)).IsNull();
     await Assert.That(await central.Tokens.ValidateAsync(foreign!.AccessToken, CancellationToken.None)).IsNull();
     await Assert.That(await central.Tokens.ValidateAsync(central.Assertion(credential.CredentialId), CancellationToken.None)).IsNull();

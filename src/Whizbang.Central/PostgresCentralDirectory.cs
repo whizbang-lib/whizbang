@@ -35,11 +35,9 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
     if (_ready) {
       return;
     }
+    // One creation at a time; a caller that waited runs it again, which is idempotent, rather than reading a flag twice.
     await _readyGate.WaitAsync(cancellationToken).ConfigureAwait(false);
     try {
-      if (_ready) {
-        return;
-      }
       await _keys.EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
       await using var command = _dataSource.CreateCommand($"""
         CREATE TABLE IF NOT EXISTS {_schema}.wh_central_services (

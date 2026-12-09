@@ -80,6 +80,23 @@ public class CentralTokenSourceTests {
   }
 
   [Test]
+  public async Task CallersWaitingOnAnExchange_TakeItsToken_RatherThanExchangingAgainAsync() {
+    var (source, central, _, _) = _source();
+    using var owned = source;
+    central.OnToken("shared");
+    central.Gate = new TaskCompletionSource();
+
+    // The first caller's exchange waits on the gate; the second waits for that exchange rather than starting its own.
+    var first = source.GetAccessTokenAsync().AsTask();
+    var second = source.GetAccessTokenAsync().AsTask();
+    central.Gate.SetResult();
+
+    await Assert.That(await first).IsEqualTo("shared");
+    await Assert.That(await second).IsEqualTo("shared");
+    await Assert.That(central.Requests.Count).IsEqualTo(1);
+  }
+
+  [Test]
   public async Task ARefusedCredential_IsAccessDenied_AndAnAbsentCentralService_IsUnavailableAsync() {
     var (source, central, _, _) = _source();
     using var owned = source;

@@ -22,6 +22,16 @@ public class CentralGrantsTests {
   }
 
   [Test]
+  public async Task TheClientsExceptions_CarryTheirMessageAndCauseAsync() {
+    var cause = new InvalidOperationException("cause");
+
+    await Assert.That(new CentralServiceUnavailableException().Message).IsNotEmpty();
+    await Assert.That(new CentralServiceUnavailableException("down", cause).InnerException).IsSameReferenceAs(cause);
+    await Assert.That(new CentralAccessDeniedException().Message).IsNotEmpty();
+    await Assert.That(new CentralAccessDeniedException("refused", cause).InnerException).IsSameReferenceAs(cause);
+  }
+
+  [Test]
   public async Task AnUnknownGrant_IsRefused_AndNamesAreExactAsync() {
     var refused = await Assert.That(() => CentralGrants.Normalize(["keys:read", "KEYS:DESTROY"])).Throws<ArgumentException>();
 

@@ -86,7 +86,7 @@ internal sealed class CentralTokenService(
     if (!token.Claims("aud").Contains(options.Issuer)) {
       return (null, $"The assertion is not addressed to {options.Issuer}.");
     }
-    if (!_live(token) || token.Time("exp") > timeProvider.GetUtcNow() + MaxAssertionLifetime + options.ClockSkew) {
+    if (!_live(token) || token.Time("exp")!.Value > timeProvider.GetUtcNow() + MaxAssertionLifetime + options.ClockSkew) {
       return (null, $"The assertion has expired, or lives longer than {MaxAssertionLifetime.TotalMinutes} minutes.");
     }
     if (token.Claim("jti") is not { Length: > 0 } assertionId

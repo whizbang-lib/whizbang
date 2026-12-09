@@ -120,6 +120,7 @@ public class CentralCommandTests {
     var refused = new Recorder(static (_, _) => _json(HttpStatusCode.BadRequest, """{"error":"bad_request","message":"not a P-256 key"}"""));
     var proxy = new Recorder(static (_, _) => _json(HttpStatusCode.Forbidden, "<html>denied</html>"));
     var gone = new Recorder(static (_, _) => new HttpResponseMessage(HttpStatusCode.NotFound));
+    var nullMessage = new Recorder(static (_, _) => _json(HttpStatusCode.Conflict, """{"message":null}"""));
     var broken = new Recorder(static (_, _) => _json(HttpStatusCode.InternalServerError, """{"error":"x"}"""));
     var key = new Dictionary<string, string> { ["k"] = "pem" };
     var id = Guid.CreateVersion7().ToString();
@@ -132,6 +133,7 @@ public class CentralCommandTests {
       (["enroll", "--url", "https://c", "--service", "s", "--public-key", "k"], null, "no network"),
       (["enroll", "--url", "https://c", "--service", "s", "--public-key", "k"], refused, "not a P-256 key"),
       (["enroll", "--url", "https://c", "--service", "s", "--public-key", "k"], proxy, "<html>denied</html>"),
+      (["enroll", "--url", "https://c", "--service", "s", "--public-key", "k"], nullMessage, "{\"message\":null}"),
       (["revoke", "--url", "https://c"], null, "--credential"),
       (["revoke", "--url", "https://c", "--credential", "not-a-guid"], null, "--credential"),
       (["revoke", "--url", "https://c", "--credential", id], gone, "already revoked"),

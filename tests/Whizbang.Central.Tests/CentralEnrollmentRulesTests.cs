@@ -37,6 +37,9 @@ public class CentralEnrollmentRulesTests {
     await Assert.That(notEc!.Message).Contains("not a PEM ECDSA key");
     await Assert.That(garbled!.Message).Contains("not a PEM ECDSA key");
     await Assert.That(() => CentralEnrollmentRules.PublicKey("no pem here")).Throws<ArgumentException>();
+    var two = await Assert.That(() => CentralEnrollmentRules.PublicKey(key.ExportSubjectPublicKeyInfoPem() + "\n" + p384.ExportSubjectPublicKeyInfoPem()))
+      .Throws<ArgumentException>();
+    await Assert.That(two!.Message).Contains("not a PEM ECDSA key");
     await Assert.That(() => CentralEnrollmentRules.PublicKey(" ")).Throws<ArgumentException>();
   }
 

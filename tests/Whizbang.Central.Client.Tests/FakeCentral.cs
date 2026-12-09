@@ -17,6 +17,9 @@ internal sealed class FakeCentral : HttpMessageHandler {
 
   internal static readonly Uri Address = new("https://central.test");
 
+  /// <summary>When set, every request waits for it before it is answered.</summary>
+  internal TaskCompletionSource? Gate { get; set; }
+
   /// <summary>Answers the next request to <paramref name="path"/>; the last answer repeats.</summary>
   internal FakeCentral On(string path, Func<HttpRequestMessage, string?, HttpResponseMessage> answer) {
     if (!_answers.TryGetValue(path, out var queue)) {
@@ -41,6 +44,9 @@ internal sealed class FakeCentral : HttpMessageHandler {
     var path = request.RequestUri!.AbsolutePath;
     var body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
     Requests.Add((path, request.Headers.Authorization?.ToString(), body, request.Version));
+    if (Gate is { } gate) {
+      await gate.Task;
+    }
     if (!_answers.TryGetValue(path, out var queue) || queue.Count == 0) {
       return new HttpResponseMessage(HttpStatusCode.NotFound);
     }

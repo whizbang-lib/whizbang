@@ -28,12 +28,13 @@ public class CompactJwtTests {
   [Arguments("bm90IGpzb24.e30.c2ln")]
   [Arguments("W10.e30.c2ln")]
   [Arguments("e30.W10.c2ln")]
+  [Arguments("e30.bm90IGpzb24.c2ln")]
   public async Task WhatIsNotACompactTokenOfJsonObjects_DoesNotParseAsync(string? token) =>
     await Assert.That(CompactJwt.Parse(token)).IsNull();
 
   [Test]
   public async Task Claims_ReadStringsArraysTimesAndNothingElseAsync() {
-    var token = $"{_part("""{"alg":"none"}""")}.{_part("""{"one":"a","many":["b",1,"c"],"num":5,"iat":1700000000,"bad":"x","obj":{}}""")}.c2ln";
+    var token = $"{_part("""{"alg":"none"}""")}.{_part("""{"one":"a","many":["b",1,"c"],"num":5,"iat":1700000000,"bad":"x","frac":1.5,"obj":{}}""")}.c2ln";
 
     using var jwt = CompactJwt.Parse(token)!;
 
@@ -48,6 +49,7 @@ public class CompactJwtTests {
     await Assert.That(jwt.Claims("absent")).IsEmpty();
     await Assert.That(jwt.Time("iat")).IsEqualTo(DateTimeOffset.FromUnixTimeSeconds(1700000000));
     await Assert.That(jwt.Time("bad")).IsNull();
+    await Assert.That(jwt.Time("frac")).IsNull();
     await Assert.That(jwt.Time("absent")).IsNull();
   }
 
@@ -85,6 +87,8 @@ public class CompactJwtTests {
 
     await Assert.That(CompactJwt.Verify(jwt, jwk)).IsTrue();
     await Assert.That(CompactJwt.Verify(mislabeled, jwk)).IsFalse();
+    using var ec = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    await Assert.That(CompactJwt.VerifyEs256(jwt, ec)).IsFalse();
     await Assert.That(CompactJwt.Verify(jwt, jwk with { E = null })).IsFalse();
   }
 }

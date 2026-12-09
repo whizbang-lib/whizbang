@@ -66,7 +66,7 @@ internal sealed class CentralFixture : IDisposable {
   }
 
   /// <summary>A token the trusted external issuer signed (RS256), with any claim overridden or removed (null).</summary>
-  internal string External(string subject = "workload-1", Dictionary<string, object?>? claims = null, string keyId = "ext-1",
+  internal string External(string subject = "workload-1", Dictionary<string, object?>? claims = null, string? keyId = "ext-1",
       string algorithm = "RS256", RSA? key = null) {
     var now = Clock.GetUtcNow();
     var values = new Dictionary<string, object?> {
@@ -78,7 +78,9 @@ internal sealed class CentralFixture : IDisposable {
     foreach (var (name, value) in claims ?? []) {
       values[name] = value;
     }
-    var header = Base64Url.EncodeToString(Encoding.UTF8.GetBytes($$"""{"alg":"{{algorithm}}","kid":"{{keyId}}"}"""));
+    var header = Base64Url.EncodeToString(Encoding.UTF8.GetBytes(keyId is null
+      ? $$"""{"alg":"{{algorithm}}"}"""
+      : $$"""{"alg":"{{algorithm}}","kid":"{{keyId}}"}"""));
     var payload = Base64Url.EncodeToString(_json(values));
 #pragma warning disable S5542 // RS256 is PKCS #1 v1.5 by definition (RFC 7518): the external issuer signs this way.
     var signature = (key ?? ExternalKey).SignData(Encoding.ASCII.GetBytes($"{header}.{payload}"), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);

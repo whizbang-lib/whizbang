@@ -118,17 +118,24 @@ public class CentralEndpointsTests {
     var left = await store.DescribeAsync(SubjectKeySelector.ForSubject(_subject));
     using var open = await _postAsync(central, CentralRoutes.DESTROY, """{"selector":{}}""", await _tokenAsync(eraser));
     var audit = await central.Http.GetFromJsonAsync<JsonElement>($"{CentralRoutes.ENROLLMENT}/destroys?limit=5");
+    // A destroy that never completed is listed with no removed set.
+    await central.Registry.BeginDestroyAsync(new CentralCaller("eraser", [], "credential:pending"), SubjectKeySelector.ForSubject(_subject), CancellationToken.None);
+    var unlimited = await central.Http.GetFromJsonAsync<JsonElement>($"{CentralRoutes.ENROLLMENT}/destroys");
+    var zero = await central.Http.GetFromJsonAsync<JsonElement>($"{CentralRoutes.ENROLLMENT}/destroys?limit=0");
 
     await Assert.That(preview).IsEquivalentTo([marketing]);
     await Assert.That(auditedAfterPreview).IsEqualTo(0);
     await Assert.That(removed).IsEquivalentTo([marketing]);
     await Assert.That(left).IsEquivalentTo([personal]);
     await Assert.That(open.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
-    var record = central.Registry.Destroys.Single();
+    var record = central.Registry.Destroys[0];
     await Assert.That(record.Caller).IsEqualTo("eraser");
     await Assert.That(record.Identity).IsEqualTo($"credential:{eraserCredential.CredentialId}");
     await Assert.That(record.Removed).IsEquivalentTo([marketing]);
     await Assert.That(record.Selector).Contains(_subject.ToString());
+    await Assert.That(unlimited.GetArrayLength()).IsEqualTo(2);
+    await Assert.That(zero.GetArrayLength()).IsEqualTo(2);
+    await Assert.That(unlimited[0].TryGetProperty("removed", out _)).IsFalse();
     var listed = audit.EnumerateArray().Single();
     await Assert.That(listed.GetProperty("caller").GetString()).IsEqualTo("eraser");
     await Assert.That(listed.GetProperty("removed")[0].GetProperty("purpose").GetString()).IsEqualTo("Marketing");
@@ -212,6 +219,20 @@ public class CentralEndpointsTests {
   }
 
   [Test]
+  public async Task ADestroy_RunsInAModeThatAcceptsWritesAsync() {
+    await using var central = await CentralHost.StartAsync(static services => services.AddWhizbangOperatingState());
+    var (eraser, _) = await central.EnrollServiceAsync("eraser", [.. CentralGrants.All]);
+    var store = eraser.GetRequiredService<ISubjectKeyStore>();
+    var personal = new SubjectKeyRef(_subject, "PersonalData");
+    await store.GetOrCreateManyAsync([personal]);
+
+    var removed = await store.DestroyManyAsync(SubjectKeySelector.ForSubject(_subject));
+
+    await Assert.That(removed).IsEquivalentTo([personal]);
+    await Assert.That(central.Registry.Destroys.Count).IsEqualTo(1);
+  }
+
+  [Test]
   public async Task Enrollment_EnrollsRevokesAndMapsIdentities_AndARevokedCredentialGetsNoNewTokenAsync() {
     await using var central = await CentralHost.StartAsync();
     using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -230,6 +251,7 @@ public class CentralEndpointsTests {
     using var unmapped = await central.Http.DeleteAsync($"{CentralRoutes.ENROLLMENT}/external-identities?issuer=https://login.example&subject=w-1");
     using var unmappedAgain = await central.Http.DeleteAsync($"{CentralRoutes.ENROLLMENT}/external-identities?issuer=https://login.example&subject=w-1");
     using var unnamed = await central.Http.DeleteAsync($"{CentralRoutes.ENROLLMENT}/external-identities?issuer=x");
+    using var noIssuer = await central.Http.DeleteAsync($"{CentralRoutes.ENROLLMENT}/external-identities?subject=x");
 
     await Assert.That(enrolled.StatusCode).IsEqualTo(HttpStatusCode.Created);
     await Assert.That(credential.GetProperty("service").GetString()).IsEqualTo("billing");
@@ -242,6 +264,7 @@ public class CentralEndpointsTests {
     await Assert.That(unmapped.StatusCode).IsEqualTo(HttpStatusCode.NoContent);
     await Assert.That(unmappedAgain.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
     await Assert.That(unnamed.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+    await Assert.That(noIssuer.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
 
     // A revoked credential: its cached token lives out its lifetime, but no new token is issued.
     var (orders, ordersCredential) = await central.EnrollServiceAsync("orders");

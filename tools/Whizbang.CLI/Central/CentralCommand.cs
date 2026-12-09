@@ -117,8 +117,8 @@ internal static class CentralCommand {
     }
     using var credential = JsonDocument.Parse(text);
     var root = credential.RootElement;
-    await output.WriteLineAsync($"Enrolled {root.GetProperty("service").GetString()} with grants "
-      + $"{string.Join(", ", root.GetProperty("grants").EnumerateArray().Select(static g => g.GetString()))}.".AsMemory(), cancellationToken);
+    var grantsEnrolled = string.Join(", ", root.GetProperty("grants").EnumerateArray().Select(static g => g.GetString()));
+    await output.WriteLineAsync($"Enrolled {root.GetProperty("service").GetString()} with grants {grantsEnrolled}.".AsMemory(), cancellationToken);
     await output.WriteLineAsync($"Credential id: {root.GetProperty("credentialId").GetGuid()}".AsMemory(), cancellationToken);
     await output.WriteLineAsync("Configure the service with Whizbang:Central:Client:Service, :CredentialId and :PrivateKey.".AsMemory(), cancellationToken);
     return EXIT_OK;
