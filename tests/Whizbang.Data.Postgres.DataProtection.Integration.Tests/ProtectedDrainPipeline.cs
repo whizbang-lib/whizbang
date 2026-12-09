@@ -152,6 +152,8 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
       services, typeof(ProtectedDrainDbContext), typeof(DirectoryEntryModel), await TableAsync<DirectoryEntryModel>(), new PostgresUpsertStrategy());
     EFCoreInfrastructureRegistration.RegisterPerspectiveModel(
       services, typeof(ProtectedDrainDbContext), typeof(MembershipCardModel), await TableAsync<MembershipCardModel>(), new PostgresUpsertStrategy());
+    EFCoreInfrastructureRegistration.RegisterPerspectiveModel(
+      services, typeof(ProtectedDrainDbContext), typeof(BadgeModel), await TableAsync<BadgeModel>(), new PostgresUpsertStrategy());
     services.TryAddSingleton<IPerspectiveRebuilder, PerspectiveRebuilder>();
     // A rebuild flushes the write-behind models of the perspective worker the container registers; this harness builds its
     // workers by hand (ProtectedDrainWorkers), so the container's own, never started, is not registered.
@@ -197,7 +199,8 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
         (typeof(EnrollmentOpened), PerspectiveName), (typeof(EnrollmentRestated), PerspectiveName),
         (typeof(MemberRegistered), TypeNameFormatter.GetPerspectiveName(typeof(ContactCardPerspective))),
         (typeof(MemberRegistered), TypeNameFormatter.GetPerspectiveName(typeof(DirectoryEntryPerspective))),
-        (typeof(CardIssued), TypeNameFormatter.GetPerspectiveName(typeof(MembershipCardPerspective))) }) {
+        (typeof(CardIssued), TypeNameFormatter.GetPerspectiveName(typeof(MembershipCardPerspective))),
+        (typeof(BadgeIssued), TypeNameFormatter.GetPerspectiveName(typeof(BadgePerspective))) }) {
       await using var assoc = conn.CreateCommand();
       assoc.CommandText = $"""
         INSERT INTO wh_message_associations

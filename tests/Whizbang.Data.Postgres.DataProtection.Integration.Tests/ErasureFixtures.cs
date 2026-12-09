@@ -142,3 +142,54 @@ public sealed class MembershipCardPerspective : IPerspectiveFor<MembershipCardMo
     Tier = @event.Tier,
   };
 }
+
+/// <summary>
+/// A badge whose holder, the data subject, is a physical field stored only in its own column (#2980): the read model's
+/// subject is not in its document, so the row's recorded subjects are read from the column.
+/// </summary>
+[PerspectiveStorage(FieldStorageMode.Split)]
+public sealed record BadgeModel {
+  /// <summary>The badge: the stream the row is keyed by.</summary>
+  [StreamId]
+  public Guid BadgeId { get; init; }
+
+  /// <summary>The holder, the subject, in a column of its own.</summary>
+  [PhysicalField]
+  [DataSubjectId]
+  public Guid OwnerId { get; init; }
+
+  /// <summary>The holder's name, stored as plaintext.</summary>
+  [Protected(DataClass.PersonalData, Storage = ProtectedStorage.Plaintext)]
+  public string? OwnerName { get; init; }
+
+  /// <summary>Not protected.</summary>
+  public string Level { get; init; } = "";
+}
+
+/// <summary>A badge was issued. The badge is the event's subject; the holder is named, not protected.</summary>
+public sealed record BadgeIssued : IEvent {
+  /// <summary>The badge, and the event's subject.</summary>
+  [StreamId, DataSubjectId]
+  public required Guid BadgeId { get; init; }
+
+  /// <summary>The holder.</summary>
+  public Guid OwnerId { get; init; }
+
+  /// <summary>The holder's name, sealed under the badge's key.</summary>
+  [Protected(DataClass.PersonalData)]
+  public string? OwnerName { get; init; }
+
+  /// <summary>Not protected.</summary>
+  public string Level { get; init; } = "";
+}
+
+/// <summary>Projects an issued badge.</summary>
+public sealed class BadgePerspective : IPerspectiveFor<BadgeModel, BadgeIssued> {
+  /// <inheritdoc />
+  public BadgeModel Apply(BadgeModel currentData, BadgeIssued @event) => new() {
+    BadgeId = @event.BadgeId,
+    OwnerId = @event.OwnerId,
+    OwnerName = @event.OwnerName,
+    Level = @event.Level,
+  };
+}

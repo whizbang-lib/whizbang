@@ -112,6 +112,62 @@ public class ErasureCascadeTests {
 
   [Test]
   [Timeout(300_000)]
+  public async Task ARowWhoseSubjectIsAPhysicalField_RecordsItFromTheColumn_AndItsPlaintextIsGoneAsync(CancellationToken cancellationToken) {
+    await using var pair = await ErasureServices.CreatePairAsync(cancellationToken);
+    var badge = (Guid)TrackedGuid.New();
+    var owner = (Guid)TrackedGuid.New();
+    await pair.First.Services.GetRequiredService<ISubjectKeyStore>()
+      .GetOrCreateManyAsync([new SubjectKeyRef(owner, Whizbang.Core.Attributes.DataClass.PersonalData)], cancellationToken);
+    await pair.First.CommitAndDrainAsync(badge, new BadgeIssued { BadgeId = badge, OwnerId = owner, OwnerName = EMAIL, Level = "bronze" },
+      applications: 1, cancellationToken);
+    var table = await pair.First.Databases.TableAsync<BadgeModel>();
+    var before = await pair.First.TextOfAsync<BadgeModel>(cancellationToken);
+    var recorded = await pair.First.ScalarAsync<Guid[]>($"SELECT subject_ids FROM \"{table}\" WHERE id = '{badge}'", cancellationToken);
+
+    await pair.First.Eraser.EraseSubjectAsync(owner, cancellationToken: cancellationToken);
+    await pair.First.Follower.PollAsync(cancellationToken);
+
+    await Assert.That(before).Contains(EMAIL).And.DoesNotContain($"\"OwnerId\": \"{owner}\"")
+      .Because("the owner is stored only in its column, not in the document");
+    await Assert.That(recorded).IsEquivalentTo([owner]).Because("the row records the subject its physical column holds");
+    await Assert.That(await pair.First.TextOfAsync<BadgeModel>(cancellationToken)).DoesNotContain(EMAIL).And.Contains("bronze");
+    await Assert.That(await pair.First.Databases.TextOfAsync("wh_perspective_snapshots", cancellationToken)).DoesNotContain(EMAIL);
+  }
+
+  [Test]
+  [Timeout(300_000)]
+  public async Task ABlueGreenShadowTable_RecordsSubjectsFromCreation_AndKeepsTheTriggerThroughTheSwapAsync(CancellationToken cancellationToken) {
+    await using var pair = await ErasureServices.CreatePairAsync(cancellationToken);
+    var card = (Guid)TrackedGuid.New();
+    var holder = (Guid)TrackedGuid.New();
+    await pair.First.CommitAndDrainAsync(card, new CardIssued { CardId = card, HolderId = holder, HolderEmail = EMAIL, Tier = "gold" },
+      applications: 1, cancellationToken);
+    var live = await pair.First.Databases.TableAsync<MembershipCardModel>();
+    var swapper = new Whizbang.Data.Postgres.Perspectives.PostgresPerspectiveTableSwapper(async ct => {
+      var connection = new NpgsqlConnection(pair.First.Databases.ConnectionString);
+      await connection.OpenAsync(ct);
+      return connection;
+    }, schema: null);
+
+    var shadow = await swapper.CreateShadowAsync(live, cancellationToken);
+    // The rebuild's replay writes the shadow: a row it writes records its subjects as the live table's rows do.
+    await pair.First.ExecuteAsync($"INSERT INTO \"{shadow}\" SELECT * FROM \"{live}\"", cancellationToken);
+    await pair.First.ExecuteAsync($"UPDATE \"{shadow}\" SET data = data, subject_ids = NULL", cancellationToken);
+    var inShadow = await pair.First.ScalarAsync<Guid[]>($"SELECT subject_ids FROM \"{shadow}\" WHERE id = '{card}'", cancellationToken);
+    await swapper.SwapAsync(new Whizbang.Core.Perspectives.PerspectiveTableSwap(live, shadow, KeepPrevious: false, TimeSpan.FromSeconds(30)),
+      _ => Task.CompletedTask, cancellationToken);
+    await pair.First.ExecuteAsync($"UPDATE \"{live}\" SET data = data, subject_ids = NULL", cancellationToken);
+    var afterSwap = await pair.First.ScalarAsync<Guid[]>($"SELECT subject_ids FROM \"{live}\" WHERE id = '{card}'", cancellationToken);
+    var indexes = await pair.First.ScalarAsync<long>(
+      $"SELECT count(*) FROM pg_indexes WHERE tablename = '{live}' AND indexdef LIKE '%gin (subject_ids)%'", cancellationToken);
+
+    await Assert.That(inShadow).IsEquivalentTo([holder]).Because("the shadow carries the trigger from its creation");
+    await Assert.That(afterSwap).IsEquivalentTo([holder]).Because("the swapped-in table keeps the trigger");
+    await Assert.That(indexes).IsEqualTo(1L).Because("the shadow takes the live table's index, never a second one");
+  }
+
+  [Test]
+  [Timeout(300_000)]
   public async Task RowsWrittenBeforeTheColumn_AreFilledInBatches_WhenTheStepRunsAsync(CancellationToken cancellationToken) {
     await using var pair = await ErasureServices.CreatePairAsync(cancellationToken);
     var holders = new List<Guid>();
