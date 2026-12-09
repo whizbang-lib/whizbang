@@ -6,6 +6,7 @@ using Whizbang.Core.Configuration;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
+using Whizbang.Core.Tests.Helpers;
 using Whizbang.Core.Validation;
 using Whizbang.Core.ValueObjects;
 
@@ -14,8 +15,9 @@ namespace Whizbang.Core.Tests.Validation;
 /// <summary>
 /// The stream id report runs on every event store append and every outbox write, so a time-ordered stream id must cost
 /// nothing (#2548). The runtime caches a type's name behind a weak handle: a collection drops it and the next read
-/// allocates again. Each measurement therefore collects inside its own window, so a path that reads the name before it
-/// knows the id is reported fails on every run, not only when another test's collection happens to land there.
+/// allocates again. Each measurement therefore collects between its warm call and its count, so a path that reads the
+/// name before it knows the id is reported fails on every run, not only when another test's collection happens to land
+/// there. The count is the <see cref="ThreadAllocationMeter"/>'s, which holds only the calls' own allocations (#2955).
 /// </summary>
 [Category("Validation")]
 [Category("GuidOrdering")]
@@ -34,14 +36,9 @@ public class GuidOrderingStreamIdByTypeTests {
       Hops = [],
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
     };
-    validator.ValidateAppend(stream, envelope, ENTRY_POINT);
 
-    var before = GC.GetAllocatedBytesForCurrentThread();
-    GC.Collect();
-    for (var i = 0; i < ITERATIONS; i++) {
-      validator.ValidateAppend(stream, envelope, ENTRY_POINT);
-    }
-    var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    var allocated = ThreadAllocationMeter.AllocatedAfterCollectionBy(
+      () => validator.ValidateAppend(stream, envelope, ENTRY_POINT), ITERATIONS);
 
     await Assert.That(allocated).IsEqualTo(0L)
       .Because("the payload type's name is read only when the stream id is reported");
@@ -51,14 +48,9 @@ public class GuidOrderingStreamIdByTypeTests {
   public async Task ReportStreamId_ByTypeWithAV7Id_AllocatesNothingAsync() {
     var validator = new GuidOrderingValidator(new WhizbangOptions(), new CollectingLogger());
     var stream = TrackedGuid.New().Value;
-    validator.ReportStreamId(stream, streamIdType: null, typeof(StreamIdAllocationProbeNoted), ENTRY_POINT);
 
-    var before = GC.GetAllocatedBytesForCurrentThread();
-    GC.Collect();
-    for (var i = 0; i < ITERATIONS; i++) {
-      validator.ReportStreamId(stream, streamIdType: null, typeof(StreamIdAllocationProbeNoted), ENTRY_POINT);
-    }
-    var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    var allocated = ThreadAllocationMeter.AllocatedAfterCollectionBy(
+      () => validator.ReportStreamId(stream, streamIdType: null, typeof(StreamIdAllocationProbeNoted), ENTRY_POINT), ITERATIONS);
 
     await Assert.That(allocated).IsEqualTo(0L);
   }

@@ -13,6 +13,11 @@
     <TestingPlatformCaptureOutput>false</TestingPlatformCaptureOutput>
     <!-- Suppress CA1707: Test method names use underscores for readability (Given_When_Then pattern) -->
     <NoWarn>$(NoWarn);CA1707</NoWarn>
+    <!-- Every method is compiled once, fully optimized, on its first call, and never replaced. The allocation tests count
+         the bytes one thread allocates with ThreadAllocationMeter, which counts only with this off, so the counted calls
+         run the code their warm call compiled and nothing the runtime does when it promotes a method is counted
+         against them (#2886, #2955). -->
+    <TieredCompilation>false</TieredCompilation>
   </PropertyGroup>
   <!-- Source generator output is automatically included in compilation -->
   <!-- EmitCompilerGeneratedFiles just writes them to disk for viewing -->
