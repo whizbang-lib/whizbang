@@ -77,27 +77,46 @@ public class ArchivedPartialWindowLedgerRowSqlTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task Recheck_ARowOverTwoWindows_IsProvenWhenEachWindowsPlacedEventsFoldToItsDigestAsync() {
+  public async Task Recheck_ARowOverTwoWindowsHoldingPartOfTheStream_IsProvenWhenEachWindowsPlacedEventsFoldToItsDigestAsync() {
     var (coordinator, conn, origin, type) = await _arrangeAsync();
     var (stream, events) = await _archivedStreamAsync(conn, origin, type);
-    await _rowAsync(conn, origin, type, stream, events[..3], exhausted: true);
-    // A second comparison stamped [500000, 1000000), whose origin digest is the other two events'.
-    var (lo, hi) = await _digestAsync(conn, events[3..]);
+    await _rowAsync(conn, origin, type, stream, events[..2], exhausted: true);
+    // The row's two windows, [0, 100000) with the events at 71,110 and 71,178 and [400000, 500000) with the one at 429,109:
+    // together three of the stream's five, so the stored digest of the whole stream is neither of them nor their XOR.
+    var (aLo, aHi) = await _digestAsync(conn, events[..2]);
+    var (bLo, bHi) = await _digestAsync(conn, events[2..3]);
     await _execAsync(conn, """
       UPDATE wh_integrity_ledger
-      SET window_until = 1000000, window_lo = NULL, window_hi = NULL, deficit_events = 5,
-          window_parts_from = window_parts_from || 500000::bigint, window_parts_until = window_parts_until || 1000000::bigint,
-          window_parts_deficit = window_parts_deficit || 2::bigint,
-          window_parts_origin_lo = window_parts_origin_lo || $2, window_parts_origin_hi = window_parts_origin_hi || $3,
-          window_parts_local_lo = window_parts_local_lo || 0::bigint, window_parts_local_hi = window_parts_local_hi || 0::bigint,
-          window_parts_unhealable_at = window_parts_unhealable_at || NULL::timestamptz
+      SET window_from = 0, window_until = 500000, window_lo = NULL, window_hi = NULL, deficit_events = 3,
+          window_parts_from = '{0,400000}', window_parts_until = '{100000,500000}', window_parts_deficit = '{2,1}',
+          window_parts_origin_lo = ARRAY[$2, $4]::bigint[], window_parts_origin_hi = ARRAY[$3, $5]::bigint[],
+          window_parts_local_lo = '{0,0}', window_parts_local_hi = '{0,0}', window_parts_unhealable_at = '{NULL,NULL}'
       WHERE stream_id = $1
-      """, stream, lo, hi);
+      """, stream, aLo, aHi, bLo, bHi);
 
     await _claimAsync(coordinator, origin);
 
     await Assert.That(await _streamsLeftAsync(conn, origin)).IsEmpty()
-      .Because("each window's placed events fold to that window's origin digest");
+      .Because("each window's placed events fold to that window's origin digest, though the windows hold part of the stream");
+  }
+
+  [Test]
+  public async Task Recheck_AWindowWhoseOriginDigestIsZero_ProvesNothing_EvenWhereThisServiceHoldsNothingEitherAsync() {
+    var (coordinator, conn, origin, type) = await _arrangeAsync();
+    var (stream, events) = await _archivedStreamAsync(conn, origin, type);
+    await _rowAsync(conn, origin, type, stream, events[..3], exhausted: true);
+    // A window recorded with an origin digest of zero: the origin counted nothing there, and nor does this service.
+    await _execAsync(conn, """
+      UPDATE wh_integrity_ledger
+      SET window_from = 700000, window_until = 800000, window_lo = 0, window_hi = 0,
+          window_parts_from = '{700000}', window_parts_until = '{800000}', window_parts_origin_lo = '{0}', window_parts_origin_hi = '{0}'
+      WHERE stream_id = $1
+      """, stream);
+
+    await _claimAsync(coordinator, origin);
+
+    await Assert.That(await _streamsLeftAsync(conn, origin)).IsEquivalentTo([stream])
+      .Because("a zero digest records no event: an empty fold equal to it says nothing about what the row reported (974's rule)");
   }
 
   [Test]
@@ -109,6 +128,8 @@ public class ArchivedPartialWindowLedgerRowSqlTests : EFCoreTestBase {
 
     await _claimAsync(coordinator, origin);
 
+    await Assert.That(await _streamsLeftAsync(conn, origin)).IsEmpty()
+      .Because("the row is healed, not merely re-armed: a re-armed row is given up on again after its attempts");
     await Assert.That(await _floorAsync(conn, origin)).IsNull();
   }
 
