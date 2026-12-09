@@ -264,7 +264,12 @@ public enum RebuildTrigger {
   /// The maintenance cycle rewrote the perspective's table by a blue-green rebuild, because no online rewrite extension
   /// was usable (#2301).
   /// </summary>
-  TableRewrite = 4
+  TableRewrite = 4,
+  /// <summary>
+  /// The erasure cascade (#2980): a subject's keys were destroyed, and the streams that name the subject are rebuilt so a
+  /// projection that holds a protected member in plaintext reads it as redacted.
+  /// </summary>
+  Erasure = 5
 }
 
 /// <summary>
