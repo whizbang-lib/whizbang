@@ -213,8 +213,9 @@ public partial class LegacyCompositeChildPositionSqlTests {
     var reads = nodes.Where(n => n.Relation is "wh_event_store" or "wh_event_archive").ToList();
     await Assert.That(reads.Count(n => n.Relation == "wh_event_store")).IsGreaterThan(0).Because("precondition: the store is read");
     await Assert.That(reads.Count(n => n.Relation == "wh_event_archive")).IsGreaterThan(0).Because("precondition: the archive is read");
-    await Assert.That(reads.Any(n => n.Type is "Seq Scan" or "Bitmap Heap Scan")).IsFalse()
-      .Because("each prefix is a range of the primary key; a scan reads the whole table per answer");
+    var scans = reads.Where(n => n.Type != "Index Scan" && n.Type != "Index Only Scan").Select(n => $"{n.Type} on {n.Relation}").ToList();
+    await Assert.That(scans).IsEmpty()
+      .Because("each prefix is an ordered range of the primary key that stops at the bound; a scan, or a bitmap read sorted after, reads it all");
     foreach (var relation in new[] { "wh_event_store", "wh_event_archive" }) {
       var visited = reads.Where(n => n.Relation == relation).Sum(n => n.RowsReturned + n.RowsRemoved);
       await Assert.That(visited).IsLessThanOrEqualTo(2 * OriginPositionStore.MAX_COPIES_PER_PREFIX)

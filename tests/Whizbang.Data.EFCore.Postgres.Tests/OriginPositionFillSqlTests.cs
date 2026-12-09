@@ -911,11 +911,10 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
     var other = TrackedGuid.New().Value;
     var composite = TrackedGuid.New().Value;
     var crowded = TrackedGuid.New().Value;
-#pragma warning disable RS0030 // a stored name with its version, as an older writer stored it
-    var versioned = typeof(string).AssemblyQualifiedName!;
-#pragma warning restore RS0030
-    var asked = await _seedAtAsync(conn, CompositeChildIdentity.ForChild(composite, 0, "a"), origin, null, versioned);
-    var sibling = await _seedAtAsync(conn, CompositeChildIdentity.ForChild(composite, 2, "b"), origin, 77, TYPE);
+    // A stored name with its version, as an older writer stored it.
+    var versioned = TYPE + ", Version=1.65.0.0, Culture=neutral, PublicKeyToken=null";
+    var asked = await _seedAtAsync(conn, CompositeChildIdentity.ForChild(composite, 0, "a"), origin, null, TYPE);
+    var sibling = await _seedAtAsync(conn, CompositeChildIdentity.ForChild(composite, 2, "b"), origin, 77, versioned);
     _ = await _seedAtAsync(conn, CompositeChildIdentity.ForChild(composite, 3, "c"), other, 78, TYPE);
     var plain = await _seedAsync(conn, origin, null, minutesAgo: 20);
     var crowdedFirst = Guid.Empty;
@@ -926,7 +925,7 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
     await _execWithAsync(conn, "UPDATE wh_event_store SET origin_commit_sequence = NULL WHERE event_id = @id", ("id", crowdedFirst));
     await _execWithAsync(conn, """
       INSERT INTO wh_origin_position_unknown (event_id, origin_service_id, recorded_at, answers)
-      VALUES (@a, @o, NOW() - INTERVAL '2 days', 3), (@c, @o, NOW() - INTERVAL '2 days', 1)
+      VALUES (@a, @o, '2000-01-01T00:00:00Z', 3), (@c, @o, '2000-01-01T00:00:00Z', 1)
       """, ("a", asked), ("c", crowdedFirst), ("o", origin));
     var transport = new IntegrityWireTransport();
     var tracker = new IntegrityGapTracker();
@@ -937,9 +936,10 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
     _ = await new OriginPositionFillStep(logger).FillAsync(bare, CancellationToken.None);
 
     var request = _request(transport.Published.Single());
-    await Assert.That(request.EventIds).Contains(plain).Because("precondition: an event never answered unknown is asked as well");
+    await Assert.That(request.EventIds).IsEquivalentTo([asked, plain, crowdedFirst])
+      .Because("precondition: the unpositioned events are asked, answered unknown long before the fill's clock or never");
     await Assert.That(request.HeldUnderAskedPrefixes).IsEquivalentTo(
-      [new HeldEvent(asked, "System.String, System.Private.CoreLib"), new HeldEvent(sibling, TYPE)])
+      [new HeldEvent(asked, TYPE), new HeldEvent(sibling, TYPE)])
       .Because("the asked unknown event's prefix, all of it held from that origin, version-free; nothing for the rest");
     await Assert.That(logger.Entries.Any(e => e.Level == LogLevel.Warning && e.Message.Contains("1 composite prefix", StringComparison.Ordinal)
         && e.Message.Contains(origin.ToString(), StringComparison.Ordinal)))

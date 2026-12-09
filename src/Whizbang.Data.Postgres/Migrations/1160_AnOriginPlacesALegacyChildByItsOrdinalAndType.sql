@@ -30,6 +30,9 @@
 --                                 archive table, with its stored type; one bounded primary-key range per prefix, a range at
 --                                 its bound marked truncated.
 --
+--              Both functions run with sequential and bitmap scans off, so each range is read in primary-key order and
+--              stops at its bound: the planner cannot estimate how many events share one prefix.
+--
 --              Number 1160: reserved for this change (1160 to 1169).
 --
 -- Reversal: reversible (the functions go; answers already given stay filled, which is correct)
@@ -96,7 +99,11 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_legacy_child_copies(
     WHERE r.own
   ) c
   ORDER BY x.prefix_of, c.event_id, c.state = 'archived';
-$$ LANGUAGE sql STABLE;
+$$ LANGUAGE sql STABLE
+-- An ordered primary-key range that stops at the bound is the only read that keeps the bound: a bitmap read must fetch the
+-- whole range before sorting it, and the planner cannot tell how many events share a prefix.
+SET enable_seqscan = off
+SET enable_bitmapscan = off;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_legacy_child_copies(UUID[], INTEGER) IS
   '1160 (#2962): per composite prefix (first 80 bits) of the given ids derived before wh_legacy_child_id_boundary, the events '
@@ -141,7 +148,9 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_legacy_held_children(
      LIMIT GREATEST(p_max_per_prefix, 1))
   ) h ON true
   GROUP BY x.prefix_of;
-$$ LANGUAGE sql STABLE;
+$$ LANGUAGE sql STABLE
+SET enable_seqscan = off
+SET enable_bitmapscan = off;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_legacy_held_children(UUID, UUID[], INTEGER) IS
   '1160 (#2962): the asker''s side. Per composite prefix (first 80 bits) of the given ids that p_origin answered unknown, every '
