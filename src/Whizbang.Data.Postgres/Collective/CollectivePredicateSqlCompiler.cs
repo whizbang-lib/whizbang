@@ -230,9 +230,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
       // Guid member and the row id all read as uuids (#2823), so a Guid member, which converts implicitly from an id,
       // meets a strong id or the row id as a uuid, and Postgres never sees `uuid = text` (42883). A side that reads an
       // absent key as its declared default answers for that key too (#2953).
-      var leftElse = _bindAbsentAs(correlatedLeft, prefix, parameters);
-      var rightElse = _bindAbsentAs(correlatedRight, prefix, parameters);
-      sql.Append(_correlate(correlatedLeft.Sql, leftElse, op, correlatedRight.Sql, rightElse, ctx.Negated));
+      sql.Append(_correlateEquality(correlatedLeft, op, correlatedRight, ctx.Negated, prefix, parameters));
       return;
     }
     if (left is { } leftColumn) {
@@ -268,7 +266,48 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
 
     var paramName = _uniqueName(parameters, $"{prefix}_{column.PropName.ToLowerInvariant()}");
     parameters[paramName] = _bind(value, column);
-    sql.Append(columnSql).Append(' ').Append(op).Append(' ').Append(_placeholder(column, paramName));
+    var comparison = columnSql + " " + op + " " + _placeholder(column, paramName);
+    if (_canReadNull(column)) {
+      // C# compares a null by value and SQL as unknown (#3000). null != v is true, so the null rows are added beside
+      // the inequality; under a NOT, x = v is made false for a null before it is negated. A plain x = v outside a NOT
+      // is exact as it stands and is the form an index answers, so it is left alone.
+      if (op == "<>") {
+        comparison = _orAbsent(comparison, column.Sql);
+      } else if (ctx.Negated) {
+        comparison = "COALESCE(" + comparison + ", FALSE)";
+      }
+    }
+    sql.Append(comparison);
+  }
+
+  // Whether a column can read as SQL NULL where the replay holds null: a member with no declared default (a document
+  // key that is absent or JSON null, a physical column), but never the row id, and never a member that reads an absent
+  // key as its declared default.
+  private static bool _canReadNull(in ResolvedColumn column) => column.AbsentAs is null && column.Kind != ColumnKind.Uuid;
+
+  /// <summary>
+  /// An equality or inequality between two columns, null-safe where C# and SQL part ways about a null (#3000): C# holds
+  /// <c>null == null</c> true and <c>null != v</c> true, SQL holds both unknown. Two columns that cannot read as NULL
+  /// compare as they always have (<see cref="_correlate"/>), as does a positive equality outside a NOT with only one
+  /// side that can: a null there is false in both languages. Both sides able to read as NULL add
+  /// <c>(a IS NULL AND b IS NULL)</c> to a positive equality, which keeps <c>a = b</c> for an index; an inequality, and
+  /// an equality under a NOT, become <c>IS DISTINCT FROM</c> and <c>IS NOT DISTINCT FROM</c>, which are two-valued.
+  /// </summary>
+  private static string _correlateEquality(
+      in ResolvedColumn left, string op, in ResolvedColumn right, bool negated, string prefix,
+      Dictionary<string, object?> parameters) {
+    var leftElse = _bindAbsentAs(left, prefix, parameters);
+    var rightElse = _bindAbsentAs(right, prefix, parameters);
+    var leftNull = _canReadNull(left);
+    var rightNull = _canReadNull(right);
+    if ((!leftNull && !rightNull) || (op == "=" && !negated && !(leftNull && rightNull))) {
+      return _correlate(left.Sql, leftElse, op, right.Sql, rightElse, negated);
+    }
+    if (op == "=" && !negated) {
+      return "(" + left.Sql + " = " + right.Sql + " OR (" + left.Sql + " IS NULL AND " + right.Sql + " IS NULL))";
+    }
+    var distinct = op == "=" ? " IS NOT DISTINCT FROM " : " IS DISTINCT FROM ";
+    return _coalesce(left.Sql, leftElse) + distinct + _coalesce(right.Sql, rightElse);
   }
 
   /// <summary>
@@ -786,7 +825,11 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     }
 
     const char alias = 's';
+    // EXISTS is two-valued whatever its predicate yields: a row whose predicate is NULL is a row it does not count,
+    // exactly as Any counts a false one. So a NOT around the EXISTS does not reach inside it, and the inner predicate
+    // keeps the forms its indexes answer (#3000).
     var innerCtx = ctx with {
+      Negated = false,
       OuterQualifier = ctx.OuterTableName + ".",
       InnerParam = lambda.Parameters[0],
       InnerAlias = alias.ToString(),

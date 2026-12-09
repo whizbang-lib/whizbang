@@ -89,14 +89,14 @@ public class CollectivePredicateDefaultSemanticsTests {
   }
 
   [Test]
-  public async Task Compile_InequalityOnAMemberWithNoDeclaredDefault_LeavesTheComparisonBareAsync() {
+  public async Task Compile_InequalityOnAMemberWithNoDeclaredDefault_KeepsItsNullRowsAsync() {
     var result = _compile(r => r.Data.Note != "x");
 
     await Assert.That(result.SqlFragment)
-      .IsEqualTo("data->>'Note' <> @where_note")
-      .Because("A member with no declared default has nothing an absent key could read as, and a nullable member's "
-        + "null is a value the author can already test for. Coalescing here would change a predicate that is "
-        + "correct today, so the fix stays scoped to members that declare one.");
+      .IsEqualTo("(data->>'Note' <> @where_note OR data->>'Note' IS NULL)")
+      .Because("A member with no declared default reads an absent key as null on both paths, and C#'s null != \"x\" "
+        + "is true, so the replay keeps the row; a bare <> is NULL for it and dropped it (#3000). Nothing is "
+        + "coalesced: there is no default to read the null as.");
   }
 
   // ── Testing for null: an absent key and an explicit JSON null are the same thing ──────────

@@ -268,8 +268,10 @@ public class CollectivePredicateStoreTypeTests {
   public async Task CharCorrelation_ComparesTheTwoCastsAsync() {
     var result = _compile(r => r.Data.Letter == r.Data.MaybeLetter);
 
-    await Assert.That(result.SqlFragment)
-      .IsEqualTo("((data ->> 'Letter')::character(1)) = ((data ->> 'MaybeLetter')::character(1))");
+    await Assert.That(result.SqlFragment).IsEqualTo(
+      "(((data ->> 'Letter')::character(1)) = ((data ->> 'MaybeLetter')::character(1)) OR "
+      + "(((data ->> 'Letter')::character(1)) IS NULL AND ((data ->> 'MaybeLetter')::character(1)) IS NULL))")
+      .Because("neither side declares a default here, so both can read as null, and C# holds null == null true (#3000)");
   }
 
   [Test]

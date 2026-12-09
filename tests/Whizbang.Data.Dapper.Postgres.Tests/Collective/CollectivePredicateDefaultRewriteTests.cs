@@ -332,14 +332,19 @@ public class CollectivePredicateDefaultRewriteTests {
 #pragma warning restore RCS1068, S1940
 
     await Assert.That(result.SqlFragment)
-      .IsEqualTo($"NOT (COALESCE({ORDINAL}, @where_ordinal_else) = ((data ->> 'Big')::bigint))");
+      .IsEqualTo($"NOT (COALESCE({ORDINAL}, @where_ordinal_else) IS NOT DISTINCT FROM ((data ->> 'Big')::bigint))")
+      .Because("Big declares no default here, so it can read as null, and the equality must be two-valued before the "
+        + "NOT: C#'s !(5 == null) is true (#3000)");
   }
 
   [Test]
   public async Task Correlation_WithNoDefault_ComparesTheReadsAsync() {
     var result = _compile(r => r.Data.Big == r.Data.MaybeBig);
 
-    await Assert.That(result.SqlFragment).IsEqualTo("((data ->> 'Big')::bigint) = ((data ->> 'MaybeBig')::bigint)");
+    await Assert.That(result.SqlFragment).IsEqualTo(
+      "(((data ->> 'Big')::bigint) = ((data ->> 'MaybeBig')::bigint) OR "
+      + "(((data ->> 'Big')::bigint) IS NULL AND ((data ->> 'MaybeBig')::bigint) IS NULL))")
+      .Because("both sides can read as null, and C# holds null == null true (#3000); a = b stays for an index");
   }
 
   [Test]

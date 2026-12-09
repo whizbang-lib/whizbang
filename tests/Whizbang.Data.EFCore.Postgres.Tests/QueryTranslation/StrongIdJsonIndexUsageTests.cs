@@ -399,7 +399,9 @@ public class StrongIdJsonIndexUsageTests {
   public async Task CollectiveCorrelation_OfTwoTextMembers_ComparesThemAsTextAsync() {
     var where = CollectivePredicateSqlCompiler<MirrorDocument>.Compile(r => r.Data.Status == r.Data.Label);
 
-    await Assert.That(where.SqlFragment).IsEqualTo("data->>'Status' = data->>'Label'");
+    // Both can read as null, and C# holds null == null true, so the null pair is added beside the equality (#3000).
+    await Assert.That(where.SqlFragment)
+      .IsEqualTo("(data->>'Status' = data->>'Label' OR (data->>'Status' IS NULL AND data->>'Label' IS NULL))");
   }
 
   /// <summary>
