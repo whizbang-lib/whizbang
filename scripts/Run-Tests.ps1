@@ -21,8 +21,16 @@
     same broker and database server)
 
 .PARAMETER ProjectFilter
-    Filter to specific test projects using native .NET 10 --test-modules globbing (e.g., "Core", "EFCore.Postgres")
-    Pattern: **/bin/**/Debug/<framework>/*{Filter}*.dll
+    Run only the test projects whose NAME matches this regular expression (e.g., "Core", "EFCore\.Postgres",
+    "^Whizbang\.Core\.Tests$"). The name is the project's file name without .csproj or .dll, such as
+    Whizbang.Data.EFCore.Postgres.Tests; never its path, so a pattern such as "Postgres\.Tests[/\\]" matches nothing.
+    The same rule applies at every step (the build, -CountTests, -Coverage and test discovery), and a pattern that
+    selects no project fails before anything builds, naming the pattern (#2974).
+
+.PARAMETER ExcludeProjectFilter
+    Leave out the test projects whose NAME matches this regular expression, by the same rule as -ProjectFilter. It
+    applies on its own ("everything except X") as well as with -ProjectFilter or -Tag. A pattern that excludes no
+    project fails before anything builds, as do an include and an exclude that together leave none (#2974).
 
 .PARAMETER TestFilter
     Filter to specific tests by name pattern using --treenode-filter (e.g., "ProcessWorkBatchAsync")
@@ -107,7 +115,8 @@
     Accepted for existing callers and ignored: a run removes no test container (#2952). Several runs can share
     one Docker, and no run owns a Whizbang test container: the shared postgres and rabbitmq and the Service Bus
     emulator pairs are reused from run to run, and Testcontainers' reapers remove themselves when their test
-    process ends. -Cleanup:$false is accepted silently; -Cleanup:$true warns and points to -FullCleanup.
+    process ends. -Cleanup:$false is accepted silently; -Cleanup:$true warns and points to -FullCleanup. The value
+    may be text, as a shell or remote runner passes it ('$false', 'false', '0'; '$true', 'true', '1') (#2974).
 
 .PARAMETER FullCleanup
     After the run, remove every Whizbang test container (the shared ones included) and every Testcontainers
@@ -136,6 +145,10 @@
 .EXAMPLE
     ./Run-Tests.ps1 -ProjectFilter "Core"
     Runs only test projects with "Core" in the name
+
+.EXAMPLE
+    ./Run-Tests.ps1 -Mode Integration -ExcludeProjectFilter '^Whizbang\.Data\.EFCore\.Postgres\.Tests$'
+    Runs every integration test project except Whizbang.Data.EFCore.Postgres.Tests
 
 .EXAMPLE
     ./Run-Tests.ps1 -ProjectFilter "EFCore.Postgres" -TestFilter "ProcessWorkBatchAsync"
@@ -264,7 +277,8 @@
     - Simplified parameter interface
 
     Native Filtering (.NET 10):
-    - ProjectFilter uses `--test-modules` with globbing patterns (**/bin/**/Debug/<framework>/*{Filter}*.dll)
+    - ProjectFilter and ExcludeProjectFilter select by project name (a regular expression) and pass the selected DLLs
+      to `--test-modules`
     - TestFilter uses `--treenode-filter` with wildcard patterns (/*/*/*/*{Filter}*)
     - Leverages Microsoft.Testing.Platform filtering for maximum performance
     - Maintains full parallelism across filtered tests
@@ -349,7 +363,7 @@ param(
     })]
     [string]$Tag = "",  # Filter by WhizbangTestTags (e.g., "AzureServiceBus", "Docker", "Messaging")
 
-    [bool]$Cleanup = $true,  # Ignored (#2952): accepted so existing callers keep working. See -FullCleanup
+    [object]$Cleanup = $true,  # Ignored (#2952): accepted so existing callers keep working. See -FullCleanup. Text too (#2974)
     [switch]$FullCleanup,  # After the run, remove every Whizbang test container and reaper, and prune (#2952)
     [switch]$CleanupOnly,  # Only run the full cleanup, don't run tests
     [switch]$CountTests,  # Count tests per project and summarize, then exit (no build, no run)
@@ -535,6 +549,20 @@ if ($CleanupOnly) {
 # Navigate to repo root
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $repoRoot
+
+# -ProjectFilter and -ExcludeProjectFilter (#2974): one rule at every step, a regular expression matched against the
+# project name. A filter that selects no project is refused here, before anything builds, naming the pattern: it used
+# to build the solution for an hour and then run nothing, or run the project it meant to leave out.
+Import-Module (Join-Path $PSScriptRoot 'lib' 'TestProjectSelection.psm1') -Force
+$projectFilterError = Get-ProjectFilterError -ProjectPath @(Get-DeclaredTestProjectPath -RepoRoot $repoRoot) `
+    -ProjectFilter $ProjectFilter -ExcludeProjectFilter $ExcludeProjectFilter
+if ($projectFilterError) {
+    # Written, not Write-Error: this script stops on errors, and its trap re-throws a Write-Error as a bare
+    # "ScriptHalted" with the message lost.
+    if ($env:GITHUB_ACTIONS -eq 'true') { Write-Host "::error::$projectFilterError" } else { Write-Host $projectFilterError -ForegroundColor Red }
+    Pop-Location
+    exit 1
+}
 
 # The frameworks this build targets (#2135): net11.0 day to day, net10.0 and net11.0 on a release branch.
 # Directory.Build.props decides (the same branch detection the build uses), so the runner never names a
@@ -865,9 +893,7 @@ if ($CountTests) {
         Where-Object { $_.Name -notmatch "AppHost" } | ForEach-Object { $_.FullName }
     $countScope += Get-ChildItem -Path "$repoRoot/samples" -Recurse -Filter "*.Tests.csproj" -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -notmatch "AppHost" } | ForEach-Object { $_.FullName }
-    if ($ProjectFilter) {
-        $countScope = @($countScope | Where-Object { $_ -match $ProjectFilter })
-    }
+    $countScope = @($countScope | Where-Object { Test-TestProjectSelected -Path $_ -ProjectFilter $ProjectFilter -ExcludeProjectFilter $ExcludeProjectFilter })
 
     Write-TestInventory -Rows (Get-TestInventory -RepoRoot $repoRoot -ProjectPaths $countScope)
     Write-Host ""
@@ -1154,10 +1180,8 @@ try {
             Where-Object { $_.Name -notmatch "AppHost" } |
             ForEach-Object { $_.FullName }
 
-        # Apply project filter if specified
-        if ($ProjectFilter) {
-            $testProjectPaths = @($testProjectPaths | Where-Object { $_ -match $ProjectFilter })
-        }
+        # Apply the project filters, by project name (#2974)
+        $testProjectPaths = @($testProjectPaths | Where-Object { Test-TestProjectSelected -Path $_ -ProjectFilter $ProjectFilter -ExcludeProjectFilter $ExcludeProjectFilter })
 
         # Select by the declared <WhizbangTestType>, exactly as discovery does below. This used to match
         # project NAMES ("Integration.Tests", "Postgres.Tests"), which ran every Component, Soak and
@@ -1166,11 +1190,6 @@ try {
             $content = Get-Content $_ -Raw -ErrorAction SilentlyContinue
             $content -match '<WhizbangTestType>\s*(\w+)\s*</WhizbangTestType>' -and $Matches[1] -in $selectedTestTypes
         })
-
-        # Apply exclude filter if specified
-        if ($ExcludeProjectFilter) {
-            $testProjectPaths = @($testProjectPaths | Where-Object { $_ -notmatch $ExcludeProjectFilter })
-        }
 
         # Apply Tag filter if specified (coverage mode)
         if ($Tag) {
@@ -1852,11 +1871,9 @@ try {
             # word and its tests would silently stop running. That is an error, naming the projects.
             if ($NoBuild) {
                 $selected = @($unbuilt | Where-Object {
-                    $name = [System.IO.Path]::GetFileNameWithoutExtension($_.Name)
                     (Get-ProjectTestType $_.FullName) -in $selectedTestTypes -and
                     (-not $Tag -or (@(Get-ProjectTags $_.FullName) -contains $Tag)) -and
-                    (-not $ProjectFilter -or $name -match $ProjectFilter) -and
-                    (-not $ExcludeProjectFilter -or $name -notmatch $ExcludeProjectFilter) -and
+                    (Test-TestProjectSelected -Path $_.FullName -ProjectFilter $ProjectFilter -ExcludeProjectFilter $ExcludeProjectFilter) -and
                     (Test-ProjectTargetsFramework $_.FullName)
                 })
                 if ($selected.Count -gt 0) {
@@ -1957,14 +1974,9 @@ try {
             Where-Object { $_.FullName.Substring($repoRoot.Length) -notmatch "[/\\]\.worktrees[/\\]" } |
             Where-Object { $_.FullName -match "bin[/\\]$Configuration[/\\]$($script:FrameworkPattern)[/\\]" } |
             Where-Object { $_.Name -notmatch $excludePattern } |
-            Where-Object { -not $ExcludeProjectFilter -or $_.Name -notmatch $ExcludeProjectFilter } |
+            Where-Object { Test-TestProjectSelected -Path $_.FullName -ProjectFilter $ProjectFilter -ExcludeProjectFilter $ExcludeProjectFilter } |
             Where-Object { Test-IsPrimaryTestDll $_ } |
             Where-Object { Test-HasTag $_ $Tag })
-
-        # Apply project filter if also specified
-        if ($ProjectFilter) {
-            $tagFilteredDlls = @($tagFilteredDlls | Where-Object { $_.Name -match $ProjectFilter })
-        }
 
         # Apply test type filtering based on mode
         $tagFilteredDlls = @($tagFilteredDlls | Where-Object { Test-IsSelectedTestType $_ })
@@ -1988,10 +2000,13 @@ try {
         # "*Tests.dll", not "*.Tests.dll": a project named ...IntegrationTests (no dot) was invisible to
         # every pattern here and never ran (#1196). Every match is still checked against its project's
         # declared test type, so the wider pattern admits no assembly that is not a test project.
-        $filteredDlls = @(Get-ChildItem -Path $repoRoot -Recurse -Filter "*$ProjectFilter*Tests.dll" -ErrorAction SilentlyContinue |
+        # The filters select by project name, as a regular expression (#2974): this used to glob the file name with
+        # the pattern, so a regular expression ("^A\.Tests$") matched no file.
+        $filteredDlls = @(Get-ChildItem -Path $repoRoot -Recurse -Filter "*Tests.dll" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName.Substring($repoRoot.Length) -notmatch "[/\\]\.worktrees[/\\]" } |
             Where-Object { $_.FullName -match "bin[/\\]$Configuration[/\\]$($script:FrameworkPattern)[/\\]" } |
             Where-Object { $_.Name -notmatch "AppHost" } |
-            Where-Object { -not $ExcludeProjectFilter -or $_.Name -notmatch $ExcludeProjectFilter } |
+            Where-Object { Test-TestProjectSelected -Path $_.FullName -ProjectFilter $ProjectFilter -ExcludeProjectFilter $ExcludeProjectFilter } |
             Where-Object { Test-IsPrimaryTestDll $_ } |
             ForEach-Object { [System.IO.Path]::GetRelativePath($repoRoot, $_.FullName) })
 
@@ -2012,6 +2027,7 @@ try {
         $selectedDlls = @(Get-ChildItem -Path $repoRoot -Recurse -Filter "*Tests.dll" -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName.Substring($repoRoot.Length) -notmatch "[/\\]\.worktrees[/\\]" } |
             Where-Object { $_.FullName -match "bin[/\\]$Configuration[/\\]$($script:FrameworkPattern)[/\\]" } |
+            Where-Object { Test-TestProjectSelected -Path $_.FullName -ExcludeProjectFilter $ExcludeProjectFilter } |
             Where-Object { Test-IsPrimaryTestDll $_ } |
             Where-Object { Test-IsSelectedTestType $_ } |
             ForEach-Object { [System.IO.Path]::GetRelativePath($repoRoot, $_.FullName) })
@@ -2626,9 +2642,7 @@ try {
                         Where-Object { $_.Name -notmatch "AppHost" } | ForEach-Object { $_.FullName }
                     $inventoryScope += Get-ChildItem -Path "$repoRoot/samples" -Recurse -Filter "*.Tests.csproj" -ErrorAction SilentlyContinue |
                         Where-Object { $_.Name -notmatch "AppHost" } | ForEach-Object { $_.FullName }
-                    if ($ProjectFilter) {
-                        $inventoryScope = @($inventoryScope | Where-Object { $_ -match $ProjectFilter })
-                    }
+                    $inventoryScope = @($inventoryScope | Where-Object { Test-TestProjectSelected -Path $_ -ProjectFilter $ProjectFilter -ExcludeProjectFilter $ExcludeProjectFilter })
 
                     $declaredRows = Get-TestInventory -RepoRoot $repoRoot -ProjectPaths $inventoryScope
                     if ($declaredRows) {

@@ -55,12 +55,14 @@ function Invoke-FullTestContainerCleanup {
 <#
 .SYNOPSIS
     The warning for a caller that passes -Cleanup:$true expecting it to remove the test containers, which it no
-    longer does (#2952); $null when -Cleanup was not passed or was passed as $false.
+    longer does (#2952); $null when -Cleanup was not passed or was passed as $false. Value may be text (#2974): a
+    shell or a remote runner hands `-Cleanup $false` over as the string '$false', so true, $true and 1 (in any case)
+    count as true and anything else as false.
 #>
 function Get-CleanupParameterWarning {
   [CmdletBinding()]
-  param([bool]$Bound, [bool]$Value)
-  if ($Bound -and $Value) {
+  param([bool]$Bound, [object]$Value)
+  if ($Bound -and "$Value".TrimStart('$') -in 'true', '1') {
     return '-Cleanup no longer removes test containers: a run removes none, since other runs on this machine may be using them (#2952). Pass -FullCleanup to remove every Whizbang test container after the run.'
   }
   return $null
