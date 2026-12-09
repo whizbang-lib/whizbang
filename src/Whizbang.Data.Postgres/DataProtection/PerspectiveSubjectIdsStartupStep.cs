@@ -20,7 +20,7 @@ namespace Whizbang.Data.Postgres.DataProtection;
 /// as declared is only read from the catalog, so a normal start takes no lock. Otherwise the changes run in one transaction
 /// that the column's change opens with the table's exclusive lock, so instances starting together take turns, and as the
 /// schema role when one is configured, since it owns the tables. Every statement is idempotent. The
-/// trigger is <c>wh_perspective_row_subject_ids</c> (migration 1091), given the model's subject id member names.
+/// trigger is <c>wh_perspective_row_subject_ids</c> (migration 1176), given the model's subject id member names.
 /// </remarks>
 /// <docs>fundamentals/security/subject-data-protection#the-erasure-cascade</docs>
 /// <tests>tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests/ErasureCascadeTests.cs</tests>

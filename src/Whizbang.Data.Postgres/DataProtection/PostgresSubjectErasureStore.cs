@@ -10,7 +10,7 @@ namespace Whizbang.Data.Postgres.DataProtection;
 /// <summary>
 /// The erasure cascade's work in a service's own Postgres database (#2980), shared by both drivers: the stream locator over
 /// the event store's subject index, the ledger (the cursor into the key store's erasure feed, the claim and the audit
-/// tombstones, migration 1091), and the row-level steps on perspective tables and snapshots.
+/// tombstones, migration 1176), and the row-level steps on perspective tables and snapshots.
 /// </summary>
 /// <remarks>
 /// The claim is a row lock on the cursor (<c>FOR UPDATE SKIP LOCKED</c>) held by an open transaction: exactly one

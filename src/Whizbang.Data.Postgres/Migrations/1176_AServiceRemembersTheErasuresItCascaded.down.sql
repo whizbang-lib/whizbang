@@ -1,116 +1,22 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 1091_AServiceRemembersTheErasuresItCascaded.sql
--- Date: 2026-12-09
--- Description: A service keeps its own cursor into the subject key store's erasure feed and an audit tombstone of each
---              erasure it cascaded (#2980).
---
---              Erasing a data subject destroys their keys in the shared key store, which appends the erasure to an
---              ordered feed. Every service follows the feed and clears what it holds itself: cached keys, projections
---              that hold a protected member in plaintext, hashed lookups, snapshots, ephemeral rows. A service that was
---              down resumes from its cursor when it starts, so nothing is lost when a notification is missed.
---
---              1. wh_subject_erasure_cursor (new): one row, the last feed sequence this service cascaded. The instance
---                 that cascades holds the row (FOR UPDATE SKIP LOCKED) in an open transaction, so exactly one instance
---                 cascades each erasure and the claim ends with its connection; the tombstone and the cursor's move
---                 commit in that transaction.
---              2. wh_subject_erasure_tombstones (new): one row per erasure cascaded, with no personal data: how many
---                 subjects the selector named (never which), the classes and purposes it named (labels), the counts of
---                 keys, subjects, streams, rebuilds, purged and redacted rows, cleared hashes and redacted snapshots, and the
---                 times. Kept: it is the service's record that the erasure reached it.
---
---              3. _wh_row_subject_ids (new): the subject ids a stored perspective document names under the given member
---                 names, as UUID[]; NULL when it names none.
---              4. wh_perspective_row_subject_ids (new): the trigger function that keeps a perspective row's subject_ids
---                 from its document on every insert and every update of its data, whatever writes the row; its arguments
---                 are the model's subject id member names. The PerspectiveSubjectIds startup step adds the column, its
---                 GIN index and the trigger to each protected read model's table, so the read model is its own erasure
---                 locator: the cascade finds a subject's rows by it, whatever stream a row is keyed by.
---              5. wh_restore_archived_stream: 929's definition copied whole, with the delta: a restored event's
---                 subject_ids are taken back out of its metadata (ds, as 932 reads it on write), so the cascade
---                 reaches a restored stream.
---
---              Rolling deploys: new tables and functions; an earlier release neither reads nor writes them, and its
---              restore leaves subject_ids NULL as it always did.
---
---              Cost: the cursor is one row; a tombstone is written once per erasure.
---
--- Reversal: reversible (the down file drops both tables)
--- Dependencies: 929 (wh_restore_archived_stream, copied with the delta above), 932 (_wh_subject_ids, subject_ids)
+-- Down migration for 1176_AServiceRemembersTheErasuresItCascaded.sql (#2980): drops the erasure cursor, the tombstones and
+-- the row subject functions, and restores 929's wh_restore_archived_stream. Tables that carry the trigger keep their
+-- subject_ids column; the trigger is dropped with its function (CASCADE).
+-- A release without them follows no erasure feed; the key destroy still erases the data everywhere, and a release that
+-- follows the feed again cascades every erasure from the start, each step being idempotent.
 -- Objects: wh_subject_erasure_cursor, wh_subject_erasure_tombstones, _wh_row_subject_ids, wh_perspective_row_subject_ids,
 --          wh_restore_archived_stream
--- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
---            Migrations/constants.txt at apply time (README rule 12).
 
-CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_subject_erasure_cursor (
-  id         BOOLEAN     NOT NULL PRIMARY KEY DEFAULT TRUE,
-  sequence   BIGINT      NOT NULL DEFAULT 0,
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  CONSTRAINT ck_subject_erasure_cursor_single CHECK (id),
-  CONSTRAINT ck_subject_erasure_cursor_sequence CHECK (sequence >= 0)
-);
+DROP TABLE IF EXISTS __SCHEMA__.wh_subject_erasure_tombstones;
+DROP TABLE IF EXISTS __SCHEMA__.wh_subject_erasure_cursor;
+DROP FUNCTION IF EXISTS __SCHEMA__.wh_perspective_row_subject_ids() CASCADE;
+DROP FUNCTION IF EXISTS __SCHEMA__._wh_row_subject_ids(JSONB, TEXT[]);
 
-INSERT INTO __SCHEMA__.wh_subject_erasure_cursor (id, sequence) VALUES (TRUE, 0) ON CONFLICT (id) DO NOTHING;
-
-COMMENT ON TABLE __SCHEMA__.wh_subject_erasure_cursor IS
-'1091 (#2980): the last sequence of the subject key store''s erasure feed this service has cascaded; one row. The cascading instance holds it FOR UPDATE SKIP LOCKED in an open transaction, which commits the tombstone and the move together.';
-
-CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_subject_erasure_tombstones (
-  sequence               BIGINT      NOT NULL PRIMARY KEY,
-  selector_subject_count INTEGER,
-  selector_classes       TEXT[],
-  selector_purposes      TEXT[],
-  keys_removed           INTEGER     NOT NULL,
-  subjects_removed       INTEGER     NOT NULL,
-  streams_located        INTEGER     NOT NULL,
-  streams_rebuilt        INTEGER     NOT NULL,
-  rows_purged            INTEGER     NOT NULL,
-  rows_redacted          INTEGER     NOT NULL,
-  hashes_cleared         INTEGER     NOT NULL,
-  snapshots_redacted     INTEGER     NOT NULL,
-  erased_at              TIMESTAMPTZ NOT NULL,
-  cascaded_at            TIMESTAMPTZ NOT NULL
-);
-
-COMMENT ON TABLE __SCHEMA__.wh_subject_erasure_tombstones IS
-'1091 (#2980): one audit row per erasure this service cascaded, keyed by its feed sequence. No personal data: the selector''s shape (a subject count, never the subjects; class and purpose labels), the counts of what the cascade did, and the times.';
-
--- ── _wh_row_subject_ids: new ──
--- <docs>fundamentals/security/subject-data-protection#the-erasure-cascade</docs>
--- <tests>tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests/ErasureCascadeTests.cs:ARowKeyedByAnotherStream_IsFoundByTheSubjectsItsModelNames_AndItsPlaintextIsGoneAsync</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__._wh_row_subject_ids(p_data JSONB, p_names TEXT[])
-RETURNS UUID[] AS $$
-  SELECT NULLIF(ARRAY(
-    SELECT DISTINCT (p_data ->> n)::uuid
-    FROM unnest(p_names) AS n
-    -- CASE, not AND: the cast runs only on a value shaped like a UUID.
-    WHERE CASE WHEN (p_data ->> n) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-      THEN (p_data ->> n)::uuid <> __EMPTY_UUID__::uuid ELSE FALSE END), ARRAY[]::UUID[]);
-$$ LANGUAGE sql IMMUTABLE PARALLEL SAFE;
-
-COMMENT ON FUNCTION __SCHEMA__._wh_row_subject_ids(JSONB, TEXT[]) IS
-  '1091 (#2980): the subject ids a stored perspective document names under the given member names, as UUID[]; NULL when it names none.';
-
--- ── wh_perspective_row_subject_ids: new ──
--- <docs>fundamentals/security/subject-data-protection#the-erasure-cascade</docs>
--- <tests>tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests/ErasureCascadeTests.cs:ARowKeyedByAnotherStream_IsFoundByTheSubjectsItsModelNames_AndItsPlaintextIsGoneAsync</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__.wh_perspective_row_subject_ids()
-RETURNS trigger AS $$
-BEGIN
-  NEW.subject_ids := __SCHEMA__._wh_row_subject_ids(NEW.data, TG_ARGV);
-  RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
-
-COMMENT ON FUNCTION __SCHEMA__.wh_perspective_row_subject_ids() IS
-  '1091 (#2980): keeps a protected read model row''s subject_ids from its document on every insert and update of its data; the arguments are the model''s subject id member names. The read model''s own erasure locator.';
-
--- ── wh_restore_archived_stream: last word 929, copied whole; 1091: subject_ids from the metadata ──
+-- ── wh_restore_archived_stream: 929's definition, copied verbatim ──
 
 -- <docs>resilience/stream-integrity#one-digest-fold</docs>
--- <docs>fundamentals/security/subject-data-protection#the-erasure-cascade</docs>
--- <tests>tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests/ErasureCascadeTests.cs:ARestoredArchivedStream_NamesItsSubjectsAgain_SoTheCascadeReachesItAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.cs:ArchiveWhole_KeepsTheBucketCarried_AndARestoreTakesItBack_NothingBumpedAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.cs:Restore_OfAStreamArchivedBeforeCutsCarried_FoldsItBackAsBeforeAsync</tests>
 -- <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
@@ -175,14 +81,11 @@ BEGIN
   WITH restored AS (
     INSERT INTO __SCHEMA__.wh_event_store
       (event_id, stream_id, aggregate_id, aggregate_type, event_type, scope, version, created_at,
-       flags, commit_sequence, origin_service_id, origin_commit_sequence, insert_order, origin_stream_version, derivation_fingerprint,
-       subject_ids)
+       flags, commit_sequence, origin_service_id, origin_commit_sequence, insert_order, origin_stream_version, derivation_fingerprint)
     SELECT a.event_id, a.stream_id, a.aggregate_id, a.aggregate_type, a.event_type, a.scope, a.version,
            COALESCE(a.created_at, a.archived_at), COALESCE(a.flags, 0), a.commit_sequence, a.origin_service_id,
            a.origin_commit_sequence, COALESCE(a.insert_order, nextval('__SCHEMA__.wh_event_insert_order_seq')),
-           a.origin_stream_version, a.derivation_fingerprint,
-           -- 1091 (#2980): the subjects the event's metadata names (ds), as the write path stores them (932).
-           __SCHEMA__._wh_subject_ids(a.metadata)
+           a.origin_stream_version, a.derivation_fingerprint
     FROM __SCHEMA__.wh_event_archive a
     WHERE a.stream_id = p_stream_id
     ORDER BY a.version

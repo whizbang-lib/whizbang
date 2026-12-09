@@ -67,7 +67,7 @@ projections, broker copies, WAL, replicas and backups.
 - **Projection documents:** `PerspectiveDocumentSerialization` (Persistence profile); split-mode hydration
   `SplitModeChangeTrackerHydrator`.
 - **Placeholder:** `Disposition.CryptoShred`, refused everywhere (`StreamPrefixTruncator.cs:288`).
-- Next migration: 1092 (after S3). Diagnostics: next free ids from `diagnostic-ids.txt`.
+- Next migration: 1177 (after S3). Diagnostics: next free ids from `diagnostic-ids.txt`.
 
 ## Alignment with the event body locator plan (`plans/event-body-locator.md`)
 
@@ -210,7 +210,7 @@ across two services sharing a key store.
   nothing. The contract (`SubjectErasure(Sequence, Selector, Removed, ErasedAt)`, `GetErasureSequenceAsync`,
   `ReadErasuresAsync(afterSequence, max)`) is what the central service (#2852) serves over its API.
 - **Exactly one instance per service cascades each erasure through a row lock, not a named lock.** The cascading instance
-  holds the service's cursor row (`wh_subject_erasure_cursor`, migration 1091) `FOR UPDATE SKIP LOCKED` in an open
+  holds the service's cursor row (`wh_subject_erasure_cursor`, migration 1176) `FOR UPDATE SKIP LOCKED` in an open
   transaction, and the tombstone and the cursor's move commit in it. The claim ends with its connection, so it cannot
   outlive a crashed instance and needs no lease renewal or lock definition; a named lock (#1390) would add both for no
   gain here. Every instance drops cached keys itself, before any cascade: the cascading instance evicts first and rings
@@ -218,7 +218,7 @@ across two services sharing a key store.
 - **What the cascade clears.** Rows are found two ways: by the streams whose events name the subject
   (`wh_event_store.subject_ids`, GIN) and by the read model's own locator: each protected model's table carries a
   `subject_ids` column, GIN-indexed, filled by a trigger from the model's `[DataSubjectId]` members on every write
-  (`PerspectiveSubjectIds` startup step, migration 1091), so a row keyed by any stream is found. Snapshots of those rows
+  (`PerspectiveSubjectIds` startup step, migration 1176), so a row keyed by any stream is found. Snapshots of those rows
   are redacted first (the erased members removed), never deleted: a snapshot may be the only copy of a truncated stream's
   early history, and what is not the subject's stays (owner directive, 2026-12-09). A Sourced projection whose model
   stores a member under an erased key as plaintext is rebuilt (`RebuildTrigger.Erasure`); a row no rebuild reaches (keyed
@@ -237,7 +237,7 @@ across two services sharing a key store.
   stream cannot destroy them for itself; a stream's data is shredded by erasing its subjects, after which what is left of
   the range is unreadable and can go (the body-locator plan's "Shredded" case at range granularity, without a locator
   change).
-- Next migration after S3: 1092.
+- Next migration after S3: 1177.
 
 ### S3 status
 Shipped on `feat/2980-erasure-cascade`.
