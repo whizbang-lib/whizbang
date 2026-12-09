@@ -21,6 +21,19 @@ public sealed class CentralServiceHealthCheck(IHttpClientFactory httpClients) : 
 
   /// <inheritdoc />
   public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default) {
-    throw new NotImplementedException();
+    ArgumentNullException.ThrowIfNull(context);
+    var client = _httpClients.CreateClient(CentralRoutes.HTTP_CLIENT);
+    using var request = new HttpRequestMessage(HttpMethod.Get, CentralRoutes.JWKS) {
+      Version = System.Net.HttpVersion.Version20,
+      VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+    };
+    try {
+      var reply = await CentralHttp.SendAsync(client, request, CentralJsonContext.Default.JwksResponse, cancellationToken).ConfigureAwait(false);
+      return reply.Value is not null
+        ? HealthCheckResult.Healthy($"The central service at {client.BaseAddress} answered.")
+        : new HealthCheckResult(context.Registration.FailureStatus, $"{client.BaseAddress} is not a central service: {reply.Refusal}.");
+    } catch (CentralServiceUnavailableException ex) {
+      return new HealthCheckResult(context.Registration.FailureStatus, ex.Message, ex);
+    }
   }
 }

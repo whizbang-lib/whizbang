@@ -50,6 +50,23 @@ public sealed class CentralClientOptions {
   /// <param name="configuration">The configuration, or <see langword="null"/>.</param>
   /// <returns>The options.</returns>
   internal static CentralClientOptions Read(IConfiguration? configuration) {
-    throw new NotImplementedException();
+    var options = new CentralClientOptions();
+    if (configuration?.GetSection(SECTION) is not { } section) {
+      return options;
+    }
+    if (section["Address"] is { Length: > 0 } address) {
+      options.Address = new Uri(address, UriKind.Absolute);
+    }
+    options.Service = section["Service"] ?? options.Service;
+    if (section["CredentialId"] is { Length: > 0 } credential) {
+      options.CredentialId = Guid.Parse(credential, System.Globalization.CultureInfo.InvariantCulture);
+    }
+    options.PrivateKey = SensitiveString.From(section["PrivateKey"]) ?? options.PrivateKey;
+    options.TokenScope = section["TokenScope"] ?? options.TokenScope;
+    options.Audience = section["Audience"] ?? options.Audience;
+    if (section["Timeout"] is { Length: > 0 } timeout) {
+      options.Timeout = TimeSpan.Parse(timeout, System.Globalization.CultureInfo.InvariantCulture);
+    }
+    return options;
   }
 }

@@ -24,14 +24,45 @@ internal static class CompactJwt {
   /// <param name="writeClaims">Writes the claims into the payload object.</param>
   /// <returns>The compact token.</returns>
   internal static string SignEs256(ECDsa key, string keyId, Action<Utf8JsonWriter> writeClaims) {
-    throw new NotImplementedException();
+    var header = _json(writer => {
+      writer.WriteString("alg", ES256);
+      writer.WriteString("typ", "JWT");
+      writer.WriteString("kid", keyId);
+    });
+    var payload = _json(writeClaims);
+    var signingInput = $"{Base64Url.EncodeToString(header)}.{Base64Url.EncodeToString(payload)}";
+    var signature = key.SignData(Encoding.ASCII.GetBytes(signingInput), HashAlgorithmName.SHA256,
+      DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+    return $"{signingInput}.{Base64Url.EncodeToString(signature)}";
   }
 
   /// <summary>Parses a compact token without verifying it; <see langword="null"/> when it is not one.</summary>
   /// <param name="token">The compact token.</param>
   /// <returns>The parsed token, or <see langword="null"/>.</returns>
   internal static JwtToken? Parse(string? token) {
-    throw new NotImplementedException();
+    if (string.IsNullOrEmpty(token)) {
+      return null;
+    }
+    var parts = token.Split('.');
+    if (parts.Length != 3) {
+      return null;
+    }
+    JsonDocument? header = null;
+    try {
+      var signature = Base64Url.DecodeFromChars(parts[2]);
+      var payloadBytes = Base64Url.DecodeFromChars(parts[1]);
+      header = JsonDocument.Parse(Base64Url.DecodeFromChars(parts[0]));
+      var payload = JsonDocument.Parse(payloadBytes);
+      if (header.RootElement.ValueKind != JsonValueKind.Object || payload.RootElement.ValueKind != JsonValueKind.Object) {
+        header.Dispose();
+        payload.Dispose();
+        return null;
+      }
+      return new JwtToken(header, payload, Encoding.ASCII.GetBytes($"{parts[0]}.{parts[1]}"), signature);
+    } catch (Exception ex) when (ex is FormatException or JsonException) {
+      header?.Dispose();
+      return null;
+    }
   }
 
   /// <summary>Whether <paramref name="token"/> is signed with ES256 by <paramref name="key"/>.</summary>
@@ -45,16 +76,35 @@ internal static class CompactJwt {
 
   /// <summary>The public half of a P-256 key as a JSON Web Key.</summary>
   internal static JwkWire PublicJwk(ECDsa key, string keyId) {
-    throw new NotImplementedException();
+    var parameters = key.ExportParameters(includePrivateParameters: false);
+    return new JwkWire("EC", keyId, ES256, "sig", "P-256",
+      Base64Url.EncodeToString(parameters.Q.X), Base64Url.EncodeToString(parameters.Q.Y), null, null);
   }
 
   /// <summary>Whether <paramref name="token"/> is signed by <paramref name="jwk"/>, an EC P-256 or RSA public key.</summary>
   internal static bool Verify(JwtToken token, JwkWire jwk) {
-    throw new NotImplementedException();
+    if (jwk is { Kty: "EC", Crv: "P-256", X: { } x, Y: { } y }) {
+      using var ec = ECDsa.Create(new ECParameters {
+        Curve = ECCurve.NamedCurves.nistP256,
+        Q = new ECPoint { X = Base64Url.DecodeFromChars(x), Y = Base64Url.DecodeFromChars(y) },
+      });
+      return VerifyEs256(token, ec);
+    }
+    if (jwk is { Kty: "RSA", N: { } n, E: { } e }) {
+      using var rsa = RSA.Create(new RSAParameters { Modulus = Base64Url.DecodeFromChars(n), Exponent = Base64Url.DecodeFromChars(e) });
+      return VerifyRs256(token, rsa);
+    }
+    return false;
   }
 
   private static byte[] _json(Action<Utf8JsonWriter> write) {
-    throw new NotImplementedException();
+    var buffer = new ArrayBufferWriter<byte>();
+    using (var writer = new Utf8JsonWriter(buffer)) {
+      writer.WriteStartObject();
+      write(writer);
+      writer.WriteEndObject();
+    }
+    return buffer.WrittenSpan.ToArray();
   }
 }
 
@@ -91,11 +141,19 @@ internal sealed class JwtToken : IDisposable {
 
   /// <summary>A claim that is a string or an array of strings, as a list.</summary>
   internal IReadOnlyList<string> Claims(string name) {
-    throw new NotImplementedException();
+    if (!_payload.RootElement.TryGetProperty(name, out var value)) {
+      return [];
+    }
+    return value.ValueKind switch {
+      JsonValueKind.String => [value.GetString()!],
+      JsonValueKind.Array => [.. value.EnumerateArray().Where(static v => v.ValueKind == JsonValueKind.String).Select(static v => v.GetString()!)],
+      _ => [],
+    };
   }
 
   public void Dispose() {
-    throw new NotImplementedException();
+    _header.Dispose();
+    _payload.Dispose();
   }
 
   private static string? _string(JsonElement element, string name) =>

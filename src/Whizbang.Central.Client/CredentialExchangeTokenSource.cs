@@ -55,11 +55,20 @@ public sealed class CredentialExchangeTokenSource : ICentralTokenSource, IDispos
   /// <summary>A new assertion: this service's proof of holding its credential's private key, valid for <see cref="AssertionLifetime"/>.</summary>
   /// <returns>The compact ES256 token.</returns>
   public string CreateAssertion() {
-    throw new NotImplementedException();
+    var now = _timeProvider.GetUtcNow();
+    return CompactJwt.SignEs256(_key, _credentialId.ToString("D"), writer => {
+      writer.WriteString("iss", _service);
+      writer.WriteString("sub", _service);
+      writer.WriteString("aud", _audience);
+      writer.WriteNumber("iat", now.ToUnixTimeSeconds());
+      writer.WriteNumber("exp", now.Add(AssertionLifetime).ToUnixTimeSeconds());
+      writer.WriteString("jti", ((Guid)Whizbang.Core.ValueObjects.TrackedGuid.New()).ToString("N"));
+    });
   }
 
   /// <inheritdoc />
   public void Dispose() {
-    throw new NotImplementedException();
+    _exchange.Dispose();
+    _key.Dispose();
   }
 }

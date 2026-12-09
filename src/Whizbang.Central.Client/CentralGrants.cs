@@ -42,6 +42,14 @@ public static class CentralGrants {
   /// <returns>The grants.</returns>
   /// <exception cref="ArgumentException">A named grant is not one of <see cref="All"/>.</exception>
   public static IReadOnlyList<string> Normalize(IEnumerable<string>? grants) {
-    throw new NotImplementedException();
+    if (grants is null) {
+      return Default;
+    }
+    var asked = grants.ToList();
+    if (asked.FirstOrDefault(static g => !IsKnown(g)) is { } unknown) {
+      throw new ArgumentException(
+        $"'{unknown}' is not a central-service grant; the grants are {string.Join(", ", All)}.", nameof(grants));
+    }
+    return [.. All.Where(asked.Contains)];
   }
 }

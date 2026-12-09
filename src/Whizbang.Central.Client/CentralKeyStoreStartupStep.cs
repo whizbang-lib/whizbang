@@ -26,6 +26,7 @@ public sealed class CentralKeyStoreStartupStep(ICentralTokenSource tokens, Centr
 
   /// <inheritdoc />
   public async ValueTask<StartupStepReport> ExecuteAsync(CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    await _tokens.GetAccessTokenAsync(refresh: false, cancellationToken).ConfigureAwait(false);
+    return new StartupStepReport(StartupStepOutcome.Completed, $"The central service at {_options.Address} answered and accepted this service's credential.");
   }
 }

@@ -31,8 +31,26 @@ internal sealed class CentralTokenExchange(IHttpClientFactory httpClients, TimeP
   private (string Token, DateTimeOffset RefreshAt)? _cached;
 
   internal async ValueTask<string> GetAsync(bool refresh, Func<CancellationToken, ValueTask<TokenRequest>> credential, CancellationToken cancellationToken) {
-    _cached = null;
-    throw new NotImplementedException();
+    if (!refresh && _fresh() is { } token) {
+      return token;
+    }
+    await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+    try {
+      if (!refresh && _fresh() is { } exchanged) {
+        return exchanged;
+      }
+      var request = await credential(cancellationToken).ConfigureAwait(false);
+      var client = httpClients.CreateClient(CentralRoutes.HTTP_CLIENT);
+      var reply = await CentralHttp.PostAsync(client, CentralRoutes.TOKEN, request, CentralJsonContext.Default.TokenRequest,
+        CentralJsonContext.Default.TokenResponse, accessToken: null, cancellationToken).ConfigureAwait(false);
+      if (reply.Value is not { } response) {
+        throw new CentralAccessDeniedException($"The central service refused this service's credential: {reply.Refusal}.");
+      }
+      _cached = (response.AccessToken, timeProvider.GetUtcNow().AddSeconds(response.ExpiresIn * 0.8));
+      return response.AccessToken;
+    } finally {
+      _gate.Release();
+    }
   }
 
   public void Dispose() => _gate.Dispose();

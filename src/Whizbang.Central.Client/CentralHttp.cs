@@ -23,17 +23,51 @@ internal static class CentralHttp {
   internal static async Task<CentralReply<TResponse>> PostAsync<TRequest, TResponse>(
       HttpClient client, string path, TRequest body, JsonTypeInfo<TRequest> requestInfo, JsonTypeInfo<TResponse> responseInfo,
       string? accessToken, CancellationToken cancellationToken) where TResponse : class {
-    throw new NotImplementedException();
+    using var request = new HttpRequestMessage(HttpMethod.Post, path) {
+      Version = HttpVersion.Version20,
+      VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+      Content = JsonContent.Create(body, requestInfo),
+    };
+    if (accessToken is not null) {
+      request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+    }
+    return await SendAsync(client, request, responseInfo, cancellationToken).ConfigureAwait(false);
   }
 
   internal static async Task<CentralReply<TResponse>> SendAsync<TResponse>(
       HttpClient client, HttpRequestMessage request, JsonTypeInfo<TResponse> responseInfo, CancellationToken cancellationToken)
       where TResponse : class {
-    throw new NotImplementedException();
+    var target = $"{client.BaseAddress}{request.RequestUri}";
+    try {
+      using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+      if (response.IsSuccessStatusCode) {
+        var value = await response.Content.ReadFromJsonAsync(responseInfo, cancellationToken).ConfigureAwait(false)
+          ?? throw new CentralServiceUnavailableException($"The central service at {target} answered {(int)response.StatusCode} with no body.");
+        return new CentralReply<TResponse>(response.StatusCode, value, null);
+      }
+      if ((int)response.StatusCode >= 500 || response.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests) {
+        throw new CentralServiceUnavailableException(
+          $"The central service at {target} did not answer: {(int)response.StatusCode} {response.ReasonPhrase} "
+          + $"{await _errorMessageAsync(response, cancellationToken).ConfigureAwait(false)}".TrimEnd());
+      }
+      return new CentralReply<TResponse>(response.StatusCode, null, await _errorAsync(response, cancellationToken).ConfigureAwait(false));
+    } catch (HttpRequestException ex) {
+      throw new CentralServiceUnavailableException($"The central service at {target} could not be reached: {ex.Message}", ex);
+    } catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested) {
+      throw new CentralServiceUnavailableException($"The central service at {target} did not answer in time.", ex);
+    } catch (JsonException ex) {
+      throw new CentralServiceUnavailableException($"The central service at {target} answered with a body that is not its protocol: {ex.Message}", ex);
+    }
   }
 
   private static async Task<ErrorResponse?> _errorAsync(HttpResponseMessage response, CancellationToken cancellationToken) {
-    throw new NotImplementedException();
+    var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+    try {
+      return text.Length == 0 ? null : JsonSerializer.Deserialize(text, CentralJsonContext.Default.ErrorResponse);
+    } catch (JsonException) {
+      // Not the central service's refusal (a proxy's page, for example): the status alone says what happened.
+      return null;
+    }
   }
 
   private static async Task<string> _errorMessageAsync(HttpResponseMessage response, CancellationToken cancellationToken) =>

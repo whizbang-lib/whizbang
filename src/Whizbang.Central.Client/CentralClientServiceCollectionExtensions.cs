@@ -34,10 +34,46 @@ public static class CentralClientServiceCollectionExtensions {
   /// <returns>The service collection.</returns>
   /// <exception cref="InvalidOperationException">The service holds the central role.</exception>
   public static IServiceCollection AddWhizbangCentralClient(this IServiceCollection services, Action<CentralClientOptions>? configure = null) {
-    throw new NotImplementedException();
+    ArgumentNullException.ThrowIfNull(services);
+    if (services.Any(static d => d.ServiceType == typeof(CentralServiceRole))) {
+      throw new InvalidOperationException(CentralClientRegistration.CONFLICT);
+    }
+    if (services.Any(static d => d.ServiceType == typeof(CentralClientRegistration))) {
+      return services;
+    }
+    services.AddSingleton(CentralClientRegistration.Instance);
+    services.AddSingleton(sp => {
+      var options = CentralClientOptions.Read(sp.GetService<IConfiguration>());
+      configure?.Invoke(options);
+      if (options.Address is null) {
+        throw new InvalidOperationException(
+          $"The central-service client has no address: set {CentralClientOptions.SECTION}:Address to the central service's URL.");
+      }
+      return options;
+    });
+    services.AddHttpClient(CentralRoutes.HTTP_CLIENT)
+      .ConfigureHttpClient(static (sp, client) => {
+        var options = sp.GetRequiredService<CentralClientOptions>();
+        client.BaseAddress = options.Address;
+        client.Timeout = options.Timeout;
+      })
+      .AsWhizbangInfrastructure();
+    services.TryAddSingleton<ICentralTokenSource>(static sp => _tokenSource(sp));
+    services.AddWhizbangSubjectKeyStore(static sp =>
+      new CentralSubjectKeyStore(sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<ICentralTokenSource>()));
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IStartupStep, CentralKeyStoreStartupStep>(static sp =>
+      new CentralKeyStoreStartupStep(sp.GetRequiredService<ICentralTokenSource>(), sp.GetRequiredService<CentralClientOptions>())));
+    services.AddHealthChecks().Add(new HealthCheckRegistration(CentralServiceHealthCheck.NAME,
+      static sp => new CentralServiceHealthCheck(sp.GetRequiredService<IHttpClientFactory>()), failureStatus: null, tags: ["whizbang", "central"]));
+    return services;
   }
 
   private static ICentralTokenSource _tokenSource(IServiceProvider services) {
-    throw new NotImplementedException();
+    var options = services.GetRequiredService<CentralClientOptions>();
+    var httpClients = services.GetRequiredService<IHttpClientFactory>();
+    var clock = services.GetService<TimeProvider>() ?? TimeProvider.System;
+    return !string.IsNullOrWhiteSpace(options.TokenScope) && services.GetService<TokenCredential>() is { } credential
+      ? new TokenCredentialTokenSource(httpClients, credential, options.TokenScope, clock)
+      : new CredentialExchangeTokenSource(httpClients, options, clock);
   }
 }
