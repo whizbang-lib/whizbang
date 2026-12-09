@@ -74,9 +74,11 @@ public static partial class ConcurrentIndexBuild {
   /// priority-led index, so the claim reads only the leases that ran out (#2345), and the perspective claim's three
   /// indexes rebuilt with each queued row's stream version (#2800): the per-stream walk in the stream's version order in
   /// place of 161's index by id, the ordering probe per perspective in that order in place of 009's (which duplicated the
-  /// unique key), and the window covering the version in place of 157's; and the inbox's three event intake lanes keyed by
-  /// intake owner (#2958), so a claimer reads its own partitions' rows and the unowned ones as ranges, in place of the
-  /// arrival-ordered lanes of 150 and 167. The first one's predicate also names
+  /// unique key), and the window covering the version in place of 157's; and each of the inbox's three event intake lanes
+  /// split in two (#2958): the rows with an intake owner by owner then arrival, so a claimer reads its own partitions' rows
+  /// as one range, and the rows with none by arrival, in place of the arrival-ordered lanes of 150 and 167. Each row is in
+  /// one of the two, so a write adds no index entry; PostgreSQL does not treat intake_owner IS NULL as fixing an owner-led
+  /// index's leading key for ordering, which is why the rows with no owner have an index of their own. The first one's predicate also names
   /// <c>event_type IS NOT NULL</c>, which every row satisfies (the column is NOT NULL) but only a query filtering on the
   /// type implies, so the planner never offers it to a commit-sequence probe that names no type.
   /// </summary>
@@ -139,24 +141,45 @@ public static partial class ConcurrentIndexBuild {
       Replaces: "idx_perspective_event_urgency"),
     new ConcurrentIndexDefinition(
       "wh_inbox_state",
-      "idx_inbox_state_intake_standard",
+      "idx_inbox_state_owner_intake_standard",
       "(intake_owner, received_at, message_id) INCLUDE (stream_id, instance_id, lease_expiry, scheduled_for, partition_number)",
-      "processed_at IS NULL AND is_event = TRUE AND priority >= 100 AND priority <= 199",
-      "Pending standard-band inbox events by intake owner, then arrival (#2958): a claimer's intake window reads its own partitions' rows, and the rows with no intake owner, each as one range, so another owner's backlog never fills its window. Replaces idx_inbox_state_pending_arrival_standard (150) with the same band predicate. Built concurrently after the migrations.",
+      "processed_at IS NULL AND is_event = TRUE AND priority >= 100 AND priority <= 199 AND intake_owner IS NOT NULL",
+      "Pending standard-band inbox events with an intake owner, by owner then arrival (#2958): a claimer reads its own partitions' rows as one range (intake_owner = it). Rows with no intake owner are in idx_inbox_state_no_intake_standard, so each row is in one of the two. Replaces the single owner-led index idx_inbox_state_intake_standard where it was built. Built concurrently after the migrations.",
+      Replaces: "idx_inbox_state_intake_standard"),
+    new ConcurrentIndexDefinition(
+      "wh_inbox_state",
+      "idx_inbox_state_no_intake_standard",
+      "(received_at, message_id) INCLUDE (stream_id, instance_id, lease_expiry, scheduled_for, partition_number)",
+      "processed_at IS NULL AND is_event = TRUE AND priority >= 100 AND priority <= 199 AND intake_owner IS NULL",
+      "Pending standard-band inbox events with no intake owner (legacy mode, older writers, renumbered rows), by arrival (#2958): every claimer reads them as one range, and the oldest is one descent. PostgreSQL does not treat intake_owner IS NULL as fixing an owner-led index's leading key for ordering, so these rows have an index of their own. Replaces idx_inbox_state_pending_arrival_standard (150) with the same band predicate. Built concurrently after the migrations.",
       Replaces: "idx_inbox_state_pending_arrival_standard"),
     new ConcurrentIndexDefinition(
       "wh_inbox_state",
-      "idx_inbox_state_intake_background",
+      "idx_inbox_state_owner_intake_background",
       "(intake_owner, received_at, message_id) INCLUDE (stream_id, instance_id, lease_expiry, scheduled_for, partition_number)",
-      "processed_at IS NULL AND is_event = true AND priority > 199 AND priority <= 399",
-      "Pending background-band inbox events by intake owner, then arrival (#2958). Replaces idx_inbox_state_pending_arrival_background (167) with the same band predicate. Built concurrently after the migrations.",
+      "processed_at IS NULL AND is_event = true AND priority > 199 AND priority <= 399 AND intake_owner IS NOT NULL",
+      "Pending background-band inbox events with an intake owner, by owner then arrival (#2958): a claimer reads its own partitions' rows as one range (intake_owner = it). Rows with no intake owner are in idx_inbox_state_no_intake_background, so each row is in one of the two. Replaces the single owner-led index idx_inbox_state_intake_background where it was built. Built concurrently after the migrations.",
+      Replaces: "idx_inbox_state_intake_background"),
+    new ConcurrentIndexDefinition(
+      "wh_inbox_state",
+      "idx_inbox_state_no_intake_background",
+      "(received_at, message_id) INCLUDE (stream_id, instance_id, lease_expiry, scheduled_for, partition_number)",
+      "processed_at IS NULL AND is_event = true AND priority > 199 AND priority <= 399 AND intake_owner IS NULL",
+      "Pending background-band inbox events with no intake owner (legacy mode, older writers, renumbered rows), by arrival (#2958): every claimer reads them as one range, and the oldest is one descent. PostgreSQL does not treat intake_owner IS NULL as fixing an owner-led index's leading key for ordering, so these rows have an index of their own. Replaces idx_inbox_state_pending_arrival_background (167) with the same band predicate. Built concurrently after the migrations.",
       Replaces: "idx_inbox_state_pending_arrival_background"),
     new ConcurrentIndexDefinition(
       "wh_inbox_state",
-      "idx_inbox_state_intake_idle",
+      "idx_inbox_state_owner_intake_idle",
       "(intake_owner, received_at, message_id) INCLUDE (stream_id, instance_id, lease_expiry, scheduled_for, partition_number)",
-      "processed_at IS NULL AND is_event = true AND priority > 399",
-      "Pending idle-band inbox events by intake owner, then arrival (#2958). Replaces idx_inbox_state_pending_arrival_idle (167) with the same band predicate; the idle-admission probe reads the oldest per owner range. Built concurrently after the migrations.",
+      "processed_at IS NULL AND is_event = true AND priority > 399 AND intake_owner IS NOT NULL",
+      "Pending idle-band inbox events with an intake owner, by owner then arrival (#2958): a claimer reads its own partitions' rows as one range (intake_owner = it). Rows with no intake owner are in idx_inbox_state_no_intake_idle, so each row is in one of the two. Replaces the single owner-led index idx_inbox_state_intake_idle where it was built. Built concurrently after the migrations.",
+      Replaces: "idx_inbox_state_intake_idle"),
+    new ConcurrentIndexDefinition(
+      "wh_inbox_state",
+      "idx_inbox_state_no_intake_idle",
+      "(received_at, message_id) INCLUDE (stream_id, instance_id, lease_expiry, scheduled_for, partition_number)",
+      "processed_at IS NULL AND is_event = true AND priority > 399 AND intake_owner IS NULL",
+      "Pending idle-band inbox events with no intake owner (legacy mode, older writers, renumbered rows), by arrival (#2958): every claimer reads them as one range, and the oldest is one descent. PostgreSQL does not treat intake_owner IS NULL as fixing an owner-led index's leading key for ordering, so these rows have an index of their own. Replaces idx_inbox_state_pending_arrival_idle (167) with the same band predicate. Built concurrently after the migrations.",
       Replaces: "idx_inbox_state_pending_arrival_idle"),
   ];
 
