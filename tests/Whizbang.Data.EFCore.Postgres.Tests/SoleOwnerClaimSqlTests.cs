@@ -119,19 +119,19 @@ public class SoleOwnerClaimSqlTests : EFCoreTestBase {
 
   /// <summary>One unowned, due row in each queue on the partition.</summary>
   private static Task _unownedWorkAsync(NpgsqlConnection conn, int partition) =>
-    _execAsync(conn, $"""
+    _execAsync(conn, $$"""
       INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at,
         stream_id, partition_number)
-      VALUES (gen_random_uuid(), 'topic', 'TestEvent', '{"{}"}', '{"{}"}', 0, 0, NOW() - INTERVAL '1 minute', gen_random_uuid(), {partition});
+      VALUES (gen_random_uuid(), 'topic', 'TestEvent', '{}', '{}', 0, 0, NOW() - INTERVAL '1 minute', gen_random_uuid(), {{partition}});
       WITH m AS (
         INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
-        VALUES (gen_random_uuid(), 'TestHandler', 'TestCommand', '{"{}"}', '{"{}"}', NOW() - INTERVAL '1 minute', gen_random_uuid(), FALSE, 150)
+        VALUES (gen_random_uuid(), 'TestHandler', 'TestCommand', '{}', '{}', NOW() - INTERVAL '1 minute', gen_random_uuid(), FALSE, 150)
         RETURNING message_id, stream_id, received_at
       )
       INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number)
-      SELECT m.message_id, m.stream_id, m.received_at, 150, FALSE, 0, 0, {partition} FROM m;
+      SELECT m.message_id, m.stream_id, m.received_at, 150, FALSE, 0, 0, {{partition}} FROM m;
       INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts, created_at)
-      VALUES (gen_random_uuid(), gen_random_uuid(), 'TestPerspective', gen_random_uuid(), {partition}, 0, 0, NOW() - INTERVAL '1 minute');
+      VALUES (gen_random_uuid(), gen_random_uuid(), 'TestPerspective', gen_random_uuid(), {{partition}}, 0, 0, NOW() - INTERVAL '1 minute');
       """);
 
   private static Task _claimAsync(NpgsqlConnection conn, Guid instance) =>

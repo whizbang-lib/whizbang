@@ -53,30 +53,30 @@ public class ClaimHolderReadPlansSqlTests : EFCoreTestBase {
     var instance = Guid.CreateVersion7();
     var peer = Guid.CreateVersion7();
     await using (var setup = await _openAsync(cancellationToken)) {
-      await _execAsync(setup, $"""
+      await _execAsync(setup, $$"""
         INSERT INTO wh_service_instances (instance_id, service_name, host_name, process_id, last_heartbeat_at, started_at, metadata)
-        VALUES ('{instance}', 'SteadySvc', 'host', 1, NOW(), NOW(), '{"{}"}'::jsonb),
-               ('{peer}', 'SteadySvc', 'host', 2, NOW(), NOW(), '{"{}"}'::jsonb);
+        VALUES ('{{instance}}', 'SteadySvc', 'host', 1, NOW(), NOW(), '{}'::jsonb),
+               ('{{peer}}', 'SteadySvc', 'host', 2, NOW(), NOW(), '{}'::jsonb);
         INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at,
           stream_id, partition_number, instance_id, lease_expiry)
-        SELECT gen_random_uuid(), 'topic', 'TestEvent', '{"{}"}', '{"{}"}', 0, 1, NOW(), gen_random_uuid(), g % 10000,
-               CASE WHEN g <= 3 THEN '{instance}'::uuid ELSE '{peer}'::uuid END, NOW() + INTERVAL '10 minutes'
+        SELECT gen_random_uuid(), 'topic', 'TestEvent', '{}', '{}', 0, 1, NOW(), gen_random_uuid(), g % 10000,
+               CASE WHEN g <= 3 THEN '{{instance}}'::uuid ELSE '{{peer}}'::uuid END, NOW() + INTERVAL '10 minutes'
         FROM generate_series(1, 20000) g;
         WITH m AS (
           INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
-          SELECT gen_random_uuid(), 'TestHandler', 'TestCommand', '{"{}"}', '{"{}"}', NOW(), gen_random_uuid(), FALSE, 150
+          SELECT gen_random_uuid(), 'TestHandler', 'TestCommand', '{}', '{}', NOW(), gen_random_uuid(), FALSE, 150
           FROM generate_series(1, 20000) g
           RETURNING message_id, stream_id, received_at
         )
         INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number,
           instance_id, lease_expiry)
         SELECT m.message_id, m.stream_id, m.received_at, 150, FALSE, 0, 1, 1,
-               CASE WHEN row_number() OVER () <= 3 THEN '{instance}'::uuid ELSE '{peer}'::uuid END, NOW() + INTERVAL '10 minutes'
+               CASE WHEN row_number() OVER () <= 3 THEN '{{instance}}'::uuid ELSE '{{peer}}'::uuid END, NOW() + INTERVAL '10 minutes'
         FROM m;
         INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status,
           attempts, created_at, instance_id, lease_expiry)
         SELECT gen_random_uuid(), gen_random_uuid(), 'TestPerspective', gen_random_uuid(), g % 10000, 0, 1, NOW(),
-               CASE WHEN g <= 3 THEN '{instance}'::uuid ELSE '{peer}'::uuid END, NOW() + INTERVAL '10 minutes'
+               CASE WHEN g <= 3 THEN '{{instance}}'::uuid ELSE '{{peer}}'::uuid END, NOW() + INTERVAL '10 minutes'
         FROM generate_series(1, 20000) g;
         """, cancellationToken);
       await _execAsync(setup, "VACUUM (ANALYZE) wh_outbox, wh_inbox, wh_inbox_state, wh_perspective_events", cancellationToken);

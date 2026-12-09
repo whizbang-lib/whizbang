@@ -256,12 +256,12 @@ public class ClaimableCandidatesSqlTests : EFCoreTestBase {
   private static async Task _outboxAsync(NpgsqlConnection conn, int partition, string scheduled = "NULL", Guid? holder = null,
       string lease = "NULL", bool coalesce = false, bool processed = false, string age = "INTERVAL '1 minute'", Guid? stream = null) {
     await using var cmd = conn.CreateCommand();
-    cmd.CommandText = $"""
+    cmd.CommandText = $$"""
       INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at,
         stream_id, partition_number, instance_id, lease_expiry, scheduled_for, coalesce_group, processed_at)
-      VALUES (gen_random_uuid(), 'topic', 'Whizbang.Sagas.SagaReclaimDueEvent, Whizbang.Sagas', '{"{}"}', '{"{}"}', 0, 0,
-        NOW() - {age}, @stream, @partition, @holder, {lease}, {scheduled},
-        {(coalesce ? "'group'" : "NULL")}, {(processed ? "NOW()" : "NULL")})
+      VALUES (gen_random_uuid(), 'topic', 'Whizbang.Sagas.SagaReclaimDueEvent, Whizbang.Sagas', '{}', '{}', 0, 0,
+        NOW() - {{age}}, @stream, @partition, @holder, {{lease}}, {{scheduled}},
+        {{(coalesce ? "'group'" : "NULL")}}, {{(processed ? "NOW()" : "NULL")}})
       """;
     cmd.Parameters.AddWithValue(nameof(stream), stream ?? Guid.CreateVersion7());
     cmd.Parameters.AddWithValue(nameof(partition), partition);
@@ -273,16 +273,16 @@ public class ClaimableCandidatesSqlTests : EFCoreTestBase {
   private static async Task _inboxAsync(NpgsqlConnection conn, int partition, int priority, bool isEvent, string scheduled = "NULL",
       Guid? holder = null, string lease = "NULL") {
     await using var cmd = conn.CreateCommand();
-    cmd.CommandText = $"""
+    cmd.CommandText = $$"""
       WITH m AS (
         INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
-        VALUES (gen_random_uuid(), 'TestHandler', 'TestMessage', '{"{}"}', '{"{}"}', NOW() - INTERVAL '1 minute', gen_random_uuid(),
+        VALUES (gen_random_uuid(), 'TestHandler', 'TestMessage', '{}', '{}', NOW() - INTERVAL '1 minute', gen_random_uuid(),
                 @isEvent, @priority)
         RETURNING message_id, stream_id, received_at
       )
       INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number,
         instance_id, lease_expiry, scheduled_for)
-      SELECT m.message_id, m.stream_id, m.received_at, @priority, @isEvent, 0, 0, @partition, @holder, {lease}, {scheduled}
+      SELECT m.message_id, m.stream_id, m.received_at, @priority, @isEvent, 0, 0, @partition, @holder, {{lease}}, {{scheduled}}
       FROM m
       """;
     cmd.Parameters.AddWithValue(nameof(isEvent), isEvent);

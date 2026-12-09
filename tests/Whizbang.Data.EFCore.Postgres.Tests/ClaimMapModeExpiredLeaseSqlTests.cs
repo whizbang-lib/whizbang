@@ -132,23 +132,23 @@ public class ClaimMapModeExpiredLeaseSqlTests : EFCoreTestBase {
     var outbox = Guid.CreateVersion7();
     var inbox = Guid.CreateVersion7();
     var perspective = Guid.CreateVersion7();
-    await _execAsync(conn, $"""
+    await _execAsync(conn, $$"""
       INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at,
         stream_id, partition_number, instance_id, lease_expiry)
-      VALUES ('{outbox}', 'topic', 'TestEvent', '{"{}"}', '{"{}"}', 0, 1, NOW() - INTERVAL '10 minutes', gen_random_uuid(),
-        {A_PARTITION}, '{holder}', NOW() - INTERVAL '1 minute');
+      VALUES ('{{outbox}}', 'topic', 'TestEvent', '{}', '{}', 0, 1, NOW() - INTERVAL '10 minutes', gen_random_uuid(),
+        {{A_PARTITION}}, '{{holder}}', NOW() - INTERVAL '1 minute');
       WITH m AS (
         INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
-        VALUES ('{inbox}', 'TestHandler', 'TestCommand', '{"{}"}', '{"{}"}', NOW() - INTERVAL '10 minutes', gen_random_uuid(), FALSE, 150)
+        VALUES ('{{inbox}}', 'TestHandler', 'TestCommand', '{}', '{}', NOW() - INTERVAL '10 minutes', gen_random_uuid(), FALSE, 150)
         RETURNING message_id, stream_id, received_at
       )
       INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number,
         instance_id, lease_expiry)
-      SELECT m.message_id, m.stream_id, m.received_at, 150, FALSE, 0, 1, {A_PARTITION}, '{holder}', NOW() - INTERVAL '1 minute' FROM m;
+      SELECT m.message_id, m.stream_id, m.received_at, 150, FALSE, 0, 1, {{A_PARTITION}}, '{{holder}}', NOW() - INTERVAL '1 minute' FROM m;
       INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts,
         created_at, instance_id, lease_expiry)
-      VALUES ('{perspective}', gen_random_uuid(), 'TestPerspective', gen_random_uuid(), {A_PARTITION}, 0, 1, NOW() - INTERVAL '10 minutes',
-        '{holder}', NOW() - INTERVAL '1 minute');
+      VALUES ('{{perspective}}', gen_random_uuid(), 'TestPerspective', gen_random_uuid(), {{A_PARTITION}}, 0, 1, NOW() - INTERVAL '10 minutes',
+        '{{holder}}', NOW() - INTERVAL '1 minute');
       """);
     return [("wh_outbox", "message_id", outbox), ("wh_inbox_state", "message_id", inbox), ("wh_perspective_events", "event_work_id", perspective)];
   }

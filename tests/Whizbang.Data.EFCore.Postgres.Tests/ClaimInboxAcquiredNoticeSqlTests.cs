@@ -69,23 +69,23 @@ public class ClaimInboxAcquiredNoticeSqlTests : EFCoreTestBase {
   }
 
   private static Task _registerAsync(NpgsqlConnection conn, Guid instance) =>
-    _execAsync(conn, $"""
+    _execAsync(conn, $$"""
       INSERT INTO wh_service_instances (instance_id, service_name, host_name, process_id, last_heartbeat_at, started_at, metadata)
-      VALUES ('{instance}', 'NoticeSvc', 'host', 1, NOW(), NOW(), '{"{}"}'::jsonb)
+      VALUES ('{{instance}}', 'NoticeSvc', 'host', 1, NOW(), NOW(), '{}'::jsonb)
       """);
 
   private static Task _inboxRowsAsync(NpgsqlConnection conn, int count, Guid? holder) =>
-    _execAsync(conn, $"""
+    _execAsync(conn, $$"""
       WITH m AS (
         INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
-        SELECT gen_random_uuid(), 'TestHandler', 'TestCommand', '{"{}"}', '{"{}"}', NOW() - INTERVAL '1 minute', gen_random_uuid(), FALSE, 150
-        FROM generate_series(1, {count}) g
+        SELECT gen_random_uuid(), 'TestHandler', 'TestCommand', '{}', '{}', NOW() - INTERVAL '1 minute', gen_random_uuid(), FALSE, 150
+        FROM generate_series(1, {{count}}) g
         RETURNING message_id, stream_id, received_at
       )
       INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number,
         instance_id, lease_expiry)
-      SELECT m.message_id, m.stream_id, m.received_at, 150, FALSE, 0, {(holder is null ? 0 : 1)}, 1,
-             {(holder is null ? "NULL" : $"'{holder}'")}, {(holder is null ? "NULL" : "NOW() + INTERVAL '5 minutes'")}
+      SELECT m.message_id, m.stream_id, m.received_at, 150, FALSE, 0, {{(holder is null ? 0 : 1)}}, 1,
+             {{(holder is null ? "NULL" : $"'{holder}'")}}, {{(holder is null ? "NULL" : "NOW() + INTERVAL '5 minutes'")}}
       FROM m
       """);
 

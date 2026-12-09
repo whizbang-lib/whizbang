@@ -232,9 +232,9 @@ public class ClaimDueAwarenessSqlTests : EFCoreTestBase {
   }
 
   private static Task _registerAsync(NpgsqlConnection conn, Guid instance) =>
-    _execAsync(conn, $"""
+    _execAsync(conn, $$"""
       INSERT INTO wh_service_instances (instance_id, service_name, host_name, process_id, last_heartbeat_at, started_at, metadata)
-      VALUES ('{instance}', 'DueSvc', 'host', 1, NOW(), NOW(), '{"{}"}'::jsonb)
+      VALUES ('{{instance}}', 'DueSvc', 'host', 1, NOW(), NOW(), '{}'::jsonb)
       """);
 
   private static string _claimSql(Guid instance, bool acquireInbox, bool idleSettled) => $"""
@@ -298,57 +298,57 @@ public class ClaimDueAwarenessSqlTests : EFCoreTestBase {
 
   /// <summary>Framework saga timers written unowned by the batch strategy, scheduled a day to a week ahead (attempts 0).</summary>
   private static Task _futureTimersAsync(NpgsqlConnection conn, int count) =>
-    _execAsync(conn, $"""
+    _execAsync(conn, $$"""
       INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at,
         stream_id, partition_number, scheduled_for)
       SELECT gen_random_uuid(), 'saga-timers',
              CASE WHEN g % 2 = 0 THEN 'Whizbang.Sagas.SagaReclaimDueEvent, Whizbang.Sagas'
                   ELSE 'Whizbang.Sagas.SagaAbandonDeadlineEvent, Whizbang.Sagas' END,
-             '{"{}"}', '{"{}"}', 0, 0, NOW() - g * INTERVAL '1 minute', gen_random_uuid(), g % 10000,
+             '{}', '{}', 0, 0, NOW() - g * INTERVAL '1 minute', gen_random_uuid(), g % 10000,
              NOW() + INTERVAL '1 day' + (g % 7) * INTERVAL '1 day' + g * INTERVAL '1 second'
-      FROM generate_series(1, {count}) g
+      FROM generate_series(1, {{count}}) g
       """);
 
   private static async Task<Guid> _dueTimerAsync(NpgsqlConnection conn) {
     var id = Guid.CreateVersion7();
-    await _execAsync(conn, $"""
+    await _execAsync(conn, $$"""
       INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at,
         stream_id, partition_number, scheduled_for)
-      VALUES ('{id}', 'saga-timers', 'Whizbang.Sagas.SagaReclaimDueEvent, Whizbang.Sagas', '{"{}"}', '{"{}"}', 0, 0,
+      VALUES ('{{id}}', 'saga-timers', 'Whizbang.Sagas.SagaReclaimDueEvent, Whizbang.Sagas', '{}', '{}', 0, 0,
         NOW() - INTERVAL '2 days', gen_random_uuid(), 7, NOW() - INTERVAL '1 second')
       """);
     return id;
   }
 
   private static Task _heldOutboxAsync(NpgsqlConnection conn, Guid instance) =>
-    _execAsync(conn, $"""
+    _execAsync(conn, $$"""
       INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at,
         stream_id, partition_number, instance_id, lease_expiry)
-      VALUES (gen_random_uuid(), 'topic', 'TestEvent', '{"{}"}', '{"{}"}', 0, 1, NOW(), gen_random_uuid(), 3,
-        '{instance}', NOW() + INTERVAL '5 minutes')
+      VALUES (gen_random_uuid(), 'topic', 'TestEvent', '{}', '{}', 0, 1, NOW(), gen_random_uuid(), 3,
+        '{{instance}}', NOW() + INTERVAL '5 minutes')
       """);
 
   private static async Task<Guid> _heldInboxAsync(NpgsqlConnection conn, Guid instance, string lease = "NOW() + INTERVAL '5 minutes'") {
     var stream = Guid.CreateVersion7();
-    await _execAsync(conn, $"""
+    await _execAsync(conn, $$"""
       WITH m AS (
         INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
-        VALUES (gen_random_uuid(), 'TestHandler', 'TestCommand', '{"{}"}', '{"{}"}', NOW() - INTERVAL '1 minute', '{stream}', FALSE, 150)
+        VALUES (gen_random_uuid(), 'TestHandler', 'TestCommand', '{}', '{}', NOW() - INTERVAL '1 minute', '{{stream}}', FALSE, 150)
         RETURNING message_id, stream_id, received_at
       )
       INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number,
         instance_id, lease_expiry)
-      SELECT m.message_id, m.stream_id, m.received_at, 150, FALSE, 0, 1, 4, '{instance}', {lease} FROM m
+      SELECT m.message_id, m.stream_id, m.received_at, 150, FALSE, 0, 1, 4, '{{instance}}', {{lease}} FROM m
       """);
     return stream;
   }
 
   private static Task _unownedInboxAsync(NpgsqlConnection conn, int count) =>
-    _execAsync(conn, $"""
+    _execAsync(conn, $$"""
       WITH m AS (
         INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
-        SELECT gen_random_uuid(), 'TestHandler', 'TestEvent', '{"{}"}', '{"{}"}', NOW() - INTERVAL '1 minute', gen_random_uuid(), TRUE, 150
-        FROM generate_series(1, {count}) g
+        SELECT gen_random_uuid(), 'TestHandler', 'TestEvent', '{}', '{}', NOW() - INTERVAL '1 minute', gen_random_uuid(), TRUE, 150
+        FROM generate_series(1, {{count}}) g
         RETURNING message_id, stream_id, received_at
       )
       INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number)
@@ -360,11 +360,11 @@ public class ClaimDueAwarenessSqlTests : EFCoreTestBase {
   /// store pass has nothing to do for them; what is asserted is the acquisition).
   /// </summary>
   private static Task _idleEventsAsync(NpgsqlConnection conn, int count, string age) =>
-    _execAsync(conn, $"""
+    _execAsync(conn, $$"""
       WITH m AS (
         INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
-        SELECT gen_random_uuid(), 'TestHandler', 'TestAuditEvent', '{"{}"}', '{"{}"}', NOW() - {age}, gen_random_uuid(), TRUE, 450
-        FROM generate_series(1, {count}) g
+        SELECT gen_random_uuid(), 'TestHandler', 'TestAuditEvent', '{}', '{}', NOW() - {{age}}, gen_random_uuid(), TRUE, 450
+        FROM generate_series(1, {{count}}) g
         RETURNING message_id, stream_id, received_at
       )
       INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number,

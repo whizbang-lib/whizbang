@@ -117,21 +117,21 @@ public class ClaimGuardSoundnessPropertyTests : EFCoreTestBase {
     var partition = random.Next(10);
     var age = random.Next(3) switch { 0 => "INTERVAL '1 minute'", 1 => "INTERVAL '31 minutes'", _ => "INTERVAL '5 hours'" };
     var sql = queue switch {
-      0 => $"""
+      0 => $$"""
         INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at,
           stream_id, partition_number, instance_id, lease_expiry, scheduled_for)
-        VALUES (gen_random_uuid(), 'topic', 'TestEvent', '{"{}"}', '{"{}"}', 0, 0, NOW() - {age}, gen_random_uuid(), {partition},
-          {holder}, {lease}, {scheduled})
+        VALUES (gen_random_uuid(), 'topic', 'TestEvent', '{}', '{}', 0, 0, NOW() - {{age}}, gen_random_uuid(), {{partition}},
+          {{holder}}, {{lease}}, {{scheduled}})
         """,
-      1 => $"""
+      1 => $$"""
         WITH m AS (
           INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
-          VALUES (gen_random_uuid(), 'TestHandler', 'TestMessage', '{"{}"}', '{"{}"}', NOW() - {age}, gen_random_uuid(), {isEvent}, {priority})
+          VALUES (gen_random_uuid(), 'TestHandler', 'TestMessage', '{}', '{}', NOW() - {{age}}, gen_random_uuid(), {{isEvent}}, {{priority}})
           RETURNING message_id, stream_id, received_at
         )
         INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number,
           instance_id, lease_expiry, scheduled_for, chain_emitted_at)
-        SELECT m.message_id, m.stream_id, m.received_at, {priority}, {isEvent}, 0, 0, {partition}, {holder}, {lease}, {scheduled}, NOW()
+        SELECT m.message_id, m.stream_id, m.received_at, {{priority}}, {{isEvent}}, 0, 0, {{partition}}, {{holder}}, {{lease}}, {{scheduled}}, NOW()
         FROM m
         """,
       _ => $"""

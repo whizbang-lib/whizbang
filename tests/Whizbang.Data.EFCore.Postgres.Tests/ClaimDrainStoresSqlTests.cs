@@ -151,9 +151,9 @@ public class ClaimDrainStoresSqlTests : EFCoreTestBase {
   }
 
   private static Task _registerAsync(NpgsqlConnection conn, Guid instance) =>
-    _execAsync(conn, $"""
+    _execAsync(conn, $$"""
       INSERT INTO wh_service_instances (instance_id, service_name, host_name, process_id, last_heartbeat_at, started_at, metadata)
-      VALUES ('{instance}', 'DrainSvc', 'host', 1, NOW(), NOW(), '{"{}"}'::jsonb)
+      VALUES ('{{instance}}', 'DrainSvc', 'host', 1, NOW(), NOW(), '{}'::jsonb)
       """);
 
   /// <summary>
@@ -168,17 +168,17 @@ public class ClaimDrainStoresSqlTests : EFCoreTestBase {
 
   private static Task _inboxEventAsync(NpgsqlConnection conn, Guid message, Guid stream, Guid holder, string lease, int attempts,
       int? failureReason) =>
-    _execAsync(conn, $"""
+    _execAsync(conn, $$$"""
       WITH m AS (
         INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
-        VALUES ('{message}', 'TestHandler', 'Test.Domain.ThingHappened, Test', '{"{\"p\": {}}"}', '{"{}"}', NOW() - INTERVAL '2 minutes',
-                '{stream}', TRUE, 150)
+        VALUES ('{{{message}}}', 'TestHandler', 'Test.Domain.ThingHappened, Test', '{"p": {}}', '{}', NOW() - INTERVAL '2 minutes',
+                '{{{stream}}}', TRUE, 150)
         RETURNING message_id, stream_id, received_at
       )
       INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number,
         instance_id, lease_expiry, failure_reason)
-      SELECT m.message_id, m.stream_id, m.received_at, 150, TRUE, 1, {attempts}, 3, '{holder}', {lease},
-             {(failureReason ?? UNKNOWN_FAILURE_REASON).ToString(System.Globalization.CultureInfo.InvariantCulture)}
+      SELECT m.message_id, m.stream_id, m.received_at, 150, TRUE, 1, {{{attempts}}}, 3, '{{{holder}}}', {{{lease}}},
+             {{{(failureReason ?? UNKNOWN_FAILURE_REASON).ToString(System.Globalization.CultureInfo.InvariantCulture)}}}
       FROM m
       """);
 

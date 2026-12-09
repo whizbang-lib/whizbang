@@ -224,17 +224,17 @@ public class ClaimIntakeIndexSqlTests : EFCoreTestBase {
       CancellationToken cancellationToken) {
     var age = partition == 1 ? "INTERVAL '1 hour'" : "INTERVAL '1 minute'";
     var prefix = partition == 1 ? "00000000" : "ffffffff";
-    await _execAsync(conn, $"""
+    await _execAsync(conn, $$"""
       INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at,
         stream_id, partition_number, intake_owner)
-      SELECT gen_random_uuid(), 'topic', 'TestEvent', '{"{}"}', '{"{}"}', 0, 0, NOW() - {age} + g * INTERVAL '1 millisecond',
-             gen_random_uuid(), {partition}, {_uuidOrNull(intakeOwner)}
-      FROM generate_series(1, {count}) g;
+      SELECT gen_random_uuid(), 'topic', 'TestEvent', '{}', '{}', 0, 0, NOW() - {{age}} + g * INTERVAL '1 millisecond',
+             gen_random_uuid(), {{partition}}, {{_uuidOrNull(intakeOwner)}}
+      FROM generate_series(1, {{count}}) g;
       INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts,
         created_at, priority, intake_owner)
-      SELECT gen_random_uuid(), gen_random_uuid(), 'TestPerspective', ('{prefix}-0000-7000-8000-' || lpad(g::text, 12, '0'))::uuid,
-             {partition}, 0, 0, NOW(), 150, {_uuidOrNull(intakeOwner)}
-      FROM generate_series(1, {count}) g;
+      SELECT gen_random_uuid(), gen_random_uuid(), 'TestPerspective', ('{{prefix}}-0000-7000-8000-' || lpad(g::text, 12, '0'))::uuid,
+             {{partition}}, 0, 0, NOW(), 150, {{_uuidOrNull(intakeOwner)}}
+      FROM generate_series(1, {{count}}) g;
       """, cancellationToken);
   }
 
@@ -337,17 +337,17 @@ public class ClaimIntakeIndexSqlTests : EFCoreTestBase {
   /// <summary>Unowned pending events of one band in the partition, recorded under its intake owner as the store writes them.</summary>
   private static Task _eventsAsync(NpgsqlConnection conn, int partition, Guid? intakeOwner, int priority, int count,
       CancellationToken cancellationToken) =>
-    _execAsync(conn, $"""
+    _execAsync(conn, $$"""
       WITH m AS (
         INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
-        SELECT gen_random_uuid(), 'TestHandler', 'TestEvent', '{"{}"}', '{"{}"}', NOW() - INTERVAL '1 hour' + g * INTERVAL '1 millisecond',
-               gen_random_uuid(), TRUE, {priority}
-        FROM generate_series(1, {count}) g
+        SELECT gen_random_uuid(), 'TestHandler', 'TestEvent', '{}', '{}', NOW() - INTERVAL '1 hour' + g * INTERVAL '1 millisecond',
+               gen_random_uuid(), TRUE, {{priority}}
+        FROM generate_series(1, {{count}}) g
         RETURNING message_id, stream_id, received_at
       )
       INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number,
         intake_owner, chain_emitted_at)
-      SELECT m.message_id, m.stream_id, m.received_at, {priority}, TRUE, 0, 0, {partition}, {_uuidOrNull(intakeOwner)}, NOW() FROM m
+      SELECT m.message_id, m.stream_id, m.received_at, {{priority}}, TRUE, 0, 0, {{partition}}, {{_uuidOrNull(intakeOwner)}}, NOW() FROM m
       """, cancellationToken);
 
   /// <summary>One claim by <paramref name="instance"/> (the idle band admitted), with each statement's text and its plan.</summary>
