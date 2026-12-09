@@ -16,6 +16,7 @@ using Whizbang.Core.Security;
 using Whizbang.Core.Serialization;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
+using Microsoft.Extensions.Time.Testing;
 using Whizbang.Data.EFCore.Postgres.Tests.Generated;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
@@ -50,6 +51,10 @@ internal sealed class ThreeServiceHarness : IAsyncDisposable {
   public const string C_NAME = "svc-c";
 
   private readonly JsonSerializerOptions _json = JsonContextRegistry.CreateCombinedOptions();
+  // The instants a receipt and a checkpoint are recorded at. The database compares them only against later real times (a
+  // lease the claim set at NOW() plus five minutes, a settle window against NOW()), so a fixed instant in the past reads
+  // as settled and inside every lease, as TwoServiceHarness's clock does. Each use advances it, so they stay ordered.
+  private readonly FakeTimeProvider _clock = new(new DateTimeOffset(2025, 6, 1, 12, 0, 0, TimeSpan.Zero));
   private readonly Dictionary<IntegrityServiceNode, (ServiceProvider Provider, IServiceInstanceProvider Instance)> _drains = [];
   private readonly Dictionary<(IntegrityServiceNode Publisher, Guid Id), OutboxWork> _wire = [];
 
@@ -229,7 +234,7 @@ internal sealed class ThreeServiceHarness : IAsyncDisposable {
         SourceStreamVersion = envelope.SourceStreamVersion,
         Flags = _flags(receiver, envelope.Payload, work.MessageType),
       };
-      stored.AddRange(await receiver.StoreReceivedAsync([row], DateTimeOffset.UtcNow));
+      stored.AddRange(await receiver.StoreReceivedAsync([row], _tick()));
     }
     return stored;
   }
@@ -371,7 +376,7 @@ internal sealed class ThreeServiceHarness : IAsyncDisposable {
     }
     await using var ctx = new WorkCoordinationDbContext(consumer.Store.Options);
     await new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, _json)
-      .IntegrityRecordOriginCheckpointAsync(origin.Id, origin.Name, origin.RequestTopic, DateTimeOffset.UtcNow, window.ToCommitSequence);
+      .IntegrityRecordOriginCheckpointAsync(origin.Id, origin.Name, origin.RequestTopic, _tick(), window.ToCommitSequence);
   }
 
   /// <summary>How far <paramref name="consumer"/>'s seal for <paramref name="origin"/> has advanced (0 when it has none).</summary>
@@ -395,7 +400,7 @@ internal sealed class ThreeServiceHarness : IAsyncDisposable {
           if (envelope is MessageEnvelope<JsonElement> { Target: { } named } && !string.Equals(named, target.Name, StringComparison.Ordinal)) {
             throw new InvalidOperationException($"{node.Name} sent {envelopeType} to {destination.Address} directed at {named}");
           }
-          await target.ReceiveAsync(envelope, envelopeType, DateTimeOffset.UtcNow);
+          await target.ReceiveAsync(envelope, envelopeType, _tick());
         }
       }
       if (!progressed) {
@@ -403,6 +408,12 @@ internal sealed class ThreeServiceHarness : IAsyncDisposable {
       }
     }
     throw new InvalidOperationException("the wire did not quiesce: the protocol is not converging");
+  }
+
+  /// <summary>The harness clock, a minute on from its last reading.</summary>
+  private DateTimeOffset _tick() {
+    _clock.Advance(TimeSpan.FromMinutes(1));
+    return _clock.GetUtcNow();
   }
 
   /// <summary>The redelivery bundles <paramref name="answerer"/> has sent so far.</summary>

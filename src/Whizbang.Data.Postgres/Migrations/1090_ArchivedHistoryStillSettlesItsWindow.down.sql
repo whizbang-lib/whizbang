@@ -225,7 +225,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.integrity_settled_max IS
-'Settled maximum sequence for a lane — the ceiling every negotiated-scope answer''s watermark is capped at.';
+'Settled maximum sequence for a lane: the ceiling every negotiated-scope answer''s watermark is capped at.';
 
 -- ── compute_type_digests_epoch_window: last word 1037, copied whole ──
 -- <docs>resilience/stream-integrity#windowed-manifests</docs>
