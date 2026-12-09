@@ -77,7 +77,7 @@
 -- Reversal: reversible (the down file restores 1016's claim_work verbatim and drops the two helpers)
 -- Dependencies: 1142 (fetch_inbox_batch_stored, the drain-side store p_drain_stores relies on), 1140 (wh_lapsed_lease_sweep_is_fresh, read at run time), 1016 (claim_work, _wh_claim_idle_oldest), 740 (claim_orphaned_inbox's lanes), 897 (claim_orphaned_outbox's
 --               window), 923 (claim_orphaned_perspective_events' window), 115 (coalesce-pending rows)
--- Objects: _wh_claimable_candidates, _wh_claim_holds_work, _wh_claim_idle_oldest, claim_work
+-- Objects: _wh_claimable_candidates, _wh_claim_holds_work, _wh_intake_indexes_ready, _wh_claim_idle_oldest, claim_work
 
 -- ── _wh_claimable_candidates: the rows of one queue an instance could take now, ownership aside ──
 SELECT __SCHEMA__.drop_all_overloads('_wh_claimable_candidates');
@@ -300,6 +300,57 @@ COMMENT ON FUNCTION __SCHEMA__._wh_claim_holds_work(UUID) IS
   'short-circuit never ends a claim that holds work. Three holder-index probes, planned for each call: a plan kept for an '
   'average holder read a peer''s whole holdings where one instance holds most rows.';
 
+-- ── _wh_intake_indexes_ready: whether a queue's split intake indexes are built and valid (1120, #2958 C7) ──
+SELECT __SCHEMA__.drop_all_overloads('_wh_intake_indexes_ready');
+
+-- <docs>fundamentals/work-coordinator/partition-assignment#ownership-by-map</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimIntakeIndexSqlTests.cs:BeforeTheIntakeIndexesAreBuilt_AClaimReadsItsWindowsAsBefore_BoundedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Performance/IdleBandCostScenarioTests.cs:ABusyPoll_IsPricedTheSame_WhetherOrNotADeepIdleBacklogExistsAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_intake_indexes_ready(p_queue SMALLINT) RETURNS BOOLEAN AS $$
+DECLARE
+  -- The owner-led and no-intake indexes of the queue (0 outbox, 1 inbox, 2 perspective events), built concurrently after
+  -- the migrations (ConcurrentIndexBuild). The arrival index they replace is dropped only once its no-intake twin, built
+  -- second, is valid, so while this answers FALSE the replaced index is still there to read.
+  v_names TEXT[] := CASE p_queue
+    WHEN 0 THEN ARRAY['idx_outbox_owner_intake', 'idx_outbox_no_intake']
+    WHEN 1 THEN ARRAY['idx_inbox_state_owner_intake_standard', 'idx_inbox_state_no_intake_standard',
+                      'idx_inbox_state_owner_intake_background', 'idx_inbox_state_no_intake_background',
+                      'idx_inbox_state_owner_intake_idle', 'idx_inbox_state_no_intake_idle']
+    ELSE ARRAY['idx_perspective_event_owner_intake', 'idx_perspective_event_no_intake']
+  END;
+  v_ids OID[];
+  v_key TEXT;
+  v_ready BOOLEAN;
+BEGIN
+  -- As 923 reads its stream-order indexes: the names are resolved on every call (a cached relation lookup each), so a
+  -- dropped index is never trusted; their validity is read from the catalog once per session and kept as the ids in a
+  -- session setting (an index rebuilt under its name is a new id, checked afresh). A set not yet valid is not kept, so the
+  -- next call sees the build finish.
+  SELECT array_agg(to_regclass('__SCHEMA__.' || n)::OID) INTO v_ids FROM unnest(v_names) n;
+  IF array_position(v_ids, NULL) IS NOT NULL THEN
+    RETURN FALSE;
+  END IF;
+  v_key := '|' || array_to_string(v_ids, ':') || '|';
+  IF strpos(COALESCE(current_setting('whizbang.claim_intake_ready', TRUE), ''), v_key) > 0 THEN
+    RETURN TRUE;
+  END IF;
+  SELECT count(*) = cardinality(v_ids) INTO v_ready
+  FROM pg_catalog.pg_index i
+  WHERE i.indexrelid = ANY(v_ids) AND i.indisvalid AND i.indisready;
+  IF v_ready THEN
+    PERFORM set_config('whizbang.claim_intake_ready',
+      COALESCE(current_setting('whizbang.claim_intake_ready', TRUE), '') || v_key, FALSE);
+  END IF;
+  RETURN v_ready;
+END;
+$$ LANGUAGE plpgsql;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_intake_indexes_ready(SMALLINT) IS
+  '1120 (#2958, C7): whether the queue''s (0 outbox, 1 inbox, 2 perspective events) owner-led and no-intake indexes, built '
+  'concurrently after the migrations, are valid. Until they are, the claim reads its intake windows as before C7, through '
+  'the arrival indexes they replace: the owner range has no index to stop at, and reading it would walk every other '
+  'owner''s backlog. Validity is kept per session once seen; names are resolved on every call.';
+
 -- ── _wh_claim_idle_oldest: copied from its last word (1016), with the 1120 delta: the inbox half reads by intake owner ──
 SELECT __SCHEMA__.drop_all_overloads('_wh_claim_idle_oldest');
 
@@ -317,9 +368,30 @@ BEGIN
   -- MIN of the timestamp rather than MAX of the age: the aggregate has to be over an indexed COLUMN for the planner to
   -- answer it by walking to the first qualifying entry and stopping. LEAST ignores NULLs, so a band empty on one side
   -- still reports the other, and empty on both leaves this NULL, which claim_work reads as nothing to admit.
-  -- 1120 (#2958, C7): the inbox half by intake owner, the claimer's own range and the range of no recorded owner, each the
-  -- head of idx_inbox_state_intake_idle (built after the migrations, replacing the idle arrival index), so another owner's
-  -- withheld band neither admits this one nor is walked to answer it. Legacy mode records no owner: one range, as before.
+  -- 1120 (#2958, C7): once the inbox's split intake indexes are valid, the inbox half by intake owner, the claimer's own
+  -- range (idx_inbox_state_owner_intake_idle) and the range of no recorded owner (idx_inbox_state_no_intake_idle), each
+  -- read to its head, so another owner's withheld band neither admits this one nor is walked to answer it. Until they are
+  -- valid, 1016's read through the idle arrival index they replace, which is there until both are built: with no
+  -- owner-led index, the owner range would be a read of the whole table on every poll. Two statements, each keeping its
+  -- plan, chosen by the flag: one statement could not use the partial indexes under a plan kept for either answer.
+  IF NOT __SCHEMA__._wh_intake_indexes_ready(1::SMALLINT) THEN
+    SELECT p_now - LEAST(
+      (SELECT MIN(i.received_at)
+       FROM __SCHEMA__.wh_inbox_state i
+       WHERE i.processed_at IS NULL
+         AND i.is_event = TRUE
+         AND i.priority > 399
+         AND (i.instance_id = p_instance_id OR i.instance_id IS NULL OR i.lease_expiry < p_now)
+         AND (i.scheduled_for IS NULL OR i.scheduled_for <= p_now)),
+      (SELECT MIN(pe.created_at)
+       FROM __SCHEMA__.wh_perspective_events pe
+       WHERE pe.processed_at IS NULL
+         AND pe.priority > 399
+         AND (pe.instance_id = p_instance_id OR pe.instance_id IS NULL OR pe.lease_expiry < p_now)
+         AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now))
+    ) INTO v_oldest;
+    RETURN v_oldest;
+  END IF;
   SELECT p_now - LEAST(
     (SELECT MIN(i.received_at)
      FROM __SCHEMA__.wh_inbox_state i
@@ -349,7 +421,8 @@ END;
 $$ LANGUAGE plpgsql SET plan_cache_mode = auto;
 
 COMMENT ON FUNCTION __SCHEMA__._wh_claim_idle_oldest(UUID, TIMESTAMPTZ) IS
-  '1120 (#2958, C7): the inbox half reads the claimer''s own intake (intake_owner) and the rows of no recorded owner. '
+  '1120 (#2958, C7): once the inbox''s split intake indexes are valid (_wh_intake_indexes_ready), the inbox half reads the '
+  'claimer''s own intake (intake_owner) and the rows of no recorded owner; until then, through the idle arrival index. '
   'The age of the oldest idle-band row (priority above 399) the instance may take, inbox or perspective event, or NULL '
   'when there is none: claim_work''s idle admission (167). 1016 (#2919): a helper of its own, under plan_cache_mode = '
   'auto, so the probe keeps its plan between polls.';

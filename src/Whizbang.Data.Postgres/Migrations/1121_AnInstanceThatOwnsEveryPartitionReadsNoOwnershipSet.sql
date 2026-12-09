@@ -202,6 +202,11 @@ DECLARE
   -- lease there is a release that failed or has not run yet, and the sweep releases it within two of its graces. Without a
   -- fresh sweep (an older maintainer, or none) and in the legacy mode every holder's lapsed lease is read, as before.
   v_own_lapsed_only BOOLEAN := __SCHEMA__.wh_partition_ownership_by_map() AND __SCHEMA__.wh_lapsed_lease_sweep_is_fresh();
+  -- 1121 (#2958, C7): whether this queue's split intake indexes (owner-led and no-intake, built concurrently after the
+  -- migrations) are valid. Until they are, the window reads its one arrival range as before C7, through the arrival index
+  -- they replace, which stays until both are built: the owner range has no index to stop at before then, so reading it
+  -- would walk every other owner's backlog. A constant at plan time under claim_work's force_custom_plan.
+  v_intake BOOLEAN := __SCHEMA__._wh_intake_indexes_ready(0::SMALLINT);
   v_run INTEGER := GREATEST(COALESCE(p_run_length, 1), 1);
   -- LEAST ignores a NULL, so a NULL head cap falls back to the row bound, and a NULL row bound (an
   -- untaught caller) stays unlimited exactly as before.
@@ -273,7 +278,7 @@ BEGIN
      WHERE o.processed_at IS NULL
        AND o.coalesce_group IS NULL
        AND o.instance_id IS NULL
-       AND v_map AND o.intake_owner = p_instance_id
+       AND v_map AND v_intake AND o.intake_owner = p_instance_id
        AND (o.scheduled_for IS NULL OR o.scheduled_for <= p_now)
      ORDER BY o.created_at, o.message_id
      LIMIT v_window)
@@ -283,7 +288,7 @@ BEGIN
      WHERE o.processed_at IS NULL
        AND o.coalesce_group IS NULL
        AND o.instance_id IS NULL
-       AND o.intake_owner IS NULL
+       AND (NOT v_intake OR o.intake_owner IS NULL)
        AND (o.scheduled_for IS NULL OR o.scheduled_for <= p_now)
      ORDER BY o.created_at, o.message_id
      LIMIT v_window)
@@ -692,6 +697,11 @@ DECLARE
   -- lease there is a release that failed or has not run yet, and the sweep releases it within two of its graces. Without a
   -- fresh sweep (an older maintainer, or none) and in the legacy mode every holder's lapsed lease is read, as before.
   v_own_lapsed_only BOOLEAN := __SCHEMA__.wh_partition_ownership_by_map() AND __SCHEMA__.wh_lapsed_lease_sweep_is_fresh();
+  -- 1121 (#2958, C7): whether this queue's split intake indexes (owner-led and no-intake, built concurrently after the
+  -- migrations) are valid. Until they are, the window reads its one arrival range as before C7, through the arrival index
+  -- they replace, which stays until both are built: the owner range has no index to stop at before then, so reading it
+  -- would walk every other owner's backlog. A constant at plan time under claim_work's force_custom_plan.
+  v_intake BOOLEAN := __SCHEMA__._wh_intake_indexes_ready(1::SMALLINT);
 BEGIN
   RETURN QUERY
   -- Bound ACQUISITION, not just re-emission. Without a limit here this statement leases every
@@ -826,7 +836,7 @@ BEGIN
      FROM __SCHEMA__.wh_inbox_state i
      -- 1121 (#2958, C7): the claimer's own intake, the first range of the lane's owner-led index (map mode only).
      WHERE i.processed_at IS NULL AND i.instance_id IS NULL
-       AND v_map AND i.intake_owner = p_instance_id
+       AND v_map AND v_intake AND i.intake_owner = p_instance_id
        AND i.is_event = TRUE
        AND i.priority >= 99 + 1
        AND i.priority <= 199
@@ -838,7 +848,7 @@ BEGIN
      FROM __SCHEMA__.wh_inbox_state i
      -- 1121 (#2958, C7): the rows of no recorded owner (legacy mode, an older writer, no partition, renumbered).
      WHERE i.processed_at IS NULL AND i.instance_id IS NULL
-       AND i.intake_owner IS NULL
+       AND (NOT v_intake OR i.intake_owner IS NULL)
        AND i.is_event = TRUE
        AND i.priority >= 99 + 1
        AND i.priority <= 199
@@ -850,7 +860,7 @@ BEGIN
      FROM __SCHEMA__.wh_inbox_state i
      -- 1121 (#2958, C7): the claimer's own intake, the first range of the lane's owner-led index (map mode only).
      WHERE i.processed_at IS NULL AND i.instance_id IS NULL
-       AND v_map AND i.intake_owner = p_instance_id
+       AND v_map AND v_intake AND i.intake_owner = p_instance_id
        AND i.is_event = TRUE
        -- 167: bounded above, so the background lane stops at 399 and idle rows are not acquired
        -- as background. The literal matches the lane index's own literal, which is what lets the
@@ -865,7 +875,7 @@ BEGIN
      FROM __SCHEMA__.wh_inbox_state i
      -- 1121 (#2958, C7): the rows of no recorded owner (legacy mode, an older writer, no partition, renumbered).
      WHERE i.processed_at IS NULL AND i.instance_id IS NULL
-       AND i.intake_owner IS NULL
+       AND (NOT v_intake OR i.intake_owner IS NULL)
        AND i.is_event = TRUE
        -- 167: bounded above, so the background lane stops at 399 and idle rows are not acquired
        -- as background. The literal matches the lane index's own literal, which is what lets the
@@ -888,7 +898,7 @@ BEGIN
      FROM __SCHEMA__.wh_inbox_state i
      -- 1121 (#2958, C7): the claimer's own intake, the first range of the lane's owner-led index (map mode only).
      WHERE i.processed_at IS NULL AND i.instance_id IS NULL
-       AND v_map AND i.intake_owner = p_instance_id
+       AND v_map AND v_intake AND i.intake_owner = p_instance_id
        AND i.is_event = TRUE
        AND i.priority > 399
        AND (p_idle_max_rows IS NULL OR p_idle_max_rows > 0)
@@ -912,7 +922,7 @@ BEGIN
      FROM __SCHEMA__.wh_inbox_state i
      -- 1121 (#2958, C7): the rows of no recorded owner (legacy mode, an older writer, no partition, renumbered).
      WHERE i.processed_at IS NULL AND i.instance_id IS NULL
-       AND i.intake_owner IS NULL
+       AND (NOT v_intake OR i.intake_owner IS NULL)
        AND i.is_event = TRUE
        AND i.priority > 399
        AND (p_idle_max_rows IS NULL OR p_idle_max_rows > 0)
@@ -1623,6 +1633,11 @@ DECLARE
   -- lease there is a release that failed or has not run yet, and the sweep releases it within two of its graces. Without a
   -- fresh sweep (an older maintainer, or none) and in the legacy mode every holder's lapsed lease is read, as before.
   v_own_lapsed_only BOOLEAN := __SCHEMA__.wh_partition_ownership_by_map() AND __SCHEMA__.wh_lapsed_lease_sweep_is_fresh();
+  -- 1121 (#2958, C7): whether this queue's split intake indexes (owner-led and no-intake, built concurrently after the
+  -- migrations) are valid. Until they are, the window reads its one arrival range as before C7, through the arrival index
+  -- they replace, which stays until both are built: the owner range has no index to stop at before then, so reading it
+  -- would walk every other owner's backlog. A constant at plan time under claim_work's force_custom_plan.
+  v_intake BOOLEAN := __SCHEMA__._wh_intake_indexes_ready(2::SMALLINT);
   -- 923 (#2800): whether the walk's and the probe's indexes are built and valid (see below). The two names are resolved
   -- on every call (a cached relation lookup each, well under a microsecond), so a dropped index is never trusted. Their
   -- validity is read from the catalog once per session and kept as the pair of index ids in a session setting: a valid
@@ -1682,7 +1697,7 @@ BEGIN
          -- 923 (#2800): the window row's place in its stream, for the ordering probe below.
          pe.stream_version
        FROM __SCHEMA__.wh_perspective_events pe
-       WHERE pe.instance_id IS NULL AND v_map AND pe.intake_owner = p_instance_id
+       WHERE pe.instance_id IS NULL AND v_map AND v_intake AND pe.intake_owner = p_instance_id
          AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
          AND pe.processed_at IS NULL
          -- 1121 (Q10): the idle band only when admitted; a constant at plan time, so the window then stops at priority 399.
@@ -1701,7 +1716,7 @@ BEGIN
          -- 923 (#2800): the window row's place in its stream, for the ordering probe below.
          pe.stream_version
        FROM __SCHEMA__.wh_perspective_events pe
-       WHERE pe.instance_id IS NULL AND pe.intake_owner IS NULL
+       WHERE pe.instance_id IS NULL AND (NOT v_intake OR pe.intake_owner IS NULL)
          AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
          AND pe.processed_at IS NULL
          -- 1121 (Q10): the idle band only when admitted; a constant at plan time, so the window then stops at priority 399.
@@ -2022,7 +2037,7 @@ BEGIN
        pe.partition_number,
        pe.priority
      FROM __SCHEMA__.wh_perspective_events pe
-     WHERE pe.instance_id IS NULL AND v_map AND pe.intake_owner = p_instance_id
+     WHERE pe.instance_id IS NULL AND v_map AND v_intake AND pe.intake_owner = p_instance_id
        AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
        AND pe.processed_at IS NULL
        AND (p_idle_admitted OR pe.priority <= 399)  -- 1121 (Q10): see the ordered branch
@@ -2038,7 +2053,7 @@ BEGIN
        pe.partition_number,
        pe.priority
      FROM __SCHEMA__.wh_perspective_events pe
-     WHERE pe.instance_id IS NULL AND pe.intake_owner IS NULL
+     WHERE pe.instance_id IS NULL AND (NOT v_intake OR pe.intake_owner IS NULL)
        AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
        AND pe.processed_at IS NULL
        AND (p_idle_admitted OR pe.priority <= 399)  -- 1121 (Q10): see the ordered branch

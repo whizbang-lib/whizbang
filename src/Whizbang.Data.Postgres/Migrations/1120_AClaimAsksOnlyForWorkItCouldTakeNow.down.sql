@@ -1110,3 +1110,4 @@ COMMENT ON FUNCTION __SCHEMA__._wh_claim_idle_oldest(UUID, TIMESTAMPTZ) IS
   'when there is none: claim_work''s idle admission (167). 1016 (#2919): a helper of its own, under plan_cache_mode = '
   'auto, so the probe keeps its plan between polls.';
 
+SELECT __SCHEMA__.drop_all_overloads('_wh_intake_indexes_ready');
