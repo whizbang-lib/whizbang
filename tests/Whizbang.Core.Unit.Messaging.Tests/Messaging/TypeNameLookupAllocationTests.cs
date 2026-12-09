@@ -69,7 +69,7 @@ public class TypeNameLookupAllocationTests {
   /// </summary>
   [Test]
   public async Task NamespaceOf_AfterCollections_AllocatesNothingAsync() {
-    var extra = WeakNameCacheProbe.ExtraBytesAfterCollections(() => _ = TypeNameFormatter.NamespaceOf(typeof(IntegrityCheckpoint)));
+    var extra = ThreadAllocationMeter.ExtraAfterCollectionBy(() => _ = TypeNameFormatter.NamespaceOf(typeof(IntegrityCheckpoint)));
 
     await Assert.That(extra).IsEqualTo(0L);
   }

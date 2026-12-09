@@ -148,7 +148,7 @@ public class TypeNameFormatterCachingTests {
     await Assert.That(EventTypeMatchingHelper.IsEventType($"{unversioned}, Version=9.9.9.9", events)).IsTrue();
     await Assert.That(EventTypeMatchingHelper.IsEventType("Elsewhere.NotAnEvent, Elsewhere", events)).IsFalse();
 
-    var extra = WeakNameCacheProbe.ExtraBytesAfterCollections(
+    var extra = ThreadAllocationMeter.ExtraAfterCollectionBy(
       () => _ = EventTypeMatchingHelper.IsEventType("Elsewhere.NotAnEvent, Elsewhere", events));
     await Assert.That(extra).IsEqualTo(0L);
   }

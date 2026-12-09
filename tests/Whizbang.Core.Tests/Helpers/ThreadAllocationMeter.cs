@@ -1,6 +1,9 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Runtime;
+using System.Runtime.CompilerServices;
+
 namespace Whizbang.Core.Tests.Helpers;
 
 /// <summary>
@@ -26,6 +29,15 @@ namespace Whizbang.Core.Tests.Helpers;
 /// themselves, so runtime work is never reported as an allocation. A collection a test asks for runs after the warm calls
 /// and before the count, so the count starts with the first call after it and holds nothing the collection did.
 /// Nothing depends on timing: the answer is the call's allocations, on every run.
+/// </para>
+/// <para>
+/// <see cref="ExtraAfterCollectionBy(Action)"/> answers what a collection costs a call: the runtime keeps some values
+/// (a type's name and namespace, for two) behind weak handles, so a call that reads one rebuilds it after every
+/// collection (#2548). The call is counted once with collections held off (a no-GC region, so no collection from any
+/// thread can empty the value before or during the count) and once right after a full collection the meter forces and
+/// confirms; the difference is the rebuild. A hold that a collection ended anyway (another test forcing one, or
+/// allocating past the hold's budget) fails as itself. Nothing is measured twice and no median is taken: it replaces
+/// the weak-cache probe that did both.
 /// </para>
 /// </remarks>
 internal static class ThreadAllocationMeter {
@@ -86,6 +98,60 @@ internal static class ThreadAllocationMeter {
     return _count(call, 1, runtime);
   }
 
+  /// <summary>
+  /// The extra bytes <paramref name="call"/> allocates on this thread right after a full collection, compared with the
+  /// same call while no collection can run: zero for a call that reads nothing the runtime holds weakly, the size of the
+  /// rebuilt value for one that does.
+  /// </summary>
+  /// <param name="call">The call, run synchronously on the measuring thread.</param>
+  /// <returns>The bytes the call allocated after the collection, less the bytes it allocated with collections held off.</returns>
+  public static long ExtraAfterCollectionBy(Action call) => ExtraAfterCollectionBy(call, MeterRuntime.Real);
+
+  /// <summary>The same measurement on <paramref name="runtime"/>.</summary>
+  /// <param name="call">The call, run synchronously on the measuring thread.</param>
+  /// <param name="runtime">What the meter checks, reads, holds and collects with.</param>
+  /// <returns>The bytes the call allocated after the collection, less the bytes it allocated with collections held off.</returns>
+  public static long ExtraAfterCollectionBy(Action call, MeterRuntime runtime) {
+    _ready(call, 1, runtime);
+    _warm(call);
+    var uncollected = _countWithCollectionsHeld(call, runtime);
+    runtime.Collect();
+    return _count(call, 1, runtime) - uncollected;
+  }
+
+  /// <summary>Consumes <paramref name="valueTask"/>, which must already have completed successfully on this thread.</summary>
+  /// <param name="valueTask">A value task that completed synchronously.</param>
+  public static void RunSynchronously(ValueTask valueTask) {
+    if (!valueTask.IsCompletedSuccessfully) {
+      throw new InvalidOperationException(
+        "The measured call did not complete synchronously and successfully, so its allocations are not all on this thread.");
+    }
+    valueTask.GetAwaiter().GetResult();
+  }
+
+  // Holding collections off may start with a collection of the runtime's own, so the call runs once inside the hold
+  // before the count, refilling anything that collection emptied.
+  private static long _countWithCollectionsHeld(Action call, MeterRuntime runtime) {
+    if (!runtime.HoldCollections()) {
+      throw new InvalidOperationException(
+        "The runtime would not hold collections off, so a count without a collection could not be made.");
+    }
+    long bytes;
+    bool held;
+    try {
+      call();
+      bytes = _count(call, 1, runtime);
+    } finally {
+      held = runtime.ReleaseCollections();
+    }
+    if (!held) {
+      throw new InvalidOperationException(
+        "A collection ran while collections were held off (another test forced one, or allocated past the hold's " +
+        "budget), so the count without a collection may hold a rebuild and the extra a collection costs is unknown.");
+    }
+    return bytes;
+  }
+
   private static void _ready(Action call, int times, MeterRuntime runtime) {
     ArgumentNullException.ThrowIfNull(call);
     ArgumentOutOfRangeException.ThrowIfLessThan(times, 1);
@@ -127,12 +193,65 @@ internal static class ThreadAllocationMeter {
 /// <param name="TieredCompilationOff">Whether the process runs with tiered compilation off.</param>
 /// <param name="AllocatedBytes">The bytes allocated so far on the measuring thread.</param>
 /// <param name="CompiledMethods">The methods compiled so far on the measuring thread.</param>
-/// <param name="Collect">Runs a full, blocking collection.</param>
-internal sealed record MeterRuntime(Func<bool> TieredCompilationOff, Func<long> AllocatedBytes, Func<long> CompiledMethods, Action Collect) {
-  /// <summary>The real runtime: the project's tiered compilation setting, the thread's allocation and compilation counts, <see cref="GC.Collect()"/>.</summary>
+/// <param name="Collect">Runs a full, blocking collection, confirmed to have collected.</param>
+/// <param name="HoldCollections">Holds every collection off until released; false when the runtime refuses.</param>
+/// <param name="ReleaseCollections">Ends the hold; false when no hold was in place to the end (a collection ended it).</param>
+internal sealed record MeterRuntime(
+    Func<bool> TieredCompilationOff,
+    Func<long> AllocatedBytes,
+    Func<long> CompiledMethods,
+    Action Collect,
+    Func<bool> HoldCollections,
+    Func<bool> ReleaseCollections) {
+  /// <summary>
+  /// How many bytes the whole process may allocate while collections are held off. The hold lasts one call and one
+  /// counted call, so only another test allocating this much in that window, or forcing a collection, can end it.
+  /// </summary>
+  public const long HOLD_BUDGET = 64L * 1024 * 1024;
+
+  /// <summary>
+  /// The real runtime: the project's tiered compilation setting, the thread's allocation and compilation counts, a
+  /// confirmed <see cref="GC.Collect()"/>, and a no-GC region as the hold.
+  /// </summary>
   public static MeterRuntime Real { get; } = new(
     static () => AppContext.TryGetSwitch("System.Runtime.TieredCompilation", out var tiered) && !tiered,
     GC.GetAllocatedBytesForCurrentThread,
     static () => System.Runtime.JitInfo.GetCompiledMethodCount(currentThread: true),
-    static () => GC.Collect());
+    static () => CollectConfirmed(GC.Collect),
+    static () => GC.TryStartNoGCRegion(HOLD_BUDGET),
+    _releaseNoGcRegion);
+
+  /// <summary>
+  /// Runs <paramref name="collect"/> and confirms by its signal that a full collection ran: an object nothing
+  /// references, made just before, is gone afterwards.
+  /// </summary>
+  /// <param name="collect">What should run a full, blocking collection.</param>
+  /// <exception cref="InvalidOperationException">The object nothing references survived, so no full collection ran.</exception>
+  public static void CollectConfirmed(Action collect) {
+    var unreferenced = _unreferenced();
+    collect();
+    if (unreferenced.IsAlive) {
+      throw new InvalidOperationException(
+        "The collection did not collect an object nothing references, so a value held weakly may still be held and " +
+        "a rebuild after the collection would not be seen.");
+    }
+  }
+
+  // Made in its own frame, so nothing on the caller's stack refers to the object.
+  [MethodImpl(MethodImplOptions.NoInlining)]
+  private static WeakReference _unreferenced() => new(new object());
+
+  // EndNoGCRegion throws when the region already ended (a forced collection, or the budget allocated): that is the
+  // answer "not held to the end", which the meter reports as its own failure, naming it.
+  private static bool _releaseNoGcRegion() {
+    if (GCSettings.LatencyMode != GCLatencyMode.NoGCRegion) {
+      return false;
+    }
+    try {
+      GC.EndNoGCRegion();
+      return true;
+    } catch (InvalidOperationException) {
+      return false;
+    }
+  }
 }
