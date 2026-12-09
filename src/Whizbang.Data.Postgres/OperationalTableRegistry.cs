@@ -214,6 +214,8 @@ public static class OperationalTableRegistry {
     _state("wh_physical_column_fills", "the model's physical fields"),
     _state("wh_place_checks", "received copies at an inherited place whose place was asked of their origin; forgotten when the copy is gone (#2865)"),
     _state("wh_published_partition_assignment", "one row"),
+    _state("wh_purged_event_positions",
+      "purged events written here: one row per event a stream purge removed, kept as the carried digest that still counts it is (#2967)"),
     _state("wh_queue_statistics_backoff", "queue tables: one row per queue table whose statistics refresh backed off (#2611)"),
     _state("wh_read_contract_window", "configuration: at most one row, written once every live instance reads read contracts (#2773)"),
     _state("wh_read_contracts", "configuration: one row per read model, its read contract view, its store and its deprecated alias (#2773)"),
