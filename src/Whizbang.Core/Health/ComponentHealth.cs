@@ -56,8 +56,8 @@ public readonly record struct ComponentHealth(ComponentState State, string? Deta
   /// an observation is reported at once. The flag means nothing on any other state.
   /// </remarks>
   /// <docs>resilience/managed-resource-health#slow-sources</docs>
-  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:AnObservedConnectivityFailure_IsWindowedAsync</tests>
-  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:AFaultedAnswerThatIsNotAnObservation_IsFaultedAtOnceAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:AnObservedConnectivityFailure_IsWindowedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:AFaultedAnswerThatIsNotAnObservation_IsFaultedAtOnceAsync</tests>
   public bool IsObservation { get; init; }
 }
 

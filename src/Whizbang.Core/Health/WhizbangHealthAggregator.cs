@@ -47,8 +47,8 @@ public readonly record struct AggregatedHealth(HealthStatus Status, IReadOnlyLis
 /// </para>
 /// </remarks>
 /// <docs>resilience/managed-resource-health</docs>
-/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs</tests>
-/// <tests>tests/Whizbang.Hosting.AspNet.Tests/SharedDependencySlowdownTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs</tests>
+/// <tests>tests/Whizbang.Hosting.AspNet.Component.Tests/SharedDependencySlowdownTests.cs</tests>
 public sealed class WhizbangHealthAggregator {
   private readonly IReadOnlyList<IWhizbangHealthSource> _sources;
   private readonly SourceState[] _states;
@@ -88,7 +88,7 @@ public sealed class WhizbangHealthAggregator {
   /// <exception cref="ArgumentOutOfRangeException"><see cref="WhizbangHealthOptions.FaultAfter"/> is negative.</exception>
   /// <docs>resilience/managed-resource-health</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Health/HealthProbeMustAlwaysAnswerTests.cs:SeveralHangingSourcesDoNotAddUpAsync</tests>
-  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:ANegativeFaultAfter_IsRejectedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:ANegativeFaultAfter_IsRejectedAsync</tests>
   public WhizbangHealthAggregator(
       IEnumerable<IWhizbangHealthSource> sources, WhizbangHealthOptions options,
       Startup.IStartupStageReporter stages, TimeProvider timeProvider) {
@@ -168,8 +168,8 @@ public sealed class WhizbangHealthAggregator {
   /// </remarks>
   /// <tests>tests/Whizbang.Core.Component.Tests/Health/HealthProbeMustAlwaysAnswerTests.cs:NoSourceRunsOnTheProbesOwnStackAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Health/HealthProbeMustAlwaysAnswerTests.cs:ASourceThatBlocksBeforeItReturnsIsTimedOutAsync</tests>
-  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:TheSourceIsCanceledAtTheDeadlineAsync</tests>
-  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:OneReportInFlight_ALaterProbeStartsNoSecondOneAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:TheSourceIsCanceledAtTheDeadlineAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:OneReportInFlight_ALaterProbeStartsNoSecondOneAsync</tests>
   private async Task<ComponentHealth> _reportBoundedAsync(int index, CancellationToken cancellationToken) {
     var source = _sources[index];
     var state = _states[index];

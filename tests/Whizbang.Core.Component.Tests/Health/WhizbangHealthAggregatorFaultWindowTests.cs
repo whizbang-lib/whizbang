@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -10,7 +9,6 @@ using TUnit.Core;
 using Whizbang.Core.Health;
 using Whizbang.Core.RunControl;
 using Whizbang.Core.Startup;
-using Whizbang.Core.Tests.Startup;
 
 namespace Whizbang.Core.Tests.Health;
 
@@ -257,21 +255,6 @@ public class WhizbangHealthAggregatorFaultWindowTests {
   }
 
   [Test]
-  public async Task TheRolesAndAssignmentSources_DeclareADegradedCeilingAsync() {
-    IWhizbangHealthSource roles = new RoleAssignmentHealthSource(
-      new NeverReader(), Options.Create(new RoleAssignmentOptions()));
-    IWhizbangHealthSource assignment = new InstanceAssignmentHealthSource(
-      InstanceAssignments.Monitor(null, new FixedInstance(), new FakeTimeProvider()));
-    IWhizbangHealthSource unlimited = new ScriptedSource("event-store");
-
-    await Assert.That(roles.WorstState).IsEqualTo(ComponentState.Degraded)
-      .Because("a role nobody holds, or a read that fails, is Degraded, never Faulted");
-    await Assert.That(assignment.WorstState).IsEqualTo(ComponentState.Degraded);
-    await Assert.That(unlimited.WorstState).IsEqualTo(ComponentState.Faulted)
-      .Because("a source that declares nothing can report anything, as before");
-  }
-
-  [Test]
   public async Task TheSourceIsCanceledAtTheDeadlineAsync() {
     var clock = new FakeTimeProvider();
     var source = new ScriptedSource("event-store") { Behavior = ScriptedSource.HangsUntilCanceled() };
@@ -438,10 +421,5 @@ public class WhizbangHealthAggregatorFaultWindowTests {
     public LifecyclePhase Phase { get; } = phase;
     public ValueTask AdvanceToAsync(LifecyclePhase phase, CancellationToken cancellationToken) => default;
     public ValueTask FaultAsync(CancellationToken cancellationToken) => default;
-  }
-
-  private sealed class NeverReader : IRoleAssignmentReader {
-    public Task<IReadOnlyList<RoleAssignmentSnapshot>> ReadAssignmentsAsync(CancellationToken cancellationToken)
-      => throw new NotSupportedException("never read");
   }
 }

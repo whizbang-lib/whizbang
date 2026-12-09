@@ -36,7 +36,7 @@ public interface IWhizbangHealthSource {
   /// the database's own component (#2960).
   /// </remarks>
   /// <docs>resilience/managed-resource-health</docs>
-  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:ASourceWithADegradedCeiling_IsNeverFaulted_EvenPastTheWindowAsync</tests>
-  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:ASourcesOwnAnswer_IsHeldToItsCeilingAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:ASourceWithADegradedCeiling_IsNeverFaulted_EvenPastTheWindowAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:ASourcesOwnAnswer_IsHeldToItsCeilingAsync</tests>
   ComponentState WorstState => ComponentState.Faulted;
 }

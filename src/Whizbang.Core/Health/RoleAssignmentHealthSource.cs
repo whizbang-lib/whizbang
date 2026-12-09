@@ -95,7 +95,7 @@ public sealed class RoleAssignmentHealthSource : IWhizbangHealthSource {
   public string Component => "roles";
 
   /// <summary>Degraded: a role nobody validly holds, or a read that fails or times out, never faults this instance.</summary>
-  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:TheRolesAndAssignmentSources_DeclareADegradedCeilingAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/HealthSourceCeilingTests.cs:TheRolesAndAssignmentSources_DeclareADegradedCeilingAsync</tests>
   public ComponentState WorstState => ComponentState.Degraded;
 
   /// <inheritdoc />

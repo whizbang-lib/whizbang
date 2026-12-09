@@ -61,8 +61,8 @@ public sealed class WhizbangHealthOptions {
   /// </para>
   /// </remarks>
   /// <docs>resilience/managed-resource-health#slow-sources</docs>
-  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:FaultAfter_DefaultsTo30SecondsAsync</tests>
-  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:ASourceThatHasNotAnsweredForTheFaultWindow_IsFaultedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:FaultAfter_DefaultsTo30SecondsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:ASourceThatHasNotAnsweredForTheFaultWindow_IsFaultedAsync</tests>
   public TimeSpan FaultAfter { get; set; } = TimeSpan.FromSeconds(30);
 
   /// <summary>
