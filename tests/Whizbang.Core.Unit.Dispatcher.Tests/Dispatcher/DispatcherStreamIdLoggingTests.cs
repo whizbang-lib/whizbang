@@ -53,7 +53,7 @@ public class DispatcherStreamIdLoggingTests {
     var (dispatcher, _) = _createDispatcher(LogLevel.Information);
     var command = new StreamLoggingProbeCommand();
 
-    var extra = WeakNameCacheProbe.ExtraBytesAfterCollections(
+    var extra = ThreadAllocationMeter.ExtraAfterCollectionBy(
       () => dispatcher.AutoGenerateStreamIdIfNeeded(command, typeof(StreamLoggingProbeCommand)));
 
     await Assert.That(command.StreamId).IsNotEqualTo(Guid.Empty).Because("the measured path must be the one that generates");
@@ -77,7 +77,7 @@ public class DispatcherStreamIdLoggingTests {
     var source = _sourceEnvelope(stream);
     var cascaded = new StreamLoggingInheritingEvent();
 
-    var extra = WeakNameCacheProbe.ExtraBytesAfterCollections(
+    var extra = ThreadAllocationMeter.ExtraAfterCollectionBy(
       () => dispatcher.InheritSourceStreamId(cascaded, typeof(StreamLoggingInheritingEvent), source));
 
     await Assert.That(cascaded.StreamId).IsEqualTo(stream).Because("the measured path must be the one that inherits");

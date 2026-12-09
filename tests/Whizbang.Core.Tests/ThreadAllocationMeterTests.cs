@@ -11,7 +11,9 @@ namespace Whizbang.Core.Tests;
 /// <summary>
 /// The meter every allocation test counts with (#2886, #2955) answers with what the call allocates and nothing else: it
 /// counts only on a runtime whose code cannot change after the warm calls (tiered compilation off), refuses a count during
-/// which a method was compiled on the measuring thread, and keeps the collection it is asked for out of the count.
+/// which a method was compiled on the measuring thread, and keeps the collection it is asked for out of the count. The
+/// extra a collection costs a call is measured with collections held off for the uncollected count, so no collection from
+/// any thread can hide it, and a hold that ends early fails as itself; nothing is measured twice.
 /// </summary>
 /// <code-under-test>tests/Whizbang.Core.Tests/Helpers/ThreadAllocationMeter.cs</code-under-test>
 [NotInParallel("AllocationMeasurement")]
@@ -162,11 +164,194 @@ public class ThreadAllocationMeterTests {
     await Assert.That(() => ThreadAllocationMeter.Count(null!)).Throws<ArgumentNullException>();
   }
 
+  // ---- The extra a collection costs a call (#2548's weak-cache tests; deterministic since the #2886/#2955 follow-up) ----
+
+  // A call that rebuilds a weakly held value after every collection costs that value's bytes extra: the count right
+  // after the meter's collection holds the rebuild, the count with collections held off does not.
+  [Test]
+  public async Task ACallThatRebuildsAWeaklyHeldValueAfterACollection_CostsTheValueExtraAsync() {
+    var meter = new FakeRuntime();
+
+    var extra = ThreadAllocationMeter.ExtraAfterCollectionBy(meter.GetOrRebuild, meter.Runtime);
+
+    await Assert.That(extra).IsEqualTo(FakeRuntime.VALUE_BYTES);
+  }
+
+  // Holding collections off may itself start with a collection (the runtime makes room for the hold). The call is run
+  // once more inside the hold before the count, so the uncollected count never holds a rebuild that collection caused.
+  [Test]
+  public async Task TheCollectionAHoldStartsWith_IsRefilledBeforeTheUncollectedCountAsync() {
+    var meter = new FakeRuntime { HoldCollects = true };
+
+    var extra = ThreadAllocationMeter.ExtraAfterCollectionBy(meter.GetOrRebuild, meter.Runtime);
+
+    await Assert.That(extra).IsEqualTo(FakeRuntime.VALUE_BYTES)
+      .Because("the refill inside the hold rebuilt what the hold's own collection emptied, outside the count");
+  }
+
+  [Test]
+  public async Task TheMeasurement_WarmsHoldsRefillsCountsReleasesCollectsAndCounts_InThatOrderAsync() {
+    var meter = new FakeRuntime();
+
+    _ = ThreadAllocationMeter.ExtraAfterCollectionBy(() => meter.Events.Add("call"), meter.Runtime);
+
+    string[] order = ["call", "call", "hold", "call", "count", "call", "count", "release", "collect", "count", "call", "count"];
+    await Assert.That(meter.Events).IsEquivalentTo(order);
+  }
+
+  // A collection that lands while collections are held off (another test forcing one, or allocating past the hold's
+  // budget) ends the hold, so the uncollected count may hold a rebuild and hide the extra. The meter fails as that,
+  // naming it, instead of answering or measuring again.
+  [Test]
+  public async Task ACollectionWhileCollectionsAreHeldOff_FailsAsItself_WithoutMeasuringAgainAsync() {
+    var meter = new FakeRuntime();
+    var calls = 0;
+
+    await Assert.That(() => ThreadAllocationMeter.ExtraAfterCollectionBy(() => {
+      if (++calls == 3) {
+        meter.Runtime.Collect();
+      }
+      meter.GetOrRebuild();
+    }, meter.Runtime))
+      .Throws<InvalidOperationException>()
+      .WithMessageContaining("A collection ran while collections were held off");
+    await Assert.That(calls).IsEqualTo(4).Because("two warm calls, the refill and the uncollected count; nothing after");
+  }
+
+  [Test]
+  public async Task AHoldTheRuntimeRefuses_FailsAsItself_WithoutCountingAsync() {
+    var meter = new FakeRuntime { HoldRefused = true };
+
+    await Assert.That(() => ThreadAllocationMeter.ExtraAfterCollectionBy(() => meter.Events.Add("call"), meter.Runtime))
+      .Throws<InvalidOperationException>()
+      .WithMessageContaining("would not hold collections off");
+    await Assert.That(meter.Events.Contains("count")).IsFalse();
+  }
+
+  [Test]
+  public async Task AMethodCompiledWhileHeld_StillReleasesTheHoldAsync() {
+    var meter = new FakeRuntime();
+    var calls = 0;
+
+    await Assert.That(() => ThreadAllocationMeter.ExtraAfterCollectionBy(() => {
+      if (++calls == 4) {
+        meter.Compiled++;
+      }
+    }, meter.Runtime))
+      .Throws<InvalidOperationException>()
+      .WithMessageContaining("were compiled");
+    await Assert.That(meter.Events[^1]).IsEqualTo("release");
+  }
+
+  [Test]
+  public async Task WithTieredCompilationOn_NothingIsHeldOrCollectedAsync() {
+    var meter = new FakeRuntime { TieredCompilationOff = false };
+
+    await Assert.That(() => ThreadAllocationMeter.ExtraAfterCollectionBy(() => { }, meter.Runtime))
+      .Throws<InvalidOperationException>();
+    await Assert.That(meter.Events).IsEmpty();
+  }
+
+  // The real runtime, end to end: a value held only weakly is emptied by the meter's collection, so the call rebuilds it
+  // right after, and the extra is exactly that value's size.
+  [Test]
+  public async Task OnTheRealRuntime_AWeaklyHeldValue_IsRebuiltAfterTheCollection_AndCostsExactlyItsSizeAsync() {
+    var cache = new WeakReference<char[]?>(null);
+    char[]? kept = null;
+    var size = ThreadAllocationMeter.AllocatedBy(() => kept = new char[64], 1);
+
+    var extra = ThreadAllocationMeter.ExtraAfterCollectionBy(() => {
+      if (!cache.TryGetTarget(out var held) || held is null) {
+        cache.SetTarget(new char[64]);
+      }
+    });
+
+    await Assert.That(kept).IsNotNull();
+    await Assert.That(extra).IsEqualTo(size);
+  }
+
+  // The same value held strongly by the test is never emptied, so the call costs nothing extra: the extra is the weak
+  // hold's, not the collection's or the meter's.
+  [Test]
+  public async Task OnTheRealRuntime_AValueHeldStrongly_CostsNothingExtraAsync() {
+    var strong = new char[64];
+    var cache = new WeakReference<char[]?>(strong);
+
+    var extra = ThreadAllocationMeter.ExtraAfterCollectionBy(() => {
+      if (!cache.TryGetTarget(out var held) || held is null) {
+        cache.SetTarget(new char[64]);
+      }
+    });
+
+    GC.KeepAlive(strong);
+    await Assert.That(extra).IsEqualTo(0L);
+  }
+
+  [Test]
+  public async Task OnTheRealRuntime_ACallThatAllocatesTheSameEveryRun_CostsNothingExtraAsync() {
+    object? kept = null;
+
+    var extra = ThreadAllocationMeter.ExtraAfterCollectionBy(() => kept = new object());
+
+    await Assert.That(kept).IsNotNull();
+    await Assert.That(extra).IsEqualTo(0L);
+  }
+
+  [Test]
+  public async Task OnTheRealRuntime_ACallThatForcesACollection_FailsAsAnEndedHoldAsync() {
+    await Assert.That(() => ThreadAllocationMeter.ExtraAfterCollectionBy(GC.Collect))
+      .Throws<InvalidOperationException>()
+      .WithMessageContaining("A collection ran while collections were held off");
+  }
+
+  [Test]
+  public async Task OnTheRealRuntime_ReleasingAHoldNeverTaken_AnswersThatNothingWasHeldAsync() {
+    await Assert.That(MeterRuntime.Real.ReleaseCollections()).IsFalse();
+  }
+
+  // The meter's collection is confirmed by its signal, an object nothing references being gone afterwards, rather than
+  // assumed: a collection that did not run fails as that.
+  [Test]
+  public async Task ACollectionThatDidNotCollect_FailsAsItselfAsync() {
+    await Assert.That(() => MeterRuntime.CollectConfirmed(static () => { }))
+      .Throws<InvalidOperationException>()
+      .WithMessageContaining("did not collect");
+  }
+
+  [Test]
+  public async Task AFullCollection_IsConfirmedAsync() {
+    await Assert.That(() => MeterRuntime.CollectConfirmed(GC.Collect)).ThrowsNothing();
+  }
+
+  [Test]
+  public async Task ACompletedValueTask_IsConsumed_AndAPendingOneRefusedAsync() {
+    var pending = new TaskCompletionSource();
+
+    ThreadAllocationMeter.RunSynchronously(ValueTask.CompletedTask);
+
+    await Assert.That(() => ThreadAllocationMeter.RunSynchronously(new ValueTask(pending.Task)))
+      .Throws<InvalidOperationException>()
+      .WithMessageContaining("did not complete synchronously");
+    pending.SetResult();
+  }
+
+  [Test]
+  public async Task ANullCallToMeasureTheExtra_IsRefusedAsync() {
+    await Assert.That(() => ThreadAllocationMeter.ExtraAfterCollectionBy(null!)).Throws<ArgumentNullException>();
+  }
+
   /// <summary>
   /// A runtime the meter's own tests count on: its allocation meter and compiled-method count move only when a test moves
-  /// them, and it records when the meter collects and reads, so what the meter answers follows from what the call did.
+  /// them, a collection empties its one weakly held value, and it records when the meter holds, releases, collects and
+  /// reads, so what the meter answers follows from what the call did.
   /// </summary>
   private sealed class FakeRuntime {
+    public const long VALUE_BYTES = 64;
+
+    private bool _valueHeld;
+    private bool _holding;
+    private bool _holdBroken;
+
     public FakeRuntime() {
       Runtime = new MeterRuntime(
         () => TieredCompilationOff,
@@ -175,17 +360,50 @@ public class ThreadAllocationMeterTests {
           return Allocated;
         },
         () => Compiled,
-        () => Events.Add("collect"));
+        () => {
+          Events.Add("collect");
+          _valueHeld = false;
+          _holdBroken |= _holding;
+        },
+        () => {
+          Events.Add("hold");
+          if (HoldRefused) {
+            return false;
+          }
+          _valueHeld &= !HoldCollects;
+          _holding = true;
+          _holdBroken = false;
+          return true;
+        },
+        () => {
+          Events.Add("release");
+          var held = _holding && !_holdBroken;
+          _holding = false;
+          return held;
+        });
     }
 
     public MeterRuntime Runtime { get; }
 
     public bool TieredCompilationOff { get; init; } = true;
 
+    /// <summary>The hold starts with a collection of its own, as the runtime's may.</summary>
+    public bool HoldCollects { get; init; }
+
+    public bool HoldRefused { get; init; }
+
     public long Allocated { get; set; }
 
     public long Compiled { get; set; }
 
     public List<string> Events { get; } = [];
+
+    /// <summary>Reads the weakly held value, rebuilding it (and allocating its bytes) when a collection emptied it.</summary>
+    public void GetOrRebuild() {
+      if (!_valueHeld) {
+        Allocated += VALUE_BYTES;
+        _valueHeld = true;
+      }
+    }
   }
 }
