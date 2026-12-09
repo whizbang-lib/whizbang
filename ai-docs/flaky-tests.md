@@ -536,6 +536,8 @@ asserted `IsCompleted == false`) rather than a signal raced against a cancellati
   once in many runs with a few hundred bytes to a few KB, under coverage or CPU load, on a branch that does not touch
   the code it measures (#2886: 4.8 to 8.1 KB against a form read; #2955: 1,160 bytes against a stream id check)
 - The same test passes every time when its class runs alone
+- Or the meter itself fails with "1 method(s) were compiled on this thread while the call was counted" (#2997: a
+  dispatcher invoke, `dynamicClass::ResolveService`)
 
 ### Root Cause
 The thread's allocation count holds every managed allocation on the thread, including the runtime's own: compiling
@@ -546,9 +548,19 @@ installed at a moment no test chooses, and the first run of the new code does ru
 Measured on #2886's test: 5 of 18 loaded runs failed with tiering on, 1 of 18 with only on-stack replacement off, 0 of
 18 with tiering off. A collection placed inside the counted window adds its own work to the count as well.
 
+Tiering is not the only background code replacement. The dependency injection container's dynamic engine compiles a
+service's resolver on a thread-pool thread after the service's first resolutions and installs it whenever that
+finishes; the first call that then resolves the service compiles the dynamic method (`dynamicClass::ResolveService`) on
+the calling thread. Measured with a JIT event listener on a dispatcher invoke (which resolves its receptor every call):
+the compile landed on the 6th, 7th, 8th or 9th invoke from run to run, with and without coverage, and under CI load
+after two warm calls, inside the count (#2997). And code another test runs can land on the measuring thread: an
+`ActivityListener` or `MeterListener` registered for a source the call writes to runs its callback on that thread.
+
 ### Fix - CORRECT
-Count with `ThreadAllocationMeter` (`tests/Whizbang.Core.Tests/Helpers`), in a test project that sets
-`<TieredCompilation>false</TieredCompilation>`:
+Count with `ThreadAllocationMeter` (`tests/Whizbang.Core.Tests/Helpers`), in a test that runs alone (`[NotInParallel]`
+with no key), in a test project that sets `<TieredCompilation>false</TieredCompilation>` and
+`<RuntimeHostConfigurationOption Include="Microsoft.Extensions.DependencyInjection.DisableDynamicEngine" Value="true" />`
+(the container then resolves by interpretation, as under AOT):
 
 ```csharp
 var allocated = ThreadAllocationMeter.AllocatedBy(() => validator.ValidateAppend(stream, envelope, ENTRY_POINT), 1_000);
@@ -556,9 +568,10 @@ var afterGc = ThreadAllocationMeter.AllocatedAfterCollectionBy(() => _ = TypeNam
 await Assert.That(allocated).IsEqualTo(0L);
 ```
 
-The meter makes two warm calls itself (the first fills what the call caches, the second runs the steady path),
-refuses to count with tiered compilation on, fails a count during which a method was compiled on the measuring thread
-(the warm-up missed the counted path), and runs a requested collection between the warm calls and the count. Each
+The meter refuses to count unless all three hold. It warms with passes of exactly the counted size until one compiles
+nothing on the thread (at most `MAX_WARM_PASSES`, then it fails naming a path that never settles), so a branch first
+taken on a later call has run before the count; it fails a count during which a method was compiled on the measuring
+thread, and runs a requested collection between the warm passes and the count. Each
 failure names itself, so runtime work never reads as an allocation, and a real allocation is counted exactly (one
 `new object()` per call over 1,000 calls is 24,000 bytes on 64-bit, every run). For a call whose warm-up is more than
 a call of itself, warm it through the same delegate and use `ThreadAllocationMeter.Count`.
@@ -569,13 +582,12 @@ inside a no-GC region (`GC.TryStartNoGCRegion`), so no collection from any threa
 count, and once right after a full collection it confirms by its signal (an unreferenced sentinel object is gone). The
 difference is the rebuild. A region that a forced collection or an over-budget allocation ended fails as itself; it
 is never measured again. This replaced `WeakNameCacheProbe`, which took the median of 25 pairs and remade any pair a
-foreign collection reached. Tests that force collections run under `[NotInParallel("AllocationMeasurement")]` with the
-allocation tests, so none ends another's region.
+foreign collection reached. Because the measuring test runs alone, no other test's collection can end its region.
 
 ### Rule
-Never compare an allocation count against a tolerance, take a median, or retry it: count with the meter, assert the
-exact value, keep collections out of the counted window, and hold collections off where one landing would change the
-answer.
+Never compare an allocation count against a tolerance, take a median, retry it, or warm a fixed number of times and
+hope: count with the meter in a test that runs alone, with every background code replacement (tiering, the container's
+dynamic engine) off, assert the exact value, and keep collections out of the counted window.
 
 ---
 
