@@ -51,6 +51,8 @@ public class CollectivePredicateStoreTypeTests {
     public Grade? MaybeLevel { get; init; }
     public WideGrade WideLevel { get; init; }
     public int? Optional { get; init; }
+    public char Letter { get; init; }
+    public char? MaybeLetter { get; init; }
   }
 
   private enum Grade : long { Low, High }
@@ -183,6 +185,47 @@ public class CollectivePredicateStoreTypeTests {
 
     await Assert.That(result.SqlFragment).IsEqualTo("((data ->> 'Reference')::uuid) IN (@where_reference_0)");
     await Assert.That(result.Parameters["where_reference_0"]).IsEqualTo(_reference);
+  }
+
+  // ── A char member (#2954) ─────────────────────────────────────────────
+
+  [Test]
+  public async Task CharEquality_BindsTheCharacterNotItsCodePointAsync() {
+    var result = _compile(r => r.Data.Letter == 'x');
+
+    await Assert.That(result.SqlFragment).IsEqualTo("data->>'Letter' = @where_letter")
+      .Because("a char is stored as the one-character string it is, which is what a text index is built over");
+    await Assert.That(result.Parameters["where_letter"]).IsEqualTo("x")
+      .Because("C# compares two chars as their code points, so the predicate carries 120, not 'x'");
+  }
+
+  [Test]
+  public async Task CharEquality_WithACapturedChar_BindsTheCharacterAsync() {
+    var wanted = 'x';
+
+    var result = _compile(r => r.Data.MaybeLetter == wanted);
+
+    await Assert.That(result.Parameters["where_maybeletter"]).IsEqualTo("x");
+  }
+
+  [Test]
+  public async Task CharEquality_WithACapturedCodePoint_BindsTheCharacterAsync() {
+    ushort code = 'x';
+
+    var result = _compile(r => r.Data.Letter == code);
+
+    await Assert.That(result.Parameters["where_letter"]).IsEqualTo("x")
+      .Because("the code point arrives as whatever integer the author captured");
+  }
+
+  [Test]
+  public async Task CharContains_BindsEachCharacterAndANullAsNullAsync() {
+    var wanted = new List<char?> { null, 'y' };
+
+    var result = _compile(r => wanted.Contains(r.Data.MaybeLetter));
+
+    await Assert.That(result.Parameters["where_maybeletter_0"]).IsNull();
+    await Assert.That(result.Parameters["where_maybeletter_1"]).IsEqualTo("y");
   }
 
   [Test]

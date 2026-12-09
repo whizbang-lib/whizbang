@@ -17,8 +17,9 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Collective;
 /// <summary>
 /// Unit tests (no database) for the ordering comparisons (<c>&lt;</c>, <c>&lt;=</c>, <c>&gt;</c>, <c>&gt;=</c>) in the
 /// collective WHERE compiler: a jsonb member is read as a number (a temporal as its stored microsecond count), a
-/// physical column is compared as the column it is, a <c>??</c> coalesce becomes <c>COALESCE</c>, and a comparison
-/// under <c>!</c> is made null-safe so it agrees with the C# the replay evaluates.
+/// physical column is compared as the column it is, a <c>??</c> over a document member compares the member and adds its
+/// missing keys when the fallback satisfies the comparison (#2953), a <c>??</c> over a physical column becomes
+/// <c>COALESCE</c>, and a comparison under <c>!</c> is made null-safe so it agrees with the C# the replay evaluates.
 /// </summary>
 /// <docs>fundamentals/messaging/collective-events</docs>
 [Category("Unit")]
@@ -221,20 +222,27 @@ public class CollectivePredicateOrderingTests {
   // ── Missing keys, null and coalescing ───────────────────────────────────
 
   [Test]
-  public async Task Compile_CoalescedMember_EmitsCoalesceWithTheDefaultBoundAsync() {
+  public async Task Compile_CoalescedMember_AddsTheMissingKeysWhenTheFallbackSatisfiesTheComparisonAsync() {
     var result = _compile(r => (r.Data.MaybeOrdinal ?? 0) < 7);
 
     await Assert.That(result.SqlFragment)
-      .IsEqualTo("COALESCE(((data ->> 'MaybeOrdinal')::bigint), @where_maybeordinal_else) < @where_maybeordinal")
-      .Because("A missing key reads as null; ?? is how a caller says what a missing key counts as.");
-    await Assert.That(result.Parameters["where_maybeordinal_else"]).IsEqualTo(0L);
+      .IsEqualTo("(((data ->> 'MaybeOrdinal')::bigint) < @where_maybeordinal OR ((data ->> 'MaybeOrdinal')::bigint) IS NULL)")
+      .Because("A missing key reads as null; ?? is how a caller says what a missing key counts as, and 0 < 7, so the "
+        + "missing keys are in, while the member's own read, the one an index is built over, is compared (#2953).");
     await Assert.That(result.Parameters["where_maybeordinal"]).IsEqualTo(7L);
   }
 
   [Test]
-  public async Task Compile_CoalescedToDefault_BindsTheTypesDefaultAsync() {
+  public async Task Compile_CoalescedToDefault_ComparesTheTypesDefaultAsync() {
     var result = _compile(r => (r.Data.MaybeOrdinal ?? default) < 7);
-    await Assert.That(result.Parameters["where_maybeordinal_else"]).IsEqualTo(0L);
+    await Assert.That(result.SqlFragment).EndsWith("OR ((data ->> 'MaybeOrdinal')::bigint) IS NULL)");
+  }
+
+  [Test]
+  public async Task Compile_CoalescedToANull_IsTheBareComparisonAsync() {
+    long? none = null;
+    var result = _compile(r => (r.Data.MaybeOrdinal ?? none) < 7);
+    await Assert.That(result.SqlFragment).IsEqualTo("((data ->> 'MaybeOrdinal')::bigint) < @where_maybeordinal");
   }
 
   [Test]
