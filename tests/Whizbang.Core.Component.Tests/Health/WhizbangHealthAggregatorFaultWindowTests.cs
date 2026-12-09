@@ -284,9 +284,13 @@ public class WhizbangHealthAggregatorFaultWindowTests {
     source.Behavior = _ => gate.Task;
     clock.Advance(TimeSpan.FromSeconds(10));
     _ = await _timedOutAsync(aggregator, clock, HealthProbe.Readiness);
+    // That probe started the second report on a thread-pool thread and gave up on it at its deadline, which can come
+    // before that thread is scheduled. Wait until the report is inside the source, so the count below counts it.
+    await source.CallStartedAsync(2);
     clock.Advance(TimeSpan.FromSeconds(5));
     var joined = await _timedOutAsync(aggregator, clock, HealthProbe.Liveness);
 
+    // The joined probe names the running report, which only a probe that joined it can; and no third call started.
     await Assert.That(source.Calls).IsEqualTo(2)
       .Because("while a report is still running, a later probe asks for no second one");
     var detail = joined.Components.Single().Detail;
@@ -363,6 +367,11 @@ public class WhizbangHealthAggregatorFaultWindowTests {
     await Assert.That(new WhizbangHealthOptions().FaultAfter).IsEqualTo(TimeSpan.FromSeconds(30));
 
   /// <summary>Starts an evaluation, lets its deadline elapse on the fake clock, and returns the answer.</summary>
+  /// <remarks>
+  /// Every deadline is armed before <c>EvaluateAsync</c> returns its task, so advancing at once always elapses it. The
+  /// report itself runs on a thread-pool thread and may not have reached the source yet: a test that depends on the
+  /// source having been called waits for <see cref="ScriptedSource.CallStartedAsync"/>, never on this returning.
+  /// </remarks>
   private static async Task<AggregatedHealth> _timedOutAsync(
       WhizbangHealthAggregator aggregator, FakeTimeProvider clock, HealthProbe probe) {
     var evaluation = aggregator.EvaluateAsync(probe, CancellationToken.None).AsTask();
@@ -380,6 +389,8 @@ public class WhizbangHealthAggregatorFaultWindowTests {
       : IWhizbangHealthSource {
     private readonly TaskCompletionSource<CancellationToken> _entered =
       new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Lock _lock = new();
+    private readonly List<TaskCompletionSource> _callStarted = [];
     private int _calls;
 
     public string Component { get; } = component;
@@ -393,10 +404,24 @@ public class WhizbangHealthAggregatorFaultWindowTests {
     /// <summary>The token the first report was handed, once that report has started.</summary>
     public Task<CancellationToken> Entered => _entered.Task;
 
+    /// <summary>Completes once the <paramref name="call"/>th report (1-based) has reached this source.</summary>
+    public Task CallStartedAsync(int call) => _signalFor(call).Task;
+
     public ValueTask<ComponentHealth> ReportAsync(CancellationToken cancellationToken) {
-      Interlocked.Increment(ref _calls);
+      var call = Interlocked.Increment(ref _calls);
       _entered.TrySetResult(cancellationToken);
-      return new(Behavior(cancellationToken));
+      var behavior = Behavior;
+      _signalFor(call).TrySetResult();
+      return new(behavior(cancellationToken));
+    }
+
+    private TaskCompletionSource _signalFor(int call) {
+      lock (_lock) {
+        while (_callStarted.Count < call) {
+          _callStarted.Add(new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        }
+        return _callStarted[call - 1];
+      }
     }
 
     public static Func<CancellationToken, Task<ComponentHealth>> Answers(ComponentState state)

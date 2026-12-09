@@ -210,8 +210,10 @@ public class HealthProbeMustAlwaysAnswerTests {
     }
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) {
+      // Registered first and counted after, so a count a test waits on never runs ahead of a timer that exists.
+      var deadline = new Deadline(base.CreateTimer(callback, state, dueTime, period), this);
       Interlocked.Increment(ref _armed);
-      return new Deadline(base.CreateTimer(callback, state, dueTime, period), this);
+      return deadline;
     }
 
     private void _onDisarmed() {
