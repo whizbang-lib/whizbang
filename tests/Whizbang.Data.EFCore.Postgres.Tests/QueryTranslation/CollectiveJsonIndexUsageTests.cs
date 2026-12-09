@@ -228,9 +228,9 @@ public class CollectiveJsonIndexUsageTests {
         }
       case "bool": {
           var flags = new List<bool> { true };
-#pragma warning disable S1125 // The comparison with true is the shape under test: an equality on a bool member.
+#pragma warning disable S1125, RCS1033 // The comparison with true is the shape under test: an equality on a bool member.
           return ("Flag", [("equality", r => r.Data.Flag == true), ("contains", r => flags.Contains(r.Data.Flag))]);
-#pragma warning restore S1125
+#pragma warning restore S1125, RCS1033
         }
       case "byte": {
           var values = new List<byte> { 250 };

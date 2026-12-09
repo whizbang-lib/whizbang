@@ -23,6 +23,7 @@ public class StreamIdGenerator : IIncrementalGenerator {
   private const string SNIPPET_FILE = "StreamIdSnippets.cs";
   private const string PLACEHOLDER_EVENT_TYPE = "__EVENT_TYPE__";
   private const string PLACEHOLDER_INDEX = "__INDEX__";
+  private const string STREAM_ID_LOCAL = "streamId";
   private const string PLACEHOLDER_PROPERTY_NAME = "__PROPERTY_NAME__";
   private const string PLACEHOLDER_COMMAND_TYPE = "__COMMAND_TYPE__";
   private const string TYPE_STRING = "string";
@@ -607,15 +608,15 @@ public class StreamIdGenerator : IIncrementalGenerator {
       entries.AppendLine($"..{c.Name}.TypeEntries(),");
       switch (c.Kind) {
         case ExtractorKind.Event:
-          resolveEvent.AppendLine(_matchedCall($"{c.Name}.Resolve(@event)", "streamId" + n));
-          tryEvent.AppendLine(_matchedCall($"{c.Name}.TryResolveAsGuid(@event)", "streamId" + n));
+          resolveEvent.AppendLine(_matchedCall($"{c.Name}.Resolve(@event)", STREAM_ID_LOCAL + n));
+          tryEvent.AppendLine(_matchedCall($"{c.Name}.TryResolveAsGuid(@event)", STREAM_ID_LOCAL + n));
           break;
         case ExtractorKind.Command:
-          resolveCommand.AppendLine(_matchedCall($"{c.Name}.Resolve(command)", "streamId" + n));
-          tryCommand.AppendLine(_matchedCall($"{c.Name}.TryResolveAsGuid(command)", "streamId" + n));
+          resolveCommand.AppendLine(_matchedCall($"{c.Name}.Resolve(command)", STREAM_ID_LOCAL + n));
+          tryCommand.AppendLine(_matchedCall($"{c.Name}.TryResolveAsGuid(command)", STREAM_ID_LOCAL + n));
           break;
         default:
-          tryOther.AppendLine(_matchedCall($"{c.Name}.TryResolveAsGuid(message)", "streamId" + n));
+          tryOther.AppendLine(_matchedCall($"{c.Name}.TryResolveAsGuid(message)", STREAM_ID_LOCAL + n));
           continue;
       }
       policy.AppendLine(_matchedCall($"{c.Name}.GetGenerationPolicy(message)", "policy" + n));

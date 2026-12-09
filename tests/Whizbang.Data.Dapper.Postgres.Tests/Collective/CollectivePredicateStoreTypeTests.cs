@@ -118,9 +118,9 @@ public class CollectivePredicateStoreTypeTests {
 
   [Test]
   public async Task Equality_OnABool_ReadsItAsABooleanAndBindsTheBoolAsync() {
-#pragma warning disable S1125 // The comparison with true is the shape under test: an equality on a bool member.
+#pragma warning disable S1125, RCS1033 // The comparison with true is the shape under test: an equality on a bool member.
     var result = _compile(r => r.Data.Flag == true);
-#pragma warning restore S1125
+#pragma warning restore S1125, RCS1033
 
     await Assert.That(result.SqlFragment).IsEqualTo("((data ->> 'Flag')::boolean) = @where_flag");
     await Assert.That(result.Parameters["where_flag"] is true).IsTrue()
