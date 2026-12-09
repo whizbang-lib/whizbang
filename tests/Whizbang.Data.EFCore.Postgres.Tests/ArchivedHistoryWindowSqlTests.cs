@@ -104,6 +104,54 @@ public class ArchivedHistoryWindowSqlTests : EFCoreTestBase {
       .Because("and the first cut's higher ones stay");
   }
 
+  /// <summary>
+  /// A restore takes its events back out of an epoch's removed row but leaves the row's recorded range as it was: the
+  /// range is then wider than what remains, which is still true (every position the row still holds lies inside it). A
+  /// window counts the row exactly where it counted the wider one: over the whole range it counts the events still
+  /// removed beside the restored ones, now live; over only the positions still removed it counts nothing of the row, so
+  /// it can come out short (a mismatch, asked again) but never long, and never seals what it did not count.
+  /// </summary>
+  [Test]
+  public async Task ARestoreOfPartOfACutEpoch_LeavesTheRecordedRangeAsItWas_AndTheWindowCountsAsTheWiderRangeAsync() {
+    var restored = (Guid)TrackedGuid.New();
+    var kept = (Guid)TrackedGuid.New();
+    var restoredIds = await _writeAsync(restored, 2);
+    var keptIds = await _writeAsync(kept, 2);
+    var first = await _scalarAsync("SELECT MIN(commit_sequence) FROM wh_event_store WHERE event_id = ANY(@ids)", ("ids", restoredIds));
+    var keptFrom = await _scalarAsync("SELECT MIN(commit_sequence) FROM wh_event_store WHERE event_id = ANY(@ids)", ("ids", keptIds));
+    var last = await _scalarAsync("SELECT MAX(commit_sequence) FROM wh_event_store WHERE event_id = ANY(@ids)", ("ids", keptIds));
+    await _archiveWholeAsync(kept);
+    await _archiveWholeAsync(restored);
+    var rangeAfterTheCuts = await _rangeAsync();
+    await Assert.That(rangeAfterTheCuts).IsEqualTo($"{first}..{last}:4").Because("precondition: one epoch's row records both cuts");
+
+    await _executeAsync("SELECT * FROM wh_restore_archived_stream(@s)", ("s", restored));
+
+    await Assert.That(await _scalarAsync("SELECT COUNT(*) FROM wh_event_store WHERE event_id = ANY(@ids)", ("ids", restoredIds)))
+      .IsEqualTo(2L).Because("precondition: the restored stream is live again");
+    await Assert.That(await _rangeAsync()).IsEqualTo($"{first}..{last}:2")
+      .Because("the restore takes its two events out of the row and leaves the recorded range as it was");
+    await Assert.That(await _windowCountAsync(first, last + 1)).IsEqualTo(4L)
+      .Because("over the whole range the window counts the two restored events live and the two still removed from the row");
+    await Assert.That(await _windowCountAsync(keptFrom, last + 1)).IsEqualTo(0L)
+      .Because("over only the positions still removed, the wider range does not fit the window, so the row is not counted");
+    await Assert.That(await _scalarAsync("SELECT COALESCE(integrity_settled_max(NULL, NOW(), 0), -1)")).IsEqualTo(last)
+      .Because("the head still reaches the highest position the row records");
+  }
+
+  /// <summary>The local lane's removed rows as from..through:count, folded over every row.</summary>
+  private Task<string> _rangeAsync() => _textAsync(
+    "SELECT MIN(removed_from) || '..' || MAX(removed_through) || ':' || SUM(removed_count) FROM wh_digest_epoch_removed " +
+    "WHERE origin_service_id = '00000000-0000-0000-0000-000000000000'");
+
+  private async Task<string> _textAsync(string sql) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = sql;
+    return (string)(await cmd.ExecuteScalarAsync())!;
+  }
+
   // ===== the store =====
 
   /// <summary>Writes the events as a dispatch flush does, and stamps their commit sequences.</summary>
