@@ -215,20 +215,28 @@ across two services sharing a key store.
   outlive a crashed instance and needs no lease renewal or lock definition; a named lock (#1390) would add both for no
   gain here. Every instance drops cached keys itself, before any cascade: the cascading instance evicts first and rings
   the others with the durable `SubjectErasedSignal`, whose payload is the feed sequence only (no subject id on the wire).
-- **What the cascade clears.** Streams come from `subject_ids` (GIN). Snapshots of those streams are deleted first, so a
-  rebuild never starts from one taken before the erasure. A Sourced projection whose model stores a member under an
-  erased key as plaintext is rebuilt (`RebuildTrigger.Erasure`); a model that only seals members under an erased key gets
-  its keyed hashes removed (the sealed values need no rewrite); rows of ephemeral (state-based) streams are purged. Rows
-  are found by stream id, so a projection keyed otherwise is reached only by the key destroy (documented limit).
+- **What the cascade clears.** Rows are found two ways: by the streams whose events name the subject
+  (`wh_event_store.subject_ids`, GIN) and by the read model's own locator: each protected model's table carries a
+  `subject_ids` column, GIN-indexed, filled by a trigger from the model's `[DataSubjectId]` members on every write
+  (`PerspectiveSubjectIds` startup step, migration 1091), so a row keyed by any stream is found. Snapshots of those rows
+  are redacted first (the erased members removed), never deleted: a snapshot may be the only copy of a truncated stream's
+  early history, and what is not the subject's stays (owner directive, 2026-12-09). A Sourced projection whose model
+  stores a member under an erased key as plaintext is rebuilt (`RebuildTrigger.Erasure`); a row no rebuild reaches (keyed
+  by a stream whose events do not name the subject) has its erased members removed in place, its version moved; a model
+  that only seals members under an erased key gets its keyed hashes removed; rows of ephemeral streams are purged. A
+  restored archived stream names its subjects again (from each event's metadata `ds`, then its payload).
 - **Unavailable is not erased.** A failed poll or cascade step throws, changes nothing it had not finished and leaves the
   cursor; the next poll retries. A perspective whose fold throws on a redacted value holds its service's cascade at that
-  erasure until it is fixed; the key destroy has already erased the data.
+  erasure until it is fixed; the key destroy has already erased the data. The follower records the failure, and the
+  `subject-erasure` health component reports degraded, naming the erasure, so an operator sees it without logs.
 - **`Disposition.CryptoShred` for streams:** the prefix truncate discards the range as `Delete` does once every subject
   key its protected events are sealed under is destroyed, and keeps it (`crypto_shred_keys_live`) while one is held or
-  cannot be checked; an unanswered key store aborts the truncate. Reason: keys belong to subjects, not streams, so a
+  cannot be checked; an unanswered key store aborts the truncate. The ephemeral reaper (held for the retry backoff, never
+  forced through its failure path) and the whole-stream disposition (deferred) give it the same meaning (owner, 2026-12-09:
+  accepted). Reason: keys belong to subjects, not streams, so a
   stream cannot destroy them for itself; a stream's data is shredded by erasing its subjects, after which what is left of
   the range is unreadable and can go (the body-locator plan's "Shredded" case at range granularity, without a locator
-  change). The ephemeral reaper and the scheduled disposition still hold or defer it (follow-up).
+  change).
 - Next migration after S3: 1092.
 
 ### S3 status
