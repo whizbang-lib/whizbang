@@ -334,7 +334,10 @@ public class ArchiveAppendPolicySqlTests : EFCoreTestBase {
     await using var dbContext = CreateDbContext();
     var archived = (Guid)TrackedGuid.New();
     var held = _received(archived);
-    await _receiveAsync(dbContext, held);
+    var conn0 = await _receiveAsync(dbContext, held);
+    // Its inbox rows are gone once processed and retained no longer; only deduplication remembers the id.
+    await _executeAsync(conn0, "DELETE FROM wh_inbox_state WHERE message_id = @id", ("id", held.MessageId));
+    await _executeAsync(conn0, "DELETE FROM wh_inbox WHERE message_id = @id", ("id", held.MessageId));
     await _archiveWholeAsync(archived);
     var child = held with { RestoreIfMissing = true };
 
@@ -348,25 +351,64 @@ public class ArchiveAppendPolicySqlTests : EFCoreTestBase {
       .IsEqualTo(1L);
   }
 
+  // #2993: the whole path. The redrive re-enters the inbox as the dead-letter recovery worker does, while the row the archived
+  // stream refused is still held (the completed purge has not run, or never does under debug mode): it used to find that
+  // row, take the redrive for a concurrent arrival of the same id and leave the dead letter due, every attempt.
   [Test]
-  public async Task ARepairChildOfAStreamArchivedUnderRefuse_IsRestored_RedrivenAndStoredInTheStreamAsync() {
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task ARefusedAppend_IsRestored_RedrivenAndStoredInTheStream_WhileItsRefusedRowIsStillHeldAsync(bool repair) {
     await using var dbContext = CreateDbContext();
     var archived = (Guid)TrackedGuid.New();
-    await _receiveAsync(dbContext, _received(archived));
+    var first = await _receiveAsync(dbContext, _received(archived));
+    if (!repair) {
+      await _setPolicyAsync(first, await _streamTypeAsync(first, archived), "AutoRestore");
+    }
     await _archiveWholeAsync(archived);
-    var child = _received(archived) with { RestoreIfMissing = true };
-    var conn = await _receiveAsync(dbContext, child);
+    // A repair child under the default policy parks on receipt; an ordinary append under AutoRestore parks in the drain.
+    var refused = _received(archived) with { RestoreIfMissing = repair };
+    var conn = await _receiveAsync(dbContext, refused);
 
     await _runRestoreStepAsync();
     var recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(dbContext);
     var due = (await recovery.FetchDueAsync(100)).Single(e => e.StreamId == archived);
-    await Assert.That(await recovery.RecoverAsync(due.DeadLetterId)).IsTrue();
-    await _drainAsync(conn, archived);
+    await _receiveAsync(dbContext, refused with { RestoreIfMissing = false, RecoveredFromDeadLetterId = due.DeadLetterId });
 
-    await Assert.That(await _scalarAsync(conn, "SELECT count(*) FROM wh_event_store WHERE event_id = @id", ("id", child.MessageId)))
-      .IsEqualTo(1L).Because("the stream came back and the repair landed in it: its history is complete");
+    await Assert.That(due.FailureReason).IsEqualTo(MessageFailureReason.AwaitingRestore);
+    await Assert.That(await _scalarAsync(conn, "SELECT count(*) FROM wh_event_store WHERE event_id = @id", ("id", refused.MessageId)))
+      .IsEqualTo(1L).Because("the stream came back and the refused append landed in it");
     await Assert.That(await _storedCountAsync(conn, archived)).IsEqualTo(2L);
-    await Assert.That(await _requestStateAsync(conn, archived)).IsEqualTo("Restored");
+    await Assert.That(await _scalarAsync(conn,
+        "SELECT count(*) FROM wh_dead_letters WHERE dead_letter_id = @id AND recovery_status = 1", ("id", due.DeadLetterId)))
+      .IsEqualTo(1L).Because("the redrive claimed its dead letter, which its completion settles");
+  }
+
+  [Test]
+  public async Task ARedrive_OfAMessageStillPendingInTheInbox_StillLeavesItsDeadLetterAloneAsync() {
+    // The row the redrive replaces is only one an archived stream refused; a pending row of the same id is a concurrent arrival.
+    await using var dbContext = CreateDbContext();
+    var stream = (Guid)TrackedGuid.New();
+    var pending = _received(stream);
+    var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(dbContext, JsonContextRegistry.CreateCombinedOptions());
+    await coordinator.StoreInboxMessagesAsync([pending], partitionCount: 100);
+    var conn = await _openAsync(dbContext);
+    var deadLetterId = (Guid)TrackedGuid.New();
+    await _executeAsync(conn, """
+      INSERT INTO wh_dead_letters
+        (dead_letter_id, source_table, source_id, stream_id, message_type, envelope, failure_reason, attempts_when_dlq,
+         generation, recovery_status)
+      VALUES (@d, 'wh_inbox', @id, @s, @t, jsonb_build_object('event_data', jsonb_build_object('id', @id), 'metadata', '{}'::jsonb),
+              27, 0, 'test/1', 0)
+      """, ("d", deadLetterId), ("id", pending.MessageId), ("s", stream), ("t", EVENT_TYPE));
+
+    await coordinator.StoreInboxMessagesAsync([pending with { RecoveredFromDeadLetterId = deadLetterId }], partitionCount: 100);
+
+    await Assert.That(await _scalarAsync(conn,
+        "SELECT count(*) FROM wh_dead_letters WHERE dead_letter_id = @id AND recovery_status = 0", ("id", deadLetterId)))
+      .IsEqualTo(1L);
+    await Assert.That(await _scalarAsync(conn,
+        "SELECT count(*) FROM wh_inbox_state WHERE message_id = @id AND processed_at IS NULL", ("id", pending.MessageId)))
+      .IsEqualTo(1L).Because("the pending row is left as it is");
   }
 
   [Test]
@@ -436,16 +478,6 @@ public class ArchiveAppendPolicySqlTests : EFCoreTestBase {
     await using var provider = services.BuildServiceProvider();
     var step = new ArchiveRestoreRequestStep(new FakeTimeProvider(_t0.AddHours(2)), NullLogger<ArchiveRestoreRequestStep>.Instance);
     await step.RunAsync(provider, CancellationToken.None);
-  }
-
-  // Leases the stream's pending inbox rows to one instance and runs the claim's emit chain over them.
-  private static async Task _drainAsync(NpgsqlConnection conn, Guid stream) {
-    var instanceId = (Guid)TrackedGuid.New();
-    await _executeAsync(conn,
-      "UPDATE wh_inbox_state SET instance_id = @inst, lease_expiry = NOW() + INTERVAL '5 minutes' WHERE stream_id = @s AND processed_at IS NULL",
-      ("inst", instanceId), ("s", stream));
-    await _executeAsync(conn, "SELECT _emit_event_store_chain_for_inbox(@inst, NOW() + INTERVAL '5 minutes', NOW(), 4)",
-      ("inst", instanceId));
   }
 
   private static Task _setPolicyAsync(NpgsqlConnection conn, string streamType, string policy) =>
