@@ -39,7 +39,7 @@ public class CentralRegistrationTests {
       var server = provider.GetRequiredService<CentralServer>();
       await Assert.That(server.Tokens).IsNotNull();
       await Assert.That(server.Store).IsNotNull();
-      await Assert.That(server.OperatingState).IsNull();
+      await Assert.That(server.OperatingState.Mode).IsEqualTo(Whizbang.Core.OperatingMode.OperatingModes.NORMAL);
       await Assert.That(provider.GetRequiredService<ICentralEnrollment>()).IsSameReferenceAs(provider.GetRequiredService<ICentralDirectory>());
       await Assert.That(provider.GetRequiredService<CentralTrustedIssuers>()).IsNotNull();
       await Assert.That(provider.GetService<CentralServiceRole>()).IsSameReferenceAs(CentralServiceRole.Instance);
@@ -54,9 +54,14 @@ public class CentralRegistrationTests {
     services.AddWhizbangCentral(static o => o.Issuer = "central-code");
     await using var provider = services.BuildServiceProvider();
     var metrics = new CentralMetrics(null);
+    await using var metering = new ServiceCollection().AddMetrics().BuildServiceProvider();
+    var metered = new CentralMetrics(metering.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>());
 
     metrics.Request("orders", "get", "ok", keys: 3);
     metrics.Token("issued");
+    metered.Request("orders", "get", "ok", keys: 3);
+    metered.Request("orders", "get", "forbidden");
+    metered.Token("issued");
 
     await Assert.That(provider.GetRequiredService<WhizbangCentralOptions>().Issuer).IsEqualTo("central-code");
   }

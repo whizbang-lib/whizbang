@@ -13,7 +13,7 @@ namespace Whizbang.Central;
 /// <summary>What the central service's endpoints work with, resolved once.</summary>
 internal sealed class CentralServer(
     ICentralDirectory directory, CentralTokenService tokens, CentralSigningKeys signingKeys, ISubjectKeyStore store, CentralMetrics metrics,
-    IOperatingState? operatingState, ILogger logger) {
+    IOperatingState operatingState, ILogger logger) {
   internal ICentralDirectory Directory { get; } = directory;
 
   internal CentralTokenService Tokens { get; } = tokens;
@@ -25,8 +25,11 @@ internal sealed class CentralServer(
 
   internal CentralMetrics Metrics { get; } = metrics;
 
-  /// <summary>The operating state, when the host has one: a destroy is a write, and follows the mode's rule for writes.</summary>
-  internal IOperatingState? OperatingState { get; } = operatingState;
+  /// <summary>
+  /// The operating state (registered with the central service's infrastructure clients): a destroy is a write, and follows
+  /// the mode's rule for writes.
+  /// </summary>
+  internal IOperatingState OperatingState { get; } = operatingState;
 
   internal ILogger Logger { get; } = logger;
 }

@@ -199,11 +199,11 @@ public static class CentralEndpoints {
         return;
       }
       // A destroy is a write: it follows the operating mode's rule for writes, as any other mutation does.
-      if (writes?.Invoke(request) == true && server.OperatingState is { } state && !state.Can(OperatingCapabilities.COMMANDS_ACCEPT)) {
+      if (writes?.Invoke(request) == true && !server.OperatingState.Can(OperatingCapabilities.COMMANDS_ACCEPT)) {
         server.Metrics.Request(caller.Service, operation, "operating_mode");
-        http.Response.Headers[OperatingModeHttpHandler.HEADER] = state.Mode;
+        http.Response.Headers[OperatingModeHttpHandler.HEADER] = server.OperatingState.Mode;
         await _errorAsync(http, StatusCodes.Status503ServiceUnavailable, "operating_mode",
-          $"The central service is in {state.Mode}, which accepts no writes: destroys wait for a mode that does.").ConfigureAwait(false);
+          $"The central service is in {server.OperatingState.Mode}, which accepts no writes: destroys wait for a mode that does.").ConfigureAwait(false);
         return;
       }
       try {

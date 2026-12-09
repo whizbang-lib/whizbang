@@ -248,6 +248,8 @@ public class CentralEndpointsTests {
     using var unknown = await central.Http.PostAsync($"{CentralRoutes.ENROLLMENT}/external-identities",
       _json("""{"issuer":"https://login.example","subject":"w-2","service":"nobody"}"""));
     using var badMap = await central.Http.PostAsync($"{CentralRoutes.ENROLLMENT}/external-identities", _json("1"));
+    using var noSubject = await central.Http.PostAsync($"{CentralRoutes.ENROLLMENT}/external-identities",
+      _json("""{"issuer":"https://login.example","subject":" ","service":"billing"}"""));
     using var unmapped = await central.Http.DeleteAsync($"{CentralRoutes.ENROLLMENT}/external-identities?issuer=https://login.example&subject=w-1");
     using var unmappedAgain = await central.Http.DeleteAsync($"{CentralRoutes.ENROLLMENT}/external-identities?issuer=https://login.example&subject=w-1");
     using var unnamed = await central.Http.DeleteAsync($"{CentralRoutes.ENROLLMENT}/external-identities?issuer=x");
@@ -261,6 +263,7 @@ public class CentralEndpointsTests {
     await Assert.That(mapped.StatusCode).IsEqualTo(HttpStatusCode.NoContent);
     await Assert.That(unknown.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
     await Assert.That(badMap.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+    await Assert.That(noSubject.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
     await Assert.That(unmapped.StatusCode).IsEqualTo(HttpStatusCode.NoContent);
     await Assert.That(unmappedAgain.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
     await Assert.That(unnamed.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);

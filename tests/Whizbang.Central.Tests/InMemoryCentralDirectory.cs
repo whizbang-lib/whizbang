@@ -42,6 +42,8 @@ internal sealed class InMemoryCentralDirectory : ICentralDirectory {
   }
 
   public ValueTask MapExternalIdentityAsync(string issuer, string subject, string service, CancellationToken cancellationToken = default) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
+    ArgumentException.ThrowIfNullOrWhiteSpace(subject);
     if (!Services.ContainsKey(service)) {
       throw new InvalidOperationException($"'{service}' is not an enrolled service.");
     }

@@ -69,7 +69,7 @@ public static class CentralServiceCollectionExtensions {
     services.TryAddSingleton(static sp => new CentralMetrics(sp.GetService<System.Diagnostics.Metrics.IMeterFactory>()));
     services.TryAddSingleton(static sp => new CentralServer(
       sp.GetRequiredService<ICentralDirectory>(), sp.GetRequiredService<CentralTokenService>(), sp.GetRequiredService<CentralSigningKeys>(),
-      sp.GetRequiredService<ISubjectKeyStore>(), sp.GetRequiredService<CentralMetrics>(), sp.GetService<IOperatingState>(),
+      sp.GetRequiredService<ISubjectKeyStore>(), sp.GetRequiredService<CentralMetrics>(), sp.GetRequiredService<IOperatingState>(),
       sp.GetService<ILoggerFactory>()?.CreateLogger("Whizbang.Central") ?? NullLogger.Instance));
     return services;
   }

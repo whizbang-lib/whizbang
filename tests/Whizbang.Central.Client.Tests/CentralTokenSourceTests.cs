@@ -87,8 +87,8 @@ public class CentralTokenSourceTests {
     central.Gate = new TaskCompletionSource();
 
     // The first caller's exchange waits on the gate; the second waits for that exchange rather than starting its own.
-    var first = source.GetAccessTokenAsync().AsTask();
-    var second = source.GetAccessTokenAsync().AsTask();
+    var first = source.GetAccessTokenAsync();
+    var second = source.GetAccessTokenAsync();
     central.Gate.SetResult();
 
     await Assert.That(await first).IsEqualTo("shared");
