@@ -354,6 +354,65 @@ public class VerifiedPlacementSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task Step_WithAnyPartOfTheWireMissing_IsSkippedAsync() {
+    var tracker = new IntegrityGapTracker();
+    var options = Options.Create(new StreamIntegrityOptions());
+    ServiceProvider Wire(bool transport, bool serializer, bool instance, bool replyAddress) {
+      var services = new ServiceCollection().AddSingleton(_connection()).AddSingleton(options).AddSingleton(tracker);
+      if (transport) {
+        services.AddSingleton<ITransport>(new IntegrityWireTransport());
+      }
+      if (serializer) {
+        services.AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions()));
+      }
+      if (instance) {
+        services.AddSingleton<IServiceInstanceProvider>(new IntegrityWireInstance("consumer-svc"));
+      }
+      if (replyAddress) {
+        var consumerOptions = new TransportConsumerOptions();
+        consumerOptions.Destinations.Add(new TransportDestination("consumer.inbox"));
+        services.AddSingleton(consumerOptions);
+      }
+      return services.BuildServiceProvider();
+    }
+    var step = new VerifiedPlacementStep(NullLogger.Instance);
+
+    foreach (var (transport, serializer, instance, replyAddress) in new[] {
+               (false, true, true, true), (true, false, true, true), (true, true, false, true), (true, true, true, false) }) {
+      await using var services = Wire(transport, serializer, instance, replyAddress);
+      await Assert.That((await step.PlaceAsync(services, CancellationToken.None)).Status).StartsWith("skipped (no integrity wire");
+    }
+  }
+
+  [Test]
+  public async Task Store_KeysADigestByItsTenant_AndReadsTheSearchPathWithoutASchemaAsync() {
+    await using var conn = await _openAsync();
+    var lane = await _laneAsync(conn);
+    var store = new VerifiedPlacementStore(new PostgresArchiveConnection(async ct => {
+      var connection = new NpgsqlConnection(ConnectionString);
+      await connection.OpenAsync(ct);
+      return connection;
+    }, Schema: null));
+    StreamDigest Bucket(long lo, long hi) =>
+      new() { TenantScope = TENANT, EventType = TYPE, StreamId = lane.Stream, DigestLo = lo, DigestHi = hi, EventCount = 8 };
+
+    await Assert.That(await store.RecordProofsAsync(lane.Origin, [Bucket(lane.StreamLo, lane.StreamHi ^ 1)], _now, CancellationToken.None))
+      .IsEqualTo(0).Because("a bucket that differs from the stored one proves nothing");
+    await Assert.That(await store.RecordProofsAsync(lane.Origin, [Bucket(lane.StreamLo, lane.StreamHi)], _now, CancellationToken.None))
+      .IsEqualTo(1);
+    var group = (await store.CandidatesAsync(lane.Origin, BOUND, _now, _now.AddMinutes(-30), _now.AddDays(-1), 10, CancellationToken.None)).Single();
+    var request = TrackedGuid.New().Value;
+    await store.RecordAskAsync(request, lane.Origin, group, _now, CancellationToken.None);
+    var (lo, hi, count) = await _originEpochDigestAsync(conn, lane, group.Epoch, [.. group.EventIds]);
+    var answer = new VerifiedPlacementAnswer(request, lane.Origin, 10, 20,
+      [new StreamDigest { TenantScope = TENANT, EventType = TYPE, StreamId = Guid.Empty, DigestLo = lo, DigestHi = hi, EventCount = count }],
+      Whole: true);
+
+    await Assert.That(await store.SettleAsync(answer, 0, _now, CancellationToken.None))
+      .IsEqualTo(new VerifiedPlacementOutcome(VerifiedPlacementStore.PLACED, TENANT, TYPE, 1, 1));
+  }
+
+  [Test]
   public async Task ThePostgresDriver_RegistersTheStepAsync() {
     var services = new ServiceCollection();
     services.AddLogging();
@@ -717,7 +776,11 @@ public class VerifiedPlacementSqlTests : EFCoreTestBase {
       (SELECT string_agg(digest_lo || ':' || digest_hi || ':' || event_count, ',') FROM compute_type_digests_epoch_window('{origin}', NULL, 0, 40, NOW(), 0)),
       (SELECT string_agg(digest_lo || ':' || digest_hi || ':' || event_count, ',') FROM wh_unsequenced_received_type_digests('{origin}', ARRAY['{TYPE}'], INTERVAL '0')),
       (SELECT count(*) FROM wh_verified_placements)::text,
-      (SELECT count(*) FROM wh_unsequenced_digest_changes)::text,
+      -- The held totals with their pending changes: what the held fold answers, however much of the log is folded yet.
+      (SELECT COALESCE(bit_xor(lo), 0) || ':' || COALESCE(bit_xor(hi), 0) || ':' || COALESCE(SUM(n), 0) FROM (
+         SELECT t.digest_lo AS lo, t.digest_hi AS hi, t.event_count AS n FROM wh_unsequenced_digest_totals t WHERE t.origin_service_id = '{origin}'
+         UNION ALL
+         SELECT c.digest_lo, c.digest_hi, c.event_count FROM wh_unsequenced_digest_changes c WHERE c.origin_service_id = '{origin}') h),
       (SELECT count(*) FROM wh_integrity_seals)::text,
       (SELECT count(*) FROM wh_integrity_ledger)::text)
     """);

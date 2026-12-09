@@ -3,6 +3,7 @@
 
 using System.Diagnostics.Metrics;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -47,7 +48,7 @@ public class TwoServiceVerifiedPlacementTests : EFCoreTestBase {
     var history = await _historyAsync(h, undeliveredInTheEpoch: false);
 
     await h.AuditAsync(TwoServiceAudit.TypesWindowed, STARTED, COMPLETED);
-    await Assert.That(await h.SealAsync()).IsLessThanOrEqualTo(2 * WIDTH)
+    await Assert.That(await h.SealAsync()).IsLessThanOrEqualTo(history.Base)
       .Because("precondition: the epoch holding the event the origin can no longer position stays undecided, and holds the seal");
 
     var proving = await h.RunConsumerVerifiedPlacementAsync();
@@ -61,7 +62,8 @@ public class TwoServiceVerifiedPlacementTests : EFCoreTestBase {
     await Assert.That(verifying).IsEqualTo(new VerifiedPlacementCycle(0, 1, "done"))
       .Because("one epoch holds an event between positioned neighbours of it; the other event's neighbours span two epochs");
     await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer,
-        "SELECT count(*) FROM wh_verified_placements WHERE event_id = @e AND epoch_id = 2 AND reason <> ''", ("e", history.Held)))
+        "SELECT count(*) FROM wh_verified_placements WHERE event_id = @e AND epoch_id = @x AND reason <> ''", ("e", history.Held),
+        ("x", history.Epoch)))
       .IsEqualTo(1L).Because("the origin's digest of the epoch equals the consumer's fold with the event placed");
     await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer,
         "SELECT count(*) FROM wh_event_store WHERE event_id = @e AND origin_commit_sequence IS NULL", ("e", history.Held)))
@@ -69,7 +71,7 @@ public class TwoServiceVerifiedPlacementTests : EFCoreTestBase {
     await Assert.That(_counted(metrics)).IsEquivalentTo(new Dictionary<string, long> { ["events_placed"] = 1, ["placed"] = 1 });
 
     await h.AuditAsync(TwoServiceAudit.TypesWindowed, STARTED, COMPLETED);
-    await Assert.That(await h.SealAsync()).IsGreaterThanOrEqualTo(3 * WIDTH)
+    await Assert.That(await h.SealAsync()).IsGreaterThanOrEqualTo(history.Base + WIDTH)
       .Because("the placed epoch now verifies, so the seal passes it");
   }
 
@@ -86,8 +88,8 @@ public class TwoServiceVerifiedPlacementTests : EFCoreTestBase {
     await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer, "SELECT count(*) FROM wh_verified_placements"))
       .IsEqualTo(0L).Because("the epoch also holds an event the consumer never received, so placing the held one cannot verify it");
     await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer,
-        "SELECT count(*) FROM wh_verified_placement_asks WHERE epoch_id = 2 AND outcome = 'not_verified' AND @e = ANY(event_ids)",
-        ("e", history.Held)))
+        "SELECT count(*) FROM wh_verified_placement_asks WHERE epoch_id = @x AND outcome = 'not_verified' AND @e = ANY(event_ids)",
+        ("e", history.Held), ("x", history.Epoch)))
       .IsEqualTo(1L).Because("the epoch stays unsettled and reported, never sealed over");
     await Assert.That(_counted(metrics)).IsEquivalentTo(new Dictionary<string, long> { ["not_verified"] = 1 });
     await Assert.That((await h.RunConsumerVerifiedPlacementAsync()).VerificationAsks).IsEqualTo(0)
@@ -96,7 +98,10 @@ public class TwoServiceVerifiedPlacementTests : EFCoreTestBase {
 
   // ── the history both tests start from ─────────────────────────────
 
-  private sealed record History(Guid Placed, Guid Spanning, Guid Held);
+  private sealed record History(Guid Placed, Guid Spanning, Guid Held, long Base) {
+    /// <summary>The epoch the placeable event belongs to.</summary>
+    public long Epoch => Base / WIDTH;
+  }
 
   /// <summary>Two services that audit one epoch per window, the consumer on a fixed clock.</summary>
   private Task<TwoServiceHarness> _harnessAsync(StreamIntegrityMetrics metrics) =>
@@ -105,11 +110,12 @@ public class TwoServiceVerifiedPlacementTests : EFCoreTestBase {
       configure: o => o.MaxAuditWindowSequences = (int)WIDTH);
 
   /// <summary>
-  /// The origin's history, epoch width 10: fillers, then a stream with positions 21 and 23 around an event at 22 the
-  /// consumer received without its position (epoch 2), a second stream with 31 (epoch 3) and 42 around an unpositioned
-  /// event at 41 (epoch 4), and fillers up to 52. Both epochs are sealed on both sides, both streams are then purged by
-  /// policy as before 1175 (no position kept), and the consumer is answered unknown for both held events to the bound.
-  /// With <paramref name="undeliveredInTheEpoch"/>, the origin also wrote an event of the type at 24 the consumer never
+  /// The origin's history, epoch width 10, from an epoch boundary B above whatever the store already numbered: fillers,
+  /// then a stream with positions B+1 and B+3 around an event at B+2 the consumer received without its position (epoch
+  /// B/10), a second stream with B+11 and B+22 around an unpositioned event at B+21 (two epochs apart), and fillers up to
+  /// B+32. The epochs are sealed on both sides, both streams are then purged by policy as before 1175 (no position kept),
+  /// and the consumer is answered unknown for both held events to the bound. With
+  /// <paramref name="undeliveredInTheEpoch"/>, the origin also wrote an event of the type at B+4 the consumer never
   /// received.
   /// </summary>
   private static async Task<History> _historyAsync(TwoServiceHarness h, bool undeliveredInTheEpoch) {
@@ -119,29 +125,36 @@ public class TwoServiceVerifiedPlacementTests : EFCoreTestBase {
         ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value
         """);
     }
+    // The origin numbers its events one by one, whichever session stamps them: the history sits at the positions laid out.
+    await TwoServiceHarness.ExecuteAsync(h.Origin, "ALTER SEQUENCE wh_commit_seq CACHE 1");
+    NpgsqlConnection.ClearPool(new NpgsqlConnection(h.Origin.ConnectionString));
     var fillers = TrackedGuid.New().Value;
     var placed = TrackedGuid.New().Value;
     var spanning = TrackedGuid.New().Value;
     var delivered = new List<Guid>();
     var withoutPosition = new List<Guid>();
 
-    await _fillToAsync(h, fillers, 20, delivered);
-    delivered.Add(await _emitAsync(h, placed, COMPLETED, 21));
-    var held = await _emitAsync(h, placed, COMPLETED, 22);
+    delivered.Add((await h.EmitAsync(new TwoServiceEmit(fillers, STARTED, 0, null, PAYLOAD)))[0]);
+    var b = ((await _headAsync(h) / WIDTH) + 2) * WIDTH;
+    await _fillToAsync(h, fillers, b, delivered);
+    delivered.Add(await _emitAsync(h, placed, COMPLETED, b + 1));
+    var held = await _emitAsync(h, placed, COMPLETED, b + 2);
     withoutPosition.Add(held);
-    delivered.Add(await _emitAsync(h, placed, COMPLETED, 23));
+    delivered.Add(await _emitAsync(h, placed, COMPLETED, b + 3));
     if (undeliveredInTheEpoch) {
-      _ = await _emitAsync(h, fillers, COMPLETED, 24);
+      _ = await _emitAsync(h, fillers, COMPLETED, b + 4);
     }
-    await _fillToAsync(h, fillers, 30, delivered);
-    delivered.Add(await _emitAsync(h, spanning, COMPLETED, 31));
-    await _fillToAsync(h, fillers, 40, delivered);
-    withoutPosition.Add(await _emitAsync(h, spanning, COMPLETED, 41));
-    delivered.Add(await _emitAsync(h, spanning, COMPLETED, 42));
-    await _fillToAsync(h, fillers, 52, delivered);
+    await _fillToAsync(h, fillers, b + 10, delivered);
+    delivered.Add(await _emitAsync(h, spanning, COMPLETED, b + 11));
+    await _fillToAsync(h, fillers, b + 20, delivered);
+    withoutPosition.Add(await _emitAsync(h, spanning, COMPLETED, b + 21));
+    delivered.Add(await _emitAsync(h, spanning, COMPLETED, b + 22));
+    await _fillToAsync(h, fillers, b + 32, delivered);
 
-    _ = await h.DeliverAsync(delivered);
-    _ = await h.DeliverAsync(withoutPosition, withSequence: false);
+    // Received with the version the origin appended each at; the held events arrive last, after their neighbours, so the
+    // consumer's own versions do not follow the origin's order.
+    _ = await h.DeliverAsync(delivered, withStreamVersion: true);
+    _ = await h.DeliverAsync(withoutPosition, withSequence: false, withStreamVersion: true);
     await h.CheckpointAsync();
     foreach (var store in new[] { h.Origin, h.Consumer }) {
       await TwoServiceHarness.ExecuteAsync(store, "SELECT close_digest_epochs(NOW(), 0, 100)");
@@ -158,7 +171,7 @@ public class TwoServiceVerifiedPlacementTests : EFCoreTestBase {
       .IsEqualTo(2L).Because("precondition: the origin answers unknown for both held events");
     // Asked again once a day, the origin answers unknown each time: the bound is reached.
     await TwoServiceHarness.ExecuteAsync(h.Consumer, "UPDATE wh_origin_position_unknown SET answers = 3");
-    return new History(placed, spanning, held);
+    return new History(placed, spanning, held, b);
   }
 
   /// <summary>Emits one event of the stream and checks the position the origin gave it.</summary>
@@ -169,9 +182,13 @@ public class TwoServiceVerifiedPlacementTests : EFCoreTestBase {
     return id;
   }
 
+  /// <summary>The origin's highest position.</summary>
+  private static Task<long> _headAsync(TwoServiceHarness h) =>
+    TwoServiceHarness.CountAsync(h.Origin, "SELECT COALESCE(MAX(commit_sequence), 0) FROM wh_event_store");
+
   /// <summary>Emits filler events until the origin's head is <paramref name="head"/>; they are delivered with positions.</summary>
   private static async Task _fillToAsync(TwoServiceHarness h, Guid stream, long head, List<Guid> delivered) {
-    while (await TwoServiceHarness.CountAsync(h.Origin, "SELECT COALESCE(MAX(commit_sequence), 0) FROM wh_event_store") < head) {
+    while (await _headAsync(h) < head) {
       delivered.Add((await h.EmitAsync(new TwoServiceEmit(stream, STARTED, 0, null, PAYLOAD)))[0]);
     }
   }
@@ -179,7 +196,7 @@ public class TwoServiceVerifiedPlacementTests : EFCoreTestBase {
   private static StreamIntegrityMetrics _metrics() => new(new WhizbangMetrics(
     meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>()));
 
-  /// <summary>The placement instruments: events placed, and each settled answer by its outcome.</summary>
+  /// <summary>The placement instruments that counted something: events placed, and each settled answer by its outcome.</summary>
   private static Dictionary<string, long> _counted(StreamIntegrityMetrics metrics) {
     var counts = new Dictionary<string, long>(StringComparer.Ordinal);
     using var listener = new MeterListener {
@@ -191,6 +208,9 @@ public class TwoServiceVerifiedPlacementTests : EFCoreTestBase {
       },
     };
     listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) => {
+      if (value == 0) {
+        return;   // an instrument that counted nothing
+      }
       if (ReferenceEquals(instrument, metrics.EventsPlacedByVerification.Instrument)) {
         counts["events_placed"] = value;
         return;
