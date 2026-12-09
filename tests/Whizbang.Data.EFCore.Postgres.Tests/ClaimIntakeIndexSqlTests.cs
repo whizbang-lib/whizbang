@@ -114,6 +114,47 @@ public class ClaimIntakeIndexSqlTests : EFCoreTestBase {
     }
   }
 
+  /// <summary>
+  /// The range of no recorded owner is read in order too (#2958, C7): legacy mode records no intake owner, nor does an older
+  /// writer, a dead-letter recovery or a rewind, so there that range is all the work there is. A claim over a large backlog
+  /// of such rows reads its windows' bounds and its idle probe's head, in every queue, not the backlog: an index whose leading
+  /// key is the intake owner gives no order under <c>intake_owner IS NULL</c> (only an equality fixes a leading key), and a
+  /// window read through it sorts every such row on every claim.
+  /// </summary>
+  [Test]
+  [Timeout(300000)]
+  public async Task ABacklogOfNoRecordedOwner_IsReadToItsWindowsBoundsAndNoFurtherAsync(CancellationToken cancellationToken) {
+    await using var conn = await _openAsync(cancellationToken);
+    await _execAsync(conn, $"SELECT record_heartbeat('{_a}', 'test', 'test-host', 1, '{SUPPORTS_MAP}'::jsonb, NULL, NULL, NULL, 'pooled')", cancellationToken);
+    foreach (var (priority, _) in _bands) {
+      await _eventsAsync(conn, partition: 1, intakeOwner: null, priority, UNOWNED_ROWS_PER_BAND, cancellationToken);
+    }
+    await _outboxAndPerspectiveAsync(conn, partition: 1, intakeOwner: null, PEER_ROWS, cancellationToken);
+    foreach (var index in ConcurrentIndexBuild.FrameworkIndexes.Where(i => i.Table is "wh_inbox_state" or "wh_outbox" or "wh_perspective_events")) {
+      await ConcurrentIndexBuild.EnsureAsync(conn, "public", index, 300, cancellationToken: cancellationToken);
+    }
+    await _execAsync(conn, "VACUUM (ANALYZE) wh_inbox, wh_inbox_state, wh_outbox, wh_perspective_events", cancellationToken);
+    var before = await _countersAsync(conn, cancellationToken);
+
+    _ = await _claimPlansAsync(conn, _a, maxOutboxRows: CLAIM, maxPerspectiveStreams: CLAIM, analyze: false, cancellationToken);
+
+    var after = await _countersAsync(conn, cancellationToken);
+    await Assert.That(await _heldByAsync(conn, "wh_outbox", _a)).IsEqualTo((long)CLAIM)
+      .Because("precondition: the claim took a claim's worth of outbox rows");
+    await Assert.That(await _heldByAsync(conn, "wh_perspective_events", _a)).IsEqualTo((long)CLAIM)
+      .Because("precondition: the claim took a claim's worth of perspective events");
+    await Assert.That(await _heldByAsync(conn, "wh_inbox_state", _a)).IsGreaterThan(0L)
+      .Because("precondition: the claim took inbox events");
+    using (Assert.Multiple()) {
+      foreach (var (table, budget) in new[] {
+          ("wh_inbox_state", INBOX_UNOWNED_READ_BUDGET), ("wh_outbox", OUTBOX_READ_BUDGET), ("wh_perspective_events", PERSPECTIVE_READ_BUDGET) }) {
+        var read = after[table + ":rows"] - before[table + ":rows"];
+        await Assert.That(read).IsLessThanOrEqualTo(budget)
+          .Because($"the claim visited {read} rows and index entries of {table} over a backlog of rows of no recorded owner");
+      }
+    }
+  }
+
   // --- helpers -----------------------------------------------------------------------------------------
 
   private const int PEER_ROWS = 20000;
@@ -122,6 +163,13 @@ public class ClaimIntakeIndexSqlTests : EFCoreTestBase {
   /// <summary>Rows and index entries A's claim may visit per table: its own ranges, its heads' probes, its leases.</summary>
   private const long OUTBOX_READ_BUDGET = 250;
   private const long PERSPECTIVE_READ_BUDGET = 500;
+  private const int UNOWNED_ROWS_PER_BAND = 5000;
+  /// <summary>
+  /// Inbox rows and index entries a claim of 25 streams may visit: two ranges of each of three arrival windows of 200, each
+  /// window row's probes, the idle probe's heads and its leases (about 1,500), well below one band's backlog of
+  /// <see cref="UNOWNED_ROWS_PER_BAND"/>; a window that sorts its range reads all 15,000 and their probes (about 51,000).
+  /// </summary>
+  private const long INBOX_UNOWNED_READ_BUDGET = 2000;
   private static readonly string[] _ownerLedWindowIndexes = ["idx_outbox_intake_arrival", "idx_perspective_event_intake_urgency"];
 
   /// <summary>
@@ -129,7 +177,7 @@ public class ClaimIntakeIndexSqlTests : EFCoreTestBase {
   /// under <paramref name="intakeOwner"/>. B's (partition 1) are older and sort first by event id, so without the owner
   /// ranges they fill every window ahead of A's.
   /// </summary>
-  private static async Task _outboxAndPerspectiveAsync(NpgsqlConnection conn, int partition, Guid intakeOwner, int count,
+  private static async Task _outboxAndPerspectiveAsync(NpgsqlConnection conn, int partition, Guid? intakeOwner, int count,
       CancellationToken cancellationToken) {
     var age = partition == 1 ? "INTERVAL '1 hour'" : "INTERVAL '1 minute'";
     var prefix = partition == 1 ? "00000000" : "ffffffff";
@@ -137,15 +185,17 @@ public class ClaimIntakeIndexSqlTests : EFCoreTestBase {
       INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at,
         stream_id, partition_number, intake_owner)
       SELECT gen_random_uuid(), 'topic', 'TestEvent', '{"{}"}', '{"{}"}', 0, 0, NOW() - {age} + g * INTERVAL '1 millisecond',
-             gen_random_uuid(), {partition}, '{intakeOwner}'
+             gen_random_uuid(), {partition}, {_uuidOrNull(intakeOwner)}
       FROM generate_series(1, {count}) g;
       INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts,
         created_at, priority, intake_owner)
       SELECT gen_random_uuid(), gen_random_uuid(), 'TestPerspective', ('{prefix}-0000-7000-8000-' || lpad(g::text, 12, '0'))::uuid,
-             {partition}, 0, 0, NOW(), 150, '{intakeOwner}'
+             {partition}, 0, 0, NOW(), 150, {_uuidOrNull(intakeOwner)}
       FROM generate_series(1, {count}) g;
       """, cancellationToken);
   }
+
+  private static string _uuidOrNull(Guid? id) => id is { } value ? $"'{value}'::uuid" : "NULL::uuid";
 
   /// <summary>Each plan node's loop count over <paramref name="index"/>, from analyzed plans.</summary>
   private static List<long> _loopsOver(List<(string Text, string Plan)> plans, string index) {
@@ -179,10 +229,10 @@ public class ClaimIntakeIndexSqlTests : EFCoreTestBase {
     cmd.CommandText = """
       SELECT t.relname || ':rows', coalesce(t.seq_tup_read, 0)
              + coalesce((SELECT sum(i.idx_tup_read) FROM pg_stat_user_indexes i WHERE i.relid = t.relid), 0)::bigint
-      FROM pg_stat_user_tables t WHERE t.relname IN ('wh_outbox', 'wh_perspective_events')
+      FROM pg_stat_user_tables t WHERE t.relname IN ('wh_inbox_state', 'wh_outbox', 'wh_perspective_events')
       UNION ALL
       SELECT i.indexrelname || ':scans', i.idx_scan FROM pg_stat_user_indexes i
-      WHERE i.relname IN ('wh_outbox', 'wh_perspective_events')
+      WHERE i.relname IN ('wh_inbox_state', 'wh_outbox', 'wh_perspective_events')
       """;
     var counters = new Dictionary<string, long>(StringComparer.Ordinal);
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
@@ -242,7 +292,7 @@ public class ClaimIntakeIndexSqlTests : EFCoreTestBase {
   }
 
   /// <summary>Unowned pending events of one band in the partition, recorded under its intake owner as the store writes them.</summary>
-  private static Task _eventsAsync(NpgsqlConnection conn, int partition, Guid intakeOwner, int priority, int count,
+  private static Task _eventsAsync(NpgsqlConnection conn, int partition, Guid? intakeOwner, int priority, int count,
       CancellationToken cancellationToken) =>
     _execAsync(conn, $"""
       WITH m AS (
@@ -254,7 +304,7 @@ public class ClaimIntakeIndexSqlTests : EFCoreTestBase {
       )
       INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number,
         intake_owner, chain_emitted_at)
-      SELECT m.message_id, m.stream_id, m.received_at, {priority}, TRUE, 0, 0, {partition}, '{intakeOwner}', NOW() FROM m
+      SELECT m.message_id, m.stream_id, m.received_at, {priority}, TRUE, 0, 0, {partition}, {_uuidOrNull(intakeOwner)}, NOW() FROM m
       """, cancellationToken);
 
   /// <summary>One claim by <paramref name="instance"/> (the idle band admitted), with each statement's text and its plan.</summary>
