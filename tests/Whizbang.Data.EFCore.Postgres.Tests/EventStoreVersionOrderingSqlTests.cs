@@ -249,7 +249,8 @@ public class EventStoreVersionOrderingSqlTests : EFCoreTestBase {
     }
 
     var outboxSrc = await _readFunctionSourceAsync(conn, "_emit_event_store_chain");
-    var inboxSrc = await _readFunctionSourceAsync(conn, "_emit_event_store_chain_for_inbox");
+    // #2958: the inbox chain's body lives in _wh_emit_received_events, which _emit_event_store_chain_for_inbox calls.
+    var inboxSrc = await _readFunctionSourceAsync(conn, "_wh_emit_received_events");
 
     // Both functions must use the constraint-less form. A specific-constraint form
     // (`ON CONFLICT (event_id)` or `ON CONFLICT ON CONSTRAINT ...`) only catches that one
@@ -291,10 +292,11 @@ public class EventStoreVersionOrderingSqlTests : EFCoreTestBase {
       await conn.OpenAsync();
     }
 
-    var src = await _readFunctionSourceAsync(conn, "_emit_event_store_chain_for_inbox");
+    // #2958: the inbox chain's body lives in _wh_emit_received_events, which _emit_event_store_chain_for_inbox calls.
+    var src = await _readFunctionSourceAsync(conn, "_wh_emit_received_events");
 
     await Assert.That(src).Contains("pg_advisory_xact_lock(hashtext('wh_event_store:'")
-      .Because("_emit_event_store_chain_for_inbox must take a per-stream advisory lock before the backfill INSERT");
+      .Because("the inbox chain must take a per-stream advisory lock before the backfill INSERT");
     await Assert.That(src).Contains("WITH inbox_events AS")
       .Because("anchor — the lock must precede the backfill CTE");
     var lockIdx = src.IndexOf("pg_advisory_xact_lock(hashtext('wh_event_store:'", StringComparison.Ordinal);

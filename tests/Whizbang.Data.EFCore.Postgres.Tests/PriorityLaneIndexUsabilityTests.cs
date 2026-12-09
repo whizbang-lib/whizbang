@@ -123,7 +123,11 @@ public class PriorityLaneIndexUsabilityTests : EFCoreTestBase {
     var start = claim.IndexOf("claimable AS MATERIALIZED", StringComparison.Ordinal);
     await Assert.That(start).IsGreaterThan(-1)
       .Because("the CTE this rule is about has to be findable, or the rule asserts nothing.");
-    var cte = claim[start..(start + 4000)];
+    // The CTE runs to the next one. 1121 (#2958, C7) reads each arrival lane in two ranges, which put the idle lane past a
+    // fixed 4,000-character window; the whole CTE is what the rule is about.
+    var end = claim.IndexOf("urgent_streams AS MATERIALIZED", start, StringComparison.Ordinal);
+    await Assert.That(end).IsGreaterThan(start).Because("the CTE after the lanes has to be findable, or the window is a guess.");
+    var cte = claim[start..end];
 
     await Assert.That(cte).DoesNotContain("= b.bucket")
       .Because("selecting a band by comparing a CASE expression to a bucket column joined in from a VALUES "

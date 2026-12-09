@@ -1814,6 +1814,13 @@ public sealed partial class IntegrityManifestReceptor(
       // the window started at or below the seal, the whole window above the seal matched: remember it, so the next audit
       // skips the ask while nothing moves.
       var start = message.SinceSequence ?? 0;
+      // #2961: unless the origin's checkpoints announced history at or above the start. Then the empty answer shows only
+      // that nothing there is settled yet (or, from an origin before #2961, that its history there lives in an archive),
+      // not that the window matches: nothing is remembered and nothing healed, so the next audit asks again.
+      if ((await coordinator.GetIntegrityAnnouncedHeadAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false) ?? -1) >= start) {
+        await coordinator.IntegrityRecordCompareOutcomeAsync(message.OriginServiceId, fullMatch: false, cancellationToken).ConfigureAwait(false);
+        return true;
+      }
       if (start <= await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false)) {
         await coordinator.IntegrityRecordCompareOutcomeAsync(message.OriginServiceId, fullMatch: true, cancellationToken).ConfigureAwait(false);
         // #2699: everything the origin settled lies below the window's start (its watermark), at or below the seal.

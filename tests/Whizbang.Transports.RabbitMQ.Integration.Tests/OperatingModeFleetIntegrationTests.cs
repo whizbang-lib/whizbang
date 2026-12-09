@@ -81,7 +81,7 @@ public sealed class OperatingModeFleetIntegrationTests {
     }
   }
 
-  private async Task<Service> _startAsync(string name, string mode) {
+  private async Task<Service> _startAsync(string name, string mode, string connectionString) {
     var services = new ServiceCollection();
     services.AddLogging();
     var store = new SignalingFleetStore();
@@ -89,7 +89,7 @@ public sealed class OperatingModeFleetIntegrationTests {
     services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
       .AddInMemoryCollection(new Dictionary<string, string?> { [OperatingModeOptions.MODE_KEY] = mode }).Build());
     services.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(Guid.NewGuid(), name, "host", 1));
-    var connection = await new ConnectionFactory { Uri = new Uri(SharedRabbitMqContainer.ConnectionString) }.CreateConnectionAsync();
+    var connection = await new ConnectionFactory { Uri = new Uri(connectionString) }.CreateConnectionAsync();
     _connections.Add(connection);
     var transport = new RabbitMQTransport(connection, JsonContextRegistry.CreateCombinedOptions(),
       new RabbitMQChannelPool(connection, maxChannels: 5), new RabbitMQOptions(), logger: null);
@@ -114,9 +114,13 @@ public sealed class OperatingModeFleetIntegrationTests {
   public async Task RequestFleetAsync_TightensEveryService_AndEachEmitsOperatingModeChanged_OnRabbitMqAsync(CancellationToken cancellationToken) {
     await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
     var run = Guid.NewGuid().ToString("N")[..8];
-    await using var alpha = await _startAsync("opm-alpha-" + run, OperatingModes.NORMAL);
+    // A fleet request reaches every service bound to the broker-wide control topic: on the shared broker's default virtual
+    // host that is every other suite's services too, and the durable queues this test declares would keep collecting every
+    // later suite's requests. The test runs on a virtual host of its own, deleted with everything in it when it is done.
+    await using var broker = await RabbitMqTestVirtualHost.CreateAsync("opm-" + run, cancellationToken);
+    await using var alpha = await _startAsync("opm-alpha-" + run, OperatingModes.NORMAL, broker.ConnectionString);
     // Already Isolated: its messaging is held, and its control topic is still consumed.
-    await using var beta = await _startAsync("opm-beta-" + run, OperatingModes.ISOLATED);
+    await using var beta = await _startAsync("opm-beta-" + run, OperatingModes.ISOLATED, broker.ConnectionString);
     await Assert.That(beta.Engine.Can(OperatingCapabilities.MESSAGING_CONSUME)).IsFalse();
     var alphaTightened = _nextTransition(alpha.Engine);
 

@@ -25,6 +25,8 @@ public partial class ConcurrentIndexBuildTests {
   private const string EVENT_ORDER = "idx_perspective_event_order";
   private const string URGENCY_VERSIONED = "idx_perspective_event_urgency_versioned";
   private const string URGENCY = "idx_perspective_event_urgency";
+  private const string OWNER_INTAKE = "idx_perspective_event_owner_intake";
+  private const string NO_INTAKE = "idx_perspective_event_no_intake";
 
   [Test]
   public async Task ThePerspectiveClaimsIndexes_AreRebuiltWithTheStreamVersion_AndTheQueueKeepsItsIndexCountAsync() {
@@ -43,7 +45,10 @@ public partial class ConcurrentIndexBuildTests {
     await _runStepAsync();
 
     await Assert.That(await _validityAsync(conn, STREAM_ORDER)).IsTrue();
-    await Assert.That(await _validityAsync(conn, URGENCY_VERSIONED)).IsTrue();
+    // #2958: the window's index is split by intake owner, the version still covered; the no-owner half replaces it.
+    await Assert.That(await _validityAsync(conn, URGENCY_VERSIONED)).IsNull();
+    await Assert.That(await _validityAsync(conn, OWNER_INTAKE)).IsTrue();
+    await Assert.That(await _validityAsync(conn, NO_INTAKE)).IsTrue();
     await Assert.That(await _validityAsync(conn, STREAM_PROBE)).IsTrue();
     await Assert.That(await _validityAsync(conn, EVENT_ORDER)).IsNull();
     await Assert.That(await _validityAsync(conn, STREAM_PENDING)).IsNull();
@@ -54,10 +59,13 @@ public partial class ConcurrentIndexBuildTests {
     var probeDefinition = await _scalarAsync(conn, $"SELECT pg_get_indexdef('public.{STREAM_PROBE}'::regclass)") as string;
     await Assert.That(_streamProbeKey().IsMatch(probeDefinition ?? ""))
       .IsTrue().Because($"the probe reads one perspective's rows before another as a range: {probeDefinition}");
-    await Assert.That(await _scalarAsync(conn, $"SELECT pg_get_indexdef('public.{URGENCY_VERSIONED}'::regclass)") as string)
-      .Contains("stream_version) WHERE (processed_at IS NULL)");
-    await Assert.That(await _perspectiveEventsIndexCountAsync(conn)).IsEqualTo(before)
-      .Because("every index on wh_perspective_events is paid by every queued row; the rebuild replaces three, it adds none");
+    foreach (var intake in new[] { OWNER_INTAKE, NO_INTAKE }) {
+      await Assert.That(await _scalarAsync(conn, $"SELECT pg_get_indexdef('public.{intake}'::regclass)") as string)
+        .Contains("stream_version) WHERE ((processed_at IS NULL) AND (intake_owner IS");
+    }
+    await Assert.That(await _perspectiveEventsIndexCountAsync(conn)).IsEqualTo(before + 1)
+      .Because("every index on wh_perspective_events is paid by every queued row; the rebuild replaces three and adds "
+        + "none, and only the window's split by intake owner adds one (each row is in one half)");
   }
 
   [System.Text.RegularExpressions.GeneratedRegex(@"\(stream_id, COALESCE\(stream_version, .*?-1.*?\), event_id\) WHERE \(processed_at IS NULL\)")]

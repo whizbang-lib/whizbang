@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Whizbang.Core;
 using Whizbang.Core.Notifications;
@@ -34,7 +35,11 @@ internal static class PartitionAssignerRegistration {
     services.TryAddEnumerable(ServiceDescriptor.Singleton<
       IPostConfigureOptions<RoleAssignmentOptions>, PartitionAssignerRoleOptions>());
 
-    services.TryAddSingleton<IPartitionAssignmentStore, PgPartitionAssignmentStore>();
+    // #2958: built with its logger, so a doorbell the deadline sweep queued and could not ring is logged, never dropped silently.
+    services.TryAddSingleton<IPartitionAssignmentStore>(sp => new PgPartitionAssignmentStore(
+      sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>(), sp.GetRequiredService<IConfiguration>(),
+      sp.GetService<INotificationConnectionStringFallback>(), sp.GetService<ICoordinationDataSource>(),
+      sp.GetService<ILogger<PgPartitionAssignmentStore>>()));
     services.TryAddSingleton<PartitionAssignmentCache>();
     // Over a null source registered before it (a host's or a test's), in either order.
     services.TryAddSingletonOverNullDefault<IPartitionAssignmentSource>(sp => sp.GetRequiredService<PartitionAssignmentCache>());

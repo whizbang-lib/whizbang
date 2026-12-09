@@ -378,6 +378,22 @@ public interface IWorkCoordinator {
     => Task.CompletedTask;
 
   /// <summary>
+  /// The safety sweep (#2958): releases every lease that ran out more than <paramref name="grace"/> ago on a partition its
+  /// holder does not own, which a release (the reap, a deregistration, a handover) missed, and records that it ran, so a
+  /// claim may leave other holders' lapsed leases to it. The maintenance worker calls this on every tick of the
+  /// maintainer, before the sweep's idle gate, with the maintenance interval as the grace: a lapsed lease matters most
+  /// while the service is busy, which is when the gated sweep waits.
+  /// </summary>
+  /// <param name="grace">How long a lease must have been over before it is released.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>How many work rows were released. The default releases nothing and records nothing: an engine without
+  /// leases has none to recover, and a claim on it never relies on the sweep.</returns>
+  /// <docs>fundamentals/work-coordinator/claim-loop#the-safety-sweep</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerLapsedLeaseSweepTests.cs</tests>
+  Task<int> ReleaseLapsedLeasesAsync(TimeSpan grace, CancellationToken cancellationToken = default)
+    => Task.FromResult(0);
+
+  /// <summary>
   /// Records a heartbeat for this instance. Fired on its own cadence by the C# HeartbeatWorker can fire on its own cadence (5 s default) independent of polling.
   /// Sub-millisecond UPSERT against <c>wh_service_instances</c>. Default impl throws so existing
   /// non-Postgres backends (test fakes, in-memory) only opt in when ready.
@@ -860,6 +876,42 @@ public interface IWorkCoordinator {
       CancellationToken cancellationToken = default) {
     await StoreInboxMessagesAsync(messages, partitionCount, cancellationToken).ConfigureAwait(false);
     return [];
+  }
+
+  /// <summary>
+  /// Stores inbox messages exactly as <see cref="StoreInboxMessagesAsync"/> does, reads the redelivery observations
+  /// when <paramref name="readObservations"/> asks for them (as <see cref="StoreInboxMessagesWithObservationsAsync"/>
+  /// does), and reports how many of the stored messages became work <paramref name="instanceId"/> could claim now
+  /// (#2958).
+  /// </summary>
+  /// <remarks>
+  /// The transport consumer wakes its claim loop after a delivery only when the delivery made such work. A delivery
+  /// settled on receive (no local consumer), made of duplicates, or, with ownership by map, stored in another
+  /// instance's partitions makes none: the store rings the partition's owner for a new stream itself, and a claim on
+  /// the receiver finds nothing to take. Default implementation: stores as before and reports that it cannot say
+  /// (<see cref="InboxStoreReport.WorkForInstance"/> null), which the caller treats as work, so a coordinator that does
+  /// not count wakes the claim loop as before.
+  /// </remarks>
+  /// <param name="messages">Inbox messages to store.</param>
+  /// <param name="partitionCount">Partition count; see <see cref="StoreInboxMessagesAsync"/>.</param>
+  /// <param name="instanceId">The receiving instance, whose claimable work is counted.</param>
+  /// <param name="readObservations">Whether to read the redelivery observations (a poison detector is wired).</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The observations, when read, and the work the receiving instance could claim, when known.</returns>
+  /// <docs>fundamentals/work-coordinator/claim-loop#what-wakes-the-claim-loop</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerWakeTests.cs</tests>
+  async Task<InboxStoreReport> StoreInboxMessagesForInstanceAsync(
+      InboxMessage[] messages,
+      int partitionCount,
+      Guid instanceId,
+      bool readObservations,
+      CancellationToken cancellationToken = default) {
+    if (readObservations) {
+      return new InboxStoreReport(
+        await StoreInboxMessagesWithObservationsAsync(messages, partitionCount, cancellationToken).ConfigureAwait(false), null);
+    }
+    await StoreInboxMessagesAsync(messages, partitionCount, cancellationToken).ConfigureAwait(false);
+    return new InboxStoreReport([], null);
   }
 
   /// <summary>
@@ -3845,6 +3897,21 @@ public interface IWorkCoordinator {
     Task.FromResult(0L);
 
   /// <summary>
+  /// #2961: the highest commit sequence an origin's checkpoints announced to this service (the greatest kept,
+  /// <c>wh_integrity_known_origins.last_commit_sequence</c>), or null when none was recorded. An answer that says nothing
+  /// is settled at or above a window's start is no evidence the window matches while the origin announced history there.
+  /// Default null: a store that records no checkpoints knows of no announced history.
+  /// </summary>
+  /// <param name="originServiceId">The origin.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The announced head, or null.</returns>
+  /// <docs>resilience/stream-integrity#unchanged-origins-are-not-asked</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:GetIntegrityAnnouncedHeadAsync_WithoutProviderSupport_KnowsNoHeadAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ThreeServiceArchivedHistoryTests.cs:AnEmptyAnswerBelowAnAnnouncedHead_IsNotRememberedAsAFullMatchAsync</tests>
+  Task<long?> GetIntegrityAnnouncedHeadAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
+    Task.FromResult<long?>(null);
+
+  /// <summary>
   /// Advances the seal after a window proved clean AND complete (every bucket matched, one chunk,
   /// no resume cursor). Monotonic — a late or replayed advance can only move it forward. Default
   /// no-op for engines without the seal store.
@@ -4570,6 +4637,32 @@ public interface IWorkCoordinator {
     long? maxBytes,
     CancellationToken cancellationToken = default)
     => FetchInboxBatchAsync(streamIds, instanceId, maxPerStream, cancellationToken);
+
+  /// <summary>
+  /// The inbox drain's fetch (#2958): stores the held, not yet stored received events of <paramref name="streamIds"/>
+  /// first (the store pass that also runs in the claim), then returns what
+  /// <see cref="FetchInboxBatchAsync(IReadOnlyList{Guid}, Guid, int, long?, CancellationToken)"/> returns for them. The
+  /// drain fetches only streams a committed claim leased, so the claim's lease and stream ledger are in place, the order
+  /// the store pass needs (#1256). Idempotent with the claim's own pass.
+  /// </summary>
+  /// <param name="streamIds">Streams to drain.</param>
+  /// <param name="instanceId">The claiming instance.</param>
+  /// <param name="maxPerStream">Row cap per stream.</param>
+  /// <param name="maxBytes">Payload-byte cap per stream; null disables it.</param>
+  /// <param name="partitionCount">The partition count the claim stores under (<c>ClaimWorkerOptions.PartitionCount</c>).</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The fetched rows. The default stores nothing and fetches as the byte-budgeted overload does: an engine
+  /// whose claim stores everything it leases has nothing left to store.</returns>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain#the-drain-stores-what-it-fetches</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDrainStoresWhatItFetchesTests.cs</tests>
+  Task<IReadOnlyList<InboxBatchRow>> FetchInboxBatchStoredAsync(
+    IReadOnlyList<Guid> streamIds,
+    Guid instanceId,
+    int maxPerStream,
+    long? maxBytes,
+    int partitionCount,
+    CancellationToken cancellationToken = default)
+    => FetchInboxBatchAsync(streamIds, instanceId, maxPerStream, maxBytes, cancellationToken);
 
   /// <summary>
   /// Cheap ID-only prefetch for the perspective drainer (Phase H step 7 slice 2). Returns
@@ -5384,6 +5477,15 @@ public record WorkBatch {
   /// <docs>fundamentals/work-coordinator/claim-loop</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerAcquisitionBoundsTests.cs:FullOutboxAcquisition_ClaimsAgainWithoutSpacingAsync</tests>
   public bool OutboxAcquisitionFull { get; init; }
+
+  /// <summary>
+  /// How many inbox rows this claim's acquisition leased (#2958), as the store says it; null when it does not say (a
+  /// store, or a schema, that does not report it). A claim returns the streams it acquired and the streams it re-offers
+  /// in one set, so only this count says whether the claim took new rows at all.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/claim-loop#stealing</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerStealLogTests.cs</tests>
+  public int? InboxRowsAcquired { get; init; }
 
   /// <summary>
   /// True when the claim found the calling instance's registration row missing or stale. The claim

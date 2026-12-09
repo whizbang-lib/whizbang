@@ -119,4 +119,17 @@ public sealed record ClaimWorkRequest(
   Whizbang.Core.Workers.PartitionAssignmentVersion? PartitionAssignment = null,
   bool AliveLockHeld = false,
   string? LifecyclePhase = null,
-  bool AcquireInbox = true);
+  bool AcquireInbox = true) {
+  /// <summary>
+  /// Whether the caller's drain stores the received events of the streams it fetches (#2958): the claim loop's inbox drain
+  /// fetches through <see cref="IWorkCoordinator.FetchInboxBatchStoredAsync"/>, which stores a held, unstored event before
+  /// it returns the stream's rows. A claim that is told so runs no store pass of its own and offers the streams whose events
+  /// are still unstored, which the drain then stores. False, the default, is a caller whose drain's fetch does not store:
+  /// the claim stores the events it holds, as it always has, so none is left unstored for a fetch that cannot return it.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain#the-drain-stores-what-it-fetches</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerAcquisitionBoundsTests.cs:Claim_SaysItsDrainStoresWhatItFetches_SoTheClaimRunsNoStorePassAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimDrainStoresSqlTests.cs:ACoordinatorsClaim_SaysWhetherItsDrainStores_AndTheClaimStoresOnlyWhenItDoesNotAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperClaimDrainStoresTests.cs:ACoordinatorsClaim_SaysWhetherItsDrainStores_AndTheClaimStoresOnlyWhenItDoesNotAsync</tests>
+  public bool DrainStores { get; init; }
+}
