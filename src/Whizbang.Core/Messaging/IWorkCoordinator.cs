@@ -5277,8 +5277,18 @@ public static class StreamTruncateStatus {
   /// <summary><see cref="Lifecycle.Disposition.Compact"/> with no <see cref="Lifecycle.ICompactionHandler"/> registered.</summary>
   public const string COMPACTION_UNAVAILABLE = "compaction_unavailable";
 
-  /// <summary><see cref="Lifecycle.Disposition.CryptoShred"/>, whose phase has not shipped.</summary>
+  /// <summary>
+  /// <see cref="Lifecycle.Disposition.CryptoShred"/> before it shipped. The prefix truncate no longer returns it (#2980); it
+  /// is kept so a caller that compares with it still compiles.
+  /// </summary>
   public const string CRYPTO_SHRED_UNAVAILABLE = "crypto_shred_unavailable";
+
+  /// <summary>
+  /// <see cref="Lifecycle.Disposition.CryptoShred"/> while a key a protected event of the range is sealed under is still
+  /// held, or cannot be checked (#2980): the detail is kept, since discarding it would discard data nobody erased. The
+  /// truncate discards it once every such key is destroyed.
+  /// </summary>
+  public const string CRYPTO_SHRED_KEYS_LIVE = "crypto_shred_keys_live";
 }
 
 /// <summary>
