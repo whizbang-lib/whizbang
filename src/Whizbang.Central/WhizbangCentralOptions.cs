@@ -11,7 +11,7 @@ namespace Whizbang.Central;
 /// is configured as for the separate-database key store (<c>Whizbang:DataProtection:KeyDatabase</c>).
 /// </summary>
 /// <docs>fundamentals/security/central-service#server-configuration</docs>
-/// <tests>tests/Whizbang.Central.Tests/WhizbangCentralOptionsTests.cs</tests>
+/// <tests>tests/Whizbang.Central.Tests/CentralEnrollmentRulesTests.cs</tests>
 public sealed class WhizbangCentralOptions {
   /// <summary>The configuration section.</summary>
   public const string SECTION = "Whizbang:Central";
