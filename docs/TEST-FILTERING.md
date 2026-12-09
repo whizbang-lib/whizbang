@@ -35,7 +35,17 @@ pwsh scripts/Run-Tests.ps1 -ProjectFilter "EFCore.Postgres"
 pwsh scripts/Run-Tests.ps1 -ProjectFilter "Core"
 ```
 
-**Pattern**: Matches test project names (case-insensitive substring match)
+Leave projects out with `-ExcludeProjectFilter`, on its own or with `-ProjectFilter` or `-Tag`:
+
+```bash
+# Every integration test project except EFCore.Postgres
+pwsh scripts/Run-Tests.ps1 -Mode Integration -ExcludeProjectFilter '^Whizbang\.Data\.EFCore\.Postgres\.Tests$'
+```
+
+**Pattern**: both are case-insensitive regular expressions matched against the project **name** (the file name
+without `.csproj` or `.dll`, such as `Whizbang.Data.EFCore.Postgres.Tests`), never its path, at every step of the
+run. A plain word is a substring match. A pattern that selects no project, excludes none, or leaves none together
+with the other fails before anything builds, naming the pattern.
 
 ### By Test Name
 

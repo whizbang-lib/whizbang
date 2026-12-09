@@ -183,6 +183,12 @@ public sealed class WakeSet : IValueTaskSource<Wake>, IDisposable {
     }
     _armSources();
     var ready = _readySources();
+    // A stop that landed while the sources were armed cancels the waits armed after it, and a canceled wait is ready:
+    // checked after reading the sources, so a source made ready by the stop is never taken for a wake (#2975).
+    if (_stop.IsCancellationRequested) {
+      _endTimeout();
+      return new ValueTask<Wake>(Wake.Stopped);
+    }
     var version = (short)0;
     var parks = false;
     lock (_gate) {
@@ -279,8 +285,10 @@ public sealed class WakeSet : IValueTaskSource<Wake>, IDisposable {
 
   /// <summary>Wakes the parked wait if a stop landed or a source fired; nothing when no wait is parked.</summary>
   private void _tryWake() {
+    // The sources first, then the stop: a wait the stop canceled is ready only once the stop is requested, so it is
+    // never read as a source wake (#2975).
+    var ready = _readySources();
     var stopped = _stop.IsCancellationRequested;
-    var ready = stopped ? 0 : _readySources();
     if (!stopped && ready == 0) {
       return;
     }
@@ -293,7 +301,8 @@ public sealed class WakeSet : IValueTaskSource<Wake>, IDisposable {
   /// <remarks>
   /// A fire is taken as this pass's timeout. A fire already under way when another source won an earlier pass can land
   /// on the next one and end it early as a timeout; for a loop that is one extra idle tick, never a lost wake, and
-  /// telling it apart would mean reading the clock, which a fake clock that fires without moving time would defeat.
+  /// telling it apart would mean reading the clock, which a fake clock that fires without moving time would defeat. A fire
+  /// once the stop is requested ends the pass as stopped, so a loop never runs a pass after its stop.
   /// </remarks>
   private void _onTimer() {
     lock (_gate) {
@@ -307,7 +316,8 @@ public sealed class WakeSet : IValueTaskSource<Wake>, IDisposable {
       }
     }
     if (_unpark()) {
-      _core.SetResult(_woken(WakeReason.Timeout, 0));
+      // A fire that lands once the stop is requested, before the set heard it, ends the pass as the stop (#2975).
+      _core.SetResult(_stop.IsCancellationRequested ? Wake.Stopped : _woken(WakeReason.Timeout, 0));
     }
   }
 
