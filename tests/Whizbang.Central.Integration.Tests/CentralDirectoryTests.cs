@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Microsoft.Extensions.Time.Testing;
 using Whizbang.Central.Client;
 using Whizbang.Core.DataProtection;
 using Whizbang.Data.Postgres.DataProtection;
@@ -19,11 +20,15 @@ namespace Whizbang.Central.Integration.Tests;
 [Category("Integration")]
 [Category("Postgres")]
 public class CentralDirectoryTests {
-  private static (PostgresCentralDirectory Directory, PostgresSubjectKeyStore Keys) _directory(KeyDatabase database) {
+  // A fixed time years from the database server's own clock, so a timestamp the directory takes from anywhere but its
+  // provider shows up as a failure.
+  private static readonly DateTimeOffset _start = DateTimeOffset.Parse("2031-06-01T12:00:00Z", System.Globalization.CultureInfo.InvariantCulture);
+
+  private static (PostgresCentralDirectory Directory, PostgresSubjectKeyStore Keys) _directory(KeyDatabase database, FakeTimeProvider? clock = null) {
     var options = new SubjectKeyDatabaseOptions();
     database.Configure(options);
     var keys = new PostgresSubjectKeyStore(options);
-    return (new PostgresCentralDirectory(options, keys), keys);
+    return (new PostgresCentralDirectory(options, keys, clock ?? new FakeTimeProvider(_start)), keys);
   }
 
   [Test]
@@ -108,7 +113,7 @@ public class CentralDirectoryTests {
     await using var ownedKeys = keys;
     await directory.EnsureReadyAsync(CancellationToken.None);
     await directory.EnsureReadyAsync(CancellationToken.None);
-    var now = DateTimeOffset.UtcNow;
+    var now = _start;
     var first = new SigningKeyRecord("k1", [1, 2], "kek", [3], now);
     var early = new SigningKeyRecord("k2", [1, 2], "kek", [3], now.AddMinutes(1));
 
@@ -125,6 +130,31 @@ public class CentralDirectoryTests {
     await Assert.That(stored[0].WrappedPrivateKey).IsEquivalentTo(new byte[] { 1, 2 });
     await Assert.That(stored[0].KekId).IsEqualTo("kek");
     await Assert.That(none).IsEmpty();
+  }
+
+  [Test]
+  public async Task TheDirectorysTimes_AreItsClocks_ForAuditsAndTheAssertionsItForgetsAsync() {
+    await using var database = await KeyDatabase.CreateAsync();
+    var clock = new FakeTimeProvider(_start);
+    var (directory, keys) = _directory(database, clock);
+    await using var ownedDirectory = directory;
+    await using var ownedKeys = keys;
+    await directory.EnsureReadyAsync(CancellationToken.None);
+    var caller = new CentralCaller("eraser", [CentralGrants.KEYS_DESTROY], "credential:x");
+
+    await directory.RecordAssertionAsync("old", _start.AddMinutes(2), CancellationToken.None);
+    var audit = await directory.BeginDestroyAsync(caller, SubjectKeySelector.ForSubject(Guid.CreateVersion7()), CancellationToken.None);
+    clock.Advance(TimeSpan.FromMinutes(5));
+    await directory.CompleteDestroyAsync(audit, [], CancellationToken.None);
+    // An hour after it expired, an assertion's id is forgotten: it is refused for its expiry by then.
+    clock.Advance(TimeSpan.FromHours(2));
+    await directory.RecordAssertionAsync("new", _start.AddHours(3), CancellationToken.None);
+    var forgotten = await directory.RecordAssertionAsync("old", _start.AddMinutes(2), CancellationToken.None);
+    var record = (await directory.ReadDestroyAuditAsync()).Single();
+
+    await Assert.That(forgotten).IsTrue();
+    await Assert.That(record.RequestedAt).IsEqualTo(_start);
+    await Assert.That(record.CompletedAt).IsEqualTo(_start.AddMinutes(5));
   }
 
   [Test]

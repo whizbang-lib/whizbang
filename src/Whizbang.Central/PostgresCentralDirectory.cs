@@ -20,13 +20,16 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
   private readonly NpgsqlDataSource _dataSource;
   private readonly PostgresSubjectKeyStore _keys;
   private readonly string _schema;
+  private readonly TimeProvider _timeProvider;
   private readonly SemaphoreSlim _readyGate = new(1, 1);
   private volatile bool _ready;
 
-  internal PostgresCentralDirectory(SubjectKeyDatabaseOptions keyDatabase, PostgresSubjectKeyStore keys) {
+  internal PostgresCentralDirectory(SubjectKeyDatabaseOptions keyDatabase, PostgresSubjectKeyStore keys, TimeProvider timeProvider) {
     ArgumentNullException.ThrowIfNull(keyDatabase);
     ArgumentNullException.ThrowIfNull(keys);
+    ArgumentNullException.ThrowIfNull(timeProvider);
     _keys = keys;
+    _timeProvider = timeProvider;
     _schema = "\"" + keyDatabase.Schema.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
     _dataSource = NpgsqlDataSource.Create(keyDatabase.ConnectionString!.Reveal());
   }

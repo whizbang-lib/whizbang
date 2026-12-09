@@ -55,7 +55,8 @@ public static class CentralServiceCollectionExtensions {
     });
     services.AddHttpClient(CentralTrustedIssuers.HTTP_CLIENT).AsWhizbangInfrastructure();
     services.TryAddSingleton(static sp => new PostgresCentralDirectory(
-      sp.GetRequiredService<SubjectKeyDatabaseOptions>(), sp.GetRequiredService<PostgresSubjectKeyStore>()));
+      sp.GetRequiredService<SubjectKeyDatabaseOptions>(), sp.GetRequiredService<PostgresSubjectKeyStore>(),
+      sp.GetService<TimeProvider>() ?? TimeProvider.System));
     services.TryAddSingleton<ICentralDirectory>(static sp => sp.GetRequiredService<PostgresCentralDirectory>());
     services.TryAddSingleton<ICentralEnrollment>(static sp => sp.GetRequiredService<ICentralDirectory>());
     services.TryAddSingleton(static sp => new CentralSigningKeys(
