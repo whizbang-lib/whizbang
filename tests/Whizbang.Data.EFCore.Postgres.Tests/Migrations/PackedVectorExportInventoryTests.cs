@@ -48,7 +48,8 @@ public partial class PackedVectorExportInventoryTests {
   /// <summary>Every SQL function whose latest definition reads a stored body, and why its form is right.</summary>
   private static readonly Dictionary<string, (Use Use, string Reason)> _functions = new(StringComparer.Ordinal) {
     ["_emit_event_store_chain"] = (Use.Write, "writes the stored body from the outbox's wire form, packing under the gate"),
-    ["_emit_event_store_chain_for_inbox"] = (Use.Write, "writes the stored body from the inbox's wire form, packing under the gate"),
+    // #2958: the inbox chain's body, which _emit_event_store_chain_for_inbox and the drain's store pass both call.
+    ["_wh_emit_received_events"] = (Use.Write, "writes the stored body from the inbox's wire form, packing under the gate"),
     ["wh_append_event"] = (Use.Write, "writes the stored body of a direct append, packing under the gate"),
     ["wh_backfill_event_bodies_batch"] = (Use.Write, "the 077 split, batched"),
     ["wh_restore_archived_stream"] = (Use.Write, "restores archived bodies into wh_event_body as they were stored"),
