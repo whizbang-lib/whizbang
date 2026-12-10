@@ -116,12 +116,14 @@ public partial class LegacyCompositeChildPositionSqlTests : EFCoreTestBase {
 
     var sequence = await _sequenceAsync(conn, copy);
     await Assert.That(answer.Single(l => l.EventId == asked))
-      .IsEqualTo(new OriginPositionLookup(asked, "positioned", sequence, "tenant-a", STORED, stream))
+      .IsEqualTo(new OriginPositionLookup(asked, "positioned", sequence, "tenant-a", STORED, stream) { OriginEventId = copy })
       .Because("the asked id is the child's pre-#2266 id, so it is answered with the origin's copy of that child");
     await Assert.That(answer.Single(l => l.EventId == copy).CommitSequence).IsEqualTo(sequence);
     await Assert.That(answer.Single(l => l.EventId == never).State).IsEqualTo("unknown");
     await Assert.That(answer.Single(l => l.EventId == _legacy(composite, 2)))
-      .IsEqualTo(new OriginPositionLookup(_legacy(composite, 2), "unstamped", null, null, STORED, stream))
+      .IsEqualTo(new OriginPositionLookup(_legacy(composite, 2), "unstamped", null, null, STORED, stream) {
+        OriginEventId = _originCopy(composite, 2),
+      })
       .Because("a copy not stamped yet is answered so, and asked again");
     await Assert.That(answer.Single(l => l.EventId == _legacy(composite, 3)).State).IsEqualTo("unknown")
       .Because("a copy with no stored first hop names no composite, so nothing can be recomputed from it");

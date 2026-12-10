@@ -213,6 +213,8 @@ public static class OperationalTableRegistry {
     _state("wh_perspective_snapshots", "streams and perspectives: the newest snapshots are kept"),
     _state("wh_physical_column_fills", "the model's physical fields"),
     _state("wh_place_checks", "received copies at an inherited place whose place was asked of their origin; forgotten when the copy is gone (#2865)"),
+    _state("wh_placed_child_origin_ids",
+      "received composite children placed by correspondence: one row each, the origin's id of each (#2991); bounded by the children derived before #2266"),
     _state("wh_published_partition_assignment", "one row"),
     _state("wh_purged_event_positions",
       "purged events written here: one row per event a stream purge removed, kept as the carried digest that still counts it is (#2967)"),

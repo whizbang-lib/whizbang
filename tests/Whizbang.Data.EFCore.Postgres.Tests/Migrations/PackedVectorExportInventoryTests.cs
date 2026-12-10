@@ -58,6 +58,8 @@ public partial class PackedVectorExportInventoryTests {
     ["wh_vector_archive_unpack_batch"] = (Use.Write, "#2627: the unpack writes archived bodies back as JSON numbers, in place"),
     ["fetch_events_by_ids"] = (Use.InProcess, "the perspective worker's read: deserialized through the generated readers"),
     ["get_stream_events_in_stream_order"] = (Use.InProcess, "the perspective drain: deserialized through the generated readers"),
+    // #2993: a repair child of a stream archived here is parked for the stream's restore unless the database archive holds it.
+    ["store_inbox_messages"] = (Use.InProcess, "probes wh_event_archive for a repaired event's id (SELECT 1); reads no body"),
     ["get_stream_events_with_cursor_generation"] = (Use.InProcess,
       "#2788: the perspective drain's fetch with each row's cursor generation: deserialized through the generated readers"),
     ["get_stream_events_with_origin_order"] = (Use.InProcess,

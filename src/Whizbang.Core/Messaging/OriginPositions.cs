@@ -89,6 +89,15 @@ public sealed record OriginPosition(Guid EventId, long CommitSequence) {
   /// </summary>
   /// <docs>fundamentals/events/superseding-events#each-lane-counts-its-own-copy</docs>
   public long? SlotPlace { get; init; }
+
+  /// <summary>
+  /// #2991: for a composite child the origin placed by exact correspondence with one of its own copies (an asked id it never
+  /// wrote, derived before #2266), the copy's own id: the id the origin folds at this position. The asker records it and
+  /// folds the child under it, so its window folds equal the origin's. Null for an event the origin holds under the asked
+  /// id, and from an origin that predates the field; a receiver that predates it ignores it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  public Guid? OriginEventId { get; init; }
 }
 
 /// <summary>
