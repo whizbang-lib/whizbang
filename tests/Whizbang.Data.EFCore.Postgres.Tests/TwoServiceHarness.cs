@@ -274,6 +274,23 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   }
 
   /// <summary>
+  /// #3010: delivers emitted events to the consumer as <see cref="DeliverAsync"/> does, in batches of
+  /// <paramref name="batch"/> through one inbox store and one claim pass each, as a busy consumer receives them. Returns the
+  /// ids stored.
+  /// </summary>
+  public async Task<List<Guid>> DeliverInBatchesAsync(IReadOnlyList<Guid> ids, bool withSequence = true, bool withStreamVersion = false,
+      int batch = 500) {
+    var stored = new List<Guid>();
+    foreach (var chunk in ids.Chunk(Math.Max(1, batch))) {
+      stored.AddRange(await _storeOnConsumerAsync([.. chunk.Select(id => {
+        var (e, seq, version) = _emitted[id];
+        return _inboxRow(id, e, withSequence ? seq : 0, restoreIfMissing: false, withStreamVersion ? version : null);
+      })]));
+    }
+    return stored;
+  }
+
+  /// <summary>
   /// #2962: delivers an emitted event to the consumer under another id, as a receiver that derived its own id for a
   /// composite's child before #2266 holds the origin's event. <paramref name="withSequence"/> false delivers it without the
   /// origin's commit sequence, as such a child was held. Returns the ids stored.

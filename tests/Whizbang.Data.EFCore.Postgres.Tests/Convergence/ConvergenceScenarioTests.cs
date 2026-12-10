@@ -8,10 +8,9 @@ using TUnit.Core;
 namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 
 /// <summary>
-/// The convergence harness's gate (#3010): every scenario runs the whole engine to its fixed point and must reach the
-/// verdict it records. A scenario whose fix has not landed records the blocker its issue names, so this suite is green on a
-/// branch without the fix and red the moment a change moves the pair (forward to convergence, or to a different blocker),
-/// until the change records the new verdict. The report a failure prints says, per pair, what still blocks and why.
+/// The convergence harness's gate (#3010): every scenario runs the whole engine to its fixed point and must converge:
+/// sealed to the origin's head, nothing sealed over, liveness clean. A scenario whose fixes have not landed is red, by the
+/// owner's decision; the report a failure prints says, per pair, what still blocks and why.
 /// </summary>
 /// <docs>resilience/integrity-convergence-harness</docs>
 [Category("Integration")]
@@ -29,7 +28,7 @@ public class ConvergenceScenarioTests : EFCoreTestBase {
 
     var result = await ConvergenceRunner.RunAsync(pair);
 
-    await Assert.That(result.Verdict).IsEqualTo(scenario.Expected)
-      .Because($"{scenario.Name} ({scenario.Issues}) must reach its recorded verdict\n{result.Report}");
+    await Assert.That(result.Verdict).IsEqualTo(ConvergenceVerdict.Converges)
+      .Because($"{scenario.Name} converges once {scenario.Issues} land; until then {scenario.FailsTodayBecause}\n{result.Report}");
   }
 }

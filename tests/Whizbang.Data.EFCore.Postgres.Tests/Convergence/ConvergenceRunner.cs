@@ -36,20 +36,28 @@ internal enum LivenessFinding {
   /// <summary>A redelivered event the consumer already stored was taken as new, dispatchable inbox work (#3007).</summary>
   IntegrityTrafficBecameHandlerWork = 8,
 
-  /// <summary>The consumer sent the same work ask more than once within one cycle (#2992's duplicate follow-ups).</summary>
+  /// <summary>The consumer sent the same work ask more than once within one cycle (#2992, #3016): one request per origin,
+  /// subjects and kind per cycle is the rule.</summary>
   DuplicateAskWithinACycle = 16,
+
+  /// <summary>
+  /// An event was asked of its origin more often than the unknown-answer bound allows (#3015): after
+  /// <c>UnknownAnswersBeforeResolution</c> unknown answers, the asks of a run of N cycles may number at most log2(N) + 1,
+  /// which a limit or an exponential back-off satisfies and a daily re-ask does not.
+  /// </summary>
+  AskedPastTheBound = 32,
+
+  /// <summary>The same escalation to an operator was raised in more than one cycle (#3015): an event escalates once.</summary>
+  EscalatedMoreThanOnce = 64,
 }
 
 /// <summary>The verdict a scenario asserts: how the pair ended, the first blocker, liveness findings, and whether anything
 /// below the seal differs.</summary>
 internal sealed record ConvergenceVerdict(
     ConvergenceOutcome Outcome, BlockerKind? FirstBlocker, LivenessFinding Liveness, bool SealedOverDifference) {
-  /// <summary>Sealed, live, and nothing below the seal differs: what every scenario must reach once its fix lands.</summary>
+  /// <summary>Sealed to the origin's head, nothing sealed over, and liveness clean: what every scenario asserts (#3010).</summary>
   public static ConvergenceVerdict Converges { get; } = new(ConvergenceOutcome.Sealed, null, LivenessFinding.None, false);
 
-  /// <summary>Stopped at <paramref name="blocker"/>, with <paramref name="liveness"/>.</summary>
-  public static ConvergenceVerdict StopsAt(BlockerKind blocker, LivenessFinding liveness = LivenessFinding.None) =>
-    new(ConvergenceOutcome.Stopped, blocker, liveness, false);
 
   /// <inheritdoc />
   public override string ToString() =>
@@ -94,9 +102,18 @@ internal static class ConvergenceRunner {
     // A state a run has been in before is not progress: a give-up that is re-armed and gives up again returns the pair to
     // where it was, and only a state never seen counts as moving forward.
     var seen = new HashSet<string>(StringComparer.Ordinal) { state.ProgressKey };
+    var askedIn = new Dictionary<Guid, List<int>>();
     for (var cycle = 1; cycle <= options.MaxCycles && quiet < options.QuietCycles; cycle++) {
       var sent = _askKeys(pair).Count;
+      var positionAsks = pair.Harness.PositionAsks().Count;
       var next = await _cycleAsync(pair, cycle, options);
+      foreach (var id in pair.Harness.PositionAsks().Skip(positionAsks).SelectMany(a => a.EventIds).Distinct()) {
+        if (!askedIn.TryGetValue(id, out var askedCycles)) {
+          askedCycles = [];
+          askedIn[id] = askedCycles;
+        }
+        askedCycles.Add(cycle);
+      }
       var asks = _askKeys(pair).Skip(sent).Where(a => !a.Heartbeat).Select(a => a.Key).ToList();
       duplicates.AddRange(asks.GroupBy(a => a).Where(g => g.Count() > 1).Select(g => $"{g.Key} ({g.Count()} times in cycle {cycle})"));
       var changed = next.ProgressChangedSince(state);
@@ -136,15 +153,29 @@ internal static class ConvergenceRunner {
     if (pair.Harness.DispatchableRedeliveries.Count > 0) {
       liveness |= LivenessFinding.IntegrityTrafficBecameHandlerWork;
     }
+    var bound = pair.Harness.Options.OriginPositionFill.UnknownAnswersBeforeResolution;
+    var allowed = (int)Math.Floor(Math.Log2(Math.Max(cycles.Count, 1))) + 1;
+    var pastTheBound = askedIn.Where(a => a.Value.Count - bound > allowed)
+      .Select(a => $"{a.Key} asked in {a.Value.Count} of {cycles.Count} cycles (bound {bound}, then at most {allowed} more)").ToList();
+    if (pastTheBound.Count > 0) {
+      liveness |= LivenessFinding.AskedPastTheBound;
+    }
+    var escalations = pair.Logs.Entries
+      .Where(e => e.Level >= LogLevel.Warning && e.Message.Contains("until an operator excludes them", StringComparison.Ordinal))
+      .GroupBy(e => e.Message).Where(g => g.Select(e => e.Cycle).Distinct().Count() > 1)
+      .Select(g => $"{g.Select(e => e.Cycle).Distinct().Count()} cycles: {g.Key}").ToList();
+    if (escalations.Count > 0) {
+      liveness |= LivenessFinding.EscalatedMoreThanOnce;
+    }
 
     var census = await ConvergenceCensus.TakeAsync(pair);
     var verdict = new ConvergenceVerdict(
       census.Sealed ? ConvergenceOutcome.Sealed : ConvergenceOutcome.Stopped,
       census.Sealed ? null : census.FirstBlocker,
       liveness,
-      census.BelowSeal.Count > 0);
+      census.BelowSeal.Count > 0 || (census.Sealed && census.Blockers.Count > 0));
     var fixedPoint = (liveness & LivenessFinding.NoFixedPoint) != 0 ? 0 : lastProgress + 1;
-    var report = _report(pair, verdict, census, fixedPoint, log, churned, repeated, duplicates);
+    var report = _report(pair, verdict, census, fixedPoint, log, churned, repeated, [.. duplicates, .. pastTheBound, .. escalations]);
     return new ConvergenceResult(pair.Name, verdict, census, fixedPoint, log, report);
   }
 
@@ -194,7 +225,7 @@ internal static class ConvergenceRunner {
     }
     if (census.Blockers.Count > 0) {
       var heading = census.Sealed
-        ? $"unsettled, the seal passed them ({census.Blockers.Count}): the census cannot place them; the engine's folds accounted for them"
+        ? $"SEALED PAST {census.Blockers.Count} event(s) nobody positioned, placed or excluded (#3014):"
         : $"blocking ({census.Blockers.Count}), first: {census.FirstBlocker}";
       r.AppendLine(heading);
       foreach (var group in census.Blockers.GroupBy(b => b.Kind)) {
@@ -208,8 +239,8 @@ internal static class ConvergenceRunner {
     foreach (var ask in repeated.Take(5)) {
       r.AppendLine(CultureInfo.InvariantCulture, $"repeated ask: {ask}");
     }
-    foreach (var ask in duplicates.Distinct().Take(5)) {
-      r.AppendLine(CultureInfo.InvariantCulture, $"duplicate ask: {ask}");
+    foreach (var finding in duplicates.Distinct().Take(8)) {
+      r.AppendLine(CultureInfo.InvariantCulture, $"liveness: {finding}");
     }
     if (pair.Harness.DispatchableRedeliveries.Count > 0) {
       r.AppendLine(CultureInfo.InvariantCulture,

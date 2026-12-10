@@ -8,16 +8,16 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 
 /// <summary>
 /// A convergence scenario (#3010): a pair built, from synthetic data through real types, into a shape a deployed pair was
-/// found in, and the verdict the harness reaches on it today.
+/// found in. Every scenario asserts that the pair converges (<see cref="ConvergenceVerdict.Converges"/>): sealed to the
+/// origin's head, nothing sealed over, liveness clean. One whose fixes have not landed is red, by the owner's decision, and
+/// turns green with them.
 /// </summary>
 /// <param name="Name">The shape, never a service's name.</param>
-/// <param name="Issues">The issues that describe the shape and the fix it waits for.</param>
-/// <param name="Expected">The verdict on this branch. A scenario that is not <see cref="ConvergenceVerdict.Converges"/>
-/// names the blocker its issue describes; the change that fixes it turns the expectation into
-/// <see cref="ConvergenceVerdict.Converges"/>, so the harness proves the fix and fails until it is recorded.</param>
+/// <param name="Issues">The issues whose fixes make it converge.</param>
+/// <param name="FailsTodayBecause">What the harness reports while those fixes are missing.</param>
 /// <param name="BuildAsync">Provisions the pair over the test's store.</param>
 internal sealed record ConvergenceScenario(
-    string Name, string Issues, ConvergenceVerdict Expected,
+    string Name, string Issues, string FailsTodayBecause,
     Func<string, DbContextOptions<WorkCoordinationDbContext>, Task<ConvergencePair>> BuildAsync) {
   /// <inheritdoc />
   public override string ToString() => Name;
@@ -30,29 +30,28 @@ internal sealed record ConvergenceScenario(
 internal static class ConvergenceScenarios {
   private const long WIDTH = 10;
 
-  /// <summary>
-  /// What every stuck pair shows today: work that repeats without progress at the end of the run (a daily re-ask, a repair
-  /// re-armed and given up again), the same ask on consecutive days, and the same ask more than once in one cycle.
-  /// </summary>
-  private const LivenessFinding LOOPS =
-    LivenessFinding.RepeatsWithoutProgress | LivenessFinding.RepeatedAsk | LivenessFinding.DuplicateAskWithinACycle;
-
   /// <summary>Every scenario, by name.</summary>
   public static IReadOnlyList<ConvergenceScenario> All { get; } = [
-    new("purged-before-positions-kept", "#2967, #2979",
-      new ConvergenceVerdict(ConvergenceOutcome.Sealed, null, LOOPS, false),
+    new("purged-before-positions-kept", "#2967, #2979, #3014, #3015, #3016",
+      "the seal passes an event nobody can position (#3014); that event is asked of the origin every day (#3015), "
+      + "and the same position ask goes out several times a cycle (#3016)",
       PurgedBeforePositionsKeptAsync),
-    new("legacy-children-beside-an-excluded-duplicate", "#2962, #2991 (a)",
-      ConvergenceVerdict.StopsAt(BlockerKind.LegacyChildUnplacedBesideExcludedDuplicate, LOOPS),
+    new("legacy-children-beside-an-excluded-duplicate", "#2962, #2991, #3015, #3016",
+      "the held set names the excluded duplicate, so the composite's children stay unplaced (#2991 a) and are re-asked daily",
       (cs, o) => LegacyChildrenAsync(cs, o, withExcludedDuplicate: true)),
-    new("legacy-children-placed-under-their-legacy-ids", "#2962, #2991 (b)",
-      ConvergenceVerdict.StopsAt(BlockerKind.LegacyChildPlacedUnderItsLegacyId, LOOPS),
+    new("legacy-children-placed-under-their-legacy-ids", "#2962, #2991, #3015, #3016",
+      "the children are placed at the origin's positions but fold under their legacy ids (#2991 b)",
       (cs, o) => LegacyChildrenAsync(cs, o, withExcludedDuplicate: false)),
-    new("stream-archived-before-its-history-arrived", "#2993",
-      ConvergenceVerdict.StopsAt(BlockerKind.MissingFromArchivedStream, LOOPS),
+    new("stream-archived-before-its-history-arrived", "#2993, #3016",
+      "the repair is refused by the archived stream, given up, re-armed and given up again (#2993); the same redelivery "
+      + "goes out several times a cycle (#3016)",
       StreamArchivedBeforeItsHistoryArrivedAsync),
-    new("seal-re-answer-older-than-the-deduplication-window", "#3007 (a)",
-      new ConvergenceVerdict(ConvergenceOutcome.Sealed, null, LivenessFinding.IntegrityTrafficBecameHandlerWork, false),
+    new("seal-re-answer-older-than-the-deduplication-window", "#3007",
+      "thousands of redelivered events the consumer already stored become dispatchable inbox work (#3007 a)",
+      SealReAnswerAtVolumeAsync),
+    new("seal-re-answer-at-a-lowered-bulk-threshold", "#3007",
+      "the redelivered history the consumer already stored becomes dispatchable inbox work (#3007 a); the small shape, "
+      + "with the bulk threshold lowered to its one missing event",
       SealReAnswerOlderThanTheDeduplicationWindowAsync),
   ];
 
@@ -156,9 +155,41 @@ internal static class ConvergenceScenarios {
       string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
     // The deployed case was a re-answer thousands of events wide, past the bulk threshold, so the origin redelivered the
     // whole window of the type. The threshold is lowered to the scenario's one missing event to take the same path.
-    var (pair, _, delivered, _) = await _streamWithAGapAsync("seal-re-answer-older-than-the-deduplication-window", connectionString,
+    var (pair, _, delivered, _) = await _streamWithAGapAsync("seal-re-answer-at-a-lowered-bulk-threshold", connectionString,
       options, o => o.BulkBackfillThresholdEvents = 1);
     await EraFixtures.AgeDeduplicationPastRetentionAsync(pair.Harness, delivered);
+    return pair;
+  }
+
+  /// <summary>
+  /// #3007 at the volume it was found at, with the default bulk threshold: an origin's first epoch (4,000 positions) holds
+  /// entries of a hundred streams; the consumer stores all but 1,200 of them, more than the bulk threshold, and every
+  /// deduplication row of what it stores is past retention. The type's deficit in the window is a bulk backfill, so the
+  /// origin redelivers the whole window: thousands of events the consumer already stores.
+  /// </summary>
+  public static async Task<ConvergencePair> SealReAnswerAtVolumeAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    const long width = 4000;
+    const int missingEvery = 3;
+    string[] types = [ConvergenceEmit.TypeOf<EntryAppended>()];
+    var pair = await ConvergencePair.CreateAsync("seal-re-answer-older-than-the-deduplication-window", connectionString, options, types,
+      o => o.MaxAuditWindowSequences = (int)width);
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, width);
+    Guid[] streams = [.. Enumerable.Range(0, 100).Select(_ => TrackedGuid.New().Value)];
+    var emitted = new List<Guid>();
+    var n = 0;
+    while (await EraFixtures.OriginHeadAsync(h) < width + 10) {
+      emitted.AddRange(await h.EmitAsync([.. Enumerable.Range(0, 400).Select(k => {
+        var stream = streams[(n + k) % streams.Length];
+        return ConvergenceEmit.Of(stream, new EntryAppended(stream, n + k));
+      })]));
+      n += 400;
+    }
+    var missing = emitted.Where((_, i) => i % missingEvery == 1).Take(1200).ToHashSet();
+    List<Guid> delivered = [.. emitted.Where(id => !missing.Contains(id))];
+    _ = await h.DeliverInBatchesAsync(delivered, withStreamVersion: true);
+    await EraFixtures.AgeDeduplicationPastRetentionAsync(h, delivered);
     return pair;
   }
 
