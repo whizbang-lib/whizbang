@@ -101,7 +101,7 @@ public class HostedScheduledErasureTests {
       await Assert.That(occurrencePublishedFirst).IsFalse()
         .Because($"(receptor registry: {registry}; logged: {string.Join(" | ", log.Entries.Where(e => e.Contains("lifecycle", StringComparison.OrdinalIgnoreCase) || e.Contains("envelope", StringComparison.OrdinalIgnoreCase) || e.Contains("Security", StringComparison.Ordinal)).Take(10))}) "
           + "the hosted pipeline hands the fired occurrence to the built-in receptor before it reports the outbox row published");
-      var selector = await erased.Task;
+      var (selector, _) = await erased.Task;
       await Assert.That(selector.Origin).IsEqualTo(SubjectErasureOrigin.Scheduled);
       await Assert.That(selector.Level).IsEqualTo(SubjectErasureLevel.Class);
       await Assert.That(await store.DescribeAsync(SubjectKeySelector.ForSubject(subject), cancellationToken)).IsEquivalentTo([financial])
@@ -129,6 +129,89 @@ public class HostedScheduledErasureTests {
       NpgsqlConnection.ClearAllPools();
       await PerTestDatabaseFactory.DropAsync(service.Name, cancellationToken: CancellationToken.None);
       await PerTestDatabaseFactory.DropAsync(keys.Name, cancellationToken: CancellationToken.None);
+    }
+  }
+
+  [Test]
+  [Timeout(300_000)]
+  public async Task UnderShippedMessageSecurity_TheHookIsAskedFirst_ASkippedErasureNeverRuns_AndTheOtherRunsAsItsPrincipalAsync(CancellationToken testToken) {
+    using var hang = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+    hang.CancelAfter(TimeSpan.FromSeconds(200)); // review-checks:allow: a hang detector only; every step waits on its own signal
+    var cancellationToken = hang.Token;
+    var step = new Step { Name = "creating the databases" };
+    await SharedPostgresContainer.InitializeAsync(cancellationToken);
+    var service = await PerTestDatabaseFactory.CreateAsync("hostedhook", cancellationToken: cancellationToken);
+    var keys = await PerTestDatabaseFactory.CreateAsync("hostedhookkeys", cancellationToken: cancellationToken);
+    var erased = new ErasureSignal();
+    var log = new WarningLog();
+    var hook = new RecordingHook();
+    IStartupStageReporter? stages = null;
+    try {
+      step.Name = "starting the host";
+      using var host = _buildHost(service.ConnectionString, keys.ConnectionString, erased, log, hook);
+      stages = host.Services.GetService<IStartupStageReporter>();
+      await host.StartAsync(cancellationToken);
+      await host.Services.GetRequiredService<IStartupReadySignal>().WaitForReadyAsync(cancellationToken);
+      var skipped = (Guid)TrackedGuid.New();
+      var kept = (Guid)TrackedGuid.New();
+      var authority = (Guid)TrackedGuid.New();
+      SubjectKeyRef skippedKey = new(skipped, DataClass.PersonalData);
+      SubjectKeyRef keptKey = new(kept, DataClass.PersonalData);
+      var store = host.Services.GetRequiredService<ISubjectKeyStore>();
+      await store.GetOrCreateManyAsync([skippedKey, keptKey], cancellationToken);
+      var scheduler = host.Services.GetRequiredService<ISubjectErasureScheduler>();
+
+      step.Name = "scheduling the erasures";
+      // The first is due before the second, so its occurrence is ahead of the second's on their stream.
+      // The hook is told before the schedule exists (its id is derived from its target), so it cannot fire unseen.
+      hook.Skip(SubjectErasureSchedule.IdOf(new ScheduledSubjectErasure(skipped, null, null)));
+      var first = await scheduler.ScheduleSubjectAsync(skipped, _serviceNow.AddDays(30), authority, cancellationToken);
+      var second = await scheduler.ScheduleSubjectAsync(kept, _serviceNow.AddDays(31), authority, cancellationToken);
+      step.Name = "waiting for the second erasure to run";
+      var (selector, userId) = await erased.Task.WaitAsync(cancellationToken);
+
+      step.Name = "checking what ran";
+      await Assert.That(selector.Subjects).IsEquivalentTo([kept]).Because("the skipped erasure never ran; the other did");
+      await Assert.That(userId).IsEqualTo(authority.ToString())
+        .Because("the receptor, and the erasure it asks for, run under the principal the schedule names");
+      await Assert.That(hook.Asked.Select(c => c.ScheduleId)).IsEquivalentTo([first.Id, second.Id])
+        .Because("the pre-fire hook is asked about every occurrence before it is delivered");
+      await Assert.That(hook.Asked.All(c => c.AuthorityPrincipalId == authority)).IsTrue();
+      await Assert.That(await store.DescribeAsync(new SubjectKeySelector { Subjects = [skipped, kept] }, cancellationToken))
+        .IsEquivalentTo([skippedKey]);
+      await using (var connection = new NpgsqlConnection(service.ConnectionString)) {
+        await connection.OpenAsync(cancellationToken);
+        await using var runs = new NpgsqlCommand(
+          "SELECT string_agg(status::text, ',' ORDER BY run_id) FROM wh_schedule_runs WHERE schedule_id = $1", connection);
+        runs.Parameters.AddWithValue(first.Id);
+        await Assert.That((string)(await runs.ExecuteScalarAsync(cancellationToken))!).IsEqualTo("0,2")
+          .Because("the run log records the fire and then that the hook skipped it");
+      }
+
+      await host.StopAsync(cancellationToken);
+    } catch (OperationCanceledException) when (hang.IsCancellationRequested && !testToken.IsCancellationRequested) {
+      var stage = stages?.Current is { } current ? $"{current.Stage}: {current.Message}" : "none";
+      throw new TimeoutException(
+        $"The test hung while {step.Name}. Startup stage: {stage}. {await _describeAsync(service.ConnectionString)}. "
+        + $"Hook asked: {hook.Asked.Count}. Logged: {string.Join(" | ", log.Entries.Where(e => !e.Contains("lifecycle", StringComparison.OrdinalIgnoreCase) || e.Contains("fail", StringComparison.OrdinalIgnoreCase)).Take(14))}");
+    } finally {
+      NpgsqlConnection.ClearAllPools();
+      await PerTestDatabaseFactory.DropAsync(service.Name, cancellationToken: CancellationToken.None);
+      await PerTestDatabaseFactory.DropAsync(keys.Name, cancellationToken: CancellationToken.None);
+    }
+  }
+
+  /// <summary>The application's pre-fire hook: records each occurrence it is asked about, and skips the schedules told to.</summary>
+  private sealed class RecordingHook : IScheduleFireHook {
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> _skip = new();
+
+    public System.Collections.Concurrent.ConcurrentQueue<ScheduleFireContext> Asked { get; } = new();
+
+    public void Skip(Guid scheduleId) => _skip[scheduleId] = 0;
+
+    public ValueTask<FireDecision> OnBeforeFireAsync(ScheduleFireContext context, CancellationToken cancellationToken = default) {
+      Asked.Enqueue(context);
+      return ValueTask.FromResult(_skip.ContainsKey(context.ScheduleId) ? FireDecision.Skip() : FireDecision.Proceed());
     }
   }
 
@@ -160,7 +243,8 @@ public class HostedScheduledErasureTests {
     return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
   }
 
-  private static IHost _buildHost(string serviceConnection, string keyConnection, ErasureSignal erased, WarningLog log) {
+  private static IHost _buildHost(
+      string serviceConnection, string keyConnection, ErasureSignal erased, WarningLog log, IScheduleFireHook? hook = null) {
     // Production, as a deployed service runs, whatever DOTNET_ENVIRONMENT the machine running the test has.
     var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { EnvironmentName = Environments.Production });
     builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:db"] = serviceConnection });
@@ -168,14 +252,8 @@ public class HostedScheduledErasureTests {
     builder.Logging.AddProvider(log);
     builder.Logging.SetMinimumLevel(LogLevel.Debug);
     builder.Services.Configure<SchemaInitializationOptions>(o => o.NonBlockingSchemaInit = false);
-    // The composition of a host whose outbox provably drains onto a wire (MessageParseCountFlowTests): one shared topic
-    // in and out over the in-memory wire, whose boundary is real JSON bytes, and a transport consumer.
-    builder.Services.AddSingleton<ITransport>(new Whizbang.Testing.MultiService.InMemoryWireTransport(
-      Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions()));
-    // The publish strategy over the transport, as each transport package registers it: without one the outbox drain
-    // is disabled, and a service always has one.
-    builder.Services.AddSingleton<IMessagePublishStrategy>(sp => new TransportPublishStrategy(
-      sp.GetRequiredService<ITransport>(), new DefaultTransportReadinessCheck(), sp.GetRequiredService<ILoggerFactory>()));
+    // Without a publish strategy a host's outbox drain is disabled; this is what a transport package registers.
+    builder.Services.AddDrainingInMemoryOutbox();
     // The scheduler on the test's clock (see the class remarks), and the service's eraser reporting each erasure it
     // makes. Both are registered first, so the turnkey registrations below keep them.
     var serviceClock = new ErasureClock(_serviceNow);
@@ -183,7 +261,7 @@ public class HostedScheduledErasureTests {
       sp.GetRequiredService<IScheduleManager>(), sp.GetRequiredService<IPendingSubjectErasureCatalog>(), serviceClock));
     builder.Services.AddSingleton<ISubjectEraser>(sp => new SignalingEraser(new SubjectEraser(
       sp.GetRequiredService<ISubjectKeyStore>(), sp.GetService<ISubjectStreamLocator>(), sp.GetService<Whizbang.Core.Signals.ISignalBus>(),
-      sp.GetRequiredService<SubjectDataProtectionMetrics>()), erased));
+      sp.GetRequiredService<SubjectDataProtectionMetrics>()), erased, sp.GetRequiredService<IScopeContextAccessor>()));
     _ = builder.Services.AddWhizbang()
       .WithRouting(static r => {
         r.Inbox.UseSharedTopic(SHARED_TOPIC);
@@ -195,8 +273,13 @@ public class HostedScheduledErasureTests {
       options.ConnectionString = keyConnection;
       options.KeyEncryptionKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
     });
-    // The occurrence carries no caller: allowed, as a test host with no authentication allows it.
-    builder.Services.Replace(ServiceDescriptor.Singleton(new MessageSecurityOptions { AllowAnonymous = true }));
+    if (hook is null) {
+      // No caller is required: allowed, as a test host with no authentication allows it.
+      builder.Services.Replace(ServiceDescriptor.Singleton(new MessageSecurityOptions { AllowAnonymous = true }));
+    } else {
+      // Message security as shipped (no anonymous messages), and the application's pre-fire hook.
+      builder.Services.AddSingleton(hook);
+    }
     return builder.Build();
   }
 
@@ -232,15 +315,16 @@ public class HostedScheduledErasureTests {
 
   /// <summary>Completes with the selector of the first erasure the service makes.</summary>
   private sealed class ErasureSignal {
-    private readonly TaskCompletionSource<SubjectKeySelector> _signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<(SubjectKeySelector Selector, string? UserId)> _signal =
+      new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public Task<SubjectKeySelector> Task => _signal.Task;
+    public Task<(SubjectKeySelector Selector, string? UserId)> Task => _signal.Task;
 
-    public void Set(SubjectKeySelector selector) => _signal.TrySetResult(selector);
+    public void Set(SubjectKeySelector selector, string? userId) => _signal.TrySetResult((selector, userId));
   }
 
   /// <summary>The service's eraser, reporting each erasure once it is made.</summary>
-  private sealed class SignalingEraser(ISubjectEraser inner, ErasureSignal erased) : ISubjectEraser {
+  private sealed class SignalingEraser(ISubjectEraser inner, ErasureSignal erased, IScopeContextAccessor scopes) : ISubjectEraser {
     public ValueTask<SubjectErasureResult> EraseSubjectAsync(Guid subject, bool dryRun = false, CancellationToken cancellationToken = default) =>
       inner.EraseSubjectAsync(subject, dryRun, cancellationToken);
 
@@ -252,8 +336,10 @@ public class HostedScheduledErasureTests {
       inner.EraseSubjectPurposeAsync(subject, dataClass, purpose, dryRun, cancellationToken);
 
     public async ValueTask<SubjectErasureResult> EraseManyAsync(SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default) {
+      // The security context the receptor's call runs under, read where the erasure is asked for.
+      var userId = scopes.Current?.Scope.UserId;
       var result = await inner.EraseManyAsync(selector, dryRun, cancellationToken);
-      erased.Set(selector);
+      erased.Set(selector, userId);
       return result;
     }
   }

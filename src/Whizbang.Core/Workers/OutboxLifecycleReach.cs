@@ -32,9 +32,16 @@ internal static class OutboxLifecycleReach {
   /// </summary>
   /// <param name="work">The outbox row.</param>
   /// <returns>Whether it is a destination-less schedule occurrence.</returns>
-  internal static bool IsLocalOccurrence(OutboxWork work) =>
-    string.IsNullOrEmpty(work.Destination)
-    // The text check first: nearly every destination-less row is an ordinary event, and it is not parsed.
-    && work.MetadataJson is { } metadata && metadata.Contains(SCHEDULE_ID_KEY, StringComparison.Ordinal)
+  internal static bool IsLocalOccurrence(OutboxWork work) => string.IsNullOrEmpty(work.Destination) && IsOccurrence(work);
+
+  /// <summary>
+  /// Whether <paramref name="work"/> is a schedule occurrence, with a destination or without: what the pre-fire hook is
+  /// asked about and the run-as principal is applied to before anything of it runs.
+  /// </summary>
+  /// <param name="work">The outbox row.</param>
+  /// <returns>Whether the temporal engine fired it.</returns>
+  internal static bool IsOccurrence(OutboxWork work) =>
+    // The text check first: nearly every row is an ordinary message, and its metadata is not parsed.
+    work.MetadataJson is { } metadata && metadata.Contains(SCHEDULE_ID_KEY, StringComparison.Ordinal)
     && ScheduleOccurrencePublishGate.TryReadOccurrence(metadata, work.MessageId, work.MessageType, out _);
 }

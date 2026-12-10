@@ -51,6 +51,8 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   private readonly IServiceInstanceProvider _instanceProvider;
   private readonly IOutboxDrainChannel _drainChannel;
   private readonly IOutboxCompletionChannel _completionChannel;
+  // #3018: the pre-fire hook's gate, asked about each schedule occurrence before anything of it runs.
+  private readonly IOccurrencePublishGate _occurrenceGate;
   private readonly IFailureChannel _failureChannel;
   private readonly IMessagePublishStrategy _publishStrategy;
   private readonly OutboxDrainWorkerOptions _options;
@@ -211,7 +213,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     Whizbang.Core.Observability.GovernorMetrics? governorMetrics = null,
     DeadLetterLoggingOptions? deadLetterLogging = null,
     TimeProvider? timeProvider = null,
-    DatabaseFailureEscalationOptions? databaseFailureEscalation = null) {
+    DatabaseFailureEscalationOptions? databaseFailureEscalation = null,
+    IOccurrencePublishGate? occurrenceGate = null) {
+    _occurrenceGate = occurrenceGate ?? new NoOpOccurrencePublishGate();
     _deadLetterLevel = DeadLetterLog.LevelFrom(deadLetterLogging);
     ArgumentNullException.ThrowIfNull(scopeFactory);
     _scopeFactory = scopeFactory;
@@ -881,6 +885,10 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
           continue;
         }
 
+        if (await _gateOccurrenceAsync(work, row, ct) is not OccurrencePublishDecision.Proceed) {
+          continue;
+        }
+
         var scope = _scopeFactory.CreateAsyncScope();
         lifecycleScopes.Add(scope);
         var typedEnvelope = _tryResolveTypedEnvelope(work);
@@ -1034,6 +1042,11 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       return false;
     }
     LogPublishOneEntered(_logger, row.MessageId, work.Destination ?? "<null>");
+    var gate = await _gateOccurrenceAsync(work, row, ct);
+    if (gate is not OccurrencePublishDecision.Proceed) {
+      // A dropped occurrence is done. A deferred one stays for its new time, and the rows behind it on its stream wait.
+      return gate is OccurrencePublishDecision.Drop;
+    }
 
     // Lifecycle scope: shared across PreOutbox + PostOutbox so the security context is
     // established once and the typed envelope (payload-deserialized) is reused. Skipped
@@ -1265,6 +1278,25 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   public override async Task StopAsync(CancellationToken cancellationToken) {
     await base.StopAsync(cancellationToken).ConfigureAwait(false);
     await DetachedWork.DrainAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// What becomes of a row before anything of it runs (#3018). A schedule occurrence is put to the pre-fire hook's gate
+  /// (<see cref="IScheduleFireHook"/>): dropped, it is completed without being delivered; deferred, the gate has already
+  /// rescheduled it and it is left alone; otherwise it proceeds under the principal its schedule names
+  /// (<see cref="OccurrenceRunAs"/>). Every other row proceeds untouched, and its metadata is not parsed.
+  /// </summary>
+  private async ValueTask<OccurrencePublishDecision> _gateOccurrenceAsync(OutboxWork work, OutboxBatchRow row, CancellationToken ct) {
+    if (!OutboxLifecycleReach.IsOccurrence(work)) {
+      return OccurrencePublishDecision.Proceed;
+    }
+    var decision = await _occurrenceGate.EvaluateAsync(work, ct);
+    if (decision is OccurrencePublishDecision.Drop) {
+      await _completionChannel.EnqueueAsync(work.MessageId, ct);
+    } else if (decision is OccurrencePublishDecision.Proceed) {
+      OccurrenceRunAs.Apply(work, row.Scope);
+    }
+    return decision;
   }
 
   /// <summary>
