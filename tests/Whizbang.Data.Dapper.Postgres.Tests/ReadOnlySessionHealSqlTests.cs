@@ -87,6 +87,39 @@ public class ReadOnlySessionHealSqlTests : PostgresTestBase {
     NpgsqlConnection.ClearPool(new NpgsqlConnection(pooled));
   }
 
+  /// <summary>
+  /// The retry can land on a session that is not read-only (a pooler hands it another server connection): the statement
+  /// runs, nothing is reset, and nothing is counted. Other notices the statement raises are not taken for a heal.
+  /// </summary>
+  [Test]
+  public async Task ARetryOnASessionThatIsNotReadOnly_RunsTheStatement_AndCountsNoHealAsync() {
+    var pooled = await _pooledWithTableAsync();
+    ReadOnlySessionHeal.Configure(null);
+    using var heals = new HealCounter();
+    await _executeAsync(ConnectionString, """
+      CREATE SEQUENCE heal_calls;
+      CREATE FUNCTION heal_once() RETURNS INTEGER AS $$
+      BEGIN
+        IF nextval('heal_calls') = 1 THEN
+          RAISE EXCEPTION USING ERRCODE = '25006', MESSAGE = 'read-only, once';
+        END IF;
+        RAISE NOTICE 'another notice';
+        RAISE NOTICE 'whizbang.read_only_session_healed=not-a-backend';
+        RETURN 5;
+      END $$ LANGUAGE plpgsql;
+      """);
+
+    await using (var conn = new NpgsqlConnection(pooled)) {
+      await conn.OpenAsync();
+      await using var call = conn.CreateWhizbangCommand();
+      call.CommandText = "SELECT heal_once()";
+      await Assert.That(await call.ExecuteScalarAsync()).IsEqualTo(5).Because("the statement runs again and returns its own result");
+    }
+
+    await Assert.That(heals.Healed).IsEqualTo(0L).Because("no session's default was reset, so no heal is counted");
+    NpgsqlConnection.ClearPool(new NpgsqlConnection(pooled));
+  }
+
   [Test]
   public async Task ADatabaseLevelReadOnlyDefault_IsNeverOverridden_AndSurfacesUnchangedAsync() {
     var pooled = await _pooledWithTableAsync();

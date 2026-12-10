@@ -39,8 +39,11 @@ public static class SchemaInitializationRegistration {
     services.TryAddStartupAssessmentSource();
     // Registered as itself too, so a host (or a test) can reach the one initializer without activating every
     // hosted service; the hosted-service registration forwards to it.
-    services.TryAddSingleton(sp =>
-      new WhizbangDatabaseInitializerService(
+    services.TryAddSingleton(sp => {
+      // #3019: the read-only session heal warns on the host's logging, configured as the initializer every host starts
+      // with is built.
+      ReadOnlySessionHeal.Configure(sp.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ReadOnlySessionHeal).FullName!));
+      return new WhizbangDatabaseInitializerService(
         sp,
         sp.GetServices<ISchemaInitializationRunner>(),
         sp.GetRequiredService<ISchemaReadyGate>(),
@@ -48,7 +51,8 @@ public static class SchemaInitializationRegistration {
         sp.GetRequiredService<IOptions<SchemaInitializationOptions>>(),
         sp.GetRequiredService<TimeProvider>(),
         sp.GetRequiredService<ILogger<WhizbangDatabaseInitializerService>>(),
-        sp.GetServices<ISchemaInitializationObserver>()));
+        sp.GetServices<ISchemaInitializationObserver>());
+    });
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, WhizbangDatabaseInitializerService>(sp =>
       sp.GetRequiredService<WhizbangDatabaseInitializerService>()));
     return services;

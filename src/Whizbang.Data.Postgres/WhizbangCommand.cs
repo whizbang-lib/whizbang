@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Data;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using Npgsql;
@@ -95,6 +96,37 @@ public static class WhizbangCommand {
     protected override void Dispose(bool disposing) {
       _recordIfExecuted();
       base.Dispose(disposing);
+    }
+
+    // #3019: a statement that meets a session another client left read-only, on a connection whose session other
+    // borrowers share, runs once more with the heal in front of it (ReadOnlySessionHeal). A statement that succeeds pays
+    // nothing.
+    public override async Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken) {
+      try {
+        return await base.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      } catch (PostgresException failure) when (ReadOnlySessionHeal.Applies(failure, Connection!)) {
+        return await ReadOnlySessionHeal.RetryAsync(this, failure, async (batch, statement) => {
+          await batch.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+          return statement.RecordsAffected;
+        }).ConfigureAwait(false);
+      }
+    }
+
+    public override async Task<object?> ExecuteScalarAsync(CancellationToken cancellationToken) {
+      try {
+        return await base.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+      } catch (PostgresException failure) when (ReadOnlySessionHeal.Applies(failure, Connection!)) {
+        return await ReadOnlySessionHeal.RetryAsync(this, failure, (batch, _) => batch.ExecuteScalarAsync(cancellationToken))
+          .ConfigureAwait(false);
+      }
+    }
+
+    protected override async Task<DbDataReader> ExecuteDbDataReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken) {
+      try {
+        return await base.ExecuteDbDataReaderAsync(behavior, cancellationToken).ConfigureAwait(false);
+      } catch (PostgresException failure) when (ReadOnlySessionHeal.Applies(failure, Connection!)) {
+        return await ReadOnlySessionHeal.RetryReaderAsync(this, failure, behavior, cancellationToken).ConfigureAwait(false);
+      }
     }
 
     private void _recordIfExecuted() {

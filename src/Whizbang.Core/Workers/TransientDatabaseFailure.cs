@@ -47,6 +47,11 @@ public sealed class TransientDatabaseFailure {
   public const string COMMAND_TIMEOUT = "command_timeout";
   /// <summary>The provider marked the failure transient without a SQLSTATE this class names.</summary>
   public const string PROVIDER_TRANSIENT = "provider_transient";
+  /// <summary>
+  /// A write ran in a read-only transaction (25006): most often a pooled server session another client left read-only,
+  /// which the Postgres driver heals once on a connection behind a transaction-mode pooler (#3019).
+  /// </summary>
+  public const string READ_ONLY_SESSION = "read_only_session";
 #pragma warning restore CA1707
 
   private TransientDatabaseFailure(string reason, string? sqlState, Exception cause) {
@@ -132,6 +137,7 @@ public sealed class TransientDatabaseFailure {
       "40001" => SERIALIZATION_FAILURE,
       "57014" => STATEMENT_CANCELED,
       "55P03" => LOCK_TIMEOUT,
+      "25006" => READ_ONLY_SESSION,
       "57P01" or "57P02" or "57P03" => CONNECTION_LOST,
       { } s when s.StartsWith("08", StringComparison.Ordinal) => CONNECTION_LOST,
       { } s when s.StartsWith("53", StringComparison.Ordinal) => INSUFFICIENT_RESOURCES,
