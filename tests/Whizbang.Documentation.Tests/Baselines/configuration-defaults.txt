@@ -309,6 +309,7 @@ Whizbang:StreamIntegrity:MaxRepairDrainBacklog=10000
 Whizbang:StreamIntegrity:OriginPositionFill:BatchSize=500
 Whizbang:StreamIntegrity:OriginPositionFill:CatchUpBacklog=10000
 Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxBatchesPerCycle=400
+Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxPendingRewinds=1000
 Whizbang:StreamIntegrity:OriginPositionFill:CatchUpTarget=02:00:00
 Whizbang:StreamIntegrity:OriginPositionFill:Enabled=true
 Whizbang:StreamIntegrity:OriginPositionFill:LapPause=00:30:00

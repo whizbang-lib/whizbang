@@ -521,6 +521,7 @@ Whizbang:StreamIntegrity:MaxRepairDrainBacklog
 Whizbang:StreamIntegrity:OriginPositionFill:BatchSize
 Whizbang:StreamIntegrity:OriginPositionFill:CatchUpBacklog
 Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxBatchesPerCycle
+Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxPendingRewinds
 Whizbang:StreamIntegrity:OriginPositionFill:CatchUpTarget
 Whizbang:StreamIntegrity:OriginPositionFill:Enabled
 Whizbang:StreamIntegrity:OriginPositionFill:LapPause
