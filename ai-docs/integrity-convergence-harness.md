@@ -61,7 +61,7 @@ remaining blocker, so the next layer is found without a deploy.
 - **Drive mechanisms through their own entry points**, never by calling SQL in a chosen order. A new mechanism is a new
   `ConvergenceStep` plus its `IntegrityEntryPoints` row; the guard fails on an entry point nobody classified.
 - **Churn versus heartbeat.** A column that moves while nothing progresses (attempts, answer counts, ask times, walk
-  cursors) is churn; a walk's next-lap time is heartbeat, listed per table in `convergence-snapshot-tables.json`. A column that changes every cycle by design
+  cursors, and a walk's row rewritten on a lap that asks nothing, which the owner ruled a defect) is churn, listed per table in `convergence-snapshot-tables.json`. A column that changes every cycle by design
   (a checkpoint received, an audit asked) is heartbeat. A new column counts as progress until classified, so an
   unclassified moving column shows as a missing fixed point, never as silence.
 - **The audit's scheduled windowed ask is a heartbeat**; every other ask (drill-down, positions, redelivery, narrowing,
