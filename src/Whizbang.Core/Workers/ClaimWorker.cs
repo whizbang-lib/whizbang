@@ -1822,8 +1822,9 @@ public sealed class ClaimWorkerOptions {
 
   /// <summary>
   /// The share of each inbox claim's row bound, and of the inbox dispatch's consumers, that fresh work and re-taken work
-  /// are each guaranteed while both have work (#3007). Fresh work is a row never claimed; re-taken work is a row claimed
-  /// before, whose lease lapsed or whose attempt failed. Above zero and at most 0.5; default 0.25.
+  /// are each guaranteed while both have work (#3007). In the claim, fresh work is an unowned row and re-taken work a row
+  /// under a lease that lapsed; in dispatch, a row is re-taken work when its claim charged a second attempt or later. Above
+  /// zero and at most 0.5; default 0.25.
   /// </summary>
   /// <remarks>
   /// <para>

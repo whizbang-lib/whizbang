@@ -134,8 +134,8 @@ public sealed record ClaimWorkRequest(
   public bool DrainStores { get; init; }
 
   /// <summary>
-  /// The share of the inbox acquisition's row bound that fresh rows (never claimed) and re-taken rows (claimed before)
-  /// are each guaranteed while both have rows (#3007); the rest goes in the claim's lane order. Defaults to
+  /// The share of the inbox acquisition's row bound that fresh rows (unowned) and re-taken rows (under a lease that
+  /// lapsed) are each guaranteed while both have rows (#3007); the rest goes in the claim's lane order. Defaults to
   /// <see cref="Whizbang.Core.Workers.ClaimWorkerOptions.DEFAULT_MINIMUM_WORK_SHARE"/>, as the store does for a caller that
   /// passes none.
   /// </summary>
