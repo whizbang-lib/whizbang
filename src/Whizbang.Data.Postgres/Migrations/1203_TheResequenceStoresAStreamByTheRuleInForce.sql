@@ -279,6 +279,7 @@ COMMENT ON FUNCTION __SCHEMA__.wh_resequence_stream_by_rule(UUID, UUID[], INTEGE
 -- <docs>fundamentals/event-store/origin-version-order#the-rule-version</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.VersionFirst.cs:Apply_AnEarlierReleasesCall_WhichNamesNoRule_IsAppliedOnlyWhileRuleOneIsInForceAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/OverloadGuardsCoverEveryDefinitionSiteTests.cs:EveryMultiArityFunction_ClearsItsOverloadsAtEveryDefinitionSiteAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/RedefinedFunctionsCarryEveryBranchTests.cs:EveryFunctionRedefinedMoreThanOnce_FinalDefinitionCarriesEveryRedefinitionsChangeAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_resequence_stream(
   p_stream_id UUID,
   p_event_ids UUID[],
