@@ -309,7 +309,7 @@ public partial class PerspectiveWorker(
   /// same instance retrieved from
   /// <see cref="ConcurrentDictionary{TKey,TValue}.GetOrAdd(TKey,Func{TKey,TValue})"/>.
   /// </summary>
-  private sealed class StreamAffinityGateEntry(long createdUtcTicks) : IDisposable {
+  internal sealed class StreamAffinityGateEntry(long createdUtcTicks) : IDisposable {
     public readonly SemaphoreSlim Semaphore = new(1, 1);
     /// <summary>Worker-clock UTC ticks of the last acquire or release.</summary>
     public long LastActivityTicks = createdUtcTicks;
