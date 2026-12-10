@@ -160,4 +160,110 @@ public partial class OutboxDrainWorkerCoverageTests {
         : ValueTask.CompletedTask;
     }
   }
+
+  // ---- the pre-fire hook and the run-as principal (#3018) ----
+
+  private static OutboxDrainWorker _gatedWorker(
+      ServiceProvider sp, IOccurrencePublishGate gate, CompletionChannel completion, IMessagePublishStrategy publish) =>
+    new(
+      scopeFactory: sp.GetRequiredService<IServiceScopeFactory>(),
+      instanceProvider: new ServiceInstanceProvider(),
+      drainChannel: new DrainChannel(),
+      completionChannel: completion,
+      failureChannel: new FailureChannel(),
+      options: Microsoft.Extensions.Options.Options.Create(new OutboxDrainWorkerOptions { Enabled = true, MaxPerStream = 100 }),
+      jsonOptions: _jsonOpts,
+      logger: Microsoft.Extensions.Logging.Abstractions.NullLogger<OutboxDrainWorker>.Instance,
+      publishStrategy: publish,
+      lifecycleMessageDeserializer: new PassthroughDeserializer(),
+      receptorRegistry: new PermissiveReceptorRegistryQuery(),
+      runtimeReceptorRegistry: NullReceptorRegistry.Instance,
+      deadLetterStore: NullDeadLetterStore.Instance,
+      generationProvider: new DefaultGenerationProvider(),
+      governor: OutboxDrainWorker.CreateDefaultGovernor(new OutboxDrainWorkerOptions { Enabled = true, MaxPerStream = 100 }),
+      leaseRenewalOptions: Microsoft.Extensions.Options.Options.Create(new LeaseRenewalWorkerOptions()),
+      occurrenceGate: gate);
+
+  [Test]
+  [Arguments(OccurrencePublishDecision.Drop, true)]
+  [Arguments(OccurrencePublishDecision.Deferred, false)]
+  public async Task TheGate_IsAskedBeforeAnOccurrenceIsDelivered_AndADroppedOrDeferredOneReachesNoReceptor_OnTheSingleRowPathAsync(
+      OccurrencePublishDecision decision, bool completed) {
+    var completion = new CompletionChannel();
+    var invoker = new CapturingReceptorInvoker();
+    var gate = new ScriptedGate(decision);
+    await using var sp = _servicesWith(invoker);
+    var worker = _gatedWorker(sp, gate, completion, new ThrowIfCalledPublishStrategy());
+    var messageId = (Guid)TrackedGuid.New();
+
+    var published = await worker.PublishOneAsync(_occurrenceRow(messageId, (Guid)TrackedGuid.New()), CancellationToken.None);
+
+    await Assert.That(gate.Asked).IsEquivalentTo([messageId]);
+    await Assert.That(invoker.Stages).IsEmpty().Because("the hook's verdict comes before anything of the occurrence runs");
+    await Assert.That(published).IsEqualTo(completed)
+      .Because("a dropped occurrence is done; a deferred one stays, and the rows behind it on its stream wait for it");
+    await Assert.That(completion.AllIds.Contains(messageId)).IsEqualTo(completed);
+  }
+
+  [Test]
+  public async Task TheGate_IsAskedOnTheBulkPath_AndOnlyAboutOccurrencesAsync() {
+    var completion = new CompletionChannel();
+    var invoker = new CapturingReceptorInvoker();
+    var gate = new ScriptedGate(OccurrencePublishDecision.Drop, OccurrencePublishDecision.Deferred, OccurrencePublishDecision.Proceed);
+    var bulk = new BulkSuccessStrategy();
+    await using var sp = _servicesWith(invoker);
+    var worker = _gatedWorker(sp, gate, completion, bulk);
+    var dropped = (Guid)TrackedGuid.New();
+    var deferred = (Guid)TrackedGuid.New();
+    var proceeds = (Guid)TrackedGuid.New();
+    var ordinary = (Guid)TrackedGuid.New();
+
+    await worker.PublishBulkAsync([
+      _occurrenceRow(dropped, (Guid)TrackedGuid.New()), _occurrenceRow(deferred, (Guid)TrackedGuid.New()),
+      _occurrenceRow(proceeds, (Guid)TrackedGuid.New()), _row(ordinary, (Guid)TrackedGuid.New()),
+    ], CancellationToken.None);
+    await worker.DetachedWork.DrainAsync(CancellationToken.None);
+
+    await Assert.That(gate.Asked).IsEquivalentTo([dropped, deferred, proceeds]).Because("an ordinary message is never the gate's");
+    await Assert.That(bulk.BatchCalls.Single().Select(w => w.MessageId)).IsEquivalentTo([proceeds, ordinary]);
+    await Assert.That(completion.AllIds).IsEquivalentTo([dropped, proceeds, ordinary])
+      .Because("a dropped occurrence is completed without being delivered; a deferred one is left for its new time");
+  }
+
+  [Test]
+  public async Task AnOccurrence_IsDeliveredUnderItsRunAsPrincipal_InTheSchedulesScope_AndOneWithNoPrincipalCarriesNoneAsync() {
+    var principal = (Guid)TrackedGuid.New();
+    var withPrincipal = _work((Guid)TrackedGuid.New(), destination: null) with {
+      MetadataJson = $$"""{"scheduleId": "{{(Guid)TrackedGuid.New()}}", "occurrence": 1, "authorityPrincipalId": "{{principal}}"}""",
+    };
+    var noPrincipal = _work((Guid)TrackedGuid.New(), destination: null) with { MetadataJson = _occurrenceMetadata() };
+    var ordinary = _work((Guid)TrackedGuid.New(), "a-topic");
+
+    OccurrenceRunAs.Apply(withPrincipal, """{"TenantId": "tenant-7", "UserId": "someone-else"}""");
+    OccurrenceRunAs.Apply(noPrincipal, """{"TenantId": "tenant-7"}""");
+    OccurrenceRunAs.Apply(ordinary, null);
+    var unreadableScope = _work((Guid)TrackedGuid.New(), destination: null) with { MetadataJson = withPrincipal.MetadataJson };
+    OccurrenceRunAs.Apply(unreadableScope, "not json");
+
+    var scope = withPrincipal.Envelope.GetCurrentScope()!.Scope;
+    await Assert.That(scope.UserId).IsEqualTo(principal.ToString()).Because("the occurrence runs as the principal its schedule names");
+    await Assert.That(scope.TenantId).IsEqualTo("tenant-7").Because("in the scope its schedule was created with");
+    await Assert.That(noPrincipal.Envelope.GetCurrentScope()).IsNull()
+      .Because("a schedule stored with no principal runs as no one, and the service's message security decides, as for any message with no caller");
+    await Assert.That(ordinary.Envelope.Hops).IsEmpty();
+    await Assert.That(unreadableScope.Envelope.GetCurrentScope()!.Scope.UserId).IsEqualTo(principal.ToString());
+    await Assert.That(unreadableScope.Envelope.GetCurrentScope()!.Scope.TenantId).IsNull();
+  }
+
+  /// <summary>A gate that answers each occurrence it is asked about with the next scripted decision.</summary>
+  private sealed class ScriptedGate(params OccurrencePublishDecision[] decisions) : IOccurrencePublishGate {
+    private int _next;
+
+    public System.Collections.Concurrent.ConcurrentQueue<Guid> Asked { get; } = new();
+
+    public ValueTask<OccurrencePublishDecision> EvaluateAsync(OutboxWork work, CancellationToken cancellationToken = default) {
+      Asked.Enqueue(work.MessageId);
+      return ValueTask.FromResult(decisions[Math.Min(Interlocked.Increment(ref _next) - 1, decisions.Length - 1)]);
+    }
+  }
 }
