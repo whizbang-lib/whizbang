@@ -240,6 +240,57 @@ public class CentralSubjectKeyStoreTests {
     await Assert.That(created!.Message).Contains("400");
   }
 
+  /// <summary>
+  /// #3009: a selector's age bound and origin travel with it. A request that carries an age bound goes to a route of its
+  /// own, which a central service that predates the bound does not serve: that service answers "not found" and nothing
+  /// is read or destroyed, where on the plain route it would have ignored the bound and matched every key.
+  /// </summary>
+  [Test]
+  public async Task ASelectorsAgeBoundAndOrigin_TravelWithIt_OnRoutesOnlyAServiceThatAppliesTheBoundServesAsync() {
+    var (store, central, _) = _store();
+    var bound = new DateTimeOffset(2031, 5, 1, 0, 0, 0, TimeSpan.Zero);
+    var aged = new SubjectKeySelector { Classes = ["PersonalData"], Purposes = [null], CreatedBefore = bound, Origin = SubjectErasureOrigin.Retention };
+    central.OnJson(CentralRoutes.GET_AGED, """{"keys":[]}""");
+    central.OnJson(CentralRoutes.DESCRIBE_AGED, $$"""{"refs":[{"subject":"{{_subject}}","class":"PersonalData"}]}""");
+    central.OnJson(CentralRoutes.DESTROY_AGED, $$"""{"refs":[{"subject":"{{_subject}}","class":"PersonalData"}]}""");
+    central.OnJson(CentralRoutes.DESTROY, """{"refs":[]}""");
+
+    await store.GetManyAsync(aged);
+    var described = await store.DescribeAsync(aged);
+    var previewed = await store.DestroyManyAsync(aged, dryRun: true);
+    await store.DestroyManyAsync(SubjectKeySelector.ForSubject(_subject) with { Origin = SubjectErasureOrigin.Scheduled });
+
+    await Assert.That(store.SupportsCreatedBefore).IsTrue();
+    await Assert.That(described).IsEquivalentTo([_personal]);
+    await Assert.That(previewed).IsEquivalentTo([_personal]);
+    await Assert.That(central.Requests.Select(r => r.Path)).IsEquivalentTo(
+      [CentralRoutes.GET_AGED, CentralRoutes.DESCRIBE_AGED, CentralRoutes.DESTROY_AGED, CentralRoutes.DESTROY]);
+    foreach (var index in new[] { 0, 1, 2 }) {
+      var selector = central.Body(index).GetProperty("selector");
+      await Assert.That(selector.GetProperty("createdBefore").GetDateTimeOffset()).IsEqualTo(bound);
+      await Assert.That(selector.GetProperty("origin").GetString()).IsEqualTo("retention");
+    }
+    await Assert.That(central.Body(2).GetProperty("dryRun").GetBoolean()).IsTrue();
+    var plain = central.Body(3).GetProperty("selector");
+    await Assert.That(plain.GetProperty("origin").GetString()).IsEqualTo("scheduled");
+    await Assert.That(plain.TryGetProperty("createdBefore", out _)).IsFalse();
+  }
+
+  [Test]
+  public async Task ACentralServiceThatPredatesTheAgeBound_RefusesIt_AndNothingIsDestroyedAsync() {
+    var (store, central, _) = _store();
+    var aged = new SubjectKeySelector { Classes = ["PersonalData"], CreatedBefore = DateTimeOffset.UnixEpoch };
+    // The earlier service serves the plain routes only; it would have read this selector as "every PersonalData key".
+    central.OnJson(CentralRoutes.DESTROY, $$"""{"refs":[{"subject":"{{_subject}}","class":"PersonalData"}]}""");
+    central.OnJson(CentralRoutes.DESCRIBE, $$"""{"refs":[{"subject":"{{_subject}}","class":"PersonalData"}]}""");
+
+    await Assert.That(async () => await store.DestroyManyAsync(aged)).Throws<CentralAccessDeniedException>();
+    await Assert.That(async () => await store.DescribeAsync(aged)).Throws<CentralAccessDeniedException>();
+
+    await Assert.That(central.Requests.Select(r => r.Path)).IsEquivalentTo([CentralRoutes.DESTROY_AGED, CentralRoutes.DESCRIBE_AGED])
+      .Because("the plain routes were never called with a bound they would have dropped");
+  }
+
   [Test]
   public async Task Selectors_GetDescribeAndDestroy_CarryTheSelectorAndTheDryRunAsync() {
     var (store, central, _) = _store();
