@@ -97,4 +97,24 @@ public partial class IntegrityManifestReceptorTests {
 
     await Assert.That(_requests(transport)).IsEmpty().Because("a drill-down is re-asked by the type-level walk that names it");
   }
+
+  [Test]
+  public async Task AnUnwindowedTypeAnswerTheGuardSkips_IsNotAskedAgainAsync() {
+    var (coordinator, transport, receptor) = _rewritten(loweredTo: 300);
+
+    await receptor.HandleAsync(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 41, 42, 5)], ManifestLevel.Types)
+      with { OriginGeneration = 21 });
+
+    await Assert.That(_requests(transport)).IsEmpty().Because("only a windowed walk goes on from the seal");
+  }
+
+  [Test]
+  public async Task AWindowedAnswerThatNamesNoStart_ChargesNothing_AndIsAskedAgainAsync() {
+    var (coordinator, transport, receptor) = _rewritten(loweredTo: 300);
+
+    await receptor.HandleAsync(_skippedWindow(coordinator, since: 4_000, through: 4_250, walked: 0) with { SinceSequence = null });
+
+    await Assert.That(_requests(transport).Single().AuditPositionsWalked).IsEqualTo(0L)
+      .Because("a window whose start is not named has no width to charge");
+  }
 }

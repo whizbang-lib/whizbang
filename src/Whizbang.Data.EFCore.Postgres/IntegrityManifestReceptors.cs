@@ -2359,7 +2359,7 @@ public sealed partial class IntegrityManifestReceptor(
       TimeSpan settle, CancellationToken cancellationToken) {
     // Only a windowed answer folds held events in, so the window is always bounded here.
     var through = message.ComputedThrough.GetValueOrDefault();
-    var since = message.SinceSequence ?? 0;
+    var since = message.SinceSequence.GetValueOrDefault();
     var placed = await coordinator.IntegrityPlaceHeldInWindowAsync(message.OriginServiceId, since, through, buckets,
       options.OriginPositionFill.UnknownAnswersBeforeResolution, settle, cancellationToken).ConfigureAwait(false);
     if (placed > 0) {
@@ -2399,7 +2399,7 @@ public sealed partial class IntegrityManifestReceptor(
       return;
     }
     var window = Math.Max(1, message.WindowNumber);
-    var width = Math.Max(0, through - (message.SinceSequence ?? through));
+    var width = Math.Max(0, through - message.SinceSequence.GetValueOrDefault(through));
     long? walked = message.AuditPositionsWalked is long before ? before + width : null;
     var spent = walked is long positions
       ? positions >= (long)options.MaxAuditWindowsPerAudit * options.MaxAuditWindowSequences
