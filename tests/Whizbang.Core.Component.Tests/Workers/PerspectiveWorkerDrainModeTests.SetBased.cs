@@ -310,6 +310,31 @@ public partial class PerspectiveWorkerDrainModeTests {
       .Because("the gate a canceled acquisition did not take is free to take at once");
   }
 
+  /// <summary>
+  /// #3008 (F2): a batch's gate is released as its pair ends, once: releasing it again, or a pair the batch never held,
+  /// releases nothing, and disposing the batch releases only the gates still held.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task AffinityGates_ReleasedAsTheirPairEnds_AreReleasedOnce_AndTheRestWhenTheBatchEndsAsync(CancellationToken cancellationToken) {
+    var worker = SetBasedRig.BareWorker();
+    var released = new ConcurrentQueue<PerspectiveWorker.AffinityGateRelease>();
+    worker.OnStreamAffinityGateReleased += released.Enqueue;
+    var ended = Guid.NewGuid();
+    var still = Guid.NewGuid();
+    var gates = await worker.AcquireAffinityGatesInOrderAsync([(ended, SET_BASED), (still, SET_BASED)], "drain", cancellationToken);
+
+    gates.Release(ended, SET_BASED);
+    gates.Release(ended, SET_BASED);
+    gates.Release(Guid.NewGuid(), SET_BASED);
+
+    await Assert.That(released.Select(r => r.StreamId)).IsEquivalentTo([ended])
+      .Because("the ended pair's gate is released once, and a pair the batch never held releases nothing");
+    gates.Dispose();
+    await Assert.That(released.Select(r => r.StreamId)).IsEquivalentTo([ended, still])
+      .Because("the batch's end releases the gate still held, and not the one released already");
+  }
+
   [Test]
   [Timeout(30000)]
   public async Task SetBasedClaimed_ARewindTheCursorAsksFor_RunsPerPair_AndTheOtherPairsAreBatchedAsync(CancellationToken cancellationToken) {

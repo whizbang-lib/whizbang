@@ -740,6 +740,7 @@ public partial class PerspectiveWorker {
     // An empty lap takes no gate and begins nothing: there is nothing to batch.
     var gates = await AcquireAffinityGatesInOrderAsync(pairs.Select(p => (p.StreamId, p.PerspectiveName)), "drain", cancellationToken).ConfigureAwait(false);
     var candidates = new ConcurrentQueue<DrainPair>();
+    var rewinds = new ConcurrentQueue<DrainPair>();
     try {
       try {
         // #2247: a held batch's events are not drained again, and a pair that cannot continue a held model (its
@@ -749,14 +750,19 @@ public partial class PerspectiveWorker {
           pairs.Where(p => _writeModeOf(p.PerspectiveName) != PerspectiveWriteMode.WriteBehind).Select(p => (p.StreamId, p.PerspectiveName)),
           takeApplyLocks: true, cancellationToken).ConfigureAwait(false);
         await Parallel.ForEachAsync(pairs, parallel, (work, ct) =>
-          new ValueTask(_beginDrainForBatchAsync(work, context, candidates, ct))).ConfigureAwait(false);
+          new ValueTask(_beginDrainForBatchAsync(work, context, candidates, rewinds, gates, ct))).ConfigureAwait(false);
         if (!candidates.IsEmpty) {
-          await _applyDrainBatchAsync(candidates, parallel, cancellationToken).ConfigureAwait(false);
+          await _applyDrainBatchAsync(candidates, parallel, gates, cancellationToken).ConfigureAwait(false);
         }
+        // #3008 (F2): the rewinds run after the batch, each under the gate it already holds and its own lease. Run inline
+        // while the lap began, a full replay held the whole batch's apply, and with it every pair's lease and gate, for as
+        // long as the slowest replay took.
+        await Parallel.ForEachAsync(rewinds, parallel, (pair, ct) =>
+          new ValueTask(_rewindDrainPairAfterTheBatchAsync(pair, gates, ct))).ConfigureAwait(false);
       } finally {
         // A held pair is finished by its model's flush, which releases its scope then. A candidate is queued with its
-        // batch pair.
-        foreach (var pair in candidates.Where(p => !p.BatchPair!.Held)) {
+        // batch pair. A rewind's scope is its own to release, and released again here when the lap stopped before it.
+        foreach (var pair in candidates.Where(p => !p.BatchPair!.Held).Concat(rewinds)) {
           await pair.ScopeLifetime.DisposeAsync().ConfigureAwait(false);
         }
       }
@@ -793,16 +799,20 @@ public partial class PerspectiveWorker {
       : events;
 
   /// <summary>
-  /// One pair of a drain lap up to the batch: begun, and queued as a candidate unless it needs a rewind, which replays
-  /// the stream on its own, under its own lease, as the per-pair path runs it.
+  /// One pair of a drain lap up to the batch: begun, and queued as a candidate unless it needs a rewind, which is queued
+  /// to replay the stream on its own after the batch, under its own lease, as the per-pair path runs it (#3008, F2). A
+  /// pair that ended as it began lets its stream go and hands its rows over at once.
   /// </summary>
   private async Task _beginDrainForBatchAsync(
       (Guid StreamId, string PerspectiveName, List<MessageEnvelope<IEvent>> Events) work,
       DrainBatchContext context,
       ConcurrentQueue<DrainPair> candidates,
+      ConcurrentQueue<DrainPair> rewinds,
+      HeldAffinityGates gates,
       CancellationToken ct) {
     var pair = await _beginDrainModePerspectiveAsync(work.StreamId, work.PerspectiveName, work.Events, context, ct).ConfigureAwait(false);
     if (pair is null) {
+      await _drainPairEndedAsync(work.StreamId, work.PerspectiveName, gates, ct).ConfigureAwait(false);
       return;
     }
     if (pair.InversionAnchor is null) {
@@ -814,6 +824,14 @@ public partial class PerspectiveWorker {
       candidates.Enqueue(pair);
       return;
     }
+    rewinds.Enqueue(pair);
+  }
+
+  /// <summary>
+  /// #3008 (F2): a lap's rewind, run after its batch under the gate the pair holds and its own lease; the pair then lets
+  /// its stream go and hands its rows over.
+  /// </summary>
+  private async Task _rewindDrainPairAfterTheBatchAsync(DrainPair pair, HeldAffinityGates gates, CancellationToken ct) {
     await using (pair.ScopeLifetime.ConfigureAwait(false)) {
       // #2247: a rewind replays the stream from its row, so a model held for it is flushed first.
       await _flushWriteBehindHeldAsync([(pair.StreamId, pair.PerspectiveName)], takeApplyLocks: true, ct).ConfigureAwait(false);
@@ -832,6 +850,19 @@ public partial class PerspectiveWorker {
         await _failDrainPairAsync(pair, ex, ct).ConfigureAwait(false);
       }
     }
+    await _drainPairEndedAsync(pair.StreamId, pair.PerspectiveName, gates, ct).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// #3008 (F2, F3): a lap's pair has ended. Its gate is released, so its stream is not held while the rest of the batch
+  /// runs, and what it completed or failed is handed over now rather than at the consumer's next batch: a pair whose
+  /// rows waited for its batch's slowest pair, and then for the next batch, outlived its lease and was taken again.
+  /// </summary>
+  private async Task _drainPairEndedAsync(Guid streamId, string perspectiveName, HeldAffinityGates gates, CancellationToken ct) {
+    gates.Release(streamId, perspectiveName);
+    var (completions, failures) = await _flushPendingCompletionsToChannelsAsync(ct).ConfigureAwait(false);
+    // Handed to the channels is handed over: the next batch's flush would acknowledge the same count after its batch.
+    _completionStrategy.MarkAsAcknowledged(completions, failures);
   }
 
   /// <summary>
@@ -840,7 +871,7 @@ public partial class PerspectiveWorker {
   /// every other pair the batch does not hold is routed to the failure path, as one pair's would be (#2536).
   /// </summary>
   private async Task _applyDrainBatchAsync(
-      ConcurrentQueue<DrainPair> candidates, ParallelOptions parallel, CancellationToken cancellationToken) {
+      ConcurrentQueue<DrainPair> candidates, ParallelOptions parallel, HeldAffinityGates gates, CancellationToken cancellationToken) {
     using var lease = _drainLease(candidates.First().StreamId, cancellationToken);
     try {
       foreach (var pair in candidates) {
@@ -853,23 +884,29 @@ public partial class PerspectiveWorker {
       await PerspectiveApplyBatch.RunAsync([.. candidates.Select(p => p.BatchPair!)], services, lease.Token).ConfigureAwait(false);
       // A held pair is finished by its model's flush (#2247).
       await Parallel.ForEachAsync(candidates.Where(p => !p.BatchPair!.Held), parallel, (pair, _) =>
-        new ValueTask(_endDrainBatchPairAsync(pair, lease.Token, cancellationToken))).ConfigureAwait(false);
+        new ValueTask(_endDrainBatchPairAsync(pair, lease.Token, gates, cancellationToken))).ConfigureAwait(false);
     } catch (OperationCanceledException leaseExpired) when (IsLeaseExpiry(lease.Token, cancellationToken)) {
       // #2536: a pair that ended before the lease ran out is ended with the outcome it has, as the per-pair path ends an
       // apply that returned: its failure reported, or its result finished, which meets the lease only where a step
       // observes it. The work is done; failing it on the lease would only replay it. The rest are failed on the lease.
       foreach (var pair in candidates.Where(p => !p.BatchPair!.Held)) {
         if (pair.BatchPair!.Ended) {
-          await _endDrainBatchPairAsync(pair, lease.Token, cancellationToken).ConfigureAwait(false);
+          await _endDrainBatchPairAsync(pair, lease.Token, gates, cancellationToken).ConfigureAwait(false);
         } else {
           await _failDrainPairOnLeaseExpiryAsync(pair, leaseExpired, cancellationToken).ConfigureAwait(false);
+          await _drainPairEndedAsync(pair.StreamId, pair.PerspectiveName, gates, cancellationToken).ConfigureAwait(false);
         }
       }
     }
   }
 
-  /// <summary>A batched drain pair after the batch: failed with its pair's failure, else finished with its result.</summary>
-  private async Task _endDrainBatchPairAsync(DrainPair pair, CancellationToken leaseToken, CancellationToken cancellationToken) {
+  /// <summary>
+  /// A batched drain pair after the batch: failed with its pair's failure, else finished with its result. A lap's pair then
+  /// lets its stream go and hands its rows over (#3008); a held batch's pair, ended by its model's flush, holds no lap gate
+  /// (<paramref name="gates"/> null) and is handed over with the flush's batch.
+  /// </summary>
+  private async Task _endDrainBatchPairAsync(
+      DrainPair pair, CancellationToken leaseToken, HeldAffinityGates? gates, CancellationToken cancellationToken) {
     try {
       if (pair.BatchPair!.Failure is { } failure) {
         await _failDrainPairAsync(pair, failure, cancellationToken).ConfigureAwait(false);
@@ -880,6 +917,9 @@ public partial class PerspectiveWorker {
       await _failDrainPairOnLeaseExpiryAsync(pair, leaseExpired, cancellationToken).ConfigureAwait(false);
     } catch (Exception ex) when (ex is not OperationCanceledException) {
       await _failDrainPairAsync(pair, ex, cancellationToken).ConfigureAwait(false);
+    }
+    if (gates is not null) {
+      await _drainPairEndedAsync(pair.StreamId, pair.PerspectiveName, gates, cancellationToken).ConfigureAwait(false);
     }
   }
 

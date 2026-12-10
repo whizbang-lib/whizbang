@@ -1922,6 +1922,20 @@ public partial class PerspectiveWorker(
   /// </summary>
   private async Task<(int CompletionCount, int FailureCount)> _flushPendingCompletionsToChannelsAsync(
     CancellationToken ct) {
+    // #3008 (F3): a drain pair hands its completions over as it ends, beside the consumers' batch flushes; one flush at a
+    // time, so two never take the same pending entries and send them twice.
+    await _completionFlushGate.WaitAsync(ct).ConfigureAwait(false);
+    try {
+      return await _flushPendingCompletionsToChannelsUnderGateAsync(ct).ConfigureAwait(false);
+    } finally {
+      _completionFlushGate.Release();
+    }
+  }
+
+  private readonly SemaphoreSlim _completionFlushGate = new(1, 1);
+
+  private async Task<(int CompletionCount, int FailureCount)> _flushPendingCompletionsToChannelsUnderGateAsync(
+    CancellationToken ct) {
     var pendingCompletions = _completionStrategy.GetPendingCompletions();
     var pendingFailures = _completionStrategy.GetPendingFailures();
 

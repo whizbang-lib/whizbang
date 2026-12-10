@@ -353,7 +353,7 @@ public partial class PerspectiveWorker {
         batchPair.Failure = ex;
       }
       using var lease = _drainLease(pair.StreamId, ct);
-      await _endDrainBatchPairAsync(pair, lease.Token, ct).ConfigureAwait(false);
+      await _endDrainBatchPairAsync(pair, lease.Token, gates: null, ct).ConfigureAwait(false);
     } finally {
       await _releaseHeldAsync(pair).ConfigureAwait(false);
     }
