@@ -38,6 +38,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 [Category("Integration")]
 [Category("Shard5")]
 public class CollectiveNegatedNullTests {
+  // A fixed stamp: these tests compare which rows a filter selects, never when a row was written.
+  private static readonly DateTime _rowStamp = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
   private const string TABLE = "wh_per_negated_null";
   private const string NOTE_INDEX = "idx_negated_null_note";
   private const string LETTER_INDEX = "idx_negated_null_letter";
@@ -174,8 +177,8 @@ public class CollectiveNegatedNullTests {
           Data = document,
           Metadata = new PerspectiveMetadata(),
           Scope = new PerspectiveScope(),
-          CreatedAt = DateTime.UtcNow,
-          UpdatedAt = DateTime.UtcNow,
+          CreatedAt = _rowStamp,
+          UpdatedAt = _rowStamp,
           Version = 1,
         };
         if (matches(row)) {

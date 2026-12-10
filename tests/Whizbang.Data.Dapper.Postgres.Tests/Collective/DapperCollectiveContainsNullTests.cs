@@ -40,6 +40,9 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Collective;
 [Category("Integration")]
 [Category("CollectiveEvents")]
 public class DapperCollectiveContainsNullTests : PostgresTestBase {
+  // A fixed stamp: these tests compare which rows a filter selects, never when a row was written.
+  private static readonly DateTime _rowStamp = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
   private const string TABLE = "wh_per_dapper_contains_null";
   private const string NOTE_INDEX = "idx_dapper_contains_null_note";
   private const string STATUS_INDEX = "idx_dapper_contains_null_status";
@@ -137,8 +140,8 @@ public class DapperCollectiveContainsNullTests : PostgresTestBase {
           Data = document,
           Metadata = new PerspectiveMetadata(),
           Scope = new PerspectiveScope(),
-          CreatedAt = DateTime.UtcNow,
-          UpdatedAt = DateTime.UtcNow,
+          CreatedAt = _rowStamp,
+          UpdatedAt = _rowStamp,
           Version = 1,
         };
         if (matches(row)) {

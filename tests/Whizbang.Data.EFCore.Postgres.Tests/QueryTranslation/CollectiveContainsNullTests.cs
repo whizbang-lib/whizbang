@@ -38,6 +38,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 [Category("Integration")]
 [Category("Shard5")]
 public class CollectiveContainsNullTests {
+  // A fixed stamp: these tests compare which rows a filter selects, never when a row was written.
+  private static readonly DateTime _rowStamp = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
   private const string TABLE = "wh_per_contains_null";
   private const string NOTE_INDEX = "idx_contains_null_note";
   private const string STATUS_INDEX = "idx_contains_null_status";
@@ -145,8 +148,8 @@ public class CollectiveContainsNullTests {
           Data = document,
           Metadata = new PerspectiveMetadata(),
           Scope = new PerspectiveScope(),
-          CreatedAt = DateTime.UtcNow,
-          UpdatedAt = DateTime.UtcNow,
+          CreatedAt = _rowStamp,
+          UpdatedAt = _rowStamp,
           Version = 1,
         };
         if (matches(row)) {
