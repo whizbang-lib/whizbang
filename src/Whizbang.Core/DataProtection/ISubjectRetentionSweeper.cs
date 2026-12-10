@@ -14,7 +14,7 @@ namespace Whizbang.Core.DataProtection;
 /// <remarks>
 /// <para>
 /// A dry run changes nothing, takes no lock, and reports exactly the keys the sweep then erases. One instance of the
-/// service sweeps at a time, under <see cref="SubjectRetentionSweepLock"/>: a sweep that finds another running does
+/// service sweeps at a time, under a named session lock (<c>whizbang.subject-retention-sweep</c>): a sweep that finds another running does
 /// nothing and says so.
 /// </para>
 /// <para>
@@ -64,7 +64,7 @@ public sealed record SubjectRetentionPolicyResult(
 /// </summary>
 /// <docs>fundamentals/security/subject-data-protection#retention</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectRetentionSweeperTests.cs</tests>
-public sealed class SubjectRetentionSweepLock : ISessionLock {
+internal abstract class SubjectRetentionSweepLock : ISessionLock {
   /// <summary>The one key the sweep holds.</summary>
   public const string KEY = "sweep";
 

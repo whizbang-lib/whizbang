@@ -14,6 +14,7 @@ using TUnit.Core;
 using Whizbang.Core;
 using Whizbang.Core.Attributes;
 using Whizbang.Core.DataProtection;
+using Whizbang.Core.Routing;
 using Whizbang.Core.Security;
 using Whizbang.Core.Startup;
 using Whizbang.Core.Temporal;
@@ -44,20 +45,33 @@ namespace Whizbang.Data.Postgres.DataProtection.Integration.Tests;
 [Category("Integration")]
 [Category("Postgres")]
 public class HostedScheduledErasureTests {
+  private const string SHARED_TOPIC = "inbox";
+
   /// <summary>The scheduler's clock: thirty days after it is still long before the database's now.</summary>
   private static readonly DateTimeOffset _serviceNow = new(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
   [Test]
   [Timeout(300_000)]
-  public async Task TheHostsScheduleWorker_FiresTheOccurrence_ThePipelineDeliversIt_AndTheSubjectIsErasedAsync(CancellationToken cancellationToken) {
-    await SharedPostgresContainer.InitializeAsync();
-    var service = await PerTestDatabaseFactory.CreateAsync("hosted");
-    var keys = await PerTestDatabaseFactory.CreateAsync("hostedkeys");
+  public async Task TheHostsScheduleWorker_FiresTheOccurrence_ThePipelineDeliversIt_AndTheSubjectIsErasedAsync(CancellationToken testToken) {
+    // A hang detector for the whole test, inside its timeout: every step waits on its own signal, and nothing passes or
+    // fails on elapsed time unless the test hangs, when this names the step and what the database holds.
+    using var hang = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+    hang.CancelAfter(TimeSpan.FromSeconds(200)); // review-checks:allow: a hang detector only; see the comment above
+    var cancellationToken = hang.Token;
+    var step = new Step { Name = "creating the databases" };
+    await SharedPostgresContainer.InitializeAsync(cancellationToken);
+    var service = await PerTestDatabaseFactory.CreateAsync("hosted", cancellationToken: cancellationToken);
+    var keys = await PerTestDatabaseFactory.CreateAsync("hostedkeys", cancellationToken: cancellationToken);
     var erased = new ErasureSignal();
+    var log = new WarningLog();
+    IStartupStageReporter? stages = null;
     try {
-      using var host = _buildHost(service.ConnectionString, keys.ConnectionString, erased);
+      step.Name = "starting the host";
+      using var host = _buildHost(service.ConnectionString, keys.ConnectionString, erased, log);
+      stages = host.Services.GetService<IStartupStageReporter>();
       await host.StartAsync(cancellationToken);
       await host.Services.GetRequiredService<IStartupReadySignal>().WaitForReadyAsync(cancellationToken);
+      step.Name = "creating the subject's keys";
       var subject = (Guid)TrackedGuid.New();
       SubjectKeyRef personal = new(subject, DataClass.PersonalData);
       SubjectKeyRef financial = new(subject, DataClass.Financial);
@@ -69,8 +83,10 @@ public class HostedScheduledErasureTests {
       host.Services.GetHostedWorkers().OfType<OutboxDrainWorker>().Single().OnOutboxMessagePublished +=
         message => published.Writer.TryWrite(message.MessageId);
 
+      step.Name = "scheduling the erasure";
       var pending = await host.Services.GetRequiredService<ISubjectErasureScheduler>()
         .ScheduleSubjectClassAsync(subject, DataClass.PersonalData, _serviceNow.AddDays(30), (Guid)TrackedGuid.New(), cancellationToken);
+      step.Name = "waiting for the hosted pipeline to erase, or to publish the occurrence without erasing";
       var occurrencePublishedFirst = false;
       while (!erased.Task.IsCompleted && !occurrencePublishedFirst) {
         var next = published.Reader.ReadAsync(cancellationToken).AsTask();
@@ -80,6 +96,7 @@ public class HostedScheduledErasureTests {
         }
       }
 
+      step.Name = "checking what was erased";
       await Assert.That(occurrencePublishedFirst).IsFalse()
         .Because("the hosted pipeline hands the fired occurrence to the built-in receptor before it reports the outbox row published");
       var selector = await erased.Task;
@@ -101,10 +118,33 @@ public class HostedScheduledErasureTests {
       }
 
       await host.StopAsync(cancellationToken);
+    } catch (OperationCanceledException) when (hang.IsCancellationRequested && !testToken.IsCancellationRequested) {
+      var stage = stages?.Current is { } current ? $"{current.Stage}: {current.Message}" : "none";
+      throw new TimeoutException(
+        $"The test hung while {step.Name}. Startup stage: {stage}. {await _describeAsync(service.ConnectionString)}. "
+        + $"Logged: {string.Join(" | ", log.Entries.Take(12))}");
     } finally {
       NpgsqlConnection.ClearAllPools();
-      await PerTestDatabaseFactory.DropAsync(service.Name);
-      await PerTestDatabaseFactory.DropAsync(keys.Name);
+      await PerTestDatabaseFactory.DropAsync(service.Name, cancellationToken: CancellationToken.None);
+      await PerTestDatabaseFactory.DropAsync(keys.Name, cancellationToken: CancellationToken.None);
+    }
+  }
+
+  // What the service database holds of the schedule, its runs and its outbox rows, for a hang's report.
+  private static async Task<string> _describeAsync(string connectionString) {
+    try {
+      await using var connection = new NpgsqlConnection(connectionString);
+      await connection.OpenAsync(CancellationToken.None);
+      await using var command = new NpgsqlCommand("""
+        SELECT 'schedules: ' || coalesce((SELECT string_agg(status::text || '@' || next_fire_at::text, ', ') FROM wh_schedules), 'none')
+          || '; runs: ' || (SELECT count(*) FROM wh_schedule_runs)
+          || '; outbox: ' || coalesce((SELECT string_agg(split_part(message_type, ',', 1) || ' dest=' || coalesce(destination, 'null') || ' status=' || status::text
+               || ' attempts=' || attempts::text || ' leased=' || (instance_id IS NOT NULL)::text || ' due=' || coalesce(scheduled_for::text, 'now'), ' | ') FROM wh_outbox), 'none')
+          || '; instances: ' || (SELECT count(*) FROM wh_service_instances)
+        """, connection);
+      return (string)(await command.ExecuteScalarAsync(CancellationToken.None))!;
+    } catch (NpgsqlException ex) {
+      return $"The database could not be read: {ex.Message}";
     }
   }
 
@@ -118,13 +158,21 @@ public class HostedScheduledErasureTests {
     return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
   }
 
-  private static IHost _buildHost(string serviceConnection, string keyConnection, ErasureSignal erased) {
+  private static IHost _buildHost(string serviceConnection, string keyConnection, ErasureSignal erased, WarningLog log) {
     // Production, as a deployed service runs, whatever DOTNET_ENVIRONMENT the machine running the test has.
     var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { EnvironmentName = Environments.Production });
     builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:db"] = serviceConnection });
     builder.Logging.ClearProviders();
+    builder.Logging.AddProvider(log);
     builder.Services.Configure<SchemaInitializationOptions>(o => o.NonBlockingSchemaInit = false);
-    builder.Services.AddSingleton<ITransport>(new InProcessTransport());
+    // The composition of a host whose outbox provably drains onto a wire (MessageParseCountFlowTests): one shared topic
+    // in and out over the in-memory wire, whose boundary is real JSON bytes, and a transport consumer.
+    builder.Services.AddSingleton<ITransport>(new Whizbang.Testing.MultiService.InMemoryWireTransport(
+      Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions()));
+    // The publish strategy over the transport, as each transport package registers it: without one the outbox drain
+    // is disabled, and a service always has one.
+    builder.Services.AddSingleton<IMessagePublishStrategy>(sp => new TransportPublishStrategy(
+      sp.GetRequiredService<ITransport>(), new DefaultTransportReadinessCheck(), sp.GetRequiredService<ILoggerFactory>()));
     // The scheduler on the test's clock (see the class remarks), and the service's eraser reporting each erasure it
     // makes. Both are registered first, so the turnkey registrations below keep them.
     var serviceClock = new ErasureClock(_serviceNow);
@@ -133,7 +181,13 @@ public class HostedScheduledErasureTests {
     builder.Services.AddSingleton<ISubjectEraser>(sp => new SignalingEraser(new SubjectEraser(
       sp.GetRequiredService<ISubjectKeyStore>(), sp.GetService<ISubjectStreamLocator>(), sp.GetService<Whizbang.Core.Signals.ISignalBus>(),
       sp.GetRequiredService<SubjectDataProtectionMetrics>()), erased));
-    _ = builder.Services.AddWhizbang().WithEFCore<ProtectedDrainDbContext>().WithDriver.Postgres;
+    _ = builder.Services.AddWhizbang()
+      .WithRouting(static r => {
+        r.Inbox.UseSharedTopic(SHARED_TOPIC);
+        r.Outbox.UseSharedTopic(SHARED_TOPIC);
+      })
+      .WithEFCore<ProtectedDrainDbContext>().WithDriver.Postgres
+      .AddTransportConsumer();
     builder.Services.AddWhizbangSubjectKeyDatabase(options => {
       options.ConnectionString = keyConnection;
       options.KeyEncryptionKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
@@ -141,6 +195,35 @@ public class HostedScheduledErasureTests {
     // The occurrence carries no caller: allowed, as a test host with no authentication allows it.
     builder.Services.Replace(ServiceDescriptor.Singleton(new MessageSecurityOptions { AllowAnonymous = true }));
     return builder.Build();
+  }
+
+  /// <summary>Keeps the warnings and errors the host logs, for a hang's report.</summary>
+  private sealed class WarningLog : ILoggerProvider {
+    public System.Collections.Concurrent.ConcurrentQueue<string> Entries { get; } = new();
+
+    public ILogger CreateLogger(string categoryName) => new Logger(categoryName, Entries);
+
+    public void Dispose() {
+      // Nothing to release.
+    }
+
+    private sealed class Logger(string category, System.Collections.Concurrent.ConcurrentQueue<string> entries) : ILogger {
+      public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+      public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
+
+      public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+        if (IsEnabled(logLevel)) {
+          var text = $"{category.Split('.')[^1]}: {formatter(state, exception)} {exception?.Message}";
+          entries.Enqueue(text.Length > 300 ? text[..300] : text);
+        }
+      }
+    }
+  }
+
+  /// <summary>What the test is doing, for a hang's report.</summary>
+  private sealed class Step {
+    public required string Name { get; set; }
   }
 
   /// <summary>Completes with the selector of the first erasure the service makes.</summary>

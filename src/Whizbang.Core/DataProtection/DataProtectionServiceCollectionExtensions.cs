@@ -179,6 +179,8 @@ public static class DataProtectionServiceCollectionExtensions {
 /// keys from this instance's cache at once. Other instances drop them when their idle expiry passes.
 /// </summary>
 internal sealed class LocallyRevokingSubjectKeyStore(ISubjectKeyStore inner, ISubjectKeyCache cache) : ISubjectKeyStore {
+  public bool SupportsCreatedBefore => inner.SupportsCreatedBefore;
+
   public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetOrCreateManyAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) =>
     inner.GetOrCreateManyAsync(refs, cancellationToken);
 
@@ -186,10 +188,19 @@ internal sealed class LocallyRevokingSubjectKeyStore(ISubjectKeyStore inner, ISu
     inner.GetManyAsync(refs, cancellationToken);
 
   public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetManyAsync(SubjectKeySelector selector, CancellationToken cancellationToken = default) =>
-    inner.GetManyAsync(selector, cancellationToken);
+    inner.GetManyAsync(_honored(selector), cancellationToken);
 
   public ValueTask<IReadOnlyList<SubjectKeyRef>> DescribeAsync(SubjectKeySelector selector, CancellationToken cancellationToken = default) =>
-    inner.DescribeAsync(selector, cancellationToken);
+    inner.DescribeAsync(_honored(selector), cancellationToken);
+
+  // #3009: an age bound the provider does not apply is refused here, before the provider is asked, so it is never
+  // dropped: a dropped bound would match every key of the class and purpose, whatever its age.
+  private SubjectKeySelector _honored(SubjectKeySelector selector) {
+    ArgumentNullException.ThrowIfNull(selector);
+    return selector.CreatedBefore is null || inner.SupportsCreatedBefore
+      ? selector
+      : throw new NotSupportedException(SubjectKeyStoreAgeBound.Refusal(inner));
+  }
 
   public ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) =>
     inner.GetErasureSequenceAsync(cancellationToken);
@@ -202,10 +213,21 @@ internal sealed class LocallyRevokingSubjectKeyStore(ISubjectKeyStore inner, ISu
     inner.GetOrCreateIndexKeysAsync(slices, cancellationToken);
 
   public async ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyManyAsync(SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default) {
-    var removed = await inner.DestroyManyAsync(selector, dryRun, cancellationToken).ConfigureAwait(false);
+    var removed = await inner.DestroyManyAsync(_honored(selector), dryRun, cancellationToken).ConfigureAwait(false);
     if (!dryRun) {
       cache.Revoke(removed);
     }
     return removed;
   }
+}
+
+/// <summary>What is said when a key store provider cannot apply a selector's age bound (#3009).</summary>
+internal static class SubjectKeyStoreAgeBound {
+  /// <summary>The refusal naming <paramref name="provider"/>.</summary>
+  /// <param name="provider">The provider.</param>
+  /// <returns>The message.</returns>
+  internal static string Refusal(ISubjectKeyStore provider) =>
+    $"{TypeNameFormatter.DisplayName(provider.GetType())} does not apply a key selector's age bound (CreatedBefore), which a "
+    + "retention sweep selects by. Nothing was read or erased: dropping the bound would match every key of the class and "
+    + "purpose, whatever its age. Use a key store that supports it (ISubjectKeyStore.SupportsCreatedBefore).";
 }

@@ -75,6 +75,7 @@ public class SubjectKeyStoreAgeBoundTests {
 
     await Assert.That(store.SupportsCreatedBefore).IsTrue();
     await Assert.That(provider.Described.Single().CreatedBefore).IsEqualTo(DateTimeOffset.MaxValue);
+    await Assert.That(async () => await store.DescribeAsync(null!)).Throws<ArgumentNullException>();
   }
 
   /// <summary>A provider written before the age bound existed: it answers every selector by its axes alone.</summary>

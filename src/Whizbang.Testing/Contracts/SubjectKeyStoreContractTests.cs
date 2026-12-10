@@ -35,6 +35,12 @@ public abstract class SubjectKeyStoreContractTests {
   /// <summary>The time on the clock the store dates keys on.</summary>
   protected abstract DateTimeOffset Now { get; }
 
+  // Whether the keys are exactly the expected ones, in any order (no structural comparison: this assembly is AOT-checked).
+  private static bool _same(IEnumerable<SubjectKeyRef> actual, params SubjectKeyRef[] expected) {
+    List<SubjectKeyRef> found = [.. actual];
+    return found.Count == expected.Length && new HashSet<SubjectKeyRef>(found).SetEquals(expected);
+  }
+
   /// <summary>
   /// An older and a newer key of one class and purpose: a provider that supports the bound selects only the older one in
   /// every selector operation and records the bound and the origin in its feed; one that does not is refused each of
@@ -63,7 +69,7 @@ public abstract class SubjectKeyStoreContractTests {
       await Assert.That(async () => await store.GetManyAsync(aged)).Throws<NotSupportedException>();
       await Assert.That(async () => await store.DestroyManyAsync(aged, dryRun: true)).Throws<NotSupportedException>();
       await Assert.That(async () => await store.DestroyManyAsync(aged)).Throws<NotSupportedException>();
-      await Assert.That(await store.DescribeAsync(everything)).IsEquivalentTo([older, newer])
+      await Assert.That(_same(await store.DescribeAsync(everything), older, newer)).IsTrue()
         .Because("a bound the provider cannot apply erases nothing");
       return;
     }
@@ -75,12 +81,12 @@ public abstract class SubjectKeyStoreContractTests {
     var removed = await store.DestroyManyAsync(aged);
     var entry = (await store.ReadErasuresAsync(0, 10)).Single();
 
-    await Assert.That(described).IsEquivalentTo([older]);
-    await Assert.That(fetched.Keys).IsEquivalentTo([older]);
-    await Assert.That(preview).IsEquivalentTo([older]);
-    await Assert.That(heldAfterPreview).IsEquivalentTo([older, newer]);
-    await Assert.That(removed).IsEquivalentTo([older]);
-    await Assert.That(await store.DescribeAsync(everything)).IsEquivalentTo([newer])
+    await Assert.That(_same(described, older)).IsTrue();
+    await Assert.That(_same(fetched.Keys, older)).IsTrue();
+    await Assert.That(_same(preview, older)).IsTrue();
+    await Assert.That(_same(heldAfterPreview, older, newer)).IsTrue();
+    await Assert.That(_same(removed, older)).IsTrue();
+    await Assert.That(_same(await store.DescribeAsync(everything), newer)).IsTrue()
       .Because("a key created at the bound or after it is younger, and stays");
     await Assert.That(entry.Selector.CreatedBefore).IsEqualTo(bound);
     await Assert.That(entry.Selector.Origin).IsEqualTo(SubjectErasureOrigin.Retention);

@@ -57,6 +57,11 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     _dataSource = NpgsqlDataSource.Create(options.ConnectionString.Reveal());
   }
 
+  /// <inheritdoc />
+  /// <remarks>Applied in SQL against <c>wh_subjects.created_at</c>, which the store dates on its own clock.</remarks>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/PostgresSubjectKeyStoreErasureFeedTests.cs</tests>
+  public bool SupportsCreatedBefore => true;
+
   /// <summary>The schema <c>wh_subjects</c> lives in.</summary>
   public string Schema { get; }
 

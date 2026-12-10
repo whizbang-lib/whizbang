@@ -259,10 +259,10 @@ public class PostgresSubjectKeyStoreErasureFeedTests {
 [Category("Integration")]
 [Category("Postgres")]
 [InheritsTests]
-public sealed class PostgresSubjectKeyStoreContractTests : Whizbang.Testing.Contracts.SubjectKeyStoreContractTests {
+public sealed class PostgresSubjectKeyStoreContractTests : Whizbang.Testing.Contracts.SubjectKeyStoreContractTests, IAsyncDisposable {
   private readonly Microsoft.Extensions.Time.Testing.FakeTimeProvider _clock = new(new DateTimeOffset(2026, 12, 9, 9, 30, 0, TimeSpan.Zero));
   private string? _keyDatabaseName;
-  private PostgresSubjectKeyStore? _store;
+  private PostgresSubjectKeyStore? _created;
 
   protected override DateTimeOffset Now => _clock.GetUtcNow();
 
@@ -270,12 +270,13 @@ public sealed class PostgresSubjectKeyStoreContractTests : Whizbang.Testing.Cont
     await SharedPostgresContainer.InitializeAsync();
     var database = await PerTestDatabaseFactory.CreateAsync("keycontract");
     _keyDatabaseName = database.Name;
-    _store = new PostgresSubjectKeyStore(new SubjectKeyDatabaseOptions {
+    var store = new PostgresSubjectKeyStore(new SubjectKeyDatabaseOptions {
       ConnectionString = database.ConnectionString,
       KeyEncryptionKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
     }, _clock);
-    await _store.EnsureSchemaAsync();
-    return _store;
+    _created = store;
+    await store.EnsureSchemaAsync();
+    return store;
   }
 
   protected override Task AdvanceAsync(TimeSpan by) {
@@ -283,10 +284,10 @@ public sealed class PostgresSubjectKeyStoreContractTests : Whizbang.Testing.Cont
     return Task.CompletedTask;
   }
 
-  [After(Test)]
-  public async Task DropKeyDatabaseAsync() {
-    if (_store is not null) {
-      await _store.DisposeAsync();
+  /// <summary>Closes the store and drops its key database.</summary>
+  public async ValueTask DisposeAsync() {
+    if (_created is not null) {
+      await _created.DisposeAsync();
     }
     if (_keyDatabaseName is not null) {
       NpgsqlConnection.ClearAllPools();

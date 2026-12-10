@@ -144,4 +144,17 @@ public interface ISubjectKeyStore {
   ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyAllAsync(
     Guid subject, bool dryRun = false, CancellationToken cancellationToken = default) =>
     DestroyManyAsync(SubjectKeySelector.ForSubject(subject), dryRun, cancellationToken);
+
+  /// <summary>
+  /// Whether this provider applies <see cref="SubjectKeySelector.CreatedBefore"/> in every selector operation
+  /// (<see cref="GetManyAsync(SubjectKeySelector, CancellationToken)"/>, <see cref="DescribeAsync"/> and
+  /// <see cref="DestroyManyAsync"/>, dry run included) (#3009). <see langword="false"/> unless the provider says
+  /// otherwise, so a provider written before the bound existed, or one that forgets it, is never handed an age-bound
+  /// selector: the store a service resolves refuses it with <see cref="NotSupportedException"/> and a retention sweep
+  /// does not run, rather than the bound being dropped and every key of the class and purpose erased. A provider that
+  /// returns <see langword="true"/> runs <c>SubjectKeyStoreContractTests</c> to prove it.
+  /// </summary>
+  /// <docs>fundamentals/security/subject-data-protection#an-age-bound-is-honored-or-refused</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyStoreAgeBoundTests.cs</tests>
+  bool SupportsCreatedBefore => false;
 }

@@ -32,6 +32,10 @@ public sealed partial class SubjectRetentionSweeper(
     if (_options.Policies.Count == 0) {
       return new SubjectRetentionSweepResult(dryRun, []);
     }
+    if (!_store.SupportsCreatedBefore) {
+      // Asked before anything is read or locked: a store that would drop the age bound must never be swept.
+      throw new NotSupportedException(SubjectKeyStoreAgeBound.Refusal(_store));
+    }
     if (dryRun) {
       // Read-only, so it takes no lock: it answers while another instance sweeps.
       return await _sweepAsync(null, cancellationToken).ConfigureAwait(false);
