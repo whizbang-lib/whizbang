@@ -33,18 +33,16 @@ internal static class ConvergenceScenarios {
   /// <summary>Every scenario, by name.</summary>
   public static IReadOnlyList<ConvergenceScenario> All { get; } = [
     new("purged-before-positions-kept", "#2967, #2979, #3014, #3015, #3016",
-      "the seal passes an event nobody can position (#3014); that event is asked of the origin every day (#3015), "
-      + "and the same position ask goes out several times a cycle (#3016)",
+      "the seal passes an event nobody can position (#3014), and the position walk re-reads the placed event every lap",
       PurgedBeforePositionsKeptAsync),
     new("legacy-children-beside-an-excluded-duplicate", "#2962, #2991, #3015, #3016",
-      "the held set names the excluded duplicate, so the composite's children stay unplaced (#2991 a) and are re-asked daily",
+      "the held set names the excluded duplicate, so the composite's children stay unplaced (#2991 a)",
       (cs, o) => LegacyChildrenAsync(cs, o, withExcludedDuplicate: true)),
     new("legacy-children-placed-under-their-legacy-ids", "#2962, #2991, #3015, #3016",
       "the children are placed at the origin's positions but fold under their legacy ids (#2991 b)",
       (cs, o) => LegacyChildrenAsync(cs, o, withExcludedDuplicate: false)),
     new("stream-archived-before-its-history-arrived", "#2993, #3016",
-      "the repair is refused by the archived stream, given up, re-armed and given up again (#2993); the same redelivery "
-      + "goes out several times a cycle (#3016)",
+      "the repair is refused by the archived stream, given up, re-armed and given up again (#2993)",
       StreamArchivedBeforeItsHistoryArrivedAsync),
     new("seal-re-answer-older-than-the-deduplication-window", "#3007",
       "thousands of redelivered events the consumer already stored become dispatchable inbox work (#3007 a)",
