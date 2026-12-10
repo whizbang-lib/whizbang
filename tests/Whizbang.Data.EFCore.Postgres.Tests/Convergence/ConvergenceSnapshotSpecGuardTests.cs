@@ -68,11 +68,8 @@ public class ConvergenceSnapshotSpecGuardTests : EFCoreTestBase {
           problems.Add($"{table.Name}.{column} names an unknown scrub kind '{kind}'");
         }
       }
-      foreach (var column in table.Churn.Concat(table.Heartbeat)) {
-        if (!mine.ContainsKey(column)) {
-          problems.Add($"{table.Name}.{column} is churn or heartbeat but does not exist");
-        }
-      }
+      problems.AddRange(table.Churn.Concat(table.Heartbeat).Where(column => !mine.ContainsKey(column))
+        .Select(column => $"{table.Name}.{column} is churn or heartbeat but does not exist"));
     }
 
     await Assert.That(problems.Count).IsEqualTo(0)

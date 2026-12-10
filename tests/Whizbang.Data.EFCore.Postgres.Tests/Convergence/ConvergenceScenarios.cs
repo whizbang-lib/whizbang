@@ -128,7 +128,7 @@ internal static class ConvergenceScenarios {
 
     _ = await h.DeliverAsync(delivered, withStreamVersion: true);
     var held = await EraFixtures.HoldChildrenUnderLegacyIdsAsync(h, command, composite, copies,
-      ConvergenceEmit.OlderBuildOf<StepRecorded>("1.65.0.0"));
+      ConvergenceEmit.OlderBuildOf<StepRecorded>(1, 65));
     if (withExcludedDuplicate) {
       _ = await h.DeliverAsync([copies[1]], withStreamVersion: true);
       await EraFixtures.ExcludeAsDuplicateByRuleAsync(h, [held[1]]);

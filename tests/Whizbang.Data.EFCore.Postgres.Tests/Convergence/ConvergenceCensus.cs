@@ -265,7 +265,9 @@ internal static class ConvergenceCensus {
       """;
     var rows = new List<OriginEvent>();
     await using var cmd = conn.CreateCommand();
+#pragma warning disable S2077 // the statement joins constant fragments only; nothing in it comes from input
     cmd.CommandText = sql;
+#pragma warning restore S2077
     await using var reader = await cmd.ExecuteReaderAsync();
     while (await reader.ReadAsync()) {
       rows.Add(new OriginEvent(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetInt64(3), reader.GetString(4)));
@@ -311,7 +313,9 @@ internal static class ConvergenceCensus {
   private static async Task<HashSet<Guid>> _guidsAsync(NpgsqlConnection conn, string sql) {
     var set = new HashSet<Guid>();
     await using var cmd = conn.CreateCommand();
+#pragma warning disable S2077 // the statement joins constant fragments only; nothing in it comes from input
     cmd.CommandText = sql;
+#pragma warning restore S2077
     await using var reader = await cmd.ExecuteReaderAsync();
     while (await reader.ReadAsync()) {
       set.Add(reader.GetGuid(0));

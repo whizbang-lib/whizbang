@@ -33,7 +33,8 @@ internal static class ConvergenceEmit {
   /// The assembly-qualified rendering an older build of the contracts wrote (a composite child id derived before #2266
   /// hashed it): the wire form with the build's version decoration.
   /// </summary>
-  public static string OlderBuildOf<T>(string version) => TypeOf<T>() + $", Version={version}, Culture=neutral, PublicKeyToken=null";
+  public static string OlderBuildOf<T>(int major, int minor) =>
+    TypeOf<T>() + $", Version={major}.{minor}.0.0, Culture=neutral, PublicKeyToken=null";
 
   /// <summary>An emit of <paramref name="payload"/> on <paramref name="stream"/>, optionally under a given id.</summary>
   public static TwoServiceEmit Of<T>(Guid stream, T payload, Guid? id = null) =>

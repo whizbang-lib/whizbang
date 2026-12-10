@@ -43,7 +43,7 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
       var copies = await b.H.EmitAsync([.. Enumerable.Range(0, 2).Select(k =>
         ConvergenceEmit.Of(stream, new StepRecorded(stream, k), Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, k, step)))]);
       _ = await EraFixtures.HoldChildrenUnderLegacyIdsAsync(b.H, TrackedGuid.New().Value, composite, copies,
-        ConvergenceEmit.OlderBuildOf<StepRecorded>("1.66.0.0"));
+        ConvergenceEmit.OlderBuildOf<StepRecorded>(1, 66));
     },
     [IntegrityEra.PurgedBeforePositionsKept] = b => EraFixtures.PurgeBeforePositionsWereKeptAsync(b.H, [b.Stream]),
     [IntegrityEra.StreamsArchivedBeforeHistoryArrived] = b => EraFixtures.ArchiveOnConsumerAsync(b.H, b.Stream),

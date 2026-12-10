@@ -126,7 +126,6 @@ internal static class IntegrityEntryPoints {
     ["CoalesceShipWorker"] = EntryPointClass.NotIntegrity(WORK),
     ["DutyHolderWorker"] = EntryPointClass.NotIntegrity(FLEET),
     ["FailureFlushWorker"] = EntryPointClass.NotIntegrity(WORK),
-    ["GatedHostedService"] = EntryPointClass.NotIntegrity("the host's wrapper that starts a worker at its stage"),
     ["HeartbeatWorker"] = EntryPointClass.NotIntegrity(FLEET),
     ["InboxDispatchWorker"] = EntryPointClass.NotIntegrity(WORK),
     ["InboxDrainWorker"] = EntryPointClass.NotIntegrity(WORK),
