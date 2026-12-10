@@ -24,6 +24,28 @@ public class EventFlagsDeriverTests {
   [Whizbang.Core.Attributes.Superseding]
   public sealed record Replaced([property: StreamId] Guid StreamId = default) : IEvent;
 
+  // Superseding and ephemeral, and routed stream-wide by a keyed perspective (#3013): kept whole.
+  [Whizbang.Core.Attributes.Superseding]
+  public sealed record RoutedStreamWide([property: StreamId] Guid StreamId = default) : IEvent;
+
+  private sealed record EphemeralRoutedStreamWide : IEphemeralEvent;
+
+  [Test]
+  public async Task FromPayload_ATypeAKeyedPerspectiveRoutesStreamWide_IsKeptWholeAsync() {
+    Whizbang.Core.Perspectives.KeyedReachCatalog.Register(
+      "Tests.KeptWhole", typeof(RoutedStreamWide), Whizbang.Core.Perspectives.KeyedReach.StreamWide);
+    Whizbang.Core.Perspectives.KeyedReachCatalog.Register(
+      "Tests.KeptWhole", typeof(EphemeralRoutedStreamWide), Whizbang.Core.Perspectives.KeyedReach.StreamWide);
+
+    await Assert.That(Whizbang.Core.Lifecycle.SupersedingEvents.IsSuperseding(typeof(RoutedStreamWide))).IsTrue();
+    await Assert.That(EventFlagsDeriver.FromPayload(new RoutedStreamWide(), null)).IsEqualTo(EventFlags.None)
+      .Because("neither reaper may delete an event a keyed perspective routes stream-wide");
+    await Assert.That(EventFlagsDeriver.FromPayload(new EphemeralRoutedStreamWide(), null)).IsEqualTo(EventFlags.None);
+    await Assert.That(Whizbang.Core.Lifecycle.SupersedingEvents.Types()).DoesNotContain(typeof(RoutedStreamWide))
+      .Because("the superseding history walk leaves a kept type alone");
+    await Assert.That(Whizbang.Core.Lifecycle.SupersedingEvents.Types()).Contains(typeof(Replaced));
+  }
+
   [Test]
   public async Task FromPayload_Plain_NoneAsync() =>
     await Assert.That(EventFlagsDeriver.FromPayload(new Plain(), null)).IsEqualTo(EventFlags.None);
