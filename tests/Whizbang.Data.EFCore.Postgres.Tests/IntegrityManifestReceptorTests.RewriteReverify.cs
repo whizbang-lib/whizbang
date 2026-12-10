@@ -117,4 +117,17 @@ public partial class IntegrityManifestReceptorTests {
     await Assert.That(_requests(transport).Single().AuditPositionsWalked).IsEqualTo(0L)
       .Because("a window whose start is not named has no width to charge");
   }
+
+  [Test]
+  public async Task AnAuditWindowTheGuardSkips_OnAServiceThatConsumesNothing_IsNotAskedAgainAsync() {
+    var (coordinator, transport, receptor) = _consumer(seal: 300, local: [_typeDigest("Contracts.TypeX", 41, 42, 5)],
+      options: _walkOptions, consumers: new ConsumesOnly());
+    coordinator.SealGenerationCoherent = false;
+
+    await receptor.HandleAsync(_skippedWindow(coordinator, since: 4_000, through: 4_250, walked: 0));
+
+    await Assert.That(_requests(transport)).IsEmpty()
+      .Because("an ask for no type is answered quiet and would seal what it never compared; the audit asks nothing then "
+        + "either, so there is no walk to go on with");
+  }
 }
