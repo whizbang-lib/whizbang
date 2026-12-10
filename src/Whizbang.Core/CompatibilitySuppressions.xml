@@ -633,6 +633,13 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Workers.InboxDispatchWorker.#ctor(Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Whizbang.Core.Observability.IServiceInstanceProvider,Whizbang.Core.Messaging.IInboxChannelWriter,Whizbang.Core.Workers.IInboxHandlerCommitChannel,Whizbang.Core.Workers.IFailureChannel,Microsoft.Extensions.Options.IOptions{Whizbang.Core.Workers.InboxDispatchWorkerOptions},Microsoft.Extensions.Options.IOptions{Whizbang.Core.Messaging.WorkCoordinatorOptions},Microsoft.Extensions.Logging.ILogger{Whizbang.Core.Workers.InboxDispatchWorker},Microsoft.Extensions.Options.IOptions{Whizbang.Core.Messaging.StreamIntegrityOptions},Whizbang.Core.Messaging.ILifecycleMessageDeserializer,Microsoft.Extensions.Options.IOptions{Whizbang.Core.Workers.LeaseHandleOptions},Microsoft.Extensions.Options.IOptions{Whizbang.Core.Workers.LeaseRenewalWorkerOptions},Whizbang.Core.Messaging.IReceptorRegistryQuery,Whizbang.Core.Routing.IMessageDiscardPolicy,Whizbang.Core.Messaging.IReceptorRegistry,Whizbang.Core.Messaging.IDeadLetterStore,Whizbang.Core.Messaging.IGenerationProvider,Whizbang.Core.Workers.LeaseRegistry,System.TimeProvider,Whizbang.Core.Workers.InboxDeserializeCache,Whizbang.Core.Observability.DeadLetterMetrics,Whizbang.Core.Observability.InboxMetrics,Whizbang.Core.Messaging.WorkCoordinatorGate,Whizbang.Core.Workers.WorkCompletionMeter,Whizbang.Core.Observability.CompositeMetrics,Whizbang.Core.Workers.DeadLetterLoggingOptions)</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Workers.IPartitionAssignmentStore.PublishAsync(System.String,System.Guid,System.Int64,System.Collections.Generic.IReadOnlyList{System.Guid},System.TimeSpan,System.Threading.CancellationToken)</Target>
     <Left>lib/net10.0/Whizbang.Core.dll</Left>
     <Right>lib/net10.0/Whizbang.Core.dll</Right>
@@ -1250,6 +1257,13 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Workers.IMaintenanceStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Workers.InboxDispatchWorker.#ctor(Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Whizbang.Core.Observability.IServiceInstanceProvider,Whizbang.Core.Messaging.IInboxChannelWriter,Whizbang.Core.Workers.IInboxHandlerCommitChannel,Whizbang.Core.Workers.IFailureChannel,Microsoft.Extensions.Options.IOptions{Whizbang.Core.Workers.InboxDispatchWorkerOptions},Microsoft.Extensions.Options.IOptions{Whizbang.Core.Messaging.WorkCoordinatorOptions},Microsoft.Extensions.Logging.ILogger{Whizbang.Core.Workers.InboxDispatchWorker},Microsoft.Extensions.Options.IOptions{Whizbang.Core.Messaging.StreamIntegrityOptions},Whizbang.Core.Messaging.ILifecycleMessageDeserializer,Microsoft.Extensions.Options.IOptions{Whizbang.Core.Workers.LeaseHandleOptions},Microsoft.Extensions.Options.IOptions{Whizbang.Core.Workers.LeaseRenewalWorkerOptions},Whizbang.Core.Messaging.IReceptorRegistryQuery,Whizbang.Core.Routing.IMessageDiscardPolicy,Whizbang.Core.Messaging.IReceptorRegistry,Whizbang.Core.Messaging.IDeadLetterStore,Whizbang.Core.Messaging.IGenerationProvider,Whizbang.Core.Workers.LeaseRegistry,System.TimeProvider,Whizbang.Core.Workers.InboxDeserializeCache,Whizbang.Core.Observability.DeadLetterMetrics,Whizbang.Core.Observability.InboxMetrics,Whizbang.Core.Messaging.WorkCoordinatorGate,Whizbang.Core.Workers.WorkCompletionMeter,Whizbang.Core.Observability.CompositeMetrics,Whizbang.Core.Workers.DeadLetterLoggingOptions)</Target>
     <Left>lib/net11.0/Whizbang.Core.dll</Left>
     <Right>lib/net11.0/Whizbang.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
