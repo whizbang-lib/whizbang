@@ -4388,6 +4388,37 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken).ConfigureAwait(false);
   }
 
+  /// <inheritdoc />
+  /// <remarks>One call of <c>wh_verified_placement_place_window</c> (migration 1220), which checks the window, the held
+  /// set and the origin's digests in one transaction.</remarks>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Implements IWorkCoordinator.IntegrityPlaceHeldInWindowAsync, whose parameters are the window, the origin's digests, the bound and the settle horizon.")]
+  public Task<int> IntegrityPlaceHeldInWindowAsync(
+      Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
+      int unknownAnswersBeforeResolution, TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(originBuckets);
+    return _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_verified_placement_place_window")}" +
+        "(@p_origin, @p_since, @p_until, @p_tenants, @p_types, @p_lo, @p_hi, @p_counts, @p_bound, @p_settle, NOW())";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenants", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = originBuckets.Select(b => b.TenantScope ?? "").ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = originBuckets.Select(b => b.EventType).ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", originBuckets.Select(b => b.DigestLo).ToArray()));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", originBuckets.Select(b => b.DigestHi).ToArray()));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_counts", originBuckets.Select(b => b.EventCount).ToArray()));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_bound", unknownAnswersBeforeResolution));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, (int)settleWindow.TotalSeconds));
+      return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
+    }, cancellationToken);
+  }
+
   /// <summary>
   /// #2102: the fold of the named streams' events held from the origin without its commit sequence, one row per
   /// (tenant, type, stream). Bounded by the chunk: the named streams' rows, found through the stream index.

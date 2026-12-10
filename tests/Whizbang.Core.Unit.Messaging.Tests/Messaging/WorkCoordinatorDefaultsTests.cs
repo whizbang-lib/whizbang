@@ -1142,6 +1142,17 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task IntegrityPlaceHeldInWindowAsync_WithoutProviderSupport_PlacesNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var placed = await coordinator.IntegrityPlaceHeldInWindowAsync(
+      Guid.Empty, 0, 10, [new StreamDigest { EventType = "Contracts.T", StreamId = Guid.Empty, DigestLo = 1, DigestHi = 2, EventCount = 1 }], 3, TimeSpan.Zero);
+
+    await Assert.That(placed).IsEqualTo(0)
+      .Because("a store that cannot place leaves a window held events complete unsealed: the seal never passes them (#3014)");
+  }
+
+  [Test]
   public async Task IntegrityRecordMissingEventsAsync_WithoutProviderSupport_RecordsNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

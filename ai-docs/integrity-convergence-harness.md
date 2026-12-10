@@ -36,7 +36,10 @@ remaining blocker, so the next layer is found without a deploy.
   clean), and is red until its fixes land (owner's decision on #3010). The harness branch merges with the fixes that turn
   it green; keep it mergeable with the fix branches (plain merges, no rebase). Each scenario names the issues it waits for
   and what the harness reports today.
-- **Sealed over a difference** includes an event the seal passed that nobody positioned, placed or excluded (#3014).
+- **Sealed over a difference** includes an event the seal passed that nobody positioned, placed or excluded (#3014):
+  on a sealed pair, a blocker the census could not position. A blocker positioned at or above the seal was not passed
+  by it (`ConvergenceVerdict.Of`, `ConvergenceVerdictTests`); counting those too read a pair sealed to its sealable head,
+  with an open epoch above it, as sealed over.
   **AskedPastTheBound** and **EscalatedMoreThanOnce** (#3015) and **DuplicateAskWithinACycle** (#3016) are liveness
   failures like the rest.
 - **The cycle is the whole engine**: the workers, every era-settling maintenance step, archive restore and stream

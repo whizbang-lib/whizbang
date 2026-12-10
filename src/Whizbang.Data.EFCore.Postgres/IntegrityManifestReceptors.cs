@@ -1898,6 +1898,8 @@ public sealed partial class IntegrityManifestReceptor(
 
     var mismatched = new List<string>();
     var matched = new List<StreamDigest>();
+    // #3014: the buckets that matched only with the events held without the origin's sequence counted in.
+    var completedByHeld = new List<StreamDigest>();
     var undecided = false;
     var bulkCandidates = new List<(StreamDigest Origin, StreamDigest? Mine, long Deficit)>();
     foreach (var origin in message.Digests) {
@@ -1907,6 +1909,9 @@ public sealed partial class IntegrityManifestReceptor(
       var placement = IntegrityDigestMath.PlaceHeld(origin, placed, sequenceless);
       if (placement.Verdict == HeldWindowVerdict.Matches) {
         matched.Add(origin);
+        if (!ReferenceEquals(placement.Held, placed)) {
+          completedByHeld.Add(origin);
+        }
         continue;
       }
       if (pendingExclusions.Contains(new IntegrityBucket(origin.TenantScope, origin.EventType, origin.StreamId))) {
@@ -1934,6 +1939,13 @@ public sealed partial class IntegrityManifestReceptor(
       // #2723: a re-check of type lanes repair gave up on is a compare over the type's whole history: the heal above is all
       // it does. It never seals, drills down or asks for a repair; the audit and the drain do those.
       return true;
+    }
+    if (mismatched.Count == 0 && !undecided && completedByHeld.Count > 0) {
+      // #3014 (owner's decision 2A): a seal never passes an event nobody positioned, placed or excluded. Held events that
+      // complete the window belong in it; the window seals once they are placed there by verification, which a window of
+      // one epoch proves. Otherwise the window is undecided and narrows toward the epoch they complete.
+      undecided = !await _placeHeldInWindowAsync(coordinator, options, message, completedByHeld, settle, cancellationToken)
+        .ConfigureAwait(false);
     }
     if (mismatched.Count == 0 && undecided) {
       // #2588: nothing to repair, and nothing proven either: the window is not sealed. #2865: the part of it below the
@@ -2300,6 +2312,41 @@ public sealed partial class IntegrityManifestReceptor(
     }
     LogCappedWindowContinued(logger, message.OriginServiceName, next.Since, next.Window);
   }
+
+  /// <summary>
+  /// #3014: places the events held without the origin's sequence that completed <paramref name="buckets"/> of a windowed
+  /// type-level answer in the window's epoch, by verification (<see cref="IWorkCoordinator.IntegrityPlaceHeldInWindowAsync"/>).
+  /// True when they were placed, so the window is proven; false leaves it undecided.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_HeldEventsCompletingTheWindow_ArePlacedInIt_AndTheSealAdvancesAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_HeldEventsCompletingTheWindow_ThatNothingPlaces_LeaveTheWindowUnsealedAsync</tests>
+  private async Task<bool> _placeHeldInWindowAsync(
+      IWorkCoordinator coordinator, StreamIntegrityOptions options, IntegrityManifest message, List<StreamDigest> buckets,
+      TimeSpan settle, CancellationToken cancellationToken) {
+    // Only a windowed answer folds held events in, so the window is always bounded here.
+    var through = message.ComputedThrough.GetValueOrDefault();
+    var since = message.SinceSequence ?? 0;
+    var placed = await coordinator.IntegrityPlaceHeldInWindowAsync(message.OriginServiceId, since, through, buckets,
+      options.OriginPositionFill.UnknownAnswersBeforeResolution, settle, cancellationToken).ConfigureAwait(false);
+    if (placed > 0) {
+      LogHeldPlacedInWindow(logger, message.OriginServiceName, placed, since, through);
+      return true;
+    }
+    LogHeldWindowUndecided(logger, message.OriginServiceName, since, through);
+    return false;
+  }
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Integrity vs origin '{OriginServiceName}': {Placed} event(s) held without the origin's position completed the " +
+              "window [{Since}, {Through}), one epoch, and are placed in it by verification (#3014)")]
+  private static partial void LogHeldPlacedInWindow(ILogger logger, string originServiceName, int placed, long since, long through);
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Integrity vs origin '{OriginServiceName}': the window [{Since}, {Through}) matches only with events held " +
+              "without the origin's position, which could not be placed in it (a window wider than one epoch, or an event " +
+              "the origin may still position); the seal stops before it until they are positioned, placed or excluded (#3014)")]
+  private static partial void LogHeldWindowUndecided(ILogger logger, string originServiceName, long since, long through);
 
   /// <summary>
   /// #3024: the audit's walk goes on from the seal the generation guard just lowered, instead of leaving re-verification to
