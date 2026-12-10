@@ -23,6 +23,7 @@ public class DapperRawConnectionAnalyzerTests {
     namespace Dapper {
       public static class SqlMapper {
         public static int Execute(this Data.IConnection connection, string sql) => 0;
+        public static int Settings() => 0;
       }
     }
 
@@ -77,6 +78,27 @@ public class DapperRawConnectionAnalyzerTests {
       """);
 
     await Assert.That(diagnostics).IsEmpty().Because("a compilation without Npgsql has nothing to report");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles()]
+  public async Task WithoutDapper_NothingIsReportedAsync() {
+    var diagnostics = await RepoAnalyzerTestHelper.GetDiagnosticsAsync<DapperRawConnectionAnalyzer>("""
+      namespace Npgsql { public sealed class NpgsqlConnection { } }
+      static class C { static int M(Npgsql.NpgsqlConnection c) => c.GetHashCode(); }
+      """);
+
+    await Assert.That(diagnostics).IsEmpty().Because("a compilation without Dapper has nothing to report");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles()]
+  public async Task ADapperMethodWithNoConnection_IsNotReportedAsync() {
+    var diagnostics = await _analyzeAsync("""
+      static class C { static int M() => Dapper.SqlMapper.Settings(); }
+      """);
+
+    await Assert.That(diagnostics).IsEmpty();
   }
 
   [Test]

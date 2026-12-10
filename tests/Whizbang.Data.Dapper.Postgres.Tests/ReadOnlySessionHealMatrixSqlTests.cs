@@ -91,6 +91,31 @@ public class ReadOnlySessionHealMatrixSqlTests : PostgresTestBase {
   }
 
   [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task OutsideATransaction_ADatabaseDefault_IsLeftAsSet_AndTheFailureSurfacesAsync(bool synchronous) {
+    var pooled = await _pooledWithTableAsync();
+    ReadOnlySessionHeal.Configure(null);
+    var database = new NpgsqlConnectionStringBuilder(ConnectionString).Database!;
+    await _executeAsync(ConnectionString, $"ALTER DATABASE \"{database}\" SET default_transaction_read_only = on");
+    try {
+      await using var conn = await _openAsync(pooled);
+      await using (var insert = _insert(conn, 7, positional: true)) {
+        var failure = await Assert.That(async () => await _runAsync(insert, Run.Scalar, synchronous)).Throws<PostgresException>();
+        await Assert.That(failure!.SqlState).IsEqualTo("25006");
+        await Assert.That(failure.MessageText).Contains("INSERT").Because("the statement's own failure surfaces, not the heal's");
+      }
+      await using var idle = conn.CreateWhizbangCommand();
+      idle.CommandText = "SELECT current_setting('default_transaction_read_only')";
+      await Assert.That(await idle.ExecuteScalarAsync()).IsEqualTo("on")
+        .Because("the retry's transaction was rolled back, and the database's default is left as set");
+    } finally {
+      _clear(pooled);
+      await _executeAsync(ConnectionString, $"ALTER DATABASE \"{database}\" RESET default_transaction_read_only");
+    }
+  }
+
+  [Test]
   public async Task ADataSourceCommand_OpensAsItFirstRuns_KeepsItsConnection_AndClosesItWithItselfAsync() {
     await using var dataSource = NpgsqlDataSource.Create(ConnectionString);
 
@@ -106,6 +131,10 @@ public class ReadOnlySessionHealMatrixSqlTests : PostgresTestBase {
 #pragma warning restore S6966
     }
     await Assert.That(opened.State).IsEqualTo(ConnectionState.Closed).Because("the command closes the connection it opened");
+    await using (var twice = dataSource.CreateWhizbangCommand("SELECT 3")) {
+      await Assert.That(await twice.ExecuteScalarAsync()).IsEqualTo(3);
+      await Assert.That(await twice.ExecuteScalarAsync()).IsEqualTo(3).Because("an asynchronous second run reuses the connection too");
+    }
 
     await using var synchronous = dataSource.CreateWhizbangCommand("SELECT 2");
 #pragma warning disable S6966 // the synchronous path is what is under test
