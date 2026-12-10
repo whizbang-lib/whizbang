@@ -112,6 +112,20 @@ public class IntegrityDeliveryWorkerTests {
   }
 
   [Test]
+  public async Task DrainOnce_RunsOnePass_AndSaysHowManyDeliveriesItHandled_ProcessedFailedOrDroppedAsync() {
+    await using var fx = await _buildAsync();
+    fx.Coordinator.Seed(_id(1), TYPE, "1");
+    fx.Coordinator.Seed(_id(2), TYPE, "2");
+    fx.Coordinator.Seed(_id(3), "Unregistered.Delivery", "3");
+
+    var handled = await fx.Worker.DrainOnceAsync(CancellationToken.None);
+
+    await Assert.That(handled).IsEqualTo(3).Because("two handled and one dropped for having no handler: every delivery the pass ended");
+    await Assert.That(await fx.Worker.DrainOnceAsync(CancellationToken.None)).IsEqualTo(0)
+      .Because("a pass with nothing left to drain handles nothing, which is how a caller knows the queue is empty");
+  }
+
+  [Test]
   public async Task WithoutACoordinator_ThePassDoesNothingAsync() {
     await using var fx = await _buildAsync(withCoordinator: false);
 
