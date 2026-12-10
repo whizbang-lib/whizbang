@@ -33,7 +33,8 @@ internal static class ConvergenceScenarios {
   /// <summary>Every scenario, by name.</summary>
   public static IReadOnlyList<ConvergenceScenario> All { get; } = [
     new("purged-before-positions-kept", "#2967, #2979, #3014, #3015, #3016",
-      "the seal passes an event nobody can position (#3014), and the position walk re-reads the placed event every lap",
+      "the held event is escalated to an operator in more than one cycle before it is placed (#3015); since #3014 the seal "
+      + "no longer passes it unplaced",
       PurgedBeforePositionsKeptAsync),
     new("legacy-children-beside-an-excluded-duplicate", "#2962, #2991, #3015, #3016",
       "the held set names the excluded duplicate, so the composite's children stay unplaced (#2991 a)",
