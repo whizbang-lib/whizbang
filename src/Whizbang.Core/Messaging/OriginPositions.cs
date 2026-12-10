@@ -165,6 +165,18 @@ public sealed class OriginPositionFillOptions {
   public int UnknownAnswersBeforeResolution { get; set; } = 3;
 
   /// <summary>
+  /// How fast the wait before asking again grows once an event has been answered unknown
+  /// <see cref="UnknownAnswersBeforeResolution"/> times (<c>...:OriginPositionFill:UnknownRecheckBackoffFactor</c>,
+  /// default 2, #3015). An event answered unknown n times, n at or past the bound, is asked again
+  /// <see cref="UnknownRecheckAfter"/> × factor^(n − bound + 1) after it was last asked: with the defaults, two days after
+  /// the third unknown answer, then four, eight, sixteen. Asks over a run of N days then number about log2(N), never one a
+  /// day, yet an origin that comes to know the event (a newer build, an archive it finished indexing) is still asked in
+  /// time. The answer that reaches the bound escalates the event to an operator, once. Greater than 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  public double UnknownRecheckBackoffFactor { get; set; } = 2.0;
+
+  /// <summary>
   /// The backlog of one origin at which a cycle catches up (<c>...:OriginPositionFill:CatchUpBacklog</c>, default 10,000,
   /// #2817): when any origin still holds at least this many received events without a position, the cycle sends up to
   /// <see cref="CatchUpMaxBatchesPerCycle"/> requests instead of <see cref="MaxBatchesPerCycle"/>. At least 1.

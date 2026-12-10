@@ -168,11 +168,13 @@ public sealed partial class OriginPositionsAnswerReceptor(
   /// #2818: before the answer is filled, counts its unknown answers against the events already recorded unknown and
   /// resolves each answered unknown <see cref="OriginPositionFillOptions.UnknownAnswersBeforeResolution"/> times: one whose
   /// stream holds the origin's copy is excluded by rule, and left out of the answer so the fill records nothing for it;
-  /// the rest are reported for an operator's exclusion.
+  /// the rest are reported for an operator's exclusion. #3015: each such event is reported (a Warning and the
+  /// <c>origin_positions_escalated</c> counter) once, by the answer that first leaves it for an operator.
   /// </summary>
   /// <returns>The answer, without the events excluded by rule.</returns>
   /// <docs>resilience/stream-integrity#an-event-the-origin-never-stored-is-resolved</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownResolution.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionUnknownBackoffTests.cs</tests>
   private async Task<OriginPositionsAnswer> _resolveRepeatedUnknownAsync(
       IServiceProvider services, OriginPositionStore store, OriginPositionsAnswer message, DateTimeOffset now,
       CancellationToken cancellationToken) {
@@ -184,10 +186,14 @@ public sealed partial class OriginPositionsAnswerReceptor(
       options.OriginPositionFill.UnknownAnswersBeforeResolution, services.GetService<IServiceInstanceProvider>()?.ServiceName, now,
       cancellationToken).ConfigureAwait(false);
     var byRule = resolved.Where(r => r.Excluded).Select(r => r.EventId).ToHashSet();
-    var waiting = resolved.Count - byRule.Count;
-    if (waiting > 0) {
-      LogUnknownAwaitingOperator(logger, waiting, message.OriginServiceName, message.OriginServiceId,
+    // #3015: an event left for an operator is escalated once, by the answer that first leaves it there; later answers of
+    // the same event, on the backoff, report nothing new.
+    var escalated = resolved.Count(r => !r.Excluded && r.Escalated);
+    if (escalated > 0) {
+      LogUnknownAwaitingOperator(logger, escalated, message.OriginServiceName, message.OriginServiceId,
         options.OriginPositionFill.UnknownAnswersBeforeResolution);
+      services.GetService<StreamIntegrityMetrics>()?.OriginPositionsEscalated.Add(escalated,
+        new KeyValuePair<string, object?>("origin", message.OriginServiceName ?? message.OriginServiceId.ToString()));
     }
     if (byRule.Count == 0) {
       return message;
@@ -204,7 +210,8 @@ public sealed partial class OriginPositionsAnswerReceptor(
   [LoggerMessage(EventId = 5, Level = LogLevel.Warning,
     Message = "{Count} event(s) received from '{OriginServiceName}' ({OriginServiceId}) were answered unknown by it {Answers} " +
               "times and their stream holds no copy of theirs from it: their windows stay undecided until an operator " +
-              "excludes them (selection: OriginServiceId = {OriginServiceId}, Unresolved = UnknownAnswers) (#2818)")]
+              "excludes them (selection: OriginServiceId = {OriginServiceId}, Unresolved = UnknownAnswers). Each event is " +
+              "reported once; the origin is asked about it again only on a backoff (#2818, #3015)")]
   static partial void LogUnknownAwaitingOperator(ILogger logger, int count, string? originServiceName, Guid originServiceId, int answers);
 
   [LoggerMessage(EventId = 6, Level = LogLevel.Information,

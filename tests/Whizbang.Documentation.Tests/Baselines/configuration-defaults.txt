@@ -318,6 +318,7 @@ Whizbang:StreamIntegrity:OriginPositionFill:MaxRowsReadPerBatch=2000
 Whizbang:StreamIntegrity:OriginPositionFill:PlaceVerified=true
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforeResolution=3
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckAfter=1.00:00:00
+Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckBackoffFactor=2
 Whizbang:StreamIntegrity:PairGuard:BroadcastVersionLookback=1.00:00:00
 Whizbang:StreamIntegrity:PairGuard:HaltedAlertAfter=02:00:00
 Whizbang:StreamIntegrity:PublishReportEvents=false
