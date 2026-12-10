@@ -321,9 +321,11 @@ public static class CentralEndpoints {
   private static async Task _destroysAsync(HttpContext http) {
     var limit = int.TryParse(http.Request.Query["limit"], System.Globalization.CultureInfo.InvariantCulture, out var asked) && asked > 0 ? asked : 100;
     var records = await _server(http).Directory.ReadDestroyAuditAsync(limit, http.RequestAborted).ConfigureAwait(false);
-    await _writeAsync(http, StatusCodes.Status200OK, [.. records.Select(static r => new DestroyRecordWire(r.Id, r.Caller, r.Identity,
-      JsonElement.Parse(r.Selector), r.RequestedAt, r.Removed?.Select(KeyRefWire.From).ToList(), r.CompletedAt, r.ErasureSequence))],
-      CentralServerJsonContext.Default.ListDestroyRecordWire).ConfigureAwait(false);
+    List<DestroyRecordWire> listed = new(records.Count);
+    foreach (var record in records) {
+      listed.Add(DestroyRecordWire.From(record));
+    }
+    await _writeAsync(http, StatusCodes.Status200OK, listed, CentralServerJsonContext.Default.ListDestroyRecordWire).ConfigureAwait(false);
   }
 
   private static CentralServer _server(HttpContext http) => http.RequestServices.GetRequiredService<CentralServer>();

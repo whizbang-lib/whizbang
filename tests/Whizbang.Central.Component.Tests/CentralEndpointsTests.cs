@@ -143,6 +143,28 @@ public class CentralEndpointsTests {
   }
 
   [Test]
+  public async Task TheAudit_ListsADestroyThatNeverCompleted_WithNoRemovedKeys_AndOneThatMatchedNothing_WithNoneRemovedAsync() {
+    // A record has no removed set only while its destroy has not completed and appended no erasure: still running, or
+    // stopped before its transaction committed. A destroy that matched nothing completed, with nothing removed.
+    await using var central = await CentralHost.StartAsync();
+    var (eraser, _) = await central.EnrollServiceAsync("eraser", [CentralGrants.KEYS_DESTROY]);
+    await eraser.GetRequiredService<ISubjectKeyStore>().DestroyAllAsync(_subject);
+    var pending = await central.Registry.BeginDestroyAsync(
+      new CentralCaller("eraser", [CentralGrants.KEYS_DESTROY], "credential:stopped"), SubjectKeySelector.ForSubject(_subject), CancellationToken.None);
+
+    var listed = await central.Http.GetFromJsonAsync<JsonElement>($"{CentralRoutes.ENROLLMENT}/destroys");
+
+    var neverCompleted = listed.EnumerateArray().Single(r => r.GetProperty("id").GetInt64() == pending);
+    var matchedNothing = listed.EnumerateArray().Single(r => r.GetProperty("id").GetInt64() != pending);
+    await Assert.That(neverCompleted.TryGetProperty("removed", out _)).IsFalse();
+    await Assert.That(neverCompleted.TryGetProperty("completedAt", out _)).IsFalse();
+    await Assert.That(neverCompleted.TryGetProperty("erasureSequence", out _)).IsFalse();
+    await Assert.That(neverCompleted.GetProperty("identity").GetString()).IsEqualTo("credential:stopped");
+    await Assert.That(matchedNothing.GetProperty("removed").GetArrayLength()).IsEqualTo(0);
+    await Assert.That(matchedNothing.TryGetProperty("completedAt", out _)).IsTrue();
+  }
+
+  [Test]
   public async Task ARequestThatIsNotTheProtocol_IsABadRequest_WithWhyAsync() {
     await using var central = await CentralHost.StartAsync();
     var (orders, _) = await central.EnrollServiceAsync("orders", [.. CentralGrants.All]);

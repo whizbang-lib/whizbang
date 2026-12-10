@@ -5,7 +5,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Whizbang.Central.Client;
 using Whizbang.Core.DataProtection;
 using Whizbang.Core.Offloads;
@@ -47,6 +46,9 @@ public static class CentralServiceCollectionExtensions {
       return services;
     }
     services.AddSingleton(CentralServiceRole.Instance);
+    // Logging is the framework's, as AddWhizbang and TryAddWhizbangDefaults register it: TryAdd-based, so a host's own
+    // logging is untouched and a bare service collection still logs.
+    services.AddLogging();
     services.AddWhizbangSubjectKeyDatabase(keyDatabase);
     services.AddSingleton(sp => {
       var options = WhizbangCentralOptions.Read(sp.GetService<IConfiguration>());
@@ -78,7 +80,7 @@ public static class CentralServiceCollectionExtensions {
       Destroyer = sp.GetRequiredService<ICentralKeyDestroyer>(),
       Metrics = sp.GetRequiredService<CentralMetrics>(),
       OperatingState = sp.GetRequiredService<IOperatingState>(),
-      Logger = sp.GetService<ILoggerFactory>()?.CreateLogger("Whizbang.Central") ?? NullLogger.Instance,
+      Logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("Whizbang.Central"),
     });
     return services;
   }

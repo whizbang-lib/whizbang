@@ -45,6 +45,9 @@ public class CentralRegistrationTests {
       await Assert.That(provider.GetService<CentralServiceRole>()).IsSameReferenceAs(CentralServiceRole.Instance);
     }
     await Assert.That(hosted.GetRequiredService<ISubjectKeyStore>()).IsNotTypeOf<CentralSubjectKeyStore>();
+    // A bare collection is given logging by the registration, as AddWhizbang does: the server never logs into nothing.
+    await Assert.That(bare.GetService<Microsoft.Extensions.Logging.ILoggerFactory>()).IsNotNull();
+    await Assert.That(bare.GetRequiredService<CentralServer>().Logger).IsNotTypeOf<Microsoft.Extensions.Logging.Abstractions.NullLogger>();
   }
 
   [Test]
