@@ -20,6 +20,9 @@ internal sealed class FakeSubjectKeyStore : ISubjectKeyStore {
   private bool _matches(SubjectKeySelector selector, SubjectKeyRef key) =>
     selector.Matches(key) && (selector.CreatedBefore is not { } before || _createdAt[key] < before);
 
+  /// <summary>Applies a selector's age bound (#3009).</summary>
+  public bool SupportsCreatedBefore => true;
+
   public int GetManyCalls { get; private set; }
   public int GetOrCreateManyCalls { get; private set; }
   public List<IReadOnlyCollection<SubjectKeyRef>> Requested { get; } = [];

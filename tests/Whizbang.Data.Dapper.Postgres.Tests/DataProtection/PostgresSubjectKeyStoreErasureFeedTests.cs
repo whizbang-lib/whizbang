@@ -253,3 +253,45 @@ public class PostgresSubjectKeyStoreErasureFeedTests {
     await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM keys.wh_subject_erasures")).IsEqualTo(1L);
   }
 }
+
+/// <summary>The age-bound contract every key store provider runs (#3009), over the key database.</summary>
+/// <code-under-test>src/Whizbang.Data.Postgres/DataProtection/PostgresSubjectKeyStore.cs</code-under-test>
+[Category("Integration")]
+[Category("Postgres")]
+[InheritsTests]
+public sealed class PostgresSubjectKeyStoreContractTests : Whizbang.Testing.Contracts.SubjectKeyStoreContractTests {
+  private readonly Microsoft.Extensions.Time.Testing.FakeTimeProvider _clock = new(new DateTimeOffset(2026, 12, 9, 9, 30, 0, TimeSpan.Zero));
+  private string? _keyDatabaseName;
+  private PostgresSubjectKeyStore? _store;
+
+  protected override DateTimeOffset Now => _clock.GetUtcNow();
+
+  protected override async Task<ISubjectKeyStore> CreateStoreAsync() {
+    await SharedPostgresContainer.InitializeAsync();
+    var database = await PerTestDatabaseFactory.CreateAsync("keycontract");
+    _keyDatabaseName = database.Name;
+    _store = new PostgresSubjectKeyStore(new SubjectKeyDatabaseOptions {
+      ConnectionString = database.ConnectionString,
+      KeyEncryptionKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
+    }, _clock);
+    await _store.EnsureSchemaAsync();
+    return _store;
+  }
+
+  protected override Task AdvanceAsync(TimeSpan by) {
+    _clock.Advance(by);
+    return Task.CompletedTask;
+  }
+
+  [After(Test)]
+  public async Task DropKeyDatabaseAsync() {
+    if (_store is not null) {
+      await _store.DisposeAsync();
+    }
+    if (_keyDatabaseName is not null) {
+      NpgsqlConnection.ClearAllPools();
+      await PerTestDatabaseFactory.DropAsync(_keyDatabaseName);
+    }
+  }
+}
+
