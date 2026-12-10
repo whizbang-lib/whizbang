@@ -172,7 +172,7 @@ public class KeyedPerspectiveAnalyzerTests {
         public DerivedRow Apply(DerivedRow current, E3 e) => current with { ItemId = e.Id };
         public RowsChange<DerivedRow> Change(E4 e) {
           Expression<Func<DerivedRow, string>> selector = r => r.Note;
-          return RowsChange.Update<DerivedRow>(r => r.ItemId == e.Id, s => s.SetProperty(selector, "x"));
+          return RowsChange.Update<DerivedRow>(r => r.ItemId == e.Id, s => s.SetProperty(selector, "x").SetProperty());
         }
       }
       """;
