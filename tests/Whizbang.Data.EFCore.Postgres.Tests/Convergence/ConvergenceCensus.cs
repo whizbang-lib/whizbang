@@ -118,7 +118,11 @@ internal static class ConvergenceCensus {
       "SELECT event_id, format('answered unknown %s time(s)', answers) FROM wh_origin_position_unknown WHERE origin_service_id = @o", h.OriginId);
     var placed = await _mapAsync(consumer,
       "SELECT event_id, format('placed by verification in epoch %s', epoch_id) FROM wh_verified_placements WHERE origin_service_id = @o",
-      h.OriginId, optional: true);
+      h.OriginId, requires: "wh_verified_placements");
+    // #2991: the origin's id each placed composite child is folded under; a store before migration 1192 records none.
+    var foldedAs = await _mapAsync(consumer,
+      "SELECT event_id, origin_event_id::text FROM wh_placed_child_origin_ids WHERE origin_service_id = @o",
+      h.OriginId, requires: "wh_placed_child_origin_ids");
     var placementAsks = await _placementAsksAsync(consumer, h.OriginId);
 
     var heldById = held.ToDictionary(e => e.Id);
@@ -140,7 +144,7 @@ internal static class ConvergenceCensus {
         continue;
       }
       if (legacyCopyOf.TryGetValue(o.Id, out var legacy)) {
-        blockers.Add(_legacyItem(o, legacy, held, excluded, unknown));
+        blockers.Add(_legacyItem(o, legacy, held, excluded, unknown, foldedAs));
         continue;
       }
       blockers.Add(new CensusItem(
@@ -217,10 +221,16 @@ internal static class ConvergenceCensus {
   }
 
   private static CensusItem _legacyItem(
-      OriginEvent o, HeldEvent legacy, List<HeldEvent> held, Dictionary<Guid, string> excluded, Dictionary<Guid, string> unknown) {
+      OriginEvent o, HeldEvent legacy, List<HeldEvent> held, Dictionary<Guid, string> excluded, Dictionary<Guid, string> unknown,
+      Dictionary<Guid, string> foldedAs) {
     if (legacy.Position == o.Position) {
+      // #2991 folds a placed child's windows under the origin's id; the stored stream digest still folds the id it is held
+      // under (#3035), so the difference remains, and the report names which part of it is left.
       return new CensusItem(BlockerKind.LegacyChildPlacedUnderItsLegacyId, legacy.Id, o.Stream, o.Type, o.Position,
-        $"held as {legacy.Id} at the origin's position {o.Position}; the origin folds {o.Id} there");
+        foldedAs.TryGetValue(legacy.Id, out var origin) && origin == o.Id.ToString()
+          ? $"held as {legacy.Id} at the origin's position {o.Position}, its windows folded under the origin's {o.Id} (#2991); "
+            + $"the stored stream digest still folds {legacy.Id} (#3035)"
+          : $"held as {legacy.Id} at the origin's position {o.Position}; the origin folds {o.Id} there");
     }
     var prefix = Prefix80(legacy.Id);
     var excludedSiblings = held.Count(c => c.Id != legacy.Id && Prefix80(c.Id) == prefix && excluded.ContainsKey(c.Id));
@@ -328,9 +338,9 @@ internal static class ConvergenceCensus {
     return set;
   }
 
-  private static async Task<Dictionary<Guid, string>> _mapAsync(NpgsqlConnection conn, string sql, Guid origin, bool optional = false) {
+  private static async Task<Dictionary<Guid, string>> _mapAsync(NpgsqlConnection conn, string sql, Guid origin, string? requires = null) {
     var map = new Dictionary<Guid, string>();
-    if (optional && !(await PairState.PresentTablesAsync(conn)).Contains("wh_verified_placements")) {
+    if (requires is not null && !(await PairState.PresentTablesAsync(conn)).Contains(requires)) {
       return map;
     }
     await using var cmd = conn.CreateCommand();

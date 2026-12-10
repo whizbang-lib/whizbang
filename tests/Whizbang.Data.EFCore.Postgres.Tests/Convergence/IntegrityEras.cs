@@ -131,7 +131,7 @@ internal static class IntegrityEras {
       EraSide.Consumer,
       "SELECT count(*) FROM wh_event_store WHERE origin_service_id IS NOT NULL AND origin_commit_sequence IS NULL",
       [], nameof(EraFixtures.DeliverWithoutOriginPositionAsync)),
-    new(IntegrityEra.LegacyCompositeChildIds, "#2266 (boundary recorded by migration 984)", "#2266, #2868, #2962, #2991",
+    new(IntegrityEra.LegacyCompositeChildIds, "#2266 (boundary recorded by migration 984)", "#2266, #2868, #2962, #2991, #3035",
       "A receiver derived a composite child's id from the composite, the ordinal and its own build's versioned type name; "
       + "the origin stored the child under the id current builds derive, its first hop naming the inbound command.",
       EraSide.Pair, null,
