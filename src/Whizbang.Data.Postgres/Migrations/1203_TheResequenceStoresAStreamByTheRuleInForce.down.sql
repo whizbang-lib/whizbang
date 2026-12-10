@@ -2,8 +2,9 @@
 -- SPDX-License-Identifier: MIT
 
 -- Down migration for 1203_TheResequenceStoresAStreamByTheRuleInForce.sql (#2994): restores 914's
--- wh_received_stream_order_window and 922's wh_resequence_stream, which read no stream order rule.
--- Objects: wh_received_stream_order_window, wh_resequence_stream
+-- wh_received_stream_order_window and 922's wh_resequence_stream, which read no stream order rule, and drops
+-- wh_resequence_stream_by_rule.
+-- Objects: wh_received_stream_order_window, wh_resequence_stream, wh_resequence_stream_by_rule
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted at apply time (README rule 12).
 
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.cs:Window_AStreamInItsOriginVersionOrder_IsNotMarked_WhateverItsIdsAsync</tests>
@@ -62,7 +63,8 @@ $$ LANGUAGE sql STABLE;
 COMMENT ON FUNCTION __SCHEMA__.wh_received_stream_order_window(UUID, INTEGER) IS
 '#1629: the next p_window streams after p_after_stream_id, each marked out of its origins'' order (for one origin, a later version holding a lower id or a later positioned event a lower origin sequence; 914, #2800: a later version a lower origin stream version when both carry one, the id only otherwise), with why an out-of-order stream is left alone (Ephemeral, Collective or Archived, the names of ResequenceSkipReason). Read-only.';
 
-SELECT __SCHEMA__.drop_all_overloads('wh_resequence_stream');
+DROP FUNCTION IF EXISTS __SCHEMA__.wh_resequence_stream_by_rule(UUID, UUID[], INTEGER[], INTEGER[], TIMESTAMPTZ, INTEGER);
+
 -- <docs>operations/infrastructure/resequencing-received-streams#what-a-re-sequence-changes</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.cs:Resequence_ASingleOriginStoredOutOfOrder_IsStoredInTheOriginsOrderAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.cs:Resequence_RewindsEveryPerspectiveOfTheStreamFromItsStart_AndLeavesTheCollectiveSinkAloneAsync</tests>

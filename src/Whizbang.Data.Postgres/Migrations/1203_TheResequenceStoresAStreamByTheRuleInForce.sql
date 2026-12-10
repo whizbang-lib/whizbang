@@ -18,14 +18,17 @@
 --                                       A stream in version order is no candidate whatever its sequences say. Under rule
 --                                       1 it marks what 914 marked. Still a candidate filter: the planner
 --                                       (ReceivedStreamOrder) decides the moves.
---                wh_resequence_stream             922's definition copied, with the delta: the caller names the rule it
---                                       planned by (p_rule, appended with a default), and a plan made by another rule
---                                       than the one in force is not applied (outcome rule_changed, nothing written). An
---                                       earlier release names none, which is rule 1, so once rule 2 is in force an
---                                       instance of one that started late cannot store a stream back in rule 1's order.
+--                wh_resequence_stream_by_rule     922's wh_resequence_stream copied under a new name, with the delta: the
+--                                       caller names the rule it planned by (p_rule), and a plan made by another rule
+--                                       than the one in force is not applied (outcome rule_changed, nothing written).
+--                wh_resequence_stream             the name and argument list an earlier release calls, now the same apply
+--                                       for a plan made by rule 1: an earlier release plans by rule 1, so once rule 2
+--                                       is in force an instance of one that started late cannot store a stream back in
+--                                       rule 1's order. Its argument list is unchanged, so no second overload of the
+--                                       name exists for a replay of 555 or 922 to leave beside it.
 --
---              Rolling deploys: both functions keep the names and argument lists an earlier release calls. While rule 1
---              is in force every instance, of either release, finds and stores what 914 and 922 did.
+--              Rolling deploys: the window and wh_resequence_stream keep the names and argument lists an earlier release
+--              calls. While rule 1 is in force every instance, of either release, finds and stores what 914 and 922 did.
 --
 --              Cost: the window reads the rows it read before and adds window functions over them; the apply adds one
 --              primary-key probe of wh_settings per stream it re-sequences. Neither is on the receive, claim or drain
@@ -33,9 +36,9 @@
 --
 --              Number 1203: the fourth of the range reserved for #2994 (1200 to 1209).
 --
--- Reversal: reversible (the down file restores 914's window and 922's apply)
+-- Reversal: reversible (the down file restores 914's window and 922's apply, and drops wh_resequence_stream_by_rule)
 -- Dependencies: 914 (wh_received_stream_order_window), 922 (wh_resequence_stream), 1200 (the switch)
--- Objects: wh_received_stream_order_window, wh_resequence_stream
+-- Objects: wh_received_stream_order_window, wh_resequence_stream_by_rule, wh_resequence_stream
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted at apply time (README rule 12).
 
 -- ---------------------------------------------------------------------------------------------
@@ -139,9 +142,8 @@ COMMENT ON FUNCTION __SCHEMA__.wh_received_stream_order_window(UUID, INTEGER) IS
 
 
 -- ---------------------------------------------------------------------------------------------
--- wh_resequence_stream: 922's definition, applied only for a plan made by the rule in force (1203).
+-- wh_resequence_stream_by_rule: 922's wh_resequence_stream, applied only for a plan made by the rule in force (1203).
 -- ---------------------------------------------------------------------------------------------
-SELECT __SCHEMA__.drop_all_overloads('wh_resequence_stream');
 -- <docs>operations/infrastructure/resequencing-received-streams#what-a-re-sequence-changes</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.cs:Resequence_ASingleOriginStoredOutOfOrder_IsStoredInTheOriginsOrderAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.cs:Resequence_RewindsEveryPerspectiveOfTheStreamFromItsStart_AndLeavesTheCollectiveSinkAloneAsync</tests>
@@ -155,15 +157,14 @@ SELECT __SCHEMA__.drop_all_overloads('wh_resequence_stream');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/QueuedPerspectiveWorkCarriesItsStreamVersionGuardTests.cs:EveryFunctionThatRenumbersEvents_KeepsTheQueuedCopiesOfTheirVersionsAsync</tests>
 -- <docs>fundamentals/event-store/origin-version-order#the-rule-version</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.VersionFirst.cs:Apply_APlanMadeByAnotherRuleThanTheOneInForce_ChangesNothing_SoAMixedFleetStoresOneOrderAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.VersionFirst.cs:Apply_AnEarlierReleasesCall_WhichNamesNoRule_IsAppliedOnlyWhileRuleOneIsInForceAsync</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__.wh_resequence_stream(
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_resequence_stream_by_rule(
   p_stream_id UUID,
   p_event_ids UUID[],
   p_from_versions INTEGER[],
   p_to_versions INTEGER[],
   p_now TIMESTAMPTZ,
-  -- 1203 (#2994): the stream order rule the caller planned by. An earlier release names none: it plans by rule 1.
-  p_rule INTEGER DEFAULT 1
+  -- 1203 (#2994): the stream order rule the caller planned by.
+  p_rule INTEGER
 ) RETURNS TABLE(outcome TEXT, perspectives_rewound INTEGER, snapshots_removed INTEGER) AS $$
 DECLARE
   v_count INTEGER := COALESCE(array_length(p_event_ids, 1), 0);
@@ -187,10 +188,10 @@ BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('wh_event_store:' || p_stream_id::text));
 
   -- 1203 (#2994): a plan made by another rule than the one in force is not applied. An instance of an earlier release
-  -- plans by rule 1; once rule 2 is in force its plan would store the stream back in the order rule 2 repaired, and the
-  -- two would rewind each other's streams for good. Read under the stream's lock, so the rule cannot change between the
-  -- check and the renumber for this stream.
-  IF COALESCE(p_rule, 1) <> __SCHEMA__.wh_stream_order_rule() THEN
+  -- plans by rule 1 (wh_resequence_stream below); once rule 2 is in force its plan would store the stream back in the
+  -- order rule 2 repaired, and the two would rewind each other's streams for good. Read under the stream's lock, so the
+  -- rule cannot change between the check and the renumber for this stream.
+  IF p_rule IS DISTINCT FROM __SCHEMA__.wh_stream_order_rule() THEN
     RETURN QUERY SELECT 'rule_changed'::TEXT, 0, 0;
     RETURN;
   END IF;
@@ -269,5 +270,26 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-COMMENT ON FUNCTION __SCHEMA__.wh_resequence_stream(UUID, UUID[], INTEGER[], INTEGER[], TIMESTAMPTZ, INTEGER) IS
-'#1629: stores each named event of p_stream_id at its new version (a permutation of the versions they hold, else 22023), under the stream''s lock, when every one is still at its planned old version (else ''changed'' and nothing written); removes the stream''s snapshots and flags every cursor but the collective sink''s RewindRequired at the stream''s first event, queuing that trigger, so its perspectives replay it from the start. 922 (#2800): the queued work of each moved event, and the trigger, carry their new versions. 1203 (#2994): a plan made by another stream order rule than the one in force (p_rule; an earlier release names none and plans by rule 1) is not applied: ''rule_changed'' and nothing written.';
+COMMENT ON FUNCTION __SCHEMA__.wh_resequence_stream_by_rule(UUID, UUID[], INTEGER[], INTEGER[], TIMESTAMPTZ, INTEGER) IS
+'#1629: stores each named event of p_stream_id at its new version (a permutation of the versions they hold, else 22023), under the stream''s lock, when every one is still at its planned old version (else ''changed'' and nothing written); removes the stream''s snapshots and flags every cursor but the collective sink''s RewindRequired at the stream''s first event, queuing that trigger, so its perspectives replay it from the start. 922 (#2800): the queued work of each moved event, and the trigger, carry their new versions. 1203 (#2994): a plan made by another stream order rule (p_rule) than the one in force is not applied: ''rule_changed'' and nothing written.';
+
+-- ---------------------------------------------------------------------------------------------
+-- wh_resequence_stream: the call of an earlier release, which plans by rule 1 (1203).
+-- ---------------------------------------------------------------------------------------------
+-- <docs>fundamentals/event-store/origin-version-order#the-rule-version</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.VersionFirst.cs:Apply_AnEarlierReleasesCall_WhichNamesNoRule_IsAppliedOnlyWhileRuleOneIsInForceAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/OverloadGuardsCoverEveryDefinitionSiteTests.cs:EveryMultiArityFunction_ClearsItsOverloadsAtEveryDefinitionSiteAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_resequence_stream(
+  p_stream_id UUID,
+  p_event_ids UUID[],
+  p_from_versions INTEGER[],
+  p_to_versions INTEGER[],
+  p_now TIMESTAMPTZ
+) RETURNS TABLE(outcome TEXT, perspectives_rewound INTEGER, snapshots_removed INTEGER) AS $$
+  -- The caller names no rule: it is an instance of a release that plans by rule 1.
+  SELECT r.outcome, r.perspectives_rewound, r.snapshots_removed
+  FROM __SCHEMA__.wh_resequence_stream_by_rule(p_stream_id, p_event_ids, p_from_versions, p_to_versions, p_now, 1) r;
+$$ LANGUAGE sql;
+
+COMMENT ON FUNCTION __SCHEMA__.wh_resequence_stream(UUID, UUID[], INTEGER[], INTEGER[], TIMESTAMPTZ) IS
+'#1629, 1203 (#2994): the re-sequence apply as a release before the stream order rule calls it. Applies the plan as one made by rule 1 (wh_resequence_stream_by_rule), so it stores what 922 did while rule 1 is in force and answers ''rule_changed'', writing nothing, once rule 2 is.';

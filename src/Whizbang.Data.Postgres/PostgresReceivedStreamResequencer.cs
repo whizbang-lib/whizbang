@@ -12,7 +12,7 @@ namespace Whizbang.Data.Postgres;
 /// <summary>
 /// The Postgres <see cref="IReceivedStreamResequencer"/> (#1629): walks the store a window of streams at a time with
 /// <c>wh_received_stream_order_window</c> (migration 555), plans each out-of-order stream with
-/// <see cref="ReceivedStreamOrder"/>, the replay's own rule, and applies the plan with <c>wh_resequence_stream</c>, which
+/// <see cref="ReceivedStreamOrder"/>, the replay's own rule, and applies the plan with <c>wh_resequence_stream_by_rule</c>, which
 /// also rewinds the stream's perspectives from its start.
 /// </summary>
 /// <remarks>
@@ -216,7 +216,7 @@ public sealed partial class PostgresReceivedStreamResequencer(
   }
 
   /// <summary>
-  /// Applies one stream's plan (<c>wh_resequence_stream</c>), naming the rule it was planned by (#2994). Null when the
+  /// Applies one stream's plan (<c>wh_resequence_stream_by_rule</c>), naming the rule it was planned by (#2994). Null when the
   /// stream no longer matches the plan, or the rule in force is no longer the plan's: nothing was written, and a re-run
   /// plans it again.
   /// </summary>
@@ -224,7 +224,7 @@ public sealed partial class PostgresReceivedStreamResequencer(
       NpgsqlConnection connection, NpgsqlTransaction transaction, Guid stream, IReadOnlyList<ResequencedEvent> moves,
       StreamOrderRule rule, CancellationToken cancellationToken) {
     await using var apply = new NpgsqlCommand(
-      $"SELECT outcome, perspectives_rewound, snapshots_removed FROM {_prefix}wh_resequence_stream($1, $2, $3, $4, now(), $5)",
+      $"SELECT outcome, perspectives_rewound, snapshots_removed FROM {_prefix}wh_resequence_stream_by_rule($1, $2, $3, $4, now(), $5)",
       connection, transaction);
     apply.Parameters.AddWithValue(stream);
     apply.Parameters.Add(new NpgsqlParameter { Value = moves.Select(m => m.EventId).ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
