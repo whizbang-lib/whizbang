@@ -77,6 +77,72 @@ public class LegacyChildPlacementE2ETests : EFCoreTestBase {
     await _assertPlacedAsync(h, copies[1..], held[1..]);
   }
 
+  /// <summary>
+  /// #2991 (b): the remaining children are placed under the legacy ids they are held under, and the origin folds its own
+  /// copies' ids at those positions. The fill records the origin's id beside each position, so the receiver's windowed type
+  /// fold equals the origin's, over the epochs both sides sealed before the fill (refolded at its commit) and the open
+  /// window alike, and the windowed audit's seal passes the children. The stored per-stream digest still holds the legacy
+  /// ids: the table-level manifest still reports the stream (the known limit).
+  /// </summary>
+  [Test]
+  public async Task TheNullGapShape_WithAnExcludedDuplicateChild_FoldsTheOriginsIds_AndTheSealPassesThemAsync() {
+    await using var h = await TwoServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [], [DURABLE],
+      configure: o => o.RepairMode = IntegrityRepairMode.ReportOnly);
+    foreach (var store in new[] { h.Origin, h.Consumer }) {
+      await TwoServiceHarness.ExecuteAsync(store, """
+        INSERT INTO wh_settings (setting_key, setting_value, value_type, description) VALUES ('integrity_epoch_width', '10', 'integer', 'test')
+        ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value
+        """);
+    }
+    var (copies, held) = await _heldUnderTheirPre2266IdsAsync(h);
+    await h.DeliverUnderAsync(copies[0], copies[0]);
+    await TwoServiceHarness.ExecuteAsync(h.Consumer,
+      "UPDATE wh_event_store SET flags = COALESCE(flags, 0) | 256 WHERE event_id = @id", ("id", held[0]));
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, "DELETE FROM wh_origin_position_unknown WHERE event_id = @id", ("id", held[0]));
+    var fillers = (Guid)TrackedGuid.New();
+    _ = await h.DeliverAsync(await h.EmitAsync([.. Enumerable.Range(0, 25).Select(_ => new TwoServiceEmit(fillers, DURABLE, 0, null, PAYLOAD))]));
+    await h.CheckpointAsync();
+    foreach (var store in new[] { h.Origin, h.Consumer }) {
+      await TwoServiceHarness.ExecuteAsync(store, "SELECT close_digest_epochs(NOW(), 0, 100)");
+    }
+    var last = await TwoServiceHarness.CountAsync(h.Origin, "SELECT MAX(commit_sequence) FROM wh_event_store WHERE event_id = ANY(@ids)", ("ids", copies));
+    var head = await TwoServiceHarness.CountAsync(h.Origin, "SELECT MAX(commit_sequence) FROM wh_event_store");
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer,
+        "SELECT count(*) FROM wh_digest_epochs WHERE origin_service_id = @o AND epoch_id = @e", ("o", h.OriginId), ("e", last / 10)))
+      .IsGreaterThan(0L).Because("precondition: the epoch holding the children is sealed before they are placed");
+
+    await h.RunConsumerPositionFillAsync();
+
+    await _assertPlacedAsync(h, copies[1..], held[1..]);
+    await Assert.That(await _typeWindowAsync(h.Consumer, h.OriginId, head + 1))
+      .IsEqualTo(await _typeWindowAsync(h.Origin, null, head + 1))
+      .Because("each placed child folds under the origin's id, so the receiver's windowed type fold is the origin's");
+
+    await h.AuditAsync(TwoServiceAudit.TypesWindowed, DURABLE);
+
+    await Assert.That(await h.SealAsync()).IsGreaterThan(last)
+      .Because("the windows holding the placed children agree, so the seal passes them");
+
+    var reports = h.Tally().Reports;
+    await h.AuditAsync(TwoServiceAudit.TypesTable, DURABLE);
+    await Assert.That(h.Tally().Reports).IsGreaterThan(reports)
+      .Because("the known limit: the table-level manifest reads the stored per-stream digest, which holds the legacy ids");
+  }
+
+  private static async Task<string> _typeWindowAsync(TwoServiceStore store, Guid? lane, long until) {
+    await using var conn = new Npgsql.NpgsqlConnection(store.ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = """
+      SELECT string_agg(tenant || ':' || digest_lo || ':' || digest_hi || ':' || event_count, ',' ORDER BY tenant)
+      FROM compute_type_digests_epoch_window(@l, ARRAY[@t], 0, @u, NOW(), 0)
+      """;
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("l", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = (object?)lane ?? DBNull.Value });
+    cmd.Parameters.AddWithValue("t", DURABLE);
+    cmd.Parameters.AddWithValue("u", until);
+    return await cmd.ExecuteScalarAsync() is string folded ? folded : string.Empty;
+  }
+
   // The composite was [A, null, B, C]: the origin's copies at its ordinals 0, 1, 2, the receiver's children at 0, 2, 3, each
   // answered unknown three times, the last more than a day ago.
   private static async Task<(Guid[] Copies, Guid[] Held)> _heldUnderTheirPre2266IdsAsync(TwoServiceHarness h) {
