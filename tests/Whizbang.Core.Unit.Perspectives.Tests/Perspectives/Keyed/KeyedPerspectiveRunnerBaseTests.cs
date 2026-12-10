@@ -332,7 +332,8 @@ public class KeyedPerspectiveRunnerBaseTests {
     var store = new RecordingStore();
     store.Rows[new KeyedRowKey(_item1)] = new Row { OwnerId = _stream, ItemId = _item1, Changes = 5 };
     store.Recorded[new KeyedRowKey(_item1)] = new PerspectiveMetadata { EventId = proposed.MessageId.Value.ToString("D"), CommitSequence = 1 };
-    var runner = new Runner(services, events, store);
+    var coordinator = new CountingCoordinator();
+    var runner = new Runner(services, events, store, coordinator);
 
     var completions = await runner.RunRebuildAsync(_stream, NAME);
 
@@ -340,6 +341,7 @@ public class KeyedPerspectiveRunnerBaseTests {
       .Because("a rebuild derives the row again from the stream rather than folding on top of it, nor skipping its own event");
     await Assert.That(completions).Count().IsEqualTo(1);
     await Assert.That(completions[0].LastEventId).IsEqualTo(proposed.MessageId.Value);
+    await Assert.That(coordinator.Acquired).IsEqualTo(1).Because("a rebuild of the stream serializes with its live applies");
   }
 
   [Test]
@@ -397,6 +399,19 @@ public class KeyedPerspectiveRunnerBaseTests {
     await Assert.That(store.Rows[new KeyedRowKey(_item1)].Changes).IsEqualTo(2).Because("the replay derives the row from the stream once");
     await Assert.That(completion.LastEventId).IsEqualTo(second.MessageId.Value);
     await Assert.That(completion.EventsProcessed).IsEqualTo(2);
+  }
+
+  [Test]
+  public async Task RunWithEventsAsync_AnEventWithNoHops_RecordsTheTimeItWasAppliedAsync() {
+    await using var services = _services();
+    var store = new RecordingStore();
+    var runner = new Runner(services, new InMemoryEventStore(), store);
+    var envelope = _envelope(new Proposed(_item1, _level), 1);
+    envelope.Hops.Clear();
+
+    await runner.RunWithEventsAsync(_stream, NAME, null, [envelope]);
+
+    await Assert.That(store.Recorded[new KeyedRowKey(_item1)].Timestamp).IsGreaterThan(DateTime.UnixEpoch.AddYears(30));
   }
 
   [Test]

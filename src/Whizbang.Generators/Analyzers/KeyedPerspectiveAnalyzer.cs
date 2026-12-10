@@ -183,10 +183,11 @@ public class KeyedPerspectiveAnalyzer : DiagnosticAnalyzer {
         continue;
       }
       var read = lambda.Body.DescendantNodesAndSelf().OfType<MemberAccessExpressionSyntax>()
-        .Select(access => context.SemanticModel.GetSymbolInfo(access, context.CancellationToken).Symbol as IPropertySymbol)
-        .Where(p => p is not null && _declares(model, p))
+        .Select(access => context.SemanticModel.GetSymbolInfo(access, context.CancellationToken).Symbol)
+        .OfType<IPropertySymbol>()
+        .Where(p => _declares(model, p))
         .ToList();
-      if (read.Any(p => p!.Name == leading.Name) || read.Any(static p => p!.GetAttributes().Any(static a => TypeNameUtilities.IsNamed(a.AttributeClass, INDEXED_ATTRIBUTE)))) {
+      if (read.Any(p => p.Name == leading.Name) || read.Any(static p => p.GetAttributes().Any(static a => TypeNameUtilities.IsNamed(a.AttributeClass, INDEXED_ATTRIBUTE)))) {
         continue;
       }
       context.ReportDiagnostic(Diagnostic.Create(ManyRowPredicateScansTheStream, lambda.GetLocation(),
@@ -225,9 +226,9 @@ public class KeyedPerspectiveAnalyzer : DiagnosticAnalyzer {
       ?.NamedArguments.FirstOrDefault(static a => a.Key == "Order").Value.Value as int?;
 
   // Whether the property belongs to the model or one of its base types.
-  private static bool _declares(ITypeSymbol model, IPropertySymbol? property) {
+  private static bool _declares(ITypeSymbol model, IPropertySymbol property) {
     for (var type = model; type is not null; type = type.BaseType) {
-      if (SymbolEqualityComparer.Default.Equals(type, property?.ContainingType)) {
+      if (SymbolEqualityComparer.Default.Equals(type, property.ContainingType)) {
         return true;
       }
     }

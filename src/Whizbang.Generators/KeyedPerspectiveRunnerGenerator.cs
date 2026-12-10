@@ -137,8 +137,8 @@ public class KeyedPerspectiveRunnerGenerator : IIncrementalGenerator {
       problem,
       symbol.Locations.FirstOrDefault(),
       TypeNameUtilities.BuildClrTypeName(symbol),
-      symbol.GetAttributes().Any(static a => a.AttributeClass is { } c
-        && TypeNameUtilities.IsNamed(c, "Whizbang.Core.Attributes.DangerouslyAllowManyRowRoutesOfReapedEventsAttribute")));
+      symbol.GetAttributes().Any(static a =>
+        TypeNameUtilities.IsNamed(a.AttributeClass, "Whizbang.Core.Attributes.DangerouslyAllowManyRowRoutesOfReapedEventsAttribute")));
   }
 
   // The KeyedRowKey arguments over what RowKey(TEvent) returns: the value itself for one part, each tuple element in order

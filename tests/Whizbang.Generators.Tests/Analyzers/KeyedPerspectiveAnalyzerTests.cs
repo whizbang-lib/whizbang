@@ -135,4 +135,51 @@ public class KeyedPerspectiveAnalyzerTests {
       await Assert.That(update[0].GetMessage(CultureInfo.InvariantCulture)).Contains("'LevelId', the leading row-key part");
     }
   }
+
+  /// <summary>
+  /// Shapes the analyzer passes over without a report: a model with no key properties, a model whose only key is the
+  /// stream, an abstract Apply, a SetProperty whose selector is not a lambda, and a key property of a base model.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ShapesWithNothingToCheck_ReportNothing_AndABaseModelsKeyIsStillAKeyAsync() {
+    const string source = """
+      using System;
+      using System.Linq.Expressions;
+      using Whizbang.Core;
+      using Whizbang.Core.Perspectives;
+
+      namespace TestApp;
+
+      public record Plain { public string Note { get; init; } = ""; }
+      public record StreamOnly { [StreamId] public Guid OwnerId { get; init; } public string Note { get; init; } = ""; }
+      public record BaseRow { [StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public Guid ItemId { get; init; } }
+      public record DerivedRow : BaseRow { public string Note { get; init; } = ""; }
+
+      public record E1(Guid Id) : IEvent;
+      public record E2(Guid Id) : IEvent;
+      public record E3(Guid Id) : IEvent;
+      public record E4(Guid Id) : IEvent;
+      public record E5(Guid Id) : IEvent;
+
+      public abstract class Rows : IRouteOne<Plain, E1>, IRouteMany<StreamOnly, E2>, IRouteOne<DerivedRow, E3>, IRouteMany<DerivedRow, E4>, IRouteOne<StreamOnly, E5> {
+        public static Guid RowKey(E1 e) => e.Id;
+        public abstract Plain Apply(Plain current, E1 e);
+        public static Guid RowKey(E5 e) => e.Id;
+        public abstract StreamOnly Apply(StreamOnly current, E5 e);
+        public RowsChange<StreamOnly> Change(E2 e) => RowsChange.Delete<StreamOnly>(r => r.Note == "x");
+        public static Guid RowKey(E3 e) => e.Id;
+        public DerivedRow Apply(DerivedRow current, E3 e) => current with { ItemId = e.Id };
+        public RowsChange<DerivedRow> Change(E4 e) {
+          Expression<Func<DerivedRow, string>> selector = r => r.Note;
+          return RowsChange.Update<DerivedRow>(r => r.ItemId == e.Id, s => s.SetProperty(selector, "x"));
+        }
+      }
+      """;
+    var all = await AnalyzerTestHelper.GetDiagnosticsAsync<KeyedPerspectiveAnalyzer>(source);
+
+    var reported = all.Where(d => d.Id is "WHIZ199" or "WHIZ203" or "WHIZ204").ToList();
+    await Assert.That(reported).Count().IsEqualTo(1);
+    await Assert.That(reported[0].GetMessage(CultureInfo.InvariantCulture)).Contains("'ItemId', a key property of 'DerivedRow'");
+  }
 }
