@@ -249,10 +249,10 @@ public class ReceiveOrderVersioningSqlTests : EFCoreTestBase {
     await _leaseAsync(connection, instance, [.. byRuleTwo.Select(r => r.Id)]);
     await _emitInboxChainAsync(connection, instance);
 
-    await Assert.That(await _eventIdsInVersionOrderAsync(connection, first)).IsEquivalentTo(new[] { ids[1], ids[0] },
+    await Assert.That(await _eventIdsInVersionOrderAsync(connection, first)).IsEquivalentTo([ids[1], ids[0]],
       TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("while rule 1 is in force the stream is stored by commit sequence, as an earlier release replays it");
-    await Assert.That(await _eventIdsInVersionOrderAsync(connection, second)).IsEquivalentTo(new[] { ids[2], ids[3] },
+    await Assert.That(await _eventIdsInVersionOrderAsync(connection, second)).IsEquivalentTo([ids[2], ids[3]],
       TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("under rule 2 the creating event, origin version 1, is stored before the update at version 49");
   }

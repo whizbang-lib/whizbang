@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -13,6 +14,7 @@ using Whizbang.Core.Perspectives;
 using Whizbang.Core.Serialization;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
+using Whizbang.Data.EFCore.Postgres.Configuration;
 using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
@@ -157,11 +159,17 @@ public class StreamOrderGateSqlTests : EFCoreTestBase {
     // Turn-key: a host that registers a Postgres driver gates the rule on its fleet without naming either type.
     var dapper = new ServiceCollection();
     Whizbang.Data.Dapper.Postgres.ServiceCollectionExtensions.AddWhizbangPostgres(dapper, ConnectionString, _json);
+    var efCore = new ServiceCollection();
+    efCore.AddLogging();
+    efCore.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection([]).Build());
+    _ = new WhizbangPerspectiveBuilder(efCore).WithEFCore<WorkCoordinationDbContext>().WithDriver.Postgres;
 
-    await Assert.That(dapper.Any(d => d.ServiceType == typeof(IStreamOrderRuleSource))).IsTrue();
-    // Registered by its factory, whose return type names it.
-    await Assert.That(dapper.Any(d => d.ServiceType == typeof(IMaintenanceStep)
-      && d.ImplementationFactory?.Method.ReturnType == typeof(StreamOrderGateStep))).IsTrue();
+    foreach (var services in new[] { dapper, efCore }) {
+      await Assert.That(services.Count(d => d.ServiceType == typeof(IStreamOrderRuleSource))).IsEqualTo(1);
+      await using var provider = services.BuildServiceProvider();
+      await using var scope = provider.CreateAsyncScope();
+      await Assert.That(scope.ServiceProvider.GetServices<IMaintenanceStep>().OfType<StreamOrderGateStep>().Count()).IsEqualTo(1);
+    }
   }
 
   private ServiceProvider _services(string? schema = "public") =>

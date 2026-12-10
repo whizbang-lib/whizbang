@@ -68,9 +68,9 @@ public partial class CursorOriginMarksSqlTests {
     var created = await s.ReceiveAsync(s.Id(2), s.OriginA, 306_060, 1);
     var update = await s.ReceiveAsync(s.Id(1), s.OriginA, 298_355, 49);
 
-    await Assert.That(await s.QueuedWorkInClaimOrderAsync()).IsEquivalentTo(new[] { created, update },
+    await Assert.That(await s.QueuedWorkInClaimOrderAsync()).IsEquivalentTo([created, update],
       TUnit.Assertions.Enums.CollectionOrdering.Matching);
-    await Assert.That(await s.ReplayOrderAsync(StreamOrderRule.VersionFirst)).IsEquivalentTo(new[] { created, update },
+    await Assert.That(await s.ReplayOrderAsync(StreamOrderRule.VersionFirst)).IsEquivalentTo([created, update],
       TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("the order the claim takes the work in is the order a replay folds it in");
   }

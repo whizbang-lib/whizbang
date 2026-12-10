@@ -63,6 +63,8 @@ public partial class StreamOrderNeverByIdGuardTests {
     "get_stream_events", "get_stream_events_in_stream_order", "wh_collective_sink_queue",
     "fetch_events_by_ids", "fetch_pending_perspective_events", "claim_and_fetch_pending_perspective_events",
     "complete_perspective_cursor_work", "wh_received_stream_order_window", "wh_resequence_stream",
+    // 1203 (#2994): the apply itself; wh_resequence_stream is the call of an earlier release into it.
+    "wh_resequence_stream_by_rule",
     // 578 (#2551): whether stored perspective work is behind its cursor is stream order too.
     "store_perspective_events",
     // 923 (#2800): the claim walks a stream's queued work in its order and holds an event behind an earlier one.

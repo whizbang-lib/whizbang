@@ -81,8 +81,8 @@ public partial class OriginVersionBeforeSequenceGuardTests {
 
   /// <summary>The functions that decide a stream position by the rule in force: each must read the switch.</summary>
   private static readonly string[] _readsTheRule = [
-    "_wh_emit_received_events", "_wh_follows_origin_marks", "wh_received_stream_order_window", "wh_resequence_stream",
-    "wh_rewind_fan_out_rows_applied_late", "wh_origin_version_ask", "wh_fill_origin_stream_versions",
+    "_wh_emit_received_events", "_wh_follows_origin_marks", "wh_received_stream_order_window",
+    "wh_resequence_stream_by_rule", "wh_rewind_fan_out_rows_applied_late", "wh_origin_version_ask", "wh_fill_origin_stream_versions",
   ];
 
   [Test]

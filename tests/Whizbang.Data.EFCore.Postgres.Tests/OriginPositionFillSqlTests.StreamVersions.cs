@@ -66,10 +66,10 @@ public partial class OriginPositionFillSqlTests {
     var nothingLeft = await _store().AskVersionsAsync(2, 10, _t0, CancellationToken.None);
 
     await Assert.That(firstBatch!.OriginServiceId).IsEqualTo(origin);
-    await Assert.That(firstBatch.EventIds).IsEquivalentTo(new[] { first, third }, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+    await Assert.That(firstBatch.EventIds).IsEquivalentTo([first, third], TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("in the origin's commit order, reading past the event that already holds a version");
     await Assert.That(afterFirst).IsEqualTo((30L, 2L));
-    await Assert.That(secondBatch!.EventIds).IsEquivalentTo(new[] { fourth })
+    await Assert.That(secondBatch!.EventIds).IsEquivalentTo([fourth])
       .Because("an event with no commit sequence is asked by the position fill, whose answer carries its version too");
     await Assert.That(afterSecond).IsEqualTo((40L, 3L));
     await Assert.That(nothingLeft).IsNull().Because("the walk follows the origin's lane and never starts over");
@@ -105,7 +105,7 @@ public partial class OriginPositionFillSqlTests {
 
     var askedOrigins = new[] { one, two, three, four }.Select(x => x?.OriginServiceId).ToArray();
     await Assert.That(new[] { one, two, three, four }.Where(x => x is not null).SelectMany(x => x!.EventIds))
-      .IsEquivalentTo(new[] { a1, a2, b1 }).Because("each origin's events are asked, one per call");
+      .IsEquivalentTo([a1, a2, b1]).Because("each origin's events are asked, one per call");
     await Assert.That(askedOrigins.Count(o => o is null)).IsEqualTo(1)
       .Because("one call read only the versioned row its bound of one allowed, and asked nothing");
     await Assert.That(askedOrigins.Where(o => o is not null).Distinct().Count()).IsEqualTo(2)
@@ -179,8 +179,8 @@ public partial class OriginPositionFillSqlTests {
     await Assert.That(result.Filled).IsEqualTo(0).Because("both events already held their commit sequence");
     await Assert.That(result.PerspectivesRewound).IsEqualTo(0);
     await Assert.That(flagAfterTheFill).IsEqualTo(0).Because("the fill declares no rewind");
-    await Assert.That(resequenced.Resequenced.Select(s => s.StreamId)).IsEquivalentTo(new[] { stream });
-    await Assert.That(await _streamOrderAsync(conn, stream)).IsEquivalentTo(new[] { created, update }, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+    await Assert.That(resequenced.Resequenced.Select(s => s.StreamId)).IsEquivalentTo([stream]);
+    await Assert.That(await _streamOrderAsync(conn, stream)).IsEquivalentTo([created, update], TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("the creating event, origin version 1, is stored before the update at version 49");
     await Assert.That(await _cursorFlagAsync(conn, stream, READS_ALL)).IsEqualTo(32).Because("and the perspective that read the stream is rewound");
   }
@@ -226,11 +226,14 @@ public partial class OriginPositionFillSqlTests {
     listener.RecordObservableInstruments();
     await Assert.That(requested.Sum()).IsEqualTo(2L);
 
-    // The next cycle takes the audited origin's remaining events in one batch, and finds nothing left for the other.
+    // The next cycle takes the audited origin's remaining events in one batch, and finds nothing left for the other. A
+    // host that registers no metrics asks all the same.
     var next = await step.FillAsync(
-      _services(new StreamIntegrityOptions { OriginPositionFill = { BatchSize = 5, StreamVersionBatchesPerCycle = 2 } }, transport, tracker, metrics),
+      _services(new StreamIntegrityOptions { OriginPositionFill = { BatchSize = 5, StreamVersionBatchesPerCycle = 2 } }, transport, tracker, metrics: null),
       CancellationToken.None);
     await Assert.That(next.StreamVersionsRequested).IsEqualTo(3L);
+    listener.RecordObservableInstruments();
+    await Assert.That(requested.Max()).IsEqualTo(2L).Because("the cycle without metrics counted nothing");
   }
 
   [Test]
@@ -305,9 +308,9 @@ public partial class OriginPositionFillSqlTests {
     var afterTheUpgrade = await _store().AskVersionsAsync(10, 10, clock.AddHours(2), CancellationToken.None);
 
     await Assert.That(beforeAnyAsk).IsEqualTo(0);
-    await Assert.That(asked!.EventIds).IsEquivalentTo(new[] { first, second }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(asked!.EventIds).IsEquivalentTo([first, second], TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That(whileWaiting).IsNull().Because("the origin is not asked again before the lap pause has passed");
-    await Assert.That(askedAgain!.EventIds).IsEquivalentTo(new[] { first, second }, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+    await Assert.That(askedAgain!.EventIds).IsEquivalentTo([first, second], TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("the walk went back to the first event the earlier release could not answer");
     await Assert.That(logger.Entries.Count(e => e.Level == LogLevel.Information
       && e.Message.StartsWith("'origin-svc'", StringComparison.Ordinal)

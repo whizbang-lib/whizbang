@@ -200,6 +200,31 @@ public partial class ReceivedStreamResequenceSqlTests {
   }
 
   [Test]
+  public async Task Resequence_TheCapCountsWhatEarlierBatchesOfTheRunDeclared_AndResumesAtTheStreamThatWouldPassItAsync() {
+    await using var conn = await _openAsync();
+    var streams = _ids(3);
+    var ids = _ids(6);
+    for (var i = 0; i < 3; i++) {
+      await _seedAsync(conn, streams[i], new Seed(ids[(2 * i) + 1], 1, _originA), new Seed(ids[2 * i], 2, _originA));
+      await _cursorAsync(conn, streams[i], P1, ids[2 * i]);
+      await _cursorAsync(conn, streams[i], P2, ids[2 * i]);
+    }
+
+    // One stream a batch: the second batch starts with nothing done of its own, and the run has declared two rewinds.
+    var capped = await _resequencer().ResequenceAsync(_request() with { BatchSize = 1, MaxRewinds = 3 });
+    var rest = await _resequencer().ResequenceAsync(
+      _request() with { BatchSize = 1, MaxRewinds = 4, StartAfterStreamId = capped.ResumeAfterStreamId });
+
+    await Assert.That(capped.Resequenced.Select(s => s.StreamId)).IsEquivalentTo([streams[0]])
+      .Because("only the first stream of a run is taken whatever the cap, not the first of each batch");
+    await Assert.That(capped.Rewinds).IsEqualTo(2);
+    await Assert.That(capped.RewindCapReached).IsTrue();
+    await Assert.That(capped.ResumeAfterStreamId).IsEqualTo(streams[0]).Because("the next run starts at the stream that would have passed the cap");
+    await Assert.That(rest.Resequenced.Select(s => s.StreamId)).IsEquivalentTo([streams[1], streams[2]], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(rest.RewindCapReached).IsFalse();
+  }
+
+  [Test]
   public async Task DryRun_CountsTheRewindsItWouldDeclare_WhateverTheCap_AndChangesNothingAsync() {
     await using var conn = await _openAsync();
     var streams = _ids(2);
@@ -248,7 +273,7 @@ public partial class ReceivedStreamResequenceSqlTests {
   }
 
   private static async Task<string> _applyByRuleAsync(NpgsqlConnection conn, Guid stream, Guid[] events, int[] from, int[] to, int rule) {
-    await using var apply = new NpgsqlCommand("SELECT outcome FROM wh_resequence_stream($1, $2, $3, $4, NOW(), $5)", conn);
+    await using var apply = new NpgsqlCommand("SELECT outcome FROM wh_resequence_stream_by_rule($1, $2, $3, $4, NOW(), $5)", conn);
     apply.Parameters.AddWithValue(stream);
     apply.Parameters.Add(new NpgsqlParameter { Value = events, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
     apply.Parameters.Add(new NpgsqlParameter { Value = from, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer });
