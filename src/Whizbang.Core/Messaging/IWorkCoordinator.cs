@@ -3926,6 +3926,33 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<StreamDigest>>([]);
 
   /// <summary>
+  /// #3014: places, by verification, the events this store holds from <paramref name="originServiceId"/> without the
+  /// origin's commit sequence in the one epoch the window <c>[sinceSequence, untilSequence)</c> is, when that window's fold
+  /// here with them placed equals the origin's digest of each bucket in <paramref name="originBuckets"/> exactly. Only
+  /// events the origin answered unknown at least <paramref name="unknownAnswersBeforeResolution"/> times are placed: one
+  /// it can still position is left to the origin-position fill. All or nothing: a window that is not one epoch of this
+  /// store's lane for the origin, a bucket that does not verify, or a held event the origin may still position places
+  /// nothing. A seal never passes an event nobody positioned, placed or excluded, so a window that matches only with held
+  /// events seals only once they are placed. The default places nothing, and such a window stays unsealed.
+  /// </summary>
+  /// <param name="originServiceId">The origin the events were received from.</param>
+  /// <param name="sinceSequence">The window's inclusive start.</param>
+  /// <param name="untilSequence">The window's exclusive end.</param>
+  /// <param name="originBuckets">The origin's (tenant, type) digests of the window that the held events completed.</param>
+  /// <param name="unknownAnswersBeforeResolution">The unknown answers after which the origin can no longer position an
+  /// event (<see cref="OriginPositionFillOptions.UnknownAnswersBeforeResolution"/>).</param>
+  /// <param name="settleWindow">Only events older than this count, matching the windowed folds.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The events placed; 0 when nothing was.</returns>
+  /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Window.cs</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The window being placed in, the origin's digests that verify it, the unknown-answer bound and the settle horizon: a request object would become public API in Core and would have to be versioned alongside the method.")]
+  Task<int> IntegrityPlaceHeldInWindowAsync(
+    Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
+    int unknownAnswersBeforeResolution, TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
+
+  /// <summary>
   /// The consumer's verified watermark for an origin (#80-C): every sequence below it proved
   /// clean in a past complete-window audit, so steady-state audits start here instead of zero —
   /// what stops verified history from being re-shipped and re-verified forever. Default 0 =

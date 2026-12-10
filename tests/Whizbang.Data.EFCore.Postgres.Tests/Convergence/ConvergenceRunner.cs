@@ -58,6 +58,20 @@ internal sealed record ConvergenceVerdict(
   /// <summary>Sealed to the origin's head, nothing sealed over, and liveness clean: what every scenario asserts (#3010).</summary>
   public static ConvergenceVerdict Converges { get; } = new(ConvergenceOutcome.Sealed, null, LivenessFinding.None, false);
 
+  /// <summary>
+  /// The verdict a census and a run's liveness findings make: sealed when the seal reached the origin's sealable head, the
+  /// first blocker of a stopped pair, and whether the seal is over a difference (#3014): a blocker below the seal, or, on
+  /// a sealed pair, a blocker the census could not position, which the seal may have passed.
+  /// </summary>
+  public static ConvergenceVerdict Of(PairCensus census, LivenessFinding liveness) {
+    ArgumentNullException.ThrowIfNull(census);
+    return new ConvergenceVerdict(
+      census.Sealed ? ConvergenceOutcome.Sealed : ConvergenceOutcome.Stopped,
+      census.Sealed ? null : census.FirstBlocker,
+      liveness,
+      census.BelowSeal.Count > 0 || (census.Sealed && census.Blockers.Count > 0));
+  }
+
 
   /// <inheritdoc />
   public override string ToString() =>
@@ -172,11 +186,7 @@ internal static class ConvergenceRunner {
     }
 
     var census = await ConvergenceCensus.TakeAsync(pair);
-    var verdict = new ConvergenceVerdict(
-      census.Sealed ? ConvergenceOutcome.Sealed : ConvergenceOutcome.Stopped,
-      census.Sealed ? null : census.FirstBlocker,
-      liveness,
-      census.BelowSeal.Count > 0 || (census.Sealed && census.Blockers.Count > 0));
+    var verdict = ConvergenceVerdict.Of(census, liveness);
     var fixedPoint = (liveness & LivenessFinding.NoFixedPoint) != 0 ? 0 : lastProgress + 1;
     var report = _report(pair, verdict, census, fixedPoint, log, churned, repeated, [.. duplicates, .. pastTheBound, .. escalations]);
     return new ConvergenceResult(pair.Name, verdict, census, fixedPoint, log, report);

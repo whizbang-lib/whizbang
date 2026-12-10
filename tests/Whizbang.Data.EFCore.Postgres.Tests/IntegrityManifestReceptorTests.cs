@@ -3720,6 +3720,17 @@ public partial class IntegrityManifestReceptorTests {
       return Task.CompletedTask;
     }
 
+    /// <summary>#3014: how many held events a window placement places; 0 places nothing.</summary>
+    public int HeldPlacedInWindow { get; set; }
+    public List<(long Since, long Until, IReadOnlyList<StreamDigest> Buckets, int Bound)> HeldPlacements { get; } = [];
+
+    public Task<int> IntegrityPlaceHeldInWindowAsync(
+        Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
+        int unknownAnswersBeforeResolution, TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+      HeldPlacements.Add((sinceSequence, untilSequence, originBuckets, unknownAnswersBeforeResolution));
+      return Task.FromResult(HeldPlacedInWindow);
+    }
+
     /// <summary>#2102: the folds of events held from the origin without an origin sequence.</summary>
     public IReadOnlyList<StreamDigest> UnsequencedDigests { get; set; } = [];
     public List<(IReadOnlyList<string> Types, IReadOnlyList<Guid>? Streams)> UnsequencedAsks { get; } = [];
@@ -4136,9 +4147,33 @@ public partial class IntegrityManifestReceptorTests {
   }
 
   [Test]
-  public async Task WindowedType_HeldEventsCompletingTheWindow_AdvanceTheSealAsync() {
+  public async Task WindowedType_HeldEventsCompletingTheWindow_ArePlacedInIt_AndTheSealAdvancesAsync() {
     var (coordinator, transport, _, receptor) = _heldFixture();
     coordinator.Seal = 100;   // #2107: the audit asked from the seal; a window above it is never sealed
+    coordinator.WindowedTypeResult = new WindowedDigestResult {
+      Digests = [_typeDigest("Contracts.TypeX", 0x1, 0x1, 1)],
+      ComputedThrough = 300,
+    };
+    coordinator.UnsequencedDigests = [_typeDigest("Contracts.TypeX", 0x6, 0x6, 2)];
+    coordinator.HeldPlacedInWindow = 2;
+
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
+
+    var placement = coordinator.HeldPlacements.Single();
+    await Assert.That((placement.Since, placement.Until)).IsEqualTo((100L, 300L));
+    await Assert.That(placement.Buckets.Select(b => (b.EventType, b.DigestLo, b.EventCount)))
+      .IsEquivalentTo([("Contracts.TypeX", 0x7L, 3)]).Because("the origin's digest of each bucket the held events completed");
+    await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(300L)
+      .Because("the held events completing the window are placed in it by verification, so the window is verified (#3014)");
+    await Assert.That(transport.Published).IsEmpty().Because("nothing to drill into");
+    await Assert.That(coordinator.UnsequencedAsks.Single().Streams).IsNull()
+      .Because("the type-level compare folds the held events per (tenant, type)");
+  }
+
+  [Test]
+  public async Task WindowedType_HeldEventsCompletingTheWindow_ThatNothingPlaces_LeaveTheWindowUnsealedAsync() {
+    var (coordinator, _, _, receptor) = _heldFixture();
+    coordinator.Seal = 100;
     coordinator.WindowedTypeResult = new WindowedDigestResult {
       Digests = [_typeDigest("Contracts.TypeX", 0x1, 0x1, 1)],
       ComputedThrough = 300,
@@ -4147,11 +4182,26 @@ public partial class IntegrityManifestReceptorTests {
 
     await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
 
-    await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(300L)
-      .Because("every event of the window is held, so the window is verified");
-    await Assert.That(transport.Published).IsEmpty().Because("nothing to drill into");
-    await Assert.That(coordinator.UnsequencedAsks.Single().Streams).IsNull()
-      .Because("the type-level compare folds the held events per (tenant, type)");
+    await Assert.That(coordinator.HeldPlacements.Count).IsEqualTo(1);
+    await Assert.That(coordinator.SealAdvancedTo).IsNull()
+      .Because("a seal never passes an event nobody positioned, placed or excluded (#3014, owner's decision 2A): the held "
+        + "events may complete the window, but until they are placed in it the window is undecided");
+  }
+
+  [Test]
+  public async Task WindowedType_AWindowThePlacedFoldMatches_PlacesNothingAsync() {
+    var (coordinator, _, _, receptor) = _heldFixture();
+    coordinator.Seal = 100;
+    coordinator.WindowedTypeResult = new WindowedDigestResult {
+      Digests = [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)],
+      ComputedThrough = 300,
+    };
+    coordinator.UnsequencedDigests = [_typeDigest("Contracts.TypeX", 0x6, 0x6, 2)];
+
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
+
+    await Assert.That(coordinator.HeldPlacements).IsEmpty().Because("the held events are not part of a window that matches without them");
+    await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(300L);
   }
 
   [Test]
