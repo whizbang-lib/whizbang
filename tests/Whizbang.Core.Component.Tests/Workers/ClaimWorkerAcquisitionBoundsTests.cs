@@ -865,19 +865,23 @@ public class ClaimWorkerAcquisitionBoundsTests {
         Guid instanceId, IReadOnlyList<Guid> inboxStreamIds, IReadOnlyList<Guid> perspectiveStreamIds,
         CancellationToken cancellationToken = default) {
       lock (_lock) {
-        ReleaseCalls++;
-        _released.TrySetResult();
-        OnRelease?.Invoke();
-        if (ReleaseThrowsNotImplemented) {
+        // The signal a test waits on is the release having been recorded (or having thrown), never its start: it was set
+        // first, so a test awaiting it could read ReleasedInboxStreams before the release had added to it, and under load
+        // it did (#3007's run). Set in the finally, after every write the test reads, whichever way the release ends.
+        try {
+          ReleaseCalls++;
+          OnRelease?.Invoke();
+          if (ReleaseThrowsNotImplemented) {
+            throw new NotImplementedException("this store does not implement ReleaseUnstartedLeasesAsync.");
+          }
+          ReleasedInstanceId = instanceId;
+          ReleasedAtCall ??= Requests.Count;
+          ReleasedInboxStreams.AddRange(inboxStreamIds);
+          ReleasedPerspectiveStreams.AddRange(perspectiveStreamIds);
+        } finally {
           _released.TrySetResult();
-          throw new NotImplementedException("this store does not implement ReleaseUnstartedLeasesAsync.");
         }
-        ReleasedInstanceId = instanceId;
-        ReleasedAtCall ??= Requests.Count;
-        ReleasedInboxStreams.AddRange(inboxStreamIds);
-        ReleasedPerspectiveStreams.AddRange(perspectiveStreamIds);
       }
-      _released.TrySetResult();
       return Task.FromResult(new UnstartedLeaseRelease(inboxStreamIds.Count, perspectiveStreamIds.Count));
     }
 
