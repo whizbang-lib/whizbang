@@ -35,6 +35,9 @@
     <PackageVersion Include="Aspire.Hosting.JavaScript" Version="17.0.1" />
     <PackageVersion Include="Aspire.Hosting.PostgreSQL" Version="17.0.1" />
     <PackageVersion Include="Aspire.Hosting.RabbitMQ" Version="17.0.1" />
+    <!-- #2852: TokenCredential, for a central-service client that authenticates with a cloud identity. Already in the
+         graph through Azure.Storage.Blobs and Azure.Messaging.ServiceBus at this version. -->
+    <PackageVersion Include="Azure.Core" Version="1.60.0" />
     <PackageVersion Include="Azure.Messaging.ServiceBus" Version="7.21.0" />
     <PackageVersion Include="Azure.Storage.Blobs" Version="12.30.2" />
     <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />

@@ -1,0 +1,26 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+namespace Whizbang.Central.Client;
+
+/// <summary>The central service's routes, relative to its address; shared by the server and the client (#2852).</summary>
+internal static class CentralRoutes {
+  internal const string ROOT = "/whizbang/central";
+  internal const string TOKEN = ROOT + "/token";
+  internal const string JWKS = ROOT + "/jwks";
+  internal const string KEYS = ROOT + "/keys";
+  internal const string GET_OR_CREATE = KEYS + "/get-or-create";
+  internal const string GET = KEYS + "/get";
+  internal const string DESCRIBE = KEYS + "/describe";
+  internal const string DESTROY = KEYS + "/destroy";
+  internal const string INDEX_KEYS = KEYS + "/index-keys";
+  internal const string ERASURE_SEQUENCE = KEYS + "/erasures/sequence";
+  internal const string ERASURES = KEYS + "/erasures";
+  internal const string ENROLLMENT = ROOT + "/enrollment";
+
+  /// <summary>The name of the HTTP client the central-service client sends through.</summary>
+  internal const string HTTP_CLIENT = "Whizbang.Central";
+
+  /// <summary>The audience a service's assertion names, and the issuer of every access token, unless configured.</summary>
+  internal const string DEFAULT_ISSUER = "whizbang-central";
+}

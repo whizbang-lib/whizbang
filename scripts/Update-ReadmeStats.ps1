@@ -97,6 +97,7 @@ $tiers = [ordered]@{
       'Real-time'       = 'Push changes to connected clients.'
       'Hosting'         = 'ASP.NET Core request integration, and Aspire resources for local and cloud hosting.'
       'Object storage'  = 'Message body offload and event archive objects in a storage account, active when referenced and configured.'
+      'Central service' = 'The one place every service reaches subject keys through: the server a deployment hosts, and the client every other service uses.'
       'Message offload' = 'Move large message bodies out of the broker and database (claim check).'
       'Event archive'   = 'Keep archived event streams outside the database, readable and restorable.'
       'Observability'   = 'OpenTelemetry integration for tagged messages.'
