@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using TUnit.Assertions;
@@ -121,7 +122,7 @@ public partial class IntegrityManifestReceptorTests {
   [Test]
   public async Task AnAuditWindowTheGuardSkips_OnAServiceThatConsumesNothing_IsNotAskedAgainAsync() {
     var (coordinator, transport, receptor) = _consumer(seal: 300, local: [_typeDigest("Contracts.TypeX", 41, 42, 5)],
-      options: _walkOptions, consumers: new ConsumesOnly());
+      options: _walkOptions, consumers: new KeepsButListsNoConsumedType());
     coordinator.SealGenerationCoherent = false;
 
     await receptor.HandleAsync(_skippedWindow(coordinator, since: 4_000, through: 4_250, walked: 0));
@@ -129,5 +130,24 @@ public partial class IntegrityManifestReceptorTests {
     await Assert.That(_requests(transport)).IsEmpty()
       .Because("an ask for no type is answered quiet and would seal what it never compared; the audit asks nothing then "
         + "either, so there is no walk to go on with");
+  }
+
+  [Test]
+  public async Task AnAuditWindowTheGuardSkips_OnAServiceThatOnlyAbsorbs_IsAskedAgainAsync() {
+    var (coordinator, transport, receptor) = _consumer(seal: 300, local: [_typeDigest("Contracts.TypeX", 41, 42, 5)],
+      routing: new Whizbang.Core.Routing.RoutingOptions().AbsorbNamespaces("Contracts"), options: _walkOptions,
+      consumers: new KeepsButListsNoConsumedType());
+    coordinator.SealGenerationCoherent = false;
+
+    await receptor.HandleAsync(_skippedWindow(coordinator, since: 4_000, through: 4_250, walked: 0));
+
+    await Assert.That(_requests(transport).Single().EventNamespaces).IsEquivalentTo(["contracts"])
+      .Because("a service that absorbs a namespace is audited over it, so its walk goes on");
+  }
+
+  /// <summary>A registry that keeps every inbound type (so the answer is compared) but lists no consumed event type.</summary>
+  private sealed class KeepsButListsNoConsumedType : IConsumerRegistry {
+    public bool HasAnyConsumer(string messageType) => true;
+    public IReadOnlyList<ConsumedMessageInfo> GetConsumedMessages() => [];
   }
 }

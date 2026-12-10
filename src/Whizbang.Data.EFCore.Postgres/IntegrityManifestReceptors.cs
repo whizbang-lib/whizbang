@@ -2386,7 +2386,8 @@ public sealed partial class IntegrityManifestReceptor(
   /// the next audit (owner's decision, 2026-12-10: no audit only learns of a rewrite). Only the walk's own answer goes on,
   /// a type-level window that is neither a narrowing nor a re-check: a drill-down, a narrowing or a re-check belongs to a
   /// window the walk asks again. The skipped window is charged to the walk's budget like any other, since the origin folded
-  /// it, so the re-ask is bounded by the budget that bounds every walk.
+  /// it, so the re-ask is bounded by the budget that bounds every walk. A service that consumes and absorbs nothing asks
+  /// nothing, as its audit asks nothing.
   /// </summary>
   /// <docs>resilience/stream-integrity#the-audit-that-learns-of-a-rewrite-re-verifies-at-once</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.RewriteReverify.cs</tests>
@@ -2396,6 +2397,11 @@ public sealed partial class IntegrityManifestReceptor(
       CancellationToken cancellationToken) {
     if (message.Level != ManifestLevel.Types || message.ComputedThrough is not long through || message.NarrowingUntil is not null
         || message.Recheck) {
+      return;
+    }
+    // The audit asks nothing of a service that consumes and absorbs nothing; an ask for no type would be answered quiet and
+    // seal what it never compared.
+    if (ConsumedMessageTypes.EventTypeNames(services).Count == 0 && ConsumedMessageTypes.AbsorbedNamespaces(services).Count == 0) {
       return;
     }
     var window = Math.Max(1, message.WindowNumber);
