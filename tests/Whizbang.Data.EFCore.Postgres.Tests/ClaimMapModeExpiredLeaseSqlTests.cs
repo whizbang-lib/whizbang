@@ -63,10 +63,15 @@ public class ClaimMapModeExpiredLeaseSqlTests : EFCoreTestBase {
 
     _ = await _claimAsync(conn, _a, commit: true);
 
-    foreach (var (table, key, id) in rows) {
+    foreach (var (table, key, id) in rows.Where(r => r.Table != "wh_perspective_events")) {
       await Assert.That(await _attemptsAsync(conn, table, key, id)).IsEqualTo(2)
         .Because($"the sweep leaves a holder's lapsed lease on a partition it owns; A's {table} acquisition takes it, charged");
     }
+    var perspective = rows.Single(r => r.Table == "wh_perspective_events");
+    await Assert.That(await _holderAsync(conn, perspective.Table, perspective.Key, perspective.Id)).IsEqualTo(_a)
+      .Because("A's perspective acquisition takes its own lapsed lease");
+    await Assert.That(await _attemptsAsync(conn, perspective.Table, perspective.Key, perspective.Id)).IsEqualTo(1)
+      .Because("#3008 F5: a perspective row the claimer still holds is re-taken without another attempt");
     await Assert.That(await _inboxFailureReasonAsync(conn, rows[1].Id)).IsEqualTo(6)
       .Because("an attempt that ended without a report is stamped LeaseExpired (740)");
   }
