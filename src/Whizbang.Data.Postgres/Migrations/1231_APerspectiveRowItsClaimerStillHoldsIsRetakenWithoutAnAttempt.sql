@@ -54,7 +54,7 @@ SELECT __SCHEMA__.drop_all_overloads('claim_orphaned_perspective_events');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PartitionMapClaimSqlTests.cs:ClaimWork_Perspective_WithAMap_TakesThePartitionsTheMapGivesIt_NotItsResidueAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SoleOwnerClaimSqlTests.cs</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimDueAwarenessSqlTests.cs:WithTheIdleBandWithheld_ThePerspectiveAcquisition_LeasesNoIdleEvent_AndTheClaimEndsAtItsShortCircuitAsync</tests>
--- <docs>fundamentals/work-coordinator/claim-loop#recovery</docs>
+-- <docs>fundamentals/work-coordinator/claim-loop#an-owner-renews-the-leases-it-let-run-out</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimOrphanedAttemptsIncrementSqlTests.cs:ClaimOrphanedPerspectiveEvents_ItsOwnLapsedLease_IsRetakenWithoutAnotherAttemptAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimOrphanedAttemptsIncrementSqlTests.cs:ClaimOrphanedPerspectiveEvents_LeaseExpiredOnOtherInstance_BumpsAttemptsAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimMapModeExpiredLeaseSqlTests.cs:WhileTheSweepRuns_TheClaimersOwnLapsedLease_IsStillTaken_ChargedAndStampedAsync</tests>
