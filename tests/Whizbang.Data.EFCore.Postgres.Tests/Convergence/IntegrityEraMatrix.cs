@@ -41,7 +41,7 @@ internal static class IntegrityEraMatrix {
   private const string NOT_VERSIONS = "it reads positions and ids, never stream versions";
 
   /// <summary>The number of gaps the matrix holds. Closing one lowers it; the guard fails when it grows.</summary>
-  public const int KNOWN_GAPS = 98;
+  public const int KNOWN_GAPS = 87;
 
   private static MatrixCell T(string link) => new(MatrixCellKind.Test, link);
 

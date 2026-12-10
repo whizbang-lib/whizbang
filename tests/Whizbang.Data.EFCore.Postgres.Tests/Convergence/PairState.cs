@@ -22,6 +22,9 @@ internal sealed record TableState(string Side, string Table, long Rows, string P
 /// whose churn keeps moving while its progress stands still is a loop without progress.
 /// </summary>
 internal sealed record PairState(IReadOnlyList<TableState> Tables) {
+  /// <summary>The whole pair's progress, as one key: equal keys are the same state.</summary>
+  public string ProgressKey => string.Join("|", Tables.Select(t => $"{t.Side}.{t.Table}:{t.Progress}"));
+
   /// <summary>The tables whose progress differs between two states.</summary>
   public IReadOnlyList<string> ProgressChangedSince(PairState before) => _changed(before, t => t.Progress);
 

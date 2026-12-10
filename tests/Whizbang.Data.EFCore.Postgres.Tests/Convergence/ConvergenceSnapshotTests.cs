@@ -25,10 +25,11 @@ public class ConvergenceSnapshotTests : EFCoreTestBase {
     string originSnapshot;
     string consumerSnapshot;
     ConvergenceResult taken;
+    // Exported as built, then run: the replay starts from exactly the state the original run started from.
     await using (var pair = await ConvergenceScenarios.StreamArchivedBeforeItsHistoryArrivedAsync(ConnectionString, DbContextOptions)) {
-      taken = await ConvergenceRunner.RunAsync(pair);
       originSnapshot = await ConvergenceSnapshot.ExportAsync(pair.Harness.Origin, SALT);
       consumerSnapshot = await ConvergenceSnapshot.ExportAsync(pair.Harness.Consumer, SALT);
+      taken = await ConvergenceRunner.RunAsync(pair);
     }
 
     await using var replayed = await ConvergencePair.FromSnapshotAsync("replayed", ConnectionString, DbContextOptions,

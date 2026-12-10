@@ -24,7 +24,7 @@ internal static class ConvergenceSnapshot {
     var script = reader.ReadToEnd();
     // The generator query alone, without psql's settings and \gexec, with psql's variables as parameters.
     var start = script.IndexOf("WITH spec AS (", StringComparison.Ordinal);
-    var end = script.IndexOf("\\gexec", StringComparison.Ordinal);
+    var end = script.LastIndexOf("\\gexec", StringComparison.Ordinal);
     return script[start..end].Replace(":'spec'", "@spec", StringComparison.Ordinal).Replace(":'salt'", "@salt", StringComparison.Ordinal);
   });
 

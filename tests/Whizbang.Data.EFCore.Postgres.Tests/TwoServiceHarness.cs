@@ -345,8 +345,8 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   }
 
   /// <summary>
-  /// Of <paramref name="ids"/>, the inbox rows the store took as dispatchable work (unprocessed, not state only) for an event
-  /// its event store already holds, in id order.
+  /// Of <paramref name="ids"/>, the inbox rows the store took as dispatchable work (unprocessed) for an event its event
+  /// store already holds, in id order.
   /// </summary>
   private static async Task<List<Guid>> _dispatchableAlreadyStoredAsync(NpgsqlConnection conn, Guid[] ids) {
     await using var cmd = conn.CreateCommand();
@@ -356,7 +356,6 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       JOIN wh_inbox i ON i.message_id = s.message_id
       WHERE s.message_id = ANY(@ids)
         AND s.processed_at IS NULL
-        AND COALESCE((i.event_data ->> 'sto')::boolean, false) = false
         AND EXISTS (SELECT 1 FROM wh_event_store e WHERE e.event_id = s.message_id)
       ORDER BY s.message_id
       """;
@@ -496,7 +495,8 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
 
   /// <summary>
   /// #3007: the redelivered events the consumer already stored that its inbox nevertheless took as new, dispatchable work
-  /// (not settled at receipt, not state only), in arrival order. Integrity traffic must never become handler work.
+  /// (not settled at receipt), in arrival order. A state-only row counts: perspectives still apply it. Integrity traffic
+  /// must never become handler work.
   /// </summary>
   public IReadOnlyList<Guid> DispatchableRedeliveries => _dispatchableRedeliveries;
 

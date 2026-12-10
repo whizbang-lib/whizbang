@@ -30,19 +30,26 @@ internal sealed record ConvergenceScenario(
 internal static class ConvergenceScenarios {
   private const long WIDTH = 10;
 
+  /// <summary>
+  /// What every stuck pair shows today: work that repeats without progress at the end of the run (a daily re-ask, a repair
+  /// re-armed and given up again), the same ask on consecutive days, and the same ask more than once in one cycle.
+  /// </summary>
+  private const LivenessFinding LOOPS =
+    LivenessFinding.RepeatsWithoutProgress | LivenessFinding.RepeatedAsk | LivenessFinding.DuplicateAskWithinACycle;
+
   /// <summary>Every scenario, by name.</summary>
   public static IReadOnlyList<ConvergenceScenario> All { get; } = [
     new("purged-before-positions-kept", "#2967, #2979",
-      ConvergenceVerdict.StopsAt(BlockerKind.PurgedBeforePositionsKeptUnplaced),
+      new ConvergenceVerdict(ConvergenceOutcome.Sealed, null, LOOPS, false),
       PurgedBeforePositionsKeptAsync),
     new("legacy-children-beside-an-excluded-duplicate", "#2962, #2991 (a)",
-      ConvergenceVerdict.StopsAt(BlockerKind.LegacyChildUnplacedBesideExcludedDuplicate),
+      ConvergenceVerdict.StopsAt(BlockerKind.LegacyChildUnplacedBesideExcludedDuplicate, LOOPS),
       (cs, o) => LegacyChildrenAsync(cs, o, withExcludedDuplicate: true)),
     new("legacy-children-placed-under-their-legacy-ids", "#2962, #2991 (b)",
-      ConvergenceVerdict.StopsAt(BlockerKind.LegacyChildPlacedUnderItsLegacyId),
+      ConvergenceVerdict.StopsAt(BlockerKind.LegacyChildPlacedUnderItsLegacyId, LOOPS),
       (cs, o) => LegacyChildrenAsync(cs, o, withExcludedDuplicate: false)),
     new("stream-archived-before-its-history-arrived", "#2993",
-      ConvergenceVerdict.StopsAt(BlockerKind.MissingFromArchivedStream),
+      ConvergenceVerdict.StopsAt(BlockerKind.MissingFromArchivedStream, LOOPS),
       StreamArchivedBeforeItsHistoryArrivedAsync),
     new("seal-re-answer-older-than-the-deduplication-window", "#3007 (a)",
       new ConvergenceVerdict(ConvergenceOutcome.Sealed, null, LivenessFinding.IntegrityTrafficBecameHandlerWork, false),

@@ -36,10 +36,12 @@ public class ConvergenceSnapshotSpecGuardTests : EFCoreTestBase {
     var missing = exported.Concat(leftOut).Where(t => !present.Contains(t)).Order(StringComparer.Ordinal).ToList();
     var twice = exported.Concat(leftOut).GroupBy(t => t).Where(g => g.Count() > 1).Select(g => g.Key).ToList();
 
-    await Assert.That(string.Join(", ", unclassified)).IsEqualTo("")
-      .Because("every wh_ table is exported or left out with a reason in scripts/integrity/convergence-snapshot-tables.json");
-    await Assert.That(string.Join(", ", missing)).IsEqualTo("").Because("the specification names only tables that exist");
-    await Assert.That(string.Join(", ", twice)).IsEqualTo("").Because("a table is classified once");
+    await Assert.That(unclassified.Count).IsEqualTo(0)
+      .Because("every wh_ table is exported or left out with a reason in scripts/integrity/convergence-snapshot-tables.json:\n" + string.Join(", ", unclassified));
+    await Assert.That(missing.Count).IsEqualTo(0)
+      .Because("the specification names only tables that exist:\n" + string.Join(", ", missing));
+    await Assert.That(twice.Count).IsEqualTo(0)
+      .Because("a table is classified once:\n" + string.Join(", ", twice));
     await Assert.That(spec.NotExported.All(g => g.Reason.Length > 20)).IsTrue().Because("every group left out says why");
   }
 
@@ -73,8 +75,8 @@ public class ConvergenceSnapshotSpecGuardTests : EFCoreTestBase {
       }
     }
 
-    await Assert.That(string.Join("\n", problems)).IsEqualTo("")
-      .Because("a text column nobody classified could carry a name out of a deployed database");
+    await Assert.That(problems.Count).IsEqualTo(0)
+      .Because("a text column nobody classified could carry a name out of a deployed database:\n" + string.Join("\n", problems));
   }
 
   private async Task<NpgsqlConnection> _openAsync() {

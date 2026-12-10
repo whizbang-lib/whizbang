@@ -96,7 +96,7 @@
     },
     { "name": "wh_integrity_ledger_tally", "order": "minute_start", "churnTable": true },
     { "name": "wh_integrity_origin_correction", "order": "singleton", "scrub": { "ownership_fingerprint": "keep" }, "churn": ["updated_at"] },
-    { "name": "wh_integrity_origin_rewrites", "order": "generation" },
+    { "name": "wh_integrity_origin_rewrites", "order": "generation", "scrub": { "rewritten_types": "typeArray" } },
     {
       "name": "wh_integrity_pair_halts", "order": "halt_id",
       "scrub": { "peer": "service", "differing_types": "typeArray", "local_fingerprint": "keep", "peer_fingerprint": "keep" }
@@ -145,7 +145,7 @@
     {
       "reason": "Outbound and in-flight work, claims, leases and partition ownership: a snapshot is taken of settled state, and the harness's wire carries the traffic a run generates.",
       "tables": [
-        "wh_outbox", "wh_integrity_deliveries", "wh_active_streams", "wh_partition_ownership", "wh_partition_flips", "wh_partition_assignments",
+        "wh_outbox", "wh_integrity_deliveries", "wh_active_streams", "wh_partition_ownership", "wh_partition_flips",
         "wh_published_partition_assignment", "wh_role_assignments", "wh_role_candidates", "wh_role_pending_work", "wh_doorbell_queue",
         "wh_notify_state", "wh_signal_cursors", "wh_signals", "wh_offload_claims", "wh_unique_emission_claims", "wh_request_response",
         "wh_sequences", "wh_multi_stream_runs", "wh_multi_stream_run_streams", "wh_schedules", "wh_schedule_runs", "wh_message_associations",

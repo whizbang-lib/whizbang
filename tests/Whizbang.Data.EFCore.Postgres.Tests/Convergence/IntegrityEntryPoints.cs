@@ -48,6 +48,10 @@ internal static class IntegrityEntryPoints {
   private const string WORK = "message and work processing (claims, leases, dispatch, completion): no integrity state";
   private const string PERSPECTIVES = "perspective storage, replay and rebuild: projections, not the event history integrity compares";
   private const string FLEET = "instances, roles, startup, operating mode and partitions: processes, not history";
+  private const string HOST = "startup wiring, validation or reporting in the host; it moves no integrity state";
+  private const string INTEGRITY_WIRING =
+    "subscribes integrity receptors to the transport at startup; the harness's wire delivers to the same receptors";
+  private const string METRICS = "samples or collects measurements for metrics; writes no integrity state";
   private const string STORAGE = "physical storage and stored forms (metadata, vectors, ids, bodies): the shape of rows, not which events are held";
 
   /// <summary>Every entry point, by type name.</summary>
@@ -184,6 +188,67 @@ internal static class IntegrityEntryPoints {
     ["OnlineTableRewriteStep"] = EntryPointClass.NotIntegrity(STORAGE),
     ["ClaimedEmissionPruneStep"] = EntryPointClass.NotIntegrity(WORK),
     ["LockMaintenanceStep"] = EntryPointClass.NotIntegrity(FLEET),
+    ["BackupTickCoordinator"] = EntryPointClass.NotIntegrity(WORK),
+    ["DeadLetterRecoveryWorker"] = EntryPointClass.NotIntegrity(WORK),
+    ["MultiStreamCommandIntake"] = EntryPointClass.NotIntegrity(WORK),
+    ["ServiceBusConsumerWorker"] = EntryPointClass.NotIntegrity(WORK),
+    ["TransportDeadLetterDrainWorker"] = EntryPointClass.NotIntegrity(WORK),
+    ["EventTypeBytesSampler"] = EntryPointClass.NotIntegrity(METRICS),
+    ["NotifyDebounceStatsCollector"] = EntryPointClass.NotIntegrity(METRICS),
+    ["PendingReclamationSampler"] = EntryPointClass.NotIntegrity(METRICS),
+    ["TableStatisticsCollector"] = EntryPointClass.NotIntegrity(METRICS),
+    ["PgDurableSignalRetentionWorker"] = EntryPointClass.NotIntegrity("durable signals between instances: notifications, not history"),
+    ["PgDurableSignalTailWorker"] = EntryPointClass.NotIntegrity("durable signals between instances: notifications, not history"),
+    ["PgInstanceLifecycleMonitor"] = EntryPointClass.NotIntegrity(FLEET),
+    ["PgSharedNotifyConnection"] = EntryPointClass.NotIntegrity(FLEET),
+    ["SchemaReadyGatedService"] = EntryPointClass.NotIntegrity("the host's wrapper that starts a worker once the schema is ready"),
+    ["StartupStageGatedService"] = EntryPointClass.NotIntegrity("the host's wrapper that starts a worker at its startup stage"),
+    ["TypeDefinitionReconcilerHostedService"] = EntryPointClass.NotIntegrity(STORAGE),
+    ["SubjectErasureFollower"] = EntryPointClass.NotIntegrity(
+      "follows the key store's erasure feed and drops cached keys; ids, positions and digests are untouched"),
+    ["PgCommitOrderStamperWorker"] = EntryPointClass.NotIntegrity(
+      "the write path's stamper: it gives every event the position all mechanisms read; the harness stamps through the same "
+      + "function at every write, so positions exist before any mechanism runs"),
+    // ── hosted services that wire, validate or report at startup ──
+    ["ArchiveReplicaBackfillReceptorRegistrar"] = EntryPointClass.NotIntegrity(HOST),
+    ["ArchivedStreamRowsConfigurator"] = EntryPointClass.NotIntegrity(HOST),
+    ["BatchStrategyShutdownFlush"] = EntryPointClass.NotIntegrity(HOST),
+    ["CapabilityVerdictEnforcer"] = EntryPointClass.NotIntegrity(HOST),
+    ["DefaultBackupTickRegistrar"] = EntryPointClass.NotIntegrity(HOST),
+    ["IdleActivityTouchHookBinder"] = EntryPointClass.NotIntegrity(HOST),
+    ["InertConcurrencyStartupReporter"] = EntryPointClass.NotIntegrity(HOST),
+    ["MultiStreamCommandReceptorRegistrar"] = EntryPointClass.NotIntegrity(HOST),
+    ["MultiStreamCommandSubscriber"] = EntryPointClass.NotIntegrity(HOST),
+    ["NoTransportConfiguredNotice"] = EntryPointClass.NotIntegrity(HOST),
+    ["OffloadedBodyKeyRewrapReceptorRegistrar"] = EntryPointClass.NotIntegrity(HOST),
+    ["PartitionAssignmentSubscriber"] = EntryPointClass.NotIntegrity(HOST),
+    ["PerspectiveFanOutWiringValidator"] = EntryPointClass.NotIntegrity(HOST),
+    ["PerspectiveRowRetentionConfigurator"] = EntryPointClass.NotIntegrity(HOST),
+    ["PgWorkNotificationListener"] = EntryPointClass.NotIntegrity(HOST),
+    ["RebuildCommandReceptorRegistrar"] = EntryPointClass.NotIntegrity(HOST),
+    ["RegistrationCollisionStartupValidator"] = EntryPointClass.NotIntegrity(HOST),
+    ["RegistrationValidationStartup"] = EntryPointClass.NotIntegrity(HOST),
+    ["ScheduledPrefixTruncateReceptorRegistrar"] = EntryPointClass.NotIntegrity(HOST),
+    ["ServiceAssemblyScopeStartupReporter"] = EntryPointClass.NotIntegrity(HOST),
+    ["SignalBusHostedService"] = EntryPointClass.NotIntegrity(HOST),
+    ["StartupReadyService"] = EntryPointClass.NotIntegrity(HOST),
+    ["StartupSettingsReportService"] = EntryPointClass.NotIntegrity(HOST),
+    ["StartupStageHostLifecycle"] = EntryPointClass.NotIntegrity(HOST),
+    ["StorageProviderStartupReport"] = EntryPointClass.NotIntegrity(HOST),
+    ["StrictPerspectiveCollectiveValidator"] = EntryPointClass.NotIntegrity(HOST),
+    ["TagPolicyStartupValidator"] = EntryPointClass.NotIntegrity(HOST),
+    ["UnknownConfigurationKeyStartupValidator"] = EntryPointClass.NotIntegrity(HOST),
+    ["UnobservedExceptionDiagnosticsWarmUp"] = EntryPointClass.NotIntegrity(HOST),
+    ["UnsealedOffloadStartupWarning"] = EntryPointClass.NotIntegrity(HOST),
+    ["WhizbangDatabaseInitializerService"] = EntryPointClass.NotIntegrity(HOST),
+    ["WhizbangStartupLogger"] = EntryPointClass.NotIntegrity(HOST),
+    ["IntegrityCheckpointReceptorRegistrar"] = EntryPointClass.NotIntegrity(INTEGRITY_WIRING),
+    ["IntegrityManifestReceptorRegistrar"] = EntryPointClass.NotIntegrity(INTEGRITY_WIRING),
+    ["OriginPositionReceptorRegistrar"] = EntryPointClass.NotIntegrity(INTEGRITY_WIRING),
+    ["RedeliveryRequestReceptorRegistrar"] = EntryPointClass.NotIntegrity(INTEGRITY_WIRING),
+    ["ScheduledIntegritySweepReceptorRegistrar"] = EntryPointClass.NotIntegrity(INTEGRITY_WIRING),
+    ["IntegritySweepScheduler"] = EntryPointClass.NotYet(IntegrityMechanism.AuditSealAndReAnswer,
+      "schedules the full-history sweep and the seal re-check on a cron; off by default, not in the cycle"),
     ["AuditRebuildRequestReceptor"] = EntryPointClass.NotIntegrity("rebuilds the audit trail's records on request: an application audit, not stream integrity"),
     ["IntegrityCheckpointReceptor"] = EntryPointClass.NotYet(IntegrityMechanism.Checkpoint,
       "records a received checkpoint; the harness records the origin's head through the coordinator call this receptor makes"),

@@ -103,7 +103,7 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
       problems.AddRange(classified.Where(c => c.Value.Era is null && string.IsNullOrWhiteSpace(c.Value.NotAnEraBecause))
         .Select(c => $"{table}.{c.Key} names neither an era nor a reason"));
     }
-    await Assert.That(string.Join("\n", problems)).IsEqualTo("");
+    await Assert.That(problems.Count).IsEqualTo(0).Because(string.Join("\n", problems));
   }
 
   private static async Task<long> _recognizedAsync(EraDefinition definition, ConvergencePair pair) {

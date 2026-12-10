@@ -91,13 +91,19 @@ internal static class ConvergenceRunner {
     var quiet = 0;
     var lastProgress = 0;
     var duplicates = new List<string>();
+    // A state a run has been in before is not progress: a give-up that is re-armed and gives up again returns the pair to
+    // where it was, and only a state never seen counts as moving forward.
+    var seen = new HashSet<string>(StringComparer.Ordinal) { state.ProgressKey };
     for (var cycle = 1; cycle <= options.MaxCycles && quiet < options.QuietCycles; cycle++) {
       var sent = _askKeys(pair).Count;
       var next = await _cycleAsync(pair, cycle, options);
       var asks = _askKeys(pair).Skip(sent).Where(a => !a.Heartbeat).Select(a => a.Key).ToList();
       duplicates.AddRange(asks.GroupBy(a => a).Where(g => g.Count() > 1).Select(g => $"{g.Key} ({g.Count()} times in cycle {cycle})"));
-      var progressed = next.ProgressChangedSince(state);
-      var churn = next.ChurnChangedSince(state);
+      var changed = next.ProgressChangedSince(state);
+      var revisited = changed.Count > 0 && !seen.Add(next.ProgressKey);
+      IReadOnlyList<string> progressed = revisited ? [] : changed;
+      IReadOnlyList<string> churn = revisited ? [.. next.ChurnChangedSince(state).Concat(changed.Select(t => t + " (back to an earlier state)")).Distinct()]
+        : next.ChurnChangedSince(state);
       log.Add($"cycle {cycle} ({pair.Clock.GetUtcNow():yyyy-MM-dd}): " +
               (progressed.Count == 0 ? "no progress" : "progress in " + string.Join(", ", progressed)) +
               (churn.Count == 0 ? "" : "; churn in " + string.Join(", ", churn)));
@@ -187,7 +193,10 @@ internal static class ConvergenceRunner {
       _items(r, census.BelowSeal);
     }
     if (census.Blockers.Count > 0) {
-      r.AppendLine(CultureInfo.InvariantCulture, $"blocking ({census.Blockers.Count}), first: {census.FirstBlocker}");
+      var heading = census.Sealed
+        ? $"unsettled, the seal passed them ({census.Blockers.Count}): the census cannot place them; the engine's folds accounted for them"
+        : $"blocking ({census.Blockers.Count}), first: {census.FirstBlocker}";
+      r.AppendLine(heading);
       foreach (var group in census.Blockers.GroupBy(b => b.Kind)) {
         r.AppendLine(CultureInfo.InvariantCulture, $"  {group.Key}: {group.Count()}");
         _items(r, [.. group.Take(3)]);

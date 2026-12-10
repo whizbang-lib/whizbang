@@ -37,7 +37,7 @@ public class IntegrityEraMatrixGuardTests {
 
   private static bool _isEntryPoint(Type t) =>
     typeof(IMaintenanceStep).IsAssignableFrom(t)
-    || typeof(BackgroundService).IsAssignableFrom(t)
+    || typeof(IHostedService).IsAssignableFrom(t)
     || t.GetInterfaces().Any(i => i.IsGenericType
       && (i.GetGenericTypeDefinition() == typeof(IReceptor<>) || i.GetGenericTypeDefinition() == typeof(IReceptor<,>)));
 
@@ -49,9 +49,11 @@ public class IntegrityEraMatrixGuardTests {
     var unclassified = found.Except(classified).ToList();
     var stale = classified.Except(found).ToList();
 
-    await Assert.That(string.Join(", ", unclassified)).IsEqualTo("")
-      .Because("a maintenance step, worker or receptor is integrity work or is not; classify it in IntegrityEntryPoints");
-    await Assert.That(string.Join(", ", stale)).IsEqualTo("").Because("a classification names a type the engine no longer holds");
+    await Assert.That(unclassified.Count).IsEqualTo(0)
+      .Because("a maintenance step, worker or receptor is integrity work or is not; classify it in IntegrityEntryPoints:\n"
+               + string.Join(", ", unclassified));
+    await Assert.That(stale.Count).IsEqualTo(0)
+      .Because("a classification names a type the engine no longer holds:\n" + string.Join(", ", stale));
   }
 
   [Test]
@@ -67,13 +69,18 @@ public class IntegrityEraMatrixGuardTests {
       && (e.Value.Why is null || e.Value.Why.Length < 20)).Select(e => e.Key).ToList();
     var settlers = all.Where(e => e.Value.Role == EntryPointRole.SettlesEra && e.Value.Era is null).Select(e => e.Key).ToList();
 
-    await Assert.That(string.Join(", ", withoutEntry)).IsEqualTo("").Because("a mechanism nothing drives is not a mechanism of the engine");
-    await Assert.That(string.Join(", ", misnamedSteps)).IsEqualTo("").Because("every step of the cycle is an entry point classified Cycle");
-    await Assert.That(string.Join(", ", notInCycle)).IsEqualTo("").Because("an entry point classified Cycle is run by a step");
+    await Assert.That(withoutEntry.Count).IsEqualTo(0)
+      .Because("a mechanism nothing drives is not a mechanism of the engine:\n" + string.Join(", ", withoutEntry));
+    await Assert.That(misnamedSteps.Count).IsEqualTo(0)
+      .Because("every step of the cycle is an entry point classified Cycle:\n" + string.Join(", ", misnamedSteps));
+    await Assert.That(notInCycle.Count).IsEqualTo(0)
+      .Because("an entry point classified Cycle is run by a step:\n" + string.Join(", ", notInCycle));
     await Assert.That(string.Join(", ", wire)).IsEqualTo(string.Join(", ", ConvergenceCycle.WireReceptors.Order(StringComparer.Ordinal)))
       .Because("the receptors classified Wire are the ones the harness's wire delivers to");
-    await Assert.That(string.Join(", ", undocumented)).IsEqualTo("").Because("an entry point the cycle does not run says why");
-    await Assert.That(string.Join(", ", settlers)).IsEqualTo("").Because("an entry point that settles an era names it");
+    await Assert.That(undocumented.Count).IsEqualTo(0)
+      .Because("an entry point the cycle does not run says why:\n" + string.Join(", ", undocumented));
+    await Assert.That(settlers.Count).IsEqualTo(0)
+      .Because("an entry point that settles an era names it:\n" + string.Join(", ", settlers));
   }
 
   [Test]
@@ -96,7 +103,7 @@ public class IntegrityEraMatrixGuardTests {
         problems.Add($"{d.Era}: its fixture is not proven by IntegrityEraFixtureTests");
       }
     }
-    await Assert.That(string.Join("\n", problems)).IsEqualTo("");
+    await Assert.That(problems.Count).IsEqualTo(0).Because(string.Join("\n", problems));
   }
 
   [Test]
@@ -115,7 +122,7 @@ public class IntegrityEraMatrixGuardTests {
         }
       }
     }
-    await Assert.That(string.Join("\n", problems)).IsEqualTo("");
+    await Assert.That(problems.Count).IsEqualTo(0).Because(string.Join("\n", problems));
   }
 
   [Test]
@@ -140,7 +147,7 @@ public class IntegrityEraMatrixGuardTests {
         }
       }
     }
-    await Assert.That(string.Join("\n", problems)).IsEqualTo("");
+    await Assert.That(problems.Count).IsEqualTo(0).Because(string.Join("\n", problems));
   }
 
   [Test]
