@@ -75,13 +75,13 @@ public class LastInReplayOrderTests {
   [Test]
   [MethodDataSource(nameof(Batches))]
   public async Task Last_IsTheEventAFullReplayFoldsLastAsync(ReplayBatch row) {
-    var selection = new LastInReplayOrder();
+    var selection = new LastInReplayOrder(StreamOrderRule.SequenceFirst);
     foreach (var envelope in row.Batch) {
       selection.Offer(envelope);
     }
 
     await Assert.That(selection.Count).IsEqualTo(row.Batch.Length);
-    await Assert.That(selection.Last).IsSameReferenceAs(ReplayEventOrder.Order(row.Batch)[^1])
+    await Assert.That(selection.Last).IsSameReferenceAs(ReplayEventOrder.Order(row.Batch, StreamOrderRule.SequenceFirst)[^1])
       .Because($"{row.Name}: the last event is the one the full replay of the same read folds last");
   }
 
@@ -95,12 +95,12 @@ public class LastInReplayOrderTests {
       SourceServiceId = e.SourceServiceId,
       SourceCommitSequence = e.SourceCommitSequence,
     }).ToArray();
-    var selection = new LastInReplayOrder(static e => ((Probe)e.Payload).Marked);
+    var selection = new LastInReplayOrder(StreamOrderRule.SequenceFirst, static e => ((Probe)e.Payload).Marked);
     foreach (var envelope in marked) {
       selection.Offer(envelope);
     }
 
-    var expected = ReplayEventOrder.Order(marked).Last(e => ((Probe)e.Payload).Marked);
+    var expected = ReplayEventOrder.Order(marked, StreamOrderRule.SequenceFirst).Last(e => ((Probe)e.Payload).Marked);
     await Assert.That(selection.LastMatching).IsSameReferenceAs(expected)
       .Because($"{row.Name}: the matching events are ordered by the ordering the whole read chose");
   }
@@ -131,19 +131,19 @@ public class LastInReplayOrderTests {
       for (var i = 0; i < read.Length; i++) {
         read[i].LocalStreamVersion = i + 1;
       }
-      var selection = new LastInReplayOrder();
+      var selection = new LastInReplayOrder(StreamOrderRule.SequenceFirst);
       foreach (var envelope in read) {
         selection.Offer(envelope);
       }
 
-      await Assert.That(selection.Last).IsSameReferenceAs(ReplayEventOrder.Order(read)[^1])
+      await Assert.That(selection.Last).IsSameReferenceAs(ReplayEventOrder.Order(read, StreamOrderRule.SequenceFirst)[^1])
         .Because($"round {round}");
     }
   }
 
   [Test]
   public async Task NothingOffered_HasNoLastEventAsync() {
-    var selection = new LastInReplayOrder(static _ => true);
+    var selection = new LastInReplayOrder(StreamOrderRule.SequenceFirst, static _ => true);
 
     await Assert.That(selection.Count).IsEqualTo(0);
     await Assert.That(selection.Last).IsNull();
@@ -152,7 +152,7 @@ public class LastInReplayOrderTests {
 
   [Test]
   public async Task NothingMatching_HasNoLastMatchingEventAsync() {
-    var selection = new LastInReplayOrder(static _ => false);
+    var selection = new LastInReplayOrder(StreamOrderRule.SequenceFirst, static _ => false);
     selection.Offer(_event(1, version: 1));
 
     await Assert.That(selection.Last).IsNotNull();
@@ -161,7 +161,7 @@ public class LastInReplayOrderTests {
 
   [Test]
   public async Task Offer_RefusesANullEventAsync() {
-    var selection = new LastInReplayOrder();
+    var selection = new LastInReplayOrder(StreamOrderRule.SequenceFirst);
 
     await Assert.That(() => selection.Offer(null!)).Throws<ArgumentNullException>();
   }

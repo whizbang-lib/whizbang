@@ -221,6 +221,7 @@ Whizbang:Guardrails:ReceptorInvocationTracking
 Whizbang:GuidOrderingViolationSeverity
 Whizbang:Health:Components:*
 Whizbang:Health:Default
+Whizbang:Health:FaultAfter
 Whizbang:Health:SourceTimeout
 Whizbang:HeavyWork:Enabled
 Whizbang:HeavyWork:MaxBackendShare
@@ -331,7 +332,9 @@ Whizbang:Postgres:RetryIndefinitely
 Whizbang:ReceivedStreamResequence:BatchSize
 Whizbang:ReceivedStreamResequence:Enabled
 Whizbang:ReceivedStreamResequence:Interval
+Whizbang:ReceivedStreamResequence:MaxRewindsPerPass
 Whizbang:ReceivedStreamResequence:MaxStreamsPerCycle
+Whizbang:ReceivedStreamResequence:Mode
 Whizbang:Redelivery:MaxArchiveBytesPerAnswer
 Whizbang:Redelivery:MaxArchiveObjectsPerAnswer
 Whizbang:Redelivery:MaxBytesPerComposite
@@ -528,6 +531,7 @@ Whizbang:StreamIntegrity:OriginPositionFill:MaxBatchesPerCycle
 Whizbang:StreamIntegrity:OriginPositionFill:MaxPlacementAsksPerCycle
 Whizbang:StreamIntegrity:OriginPositionFill:MaxRowsReadPerBatch
 Whizbang:StreamIntegrity:OriginPositionFill:PlaceVerified
+Whizbang:StreamIntegrity:OriginPositionFill:StreamVersionBatchesPerCycle
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforeResolution
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckAfter
 Whizbang:StreamIntegrity:PairGuard:BroadcastVersionLookback

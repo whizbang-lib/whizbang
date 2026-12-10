@@ -12,7 +12,7 @@ namespace Whizbang.Data.Postgres;
 /// <summary>
 /// The Postgres <see cref="IReceivedStreamResequencer"/> (#1629): walks the store a window of streams at a time with
 /// <c>wh_received_stream_order_window</c> (migration 555), plans each out-of-order stream with
-/// <see cref="ReceivedStreamOrder"/>, the replay's own rule, and applies the plan with <c>wh_resequence_stream</c>, which
+/// <see cref="ReceivedStreamOrder"/>, the replay's own rule, and applies the plan with <c>wh_resequence_stream_by_rule</c>, which
 /// also rewinds the stream's perspectives from its start.
 /// </summary>
 /// <remarks>
@@ -52,7 +52,9 @@ public sealed partial class PostgresReceivedStreamResequencer(
     }
 
     var report = new ReceivedStreamResequenceReport(
-      request.RunId, request.DryRun, run.Examined, run.Resequenced, run.Skipped, run.ResumeAfter);
+      request.RunId, request.DryRun, run.Examined, run.Resequenced, run.Skipped, run.ResumeAfter) {
+      RewindCapReached = run.CapReached,
+    };
     if (logger is not null) {
       LogRun(logger, request.RunId, request.DryRun, run.Examined, run.Resequenced.Count, run.Resequenced.Sum(s => s.Moves.Count),
         run.Skipped.Count, run.ResumeAfter);
@@ -69,6 +71,10 @@ public sealed partial class PostgresReceivedStreamResequencer(
     public Guid? ResumeAfter { get; set; }
     public List<StreamResequence> Resequenced { get; } = [];
     public List<StreamLeftAlone> Skipped { get; } = [];
+    // #2994: the run stopped at a stream that would have passed its bound on rewinds, and where it resumes.
+    public bool CapReached { get; set; }
+    public Guid ResumeAtCap { get; set; }
+    public int Rewinds => Resequenced.Sum(s => s.PerspectivesRewound);
 
     /// <summary>The streams the next window reads: the batch size, or what is left of the run's bound.</summary>
     public int NextWindow => Request.MaxStreams is { } max ? Math.Min(Request.BatchSize, max - Examined) : Request.BatchSize;
@@ -86,11 +92,17 @@ public sealed partial class PostgresReceivedStreamResequencer(
       return false;
     }
     run.Examined += streams.Count;
+    run.ResumeAtCap = run.After;
     run.After = streams[^1].StreamId;
     run.Skipped.AddRange(streams.Where(s => s.OutOfOrder && s.Skip is not null).Select(s => new StreamLeftAlone(s.StreamId, s.Skip!.Value)));
     var candidates = streams.Where(s => s.OutOfOrder && s.Skip is null).Select(s => s.StreamId).ToArray();
     if (candidates.Length > 0) {
       await _handleCandidatesAsync(connection, run, candidates, cancellationToken).ConfigureAwait(false);
+    }
+    if (run.CapReached) {
+      // #2994: the next run starts at the stream that would have passed the bound.
+      run.ResumeAfter = run.ResumeAtCap;
+      return false;
     }
     if (streams.Count < window) {
       return false;
@@ -107,7 +119,7 @@ public sealed partial class PostgresReceivedStreamResequencer(
       NpgsqlConnection connection, RunState run, Guid[] candidates, CancellationToken cancellationToken) {
     var (done, left) = run.Request.DryRun
       ? (await _planDryAsync(connection, candidates, cancellationToken).ConfigureAwait(false), [])
-      : await _applyBatchAsync(connection, candidates, cancellationToken).ConfigureAwait(false);
+      : await _applyBatchAsync(connection, run, candidates, cancellationToken).ConfigureAwait(false);
     run.Resequenced.AddRange(done);
     run.Skipped.AddRange(left);
     if (logger is not null) {
@@ -135,27 +147,37 @@ public sealed partial class PostgresReceivedStreamResequencer(
   /// <summary>A dry run: each stream's plan from a read without locks, and what applying it would rewind.</summary>
   private async Task<List<StreamResequence>> _planDryAsync(
       NpgsqlConnection connection, Guid[] streams, CancellationToken cancellationToken) {
-    var plans = await _plansAsync(connection, null, streams, cancellationToken).ConfigureAwait(false);
+    var rule = await StreamOrderGate.RuleAsync(connection, null, _prefix, cancellationToken).ConfigureAwait(false);
+    var plans = await _plansAsync(connection, null, streams, rule, cancellationToken).ConfigureAwait(false);
     var result = new List<StreamResequence>(plans.Count);
-    if (plans.Count == 0) {
-      return result;
-    }
-    await using var command = new NpgsqlCommand(
-      $"SELECT s, (SELECT count(*)::int FROM {_prefix}wh_perspective_cursors c WHERE c.stream_id = s AND c.perspective_name <> '__collective__'), "
-      + $"(SELECT count(*)::int FROM {_prefix}wh_perspective_snapshots sn WHERE sn.stream_id = s) FROM unnest($1) AS s",
-      connection);
-    command.Parameters.Add(new NpgsqlParameter { Value = plans.Keys.ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
-    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      var stream = reader.GetGuid(0);
-      result.Add(new StreamResequence(stream, plans[stream], reader.GetInt32(1), reader.GetInt32(2)));
+    foreach (var (stream, (rewinds, snapshots)) in await _wouldRewindAsync(connection, null, [.. plans.Keys], cancellationToken).ConfigureAwait(false)) {
+      result.Add(new StreamResequence(stream, plans[stream], rewinds, snapshots));
     }
     return result;
   }
 
+  /// <summary>What re-sequencing each stream rewinds and removes: its perspective cursors and its snapshots.</summary>
+  private async Task<SortedDictionary<Guid, (int Rewinds, int Snapshots)>> _wouldRewindAsync(
+      NpgsqlConnection connection, NpgsqlTransaction? transaction, Guid[] streams, CancellationToken cancellationToken) {
+    var counts = new SortedDictionary<Guid, (int Rewinds, int Snapshots)>();
+    if (streams.Length == 0) {
+      return counts;
+    }
+    await using var command = new NpgsqlCommand(
+      $"SELECT s, (SELECT count(*)::int FROM {_prefix}wh_perspective_cursors c WHERE c.stream_id = s AND c.perspective_name <> '__collective__'), "
+      + $"(SELECT count(*)::int FROM {_prefix}wh_perspective_snapshots sn WHERE sn.stream_id = s) FROM unnest($1) AS s",
+      connection, transaction);
+    command.Parameters.Add(new NpgsqlParameter { Value = streams, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      counts[reader.GetGuid(0)] = (reader.GetInt32(1), reader.GetInt32(2));
+    }
+    return counts;
+  }
+
   /// <summary>One batch, in one transaction: the locks it can take, a read under them, the plans applied.</summary>
   private async Task<(List<StreamResequence> Done, List<StreamLeftAlone> Left)> _applyBatchAsync(
-      NpgsqlConnection connection, Guid[] streams, CancellationToken cancellationToken) {
+      NpgsqlConnection connection, RunState run, Guid[] streams, CancellationToken cancellationToken) {
     var done = new List<StreamResequence>();
     var left = new List<StreamLeftAlone>();
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
@@ -170,19 +192,20 @@ public sealed partial class PostgresReceivedStreamResequencer(
     }
     left.AddRange(streams.Where(s => !locked.Contains(s)).Select(s => new StreamLeftAlone(s, ResequenceSkipReason.Busy)));
 
-    var plans = await _plansAsync(connection, transaction, [.. locked], cancellationToken).ConfigureAwait(false);
+    // #2994: planned by the stream order rule in force, which the apply checks again under each stream's lock.
+    var rule = await StreamOrderGate.RuleAsync(connection, transaction, _prefix, cancellationToken).ConfigureAwait(false);
+    var plans = await _plansAsync(connection, transaction, [.. locked], rule, cancellationToken).ConfigureAwait(false);
+    var wouldRewind = run.Request.MaxRewinds is null
+      ? null
+      : await _wouldRewindAsync(connection, transaction, [.. plans.Keys], cancellationToken).ConfigureAwait(false);
     foreach (var (stream, moves) in plans.OrderBy(p => p.Key)) {
-      await using var apply = new NpgsqlCommand(
-        $"SELECT outcome, perspectives_rewound, snapshots_removed FROM {_prefix}wh_resequence_stream($1, $2, $3, $4, now())",
-        connection, transaction);
-      apply.Parameters.AddWithValue(stream);
-      apply.Parameters.Add(new NpgsqlParameter { Value = moves.Select(m => m.EventId).ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
-      apply.Parameters.Add(new NpgsqlParameter { Value = moves.Select(m => checked((int)m.FromVersion)).ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer });
-      apply.Parameters.Add(new NpgsqlParameter { Value = moves.Select(m => checked((int)m.ToVersion)).ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer });
-      await using var reader = await apply.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-      await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-      if (reader.GetString(0) == "resequenced") {
-        done.Add(new StreamResequence(stream, moves, reader.GetInt32(1), reader.GetInt32(2)));
+      if (wouldRewind is not null && _passesTheCap(run, done, wouldRewind[stream].Rewinds)) {
+        run.CapReached = true;
+        break;
+      }
+      run.ResumeAtCap = stream;
+      if (await _applyAsync(connection, transaction, stream, moves, rule, cancellationToken).ConfigureAwait(false) is { } applied) {
+        done.Add(applied);
       } else {
         left.Add(new StreamLeftAlone(stream, ResequenceSkipReason.Changed));
       }
@@ -192,9 +215,45 @@ public sealed partial class PostgresReceivedStreamResequencer(
     return (done, left);
   }
 
+  /// <summary>
+  /// Applies one stream's plan (<c>wh_resequence_stream_by_rule</c>), naming the rule it was planned by (#2994). Null when the
+  /// stream no longer matches the plan, or the rule in force is no longer the plan's: nothing was written, and a re-run
+  /// plans it again.
+  /// </summary>
+  private async Task<StreamResequence?> _applyAsync(
+      NpgsqlConnection connection, NpgsqlTransaction transaction, Guid stream, IReadOnlyList<ResequencedEvent> moves,
+      StreamOrderRule rule, CancellationToken cancellationToken) {
+    await using var apply = new NpgsqlCommand(
+      $"SELECT outcome, perspectives_rewound, snapshots_removed FROM {_prefix}wh_resequence_stream_by_rule($1, $2, $3, $4, now(), $5)",
+      connection, transaction);
+    apply.Parameters.AddWithValue(stream);
+    apply.Parameters.Add(new NpgsqlParameter { Value = moves.Select(m => m.EventId).ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
+    apply.Parameters.Add(new NpgsqlParameter { Value = moves.Select(m => checked((int)m.FromVersion)).ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer });
+    apply.Parameters.Add(new NpgsqlParameter { Value = moves.Select(m => checked((int)m.ToVersion)).ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer });
+    apply.Parameters.AddWithValue((int)rule);
+    await using var reader = await apply.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+    return reader.GetString(0) == "resequenced"
+      ? new StreamResequence(stream, moves, reader.GetInt32(1), reader.GetInt32(2))
+      : null;
+  }
+
+  /// <summary>
+  /// #2994: whether re-sequencing a stream that rewinds <paramref name="rewinds"/> perspectives would pass the run's
+  /// bound. The first stream a run re-sequences is always taken, so one read by more perspectives than the bound cannot
+  /// stop the walk for good; a bound of zero or less takes none.
+  /// </summary>
+  private static bool _passesTheCap(RunState run, List<StreamResequence> done, int rewinds) {
+    var cap = run.Request.MaxRewinds!.Value;
+    var declared = run.Rewinds + done.Sum(s => s.PerspectivesRewound);
+    var first = run.Resequenced.Count == 0 && done.Count == 0;
+    return cap <= 0 || (declared + rewinds > cap && !first);
+  }
+
   /// <summary>The plan of each stream that needs one, from one read of the streams' events.</summary>
   private async Task<Dictionary<Guid, IReadOnlyList<ResequencedEvent>>> _plansAsync(
-      NpgsqlConnection connection, NpgsqlTransaction? transaction, Guid[] streams, CancellationToken cancellationToken) {
+      NpgsqlConnection connection, NpgsqlTransaction? transaction, Guid[] streams, StreamOrderRule rule,
+      CancellationToken cancellationToken) {
     var events = new Dictionary<Guid, List<StoredStreamEvent>>();
     if (streams.Length > 0) {
       await using var read = new NpgsqlCommand(
@@ -217,7 +276,7 @@ public sealed partial class PostgresReceivedStreamResequencer(
     }
     var plans = new Dictionary<Guid, IReadOnlyList<ResequencedEvent>>();
     foreach (var (stream, list) in events) {
-      var moves = ReceivedStreamOrder.Resequence(list);
+      var moves = ReceivedStreamOrder.Resequence(list, rule);
       if (moves.Count > 0) {
         plans[stream] = moves;
       }

@@ -105,6 +105,36 @@ public class FanOutLateApplyRewindSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
+  /// #2994: two fan-outs of one producer that both carry an origin stream version are ordered by it once stream order
+  /// rule 2 is in force. The rename applied first is the producer's version 1 with the higher commit sequence (stamped
+  /// after the fact); the one applied now is version 2 with the lower. Rule 1 reads the first as following the second and
+  /// rewinds the row that took both; rule 2 reads them in order, and rewinds nothing.
+  /// </summary>
+  /// <docs>fundamentals/event-store/origin-version-order#every-place-that-decides-a-position</docs>
+  [Test]
+  [Arguments(false, 1)]
+  [Arguments(true, 0)]
+  public async Task UnderRuleTwo_AFanOutStampedAfterTheOneItPrecedes_IsOrderedByItsOriginVersionAsync(bool ruleTwo, int expected) {
+    var (customer, producer, took) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    if (ruleTwo) {
+      await _executeAsync("INSERT INTO wh_settings (setting_key, setting_value, value_type) VALUES ('stream_order_rule', '2', 'integer')");
+    }
+    await _appendAsync(took, _shipped(took, "Packed"));
+    var tookLast = await _appendAsync(took, _shipped(took, "Shipped"));
+    var versionOne = await _receivedAsync(customer, producer, originSequence: 2);
+    var versionTwo = await _receivedAsync(customer, producer, originSequence: 1);
+    await _executeAsync($"UPDATE wh_event_store SET origin_stream_version = 1 WHERE event_id = '{versionOne}'");
+    await _executeAsync($"UPDATE wh_event_store SET origin_stream_version = 2 WHERE event_id = '{versionTwo}'");
+    await _rowAsync(took, customer, TENANT);
+
+    var rewound = await _rewinds().RewindRowsAppliedLateAsync(FanOutReplayOrderFanOut.Renamed, customer, TENANT, versionTwo, CancellationToken.None);
+
+    await Assert.That(rewound).IsEqualTo(expected);
+    await Assert.That(await _flaggedAsync())
+      .IsEquivalentTo(expected == 1 ? new Dictionary<Guid, Guid> { [took] = tookLast } : []);
+  }
+
+  /// <summary>
   /// #2651: only a fan-out the sink already applied, of a type the perspective fans out to the model, from the same
   /// producer, that follows the applied one in that producer's order, rewinds; in-order delivery and a local event
   /// rewind nothing. Each case is checked alone, and the control shows the same rows are rewound when the fan-out counts.

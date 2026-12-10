@@ -178,7 +178,7 @@ public class ReceiveOrderVersioningSqlTests : EFCoreTestBase {
       }).ToList();
 
       await Assert.That(stored.Count).IsEqualTo(count);
-      await Assert.That(ReplayEventOrder.Order(envelopes).Select(e => e.MessageId.Value))
+      await Assert.That(ReplayEventOrder.Order(envelopes, StreamOrderRule.SequenceFirst).Select(e => e.MessageId.Value))
         .IsEquivalentTo(stored, TUnit.Assertions.Enums.CollectionOrdering.Matching)
         .Because($"arrangement {arrangement}: the store's receive order and the replay's order are one rule");
     }
@@ -220,10 +220,101 @@ public class ReceiveOrderVersioningSqlTests : EFCoreTestBase {
       }).ToList();
 
       await Assert.That(stored.Count).IsEqualTo(count);
-      await Assert.That(ReplayEventOrder.Order(envelopes).Select(e => e.MessageId.Value))
+      await Assert.That(ReplayEventOrder.Order(envelopes, StreamOrderRule.SequenceFirst).Select(e => e.MessageId.Value))
         .IsEquivalentTo(stored, TUnit.Assertions.Enums.CollectionOrdering.Matching)
         .Because($"arrangement {arrangement}: the store's receive order and the replay's order are one rule");
     }
+  }
+
+  /// <summary>
+  /// #2994: the shape reported: an origin's creating event at version 1 carries a higher commit sequence than its update
+  /// at version 49 (both stamped before the stamper followed a stream's versions). Rule 1 stores the update first; once
+  /// rule 2 is in force the creating event is stored first.
+  /// </summary>
+  [Test]
+  public async Task OneClaim_ACreatingEventStampedAfterItsUpdate_IsStoredFirst_OnceRuleTwoIsInForceAsync() {
+    await using var connection = await _openAsync();
+    var origin = (Guid)TrackedGuid.New();
+    var ids = _orderedIds(4);
+    Row[] byRuleOne = [new(ids[1], origin, 298_355, 0, Version: 49), new(ids[0], origin, 306_060, 0, Version: 1)];
+    Row[] byRuleTwo = [new(ids[3], origin, 298_355, 0, Version: 49), new(ids[2], origin, 306_060, 0, Version: 1)];
+    var (first, second) = ((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New());
+
+    var instance = await _registerInstanceAsync(connection);
+    await _receiveAsync(connection, first, byRuleOne);
+    await _leaseAsync(connection, instance, [.. byRuleOne.Select(r => r.Id)]);
+    await _emitInboxChainAsync(connection, instance);
+    await _ruleTwoAsync(connection);
+    await _receiveAsync(connection, second, byRuleTwo);
+    await _leaseAsync(connection, instance, [.. byRuleTwo.Select(r => r.Id)]);
+    await _emitInboxChainAsync(connection, instance);
+
+    await Assert.That(await _eventIdsInVersionOrderAsync(connection, first)).IsEquivalentTo([ids[1], ids[0]],
+      TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("while rule 1 is in force the stream is stored by commit sequence, as an earlier release replays it");
+    await Assert.That(await _eventIdsInVersionOrderAsync(connection, second)).IsEquivalentTo([ids[2], ids[3]],
+      TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("under rule 2 the creating event, origin version 1, is stored before the update at version 49");
+  }
+
+  /// <summary>
+  /// #2994: the store's receive order against the replay under each rule, over arrangements whose commit sequences are
+  /// unrelated to their versions (retroactive stamps), with some events versioned and some not, some unstamped, two
+  /// origins, any arrival and ids in any order. What is stored is what a replay by the rule in force folds.
+  /// </summary>
+  [Test]
+  [Arguments(StreamOrderRule.SequenceFirst)]
+  [Arguments(StreamOrderRule.VersionFirst)]
+  public async Task OverManyArrangementsWithRetroactiveStamps_TheStoredOrderIsTheReplaysOrder_UnderEachRuleAsync(StreamOrderRule rule) {
+    var rng = new Random(2994);
+    await using var connection = await _openAsync();
+    if (rule == StreamOrderRule.VersionFirst) {
+      await _ruleTwoAsync(connection);
+    }
+    var origins = new[] { (Guid)TrackedGuid.New(), (Guid)TrackedGuid.New() };
+    var disagreeing = 0;
+    for (var arrangement = 0; arrangement < 60; arrangement++) {
+      var instance = await _registerInstanceAsync(connection);
+      var stream = (Guid)TrackedGuid.New();
+      var count = rng.Next(2, 9);
+      var ids = _orderedIds(count).OrderBy(_ => rng.Next()).ToArray();
+      var sequences = Enumerable.Range(1, count).OrderBy(_ => rng.Next()).ToArray();
+      var versions = Enumerable.Range(1, count).OrderBy(_ => rng.Next()).ToArray();
+      var rows = new Row[count];
+      for (var i = 0; i < count; i++) {
+        long sequence = rng.Next(5) == 0 ? 0 : sequences[i] * 10;
+        long? version = rng.Next(4) == 0 ? null : versions[i];
+        rows[i] = new Row(ids[i], origins[rng.Next(origins.Length)], sequence, rng.Next(0, 3), version);
+      }
+      await _receiveAsync(connection, stream, rows);
+      await _leaseAsync(connection, instance, ids);
+      await _emitInboxChainAsync(connection, instance);
+
+      var stored = await _eventIdsInVersionOrderAsync(connection, stream);
+      var byId = rows.ToDictionary(r => r.Id);
+      var envelopes = stored.Select((id, index) => new MessageEnvelope<IEvent>(MessageId.From(id), new Probe(), []) {
+        LocalStreamVersion = index + 1,
+        SourceServiceId = byId[id].Origin,
+        SourceCommitSequence = byId[id].Sequence,
+        SourceStreamVersion = byId[id].Version,
+      }).ToList();
+
+      await Assert.That(stored.Count).IsEqualTo(count);
+      await Assert.That(ReplayEventOrder.Order(envelopes, rule).Select(e => e.MessageId.Value))
+        .IsEquivalentTo(stored, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+        .Because($"arrangement {arrangement}: the store's receive order and the replay's order are one rule ({rule})");
+      var other = rule == StreamOrderRule.VersionFirst ? StreamOrderRule.SequenceFirst : StreamOrderRule.VersionFirst;
+      disagreeing += ReplayEventOrder.Order(envelopes, other).Select(e => e.MessageId.Value).SequenceEqual(stored) ? 0 : 1;
+    }
+    await Assert.That(disagreeing).IsGreaterThan(10)
+      .Because("a positive control: the arrangements include streams the two rules order differently");
+  }
+
+  /// <summary>Puts stream order rule 2 in force, as the gate's latch does (migration 1200).</summary>
+  private static async Task _ruleTwoAsync(NpgsqlConnection connection) {
+    await using var command = connection.CreateCommand();
+    command.CommandText = "INSERT INTO wh_settings (setting_key, setting_value, value_type) VALUES ('stream_order_rule', '2', 'integer')";
+    await command.ExecuteNonQueryAsync();
   }
 
   private sealed record Probe : IEvent;

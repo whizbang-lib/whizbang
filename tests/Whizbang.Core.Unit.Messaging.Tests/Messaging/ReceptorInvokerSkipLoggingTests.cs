@@ -25,7 +25,7 @@ namespace Whizbang.Core.Tests.Messaging;
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Messaging/ReceptorInvoker.cs</code-under-test>
 [Category("Core")]
-[NotInParallel("AllocationMeasurement")]
+[NotInParallel] // ThreadAllocationMeter counts only in a test that runs alone: no other test's code on this thread
 public class ReceptorInvokerSkipLoggingTests {
   private const string SERVICE_NAME = "svc-skip-probe";
 
@@ -56,7 +56,7 @@ public class ReceptorInvokerSkipLoggingTests {
   public async Task Skip_WithDebugOff_ReadsNoTypeNameAsync(Skip skip) {
     var probe = _probe(skip, Logging.DebugOff);
 
-    var extra = WeakNameCacheProbe.ExtraBytesAfterCollections(probe.Run);
+    var extra = ThreadAllocationMeter.ExtraAfterCollectionBy(probe.Run);
 
     await Assert.That(probe.Fired).IsEqualTo(0).Because("the measured path must be the skip");
     await Assert.That(extra).IsEqualTo(0L)
@@ -181,11 +181,11 @@ public class ReceptorInvokerSkipLoggingTests {
     };
     if (skip == Skip.StageTrackerDedup) {
       // The first run claims the stage, so every measured run is the dedup skip
-      WeakNameCacheProbe.RunSynchronously(invoker.InvokeAsync(envelope, stage, context));
+      ThreadAllocationMeter.RunSynchronously(invoker.InvokeAsync(envelope, stage, context));
       fired = 0;
     }
     return new Probe {
-      Run = () => WeakNameCacheProbe.RunSynchronously(invoker.InvokeAsync(envelope, stage, context)),
+      Run = () => ThreadAllocationMeter.RunSynchronously(invoker.InvokeAsync(envelope, stage, context)),
       FiredCount = () => fired,
       Provider = provider,
       TypeName = message.GetType().Name,

@@ -23,18 +23,18 @@ public class ReplayOrderCatchUpTests {
 
   [Test]
   public async Task Streams_InReplayOrder_HaveNothingOutOfPlaceAsync() {
-    await Assert.That(FirstOutOfPlace([])).IsNull();
-    await Assert.That(FirstOutOfPlace([new StoredEvent(_id(1), Guid.Empty, 0)])).IsNull();
+    await Assert.That(FirstOutOfPlace([], StreamOrderRule.SequenceFirst)).IsNull();
+    await Assert.That(FirstOutOfPlace([new StoredEvent(_id(1), Guid.Empty, 0)], StreamOrderRule.SequenceFirst)).IsNull();
     await Assert.That(FirstOutOfPlace([
       new StoredEvent(_id(2), Guid.Empty, 0),
       new StoredEvent(_id(1), Guid.Empty, 0),
-    ])).IsNull().Because("local events keep the places the stream gave them, whatever their ids");
+    ], StreamOrderRule.SequenceFirst)).IsNull().Because("local events keep the places the stream gave them, whatever their ids");
     await Assert.That(FirstOutOfPlace([
       new StoredEvent(_id(1), _origin, 1),
       new StoredEvent(_id(9), _otherOrigin, 7),
       new StoredEvent(_id(2), _origin, 2),
       new StoredEvent(_id(8), _otherOrigin, 8),
-    ])).IsNull().Because("each origin arrived in its own order; the interleaving of origins is arrival order");
+    ], StreamOrderRule.SequenceFirst)).IsNull().Because("each origin arrived in its own order; the interleaving of origins is arrival order");
   }
 
   [Test]
@@ -44,7 +44,7 @@ public class ReplayOrderCatchUpTests {
       new StoredEvent(_id(5), _origin, 2),
       new StoredEvent(_id(9), _otherOrigin, 1),
       new StoredEvent(_id(4), _origin, 1),
-    ]);
+    ], StreamOrderRule.SequenceFirst);
 
     await Assert.That(trigger).IsEqualTo(_id(5))
       .Because("the origin committed the version-4 event first; the event applied in its place is where the replay differs");
@@ -55,7 +55,7 @@ public class ReplayOrderCatchUpTests {
     var trigger = FirstOutOfPlace([
       new StoredEvent(_id(7), _origin, 3),
       new StoredEvent(_id(2), _origin, 0),
-    ]);
+    ], StreamOrderRule.SequenceFirst);
 
     await Assert.That(trigger).IsEqualTo(_id(7))
       .Because("a redelivery that lost its position goes before the first positioned event whose id sorts after its own");
@@ -69,12 +69,12 @@ public class ReplayOrderCatchUpTests {
       new StoredEvent(_id(9), _origin, 0, 1),
       new StoredEvent(_id(2), _origin, 0, 2),
       new StoredEvent(_id(5), _origin, 0, 3),
-    ])).IsNull().Because("the replay deals the origin's events by version, so a stream stored by version needs no rewind");
+    ], StreamOrderRule.SequenceFirst)).IsNull().Because("the replay deals the origin's events by version, so a stream stored by version needs no rewind");
 
     await Assert.That(FirstOutOfPlace([
       new StoredEvent(_id(2), _origin, 0, 2),
       new StoredEvent(_id(9), _origin, 0, 1),
-    ])).IsEqualTo(_id(2)).Because("the origin wrote version 1 first; the event applied in its place is where the replay differs");
+    ], StreamOrderRule.SequenceFirst)).IsEqualTo(_id(2)).Because("the origin wrote version 1 first; the event applied in its place is where the replay differs");
   }
 
   [Test]
@@ -82,6 +82,6 @@ public class ReplayOrderCatchUpTests {
     await Assert.That(FirstOutOfPlace([
       new StoredEvent(_id(7), _origin, 0, null),
       new StoredEvent(_id(2), _origin, 0, null),
-    ])).IsEqualTo(_id(7)).Because("without a sequence or a version, the id is the only order the replay has");
+    ], StreamOrderRule.SequenceFirst)).IsEqualTo(_id(7)).Because("without a sequence or a version, the id is the only order the replay has");
   }
 }

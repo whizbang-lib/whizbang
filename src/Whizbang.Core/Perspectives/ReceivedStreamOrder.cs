@@ -56,13 +56,15 @@ public static class ReceivedStreamOrder {
   /// The moves that put <paramref name="stream"/> in its origins' order, by version; none for a stream already in it.
   /// </summary>
   /// <param name="stream">Every stored event of one stream, in any order.</param>
+  /// <param name="rule">The stream order rule in force, read from the store the stream is in (#2994).</param>
   /// <returns>The events whose version changes, by their new version.</returns>
   /// <exception cref="ArgumentNullException"><paramref name="stream"/> is null.</exception>
-  public static IReadOnlyList<ResequencedEvent> Resequence(IReadOnlyList<StoredStreamEvent> stream) {
+  public static IReadOnlyList<ResequencedEvent> Resequence(IReadOnlyList<StoredStreamEvent> stream, StreamOrderRule rule) {
     ArgumentNullException.ThrowIfNull(stream);
     var stored = stream.OrderBy(e => e.Version).ToArray();
     var ordered = ReplayEventOrder.InOriginOrderWithinTheirSlots(
-      (StoredStreamEvent[])stored.Clone(), e => e.OriginServiceId, e => e.OriginCommitSequence, e => e.OriginStreamVersion, e => e.EventId);
+      (StoredStreamEvent[])stored.Clone(), e => e.OriginServiceId, e => e.OriginCommitSequence, e => e.OriginStreamVersion, e => e.EventId,
+      rule);
     var moves = new List<ResequencedEvent>();
     for (var slot = 0; slot < stored.Length; slot++) {
       if (ordered[slot].EventId != stored[slot].EventId) {
@@ -82,12 +84,13 @@ public static class ReceivedStreamOrder {
   /// events keep their places either way), in any order.</param>
   /// <param name="fills">The positions to fill, by event id. A fill for an event that already has a position is ignored:
   /// a position is never overwritten.</param>
+  /// <param name="rule">The stream order rule in force, read from the store the stream is in (#2994).</param>
   /// <returns>True when the replay order before the fill differs from the order after it.</returns>
   /// <exception cref="ArgumentNullException">An argument is null.</exception>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/ReceivedStreamOrderTests.cs</tests>
-  public static bool FillChangesTheOrder(IReadOnlyList<StoredStreamEvent> stream, IReadOnlyDictionary<Guid, long> fills) =>
-    FirstSlotTheFillChanges(stream, fills) is not null;
+  public static bool FillChangesTheOrder(IReadOnlyList<StoredStreamEvent> stream, IReadOnlyDictionary<Guid, long> fills, StreamOrderRule rule) =>
+    FirstSlotTheFillChanges(stream, fills, rule) is not null;
 
   /// <summary>
   /// Where filling missing origin positions first changes the order a replay folds <paramref name="stream"/> in (#2571):
@@ -111,12 +114,14 @@ public static class ReceivedStreamOrder {
   /// (other origins' and local events keep their places either way), in any order.</param>
   /// <param name="fills">The positions to fill, by event id. A fill for an event that already has a position is ignored:
   /// a position is never overwritten.</param>
+  /// <param name="rule">The stream order rule in force, read from the store the stream is in (#2994).</param>
   /// <returns>The event stored at the first version whose replayed event the fill changes; null when the replay order
   /// before the fill equals the order after it.</returns>
   /// <exception cref="ArgumentNullException">An argument is null.</exception>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/ReceivedStreamOrderTests.cs</tests>
-  public static StoredStreamEvent? FirstSlotTheFillChanges(IReadOnlyList<StoredStreamEvent> stream, IReadOnlyDictionary<Guid, long> fills) {
+  public static StoredStreamEvent? FirstSlotTheFillChanges(
+      IReadOnlyList<StoredStreamEvent> stream, IReadOnlyDictionary<Guid, long> fills, StreamOrderRule rule) {
     ArgumentNullException.ThrowIfNull(stream);
     ArgumentNullException.ThrowIfNull(fills);
     var stored = stream.OrderBy(e => e.Version).ToArray();
@@ -127,9 +132,10 @@ public static class ReceivedStreamOrder {
       .ToArray();
     // Both are dealt in place, into copies: stored keeps the version order the slots are read from.
     var before = ReplayEventOrder.InOriginOrderWithinTheirSlots(
-      (StoredStreamEvent[])stored.Clone(), e => e.OriginServiceId, e => e.OriginCommitSequence, e => e.OriginStreamVersion, e => e.EventId);
+      (StoredStreamEvent[])stored.Clone(), e => e.OriginServiceId, e => e.OriginCommitSequence, e => e.OriginStreamVersion, e => e.EventId,
+      rule);
     var after = ReplayEventOrder.InOriginOrderWithinTheirSlots(
-      filled, e => e.OriginServiceId, e => e.OriginCommitSequence, e => e.OriginStreamVersion, e => e.EventId);
+      filled, e => e.OriginServiceId, e => e.OriginCommitSequence, e => e.OriginStreamVersion, e => e.EventId, rule);
     for (var slot = 0; slot < stored.Length; slot++) {
       if (before[slot].EventId != after[slot].EventId) {
         return stored[slot];

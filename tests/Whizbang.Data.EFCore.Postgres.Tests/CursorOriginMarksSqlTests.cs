@@ -265,7 +265,7 @@ public partial class CursorOriginMarksSqlTests : EFCoreTestBase {
       SourceServiceId = e.Origin,
       SourceCommitSequence = e.Position,
     }).ToList();
-    var order = ReplayEventOrder.Order(envelopes).Select(e => e.MessageId.Value).ToList();
+    var order = ReplayEventOrder.Order(envelopes, StreamOrderRule.SequenceFirst).Select(e => e.MessageId.Value).ToList();
     var at = order.IndexOf(newcomer.Id);
     return events[..^1].Any(e => e.Origin == newcomer.Origin && order.IndexOf(e.Id) > at);
   }

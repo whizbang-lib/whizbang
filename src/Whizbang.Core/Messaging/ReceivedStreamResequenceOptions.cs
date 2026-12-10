@@ -39,6 +39,30 @@ public sealed class ReceivedStreamResequenceOptions {
   /// <summary>The most streams one maintenance cycle examines (<c>...:MaxStreamsPerCycle</c>, default 1000). At least 1.</summary>
   public int MaxStreamsPerCycle { get; set; } = 1000;
 
+  /// <summary>The default <see cref="MaxRewindsPerPass"/>.</summary>
+  public const int DEFAULT_MAX_REWINDS_PER_PASS = 100;
+
+  /// <summary>
+  /// What a cycle does with the streams it finds out of their origins' order (<c>...:Mode</c>, #2994). Default
+  /// <see cref="ReceivedStreamResequenceMode.Declare"/>: store them and declare their rewinds, capped per pass.
+  /// <see cref="ReceivedStreamResequenceMode.DryRun"/> only counts and logs what it would store and rewind, writing
+  /// nothing; setting it back to Declare repairs on the next lap.
+  /// </summary>
+  /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedStreamResequenceStepTests.cs:ADryRunMode_AsksForADryRun_AndCountsWhatItWouldDeclareAsync</tests>
+  public ReceivedStreamResequenceMode Mode { get; set; } = ReceivedStreamResequenceMode.Declare;
+
+  /// <summary>
+  /// The most perspective rewinds one maintenance pass declares in <see cref="ReceivedStreamResequenceMode.Declare"/> mode
+  /// (<c>...:MaxRewindsPerPass</c>, default <see cref="DEFAULT_MAX_REWINDS_PER_PASS"/>, #2994). A re-sequenced stream
+  /// rewinds every perspective that reads it; once received history is given its origin stream versions, many streams
+  /// are re-sequenced at once, and the cap drains them over several passes without flooding the workers. The walk stops
+  /// at the stream that would pass it and resumes there on the next pass. Zero or less declares none, and the walk waits.
+  /// </summary>
+  /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedStreamResequenceStepTests.cs:ADeclareMode_PassesTheCapOnRewinds_AndResumesWhereItStoppedAsync</tests>
+  public int MaxRewindsPerPass { get; set; } = DEFAULT_MAX_REWINDS_PER_PASS;
+
   /// <summary>
   /// Registers the options, bound from <see cref="SECTION"/> when the host has configuration, and their validator,
   /// checked at host start. Safe to call more than once.
@@ -54,6 +78,16 @@ public sealed class ReceivedStreamResequenceOptions {
       sp => new ReceivedStreamResequenceOptionsBinder(sp.GetService<IConfiguration>())));
     return services;
   }
+}
+
+/// <summary>What the scheduled received-stream re-sequence does with the streams it finds out of order (#2994).</summary>
+/// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
+public enum ReceivedStreamResequenceMode {
+  /// <summary>Count and log what a cycle would store and rewind. Writes nothing.</summary>
+  DryRun = 1,
+
+  /// <summary>Store each out-of-order stream in its origins' order and declare its perspectives' rewinds, capped per pass.</summary>
+  Declare = 2,
 }
 
 /// <summary>Binds <see cref="ReceivedStreamResequenceOptions"/> from configuration, when the host has any.</summary>

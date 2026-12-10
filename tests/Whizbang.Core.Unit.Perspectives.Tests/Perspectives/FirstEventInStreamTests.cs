@@ -176,20 +176,24 @@ internal static class GeneratedRunners {
     return (IPerspectiveRunner)ctor.Invoke(args);
   }
 
-  public static MessageEnvelope<IEvent> Envelope(IEvent payload, Guid sourceServiceId = default, long sourceCommitSequence = 0, MessageId? messageId = null) => new() {
-    MessageId = messageId ?? MessageId.New(),
-    SourceServiceId = sourceServiceId,
-    SourceCommitSequence = sourceCommitSequence,
-    Payload = payload,
-    Hops = [
-      new MessageHop {
-        Type = HopType.Current,
-        ServiceInstance = ServiceInstanceInfo.Unknown,
-        Timestamp = DateTimeOffset.UnixEpoch,
-      }
-    ],
-    DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
-  };
+  public static MessageEnvelope<IEvent> Envelope(
+      IEvent payload, Guid sourceServiceId = default, long sourceCommitSequence = 0, MessageId? messageId = null,
+      long? sourceStreamVersion = null) =>
+    new() {
+      MessageId = messageId ?? MessageId.New(),
+      SourceServiceId = sourceServiceId,
+      SourceCommitSequence = sourceCommitSequence,
+      SourceStreamVersion = sourceStreamVersion,
+      Payload = payload,
+      Hops = [
+        new MessageHop {
+          Type = HopType.Current,
+          ServiceInstance = ServiceInstanceInfo.Unknown,
+          Timestamp = DateTimeOffset.UnixEpoch,
+        }
+      ],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+    };
 }
 
 /// <summary>Rows in memory, unversioned, with what each one holds readable by the test.</summary>

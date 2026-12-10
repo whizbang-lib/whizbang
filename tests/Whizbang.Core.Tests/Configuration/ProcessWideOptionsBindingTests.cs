@@ -459,6 +459,7 @@ public sealed class ProcessWideOptionsBindingTests {
     await using var provider = _withConfiguration(new() {
       ["Whizbang:Health:Default"] = "Strict",
       ["Whizbang:Health:SourceTimeout"] = "00:00:05",
+      ["Whizbang:Health:FaultAfter"] = "00:01:30",
       ["Whizbang:Health:Components:transport"] = "lenient",
     }, services => services.AddWhizbangManagedHealth());
 
@@ -466,6 +467,7 @@ public sealed class ProcessWideOptionsBindingTests {
 
     await Assert.That(options.Default).IsSameReferenceAs(HealthPolicy.Strict);
     await Assert.That(options.SourceTimeout).IsEqualTo(TimeSpan.FromSeconds(5));
+    await Assert.That(options.FaultAfter).IsEqualTo(TimeSpan.FromSeconds(90));
     await Assert.That(options.PolicyFor("transport")).IsSameReferenceAs(HealthPolicy.Lenient);
     await Assert.That(options.PolicyFor("anything-else")).IsSameReferenceAs(HealthPolicy.Strict);
   }
@@ -482,6 +484,7 @@ public sealed class ProcessWideOptionsBindingTests {
     await Assert.That(options.Default).IsSameReferenceAs(HealthPolicy.Strict);
     await Assert.That(options.PolicyFor("db")).IsSameReferenceAs(HealthPolicy.Lenient);
     await Assert.That(options.SourceTimeout).IsEqualTo(TimeSpan.FromSeconds(2));
+    await Assert.That(options.FaultAfter).IsEqualTo(TimeSpan.FromSeconds(30));
   }
 
   [Test]
@@ -615,6 +618,7 @@ public sealed class ProcessWideOptionsBindingTests {
     await Assert.That(provider.GetRequiredService<IOptions<SystemEventOptions>>().Value.AuditShipSlideSeconds).IsEqualTo(15);
     await Assert.That(provider.GetRequiredService<MessageSecurityOptions>().Timeout).IsEqualTo(TimeSpan.FromSeconds(5));
     await Assert.That(provider.GetRequiredService<WhizbangHealthOptions>().SourceTimeout).IsEqualTo(TimeSpan.FromSeconds(2));
+    await Assert.That(provider.GetRequiredService<WhizbangHealthOptions>().FaultAfter).IsEqualTo(TimeSpan.FromSeconds(30));
     await Assert.That(provider.GetRequiredService<WhizbangLifecycleOptions>().TransitionAckTimeout).IsEqualTo(TimeSpan.FromSeconds(30));
     await Assert.That(provider.GetRequiredService<WhizbangCoreOptions>().ShowBanner).IsTrue();
     await Assert.That(provider.GetRequiredService<IOptions<WhizbangCoreOptions>>().Value.DefaultQueryScope).IsEqualTo(QueryScope.Tenant);

@@ -549,7 +549,35 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Perspectives.LastInReplayOrder.#ctor(System.Func{Whizbang.Core.Observability.MessageEnvelope{Whizbang.Core.IEvent},System.Boolean})</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Perspectives.PerspectiveDocumentModels.get_Registered</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Perspectives.RebuildRowRouting.Merge(System.Collections.Generic.IReadOnlyList{System.Collections.Generic.IReadOnlyList{Whizbang.Core.Observability.MessageEnvelope{Whizbang.Core.IEvent}}})</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Perspectives.ReplayEventOrder.Order(System.Collections.Generic.IReadOnlyList{Whizbang.Core.Observability.MessageEnvelope{Whizbang.Core.IEvent}})</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Perspectives.ReplayFloor.Qualifies(System.Collections.Generic.IReadOnlyList{Whizbang.Core.Observability.MessageEnvelope{Whizbang.Core.IEvent}},System.Nullable{System.Int32},System.Guid)</Target>
     <Left>lib/net10.0/Whizbang.Core.dll</Left>
     <Right>lib/net10.0/Whizbang.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -1172,7 +1200,35 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Perspectives.LastInReplayOrder.#ctor(System.Func{Whizbang.Core.Observability.MessageEnvelope{Whizbang.Core.IEvent},System.Boolean})</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Perspectives.PerspectiveDocumentModels.get_Registered</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Perspectives.RebuildRowRouting.Merge(System.Collections.Generic.IReadOnlyList{System.Collections.Generic.IReadOnlyList{Whizbang.Core.Observability.MessageEnvelope{Whizbang.Core.IEvent}}})</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Perspectives.ReplayEventOrder.Order(System.Collections.Generic.IReadOnlyList{Whizbang.Core.Observability.MessageEnvelope{Whizbang.Core.IEvent}})</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Perspectives.ReplayFloor.Qualifies(System.Collections.Generic.IReadOnlyList{Whizbang.Core.Observability.MessageEnvelope{Whizbang.Core.IEvent}},System.Nullable{System.Int32},System.Guid)</Target>
     <Left>lib/net11.0/Whizbang.Core.dll</Left>
     <Right>lib/net11.0/Whizbang.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

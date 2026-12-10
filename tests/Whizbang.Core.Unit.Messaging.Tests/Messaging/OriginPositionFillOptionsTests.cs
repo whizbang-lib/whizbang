@@ -44,6 +44,8 @@ public class OriginPositionFillOptionsTests {
       .Because("events an origin purged before it kept positions settle by verified placement without an operator (#2979)");
     await Assert.That(fill.MaxPlacementAsksPerCycle).IsEqualTo(10)
       .Because("a cycle sends at most ten proof or verification asks (#2979)");
+    await Assert.That(fill.StreamVersionBatchesPerCycle).IsEqualTo(10)
+      .Because("the requests for origin stream versions have a budget of their own, the size of the positions' (#2994)");
   }
 
   [Test]
@@ -61,6 +63,7 @@ public class OriginPositionFillOptionsTests {
       ["Whizbang:StreamIntegrity:OriginPositionFill:MaxRowsReadPerBatch"] = "900",
       ["Whizbang:StreamIntegrity:OriginPositionFill:PlaceVerified"] = "false",
       ["Whizbang:StreamIntegrity:OriginPositionFill:MaxPlacementAsksPerCycle"] = "4",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:StreamVersionBatchesPerCycle"] = "4",
     }).Build();
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -82,6 +85,7 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(fill.MaxRowsReadPerBatch).IsEqualTo(900);
     await Assert.That(fill.PlaceVerified).IsFalse();
     await Assert.That(fill.MaxPlacementAsksPerCycle).IsEqualTo(4);
+    await Assert.That(fill.StreamVersionBatchesPerCycle).IsEqualTo(4);
   }
 
   [Test]

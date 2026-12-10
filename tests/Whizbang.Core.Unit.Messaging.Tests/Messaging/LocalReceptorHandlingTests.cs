@@ -6,6 +6,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
+using Whizbang.Core.Tests.Helpers;
 
 #pragma warning disable CA1707 // Identifiers should not contain underscores (test method names use underscores by convention)
 
@@ -18,7 +19,7 @@ namespace Whizbang.Core.Tests.Messaging;
 /// <code-under-test>src/Whizbang.Core/Messaging/ReceptorHandling.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Messaging/LocalReceptorHandlingScope.cs</code-under-test>
 [Category("Messaging")]
-[NotInParallel("LocalReceptorHandlingAllocation")] // the thread's allocation counter the measurement reads
+[NotInParallel] // ThreadAllocationMeter counts only in a test that runs alone: no other test's code on this thread
 public class LocalReceptorHandlingTests {
   private const string SERVICE = "orders";
   private const string OUTER = "Ns.OuterReceptor";
@@ -39,12 +40,7 @@ public class LocalReceptorHandlingTests {
   [Test]
   public async Task EnterLocalInvocation_AtTopLevel_AllocatesNothingAsync() {
     // The hot path (#2633 decision 3): one AsyncLocal read, no handling, nothing allocated
-    _enterAndLeave();
-    var before = GC.GetAllocatedBytesForCurrentThread();
-    for (var i = 0; i < ITERATIONS; i++) {
-      _enterAndLeave();
-    }
-    var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    var allocated = ThreadAllocationMeter.AllocatedBy(_enterAndLeave, ITERATIONS);
 
     await Assert.That(allocated).IsEqualTo(0L);
   }

@@ -27,10 +27,12 @@ internal static class ReplayOrderCatchUp {
   /// event, from which a rewind replays every misplaced one. Null when the two orders agree.
   /// </summary>
   /// <param name="inStreamOrder">The events the perspective applied, in stream order (by version).</param>
+  /// <param name="rule">The stream order rule in force, read from the store (#2994).</param>
   /// <returns>The trigger a rewind starts from, or null.</returns>
-  internal static Guid? FirstOutOfPlace(IReadOnlyList<StoredEvent> inStreamOrder) {
+  internal static Guid? FirstOutOfPlace(IReadOnlyList<StoredEvent> inStreamOrder, StreamOrderRule rule) {
     var replay = ReplayEventOrder.InOriginOrderWithinTheirSlots(
-      [.. inStreamOrder], static e => e.Origin, static e => e.OriginSequence, static e => e.OriginVersion, static e => e.EventId);
+      [.. inStreamOrder], static e => e.Origin, static e => e.OriginSequence, static e => e.OriginVersion, static e => e.EventId,
+      rule);
     for (var i = 0; i < replay.Length; i++) {
       if (replay[i].EventId != inStreamOrder[i].EventId) {
         return inStreamOrder[i].EventId;
