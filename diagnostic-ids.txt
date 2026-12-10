@@ -178,6 +178,7 @@ WHIZ190 | active | Whizbang.Generators | A command takes one read-write lock bot
 WHIZ191 | active | Whizbang.Generators | A fenced step takes a lock out of order
 WHIZ192 | active | Whizbang.Generators | A saga's lock is invalid
 WHIZ193 | active | Whizbang.Generators | A saga takes a step-range lock out of order
+WHIZ194 | active | Whizbang.Generators | A keyed perspective or its model cannot be generated
 WHIZ200 | active | Whizbang.Generators | An array of records stores the perspective model as one opaque document
 WHIZ201 | active | Whizbang.Generators | A perspective model holds a circular reference and cannot be saved
 WHIZ202 | active | Whizbang.Generators | A recursive type stores the perspective model as one opaque document

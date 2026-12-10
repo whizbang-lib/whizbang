@@ -1427,6 +1427,25 @@ public static class DiagnosticDescriptors {
   );
 
   // ==========================================================================
+  // WHIZ194: Keyed perspectives (#3013)
+  // ==========================================================================
+
+  /// <summary>
+  /// WHIZ194: Error - a keyed perspective or its model cannot be generated (#3013).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz194</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/KeyedPerspectiveRunnerGeneratorTests.cs:Generator_ARouteOneWithNoRowKey_ReportsWhiz194AndGeneratesNoRunnerAsync</tests>
+  public static readonly DiagnosticDescriptor KeyedPerspectiveCannotBeGenerated = new(
+      id: "WHIZ194",
+      title: "Keyed perspective cannot be generated",
+      messageFormat: "Keyed perspective '{0}' over '{1}' cannot be generated: {2}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A keyed perspective's runner, table and typed lookups are built from its model's [StreamId] and [RowKey] properties and from a RowKey(TEvent) method per IRouteOne event. When one of them is missing or cannot be used, no runner is generated and the build fails with the reason."
+  );
+
+  // ==========================================================================
   // WHIZ182: An external-effect decorator the generator cannot write
   // ==========================================================================
 

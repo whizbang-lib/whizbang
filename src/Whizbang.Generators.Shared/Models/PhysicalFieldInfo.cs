@@ -61,6 +61,7 @@ namespace Whizbang.Generators.Shared.Models;
 /// True when a vector field declares <c>[VectorField(Shared = true)]</c> (#2629): each exact vector is stored once in
 /// the field's vector table and the row holds a reference (see <see cref="SharedVectorSql"/>).
 /// </param>
+/// <param name="IsRowKey">Whether the field is a keyed perspective's row-key part (#3013): a NOT NULL column of the table's primary key.</param>
 /// <docs>fundamentals/perspectives/physical-fields</docs>
 /// <tests>tests/Whizbang.Generators.Tests/Models/PhysicalFieldInfoTests.cs</tests>
 public sealed record PhysicalFieldInfo(
@@ -87,7 +88,8 @@ public sealed record PhysicalFieldInfo(
     string? Compression = null,
     int? MaxBytes = null,
     bool IsContainmentIndexed = false,
-    bool IsSharedVector = false
+    bool IsSharedVector = false,
+    bool IsRowKey = false
 );
 
 /// <summary>

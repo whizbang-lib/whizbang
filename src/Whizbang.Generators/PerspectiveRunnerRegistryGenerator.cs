@@ -7,6 +7,7 @@ using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Whizbang.Generators.Shared.Models;
 using Whizbang.Generators.Shared.Utilities;
 using Whizbang.Generators.Utilities;
 
@@ -176,7 +177,8 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
         AllowsMixedStreams: MixedStreamOptIn.AllowsStreams(classSymbol),
         MixedStreamPairs: _mixedStreamPairs(singleStreamInterfaces, globalInterfaces),
         UnconditionalPurges: _unconditionalPurges(classSymbol, singleStreamInterfaces, globalInterfaces),
-        IsSingleStream: globalInterfaces.Count == 0
+        // #3013: a keyed perspective's rows are keyed by the stream and a row key, so it has no fold on read of one row.
+        IsSingleStream: globalInterfaces.Count == 0 && KeyedModelDiscovery.KeyedModelsOf(classSymbol).Count == 0
     );
   }
 
