@@ -3720,6 +3720,27 @@ public partial class IntegrityManifestReceptorTests {
       return Task.CompletedTask;
     }
 
+    /// <summary>#3034: whether this double counts archived history in windows, and the folds that do.</summary>
+    public bool CountsArchivedHistoryInWindows { get; set; }
+    public WindowedDigestResult? WindowedArchivedResult { get; set; }
+    public int WindowedArchivedCalls;
+    public ArchivedChunkFold? ArchivedChunkFold { get; set; }
+    public List<(long Since, long Until)> ArchivedChunkCalls { get; } = [];
+
+    public Task<WindowedDigestResult?> ComputeStreamDigestsWindowedCountingArchivedAsync(
+        IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, Guid? resumeAfterStreamId, int maxDigests,
+        TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+      WindowedArchivedCalls++;
+      return Task.FromResult(WindowedArchivedResult);
+    }
+
+    public Task<ArchivedChunkFold?> ComputeStreamDigestsForChunkCountingArchivedAsync(
+        Guid originServiceId, IReadOnlyList<Guid> streamIds, long sinceSequence, long untilSequence, TimeSpan settleWindow,
+        CancellationToken cancellationToken = default) {
+      ArchivedChunkCalls.Add((sinceSequence, untilSequence));
+      return Task.FromResult(ArchivedChunkFold);
+    }
+
     /// <summary>#3014: how many held events a window placement places; 0 places nothing.</summary>
     public int HeldPlacedInWindow { get; set; }
     public List<(long Since, long Until, IReadOnlyList<StreamDigest> Buckets, int Bound)> HeldPlacements { get; } = [];

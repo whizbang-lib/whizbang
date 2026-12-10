@@ -188,6 +188,18 @@ public sealed record RequestIntegrityManifest : ICommand, IControlPlaneMessage {
   public bool WholeStreams { get; init; }
 
   /// <summary>
+  /// #3034: on a windowed stream-level ask, asks the origin to count, in each stream's digest of the window, the history of
+  /// the stream it holds only in its archive: its own events archived to the archive table or, indexed by position, to an
+  /// object store. A whole-stream archive needs no consumer seal by default (<c>Sealing:CutWaitsForConsumers</c>), so a
+  /// consumer missing an event of an archived stream mismatches the window at type level, where sealed epochs keep what a
+  /// cut removed, and without it the drill-down finds no stream to repair. Set only by a consumer that counts its own
+  /// archived history the same way (<see cref="IWorkCoordinator.CountsArchivedHistoryInWindows"/>); an origin that
+  /// predates the field answers as before and does not echo it (<see cref="IntegrityManifest.CountsArchivedHistory"/>).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  public bool CountsArchivedHistory { get; init; }
+
+  /// <summary>
   /// #2813: on a type-level ask that continues a walk after a window the origin shortened to fit one chunk, how many
   /// positions the origin should fold first: twice the shortened window's width, so a type-rich origin folds about what
   /// it answers instead of its whole window cap before shortening again. The origin shortens further when even that does
@@ -421,6 +433,14 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
   public bool Shortened { get; init; }
+
+  /// <summary>
+  /// #3034: the echo of <see cref="RequestIntegrityManifest.CountsArchivedHistory"/>: this stream-level window counts the
+  /// origin's archived history of each stream it names. The asker then counts its own archived history of those streams
+  /// the same way; without the echo (an origin that predates it, or one that cannot) both sides count live history only.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  public bool CountsArchivedHistory { get; init; }
 
   /// <summary>
   /// #2813: the echo of the ask's <see cref="RequestIntegrityManifest.AuditPositionsWalked"/>. Null when the ask carried

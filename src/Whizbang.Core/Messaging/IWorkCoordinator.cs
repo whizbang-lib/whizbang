@@ -3805,6 +3805,60 @@ public interface IWorkCoordinator {
     Task.FromResult<WindowedDigestResult?>(null);
 
   /// <summary>
+  /// #3034: whether this store counts its archived history in a stream-level window
+  /// (<see cref="ComputeStreamDigestsWindowedCountingArchivedAsync"/> as an origin,
+  /// <see cref="ComputeStreamDigestsForChunkCountingArchivedAsync"/> as a consumer). A consumer asks an origin to count its
+  /// archived history (<see cref="RequestIntegrityManifest.CountsArchivedHistory"/>) only when it counts its own. The
+  /// default is false: such a store asks and answers live history only, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  bool CountsArchivedHistoryInWindows => false;
+
+  /// <summary>
+  /// #3034: <see cref="ComputeStreamDigestsWindowedAsync"/> over this service's own lane, counting in each stream's digest
+  /// the stream's history held only in the archive: events archived to the archive table, and events archived to an object
+  /// store whose positions are indexed, where the index accounts for every event the stream's cut carried (so an event the
+  /// digests leave out is never counted). A stream with a superseding event in its archive is counted live only, as before.
+  /// Null when this engine cannot; the origin then answers live history only and does not echo the ask.
+  /// </summary>
+  /// <param name="eventTypes">Types to fold (null = all).</param>
+  /// <param name="sinceSequence">Inclusive window start.</param>
+  /// <param name="untilSequence">Exclusive window end; null = through the settled max.</param>
+  /// <param name="resumeAfterStreamId">Page start: only streams above this id (null = from the first).</param>
+  /// <param name="maxDigests">The asker's page bound: whole streams are paged, never split.</param>
+  /// <param name="settleWindow">Only events older than this count.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The page, or null when unsupported.</returns>
+  /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedHistoryStreamWindowSqlTests.cs</tests>
+  Task<WindowedDigestResult?> ComputeStreamDigestsWindowedCountingArchivedAsync(
+    IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, Guid? resumeAfterStreamId, int maxDigests,
+    TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    Task.FromResult<WindowedDigestResult?>(null);
+
+  /// <summary>
+  /// #3034: <see cref="ComputeStreamDigestsForChunkAsync"/> over the window <c>[sinceSequence, untilSequence)</c>,
+  /// counting the events this store holds from the origin in its archive table at their origin positions, as the origin
+  /// counts its archived history when it echoes <see cref="IntegrityManifest.CountsArchivedHistory"/>. A stream this store
+  /// archived to an object store (whose received events keep no position index) or whose archive holds a superseding event
+  /// cannot be folded by window, and is returned as <see cref="ArchivedChunkFold.Unfoldable"/>: neither side compares it.
+  /// Null when this engine cannot.
+  /// </summary>
+  /// <param name="originServiceId">The origin whose received lane is compared.</param>
+  /// <param name="streamIds">The manifest chunk's streams.</param>
+  /// <param name="sinceSequence">Inclusive window start on the origin's sequence.</param>
+  /// <param name="untilSequence">Exclusive window end.</param>
+  /// <param name="settleWindow">Only events older than this count.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The fold and the streams it cannot fold, or null when unsupported.</returns>
+  /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedHistoryStreamWindowSqlTests.cs</tests>
+  Task<ArchivedChunkFold?> ComputeStreamDigestsForChunkCountingArchivedAsync(
+    Guid originServiceId, IReadOnlyList<Guid> streamIds, long sinceSequence, long untilSequence, TimeSpan settleWindow,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<ArchivedChunkFold?>(null);
+
+  /// <summary>
   /// #2815: the origin's answer to a re-check that names its streams: the digests of exactly <paramref name="streamIds"/>
   /// on this service's own lane over the window <c>[sinceSequence, untilSequence)</c>, clamped at the settled head as
   /// <see cref="ComputeStreamDigestsWindowedAsync"/> clamps it, folded by the same rule, unpaged (the asker bounds the
@@ -5317,6 +5371,16 @@ public static class StreamTruncateStatus {
   /// </summary>
   public const string CRYPTO_SHRED_KEYS_LIVE = "crypto_shred_keys_live";
 }
+
+/// <summary>
+/// #3034: a consumer's fold of a stream-level window counting its archived history
+/// (<see cref="IWorkCoordinator.ComputeStreamDigestsForChunkCountingArchivedAsync"/>).
+/// </summary>
+/// <param name="Digests">The window's digest of each stream that has one, live and archived history together.</param>
+/// <param name="Unfoldable">The streams whose archived history cannot be folded by window here: neither side compares
+/// them.</param>
+/// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+public sealed record ArchivedChunkFold(IReadOnlyList<StreamDigest> Digests, IReadOnlyList<Guid> Unfoldable);
 
 /// <summary>
 /// An event read back from the A1 cold-storage archive (<c>wh_event_archive</c>) via
