@@ -1,0 +1,94 @@
+-- Copyright (c) whizbang-lib contributors.
+-- SPDX-License-Identifier: MIT
+
+-- Down migration for 1206_AVersionWalkWithNothingAfterItsPositionWritesNothing.sql (#2994): restores 1204's
+-- wh_origin_version_ask, whose ask with nothing after the walk's position still writes the walk row.
+-- Objects: wh_origin_version_ask
+-- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README
+--            rule 12).
+
+-- ── wh_origin_version_ask: the next batch of one origin's received events that hold no origin stream version ──
+-- <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:Ask_NamesTheReceivedEventsThatHoldASequenceAndNoVersion_InTheOriginsOrder_AndAdvancesPastWhatItReadAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:Ask_WhileRuleOneIsInForce_AsksNothingAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:Ask_TakesTheOriginAskedLongestAgo_AndReadsNoMoreThanItsBoundAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_origin_version_ask(
+  p_batch_size INTEGER,
+  p_max_read INTEGER,
+  p_now TIMESTAMPTZ
+) RETURNS TABLE(origin_service_id UUID, event_ids UUID[], rows_read INTEGER) AS $$
+#variable_conflict use_column
+DECLARE
+  v_batch INTEGER := GREATEST(p_batch_size, 1);
+  v_bound INTEGER := GREATEST(p_batch_size, COALESCE(p_max_read, p_batch_size), 1);
+  v_origin UUID;
+  v_after BIGINT;
+  v_ids UUID[];
+  v_read INTEGER;
+  v_last BIGINT;
+BEGIN
+  -- Rule 1 orders nothing by a filled version, and nothing changes before every instance has reached rule 2.
+  IF NOT __SCHEMA__._wh_stream_order_version_first() THEN
+    RETURN;
+  END IF;
+
+  -- Every origin events are held from, one probe of the lane index per origin (a skip scan).
+  INSERT INTO __SCHEMA__.wh_origin_version_walk (origin_service_id)
+  WITH RECURSIVE o(id) AS (
+    (SELECT es.origin_service_id FROM __SCHEMA__.wh_event_store es
+     WHERE es.origin_service_id IS NOT NULL
+     ORDER BY es.origin_service_id LIMIT 1)
+    UNION ALL
+    SELECT (SELECT es.origin_service_id FROM __SCHEMA__.wh_event_store es
+            WHERE es.origin_service_id IS NOT NULL AND es.origin_service_id > o.id
+            ORDER BY es.origin_service_id LIMIT 1)
+    FROM o WHERE o.id IS NOT NULL
+  )
+  SELECT o.id FROM o WHERE o.id IS NOT NULL
+  ON CONFLICT (origin_service_id) DO NOTHING;
+
+  SELECT w.origin_service_id, w.after_sequence INTO v_origin, v_after
+  FROM __SCHEMA__.wh_origin_version_walk w
+  -- An origin that answered no versions (an earlier release) is asked again only once its wait has passed.
+  WHERE w.next_ask_at IS NULL OR w.next_ask_at <= p_now
+  ORDER BY w.updated_at ASC NULLS FIRST, w.origin_service_id
+  LIMIT 1
+  FOR UPDATE SKIP LOCKED;
+  IF v_origin IS NULL THEN
+    RETURN;
+  END IF;
+
+  -- Up to v_bound rows after the walk's position, in the origin's order; the batch consumes every row up to its
+  -- v_batch-th one without a version, so a run of versioned rows never spends a request.
+  WITH r AS (
+    SELECT es.event_id, es.origin_commit_sequence AS seq, es.origin_stream_version IS NULL AS unversioned
+    FROM __SCHEMA__.wh_event_store es
+    WHERE es.origin_service_id = v_origin
+      AND es.origin_commit_sequence > v_after
+    ORDER BY es.origin_commit_sequence
+    LIMIT v_bound
+  ),
+  numbered AS (
+    SELECT r.*, count(*) FILTER (WHERE r.unversioned) OVER (ORDER BY r.seq) AS asked_so_far
+    FROM r
+  )
+  SELECT array_agg(n.event_id ORDER BY n.seq) FILTER (WHERE n.unversioned), count(*)::int, max(n.seq)
+    INTO v_ids, v_read, v_last
+  FROM numbered n
+  WHERE n.asked_so_far < v_batch OR (n.asked_so_far = v_batch AND n.unversioned);
+
+  UPDATE __SCHEMA__.wh_origin_version_walk w
+  SET after_sequence = COALESCE(v_last, w.after_sequence),
+      asked = w.asked + COALESCE(cardinality(v_ids), 0),
+      updated_at = p_now
+  WHERE w.origin_service_id = v_origin;
+
+  RETURN QUERY SELECT v_origin, COALESCE(v_ids, ARRAY[]::UUID[]), COALESCE(v_read, 0);
+END;
+$$ LANGUAGE plpgsql;
+
+COMMENT ON FUNCTION __SCHEMA__.wh_origin_version_ask(INTEGER, INTEGER, TIMESTAMPTZ) IS
+  'Issue #2994: takes the origin asked longest ago and returns the next p_batch_size of its received events that hold a '
+  'commit sequence and no origin stream version, after its walk''s position, reading at most p_max_read rows; advances '
+  'the walk past every row it consumed. Nothing while stream order rule 1 is in force. Called by the origin-position-fill '
+  'maintenance step.';
