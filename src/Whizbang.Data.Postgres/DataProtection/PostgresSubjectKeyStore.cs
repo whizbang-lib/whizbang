@@ -119,7 +119,18 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       ALTER TABLE {_erasureTable} ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT '{SubjectErasureOrigins.ON_DEMAND}';
       """);
     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    _schemaEnsured.TrySetResult();
   }
+
+  // #3018: completes once the tables exist, so the erasure follower's first poll does not ask for a feed that is not
+  // there yet (the key database's startup step creates them, after refusing the service's own database).
+  private readonly TaskCompletionSource _schemaEnsured = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+  /// <summary>Completes once <see cref="EnsureSchemaAsync"/> has created the store's tables.</summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the tables exist.</returns>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/PostgresSubjectKeyStoreErasureFeedTests.cs:TheStore_SaysWhenItsTablesExistAsync</tests>
+  public Task WhenSchemaEnsuredAsync(CancellationToken cancellationToken = default) => _schemaEnsured.Task.WaitAsync(cancellationToken);
 
   /// <summary>
   /// Refuses a key database that is the service's own: same server (address, port and start time) and same database name.

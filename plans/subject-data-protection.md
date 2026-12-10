@@ -67,7 +67,7 @@ projections, broker copies, WAL, replicas and backups.
 - **Projection documents:** `PerspectiveDocumentSerialization` (Persistence profile); split-mode hydration
   `SplitModeChangeTrackerHydrator`.
 - **Placeholder:** `Disposition.CryptoShred`, refused everywhere (`StreamPrefixTruncator.cs:288`).
-- Next migration: 1178 (after S4). Diagnostics: next free ids from `diagnostic-ids.txt`.
+- Next migration: 1179 (after S4). Diagnostics: next free ids from `diagnostic-ids.txt`.
 
 ## Alignment with the event body locator plan (`plans/event-body-locator.md`)
 
@@ -276,7 +276,20 @@ meters (requests by level, keys destroyed, streams rebuilt, redactions, cache hi
 - **Meters are observable and need no change to the follower.** The cascade is counted by a decorator around whichever
   `ISubjectErasureCascade` is registered, when a cascade completes; the lag is read from the follower's `Polled` signal;
   cache hits and misses and blocking key fetches are read from counts the cache and the leases keep.
-- Next migration after S4: 1178.
+- **An age bound fails closed.** A provider applies `CreatedBefore` only when it says so
+  (`ISubjectKeyStore.SupportsCreatedBefore`, the interface's last member, default `false`); the registered store refuses
+  an age-bound selector for any other provider before the provider is asked, and the sweeper asks the same before it
+  reads or locks. Chosen over a conformance test alone because forgetting then produces a refusal, not a dropped bound;
+  the contract test (`SubjectKeyStoreContractTests`) holds a provider that claims support to it. The central wire
+  carries the bound and the origin, on routes of their own (`/keys/aged/...`) so a central service that predates them
+  answers "not found" rather than drop the bound.
+- **Scheduled erasure depends on occurrence delivery (#3018), fixed in the same change.** A fired occurrence reached no
+  receptor in a hosted service: its envelope was written under keys no worker reads (migration 1178), and the outbox
+  drain passed over destination-less rows. The drain now receives an occurrence at `PreOutboxInline` (the stage the
+  schedule receptors already registered at), asks the pre-fire hook first, applies the schedule's run-as principal, and
+  leaves a failed occurrence uncompleted (bounded by the outbox attempt limit). The follower's first poll waits for the
+  key database's tables.
+- Next migration after S4: 1179.
 
 ### S4 status
 Shipped on `feat/3009-scheduled-erasure`.

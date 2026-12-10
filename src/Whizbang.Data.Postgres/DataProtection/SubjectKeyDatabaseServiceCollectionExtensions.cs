@@ -36,6 +36,9 @@ public static class SubjectKeyDatabaseServiceCollectionExtensions {
       return options;
     });
     services.TryAddSingleton(sp => new PostgresSubjectKeyStore(sp.GetRequiredService<SubjectKeyDatabaseOptions>(), sp.GetService<TimeProvider>()));
+    // #3018: the follower's first poll waits until the startup step below has created the feed's tables.
+    services.AddSingleton(sp =>
+      new SubjectErasureFollowerPrerequisite(sp.GetRequiredService<PostgresSubjectKeyStore>().WhenSchemaEnsuredAsync));
     services.AddWhizbangSubjectKeyStore(sp => sp.GetRequiredService<PostgresSubjectKeyStore>());
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IStartupStep, SubjectKeyDatabaseStartupStep>(sp =>
       new SubjectKeyDatabaseStartupStep(sp.GetRequiredService<PostgresSubjectKeyStore>(), sp.GetService<PostgresArchiveConnection>())));

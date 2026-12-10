@@ -71,6 +71,18 @@ public static class DataProtectionServiceCollectionExtensions {
     return services;
   }
 
+  // #3018: what the provider needs done before the follower first asks for the feed, or nothing to wait for.
+  private static Func<CancellationToken, Task>? _prerequisitesOf(IServiceProvider services) {
+    List<SubjectErasureFollowerPrerequisite> prerequisites = [.. services.GetServices<SubjectErasureFollowerPrerequisite>()];
+    return prerequisites.Count == 0
+      ? null
+      : async cancellationToken => {
+        foreach (var prerequisite in prerequisites) {
+          await prerequisite.WhenReady(cancellationToken).ConfigureAwait(false);
+        }
+      };
+  }
+
   // #3009: the service's meters. AddMetrics is idempotent; a provider registered without AddWhizbang still gets a factory.
   private static void _addMetrics(IServiceCollection services) {
     services.AddMetrics();
@@ -127,7 +139,9 @@ public static class DataProtectionServiceCollectionExtensions {
           // #3009: whichever cascade is registered, what it clears is counted, and a failing one shows as stalled.
           : new MeteredSubjectErasureCascade(sp.GetRequiredService<ISubjectErasureCascade>(), metrics),
         sp.GetService<Signals.ISignalBus>(), sp.GetService<TimeProvider>(),
-        sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectErasureFollower>>());
+        sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectErasureFollower>>()) {
+        BeforeFirstPoll = _prerequisitesOf(sp),
+      };
       follower.Polled += metrics.RecordPoll;
       return follower;
     });

@@ -113,6 +113,8 @@ public class HostedScheduledErasureTests {
         .IsEmpty().Because($"the one-shot {pending.Id} fired and is no longer pending");
       var progress = await host.Services.GetRequiredService<SubjectErasureFollower>().PollAsync(cancellationToken);
       await Assert.That(progress.Cursor).IsEqualTo(1L);
+      await Assert.That(log.Entries.Where(e => e.Contains("the poll failed", StringComparison.Ordinal))).IsEmpty()
+        .Because("the follower's first poll waits for the key database's tables, so a starting service logs no failed poll");
       await using (var connection = new NpgsqlConnection(service.ConnectionString)) {
         await connection.OpenAsync(cancellationToken);
         await using var tombstone = new NpgsqlCommand("SELECT origin FROM wh_subject_erasure_tombstones", connection);

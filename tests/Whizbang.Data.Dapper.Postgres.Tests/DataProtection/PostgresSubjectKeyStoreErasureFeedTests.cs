@@ -57,6 +57,23 @@ public class PostgresSubjectKeyStoreErasureFeedTests {
   }
 
   [Test]
+  public async Task TheStore_SaysWhenItsTablesExistAsync() {
+    await using var store = new PostgresSubjectKeyStore(new SubjectKeyDatabaseOptions {
+      ConnectionString = _keyConnectionString,
+      KeyEncryptionKey = _kek,
+    }, _clock);
+
+    var before = store.WhenSchemaEnsuredAsync();
+    var pendingBefore = before.IsCompleted;
+    await store.EnsureSchemaAsync();
+    await before;
+
+    await Assert.That(pendingBefore).IsFalse();
+    await Assert.That(store.WhenSchemaEnsuredAsync().IsCompletedSuccessfully).IsTrue();
+    await Assert.That(await store.GetErasureSequenceAsync()).IsEqualTo(0L);
+  }
+
+  [Test]
   public async Task AnEmptyFeed_HasHeadZero_AndReadsNothingAsync() {
     await using var store = await _readyStoreAsync();
 

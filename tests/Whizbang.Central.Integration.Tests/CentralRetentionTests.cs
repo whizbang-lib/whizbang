@@ -41,6 +41,8 @@ public class CentralRetentionTests {
     await using var orders = await central.EnrollAsync("orders");
     await using var privacy = await central.EnrollAsync("privacy", CentralGrants.All, services => {
       erasures.Register(services);
+      // The sweep's erasures ask which of this service's streams hold the subjects: none, here.
+      services.AddSingleton<ISubjectStreamLocator>(new NoStreams());
       services.AddWhizbangSubjectRetention(retention => retention.Policies.Add(new SubjectRetentionPolicy(DATA_CLASS, null, _period)));
     });
     SubjectKeyRef older = new(Guid.CreateVersion7(), DATA_CLASS);
@@ -70,6 +72,12 @@ public class CentralRetentionTests {
     await Assert.That(erasures.Cascaded.Single().Selector.Origin).IsEqualTo(SubjectErasureOrigin.Retention)
       .Because("the erasure the service records as cascaded names why it ran");
   }
+}
+
+/// <summary>A service with no streams of its own.</summary>
+internal sealed class NoStreams : ISubjectStreamLocator {
+  public ValueTask<IReadOnlyList<Guid>> FindStreamsAsync(IReadOnlyCollection<Guid> subjects, CancellationToken cancellationToken = default) =>
+    ValueTask.FromResult<IReadOnlyList<Guid>>([]);
 }
 
 /// <summary>The age-bound contract every key store provider runs (#3009), over the central service's client.</summary>
