@@ -837,7 +837,8 @@ public sealed partial class IntegrityManifestReceptor(
   /// without the scope (an origin that predates it) gives the whole floor, as before.
   /// </summary>
   /// <param name="message">The origin's answer.</param>
-  /// <param name="keeps">Whether this service keeps (and so compares) a type.</param>
+  /// <param name="keeps">Whether this service compares a type against the origin: it keeps the type, and (#3024) the origin
+  /// is authoritative for it.</param>
   /// <returns>The floor, or null.</returns>
   /// <docs>resilience/stream-integrity#a-rewrite-lowers-only-the-seals-of-the-types-it-touched</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.RewriteScope.cs</tests>
@@ -899,11 +900,24 @@ public sealed partial class IntegrityManifestReceptor(
     // origin's history legitimately moved (a close, a reclassification) — this round's windows
     // and folds were aligned to the OLD world, and comparing them would alarm on deliberate
     // change. The guard lowers the seal once, and (#3024) the audit's walk re-verifies from there at once.
+    // #2032: an older origin may still advertise types another service owns, or types this service owns itself; it is
+    // not authoritative for them, and repair is asked of the owner, so those digests are not compared here (a ledger row
+    // they left would never clear). Read before the generation guard (#3024), which counts a rewrite only of a type the
+    // comparison would read.
+    var claims = await coordinator.GetIntegrityDomainClaimsAsync(cancellationToken).ConfigureAwait(false);
+    var ownership = new IntegrityDomainOwnership(claims);
+    var ownDomains = services.GetService<IOptions<Whizbang.Core.Routing.RoutingOptions>>()?.Value.OwnedDomains
+      ?? (IReadOnlyCollection<string>)[];
+
     if (message.OriginGeneration is long carriedGeneration) {
       // #2262: with the origin's rewrite floor, the guard lowers the seal only as far as the rewrite reached. #2964: and
-      // only for a rewrite of a type this service consumes.
+      // only for a rewrite of a type this service consumes. #3024: and the origin is authoritative for, since the
+      // comparison ignores the origin's counts of a type another service owns, so its rewrite of one changes nothing this
+      // service verified against it.
+      var origin = message.OriginServiceId;
       var rewrite = message.RewrittenSinceGeneration is long rewrittenSince
-        ? new IntegrityHistoryRewrite(rewrittenSince, RewriteFloorFor(message, keeps))
+        ? new IntegrityHistoryRewrite(rewrittenSince,
+          RewriteFloorFor(message, t => keeps(t) && !ownership.IsNotAuthoritative(t, origin, ownDomains)))
         : null;
       var coherent = await coordinator.EnsureIntegritySealGenerationAsync(
         message.OriginServiceId, carriedGeneration, rewrite, cancellationToken).ConfigureAwait(false);
@@ -917,13 +931,7 @@ public sealed partial class IntegrityManifestReceptor(
       }
     }
 
-    // #2032: an older origin may still advertise types another service owns, or types this service owns itself; it is
-    // not authoritative for them, and repair is asked of the owner, so those digests are not compared here (a ledger row
-    // they left would never clear).
-    var claims = await coordinator.GetIntegrityDomainClaimsAsync(cancellationToken).ConfigureAwait(false);
-    var ownership = new IntegrityDomainOwnership(claims);
-    var ownDomains = services.GetService<IOptions<Whizbang.Core.Routing.RoutingOptions>>()?.Value.OwnedDomains
-      ?? (IReadOnlyCollection<string>)[];
+    // #2032: the digests of types the origin is not authoritative for are not compared (claims read above).
     if (message.Digests.Any(d => ownership.IsNotAuthoritative(d.EventType, message.OriginServiceId, ownDomains))) {
       message = message with {
         Digests = [.. message.Digests.Where(d => !ownership.IsNotAuthoritative(d.EventType, message.OriginServiceId, ownDomains))],
