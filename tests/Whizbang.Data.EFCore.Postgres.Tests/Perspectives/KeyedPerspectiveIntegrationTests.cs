@@ -284,7 +284,7 @@ public class KeyedPerspectiveIntegrationTests {
     await Assert.That(async () => await store.ApplyChangeAsync(_owner, null!, new PerspectiveMetadata())).Throws<ArgumentNullException>();
     await Assert.That(async () => await store.ApplyChangeAsync(_owner, RowsChange.Delete<KeyedLevelCell>(r => true), null!))
       .Throws<ArgumentNullException>();
-    await Assert.That(async () => await store.RunInTransactionAsync(null!)).Throws<ArgumentNullException>();
+    await Assert.That(async () => await store.RunInTransactionAsync(_owner, null!)).Throws<ArgumentNullException>();
   }
 
   [Test]

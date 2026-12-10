@@ -81,7 +81,19 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
 
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/KeyedPerspectiveIntegrationTests.cs:TheTypedLookups_ReadByStreamAndByFullKeyAsync</tests>
-  public async Task<TModel?> GetAsync(Guid streamId, KeyedRowKey key, CancellationToken cancellationToken = default) {
+  public async Task<TModel?> GetAsync(Guid streamId, KeyedRowKey key, CancellationToken cancellationToken = default) =>
+    (await _readRowAsync(streamId, key, cancellationToken).ConfigureAwait(false)) is { } row
+      ? PerspectiveDataCoalescer.CoalescedData(row)
+      : null;
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/KeyedPerspectiveRebuildIntegrationTests.cs:ReadForApplyAsync_ReturnsTheRowAndTheEventThatLastChangedItAsync</tests>
+  public async Task<KeyedStoredRow<TModel>?> ReadForApplyAsync(Guid streamId, KeyedRowKey key, CancellationToken cancellationToken = default) =>
+    (await _readRowAsync(streamId, key, cancellationToken).ConfigureAwait(false)) is { } row
+      ? new KeyedStoredRow<TModel>(PerspectiveDataCoalescer.CoalescedData(row)!, row.Metadata)
+      : null;
+
+  private async Task<PerspectiveRow<TModel>?> _readRowAsync(Guid streamId, KeyedRowKey key, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(key);
     if (key.Count != _keyColumns.Length) {
       throw new ArgumentException(
@@ -97,9 +109,10 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
         Expression.Property(Expression.Constant(new KeyPart(key[i])), nameof(KeyPart.Value)), partType);
       body = Expression.AndAlso(body, Expression.Equal(column, value));
     }
-    var rows = await _readAsync(
-      _rows().Where(Expression.Lambda<Func<PerspectiveRow<TModel>, bool>>(body, ofStream.Parameters)), cancellationToken).ConfigureAwait(false);
-    return rows.Count == 0 ? null : rows[0];
+    Perspectives.ProtectedDocumentMembers.UseKeysOf(_context);
+    return await _rows()
+      .Where(Expression.Lambda<Func<PerspectiveRow<TModel>, bool>>(body, ofStream.Parameters))
+      .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
   }
 
   /// <inheritdoc />
@@ -151,6 +164,7 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
         updated_at = CASE WHEN @wb_suppressactivity THEN {table}.updated_at ELSE EXCLUDED.updated_at END,
         sys_updated_at = EXCLUDED.sys_updated_at,{(hasExpiry ? " expires_at = EXCLUDED.expires_at," : "")}
         version = {table}.version + @wb_versionbump
+      WHERE {PerspectiveRowVersionCommands.OrderingGuard(table, "EXCLUDED.metadata", isVersionedTarget: false)}
       """;
     var parameters = new List<NpgsqlParameter> {
       new("id", row.StreamId),
@@ -184,12 +198,22 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
       "the keyed perspective's model is not registered in this DbContext.");
     var qualified = PgIdentifier.Qualify(schema, table);
     var where = CollectivePredicateSqlCompiler<TModel>.Compile(_overRow(change.Where), parameterPrefix: "where", outerTableName: table);
-    var parameters = new List<NpgsqlParameter> { new("wb_stream", streamId) };
+    var parameters = new List<NpgsqlParameter> {
+      new("wb_stream", streamId),
+      new("wb_event", NpgsqlTypes.NpgsqlDbType.Text) { Value = metadata.EventId },
+      new("wb_sequence", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = metadata.CommitSequence is { } sequence ? sequence : DBNull.Value },
+    };
     parameters.AddRange(where.Parameters.Select(static p => new NpgsqlParameter(p.Key, p.Value ?? DBNull.Value)));
+    // A row that already records this event, or a later one by commit sequence, is not changed again: a batch replayed
+    // after a crash finds the rows its change reached recording it (the idempotency filter ordinary rows are read with).
+    var notYet = $"""
+      NOT (COALESCE({qualified}.metadata->>'EventId' = @wb_event, false)
+        OR COALESCE(({qualified}.metadata->>'CommitSequence')::bigint >= @wb_sequence, false))
+      """;
 
     string sql;
     if (change.Kind == RowsChangeKind.Delete) {
-      sql = $"DELETE FROM {qualified} WHERE id = @wb_stream AND ({where.SqlFragment})";
+      sql = $"DELETE FROM {qualified} WHERE id = @wb_stream AND ({where.SqlFragment}) AND {notYet}";
     } else {
       await Perspectives.StrongIdDocumentTarget.ResolveAsync(_context, cancellationToken).ConfigureAwait(false);
       IReadOnlyList<CollectiveSettersRewriter.CollectiveSetterAssignment> assignments;
@@ -204,26 +228,50 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
       sql = $"""
         UPDATE {qualified} SET {setList},
           metadata = @wb_metadata::jsonb, updated_at = @wb_updated, sys_updated_at = @wb_now, version = {qualified}.version + 1
-        WHERE id = @wb_stream AND ({where.SqlFragment})
+        WHERE id = @wb_stream AND ({where.SqlFragment}) AND {notYet}
         """;
     }
     return await _executeAsync(sql, parameters, cancellationToken).ConfigureAwait(false);
   }
 
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/KeyedPerspectiveRebuildIntegrationTests.cs:RebuildingOneStream_ReproducesTheLiveRows_AndLeavesOtherStreamsAloneAsync</tests>
+  public async Task<int> DeleteStreamAsync(Guid streamId, CancellationToken cancellationToken = default) {
+    var (table, schema) = PerspectiveRowTable.Resolve(
+      _context.Model, typeof(PerspectiveRow<TModel>), TypeNameFormatter.SimpleName(typeof(TModel)),
+      "the keyed perspective's model is not registered in this DbContext.");
+    return await _executeAsync(
+      $"DELETE FROM {PgIdentifier.Qualify(schema, table)} WHERE id = @wb_stream", [new NpgsqlParameter("wb_stream", streamId)],
+      cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>
+  /// The fences are the ones an ordinary row write carries in its statement (#2556, #2788), taken once for the batch at
+  /// its start: the stream's partition held at its claimed epoch (<see cref="PartitionOwnershipLostException"/> when it
+  /// moved on) and, for a strict perspective, its cursor held at the generation in scope
+  /// (<see cref="PerspectiveCursorMovedException"/> when it moved on). Both are held until the transaction commits.
+  /// </remarks>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/KeyedPerspectiveIntegrationTests.cs:OneRowThenManyRowThenOneRow_InOneBatch_ApplyInStreamOrderAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/KeyedPerspectiveIntegrationTests.cs:ABatchThatFails_WritesNoneOfItsRowsAsync</tests>
-  public async Task RunInTransactionAsync(Func<CancellationToken, Task> work, CancellationToken cancellationToken = default) {
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/KeyedPerspectiveRebuildIntegrationTests.cs:ABatchUnderAMovedCursor_WritesNothingAsync</tests>
+  public async Task RunInTransactionAsync(Guid streamId, Func<CancellationToken, Task> work, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(work);
     if (_context.Database.CurrentTransaction is not null) {
-      await work(cancellationToken).ConfigureAwait(false);
+      await _fencedAsync(streamId, work, cancellationToken).ConfigureAwait(false);
       return;
     }
     await _context.Database.CreateExecutionStrategy().ExecuteAsync(async ct => {
       await using var transaction = await _context.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
-      await work(ct).ConfigureAwait(false);
+      await _fencedAsync(streamId, work, ct).ConfigureAwait(false);
       await transaction.CommitAsync(ct).ConfigureAwait(false);
     }, cancellationToken).ConfigureAwait(false);
+  }
+
+  private async Task _fencedAsync(Guid streamId, Func<CancellationToken, Task> work, CancellationToken cancellationToken) {
+    await EFCorePerspectiveWriteFence.HoldAsync(_context, streamId, cancellationToken).ConfigureAwait(false);
+    await EFCorePerspectiveWriteFence.HoldCursorAsync(_context, streamId, cancellationToken).ConfigureAwait(false);
+    await work(cancellationToken).ConfigureAwait(false);
   }
 
   // The model predicate as a predicate over the row, which the collective compiler reads (row.Data.X).

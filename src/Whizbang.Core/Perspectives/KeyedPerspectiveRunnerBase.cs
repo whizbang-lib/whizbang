@@ -30,7 +30,7 @@ namespace Whizbang.Core.Perspectives;
 /// <docs>fundamentals/perspectives/keyed-perspectives#stream-order</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Keyed/KeyedPerspectiveRunnerBaseTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/KeyedPerspectiveIntegrationTests.cs:OneRowThenManyRowThenOneRow_InOneBatch_ApplyInStreamOrderAsync</tests>
-public abstract class KeyedPerspectiveRunnerBase<TPerspective, TModel> : IPerspectiveRunner
+public abstract class KeyedPerspectiveRunnerBase<TPerspective, TModel> : IKeyedPerspectiveRunner
     where TPerspective : class
     where TModel : class {
   private readonly IServiceProvider _services;
@@ -116,6 +116,8 @@ public abstract class KeyedPerspectiveRunnerBase<TPerspective, TModel> : IPerspe
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Keyed/KeyedPerspectiveRunnerBaseTests.cs:RunWithEventsAsync_NoEvents_WritesNothing_AndKeepsTheCursorAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Keyed/KeyedPerspectiveRunnerBaseTests.cs:RunWithEventsAsync_OneRowEvents_FoldIntoOneWritePerRow_InStreamOrderAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Keyed/KeyedPerspectiveRunnerBaseTests.cs:RunWithEventsAsync_AManyRowEvent_FlushesThePendingRowsFirst_ThenALaterEventReadsTheRowBackAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Keyed/KeyedPerspectiveRunnerBaseTests.cs:RunWithEventsAsync_TheRowsOwnEventRedelivered_IsNotAppliedTwiceAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Keyed/KeyedPerspectiveRunnerBaseTests.cs:RunWithEventsAsync_ARowAheadOfAnEvent_ReplacesTheStreamsRowsFromItsStartAsync</tests>
   public async Task<PerspectiveCursorCompletion> RunWithEventsAsync(
       Guid streamId,
       string perspectiveName,
@@ -133,24 +135,57 @@ public abstract class KeyedPerspectiveRunnerBase<TPerspective, TModel> : IPerspe
 
     var ordered = StreamOrder.InStreamOrder(events);
     var perspective = _services.GetRequiredService<TPerspective>();
-    var wrote = false;
-    await _store.RunInTransactionAsync(
-      async ct => wrote = await _applyAsync(perspective, streamId, ordered, ct).ConfigureAwait(false),
-      cancellationToken).ConfigureAwait(false);
+    var outcome = new BatchOutcome(ordered);
+    await _store.RunInTransactionAsync(streamId, async ct => {
+      if (!await _applyAsync(perspective, streamId, ordered, filter: true, outcome, ct).ConfigureAwait(false)) {
+        // A row records an event after one of the batch's (an inversion, or a batch replayed after a crash): the
+        // stream's rows are derived again from its start, which is right whether or not the row had the event.
+        await _replaceAsync(perspective, streamId, events: null, outcome, ct).ConfigureAwait(false);
+      }
+    }, cancellationToken).ConfigureAwait(false);
 
-    return _completion(streamId, perspectiveName, ordered[^1].MessageId.Value, ordered, wrote);
+    return _completion(streamId, perspectiveName, outcome.Applied[^1].MessageId.Value, outcome.Applied, outcome.Wrote);
   }
 
   /// <summary>
-  /// Refused: a keyed perspective's rewind (deleting the stream's rows and replaying the stream) arrives with its rebuild.
+  /// Rewinds the stream: its rows are deleted and the stream is replayed from its start, in one transaction, so readers
+  /// see the old rows or the new ones. A keyed perspective keeps no snapshots, so every rewind starts from the stream's
+  /// first event; the triggering event only says why.
   /// </summary>
   /// <inheritdoc />
-  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Keyed/KeyedPerspectiveRunnerBaseTests.cs:RewindAndRunAsync_IsRefused_NamingThePerspectiveAsync</tests>
-  public Task<PerspectiveCursorCompletion> RewindAndRunAsync(
-      Guid streamId, string perspectiveName, Guid triggeringEventId, CancellationToken cancellationToken = default) =>
-    throw new NotSupportedException(
-      $"Keyed perspective {TypeNameFormatter.ForLog(typeof(TPerspective))} cannot rewind stream {streamId} yet: " +
-      "rewinding a keyed perspective arrives with its rebuild (fundamentals/perspectives/keyed-perspectives#limits).");
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Keyed/KeyedPerspectiveRunnerBaseTests.cs:RewindAndRunAsync_DeletesTheStreamsRows_AndReplaysItFromItsStartAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/KeyedPerspectiveRebuildIntegrationTests.cs:ALateEvent_Rewinds_AndTheRowsMatchALiveApplyInStreamOrderAsync</tests>
+  public async Task<PerspectiveCursorCompletion> RewindAndRunAsync(
+      Guid streamId, string perspectiveName, Guid triggeringEventId, CancellationToken cancellationToken = default) {
+    await using IAsyncDisposable? applyLock = _applyCoordinator is null
+      ? null
+      : await _applyCoordinator.AcquireAsync(streamId, perspectiveName, cancellationToken).ConfigureAwait(false);
+    return await _replaceStreamAsync(streamId, perspectiveName, events: null, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>Rebuilds the stream: its rows are deleted and the stream is replayed from its start, in one transaction.</summary>
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Keyed/KeyedPerspectiveRunnerBaseTests.cs:RunRebuildAsync_DeletesTheStreamsRows_AndReplaysItFromItsStartAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/KeyedPerspectiveRebuildIntegrationTests.cs:RebuildingOneStream_ReproducesTheLiveRows_AndLeavesOtherStreamsAloneAsync</tests>
+  public async Task<IReadOnlyList<PerspectiveCursorCompletion>> RunRebuildAsync(
+      Guid physicalStreamId, string perspectiveName, CancellationToken cancellationToken = default) =>
+    [await _replaceLockedAsync(physicalStreamId, perspectiveName, events: null, cancellationToken).ConfigureAwait(false)];
+
+  /// <summary>
+  /// Rebuilds the stream from the events the rebuild read for it: its rows are deleted and the events replayed, in one
+  /// transaction.
+  /// </summary>
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Keyed/KeyedPerspectiveRunnerBaseTests.cs:RunRebuildWithEventsAsync_ReplaysTheEventsItIsGiven_AfterDeletingTheRowsAsync</tests>
+  public async Task<IReadOnlyList<PerspectiveCursorCompletion>> RunRebuildWithEventsAsync(
+      Guid physicalStreamId,
+      string perspectiveName,
+      IReadOnlyList<MessageEnvelope<IEvent>> events,
+      IPerspectiveBatchState? batchState = null,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(events);
+    return [await _replaceLockedAsync(physicalStreamId, perspectiveName, events, cancellationToken).ConfigureAwait(false)];
+  }
 
   /// <summary>Nothing to do: a keyed perspective keeps no snapshots.</summary>
   /// <inheritdoc />
@@ -159,16 +194,49 @@ public abstract class KeyedPerspectiveRunnerBase<TPerspective, TModel> : IPerspe
       Guid streamId, string perspectiveName, Guid lastProcessedEventId, CancellationToken cancellationToken = default) =>
     Task.CompletedTask;
 
+  private async Task<PerspectiveCursorCompletion> _replaceLockedAsync(
+      Guid streamId, string perspectiveName, IReadOnlyList<MessageEnvelope<IEvent>>? events, CancellationToken cancellationToken) {
+    await using IAsyncDisposable? applyLock = _applyCoordinator is null
+      ? null
+      : await _applyCoordinator.AcquireAsync(streamId, perspectiveName, cancellationToken).ConfigureAwait(false);
+    return await _replaceStreamAsync(streamId, perspectiveName, events, cancellationToken).ConfigureAwait(false);
+  }
+
+  private async Task<PerspectiveCursorCompletion> _replaceStreamAsync(
+      Guid streamId, string perspectiveName, IReadOnlyList<MessageEnvelope<IEvent>>? events, CancellationToken cancellationToken) {
+    var perspective = _services.GetRequiredService<TPerspective>();
+    var outcome = new BatchOutcome([]);
+    await _store.RunInTransactionAsync(
+      streamId, ct => _replaceAsync(perspective, streamId, events, outcome, ct), cancellationToken).ConfigureAwait(false);
+    return outcome.Applied.Count == 0
+      ? _completion(streamId, perspectiveName, Guid.Empty, [], outcome.Wrote)
+      : _completion(streamId, perspectiveName, outcome.Applied[^1].MessageId.Value, outcome.Applied, outcome.Wrote);
+  }
+
+  // Deletes the stream's rows and applies its events from the start: the given ones, or the stream read whole.
+  private async Task _replaceAsync(
+      TPerspective perspective, Guid streamId, IReadOnlyList<MessageEnvelope<IEvent>>? events, BatchOutcome outcome,
+      CancellationToken cancellationToken) {
+    var all = StreamOrder.InStreamOrder(
+      events ?? (await ReadEventsAsync(streamId, null, cancellationToken).ConfigureAwait(false))!);
+    var deleted = await _store.DeleteStreamAsync(streamId, cancellationToken).ConfigureAwait(false);
+    outcome.Applied = all;
+    outcome.Wrote = deleted > 0;
+    await _applyAsync(perspective, streamId, all, filter: false, outcome, cancellationToken).ConfigureAwait(false);
+  }
+
+  // Applies the events in order. With the filter on, a one-row event its stored row already records is skipped, and an
+  // event a stored row is ahead of stops the batch (false) so the caller replays the stream; nothing is written then.
   private async Task<bool> _applyAsync(
-      TPerspective perspective, Guid streamId, List<MessageEnvelope<IEvent>> events, CancellationToken cancellationToken) {
+      TPerspective perspective, Guid streamId, List<MessageEnvelope<IEvent>> events, bool filter, BatchOutcome outcome,
+      CancellationToken cancellationToken) {
     var pending = new Dictionary<KeyedRowKey, KeyedRowWrite<TModel>>();
     var pendingOrder = new List<KeyedRowKey>();
-    var wrote = false;
 
     async Task flushAsync() {
       foreach (var key in pendingOrder) {
         await _store.UpsertAsync(pending[key], cancellationToken).ConfigureAwait(false);
-        wrote = true;
+        outcome.Wrote = true;
       }
       pending.Clear();
       pendingOrder.Clear();
@@ -177,29 +245,67 @@ public abstract class KeyedPerspectiveRunnerBase<TPerspective, TModel> : IPerspe
     foreach (var envelope in events) {
       var route = Route(perspective, envelope.Payload);
       var metadata = _metadataOf(envelope);
-      if (route.Key is { } key) {
-        pending.TryGetValue(key, out var held);
-        var current = held?.Model
-          ?? await _store.GetAsync(streamId, key, cancellationToken).ConfigureAwait(false)
-          ?? NewRow(streamId, key);
-        var applied = route.Apply!(current)
-          ?? throw new InvalidOperationException(
-            $"{TypeNameFormatter.ForLog(typeof(TPerspective))}.Apply returned null for {TypeNameFormatter.ForLog(envelope.Payload.GetType())}; " +
-            "a one-row route returns the row.");
-        if (held is null) {
-          pendingOrder.Add(key);
-        }
-        pending[key] = new KeyedRowWrite<TModel>(
-          streamId, key, WithKey(applied, streamId, key),
-          held?.Scope ?? envelope.GetCurrentScope()?.Scope ?? new PerspectiveScope(), metadata);
-      } else {
+      if (route.Key is not { } key) {
         await flushAsync().ConfigureAwait(false);
         await _store.ApplyChangeAsync(streamId, route.Change!, metadata, cancellationToken).ConfigureAwait(false);
-        wrote = true;
+        outcome.Wrote = true;
+        continue;
       }
+      pending.TryGetValue(key, out var held);
+      var (current, position) = held is null
+        ? await _readRowAsync(streamId, key, envelope, filter, cancellationToken).ConfigureAwait(false)
+        : (held.Model, RowPosition.Before);
+      if (position == RowPosition.AtTheEvent) {
+        continue;
+      }
+      if (position == RowPosition.AfterTheEvent) {
+        return false;
+      }
+      var applied = route.Apply!(current)
+        ?? throw new InvalidOperationException(
+          $"{TypeNameFormatter.ForLog(typeof(TPerspective))}.Apply returned null for {TypeNameFormatter.ForLog(envelope.Payload.GetType())}; " +
+          "a one-row route returns the row.");
+      if (held is null) {
+        pendingOrder.Add(key);
+      }
+      pending[key] = new KeyedRowWrite<TModel>(
+        streamId, key, WithKey(applied, streamId, key),
+        held?.Scope ?? envelope.GetCurrentScope()?.Scope ?? new PerspectiveScope(), metadata);
     }
     await flushAsync().ConfigureAwait(false);
-    return wrote;
+    return true;
+  }
+
+  // The stored row a one-row event starts from (a new one when there is none), and, with the filter on, where it stands
+  // against the event.
+  private async Task<(TModel Row, RowPosition Position)> _readRowAsync(
+      Guid streamId, KeyedRowKey key, MessageEnvelope<IEvent> envelope, bool filter, CancellationToken cancellationToken) {
+    var stored = await _store.ReadForApplyAsync(streamId, key, cancellationToken).ConfigureAwait(false);
+    var position = filter && stored?.Metadata is { } recorded ? _positionOf(recorded, envelope) : RowPosition.Before;
+    return (stored?.Model ?? NewRow(streamId, key), position);
+  }
+
+  // Where a stored row stands against an event, by the idempotency filter ordinary rows are read with: the row's own
+  // event; a row ahead of the event by commit sequence; or neither (an unstamped side cannot be compared, and is applied).
+  private static RowPosition _positionOf(PerspectiveMetadata recorded, MessageEnvelope<IEvent> envelope) {
+    if (!PerspectiveIdempotencyFilter.IsAlreadyApplied(
+        recorded.EventId, recorded.CommitSequence, envelope.MessageId.Value, envelope.LocalCommitSequence)) {
+      return RowPosition.Before;
+    }
+    return Guid.TryParse(recorded.EventId, out var own) && own == envelope.MessageId.Value
+      ? RowPosition.AtTheEvent
+      : RowPosition.AfterTheEvent;
+  }
+
+  private enum RowPosition {
+    Before,
+    AtTheEvent,
+    AfterTheEvent,
+  }
+
+  private sealed class BatchOutcome(List<MessageEnvelope<IEvent>> applied) {
+    public List<MessageEnvelope<IEvent>> Applied { get; set; } = applied;
+    public bool Wrote { get; set; }
   }
 
   private static PerspectiveMetadata _metadataOf(MessageEnvelope<IEvent> envelope) => new() {

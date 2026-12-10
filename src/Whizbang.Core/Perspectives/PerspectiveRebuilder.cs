@@ -340,10 +340,8 @@ public sealed partial class PerspectiveRebuilder(
 
       // Blue-green needs a driver that can build and swap a shadow table. Without one the rebuild
       // replays in place, as it always did, and says so rather than claiming a swap it never made.
-      var swapper = mode == RebuildMode.BlueGreen ? sp.GetService<IPerspectiveTableSwapper>() : null;
-      if (mode == RebuildMode.BlueGreen && swapper is null) {
-        LogBlueGreenInPlace(logger, perspectiveName);
-      }
+      var keyed = runner is IKeyedPerspectiveRunner;
+      var swapper = _swapperFor(sp, mode, keyed, perspectiveName);
 
       _logRebuildStarting(partOfRun, mode, perspectiveName, streamIds.Count, completer != null);
       await _emitAsync(new PerspectiveRebuildStarted(
@@ -370,7 +368,8 @@ public sealed partial class PerspectiveRebuilder(
         if (swapper is null) {
           // In place, each batch's rows are written together through the write sink (#2522). Blue-green writes a shadow
           // table, which the prepared writes do not name, so it keeps its own writes (the staging load, #2248).
-          run.BatchWrites = _batchWritesFor(sp, perspectiveName);
+          // A keyed stream owns many rows, which the set-based batch (one row per stream) cannot write (#3013).
+          run.BatchWrites = keyed ? null : _batchWritesFor(sp, perspectiveName);
           // #2788: a rebuild that writes the live table of a perspective that never shows a stale order holds each stream
           // it rewrites, so a worker's write never lands between its own. A blue-green rebuild writes a shadow the workers
           // never write, and catches it up with the live table closed to them.
@@ -456,6 +455,26 @@ public sealed partial class PerspectiveRebuilder(
     } finally {
       _activeRebuilds.TryRemove(perspectiveName, out _);
     }
+  }
+
+  /// <summary>
+  /// The shadow-table swapper a blue-green rebuild writes through, or null to rebuild in place: a mode other than
+  /// blue-green, a driver with no shadow-table support, or a keyed perspective (#3013), which replaces each stream's rows
+  /// whole, in its own transaction, against the live table. A blue-green rebuild that runs in place says so.
+  /// </summary>
+  private IPerspectiveTableSwapper? _swapperFor(IServiceProvider sp, RebuildMode mode, bool keyed, string perspectiveName) {
+    if (mode != RebuildMode.BlueGreen) {
+      return null;
+    }
+    if (keyed) {
+      LogKeyedBlueGreenInPlace(logger, perspectiveName);
+      return null;
+    }
+    var swapper = sp.GetService<IPerspectiveTableSwapper>();
+    if (swapper is null) {
+      LogBlueGreenInPlace(logger, perspectiveName);
+    }
+    return swapper;
   }
 
   /// <summary>
@@ -1309,6 +1328,10 @@ public sealed partial class PerspectiveRebuilder(
   [LoggerMessage(Level = LogLevel.Warning,
       Message = "Blue-green rebuild of {Perspective}: the driver has no shadow-table support, so it is rebuilt in place")]
   private static partial void LogBlueGreenInPlace(ILogger logger, string perspective);
+
+  [LoggerMessage(Level = LogLevel.Information,
+      Message = "Blue-green rebuild of {Perspective}: a keyed perspective replaces each stream's rows in one transaction, so it is rebuilt in place")]
+  private static partial void LogKeyedBlueGreenInPlace(ILogger logger, string perspective);
 
   [LoggerMessage(Level = LogLevel.Information,
       Message = "Blue-green rebuild of {Perspective}: replaying into {Shadow} while {Table} keeps serving reads")]

@@ -21,6 +21,7 @@ namespace Whizbang.Core.Tests.Perspectives.Keyed;
 /// <code-under-test>src/Whizbang.Core/Perspectives/KeyedPerspectiveRunnerBase.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Perspectives/KeyedRoute.cs</code-under-test>
 public class KeyedPerspectiveRunnerBaseTests {
+  private static readonly string[] _beginThenDelete = ["begin", "delete stream"];
   private const string NAME = "Tests.AssignmentRules";
   private static readonly Guid _stream = Guid.Parse("0197a000-0000-7000-8000-0000000000aa");
   private static readonly Guid _item1 = Guid.Parse("0197a000-0000-7000-8000-000000000001");
@@ -68,11 +69,26 @@ public class KeyedPerspectiveRunnerBaseTests {
   internal sealed class RecordingStore : IKeyedPerspectiveStore<Row> {
     public List<string> Log { get; } = [];
     public Dictionary<KeyedRowKey, Row> Rows { get; } = [];
+    public Dictionary<KeyedRowKey, PerspectiveMetadata> Recorded { get; } = [];
     public Dictionary<KeyedRowKey, string?> Tenants { get; } = [];
+    public List<Guid> TransactionStreams { get; } = [];
 
-    public Task<Row?> GetAsync(Guid streamId, KeyedRowKey key, CancellationToken cancellationToken = default) {
+    public Task<Row?> GetAsync(Guid streamId, KeyedRowKey key, CancellationToken cancellationToken = default) =>
+      Task.FromResult(Rows.TryGetValue(key, out var row) ? row : null);
+
+    public Task<KeyedStoredRow<Row>?> ReadForApplyAsync(Guid streamId, KeyedRowKey key, CancellationToken cancellationToken = default) {
       Log.Add($"get {key}");
-      return Task.FromResult(Rows.TryGetValue(key, out var row) ? row : null);
+      return Task.FromResult(Rows.TryGetValue(key, out var row)
+        ? new KeyedStoredRow<Row>(row, Recorded.GetValueOrDefault(key))
+        : null);
+    }
+
+    public Task<int> DeleteStreamAsync(Guid streamId, CancellationToken cancellationToken = default) {
+      Log.Add("delete stream");
+      var count = Rows.Count;
+      Rows.Clear();
+      Recorded.Clear();
+      return Task.FromResult(count);
     }
 
     public Task<IReadOnlyList<Row>> ListAsync(Guid streamId, CancellationToken cancellationToken = default) =>
@@ -81,6 +97,7 @@ public class KeyedPerspectiveRunnerBaseTests {
     public Task UpsertAsync(KeyedRowWrite<Row> row, CancellationToken cancellationToken = default) {
       Log.Add($"upsert {row.Key} level={row.Model.LevelId} changes={row.Model.Changes} event={row.Metadata.EventType}");
       Rows[row.Key] = row.Model;
+      Recorded[row.Key] = row.Metadata;
       Tenants[row.Key] = row.Scope.TenantId;
       return Task.CompletedTask;
     }
@@ -95,7 +112,8 @@ public class KeyedPerspectiveRunnerBaseTests {
       return Task.FromResult(hit.Count);
     }
 
-    public async Task RunInTransactionAsync(Func<CancellationToken, Task> work, CancellationToken cancellationToken = default) {
+    public async Task RunInTransactionAsync(Guid streamId, Func<CancellationToken, Task> work, CancellationToken cancellationToken = default) {
+      TransactionStreams.Add(streamId);
       Log.Add("begin");
       await work(cancellationToken);
       Log.Add("commit");
@@ -263,12 +281,138 @@ public class KeyedPerspectiveRunnerBaseTests {
   }
 
   [Test]
-  public async Task RewindAndRunAsync_IsRefused_NamingThePerspectiveAsync() {
+  public async Task RewindAndRunAsync_DeletesTheStreamsRows_AndReplaysItFromItsStartAsync() {
     await using var services = _services();
-    var runner = new Runner(services, new InMemoryEventStore(), new RecordingStore());
+    var events = new InMemoryEventStore();
+    var first = _envelope(new Proposed(_item1, Guid.NewGuid()), 1);
+    var second = _envelope(new Proposed(_item1, _level), 2);
+    await events.AppendAsync(_stream, first);
+    await events.AppendAsync(_stream, second);
+    var store = new RecordingStore();
+    store.Rows[new KeyedRowKey(_item2)] = new Row { OwnerId = _stream, ItemId = _item2, Changes = 9 };
+    var coordinator = new CountingCoordinator();
+    var runner = new Runner(services, events, store, coordinator);
 
-    await Assert.That(async () => await runner.RewindAndRunAsync(_stream, NAME, Guid.NewGuid()))
-      .Throws<NotSupportedException>().WithMessageContaining("AssignmentRules");
+    var completion = await runner.RewindAndRunAsync(_stream, NAME, first.MessageId.Value);
+
+    await Assert.That(store.Log[0..2]).IsEquivalentTo(_beginThenDelete, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(store.Rows.Keys).IsEquivalentTo(new[] { new KeyedRowKey(_item1) })
+      .Because("a row only the deleted state held is gone; the replay writes the stream's rows again");
+    await Assert.That(store.Rows[new KeyedRowKey(_item1)].Changes).IsEqualTo(2);
+    await Assert.That(completion.EventsProcessed).IsEqualTo(2);
+    await Assert.That(completion.LastEventId).IsEqualTo(second.MessageId.Value);
+    await Assert.That(completion.RowChanged).IsTrue();
+    await Assert.That(coordinator.Acquired).IsEqualTo(1);
+    await Assert.That(store.TransactionStreams).IsEquivalentTo(new[] { _stream });
+  }
+
+  [Test]
+  public async Task RewindAndRunAsync_AStreamWithNoEvents_DeletesItsRows_AndMovesNoCursorAsync() {
+    await using var services = _services();
+    var store = new RecordingStore();
+    var runner = new Runner(services, new InMemoryEventStore(), store);
+
+    var empty = await ((IPerspectiveRunner)runner).RewindAndRunAsync(_stream, NAME, Guid.NewGuid(), triggeringCommitSequence: 4);
+    store.Rows[new KeyedRowKey(_item2)] = new Row { OwnerId = _stream, ItemId = _item2 };
+    var withRows = await runner.RewindAndRunAsync(_stream, NAME, Guid.NewGuid());
+
+    await Assert.That(empty.LastEventId).IsEqualTo(Guid.Empty);
+    await Assert.That(empty.Status).IsEqualTo(PerspectiveProcessingStatus.None);
+    await Assert.That(empty.RowChanged).IsFalse();
+    await Assert.That(withRows.RowChanged).IsTrue().Because("deleting a row is a change");
+    await Assert.That(store.Rows).IsEmpty();
+  }
+
+  [Test]
+  public async Task RunRebuildAsync_DeletesTheStreamsRows_AndReplaysItFromItsStartAsync() {
+    await using var services = _services();
+    var events = new InMemoryEventStore();
+    var proposed = _envelope(new Proposed(_item1, _level), 1);
+    await events.AppendAsync(_stream, proposed);
+    var store = new RecordingStore();
+    store.Rows[new KeyedRowKey(_item1)] = new Row { OwnerId = _stream, ItemId = _item1, Changes = 5 };
+    store.Recorded[new KeyedRowKey(_item1)] = new PerspectiveMetadata { EventId = proposed.MessageId.Value.ToString("D"), CommitSequence = 1 };
+    var runner = new Runner(services, events, store);
+
+    var completions = await runner.RunRebuildAsync(_stream, NAME);
+
+    await Assert.That(store.Rows[new KeyedRowKey(_item1)].Changes).IsEqualTo(1)
+      .Because("a rebuild derives the row again from the stream rather than folding on top of it, nor skipping its own event");
+    await Assert.That(completions).Count().IsEqualTo(1);
+    await Assert.That(completions[0].LastEventId).IsEqualTo(proposed.MessageId.Value);
+  }
+
+  [Test]
+  public async Task RunRebuildWithEventsAsync_ReplaysTheEventsItIsGiven_AfterDeletingTheRowsAsync() {
+    await using var services = _services();
+    var store = new RecordingStore();
+    var runner = new Runner(services, new InMemoryEventStore(), store);
+    var proposed = _envelope(new Proposed(_item1, _level), 1);
+    var removed = _envelope(new LevelRemoved(_level), 2);
+
+    var completions = await runner.RunRebuildWithEventsAsync(_stream, NAME, [removed, proposed]);
+
+    await Assert.That(store.Log).IsEquivalentTo(new[] {
+      "begin", "delete stream", $"get ({_item1})", $"upsert ({_item1}) level={_level} changes=1 event={PerspectiveRunnerTypeNames.Recorded(typeof(Proposed))}",
+      "change Update", "commit",
+    }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(completions[0].EventsProcessed).IsEqualTo(2);
+    await Assert.That(async () => await runner.RunRebuildWithEventsAsync(_stream, NAME, null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task RunWithEventsAsync_TheRowsOwnEventRedelivered_IsNotAppliedTwiceAsync() {
+    await using var services = _services();
+    var store = new RecordingStore();
+    var runner = new Runner(services, new InMemoryEventStore(), store);
+    var proposed = _envelope(new Proposed(_item1, _level), 1);
+    var next = _envelope(new Proposed(_item2, _level), 2);
+    await runner.RunWithEventsAsync(_stream, NAME, null, [proposed]);
+
+    // The worker died after the rows committed and before the cursor did: the batch is claimed again, with a later event.
+    var completion = await runner.RunWithEventsAsync(_stream, NAME, null, [proposed, next]);
+
+    await Assert.That(store.Rows[new KeyedRowKey(_item1)].Changes).IsEqualTo(1);
+    await Assert.That(store.Rows[new KeyedRowKey(_item2)].Changes).IsEqualTo(1);
+    await Assert.That(completion.EventsProcessed).IsEqualTo(2).Because("the skipped event is still processed: the cursor passes it");
+    await Assert.That(store.Log.Count(l => l == "delete stream")).IsEqualTo(0);
+  }
+
+  [Test]
+  public async Task RunWithEventsAsync_ARowAheadOfAnEvent_ReplacesTheStreamsRowsFromItsStartAsync() {
+    await using var services = _services();
+    var events = new InMemoryEventStore();
+    var first = _envelope(new Proposed(_item1, Guid.NewGuid()), 1);
+    var second = _envelope(new Proposed(_item1, _level), 2);
+    await events.AppendAsync(_stream, first);
+    await events.AppendAsync(_stream, second);
+    var store = new RecordingStore();
+    var runner = new Runner(services, events, store);
+    await runner.RunWithEventsAsync(_stream, NAME, null, [first, second]);
+
+    // Replayed after a crash: the row records the second event, so the first cannot be shown applied or not.
+    var completion = await runner.RunWithEventsAsync(_stream, NAME, null, [first, second]);
+
+    await Assert.That(store.Log.Count(l => l == "delete stream")).IsEqualTo(1);
+    await Assert.That(store.Rows[new KeyedRowKey(_item1)].Changes).IsEqualTo(2).Because("the replay derives the row from the stream once");
+    await Assert.That(completion.LastEventId).IsEqualTo(second.MessageId.Value);
+    await Assert.That(completion.EventsProcessed).IsEqualTo(2);
+  }
+
+  [Test]
+  public async Task RunWithEventsAsync_AnUnstampedRowOrEvent_IsAppliedAsync() {
+    await using var services = _services();
+    var store = new RecordingStore();
+    var runner = new Runner(services, new InMemoryEventStore(), store);
+    store.Rows[new KeyedRowKey(_item1)] = new Row { OwnerId = _stream, ItemId = _item1, Changes = 1 };
+    store.Recorded[new KeyedRowKey(_item1)] = new PerspectiveMetadata { EventId = Guid.NewGuid().ToString("D"), CommitSequence = 7 };
+    var unstamped = _envelope(new Proposed(_item1, _level), 2);
+    unstamped.LocalCommitSequence = null;
+
+    await runner.RunWithEventsAsync(_stream, NAME, null, [unstamped]);
+
+    await Assert.That(store.Rows[new KeyedRowKey(_item1)].Changes).IsEqualTo(2)
+      .Because("an event that cannot be shown applied is applied: a double apply is visible, a dropped event is not");
   }
 
   [Test]
