@@ -104,17 +104,16 @@ internal static class ConvergenceRunner {
     var seen = new HashSet<string>(StringComparer.Ordinal) { state.ProgressKey };
     var askedIn = new Dictionary<Guid, List<int>>();
     for (var cycle = 1; cycle <= options.MaxCycles && quiet < options.QuietCycles; cycle++) {
-      var sent = _askCounts(pair);
-      var positionAsks = pair.Harness.PositionAsks().Count;
+      var sent = AskCounts.Of(pair);
       var next = await _cycleAsync(pair, cycle, options);
-      foreach (var id in pair.Harness.PositionAsks().Skip(positionAsks).SelectMany(a => a.EventIds).Distinct()) {
+      foreach (var id in pair.Harness.PositionAsks().Skip(sent.Positions).SelectMany(a => a.EventIds).Distinct()) {
         if (!askedIn.TryGetValue(id, out var askedCycles)) {
           askedCycles = [];
           askedIn[id] = askedCycles;
         }
         askedCycles.Add(cycle);
       }
-      var asks = _askKeysSince(pair, sent).Where(a => !a.Heartbeat).Select(a => a.Key).ToList();
+      var asks = _askKeys(pair, sent).Where(a => !a.Heartbeat).Select(a => a.Key).ToList();
       duplicates.AddRange(asks.GroupBy(a => a).Where(g => g.Count() > 1).Select(g => $"{g.Key} ({g.Count()} times in cycle {cycle})"));
       var changed = next.ProgressChangedSince(state);
       var revisited = changed.Count > 0 && !seen.Add(next.ProgressKey);
@@ -200,28 +199,32 @@ internal static class ConvergenceRunner {
     return await PairState.ReadAsync(pair);
   }
 
+  /// <summary>How many asks of each kind the consumer had sent at one moment: a cycle's asks are those past it, kind by kind.</summary>
+  private readonly record struct AskCounts(int Manifests, int Redeliveries, int Positions) {
+    public static AskCounts Of(ConvergencePair pair) =>
+      new(pair.Harness.ManifestAskRequests().Count, pair.Harness.RedeliveryRequests().Count, pair.Harness.PositionAsks().Count);
+  }
+
   /// <summary>
-  /// Every ask the consumer sent, in order, as a key that holds what makes two asks the same (kind, range, cursor,
-  /// subjects), and whether it is the audit's scheduled windowed ask: one per window per audit by design, a heartbeat.
+  /// Every ask the consumer sent after <paramref name="since"/>, as a key that holds what makes two asks the same (kind,
+  /// range, cursor, subjects), and whether it is the audit's scheduled windowed ask: one per window per audit by design, a
+  /// heartbeat. Each kind is taken past its own count (#3016): taken past the total of one list of all three kinds, each
+  /// cycle's new manifest asks shifted the boundary, and requests of the other kinds sent in earlier cycles were counted
+  /// again as this cycle's.
   /// </summary>
-  private static List<(string Key, bool Heartbeat)> _askKeysSince(ConvergencePair pair, (int Manifest, int Redelivery, int Positions) since) {
+  private static List<(string Key, bool Heartbeat)> _askKeys(ConvergencePair pair, AskCounts since) {
     var keys = new List<(string, bool)>();
-    // Each kind is its own list, skipped by its own count: one list's new asks never push another's old ones into view.
-    keys.AddRange(pair.Harness.ManifestAskRequests().Skip(since.Manifest).Select(m => (
+    keys.AddRange(pair.Harness.ManifestAskRequests().Skip(since.Manifests).Select(m => (
       $"manifest {m.Level} windowed={m.Windowed} since={m.SinceSequence} until={_n(m.UntilSequence)} narrowing={_n(m.NarrowingUntil)} " +
       $"resume={m.ResumeAfterStreamId} recheck={m.Recheck} types=[{_join(m.EventTypes)}] streams=[{_join(m.StreamIds)}]",
       m.Level == Whizbang.Core.Messaging.ManifestLevel.Types && m.Windowed && !m.Recheck && m.NarrowingUntil is null
         && m.ResumeAfterStreamId is null && (m.StreamIds is null || m.StreamIds.Count == 0))));
-    keys.AddRange(pair.Harness.RedeliveryRequests().Skip(since.Redelivery).Select(r => (
+    keys.AddRange(pair.Harness.RedeliveryRequests().Skip(since.Redeliveries).Select(r => (
       $"redelivery types=[{_join(r.EventTypes)}] streams=[{_join(r.StreamIds)}] events=[{_join(r.EventIds)}] " +
       $"from={_n(r.FromCommitSequence)} to={_n(r.ToCommitSequence)} window={r.BackfillWindow}", false)));
     keys.AddRange(pair.Harness.PositionAsks().Skip(since.Positions).Select(p => ($"positions events=[{_join(p.EventIds)}]", false)));
     return keys;
   }
-
-  /// <summary>How many asks of each kind the consumer has sent so far.</summary>
-  private static (int Manifest, int Redelivery, int Positions) _askCounts(ConvergencePair pair) =>
-    (pair.Harness.ManifestAskRequests().Count, pair.Harness.RedeliveryRequests().Count, pair.Harness.PositionAsks().Count);
 
   private static string _n(long? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "-";
 
