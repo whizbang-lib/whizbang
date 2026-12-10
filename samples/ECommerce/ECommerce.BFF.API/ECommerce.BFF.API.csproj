@@ -39,6 +39,9 @@
 
   <ItemGroup>
     <PackageReference Include="FastEndpoints" />
+    <!-- Security pin: Microsoft.Bcl.Cryptography arrives transitively via Aspire.Hosting. 10.0.15 carries
+         GHSA-jhxf-6qff-p2jg (high); pin the patched release. Remove once Aspire.Hosting flows it. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="FastEndpoints.Swagger" />
     <PackageReference Include="HotChocolate.AspNetCore" />
     <PackageReference Include="HotChocolate.Data" />
