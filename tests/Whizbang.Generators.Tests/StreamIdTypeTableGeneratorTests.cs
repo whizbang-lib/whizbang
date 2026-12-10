@@ -217,6 +217,78 @@ public class StreamIdTypeTableGeneratorTests {
   }
 
   // ========================================
+  // Generic bases (#3026)
+  // ========================================
+
+  private const string GENERIC_BASE_ASSEMBLY = """
+    using System;
+    using Whizbang.Core;
+    namespace Shared {
+      public abstract class KeyedEvent<TPayload> : IEvent {
+        [StreamId] public Guid Key { get; init; }
+        public TPayload? Payload { get; init; }
+      }
+      public abstract record KeyedRecord<TPayload>(TPayload Payload) : IEvent {
+        [StreamId] public Guid Key { get; init; }
+      }
+    }
+    """;
+
+  /// <summary>
+  /// A class deriving from a generic base in another assembly, with the <c>[StreamId]</c> declared on that base, resolves
+  /// its stream id through the generated extractor and its table entry.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AClassOverAGenericBaseInAnotherAssembly_ResolvesTheBasesStreamIdAsync() {
+    var observed = _runAcross("GenericClassAcross", """
+      public sealed class LabelChanged : Shared.KeyedEvent<string>;
+      """, """
+      var message = new LabelChanged { Key = BaseKey, Payload = "x" };
+      return $"{StreamIdExtractorRegistry.ExtractStreamId(message, typeof(LabelChanged))}";
+      """, GENERIC_BASE_ASSEMBLY);
+
+    await Assert.That(observed).IsEqualTo($"{_baseKey}");
+  }
+
+  /// <summary>A record over a generic base record in another assembly resolves the base's stream id.</summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ARecordOverAGenericBaseRecordInAnotherAssembly_ResolvesTheBasesStreamIdAsync() {
+    var observed = _runAcross("GenericRecordAcross", """
+      public sealed record LabelNoted(string Label) : Shared.KeyedRecord<string>(Label);
+      """, """
+      var message = new LabelNoted("x") { Key = BaseKey };
+      return $"{StreamIdExtractorRegistry.ExtractStreamId(message, typeof(LabelNoted))}";
+      """, GENERIC_BASE_ASSEMBLY);
+
+    await Assert.That(observed).IsEqualTo($"{_baseKey}");
+  }
+
+  /// <summary>Generic bases in the same assembly, one over another, resolve the root's stream id.</summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task NestedGenericBasesInOneAssembly_ResolveTheRootsStreamIdAsync() {
+    var observed = _runAcross("NestedGeneric", """
+      public abstract class Root<T> : IEvent { [StreamId] public Guid Key { get; init; } public T? Value { get; init; } }
+      public abstract class Middle<TItem> : Root<System.Collections.Generic.List<TItem>> { }
+      public sealed class ItemsAdded : Middle<string> { }
+      public sealed class Plain : IEvent { [StreamId] public Guid OwnId { get; init; } }
+      public class PlainBase : IEvent { [StreamId] public Guid Key { get; init; } }
+      public sealed class PlainDerived : PlainBase { }
+      """, """
+      var nested = new ItemsAdded { Key = BaseKey };
+      var plain = new Plain { OwnId = OwnKey };
+      var derived = new PlainDerived { Key = BaseKey };
+      return $"{StreamIdExtractorRegistry.ExtractStreamId(nested, typeof(ItemsAdded))};"
+        + $"{StreamIdExtractorRegistry.ExtractStreamId(plain, typeof(Plain))};"
+        + $"{StreamIdExtractorRegistry.ExtractStreamId(derived, typeof(PlainDerived))}";
+      """, null);
+
+    await Assert.That(observed).IsEqualTo($"{_baseKey};{_ownKey};{_baseKey}");
+  }
+
+  // ========================================
   // Harness
   // ========================================
 
