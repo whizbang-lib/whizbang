@@ -26,6 +26,75 @@
     <Features>$(Features);runtime-async=on</Features>
   </PropertyGroup>
 
+  <!-- Two Roslyn builds of every shipped analyzer and generator (#2989; the versions and why are in
+       Directory.Packages.props, the baseline build's paths in Directory.Build.props).
+
+       A project that drives the generators in process (the generator test suites and the build-cost benchmark) sets
+       WhizbangRoslynFollowsFramework: its net10.0 build, which a release build adds, then compiles against the baseline
+       Roslyn and loads the baseline build of each generator, so a release tests both builds under the compiler each
+       serves. Its net11.0 build tests the latest. -->
+  <PropertyGroup Condition="'$(WhizbangRoslynFollowsFramework)' == 'true' and '$(TargetFramework)' == '$(WhizbangRoslynBaselineTargetFramework)'">
+    <WhizbangRoslynBaseline>true</WhizbangRoslynBaseline>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(WhizbangRoslynBaseline)' == 'true'">
+    <DefineConstants>$(DefineConstants);WHIZBANG_ROSLYN_BASELINE</DefineConstants>
+  </PropertyGroup>
+  <!-- The baseline build is never packed itself: the project's package carries its output (WhizbangPackRoslynBuilds).
+       Its source is analyzed in the project, so neither Sonar nor the generated-file folder sees it twice. -->
+  <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.RoslynBaseline'))">
+    <IsPackable>false</IsPackable>
+    <SonarQubeExclude>true</SonarQubeExclude>
+    <EmitCompilerGeneratedFiles>false</EmitCompilerGeneratedFiles>
+    <!-- The compiler targets read the two before this file, so the path is cleared here as well. -->
+    <CompilerGeneratedFilesOutputPath></CompilerGeneratedFilesOutputPath>
+  </PropertyGroup>
+  <PropertyGroup>
+    <WhizbangRoslynBaselineProject>$(MSBuildProjectDirectory)/$(MSBuildProjectName).RoslynBaseline.csproj</WhizbangRoslynBaselineProject>
+    <WhizbangRoslynHasBaseline Condition="'$(WhizbangRoslynBaseline)' != 'true' and Exists('$(WhizbangRoslynBaselineProject)')">true</WhizbangRoslynHasBaseline>
+    <WhizbangRoslynBaselineApiVersion>$([System.Version]::Parse('$(WhizbangRoslynBaselineVersion)').ToString(2))</WhizbangRoslynBaselineApiVersion>
+    <WhizbangRoslynLatestApiVersion>$([System.Version]::Parse('$(WhizbangRoslynLatestVersion)').ToString(2))</WhizbangRoslynLatestApiVersion>
+  </PropertyGroup>
+  <!-- A project with a baseline build builds it too, so no build of the project, and no package of it, can lack it. -->
+  <ItemGroup Condition="'$(WhizbangRoslynHasBaseline)' == 'true'">
+    <ProjectReference Include="$(WhizbangRoslynBaselineProject)" ReferenceOutputAssembly="false" PrivateAssets="all" />
+  </ItemGroup>
+  <!-- In a baseline build, every referenced project that has a baseline build is replaced by it, metadata and all. -->
+  <!-- Evaluation allows no file test on an item's own path, so the twins are the intersection of each reference's would-be
+       twin with the baseline builds that exist (a glob lists only files that are there). -->
+  <ItemGroup Condition="'$(WhizbangRoslynBaseline)' == 'true'">
+    <_WhizbangRoslynBaselineProject Include="$(MSBuildThisFileDirectory)src/*/*.RoslynBaseline.csproj" />
+    <ProjectReference Update="@(ProjectReference)" WhizbangReplaces="%(Identity)" />
+    <_WhizbangRoslynTwin Include="@(ProjectReference->'%(RootDir)%(Directory)%(Filename).RoslynBaseline.csproj')" />
+    <_WhizbangRoslynNoTwin Include="@(_WhizbangRoslynTwin)" Exclude="@(_WhizbangRoslynBaselineProject)" />
+    <_WhizbangRoslynTwin Remove="@(_WhizbangRoslynNoTwin)" />
+    <ProjectReference Remove="@(_WhizbangRoslynTwin->'%(WhizbangReplaces)')" />
+    <ProjectReference Include="@(_WhizbangRoslynTwin)" WhizbangReplaces="" />
+  </ItemGroup>
+  <!-- The package carries both builds, each in the analyzer folder of the Roslyn it was built against; the SDK loads the
+       newest folder its compiler can. A project packs its analyzers to analyzers/dotnet/cs/ in its PackAnalyzerDll
+       target; this moves them to the latest folder and adds what the same target packs in the baseline build. -->
+  <PropertyGroup Condition="'$(WhizbangRoslynHasBaseline)' == 'true' and '$(IsPackable)' == 'true'">
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);WhizbangPackRoslynBuilds</TargetsForTfmSpecificContentInPackage>
+  </PropertyGroup>
+  <Target Name="WhizbangPackRoslynBuilds">
+    <ItemGroup>
+      <_WhizbangLatestAnalyzer Include="@(TfmSpecificPackageFile)" Condition="'%(TfmSpecificPackageFile.PackagePath)' == 'analyzers/dotnet/cs/'" />
+      <TfmSpecificPackageFile Remove="@(_WhizbangLatestAnalyzer)" />
+      <TfmSpecificPackageFile Include="@(_WhizbangLatestAnalyzer)" PackagePath="analyzers/dotnet/roslyn$(WhizbangRoslynLatestApiVersion)/cs/" />
+    </ItemGroup>
+    <MSBuild Projects="$(WhizbangRoslynBaselineProject)" Targets="WhizbangAnalyzerPackageFiles">
+      <Output TaskParameter="TargetOutputs" ItemName="_WhizbangBaselineAnalyzer" />
+    </MSBuild>
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="@(_WhizbangBaselineAnalyzer)" PackagePath="analyzers/dotnet/roslyn$(WhizbangRoslynBaselineApiVersion)/cs/" />
+    </ItemGroup>
+  </Target>
+  <Target Name="WhizbangAnalyzerPackageFiles" DependsOnTargets="PackAnalyzerDll" Returns="@(_WhizbangOwnAnalyzer)">
+    <ItemGroup>
+      <_WhizbangOwnAnalyzer Include="@(TfmSpecificPackageFile)" Condition="'%(TfmSpecificPackageFile.PackagePath)' == 'analyzers/dotnet/cs/'" />
+    </ItemGroup>
+  </Target>
+
   <!-- Custom task to add retry logic with exponential backoff for file locking issues -->
   <UsingTask TaskName="RetryFileOperation" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
     <ParameterGroup>

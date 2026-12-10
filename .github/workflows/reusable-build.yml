@@ -215,10 +215,12 @@ jobs:
           # The reference assemblies (obj/Release/<tfm>/ref) stay: package validation compares each library's
           # public API through them, and without them every library stopped on MSB4018 and nothing was compared
           # (#2605). refint is only the compiler's incremental-build input, so it is still left out.
-          # PackageValidation.Tests.ps1 (script-tests) fails if ref is excluded again.
+          # PackageValidation.Tests.ps1 (script-tests) fails if ref is excluded again. The generator packages also carry
+          # each generator's baseline Roslyn build, from bin/RoslynBaseline (#2989).
           name: build-${{ github.run_id }}
           path: |
             src/**/bin/Release
+            src/**/bin/RoslynBaseline/Release
             tools/**/bin/Release
             src/**/obj/Release
             tools/**/obj/Release

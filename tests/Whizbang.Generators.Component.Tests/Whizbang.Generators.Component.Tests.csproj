@@ -13,6 +13,9 @@
     <TestingPlatformCaptureOutput>false</TestingPlatformCaptureOutput>
     <!-- Suppress CA1707: Test method names use underscores for readability (Given_When_Then pattern) -->
     <NoWarn>$(NoWarn);CA1707</NoWarn>
+    <!-- Drives the generators in process: the net10.0 build a release adds tests their baseline Roslyn build under the
+         baseline Roslyn, and the net11.0 build tests the latest (#2989, Directory.Build.targets). -->
+    <WhizbangRoslynFollowsFramework>true</WhizbangRoslynFollowsFramework>
   </PropertyGroup>
   <ItemGroup>
     <!-- Exclude generated files from compilation -->
