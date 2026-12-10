@@ -563,20 +563,27 @@ public partial class PerspectiveWorker {
   }
 
   /// <summary>
-  /// A drain pair whose lease ran out (not the worker stopping): routed to the failure path like any other failure,
-  /// so the row's lease releases and claim_orphaned re-issues it with its attempts bumped.
+  /// A drain pair whose lease ran out (not the worker stopping): routed to the failure path like any other failure. Its
+  /// leased rows are parked by their own ids (#3008, F4), as a failed apply's are, so the store records the failure against
+  /// them, releases their lease and schedules their retry with its backoff. The cursor failure it reports alongside names
+  /// no event (<see cref="Guid.Empty"/>), which the store matches to no row: on its own it recorded nothing, and the rows
+  /// stayed leased until the lease lapsed and a claim took them again.
   /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeTests.SetBased.cs:SetBasedDrain_ABatchThatOutlivesItsLease_ParksEveryPairsLeasedRows_ByTheirOwnIdsAsync</tests>
   private async Task _failDrainPairOnLeaseExpiryAsync(DrainPair pair, OperationCanceledException leaseExpired, CancellationToken ct) {
 #pragma warning disable CA1848
     _logger.LogWarning(leaseExpired, "Drain mode: lease deadline exceeded for {Perspective} stream {StreamId}, routing to failure", pair.PerspectiveName, pair.StreamId);
 #pragma warning restore CA1848
     _metrics?.Errors.Add(1);
+    const string error = "Lease deadline exceeded, handler did not complete within the configured lease window.";
+    await _parkLeasedRowsAsync(_drainGroupWorkIds(pair.FilteredEvents, pair.BatchContext, pair.PerspectiveName),
+      error, MessageFailureReason.LeaseExpired, ct).ConfigureAwait(false);
     var failure = new PerspectiveCursorFailure {
       StreamId = pair.StreamId,
       PerspectiveName = pair.PerspectiveName,
       LastEventId = Guid.Empty,
       Status = PerspectiveProcessingStatus.Failed,
-      Error = "Lease deadline exceeded, handler did not complete within the configured lease window."
+      Error = error
     };
     await _completionStrategy.ReportFailureAsync(failure, pair.WorkCoordinator, ct).ConfigureAwait(false);
   }
