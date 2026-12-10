@@ -54,6 +54,8 @@ public sealed partial class SubjectErasureFollower(
   private readonly SemaphoreSlim _pollGate = new(1, 1);
   private readonly Async.WakeSignal _ring = new();
   private long _evictedThrough = -1;
+  private readonly Lock _headGate = new();
+  private long _headSeen;
   private SubjectErasureFollowerFault? _fault;
   private long? _cascading;
 
@@ -93,6 +95,7 @@ public sealed partial class SubjectErasureFollower(
     try {
       try {
         var head = await _store.GetErasureSequenceAsync(cancellationToken).ConfigureAwait(false);
+        _raiseHeadSeen(head);
         await _evictAsync(head, cancellationToken).ConfigureAwait(false);
         long? cursor = null;
         if (_ledger is not null) {
@@ -111,6 +114,25 @@ public sealed partial class SubjectErasureFollower(
     } finally {
       _pollGate.Release();
     }
+  }
+
+  /// <summary>
+  /// Tells the follower the feed's head is at least <paramref name="sequence"/> (#2852): a key store that reports its head
+  /// with each answer, such as the central service, calls this, so an erasure is pulled at once instead of at the next
+  /// poll. A head above any this follower has seen wakes it; one it already knows, or an older one, does nothing. The
+  /// poll stays the fallback: a service that never calls this still follows the feed.
+  /// </summary>
+  /// <param name="sequence">The head the key store reported.</param>
+  /// <returns>Whether the follower was woken.</returns>
+  /// <docs>fundamentals/security/central-service#the-erasure-feed</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectErasureFollowerTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/DataProtection/SubjectErasureFollowerLoopTests.cs</tests>
+  public bool SequenceSeen(long sequence) {
+    if (!_raiseHeadSeen(sequence)) {
+      return false;
+    }
+    _ring.Set();
+    return true;
   }
 
   /// <inheritdoc />
@@ -183,6 +205,17 @@ public sealed partial class SubjectErasureFollower(
         await claim.CompleteAsync(erasure, outcome, cancellationToken).ConfigureAwait(false);
         _cascading = null;
       }
+    }
+  }
+
+  // Raises the highest head known to sequence; whether it was higher.
+  private bool _raiseHeadSeen(long sequence) {
+    lock (_headGate) {
+      if (sequence <= _headSeen) {
+        return false;
+      }
+      _headSeen = sequence;
+      return true;
     }
   }
 

@@ -99,7 +99,10 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
         removed_subjects UUID[] NOT NULL,
         removed_classes TEXT[] NOT NULL,
         removed_purposes TEXT[] NOT NULL,
-        erased_at TIMESTAMPTZ NOT NULL DEFAULT now());
+        erased_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        requested_by TEXT NULL);
+      -- #2852: who asked for each erasure (the central service names its audit record); a feed created before has none.
+      ALTER TABLE {_erasureTable} ADD COLUMN IF NOT EXISTS requested_by TEXT NULL;
       CREATE TABLE IF NOT EXISTS {_erasureHeadTable} (
         id BOOLEAN PRIMARY KEY DEFAULT true CHECK (id),
         sequence BIGINT NOT NULL);
@@ -272,9 +275,27 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(selector);
     selector.ThrowIfOpen();
-    if (dryRun) {
-      return await DescribeAsync(selector, cancellationToken).ConfigureAwait(false);
-    }
+    return dryRun
+      ? await DescribeAsync(selector, cancellationToken).ConfigureAwait(false)
+      : await DestroyManyAsync(selector, requestedBy: null, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// Destroys every key the selector matches, as <see cref="DestroyManyAsync(SubjectKeySelector, bool, CancellationToken)"/>
+  /// does, and records <paramref name="requestedBy"/> in the erasure it appends, in the same statement (#2852): the central
+  /// service names its audit record there, so the record and the feed cannot disagree about what was removed.
+  /// </summary>
+  /// <param name="selector">The keys to destroy; at least one axis must be constrained.</param>
+  /// <param name="requestedBy">Who asked, kept with the erasure; <see langword="null"/> for no one named.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The keys removed.</returns>
+  /// <exception cref="ArgumentException">The selector is fully open.</exception>
+  /// <docs>fundamentals/security/central-service#destroy-audit</docs>
+  /// <tests>tests/Whizbang.Central.Integration.Tests/CentralDirectoryTests.cs</tests>
+  public async ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyManyAsync(
+      SubjectKeySelector selector, string? requestedBy, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(selector);
+    selector.ThrowIfOpen();
     // One statement, so one transaction: the keys go and the feed entry is appended together or not at all. The head row
     // is locked by the update until commit, so concurrent destroys take the next number in commit order, with no gap and
     // no number a follower can read before an earlier one commits. A destroy that removed nothing touches neither.
@@ -286,8 +307,8 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       appended AS (
         INSERT INTO {_erasureTable}
           (sequence, selector_subjects, selector_classes, selector_purposes, removed_subjects, removed_classes, removed_purposes,
-           erased_at)
-        SELECT head.sequence, $1, $2, $3, array_agg(r.subject_id), array_agg(r.data_class), array_agg(r.purpose), $4
+           erased_at, requested_by)
+        SELECT head.sequence, $1, $2, $3, array_agg(r.subject_id), array_agg(r.data_class), array_agg(r.purpose), $4, $5
         FROM head CROSS JOIN removed r GROUP BY head.sequence
         RETURNING sequence)
       SELECT subject_id, data_class, purpose FROM removed
@@ -295,6 +316,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     _addSelector(command, selector);
     // Dated on the store's clock, so a feed's times are the deployment's and a test can drive them.
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = _time.GetUtcNow().UtcDateTime });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)requestedBy ?? DBNull.Value });
     return await _readRefsAsync(command, cancellationToken).ConfigureAwait(false);
   }
 
