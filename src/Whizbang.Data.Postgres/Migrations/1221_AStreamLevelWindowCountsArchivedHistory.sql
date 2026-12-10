@@ -27,14 +27,14 @@
 --                                A stream with a superseding event in its archive is counted live only, as before: a
 --                                superseding event counts as its key's slot, which its archive row cannot say. Paging is
 --                                over whole streams, live and archived together, as 662's fold pages.
---                the indexes     idx_event_archive_local_position (the archive table's own-lane rows by position) and
---                                idx_event_archive_received_position (received rows by origin and origin position, for the
---                                consumer's fold, which runs as inline SQL in the coordinator), and
---                                idx_archived_event_positions_position (the object index by position).
+--                the indexes     none new: a drill-down names its types, so the archive branches read the window through
+--                                the (event_type, commit_sequence) indexes a redelivery answer's archive selection already
+--                                builds concurrently (idx_event_archive_written_type_commit and
+--                                idx_archived_event_positions_type_commit, #2970). The consumer's fold, inline SQL in the
+--                                coordinator, reads its archive by the chunk's named streams (idx_event_archive_stream, 085).
 --
 --              Cost: nothing on the emit, claim, inbox or apply path. The fold runs only for a stream-level drill-down page
---              whose asker asked for it; its archive branches read the window's range of the three indexes. The indexes
---              are built once on tables an archive writes into, not on the event store.
+--              whose asker asked for it; its archive branches read the window's range of the asked types.
 --
 --              Rolling deploys: the function is new and called only by an instance on this release, answering an ask that
 --              names CountsArchivedHistory; an instance of an earlier release, and an asker that does not ask, keep 662's
@@ -43,24 +43,12 @@
 --
 --              Number 1221: 1220 to 1229 are this round's (#3014, #3024, #3034).
 --
--- Reversal: reversible (the down file drops the function and the three indexes)
+-- Reversal: reversible (the down file drops the function)
 -- Dependencies: 085 and 262 (wh_event_archive and its position columns), 460 (wh_stream_digests.carried_count),
 --               662 (wh_compute_stream_digests_window), 800 (wh_archived_event_positions)
--- Objects: wh_compute_stream_digests_window_archived, idx_event_archive_local_position, idx_event_archive_received_position,
---          idx_archived_event_positions_position
+-- Objects: wh_compute_stream_digests_window_archived
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
-
-CREATE INDEX IF NOT EXISTS idx_event_archive_local_position
-  ON __SCHEMA__.wh_event_archive (commit_sequence)
-  WHERE origin_service_id IS NULL AND commit_sequence IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_event_archive_received_position
-  ON __SCHEMA__.wh_event_archive (origin_service_id, origin_commit_sequence)
-  WHERE origin_service_id IS NOT NULL AND origin_commit_sequence IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_archived_event_positions_position
-  ON __SCHEMA__.wh_archived_event_positions (commit_sequence);
 
 -- <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedHistoryStreamWindowSqlTests.cs:Origin_AStreamArchivedToTheTable_IsCountedInTheWindow_WhereTheLiveFoldLeavesItOutAsync</tests>
@@ -135,11 +123,12 @@ BEGIN
     UNION ALL
     -- 1221 (#3034): an object store's indexed positions, for a stream whose index holds exactly as many events of each
     -- (tenant, type) as its cut carried, and which keeps nothing in the archive table.
+    -- The index keeps no flags (NULL here): the one rule then reads the type alone, and the count below rules out a flag.
     SELECT p.event_id, p.stream_id, p.event_type, COALESCE(p.tenant_scope, '')
-    FROM __SCHEMA__.wh_archived_event_positions p
+    FROM (SELECT ix.*, NULL::integer AS flags FROM __SCHEMA__.wh_archived_event_positions ix) p
     WHERE p.commit_sequence >= p_since AND p.commit_sequence < p_until
       AND (v_types IS NULL OR p.event_type = ANY(v_types))
-      AND split_part(p.event_type, ',', 1) <> ALL(__DIGEST_EXEMPT_TYPES__)
+      AND __DIGEST_ELIGIBLE_V2__(p)
       AND (p_resume_after IS NULL OR p.stream_id > p_resume_after)
       AND NOT EXISTS (SELECT 1 FROM __SCHEMA__.wh_event_archive x WHERE x.stream_id = p.stream_id)
       AND (SELECT COUNT(*) FROM __SCHEMA__.wh_archived_event_positions q
