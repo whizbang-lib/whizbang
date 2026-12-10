@@ -99,6 +99,7 @@ internal static class IntegrityEntryPoints {
     ["SealPinReportStep"] = EntryPointClass.NotYet(IntegrityMechanism.AuditSealAndReAnswer,
       "reports the origins a given-up repair pins; it logs, the census names the same blockers"),
     ["StreamDispositionStep"] = EntryPointClass.Cycle(IntegrityMechanism.Folds),
+    ["StreamOrderGateStep"] = EntryPointClass.Cycle(IntegrityMechanism.Folds),
     ["ArchiveRestoreRequestStep"] = EntryPointClass.Cycle(IntegrityMechanism.RepairAndRedelivery),
     ["RetiredEventTypePurgeStep"] = EntryPointClass.NotYet(IntegrityMechanism.Folds,
       "purges the events of retired types, which leave both sides' folds; no scenario retires a type yet"),
