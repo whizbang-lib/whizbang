@@ -150,19 +150,22 @@ public class FairShareDispatchQueueTests {
   }
 
   [Test]
-  public async Task AStreamKeepsItsClass_WhileItHasRowsQueuedOrRunningAsync() {
+  public async Task AStream_IsClassedByTheRowItRunsNext_EachTimeItsTurnComesAsync() {
     var queue = _queue(slots: 8);
     var stream = Guid.NewGuid();
     queue.Enqueue(_fresh("a1", stream));
     queue.Enqueue(_retaken("a2", stream));
 
     var a1 = _takeAll(queue).Single();
+    var freshWhileA1Runs = queue.RunningRetaken;
     queue.Complete(a1);
     var a2 = _takeAll(queue).Single();
 
+    await Assert.That(freshWhileA1Runs).IsEqualTo(0);
     await Assert.That(a2.Name).IsEqualTo("a2");
-    await Assert.That(queue.RunningRetaken).IsEqualTo(0)
-      .Because("the stream's rows stay in the class its first row gave it, so its order is never split across classes");
+    await Assert.That(queue.RunningRetaken).IsEqualTo(1)
+      .Because("a stream that is always busy must not keep its first row's class: its re-taken rows would then run as "
+        + "fresh work and could fill the slots reserved for it");
   }
 
   [Test]
