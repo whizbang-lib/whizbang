@@ -1033,7 +1033,7 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
     await using (var flag = conn.CreateCommand()) {
       flag.CommandText = """
         INSERT INTO wh_perspective_cursors (stream_id, perspective_name, last_event_id, status, processed_at)
-        SELECT gen_random_uuid(), 'Projection.Rewound', gen_random_uuid(), 32, NOW() FROM generate_series(1, @n)
+        SELECT gen_random_uuid(), 'Projection.Rewound', NULL, 32, NOW() FROM generate_series(1, @n)
         """;
       flag.Parameters.AddWithValue("n", pendingRewinds);
       await flag.ExecuteNonQueryAsync();
