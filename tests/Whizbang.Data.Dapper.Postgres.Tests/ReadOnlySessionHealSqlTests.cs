@@ -80,7 +80,9 @@ public class ReadOnlySessionHealSqlTests : PostgresTestBase {
       await using var read = conn.CreateWhizbangCommand();
       read.CommandText = "INSERT INTO heal_probe (id) VALUES (@id) RETURNING id";
       read.Parameters.AddWithValue("id", 8);
-      await using var reader = await read.ExecuteReaderAsync();
+      // As Dapper runs a query: through DbCommand, whose reader the attributed command heals. (NpgsqlCommand hides
+      // ExecuteReaderAsync with a method of its own, which a command held as NpgsqlCommand calls instead.)
+      await using var reader = await ((System.Data.Common.DbCommand)read).ExecuteReaderAsync();
       await Assert.That(await reader.ReadAsync()).IsTrue();
       await Assert.That(reader.GetInt32(0)).IsEqualTo(8).Because("a reader reads the command's own rows first");
     }
@@ -136,8 +138,10 @@ public class ReadOnlySessionHealSqlTests : PostgresTestBase {
 
       var failure = await Assert.That(async () => await insert.ExecuteNonQueryAsync()).Throws<PostgresException>();
       await Assert.That(failure!.SqlState).IsEqualTo("25006").Because("a database's own read-only default is deliberate");
-      await Assert.That(await _scalarAsync<string>(pooled, "SELECT source FROM pg_settings WHERE name = 'default_transaction_read_only'"))
-        .IsEqualTo("database").Because("the default is left where the database set it");
+      await using var source = conn.CreateCommand();
+      source.CommandText = "SELECT source FROM pg_settings WHERE name = 'default_transaction_read_only'";
+      await Assert.That(await source.ExecuteScalarAsync()).IsEqualTo("database")
+        .Because("the default is left where the database set it, on the same session");
       await Assert.That(heals.Healed).IsEqualTo(0L);
     } finally {
       NpgsqlConnection.ClearPool(new NpgsqlConnection(pooled));
