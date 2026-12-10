@@ -155,7 +155,11 @@ public class ReadOnlySessionHealSqlTests : PostgresTestBase {
     await _executeAsync(ConnectionString, $"GRANT INSERT, SELECT ON heal_probe TO {role}");
     await _executeAsync(ConnectionString, $"ALTER ROLE {role} SET default_transaction_read_only = on");
     var asRole = new NpgsqlConnectionStringBuilder(ConnectionString) {
-      Username = role, Password = "heal-probe", NoResetOnClose = true, MaxPoolSize = 1, ApplicationName = role,
+      Username = role,
+      Password = "heal-probe",
+      NoResetOnClose = true,
+      MaxPoolSize = 1,
+      ApplicationName = role,
     }.ConnectionString;
     try {
       await using var conn = new NpgsqlConnection(asRole);
@@ -199,7 +203,9 @@ public class ReadOnlySessionHealSqlTests : PostgresTestBase {
   private async Task<string> _pooledWithTableAsync() {
     await _executeAsync(ConnectionString, "CREATE TABLE heal_probe (id INTEGER PRIMARY KEY)");
     return new NpgsqlConnectionStringBuilder(ConnectionString) {
-      NoResetOnClose = true, MaxPoolSize = 1, ApplicationName = "heal-" + Guid.NewGuid().ToString("N")[..12],
+      NoResetOnClose = true,
+      MaxPoolSize = 1,
+      ApplicationName = "heal-" + Guid.NewGuid().ToString("N")[..12],
     }.ConnectionString;
   }
 

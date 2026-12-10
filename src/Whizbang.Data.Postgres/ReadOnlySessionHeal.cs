@@ -21,8 +21,8 @@ namespace Whizbang.Data.Postgres;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A framework command that meets 25006 on a connection that keeps its session across borrowers (<c>No Reset On
-/// Close</c>, which <see cref="PostgresTransactionPooler"/> sets on a connection marked
+/// A framework command that meets 25006 on a connection that keeps its session across borrowers
+/// (<c>No Reset On Close</c>, which <see cref="PostgresTransactionPooler"/> sets on a connection marked
 /// <c>Whizbang:Postgres:&lt;name&gt;:TransactionPooler</c>) runs once more, as one batch and so one transaction: the
 /// transaction first sets itself read-write, then resets the session's read-only default, then runs the statement. Heal
 /// and retry are one transaction because the pooler may hand the next transaction a different server connection. The
@@ -42,6 +42,9 @@ public static partial class ReadOnlySessionHeal {
   /// <summary>The counter of read-only sessions healed, on the <see cref="DbStatementMetrics.METER_NAME"/> meter.</summary>
   public const string HEALS = "whizbang.db.read_only_session_heals";
 #pragma warning restore CA1707
+
+  /// <summary>The logging category the heal warns under.</summary>
+  internal const string LOGGER_CATEGORY = "Whizbang.Data.Postgres.ReadOnlySessionHeal";
 
   /// <summary>SQLSTATE read_only_sql_transaction.</summary>
   internal const string READ_ONLY_SQL_STATE = "25006";

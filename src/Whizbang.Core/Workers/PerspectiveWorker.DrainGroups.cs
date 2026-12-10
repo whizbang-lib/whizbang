@@ -884,14 +884,14 @@ public partial class PerspectiveWorker {
       await PerspectiveApplyBatch.RunAsync([.. candidates.Select(p => p.BatchPair!)], services, lease.Token).ConfigureAwait(false);
       // A held pair is finished by its model's flush (#2247).
       await Parallel.ForEachAsync(candidates.Where(p => !p.BatchPair!.Held), parallel, (pair, _) =>
-        new ValueTask(_endDrainBatchPairAsync(pair, lease.Token, gates, cancellationToken))).ConfigureAwait(false);
+        new ValueTask(_endDrainBatchPairAsync(pair, gates, lease.Token, cancellationToken))).ConfigureAwait(false);
     } catch (OperationCanceledException leaseExpired) when (IsLeaseExpiry(lease.Token, cancellationToken)) {
       // #2536: a pair that ended before the lease ran out is ended with the outcome it has, as the per-pair path ends an
       // apply that returned: its failure reported, or its result finished, which meets the lease only where a step
       // observes it. The work is done; failing it on the lease would only replay it. The rest are failed on the lease.
       foreach (var pair in candidates.Where(p => !p.BatchPair!.Held)) {
         if (pair.BatchPair!.Ended) {
-          await _endDrainBatchPairAsync(pair, lease.Token, gates, cancellationToken).ConfigureAwait(false);
+          await _endDrainBatchPairAsync(pair, gates, lease.Token, cancellationToken).ConfigureAwait(false);
         } else {
           await _failDrainPairOnLeaseExpiryAsync(pair, leaseExpired, cancellationToken).ConfigureAwait(false);
           await _drainPairEndedAsync(pair.StreamId, pair.PerspectiveName, gates, cancellationToken).ConfigureAwait(false);
@@ -906,7 +906,7 @@ public partial class PerspectiveWorker {
   /// (<paramref name="gates"/> null) and is handed over with the flush's batch.
   /// </summary>
   private async Task _endDrainBatchPairAsync(
-      DrainPair pair, CancellationToken leaseToken, HeldAffinityGates? gates, CancellationToken cancellationToken) {
+      DrainPair pair, HeldAffinityGates? gates, CancellationToken leaseToken, CancellationToken cancellationToken) {
     try {
       if (pair.BatchPair!.Failure is { } failure) {
         await _failDrainPairAsync(pair, failure, cancellationToken).ConfigureAwait(false);

@@ -737,7 +737,7 @@ public sealed class OriginPositionStore {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand(
       $"SELECT count(*) FROM (SELECT 1 FROM {_prefix}wh_perspective_cursors WHERE (status & 32) = 32 LIMIT @ceiling) flagged", connection);
-    command.Parameters.AddWithValue("ceiling", ceiling);
+    command.Parameters.AddWithValue(nameof(ceiling), ceiling);
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 }

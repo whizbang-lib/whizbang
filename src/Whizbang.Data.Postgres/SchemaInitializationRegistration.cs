@@ -42,7 +42,7 @@ public static class SchemaInitializationRegistration {
     services.TryAddSingleton(sp => {
       // #3019: the read-only session heal warns on the host's logging, configured as the initializer every host starts
       // with is built.
-      ReadOnlySessionHeal.Configure(sp.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ReadOnlySessionHeal).FullName!));
+      ReadOnlySessionHeal.Configure(sp.GetRequiredService<ILoggerFactory>().CreateLogger(ReadOnlySessionHeal.LOGGER_CATEGORY));
       return new WhizbangDatabaseInitializerService(
         sp,
         sp.GetServices<ISchemaInitializationRunner>(),

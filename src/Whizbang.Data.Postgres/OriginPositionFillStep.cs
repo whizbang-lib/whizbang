@@ -146,16 +146,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     // #2868: the asker's own rendering of the asked events' types rides each ask, for an origin on another build.
     var catalog = services.GetService<IMessageTypeCatalog>();
 
-    var budget = _budget(options, unfilled, interval);
-    // #3008 (F1): the rewinds the catch-up's fills flag land on the perspective drain; while too many wait, the cycle keeps
-    // to the base budget. Read only when catching up.
-    if (budget > options.MaxBatchesPerCycle) {
-      var pendingRewinds = await store.PendingRewindsAsync(options.CatchUpMaxPendingRewinds, cancellationToken).ConfigureAwait(false);
-      if (pendingRewinds >= options.CatchUpMaxPendingRewinds) {
-        LogCatchUpHeldForRewinds(_logger, options.MaxBatchesPerCycle, budget, pendingRewinds);
-        budget = options.MaxBatchesPerCycle;
-      }
-    }
+    var budget = await _heldForRewindsAsync(store, options, _budget(options, unfilled, interval), cancellationToken).ConfigureAwait(false);
     var walk = new WalkTally();
     // #2588: the pending exclusions are asked first, through the same exchange: until its origin says where it holds an
     // excluded event, the event's buckets are undecided. Then the held rows the walk reaches.
@@ -265,6 +256,21 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
           clock.GetUtcNow(), cancellationToken)
         .ConfigureAwait(false);
     }
+  }
+
+  // #3008 (F1): the rewinds the catch-up's fills flag land on the perspective drain; while too many wait, the cycle keeps
+  // to the base budget. Read only when catching up.
+  private async Task<int> _heldForRewindsAsync(
+      OriginPositionStore store, OriginPositionFillOptions options, int budget, CancellationToken cancellationToken) {
+    if (budget <= options.MaxBatchesPerCycle) {
+      return budget;
+    }
+    var pendingRewinds = await store.PendingRewindsAsync(options.CatchUpMaxPendingRewinds, cancellationToken).ConfigureAwait(false);
+    if (pendingRewinds < options.CatchUpMaxPendingRewinds) {
+      return budget;
+    }
+    LogCatchUpHeldForRewinds(_logger, options.MaxBatchesPerCycle, budget, pendingRewinds);
+    return options.MaxBatchesPerCycle;
   }
 
   // #2817: the base budget, or a catch-up budget once one origin's backlog reaches the mark. #2862: the catch-up budget is
