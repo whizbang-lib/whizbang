@@ -159,6 +159,9 @@ public class HeldSetStarvationVolumeSqlTests : EFCoreTestBase {
     }
 
     var heldRate = cyclesWithFreshPending == 0 ? 0.0 : (double)heldDoneWhileFreshPending / cyclesWithFreshPending;
+    Console.WriteLine($"#3007 held set: {freshDone} of {FRESH} commands complete"
+      + (freshFinishedAt < 0 ? "" : $" (the last at cycle {freshFinishedAt})")
+      + $"; {heldDoneWhileFreshPending} held events in {cyclesWithFreshPending} cycles with commands pending ({heldRate:F2} a cycle)");
     using (Assert.Multiple()) {
       await Assert.That(freshDone).IsEqualTo(FRESH)
         .Because($"every command completes within {FRESH_BOUND_CYCLES} cycles while the held set exists; {freshDone} did"

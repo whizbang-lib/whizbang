@@ -35,18 +35,20 @@ public class HeldSetFairShareCostScenarioTests : EFCoreTestBase {
   private static readonly Guid _claimer = Guid.Parse("01a20000-0000-7000-8000-000000003007");
 
   [Test]
-  [Arguments(100)]
-  [Arguments(1000)]
-  public async Task TheShare_ReadsAboutWhatTheLanesAlreadyRead_AndWritesNothingMoreAsync(int bound) {
+  [Arguments(100, true)]
+  [Arguments(1000, true)]
+  [Arguments(100, false)]
+  [Arguments(1000, false)]
+  public async Task TheShare_ReadsAboutWhatTheLanesAlreadyRead_AndWritesNothingMoreAsync(int bound, bool bothClasses) {
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
-    await _seedAsync(conn);
+    await _seedAsync(conn, bothClasses);
     await _executeAsync(conn, "ANALYZE wh_inbox_state");
 
     var shared = await _measureAsync(conn, bound, before1232: false);
     var before = await _measureAsync(conn, bound, before1232: true);
 
-    Console.WriteLine($"#3007 acquisition at bound {bound}: 1121 {before.Blocks} blocks, {before.Milliseconds:F1} ms, "
+    Console.WriteLine($"#3007 acquisition at bound {bound}, {(bothClasses ? "both classes" : "fresh work only")}: 1121 {before.Blocks} blocks, {before.Milliseconds:F1} ms, "
       + $"{before.Rows} rows; 1232 {shared.Blocks} blocks, {shared.Milliseconds:F1} ms, {shared.Rows} rows "
       + $"(median of {RUNS}, warm)");
     await Assert.That(shared.Rows).IsEqualTo(before.Rows).Because("both lease the whole bound");
@@ -97,18 +99,23 @@ public class HeldSetFairShareCostScenarioTests : EFCoreTestBase {
       (await reader.ReadToEndAsync()).Replace("__SCHEMA__", "public", StringComparison.Ordinal));
   }
 
-  private static Task _seedAsync(NpgsqlConnection conn) => _executeAsync(conn, $$"""
-    WITH m AS (
-      INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
-      SELECT md5('held' || g)::uuid, 'Projection', 'Held.Event', '{}', '{}', NOW() - INTERVAL '1 hour' + g * INTERVAL '1 ms',
-             md5('held-stream' || (g % 2000))::uuid, TRUE, 150
-      FROM generate_series(1, 20000) g
-      RETURNING message_id, stream_id, received_at)
-    INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number,
-      instance_id, lease_expiry)
-    SELECT m.message_id, m.stream_id, m.received_at, 150, TRUE, 0, 1, compute_partition(m.stream_id, 10000),
-           '{{_claimer}}', NOW() - INTERVAL '1 second'
-    FROM m;
+  private static async Task _seedAsync(NpgsqlConnection conn, bool bothClasses) {
+    if (bothClasses) {
+      await _executeAsync(conn, $$"""
+        WITH m AS (
+          INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
+          SELECT md5('held' || g)::uuid, 'Projection', 'Held.Event', '{}', '{}', NOW() - INTERVAL '1 hour' + g * INTERVAL '1 ms',
+                 md5('held-stream' || (g % 2000))::uuid, TRUE, 150
+          FROM generate_series(1, 20000) g
+          RETURNING message_id, stream_id, received_at)
+        INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number,
+          instance_id, lease_expiry)
+        SELECT m.message_id, m.stream_id, m.received_at, 150, TRUE, 0, 1, compute_partition(m.stream_id, 10000),
+               '{{_claimer}}', NOW() - INTERVAL '1 second'
+        FROM m
+        """);
+    }
+    await _executeAsync(conn, """
     WITH m AS (
       INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
       SELECT md5('cmd' || g)::uuid, 'Handler', 'Fresh.Command', '{}', '{}', NOW() + g * INTERVAL '1 ms',
@@ -126,6 +133,7 @@ public class HeldSetFairShareCostScenarioTests : EFCoreTestBase {
     INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number)
     SELECT m.message_id, m.stream_id, m.received_at, 150, TRUE, 0, 0, compute_partition(m.stream_id, 10000) FROM m;
     """);
+  }
 
   private static async Task _executeAsync(NpgsqlConnection conn, string sql, NpgsqlTransaction? tx = null) {
     await using var cmd = conn.CreateCommand();

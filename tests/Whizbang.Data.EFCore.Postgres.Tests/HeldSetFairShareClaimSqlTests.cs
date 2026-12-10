@@ -77,7 +77,8 @@ public class HeldSetFairShareClaimSqlTests : EFCoreTestBase {
     await _claimAsync(conn, instance, BOUND);
     var (retaken, fresh) = await _leasedAsync(conn, instance);
 
-    await Assert.That(retaken).IsEqualTo(BOUND);
+    await Assert.That(retaken).IsEqualTo(BOUND)
+      .Because("the acquisition takes the whole bound, and the renewal of the claimer's own lapsed leases adds nothing past it");
     await Assert.That(fresh).IsEqualTo(0);
   }
 
@@ -194,12 +195,17 @@ public class HeldSetFairShareClaimSqlTests : EFCoreTestBase {
     await cmd.ExecuteScalarAsync();
   }
 
-  /// <summary>The rows this instance holds under a live lease: re-taken (charged a second attempt) and fresh (a first).</summary>
+  /// <summary>
+  /// The rows this instance holds under a live lease, by the class they were seeded in: re-taken (the lapsed held rows,
+  /// whether the acquisition re-took them or the renewal of the claimer's own lapsed leases did) and fresh.
+  /// </summary>
   private static async Task<(long Retaken, long Fresh)> _leasedAsync(NpgsqlConnection conn, Guid instance) {
+    const string LEASED = "FROM wh_inbox_state s JOIN wh_inbox m ON m.message_id = s.message_id "
+      + "WHERE s.instance_id = '{0}' AND s.lease_expiry > NOW() AND s.processed_at IS NULL";
     var retaken = await _scalarAsync(conn,
-      $"SELECT count(*) FROM wh_inbox_state WHERE instance_id = '{instance}' AND lease_expiry > NOW() AND attempts >= 2");
+      "SELECT count(*) " + string.Format(System.Globalization.CultureInfo.InvariantCulture, LEASED, instance) + " AND m.message_type = 'Held.Event'");
     var fresh = await _scalarAsync(conn,
-      $"SELECT count(*) FROM wh_inbox_state WHERE instance_id = '{instance}' AND lease_expiry > NOW() AND attempts = 1");
+      "SELECT count(*) " + string.Format(System.Globalization.CultureInfo.InvariantCulture, LEASED, instance) + " AND m.message_type <> 'Held.Event'");
     return (retaken, fresh);
   }
 

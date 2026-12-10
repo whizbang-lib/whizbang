@@ -57,9 +57,9 @@ public class DapperClaimMinimumWorkShareTests : PostgresTestBase {
     });
 
     var retaken = await conn.ExecuteScalarAsync<long>(
-      "SELECT count(*) FROM wh_inbox_state WHERE instance_id = @instance AND lease_expiry > NOW() AND attempts >= 2", new { instance });
+      "SELECT count(*) FROM wh_inbox_state WHERE instance_id = @instance AND lease_expiry > NOW() AND is_event", new { instance });
     var fresh = await conn.ExecuteScalarAsync<long>(
-      "SELECT count(*) FROM wh_inbox_state WHERE instance_id = @instance AND lease_expiry > NOW() AND attempts = 1", new { instance });
+      "SELECT count(*) FROM wh_inbox_state WHERE instance_id = @instance AND lease_expiry > NOW() AND NOT is_event", new { instance });
     await Assert.That((retaken, fresh)).IsEqualTo((10L, 10L))
       .Because("the request's half share reaches the store; the default quarter would have left re-taken work five rows");
   }
