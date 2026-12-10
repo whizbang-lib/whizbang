@@ -162,12 +162,7 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
     // workers by hand (ProtectedDrainWorkers), so the container's own, never started, is not registered.
     services.RemoveAll<PerspectiveWorker>();
     // The erasure cascade's work in this service's database (#2980), as both drivers register it.
-    Func<CancellationToken, ValueTask<NpgsqlConnection>> erasureStoreOpener = async ct => {
-      var connection = new NpgsqlConnection(_service.ConnectionString);
-      await connection.OpenAsync(ct);
-      return connection;
-    };
-    var erasureStore = new PostgresSubjectErasureStore(erasureStoreOpener, timeProvider: services
+    var erasureStore = new PostgresSubjectErasureStore(_openService, timeProvider: services
       .Where(d => d.ServiceType == typeof(ErasureClock)).Select(d => (ErasureClock)d.ImplementationInstance!).SingleOrDefault());
     services.AddSingleton(erasureStore);
     services.AddSingleton<ISubjectStreamLocator>(erasureStore);
@@ -181,7 +176,7 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
       notifications, noConfiguration, ProtectedDrainWorkers.Instance, Options.Create(new ClaimWorkerOptions()),
       Options.Create(new Whizbang.Core.Temporal.TemporalOptions()),
       NullLogger<Whizbang.Data.Postgres.Notifications.PgScheduleManager>.Instance));
-    services.AddSingleton<IPendingSubjectErasureCatalog>(new PostgresPendingSubjectErasureCatalog(erasureStoreOpener));
+    services.AddSingleton<IPendingSubjectErasureCatalog>(new PostgresPendingSubjectErasureCatalog(_openService));
     // The instance the named locks hold as: the one the harness registers as live.
     services.AddSingleton<IServiceInstanceProvider>(ProtectedDrainWorkers.Instance);
     services.AddSingleton<Whizbang.Core.Locks.INamedLockStore>(

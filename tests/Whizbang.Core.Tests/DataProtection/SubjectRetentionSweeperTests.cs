@@ -282,6 +282,9 @@ public class SubjectRetentionSweeperTests {
 
     await Assert.That(new SubjectRetentionPolicy(DataClass.PersonalData, "", _thirtyDays).Purpose).IsNull();
     await Assert.That(() => options.Validate()).Throws<InvalidOperationException>();
+    await Assert.That(() => new SubjectRetentionOptions { SweepInterval = TimeSpan.Zero }.Validate()).Throws<InvalidOperationException>()
+      .Because("a value set in code is checked like a configured one");
+    await Assert.That(() => new SubjectRetentionOptions { BatchSize = 0 }.Validate()).Throws<InvalidOperationException>();
     await Assert.That(() => new SubjectRetentionPolicy("", null, _thirtyDays)).Throws<ArgumentException>();
     await Assert.That(() => new SubjectRetentionPolicy(DataClass.PersonalData, null, TimeSpan.Zero)).Throws<ArgumentOutOfRangeException>();
   }

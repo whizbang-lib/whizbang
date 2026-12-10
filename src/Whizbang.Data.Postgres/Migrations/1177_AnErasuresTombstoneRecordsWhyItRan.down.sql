@@ -5,4 +5,5 @@
 -- erasures stay recorded, without why they ran; a release that records origins again starts from the next erasure.
 -- Objects: wh_subject_erasure_tombstones
 
+-- RECLAIM: not required. wh_subject_erasure_tombstones holds one small row per erasure, so the dropped bytes are negligible.
 ALTER TABLE __SCHEMA__.wh_subject_erasure_tombstones DROP COLUMN IF EXISTS origin;

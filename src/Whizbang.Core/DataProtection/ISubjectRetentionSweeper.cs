@@ -68,9 +68,6 @@ public sealed class SubjectRetentionSweepLock : ISessionLock {
   /// <summary>The one key the sweep holds.</summary>
   public const string KEY = "sweep";
 
-  private SubjectRetentionSweepLock() {
-  }
-
   /// <inheritdoc />
   public static LockDefinition Definition { get; } = _register(
     new LockDefinition("whizbang.subject-retention-sweep", LockKind.Session, Order: 0, LockScope.Global));

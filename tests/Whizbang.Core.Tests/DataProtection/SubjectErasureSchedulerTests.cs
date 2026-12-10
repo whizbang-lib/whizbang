@@ -214,16 +214,16 @@ public class SubjectErasureSchedulerTests {
         return Task.FromResult<ScheduleUpdateResult?>(null);
       }
       Updated.Add((scheduleId, update));
-      var row = _rows[scheduleId];
-      _rows[scheduleId] = (row.Definition with { EventDataJson = update.EventDataJson }, update.StartAt!.Value, true);
+      var (definition, _, _) = _rows[scheduleId];
+      _rows[scheduleId] = (definition with { EventDataJson = update.EventDataJson }, update.StartAt!.Value, true);
       return Task.FromResult<ScheduleUpdateResult?>(new ScheduleUpdateResult(update.StartAt.Value, 1));
     }
 
     public Task<bool> CancelAsync(Guid scheduleId, long? expectedVersion = null, CancellationToken cancellationToken = default) {
       Canceled.Add(scheduleId);
-      var row = _rows[scheduleId];
-      _rows[scheduleId] = (row.Definition, row.NextFireAt, false);
-      return Task.FromResult(row.Active);
+      var (definition, nextFireAt, active) = _rows[scheduleId];
+      _rows[scheduleId] = (definition, nextFireAt, false);
+      return Task.FromResult(active);
     }
 
     public ValueTask<IReadOnlyList<PendingSubjectErasure>> ListAsync(Guid? subject, CancellationToken cancellationToken = default) =>

@@ -83,6 +83,22 @@ public class SubjectRetentionWorkerTests {
   }
 
   [Test]
+  public async Task ASweepWithNoListener_Completes_AndTheNextIntervalSweepsAgainAsync() {
+    // The first sweep completes with nothing subscribed to Swept; the second, on the interval, waits until the stop.
+    var sweeper = new CountingSweeper { HoldFrom = 2 };
+    var clock = new FakeTimeProvider();
+    using var worker = new SubjectRetentionWorker(sweeper, _options(_policy), clock, null);
+
+    await worker.StartAsync(CancellationToken.None);
+    await sweeper.FirstStarted.Task.WaitAsync(_deadline);
+    clock.Advance(TimeSpan.FromMinutes(10));
+    await sweeper.Holding.Task.WaitAsync(_deadline);
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(sweeper.Sweeps).IsEqualTo(2);
+  }
+
+  [Test]
   public async Task WithNoPolicy_TheWorkerEndsAtOnce_AndNeverSweepsAsync() {
     var sweeper = new CountingSweeper();
     using var worker = new SubjectRetentionWorker(sweeper, _options(), timeProvider: null,
@@ -132,16 +148,22 @@ public class SubjectRetentionWorkerTests {
     public int Sweeps => Volatile.Read(ref _sweeps);
     public Exception? Failure { get; set; }
     public bool Hold { get; set; }
+
+    /// <summary>The sweep, counted from 1, from which every sweep waits until it is canceled; 0 for none.</summary>
+    public int HoldFrom { get; set; }
+
+    public TaskCompletionSource FirstStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource FailedOnce { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Holding { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public async ValueTask<SubjectRetentionSweepResult> SweepAsync(bool dryRun = false, CancellationToken cancellationToken = default) {
-      Interlocked.Increment(ref _sweeps);
+      var number = Interlocked.Increment(ref _sweeps);
+      FirstStarted.TrySetResult();
       if (Failure is { } failure) {
         FailedOnce.TrySetResult();
         throw failure;
       }
-      if (Hold) {
+      if (Hold || (HoldFrom > 0 && number >= HoldFrom)) {
         var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using (cancellationToken.Register(() => canceled.TrySetCanceled(cancellationToken))) {
           Holding.TrySetResult();
