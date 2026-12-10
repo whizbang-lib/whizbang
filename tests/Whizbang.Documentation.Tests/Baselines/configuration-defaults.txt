@@ -454,6 +454,7 @@ Whizbang:Workers:Claim:MaxOutstandingInboxRows=10000
 Whizbang:Workers:Claim:MaxOutstandingOutboxRows=10000
 Whizbang:Workers:Claim:MaxPerspectiveDrainBacklog=2000
 Whizbang:Workers:Claim:MaxStreamsPerBatch=1000
+Whizbang:Workers:Claim:MinimumWorkShare=0.25
 Whizbang:Workers:Claim:MinOutstandingInboxRows=100
 Whizbang:Workers:Claim:MinStreamsPerBatch=25
 Whizbang:Workers:Claim:NotifyDrainLingerSeconds=8

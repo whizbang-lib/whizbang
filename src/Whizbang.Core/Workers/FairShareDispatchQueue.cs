@@ -43,6 +43,7 @@ internal sealed class FairShareDispatchQueue<T> {
   private readonly int[] _running = new int[2];
   private long _arrivals;
   private int _queued;
+  private bool _inputEnded;
 
   /// <summary>Creates the queue.</summary>
   /// <param name="slots">Rows that may run at once. At least one.</param>
@@ -109,13 +110,20 @@ internal sealed class FairShareDispatchQueue<T> {
     return true;
   }
 
-  /// <summary>RED stub (#3007).</summary>
-  public void EndInput() => _ = _queued;
+  /// <summary>Says no more rows will be queued: a consumer that finds nothing left queued may then stop.</summary>
+  public void EndInput() => _inputEnded = true;
 
-  /// <summary>RED stub (#3007).</summary>
+  /// <summary>
+  /// What a consumer does next: take a row that may run now; or, when none may, stop if the input has ended and nothing is
+  /// left queued, and otherwise wait. A row may be queued and still not runnable (its stream is running, or its class is
+  /// at its cap); a consumer waits for it rather than stopping.
+  /// </summary>
+  /// <param name="item">The row to run when the step is <see cref="DispatchStep.Take"/>; the default otherwise.</param>
   public DispatchStep Next(out T item) {
-    item = default!;
-    return _queued < 0 ? DispatchStep.Finished : DispatchStep.Wait;
+    if (TryTake(out item)) {
+      return DispatchStep.Take;
+    }
+    return _inputEnded && !HasQueued ? DispatchStep.Finished : DispatchStep.Wait;
   }
 
   /// <summary>Frees the slot a taken row held; its stream's next row, if any, waits its turn by its arrival.</summary>

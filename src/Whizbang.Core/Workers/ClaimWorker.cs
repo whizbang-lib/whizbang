@@ -1118,6 +1118,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
       // #2958 (D5): the inbox drain fetches through FetchInboxBatchStoredAsync, which stores what it fetches, so the claim
       // runs no store pass of its own and hands the drain the streams whose events are still unstored.
       DrainStores = true,
+      // #3007: the share of the acquisition's bound fresh and re-taken rows each get while both have rows.
+      MinimumWorkShare = _options.MinimumWorkShare,
     }, ct);
     var claimElapsed = _time.GetElapsedTime(claimStarted);
     _perspectiveMetrics?.ClaimDuration.Record(claimElapsed.TotalMilliseconds);

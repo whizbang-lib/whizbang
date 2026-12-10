@@ -787,7 +787,9 @@ public static class WorkerPipelineExtensions {
 
     // AddOptions<T>() is idempotent (uses TryAdd internally for IOptions<T>).
     services.AddOptions<HeartbeatWorkerOptions>();
-    services.AddOptions<ClaimWorkerOptions>();
+    // #3007: MinimumWorkShare outside (0, 0.5] fails at host start, naming its key.
+    services.AddOptions<ClaimWorkerOptions>().ValidateOnStart();
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<ClaimWorkerOptions>, ClaimWorkerOptionsValidator>());
     services.AddSingleton<Microsoft.Extensions.Options.IConfigureOptions<ClaimWorkerOptions>>(sp => {
       var configuration = sp.GetService<Microsoft.Extensions.Configuration.IConfiguration>();
       return new Microsoft.Extensions.Options.ConfigureOptions<ClaimWorkerOptions>(options => {

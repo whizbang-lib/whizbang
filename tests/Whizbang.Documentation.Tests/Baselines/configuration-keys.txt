@@ -747,6 +747,7 @@ Whizbang:Workers:Claim:MaxOutstandingInboxRows
 Whizbang:Workers:Claim:MaxOutstandingOutboxRows
 Whizbang:Workers:Claim:MaxPerspectiveDrainBacklog
 Whizbang:Workers:Claim:MaxStreamsPerBatch
+Whizbang:Workers:Claim:MinimumWorkShare
 Whizbang:Workers:Claim:MinOutstandingInboxRows
 Whizbang:Workers:Claim:MinStreamsPerBatch
 Whizbang:Workers:Claim:NotifyDrainLingerSeconds
