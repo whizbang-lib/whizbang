@@ -292,6 +292,42 @@ public class KeyedPerspectiveRunnerGeneratorTests {
   }
 
   [Test]
+  [RequiresAssemblyFiles]
+  public async Task Generator_ACompilationWithNoAssemblyName_GeneratesIntoTheCoreNamespaceAsync() {
+    var (result, _) = GeneratorTestHelper.RunGeneratorsWithFullReferences([new KeyedPerspectiveRunnerGenerator()], ASSIGNMENTS, null!);
+
+    await Assert.That(GeneratorTestHelper.GetRequiredGeneratedSource(result, RUNNER)).Contains("namespace Whizbang.Core.Generated;");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task Generator_AStronglyTypedIdAndAnEnumPart_AreKeyPartsAsync() {
+    var source = PREAMBLE + """
+        public enum SlotKind { Morning = 1, Evening = 2 }
+        public readonly record struct SeatId(Guid Value) {
+          public static SeatId From(Guid value) => new(value);
+        }
+        public sealed record SeatUsed(Guid SeatId, SlotKind Kind) : IEvent;
+        public sealed record Seat {
+          [StreamId] public Guid OwnerId { get; init; }
+          [RowKey(Order = 1)] public SeatId SeatId { get; init; }
+          [RowKey(Order = 2)] public SlotKind Kind { get; init; }
+          [RowKey(Order = 3)] public long Serial { get; init; }
+        }
+        public sealed class Seats : IRouteOne<Seat, SeatUsed> {
+          public static (SeatId SeatId, SlotKind Kind, long Serial) RowKey(SeatUsed e) => (SeatId.From(e.SeatId), e.Kind, 1L);
+          public Seat Apply(Seat current, SeatUsed e) => current;
+        }
+        """;
+    var (result, output) = _run(source);
+    var code = GeneratorTestHelper.GetRequiredGeneratedSource(result, "SeatsRunner.g.cs");
+
+    await Assert.That(_errors(output)).IsEmpty();
+    await Assert.That(_whiz194(result)).IsEmpty();
+    await Assert.That(code).Contains("SeatId = (global::TestApp.SeatId)key[0], Kind = (global::TestApp.SlotKind)key[1], Serial = (long)key[2]");
+  }
+
+  [Test]
   [Arguments("public (Guid, Guid) RowKey(CellWritten e) => (e.LevelId, e.CriterionId);")]
   [Arguments("public (Guid CriterionId, Guid LevelId) RowKey(CellWritten e) => (e.CriterionId, e.LevelId);")]
   [Arguments("public (Guid LevelId, Guid Item2) RowKey(CellWritten e) => (e.LevelId, e.CriterionId);")]
@@ -319,7 +355,11 @@ public class KeyedPerspectiveRunnerGeneratorTests {
   [Arguments("[StreamId] public string OwnerId { get; init; } = \"\"; [RowKey(Order = 1)] public Guid ItemId { get; init; }", "the [StreamId] property OwnerId is a string; a keyed model's stream id is a Guid")]
   [Arguments("[StreamId] public Guid OwnerId { get; init; } public Guid ItemId { get; init; }", "the model has no [RowKey] property")]
   [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 2)] public Guid ItemId { get; init; }", "the [RowKey] orders must run 1, 2, 3")]
-  [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public Guid? ItemId { get; init; }", "the row-key part ItemId is a Guid?; a part is a Guid, string, int or long, not nullable")]
+  [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey] public Guid ItemId { get; init; }", "the [RowKey] orders must run 1, 2, 3")]
+  [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public Guid? ItemId { get; init; }", "the row-key part ItemId is a Guid?; a part is a Guid, string, int, long, an enumeration or a strongly typed id over one of them (a public Value and a static From), not nullable")]
+  [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public NoFrom ItemId { get; init; }", "the row-key part ItemId is a NoFrom;")]
+  [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public DoubleId ItemId { get; init; }", "the row-key part ItemId is a DoubleId;")]
+  [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public System.DateTime ItemId { get; init; }", "the row-key part ItemId is a DateTime;")]
   [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public Guid ItemId { get; init; } [PhysicalField] public string Name { get; init; } = \"\";", "promoted fields on a keyed model are not supported yet")]
   [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public Guid ItemId { get; init; } private Row(int x) { }", "no accessible parameterless constructor")]
   [RequiresAssemblyFiles]
@@ -327,6 +367,10 @@ public class KeyedPerspectiveRunnerGeneratorTests {
     var source = PREAMBLE + $$"""
         public sealed record Row {
           {{members}}
+        }
+        public readonly record struct NoFrom(Guid Value);
+        public readonly record struct DoubleId(double Value) {
+          public static DoubleId From(double value) => new(value);
         }
         public sealed class Rows : IRouteMany<Row, LevelRemoved> {
           public RowsChange<Row> Change(LevelRemoved e) => RowsChange.Delete<Row>(r => true);
@@ -341,6 +385,7 @@ public class KeyedPerspectiveRunnerGeneratorTests {
   [Test]
   [Arguments("{ get; init; }", "{ get; set; }")]
   [Arguments("{ get; set; }", "{ get; init; }")]
+  [Arguments("{ get; set; }", "{ get; }")]
   [RequiresAssemblyFiles]
   public async Task Generator_AClassModelWithAKeyItCannotSet_ReportsWhiz194Async(string streamAccessors, string keyAccessors) {
     var source = PREAMBLE + $$"""

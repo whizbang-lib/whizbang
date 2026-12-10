@@ -137,6 +137,66 @@ public sealed class KeyedExpiringTags : IRouteOne<KeyedExpiringTag, KeyedTagUsed
   public KeyedExpiringTag Apply(KeyedExpiringTag current, KeyedTagUsed eventData) => current;
 }
 
+/// <summary>A seat's strongly typed id: a row-key part stored as the Guid it wraps.</summary>
+[WhizbangId(AcceptAnyVersion = true)]
+public readonly partial struct KeyedSeatId;
+
+/// <summary>A time slot: a row-key part stored as its number.</summary>
+public enum KeyedSlotKind {
+  /// <summary>The morning slot.</summary>
+  Morning = 1,
+
+  /// <summary>The evening slot.</summary>
+  Evening = 2,
+}
+
+/// <summary>One row per (seat, slot) of an owner's stream: a strongly typed id part and an enumeration part.</summary>
+public sealed record KeyedSeat {
+  /// <summary>The owner: the stream.</summary>
+  [StreamId] public Guid OwnerId { get; init; }
+
+  /// <summary>The seat: the first key part.</summary>
+  [RowKey(Order = 1)] public KeyedSeatId SeatId { get; init; }
+
+  /// <summary>The slot: the second key part.</summary>
+  [RowKey(Order = 2)] public KeyedSlotKind Kind { get; init; }
+
+  /// <summary>How many times the seat was used in the slot.</summary>
+  public int Uses { get; init; }
+}
+
+/// <summary>A seat used in a slot.</summary>
+public sealed record KeyedSeatUsed([property: StreamId] Guid OwnerId, Guid SeatId, KeyedSlotKind Kind) : IEvent;
+
+/// <summary>Every seat of a slot released.</summary>
+public sealed record KeyedSlotReleased([property: StreamId] Guid OwnerId, KeyedSlotKind Kind) : IEvent;
+
+/// <summary>Every slot of a seat released.</summary>
+public sealed record KeyedSeatReleased([property: StreamId] Guid OwnerId, Guid SeatId) : IEvent;
+
+/// <summary>The keyed perspective over <see cref="KeyedSeat"/>.</summary>
+[WhizbangPerspective("keyed")]
+public sealed class KeyedSeats :
+    IRouteOne<KeyedSeat, KeyedSeatUsed>,
+    IRouteMany<KeyedSeat, KeyedSlotReleased>,
+    IRouteMany<KeyedSeat, KeyedSeatReleased> {
+  /// <summary>The seat and slot.</summary>
+  public static (KeyedSeatId SeatId, KeyedSlotKind Kind) RowKey(KeyedSeatUsed e) => (KeyedSeatId.From(e.SeatId), e.Kind);
+
+  /// <inheritdoc />
+  public KeyedSeat Apply(KeyedSeat current, KeyedSeatUsed eventData) => current with { Uses = current.Uses + 1 };
+
+  /// <inheritdoc />
+  public RowsChange<KeyedSeat> Change(KeyedSlotReleased eventData) =>
+    RowsChange.Delete<KeyedSeat>(r => r.Kind == eventData.Kind);
+
+  /// <inheritdoc />
+  public RowsChange<KeyedSeat> Change(KeyedSeatReleased eventData) {
+    var seat = KeyedSeatId.From(eventData.SeatId);
+    return RowsChange.Delete<KeyedSeat>(r => r.SeatId == seat);
+  }
+}
+
 /// <summary>The context that holds the keyed models and nothing else.</summary>
 [WhizbangDbContext("keyed", Schema = "public")]
 public partial class KeyedPerspectivesDbContext(DbContextOptions<KeyedPerspectivesDbContext> options) : DbContext(options) {

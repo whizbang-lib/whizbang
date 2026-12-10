@@ -49,6 +49,37 @@ public class KeyedPerspectiveSchemaGenerationTests {
       [StreamId] public Guid Id { get; init; }
     }
 
+    public enum SlotKind { Morning = 1, Evening = 2 }
+
+    public readonly record struct SeatId(Guid Value) {
+      public static SeatId From(Guid value) => new(value);
+    }
+
+    public sealed record SeatUsed(Guid SeatId, SlotKind Kind) : IEvent;
+
+    [WhizbangId]
+    public readonly partial struct TicketId;
+
+    public sealed record Ticket {
+      [StreamId] public Guid OwnerId { get; init; }
+      [RowKey(Order = 1)] public TicketId TicketId { get; init; }
+    }
+
+    public sealed class Tickets : IRouteMany<Ticket, SeatUsed> {
+      public RowsChange<Ticket> Change(SeatUsed e) => RowsChange.Delete<Ticket>(r => true);
+    }
+
+    public sealed record Seat {
+      [StreamId] public Guid OwnerId { get; init; }
+      [RowKey(Order = 1)] public SeatId SeatId { get; init; }
+      [RowKey(Order = 2)] public SlotKind Kind { get; init; }
+    }
+
+    public sealed class Seats : IRouteOne<Seat, SeatUsed> {
+      public static (SeatId SeatId, SlotKind Kind) RowKey(SeatUsed e) => (SeatId.From(e.SeatId), e.Kind);
+      public Seat Apply(Seat current, SeatUsed e) => current;
+    }
+
     public class PlainProjection : IPerspectiveFor<Plain, CellWritten> {
       public Plain Apply(Plain currentData, CellWritten @event) => currentData;
     }
@@ -79,6 +110,29 @@ public class KeyedPerspectiveSchemaGenerationTests {
   }
 
   [Test]
+  public async Task Schema_AStronglyTypedIdAndAnEnumPart_AreStoredAsTheirScalarsAsync() {
+    var schema = (await _schemaAsync()).Replace("\r\n", "\n");
+    var registration = string.Concat((await _registrationAsync()).GeneratedSources.Select(s => s.SourceText.ToString()));
+
+    await Assert.That(schema).Contains("\"\"seat_id\"\" UUID NOT NULL,").Because("a strongly typed id is stored as the Guid it wraps");
+    await Assert.That(schema).Contains("\"\"kind\"\" INTEGER NOT NULL,").Because("an enumeration is stored as its underlying number");
+    await Assert.That(schema).Contains("  PRIMARY KEY (id, \"\"seat_id\"\", \"\"kind\"\")\n);");
+    await Assert.That(schema).Contains("\"\"ticket_id\"\" UUID NOT NULL,").Because("a [WhizbangId] is a strongly typed id over a Guid");
+    await Assert.That(registration).Contains("new global::System.Type[] { typeof(global::TestApp.Cells.SeatId), typeof(global::TestApp.Cells.SlotKind) },");
+    await Assert.That(registration).Contains(
+      "new global::System.Func<object, object>?[] { static k => (object)((global::TestApp.Cells.SeatId)k).Value, static k => (object)(global::System.Int32)(global::TestApp.Cells.SlotKind)k }));");
+  }
+
+  [Test]
+  public async Task Configuration_AStronglyTypedIdPart_ConvertsThroughValueAndFromAsync() {
+    var result = await GeneratorTestHelpers.RunEFCoreGeneratorAsync(MODEL);
+    var configuration = string.Concat(result.GeneratedSources.Select(s => s.SourceText.ToString()));
+
+    await Assert.That(configuration).Contains(".HasConversion(id => id.Value, value => global::TestApp.Cells.SeatId.From(value));");
+    await Assert.That(configuration).Contains(".HasConversion<global::System.Int32>();");
+  }
+
+  [Test]
   public async Task Schema_AnOrdinaryModel_KeepsItsStreamAsThePrimaryKeyAsync() {
     var schema = (await _schemaAsync()).Replace("\r\n", "\n");
 
@@ -94,7 +148,9 @@ public class KeyedPerspectiveSchemaGenerationTests {
       "services.AddScoped<global::Whizbang.Core.Perspectives.IKeyedPerspectiveStore<global::TestApp.Cells.LevelCell>>(sp =>");
     await Assert.That(registration).Contains(
       "new global::Whizbang.Data.EFCore.Postgres.EFCorePostgresKeyedPerspectiveStore<global::TestApp.Cells.LevelCell>(");
-    await Assert.That(registration).Contains("\"wh_per_level_cell__store\", new string[] { \"level_id\", \"criterion_id\" }, upsertStrategy));");
+    await Assert.That(registration).Contains("\"wh_per_level_cell__store\", new string[] { \"level_id\", \"criterion_id\" }, upsertStrategy,");
+    await Assert.That(registration).Contains("new global::System.Type[] { typeof(global::System.Guid), typeof(global::System.Guid) },");
+    await Assert.That(registration).Contains("new global::System.Func<object, object>?[] { null, null }));");
     await Assert.That(registration).DoesNotContain("IKeyedPerspectiveStore<global::TestApp.Cells.Plain>");
   }
 

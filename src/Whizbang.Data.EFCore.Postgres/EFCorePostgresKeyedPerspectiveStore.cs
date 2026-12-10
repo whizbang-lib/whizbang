@@ -53,6 +53,8 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
   private readonly DbContext _context;
   private readonly string _tableName;
   private readonly string[] _keyColumns;
+  private readonly Type[] _keyTypes;
+  private readonly Func<object, object>?[] _toColumn;
   private readonly BaseUpsertStrategy _upsertStrategy;
 
   /// <summary>Creates the store over the model's table and key columns.</summary>
@@ -63,9 +65,19 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
   /// Prepares a row's document and columns: the given strategy when it is a <see cref="BaseUpsertStrategy"/>, as every
   /// strategy the framework ships is, otherwise the Postgres one.
   /// </param>
+  /// <param name="keyTypes">
+  /// The row-key parts' CLR types, in <c>[RowKey]</c> order, which the rows are ordered by; null to order by the columns as
+  /// they are (a part the model maps through a conversion, an enumeration or a strongly typed id, needs its type).
+  /// </param>
+  /// <param name="keyToColumn">
+  /// For each part, how its value becomes the value its column holds (an enumeration's number, a strongly typed id's
+  /// <c>Value</c>), or null for a part stored as it is; null for every part stored as it is.
+  /// </param>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/KeyedPerspectiveIntegrationTests.cs:New_RefusesWhatItCannotWriteWithAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/KeyedPerspectiveKeyTypesIntegrationTests.cs</tests>
   public EFCorePostgresKeyedPerspectiveStore(
-      DbContext context, string tableName, IReadOnlyList<string> keyColumns, IDbUpsertStrategy? upsertStrategy = null) {
+      DbContext context, string tableName, IReadOnlyList<string> keyColumns, IDbUpsertStrategy? upsertStrategy = null,
+      IReadOnlyList<Type>? keyTypes = null, IReadOnlyList<Func<object, object>?>? keyToColumn = null) {
     ArgumentNullException.ThrowIfNull(context);
     ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
     ArgumentNullException.ThrowIfNull(keyColumns);
@@ -75,6 +87,11 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
     _context = context;
     _tableName = tableName;
     _keyColumns = [.. keyColumns];
+    if ((keyTypes is not null && keyTypes.Count != keyColumns.Count) || (keyToColumn is not null && keyToColumn.Count != keyColumns.Count)) {
+      throw new ArgumentException("A keyed perspective's key types and conversions name one entry per row-key column.", nameof(keyColumns));
+    }
+    _keyTypes = keyTypes is null ? [.. keyColumns.Select(static _ => typeof(object))] : [.. keyTypes];
+    _toColumn = keyToColumn is null ? new Func<object, object>?[keyColumns.Count] : [.. keyToColumn];
     // Every strategy the framework ships is a BaseUpsertStrategy; its preparation is the one an ordinary row is written from.
     _upsertStrategy = upsertStrategy as BaseUpsertStrategy ?? new PostgresUpsertStrategy();
   }
@@ -118,10 +135,15 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/KeyedPerspectiveIntegrationTests.cs:TheTypedLookups_ReadByStreamAndByFullKeyAsync</tests>
   public async Task<IReadOnlyList<TModel>> ListAsync(Guid streamId, CancellationToken cancellationToken = default) {
-    var rows = _rows().Where(row => row.Id == streamId).OrderBy(row => EF.Property<object>(row, _keyColumns[0]));
-    for (var i = 1; i < _keyColumns.Length; i++) {
-      var column = _keyColumns[i];
-      rows = rows.ThenBy(row => EF.Property<object>(row, column));
+    var rows = _rows().Where(row => row.Id == streamId);
+    for (var i = 0; i < _keyColumns.Length; i++) {
+      // Queryable.OrderBy / ThenBy over EF.Property<TPart>(row, "column"): typed, so a converted part orders by its column.
+      var row = Expression.Parameter(typeof(PerspectiveRow<TModel>), "row");
+      var key = Expression.Lambda(
+        Expression.Call(_efProperty.MakeGenericMethod(_keyTypes[i]), row, Expression.Constant(_keyColumns[i])), row);
+      rows = rows.Provider.CreateQuery<PerspectiveRow<TModel>>(Expression.Call(
+        typeof(Queryable), i == 0 ? nameof(Queryable.OrderBy) : nameof(Queryable.ThenBy),
+        [typeof(PerspectiveRow<TModel>), _keyTypes[i]], rows.Expression, Expression.Quote(key)));
     }
     return await _readAsync(rows, cancellationToken).ConfigureAwait(false);
   }
@@ -133,7 +155,7 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
     Perspectives.ProtectedDocumentMembers.UseKeysOf(_context);
     var columns = new Dictionary<string, object?>(StringComparer.Ordinal);
     for (var i = 0; i < _keyColumns.Length; i++) {
-      columns[_keyColumns[i]] = row.Key[i];
+      columns[_keyColumns[i]] = _toColumn[i] is { } toColumn ? toColumn(row.Key[i]) : row.Key[i];
     }
     var prepared = _upsertStrategy.PreparePendingWrite(_context, new BaseUpsertStrategy.UpsertRowArgs<TModel>(
         _tableName, row.StreamId, row.Model, row.Metadata, row.Scope, columns, ForceUpdateScope: false, PerspectiveRowVersion.Unchecked))
@@ -203,7 +225,8 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
       new("wb_event", NpgsqlTypes.NpgsqlDbType.Text) { Value = metadata.EventId },
       new("wb_sequence", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = metadata.CommitSequence is { } sequence ? sequence : DBNull.Value },
     };
-    parameters.AddRange(where.Parameters.Select(static p => new NpgsqlParameter(p.Key, p.Value ?? DBNull.Value)));
+    // A predicate's value of a converted key part (a strongly typed id) binds as the scalar its column holds.
+    parameters.AddRange(where.Parameters.Select(p => new NpgsqlParameter(p.Key, _asColumnValue(p.Value) ?? DBNull.Value)));
     // A row that already records this event, or a later one by commit sequence, is not changed again: a batch replayed
     // after a crash finds the rows its change reached recording it (the idempotency filter ordinary rows are read with).
     var notYet = $"""
@@ -278,6 +301,14 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
   private static Expression<Func<PerspectiveRow<TModel>, bool>> _overRow(Expression<Func<TModel, bool>> predicate) {
     var body = new ParameterSwap(predicate.Parameters[0], _dataOf.Body).Visit(predicate.Body);
     return Expression.Lambda<Func<PerspectiveRow<TModel>, bool>>(body, _dataOf.Parameters);
+  }
+
+  private object? _asColumnValue(object? value) {
+    if (value is null) {
+      return null;
+    }
+    var index = Array.IndexOf(_keyTypes, value.GetType());
+    return index >= 0 && _toColumn[index] is { } toColumn ? toColumn(value) : value;
   }
 
   private static string _serialize(PerspectiveMetadata metadata) =>

@@ -678,6 +678,10 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
         // default profile, which expects a rendering rather than the canonical number.
         sb.AppendLine($"        .HasColumnType(\"{columnType}\")");
         sb.AppendLine($"        .HasConversion({COLUMN_CONVERTER}<{_getCSharpType(field)}>());");
+      } else if (field.IdScalarType is not null) {
+        // A strongly typed id (a keyed row-key part, #3013) is stored as the scalar it wraps, through its Value and From.
+        sb.AppendLine($"        .HasColumnType(\"{columnType}\")");
+        sb.AppendLine($"        .HasConversion(id => id.Value, value => {field.TypeName}.From(value));");
       } else if (field.EnumScalarType is { } scalar && string.IsNullOrWhiteSpace(field.ColumnType)) {
         // An enumeration is stored as its underlying number. The conversion is explicit: left to convention,
         // EF Core picks its enum conversion from the column type, and a text column made it store the name.
@@ -788,7 +792,7 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
 
     // Normalize the type name
     // An enumeration is stored as its underlying number, so its column is typed from that scalar.
-    var typeName = (field.EnumScalarType ?? field.TypeName)
+    var typeName = (field.EnumScalarType ?? field.IdScalarType ?? field.TypeName)
         .Replace(GLOBAL_PREFIX, "")
         .TrimEnd('?');
 

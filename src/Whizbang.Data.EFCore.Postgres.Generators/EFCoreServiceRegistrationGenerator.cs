@@ -381,11 +381,26 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// <returns>The registration statement.</returns>
   /// <tests>tests/Whizbang.Generators.Tests/KeyedPerspectiveSchemaGenerationTests.cs:Registration_AKeyedModel_RegistersItsKeyedStoreWithTheKeyColumnsAsync</tests>
   internal static string KeyedStoreRegistration(PerspectiveModelInfo model, string dbContextFqn) {
-    var columns = string.Join(", ", model.Keyed!.Parts.Select(static p => $"\"{p.ColumnName}\""));
+    var parts = model.Keyed!.Parts;
+    var columns = string.Join(", ", parts.Select(static p => $"\"{p.ColumnName}\""));
+    var types = string.Join(", ", parts.Select(static p => $"typeof({p.TypeName})"));
+    // How each part becomes its column's value: an enumeration's number, a strongly typed id's Value, else as it is.
+    var toColumn = string.Join(", ", parts.Select(_toColumnOf));
     return $"// Register IKeyedPerspectiveStore<{model.ModelTypeName}> (#3013): its rows, by stream and row key\n"
       + $"services.AddScoped<global::Whizbang.Core.Perspectives.IKeyedPerspectiveStore<{model.ModelTypeName}>>(sp =>\n"
       + $"  new global::Whizbang.Data.EFCore.Postgres.EFCorePostgresKeyedPerspectiveStore<{model.ModelTypeName}>(\n"
-      + $"    sp.GetRequiredService<{dbContextFqn}>(), \"{model.StoreName}\", new string[] {{ {columns} }}, upsertStrategy));";
+      + $"    sp.GetRequiredService<{dbContextFqn}>(), \"{model.StoreName}\", new string[] {{ {columns} }}, upsertStrategy,\n"
+      + $"    new global::System.Type[] {{ {types} }},\n"
+      + $"    new global::System.Func<object, object>?[] {{ {toColumn} }}));";
+  }
+
+  // How a row-key part's value becomes its column's value: an enumeration's number, a strongly typed id's Value, else null
+  // (stored as it is).
+  private static string _toColumnOf(RowKeyPartInfo part) {
+    if (part.EnumScalarType is { } scalar) {
+      return $"static k => (object)(global::{scalar})({part.TypeName})k";
+    }
+    return part.IdScalarType is null ? "null" : $"static k => (object)(({part.TypeName})k).Value";
   }
 
   /// <summary>
@@ -1605,7 +1620,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     // Map .NET types to PostgreSQL types
     // The TypeName is fully qualified with global:: prefix
     // An enumeration is stored as its underlying number, so its column is typed from that scalar.
-    var typeName = (field.EnumScalarType ?? field.TypeName)
+    var typeName = (field.EnumScalarType ?? field.IdScalarType ?? field.TypeName)
         .Replace(PLACEHOLDER_GLOBAL, "")
         .TrimEnd('?'); // Remove nullable suffix
 

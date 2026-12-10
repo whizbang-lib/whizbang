@@ -856,7 +856,7 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
 
     // Normalize the type name by removing global:: and nullable markers
     // An enumeration is stored as its underlying number, so its column is typed from that scalar.
-    var typeName = (field.EnumScalarType ?? field.TypeName)
+    var typeName = (field.EnumScalarType ?? field.IdScalarType ?? field.TypeName)
         .Replace("global::", "")
         .TrimEnd('?');
 

@@ -62,6 +62,11 @@ namespace Whizbang.Generators.Shared.Models;
 /// the field's vector table and the row holds a reference (see <see cref="SharedVectorSql"/>).
 /// </param>
 /// <param name="IsRowKey">Whether the field is a keyed perspective's row-key part (#3013): a NOT NULL column of the table's primary key.</param>
+/// <param name="IdScalarType">
+/// For a strongly typed id (a type with a public <c>Value</c> of a scalar and a static <c>From</c> of it), the fully
+/// qualified CLR name of that scalar, which the column holds; null otherwise. The column is typed from it and Entity
+/// Framework converts through <c>Value</c> and <c>From</c>. Set for keyed row-key parts (#3013).
+/// </param>
 /// <docs>fundamentals/perspectives/physical-fields</docs>
 /// <tests>tests/Whizbang.Generators.Tests/Models/PhysicalFieldInfoTests.cs</tests>
 public sealed record PhysicalFieldInfo(
@@ -89,7 +94,8 @@ public sealed record PhysicalFieldInfo(
     int? MaxBytes = null,
     bool IsContainmentIndexed = false,
     bool IsSharedVector = false,
-    bool IsRowKey = false
+    bool IsRowKey = false,
+    string? IdScalarType = null
 );
 
 /// <summary>

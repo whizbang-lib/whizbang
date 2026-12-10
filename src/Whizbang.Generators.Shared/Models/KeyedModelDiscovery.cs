@@ -12,7 +12,14 @@ namespace Whizbang.Generators.Shared.Models;
 /// <param name="TypeName">The property's type, fully qualified.</param>
 /// <param name="Order">Its <c>[RowKey(Order)]</c>.</param>
 /// <param name="IsSettable">Whether the property has a setter a statement can assign after the instance exists.</param>
-public sealed record RowKeyPartInfo(string PropertyName, string ColumnName, string TypeName, int Order, bool IsSettable);
+/// <param name="EnumScalarType">For an enumeration, the scalar its column holds (<see cref="PhysicalFieldScalar.EnumColumnScalar"/>); else null.</param>
+/// <param name="IdScalarType">For a strongly typed id, the type of its <c>Value</c>, which its column holds; else null.</param>
+public sealed record RowKeyPartInfo(
+    string PropertyName, string ColumnName, string TypeName, int Order, bool IsSettable,
+    string? EnumScalarType = null, string? IdScalarType = null) {
+  /// <summary>The scalar the part's column holds: the enumeration's or the id's scalar, else the part's own type.</summary>
+  public string ColumnScalarType => EnumScalarType is { } e ? "global::" + e : IdScalarType ?? TypeName;
+}
 
 /// <summary>
 /// A keyed perspective model's identity (#3013): its <c>[StreamId]</c> property and its <c>[RowKey]</c> parts in order,
@@ -75,7 +82,9 @@ public static class KeyedModelDiscovery {
         PostgresIdentifiers.ColumnName(null, k.Property.Name),
         TypeNameUtilities.FullyQualified(k.Property.Type),
         k.RowKey!.NamedArguments.FirstOrDefault(static a => a.Key == "Order").Value.Value as int? ?? 0,
-        _isSettable(k.Property)))
+        _isSettable(k.Property),
+        PhysicalFieldScalar.EnumColumnScalar(k.Property.Type),
+        StrongIdScalar(k.Property.Type)))
       .OrderBy(static p => p.Order)
       .ToList();
     var promoted = properties.Any(static p => p.GetAttributes().Any(static a =>
@@ -106,7 +115,7 @@ public static class KeyedModelDiscovery {
       return "the [RowKey] orders must run 1, 2, 3 ... with no gap or repeat";
     }
     if (keyProperties.FirstOrDefault(static p => !_isSupportedKeyType(p.Type)) is { } unsupported) {
-      return $"the row-key part {unsupported.Name} is a {TypeNameUtilities.MinimallyQualified(unsupported.Type)}; a part is a Guid, string, int or long, not nullable";
+      return $"the row-key part {unsupported.Name} is a {TypeNameUtilities.MinimallyQualified(unsupported.Type)}; a part is a Guid, string, int, long, an enumeration or a strongly typed id over one of them (a public Value and a static From), not nullable";
     }
     if (promoted) {
       return "the model declares a [PhysicalField] or [VectorField]; promoted fields on a keyed model are not supported yet";
@@ -132,7 +141,9 @@ public static class KeyedModelDiscovery {
     VectorDistanceMetric: null,
     VectorIndexType: null,
     VectorIndexLists: null,
-    IsRowKey: true);
+    EnumScalarType: part.EnumScalarType,
+    IsRowKey: true,
+    IdScalarType: part.IdScalarType);
 
   // A record copies with `with`; a class has its key fields assigned, which an init-only or get-only property refuses.
   private static string? _unsettableProblem(ITypeSymbol model, IPropertySymbol streamId, List<RowKeyPartInfo> parts) =>
@@ -154,8 +165,40 @@ public static class KeyedModelDiscovery {
   }
 
   private static bool _isSupportedKeyType(ITypeSymbol type) =>
+    _isScalarKeyType(type) || type.TypeKind == TypeKind.Enum || StrongIdScalar(type) is not null;
+
+  private const string WHIZBANG_ID_ATTRIBUTE = "Whizbang.Core.WhizbangIdAttribute";
+
+  private static bool _isScalarKeyType(ITypeSymbol type) =>
     type.SpecialType is SpecialType.System_String or SpecialType.System_Int32 or SpecialType.System_Int64
     || TypeNameUtilities.IsNamed(type, "System.Guid");
+
+  /// <summary>
+  /// The scalar a strongly typed id wraps, fully qualified, or null when <paramref name="type"/> is not one: a
+  /// <c>[WhizbangId]</c> (a Guid, whose <c>Value</c> and <c>From</c> another generator writes, so they are not visible
+  /// here), or a type with a public instance <c>Value</c> of a Guid, string, int or long and a public static <c>From</c>
+  /// taking that scalar and returning the type, which is the shape of the common id libraries.
+  /// </summary>
+  /// <param name="type">A row-key part's type.</param>
+  /// <returns>The wrapped scalar, or null.</returns>
+  public static string? StrongIdScalar(ITypeSymbol type) {
+    if (type is not INamedTypeSymbol { TypeKind: TypeKind.Struct or TypeKind.Class } named || type.SpecialType != SpecialType.None) {
+      return null;
+    }
+    if (named.GetAttributes().Any(static a => TypeNameUtilities.IsNamed(a.AttributeClass, WHIZBANG_ID_ATTRIBUTE))) {
+      return "global::System.Guid";
+    }
+    if (named.GetMembers("Value").OfType<IPropertySymbol>().FirstOrDefault(static p =>
+          !p.IsStatic && p.DeclaredAccessibility == Accessibility.Public) is not { } value
+        || !_isScalarKeyType(value.Type)) {
+      return null;
+    }
+    var from = named.GetMembers("From").OfType<IMethodSymbol>().Any(m =>
+      m.IsStatic && m.DeclaredAccessibility == Accessibility.Public && m.Parameters.Length == 1
+      && SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, value.Type)
+      && SymbolEqualityComparer.Default.Equals(m.ReturnType, named));
+    return from ? TypeNameUtilities.FullyQualified(value.Type) : null;
+  }
 
   private static bool _isSettable(IPropertySymbol property) => property.SetMethod is { IsInitOnly: false };
 
