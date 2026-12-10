@@ -87,6 +87,8 @@ public static class ProtectedIndex {
   internal static byte[] Canonical(object? value, Type valueType) =>
     JsonSerializer.SerializeToUtf8Bytes(value, _persistenceOptions().GetTypeInfo(valueType));
 
+  internal static JsonSerializerOptions PersistenceOptions() => _persistenceOptions();
+
   private static JsonSerializerOptions _persistenceOptions() {
     var generation = JsonContextRegistry.Generation;
     lock (_gate) {

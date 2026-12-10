@@ -79,7 +79,36 @@ internal sealed class FakeSubjectKeyStore : ISubjectKeyStore {
       foreach (var key in matched) {
         _keys.Remove(key);
       }
+      if (matched.Count > 0) {
+        _erasures.Add(new SubjectErasure(_erasures.Count + 1, selector, matched, ErasedAt));
+      }
     }
     return ValueTask.FromResult<IReadOnlyList<SubjectKeyRef>>(matched);
+  }
+
+  private readonly List<SubjectErasure> _erasures = [];
+
+  /// <summary>The time each destroy records.</summary>
+  public DateTimeOffset ErasedAt { get; set; } = new(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+
+  /// <summary>When set, every feed read throws it: a key store that cannot be reached.</summary>
+  public Exception? FeedFailure { get; set; }
+
+  /// <summary>How many times the feed was read.</summary>
+  public int FeedReads { get; private set; }
+
+  /// <summary>The erasures recorded so far.</summary>
+  public IReadOnlyList<SubjectErasure> Erasures => _erasures;
+
+  public ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) {
+    FeedReads++;
+    return FeedFailure is { } failure ? ValueTask.FromException<long>(failure) : ValueTask.FromResult((long)_erasures.Count);
+  }
+
+  public ValueTask<IReadOnlyList<SubjectErasure>> ReadErasuresAsync(long afterSequence, int max, CancellationToken cancellationToken = default) {
+    FeedReads++;
+    return FeedFailure is { } failure
+      ? ValueTask.FromException<IReadOnlyList<SubjectErasure>>(failure)
+      : ValueTask.FromResult<IReadOnlyList<SubjectErasure>>([.. _erasures.Where(e => e.Sequence > afterSequence).Take(max)]);
   }
 }

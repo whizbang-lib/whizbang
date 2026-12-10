@@ -116,10 +116,11 @@ public sealed class ConnectivityHealthSource : IWhizbangHealthSource {
     if (reachable) {
       return new ComponentHealth(ComponentState.Operational);
     }
-    // Unreachable: still warming during Connecting; a genuine fault anywhere it is required.
+    // Unreachable: still warming during Connecting; a genuine fault anywhere it is required. It is an observation of the
+    // dependency, which every instance makes at once, so the aggregator's fault window holds it (#2960).
     return phase == LifecyclePhase.Connecting
       ? new ComponentHealth(ComponentState.Connecting)
-      : new ComponentHealth(ComponentState.Faulted, _faultDetail);
+      : new ComponentHealth(ComponentState.Faulted, _faultDetail) { IsObservation = true };
   }
 
   private async ValueTask<bool> _probeSafeAsync(CancellationToken cancellationToken) {

@@ -223,6 +223,26 @@ public sealed class OriginPositionFillOptions {
   public int MaxRowsReadPerBatch { get; set; } = 2_000;
 
   /// <summary>
+  /// Place by verification the events an origin purged before it kept per-event positions
+  /// (<c>...:OriginPositionFill:PlaceVerified</c>, default true, #2979). Such an event is answered unknown forever while
+  /// the origin's carried digest still counts it. It is placed in an epoch only when its stream's held events fold exactly
+  /// to the origin's stream bucket, its positioned neighbours by stream version sit in that one epoch, and the epoch's fold
+  /// with it placed equals the origin's digest of the epoch, asked in a single-epoch answer. An epoch that does not verify
+  /// stays unsettled and reported. Off leaves such events waiting for an operator, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-purged-before-its-position-was-kept-is-placed-by-verification</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
+  public bool PlaceVerified { get; set; } = true;
+
+  /// <summary>
+  /// The most proof and verification asks one maintenance cycle sends for verified placement
+  /// (<c>...:OriginPositionFill:MaxPlacementAsksPerCycle</c>, default 10, #2979). At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-purged-before-its-position-was-kept-is-placed-by-verification</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BoundsBelowTheirFloor_FailNamingTheKeyAsync</tests>
+  public int MaxPlacementAsksPerCycle { get; set; } = 10;
+
+  /// <summary>
   /// The requests one maintenance cycle sends for the origin stream versions of received events stored without one
   /// (<c>...:OriginPositionFill:StreamVersionBatchesPerCycle</c>, default 10, #2994). They have a budget of their own, so
   /// a backlog of missing positions never starves them and they never spend its requests. Each request names up to

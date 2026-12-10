@@ -345,6 +345,8 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
         LogRestore(_logger, streamId, result.Status, 0, 0);
         return result;
       }
+      // #2980: the restored events name their subjects again, so the erasure cascade reaches the stream.
+      await DataProtection.RestoredSubjectIds.FillAsync(connection, transaction, _prefix, streamId, cancellationToken).ConfigureAwait(false);
       await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
     // The manifest rows' removal queued the objects (269); delete them now, under the stream's lock. One that cannot be

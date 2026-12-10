@@ -150,6 +150,8 @@ Whizbang:DatabaseAvailability:RefusalFloor
 Whizbang:DatabaseFailureEscalation:ConsecutiveFailures
 Whizbang:DatabaseFailureEscalation:FailingFor
 Whizbang:DataProtection:DefaultProjectionStorage
+Whizbang:DataProtection:Erasure:BatchSize
+Whizbang:DataProtection:Erasure:PollInterval
 Whizbang:DataProtection:KeyCache:Ttl
 Whizbang:DataProtection:KeyDatabase:ConnectionString
 Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey
@@ -219,6 +221,7 @@ Whizbang:Guardrails:ReceptorInvocationTracking
 Whizbang:GuidOrderingViolationSeverity
 Whizbang:Health:Components:*
 Whizbang:Health:Default
+Whizbang:Health:FaultAfter
 Whizbang:Health:SourceTimeout
 Whizbang:HeavyWork:Enabled
 Whizbang:HeavyWork:MaxBackendShare
@@ -525,7 +528,9 @@ Whizbang:StreamIntegrity:OriginPositionFill:CatchUpTarget
 Whizbang:StreamIntegrity:OriginPositionFill:Enabled
 Whizbang:StreamIntegrity:OriginPositionFill:LapPause
 Whizbang:StreamIntegrity:OriginPositionFill:MaxBatchesPerCycle
+Whizbang:StreamIntegrity:OriginPositionFill:MaxPlacementAsksPerCycle
 Whizbang:StreamIntegrity:OriginPositionFill:MaxRowsReadPerBatch
+Whizbang:StreamIntegrity:OriginPositionFill:PlaceVerified
 Whizbang:StreamIntegrity:OriginPositionFill:StreamVersionBatchesPerCycle
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforeResolution
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckAfter

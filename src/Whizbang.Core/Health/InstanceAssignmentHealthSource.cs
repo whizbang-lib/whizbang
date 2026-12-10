@@ -37,6 +37,10 @@ public sealed class InstanceAssignmentHealthSource : IWhizbangHealthSource {
   /// <inheritdoc />
   public string Component => "assignment";
 
+  /// <summary>Degraded: a missing or unreadable share is made visible, never a fault of this instance.</summary>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/HealthSourceCeilingTests.cs:TheRolesAndAssignmentSources_DeclareADegradedCeilingAsync</tests>
+  public ComponentState WorstState => ComponentState.Degraded;
+
   /// <inheritdoc />
   public ValueTask<ComponentHealth> ReportAsync(CancellationToken cancellationToken) => ValueTask.FromResult(_report());
 

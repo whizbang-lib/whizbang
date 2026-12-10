@@ -1428,6 +1428,15 @@ public sealed partial class MaintenanceWorker(
       Whizbang.Core.Lifecycle.DestructionContext context, Whizbang.Core.Lifecycle.DestructionResult result,
       IReadOnlyList<Whizbang.Core.Observability.MessageEnvelope<IEvent>> envelopes, CancellationToken ct) {
     var disposition = result.Disposition ?? context.DeclaredDefault;
+    if (disposition == Whizbang.Core.Lifecycle.Disposition.CryptoShred) {
+      // #2980: the batch goes as a delete once every key its protected events are sealed under is destroyed; while one is
+      // held, or the key store does not answer, it is held, never forced through the failure path's delete.
+      if (!await _shreddedAsync(sp, context.Targets, ct).ConfigureAwait(false)) {
+        await _holdUnavailableDispositionAsync(coordinator, sp, context.Targets, disposition, ct).ConfigureAwait(false);
+        return false;
+      }
+      disposition = Whizbang.Core.Lifecycle.Disposition.Delete;
+    }
     var compactor = disposition == Whizbang.Core.Lifecycle.Disposition.Compact
       ? sp.GetService<Whizbang.Core.Lifecycle.ICompactionHandler>()
       : null;
@@ -1441,6 +1450,22 @@ public sealed partial class MaintenanceWorker(
     }
     return true;
   }
+
+  // #2980: whether every key the batch's protected events are sealed under is destroyed; a key store that does not answer
+  // counts as not, logged, since unavailable is not erased.
+  private async Task<bool> _shreddedAsync(IServiceProvider sp,
+      IReadOnlyList<Whizbang.Core.Messaging.EphemeralDestructionTarget> targets, CancellationToken ct) {
+    try {
+      return await Whizbang.Core.Lifecycle.CryptoShredKeys.LiveAsync(sp, targets, ct).ConfigureAwait(false) == 0;
+    } catch (Exception ex) when (ex is not OperationCanceledException) {
+      LogCryptoShredUnchecked(_logger, ex, targets.Count);
+      return false;
+    }
+  }
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "CryptoShred of {Count} ephemeral event(s) could not ask the key store whether their subject keys are destroyed; the batch is held")]
+  private static partial void LogCryptoShredUnchecked(ILogger logger, Exception exception, int count);
 
   // #1735: a disposition the reaper cannot carry out keeps the batch: Compact with no ICompactionHandler registered,
   // Archive (the archive store moves a stream's prefix or whole stream, never event bodies across streams), CryptoShred
@@ -1458,7 +1483,7 @@ public sealed partial class MaintenanceWorker(
     var reason = disposition switch {
       Whizbang.Core.Lifecycle.Disposition.Compact => "it needs an ICompactionHandler registered, and none is",
       Whizbang.Core.Lifecycle.Disposition.Archive => "the reaper cannot archive event bodies; archive a stream through IArchiveStore or a prefix truncate",
-      _ => "it has not shipped",
+      _ => "a subject key one of its events is sealed under is not destroyed, or cannot be checked",
     };
     LogDispositionUnavailable(_logger, targets.Count, disposition, reason, until);
   }

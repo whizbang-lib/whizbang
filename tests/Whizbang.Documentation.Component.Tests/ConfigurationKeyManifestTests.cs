@@ -174,6 +174,9 @@ public class ConfigurationKeyManifestTests {
     _tryResolve(() => provider.GetService<IOptions<Whizbang.Core.DataProtection.SubjectKeyCacheOptions>>()?.Value, "SubjectKeyCacheOptions");
     // #2918: the projection storage default is read by a factory registered as IOptions<> with the pipeline defaults.
     _tryResolve(() => provider.GetService<IOptions<Whizbang.Core.DataProtection.DataProtectionOptions>>()?.Value, "DataProtectionOptions");
+    // #2980: the erasure feed follower's options are read from configuration by a factory registered as IOptions<>.
+    _tryResolve(() => provider.GetService<IOptions<Whizbang.Core.DataProtection.SubjectErasureFollowerOptions>>()?.Value,
+      "SubjectErasureFollowerOptions");
 
     // The managed-object reconcile reads its settings by hand at schema initialization and in its maintenance step.
     _tryResolve(() => Whizbang.Data.Postgres.Schema.ManagedSchemaSettings.Read(configuration), "ManagedSchemaSettings");

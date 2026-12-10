@@ -135,7 +135,7 @@ public class MaintenanceWorkerReapScopeTests {
     foreach (var decide in new Func<DestructionResult>[] {
         () => DestructionResult.Canceled,
         () => DestructionResult.Defer(_now.AddMinutes(5)),
-        () => DestructionResult.Proceed(Disposition.CryptoShred),
+        () => DestructionResult.Proceed(Disposition.Archive),
     }) {
       var hook = new Hook(decide);
       var coordinator = await _runAsync(_batch, hook);

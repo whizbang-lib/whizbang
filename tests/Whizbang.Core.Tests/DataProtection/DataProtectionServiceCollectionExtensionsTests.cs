@@ -70,6 +70,97 @@ public class DataProtectionServiceCollectionExtensionsTests {
   }
 
   [Test]
+  public async Task AddWhizbangSubjectKeyStore_RegistersTheEraser_AndHostsTheFeedFollowerAsync() {
+    var backing = new FakeSubjectKeyStore();
+    var services = new ServiceCollection();
+    services.AddWhizbang();
+    services.AddWhizbangSubjectKeyStore(_ => backing);
+    await using var provider = services.BuildServiceProvider();
+    var reference = new SubjectKeyRef(Guid.CreateVersion7(), DataClass.Health);
+    await backing.GetOrCreateManyAsync([reference]);
+
+    var eraser = provider.GetRequiredService<ISubjectEraser>();
+    var erased = await eraser.EraseSubjectAsync(reference.Subject);
+    var follower = provider.GetRequiredService<SubjectErasureFollower>();
+    var progress = await follower.PollAsync();
+
+    await Assert.That(eraser).IsTypeOf<SubjectEraser>();
+    await Assert.That(erased.Keys).IsEquivalentTo([reference]);
+    await Assert.That(progress).IsEqualTo(new SubjectErasureFollowerProgress(1, 1, null))
+      .Because("with no storage driver there is no ledger: the follower only drops cached keys");
+    var hostOnly = new ServiceCollection();
+    hostOnly.AddWhizbangSubjectKeyStore(_ => backing);
+    await using var host = hostOnly.BuildServiceProvider();
+    await Assert.That(host.GetServices<Microsoft.Extensions.Hosting.IHostedService>()
+      .OfType<Startup.StartupStageGatedService<SubjectErasureFollower>>().Single().Stage).IsEqualTo(Startup.StartupStage.Coordinate);
+    await Assert.That(provider.GetServices<Whizbang.Core.Health.IWhizbangHealthSource>().OfType<SubjectErasureHealthSource>().Count())
+      .IsEqualTo(1).Because("a stalled cascade shows in the service's health");
+    await Assert.That(provider.GetRequiredService<IOptions<SubjectErasureFollowerOptions>>().Value.PollInterval)
+      .IsEqualTo(TimeSpan.FromSeconds(30));
+  }
+
+  [Test]
+  public async Task WithADriversLedgerAndRows_TheFollowerCascades_AndTheEraserNamesTheStreamsAsync() {
+    var backing = new FakeSubjectKeyStore();
+    var ledger = new FakeErasureLedger();
+    var stream = Guid.CreateVersion7();
+    var reference = new SubjectKeyRef(Guid.CreateVersion7(), DataClass.Health);
+    var services = new ServiceCollection();
+    services.AddWhizbang();
+    services.AddSingleton<ISubjectErasureLedger>(ledger);
+    services.AddSingleton<ISubjectStreamLocator>(new FakeStreamLocator(new() { [reference.Subject] = [stream] }));
+    services.AddSingleton<ISubjectErasureRows>(new NoRows());
+    services.AddWhizbangSubjectKeyStore(_ => backing);
+    await using var provider = services.BuildServiceProvider();
+    await backing.GetOrCreateManyAsync([reference]);
+
+    var erased = await provider.GetRequiredService<ISubjectEraser>().EraseSubjectAsync(reference.Subject);
+    var progress = await provider.GetRequiredService<SubjectErasureFollower>().PollAsync();
+
+    await Assert.That(erased.Streams).IsEquivalentTo([stream]);
+    await Assert.That(progress.Cursor).IsEqualTo(1L);
+    await Assert.That(ledger.Tombstones.Single().Outcome.StreamsLocated).IsEqualTo(1);
+    await Assert.That(provider.GetRequiredService<ISubjectErasureCascade>()).IsTypeOf<SubjectErasureCascade>();
+  }
+
+  /// <summary>A service database with no perspective rows.</summary>
+  private sealed class NoRows : ISubjectErasureRows {
+    public ValueTask<IReadOnlyList<Guid>> RowsAmongAsync(string table, IReadOnlyCollection<Guid> streams, IReadOnlyCollection<Guid>? subjects, CancellationToken cancellationToken = default) =>
+      ValueTask.FromResult<IReadOnlyList<Guid>>([]);
+
+    public ValueTask<int> PurgeRowsAsync(string table, IReadOnlyCollection<Guid> rows, CancellationToken cancellationToken = default) =>
+      ValueTask.FromResult(0);
+
+    public ValueTask<int> ClearIndexHashesAsync(string table, IReadOnlyCollection<SubjectKeyRef> keys, IReadOnlyCollection<Guid> rows, CancellationToken cancellationToken = default) =>
+      ValueTask.FromResult(0);
+
+    public ValueTask<int> RedactRowsAsync(string table, IReadOnlyCollection<Guid> rows, IReadOnlyList<ProtectedMemberRedaction> redactions, CancellationToken cancellationToken = default) =>
+      ValueTask.FromResult(0);
+
+    public ValueTask<int> RedactSnapshotsAsync(string perspectiveName, IReadOnlyCollection<Guid> streams, IReadOnlyList<ProtectedMemberRedaction> redactions, CancellationToken cancellationToken = default) =>
+      ValueTask.FromResult(0);
+  }
+
+  [Test]
+  public async Task TheRegisteredStore_PassesTheErasureFeedThroughAsync() {
+    var backing = new FakeSubjectKeyStore();
+    var services = new ServiceCollection();
+    services.AddWhizbangSubjectKeyStore(_ => backing);
+    await using var provider = services.BuildServiceProvider();
+    var store = provider.GetRequiredService<ISubjectKeyStore>();
+    var reference = new SubjectKeyRef(Guid.CreateVersion7(), DataClass.Health);
+    await store.GetOrCreateManyAsync([reference]);
+    await store.DestroyManyAsync(SubjectKeySelector.ForSubject(reference.Subject));
+
+    var head = await store.GetErasureSequenceAsync();
+    var feed = await store.ReadErasuresAsync(0, 10);
+
+    await Assert.That(head).IsEqualTo(1L);
+    await Assert.That(feed).Count().IsEqualTo(1);
+    await Assert.That(feed[0].Removed).IsEquivalentTo([reference]);
+  }
+
+  [Test]
   public async Task AnApplicationsOwnCipher_IsKept_AndArgumentsAreCheckedAsync() {
     var own = new AesGcmFieldCipher();
     var services = new ServiceCollection();

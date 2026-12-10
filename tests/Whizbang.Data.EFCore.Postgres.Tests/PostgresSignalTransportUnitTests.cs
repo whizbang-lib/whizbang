@@ -368,8 +368,9 @@ public class PostgresSignalTransportUnitTests {
     string[] legacy = ["wh_committed", "wh_role_released", "wh_partition_assignment", "wh_multi_stream_work"];
     // #2712: the operating state's channel is new (no older release listens on it), carried by the same wire; so are
     // #2714's lock channels (a released key, a parked waiter).
-    // #2847: addressed delivery's retirement confirmation is new too.
-    string[] channels = [.. legacy, "wh_operating_state", "wh_lock_released", "wh_lock_waiters", "wh_addressed_retirement_confirmed"];
+    // #2847: addressed delivery's retirement confirmation is new too, and so is #2980's erasure feed ring.
+    string[] channels = [.. legacy, "wh_operating_state", "wh_lock_released", "wh_lock_waiters", "wh_addressed_retirement_confirmed",
+      "wh_subject_erased"];
     await Assert.That(PgSignalWire.Bindings.Select(b => b.Channel)).IsEquivalentTo(channels);
     foreach (var channel in channels) {
       await Assert.That(shared.All.Count(s => s.ChannelName == channel)).IsEqualTo(1).Because($"{channel} is listened once");

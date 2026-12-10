@@ -396,6 +396,11 @@ public static class PostgresDriverExtensions {
         // TURNKEY: #2913: heavy maintenance and integrity work is admitted server-wide, through the same data source.
         // <docs>operations/infrastructure/storage-maintenance#server-wide-admission-of-heavy-work</docs>
         PostgresHeavyWorkAdmission.Register(selector.Services);
+        // TURNKEY: the erasure cascade's work in this database (#2980), over the same data source.
+        // <docs>fundamentals/security/subject-data-protection#the-erasure-cascade</docs>
+        // The schema role, when one is configured, adds the read models' subject columns, as it owns their tables.
+        Whizbang.Data.Postgres.DataProtection.PostgresSubjectErasureRegistration.Register(selector.Services,
+          sp => _schemaRoleOpener(SchemaInitConnection.For(sp, dbContextType)));
         // TURNKEY: what a rebuild knows of each stream's archive (#1931), read from the lifecycle ledger.
         // <docs>fundamentals/perspectives/rebuild#archived-data</docs>
         selector.Services.TryAddSingleton<global::Whizbang.Core.Archival.IArchivedStreamExtents>(sp =>
@@ -524,6 +529,12 @@ public static class PostgresDriverExtensions {
         // <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, OriginPositionFillStep>(
           OriginPositionFillStep.FromServices));
+        // TURNKEY: the maintenance step that settles, by verification, the received events an origin purged before it kept
+        // positions (#2979): it proves their streams, asks the origin's digest of each epoch they belong to, and places them
+        // only when the epoch verifies. Idle-gated and under the maintainer turn.
+        // <docs>resilience/stream-integrity#an-event-purged-before-its-position-was-kept-is-placed-by-verification</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, VerifiedPlacementStep>(
+          VerifiedPlacementStep.FromServices));
         // TURNKEY: an operator's exclusion of received events from integrity checks (#2588): the API, and the maintenance
         // step that applies its queued requests in bounded batches under the maintainer duty, idle-gated.
         // <docs>resilience/integrity-exclusions</docs>
@@ -795,4 +806,13 @@ public static class PostgresDriverExtensions {
     sp.GetService<Whizbang.Core.Versioning.IApplicationVersionProvider>(),
     sp.GetService<Whizbang.Core.Observability.IServiceInstanceProvider>(),
     Whizbang.Core.Versioning.UpgradeOrder.ReadOverrides(sp.GetService<Microsoft.Extensions.Configuration.IConfiguration>()));
+
+  // #2980: opens the schema role's connection, when one is configured, for the step that adds the read models' subject
+  // columns to tables that role owns; null uses the service's own connection.
+  private static Func<CancellationToken, ValueTask<Npgsql.NpgsqlConnection>>? _schemaRoleOpener(string? initConnectionString) =>
+    initConnectionString is null ? null : async ct => {
+      var connection = new Npgsql.NpgsqlConnection(initConnectionString);
+      await connection.OpenAsync(ct).ConfigureAwait(false);
+      return connection;
+    };
 }

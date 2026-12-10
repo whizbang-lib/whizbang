@@ -294,6 +294,13 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
       return;
     }
     var disposition = decision.Disposition ?? context.DeclaredDefault;
+    // #2980: a stream is crypto-shredded once every key its protected events are sealed under is destroyed; until then, or
+    // when that cannot be told, it is deferred, before anything seals it. A key store that does not answer throws, deferring it.
+    if (disposition == Disposition.CryptoShred && await _keysStillLiveAsync(run.Services, streamId, ct).ConfigureAwait(false)) {
+      LogUnavailable(_logger, streamId, disposition, "a subject key one of its events is sealed under is not destroyed, or cannot be checked");
+      await run.Ledger.SetDueAsync(streamId, run.RetryAt, ct).ConfigureAwait(false);
+      return;
+    }
     if (guard is not null && !await _sealIfStillUnchangedAsync(run, streamId, disposition, guard, ct).ConfigureAwait(false)) {
       return;
     }
@@ -320,12 +327,22 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
     }
   }
 
+  // Whether the stream's events still hold data nobody erased: the whole stream's events, asked of the key store. With no
+  // coordinator to list them, it cannot be told, so the stream stays.
+  private static async Task<bool> _keysStillLiveAsync(IServiceProvider services, Guid streamId, CancellationToken ct) {
+    if (services.GetService<IWorkCoordinator>() is not { } coordinator) {
+      return true;
+    }
+    var targets = await coordinator.GetStreamTruncateTargetsAsync(streamId, long.MaxValue, ct).ConfigureAwait(false);
+    return await CryptoShredKeys.LiveAsync(services, targets, ct).ConfigureAwait(false) > 0;
+  }
+
   // A purge, or a compaction that will run, of a stream picked open seals it first, and only when nothing was appended
   // since it was picked: an append in between is stored before the seal (which is then refused) or refused by it, so it is
   // never purged unseen. An archive is reversible and its stream may be appended to again under its AppendToArchived
   // policy, so it is not sealed. True when the disposition may run.
   private async Task<bool> _sealIfStillUnchangedAsync(Run run, Guid streamId, Disposition disposition, OpenStreamGuard guard, CancellationToken ct) {
-    var destroysDetail = disposition == Disposition.Delete
+    var destroysDetail = disposition is Disposition.Delete or Disposition.CryptoShred
       || (disposition == Disposition.Compact && run.Services.GetService<ICompactionHandler>() is not null);
     if (!destroysDetail) {
       return true;
@@ -369,6 +386,7 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
       case Disposition.Archive:
         return await _archiveAsync(run, streamId, ct).ConfigureAwait(false);
       case Disposition.Delete:
+      case Disposition.CryptoShred:
         await _purgeAsync(services, streamId, context.Reason, ct).ConfigureAwait(false);
         return new Outcome(Ran: true);
       case Disposition.Compact when services.GetService<ICompactionHandler>() is { } compactor:
@@ -377,7 +395,7 @@ public sealed partial class StreamDispositionStep : IMaintenanceStep {
         return new Outcome(Ran: true);
       default:
         LogUnavailable(_logger, streamId, disposition,
-          disposition == Disposition.Compact ? "it needs an ICompactionHandler registered, and none is" : "it has not shipped");
+          "it needs an ICompactionHandler registered, and none is");
         return new Outcome(Ran: false);
     }
   }

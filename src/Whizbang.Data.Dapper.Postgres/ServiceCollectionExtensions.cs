@@ -651,6 +651,8 @@ public static class ServiceCollectionExtensions {
     services.TryAddSingleton(_ => new PostgresArchiveConnection(ct => OpenConnectionAsync(connectionString, ct), Schema: null));
     // #2913: heavy maintenance and integrity work is admitted server-wide, through the same database.
     PostgresHeavyWorkAdmission.Register(services);
+    // The erasure cascade's work in this database (#2980).
+    Whizbang.Data.Postgres.DataProtection.PostgresSubjectErasureRegistration.Register(services);
     // What a rebuild knows of each stream's archive (#1931), read from the lifecycle ledger.
     services.TryAddSingleton<global::Whizbang.Core.Archival.IArchivedStreamExtents>(sp =>
       new PostgresArchivedStreamExtents(sp.GetRequiredService<PostgresArchiveConnection>()));

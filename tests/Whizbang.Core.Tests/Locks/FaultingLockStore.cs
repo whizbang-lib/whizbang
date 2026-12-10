@@ -16,6 +16,12 @@ internal sealed class FaultingLockStore(INamedLockStore inner) : INamedLockStore
   /// <summary>Runs before each enqueue reaches the store: what happens between a refused acquire and its enqueue.</summary>
   public Func<Task>? BeforeEnqueue { get; set; }
 
+  /// <summary>Runs as each acquire is answered: what happens after the engine set its wait's deadline and before it enqueues.</summary>
+  public Action? OnAcquire { get; set; }
+
+  /// <summary>The time each enqueue asked the store to wait, in order.</summary>
+  public List<TimeSpan> Waits { get; } = [];
+
   /// <summary>Runs before each pickup reaches the store: what happens between a waiter waking and its poll being answered.</summary>
   public Func<Task>? BeforePickup { get; set; }
 
@@ -25,9 +31,12 @@ internal sealed class FaultingLockStore(INamedLockStore inner) : INamedLockStore
   /// <summary>The renewals that reached the store.</summary>
   public int Renewals { get; private set; }
 
-  public Task<LockAcquireResult> AcquireAsync(LockAcquireCall acquire, CancellationToken cancellationToken) => ContendWithoutBlockers
-    ? Task.FromResult(new LockAcquireResult(LockAcquireOutcome.Contended, [], [], []))
-    : inner.AcquireAsync(acquire, cancellationToken);
+  public Task<LockAcquireResult> AcquireAsync(LockAcquireCall acquire, CancellationToken cancellationToken) {
+    OnAcquire?.Invoke();
+    return ContendWithoutBlockers
+      ? Task.FromResult(new LockAcquireResult(LockAcquireOutcome.Contended, [], [], []))
+      : inner.AcquireAsync(acquire, cancellationToken);
+  }
   public Task<IReadOnlyList<LockVacancy>> ReleaseTokensAsync(IReadOnlyList<long> tokens, string reason, string actor, CancellationToken cancellationToken) =>
     inner.ReleaseTokensAsync(tokens, reason, actor, cancellationToken);
   public Task<IReadOnlyList<LockVacancy>> ReleaseOperationAsync(Guid operationId, string? lockName, string reason, string actor, CancellationToken cancellationToken) =>
@@ -43,6 +52,7 @@ internal sealed class FaultingLockStore(INamedLockStore inner) : INamedLockStore
   public Task<int> RenewOperationAsync(Guid operationId, CancellationToken cancellationToken) => inner.RenewOperationAsync(operationId, cancellationToken);
   public Task<bool> IsHeldAsync(long token, CancellationToken cancellationToken) => inner.IsHeldAsync(token, cancellationToken);
   public async Task<LockEnqueueResult> EnqueueAsync(LockWaitCall wait, CancellationToken cancellationToken) {
+    Waits.Add(wait.Wait);
     if (BeforeEnqueue is { } before) {
       await before();
     }

@@ -56,10 +56,14 @@ public partial class MessageJsonContextGenerator {
       var members = string.Join(", ", protection.Members.Select(_protectedMemberLiteral));
       // #2918: a perspective model registers as a document, whose members keep their projection storage and hashes.
       var register = protection.IsDocument ? "RegisterDocument" : "Register";
+      // #2980: a document also names its subject id members, by which a physical field holding one is found.
+      var memberNames = protection.IsDocument
+        ? ", new string[] { " + string.Join(", ", protection.Subjects.Select(static s => $"\"{_stringLiteralContent(s.Name)}\"")) + " }"
+        : "";
       sb.AppendLine($"    {DATA_PROTECTION_NAMESPACE}.ProtectedTypes.{register}(typeof({message.FullyQualifiedName}), "
         + $"static p => new global::System.Guid?[] {{ {subjects} }}, "
         + $"new string[] {{ {names} }}, "
-        + $"new {DATA_PROTECTION_NAMESPACE}.ProtectedMember[] {{ {members} }});");
+        + $"new {DATA_PROTECTION_NAMESPACE}.ProtectedMember[] {{ {members} }}{memberNames});");
     }
     return sb.ToString();
   }
