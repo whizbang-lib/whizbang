@@ -16,10 +16,10 @@ namespace Whizbang.Core.Workers;
 /// whatever its own class: interactive commands waited minutes behind events that had already lapsed once.
 /// </para>
 /// <para>
-/// A stream's rows run one at a time and in the order they arrived, as the queues kept them. A stream takes the class of
-/// the first row it is given and keeps it while it has rows queued or running, so its order is never split across the
-/// two classes; a stream with nothing left is classified afresh by its next row. Between streams, rows go in arrival
-/// order inside their class.
+/// A stream's rows run one at a time and in the order they arrived, as the queues kept them. Each time a stream's turn
+/// comes it waits in the class of the row it runs next, and that row counts against its class's slots until it is
+/// completed. A stream that is never idle therefore cannot keep a class its first row gave it: its re-taken rows run as
+/// re-taken work. Between streams, rows go in arrival order inside their class.
 /// </para>
 /// <para>
 /// Re-taken work is capped at <see cref="Slots"/> minus <see cref="Reserved"/>; fresh work may use every slot. A slot is
@@ -81,18 +81,19 @@ internal sealed class FairShareDispatchQueue<T> {
   public void Enqueue(T item) {
     var key = _streamOf(item);
     if (!_streams.TryGetValue(key, out var stream)) {
-      stream = new StreamRows(_isRetaken(item) ? RETAKEN : FRESH);
+      stream = new StreamRows();
       _streams.Add(key, stream);
     }
     var arrival = _arrivals++;
     stream.Rows.Enqueue((item, arrival));
     _queued++;
     if (!stream.Running && stream.Rows.Count == 1) {
-      _ready[stream.Class].Enqueue(stream, arrival);
+      _ready[_classOf(item)].Enqueue(stream, arrival);
     }
   }
 
   /// <summary>Takes the next row that may run now, if any; its stream runs nothing else until it is completed.</summary>
+  /// <param name="item">The row taken; the default when none may run.</param>
   public bool TryTake(out T item) {
     var cls = _nextClass();
     if (cls == NONE) {
@@ -102,6 +103,7 @@ internal sealed class FairShareDispatchQueue<T> {
     var stream = _ready[cls].Dequeue();
     (item, _) = stream.Rows.Dequeue();
     stream.Running = true;
+    stream.RunningClass = cls;
     _running[cls]++;
     _queued--;
     return true;
@@ -112,13 +114,15 @@ internal sealed class FairShareDispatchQueue<T> {
     var key = _streamOf(item);
     var stream = _streams[key];
     stream.Running = false;
-    _running[stream.Class]--;
+    _running[stream.RunningClass]--;
     if (stream.Rows.TryPeek(out var next)) {
-      _ready[stream.Class].Enqueue(stream, next.Arrival);
+      _ready[_classOf(next.Item)].Enqueue(stream, next.Arrival);
     } else {
       _ = _streams.Remove(key);
     }
   }
+
+  private int _classOf(T item) => _isRetaken(item) ? RETAKEN : FRESH;
 
   private int _nextClass() {
     if (Running >= Slots) {
@@ -143,9 +147,10 @@ internal sealed class FairShareDispatchQueue<T> {
     return retakenArrival < freshArrival ? RETAKEN : FRESH;
   }
 
-  private sealed class StreamRows(int cls) {
-    public int Class { get; } = cls;
+  private sealed class StreamRows {
     public Queue<(T Item, long Arrival)> Rows { get; } = new();
     public bool Running { get; set; }
+    public int RunningClass { get; set; }
   }
 }
+
