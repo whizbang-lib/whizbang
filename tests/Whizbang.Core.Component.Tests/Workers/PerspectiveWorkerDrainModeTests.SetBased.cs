@@ -107,6 +107,26 @@ public partial class PerspectiveWorkerDrainModeTests {
     await Assert.That(rig.Sink.Calls).IsEqualTo(0);
   }
 
+  /// <summary>
+  /// #3008 F4: a pair whose drain lease ran out reported a failure naming no row (<see cref="Guid.Empty"/>), which the
+  /// store's failure report matches to nothing, so its leased rows recorded nothing and stayed leased until the lease
+  /// lapsed and a claim took them again. Its rows are parked by their own ids, as a failed apply's are.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task SetBasedDrain_ABatchThatOutlivesItsLease_ParksEveryPairsLeasedRows_ByTheirOwnIdsAsync(CancellationToken cancellationToken) {
+    var streams = new[] { Guid.NewGuid(), Guid.NewGuid() };
+    var rig = new SetBasedRig(PerspectiveWriteMode.SetBased) { OutliveLease = true };
+
+    await rig.DrainExpectingAsync(streams, expectedReports: 0, expectedFailures: 2, cancellationToken);
+
+    var parked = rig.Failures.Items.Where(i => i.category == WorkCategory.PerspectiveEvent).Select(i => i.failure).ToList();
+    await Assert.That(parked.Select(f => f.MessageId)).IsEquivalentTo(rig.LeasedWorkIds)
+      .Because("every row the pairs leased is parked by its own id, so the store records the failure against it");
+    await Assert.That(parked.All(f => f.Reason == MessageFailureReason.LeaseExpired)).IsTrue()
+      .Because("the rows are parked because the lease ran out, and say so");
+  }
+
   [Test]
   [Timeout(30000)]
   public async Task SetBasedDrain_APairWithAResultWhenItsBatchsLeaseRanOut_IsReportedWithItsResultAsync(CancellationToken cancellationToken) {
@@ -505,6 +525,10 @@ public partial class PerspectiveWorkerDrainModeTests {
     public bool AlsoPerStream { get; init; }
     public bool AlsoUnresolvable { get; init; }
     public bool OutliveLease { get; init; }
+    /// <summary>The work ids of every row the run leased, as the coordinator handed them out.</summary>
+    public Guid[] LeasedWorkIds { get; private set; } = [];
+    /// <summary>What the worker sent its failure channel: the rows it parked.</summary>
+    public CapturingFailureChannel Failures { get; private set; } = new();
     public Guid? LeaseExpiresOnReportOf { get; init; }
     public bool RewindThrows { get; init; }
     public bool RewindOutlivesLease { get; init; }
@@ -675,6 +699,7 @@ public partial class PerspectiveWorkerDrainModeTests {
         PerspectiveName = p,
         CommitSequence = s == CommitSequenceAheadOf ? 50 : null,
       }))];
+      LeasedWorkIds = [.. Coordinator.StreamEventsToReturn.Select(r => r.EventWorkId)];
       var eventStore = new DrainModeEventStore { DeserializedEventsToReturn = [.. events.Values] };
       if (BatchedReads) {
         // Every stream asked for, with its one event: the worker cuts each to the events after its pair's cursor.
@@ -687,6 +712,7 @@ public partial class PerspectiveWorkerDrainModeTests {
       var eventTypeProvider = new FakeEventTypeProvider(NoEventTypes ? [] : [typeof(DrainModeTestEvent)]);
       var instanceProvider = new FakeServiceInstanceProvider();
       var harness = new PerspectiveWorkerTestHarness();
+      Failures = harness.FailureCapture;
 
       var services = new ServiceCollection();
       services.TryAddWhizbangDefaults();
