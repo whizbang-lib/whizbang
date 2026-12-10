@@ -52,7 +52,7 @@ public class OverloadGuardsCoverEveryDefinitionSiteTests {
   // p_ledger_deferred: claim_work writes the stream ledger once for all its acquisitions. 566 adds the twelfth,
   // p_partition_owners: the published partition map every partition test reads (#2558). 740 adds the thirteenth,
   // p_derivation_scheme: the calling build's derivation scheme, stamped on a row's first claim (#2633).
-  private static readonly int[] _claimOrphanedInboxArities = [8, 9, 10, 11, 12, 13];
+  private static readonly int[] _claimOrphanedInboxArities = [8, 9, 10, 11, 12, 13, 14];
 
   private static readonly Regex _definition = new(
     @"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+__SCHEMA__\.([a-z_0-9]+)\s*\(",
