@@ -87,7 +87,7 @@ internal sealed class TypeHistoryWalker(string operation, int scanSize, int maxB
 
   private async Task _ensureAsync(PostgresArchiveConnection database, string prefix, TypeHistoryTarget target, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var ensure = new NpgsqlCommand($"SELECT {prefix}wh_type_history_ensure($1, $2, $3, $4)", connection);
+    await using var ensure = new WhizbangNpgsqlCommand($"SELECT {prefix}wh_type_history_ensure($1, $2, $3, $4)", connection);
     ensure.Parameters.AddWithValue(operation);
     ensure.Parameters.AddWithValue(target.EventType);
     ensure.Parameters.AddWithValue(target.DefinitionName);
@@ -139,7 +139,7 @@ internal sealed class TypeHistoryWalker(string operation, int scanSize, int maxB
 
   private async Task<(string Status, TypeHistoryWindow Window, long Total, long Matched)> _beginAsync(
       NpgsqlTransaction transaction, string prefix, TypeHistoryTarget target, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT status, after_sequence, through_sequence, rows_scanned, events_total, events_matched " +
       $"FROM {prefix}wh_type_history_begin($1, $2, $3, $4)", transaction.Connection, transaction);
     command.Parameters.AddWithValue(operation);

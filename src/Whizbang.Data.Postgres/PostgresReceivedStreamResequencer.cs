@@ -120,7 +120,7 @@ public sealed partial class PostgresReceivedStreamResequencer(
 
   private async Task<List<WindowStream>> _windowAsync(
       NpgsqlConnection connection, Guid after, int window, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT stream_id, out_of_order, skip_reason FROM {_prefix}wh_received_stream_order_window($1, $2)", connection);
     command.Parameters.AddWithValue(after);
     command.Parameters.AddWithValue(window);
@@ -140,7 +140,7 @@ public sealed partial class PostgresReceivedStreamResequencer(
     if (plans.Count == 0) {
       return result;
     }
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT s, (SELECT count(*)::int FROM {_prefix}wh_perspective_cursors c WHERE c.stream_id = s AND c.perspective_name <> '__collective__'), "
       + $"(SELECT count(*)::int FROM {_prefix}wh_perspective_snapshots sn WHERE sn.stream_id = s) FROM unnest($1) AS s",
       connection);
@@ -161,7 +161,7 @@ public sealed partial class PostgresReceivedStreamResequencer(
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
     var locked = new HashSet<Guid>();
-    await using (var lockCommand = new NpgsqlCommand($"SELECT s FROM {_prefix}wh_try_lock_streams($1) AS s", connection, transaction)) {
+    await using (var lockCommand = new WhizbangNpgsqlCommand($"SELECT s FROM {_prefix}wh_try_lock_streams($1) AS s", connection, transaction)) {
       lockCommand.Parameters.Add(new NpgsqlParameter { Value = streams, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
       await using var reader = await lockCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
@@ -172,7 +172,7 @@ public sealed partial class PostgresReceivedStreamResequencer(
 
     var plans = await _plansAsync(connection, transaction, [.. locked], cancellationToken).ConfigureAwait(false);
     foreach (var (stream, moves) in plans.OrderBy(p => p.Key)) {
-      await using var apply = new NpgsqlCommand(
+      await using var apply = new WhizbangNpgsqlCommand(
         $"SELECT outcome, perspectives_rewound, snapshots_removed FROM {_prefix}wh_resequence_stream($1, $2, $3, $4, now())",
         connection, transaction);
       apply.Parameters.AddWithValue(stream);
@@ -197,7 +197,7 @@ public sealed partial class PostgresReceivedStreamResequencer(
       NpgsqlConnection connection, NpgsqlTransaction? transaction, Guid[] streams, CancellationToken cancellationToken) {
     var events = new Dictionary<Guid, List<StoredStreamEvent>>();
     if (streams.Length > 0) {
-      await using var read = new NpgsqlCommand(
+      await using var read = new WhizbangNpgsqlCommand(
         "SELECT stream_id, event_id, version, COALESCE(origin_service_id, '00000000-0000-0000-0000-000000000000'::uuid), "
         + $"COALESCE(origin_commit_sequence, 0), origin_stream_version FROM {_prefix}wh_event_store WHERE stream_id = ANY($1) "
         + "ORDER BY stream_id, version",

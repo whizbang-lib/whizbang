@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Whizbang.Core.Lineage;
 using Whizbang.Core.Messaging;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres;
 
@@ -196,7 +197,7 @@ public sealed class EFCorePostgresApplyStackQuery : IApplyStackQuery {
 
     await using var connectionScope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
       (NpgsqlConnection)dbContext.Database.GetDbConnection(), cancellationToken).ConfigureAwait(false);
-    await using var cmd = connectionScope.Connection.CreateCommand();
+    await using var cmd = connectionScope.Connection.CreateWhizbangCommand();
     cmd.CommandTimeout = 30;
     return await operation(cmd, prefix).ConfigureAwait(false);
   }

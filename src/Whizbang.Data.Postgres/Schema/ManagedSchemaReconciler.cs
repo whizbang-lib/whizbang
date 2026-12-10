@@ -328,7 +328,7 @@ public static class ManagedSchemaReconciler {
 
   private static async Task<T> _scalarAsync<T>(
       NpgsqlConnection connection, string sql, CancellationToken cancellationToken, params (string Name, object Value)[] parameters) {
-    await using var command = new NpgsqlCommand(sql, connection);
+    await using var command = new WhizbangNpgsqlCommand(sql, connection);
     foreach (var (name, value) in parameters) {
       command.Parameters.AddWithValue(name, value);
     }
@@ -338,7 +338,7 @@ public static class ManagedSchemaReconciler {
 
   private static async Task<int> _executeAsync(
       NpgsqlConnection connection, string sql, CancellationToken cancellationToken, params (string Name, object Value)[] parameters) {
-    await using var command = new NpgsqlCommand(sql, connection);
+    await using var command = new WhizbangNpgsqlCommand(sql, connection);
     foreach (var (name, value) in parameters) {
       command.Parameters.AddWithValue(name, value);
     }

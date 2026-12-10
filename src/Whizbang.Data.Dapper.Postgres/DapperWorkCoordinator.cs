@@ -1287,7 +1287,7 @@ public partial class DapperWorkCoordinator(
       },
       commandTimeout: CoordinatorCommandTimeout.SECONDS);
     // #2631: what this instance reads of the shared vector fields' states, which the next beat reports.
-    await using (var states = connection.CreateCommand()) {
+    await using (var states = connection.CreateWhizbangCommand()) {
       states.CommandTimeout = CoordinatorCommandTimeout.SECONDS;
       await Whizbang.Data.Postgres.SharedVectorFieldStates.RefreshAsync(states, prefix, store, _logger, cancellationToken).ConfigureAwait(false);
     }

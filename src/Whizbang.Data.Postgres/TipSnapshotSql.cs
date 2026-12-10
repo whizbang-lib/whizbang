@@ -113,7 +113,7 @@ internal static class TipSnapshotSql {
   /// rows removed.</summary>
   internal static async Task<int> PruneAsync(
       NpgsqlConnection connection, Guid streamId, string perspectiveName, int keepCount, CancellationToken ct) {
-    await using var cmd = new NpgsqlCommand(PRUNE_SQL, connection);
+    await using var cmd = new WhizbangNpgsqlCommand(PRUNE_SQL, connection);
     cmd.Parameters.AddWithValue(PARAM_STREAM_ID, streamId);
     cmd.Parameters.AddWithValue(PARAM_PERSPECTIVE_NAME, perspectiveName);
     cmd.Parameters.AddWithValue("p_keep_count", keepCount);
@@ -123,7 +123,7 @@ internal static class TipSnapshotSql {
   /// <summary>Removes the stream's tip at or above <paramref name="eventId"/>, on an OPEN connection.</summary>
   internal static async Task DeleteTipFromAsync(
       NpgsqlConnection connection, Guid streamId, string perspectiveName, Guid eventId, CancellationToken ct) {
-    await using var cmd = new NpgsqlCommand(DELETE_TIP_FROM_SQL, connection);
+    await using var cmd = new WhizbangNpgsqlCommand(DELETE_TIP_FROM_SQL, connection);
     cmd.Parameters.AddWithValue(PARAM_STREAM_ID, streamId);
     cmd.Parameters.AddWithValue(PARAM_PERSPECTIVE_NAME, perspectiveName);
     cmd.Parameters.AddWithValue("p_event_id", eventId);
@@ -131,7 +131,7 @@ internal static class TipSnapshotSql {
   }
 
   private static async Task _writeAsync(NpgsqlConnection connection, string sql, SnapshotWrite write, CancellationToken ct) {
-    await using var cmd = new NpgsqlCommand(sql, connection);
+    await using var cmd = new WhizbangNpgsqlCommand(sql, connection);
     cmd.Parameters.AddWithValue(PARAM_STREAM_ID, write.StreamId);
     cmd.Parameters.AddWithValue(PARAM_PERSPECTIVE_NAME, write.PerspectiveName);
     cmd.Parameters.AddWithValue("p_snapshot_event_id", write.SnapshotEventId);

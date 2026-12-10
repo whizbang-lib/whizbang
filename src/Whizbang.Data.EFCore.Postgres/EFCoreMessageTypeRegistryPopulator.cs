@@ -7,6 +7,7 @@ using Npgsql;
 using NpgsqlTypes;
 using Whizbang.Core;
 using Whizbang.Core.Observability;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres;
 
@@ -52,7 +53,7 @@ public sealed class EFCoreMessageTypeRegistryPopulator : IMessageTypeRegistryPop
     }
 
     await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
-    await using var command = connection.CreateCommand();
+    await using var command = connection.CreateWhizbangCommand();
     command.CommandText = "SELECT * FROM reconcile_message_type_registry(@p_entries::JSONB)";
     command.Parameters.Add(new NpgsqlParameter("p_entries", NpgsqlDbType.Jsonb) { Value = MessageTypeRegistryJson.Serialize(entries) });
 

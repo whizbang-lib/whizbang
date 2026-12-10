@@ -39,7 +39,7 @@ internal sealed class PgOperationLedger : IOperationLedger, IOperationLedgerStor
   public async Task<bool> RequestAsync(OperationRequest request, OperationStart start, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(request);
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT {_prefix}wh_operation_request($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", connection);
     command.Parameters.AddWithValue(request.OperationId);
     command.Parameters.AddWithValue(OperationKinds.PERSPECTIVE_REBUILD);
@@ -57,7 +57,7 @@ internal sealed class PgOperationLedger : IOperationLedger, IOperationLedgerStor
   /// <inheritdoc/>
   public async Task<ClaimedOperation?> ClaimAsync(int maxAttempts, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT operation_id, perspective_name, rebuild_mode, stream_ids, request_id, archived_data, requested_by, attempts FROM {_prefix}wh_operation_claim($1, $2)",
       connection);
     command.Parameters.AddWithValue(_instance.InstanceId);
@@ -81,7 +81,7 @@ internal sealed class PgOperationLedger : IOperationLedger, IOperationLedgerStor
       Guid operationId, OperationState state, OperationOutcome? outcome, string? reason, TimeSpan? retryAfter,
       CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT {_prefix}wh_operation_finish($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)", connection);
     command.Parameters.AddWithValue(operationId);
     command.Parameters.AddWithValue(_instance.InstanceId);
@@ -101,7 +101,7 @@ internal sealed class PgOperationLedger : IOperationLedger, IOperationLedgerStor
   /// <inheritdoc/>
   public async Task<bool> ReleaseAsync(Guid operationId, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_operation_release($1, $2)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_operation_release($1, $2)", connection);
     command.Parameters.AddWithValue(operationId);
     command.Parameters.AddWithValue(_instance.InstanceId);
     return ScalarResult.IsTrue(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
@@ -110,14 +110,14 @@ internal sealed class PgOperationLedger : IOperationLedger, IOperationLedgerStor
   /// <inheritdoc/>
   public async Task<int> SettleRunsAsync(CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_operation_settle_runs()", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_operation_settle_runs()", connection);
     return ScalarResult.IntOrZero(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
   }
 
   /// <inheritdoc/>
   public async Task<int> ReapAsync(TimeSpan retention, int limit, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_operation_reap($1, $2)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_operation_reap($1, $2)", connection);
     command.Parameters.AddWithValue(retention);
     command.Parameters.AddWithValue(limit);
     return ScalarResult.IntOrZero(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
@@ -126,7 +126,7 @@ internal sealed class PgOperationLedger : IOperationLedger, IOperationLedgerStor
   /// <inheritdoc/>
   public async Task<OperationRecord?> ReadOperationAsync(Guid operationId, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {COLUMNS} FROM {_prefix}wh_operation_read($1)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {COLUMNS} FROM {_prefix}wh_operation_read($1)", connection);
     command.Parameters.AddWithValue(operationId);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? _record(reader) : null;
@@ -136,7 +136,7 @@ internal sealed class PgOperationLedger : IOperationLedger, IOperationLedgerStor
   public async Task<StreamRebuildRecord?> ReadLastStreamRebuildAsync(string perspectiveName, Guid streamId, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(perspectiveName);
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT {COLUMNS}, events_since FROM {_prefix}wh_operation_last_stream_rebuild($1, $2)", connection);
     command.Parameters.AddWithValue(perspectiveName);
     command.Parameters.AddWithValue(streamId);

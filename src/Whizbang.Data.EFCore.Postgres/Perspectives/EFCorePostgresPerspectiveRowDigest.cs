@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Perspectives;
 
@@ -97,7 +98,7 @@ public sealed class EFCorePostgresPerspectiveRowDigest(
   /// </remarks>
   private async Task<string?> _resolveTableNameAsync(string modelType, CancellationToken ct) {
     var connection = (NpgsqlConnection)dbContext.Database.GetDbConnection();
-    await using var command = connection.CreateCommand();
+    await using var command = connection.CreateWhizbangCommand();
     command.CommandText =
         "SELECT table_name FROM wh_perspective_registry WHERE clr_type_name = @model AND service_name = @service";
     command.Parameters.AddWithValue("model", modelType);
@@ -117,7 +118,7 @@ public sealed class EFCorePostgresPerspectiveRowDigest(
   private async Task<string> _digestRowsAsync(
       string tableName, IReadOnlyCollection<Guid> streamIds, CancellationToken ct) {
     var connection = (NpgsqlConnection)dbContext.Database.GetDbConnection();
-    await using var command = connection.CreateCommand();
+    await using var command = connection.CreateWhizbangCommand();
     command.CommandText = string.Format(
         CultureInfo.InvariantCulture,
         """

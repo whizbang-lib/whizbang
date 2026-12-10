@@ -785,7 +785,7 @@ public static class PostgresDriverExtensions {
 
   internal static async ValueTask<bool> PingEventStoreAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken) {
     await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-    await using var command = connection.CreateCommand();
+    await using var command = connection.CreateWhizbangCommand();
     command.CommandText = "SELECT 1";
     await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
     return true;

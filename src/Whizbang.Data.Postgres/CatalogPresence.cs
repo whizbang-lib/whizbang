@@ -39,7 +39,7 @@ internal static class CatalogPresence {
   /// <returns><see langword="true"/> when the relation is committed, or created earlier in the caller's transaction.</returns>
   internal static async Task<bool> RelationExistsAsync(
       NpgsqlConnection connection, string schema, string relation, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(RELATION_EXISTS_SQL, connection);
+    await using var command = new WhizbangNpgsqlCommand(RELATION_EXISTS_SQL, connection);
     command.Parameters.AddWithValue(schema);
     command.Parameters.AddWithValue(relation);
     return BooleanScalar.Read(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), "relation presence");

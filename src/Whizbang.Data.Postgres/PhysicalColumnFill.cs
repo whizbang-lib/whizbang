@@ -86,7 +86,7 @@ public static partial class PhysicalColumnFill {
       NpgsqlConnection connection, string quotedSchema, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(connection);
     ArgumentException.ThrowIfNullOrWhiteSpace(quotedSchema);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT EXISTS (SELECT 1 FROM {quotedSchema}.wh_physical_column_fills WHERE settled_at IS NULL)", connection);
     return BooleanScalar.Read(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), "armed column fill");
   }
@@ -113,7 +113,7 @@ public static partial class PhysicalColumnFill {
     long total = 0;
     for (var round = 0; round < maxRounds; round++) {
       var more = false;
-      await using var command = new NpgsqlCommand(
+      await using var command = new WhizbangNpgsqlCommand(
         $"SELECT fill_table, fill_column, filled, disarmed FROM {quotedSchema}.wh_fill_physical_columns($1, $2)",
         connection);
       command.Parameters.AddWithValue(batchSize);
@@ -159,7 +159,7 @@ public static partial class PhysicalColumnFill {
     ArgumentNullException.ThrowIfNull(connection);
     ArgumentException.ThrowIfNullOrWhiteSpace(quotedSchema);
     ArgumentException.ThrowIfNullOrWhiteSpace(claimKey);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"INSERT INTO {quotedSchema}.wh_unique_emission_claims (claim_key, claimed_by_event_id) VALUES ($1, $2) "
         + "ON CONFLICT (claim_key) DO NOTHING", connection);
     command.Parameters.AddWithValue(claimKey);
@@ -170,7 +170,7 @@ public static partial class PhysicalColumnFill {
   /// <summary>Settles each demotion whose settle window has passed: its sync triggers are dropped.</summary>
   private static async Task _settleAsync(
       NpgsqlConnection connection, string quotedSchema, TimeSpan settle, ILogger log, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT move_table, move_column FROM {quotedSchema}.wh_settle_physical_moves($1) WHERE settled", connection);
     command.Parameters.Add(new NpgsqlParameter { Value = settle, NpgsqlDbType = NpgsqlDbType.Interval });
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -184,7 +184,7 @@ public static partial class PhysicalColumnFill {
   /// <summary>Logs, once each, the columns whose values only a rebuild can restore.</summary>
   private static async Task _reportRebuildsAsync(
       NpgsqlConnection connection, string quotedSchema, ILogger log, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT notice_table, notice_column, notice_key FROM {quotedSchema}.wh_take_physical_rebuild_notices()", connection);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {

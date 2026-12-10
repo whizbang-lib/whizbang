@@ -79,7 +79,7 @@ public sealed partial class StoredVectorReadersStartupStep : IStartupStep {
     var database = _services.GetRequiredService<PostgresArchiveConnection>();
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT event_type, path::text FROM {prefix}wh_packed_vector_paths_unread($1, $2::jsonb)", connection);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = _readTypes() });
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = VectorPackingGateStep.PathsJson() });

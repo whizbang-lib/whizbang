@@ -44,7 +44,7 @@ public sealed partial class PgOperatingStateStore : IOperatingFleetStore {
       return;
     }
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(sql, conn);
+    await using var cmd = new WhizbangNpgsqlCommand(sql, conn);
     cmd.Parameters.AddRange(parameters);
     _ = await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
@@ -52,7 +52,7 @@ public sealed partial class PgOperatingStateStore : IOperatingFleetStore {
   /// <inheritdoc />
   public async Task<IReadOnlyList<OperatingFleetInstance>> ReadInstancesAsync(CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT service, instance_id, mode, source, since, last_request_id, fleet_sequence, reported_at FROM wh_operating_fleet_instances "
       + "ORDER BY lower(service), instance_id", conn);
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -70,7 +70,7 @@ public sealed partial class PgOperatingStateStore : IOperatingFleetStore {
   /// <inheritdoc />
   public async Task<OperatingFleetRequest?> ReadRequestAsync(Guid requestId, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT fleet_sequence, target_mode, services FROM wh_operating_fleet_requests WHERE request_id = @request_id; "
       + "SELECT service, instance_id, rejected FROM wh_operating_fleet_answers WHERE request_id = @request_id ORDER BY service, instance_id",
       conn);

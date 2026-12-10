@@ -455,7 +455,7 @@ public sealed partial class PgCommitOrderStamperWorker(
     // holder that lost the role cannot stamp (#966, requirement 1).
     await using (var tx = await conn.BeginTransactionAsync(ct)) {
       await PgRoleElector.AssertEpochAsync(conn, grant, ct);
-      await using var cmd = new NpgsqlCommand("SELECT stamp_pending_commit_sequences(@bs, @notify)", conn);
+      await using var cmd = new WhizbangNpgsqlCommand("SELECT stamp_pending_commit_sequences(@bs, @notify)", conn);
       cmd.Parameters.AddWithValue("bs", _sizer.Size);
       cmd.Parameters.AddWithValue("notify", notifyOwners);
       var result = await cmd.ExecuteScalarAsync(ct);
@@ -474,7 +474,7 @@ public sealed partial class PgCommitOrderStamperWorker(
   /// unqualified addressing as <see cref="_stampOnceAsync"/> (search_path-resolved).
   /// </summary>
   private static async Task<bool> _hasPendingUnstampedAsync(NpgsqlConnection conn, CancellationToken ct) {
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT EXISTS(SELECT 1 FROM wh_event_store WHERE commit_sequence IS NULL)", conn);
     var result = await cmd.ExecuteScalarAsync(ct);
     return ScalarResult.IsTrue(result);

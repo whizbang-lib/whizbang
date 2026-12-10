@@ -228,7 +228,9 @@ public class RawCommandGuardTests {
         il.Offset += 8;
         break;
       case OperandType.InlineSwitch:
-        il.Offset += 4 * il.ReadInt32();
+        // The count is read before the offset is: a compound assignment would add the targets to the offset it read first.
+        var targets = il.ReadInt32();
+        il.Offset += 4 * targets;
         break;
       default:
         il.Offset += 4;

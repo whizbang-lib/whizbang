@@ -102,7 +102,7 @@ public static class SnapshotStreamOrderLookup {
       string perspectiveName,
       CancellationToken ct = default) {
     ArgumentNullException.ThrowIfNull(connection);
-    await using var cmd = new NpgsqlCommand(LATEST_SQL, connection);
+    await using var cmd = new WhizbangNpgsqlCommand(LATEST_SQL, connection);
     cmd.Parameters.AddWithValue("p_stream_id", streamId);
     cmd.Parameters.AddWithValue("p_perspective_name", perspectiveName);
     return await _readFloorAsync(cmd, ct).ConfigureAwait(false);
@@ -164,7 +164,7 @@ public static class SnapshotStreamOrderLookup {
     // Resolved first, because the answer decides which order can be trusted. Two statements rather than one
     // branching query: a rewind is rare and the reader of this code is not.
     int? triggerVersion;
-    await using (var versionCmd = new NpgsqlCommand(VERSION_SQL, connection)) {
+    await using (var versionCmd = new WhizbangNpgsqlCommand(VERSION_SQL, connection)) {
       versionCmd.Parameters.AddWithValue("p_before_event_id", beforeEventId);
       var raw = await versionCmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
       triggerVersion = raw is null or DBNull
@@ -178,7 +178,7 @@ public static class SnapshotStreamOrderLookup {
       (false, false) => BY_EVENT_ID_SQL,
       (false, true) => _floorByEventIdSql,
     };
-    await using var cmd = new NpgsqlCommand(sql, connection);
+    await using var cmd = new WhizbangNpgsqlCommand(sql, connection);
     cmd.Parameters.AddWithValue("p_stream_id", streamId);
     cmd.Parameters.AddWithValue("p_perspective_name", perspectiveName);
     if (triggerVersion.HasValue) {
@@ -191,7 +191,7 @@ public static class SnapshotStreamOrderLookup {
   }
 
   // Reads the one snapshot row a floor query returns: event, version, data, archive mark, collectives mark.
-  private static async Task<Whizbang.Core.Perspectives.PerspectiveSnapshotFloor?> _readFloorAsync(NpgsqlCommand cmd, CancellationToken ct) {
+  private static async Task<Whizbang.Core.Perspectives.PerspectiveSnapshotFloor?> _readFloorAsync(WhizbangNpgsqlCommand cmd, CancellationToken ct) {
     await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
     if (!await reader.ReadAsync(ct).ConfigureAwait(false)) {
       return null;

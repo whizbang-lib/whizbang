@@ -74,4 +74,16 @@ internal static class DapperConnections {
     await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
     return connection;
   }
+
+  /// <summary>
+  /// Opens a connection to hand Dapper: every command it creates is a <see cref="WhizbangNpgsqlCommand"/>, so a statement
+  /// Dapper sends is attributed, and healed when it meets a pooled session another client left read-only (#3019).
+  /// Disposing it closes the connection.
+  /// </summary>
+  /// <param name="connectionString">The driver's connection string.</param>
+  /// <param name="cancellationToken">Cancels the open.</param>
+  /// <returns>The open connection, which the caller owns and disposes.</returns>
+  internal static async ValueTask<System.Data.Common.DbConnection> OpenForDapperAsync(
+      string connectionString, CancellationToken cancellationToken) =>
+    new AttributedDbConnection(await OpenAsync(connectionString, cancellationToken).ConfigureAwait(false), ownsInner: true);
 }

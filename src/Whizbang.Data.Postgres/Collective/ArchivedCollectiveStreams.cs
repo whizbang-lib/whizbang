@@ -41,7 +41,7 @@ internal static class ArchivedCollectiveStreams {
   internal static async Task<IReadOnlyList<Guid>> ListAsync(
       PostgresArchiveConnection database, IReadOnlyList<string> streamTypes, string? tenant, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(Sql(database.Schema, tenant), connection);
+    await using var command = new WhizbangNpgsqlCommand(Sql(database.Schema, tenant), connection);
     command.Parameters.AddWithValue("types", streamTypes.ToArray());
     if (tenant is not null) {
       command.Parameters.AddWithValue(nameof(tenant), tenant);

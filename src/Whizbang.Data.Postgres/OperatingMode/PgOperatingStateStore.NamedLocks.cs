@@ -29,7 +29,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
       request.Validate();
     }
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT status, lock_name, scope_key, lock_key, token, operation_id, mode, reentered, lease_expires_at, reason, holder_kind "
       + "FROM wh_lock_acquire(@requests, @operation_id, @holder_kind, @instance_id, @priority, @message_id, @saga_name, @saga_id)", conn);
     cmd.Parameters.Add(_jsonb("requests", _requestsJson(acquire.Requests)));
@@ -84,7 +84,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
   public async Task<IReadOnlyList<LockVacancy>> ReleaseTokensAsync(IReadOnlyList<long> tokens, string reason, string actor, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(tokens);
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT token, lock_name, scope_key, lock_key, operation_id, holder_kind FROM wh_lock_release_tokens(@tokens, @reason, @actor)", conn);
     cmd.Parameters.Add(new NpgsqlParameter(nameof(tokens), NpgsqlDbType.Array | NpgsqlDbType.Bigint) { Value = tokens.ToArray() });
     cmd.Parameters.AddWithValue(nameof(reason), reason);
@@ -96,7 +96,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
   public async Task<IReadOnlyList<LockVacancy>> ReleaseOperationAsync(
       Guid operationId, string? lockName, string reason, string actor, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT token, lock_name, scope_key, lock_key, operation_id, holder_kind FROM wh_lock_release_operation(@operation_id, @lock_name, @reason, @actor)",
       conn);
     cmd.Parameters.AddWithValue(OPERATION_ID, operationId);
@@ -106,7 +106,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
     return await _readReleasedAsync(cmd, reason, cancellationToken).ConfigureAwait(false);
   }
 
-  private static async Task<IReadOnlyList<LockVacancy>> _readReleasedAsync(NpgsqlCommand cmd, string reason, CancellationToken cancellationToken) {
+  private static async Task<IReadOnlyList<LockVacancy>> _readReleasedAsync(WhizbangNpgsqlCommand cmd, string reason, CancellationToken cancellationToken) {
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     var released = new List<LockVacancy>();
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
@@ -120,7 +120,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
   public async Task<IReadOnlyDictionary<long, DateTimeOffset>> RenewAsync(IReadOnlyList<long> tokens, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(tokens);
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand("SELECT token, lease_expires_at FROM wh_lock_renew(@tokens)", conn);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT token, lease_expires_at FROM wh_lock_renew(@tokens)", conn);
     cmd.Parameters.Add(new NpgsqlParameter(nameof(tokens), NpgsqlDbType.Array | NpgsqlDbType.Bigint) { Value = tokens.ToArray() });
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     var renewed = new Dictionary<long, DateTimeOffset>();
@@ -133,7 +133,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
   /// <inheritdoc />
   public async Task<int> RenewOperationAsync(Guid operationId, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand("SELECT wh_lock_renew_operation(@operation_id)", conn);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT wh_lock_renew_operation(@operation_id)", conn);
     cmd.Parameters.AddWithValue(OPERATION_ID, operationId);
     return (int)(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
@@ -141,7 +141,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
   /// <inheritdoc />
   public async Task<bool> IsHeldAsync(long token, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand("SELECT wh_lock_is_held(@token)", conn);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT wh_lock_is_held(@token)", conn);
     cmd.Parameters.AddWithValue(nameof(token), token);
     return (bool)(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
@@ -151,7 +151,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
     ArgumentNullException.ThrowIfNull(wait);
     wait.Request.Validate();
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT " + WAIT_COLUMNS + " FROM wh_lock_enqueue(@request, @operation_id, @holder_kind, @instance_id, @priority, @message_id, @wait_ms)", conn);
     _addWaitParameters(cmd, wait);
     return await _readEnqueuedAsync(cmd, cancellationToken).ConfigureAwait(false);
@@ -166,7 +166,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
     ArgumentNullException.ThrowIfNull(wait);
     wait.Request.Validate();
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT " + WAIT_COLUMNS + " FROM wh_lock_park_request(@parked_id, @request, @operation_id, @holder_kind, @instance_id, @priority, @wait_ms)",
       conn);
     cmd.Parameters.AddWithValue("parked_id", messageId);
@@ -174,7 +174,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
     return await _readEnqueuedAsync(cmd, cancellationToken).ConfigureAwait(false);
   }
 
-  private static void _addWaitParameters(NpgsqlCommand cmd, LockWaitCall wait) {
+  private static void _addWaitParameters(WhizbangNpgsqlCommand cmd, LockWaitCall wait) {
     cmd.Parameters.Add(_jsonb("request", _requestJson(wait.Request)));
     cmd.Parameters.Add(_uuid(OPERATION_ID, wait.OperationId));
     cmd.Parameters.Add(_smallint("holder_kind", (short)wait.HolderKind));
@@ -184,7 +184,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
     cmd.Parameters.AddWithValue("wait_ms", (long)wait.Wait.TotalMilliseconds);
   }
 
-  private static async Task<LockEnqueueResult> _readEnqueuedAsync(NpgsqlCommand cmd, CancellationToken cancellationToken) {
+  private static async Task<LockEnqueueResult> _readEnqueuedAsync(WhizbangNpgsqlCommand cmd, CancellationToken cancellationToken) {
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     long? requestSeq = null;
     long? granted = null;
@@ -227,7 +227,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
   /// <inheritdoc />
   public async Task<LockPickup> PickupAsync(long requestSeq, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand("SELECT state, token, lease_expires_at FROM wh_lock_pickup(@request_seq)", conn);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT state, token, lease_expires_at FROM wh_lock_pickup(@request_seq)", conn);
     cmd.Parameters.AddWithValue("request_seq", requestSeq);
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
@@ -242,7 +242,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
   /// <inheritdoc />
   public async Task<bool> AbandonWaitAsync(long requestSeq, string reason, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand("SELECT wh_lock_abandon_wait(@request_seq, @reason)", conn);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT wh_lock_abandon_wait(@request_seq, @reason)", conn);
     cmd.Parameters.AddWithValue("request_seq", requestSeq);
     cmd.Parameters.AddWithValue(nameof(reason), reason);
     return (bool)(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
@@ -251,7 +251,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
   /// <inheritdoc />
   public async Task<IReadOnlyList<LockRefusedWait>> CancelWaitsAsync(Guid operationId, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT request_seq, lock_name, scope_key, lock_key, message_id, waiter_kind, message_type FROM wh_lock_cancel_waits(@operation_id)", conn);
     cmd.Parameters.AddWithValue(OPERATION_ID, operationId);
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -266,7 +266,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
   /// <inheritdoc />
   public async Task<LockReapResult> ReapAsync(int batch, TimeSpan pickup, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT kind, token, lock_name, scope_key, lock_key, operation_id, holder_kind, reason, message_id, message_type FROM wh_lock_reap(@batch, @pickup)",
       conn);
     cmd.Parameters.AddWithValue(nameof(batch), batch);
@@ -294,7 +294,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
   /// <inheritdoc />
   public async Task<IReadOnlyList<LockDeadlock>> FindDeadlocksAsync(int limit, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT cycle, victim, what, token, lock_name, scope_key, lock_key, message_id, waiter_kind, message_type FROM wh_lock_find_cycles(@limit)", conn);
     cmd.Parameters.AddWithValue(nameof(limit), limit);
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -314,7 +314,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
   public async Task<IReadOnlyList<LockHoldingInfo>> HoldingsAsync(LockFilter filter, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(filter);
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT token, lock_name, scope_key, lock_key, mode, holder_kind, operation_id, holder_instance_id, priority, permits, lock_order, "
       + "acquired_at, lease_expires_at, acquired_by_message_id, failover_suspect "
       + "FROM wh_lock_holdings_list(@lock_name, @scope_key, @lock_key, @operation_id)", conn);
@@ -335,7 +335,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
   public async Task<IReadOnlyList<LockWaiterInfo>> WaitersAsync(LockFilter filter, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(filter);
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT request_seq, lock_name, scope_key, lock_key, mode, operation_id, waiter_kind, priority, permits, requested_at, deadline, "
       + "granted_token, parked_message_id FROM wh_lock_waiters_list(@lock_name, @scope_key, @lock_key, @operation_id)", conn);
     _addFilter(cmd, filter);
@@ -350,7 +350,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
     return waiters;
   }
 
-  private static void _addFilter(NpgsqlCommand cmd, LockFilter filter) {
+  private static void _addFilter(WhizbangNpgsqlCommand cmd, LockFilter filter) {
     cmd.Parameters.Add(_text(LOCK_NAME, filter.LockName));
     cmd.Parameters.Add(_text("scope_key", filter.ScopeKey));
     cmd.Parameters.Add(_text("lock_key", filter.Key));
@@ -360,7 +360,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
   /// <inheritdoc />
   public async Task<int> PurgeAsync(TimeSpan historyRetention, int batch, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand("SELECT wh_lock_purge(@retention, @batch)", conn);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT wh_lock_purge(@retention, @batch)", conn);
     cmd.Parameters.AddWithValue("retention", historyRetention);
     cmd.Parameters.AddWithValue(nameof(batch), batch);
     return (int)(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
@@ -370,7 +370,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
   public async Task<LockFailoverResult> CheckFailoverAsync(string epoch, TimeSpan suspectWindow, long tokenGap, CancellationToken cancellationToken) {
     ArgumentException.ThrowIfNullOrWhiteSpace(epoch);
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT failed_over, suspect_token, operation_id, lock_name, scope_key, lock_key FROM wh_lock_failover_check(@epoch, @window, @gap)", conn);
     cmd.Parameters.AddWithValue(nameof(epoch), epoch);
     cmd.Parameters.AddWithValue("window", suspectWindow);
@@ -392,7 +392,7 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
   public async Task<IReadOnlyList<LockDefinitionDrift>> DefinitionDriftAsync(IReadOnlyList<LockDefinition> definitions, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(definitions);
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT lock_name, stored_kind, stored_permits, keys, holdings FROM wh_lock_definition_drift(@definitions)", conn);
     cmd.Parameters.Add(_jsonb(nameof(definitions), _json(writer => {
       writer.WriteStartArray();
@@ -421,10 +421,10 @@ public sealed partial class PgOperatingStateStore : INamedLockStore, ILockStoreE
   public async Task<string> CurrentEpochAsync(CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
     try {
-      await using var timeline = new NpgsqlCommand("SELECT 'timeline:' || timeline_id FROM pg_control_checkpoint()", conn);
+      await using var timeline = new WhizbangNpgsqlCommand("SELECT 'timeline:' || timeline_id FROM pg_control_checkpoint()", conn);
       return (string)(await timeline.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     } catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.InsufficientPrivilege) {
-      await using var started = new NpgsqlCommand("SELECT 'started:' || pg_postmaster_start_time()::TEXT", conn);
+      await using var started = new WhizbangNpgsqlCommand("SELECT 'started:' || pg_postmaster_start_time()::TEXT", conn);
       return (string)(await started.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     }
   }

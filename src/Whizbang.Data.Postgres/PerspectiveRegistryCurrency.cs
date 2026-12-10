@@ -183,7 +183,7 @@ public static partial class PerspectiveRegistryCurrency {
 
     foreach (var payload in payloads) {
 #pragma warning disable S2077 // The schema cannot be a bind parameter; PgIdentifier.Qualify quotes it. Every value is bound.
-      await using var reconcile = new NpgsqlCommand(
+      await using var reconcile = new WhizbangNpgsqlCommand(
         $"SELECT count(*) FROM {PgIdentifier.Qualify(schema, "reconcile_perspective_registry")}($1::jsonb, $2)",
         connection, transaction) { CommandTimeout = commandTimeoutSeconds };
 #pragma warning restore S2077
@@ -203,7 +203,7 @@ public static partial class PerspectiveRegistryCurrency {
     var registry = PgIdentifier.Qualify(schema, "wh_perspective_registry");
     foreach (var payload in payloads) {
 #pragma warning disable S2077 // The schema cannot be a bind parameter; PgIdentifier.Qualify quotes it. Every value is bound.
-      await using var differs = new NpgsqlCommand($"""
+      await using var differs = new WhizbangNpgsqlCommand($"""
         SELECT EXISTS (
           SELECT 1
           FROM (SELECT e->>'ClrTypeName' AS clr_type_name, e->>'TableName' AS table_name, (e->'SchemaJson')::jsonb AS schema_json,
@@ -233,7 +233,7 @@ public static partial class PerspectiveRegistryCurrency {
 
   private static async Task<bool> _tryLockAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, long lockId, CancellationToken cancellationToken) {
-    await using var attempt = new NpgsqlCommand("SELECT pg_try_advisory_xact_lock($1)", connection, transaction);
+    await using var attempt = new WhizbangNpgsqlCommand("SELECT pg_try_advisory_xact_lock($1)", connection, transaction);
     attempt.Parameters.AddWithValue(lockId);
     return BooleanScalar.Read(await attempt.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), "schema lock attempt");
   }
@@ -241,7 +241,7 @@ public static partial class PerspectiveRegistryCurrency {
   private static async Task _lockAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, long lockId, int commandTimeoutSeconds,
       CancellationToken cancellationToken) {
-    await using var wait = new NpgsqlCommand("SELECT pg_advisory_xact_lock($1)", connection, transaction) {
+    await using var wait = new WhizbangNpgsqlCommand("SELECT pg_advisory_xact_lock($1)", connection, transaction) {
       CommandTimeout = commandTimeoutSeconds,
     };
     wait.Parameters.AddWithValue(lockId);

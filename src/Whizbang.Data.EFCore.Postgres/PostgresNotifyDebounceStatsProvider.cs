@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using Whizbang.Core.Observability;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres;
 
@@ -31,7 +32,7 @@ public sealed class PostgresNotifyDebounceStatsProvider(
     var results = new List<NotifyDebounceKindStats>();
 
     await using var connection = await dataSource.OpenConnectionAsync(ct);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       $"""
       SELECT payload_kind,
              COALESCE(SUM(fired_count), 0)::bigint,

@@ -66,7 +66,7 @@ public sealed partial class MetadataTrimGateStep : IMaintenanceStep {
     var database = PostgresArchiveConnection.For(services);
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {prefix}wh_open_metadata_trim_gate()", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {prefix}wh_open_metadata_trim_gate()", connection);
     var status = (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     if (status == OPENED) {
       LogOpened(_logger);

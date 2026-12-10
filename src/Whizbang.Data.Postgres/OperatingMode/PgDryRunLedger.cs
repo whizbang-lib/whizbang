@@ -82,7 +82,7 @@ public sealed partial class PgDryRunLedger : IDryRunLedger, IAsyncDisposable {
 
   private async Task _appendAsync(List<DryRunEntry> batch) {
     await using var conn = await _store.OpenAsync(CancellationToken.None).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "INSERT INTO wh_operating_dry_run_ledger (recorded_at, capability, target, outcome, tenant, service, instance_id, mode) "
       + "SELECT * FROM unnest(@recorded_at, @capability, @target, @outcome, @tenant, @service, @instance_id, @mode)", conn);
     cmd.Parameters.Add(new NpgsqlParameter("recorded_at", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz) { Value = batch.Select(e => e.RecordedAt).ToArray() });

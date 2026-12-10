@@ -206,7 +206,7 @@ public static class DapperCollectiveEventApplier<TModel> where TModel : class {
     await using var tx = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
     if (options.StatementTimeoutSeconds is int secs && secs > 0) {
-      await using var setCmd = connection.CreateCommand();
+      await using var setCmd = connection.CreateWhizbangCommand();
       setCmd.Transaction = tx;
       // 'secs' is a validated int (checked > 0 above); PostgreSQL SET LOCAL cannot be parameterized, so the
       // integer is concatenated directly — injection-safe (no string input reaches the command text).
@@ -221,7 +221,7 @@ public static class DapperCollectiveEventApplier<TModel> where TModel : class {
     }
 
     CollectiveApplyBatchResult result;
-    await using (var batchCmd = connection.CreateCommand()) {
+    await using (var batchCmd = connection.CreateWhizbangCommand()) {
       batchCmd.Transaction = tx;
       batchCmd.CommandText = batch.Sql;
       _addParameters(batchCmd, batch.WhereParameters);
@@ -262,14 +262,14 @@ public static class DapperCollectiveEventApplier<TModel> where TModel : class {
       CollectiveApplyOptions options, CancellationToken cancellationToken) {
     var waitSeconds = options.LockWaitSeconds is int configured && configured > 0 ? configured : 0;
     if (waitSeconds > 0) {
-      await using var timeoutCmd = connection.CreateCommand();
+      await using var timeoutCmd = connection.CreateWhizbangCommand();
       timeoutCmd.Transaction = tx;
       timeoutCmd.CommandText = "SELECT set_config('lock_timeout', @wb_lock_timeout, true)";
       _addParameter(timeoutCmd, "wb_lock_timeout", (waitSeconds * 1000).ToString(CultureInfo.InvariantCulture));
       await timeoutCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    await using (var lockCmd = connection.CreateCommand()) {
+    await using (var lockCmd = connection.CreateWhizbangCommand()) {
       lockCmd.Transaction = tx;
       lockCmd.CommandText = "SELECT pg_advisory_xact_lock(@wb_lock)";
       _addParameter(lockCmd, "wb_lock", key);
@@ -285,7 +285,7 @@ public static class DapperCollectiveEventApplier<TModel> where TModel : class {
 
     if (waitSeconds > 0) {
       // The lock is held; the remaining statements wait for ordinary row locks on the usual terms.
-      await using var clearCmd = connection.CreateCommand();
+      await using var clearCmd = connection.CreateWhizbangCommand();
       clearCmd.Transaction = tx;
       clearCmd.CommandText = "SELECT set_config('lock_timeout', '0', true)";
       await clearCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);

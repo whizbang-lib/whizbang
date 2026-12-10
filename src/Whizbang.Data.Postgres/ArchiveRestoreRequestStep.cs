@@ -178,7 +178,7 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
 
   private async Task<List<Guid>> _claimAsync(PostgresArchiveConnection database, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT stream_id FROM {_prefix(database)}wh_claim_archive_restore_requests($1, $2)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT stream_id FROM {_prefix(database)}wh_claim_archive_restore_requests($1, $2)", connection);
     command.Parameters.AddWithValue(BATCH_SIZE);
     command.Parameters.AddWithValue(_timeProvider.GetUtcNow());
     var claimed = new List<Guid>();
@@ -191,7 +191,7 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
 
   private async Task<int> _requeueAsync(PostgresArchiveConnection database, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {_prefix(database)}wh_requeue_archived_dead_letters($1, $2)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix(database)}wh_requeue_archived_dead_letters($1, $2)", connection);
     command.Parameters.AddWithValue(REQUEUE_BATCH_SIZE);
     command.Parameters.AddWithValue(_timeProvider.GetUtcNow());
     return (int)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
@@ -200,7 +200,7 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
   private async Task<List<(Guid StreamId, int Restores)>> _holdLoopingAsync(
       PostgresArchiveConnection database, int limit, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT held_stream_id, restores FROM {_prefix(database)}wh_hold_looping_restore_requests($1, $2)", connection);
     command.Parameters.AddWithValue(limit);
     command.Parameters.AddWithValue(_timeProvider.GetUtcNow());
@@ -223,7 +223,7 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
 
   private async Task<int> _reviveAsync(PostgresArchiveConnection database, int budget, int limit, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT {_prefix(database)}wh_revive_restored_awaiting_dead_letters($1, $2, $3, $4)", connection);
     command.Parameters.AddWithValue(REVIVE_BATCH_SIZE);
     command.Parameters.AddWithValue(budget);
@@ -234,7 +234,7 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
 
   private async Task<bool> _failAsync(PostgresArchiveConnection database, Guid streamId, string error, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {_prefix(database)}wh_fail_archive_restore_request($1, $2, $3)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix(database)}wh_fail_archive_restore_request($1, $2, $3)", connection);
     command.Parameters.AddWithValue(streamId);
     command.Parameters.AddWithValue(error);
     command.Parameters.AddWithValue(_timeProvider.GetUtcNow());

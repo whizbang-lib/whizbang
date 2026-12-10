@@ -121,7 +121,7 @@ public sealed partial class IntegrityExclusionStep : IMaintenanceStep {
   private static async Task<List<BatchRow>> _applyBatchAsync(NpgsqlConnection connection, string prefix, int batchSize,
       string? serviceName, DateTimeOffset now, CancellationToken cancellationToken) {
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"""
+    await using var command = new WhizbangNpgsqlCommand($"""
       SELECT b.request_id, b.action, b.origin_service_id, b.applied, b.refused, b.done, b.error, r.reason, r.requested_by
       FROM {prefix}wh_integrity_exclusion_apply_batch($1, $2, $3, $4) b
       LEFT JOIN {prefix}wh_integrity_exclusion_requests r ON r.request_id = b.request_id
@@ -144,7 +144,7 @@ public sealed partial class IntegrityExclusionStep : IMaintenanceStep {
 
   private static async Task<int> _rollOffAsync(NpgsqlConnection connection, string prefix, DateTimeOffset before,
       CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand($"SELECT log_rows + requests FROM {prefix}wh_integrity_exclusion_roll_off($1)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT log_rows + requests FROM {prefix}wh_integrity_exclusion_roll_off($1)", connection);
     command.Parameters.AddWithValue(before);
     return (int)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }

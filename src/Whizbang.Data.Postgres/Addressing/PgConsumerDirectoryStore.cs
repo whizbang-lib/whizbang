@@ -60,7 +60,7 @@ public sealed class PgConsumerDirectoryStore : IConsumerDirectoryStore {
   public async Task RegisterInstanceKeepSetAsync(InstanceKeepSet keepSet, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(keepSet);
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT wh_register_keep_set(@instance_id, @service_name, @fingerprint, @types, @namespaces, @protocol_level)", conn);
     cmd.Parameters.AddWithValue("instance_id", keepSet.InstanceId);
     cmd.Parameters.AddWithValue(SERVICE_NAME_PARAMETER, keepSet.ServiceName);
@@ -74,7 +74,7 @@ public sealed class PgConsumerDirectoryStore : IConsumerDirectoryStore {
   /// <inheritdoc />
   public async Task<ServiceKeepSet> BuildServiceKeepSetAsync(string serviceName, TimeSpan shrinkDwell, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT generation, changed, protocol_level, types, namespaces, shrink_due_in FROM wh_build_service_keep_set(@service_name, @dwell)", conn);
     cmd.Parameters.AddWithValue(SERVICE_NAME_PARAMETER, serviceName);
     cmd.Parameters.AddWithValue("dwell", shrinkDwell);
@@ -88,7 +88,7 @@ public sealed class PgConsumerDirectoryStore : IConsumerDirectoryStore {
   /// <inheritdoc />
   public async Task<IReadOnlyList<KeepSetMember>> ReadKeepSetMembersAsync(string serviceName, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand("SELECT kind, name, since_last_kept FROM wh_read_keep_set_members(@service_name)", conn);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT kind, name, since_last_kept FROM wh_read_keep_set_members(@service_name)", conn);
     cmd.Parameters.AddWithValue(SERVICE_NAME_PARAMETER, serviceName);
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     var members = new List<KeepSetMember>();
@@ -102,7 +102,7 @@ public sealed class PgConsumerDirectoryStore : IConsumerDirectoryStore {
   public async Task<bool> RecordEntryAsync(ConsumerDirectoryEntry entry, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(entry);
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT wh_record_consumer_directory_entry(@service_name, @kind, @generation, @keep_set_hash, @protocol_level, @types, @namespaces, @complete)",
       conn);
     cmd.Parameters.AddWithValue(SERVICE_NAME_PARAMETER, entry.ServiceName);
@@ -120,7 +120,7 @@ public sealed class PgConsumerDirectoryStore : IConsumerDirectoryStore {
   public async Task<HeldHashComparison> NoteHeardAsync(
       string serviceName, string kind, string keepSetHash, int protocolLevel, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT wh_note_consumer_directory_heard(@service_name, @kind, @keep_set_hash, @protocol_level)", conn);
     cmd.Parameters.AddWithValue(SERVICE_NAME_PARAMETER, serviceName);
     cmd.Parameters.AddWithValue(KIND_PARAMETER, kind);
@@ -136,7 +136,7 @@ public sealed class PgConsumerDirectoryStore : IConsumerDirectoryStore {
   /// <inheritdoc />
   public async Task<IReadOnlyList<ConsumerDirectoryEntry>> LoadAsync(CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT service_name, kind, generation, keep_set_hash, protocol_level, types, namespaces, complete, heard_ago "
       + "FROM wh_load_consumer_directory()", conn);
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -152,7 +152,7 @@ public sealed class PgConsumerDirectoryStore : IConsumerDirectoryStore {
   /// <inheritdoc />
   public async Task<bool> RetireAsync(string serviceName, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand("SELECT wh_retire_consumer_directory_entry(@service_name)", conn);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT wh_retire_consumer_directory_entry(@service_name)", conn);
     cmd.Parameters.AddWithValue(SERVICE_NAME_PARAMETER, serviceName);
     return ScalarResult.IsTrue(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
   }

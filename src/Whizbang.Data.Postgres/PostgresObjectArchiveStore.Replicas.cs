@@ -94,7 +94,7 @@ public sealed partial class PostgresObjectArchiveStore {
   }
 
   private async Task<long> _registerAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, Place place, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT replica_location_id, is_backfilling, was_created FROM {_prefix}wh_register_archive_replica($1, $2, $3, $4)",
       connection, transaction);
     _addLocation(command, place.Location);
@@ -112,7 +112,7 @@ public sealed partial class PostgresObjectArchiveStore {
       NpgsqlConnection connection, NpgsqlTransaction? transaction, long?[] ids, bool share, CancellationToken cancellationToken) {
     var backfilling = new bool[_places.Length];
     var paused = new bool[_places.Length];
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT location_id, backfilling, backfill_paused FROM {_prefix}wh_archive_locations WHERE location_id = ANY($1) " +
       (share ? "ORDER BY location_id FOR SHARE" : string.Empty), connection, transaction);
     command.Parameters.AddWithValue(_known(ids));
@@ -214,7 +214,7 @@ public sealed partial class PostgresObjectArchiveStore {
 
   private async Task _markCopyFailedAsync(
       NpgsqlConnection connection, NpgsqlTransaction? transaction, Guid streamId, long firstVersion, long locationId, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"UPDATE {_prefix}wh_archive_object_copies SET verified_at = NULL WHERE stream_id = $1 AND first_version = $2 AND location_id = $3",
       connection, transaction);
     command.Parameters.AddWithValue(streamId);
@@ -306,7 +306,7 @@ public sealed partial class PostgresObjectArchiveStore {
     RepairCursor? last = null;
     long seen = 0;
     await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
-      await using var command = new NpgsqlCommand(
+      await using var command = new WhizbangNpgsqlCommand(
         "WITH w AS (" +
         "  SELECT m.stream_id, m.first_version, m.last_version, m.event_count, m.relative_path, m.byte_length, m.sha256 " +
         $"  FROM {_prefix}wh_archive_manifest m WHERE m.location_id IS NOT NULL AND m.relative_path IS NOT NULL " +
@@ -441,7 +441,7 @@ public sealed partial class PostgresObjectArchiveStore {
 
   private async Task<bool> _finishBackfillAsync(long locationId, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_finish_archive_replica_backfill($1)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_finish_archive_replica_backfill($1)", connection);
     command.Parameters.AddWithValue(locationId);
     return (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
@@ -459,7 +459,7 @@ public sealed partial class PostgresObjectArchiveStore {
     var states = await _registeredStatesAsync(connection, transaction: null, primaryId: null, share: false, cancellationToken).ConfigureAwait(false);
     long totalObjects;
     long totalBytes;
-    await using (var totals = new NpgsqlCommand(
+    await using (var totals = new WhizbangNpgsqlCommand(
         $"SELECT count(*), COALESCE(sum(byte_length), 0)::bigint FROM {_prefix}wh_archive_manifest WHERE location_id IS NOT NULL", connection)) {
       await using var reader = await totals.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
@@ -467,7 +467,7 @@ public sealed partial class PostgresObjectArchiveStore {
       totalBytes = reader.GetInt64(1);
     }
     var done = new Dictionary<long, (long Objects, long Bytes)>();
-    await using (var held = new NpgsqlCommand(
+    await using (var held = new WhizbangNpgsqlCommand(
         $"SELECT c.location_id, count(*), COALESCE(sum(m.byte_length), 0)::bigint FROM {_prefix}wh_archive_object_copies c " +
         $"JOIN {_prefix}wh_archive_manifest m ON m.stream_id = c.stream_id AND m.first_version = c.first_version " +
         "WHERE c.location_id = ANY($1) AND c.verified_at IS NOT NULL AND m.location_id IS NOT NULL GROUP BY c.location_id", connection)) {
@@ -497,7 +497,7 @@ public sealed partial class PostgresObjectArchiveStore {
     var named = Enumerable.Range(0, _places.Length)
       .Where(i => states.Ids[i] is not null && (which is null || which(_places[i].Location)))
       .ToList();
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"UPDATE {_prefix}wh_archive_locations SET backfill_paused = $2, replica_state_changed_at = NOW() " +
       "WHERE location_id = ANY($1) AND backfill_paused <> $2 RETURNING location_id", connection);
     command.Parameters.AddWithValue(named.ConvertAll(i => states.Ids[i]!.Value).ToArray());

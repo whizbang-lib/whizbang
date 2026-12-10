@@ -122,14 +122,14 @@ internal sealed partial class PostgresHeavyWorkAdmission : IHeavyWorkAdmission {
     var admitted = false;
     try {
       var name = Prefix + kind;
-      await using (var named = new NpgsqlCommand("SELECT pg_catalog.set_config('application_name', @name, false)", connection)) {
+      await using (var named = new WhizbangNpgsqlCommand("SELECT pg_catalog.set_config('application_name', @name, false)", connection)) {
         named.Parameters.AddWithValue("name", name.Length > MAX_APPLICATION_NAME ? name[..MAX_APPLICATION_NAME] : name);
         await named.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       }
       int heavy;
       int backends;
       int maxConnections;
-      await using (var count = new NpgsqlCommand("""
+      await using (var count = new WhizbangNpgsqlCommand("""
           SELECT count(*) FILTER (WHERE a.application_name LIKE @prefix AND a.pid <> pg_catalog.pg_backend_pid())::INTEGER,
                  count(*)::INTEGER,
                  pg_catalog.current_setting('max_connections')::INTEGER
@@ -160,7 +160,7 @@ internal sealed partial class PostgresHeavyWorkAdmission : IHeavyWorkAdmission {
   private static async Task _releaseAsync(NpgsqlConnection connection, bool ownsConnection, string kind, ILogger logger) {
     try {
       if (ownsConnection || connection.State == System.Data.ConnectionState.Open) {
-        await using var reset = new NpgsqlCommand("RESET application_name", connection);
+        await using var reset = new WhizbangNpgsqlCommand("RESET application_name", connection);
         await reset.ExecuteNonQueryAsync().ConfigureAwait(false);
       }
     } catch (Exception ex) {

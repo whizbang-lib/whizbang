@@ -137,7 +137,7 @@ public sealed partial class PgDurableSignalTailWorker(
 
   private async Task _initializeCursorAsync(NotificationConnectionPlan plan, CancellationToken ct) {
     await using var conn = await plan.OpenAsync(ct);
-    await using var cmd = new NpgsqlCommand(@"
+    await using var cmd = new WhizbangNpgsqlCommand(@"
       INSERT INTO wh_signal_cursors (instance_id, last_delivered_signal_id, updated_at)
       VALUES (@instance_id, COALESCE((SELECT MAX(id) FROM wh_signals), 0), NOW())
       ON CONFLICT (instance_id) DO NOTHING;", conn);
@@ -161,7 +161,7 @@ public sealed partial class PgDurableSignalTailWorker(
     // Fetch rows > cursor scoped to this instance (broadcast OR my instance-target).
     // ORDER BY id caps memory and preserves emission order; batch size prevents runaway
     // reads if the tail falls far behind.
-    await using var readCmd = new NpgsqlCommand(@"
+    await using var readCmd = new WhizbangNpgsqlCommand(@"
       SELECT s.id, s.wire_name, COALESCE(s.payload, '')
       FROM wh_signals s
       JOIN wh_signal_cursors c ON c.instance_id = @instance_id
@@ -202,7 +202,7 @@ public sealed partial class PgDurableSignalTailWorker(
     }
 
     if (maxSeenId > 0) {
-      await using var upd = new NpgsqlCommand(@"
+      await using var upd = new WhizbangNpgsqlCommand(@"
         UPDATE wh_signal_cursors
            SET last_delivered_signal_id = GREATEST(last_delivered_signal_id, @max_id),
                updated_at = NOW()

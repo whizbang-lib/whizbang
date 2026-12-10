@@ -29,6 +29,12 @@ public class PostgresConnectionFactory : IDbConnectionFactory {
   /// </summary>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ChurnTableAutovacuumSqlTests.cs:ChurnTable_HasAggressiveAutovacuumSettingsAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperMaintenanceLaneTests.cs:InALaneScope_TheConnectionFactory_OpensOnTheLaneAsync</tests>
+  /// <remarks>
+  /// The connection creates every command as a <see cref="Whizbang.Data.Postgres.WhizbangNpgsqlCommand"/>, so a statement
+  /// Dapper sends on it is attributed, and healed when it meets a pooled session another client left read-only (#3019).
+  /// Disposing it closes the Npgsql connection it wraps.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ReadOnlySessionRouteSqlTests.cs:DapperOnTheDriversConnectionFactory_IsHealedAsync</tests>
   public async Task<IDbConnection> CreateConnectionAsync(CancellationToken cancellationToken = default) =>
-    await DapperConnections.OpenAsync(_connectionString, cancellationToken).ConfigureAwait(false);
+    await DapperConnections.OpenForDapperAsync(_connectionString, cancellationToken).ConfigureAwait(false);
 }

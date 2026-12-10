@@ -52,7 +52,7 @@ internal static class PerspectiveSubjectIds {
   internal static async Task<bool> IsCurrentAsync(
       NpgsqlConnection connection, string prefix, string table, string liveTable, IReadOnlyList<string> arguments, CancellationToken cancellationToken) {
     var qualified = prefix + PgIdentifier.RequireBare(table, nameof(table));
-    await using var check = new NpgsqlCommand($"""
+    await using var check = new WhizbangNpgsqlCommand($"""
       SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = '{qualified}'::regclass AND attname = 'subject_ids' AND NOT attisdropped)
         AND EXISTS (SELECT 1 FROM pg_class i JOIN pg_index x ON x.indexrelid = i.oid WHERE x.indrelid = '{qualified}'::regclass AND i.relname = $1)
         AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = '{qualified}'::regclass AND tgname = 'wh_subject_ids'
@@ -73,7 +73,7 @@ internal static class PerspectiveSubjectIds {
       IReadOnlyList<string> arguments, CancellationToken cancellationToken) {
     var qualified = prefix + PgIdentifier.RequireBare(table, nameof(table));
     // A shadow copied the live table's index (LIKE ... INCLUDING ALL); a second one on the same column is not built.
-    await using var command = new NpgsqlCommand($"""
+    await using var command = new WhizbangNpgsqlCommand($"""
       ALTER TABLE {qualified} ADD COLUMN IF NOT EXISTS subject_ids UUID[];
       DO $$ BEGIN
         IF NOT EXISTS (SELECT 1 FROM pg_index x JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = ANY(x.indkey)

@@ -54,7 +54,7 @@ internal sealed class ConnectionReconcileBackend(NpgsqlConnection connection) : 
   /// </summary>
   /// <param name="cancellationToken">Cancels the check.</param>
   public async Task<bool> IsDirectAsync(CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand("SELECT pg_backend_pid()", connection);
+    await using var command = new WhizbangNpgsqlCommand("SELECT pg_backend_pid()", connection);
     var serving = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
     return serving == connection.ProcessID;
   }

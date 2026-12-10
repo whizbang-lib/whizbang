@@ -64,7 +64,7 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
   /// <inheritdoc />
   public async Task<PersistedOperatingState?> ReadAsync(CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT mode, reason, actor, sequence, changed_at, binding_id, request_id, source, fleet_sequence, fleet_request_id, expires_at "
       + "FROM wh_operating_state WHERE id = 1", conn);
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -90,7 +90,7 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
       Whizbang.Core.OperatingMode.Fleet.RequestOperatingModeChange request, string mode, Guid? bindingId, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(request);
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT sequence, changed_at FROM wh_request_fleet_operating_mode(@mode, @request_id, @reason, @actor, @binding_id, @fleet_sequence, @expires_at)",
       conn);
     cmd.Parameters.AddWithValue(nameof(mode), mode);
@@ -117,7 +117,7 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
   public async Task<PersistedOperatingState> WriteAsync(
       string mode, Guid requestId, string reason, string actor, Guid? bindingId, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT sequence, changed_at FROM wh_request_operating_mode(@mode, @request_id, @reason, @actor, @binding_id)", conn);
     cmd.Parameters.AddWithValue(nameof(mode), mode);
     cmd.Parameters.AddWithValue(REQUEST_ID_PARAMETER, requestId);
@@ -133,7 +133,7 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
   public async Task RecordAsync(
       OperatingStateSource source, string fromMode, string toMode, string reason, string actor, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT wh_record_operating_state_history(@source, @from_mode, @to_mode, @reason, @actor)", conn);
     cmd.Parameters.AddWithValue(nameof(source), source.ToString());
     cmd.Parameters.AddWithValue("from_mode", fromMode);
@@ -178,7 +178,7 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
   /// <inheritdoc />
   public async Task<EnvironmentBinding?> ReadBindingAsync(CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand($"SELECT {BINDING_COLUMNS} FROM wh_environment_binding WHERE kind = 'bound'", conn);
+    await using var cmd = new WhizbangNpgsqlCommand($"SELECT {BINDING_COLUMNS} FROM wh_environment_binding WHERE kind = 'bound'", conn);
     return await _readBindingAsync(cmd, cancellationToken).ConfigureAwait(false);
   }
 
@@ -199,7 +199,7 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
   public async Task<EnvironmentBinding?> ReadProvisionalAsync(EnvironmentIdentity current, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(current);
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       $"SELECT {BINDING_COLUMNS} FROM wh_environment_binding WHERE kind = 'provisional' AND db_host = @db_host AND db_name = @db_name "
       + "AND environment_id IS NOT DISTINCT FROM @environment_id", conn);
     cmd.Parameters.AddWithValue("db_host", current.DatabaseHost ?? string.Empty);
@@ -223,7 +223,7 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
     var sql = reason is null
       ? $"SELECT {BINDING_COLUMNS} FROM {function}({arguments})"
       : $"SELECT {function}({arguments})";
-    await using var cmd = new NpgsqlCommand(sql, conn);
+    await using var cmd = new WhizbangNpgsqlCommand(sql, conn);
     cmd.Parameters.AddWithValue("binding_id", binding.BindingId);
     cmd.Parameters.AddWithValue("db_host", binding.Identity.DatabaseHost ?? string.Empty);
     cmd.Parameters.AddWithValue("db_name", binding.Identity.DatabaseName ?? string.Empty);
@@ -242,7 +242,7 @@ public sealed partial class PgOperatingStateStore : IOperatingStateStore, IEnvir
   private static NpgsqlParameter _text(string name, string? value) =>
     new(name, NpgsqlDbType.Text) { Value = (object?)value ?? DBNull.Value };
 
-  private static async Task<EnvironmentBinding?> _readBindingAsync(NpgsqlCommand cmd, CancellationToken cancellationToken) {
+  private static async Task<EnvironmentBinding?> _readBindingAsync(WhizbangNpgsqlCommand cmd, CancellationToken cancellationToken) {
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       return null;

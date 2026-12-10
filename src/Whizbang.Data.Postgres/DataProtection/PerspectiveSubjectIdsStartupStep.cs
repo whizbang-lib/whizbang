@@ -105,7 +105,7 @@ public sealed class PerspectiveSubjectIdsStartupStep : IStartupStep {
     await using var connection = await Here.Open(cancellationToken).ConfigureAwait(false);
     var after = Guid.Empty;
     while (true) {
-      await using var command = new NpgsqlCommand($"""
+      await using var command = new WhizbangNpgsqlCommand($"""
         WITH batch AS (
           SELECT id FROM {qualified} WHERE subject_ids IS NULL AND id > $1 ORDER BY id LIMIT $2),
         filled AS (

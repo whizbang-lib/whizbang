@@ -109,7 +109,7 @@ public sealed record StoredFormApplier(string LibraryVersion, string Application
   internal static async Task StampAsync(
       Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, StoredFormApplier? applier,
       CancellationToken cancellationToken) {
-    await using var stamp = new Npgsql.NpgsqlCommand(
+    await using var stamp = new WhizbangNpgsqlCommand(
       $"SELECT set_config('{LIBRARY_SETTING}', $1, true), set_config('{APPLICATION_SETTING}', $2, true)",
       connection, transaction);
     stamp.Parameters.AddWithValue(applier?.LibraryVersion ?? string.Empty);

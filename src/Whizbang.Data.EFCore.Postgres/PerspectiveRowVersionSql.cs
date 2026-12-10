@@ -113,7 +113,7 @@ internal static class PerspectiveRowVersionSql {
     }
     IReadOnlyDictionary<Guid, PerspectiveApplyRead> result;
     try {
-      await using var command = connection.CreateCommand();
+      await using var command = connection.CreateWhizbangCommand();
 #pragma warning disable S2077, CA2100 // The table is a quoted identifier from the EF model; the ids are a parameter.
       command.CommandText = PerspectiveRowVersionCommands.ReadForApplyManySql(qualifiedTable);
 #pragma warning restore S2077, CA2100
@@ -172,7 +172,7 @@ internal static class PerspectiveRowVersionSql {
     // compiler-emitted sequence point no test can reach.
     T result;
     try {
-      await using var command = connection.CreateCommand();
+      await using var command = connection.CreateWhizbangCommand();
       command.CommandText = sql;
       command.Transaction = context.Database.CurrentTransaction?.GetDbTransaction();
       command.Parameters.Add(new NpgsqlParameter(nameof(id), id));

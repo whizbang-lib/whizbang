@@ -460,7 +460,9 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     }
     sb.AppendLine($"{indent}  // Whizbang custom function translators (JsonbSet, etc.), required for collective-apply ExecuteUpdate.");
     sb.AppendLine($"{indent}  npgsqlOptions.UseWhizbangFunctions();");
-    sb.AppendLine($"{indent}  npgsqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorCodesToAdd: null);");
+    // #3019: a transaction that met a pooled session another client left read-only fails once, after the session is
+    // healed, so 25006 is retried with the codes Npgsql already counts transient.
+    sb.AppendLine($"{indent}  npgsqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorCodesToAdd: new[] {{ global::Whizbang.Data.Postgres.ReadOnlySessionHeal.READ_ONLY_SQL_STATE }});");
     sb.AppendLine($"{indent}}});");
     if (hasPhysicalFields) {
       sb.AppendLine($"{indent}{receiver}.UseWhizbangPhysicalFields();");

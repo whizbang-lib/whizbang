@@ -20,7 +20,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.ReadOnlySession;
 /// #3019 through Entity Framework Core: a context configured with <c>UseWhizbangFunctions()</c>, as every framework context
 /// is, runs its commands as <c>WhizbangNpgsqlCommand</c>s, so a statement EF Core sends on a pooled session another
 /// client left read-only is healed as the framework's own are. A statement outside a transaction (raw SQL, a bulk update)
-/// runs again within one retry. A <c>SaveChanges</c> is a transaction, which cannot run its statement again: it fails
+/// runs again within one retry, as does a <c>SaveChanges</c> of one row, which EF Core sends without a transaction. A
+/// <c>SaveChanges</c> of several rows is a transaction, which cannot run its statement again: it fails
 /// once with the session healed while the failed transaction still holds it, and the retrying execution strategy, which
 /// retries 25006, saves on its next attempt. A command the framework creates on the context's connection is healed too.
 /// </summary>
@@ -46,17 +47,20 @@ public class ReadOnlySessionEntityFrameworkTests : EFCoreTestBase {
     _clear(pooled);
   }
 
+  /// <summary>
+  /// A save of one row is one statement, which EF Core runs without a transaction: it is healed within one retry, and EF
+  /// Core reads the row it wrote from the statement's own row count.
+  /// </summary>
   [Test]
-  public async Task SaveChanges_FailsOnce_AndTheRetryingStrategySavesOnTheHealedSessionAsync() {
+  public async Task SaveChanges_OfOneRow_IsHealedWithinOneRetryAsync() {
     var pooled = await _pooledWithTableAsync();
     ReadOnlySessionHeal.Configure(null);
     using var heals = new HealCounter();
     await _poisonAsync(pooled);
 
-    await using (var context = _context(pooled, retrying: true)) {
-      context.Rows.Add(new HealProbeRow { Id = 7 });
-      await Assert.That(await context.SaveChangesAsync()).IsEqualTo(1)
-        .Because("the first attempt's transaction healed the session as it failed, and the strategy retried 25006");
+    await using (var context = _context(pooled, retrying: false)) {
+      context.Rows.Add(new HealProbeRow { Id = 6 });
+      await Assert.That(await context.SaveChangesAsync()).IsEqualTo(1);
     }
 
     await Assert.That(await _scalarAsync<long>("SELECT count(*) FROM heal_probe")).IsEqualTo(1L);
@@ -65,19 +69,38 @@ public class ReadOnlySessionEntityFrameworkTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task SaveChanges_WithoutARetryingStrategy_FailsOnce_AndTheNextSavesAsync() {
+  public async Task SaveChanges_OfSeveralRows_FailsOnce_AndTheRetryingStrategySavesOnTheHealedSessionAsync() {
+    var pooled = await _pooledWithTableAsync();
+    ReadOnlySessionHeal.Configure(null);
+    using var heals = new HealCounter();
+    await _poisonAsync(pooled);
+
+    await using (var context = _context(pooled, retrying: true)) {
+      context.Rows.AddRange(new HealProbeRow { Id = 7 }, new HealProbeRow { Id = 8 });
+      await Assert.That(await context.SaveChangesAsync()).IsEqualTo(2)
+        .Because("the first attempt's transaction healed the session as it failed, and the strategy retried 25006");
+    }
+
+    await Assert.That(await _scalarAsync<long>("SELECT count(*) FROM heal_probe")).IsEqualTo(2L);
+    await Assert.That(heals.Healed).IsEqualTo(1L);
+    _clear(pooled);
+  }
+
+  [Test]
+  public async Task SaveChanges_OfSeveralRows_WithoutARetryingStrategy_FailsOnce_AndTheNextSavesAsync() {
     var pooled = await _pooledWithTableAsync();
     ReadOnlySessionHeal.Configure(null);
     await _poisonAsync(pooled);
 
     await using (var context = _context(pooled, retrying: false)) {
-      context.Rows.Add(new HealProbeRow { Id = 8 });
+      context.Rows.AddRange(new HealProbeRow { Id = 9 }, new HealProbeRow { Id = 10 });
       var failure = await Assert.That(async () => await context.SaveChangesAsync()).Throws<DbUpdateException>();
-      await Assert.That((failure!.InnerException as PostgresException)?.SqlState).IsEqualTo("25006");
+      await Assert.That((failure!.InnerException as PostgresException)?.SqlState).IsEqualTo("25006")
+        .Because("a save of several rows is a transaction, which cannot run its statement again");
     }
     await using (var context = _context(pooled, retrying: false)) {
-      context.Rows.Add(new HealProbeRow { Id = 8 });
-      await Assert.That(await context.SaveChangesAsync()).IsEqualTo(1)
+      context.Rows.AddRange(new HealProbeRow { Id = 9 }, new HealProbeRow { Id = 10 });
+      await Assert.That(await context.SaveChangesAsync()).IsEqualTo(2)
         .Because("the failed save left its session healed, so the caller's own retry saves");
     }
     _clear(pooled);

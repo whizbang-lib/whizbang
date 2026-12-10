@@ -241,7 +241,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
 
   private async Task<long> _repointAsync(long fromLocationId, ArchiveLocation target, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_repoint_archive_location($1, $2, $3, $4, $5)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_repoint_archive_location($1, $2, $3, $4, $5)", connection);
     command.Parameters.AddWithValue(fromLocationId);
     _addLocation(command, target);
     var location = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as long?
@@ -368,7 +368,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       await _checkLocationAsync(connection, transaction, streamId, "delete", objects, cancellationToken).ConfigureAwait(false);
       await _executeAsync(connection, transaction, $"DELETE FROM {_prefix}wh_archive_manifest WHERE stream_id = $1", streamId,
         cancellationToken).ConfigureAwait(false);
-      await using (var command = new NpgsqlCommand($"SELECT {_prefix}wh_delete_stream_archive($1)", connection, transaction)) {
+      await using (var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_delete_stream_archive($1)", connection, transaction)) {
         command.Parameters.AddWithValue(streamId);
         tableEvents = (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
       }
@@ -405,7 +405,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   // The id migration 465 gave this database. A copy or a restore of the database carries it; a database migrated on its
   // own has its own.
   private async Task<string> _databaseIdAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT setting_value FROM {_prefix}wh_settings WHERE setting_key = 'archive_database_id'", connection, transaction);
     return (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
@@ -446,7 +446,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   // verified copy: a new location, or one already reset by another instance.
   private async Task _resetEmptiedAsync(Place place, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_reset_emptied_archive_location($1, $2, $3, $4, $5)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_reset_emptied_archive_location($1, $2, $3, $4, $5)", connection);
     _addLocation(command, place.Location);
     command.Parameters.AddWithValue(!place.Primary);
     var reset = (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
@@ -468,7 +468,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   // tombstone, all inside this transaction. The locator it records is this store's.
   private async Task<ArchiveWriteResult> _moveIntoStagingAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, ArchiveBatch batch, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT archive_status, events_archived, last_version, origin_generation FROM {_prefix}wh_archive_stream($1, $2, $3)",
       connection, transaction);
     command.Parameters.AddWithValue(batch.StreamId);
@@ -490,7 +490,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       NpgsqlConnection connection, NpgsqlTransaction transaction, Guid streamId, List<WriteTarget> targets, CancellationToken cancellationToken) {
     var objects = new List<ManifestRow>();
     var chunk = new List<ArchiveChunkLine>(Math.Min(_maxEventsPerChunk, 1024));
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT {STAGED_COLUMNS} FROM {_prefix}wh_event_archive WHERE stream_id = $1 ORDER BY version", connection, transaction);
     command.Parameters.AddWithValue(streamId);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -560,7 +560,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       long originGeneration, List<WriteTarget> targets, CancellationToken cancellationToken) {
     // The primary is always the first target: the objects' home location.
     var location = targets[0].LocationId;
-    await using (var command = new NpgsqlCommand(
+    await using (var command = new WhizbangNpgsqlCommand(
         $"INSERT INTO {_prefix}wh_archive_manifest " +
         "(stream_id, first_version, last_version, event_count, location_id, relative_path, byte_length, sha256, origin_generation) " +
         "SELECT $1, m.first_version, m.last_version, m.event_count, $9, m.relative_path, m.byte_length, m.sha256, $8 " +
@@ -600,7 +600,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   private async Task _recordCopiesAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, Guid streamId, List<(long LocationId, ManifestRow Row)> copies,
       CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"INSERT INTO {_prefix}wh_archive_object_copies (stream_id, first_version, location_id, relative_path, sha256) " +
       "SELECT $1, u.first_version, u.location_id, u.relative_path, u.sha256 " +
       "FROM unnest($2::bigint[], $3::bigint[], $4::text[], $5::text[]) AS u(first_version, location_id, relative_path, sha256) " +
@@ -618,7 +618,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   // Takes each (location, object) back out of the deletion queue: it is live there again.
   private async Task _dequeueAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, List<(long LocationId, ManifestRow Row)> live, CancellationToken cancellationToken) {
-    await using var dequeue = new NpgsqlCommand(
+    await using var dequeue = new WhizbangNpgsqlCommand(
       $"DELETE FROM {_prefix}wh_archive_object_deletions d USING unnest($1::bigint[], $2::text[]) AS u(location_id, relative_path) " +
       "WHERE d.location_id = u.location_id AND d.relative_path = u.relative_path", connection, transaction);
     dequeue.Parameters.AddWithValue(live.ConvertAll(c => c.LocationId).ToArray());
@@ -639,7 +639,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
 
   private async Task<object?> _locationScalarAsync(
       NpgsqlConnection connection, NpgsqlTransaction? transaction, ArchiveLocation location, bool create, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_archive_location_id($1, $2, $3, $4, $5)", connection, transaction);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_archive_location_id($1, $2, $3, $4, $5)", connection, transaction);
     _addLocation(command, location);
     command.Parameters.AddWithValue(create);
     return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
@@ -708,7 +708,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   private async Task<List<ManifestRow>> _manifestAsync(
       NpgsqlConnection connection, NpgsqlTransaction? transaction, Guid streamId, long fromVersion, CancellationToken cancellationToken) {
     var rows = new List<ManifestRow>();
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT m.first_version, m.last_version, m.event_count, m.relative_path, m.byte_length, m.sha256, m.location_id, " +
       "       l.provider, l.account_endpoint, l.connection_name, l.container, " +
       // #2870: the locations holding a copy (970), verified and not.
@@ -845,7 +845,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       var after = _indexAfter ?? _walkStart;
       // #2727: the walk also reads the objects whose carried events are not recorded yet, each once for whatever it owes.
       // #2870: the objects any configured location holds, as a read finds them, read from wherever a verified copy is.
-      await using var command = new NpgsqlCommand(ReadBackBatchSql, connection);
+      await using var command = new WhizbangNpgsqlCommand(ReadBackBatchSql, connection);
       command.Parameters.AddWithValue(configured);
       command.Parameters.AddWithValue(maxObjects);
       command.Parameters.AddWithValue(after.Stream);
@@ -902,7 +902,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       return false;
     }
     // A probe of the read-back's partial index (800, 908), empty once every object is read.
-    await using var command = new NpgsqlCommand(AwaitingPositionsSql, connection);
+    await using var command = new WhizbangNpgsqlCommand(AwaitingPositionsSql, connection);
     command.Parameters.AddWithValue(configured);
     return (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
@@ -915,7 +915,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     if (configured.Length == 0) {
       return 0;
     }
-    await using var command = new NpgsqlCommand(ToReadBackSql, connection);
+    await using var command = new WhizbangNpgsqlCommand(ToReadBackSql, connection);
     command.Parameters.AddWithValue(configured);
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
@@ -929,7 +929,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     var written = lines
       .Where(line => line.OriginServiceId is null && line.CommitSequence is not null)
       .ToList();
-    await using var record = new NpgsqlCommand(
+    await using var record = new WhizbangNpgsqlCommand(
       $"SELECT {_prefix}wh_record_archived_event_positions($1, $2, $3, $4, $5, $6)", connection);
     record.Parameters.AddWithValue(item.Stream);
     record.Parameters.AddWithValue(item.Row.FirstVersion);
@@ -948,7 +948,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     var received = lines
       .Where(line => line.OriginServiceId is not null && line.OriginCommitSequence is null)
       .ToList();
-    await using var record = new NpgsqlCommand(
+    await using var record = new WhizbangNpgsqlCommand(
       $"SELECT indexed FROM {_prefix}wh_record_archived_carried_events($1, $2, $3, $4, $5, $6, $7, $8)", connection);
     record.Parameters.AddWithValue(item.Stream);
     record.Parameters.AddWithValue(item.Row.FirstVersion);
@@ -1080,7 +1080,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       return unnamed;
     }
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT c.name, c.stream_id FROM unnest($1::text[], $2::uuid[]) AS c(name, stream_id) " +
       $"WHERE NOT EXISTS (SELECT 1 FROM {_prefix}wh_archive_manifest m WHERE m.stream_id = c.stream_id AND m.relative_path = c.name) " +
       $"AND NOT EXISTS (SELECT 1 FROM {_prefix}wh_archive_object_deletions q WHERE q.stream_id = c.stream_id AND q.relative_path = c.name)",
@@ -1099,7 +1099,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   private async Task<bool> _deleteOrphanAsync(Place place, string name, Guid streamId, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-    await using (var claim = new NpgsqlCommand(
+    await using (var claim = new WhizbangNpgsqlCommand(
         "SELECT pg_try_advisory_xact_lock(hashtext($2)) " +
         $"AND NOT EXISTS (SELECT 1 FROM {_prefix}wh_archive_manifest WHERE stream_id = $3 AND relative_path = $1) " +
         $"AND NOT EXISTS (SELECT 1 FROM {_prefix}wh_archive_object_deletions WHERE stream_id = $3 AND relative_path = $1)",
@@ -1139,7 +1139,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
           }
         }
       }
-      await using var command = new NpgsqlCommand(
+      await using var command = new WhizbangNpgsqlCommand(
         $"SELECT relative_path, stream_id, location_id FROM {_prefix}wh_archive_object_deletions " +
         "WHERE location_id IS NOT NULL AND ($3::bigint[] IS NULL OR location_id = ANY($3)) AND relative_path IS NOT NULL AND next_attempt_at <= NOW() " +
         "AND ($1::uuid IS NULL OR stream_id = $1) AND ($4::timestamptz IS NULL OR queued_at <= $4) " +
@@ -1176,7 +1176,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   private async Task<bool> _deleteQueuedAsync(Place place, long location, string relativePath, Guid streamId, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-    await using (var claim = new NpgsqlCommand(
+    await using (var claim = new WhizbangNpgsqlCommand(
         "SELECT pg_try_advisory_xact_lock(hashtext($2)) " +
         $"AND EXISTS (SELECT 1 FROM {_prefix}wh_archive_object_deletions WHERE location_id = $3 AND relative_path = $1)",
         connection, transaction)) {
@@ -1203,7 +1203,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
         "next_attempt_at = NOW() + LEAST(interval '1 minute' * power(2, attempts), interval '1 hour') " +
         "WHERE relative_path = $1 AND location_id = $2";
     }
-    await using (var record = new NpgsqlCommand(sql, connection, transaction)) {
+    await using (var record = new WhizbangNpgsqlCommand(sql, connection, transaction)) {
       record.Parameters.AddWithValue(relativePath);
       record.Parameters.AddWithValue(location);
       if (error is not null) {
@@ -1222,7 +1222,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   // object being removed and never races the delete of the same name.
   private async Task<bool> _tryLockListedObjectAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, Guid streamId, long firstVersion, CancellationToken cancellationToken) {
-    await using var claim = new NpgsqlCommand(
+    await using var claim = new WhizbangNpgsqlCommand(
       "SELECT pg_try_advisory_xact_lock(hashtext($1)) " +
       $"AND EXISTS (SELECT 1 FROM {_prefix}wh_archive_manifest WHERE stream_id = $2 AND first_version = $3)",
       connection, transaction);
@@ -1234,7 +1234,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
 
   private static async Task _lockStreamAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, Guid streamId, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtext($1))", connection, transaction);
+    await using var command = new WhizbangNpgsqlCommand("SELECT pg_advisory_xact_lock(hashtext($1))", connection, transaction);
     command.Parameters.AddWithValue(STREAM_LOCK_PREFIX + streamId.ToString("D"));
     _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
@@ -1242,7 +1242,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   // The object's events back into wh_event_archive, where the table store's restore (262) takes them from.
   private async Task _stageAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, IReadOnlyList<ArchiveChunkLine> lines, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"INSERT INTO {_prefix}wh_event_archive " +
       "(event_id, stream_id, version, event_type, event_data, metadata, scope, aggregate_id, aggregate_type, created_at, flags, " +
       " commit_sequence, origin_service_id, origin_commit_sequence, insert_order, origin_stream_version, derivation_fingerprint) " +
@@ -1278,7 +1278,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
 
   private async Task<ArchiveRestoreResult> _restoreStagedAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, Guid streamId, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT restore_status, events_restored, origin_generation FROM {_prefix}wh_restore_archived_stream($1)", connection, transaction);
     command.Parameters.AddWithValue(streamId);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -1288,7 +1288,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
 
   private static async Task _executeAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, string sql, Guid streamId, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(sql, connection, transaction);
+    await using var command = new WhizbangNpgsqlCommand(sql, connection, transaction);
     command.Parameters.AddWithValue(streamId);
     _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }

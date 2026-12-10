@@ -251,7 +251,7 @@ public sealed partial class PgSharedNotifyConnection(
 
     conn.Notification += Handler;
     try {
-      await using (var listenCmd = new NpgsqlCommand($"LISTEN \"{channelName}\"", conn)) {
+      await using (var listenCmd = WhizbangNpgsqlCommand.Unattributed(conn, $"LISTEN \"{channelName}\"")) {
         await listenCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
       }
 
@@ -267,7 +267,7 @@ public sealed partial class PgSharedNotifyConnection(
         if (_dataSource is null) {
           await notifyConn.OpenAsync(ct).ConfigureAwait(false);
         }
-        await using var notifyCmd = new NpgsqlCommand("SELECT pg_notify(@channel, 'ping')", notifyConn);
+        await using var notifyCmd = WhizbangNpgsqlCommand.Unattributed(notifyConn, "SELECT pg_notify(@channel, 'ping')");
         notifyCmd.Parameters.AddWithValue("@channel", channelName);
         _ = await notifyCmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
       }
@@ -298,7 +298,7 @@ public sealed partial class PgSharedNotifyConnection(
     } finally {
       conn.Notification -= Handler;
       try {
-        await using var unlistenCmd = new NpgsqlCommand($"UNLISTEN \"{channelName}\"", conn);
+        await using var unlistenCmd = WhizbangNpgsqlCommand.Unattributed(conn, $"UNLISTEN \"{channelName}\"");
         await unlistenCmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
       } catch {
         // Best-effort cleanup; if UNLISTEN fails the channel goes away with the conn anyway.
@@ -378,7 +378,7 @@ public sealed partial class PgSharedNotifyConnection(
         continue;
       }
       try {
-        await using var listenCmd = new NpgsqlCommand($"LISTEN \"{channel}\"", conn);
+        await using var listenCmd = WhizbangNpgsqlCommand.Unattributed(conn, $"LISTEN \"{channel}\"");
         await listenCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         _listenedChannels.Add(channel);
         LogChannelListened(_logger, channel);
@@ -395,7 +395,7 @@ public sealed partial class PgSharedNotifyConnection(
         continue;
       }
       try {
-        await using var unlistenCmd = new NpgsqlCommand($"UNLISTEN \"{channel}\"", conn);
+        await using var unlistenCmd = WhizbangNpgsqlCommand.Unattributed(conn, $"UNLISTEN \"{channel}\"");
         await unlistenCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         _listenedChannels.Remove(channel);
         LogChannelUnlistened(_logger, channel);
@@ -653,7 +653,7 @@ public sealed partial class PgSharedNotifyConnection(
     } else if (ended == WaitEnd.TimedOut && _timeProvider.GetUtcNow() >= _keepaliveDueAt) {
       // Verify the connection is still alive. If SELECT 1 throws, we'll fall into
       // the outer catch and reconnect. A timeout before this is only the resync recheck (#2291).
-      await using var ping = new NpgsqlCommand("SELECT 1", conn);
+      await using var ping = WhizbangNpgsqlCommand.Unattributed(conn, "SELECT 1");
       _ = await ping.ExecuteScalarAsync(stoppingToken).ConfigureAwait(false);
       if (_aliveLockAwaitsSchema) {
         // #1636: the connection opened before the migration that creates the alive-lock function ran.
@@ -777,7 +777,7 @@ public sealed partial class PgSharedNotifyConnection(
   /// </remarks>
   internal async Task ClaimAliveLockAsync(NpgsqlConnection conn, CancellationToken cancellationToken) {
     try {
-      await using (var probe = conn.CreateCommand()) {
+      await using (var probe = WhizbangNpgsqlCommand.Unattributed(conn)) {
         probe.CommandText = "SELECT to_regprocedure('claim_instance_alive_lock(uuid)') IS NOT NULL";
         _aliveLockAwaitsSchema = !ScalarResult.IsTrue(await probe.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
       }
@@ -786,7 +786,7 @@ public sealed partial class PgSharedNotifyConnection(
         LogAliveLockAwaitsSchema(_logger);
         return;
       }
-      await using var lockCmd = conn.CreateCommand();
+      await using var lockCmd = WhizbangNpgsqlCommand.Unattributed(conn);
       lockCmd.CommandText = "SELECT claim_instance_alive_lock(@instanceId)";
       lockCmd.Parameters.AddWithValue("@instanceId", _instanceProvider.InstanceId);
       var lockResult = await lockCmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);

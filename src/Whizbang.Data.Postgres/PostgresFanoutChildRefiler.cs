@@ -96,7 +96,7 @@ public sealed partial class PostgresFanoutChildRefiler(
     var misfiled = new List<Misfiled>();
     var after = Guid.Empty;
     while (true) {
-      await using var page = new NpgsqlCommand(
+      await using var page = new WhizbangNpgsqlCommand(
         // A child with no body row reads as JSON null: unreadable, so left in place and counted.
         "SELECT es.event_id, es.stream_id, es.event_type, COALESCE(b.event_data::text, 'null'), b.metadata #>> '{Hops,0,ca}' "
         + $"FROM {prefix}wh_event_store es LEFT JOIN {prefix}wh_event_body b ON b.event_id = es.event_id "
@@ -177,7 +177,7 @@ public sealed partial class PostgresFanoutChildRefiler(
   private static async Task<List<RefiledEvent>> _refileAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, string prefix, IReadOnlyList<Misfiled> batch,
       CancellationToken cancellationToken) {
-    await using var refile = new NpgsqlCommand(
+    await using var refile = new WhizbangNpgsqlCommand(
       $"SELECT event_id, from_stream, to_stream, to_version FROM {prefix}wh_refile_events($1, $2)", connection, transaction);
     refile.Parameters.Add(new NpgsqlParameter { Value = batch.Select(m => m.EventId).ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
     refile.Parameters.Add(new NpgsqlParameter { Value = batch.Select(m => m.ToStream).ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
@@ -193,7 +193,7 @@ public sealed partial class PostgresFanoutChildRefiler(
   private static async Task<List<Guid>> _emptiedAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, string prefix, List<RefiledEvent> moves,
       CancellationToken cancellationToken) {
-    await using var empty = new NpgsqlCommand(
+    await using var empty = new WhizbangNpgsqlCommand(
       $"SELECT s FROM unnest($1) AS s WHERE NOT EXISTS (SELECT 1 FROM {prefix}wh_event_store es WHERE es.stream_id = s) ORDER BY s",
       connection, transaction);
     var leftStreams = moves.Select(m => m.FromStream).Distinct().ToArray();
@@ -210,7 +210,7 @@ public sealed partial class PostgresFanoutChildRefiler(
   private static async Task<Dictionary<string, long>> _purgeAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, string prefix, FanoutChildRefileRequest request, int batchIndex,
       List<Guid> streams, CancellationToken cancellationToken) {
-    await using var purge = new NpgsqlCommand(
+    await using var purge = new WhizbangNpgsqlCommand(
       $"SELECT purged_table, purged_rows FROM {prefix}wh_purge_streams($1, $2, $3, $4, $5, $6)", connection, transaction);
     purge.Parameters.Add(new NpgsqlParameter { Value = streams.ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
     // Always the real purge: a dry run rolls the whole batch back, so its report is exactly what the repair would do.

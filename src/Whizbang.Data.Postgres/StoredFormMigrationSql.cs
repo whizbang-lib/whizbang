@@ -198,7 +198,7 @@ public static class StoredFormMigrationSql {
 
     await using var connection = connectionFactory();
     await connection.OpenAsync(cancellationToken);
-    await using var command = new NpgsqlCommand(declare, connection);
+    await using var command = new WhizbangNpgsqlCommand(declare, connection);
     await command.ExecuteNonQueryAsync(cancellationToken);
   }
 

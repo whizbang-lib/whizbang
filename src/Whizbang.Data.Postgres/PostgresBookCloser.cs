@@ -57,7 +57,7 @@ public sealed class PostgresBookCloser(
     var closing = await _rows.BuildAsync(closingSummary, cancellationToken).ConfigureAwait(false);
     var opening = await _rows.BuildAsync(linked, cancellationToken).ConfigureAwait(false);
 
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT close_status FROM {_prefix}wh_close_books($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)",
       connection);
     command.Parameters.AddWithValue(streamId);
@@ -82,7 +82,7 @@ public sealed class PostgresBookCloser(
   // The newest Sourced version of the stream, as wh_close_books checks it, or, for a stream archived whole (nothing hot),
   // the version its tombstone records, so wh_close_books answers archived; null when it has none.
   private async Task<long?> _newestAsync(NpgsqlConnection connection, Guid streamId, CancellationToken ct) {
-    await using var read = new NpgsqlCommand(
+    await using var read = new WhizbangNpgsqlCommand(
       $"SELECT COALESCE((SELECT MAX(version)::bigint FROM {_prefix}wh_event_store WHERE stream_id = $1 AND COALESCE(flags, 0) & {FLAGS_OFF_THE_LEDGER} = 0), " +
       $"(SELECT l.last_version FROM {_prefix}wh_stream_lifecycle l WHERE l.stream_id = $1 AND l.state = 'Archived'))",
       connection);

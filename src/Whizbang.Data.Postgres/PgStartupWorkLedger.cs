@@ -58,7 +58,7 @@ public sealed class PgStartupWorkLedger : IStartupWorkLedger {
     await using var connection = _connectionFactory();
     await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 #pragma warning disable S2077 // The schema cannot be a bind parameter; PgIdentifier.Qualify quotes it. Every value is bound.
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT granted, held FROM {PgIdentifier.Qualify(_schema, "wh_try_acquire_startup_permit")}($1, $2)", connection);
 #pragma warning restore S2077
     command.Parameters.AddWithValue(instanceId);
@@ -78,7 +78,7 @@ public sealed class PgStartupWorkLedger : IStartupWorkLedger {
     await using var connection = _connectionFactory();
     await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 #pragma warning disable S2077 // The schema cannot be a bind parameter; PgIdentifier.Qualify quotes it. Every value is bound.
-    await using var command = new NpgsqlCommand(sql, connection);
+    await using var command = new WhizbangNpgsqlCommand(sql, connection);
 #pragma warning restore S2077
     foreach (var value in values) {
       command.Parameters.AddWithValue(value);

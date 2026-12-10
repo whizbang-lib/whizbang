@@ -115,8 +115,8 @@ public sealed class DapperClaimedEmissionStore(string connectionString) : IClaim
   }
 
   private sealed class Lease(NpgsqlConnection connection, string table) : IAsyncDisposable {
-    public NpgsqlCommand Command(Func<string, string> sql) {
-      var cmd = connection.CreateCommand();
+    public WhizbangNpgsqlCommand Command(Func<string, string> sql) {
+      var cmd = connection.CreateWhizbangCommand();
       cmd.CommandText = sql(table);
       return cmd;
     }

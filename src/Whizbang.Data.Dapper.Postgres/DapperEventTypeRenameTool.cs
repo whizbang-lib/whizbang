@@ -107,8 +107,7 @@ public sealed class DapperEventTypeRenameTool : IEventTypeRenameTool {
     }
 
     using var connection = await _connectionFactory.CreateConnectionAsync(cancellationToken);
-    var npgsqlConnection = (NpgsqlConnection)connection;
-    await using var transaction = await npgsqlConnection.BeginTransactionAsync(cancellationToken);
+    await using var transaction = await ((System.Data.Common.DbConnection)connection).BeginTransactionAsync(cancellationToken);
 
     var totalRowsAffected = 0;
     foreach (var rename in pending) {

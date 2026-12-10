@@ -64,4 +64,10 @@
     <InternalsVisibleTo Include="Whizbang.Storage.AzureBlob.Integration.Tests" />
     <InternalsVisibleTo Include="Whizbang.Archive.AzureBlob.Integration.Tests" />
   </ItemGroup>
+  <!-- #3019: every statement runs as the framework's command (WhizbangNpgsqlCommand), which attributes it and heals a
+       pooled session another client left read-only; Npgsql's own commands, batches, copies and readers are refused. -->
+  <ItemGroup>
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)../../BannedSymbols.Npgsql.txt" />
+  </ItemGroup>
+
 </Project>

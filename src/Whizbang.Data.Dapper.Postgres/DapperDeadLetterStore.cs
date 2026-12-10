@@ -36,7 +36,7 @@ public sealed class DapperDeadLetterStore(
 
     using var __ = _gate is null ? default : await _gate.AcquireAsync(ct).ConfigureAwait(false);
 
-    await using var conn = await DapperConnections.OpenAsync(_connectionString, ct).ConfigureAwait(false);
+    await using var conn = await DapperConnections.OpenForDapperAsync(_connectionString, ct).ConfigureAwait(false);
     var result = await conn.ExecuteScalarAsync<Guid?>(
       "SELECT move_to_dead_letters(@DeadLetterId, @SourceTable, @SourceId, @Reason, @Error, @InstanceId, @Generation)",
       new {
