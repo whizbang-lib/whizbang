@@ -156,7 +156,7 @@ internal static class IntegrityEntryPoints {
     ["WhizbangShutdownService"] = EntryPointClass.NotIntegrity(FLEET),
     ["AuditBodyConversionStep"] = EntryPointClass.NotIntegrity(STORAGE),
     ["FlaggedRewindCarryStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
-    ["MetadataDistillationStep"] = EntryPointClass.NotIntegrity(STORAGE),
+    ["MetadataDistillationStep"] = EntryPointClass.Cycle(IntegrityMechanism.Folds),
     ["MetadataHistoryConversionStep"] = EntryPointClass.NotIntegrity(STORAGE),
     ["MetadataTrimGateStep"] = EntryPointClass.NotIntegrity(STORAGE),
     ["ReadContractWindowStep"] = EntryPointClass.NotIntegrity(STORAGE),

@@ -49,6 +49,10 @@ internal static class ConvergenceCycle {
       async p => _ = await p.Harness.RunConsumerVerifiedPlacementAsync()),
     new("consumer: integrity exclusions", IntegrityMechanism.Exclusion, typeof(IntegrityExclusionStep),
       async p => _ = await p.Harness.RunConsumerExclusionStepAsync()),
+    // The routes the staged metadata distills into hold an event's first hop, which written-here restoration reads as its
+    // proof once the staged row is gone; a host runs the distillation in the same maintenance.
+    .. _onBothSides("metadata distillation", IntegrityMechanism.Folds, typeof(MetadataDistillationStep),
+      _ => new MetadataDistillationStep(NullLogger<MetadataDistillationStep>.Instance)),
     .. _onBothSides("written-here restoration", IntegrityMechanism.Folds, typeof(WrittenHereOriginRestorationStep),
       WrittenHereOriginRestorationStep.FromServices),
     .. _onBothSides("misattributed-origin correction", IntegrityMechanism.Folds, typeof(MisattributedOriginCorrectionStep),

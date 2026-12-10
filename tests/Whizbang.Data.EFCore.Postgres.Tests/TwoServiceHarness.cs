@@ -260,10 +260,10 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
           (message_id, destination, message_type, envelope_type, event_data, metadata, scope,
            status, attempts, instance_id, lease_expiry, partition_number, stream_id, is_event, flags, created_at)
         VALUES
-          (@id, 'two-service-topic', @type, 'env', jsonb_build_object('p', @payload::jsonb),
-           CASE WHEN @writer::text IS NULL THEN '{}'::jsonb
-             ELSE jsonb_build_object('Hops', jsonb_build_array(jsonb_build_object('si', jsonb_build_object('sn', @writer::text)))) END
-           || CASE WHEN @key::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('sk', @key::text) END, NULL,
+          (@id, 'two-service-topic', @type, 'env',
+           jsonb_build_object('p', @payload::jsonb) || CASE WHEN @writer::text IS NULL THEN '{}'::jsonb
+             ELSE jsonb_build_object('h', jsonb_build_array(jsonb_build_object('si', jsonb_build_object('sn', @writer::text)))) END,
+           CASE WHEN @key::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('sk', @key::text) END, NULL,
            1, 0, @inst, @lease, 0, @sid, true, @flags, @now)
         """,
         ("id", ids[i]), ("type", events[i].Type), ("payload", events[i].Payload), ("key", (object?)events[i].Key ?? DBNull.Value),

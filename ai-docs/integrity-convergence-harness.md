@@ -42,6 +42,17 @@ remaining blocker, so the next layer is found without a deploy.
 - **The cycle is the whole engine**: the workers, every era-settling maintenance step, archive restore and stream
   disposition on both sides, and the wire through the integrity delivery queue (`IntegrityDeliveryWorker.DrainOnceAsync`).
   A side can archive to an in-memory object store (`ConvergenceObjectStore`) through the real coordinator.
+- **Run as a host runs.** The origin's checkpoints go through its real `IntegrityCheckpointWorker` to the consumer's
+  `IntegrityCheckpointReceptor` (that is how owned domains reach the misattribution correction); emitted events carry
+  a first hop naming the writer on the wire envelope (`event_data.h`, which the emit chain stores; outbox metadata
+  hops are dropped); metadata distillation runs so restoration can read routes; the consumer keeps one
+  `IntegrityAuditWorker` across cycles so `FullSweepEveryNthAudit` counts. Bypassing any of these produced verdicts a
+  deployed pair never reaches.
+- **Count asks kind by kind.** A cycle's asks are each kind's list past that kind's count before the cycle. Skipping a
+  combined list by its total recounted earlier requests as new and fabricated the #3016 duplicates.
+- **A replayed origin owns the namespaces it wrote.** With owned domains an origin reports only types inside them
+  (#2814); renamed snapshot types outside a configured namespace make every answer empty and the consumer seal over
+  what it never compared. Domain claims are not exported.
 - **Snapshots: only anonymized ones may be committed** (option C). The anonymized export remaps ids and times, recomputes
   stream digests over the remapped ids, and refuses, naming what blocked it, when a value cannot be recomputed under a
   remap (carried folds, buckets folding events not held, sealed epochs, removed-history folds, derived composite-child
@@ -50,7 +61,7 @@ remaining blocker, so the next layer is found without a deploy.
 - **Drive mechanisms through their own entry points**, never by calling SQL in a chosen order. A new mechanism is a new
   `ConvergenceStep` plus its `IntegrityEntryPoints` row; the guard fails on an entry point nobody classified.
 - **Churn versus heartbeat.** A column that moves while nothing progresses (attempts, answer counts, ask times, walk
-  cursors) is churn, listed per table in `convergence-snapshot-tables.json`. A column that changes every cycle by design
+  cursors) is churn; a walk's next-lap time is heartbeat, listed per table in `convergence-snapshot-tables.json`. A column that changes every cycle by design
   (a checkpoint received, an audit asked) is heartbeat. A new column counts as progress until classified, so an
   unclassified moving column shows as a missing fixed point, never as silence.
 - **The audit's scheduled windowed ask is a heartbeat**; every other ask (drill-down, positions, redelivery, narrowing,
@@ -65,7 +76,8 @@ remaining blocker, so the next layer is found without a deploy.
 - **A scenario:** a builder in `ConvergenceScenarios` composed from `EraFixtures`, plus its entry in `All` with the issues
   it waits for and what the harness reports today. Run it once; the failure prints the report.
 - **An era:** an `IntegrityEra` value, its `EraDefinition` (boundary, what was written, a recognizer or the census kinds,
-  a fixture or why none), its fixture in `IntegrityEraFixtureTests.Fixtures`, and a matrix row. A new column on a history
+  a fixture), its fixture in `IntegrityEraFixtureTests.Fixtures`, and a matrix row. Every era has a fixture and the
+  matrix records no gap; an era that needs a declared catalog gets one through `ConvergencePair.CreateAsync`. A new column on a history
   table must name its era in `IntegrityEraDerivation`.
 - **A mechanism:** an `IntegrityMechanism` value, its entry points, a step or wire route, and a cell in every matrix row.
 - **A table:** classify it in `convergence-snapshot-tables.json` (exported with a scrub kind for every text column, or
