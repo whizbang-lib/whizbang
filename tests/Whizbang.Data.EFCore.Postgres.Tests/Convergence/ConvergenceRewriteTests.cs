@@ -74,10 +74,10 @@ public class ConvergenceRewriteTests : EFCoreTestBase {
     }
 
     await Assert.That(recoveredAfter).IsGreaterThan(0).Because("the seal comes back once the origin stops rewriting\n" + timeline);
-    // Measured: the first audit after a rewrite learns of it and drops the seal, and re-verifies nothing; re-verification
-    // starts with the next audit. Whether that audit should also re-verify is the owner's to decide (reported on #3010).
-    await Assert.That(recoveredAfter).IsLessThanOrEqualTo(needed + 1)
+    // #3024 (owner's decision, 2026-12-10): the audit that learns of a rewrite starts re-verifying in the same cycle, so no
+    // audit is spent only learning of it.
+    await Assert.That(recoveredAfter).IsLessThanOrEqualTo(needed)
       .Because($"a history of {settled.Census.SealableHead} positions needs {needed} audit(s) of {perAudit} positions each, "
-               + $"after the audit that learns of the rewrite\n{timeline}");
+               + $"the first of them the audit that learns of the rewrite\n{timeline}");
   }
 }
