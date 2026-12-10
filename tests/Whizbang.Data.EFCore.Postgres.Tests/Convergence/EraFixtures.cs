@@ -236,4 +236,63 @@ internal static class EraFixtures {
       throw new InvalidOperationException($"the origin did not archive {stream}: {result.Status}");
     }
   }
+
+  /// <summary>
+  /// Era "object-store archives before positions were kept" (before migration 800, #2701): the origin archives a stream to
+  /// its object store through the engine's coordinator, and the position index that coordinator keeps since 800 is taken
+  /// away, as an archive written before it holds none: the manifest marks the object unindexed and no position is recorded.
+  /// The pair must run with object archives.
+  /// </summary>
+  public static async Task ArchiveToObjectsBeforePositionsWereKeptAsync(TwoServiceHarness h, Guid stream) {
+    var status = await h.ArchiveWholeStreamAsync(h.Origin, stream);
+    if (status != ArchiveStatus.ARCHIVED) {
+      throw new InvalidOperationException($"the origin did not archive {stream} to its objects: {status}");
+    }
+    await TwoServiceHarness.ExecuteAsync(h.Origin,
+      "UPDATE wh_archive_manifest SET positions_indexed = false, carried_indexed = false WHERE stream_id = @s", ("s", stream));
+    await TwoServiceHarness.ExecuteAsync(h.Origin, "DELETE FROM wh_archived_event_positions WHERE stream_id = @s", ("s", stream));
+  }
+
+  /// <summary>
+  /// Era "purged before purge markers were kept": the origin purges the streams through the engine's purge, and the markers
+  /// a later release writes beside its audit are taken away, as a purge before them left only its audit record.
+  /// </summary>
+  public static async Task PurgeBeforeMarkersWereKeptAsync(TwoServiceHarness h, IReadOnlyList<Guid> streams) {
+    await PurgeBeforePositionsWereKeptAsync(h, streams);
+    await TwoServiceHarness.ExecuteAsync(h.Origin, "DELETE FROM wh_stream_purge_markers WHERE stream_id = ANY(@s)", ("s", streams.ToArray()));
+  }
+
+  /// <summary>
+  /// Era "received streams stored out of their origin's order" (#1629): the consumer receives an event of a stream after a
+  /// later one of the same stream already arrived, so it stores the two in the order they arrived, not the origin's.
+  /// </summary>
+  public static Task<List<Guid>> DeliverAfterALaterEventAsync(TwoServiceHarness h, IReadOnlyList<Guid> late) =>
+    h.DeliverAsync(late, withSequence: true, withStreamVersion: false);
+
+  /// <summary>
+  /// Era "streams before lifecycle rows were kept": the consumer holds the stream's events and no lifecycle row for it, as
+  /// a store before the lifecycle ledger held them.
+  /// </summary>
+  public static Task RemoveLifecycleRowsAsync(TwoServiceHarness h, Guid stream) =>
+    TwoServiceHarness.ExecuteAsync(h.Consumer, "DELETE FROM wh_stream_lifecycle WHERE stream_id = @s", ("s", stream));
+
+  /// <summary>
+  /// Era "digests before id lanes were kept" (before migration 336): the consumer's stream buckets hold their hash lanes and
+  /// no id lanes, as a fold before 336 wrote them.
+  /// </summary>
+  public static Task RemoveIdLanesAsync(TwoServiceHarness h, Guid stream) =>
+    TwoServiceHarness.ExecuteAsync(h.Consumer, "UPDATE wh_stream_digests SET id_lo = NULL, id_hi = NULL WHERE stream_id = @s", ("s", stream));
+
+  /// <summary>
+  /// Era "archived before cuts carried their digest" (before migration 460): the consumer archives the stream through the
+  /// engine's archive store, and the carried lanes a cut keeps since 460 are emptied, as an archive before them left none.
+  /// </summary>
+  public static async Task ArchiveBeforeCutsCarriedTheirDigestAsync(TwoServiceHarness h, Guid stream) {
+    await ArchiveOnConsumerAsync(h, stream);
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      UPDATE wh_stream_digests
+      SET carried_lo = 0, carried_hi = 0, carried_count = 0, carried_id_lo = 0, carried_id_hi = 0, carried_at = NULL
+      WHERE stream_id = @s
+      """, ("s", stream));
+  }
 }

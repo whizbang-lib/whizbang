@@ -301,7 +301,40 @@ internal sealed class IntegrityServiceNode : IAsyncDisposable {
     var consumerOptions = new TransportConsumerOptions();
     consumerOptions.Destinations.Add(new TransportDestination(spec.ConsumerTopic));
     services.AddSingleton(consumerOptions);
+    if (spec.Maintenance) {
+      _addMaintenance(services, store, spec.ArchiveObjects);
+    }
+    if (spec.DeferDeliveries) {
+      services.AddSingleton<IntegrityDeliveryRegistry>();
+    }
     return services.BuildServiceProvider();
+  }
+
+  /// <summary>
+  /// #3010: what the maintenance steps of the convergence cycle reach, as the turnkey registration gives them: the archive
+  /// store, the purger and the disposition ledger, the received-stream re-sequencer, the lifecycle and maintenance options,
+  /// and the store's context.
+  /// </summary>
+  private static void _addMaintenance(ServiceCollection services, TwoServiceStore store, Whizbang.Core.Archival.IArchiveObjectStore? objects) {
+    async ValueTask<NpgsqlConnection> open(CancellationToken ct) {
+      var connection = new NpgsqlConnection(store.ConnectionString);
+      await connection.OpenAsync(ct);
+      return connection;
+    }
+    if (objects is null) {
+      services.AddSingleton<Whizbang.Core.Archival.IArchiveStore>(new PostgresTableArchiveStore(open));
+    } else {
+      // An object archive: the engine's coordinator over the side's own object store, on the side's clock.
+      services.AddSingleton<Whizbang.Core.Archival.IArchiveStore>(sp => new PostgresObjectArchiveStore(
+        sp.GetRequiredService<PostgresArchiveConnection>(), objects, timeProvider: sp.GetService<TimeProvider>()));
+    }
+    services.AddSingleton<IStreamPurger>(new PostgresStreamPurger(open));
+    services.AddSingleton<Whizbang.Core.Lifecycle.IStreamDispositionLedger>(sp =>
+      new PostgresStreamDispositionLedger(sp.GetRequiredService<PostgresArchiveConnection>()));
+    services.AddSingleton<IReceivedStreamResequencer>(new PostgresReceivedStreamResequencer(open));
+    services.AddSingleton(Options.Create(new Whizbang.Core.Archival.StreamLifecycleOptions()));
+    services.AddSingleton(Options.Create(new MaintenanceWorkerOptions()));
+    services.AddScoped(_ => new WorkCoordinationDbContext(store.Options));
   }
 
   public static async Task<NpgsqlConnection> OpenAsync(TwoServiceStore store) {
@@ -370,6 +403,15 @@ internal sealed record IntegrityProviderSpec(
   public IRuleFingerprintSource? Rules { get; init; }
   public StreamIntegrityMetrics? Metrics { get; init; }
   public RedeliveryPumpOptions? Pump { get; init; }
+
+  /// <summary>#3010: register what the convergence cycle's maintenance steps reach.</summary>
+  public bool Maintenance { get; init; }
+
+  /// <summary>#3010: register the integrity delivery registry, so integrity messages are recorded and drained.</summary>
+  public bool DeferDeliveries { get; init; }
+
+  /// <summary>#3010: archive to this object store through the engine's object archive coordinator; null archives to the table.</summary>
+  public Whizbang.Core.Archival.IArchiveObjectStore? ArchiveObjects { get; init; }
 }
 
 /// <summary>How a node of a mesh is configured.</summary>

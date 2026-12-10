@@ -32,9 +32,21 @@ remaining blocker, so the next layer is found without a deploy.
 
 ## Rules that are easy to get wrong
 
-- **A scenario records the verdict it reaches today.** One whose fix has not landed records the blocker its issue names
-  (`ConvergenceVerdict.StopsAt(...)`). The change that fixes it flips the expectation to `ConvergenceVerdict.Converges`
-  in the same pull request. Never weaken a verdict to make the suite green; a verdict that moved without a fix is news.
+- **Every scenario asserts `ConvergenceVerdict.Converges`** (sealed to the origin's head, nothing sealed over, liveness
+  clean), and is red until its fixes land (owner's decision on #3010). The harness branch merges with the fixes that turn
+  it green; keep it mergeable with the fix branches (plain merges, no rebase). Each scenario names the issues it waits for
+  and what the harness reports today.
+- **Sealed over a difference** includes an event the seal passed that nobody positioned, placed or excluded (#3014).
+  **AskedPastTheBound** and **EscalatedMoreThanOnce** (#3015) and **DuplicateAskWithinACycle** (#3016) are liveness
+  failures like the rest.
+- **The cycle is the whole engine**: the workers, every era-settling maintenance step, archive restore and stream
+  disposition on both sides, and the wire through the integrity delivery queue (`IntegrityDeliveryWorker.DrainOnceAsync`).
+  A side can archive to an in-memory object store (`ConvergenceObjectStore`) through the real coordinator.
+- **Snapshots: only anonymized ones may be committed** (option C). The anonymized export remaps ids and times, recomputes
+  stream digests over the remapped ids, and refuses, naming what blocked it, when a value cannot be recomputed under a
+  remap (carried folds, buckets folding events not held, sealed epochs, removed-history folds, derived composite-child
+  ids, other folds). Those shapes live in synthetic scenarios. A raw export (`-Raw`) is local diagnosis only; a guard
+  fails if one is added to the repository.
 - **Drive mechanisms through their own entry points**, never by calling SQL in a chosen order. A new mechanism is a new
   `ConvergenceStep` plus its `IntegrityEntryPoints` row; the guard fails on an entry point nobody classified.
 - **Churn versus heartbeat.** A column that moves while nothing progresses (attempts, answer counts, ask times, walk
@@ -47,12 +59,11 @@ remaining blocker, so the next layer is found without a deploy.
   the ones shorter than a cycle (report cooldown, repair back-off), which on a day-long cycle is what the default gives.
 - **No hand-written JSON or type names.** Contracts are real records in `ConvergenceContracts.cs`; names come from
   `TypeNameFormatter`.
-- **Snapshots of real systems never enter the repository.** They are scrubbed of names and payloads, not of ids.
 
 ## Adding things
 
 - **A scenario:** a builder in `ConvergenceScenarios` composed from `EraFixtures`, plus its entry in `All` with the issues
-  and the verdict it reaches. Run it once; the failure prints the report; record what the issue describes.
+  it waits for and what the harness reports today. Run it once; the failure prints the report.
 - **An era:** an `IntegrityEra` value, its `EraDefinition` (boundary, what was written, a recognizer or the census kinds,
   a fixture or why none), its fixture in `IntegrityEraFixtureTests.Fixtures`, and a matrix row. A new column on a history
   table must name its era in `IntegrityEraDerivation`.

@@ -39,15 +39,30 @@ internal sealed class ConvergencePair : IAsyncDisposable {
   /// <summary>What the engine logged.</summary>
   public ConvergenceLogs Logs { get; }
 
+  /// <summary>The cycle the runner is in; maintenance steps see it as their pass.</summary>
+  public int Cycle { get; set; }
+
+  private readonly Dictionary<(string Side, Type Step), Whizbang.Core.Workers.IMaintenanceStep> _steps = [];
+
+  /// <summary>One side's instance of a maintenance step, made once and kept for the pair's life, as a host keeps it.</summary>
+  public Whizbang.Core.Workers.IMaintenanceStep StepFor(string side, Type step, Func<Whizbang.Core.Workers.IMaintenanceStep> make) {
+    if (!_steps.TryGetValue((side, step), out var instance)) {
+      instance = make();
+      _steps[(side, step)] = instance;
+    }
+    return instance;
+  }
+
   /// <summary>
   /// Provisions a pair: the consumer over the test's own store, the origin over a store of its own. The integrity options
   /// are the shipped defaults with automatic repair on, except where a default is a wait the database measures on its own
   /// clock (<c>NOW()</c>), which no injected clock can move: those are zero, which on a cycle a day long is what the default
-  /// gives (every such wait is shorter than a day). <paramref name="configure"/> runs last.
+  /// gives (every such wait is shorter than a day). <paramref name="configure"/> runs last. With
+  /// <paramref name="objectArchives"/>, each side archives to an object store of its own.
   /// </summary>
   public static async Task<ConvergencePair> CreateAsync(
       string name, string consumerConnectionString, DbContextOptions<WorkCoordinationDbContext> consumerOptions,
-      IReadOnlyList<string> consumedTypes, Action<StreamIntegrityOptions>? configure = null) {
+      IReadOnlyList<string> consumedTypes, Action<StreamIntegrityOptions>? configure = null, bool objectArchives = false) {
     var clock = new ConvergenceClock(Start);
     var logs = new ConvergenceLogs();
     var defaults = new StreamIntegrityOptions();
@@ -57,9 +72,15 @@ internal sealed class ConvergencePair : IAsyncDisposable {
         o.MaxRepairAttemptsPerBucket = defaults.MaxRepairAttemptsPerBucket;
         configure?.Invoke(o);
       },
-      loggerFactory: logs);
+      loggerFactory: logs, engine: Engine(clock) with { ObjectArchives = objectArchives });
     return new ConvergencePair(name, harness, clock, consumedTypes, logs);
   }
+
+  /// <summary>
+  /// The whole engine, on both sides (#3010): the pair's clock on the origin as on the consumer, the maintenance steps'
+  /// services, and the wire through the integrity delivery queue.
+  /// </summary>
+  public static TwoServiceEngine Engine(ConvergenceClock clock) => new(clock, Maintenance: true, DeferDeliveries: true);
 
   /// <summary>
   /// Provisions a pair from a convergence snapshot (<see cref="ConvergenceSnapshot"/>): the origin's and the consumer's
@@ -92,7 +113,8 @@ internal sealed class ConvergencePair : IAsyncDisposable {
         while (await reader.ReadAsync()) {
           consumedTypes.Add(reader.GetString(0));
         }
-      });
+      },
+      engine: Engine(clock));
     return new ConvergencePair(name, harness, clock, consumedTypes, logs);
   }
 

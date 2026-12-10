@@ -13,7 +13,7 @@ internal sealed record ColumnEra(IntegrityEra? Era, string? NotAnEraBecause);
 /// table that earlier rows lack. Every column of the history tables below is classified, read against the migrated schema
 /// by <see cref="IntegrityEraFixtureTests"/>, so a migration that adds a column to one of them fails until the column names
 /// the era its absence opens or says why it opens none. The maintenance steps that settle old data are the other source
-/// (<see cref="IntegrityEntryPoints"/>, role <see cref="EntryPointRole.SettlesEra"/>).
+/// (<see cref="IntegrityEntryPoints"/>: the steps that name an era, which the cycle runs).
 /// </summary>
 internal static class IntegrityEraDerivation {
   private static readonly ColumnEra _original = new(null, "in the table since integrity first read it: no release integrity runs against wrote the table without it");

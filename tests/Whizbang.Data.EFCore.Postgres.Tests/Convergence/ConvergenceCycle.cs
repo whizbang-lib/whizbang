@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Logging.Abstractions;
+using Whizbang.Core.Lifecycle;
 using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
 
@@ -21,9 +23,10 @@ internal sealed record ConvergenceStep(
 /// <summary>
 /// The convergence cycle (#3010): every mechanism that moves integrity state, once each, in a fixed order. The order makes a
 /// run deterministic; it does not decide the end state, because the runner repeats the cycle until a whole cycle changes
-/// nothing (a step that needs another step's result gets it on the next cycle). The receptors (manifest requests and
-/// answers, redelivery requests and bundles, position asks and answers, window answers) are not steps: they run when the
-/// wire delivers what a step sent.
+/// nothing (a step that needs another step's result gets it on the next cycle). Besides the workers, the cycle runs the
+/// maintenance steps that settle old data, restore archived streams and dispose of streams, on both sides (owner's
+/// decision on #3010). The receptors are not steps: they run when the wire delivers what a step sent, through the
+/// integrity delivery queue.
 /// </summary>
 internal static class ConvergenceCycle {
   /// <summary>The steps, in the order a cycle runs them.</summary>
@@ -46,14 +49,48 @@ internal static class ConvergenceCycle {
       async p => _ = await p.Harness.RunConsumerVerifiedPlacementAsync()),
     new("consumer: integrity exclusions", IntegrityMechanism.Exclusion, typeof(IntegrityExclusionStep),
       async p => _ = await p.Harness.RunConsumerExclusionStepAsync()),
+    .. _onBothSides("written-here restoration", IntegrityMechanism.Folds, typeof(WrittenHereOriginRestorationStep),
+      WrittenHereOriginRestorationStep.FromServices),
+    .. _onBothSides("misattributed-origin correction", IntegrityMechanism.Folds, typeof(MisattributedOriginCorrectionStep),
+      MisattributedOriginCorrectionStep.FromServices),
+    .. _onBothSides("archived position index", IntegrityMechanism.Folds, typeof(ArchivedPositionIndexStep),
+      ArchivedPositionIndexStep.FromServices),
+    .. _onBothSides("purge marker backfill", IntegrityMechanism.Placement, typeof(PurgeMarkerBackfillStep),
+      sp => new PurgeMarkerBackfillStep(NullLogger<PurgeMarkerBackfillStep>.Instance)),
+    .. _onBothSides("received-stream re-sequence", IntegrityMechanism.Folds, typeof(ReceivedStreamResequenceStep),
+      ReceivedStreamResequenceStep.FromServices),
+    .. _onBothSides("superseding history reconcile", IntegrityMechanism.Folds, typeof(SupersedingHistoryReconcileStep),
+      SupersedingHistoryReconcileStep.FromServices),
+    .. _onBothSides("ephemeral history reclassify", IntegrityMechanism.Folds, typeof(EphemeralHistoryReclassifyStep),
+      EphemeralHistoryReclassifyStep.FromServices),
+    .. _onBothSides("stream lifecycle backfill", IntegrityMechanism.RepairAndRedelivery, typeof(StreamLifecycleBackfillMaintenanceStep),
+      _ => new StreamLifecycleBackfillMaintenanceStep(typeof(WorkCoordinationDbContext))),
+    .. _onBothSides("stream digest id-lane backfill", IntegrityMechanism.Folds, typeof(StreamDigestIdLaneBackfillMaintenanceStep),
+      _ => new StreamDigestIdLaneBackfillMaintenanceStep(typeof(WorkCoordinationDbContext))),
+    .. _onBothSides("archive restore requests", IntegrityMechanism.RepairAndRedelivery, typeof(ArchiveRestoreRequestStep),
+      ArchiveRestoreRequestStep.FromServices),
+    .. _onBothSides("stream disposition", IntegrityMechanism.Folds, typeof(StreamDispositionStep), StreamDispositionStep.FromServices),
   ];
 
   /// <summary>
-  /// The receptors the harness's wire delivers to (<see cref="TwoServiceHarness"/>), by type name: what a step sends reaches
-  /// the other side's receptor, and its answer comes back the same way.
+  /// The receptors and workers the harness's wire delivers through, by type name: every integrity message is recorded by the
+  /// receiving receptor's deferring wrapper and handled by that side's delivery drain, as a deployed service handles it.
   /// </summary>
   public static IReadOnlyList<string> WireReceptors { get; } = [
     nameof(IntegrityManifestRequestReceptor), nameof(IntegrityManifestReceptor), nameof(BackfillWindowAnswerReceptor),
     nameof(RedeliveryRequestReceptor), nameof(RequestOriginPositionsReceptor), nameof(OriginPositionsAnswerReceptor),
+    nameof(IntegrityDeliveryWorker), "IntegrityDeferringReceptor",
+  ];
+
+  /// <summary>
+  /// A maintenance step on the origin and on the consumer, each through its own entry point. A step that keeps state across
+  /// cycles (a lap, a done flag) keeps one instance per side for the pair's life, as a host keeps it.
+  /// </summary>
+  private static ConvergenceStep[] _onBothSides(
+      string name, IntegrityMechanism mechanism, Type entryPoint, Func<IServiceProvider, IMaintenanceStep> make) => [
+    new("origin: " + name, mechanism, entryPoint,
+      p => p.Harness.RunMaintenanceStepAsync(p.Harness.Origin, sp => p.StepFor("origin", entryPoint, () => make(sp)), p.Cycle)),
+    new("consumer: " + name, mechanism, entryPoint,
+      p => p.Harness.RunMaintenanceStepAsync(p.Harness.Consumer, sp => p.StepFor("consumer", entryPoint, () => make(sp)), p.Cycle)),
   ];
 }

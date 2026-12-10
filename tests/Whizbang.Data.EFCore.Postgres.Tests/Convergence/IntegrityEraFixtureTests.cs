@@ -57,6 +57,12 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
     [IntegrityEra.WrittenHereUnderAnotherOrigin] = b => EraFixtures.RecordOwnEventsAsReceivedAsync(b.H, [b.Entries[0]], b.H.ConsumerId),
     [IntegrityEra.MisattributedOrigin] = b => EraFixtures.MisattributeToAnotherOriginAsync(b.H, [b.Entries[0]], TrackedGuid.New().Value),
     [IntegrityEra.OriginHistoryOnlyInArchive] = b => EraFixtures.ArchiveOnOriginAsync(b.H, b.Stream),
+    [IntegrityEra.ObjectArchivesBeforePositionsKept] = b => EraFixtures.ArchiveToObjectsBeforePositionsWereKeptAsync(b.H, b.Stream),
+    [IntegrityEra.PurgedBeforeMarkersKept] = b => EraFixtures.PurgeBeforeMarkersWereKeptAsync(b.H, [b.Stream]),
+    [IntegrityEra.ReceivedStreamsOutOfOriginOrder] = b => EraFixtures.DeliverAfterALaterEventAsync(b.H, [b.Undelivered]),
+    [IntegrityEra.StreamsBeforeLifecycleRows] = b => EraFixtures.RemoveLifecycleRowsAsync(b.H, b.Stream),
+    [IntegrityEra.DigestsBeforeIdLanes] = b => EraFixtures.RemoveIdLanesAsync(b.H, b.Stream),
+    [IntegrityEra.ArchivedBeforeCutsCarriedDigest] = b => EraFixtures.ArchiveBeforeCutsCarriedTheirDigestAsync(b.H, b.Stream),
   };
 
   /// <summary>The eras with a fixture.</summary>
@@ -69,7 +75,8 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
     var era = Enum.Parse<IntegrityEra>(name);
     var definition = IntegrityEras.All.Single(d => d.Era == era);
     await using var pair = await ConvergencePair.CreateAsync("era-" + era, ConnectionString, DbContextOptions,
-      [ConvergenceEmit.TypeOf<EntryAppended>(), ConvergenceEmit.TypeOf<StepRecorded>()]);
+      [ConvergenceEmit.TypeOf<EntryAppended>(), ConvergenceEmit.TypeOf<StepRecorded>()],
+      objectArchives: era == IntegrityEra.ObjectArchivesBeforePositionsKept);
     var stream = TrackedGuid.New().Value;
     var entries = await pair.Harness.EmitAsync([.. Enumerable.Range(1, 4).Select(n => ConvergenceEmit.Of(stream, new EntryAppended(stream, n)))]);
     var b = new EraBase(pair, stream, entries);

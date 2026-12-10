@@ -11,9 +11,6 @@ internal enum EntryPointRole {
   /// <summary>A receptor the harness's wire delivers to (<see cref="ConvergenceCycle.WireReceptors"/>).</summary>
   Wire,
 
-  /// <summary>It settles data of one historical era; the convergence cycle does not run it yet.</summary>
-  SettlesEra,
-
   /// <summary>It moves integrity state, and the convergence cycle does not run it yet: a gap, with its reason.</summary>
   NotYetDriven,
 
@@ -24,14 +21,14 @@ internal enum EntryPointRole {
 /// <summary>One entry point's classification.</summary>
 /// <param name="Role">How it takes part.</param>
 /// <param name="Mechanism">The mechanism it belongs to, when it moves integrity state.</param>
-/// <param name="Era">The era it settles, for <see cref="EntryPointRole.SettlesEra"/>.</param>
-/// <param name="Why">The reason, for every role but <see cref="EntryPointRole.Cycle"/> and <see cref="EntryPointRole.Wire"/>.</param>
+/// <param name="Era">The era it settles, for a step that settles old data.</param>
+/// <param name="Why">What it does, for a step that settles an era, and why, for every role but the cycle and the wire.</param>
 internal sealed record EntryPointClass(EntryPointRole Role, IntegrityMechanism? Mechanism, IntegrityEra? Era, string? Why) {
   public static EntryPointClass Cycle(IntegrityMechanism m) => new(EntryPointRole.Cycle, m, null, null);
 
   public static EntryPointClass Wire(IntegrityMechanism m) => new(EntryPointRole.Wire, m, null, null);
 
-  public static EntryPointClass Settles(IntegrityEra era, IntegrityMechanism m, string why) => new(EntryPointRole.SettlesEra, m, era, why);
+  public static EntryPointClass Settles(IntegrityEra era, IntegrityMechanism m, string why) => new(EntryPointRole.Cycle, m, era, why);
 
   public static EntryPointClass NotYet(IntegrityMechanism m, string why) => new(EntryPointRole.NotYetDriven, m, null, why);
 
@@ -74,7 +71,7 @@ internal static class IntegrityEntryPoints {
     ["RequestOriginPositionsReceptor"] = EntryPointClass.Wire(IntegrityMechanism.PositionFill),
     ["OriginPositionsAnswerReceptor"] = EntryPointClass.Wire(IntegrityMechanism.PositionFill),
 
-    // ── settle a historical era; not in the cycle yet ──
+    // ── settle a historical era; run by the cycle on both sides ──
     ["WrittenHereOriginRestorationStep"] = EntryPointClass.Settles(IntegrityEra.WrittenHereUnderAnotherOrigin, IntegrityMechanism.Folds,
       "returns events a service wrote, stored under another origin before migration 594, to its own lane (#2573)"),
     ["MisattributedOriginCorrectionStep"] = EntryPointClass.Settles(IntegrityEra.MisattributedOrigin, IntegrityMechanism.Folds,
@@ -95,19 +92,14 @@ internal static class IntegrityEntryPoints {
       "fills the id lanes of stream digests folded before id lanes were kept"),
 
     // ── move integrity state, not driven yet ──
-    ["IntegrityDeliveryWorker"] = EntryPointClass.NotYet(IntegrityMechanism.RepairAndRedelivery,
-      "the maintainer's queue of recorded integrity deliveries; the harness's wire hands each message to its receptor directly, so the "
-      + "queue, its retries and its drop at the bound are not exercised"),
-    ["IntegrityDeferringReceptor"] = EntryPointClass.NotYet(IntegrityMechanism.RepairAndRedelivery,
-      "records an integrity message as a delivery for the maintainer instead of handling it; bypassed with the delivery queue"),
+    ["IntegrityDeliveryWorker"] = EntryPointClass.Wire(IntegrityMechanism.RepairAndRedelivery),
+    ["IntegrityDeferringReceptor"] = EntryPointClass.Wire(IntegrityMechanism.RepairAndRedelivery),
     ["UnauditedSealReportStep"] = EntryPointClass.NotYet(IntegrityMechanism.AuditSealAndReAnswer,
       "forgets an origin no longer audited and reports the seals nothing audits; every harness pair is audited"),
     ["SealPinReportStep"] = EntryPointClass.NotYet(IntegrityMechanism.AuditSealAndReAnswer,
       "reports the origins a given-up repair pins; it logs, the census names the same blockers"),
-    ["StreamDispositionStep"] = EntryPointClass.NotYet(IntegrityMechanism.Folds,
-      "purges and archives streams by their type's disposition: an era-producing cleanup, applied by the era fixtures where a scenario needs it"),
-    ["ArchiveRestoreRequestStep"] = EntryPointClass.NotYet(IntegrityMechanism.RepairAndRedelivery,
-      "restores archived streams for an append that awaits them; #2993's chosen fix routes repairs through it"),
+    ["StreamDispositionStep"] = EntryPointClass.Cycle(IntegrityMechanism.Folds),
+    ["ArchiveRestoreRequestStep"] = EntryPointClass.Cycle(IntegrityMechanism.RepairAndRedelivery),
     ["RetiredEventTypePurgeStep"] = EntryPointClass.NotYet(IntegrityMechanism.Folds,
       "purges the events of retired types, which leave both sides' folds; no scenario retires a type yet"),
     ["UnsequencedDigestCompactionStep"] = EntryPointClass.NotYet(IntegrityMechanism.Folds,

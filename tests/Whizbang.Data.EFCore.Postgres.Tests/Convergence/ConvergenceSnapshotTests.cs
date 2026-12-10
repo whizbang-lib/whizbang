@@ -27,8 +27,8 @@ public class ConvergenceSnapshotTests : EFCoreTestBase {
     ConvergenceResult taken;
     // Exported as built, then run: the replay starts from exactly the state the original run started from.
     await using (var pair = await ConvergenceScenarios.StreamArchivedBeforeItsHistoryArrivedAsync(ConnectionString, DbContextOptions)) {
-      originSnapshot = await ConvergenceSnapshot.ExportAsync(pair.Harness.Origin, SALT);
-      consumerSnapshot = await ConvergenceSnapshot.ExportAsync(pair.Harness.Consumer, SALT);
+      originSnapshot = await ConvergenceSnapshot.ExportAsync(pair.Harness.Origin, SALT, SnapshotMode.Raw);
+      consumerSnapshot = await ConvergenceSnapshot.ExportAsync(pair.Harness.Consumer, SALT, SnapshotMode.Raw);
       taken = await ConvergenceRunner.RunAsync(pair);
     }
 
@@ -47,8 +47,8 @@ public class ConvergenceSnapshotTests : EFCoreTestBase {
     await using var pair = await ConvergenceScenarios.StreamArchivedBeforeItsHistoryArrivedAsync(ConnectionString, DbContextOptions);
     var type = ConvergenceEmit.TypeOf<EntryAppended>();
 
-    var origin = await ConvergenceSnapshot.ExportAsync(pair.Harness.Origin, SALT);
-    var consumer = await ConvergenceSnapshot.ExportAsync(pair.Harness.Consumer, SALT);
+    var origin = await ConvergenceSnapshot.ExportAsync(pair.Harness.Origin, SALT, SnapshotMode.Raw);
+    var consumer = await ConvergenceSnapshot.ExportAsync(pair.Harness.Consumer, SALT, SnapshotMode.Raw);
 
     foreach (var (side, text) in new[] { ("origin", origin), ("consumer", consumer) }) {
       await Assert.That(text.Contains("wh_event_store", StringComparison.Ordinal)).IsTrue().Because($"precondition: the {side} exported its events");
@@ -69,8 +69,8 @@ public class ConvergenceSnapshotTests : EFCoreTestBase {
   public async Task AnExportWithAnotherSalt_AliasesDifferentlyAsync() {
     await using var pair = await ConvergenceScenarios.StreamArchivedBeforeItsHistoryArrivedAsync(ConnectionString, DbContextOptions);
 
-    var one = _eventTypes(await ConvergenceSnapshot.ExportAsync(pair.Harness.Origin, SALT));
-    var other = _eventTypes(await ConvergenceSnapshot.ExportAsync(pair.Harness.Origin, SALT + "-other"));
+    var one = _eventTypes(await ConvergenceSnapshot.ExportAsync(pair.Harness.Origin, SALT, SnapshotMode.Raw));
+    var other = _eventTypes(await ConvergenceSnapshot.ExportAsync(pair.Harness.Origin, SALT + "-other", SnapshotMode.Raw));
 
     await Assert.That(one.Intersect(other).Count()).IsEqualTo(0).Because("an alias is derived from the salt, so it cannot be looked up without it");
   }

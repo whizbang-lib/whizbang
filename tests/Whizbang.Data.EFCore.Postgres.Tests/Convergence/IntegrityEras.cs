@@ -152,7 +152,7 @@ internal static class IntegrityEras {
       "Events archived to an object store with no position index: the manifest names the object, not where each event stood.",
       EraSide.Origin,
       "SELECT count(*) FROM wh_archive_manifest WHERE NOT positions_indexed",
-      [], null, "the harness has no object store yet: a fixture needs one the archive coordinator can read back"),
+      [], nameof(EraFixtures.ArchiveToObjectsBeforePositionsWereKeptAsync)),
     new(IntegrityEra.StreamsArchivedBeforeHistoryArrived, "none: still written", "#2993, #2969, #2965",
       "A consumer archived a stream while it lacked some of the origin's events of it.",
       EraSide.Pair, null, [BlockerKind.MissingFromArchivedStream], nameof(EraFixtures.ArchiveOnConsumerAsync)),
@@ -195,8 +195,13 @@ internal static class IntegrityEras {
       "only the first hop names the writer; OriginReattributionWorker reads it on an operator's request"),
     new(IntegrityEra.ArchivedBeforeCutsCarriedDigest, "migration 460", "#2363",
       "A stream cut or archived without carrying its digest: its folds lost the events it removed.",
-      EraSide.Origin, null, [], null, NO_FIXTURE,
-      "a stream whose cut carried nothing looks the same as one whose cut removed nothing"),
+      EraSide.Consumer,
+      """
+      SELECT count(*) FROM wh_stream_lifecycle l
+      WHERE l.state = 'Archived'
+        AND NOT EXISTS (SELECT 1 FROM wh_stream_digests d WHERE d.stream_id = l.stream_id AND COALESCE(d.carried_count, 0) > 0)
+      """,
+      [], nameof(EraFixtures.ArchiveBeforeCutsCarriedTheirDigestAsync)),
     new(IntegrityEra.PurgedBeforeMarkersKept, "PurgeMarkerBackfillStep", "#2967",
       "A purge recorded in the purge audit with no marker for its stream.",
       EraSide.Origin,
@@ -204,7 +209,7 @@ internal static class IntegrityEras {
       SELECT count(*) FROM wh_stream_purge_audit a CROSS JOIN LATERAL unnest(a.stream_ids) AS s(id)
       WHERE NOT EXISTS (SELECT 1 FROM wh_stream_purge_markers m WHERE m.stream_id = s.id)
       """,
-      [], null, NO_FIXTURE),
+      [], nameof(EraFixtures.PurgeBeforeMarkersWereKeptAsync)),
     new(IntegrityEra.ReceivedStreamsOutOfOriginOrder, "ReceivedStreamResequenceStep (#1629)", "#1627, #1629, #2994",
       "A received stream stored in an order its origin did not write it in.",
       EraSide.Consumer,
@@ -213,7 +218,7 @@ internal static class IntegrityEras {
         ON b.stream_id = a.stream_id AND b.origin_service_id = a.origin_service_id
       WHERE a.origin_service_id IS NOT NULL AND a.version < b.version AND a.origin_commit_sequence > b.origin_commit_sequence
       """,
-      [], null, NO_FIXTURE),
+      [], nameof(EraFixtures.DeliverAfterALaterEventAsync)),
     new(IntegrityEra.SupersedingHistoryBeforeDeclaration, "SupersedingHistoryReconcileStep (#2110)", "#2110",
       "Events of a type stored before the type was declared superseding: no key, every one counted.",
       EraSide.Consumer, null, [], null, NO_FIXTURE, "recognized against the catalog's declarations, which a store does not hold"),
@@ -232,10 +237,10 @@ internal static class IntegrityEras {
       SELECT count(DISTINCT e.stream_id) FROM wh_event_store e
       WHERE NOT EXISTS (SELECT 1 FROM wh_stream_lifecycle l WHERE l.stream_id = e.stream_id)
       """,
-      [], null, NO_FIXTURE),
+      [], nameof(EraFixtures.RemoveLifecycleRowsAsync)),
     new(IntegrityEra.DigestsBeforeIdLanes, "migration 336", "#2363",
       "Stream digests with no id lanes, folded before they were kept.",
-      EraSide.Consumer, "SELECT count(*) FROM wh_stream_digests WHERE id_lo IS NULL", [], null, NO_FIXTURE),
+      EraSide.Consumer, "SELECT count(*) FROM wh_stream_digests WHERE id_lo IS NULL", [], nameof(EraFixtures.RemoveIdLanesAsync)),
     new(IntegrityEra.OriginLaneSplitByEarlierRepair, "migration 1036 (#2943)", "#2943",
       "An origin holding a consumer's events under the consumer's lane, stored there by an earlier release's repair.",
       EraSide.Pair, null, [], null, NO_FIXTURE),

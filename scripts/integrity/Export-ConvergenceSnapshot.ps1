@@ -5,7 +5,7 @@
 
 <#
 .SYNOPSIS
-  Exports one service database's integrity state as a scrubbed convergence snapshot (#3010).
+  Exports one service database's integrity state as a convergence snapshot (#3010): anonymized by default, raw on request.
 
 .DESCRIPTION
   Runs convergence-snapshot-export.sql through psql in a read-only session and writes one JSON line per row of every
@@ -16,8 +16,17 @@
   column the specification does not classify stops the export with an error naming it.
 
   Export every service of the pairs you want to replay (each origin and each consumer) with the SAME salt, then load the
-  files into the convergence harness. A snapshot of a real system still holds its event and stream ids: keep it with the
-  access you would give the database, never in the repository.
+  files into the convergence harness.
+
+  Anonymized (the default): every id, name and time is remapped through the salt and every stream digest recomputed over
+  the remapped ids, so the file does not resemble its source and replays to the same verdict; it may be committed. When
+  the database holds values no remap can recompute (carried folds of cut, purged or archived history, sealed epochs,
+  derived composite-child ids, other folds), the export REFUSES and names them; those shapes belong in synthetic
+  scenarios.
+
+  Raw (-Raw): the source's ids and times, names still aliased and payloads still dropped, for local diagnosis. The file
+  says it must never be committed, the script refuses to write it inside a git repository, and a guard test fails if one
+  is ever added to this repository.
 
   Docs: resilience/integrity-convergence-harness#exporting-a-snapshot
 
@@ -34,6 +43,9 @@
 .PARAMETER Schema
   The schema the service's tables live in. Defaults to the connection's search path.
 
+.PARAMETER Raw
+  Export the source's ids and times for local diagnosis instead of an anonymized file. Never commit the result.
+
 .EXAMPLE
   $env:PGPASSWORD = '...'
   pwsh scripts/integrity/Export-ConvergenceSnapshot.ps1 -ConnectionString 'host=db user=reader dbname=orders' `
@@ -44,7 +56,8 @@ param(
   [Parameter(Mandatory)] [string] $ConnectionString,
   [Parameter(Mandatory)] [string] $Salt,
   [Parameter(Mandatory)] [string] $OutputPath,
-  [string] $Schema
+  [string] $Schema,
+  [switch] $Raw
 )
 
 $ErrorActionPreference = 'Stop'
@@ -65,11 +78,19 @@ if ($Salt.Length -lt 12) {
 
 $directory = Split-Path -Parent ([IO.Path]::GetFullPath($OutputPath))
 if (-not (Test-Path $directory)) { New-Item -ItemType Directory -Path $directory | Out-Null }
+if ($Raw) {
+  # A raw export holds a source database's ids: never inside a repository, where it could be committed.
+  $inside = & git -C $directory rev-parse --show-toplevel 2>$null
+  if ($LASTEXITCODE -eq 0 -and $inside) {
+    throw "a raw export holds the source's ids and must be written outside any git repository; $directory is inside $inside"
+  }
+}
 
 $arguments = @(
   $ConnectionString, '-X', '-q', '-v', 'ON_ERROR_STOP=1',
   '-v', "spec=$(Get-Content -Raw $spec)",
   '-v', "salt=$Salt",
+  '-v', "mode=$(if ($Raw) { 'raw' } else { 'anonymized' })",
   # Read-only before anything else runs: the export can read, never write.
   '-c', 'SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY'
 )

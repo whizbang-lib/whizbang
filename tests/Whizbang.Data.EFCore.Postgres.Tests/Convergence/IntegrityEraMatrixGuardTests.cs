@@ -67,7 +67,8 @@ public class IntegrityEraMatrixGuardTests {
     var wire = all.Where(e => e.Value.Role == EntryPointRole.Wire).Select(e => e.Key).Order(StringComparer.Ordinal).ToList();
     var undocumented = all.Where(e => e.Value.Role is not (EntryPointRole.Cycle or EntryPointRole.Wire)
       && (e.Value.Why is null || e.Value.Why.Length < 20)).Select(e => e.Key).ToList();
-    var settlers = all.Where(e => e.Value.Role == EntryPointRole.SettlesEra && e.Value.Era is null).Select(e => e.Key).ToList();
+    var settlers = all.Where(e => e.Value.Era is not null && (e.Value.Role != EntryPointRole.Cycle || e.Value.Why is null))
+      .Select(e => e.Key).ToList();
 
     await Assert.That(withoutEntry.Count).IsEqualTo(0)
       .Because("a mechanism nothing drives is not a mechanism of the engine:\n" + string.Join(", ", withoutEntry));
@@ -80,7 +81,7 @@ public class IntegrityEraMatrixGuardTests {
     await Assert.That(undocumented.Count).IsEqualTo(0)
       .Because("an entry point the cycle does not run says why:\n" + string.Join(", ", undocumented));
     await Assert.That(settlers.Count).IsEqualTo(0)
-      .Because("an entry point that settles an era names it:\n" + string.Join(", ", settlers));
+      .Because("a step that settles an era runs in the cycle and says what it settles:\n" + string.Join(", ", settlers));
   }
 
   [Test]

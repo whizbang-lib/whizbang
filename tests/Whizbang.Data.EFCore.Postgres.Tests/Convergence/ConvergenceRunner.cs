@@ -181,6 +181,7 @@ internal static class ConvergenceRunner {
 
   private static async Task<PairState> _cycleAsync(ConvergencePair pair, int cycle, ConvergenceRunOptions options) {
     pair.Logs.Cycle = cycle;
+    pair.Cycle = cycle;
     pair.Clock.Advance(options.Step);
     foreach (var step in ConvergenceCycle.Steps) {
       await step.RunAsync(pair);

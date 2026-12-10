@@ -84,6 +84,9 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   private TimeProvider? _consumerClock;
   private Func<ServiceProvider>? _buildConsumer;
   private ILoggerFactory _loggers = NullLoggerFactory.Instance;
+  private TwoServiceEngine _engine = new();
+  private readonly Dictionary<object, object> _originDeferring = new(ReferenceEqualityComparer.Instance);
+  private readonly Dictionary<object, object> _consumerDeferring = new(ReferenceEqualityComparer.Instance);
   private readonly List<Guid> _dispatchableRedeliveries = [];
 
   private TwoServiceHarness(Dictionary<string, EventFlags> markers) => _markers = markers;
@@ -110,19 +113,21 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// <param name="loggerFactory">#3010: what the receptors, workers and steps log to; null logs nothing.</param>
   /// <param name="loadStores">#3010: fills the two stores (origin, consumer) before the services are built over them, as a
   /// convergence snapshot is loaded; null leaves them as migrated.</param>
+  /// <param name="engine">#3010: how much of the engine both services run; null runs the receptors and workers only.</param>
   public static async Task<TwoServiceHarness> CreateAsync(
       string consumerConnectionString, DbContextOptions<WorkCoordinationDbContext> consumerOptions,
       Dictionary<string, EventFlags> markers, IReadOnlyList<string>? consumedEventTypes = null, TimeProvider? consumerClock = null,
       IRuleFingerprintSource? originRules = null, IRuleFingerprintSource? consumerRules = null, bool repairDrainEnabled = false,
       StreamIntegrityMetrics? consumerMetrics = null, Action<StreamIntegrityOptions>? configure = null,
       int? originMaxEventsPerRequest = null, ILoggerFactory? loggerFactory = null,
-      Func<TwoServiceStore, TwoServiceStore, Task>? loadStores = null) {
+      Func<TwoServiceStore, TwoServiceStore, Task>? loadStores = null, TwoServiceEngine? engine = null) {
     var originDbName = (await EFCoreSchemaTemplate.CreateDatabaseAsync("origin")).Name;
     var h = new TwoServiceHarness(markers) {
       Consumer = new TwoServiceStore("consumer", consumerConnectionString, consumerOptions),
       _originDbName = originDbName,
       _consumerClock = consumerClock,
       _loggers = loggerFactory ?? NullLoggerFactory.Instance,
+      _engine = engine ?? new TwoServiceEngine(),
     };
     var cs = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
       Database = originDbName,
@@ -154,7 +159,8 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     configure?.Invoke(both);
     h.Options = both;
     h._originProvider = h._buildProvider(h.Origin, h._originTransport, new IntegrityWireDispatcher(), ORIGIN_NAME, both, tracker: null,
-      rules: originRules, pump: originMaxEventsPerRequest is int cap ? new RedeliveryPumpOptions { MaxEventsPerRequest = cap } : null);
+      clock: h._engine.OriginClock, rules: originRules,
+      pump: originMaxEventsPerRequest is int cap ? new RedeliveryPumpOptions { MaxEventsPerRequest = cap } : null);
     var tracker = new IntegrityGapTracker();
     tracker.RecordCheckpoint(h.OriginId, ORIGIN_NAME, DateTimeOffset.UnixEpoch, ORIGIN_REQUEST_TOPIC);
     h._buildConsumer = () => h._buildProvider(h.Consumer, h._consumerTransport, h._consumerDispatcher, CONSUMER_NAME, both, tracker,
@@ -617,12 +623,12 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
         if (envelopeType?.Contains("RedeliveryComposite", StringComparison.Ordinal) == true) {
           await _applyBundleAsync(envelope);
         } else if (envelopeType?.Contains(nameof(OriginPositionsAnswer), StringComparison.Ordinal) == true) {
-          await _consumerPositionsReceptor.HandleAsync(_payload<OriginPositionsAnswer>(envelope));
+          await _toConsumer<OriginPositionsAnswer>(_consumerPositionsReceptor).HandleAsync(_payload<OriginPositionsAnswer>(envelope));
         } else if (envelopeType?.Contains(nameof(BackfillWindowAnswer), StringComparison.Ordinal) == true) {
-          await _consumerWindowAnswerReceptor.HandleAsync(_payload<BackfillWindowAnswer>(envelope));
+          await _toConsumer<BackfillWindowAnswer>(_consumerWindowAnswerReceptor).HandleAsync(_payload<BackfillWindowAnswer>(envelope));
         } else if (envelopeType?.Contains("IntegrityManifest", StringComparison.Ordinal) == true) {
           var manifest = _payload<IntegrityManifest>(envelope);
-          await _consumerManifestReceptor.HandleAsync(OriginPredatesRuleFingerprint
+          await _toConsumer<IntegrityManifest>(_consumerManifestReceptor).HandleAsync(OriginPredatesRuleFingerprint
             ? manifest with { RuleFingerprint = null }
             : manifest with { RuleFingerprint = _wire(manifest.RuleFingerprint) });
         }
@@ -632,19 +638,79 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
         progressed = true;
         if (envelopeType?.Contains("RequestIntegrityManifest", StringComparison.Ordinal) == true) {
           var request = _payload<RequestIntegrityManifest>(envelope);
-          await _originRequestReceptor.HandleAsync(request with { RuleFingerprint = _wire(request.RuleFingerprint) });
+          await _toOrigin<RequestIntegrityManifest>(_originRequestReceptor)
+            .HandleAsync(request with { RuleFingerprint = _wire(request.RuleFingerprint) });
         } else if (envelopeType?.Contains("RequestRedeliveryCommand", StringComparison.Ordinal) == true) {
           var command = _payload<RequestRedeliveryCommand>(envelope);
-          await _originRedeliveryReceptor.HandleAsync(command with { RuleFingerprint = _wire(command.RuleFingerprint) });
+          await _toOrigin<RequestRedeliveryCommand>(_originRedeliveryReceptor)
+            .HandleAsync(command with { RuleFingerprint = _wire(command.RuleFingerprint) });
         } else if (envelopeType?.Contains(nameof(RequestOriginPositions), StringComparison.Ordinal) == true) {
-          await _originPositionsReceptor.HandleAsync(_payload<RequestOriginPositions>(envelope));
+          await _toOrigin<RequestOriginPositions>(_originPositionsReceptor).HandleAsync(_payload<RequestOriginPositions>(envelope));
         }
+      }
+      // #3010: with the delivery queue on, what the wire delivered was recorded; each side's drain handles it.
+      if (_engine.DeferDeliveries) {
+        progressed |= await _drainDeliveriesAsync(_originProvider!) > 0;
+        progressed |= await _drainDeliveriesAsync(_consumerProvider!) > 0;
       }
       if (!progressed) {
         return;
       }
     }
     throw new InvalidOperationException("the wire did not quiesce: the protocol is not converging");
+  }
+
+  /// <summary>
+  /// #3010: the receptor a message to the origin is handed to: the receptor itself, or, with the delivery queue on, the
+  /// deferring receptor the integrity registration wraps it in, which records the delivery for the drain.
+  /// </summary>
+  private IReceptor<T> _toOrigin<T>(IReceptor<T> receptor) where T : IMessage =>
+    _engine.DeferDeliveries ? _deferred<T>(_originDeferring, receptor, _originProvider!) : receptor;
+
+  private IReceptor<T> _toConsumer<T>(IReceptor<T> receptor) where T : IMessage =>
+    _engine.DeferDeliveries ? _deferred<T>(_consumerDeferring, receptor, _consumerProvider!) : receptor;
+
+  private static IReceptor<T> _deferred<T>(Dictionary<object, object> wrapped, IReceptor<T> receptor, ServiceProvider provider)
+      where T : IMessage {
+    if (!wrapped.TryGetValue(receptor, out var deferring)) {
+      var captured = new CapturedReceptors();
+      captured.RegisterIntegrityReceptor(receptor, provider, provider.GetRequiredService<IServiceScopeFactory>());
+      deferring = captured.Only<T>();
+      wrapped[receptor] = deferring;
+    }
+    return (IReceptor<T>)deferring;
+  }
+
+  /// <summary>#3010: drain passes of one side's integrity delivery queue until a pass handles nothing; the deliveries handled.</summary>
+  private async Task<int> _drainDeliveriesAsync(ServiceProvider provider) {
+    var worker = new IntegrityDeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+      Microsoft.Extensions.Options.Options.Create(Options), provider.GetRequiredService<IntegrityDeliveryRegistry>(),
+      _loggers.CreateLogger<IntegrityDeliveryWorker>(), provider.GetService<TimeProvider>());
+    var handled = 0;
+    for (var pass = await worker.DrainOnceAsync(CancellationToken.None); pass > 0; pass = await worker.DrainOnceAsync(CancellationToken.None)) {
+      handled += pass;
+    }
+    return handled;
+  }
+
+  /// <summary>The receptor registry the integrity registration wraps a receptor into; it keeps what it was handed.</summary>
+  private sealed class CapturedReceptors : IReceptorRegistry {
+    private readonly Dictionary<Type, object> _byMessage = [];
+
+    public IReceptor<T> Only<T>() where T : IMessage => (IReceptor<T>)_byMessage[typeof(T)];
+
+    public IReadOnlyList<ReceptorInfo> GetReceptorsFor(Type messageType, LifecycleStage stage) => [];
+
+    public void Register<TMessage>(IReceptor<TMessage> receptor, LifecycleStage stage) where TMessage : IMessage =>
+      _byMessage[typeof(TMessage)] = receptor;
+
+    public void Register<TMessage, TResponse>(IReceptor<TMessage, TResponse> receptor, LifecycleStage stage) where TMessage : IMessage {
+      // Integrity receptors answer nothing.
+    }
+
+    public bool Unregister<TMessage>(IReceptor<TMessage> receptor, LifecycleStage stage) where TMessage : IMessage => false;
+
+    public bool Unregister<TMessage, TResponse>(IReceptor<TMessage, TResponse> receptor, LifecycleStage stage) where TMessage : IMessage => false;
   }
 
   /// <summary>A redelivery bundle reaches the consumer: expanded by the real composite fan-out, stored by the inbox.</summary>
@@ -770,7 +836,43 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       Rules = rules,
       Metrics = metrics,
       Pump = pump,
+      Maintenance = _engine.Maintenance,
+      DeferDeliveries = _engine.DeferDeliveries,
+      ArchiveObjects = _engine.ObjectArchives ? new Convergence.ConvergenceObjectStore(clock ?? TimeProvider.System, serviceName) : null,
     });
+
+  /// <summary>
+  /// #3010: one maintenance step of one side, through its own entry point (<see cref="IMaintenanceStep.RunAsync"/>), with
+  /// the side's services in scope, then pumped until both sides are quiet.
+  /// </summary>
+  public async Task RunMaintenanceStepAsync(TwoServiceStore side, Func<IServiceProvider, IMaintenanceStep> make, long pass) {
+    var provider = ReferenceEquals(side, Origin) ? _originProvider! : _consumerProvider!;
+    await using (var scope = provider.CreateAsyncScope()) {
+      var clock = scope.ServiceProvider.GetService<TimeProvider>() ?? TimeProvider.System;
+      await make(scope.ServiceProvider).RunAsync(new MaintenanceRunContext {
+        Services = scope.ServiceProvider,
+        Trigger = MaintenanceRunTrigger.Interval,
+        Admission = MaintenanceRunAdmission.Settled,
+        StartedAt = clock.GetUtcNow(),
+        Pass = pass,
+      });
+    }
+    await _pumpUntilQuietAsync();
+  }
+
+  /// <summary>
+  /// #3010: archives a whole stream on one side through the archive store that side's services hold (the table, or the
+  /// object archive coordinator over its object store). Requires the maintenance services.
+  /// </summary>
+  public async Task<string> ArchiveWholeStreamAsync(TwoServiceStore side, Guid stream) {
+    var provider = ReferenceEquals(side, Origin) ? _originProvider! : _consumerProvider!;
+    var result = await provider.GetRequiredService<Whizbang.Core.Archival.IArchiveStore>()
+      .WriteAsync(Whizbang.Core.Archival.ArchiveBatch.WholeStream(stream));
+    return result.Status;
+  }
+
+  /// <summary>#3010: the logger factory the harness's engine pieces log to.</summary>
+  public ILoggerFactory Loggers => _loggers;
 
   private static Task<NpgsqlConnection> _openAsync(TwoServiceStore store) => IntegrityServiceNode.OpenAsync(store);
 
@@ -780,3 +882,16 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   private static Task<long> _scalarAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) =>
     IntegrityServiceNode.ScalarAsync(conn, sql, parameters);
 }
+
+/// <summary>
+/// #3010: how much of the engine a <see cref="TwoServiceHarness"/> runs beyond its receptors and workers.
+/// </summary>
+/// <param name="OriginClock">The clock the origin's services read; null leaves the system clock.</param>
+/// <param name="Maintenance">Register what the maintenance steps reach (archive store, purger, disposition ledger,
+/// re-sequencer), so <see cref="TwoServiceHarness.RunMaintenanceStepAsync"/> runs them against real services.</param>
+/// <param name="DeferDeliveries">Route the wire through the integrity delivery queue: each message is recorded by the
+/// receptor's deferring wrapper and handled by the side's delivery drain, as a deployed service handles it.</param>
+/// <param name="ObjectArchives">Archive each side to an object store of its own through the engine's object archive
+/// coordinator, instead of the archive table.</param>
+internal sealed record TwoServiceEngine(
+    TimeProvider? OriginClock = null, bool Maintenance = false, bool DeferDeliveries = false, bool ObjectArchives = false);

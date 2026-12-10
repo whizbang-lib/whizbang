@@ -14,6 +14,12 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 /// it, so a pair a deployed system holds can be run to its fixed point here.
 /// </summary>
 internal static class ConvergenceSnapshot {
+  /// <summary>Whether a snapshot's manifest says it was anonymized.</summary>
+  public static bool IsAnonymized(string snapshot) {
+    using var manifest = JsonDocument.Parse(snapshot.AsSpan(0, snapshot.IndexOf('\n', StringComparison.Ordinal)).ToString());
+    return manifest.RootElement.GetProperty("manifest").GetProperty("anonymized").GetBoolean();
+  }
+
   /// <summary>The embedded generator's resource name.</summary>
   public const string GENERATOR_RESOURCE = "convergence-snapshot-export.sql";
 
@@ -25,7 +31,8 @@ internal static class ConvergenceSnapshot {
     // The generator query alone, without psql's settings and \gexec, with psql's variables as parameters.
     var start = script.IndexOf("WITH spec AS (", StringComparison.Ordinal);
     var end = script.LastIndexOf("\\gexec", StringComparison.Ordinal);
-    return script[start..end].Replace(":'spec'", "@spec", StringComparison.Ordinal).Replace(":'salt'", "@salt", StringComparison.Ordinal);
+    return script[start..end].Replace(":'spec'", "@spec", StringComparison.Ordinal).Replace(":'salt'", "@salt", StringComparison.Ordinal)
+      .Replace(":'mode'", "@mode", StringComparison.Ordinal);
   });
 
   private static readonly Lazy<string> _spec = new(() => {
@@ -34,8 +41,11 @@ internal static class ConvergenceSnapshot {
     return reader.ReadToEnd();
   });
 
-  /// <summary>Exports a store as the operator's script does: read-only, one JSON line per row, the manifest first.</summary>
-  public static async Task<string> ExportAsync(TwoServiceStore store, string salt) {
+  /// <summary>
+  /// Exports a store as the operator's script does: read-only, one JSON line per row, the manifest first. An anonymized
+  /// export that meets values it cannot recompute under a remap throws, naming them (<see cref="PostgresException"/>).
+  /// </summary>
+  public static async Task<string> ExportAsync(TwoServiceStore store, string salt, SnapshotMode mode) {
     await using var conn = await IntegrityServiceNode.OpenAsync(store);
     await using var tx = await conn.BeginTransactionAsync();
     await using (var readOnly = conn.CreateCommand()) {
@@ -47,6 +57,7 @@ internal static class ConvergenceSnapshot {
       generate.CommandText = _generator.Value;
       generate.Parameters.AddWithValue("spec", _spec.Value);
       generate.Parameters.AddWithValue(nameof(salt), salt);
+      generate.Parameters.AddWithValue(nameof(mode), mode == SnapshotMode.Anonymized ? "anonymized" : "raw");
       await using var reader = await generate.ExecuteReaderAsync();
       while (await reader.ReadAsync()) {
         statements.Add(reader.GetString(0));
@@ -128,4 +139,13 @@ internal static class ConvergenceSnapshot {
     await tx.CommitAsync();
     NpgsqlConnection.ClearPool(conn);
   }
+}
+
+/// <summary>What an export holds.</summary>
+internal enum SnapshotMode {
+  /// <summary>Ids, names and times remapped, payloads dropped, digests recomputed: a file that may be committed.</summary>
+  Anonymized,
+
+  /// <summary>The source's ids and times, names aliased, payloads dropped: local diagnosis only, never committed.</summary>
+  Raw,
 }
