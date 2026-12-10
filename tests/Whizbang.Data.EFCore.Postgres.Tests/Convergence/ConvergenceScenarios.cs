@@ -194,6 +194,26 @@ internal static class ConvergenceScenarios {
   }
 
   /// <summary>
+  /// An origin whose history is longer than one audit re-verifies: 130 positions of entries across ten streams, epoch width
+  /// and audit window 10, so an audit (at most <c>MaxAuditWindowsPerAudit</c> windows, 5 by default) re-verifies 50
+  /// positions, as a deployed audit re-verifies 2,500,000 at the defaults. The consumer holds all of it.
+  /// </summary>
+  public static async Task<ConvergencePair> OriginWithHistoryLongerThanOneAuditAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    string[] types = [ConvergenceEmit.TypeOf<EntryAppended>()];
+    var pair = await ConvergencePair.CreateAsync("origin-rewriting-its-history", connectionString, options, types,
+      o => o.MaxAuditWindowSequences = (int)WIDTH);
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+    Guid[] streams = [.. Enumerable.Range(0, 10).Select(_ => TrackedGuid.New().Value)];
+    var emitted = new List<Guid>();
+    await EraFixtures.FillToAsync(h, 132, n => ConvergenceEmit.Of(streams[n % streams.Length], new EntryAppended(streams[n % streams.Length], n)),
+      emitted);
+    _ = await h.DeliverInBatchesAsync(emitted, withStreamVersion: true);
+    return pair;
+  }
+
+  /// <summary>
   /// An origin's history of one entry type, epoch width 10: fillers, then a stream of five entries at B+1 to B+5, then
   /// fillers to B+12. Every event is delivered with its position and stream version except the stream's third entry.
   /// </summary>

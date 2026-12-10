@@ -99,10 +99,15 @@ internal static class ConvergenceCensus {
     await using var consumer = await IntegrityServiceNode.OpenAsync(h.Consumer);
 
     var written = (await _originEventsAsync(origin)).Where(e => consumed.Contains(VersionFree(e.Type))).ToList();
-    var purgedStreams = await _guidsAsync(origin, "SELECT DISTINCT stream_id FROM wh_stream_purge_markers");
+    // A purge is known by its marker or, for a purge before markers were kept, by its audit record.
+    var purgedStreams = await _guidsAsync(origin, """
+      SELECT stream_id FROM wh_stream_purge_markers
+      UNION SELECT s FROM wh_stream_purge_audit a CROSS JOIN LATERAL unnest(a.stream_ids) AS u(s)
+      """);
     var (closedThrough, width) = await _frontierAsync(origin, h.OriginId);
     var originHead = written.Count == 0 ? 0 : written.Max(e => e.Position);
-    var sealable = closedThrough is long closed && width is long epochWidth ? (closed + 1) * epochWidth : originHead + 1;
+    // The end of the origin's closed epochs; with none closed, its head: a pair with no closed epoch has sealed nothing.
+    var sealable = closedThrough is long closed && closed >= 0 && width is long epochWidth ? (closed + 1) * epochWidth : originHead + 1;
 
     var held = await _heldAsync(consumer, h.OriginId);
     var seal = await h.SealAsync();

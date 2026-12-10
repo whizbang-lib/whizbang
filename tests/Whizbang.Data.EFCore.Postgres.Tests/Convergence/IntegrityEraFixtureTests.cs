@@ -31,6 +31,23 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
     public Guid Undelivered => Entries[2];
   }
 
+  /// <summary>
+  /// The base pair, built as every era test builds it: epochs and audit windows 10 wide, the stream's four entries at the
+  /// start, then entries of a filler stream until the first epoch closes, all delivered with their positions and versions
+  /// except the stream's third entry.
+  /// </summary>
+  internal static async Task<EraBase> BaseAsync(ConvergencePair pair) {
+    await EraFixtures.UseEpochWidthAsync(pair.Harness, 10);
+    var stream = TrackedGuid.New().Value;
+    var fillers = TrackedGuid.New().Value;
+    var entries = await pair.Harness.EmitAsync([.. Enumerable.Range(1, 4).Select(n => ConvergenceEmit.Of(stream, new EntryAppended(stream, n)))]);
+    var filled = new List<Guid>();
+    await EraFixtures.FillToAsync(pair.Harness, 12, n => ConvergenceEmit.Of(fillers, new EntryAppended(fillers, n)), filled);
+    var b = new EraBase(pair, stream, entries);
+    _ = await pair.Harness.DeliverAsync([.. b.Delivered, .. filled], withStreamVersion: true);
+    return b;
+  }
+
   /// <summary>Each era's fixture, applied to the base pair.</summary>
   internal static IReadOnlyDictionary<IntegrityEra, Func<EraBase, Task>> Fixtures { get; } = new Dictionary<IntegrityEra, Func<EraBase, Task>> {
     [IntegrityEra.CommitSequencesBeforeMigration197] = b => EraFixtures.InvertStampsAsBeforeMigration197Async(b.H, b.Entries[0], b.Entries[3]),
@@ -45,7 +62,11 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
       _ = await EraFixtures.HoldChildrenUnderLegacyIdsAsync(b.H, TrackedGuid.New().Value, composite, copies,
         ConvergenceEmit.OlderBuildOf<StepRecorded>(1, 66));
     },
-    [IntegrityEra.PurgedBeforePositionsKept] = b => EraFixtures.PurgeBeforePositionsWereKeptAsync(b.H, [b.Stream]),
+    [IntegrityEra.PurgedBeforePositionsKept] = async b => {
+      // The consumer holds the stream's third entry without its position, as the era's consumers do, then the origin purges.
+      _ = await b.H.DeliverAsync([b.Undelivered], withSequence: false, withStreamVersion: true);
+      await EraFixtures.PurgeBeforePositionsWereKeptAsync(b.H, [b.Stream]);
+    },
     [IntegrityEra.StreamsArchivedBeforeHistoryArrived] = b => EraFixtures.ArchiveOnConsumerAsync(b.H, b.Stream),
     [IntegrityEra.DeduplicationRowsPastRetention] = b => EraFixtures.AgeDeduplicationPastRetentionAsync(b.H, b.Delivered),
     [IntegrityEra.IntegrityExcludedDuplicates] = async b => {
@@ -58,7 +79,10 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
     [IntegrityEra.MisattributedOrigin] = b => EraFixtures.MisattributeToAnotherOriginAsync(b.H, [b.Entries[0]], TrackedGuid.New().Value),
     [IntegrityEra.OriginHistoryOnlyInArchive] = b => EraFixtures.ArchiveOnOriginAsync(b.H, b.Stream),
     [IntegrityEra.ObjectArchivesBeforePositionsKept] = b => EraFixtures.ArchiveToObjectsBeforePositionsWereKeptAsync(b.H, b.Stream),
-    [IntegrityEra.PurgedBeforeMarkersKept] = b => EraFixtures.PurgeBeforeMarkersWereKeptAsync(b.H, [b.Stream]),
+    [IntegrityEra.PurgedBeforeMarkersKept] = async b => {
+      _ = await b.H.DeliverAsync([b.Undelivered], withStreamVersion: true);
+      await EraFixtures.PurgeBeforeMarkersWereKeptAsync(b.H, [b.Stream]);
+    },
     [IntegrityEra.ReceivedStreamsOutOfOriginOrder] = b => EraFixtures.DeliverAfterALaterEventAsync(b.H, [b.Undelivered]),
     [IntegrityEra.StreamsBeforeLifecycleRows] = b => EraFixtures.RemoveLifecycleRowsAsync(b.H, b.Stream),
     [IntegrityEra.DigestsBeforeIdLanes] = b => EraFixtures.RemoveIdLanesAsync(b.H, b.Stream),
@@ -75,12 +99,9 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
     var era = Enum.Parse<IntegrityEra>(name);
     var definition = IntegrityEras.All.Single(d => d.Era == era);
     await using var pair = await ConvergencePair.CreateAsync("era-" + era, ConnectionString, DbContextOptions,
-      [ConvergenceEmit.TypeOf<EntryAppended>(), ConvergenceEmit.TypeOf<StepRecorded>()],
+      [ConvergenceEmit.TypeOf<EntryAppended>(), ConvergenceEmit.TypeOf<StepRecorded>()], o => o.MaxAuditWindowSequences = 10,
       objectArchives: era == IntegrityEra.ObjectArchivesBeforePositionsKept);
-    var stream = TrackedGuid.New().Value;
-    var entries = await pair.Harness.EmitAsync([.. Enumerable.Range(1, 4).Select(n => ConvergenceEmit.Of(stream, new EntryAppended(stream, n)))]);
-    var b = new EraBase(pair, stream, entries);
-    _ = await pair.Harness.DeliverAsync(b.Delivered, withStreamVersion: true);
+    var b = await BaseAsync(pair);
 
     await Assert.That(await _recognizedAsync(definition, pair)).IsEqualTo(0L).Because($"precondition: the base pair holds no {era}");
 
@@ -88,6 +109,26 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
 
     await Assert.That(await _recognizedAsync(definition, pair)).IsGreaterThan(0L)
       .Because($"the fixture writes {era} as its recognizer finds it in data");
+  }
+
+  /// <summary>
+  /// Every mechanism meets every era with a fixture (#3010): the base pair, the era's fixture, then the whole engine to its
+  /// fixed point. It must converge, as every scenario must; an era the engine cannot settle is red until it can, and the
+  /// report says why. The matrix links each mechanism of such an era here.
+  /// </summary>
+  [Test]
+  [MethodDataSource(nameof(ErasWithAFixture))]
+  public async Task EachEra_RunThroughTheWholeEngine_ConvergesAsync(string name) {
+    var era = Enum.Parse<IntegrityEra>(name);
+    await using var pair = await ConvergencePair.CreateAsync("era-" + era, ConnectionString, DbContextOptions,
+      [ConvergenceEmit.TypeOf<EntryAppended>(), ConvergenceEmit.TypeOf<StepRecorded>()], o => o.MaxAuditWindowSequences = 10,
+      objectArchives: era == IntegrityEra.ObjectArchivesBeforePositionsKept);
+    var b = await BaseAsync(pair);
+    await Fixtures[era](b);
+
+    var result = await ConvergenceRunner.RunAsync(pair);
+
+    await Assert.That(result.Verdict).IsEqualTo(ConvergenceVerdict.Converges).Because($"{era} through the whole engine\n{result.Report}");
   }
 
   [Test]

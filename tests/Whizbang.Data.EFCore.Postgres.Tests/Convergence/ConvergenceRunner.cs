@@ -179,6 +179,13 @@ internal static class ConvergenceRunner {
     return new ConvergenceResult(pair.Name, verdict, census, fixedPoint, log, report);
   }
 
+  /// <summary>
+  /// One convergence cycle, numbered <paramref name="cycle"/>: the clock a step further, every step once, the pair's state
+  /// after it. For a scenario that changes the pair between cycles, as an origin rewriting its history does.
+  /// </summary>
+  public static Task<PairState> CycleAsync(ConvergencePair pair, int cycle, ConvergenceRunOptions? options = null) =>
+    _cycleAsync(pair, cycle, options ?? new ConvergenceRunOptions());
+
   private static async Task<PairState> _cycleAsync(ConvergencePair pair, int cycle, ConvergenceRunOptions options) {
     pair.Logs.Cycle = cycle;
     pair.Cycle = cycle;

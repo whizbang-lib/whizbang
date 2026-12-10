@@ -166,6 +166,12 @@ internal static class EraFixtures {
         UPDATE wh_event_store SET commit_sequence = b WHERE event_id = '{0}';
       END $$
       """.Replace("{0}", earlier.ToString(), StringComparison.Ordinal).Replace("{1}", later.ToString(), StringComparison.Ordinal));
+    // The consumer received the stamps the origin had: copies it holds carry the inverted ones too.
+    foreach (var id in new[] { earlier, later }) {
+      var stamp = await TwoServiceHarness.CountAsync(h.Origin, "SELECT commit_sequence FROM wh_event_store WHERE event_id = @e", ("e", id));
+      await TwoServiceHarness.ExecuteAsync(h.Consumer,
+        "UPDATE wh_event_store SET origin_commit_sequence = @s WHERE event_id = @e AND origin_commit_sequence IS NOT NULL", ("s", stamp), ("e", id));
+    }
   }
 
   /// <summary>

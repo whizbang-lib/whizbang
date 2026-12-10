@@ -143,8 +143,9 @@ public class IntegrityEraMatrixGuardTests {
         } else if (!(await File.ReadAllTextAsync(file)).Contains($"public async Task {method}(", StringComparison.Ordinal)) {
           problems.Add($"{era} x {mechanism}: {method} is not a test in {target[..colon]}");
         }
-        if (scenario is not null && ConvergenceScenarios.All.All(s => s.Name != scenario)) {
-          problems.Add($"{era} x {mechanism}: no convergence scenario is named {scenario}");
+        if (scenario is not null && ConvergenceScenarios.All.All(s => s.Name != scenario)
+            && !(Enum.TryParse<IntegrityEra>(scenario, out var run) && IntegrityEraFixtureTests.Fixtures.ContainsKey(run))) {
+          problems.Add($"{era} x {mechanism}: no convergence scenario or era with a fixture is named {scenario}");
         }
       }
     }

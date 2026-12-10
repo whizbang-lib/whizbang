@@ -559,9 +559,14 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// The origin rewrites history a consumer verified (#2365): the rewrite is noted from position 0 and the generation
   /// bumped, as a reclassification or a refold does.
   /// </summary>
-  public Task RewriteOriginHistoryAsync() => ExecuteAsync(Origin, """
-    DO $$ BEGIN PERFORM _wh_note_origin_rewrite(0); PERFORM _wh_bump_origin_generation(); END $$
-    """);
+  public Task RewriteOriginHistoryAsync() => RewriteOriginHistoryAsync(0);
+
+  /// <summary>
+  /// #3010: the origin rewrites its history from <paramref name="from"/> on, through the engine's rewrite note and generation
+  /// bump (migration 408), as a refold or a reclassification of history at that position does.
+  /// </summary>
+  public Task RewriteOriginHistoryAsync(long from) => ExecuteAsync(Origin,
+    "DO $$ BEGIN PERFORM _wh_note_origin_rewrite(" + from.ToString(CultureInfo.InvariantCulture) + "); PERFORM _wh_bump_origin_generation(); END $$");
 
   /// <summary>The origin's pair guard (#2362).</summary>
   public IntegrityPairGuard OriginGuard => _originProvider!.GetRequiredService<IntegrityPairGuard>();

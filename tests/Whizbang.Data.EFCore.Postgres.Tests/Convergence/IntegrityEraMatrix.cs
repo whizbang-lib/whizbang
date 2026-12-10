@@ -41,7 +41,7 @@ internal static class IntegrityEraMatrix {
   private const string NOT_VERSIONS = "it reads positions and ids, never stream versions";
 
   /// <summary>The number of gaps the matrix holds. Closing one lowers it; the guard fails when it grows.</summary>
-  public const int KNOWN_GAPS = 87;
+  public const int KNOWN_GAPS = 36;
 
   private static MatrixCell T(string link) => new(MatrixCellKind.Test, link);
 
@@ -53,6 +53,18 @@ internal static class IntegrityEraMatrix {
 
   private static MatrixCell Untested(IntegrityMechanism m, string era) => Gap($"{m} has no test against {era}");
 
+  private const string ERA_RUN = P + "Convergence/IntegrityEraFixtureTests.cs:"
+    + nameof(IntegrityEraFixtureTests.EachEra_RunThroughTheWholeEngine_ConvergesAsync) + "#";
+
+  /// <summary>
+  /// A gap closed by the era's run through the whole engine: every mechanism meets the era's fixture in one convergence run,
+  /// which must converge. A cell with a focused test, or a reason it cannot occur, keeps it.
+  /// </summary>
+  private static MatrixCell _closeByEraRun(IntegrityEra era, MatrixCell cell) =>
+    cell.Kind == MatrixCellKind.Gap && IntegrityEras.All.Single(d => d.Era == era).Fixture is not null
+      ? new MatrixCell(MatrixCellKind.Test, ERA_RUN + era)
+      : cell;
+
   /// <summary>Every row: an era's cells, one per mechanism.</summary>
   public static IReadOnlyDictionary<IntegrityEra, IReadOnlyDictionary<IntegrityMechanism, MatrixCell>> Rows { get; } = _rows();
 
@@ -61,14 +73,14 @@ internal static class IntegrityEraMatrix {
     void row(IntegrityEra era, MatrixCell folds, MatrixCell checkpoint, MatrixCell audit, MatrixCell repair, MatrixCell recheck,
         MatrixCell fill, MatrixCell placement, MatrixCell exclusion) =>
       rows[era] = new Dictionary<IntegrityMechanism, MatrixCell> {
-        [IntegrityMechanism.Folds] = folds,
-        [IntegrityMechanism.Checkpoint] = checkpoint,
-        [IntegrityMechanism.AuditSealAndReAnswer] = audit,
-        [IntegrityMechanism.RepairAndRedelivery] = repair,
-        [IntegrityMechanism.Recheck] = recheck,
-        [IntegrityMechanism.PositionFill] = fill,
-        [IntegrityMechanism.Placement] = placement,
-        [IntegrityMechanism.Exclusion] = exclusion,
+        [IntegrityMechanism.Folds] = _closeByEraRun(era, folds),
+        [IntegrityMechanism.Checkpoint] = _closeByEraRun(era, checkpoint),
+        [IntegrityMechanism.AuditSealAndReAnswer] = _closeByEraRun(era, audit),
+        [IntegrityMechanism.RepairAndRedelivery] = _closeByEraRun(era, repair),
+        [IntegrityMechanism.Recheck] = _closeByEraRun(era, recheck),
+        [IntegrityMechanism.PositionFill] = _closeByEraRun(era, fill),
+        [IntegrityMechanism.Placement] = _closeByEraRun(era, placement),
+        [IntegrityMechanism.Exclusion] = _closeByEraRun(era, exclusion),
       };
     MatrixCell[] untested(string era, params IntegrityMechanism[] mechanisms) => [.. mechanisms.Select(m => Untested(m, era))];
 
