@@ -93,7 +93,22 @@ public class KeyedPerspectiveRunnerGeneratorTests {
     await Assert.That(code).Contains(
       "global::Whizbang.Core.Perspectives.PerspectivePhysicalFieldRegistry.Register(typeof(global::TestApp.AssignmentRow), \"ItemId\", \"item_id\", global::Whizbang.Core.Perspectives.FieldStorageMode.Extracted, isVector: false);")
       .Because("a many-row predicate on a key part reads its column");
+    await Assert.That(code).Contains(
+      "global::Whizbang.Core.Perspectives.KeyedReachCatalog.Register(\"TestApp.AssignmentRows\", typeof(global::TestApp.AssignmentProposed), global::Whizbang.Core.Perspectives.KeyedReach.OneRow, reapingAllowed: false);");
+    await Assert.That(code).Contains(
+      "global::Whizbang.Core.Perspectives.KeyedReachCatalog.Register(\"TestApp.AssignmentRows\", typeof(global::TestApp.LevelRemoved), global::Whizbang.Core.Perspectives.KeyedReach.StreamWide, reapingAllowed: false);")
+      .Because("maintenance reads each route's reach from the catalog");
     await Assert.That(_whiz194(result)).IsEmpty();
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task Generator_APerspectiveThatAllowsReapedManyRowRoutes_RegistersItsRoutesAsReapableAsync() {
+    var source = ASSIGNMENTS.Replace("public sealed class AssignmentRows :", "[Whizbang.Core.Attributes.DangerouslyAllowManyRowRoutesOfReapedEvents]\n      public sealed class AssignmentRows :");
+    var (result, _) = _run(source);
+    var code = GeneratorTestHelper.GetRequiredGeneratedSource(result, RUNNER);
+
+    await Assert.That(code).Contains("typeof(global::TestApp.LevelRemoved), global::Whizbang.Core.Perspectives.KeyedReach.StreamWide, reapingAllowed: true);");
   }
 
   [Test]
@@ -147,7 +162,7 @@ public class KeyedPerspectiveRunnerGeneratorTests {
         public sealed record TagUsed(string Name, int Slot) : IEvent;
 
         public sealed class Tags : IKeyedPerspective<Tag>, IRouteOne<Tag, TagUsed> {
-          public (string, int) RowKey(TagUsed e) => (e.Name, e.Slot);
+          public (string Name, int Slot) RowKey(TagUsed e) => (e.Name, e.Slot);
           public Tag Apply(Tag current, TagUsed e) => new() { Uses = current.Uses + 1 };
         }
         """;
@@ -246,6 +261,57 @@ public class KeyedPerspectiveRunnerGeneratorTests {
 
     await Assert.That(_whiz194(result).Single().GetMessage(System.Globalization.CultureInfo.InvariantCulture))
       .Contains("it returns a tuple of the row-key parts' types in [RowKey] order");
+  }
+
+  [Test]
+  [Arguments("Whizbang.Data.Dapper.Postgres", false, true)]
+  [Arguments("Whizbang.Data.Dapper.Postgres", true, false)]
+  [Arguments("Whizbang.Data.Dapper.Sqlite", false, true)]
+  [RequiresAssemblyFiles]
+  public async Task Generator_AKeyedPerspectiveOnTheDapperDriver_ReportsWhiz205Async(string dapper, bool alsoEfCore, bool reported) {
+    // Empty assemblies with the drivers' names: what the generator reads is which drivers the project references.
+    static MetadataReference named(string name) =>
+      Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(name, options: new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
+        .ToMetadataReference();
+    List<MetadataReference> references = [named(dapper)];
+    if (alsoEfCore) {
+      references.Add(named("Whizbang.Data.EFCore.Postgres"));
+    }
+
+    var (result, _) = GeneratorTestHelper.RunGeneratorsWithFullReferences(
+      [new KeyedPerspectiveRunnerGenerator()], ASSIGNMENTS, "Keyed.Service", references);
+    var whiz205 = result.Diagnostics.Where(static d => d.Id == "WHIZ205").ToList();
+
+    await Assert.That(whiz205.Count).IsEqualTo(reported ? 1 : 0);
+    await Assert.That(GeneratorTestHelper.GetGeneratedSource(result, RUNNER) is null).IsEqualTo(reported);
+    if (reported) {
+      await Assert.That(whiz205[0].Severity).IsEqualTo(DiagnosticSeverity.Error);
+      await Assert.That(whiz205[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture))
+        .IsEqualTo("Keyed perspective 'AssignmentRows' over 'AssignmentRow' needs the EF Core PostgreSQL driver: this project uses the Dapper driver, which has no keyed store, table or typed lookups");
+    }
+  }
+
+  [Test]
+  [Arguments("public (Guid, Guid) RowKey(CellWritten e) => (e.LevelId, e.CriterionId);")]
+  [Arguments("public (Guid CriterionId, Guid LevelId) RowKey(CellWritten e) => (e.CriterionId, e.LevelId);")]
+  [Arguments("public (Guid LevelId, Guid Item2) RowKey(CellWritten e) => (e.LevelId, e.CriterionId);")]
+  [RequiresAssemblyFiles]
+  public async Task Generator_ATwoPartRowKeyWhoseElementsAreNotNamedAfterTheParts_ReportsWhiz194Async(string rowKey) {
+    var source = PREAMBLE + $$"""
+        public sealed record LevelCell {
+          [StreamId] public Guid OwnerId { get; init; }
+          [RowKey(Order = 1)] public Guid LevelId { get; init; }
+          [RowKey(Order = 2)] public Guid CriterionId { get; init; }
+        }
+        public sealed class LevelCells : IRouteOne<LevelCell, CellWritten> {
+          {{rowKey}}
+          public LevelCell Apply(LevelCell current, CellWritten e) => current;
+        }
+        """;
+    var (result, _) = _run(source);
+
+    await Assert.That(_whiz194(result).Single().GetMessage(System.Globalization.CultureInfo.InvariantCulture))
+      .Contains("name its elements after the row-key parts in [RowKey] order: (LevelId, CriterionId)");
   }
 
   [Test]

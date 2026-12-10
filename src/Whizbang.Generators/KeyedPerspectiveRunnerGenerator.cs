@@ -51,7 +51,9 @@ public class KeyedPerspectiveRunnerGenerator : IIncrementalGenerator {
       KeyedModelInfo Model,
       EquatableArray<EventRoute> Routes,
       string? Problem,
-      Location? Location);
+      Location? Location,
+      string ClrTypeName = "",
+      bool ReapingAllowed = false);
 
   /// <summary>
   /// Syntax predicate: a class with a base list, which can implement a route.
@@ -69,20 +71,32 @@ public class KeyedPerspectiveRunnerGenerator : IIncrementalGenerator {
     ).Where(static info => info is not null);
 
     var withAssembly = context.CompilationProvider
-      .Select(static (compilation, _) => compilation.AssemblyName)
+      .Select(static (compilation, _) => (compilation.AssemblyName, OnDapper: _onDapperOnly(compilation)))
       .Combine(perspectives.Collect());
 
     context.RegisterSourceOutput(withAssembly, static (ctx, data) => {
-      var ns = $"{data.Left ?? "Whizbang.Core"}.Generated";
+      var ns = $"{data.Left.AssemblyName ?? "Whizbang.Core"}.Generated";
       foreach (var info in data.Right) {
         if (info!.Problem is { } problem) {
           ctx.ReportDiagnostic(Diagnostic.Create(
             DiagnosticDescriptors.KeyedPerspectiveCannotBeGenerated, info.Location, info.PerspectiveName, info.ModelName, problem));
           continue;
         }
+        if (data.Left.OnDapper) {
+          ctx.ReportDiagnostic(Diagnostic.Create(
+            DiagnosticDescriptors.KeyedPerspectiveNeedsEFCoreDriver, info.Location, info.PerspectiveName, info.ModelName));
+          continue;
+        }
         ctx.AddSource($"{info.RunnerName}.g.cs", Render(info, ns));
       }
     });
+  }
+
+  // A project that references a Dapper driver and not the EF Core PostgreSQL driver, which alone provides the keyed store.
+  private static bool _onDapperOnly(Compilation compilation) {
+    var names = compilation.ReferencedAssemblyNames.Select(static a => a.Name).ToList();
+    return names.Any(static n => n.StartsWith("Whizbang.Data.Dapper.", System.StringComparison.Ordinal))
+      && !names.Contains("Whizbang.Data.EFCore.Postgres");
   }
 
   private static KeyedRunnerInfo? _extract(GeneratorSyntaxContext context, CancellationToken cancellationToken) {
@@ -121,7 +135,10 @@ public class KeyedPerspectiveRunnerGenerator : IIncrementalGenerator {
       keyed,
       [.. routes],
       problem,
-      symbol.Locations.FirstOrDefault());
+      symbol.Locations.FirstOrDefault(),
+      TypeNameUtilities.BuildClrTypeName(symbol),
+      symbol.GetAttributes().Any(static a => a.AttributeClass is { } c
+        && TypeNameUtilities.IsNamed(c, "Whizbang.Core.Attributes.DangerouslyAllowManyRowRoutesOfReapedEventsAttribute")));
   }
 
   // The KeyedRowKey arguments over what RowKey(TEvent) returns: the value itself for one part, each tuple element in order
@@ -143,6 +160,12 @@ public class KeyedPerspectiveRunnerGenerator : IIncrementalGenerator {
     if (!elements.Select(static e => TypeNameUtilities.FullyQualified(e.Type)).SequenceEqual(expected)) {
       return (null, false, $"RowKey({eventName}) returns {TypeNameUtilities.MinimallyQualified(rowKey.ReturnType)}; it returns a tuple of the row-key parts' types in [RowKey] order");
     }
+    // The names are what make a swapped pair of same-typed parts visible: (Guid LevelId, Guid CriterionId), in order.
+    var names = model.Parts.Select(static p => p.PropertyName).ToList();
+    if (!elements.Select(static (e, i) => (e, i)).All(x =>
+        x.e.IsExplicitlyNamedTupleElement && string.Equals(x.e.Name, names[x.i], System.StringComparison.OrdinalIgnoreCase))) {
+      return (null, false, $"RowKey({eventName}) returns {TypeNameUtilities.MinimallyQualified(rowKey.ReturnType)}; name its elements after the row-key parts in [RowKey] order: ({string.Join(", ", model.Parts.Select(static p => p.PropertyName))})");
+    }
     return (string.Join(", ", Enumerable.Range(1, expected.Count).Select(static i => $"key.Item{i}")), rowKey.IsStatic, null);
   }
 
@@ -160,6 +183,25 @@ public class KeyedPerspectiveRunnerGenerator : IIncrementalGenerator {
       && (name.StartsWith("Whizbang.Core.Perspectives.IPerspectiveFor<TModel, TEvent", System.StringComparison.Ordinal)
         || name.StartsWith("Whizbang.Core.Perspectives.IPerspectiveWithActionsFor<TModel, TEvent", System.StringComparison.Ordinal)
         || name.StartsWith("Whizbang.Core.Perspectives.IGlobalPerspectiveFor<TModel, TPartitionKey, TEvent", System.StringComparison.Ordinal)));
+
+  // The module initializer: the key columns, so a many-row predicate on a key part reads the column rather than the
+  // document, and the reach of each route (the reach catalog), which maintenance reads.
+  private static void _renderRegistrations(StringBuilder sb, KeyedRunnerInfo info) {
+    var m = info.ModelFqn;
+    sb.AppendLine("  // The key columns, so a many-row predicate on a key part reads the column rather than the document; and the");
+    sb.AppendLine("  // reach of each route, which maintenance reads (the reach catalog).");
+    sb.AppendLine("  [global::System.Runtime.CompilerServices.ModuleInitializer]");
+    sb.AppendLine("  internal static void _registerKeyColumns() {");
+    foreach (var part in info.Model.Parts) {
+      sb.AppendLine($"    {CORE}PerspectivePhysicalFieldRegistry.Register(typeof({m}), \"{part.PropertyName}\", \"{part.ColumnName}\", {CORE}FieldStorageMode.Extracted, isVector: false);");
+    }
+    foreach (var route in info.Routes) {
+      var reach = route.IsOne ? "OneRow" : "StreamWide";
+      sb.AppendLine($"    {CORE}KeyedReachCatalog.Register(\"{info.ClrTypeName}\", typeof({route.EventTypeName}), {CORE}KeyedReach.{reach}, reapingAllowed: {(info.ReapingAllowed ? "true" : "false")});");
+    }
+    sb.AppendLine("  }");
+    sb.AppendLine();
+  }
 
   /// <summary>The runner's source.</summary>
   /// <param name="info">The perspective.</param>
@@ -193,14 +235,7 @@ public class KeyedPerspectiveRunnerGenerator : IIncrementalGenerator {
     sb.AppendLine("      : base(serviceProvider, eventStore, store, _eventTypes, applyCoordinator) {");
     sb.AppendLine("  }");
     sb.AppendLine();
-    sb.AppendLine("  // The key columns, so a many-row predicate on a key part reads the column rather than the document.");
-    sb.AppendLine("  [global::System.Runtime.CompilerServices.ModuleInitializer]");
-    sb.AppendLine("  internal static void _registerKeyColumns() {");
-    foreach (var part in info.Model.Parts) {
-      sb.AppendLine($"    {CORE}PerspectivePhysicalFieldRegistry.Register(typeof({m}), \"{part.PropertyName}\", \"{part.ColumnName}\", {CORE}FieldStorageMode.Extracted, isVector: false);");
-    }
-    sb.AppendLine("  }");
-    sb.AppendLine();
+    _renderRegistrations(sb, info);
     sb.AppendLine($"  protected override {CORE}KeyedRoute<{m}> Route({info.PerspectiveFqn} perspective, global::Whizbang.Core.IEvent eventData) {{");
     sb.AppendLine("    switch (eventData) {");
     foreach (var route in info.Routes) {
