@@ -241,8 +241,7 @@ internal static class IntegrityEntryPoints {
     ["IntegritySweepScheduler"] = EntryPointClass.NotYet(IntegrityMechanism.AuditSealAndReAnswer,
       "schedules the full-history sweep and the seal re-check on a cron; off by default, not in the cycle"),
     ["AuditRebuildRequestReceptor"] = EntryPointClass.NotIntegrity("rebuilds the audit trail's records on request: an application audit, not stream integrity"),
-    ["IntegrityCheckpointReceptor"] = EntryPointClass.NotYet(IntegrityMechanism.Checkpoint,
-      "records a received checkpoint; the harness records the origin's head through the coordinator call this receptor makes"),
+    ["IntegrityCheckpointReceptor"] = EntryPointClass.Wire(IntegrityMechanism.Checkpoint),
     ["ScheduledIntegritySweepReceptor"] = EntryPointClass.NotYet(IntegrityMechanism.AuditSealAndReAnswer,
       "runs the full-history sweep and the seal re-check on a schedule; off by default, not in the cycle"),
   };

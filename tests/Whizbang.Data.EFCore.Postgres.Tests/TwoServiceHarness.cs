@@ -64,6 +64,13 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   private readonly IntegrityWireTransport _originTransport = new();
   private readonly IntegrityWireTransport _consumerTransport = new();
   private readonly IntegrityWireDispatcher _consumerDispatcher = new();
+  private readonly IntegrityWireDispatcher _originDispatcher = new();
+  private int _processedOriginEvents;
+  private IntegrityCheckpointReceptor _consumerCheckpointReceptor = null!;
+  // #3010: the consumer's audit worker lives as long as its process, as a host's does: it counts its cycles, and the opt-in
+  // checks come due on every Nth of them. A restart starts a new one.
+  private (StreamIntegrityOptions Options, IntegrityAuditWorker Worker)? _consumerAuditWorker;
+  private IntegrityCheckpointWorker? _originCheckpointWorker;
   private readonly List<Guid> _restored = [];
   private readonly List<Guid> _redelivered = [];
   private readonly Dictionary<Guid, (TwoServiceEmit Emit, long Seq, long Version)> _emitted = [];
@@ -158,9 +165,10 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     };
     configure?.Invoke(both);
     h.Options = both;
-    h._originProvider = h._buildProvider(h.Origin, h._originTransport, new IntegrityWireDispatcher(), ORIGIN_NAME, both, tracker: null,
+    h._originProvider = h._buildProvider(h.Origin, h._originTransport, h._originDispatcher, ORIGIN_NAME, both, tracker: null,
       clock: h._engine.OriginClock, rules: originRules,
-      pump: originMaxEventsPerRequest is int cap ? new RedeliveryPumpOptions { MaxEventsPerRequest = cap } : null);
+      pump: originMaxEventsPerRequest is int cap ? new RedeliveryPumpOptions { MaxEventsPerRequest = cap } : null,
+      ownedDomains: h._engine.OriginOwnedDomains);
     var tracker = new IntegrityGapTracker();
     tracker.RecordCheckpoint(h.OriginId, ORIGIN_NAME, DateTimeOffset.UnixEpoch, ORIGIN_REQUEST_TOPIC);
     h._buildConsumer = () => h._buildProvider(h.Consumer, h._consumerTransport, h._consumerDispatcher, CONSUMER_NAME, both, tracker,
@@ -178,6 +186,8 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       h._consumerProvider.GetRequiredService<IServiceScopeFactory>(), h._loggers.CreateLogger<OriginPositionsAnswerReceptor>());
     h._consumerWindowAnswerReceptor = new BackfillWindowAnswerReceptor(
       h._consumerProvider.GetRequiredService<IServiceScopeFactory>(), h._loggers.CreateLogger<BackfillWindowAnswerReceptor>());
+    h._consumerCheckpointReceptor = new IntegrityCheckpointReceptor(
+      h._consumerProvider.GetRequiredService<IServiceScopeFactory>(), h._loggers.CreateLogger<IntegrityCheckpointReceptor>());
     return h;
   }
 
@@ -192,6 +202,9 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       _consumerProvider.GetRequiredService<IServiceScopeFactory>(), _loggers.CreateLogger<IntegrityManifestReceptor>());
     _consumerWindowAnswerReceptor = new BackfillWindowAnswerReceptor(
       _consumerProvider.GetRequiredService<IServiceScopeFactory>(), _loggers.CreateLogger<BackfillWindowAnswerReceptor>());
+    _consumerAuditWorker = null;
+    _consumerCheckpointReceptor = new IntegrityCheckpointReceptor(
+      _consumerProvider.GetRequiredService<IServiceScopeFactory>(), _loggers.CreateLogger<IntegrityCheckpointReceptor>());
   }
 
   public async ValueTask DisposeAsync() {
@@ -239,6 +252,8 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     _clock = _clock.AddMinutes(1);
     await using var conn = await _openAsync(store);
     var instanceId = (Guid)TrackedGuid.New();
+    var name = store == Origin ? ORIGIN_NAME : CONSUMER_NAME;
+    object writer = _engine.WriterHops ? name : DBNull.Value;
     for (var i = 0; i < events.Length; i++) {
       await _executeAsync(conn, """
         INSERT INTO wh_outbox
@@ -246,11 +261,14 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
            status, attempts, instance_id, lease_expiry, partition_number, stream_id, is_event, flags, created_at)
         VALUES
           (@id, 'two-service-topic', @type, 'env', jsonb_build_object('p', @payload::jsonb),
-           CASE WHEN @key::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('sk', @key::text) END, NULL,
+           CASE WHEN @writer::text IS NULL THEN '{}'::jsonb
+             ELSE jsonb_build_object('Hops', jsonb_build_array(jsonb_build_object('si', jsonb_build_object('sn', @writer::text)))) END
+           || CASE WHEN @key::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('sk', @key::text) END, NULL,
            1, 0, @inst, @lease, 0, @sid, true, @flags, @now)
         """,
         ("id", ids[i]), ("type", events[i].Type), ("payload", events[i].Payload), ("key", (object?)events[i].Key ?? DBNull.Value),
-        ("inst", instanceId), ("lease", _clock.AddMinutes(5)), ("sid", events[i].Stream), ("flags", events[i].Flags), ("now", _clock));
+        ("inst", instanceId), ("lease", _clock.AddMinutes(5)), ("sid", events[i].Stream), ("flags", events[i].Flags), ("now", _clock),
+        ("writer", writer));
     }
     await using (var emit = conn.CreateCommand()) {
       emit.CommandText = "SELECT _emit_event_store_chain(@ids, @inst, @lease, @now, 10000)";
@@ -432,9 +450,12 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// </summary>
   public async Task RunConsumerAuditAsync(StreamIntegrityOptions options) {
     await ExecuteAsync(Consumer, "DELETE FROM wh_settings WHERE setting_key = 'integrity_audit_last_run'");
-    var worker = new IntegrityAuditWorker(
-      _consumerProvider!.GetRequiredService<IServiceScopeFactory>(), Microsoft.Extensions.Options.Options.Create(options), _loggers.CreateLogger<IntegrityAuditWorker>());
-    await worker.RunAuditOnceAsync(CancellationToken.None);
+    if (_consumerAuditWorker is not { } kept || !ReferenceEquals(kept.Options, options)) {
+      kept = (options, new IntegrityAuditWorker(
+        _consumerProvider!.GetRequiredService<IServiceScopeFactory>(), Microsoft.Extensions.Options.Options.Create(options), _loggers.CreateLogger<IntegrityAuditWorker>()));
+      _consumerAuditWorker = kept;
+    }
+    await kept.Worker.RunAuditOnceAsync(CancellationToken.None);
     await _pumpUntilQuietAsync();
   }
 
@@ -622,10 +643,21 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   private async Task _pumpUntilQuietAsync() {
     for (var guard = 0; guard < 200; guard++) {
       var progressed = false;
+      while (_processedOriginEvents < _originDispatcher.Published.Count) {
+        // #3010: what the origin published through its dispatcher: a checkpoint falls back to it when no event topic
+        // carries it.
+        var published = _originDispatcher.Published[_processedOriginEvents++];
+        progressed = true;
+        if (published is IntegrityCheckpoint checkpoint) {
+          await _toConsumer<IntegrityCheckpoint>(_consumerCheckpointReceptor).HandleAsync(checkpoint);
+        }
+      }
       while (_processedOrigin < _originTransport.Published.Count) {
         var (envelope, _, envelopeType) = _originTransport.Published[_processedOrigin++];
         progressed = true;
-        if (envelopeType?.Contains("RedeliveryComposite", StringComparison.Ordinal) == true) {
+        if (envelopeType?.Contains(nameof(IntegrityCheckpoint), StringComparison.Ordinal) == true) {
+          await _toConsumer<IntegrityCheckpoint>(_consumerCheckpointReceptor).HandleAsync(_payload<IntegrityCheckpoint>(envelope));
+        } else if (envelopeType?.Contains("RedeliveryComposite", StringComparison.Ordinal) == true) {
           await _applyBundleAsync(envelope);
         } else if (envelopeType?.Contains(nameof(OriginPositionsAnswer), StringComparison.Ordinal) == true) {
           await _toConsumer<OriginPositionsAnswer>(_consumerPositionsReceptor).HandleAsync(_payload<OriginPositionsAnswer>(envelope));
@@ -833,7 +865,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       TwoServiceStore store, IntegrityWireTransport transport, IntegrityWireDispatcher dispatcher, string serviceName,
       StreamIntegrityOptions options, IntegrityGapTracker? tracker,
       IReadOnlyList<string>? consumedEventTypes = null, TimeProvider? clock = null, IRuleFingerprintSource? rules = null,
-      StreamIntegrityMetrics? metrics = null, RedeliveryPumpOptions? pump = null) =>
+      StreamIntegrityMetrics? metrics = null, RedeliveryPumpOptions? pump = null, IReadOnlyList<string>? ownedDomains = null) =>
     IntegrityServiceNode.BuildProvider(new IntegrityProviderSpec(store, transport, dispatcher, serviceName, options, tracker, CONSUMER_TOPIC,
       _json, _markers) {
       ConsumedEventTypes = consumedEventTypes,
@@ -844,7 +876,22 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       Maintenance = _engine.Maintenance,
       DeferDeliveries = _engine.DeferDeliveries,
       ArchiveObjects = _engine.ObjectArchives ? new Convergence.ConvergenceObjectStore(clock ?? TimeProvider.System, serviceName) : null,
+      OwnedDomains = ownedDomains,
+      Catalog = _engine.Catalog,
     });
+
+  /// <summary>
+  /// #3010: one pass of the origin's own checkpoint worker, as a host runs it: it advances the origin's checkpoint window and
+  /// publishes the checkpoint, with the domains the origin owns, which the wire hands to the consumer's checkpoint receptor.
+  /// The worker is kept for the harness's life, as a host keeps it (it remembers when it last sent a heartbeat).
+  /// </summary>
+  public async Task RunOriginCheckpointAsync() {
+    _originCheckpointWorker ??= new IntegrityCheckpointWorker(_originProvider!.GetRequiredService<IServiceScopeFactory>(),
+      Microsoft.Extensions.Options.Options.Create(Options), _loggers.CreateLogger<IntegrityCheckpointWorker>(),
+      _originProvider!.GetService<TimeProvider>());
+    await _originCheckpointWorker.RunCheckpointOnceAsync(CancellationToken.None);
+    await _pumpUntilQuietAsync();
+  }
 
   /// <summary>
   /// #3010: one maintenance step of one side, through its own entry point (<see cref="IMaintenanceStep.RunAsync"/>), with
@@ -898,5 +945,9 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
 /// receptor's deferring wrapper and handled by the side's delivery drain, as a deployed service handles it.</param>
 /// <param name="ObjectArchives">Archive each side to an object store of its own through the engine's object archive
 /// coordinator, instead of the archive table.</param>
+/// <param name="OriginOwnedDomains">The domains the origin's routing owns, which its checkpoints announce.</param>
+/// <param name="Catalog">The message-type catalog both services' generators would register; null registers none.</param>
+/// <param name="WriterHops">Whether an emitted event's first hop names the service that wrote it, as every real envelope's does.</param>
 internal sealed record TwoServiceEngine(
-    TimeProvider? OriginClock = null, bool Maintenance = false, bool DeferDeliveries = false, bool ObjectArchives = false);
+    TimeProvider? OriginClock = null, bool Maintenance = false, bool DeferDeliveries = false, bool ObjectArchives = false,
+    IReadOnlyList<string>? OriginOwnedDomains = null, IMessageTypeCatalog? Catalog = null, bool WriterHops = false);

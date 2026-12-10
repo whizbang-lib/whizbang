@@ -69,7 +69,6 @@
     },
     { "name": "wh_integrity_consumer_seals", "order": "requester_service", "scrub": { "requester_service": "service" }, "heartbeat": ["reported_at"] },
     { "name": "wh_integrity_cuts_awaiting_seal", "order": "stream_id, task", "scrub": { "task": "keep" }, "churn": ["since", "refusals"] },
-    { "name": "wh_integrity_domain_claims", "order": "domain", "scrub": { "domain": "key", "owner_service_name": "service", "request_topic": "service" }, "churn": ["claimed_at"] },
     { "name": "wh_integrity_drill_cursors", "order": "origin_service_id, window_since", "churnTable": true },
     { "name": "wh_integrity_drill_type_cursors", "order": "origin_service_id, window_since, event_type", "scrub": { "event_type": "type" }, "churnTable": true },
     { "name": "wh_integrity_exclusion_log", "order": "log_id", "scrub": { "action": "keep", "reason": "redact", "requested_by": "service" }, "churn": ["logged_at"] },
@@ -110,7 +109,7 @@
     { "name": "wh_integrity_seals", "order": "origin_service_id", "heartbeat": ["updated_at"] },
     { "name": "wh_integrity_uncarried_cuts", "order": "stream_id", "churn": ["recorded_at"] },
     { "name": "wh_origin_position_unknown", "order": "event_id", "churn": ["recorded_at", "answers"] },
-    { "name": "wh_origin_position_walk", "order": "origin_service_id", "churnTable": true },
+    { "name": "wh_origin_position_walk", "order": "origin_service_id", "churn": ["after_created_at", "after_event_id"], "heartbeat": ["next_lap_at", "updated_at"] },
     { "name": "wh_place_checks", "order": "event_id", "churn": ["asked_at"] },
     { "name": "wh_legacy_child_id_boundary", "order": "singleton" },
     {
@@ -130,6 +129,10 @@
     { "name": "wh_written_here_restoration", "order": "singleton", "scrub": { "service_name": "service" }, "churn": ["updated_at"] }
   ],
   "notExported": [
+    {
+      "reason": "Domain claims: re-announced by the origin's checkpoint every cycle, so derived state. A replayed origin owns the namespaces of the types it wrote in the snapshot, as the live one owns its contracts' namespace, and announces them; claims carried over would name domains the anonymized type names are no longer in.",
+      "tables": ["wh_integrity_domain_claims"]
+    },
     {
       "reason": "Perspective storage and its work: projections of events, not integrity state; a convergence run settles event stores and seals, not read models.",
       "prefixes": ["wh_per_"],

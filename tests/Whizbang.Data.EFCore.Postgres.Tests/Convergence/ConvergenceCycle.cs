@@ -34,7 +34,7 @@ internal static class ConvergenceCycle {
     new("origin: close digest epochs", IntegrityMechanism.Folds, typeof(MaintenanceWorker),
       async p => _ = await p.Harness.CloseDigestEpochsAsync(p.Harness.Origin)),
     new("origin: checkpoint", IntegrityMechanism.Checkpoint, typeof(IntegrityCheckpointWorker),
-      p => p.Harness.CheckpointAsync()),
+      p => p.Harness.RunOriginCheckpointAsync()),
     new("consumer: close digest epochs", IntegrityMechanism.Folds, typeof(MaintenanceWorker),
       async p => _ = await p.Harness.CloseDigestEpochsAsync(p.Harness.Consumer)),
     new("consumer: audit", IntegrityMechanism.AuditSealAndReAnswer, typeof(IntegrityAuditWorker),
@@ -79,7 +79,7 @@ internal static class ConvergenceCycle {
   public static IReadOnlyList<string> WireReceptors { get; } = [
     nameof(IntegrityManifestRequestReceptor), nameof(IntegrityManifestReceptor), nameof(BackfillWindowAnswerReceptor),
     nameof(RedeliveryRequestReceptor), nameof(RequestOriginPositionsReceptor), nameof(OriginPositionsAnswerReceptor),
-    nameof(IntegrityDeliveryWorker), "IntegrityDeferringReceptor",
+    nameof(IntegrityDeliveryWorker), "IntegrityDeferringReceptor", nameof(IntegrityCheckpointReceptor),
   ];
 
   /// <summary>

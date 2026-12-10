@@ -104,7 +104,7 @@ internal static class ConvergenceRunner {
     var seen = new HashSet<string>(StringComparer.Ordinal) { state.ProgressKey };
     var askedIn = new Dictionary<Guid, List<int>>();
     for (var cycle = 1; cycle <= options.MaxCycles && quiet < options.QuietCycles; cycle++) {
-      var sent = _askKeys(pair).Count;
+      var sent = _askCounts(pair);
       var positionAsks = pair.Harness.PositionAsks().Count;
       var next = await _cycleAsync(pair, cycle, options);
       foreach (var id in pair.Harness.PositionAsks().Skip(positionAsks).SelectMany(a => a.EventIds).Distinct()) {
@@ -114,7 +114,7 @@ internal static class ConvergenceRunner {
         }
         askedCycles.Add(cycle);
       }
-      var asks = _askKeys(pair).Skip(sent).Where(a => !a.Heartbeat).Select(a => a.Key).ToList();
+      var asks = _askKeysSince(pair, sent).Where(a => !a.Heartbeat).Select(a => a.Key).ToList();
       duplicates.AddRange(asks.GroupBy(a => a).Where(g => g.Count() > 1).Select(g => $"{g.Key} ({g.Count()} times in cycle {cycle})"));
       var changed = next.ProgressChangedSince(state);
       var revisited = changed.Count > 0 && !seen.Add(next.ProgressKey);
@@ -132,19 +132,23 @@ internal static class ConvergenceRunner {
 
     var churned = new List<string>();
     var repeated = new List<string>();
+    var tail = cycles.TakeLast(options.TailCycles).ToList();
     if (quiet < options.QuietCycles) {
-      var tail = cycles.TakeLast(options.TailCycles).ToList();
       if (tail.Any(c => c.Progressed)) {
         liveness |= LivenessFinding.NoFixedPoint;
       } else {
         liveness |= LivenessFinding.RepeatsWithoutProgress;
         churned.AddRange(tail.SelectMany(c => c.Churn).Distinct());
-        repeated.AddRange(tail.SelectMany(c => c.Asks.Distinct().Select(a => (c.Cycle, Ask: a)))
-          .GroupBy(x => x.Ask).Where(g => g.Count() > 1)
-          .Select(g => $"{g.Key} (cycles {string.Join(", ", g.Select(x => x.Cycle))})"));
-        if (repeated.Count > 0) {
-          liveness |= LivenessFinding.RepeatedAsk;
-        }
+      }
+    }
+    // A work ask sent again unchanged at the end of the run repeats without progress, whether or not the store moved: a
+    // drill-down that finds nothing to record every audit leaves no trace in the tables.
+    if ((liveness & LivenessFinding.NoFixedPoint) == 0) {
+      repeated.AddRange(tail.SelectMany(c => c.Asks.Distinct().Select(a => (c.Cycle, Ask: a)))
+        .GroupBy(x => x.Ask).Where(g => g.Count() > 1)
+        .Select(g => $"{g.Key} (cycles {string.Join(", ", g.Select(x => x.Cycle))})"));
+      if (repeated.Count > 0) {
+        liveness |= LivenessFinding.RepeatedAsk;
       }
     }
     if (duplicates.Count > 0) {
@@ -200,19 +204,24 @@ internal static class ConvergenceRunner {
   /// Every ask the consumer sent, in order, as a key that holds what makes two asks the same (kind, range, cursor,
   /// subjects), and whether it is the audit's scheduled windowed ask: one per window per audit by design, a heartbeat.
   /// </summary>
-  private static List<(string Key, bool Heartbeat)> _askKeys(ConvergencePair pair) {
+  private static List<(string Key, bool Heartbeat)> _askKeysSince(ConvergencePair pair, (int Manifest, int Redelivery, int Positions) since) {
     var keys = new List<(string, bool)>();
-    keys.AddRange(pair.Harness.ManifestAskRequests().Select(m => (
+    // Each kind is its own list, skipped by its own count: one list's new asks never push another's old ones into view.
+    keys.AddRange(pair.Harness.ManifestAskRequests().Skip(since.Manifest).Select(m => (
       $"manifest {m.Level} windowed={m.Windowed} since={m.SinceSequence} until={_n(m.UntilSequence)} narrowing={_n(m.NarrowingUntil)} " +
       $"resume={m.ResumeAfterStreamId} recheck={m.Recheck} types=[{_join(m.EventTypes)}] streams=[{_join(m.StreamIds)}]",
       m.Level == Whizbang.Core.Messaging.ManifestLevel.Types && m.Windowed && !m.Recheck && m.NarrowingUntil is null
         && m.ResumeAfterStreamId is null && (m.StreamIds is null || m.StreamIds.Count == 0))));
-    keys.AddRange(pair.Harness.RedeliveryRequests().Select(r => (
+    keys.AddRange(pair.Harness.RedeliveryRequests().Skip(since.Redelivery).Select(r => (
       $"redelivery types=[{_join(r.EventTypes)}] streams=[{_join(r.StreamIds)}] events=[{_join(r.EventIds)}] " +
       $"from={_n(r.FromCommitSequence)} to={_n(r.ToCommitSequence)} window={r.BackfillWindow}", false)));
-    keys.AddRange(pair.Harness.PositionAsks().Select(p => ($"positions events=[{_join(p.EventIds)}]", false)));
+    keys.AddRange(pair.Harness.PositionAsks().Skip(since.Positions).Select(p => ($"positions events=[{_join(p.EventIds)}]", false)));
     return keys;
   }
+
+  /// <summary>How many asks of each kind the consumer has sent so far.</summary>
+  private static (int Manifest, int Redelivery, int Positions) _askCounts(ConvergencePair pair) =>
+    (pair.Harness.ManifestAskRequests().Count, pair.Harness.RedeliveryRequests().Count, pair.Harness.PositionAsks().Count);
 
   private static string _n(long? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "-";
 
@@ -260,8 +269,15 @@ internal static class ConvergenceRunner {
     foreach (var line in log) {
       r.AppendLine(line);
     }
+    foreach (var warning in pair.Logs.Entries.Where(e => e.Level >= LogLevel.Warning)
+               .GroupBy(e => (e.Category, e.Message)).Take(15)) {
+      r.AppendLine(CultureInfo.InvariantCulture,
+        $"engine warning (cycles {string.Join(",", warning.Select(e => e.Cycle).Distinct().Take(6))}, {_short(warning.Key.Category)}): {warning.Key.Message}");
+    }
     var lastCycle = pair.Logs.Entries.Count == 0 ? 0 : pair.Logs.Entries.Max(e => e.Cycle);
-    foreach (var entry in pair.Logs.Entries.Where(e => e.Cycle == lastCycle && e.Level >= LogLevel.Information).Take(25)) {
+    // The first cycle, where the pair meets the engine, and the last, where it ended up.
+    foreach (var entry in pair.Logs.Entries.Where(e => (e.Cycle == 1 || e.Cycle == lastCycle) && e.Level >= LogLevel.Information)
+               .GroupBy(e => (e.Cycle, e.Message)).Select(g => g.First()).Take(40)) {
       r.AppendLine(CultureInfo.InvariantCulture, $"engine (cycle {entry.Cycle}, {entry.Level}, {_short(entry.Category)}): {entry.Message}");
     }
     return r.ToString();
