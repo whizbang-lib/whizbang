@@ -113,6 +113,48 @@ public partial class OriginPositionFillSqlTests {
   }
 
   [Test]
+  public async Task Ask_WithNothingAfterAnyWalksPosition_WritesNoWalk_UntilANewlyReceivedEventIsAskedAsync() {
+    await using var conn = await _openAsync();
+    await _ruleTwoAsync(conn);
+    var origin = TrackedGuid.New().Value;
+    var first = await _seedAsync(conn, origin, 10, minutesAgo: 9);
+    _ = await _store().AskVersionsAsync(10, 10, _t0, CancellationToken.None);
+    var caughtUp = await _walkRowAsync(conn, origin);
+
+    var idle = await _store().AskVersionsAsync(10, 10, _t0.AddMinutes(1), CancellationToken.None);
+    var afterIdle = await _walkRowAsync(conn, origin);
+    var later = await _seedAsync(conn, origin, 20, minutesAgo: 1);
+    var woken = await _store().AskVersionsAsync(10, 10, _t0.AddMinutes(2), CancellationToken.None);
+
+    await Assert.That(caughtUp).IsEqualTo((10L, 1L, _t0)).Because($"the first ask named {first} and moved past it");
+    await Assert.That(idle).IsNull();
+    await Assert.That(afterIdle).IsEqualTo(caughtUp)
+      .Because("an ask with nothing after the walk's position reads one index probe and writes nothing: a repeated write is a lap without progress");
+    await Assert.That(woken).IsNotNull();
+    await Assert.That(woken!.EventIds).IsEquivalentTo([later]).Because("an event received after the walk's position is asked at the next ask");
+  }
+
+  [Test]
+  public async Task Ask_PassesAnOriginWithNothingAfterItsPosition_SoAnotherOriginsNewEventIsAskedAtOnceAsync() {
+    await using var conn = await _openAsync();
+    await _ruleTwoAsync(conn);
+    var (a, b) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    _ = await _seedAsync(conn, a, 10, minutesAgo: 9);
+    _ = await _seedAsync(conn, b, 10, minutesAgo: 8);
+    var firstAsked = (await _store().AskVersionsAsync(1, 1, _t0, CancellationToken.None))!.OriginServiceId;
+    var lastAsked = (await _store().AskVersionsAsync(1, 1, _t0.AddMinutes(1), CancellationToken.None))!.OriginServiceId;
+    var fresh = await _seedAsync(conn, lastAsked, 20, minutesAgo: 1);
+
+    var next = await _store().AskVersionsAsync(1, 1, _t0.AddMinutes(2), CancellationToken.None);
+
+    await Assert.That(new[] { firstAsked, lastAsked }).IsEquivalentTo([a, b]);
+    await Assert.That(next).IsNotNull()
+      .Because("the origin asked longest ago has nothing after its position, so it is passed, not taken for an empty ask");
+    await Assert.That(next!.OriginServiceId).IsEqualTo(lastAsked);
+    await Assert.That(next.EventIds).IsEquivalentTo([fresh]);
+  }
+
+  [Test]
   public async Task Fill_WritesTheAnsweredVersion_OnlyWhereTheEventIsHeldFromThatOriginAndHoldsNoneAsync() {
     await using var conn = await _openAsync();
     await _ruleTwoAsync(conn);
@@ -338,6 +380,15 @@ public partial class OriginPositionFillSqlTests {
     await using var reader = await cmd.ExecuteReaderAsync();
     await reader.ReadAsync();
     return (reader.GetInt64(0), reader.GetInt64(1));
+  }
+
+  private static async Task<(long After, long Asked, DateTimeOffset? UpdatedAt)> _walkRowAsync(NpgsqlConnection conn, Guid origin) {
+    await using var cmd = new NpgsqlCommand(
+      "SELECT after_sequence, asked, updated_at FROM wh_origin_version_walk WHERE origin_service_id = @o", conn);
+    cmd.Parameters.AddWithValue("o", origin);
+    await using var reader = await cmd.ExecuteReaderAsync();
+    await reader.ReadAsync();
+    return (reader.GetInt64(0), reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetFieldValue<DateTimeOffset>(2));
   }
 
   private static async Task<int> _fillVersionsAsync(NpgsqlConnection conn, Guid origin, params (Guid Id, long Version)[] versions) {
