@@ -221,6 +221,41 @@ public class FairShareDispatchQueueTests {
   }
 
   [Test]
+  public async Task Next_TakesARowThatMayRun_OtherwiseWaits_WhileTheInputIsOpenAsync() {
+    var queue = _queue(slots: 1);
+    queue.Enqueue(_fresh("a1"));
+
+    var first = queue.Next(out var row);
+    var second = queue.Next(out var none);
+
+    await Assert.That(first).IsEqualTo(DispatchStep.Take);
+    await Assert.That(row!.Name).IsEqualTo("a1");
+    await Assert.That(second).IsEqualTo(DispatchStep.Wait).Because("nothing is queued, but more may arrive");
+    await Assert.That(none).IsNull();
+  }
+
+  [Test]
+  public async Task Next_AfterTheInputEnds_WaitsForARowStillQueued_ThenFinishesAsync() {
+    var queue = _queue(slots: 2);
+    var stream = Guid.NewGuid();
+    queue.Enqueue(_fresh("a1", stream));
+    queue.Enqueue(_fresh("a2", stream));
+    queue.EndInput();
+
+    _ = queue.Next(out var a1);
+    var blocked = queue.Next(out _);
+    queue.Complete(a1!);
+    _ = queue.Next(out var a2);
+    var drained = queue.Next(out _);
+
+    await Assert.That(blocked).IsEqualTo(DispatchStep.Wait)
+      .Because("a2 is still queued behind a1, which is running: the consumer waits for it, it does not stop");
+    await Assert.That(a2!.Name).IsEqualTo("a2");
+    await Assert.That(drained).IsEqualTo(DispatchStep.Finished)
+      .Because("the input has ended and nothing is left queued, so no row can come for this consumer");
+  }
+
+  [Test]
   [Arguments(0, 0.25)]
   [Arguments(2, 0.0)]
   [Arguments(2, 0.51)]

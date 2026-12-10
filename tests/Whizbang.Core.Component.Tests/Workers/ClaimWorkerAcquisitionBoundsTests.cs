@@ -48,6 +48,23 @@ public class ClaimWorkerAcquisitionBoundsTests {
       .Because("the claim loop's drain stores what it fetches, so its claims say so (p_drain_stores)");
   }
 
+  [Test]
+  public async Task Claim_CarriesTheConfiguredMinimumWorkShareAsync() {
+    // #3007: the share of the acquisition's bound that fresh and re-taken rows each get while both have rows is the
+    // host's to configure, and the claim carries it to the store (p_minimum_share).
+    var coord = new ScriptedCoordinator(_ => _emptyBatch());
+    using var harness = _startWorker(coord, new ClaimWorkerOptions {
+      PollingIntervalMilliseconds = 20,
+      PollingMaxIntervalMilliseconds = 60,
+      AdaptiveOutstandingBudget = false,
+      MinimumWorkShare = 0.4,
+    });
+
+    await coord.WaitForCallsAsync(1, TimeSpan.FromSeconds(5));
+
+    await Assert.That(coord.Requests[0].MinimumWorkShare).IsEqualTo(0.4);
+  }
+
   // ---- #714: acquisition is bounded in rows -----------------------------------------------------
 
   [Test]

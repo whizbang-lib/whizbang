@@ -127,7 +127,9 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     Whizbang.Core.Messaging.WorkCoordinatorGate? gate = null,
     WorkCompletionMeter? completionMeter = null,
     Whizbang.Core.Observability.CompositeMetrics? compositeMetrics = null,
-    DeadLetterLoggingOptions? deadLetterLogging = null) {
+    DeadLetterLoggingOptions? deadLetterLogging = null,
+    IOptions<ClaimWorkerOptions>? claimOptions = null) {
+    _ = claimOptions;
     _deadLetterLevel = DeadLetterLog.LevelFrom(deadLetterLogging);
     _integrityOptions = ArgumentGuard.NotNull(integrityOptions).Value;
     ArgumentNullException.ThrowIfNull(scopeFactory);
@@ -161,6 +163,9 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     _inboxMetrics = inboxMetrics;
     _gate = gate;
   }
+
+  /// <summary>RED stub (#3007).</summary>
+  internal int ReservedDispatchSlots => Math.Min(0, _options.MaxConcurrentDispatch);
 
   /// <summary>
   /// Clamp the configured internal-dispatch fan-out against the gate's

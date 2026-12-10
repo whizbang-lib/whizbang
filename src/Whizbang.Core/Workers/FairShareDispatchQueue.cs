@@ -109,6 +109,15 @@ internal sealed class FairShareDispatchQueue<T> {
     return true;
   }
 
+  /// <summary>RED stub (#3007).</summary>
+  public void EndInput() => _ = _queued;
+
+  /// <summary>RED stub (#3007).</summary>
+  public DispatchStep Next(out T item) {
+    item = default!;
+    return _queued < 0 ? DispatchStep.Finished : DispatchStep.Wait;
+  }
+
   /// <summary>Frees the slot a taken row held; its stream's next row, if any, waits its turn by its arrival.</summary>
   public void Complete(T item) {
     var key = _streamOf(item);
@@ -154,3 +163,12 @@ internal sealed class FairShareDispatchQueue<T> {
   }
 }
 
+/// <summary>What a dispatch consumer does next (#3007).</summary>
+internal enum DispatchStep {
+  /// <summary>Run the row it was given.</summary>
+  Take,
+  /// <summary>Wait to be woken: a row may yet become runnable or arrive.</summary>
+  Wait,
+  /// <summary>Stop: the input has ended and nothing is left queued.</summary>
+  Finished,
+}

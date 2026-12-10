@@ -132,4 +132,15 @@ public sealed record ClaimWorkRequest(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimDrainStoresSqlTests.cs:ACoordinatorsClaim_SaysWhetherItsDrainStores_AndTheClaimStoresOnlyWhenItDoesNotAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperClaimDrainStoresTests.cs:ACoordinatorsClaim_SaysWhetherItsDrainStores_AndTheClaimStoresOnlyWhenItDoesNotAsync</tests>
   public bool DrainStores { get; init; }
+
+  /// <summary>
+  /// The share of the inbox acquisition's row bound that fresh rows (never claimed) and re-taken rows (claimed before)
+  /// are each guaranteed while both have rows (#3007); the rest goes in the claim's lane order. Defaults to
+  /// <see cref="Whizbang.Core.Workers.ClaimWorkerOptions.DEFAULT_MINIMUM_WORK_SHARE"/>, as the store does for a caller that
+  /// passes none.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/claim-loop#fresh-and-re-taken-work</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerAcquisitionBoundsTests.cs:Claim_CarriesTheConfiguredMinimumWorkShareAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HeldSetFairShareClaimSqlTests.cs:ACoordinatorsClaim_PassesItsMinimumWorkShareAsync</tests>
+  public double MinimumWorkShare { get; init; } = Whizbang.Core.Workers.ClaimWorkerOptions.DEFAULT_MINIMUM_WORK_SHARE;
 }

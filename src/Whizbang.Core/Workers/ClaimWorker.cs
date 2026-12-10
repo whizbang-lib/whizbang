@@ -1814,4 +1814,33 @@ public sealed class ClaimWorkerOptions {
   public int PartitionCount { get; set; } = 10_000;
   /// <summary>Lease duration applied to claimed work. Default 300 s.</summary>
   public int LeaseSeconds { get; set; } = 300;
+
+  /// <summary>The default <see cref="MinimumWorkShare"/>: a quarter.</summary>
+  public const double DEFAULT_MINIMUM_WORK_SHARE = 0.25;
+
+  /// <summary>
+  /// The share of each inbox claim's row bound, and of the inbox dispatch's consumers, that fresh work and re-taken work
+  /// are each guaranteed while both have work (#3007). Fresh work is a row never claimed; re-taken work is a row claimed
+  /// before, whose lease lapsed or whose attempt failed. Above zero and at most 0.5; default 0.25.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// The claim's lanes order its rows (interactive before standard before background, commands before events) but never
+  /// share them: while interactive commands kept arriving they took every row of every claim, and rows whose lease had
+  /// lapsed were re-taken only when no command was waiting; inside one lane a set of older re-taken events took every row
+  /// ahead of fresh ones. In dispatch, a command queued behind a re-taken event whose handler outran its lease waited for
+  /// that handler. With the share, each class gets at least this much of the bound while both have rows and the rest goes
+  /// in lane order; a class with nothing waiting leaves its share to the other.
+  /// </para>
+  /// <para>
+  /// In dispatch the share is counted in consumers (<see cref="InboxDispatchWorkerOptions.MaxConcurrentDispatch"/>),
+  /// rounded up, and re-taken work never takes the consumers reserved for fresh work, so a fresh row never waits behind a
+  /// slow re-taken one. With one consumer nothing can be reserved. 0.5 splits both evenly while both are busy and leaves
+  /// nothing to the lane order; a smaller share leaves more of it to the lanes.
+  /// </para>
+  /// </remarks>
+  /// <docs>fundamentals/work-coordinator/claim-loop#fresh-and-re-taken-work</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ClaimWorkerOptionsValidatorTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HeldSetFairShareClaimSqlTests.cs</tests>
+  public double MinimumWorkShare { get; set; } = DEFAULT_MINIMUM_WORK_SHARE;
 }
