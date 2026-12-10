@@ -100,6 +100,29 @@ public class RedeliveredMissingEventRestoreSqlTests : EFCoreTestBase {
     await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_event_store WHERE event_id = $1", stored)).IsEqualTo(1L);
   }
 
+  /// <summary>
+  /// #3007: a seal's re-answer redelivers history far older than the deduplication window. Deduplication purged its rows,
+  /// so the arrival is a first observation again, and it was stored as pending, dispatchable work although the event store
+  /// held it. A repair child the event store holds is a duplicate whatever deduplication remembers.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#remembered-but-missing</docs>
+  [Test]
+  public async Task ADuplicateOfAStoredEvent_WhoseDeduplicationRowWasPurged_IsStillDropped_AsRepairTrafficAsync() {
+    var origin = TrackedGuid.New().Value;
+    var stream = TrackedGuid.New().Value;
+    await using var conn = await _openAsync();
+    var stored = await _storeEventAsync(conn, stream, version: 1, origin, originSequence: 1);
+
+    await _storeAsync(_message(stored, stream, origin, 1) with { RestoreIfMissing = true });
+
+    await Assert.That(await _inboxRowExistsAsync(conn, stored)).IsFalse()
+      .Because("the event store holds the event, so the redelivered copy is no work, although deduplication forgot its id");
+    await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_inbox_state WHERE message_id = $1", stored))
+      .IsEqualTo(0L).Because("no work-state row is left for a claim to take");
+    await Assert.That(await _scalarAsync<int>(conn, "SELECT observation_count FROM wh_message_deduplication WHERE message_id = $1", stored))
+      .IsEqualTo(1).Because("the arrival is still counted, so deduplication remembers the id again");
+  }
+
   [Test]
   public async Task OrdinaryTraffic_DeduplicationRemembers_TheStoreLost_IsDroppedAsBeforeAsync() {
     var origin = TrackedGuid.New().Value;
