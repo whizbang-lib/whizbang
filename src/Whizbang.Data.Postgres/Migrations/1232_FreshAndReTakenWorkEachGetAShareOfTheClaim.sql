@@ -30,9 +30,13 @@
 --                                       0.25; NULL or zero reserves nothing, the order before.
 --                claim_work             copied from its last word (1120), with two deltas: a new last parameter,
 --                                       p_minimum_share (default 0.25, ClaimWorkerOptions.MinimumWorkShare), handed to the
---                                       inbox acquisition; and the renewal of the claimer's own lapsed inbox leases (462)
---                                       renews at most what the inbox row bound has left after the acquisition, oldest
---                                       lease first, still without an attempt.
+--                                       inbox acquisition; and, while the claim acquires inbox rows under a share, the
+--                                       renewal of the
+--                                       claimer's own lapsed inbox leases (462) renews at most what the inbox row bound has
+--                                       left after the acquisition, oldest lease first, still without an attempt. While it
+--                                       does not acquire (its working set at its byte budget, 462's case) the renewal keeps
+--                                       the leases of rows the instance already holds and keeps its window, as before; and
+--                                       a caller that asks for no share (NULL or zero) claims exactly as before 1232.
 --
 --              Cost: no write added; the renewal writes at most a bound a poll where it wrote up to eight. Nothing more is
 --              read from the table. While both classes are present the head-mode event lanes sort the window rows they
@@ -1218,6 +1222,7 @@ SELECT __SCHEMA__.drop_all_overloads('claim_work');
 -- <docs>fundamentals/work-coordinator/claim-loop#fresh-and-re-taken-work</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HeldSetFairShareClaimSqlTests.cs</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HeldSetStarvationVolumeSqlTests.cs</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OwnerLeaseRenewalSqlTests.cs:Claim_UnderAShare_PastTheAcquisitionBound_TheRestOfItsExpiredRowsWaitForTheNextPoll_UnchargedAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.claim_work(
   p_instance_id UUID,
   p_service_name TEXT,
@@ -1613,7 +1618,8 @@ BEGIN
     -- idx_inbox_state_lease_order, a claim window at a time, so the cost follows the batch; locked SKIP LOCKED, so
     -- the renewal never waits; and the streams join the one ledger pass below, so a stream whose rows this instance
     -- holds under a live lease is its stream in the ledger.
-    -- 1232 (#3007): at most what the inbox row bound has left after the acquisition, oldest lease first. The renewal
+    -- 1232 (#3007): while the claim acquires, at most what the inbox row bound has left after the acquisition, oldest lease
+    -- first. The renewal
     -- read a window eight bounds deep and renewed all of it, so a set of rows that outran their lease was leased again
     -- eight bounds a poll whatever the bound said: the outstanding budget filled with it, every later claim's bound fell
     -- to one row, and fresh work starved behind it. The acquisition already shares the bound between fresh and re-taken
@@ -1655,9 +1661,13 @@ BEGIN
                    AND ast.assigned_instance_id <> p_instance_id
                    AND ast.lease_expiry > v_now
                    AND __SCHEMA__.wh_instance_liveness(si, si.instance_id IN (SELECT h.instance_id FROM __SCHEMA__.wh_direct_alive_lock_holders() h)))))
-        -- 1232 (#3007): within what the bound has left after the acquisition.
+        -- 1232 (#3007): while the claim acquires inbox rows under a share, within what the bound has left after the
+        -- acquisition. While it does not acquire (p_acquire_inbox FALSE: the working set is at its byte budget) the renewal
+        -- keeps the leases of rows the instance already holds and leases nothing new, so it keeps its window; and a caller
+        -- that asks for no share (NULL or zero) claims as before 1232. LIMIT NULL is no limit.
         ORDER BY e.lease_expiry, e.received_at, e.message_id
-        LIMIT GREATEST(COALESCE(p_max_rows, p_max_streams) - v_inbox_acquired, 0)
+        LIMIT CASE WHEN p_acquire_inbox AND COALESCE(p_minimum_share, 0) > 0
+                   THEN GREATEST(COALESCE(p_max_rows, p_max_streams) - v_inbox_acquired, 0) END
       ),
       -- By row address, so the lock and the write each reach exactly the rows the window read (a TID scan), never
       -- the table. A row another session changed since this statement's snapshot no longer matches its address
@@ -2240,8 +2250,8 @@ $$ LANGUAGE plpgsql SET plan_cache_mode = force_custom_plan;
 
 COMMENT ON FUNCTION __SCHEMA__.claim_work(UUID, TEXT, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, DOUBLE PRECISION, INTEGER, BOOLEAN, INTEGER, BOOLEAN, INTERVAL, INTEGER, INTERVAL, INTEGER, INTEGER, BIGINT, BIGINT, BOOLEAN, TEXT, BOOLEAN, SMALLINT, BOOLEAN, DOUBLE PRECISION) IS
   '1232 (#3007): p_minimum_share (default 0.25) is handed to the inbox acquisition: fresh and re-taken rows each get at '
-  'least that share of its row bound while both have rows; the renewal of the caller''s own lapsed inbox leases (462) '
-  'renews at most what that bound has left after the acquisition. '
+  'least that share of its row bound while both have rows; while the claim acquires inbox rows, the renewal of the '
+  'caller''s own lapsed inbox leases (462) renews at most what that bound has left after the acquisition. '
   '1120 (#2958, D5): p_drain_stores = TRUE (a caller whose drain stores what it fetches) runs no store pass and re-offers held unstored events; FALSE stores as before. '
   '1120 (#2958): NOTICE whizbang.inbox_acquired=N when the inbox acquisition leased N > 0 rows. '
   '1120 (#2958, C6): in map mode, while the safety sweep runs, the short-circuit and the guards count only the caller''s own '
