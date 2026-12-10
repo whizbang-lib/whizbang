@@ -39,7 +39,7 @@ public class CentralRetentionTests {
     await using var central = await CentralHost.StartAsync(database);
     var erasures = new Component.Tests.ServiceErasures();
     await using var orders = await central.EnrollAsync("orders");
-    await using var privacy = await central.EnrollAsync("privacy", [CentralGrants.KEYS_DESTROY, CentralGrants.KEYS_DESCRIBE], services => {
+    await using var privacy = await central.EnrollAsync("privacy", CentralGrants.All, services => {
       erasures.Register(services);
       services.AddWhizbangSubjectRetention(retention => retention.Policies.Add(new SubjectRetentionPolicy(DATA_CLASS, null, _period)));
     });
@@ -87,7 +87,7 @@ public sealed class CentralSubjectKeyStoreContractTests : SubjectKeyStoreContrac
   protected override async Task<ISubjectKeyStore> CreateStoreAsync() {
     _database = await KeyDatabase.CreateAsync();
     _central = await CentralHost.StartAsync(_database);
-    _service = await _central.EnrollAsync("contract", [CentralGrants.KEYS_DESTROY, CentralGrants.KEYS_DESCRIBE]);
+    _service = await _central.EnrollAsync("contract", CentralGrants.All);
     // The provider itself, as the client's registration builds it; the contract registers it as a service does.
     return new CentralSubjectKeyStore(_service.GetRequiredService<IHttpClientFactory>(), _service.GetRequiredService<ICentralTokenSource>());
   }

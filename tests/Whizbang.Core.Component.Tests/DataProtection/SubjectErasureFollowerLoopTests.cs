@@ -108,6 +108,46 @@ public class SubjectErasureFollowerLoopTests {
     await Assert.That(follower.EvictedThrough).IsEqualTo(-1L);
   }
 
+  /// <summary>
+  /// #3018: a key store that prepares itself at startup (the key database creates its tables in a startup step) is not
+  /// asked for the feed before it is ready. The follower's first poll waits for the store, so a starting service logs no
+  /// failed poll and reports no degraded erasure component for a store that was only not there yet.
+  /// </summary>
+  [Test]
+  public async Task TheFirstPoll_WaitsForTheKeyStoreToBeReady_AndStoppingMeanwhileEndsTheWorkerAsync() {
+    var store = new FeedStore();
+    var clock = new FakeTimeProvider();
+    var options = Options.Create(new SubjectErasureFollowerOptions { PollInterval = TimeSpan.FromSeconds(30) });
+    var cache = new SubjectKeyCache(store, Options.Create(new SubjectKeyCacheOptions()), clock);
+    var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var follower = new SubjectErasureFollower(store, cache, options, null, null, null, clock, null) {
+      BeforeFirstPoll = async ct => {
+        waiting.TrySetResult();
+        await ready.Task.WaitAsync(ct);
+      },
+    };
+    var polls = new PollRecorder(follower);
+
+    await follower.StartAsync(CancellationToken.None);
+    await waiting.Task.WaitAsync(_deadline);
+    var readsWhileWaiting = store.Reads;
+    ready.SetResult();
+    await polls.WaitForAsync(1);
+    await follower.StopAsync(CancellationToken.None);
+
+    using var neverReady = new SubjectErasureFollower(store, cache, options, null, null, null, clock, null) {
+      BeforeFirstPoll = static ct => Task.Delay(Timeout.InfiniteTimeSpan, ct),
+    };
+    await neverReady.StartAsync(CancellationToken.None);
+    await neverReady.StopAsync(CancellationToken.None);
+
+    await Assert.That(readsWhileWaiting).IsEqualTo(0).Because("the store is not asked for the feed before it says it is ready");
+    await Assert.That(follower.Fault).IsNull();
+    await Assert.That(neverReady.ExecuteTask!.IsCompletedSuccessfully).IsTrue().Because("a stop while it waits ends the worker quietly");
+    await Assert.That(neverReady.EvictedThrough).IsEqualTo(-1L);
+  }
+
   /// <summary>Completes a wait as soon as the follower has completed the given number of polls.</summary>
   private sealed class PollRecorder {
     private readonly Lock _gate = new();
@@ -169,7 +209,13 @@ public class SubjectErasureFollowerLoopTests {
     public TaskCompletionSource FailedOnce { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Holding { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    private int _reads;
+
+    /// <summary>How many times the feed's head was asked for.</summary>
+    public int Reads => Volatile.Read(ref _reads);
+
     public async ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) {
+      Interlocked.Increment(ref _reads);
       if (Failure is { } failure) {
         FailedOnce.TrySetResult();
         throw failure;

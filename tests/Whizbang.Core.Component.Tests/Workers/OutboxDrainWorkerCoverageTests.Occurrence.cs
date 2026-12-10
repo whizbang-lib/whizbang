@@ -119,6 +119,42 @@ public partial class OutboxDrainWorkerCoverageTests {
     await Assert.That(failure.All.Select(f => f.MessageId)).IsEquivalentTo([occurrenceId]);
   }
 
+  /// <summary>
+  /// The rule above is the occurrence's alone. A row with a destination keeps the behavior it always had: its receptor
+  /// failing at PreOutboxInline is reported and does not stop the publish or the completion, on either path, because the
+  /// transport delivers it. That holds for a schedule occurrence that is also sent.
+  /// </summary>
+  [Test]
+  public async Task ARowWithADestination_WhoseReceptorFails_IsStillPublishedAndCompleted_OnBothPaths_OccurrenceOrNotAsync() {
+    var failure = new FailureChannel();
+    var completion = new CompletionChannel();
+    var invoker = new ThrowingAtPreOutboxInvoker();
+    var bulk = new BulkSuccessStrategy();
+    var single = new PublishStrategy();
+    await using var sp = _servicesWith(invoker);
+    var bulkWorker = _buildDirectCallWorker(failure, completion, bulk, deserializer: new PassthroughDeserializer(), sp: sp);
+    var singleWorker = _buildDirectCallWorker(failure, completion, single, deserializer: new PassthroughDeserializer(), sp: sp);
+    var ordinaryInBulk = (Guid)TrackedGuid.New();
+    var sentOccurrenceInBulk = (Guid)TrackedGuid.New();
+    var ordinarySingle = (Guid)TrackedGuid.New();
+    var sentOccurrenceSingle = (Guid)TrackedGuid.New();
+    OutboxBatchRow sentOccurrence(Guid id) => _row(id, (Guid)TrackedGuid.New()) with { Metadata = _occurrenceMetadata() };
+
+    await bulkWorker.PublishBulkAsync([_row(ordinaryInBulk, (Guid)TrackedGuid.New()), sentOccurrence(sentOccurrenceInBulk)], CancellationToken.None);
+    var publishedOrdinary = await singleWorker.PublishOneAsync(_row(ordinarySingle, (Guid)TrackedGuid.New()), CancellationToken.None);
+    var publishedOccurrence = await singleWorker.PublishOneAsync(sentOccurrence(sentOccurrenceSingle), CancellationToken.None);
+    await bulkWorker.DetachedWork.DrainAsync(CancellationToken.None);
+    await singleWorker.DetachedWork.DrainAsync(CancellationToken.None);
+
+    Guid[] all = [ordinaryInBulk, sentOccurrenceInBulk, ordinarySingle, sentOccurrenceSingle];
+    await Assert.That(invoker.Attempts).IsEqualTo(4);
+    await Assert.That(publishedOrdinary && publishedOccurrence).IsTrue();
+    await Assert.That(bulk.BatchCalls.Single().Select(w => w.MessageId)).IsEquivalentTo([ordinaryInBulk, sentOccurrenceInBulk]);
+    await Assert.That(single.Published.Select(w => w.MessageId)).IsEquivalentTo([ordinarySingle, sentOccurrenceSingle]);
+    await Assert.That(completion.AllIds).IsEquivalentTo(all).Because("a sent row is completed whatever its pre-outbox receptor did");
+    await Assert.That(failure.All.Select(f => f.MessageId)).IsEquivalentTo(all).Because("and each failure is reported, as before");
+  }
+
   [Test]
   public async Task AnOccurrenceWhoseReceptorSucceeds_IsCompleted_OnBothPathsAsync() {
     var completion = new CompletionChannel();
