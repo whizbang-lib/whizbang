@@ -92,6 +92,11 @@ public class RetentionSweepTests {
     await using var databases = await ProtectedDrainDatabases.CreateAsync();
     await using var one = await ErasureService.StartAsync(databases, cancellationToken, configure: s => clock.Register(s, _personalThirtyDays));
     await using var other = await ErasureService.StartAsync(databases, cancellationToken, configure: s => clock.Register(s, _personalThirtyDays));
+    // A session holding is the holding of a live instance: one that is not registered is void, and taken over.
+    await using (var connection = new Npgsql.NpgsqlConnection(databases.ConnectionString)) {
+      await connection.OpenAsync(cancellationToken);
+      await ProtectedDrainDatabases.RegisterAsync(connection, ProtectedDrainWorkers.Instance, cancellationToken);
+    }
     SubjectKeyRef key = new((Guid)TrackedGuid.New(), DataClass.PersonalData);
     await one.Services.GetRequiredService<ISubjectKeyStore>().GetOrCreateManyAsync([key], cancellationToken);
     clock.Advance(TimeSpan.FromDays(31));

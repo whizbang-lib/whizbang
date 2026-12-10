@@ -182,6 +182,8 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
       Options.Create(new Whizbang.Core.Temporal.TemporalOptions()),
       NullLogger<Whizbang.Data.Postgres.Notifications.PgScheduleManager>.Instance));
     services.AddSingleton<IPendingSubjectErasureCatalog>(new PostgresPendingSubjectErasureCatalog(erasureStoreOpener));
+    // The instance the named locks hold as: the one the harness registers as live.
+    services.AddSingleton<IServiceInstanceProvider>(ProtectedDrainWorkers.Instance);
     services.AddSingleton<Whizbang.Core.Locks.INamedLockStore>(
       new Whizbang.Data.Postgres.OperatingMode.PgOperatingStateStore(notifications, noConfiguration));
     services.AddWhizbangSubjectKeyDatabase(options => {
