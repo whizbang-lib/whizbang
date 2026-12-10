@@ -207,6 +207,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
     var nothingSettledAbove = false;
     IReadOnlyList<Guid>? answeredStreams = null;
     DateTimeOffset? settledBefore = null;
+    var countedArchive = false;
 
     if (message.Windowed && message.Level == ManifestLevel.Types && !message.Recheck
         && _sealTheConsumerHolds(message) is long consumerSeal) {
@@ -248,7 +249,14 @@ public sealed partial class IntegrityManifestRequestReceptor(
             eventTypes, message.SinceSequence, until, named, settle, cancellationToken).ConfigureAwait(false)
         : null;
       answeredStreams = byStream is null ? null : message.StreamIds;
-      var windowed = byStream ?? (message.Level == ManifestLevel.Types
+      // #3034: a stream-level page counts this service's archived history too, when the asker asked and this engine can.
+      var withArchive = byStream is null && message.Level == ManifestLevel.Streams && message.CountsArchivedHistory
+        ? await coordinator.ComputeStreamDigestsWindowedCountingArchivedAsync(
+            eventTypes, message.SinceSequence, until, message.ResumeAfterStreamId,
+            message.MaxDigests ?? options.MaxDigestsPerManifest, settle, cancellationToken).ConfigureAwait(false)
+        : null;
+      countedArchive = withArchive is not null;
+      var windowed = byStream ?? withArchive ?? (message.Level == ManifestLevel.Types
         ? await coordinator.ComputeTypeDigestsWindowedAsync(
             null, eventTypes, since, until, settle,
             cancellationToken).ConfigureAwait(false)
@@ -398,6 +406,8 @@ public sealed partial class IntegrityManifestRequestReceptor(
             : null,
           RequestedStreamIds = answeredStreams,
           Shortened = shortened,
+          // #3034: this window counts this service's archived history of each stream it names.
+          CountsArchivedHistory = countedArchive,
           AuditPositionsWalked = message.AuditPositionsWalked,
           // #2865: a narrowed ask covers part of a window that did not match; its answer says so.
           NarrowingUntil = message.NarrowingUntil,
@@ -1015,7 +1025,18 @@ public sealed partial class IntegrityManifestReceptor(
     var chunkStreams = message.Digests.Select(d => d.StreamId).Distinct().ToList();
     IReadOnlyList<StreamDigest> local;
     if (message.ComputedThrough is long streamWindowEnd) {
-      var bounded = await coordinator.ComputeStreamDigestsForChunkAsync(
+      // #3034: an answer that counted the origin's archived history is compared with this store's counted the same way; a
+      // stream either side cannot fold by window is compared by neither.
+      var archived = message.CountsArchivedHistory
+        ? await coordinator.ComputeStreamDigestsForChunkCountingArchivedAsync(
+            message.OriginServiceId, chunkStreams, message.SinceSequence ?? 0, streamWindowEnd, settle,
+            cancellationToken).ConfigureAwait(false)
+        : null;
+      if (archived is { Unfoldable.Count: > 0 }) {
+        var leftOut = archived.Unfoldable.ToHashSet();
+        message = message with { Digests = [.. message.Digests.Where(d => !leftOut.Contains(d.StreamId))] };
+      }
+      var bounded = archived?.Digests ?? await coordinator.ComputeStreamDigestsForChunkAsync(
         message.OriginServiceId, chunkStreams, message.SinceSequence ?? 0, streamWindowEnd, settle,
         cancellationToken).ConfigureAwait(false);
       if (bounded is null) {
@@ -1747,6 +1768,8 @@ public sealed partial class IntegrityManifestReceptor(
         ResumeAfterStreamId = cursor,
         // #2115: the rest of a re-check's window is a re-check too.
         Recheck = message.Recheck,
+        // #3034: the pages of one walk compare one way.
+        CountsArchivedHistory = message.CountsArchivedHistory,
         // #2262: the answer passed the generation guard, so its generation is the one recorded.
         KnownOriginGeneration = message.OriginGeneration,
         RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(message.OriginServiceName, IntegrityPairSide.Consumer, types),
@@ -2153,6 +2176,8 @@ public sealed partial class IntegrityManifestReceptor(
         UntilSequence = message.ComputedThrough,
         MaxDigests = windowed ? options.MaxDigestsPerManifest : null,
         ResumeAfterStreamId = resumeAfter,
+        // #3034: count each side's archived history in the window, when this store counts its own the same way.
+        CountsArchivedHistory = windowed && coordinator.CountsArchivedHistoryInWindows,
         // #2262: the answer passed the generation guard, so its generation is the one recorded.
         KnownOriginGeneration = message.OriginGeneration,
         RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(message.OriginServiceName, IntegrityPairSide.Consumer, drillDown),

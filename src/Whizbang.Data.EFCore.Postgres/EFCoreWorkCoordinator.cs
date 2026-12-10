@@ -4220,6 +4220,78 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken);
 
   /// <inheritdoc />
+  /// <remarks>
+  /// The chunk fold of <see cref="ComputeStreamDigestsForChunkAsync"/> over the window, plus the events of the origin this
+  /// store holds in its archive table at their origin positions (read through <c>idx_event_archive_received_position</c>,
+  /// migration 1221). A chunk stream with an object-archive manifest row here, or with a superseding event in its archive
+  /// table, is returned unfoldable and contributes no digest.
+  /// </remarks>
+  public Task<ArchivedChunkFold?> ComputeStreamDigestsForChunkCountingArchivedAsync(
+    Guid originServiceId, IReadOnlyList<Guid> streamIds, long sinceSequence, long untilSequence, TimeSpan settleWindow,
+    CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(streamIds);
+    return _withCoordinatorCommandAsync<ArchivedChunkFold?>(async (cmd, schema) => {
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_STREAMS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+        Value = streamIds.ToArray()
+      });
+      // The streams whose archived history cannot be folded by window here: archived to an object store (no position
+      // index for received events) or holding a superseding event (EventFlags.Superseding, 128) in the archive table.
+      cmd.CommandText = $"""
+        SELECT s.id FROM unnest(@p_streams::uuid[]) AS s(id)
+        WHERE EXISTS (SELECT 1 FROM {schema}.wh_archive_manifest m WHERE m.stream_id = s.id)
+           OR EXISTS (SELECT 1 FROM {schema}.wh_event_archive x
+                      WHERE x.stream_id = s.id AND x.origin_service_id = @p_origin AND COALESCE(x.flags, 0) & 128 <> 0)
+        """;
+      var unfoldable = new List<Guid>();
+      await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+          unfoldable.Add(reader.GetGuid(0));
+        }
+      }
+      var digestId = DigestRuleSql.DigestIdEs(schema);
+      var archiveEligible = Whizbang.Data.Postgres.MigrationConstants.Apply("__DIGEST_ELIGIBLE_V2__(a)");
+      cmd.CommandText = $"""
+        SELECT f.tenant, f.event_type, f.stream_id, bit_xor(f.lo), bit_xor(f.hi), SUM(f.n)::int, bit_xor(f.ilo), bit_xor(f.ihi)
+        FROM (
+          SELECT COALESCE(es.scope->>'t', '') AS tenant, {DigestRuleSql.DIGEST_TYPE_ES} AS event_type, es.stream_id,
+                 {schema}._wh_digest_lane({digestId}, 0) AS lo, {schema}._wh_digest_lane({digestId}, 1) AS hi, 1 AS n,
+                 {schema}._wh_digest_lane({digestId}, 2) AS ilo, {schema}._wh_digest_lane({digestId}, 3) AS ihi
+          FROM {schema}.wh_event_store es
+          WHERE es.origin_service_id = @p_origin
+            AND es.stream_id = ANY(@p_streams::uuid[])
+            AND es.origin_commit_sequence >= @p_since AND es.origin_commit_sequence < @p_until
+            AND {DigestRuleSql.EligibleEs}
+            AND {DigestRuleSql.SlotCountsEs(schema)}
+            AND es.created_at < NOW() - @p_settle::interval
+          UNION ALL
+          SELECT COALESCE(a.scope->>'t', ''), a.event_type::text, a.stream_id,
+                 {schema}._wh_digest_lane(a.event_id, 0), {schema}._wh_digest_lane(a.event_id, 1), 1,
+                 {schema}._wh_digest_lane(a.event_id, 2), {schema}._wh_digest_lane(a.event_id, 3)
+          FROM {schema}.wh_event_archive a
+          WHERE a.origin_service_id = @p_origin
+            AND a.stream_id = ANY(@p_streams::uuid[])
+            AND a.origin_commit_sequence >= @p_since AND a.origin_commit_sequence < @p_until
+            AND {archiveEligible}
+            AND a.created_at < NOW() - @p_settle::interval
+        ) f
+        WHERE f.stream_id <> ALL(@p_unfoldable::uuid[])
+        GROUP BY 1, 2, 3
+        ORDER BY 1, 2, 3
+        """;
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, $"{(int)settleWindow.TotalSeconds} seconds"));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_unfoldable", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+        Value = unfoldable.ToArray()
+      });
+      var digests = await _readStreamDigestsAsync(cmd, hasUpdatedAt: false, typeLevel: false, cancellationToken, hasIdLanes: true)
+        .ConfigureAwait(false);
+      return new ArchivedChunkFold(digests, unfoldable);
+    }, cancellationToken);
+  }
+
+  /// <inheritdoc />
   /// <remarks>Folded by the rule <see cref="ComputeStreamDigestsForChunkAsync"/> folds by (digest eligibility, the
   /// superseding slot, the settle window), so leaving the prefix out of that fold leaves exactly these events out. Null on
   /// any failure (logged): nothing is left out, and the surplus stays visible.</remarks>
@@ -4700,10 +4772,30 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
-  public async Task<WindowedDigestResult?> ComputeStreamDigestsWindowedAsync(
+  public Task<WindowedDigestResult?> ComputeStreamDigestsWindowedAsync(
     Guid? originServiceId, IReadOnlyList<string>? eventTypes,
     long sinceSequence, long? untilSequence, Guid? resumeAfterStreamId, int maxDigests,
-    TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+    TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    _computeStreamDigestsWindowedAsync(WindowedStreamDigestSql, originServiceId, eventTypes, sinceSequence, untilSequence,
+      resumeAfterStreamId, maxDigests, settleWindow, cancellationToken);
+
+  /// <inheritdoc />
+  public bool CountsArchivedHistoryInWindows => true;
+
+  /// <inheritdoc />
+  /// <remarks>The page is read through <c>wh_compute_stream_digests_window_archived</c> (migration 1221), clamped and paged
+  /// as <see cref="ComputeStreamDigestsWindowedAsync"/> is.</remarks>
+  public Task<WindowedDigestResult?> ComputeStreamDigestsWindowedCountingArchivedAsync(
+    IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, Guid? resumeAfterStreamId, int maxDigests,
+    TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    _computeStreamDigestsWindowedAsync(ArchivedWindowedStreamDigestSql, null, eventTypes, sinceSequence, untilSequence,
+      resumeAfterStreamId, maxDigests, settleWindow, cancellationToken);
+
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The fold's query and the window being asked for: origin, event types, the sequence range, the paging cursor and its bound, and the settle horizon.")]
+  private async Task<WindowedDigestResult?> _computeStreamDigestsWindowedAsync(
+    Func<string, string> sql, Guid? originServiceId, IReadOnlyList<string>? eventTypes,
+    long sinceSequence, long? untilSequence, Guid? resumeAfterStreamId, int maxDigests,
+    TimeSpan settleWindow, CancellationToken cancellationToken) {
     var through = await _clampWindowEndAsync(originServiceId, untilSequence, settleWindow, cancellationToken)
       .ConfigureAwait(false);
     if (through is null || through <= sinceSequence) {
@@ -4714,7 +4806,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // Pages walk WHOLE streams in stream-id order (streams are homogeneous — one type, one
       // tenant — so rows ≈ streams). The pick fetches one sentinel stream past the bound: its
       // presence is how we know the window is not complete without a second count query.
-      cmd.CommandText = WindowedStreamDigestSql(schema);
+      cmd.CommandText = sql(schema);
       AddDigestFilterParams(cmd, originServiceId, eventTypes);
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, through.Value));
@@ -6732,6 +6824,19 @@ public class EFCoreWorkCoordinator<TDbContext>(
   internal static string WindowedStreamDigestSql(string schema) =>
     "SELECT tenant, event_type, stream_id, digest_lo, digest_hi, event_count, id_lo, id_hi " +
     $"FROM {BuildSchemaQualifiedName(schema, "wh_compute_stream_digests_window")}" +
+    "(@p_origin, @p_types, @p_since, @p_until, @p_resume, @p_limit, NOW(), @p_settle)";
+
+  /// <summary>
+  /// #3034: <see cref="WindowedStreamDigestSql"/> through <c>wh_compute_stream_digests_window_archived</c>, which also counts
+  /// this service's archived history at its positions.
+  /// </summary>
+  /// <param name="schema">The validated schema name.</param>
+  /// <returns>The query text.</returns>
+  /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedHistoryStreamWindowSqlTests.cs</tests>
+  internal static string ArchivedWindowedStreamDigestSql(string schema) =>
+    "SELECT tenant, event_type, stream_id, digest_lo, digest_hi, event_count, id_lo, id_hi " +
+    $"FROM {BuildSchemaQualifiedName(schema, "wh_compute_stream_digests_window_archived")}" +
     "(@p_origin, @p_types, @p_since, @p_until, @p_resume, @p_limit, NOW(), @p_settle)";
 #pragma warning restore S2077, RCS1158
 

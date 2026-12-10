@@ -1142,6 +1142,16 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task ArchivedHistoryInWindows_WithoutProviderSupport_IsNeitherCountedNorAskedForAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    await Assert.That(coordinator.CountsArchivedHistoryInWindows).IsFalse()
+      .Because("a store that cannot count its archived history never asks an origin to count its own (#3034)");
+    await Assert.That(await coordinator.ComputeStreamDigestsWindowedCountingArchivedAsync(null, 0, 10, null, 10, TimeSpan.Zero)).IsNull();
+    await Assert.That(await coordinator.ComputeStreamDigestsForChunkCountingArchivedAsync(Guid.Empty, [], 0, 10, TimeSpan.Zero)).IsNull();
+  }
+
+  [Test]
   public async Task IntegrityPlaceHeldInWindowAsync_WithoutProviderSupport_PlacesNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 
