@@ -1,0 +1,817 @@
+-- Copyright (c) whizbang-lib contributors.
+-- SPDX-License-Identifier: MIT
+
+-- Migration: 1231_APerspectiveRowItsClaimerStillHoldsIsRetakenWithoutAnAttempt.sql
+-- Date: 2026-12-10
+-- Description: A perspective row whose claimer still holds it is re-taken without another attempt (#3008, F5, the owner's
+--              decision of 2026-12-09).
+--
+--              A set-based drain batch held every pair's rows until its slowest pair ended. Rows that had finished, or
+--              never started, sat behind laps that took minutes, their 300-second lease lapsed, and the same instance's
+--              next claim took them again and charged an attempt each time: thousands of rows with attempts 5 to 9 and
+--              failures 0, none of which ever failed. A lapse never dead-letters (#700), so the charge bought nothing
+--              but a misleading count and a warning (LeasedWithoutFailureWarningAttempts) that fired on rows nobody had
+--              failed.
+--
+--                claim_orphaned_perspective_events  copied from its last word (1121), with one delta in each of its two
+--                                       claimed UPDATEs (the stream-order branch and the older-shape fallback): a row
+--                                       whose instance_id is the claimer's is re-taken with attempts unchanged; a row
+--                                       another holder or no holder leased is charged as before.
+--
+--              Cost: none. The holder is read from the row the UPDATE already writes; nothing is read or written that was
+--              not before.
+--
+--              Rolling deploy: the signature is unchanged. An older build's claim keeps charging its own re-takes, which
+--              only raises a count; a mixed fleet is correct in both directions.
+--
+-- Reversal: reversible (the down file restores 1121's claim_orphaned_perspective_events verbatim)
+-- Dependencies: 1121 (claim_orphaned_perspective_events)
+-- Objects: claim_orphaned_perspective_events
+
+-- ---------------------------------------------------------------------------------------------
+-- claim_orphaned_perspective_events: copied from its last word (1121), with the 1231 delta: a row the claimer still holds
+-- is re-taken without another attempt.
+-- ---------------------------------------------------------------------------------------------
+SELECT __SCHEMA__.drop_all_overloads('claim_orphaned_perspective_events');
+
+-- <docs>fundamentals/work-coordinator/claim-loop</docs>
+-- <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveClaimStreamOrderSqlTests.cs</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MapModeStarvationSqlTests.cs:Perspective_APeerBacklogAheadOfTheWindow_DoesNotHideTheClaimersEventAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MapModeStarvationSqlTests.cs:OutboxAndPerspective_ARowOfNoRecordedOwner_IsStillTakenByThePartitionsOwnerAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimIntakeIndexSqlTests.cs:OutboxAndPerspectiveWindows_ReadEachOwnerRangeOnce_AndNoPeerRowAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/StreamOrderNeverByIdGuardTests.cs:NoStoreReceiveOrReplayFunction_OrdersAStreamById_InItsLatestDefinitionAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ActiveStreamLeaseExpirySqlTests.cs:ClaimOrphanedPerspectiveEvents_LeasesTheStream_WithTheRowLeaseExpiryAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimLedgerLockOrderSqlTests.cs:ClaimOrphanedPerspectiveEvents_RefreshedAndPinnedStreams_TakesTheirLedgerRowsInOneStreamOrderAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ListenLivenessSqlTests.cs:ClaimOrphanedPerspectiveEvents_AStaleOwnerRowTheRuleCallsDead_LeasesReclaimableAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ListenLivenessSqlTests.cs:ClaimOrphanedPerspectiveEvents_DeadInstanceRow_WithOnlyAConnectionNamedForIt_LeasesReclaimableAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveWorkQueueBacklogCostSqlTests.cs:AcquireOrphanedPerspectiveWork_ReadsWhatItLeases_NotTheBacklogAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Performance/ClaimPollPerCallCostScenarioTests.cs:ClaimPollPerCallCost_DoesNotFollowStreamDepth_ReportAsync</tests>
+-- <docs>fundamentals/work-coordinator/partition-assignment#ownership-by-map</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OwnershipByMapClaimSqlTests.cs:Perspective_TheMapMovesThePartition_TheNewOwnerClaimsTheStream_AndTheStoredOwnerNothingAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OwnershipByMapClaimSqlTests.cs:APartitionHandingOver_IsClaimedByNeitherSideAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/ClaimPathsDecideThroughTheOwnershipTableGuardTests.cs:EveryClaimFunction_DecidesThroughWhIOwn_AndRanksOnlyInTheLegacyBranchAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PartitionMapClaimSqlTests.cs:ClaimWork_Perspective_WithAMap_TakesThePartitionsTheMapGivesIt_NotItsResidueAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SoleOwnerClaimSqlTests.cs</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimDueAwarenessSqlTests.cs:WithTheIdleBandWithheld_ThePerspectiveAcquisition_LeasesNoIdleEvent_AndTheClaimEndsAtItsShortCircuitAsync</tests>
+-- <docs>fundamentals/work-coordinator/claim-loop#recovery</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimOrphanedAttemptsIncrementSqlTests.cs:ClaimOrphanedPerspectiveEvents_ItsOwnLapsedLease_IsRetakenWithoutAnotherAttemptAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimOrphanedAttemptsIncrementSqlTests.cs:ClaimOrphanedPerspectiveEvents_LeaseExpiredOnOtherInstance_BumpsAttemptsAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimMapModeExpiredLeaseSqlTests.cs:WhileTheSweepRuns_TheClaimersOwnLapsedLease_IsStillTaken_ChargedAndStampedAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.claim_orphaned_perspective_events(
+  p_instance_id UUID,
+  p_lease_expiry TIMESTAMPTZ,
+  p_now TIMESTAMPTZ,
+  p_max_streams INTEGER DEFAULT 500,
+  p_instance_rank INTEGER DEFAULT 0,
+  p_active_instance_count INTEGER DEFAULT 1,
+  -- 160: rows this call may lease, as p_max_streams bounds the streams it may take. Without it the
+  -- claim selected a batch of STREAMS and then leased every pending event of each, so a poll cost
+  -- what a consumer's streams happened to hold: 3,730 blocks a call over streams twelve events
+  -- deep and 54,914 over streams two hundred deep, for the same batch. NULL keeps the old
+  -- unbounded behavior for a caller that has not been taught to pass one; claim_work passes its own
+  -- row budget. 145 (#714) is the warning against the other mistake, handing a STREAM count to an
+  -- acquisition as a row cap and turning a fat stream into one row per cycle -- hence a multiple of
+  -- the batch rather than the batch itself.
+  p_max_rows INTEGER DEFAULT NULL,
+  -- 202 (#1256): TRUE leaves the stream ledger to the caller. claim_work passes it so its acquisitions
+  -- write no ledger row of their own; it writes every claimed stream's row once, in one stream_id pass,
+  -- after the last acquisition (wh_lease_claimed_streams). A direct caller keeps the default and gets
+  -- the same one-pass write here, inside this statement.
+  p_ledger_deferred BOOLEAN DEFAULT FALSE,
+  -- 566 (#2558): the published partition map, when the caller's assignment carries one: entry p + 1 is the index in
+  -- the assignment's members of the member partition p belongs to. NULL ranks by modulo, as before. Every legacy-mode
+  -- partition test in this function reads it through wh_partition_in_share.
+  p_partition_owners SMALLINT[] DEFAULT NULL,
+  -- 1121 (#2958, Q10): whether the idle band (priority above 399) may be acquired on this call, as claim_work decides it
+  -- for the inbox (167). FALSE leaves idle-band events unleased: the perspective re-offer skips the idle bucket while the
+  -- band is withheld, so a leased one would sit unoffered until its lease lapsed (170's rule for the inbox). TRUE, the
+  -- default, acquires them as before, for a caller that has not been taught about the band.
+  p_idle_admitted BOOLEAN DEFAULT TRUE
+) RETURNS TABLE(
+  event_work_id UUID,
+  stream_id UUID,
+  perspective_name VARCHAR(200),
+  -- 202: the partition the ledger row of a new stream is recorded under, for a caller that defers the ledger.
+  partition_number INTEGER
+) AS $$
+#variable_conflict use_column
+DECLARE
+  -- 566 (#2554, #2555): the service's switch, read once: on, the partition ownership table alone decides.
+  v_map BOOLEAN := __SCHEMA__.wh_partition_ownership_by_map();
+  -- 1121 (#2958): in map mode, whether the claimer owns every partition, read from the ownership table in four index
+  -- probes. Then every window row is in its partitions (a partition handing over makes this FALSE), so the set of them
+  -- is not read and the membership tests below are planned away, as v_map plans the legacy arm away.
+  v_all_mine BOOLEAN := __SCHEMA__.wh_partition_ownership_by_map() AND __SCHEMA__._wh_i_own_every_partition(p_instance_id);
+  -- 1121 (#2958, C6): in map mode, while the safety sweep runs (wh_lapsed_lease_sweep_is_fresh, 1140), the expired-lease
+  -- window reads only the claimer's own lapsed leases. Only a partition's owner may take its rows, so another holder's lapsed
+  -- lease there is a release that failed or has not run yet, and the sweep releases it within two of its graces. Without a
+  -- fresh sweep (an older maintainer, or none) and in the legacy mode every holder's lapsed lease is read, as before.
+  v_own_lapsed_only BOOLEAN := __SCHEMA__.wh_partition_ownership_by_map() AND __SCHEMA__.wh_lapsed_lease_sweep_is_fresh();
+  -- 1121 (#2958, C7): whether this queue's split intake indexes (owner-led and no-intake, built concurrently after the
+  -- migrations) are valid. Until they are, the window reads its one arrival range as before C7, through the arrival index
+  -- they replace, which stays until both are built: the owner range has no index to stop at before then, so reading it
+  -- would walk every other owner's backlog. A constant at plan time under claim_work's force_custom_plan.
+  v_intake BOOLEAN := __SCHEMA__._wh_intake_indexes_ready(2::SMALLINT);
+  -- 923 (#2800): whether the walk's and the probe's indexes are built and valid (see below). The two names are resolved
+  -- on every call (a cached relation lookup each, well under a microsecond), so a dropped index is never trusted. Their
+  -- validity is read from the catalog once per session and kept as the pair of index ids in a session setting: a valid
+  -- index stays valid until something drops it, and one rebuilt under its name is a new id, which is checked afresh. A
+  -- pair not yet valid is not kept, so the next call sees the build finish. The setting is per server session, so a
+  -- pooled connection shares it only with sessions of the same database, where the same ids mean the same indexes.
+  v_order REGCLASS := to_regclass('__SCHEMA__.idx_perspective_stream_order');
+  v_probe REGCLASS := to_regclass('__SCHEMA__.idx_perspective_stream_probe');
+  v_ready_key TEXT := '|' || v_order::OID::TEXT || ':' || v_probe::OID::TEXT || '|';
+  v_ordered BOOLEAN := strpos(COALESCE(current_setting('whizbang.claim_stream_order_ready', TRUE), ''), v_ready_key) > 0;
+BEGIN
+  IF v_ready_key IS NOT NULL AND NOT COALESCE(v_ordered, FALSE) THEN
+    v_ordered := (
+      SELECT count(*) = 2
+      FROM pg_catalog.pg_index i
+      WHERE i.indexrelid IN (v_order, v_probe)
+        AND i.indisvalid AND i.indisready);
+    IF v_ordered THEN
+      PERFORM set_config('whizbang.claim_stream_order_ready',
+        COALESCE(current_setting('whizbang.claim_stream_order_ready', TRUE), '') || v_ready_key, FALSE);
+    END IF;
+  END IF;
+  v_ordered := COALESCE(v_ordered, FALSE);
+  -- 923 (#2800): the stream-order shape needs its two indexes, which are built concurrently after the migrations
+  -- (ConcurrentIndexBuild). Without them its walk would read and sort each selected stream whole and each ordering probe
+  -- would read every row of its perspective on the stream: the cost of the depth, which a deep queue (a bulk load, when
+  -- maintenance may wait) cannot afford. Until both are valid the claim keeps 566's shape below, unchanged; the check is
+  -- two catalog lookups.
+  IF v_ordered THEN
+    RETURN QUERY
+    -- 157: the window this poll chooses streams from, bounded by the batch. The most urgent
+    -- claimable-looking events in (priority, event_id) order, walked from idx_perspective_event_urgency
+    -- with an early stop, so the cost of choosing streams follows the batch and never the backlog.
+    -- Aggregating every claimable event per poll, on every instance, was most of a saturated database's
+    -- CPU under a bulk load. A stream whose head lies beyond the window is by definition less urgent
+    -- than every stream selected from it, and a later poll sees it. Ownership and per-stream ordering
+    -- are decided on the window below, and a selected stream is still captured in full.
+    WITH
+    -- 566 (#2555): in map mode, the partitions this instance owns, read once per call through wh_partitions_i_own (the set
+    -- form of wh_i_own: the same rule over the same table) and tested by hash membership, as the rank was tested by
+    -- arithmetic. A per-row probe over the window would cost one index probe per row the window reads. Empty when off.
+    mine_partitions AS MATERIALIZED (
+      SELECT mp.partition_number
+      FROM __SCHEMA__.wh_partitions_i_own(p_instance_id) AS mp(partition_number)
+      WHERE v_map
+        AND NOT v_all_mine  -- 1121: every partition is the claimer's
+    ),
+    head AS (
+      (-- 1121 (#2958, C7): the claimer's own intake (map mode), the first range of its owner-led urgency index.
+      SELECT
+         pe.event_work_id,
+         pe.stream_id,
+         pe.perspective_name,
+         pe.event_id,
+         pe.partition_number,
+         pe.priority,
+         -- 923 (#2800): the window row's place in its stream, for the ordering probe below.
+         pe.stream_version
+       FROM __SCHEMA__.wh_perspective_events pe
+       WHERE pe.instance_id IS NULL AND v_map AND v_intake AND pe.intake_owner = p_instance_id
+         AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
+         AND pe.processed_at IS NULL
+         -- 1121 (Q10): the idle band only when admitted; a constant at plan time, so the window then stops at priority 399.
+         AND (p_idle_admitted OR pe.priority <= 399)
+       ORDER BY pe.priority, pe.event_id
+       LIMIT GREATEST(p_max_streams, 1) * 8)
+      UNION ALL
+      (-- 1121 (C7): the events of no recorded owner (legacy mode, an older writer, a re-queue).
+      SELECT
+         pe.event_work_id,
+         pe.stream_id,
+         pe.perspective_name,
+         pe.event_id,
+         pe.partition_number,
+         pe.priority,
+         -- 923 (#2800): the window row's place in its stream, for the ordering probe below.
+         pe.stream_version
+       FROM __SCHEMA__.wh_perspective_events pe
+       WHERE pe.instance_id IS NULL AND (NOT v_intake OR pe.intake_owner IS NULL)
+         AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
+         AND pe.processed_at IS NULL
+         -- 1121 (Q10): the idle band only when admitted; a constant at plan time, so the window then stops at priority 399.
+         AND (p_idle_admitted OR pe.priority <= 399)
+       ORDER BY pe.priority, pe.event_id
+       LIMIT GREATEST(p_max_streams, 1) * 8)
+      UNION ALL
+      (-- 1121 (C7): the lapsed leases, earliest first (the lease-expiry index; the claimer's own, by its holder
+       -- index, while the sweep runs, C6), as the inbox's and the outbox's expired lanes are read.
+      SELECT
+         pe.event_work_id,
+         pe.stream_id,
+         pe.perspective_name,
+         pe.event_id,
+         pe.partition_number,
+         pe.priority,
+         -- 923 (#2800): the window row's place in its stream, for the ordering probe below.
+         pe.stream_version
+       FROM __SCHEMA__.wh_perspective_events pe
+       WHERE pe.instance_id IS NOT NULL AND pe.lease_expiry < p_now
+         AND (NOT v_own_lapsed_only OR pe.instance_id = p_instance_id)
+         AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
+         AND pe.processed_at IS NULL
+         -- 1121 (Q10): the idle band only when admitted; a constant at plan time, so the window then stops at priority 399.
+         AND (p_idle_admitted OR pe.priority <= 399)
+       ORDER BY pe.lease_expiry
+       LIMIT GREATEST(p_max_streams, 1) * 8)
+    ),
+    claimable_events AS (
+      -- The events of the window this instance may claim (orphaned or unleased, owned or unowned).
+      SELECT
+        pe.event_work_id,
+        pe.stream_id,
+        pe.perspective_name,
+        pe.event_id,
+        pe.partition_number,
+        pe.priority
+      FROM head pe
+      -- 536 (#2286): the stream's ledger row, one probe by its key (stream_id is the ledger's primary key, so this is
+      -- the row both paths below read). Two EXISTS over the ledger were planned as a hashed pass over the whole ledger
+      -- once a poll's window was large, so every claim of orphaned work read every stream the ledger held.
+      LEFT JOIN LATERAL (
+        SELECT ast.assigned_instance_id
+        FROM __SCHEMA__.wh_active_streams ast
+        WHERE ast.stream_id = pe.stream_id
+          -- 566: the stored owner decides nothing in map mode, so the ledger is not read.
+          AND NOT v_map
+        LIMIT 1
+      ) owner ON TRUE
+      WHERE TRUE
+        -- Phase H step 6 slice 2: stream ownership now combines wh_active_streams pinning
+        -- (OWNER PATH: always wins) with partition-modulo load balancing for unowned streams
+        -- (UNOWNED PATH: symmetric with claim_orphaned_outbox / _inbox).
+        AND (
+          -- OWNER PATH: wh_active_streams says this instance owns the stream. Always claim.
+          -- 566 (#2555): legacy mode only. In map mode the stored owner wins nothing; the partition's owner claims.
+          (NOT v_map AND owner.assigned_instance_id IS NOT DISTINCT FROM p_instance_id)
+          OR
+          -- UNOWNED / ABANDONED PATH: partition-modulo selection for streams with no live owner.
+          (
+            CASE WHEN v_map THEN (v_all_mine OR (pe.partition_number % 10000) IN (SELECT mp.partition_number FROM mine_partitions mp)) ELSE __SCHEMA__.wh_partition_in_share(pe.partition_number, p_instance_rank, p_active_instance_count, p_partition_owners) END
+            AND (v_map OR NOT COALESCE(
+              owner.assigned_instance_id != p_instance_id
+              -- 317 (#2027): the owner counts while the one liveness rule calls it live.
+              AND owner.assigned_instance_id IN (SELECT l.instance_id FROM __SCHEMA__.wh_live_instance_ids() l),
+              FALSE))
+          )
+        )
+        -- Ensure ordering - no earlier uncompleted events in same perspective
+        -- 536: a scalar probe per row of the window (a NOT EXISTS here was planned as an anti join over every pending
+        -- row of the queue).
+        -- 923 (#2800): "earlier" is the stream's order: the stream version, a row without one (queued by an older
+        -- instance) before every versioned row, and the id only between rows of one version. Ids derived inside a cascade
+        -- sort by a hash, so an id never decides it alone. The pair is one range of idx_perspective_stream_probe (built
+        -- after the migrations), whose key holds the version as COALESCE(stream_version, -1): versions start at 0.
+        AND (
+          SELECT 1 FROM __SCHEMA__.wh_perspective_events earlier
+          WHERE earlier.stream_id = pe.stream_id
+            AND (COALESCE(earlier.stream_version, -1), earlier.event_id) < (COALESCE(pe.stream_version, -1), pe.event_id)
+            AND earlier.perspective_name = pe.perspective_name
+            AND earlier.processed_at IS NULL
+            AND (
+              (earlier.instance_id IS NOT NULL AND earlier.lease_expiry > p_now)
+              OR (earlier.scheduled_for > p_now)
+            )
+          LIMIT 1
+        ) IS NULL
+    ),
+    -- Select up to p_max_streams distinct streams from claimable events
+    -- 150: the most urgent streams first (the fold is the stream's most urgent claimable event), then the oldest.
+    selected_streams AS (
+      SELECT ce.stream_id
+      FROM claimable_events ce
+      GROUP BY ce.stream_id
+      ORDER BY MIN(ce.priority), MIN(ce.event_id::TEXT)   -- no min(uuid); a v7 id orders chronologically as text
+      LIMIT p_max_streams
+    ),
+    -- 140: lock the selected streams' rows with SKIP LOCKED before leasing them (issue #699), the
+    -- shape claim_orphaned_inbox and claim_orphaned_outbox already use. A row another session holds
+    -- is a row being completed or leased; waiting for it stalled the whole claim tick behind one
+    -- commit batch. The lock is scoped to the selected streams, never the full eligible backlog.
+    -- 157: full-stream capture reads the selected streams' rows through idx_perspective_event_order,
+    -- not the window, so a stream still drains in one lease as before; the same ordering predicate
+    -- keeps an event behind a leased or scheduled earlier one out of the claim.
+    -- 160: the row bound has to be reached BEFORE the per-row work, not after it. Bounding only the
+    -- final result still sorted every claimable row of every selected stream and ran the ordering
+    -- probe below on each one, so leasing fell to a handful of rows a call while the poll still cost
+    -- what the streams held: 8,352 blocks a call at depth against 1,523 shallow, for 6.7 rows leased.
+    -- Each stream is walked separately instead, oldest first through idx_perspective_event_order,
+    -- and stops at the bound on its own. Work is then bounded by the batch times the bound rather
+    -- than by the depth of whatever streams the batch happened to select, and a deep stream can still
+    -- contribute the whole bound rather than being rationed to one row a cycle (145, #714).
+    candidate_events AS (
+      SELECT c.event_work_id, ss.stream_id AS c_stream_id, c.walk_version, c.event_id
+      FROM selected_streams ss
+      CROSS JOIN LATERAL (
+        SELECT pe.event_work_id, COALESCE(pe.stream_version, -1) AS walk_version, pe.event_id
+        FROM __SCHEMA__.wh_perspective_events pe
+        WHERE pe.stream_id = ss.stream_id
+          AND (pe.instance_id IS NULL OR pe.lease_expiry < p_now)
+          AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
+          AND pe.processed_at IS NULL
+          -- 536: the ordering probe as a scalar subquery, one index probe per row, as in the window above.
+          -- 557 (#2523): written as COALESCE((SELECT FALSE ...), TRUE) rather than (SELECT 1 ...) IS NULL. The results
+          -- are the same (true exactly when no earlier event blocks this one), but the planner prices them differently:
+          -- an IS NULL test on a subquery is estimated to pass one row in two hundred, so the walk below looked as if it
+          -- would never reach its row bound early, and for a stream it judged short (25 to 100 pending events here) it
+          -- read the stream's whole pending tail, sorted it, and ran this probe on every row of it, each probe reading
+          -- every earlier event: a cost of the depth squared, 8,561 blocks a claim at depth 50 against 1,428 at 200. A
+          -- boolean expression is estimated to pass one row in two, so the bound is expected to stop the walk early and
+          -- the walk is the ordered index scan of idx_perspective_stream_pending this CTE was written for, at every
+          -- depth: the probe runs on the rows the bound takes and on the blocked rows before them, nothing more.
+          -- 923 (#2800): the stream's order, as in the window's probe above.
+          AND COALESCE((
+            SELECT FALSE FROM __SCHEMA__.wh_perspective_events earlier
+            WHERE earlier.stream_id = pe.stream_id
+              AND (COALESCE(earlier.stream_version, -1), earlier.event_id) < (COALESCE(pe.stream_version, -1), pe.event_id)
+              AND earlier.perspective_name = pe.perspective_name
+              AND earlier.processed_at IS NULL
+              AND (
+                (earlier.instance_id IS NOT NULL AND earlier.lease_expiry > p_now)
+                OR (earlier.scheduled_for > p_now)
+              )
+            LIMIT 1
+          ), TRUE)
+        -- 923 (#2800): walked in the stream's order, the ordered scan of idx_perspective_stream_order; each probe is a
+        -- range of idx_perspective_stream_probe.
+        ORDER BY COALESCE(pe.stream_version, -1), pe.event_id
+        LIMIT COALESCE(p_max_rows, 2147483647)
+      ) c
+    ),
+    -- 923 (#2800): the order the row bound cuts the candidates in. Each candidate is ranked by the newest id its stream's
+    -- walk has reached up to and including it, so a stream's candidates rank in its own order (the rank never falls along
+    -- the walk) and the bound takes a prefix of each stream, never a later event without an earlier one. Across streams it
+    -- is still oldest first, as the cut by id was, because a v7 id records when the work was written. Computed over the
+    -- candidates alone, which the bound already limits.
+    candidate_order AS (
+      SELECT ce.event_work_id,
+             -- A v7 id's text sorts as the id does; byte order ("C") is enough for it, and cheaper than the database's.
+             MAX(ce.event_id::TEXT COLLATE "C") OVER (
+               PARTITION BY ce.c_stream_id ORDER BY ce.walk_version, ce.event_id ROWS UNBOUNDED PRECEDING) AS reached,
+             ce.c_stream_id, ce.walk_version, ce.event_id
+      FROM candidate_events ce
+    ),
+    locked AS (
+      -- Oldest first across the selected streams, and stop at the row bound. 923 (#2800): the bound is applied to the
+      -- candidates in candidate_order's rank, so a stream is captured from its head and never with a hole; ordering by
+      -- the id itself took a later event of a cascade before an earlier one whenever its derived id sorted first. The cut
+      -- is made before the lock, so the rows are still reached by key (a join to the ranked candidates was planned, as a
+      -- generic plan, as a nested loop over both, the batch squared); a candidate another session holds is skipped and
+      -- not replaced, and the next poll takes it. A stream deeper than the bound is captured over consecutive polls, which is what the
+      -- inbox has done since 145; the drain is per stream with an unbounded channel and the re-offer
+      -- hands the stream back each poll, so the remainder is picked up rather than stranded.
+      -- Full-stream capture in one lease was never a correctness property, only the previous cost of
+      -- not bounding this.
+      -- 536: the candidates' rows by their key (the candidates as an index condition, never a join the planner may
+      -- turn into a pass over the queue); a candidate's event_id is its row's.
+      SELECT pe.event_work_id
+      FROM __SCHEMA__.wh_perspective_events pe
+      WHERE pe.event_work_id = ANY(ARRAY(
+          SELECT co.event_work_id FROM candidate_order co
+          ORDER BY co.reached, co.c_stream_id, co.walk_version, co.event_id
+          LIMIT COALESCE(p_max_rows, 2147483647)))
+        AND (pe.instance_id IS NULL OR pe.lease_expiry < p_now)
+        AND pe.processed_at IS NULL
+      FOR UPDATE OF pe SKIP LOCKED
+    ),
+    -- Claim the locked events for the selected streams, oldest first, up to the row bound (160).
+    claimed AS (
+      UPDATE __SCHEMA__.wh_perspective_events pe
+      SET instance_id = p_instance_id,
+          lease_expiry = p_lease_expiry,
+          -- Phase H step 8 slice D: see claim_orphaned_inbox (mig 025). Single-source
+          -- attempt counting; first claim → 1, every re-claim bumps; failures don't bump.
+          -- 1231 (#3008, F5, the owner's decision of 2026-12-09): a row the claimer itself still holds (its own lease
+          -- that lapsed while the row waited behind its batch) is re-taken without another attempt. The lapse was the
+          -- holder's, not the row's: charging it bumped attempts on rows that never failed (attempts 5 to 9 with failures
+          -- 0). A lapse never dead-letters (#700); a row another holder or no holder leased is charged as before. Read
+          -- from the row this UPDATE already writes: no read and no write added.
+          attempts = pe.attempts + CASE WHEN pe.instance_id = p_instance_id THEN 0 ELSE 1 END
+      -- 536: by key, the locked rows as an index condition (an UPDATE ... FROM was planned as a pass over the queue).
+      WHERE pe.event_work_id = ANY(ARRAY(SELECT l.event_work_id FROM locked l))
+      RETURNING pe.event_work_id AS c_event_work_id, pe.stream_id AS c_stream_id, pe.perspective_name AS c_perspective_name, pe.partition_number AS c_partition_number
+    ),
+    -- The stream ledger: one row per stream this call leased rows on. 202 (#1256): written in migration 200's
+    -- one-pass shape (#1238), which this function lacked as the inbox did. Its refresh was a bare UPDATE ... FROM claimed, locking
+    -- in whatever order the join produced, and the pin ran after it, so the statement took its ledger rows in two
+    -- runs, the first not even sorted. Two claims that each refresh a stream the other pins then wait on each
+    -- other, which a claim that sees no live peer (every heartbeat stale, no whizbang-<id> application name)
+    -- reaches by taking over its peers' streams.
+    --
+    -- Every existing ledger row of the claimed streams is locked here first, whoever owns it, in stream_id order
+    -- (172's rule 2). The refresh and the takeover then update rows this statement already holds and cannot wait,
+    -- and streams with no row are inserted after the pass, in the same order. When the caller defers the ledger
+    -- (claim_work), none of this runs and the caller writes it once for all its acquisitions.
+    ledger_locked AS (
+      SELECT ast.stream_id AS locked_stream_id,
+             ast.assigned_instance_id AS locked_owner,
+             ast.lease_expiry AS locked_lease_expiry
+      -- 536: the claimed streams as an index condition on the ledger's key, never a join over the ledger.
+      FROM __SCHEMA__.wh_active_streams ast
+      WHERE ast.stream_id = ANY(ARRAY(
+        SELECT DISTINCT c.c_stream_id FROM claimed c WHERE c.c_stream_id IS NOT NULL AND NOT p_ledger_deferred))
+      ORDER BY ast.stream_id
+      FOR UPDATE OF ast
+    ),
+    -- REFRESH: the streams this instance owns under a live lease, judged on the row as locked. Same write as
+    -- before: last_activity_at and the lease move, the owner does not.
+    refreshed AS (
+      UPDATE __SCHEMA__.wh_active_streams ast
+      SET last_activity_at = p_now,
+          lease_expiry = p_lease_expiry
+      -- 536: by key, as the lock pass found them.
+      WHERE ast.stream_id = ANY(ARRAY(
+        SELECT ll.locked_stream_id FROM ledger_locked ll
+        WHERE ll.locked_owner = p_instance_id
+          AND ll.locked_lease_expiry > p_now))
+      RETURNING ast.stream_id AS refreshed_stream_id
+    ),
+    -- TAKEOVER: every other locked row, under the ownership rules the pin's ON CONFLICT branch applied (148),
+    -- unchanged. Whoever the CASE leaves as owner holds the lease.
+    taken_over AS (
+      UPDATE __SCHEMA__.wh_active_streams ast
+      SET last_activity_at = p_now,
+          assigned_instance_id = CASE
+            -- 566 (#2555): in map mode the partition's owner claimed the stream, so the ledger names it.
+            WHEN v_map THEN p_instance_id
+            WHEN ast.assigned_instance_id IS NULL THEN p_instance_id
+            WHEN NOT EXISTS (
+              SELECT 1 FROM __SCHEMA__.wh_service_instances si
+              WHERE si.instance_id = ast.assigned_instance_id
+            ) THEN p_instance_id
+            ELSE ast.assigned_instance_id
+          END,
+          lease_expiry = CASE
+            WHEN v_map THEN p_lease_expiry
+            WHEN ast.assigned_instance_id IS NULL THEN p_lease_expiry
+            WHEN ast.assigned_instance_id = p_instance_id THEN p_lease_expiry
+            WHEN NOT EXISTS (
+              SELECT 1 FROM __SCHEMA__.wh_service_instances si
+              WHERE si.instance_id = ast.assigned_instance_id
+            ) THEN p_lease_expiry
+            ELSE ast.lease_expiry
+          END
+      -- 536: by key, as the lock pass found them.
+      WHERE ast.stream_id = ANY(ARRAY(
+        SELECT ll.locked_stream_id FROM ledger_locked ll
+        -- Exactly the rows the refresh does not take. COALESCEd because a NULL owner or lease makes the
+        -- refresh's test NULL, and NOT NULL would leave the row to neither path.
+        WHERE NOT COALESCE(ll.locked_owner = p_instance_id AND ll.locked_lease_expiry > p_now, FALSE)))
+      RETURNING ast.stream_id AS taken_stream_id
+    ),
+    -- PIN: the streams with no ledger row, inserted after the lock pass and in stream_id order, ON CONFLICT DO
+    -- NOTHING. A row another session created since this statement's snapshot is left to it rather than locked
+    -- here, out of order.
+    pinned AS (
+      INSERT INTO __SCHEMA__.wh_active_streams AS ast
+        (stream_id, partition_number, assigned_instance_id, last_activity_at, lease_expiry)
+      SELECT DISTINCT ON (sub.stream_id) sub.stream_id, sub.partition_number, p_instance_id, p_now, p_lease_expiry
+      FROM (
+        SELECT c.c_stream_id AS stream_id, COALESCE(c.c_partition_number, 0) AS partition_number
+        FROM claimed c
+        WHERE c.c_stream_id IS NOT NULL
+          AND NOT p_ledger_deferred
+          AND NOT EXISTS (
+            SELECT 1 FROM ledger_locked ll WHERE ll.locked_stream_id = c.c_stream_id
+          )
+      ) sub
+      ORDER BY sub.stream_id
+      ON CONFLICT (stream_id) DO NOTHING
+      RETURNING ast.stream_id AS pinned_stream_id
+    )
+    SELECT c.c_event_work_id AS event_work_id, c.c_stream_id AS stream_id, c.c_perspective_name AS perspective_name,
+           c.c_partition_number AS partition_number
+    FROM claimed c;
+  ELSE
+  -- 923 (#2800): 566's query, unchanged, for the time between this migration and the build of the indexes above.
+  RETURN QUERY
+  -- 157: the window this poll chooses streams from, bounded by the batch. The most urgent
+  -- claimable-looking events in (priority, event_id) order, walked from idx_perspective_event_urgency
+  -- with an early stop, so the cost of choosing streams follows the batch and never the backlog.
+  -- Aggregating every claimable event per poll, on every instance, was most of a saturated database's
+  -- CPU under a bulk load. A stream whose head lies beyond the window is by definition less urgent
+  -- than every stream selected from it, and a later poll sees it. Ownership and per-stream ordering
+  -- are decided on the window below, and a selected stream is still captured in full.
+  WITH
+  -- 566 (#2555): in map mode, the partitions this instance owns, read once per call through wh_partitions_i_own (the set
+  -- form of wh_i_own: the same rule over the same table) and tested by hash membership, as the rank was tested by
+  -- arithmetic. A per-row probe over the window would cost one index probe per row the window reads. Empty when off.
+  mine_partitions AS MATERIALIZED (
+    SELECT mp.partition_number
+    FROM __SCHEMA__.wh_partitions_i_own(p_instance_id) AS mp(partition_number)
+    WHERE v_map
+      AND NOT v_all_mine  -- 1121: every partition is the claimer's
+  ),
+  head AS (
+    (-- 1121 (#2958, C7): the claimer's own intake (map mode), the first range of its owner-led urgency index.
+    SELECT
+       pe.event_work_id,
+       pe.stream_id,
+       pe.perspective_name,
+       pe.event_id,
+       pe.partition_number,
+       pe.priority
+     FROM __SCHEMA__.wh_perspective_events pe
+     WHERE pe.instance_id IS NULL AND v_map AND v_intake AND pe.intake_owner = p_instance_id
+       AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
+       AND pe.processed_at IS NULL
+       AND (p_idle_admitted OR pe.priority <= 399)  -- 1121 (Q10): see the ordered branch
+     ORDER BY pe.priority, pe.event_id
+     LIMIT GREATEST(p_max_streams, 1) * 8)
+    UNION ALL
+    (-- 1121 (C7): the events of no recorded owner (legacy mode, an older writer, a re-queue).
+    SELECT
+       pe.event_work_id,
+       pe.stream_id,
+       pe.perspective_name,
+       pe.event_id,
+       pe.partition_number,
+       pe.priority
+     FROM __SCHEMA__.wh_perspective_events pe
+     WHERE pe.instance_id IS NULL AND (NOT v_intake OR pe.intake_owner IS NULL)
+       AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
+       AND pe.processed_at IS NULL
+       AND (p_idle_admitted OR pe.priority <= 399)  -- 1121 (Q10): see the ordered branch
+     ORDER BY pe.priority, pe.event_id
+     LIMIT GREATEST(p_max_streams, 1) * 8)
+    UNION ALL
+    (-- 1121 (C7): the lapsed leases, earliest first (the lease-expiry index; the claimer's own, by its holder
+     -- index, while the sweep runs, C6), as the inbox's and the outbox's expired lanes are read.
+    SELECT
+       pe.event_work_id,
+       pe.stream_id,
+       pe.perspective_name,
+       pe.event_id,
+       pe.partition_number,
+       pe.priority
+     FROM __SCHEMA__.wh_perspective_events pe
+     WHERE pe.instance_id IS NOT NULL AND pe.lease_expiry < p_now
+       AND (NOT v_own_lapsed_only OR pe.instance_id = p_instance_id)
+       AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
+       AND pe.processed_at IS NULL
+       AND (p_idle_admitted OR pe.priority <= 399)  -- 1121 (Q10): see the ordered branch
+     ORDER BY pe.lease_expiry
+     LIMIT GREATEST(p_max_streams, 1) * 8)
+  ),
+  claimable_events AS (
+    -- The events of the window this instance may claim (orphaned or unleased, owned or unowned).
+    SELECT
+      pe.event_work_id,
+      pe.stream_id,
+      pe.perspective_name,
+      pe.event_id,
+      pe.partition_number,
+      pe.priority
+    FROM head pe
+    -- 536 (#2286): the stream's ledger row, one probe by its key (stream_id is the ledger's primary key, so this is
+    -- the row both paths below read). Two EXISTS over the ledger were planned as a hashed pass over the whole ledger
+    -- once a poll's window was large, so every claim of orphaned work read every stream the ledger held.
+    LEFT JOIN LATERAL (
+      SELECT ast.assigned_instance_id
+      FROM __SCHEMA__.wh_active_streams ast
+      WHERE ast.stream_id = pe.stream_id
+        -- 566: the stored owner decides nothing in map mode, so the ledger is not read.
+        AND NOT v_map
+      LIMIT 1
+    ) owner ON TRUE
+    WHERE TRUE
+      -- Phase H step 6 slice 2: stream ownership now combines wh_active_streams pinning
+      -- (OWNER PATH: always wins) with partition-modulo load balancing for unowned streams
+      -- (UNOWNED PATH: symmetric with claim_orphaned_outbox / _inbox).
+      AND (
+        -- OWNER PATH: wh_active_streams says this instance owns the stream. Always claim.
+        -- 566 (#2555): legacy mode only. In map mode the stored owner wins nothing; the partition's owner claims.
+        (NOT v_map AND owner.assigned_instance_id IS NOT DISTINCT FROM p_instance_id)
+        OR
+        -- UNOWNED / ABANDONED PATH: partition-modulo selection for streams with no live owner.
+        (
+          CASE WHEN v_map THEN (v_all_mine OR (pe.partition_number % 10000) IN (SELECT mp.partition_number FROM mine_partitions mp)) ELSE __SCHEMA__.wh_partition_in_share(pe.partition_number, p_instance_rank, p_active_instance_count, p_partition_owners) END
+          AND (v_map OR NOT COALESCE(
+            owner.assigned_instance_id != p_instance_id
+            -- 317 (#2027): the owner counts while the one liveness rule calls it live.
+            AND owner.assigned_instance_id IN (SELECT l.instance_id FROM __SCHEMA__.wh_live_instance_ids() l),
+            FALSE))
+        )
+      )
+      -- Ensure ordering - no earlier uncompleted events in same perspective
+      -- 536: a scalar probe per row of the window (a NOT EXISTS here was planned as an anti join over every pending
+      -- row of the queue).
+      AND (
+        SELECT 1 FROM __SCHEMA__.wh_perspective_events earlier
+        WHERE earlier.stream_id = pe.stream_id
+          AND earlier.perspective_name = pe.perspective_name
+          AND earlier.event_id < pe.event_id
+          AND (
+            (earlier.instance_id IS NOT NULL AND earlier.lease_expiry > p_now)
+            OR (earlier.scheduled_for > p_now)
+          )
+        LIMIT 1
+      ) IS NULL
+  ),
+  -- Select up to p_max_streams distinct streams from claimable events
+  -- 150: the most urgent streams first (the fold is the stream's most urgent claimable event), then the oldest.
+  selected_streams AS (
+    SELECT ce.stream_id
+    FROM claimable_events ce
+    GROUP BY ce.stream_id
+    ORDER BY MIN(ce.priority), MIN(ce.event_id::TEXT)   -- no min(uuid); a v7 id orders chronologically as text
+    LIMIT p_max_streams
+  ),
+  -- 140: lock the selected streams' rows with SKIP LOCKED before leasing them (issue #699), the
+  -- shape claim_orphaned_inbox and claim_orphaned_outbox already use. A row another session holds
+  -- is a row being completed or leased; waiting for it stalled the whole claim tick behind one
+  -- commit batch. The lock is scoped to the selected streams, never the full eligible backlog.
+  -- 157: full-stream capture reads the selected streams' rows through idx_perspective_event_order,
+  -- not the window, so a stream still drains in one lease as before; the same ordering predicate
+  -- keeps an event behind a leased or scheduled earlier one out of the claim.
+  -- 160: the row bound has to be reached BEFORE the per-row work, not after it. Bounding only the
+  -- final result still sorted every claimable row of every selected stream and ran the ordering
+  -- probe below on each one, so leasing fell to a handful of rows a call while the poll still cost
+  -- what the streams held: 8,352 blocks a call at depth against 1,523 shallow, for 6.7 rows leased.
+  -- Each stream is walked separately instead, oldest first through idx_perspective_event_order,
+  -- and stops at the bound on its own. Work is then bounded by the batch times the bound rather
+  -- than by the depth of whatever streams the batch happened to select, and a deep stream can still
+  -- contribute the whole bound rather than being rationed to one row a cycle (145, #714).
+  candidate_events AS (
+    SELECT c.event_work_id, c.event_id
+    FROM selected_streams ss
+    CROSS JOIN LATERAL (
+      SELECT pe.event_work_id, pe.event_id
+      FROM __SCHEMA__.wh_perspective_events pe
+      WHERE pe.stream_id = ss.stream_id
+        AND (pe.instance_id IS NULL OR pe.lease_expiry < p_now)
+        AND (pe.scheduled_for IS NULL OR pe.scheduled_for <= p_now)
+        AND pe.processed_at IS NULL
+        -- 536: the ordering probe as a scalar subquery, one index probe per row, as in the window above.
+        -- 557 (#2523): written as COALESCE((SELECT FALSE ...), TRUE) rather than (SELECT 1 ...) IS NULL. The results
+        -- are the same (true exactly when no earlier event blocks this one), but the planner prices them differently:
+        -- an IS NULL test on a subquery is estimated to pass one row in two hundred, so the walk below looked as if it
+        -- would never reach its row bound early, and for a stream it judged short (25 to 100 pending events here) it
+        -- read the stream's whole pending tail, sorted it, and ran this probe on every row of it, each probe reading
+        -- every earlier event: a cost of the depth squared, 8,561 blocks a claim at depth 50 against 1,428 at 200. A
+        -- boolean expression is estimated to pass one row in two, so the bound is expected to stop the walk early and
+        -- the walk is the ordered index scan of idx_perspective_stream_pending this CTE was written for, at every
+        -- depth: the probe runs on the rows the bound takes and on the blocked rows before them, nothing more.
+        AND COALESCE((
+          SELECT FALSE FROM __SCHEMA__.wh_perspective_events earlier
+          WHERE earlier.stream_id = pe.stream_id
+            AND earlier.perspective_name = pe.perspective_name
+            AND earlier.event_id < pe.event_id
+            AND (
+              (earlier.instance_id IS NOT NULL AND earlier.lease_expiry > p_now)
+              OR (earlier.scheduled_for > p_now)
+            )
+          LIMIT 1
+        ), TRUE)
+      ORDER BY pe.event_id
+      LIMIT COALESCE(p_max_rows, 2147483647)
+    ) c
+  ),
+  locked AS (
+    -- Oldest first across the selected streams, and stop at the row bound. event_id is a v7 id, so
+    -- this is arrival order, and per-stream order falls out of it: an event is only reached after
+    -- every earlier event of its own stream, so a stream is captured from its head and never with a
+    -- hole. A stream deeper than the bound is captured over consecutive polls, which is what the
+    -- inbox has done since 145; the drain is per stream with an unbounded channel and the re-offer
+    -- hands the stream back each poll, so the remainder is picked up rather than stranded.
+    -- Full-stream capture in one lease was never a correctness property, only the previous cost of
+    -- not bounding this.
+    -- 536: the candidates' rows by their key (the candidates as an index condition, never a join the planner may
+    -- turn into a pass over the queue); a candidate's event_id is its row's.
+    SELECT pe.event_work_id
+    FROM __SCHEMA__.wh_perspective_events pe
+    WHERE pe.event_work_id = ANY(ARRAY(SELECT ce.event_work_id FROM candidate_events ce))
+      AND (pe.instance_id IS NULL OR pe.lease_expiry < p_now)
+      AND pe.processed_at IS NULL
+    ORDER BY pe.event_id
+    LIMIT COALESCE(p_max_rows, 2147483647)
+    FOR UPDATE OF pe SKIP LOCKED
+  ),
+  -- Claim the locked events for the selected streams, oldest first, up to the row bound (160).
+  claimed AS (
+    UPDATE __SCHEMA__.wh_perspective_events pe
+    SET instance_id = p_instance_id,
+        lease_expiry = p_lease_expiry,
+        -- Phase H step 8 slice D: see claim_orphaned_inbox (mig 025). Single-source
+        -- attempt counting; first claim → 1, every re-claim bumps; failures don't bump.
+        -- 1231 (#3008, F5): a row the claimer itself still holds is re-taken without another attempt, as above.
+        attempts = pe.attempts + CASE WHEN pe.instance_id = p_instance_id THEN 0 ELSE 1 END
+    -- 536: by key, the locked rows as an index condition (an UPDATE ... FROM was planned as a pass over the queue).
+    WHERE pe.event_work_id = ANY(ARRAY(SELECT l.event_work_id FROM locked l))
+    RETURNING pe.event_work_id AS c_event_work_id, pe.stream_id AS c_stream_id, pe.perspective_name AS c_perspective_name, pe.partition_number AS c_partition_number
+  ),
+  -- The stream ledger: one row per stream this call leased rows on. 202 (#1256): written in migration 200's
+  -- one-pass shape (#1238), which this function lacked as the inbox did. Its refresh was a bare UPDATE ... FROM claimed, locking
+  -- in whatever order the join produced, and the pin ran after it, so the statement took its ledger rows in two
+  -- runs, the first not even sorted. Two claims that each refresh a stream the other pins then wait on each
+  -- other, which a claim that sees no live peer (every heartbeat stale, no whizbang-<id> application name)
+  -- reaches by taking over its peers' streams.
+  --
+  -- Every existing ledger row of the claimed streams is locked here first, whoever owns it, in stream_id order
+  -- (172's rule 2). The refresh and the takeover then update rows this statement already holds and cannot wait,
+  -- and streams with no row are inserted after the pass, in the same order. When the caller defers the ledger
+  -- (claim_work), none of this runs and the caller writes it once for all its acquisitions.
+  ledger_locked AS (
+    SELECT ast.stream_id AS locked_stream_id,
+           ast.assigned_instance_id AS locked_owner,
+           ast.lease_expiry AS locked_lease_expiry
+    -- 536: the claimed streams as an index condition on the ledger's key, never a join over the ledger.
+    FROM __SCHEMA__.wh_active_streams ast
+    WHERE ast.stream_id = ANY(ARRAY(
+      SELECT DISTINCT c.c_stream_id FROM claimed c WHERE c.c_stream_id IS NOT NULL AND NOT p_ledger_deferred))
+    ORDER BY ast.stream_id
+    FOR UPDATE OF ast
+  ),
+  -- REFRESH: the streams this instance owns under a live lease, judged on the row as locked. Same write as
+  -- before: last_activity_at and the lease move, the owner does not.
+  refreshed AS (
+    UPDATE __SCHEMA__.wh_active_streams ast
+    SET last_activity_at = p_now,
+        lease_expiry = p_lease_expiry
+    -- 536: by key, as the lock pass found them.
+    WHERE ast.stream_id = ANY(ARRAY(
+      SELECT ll.locked_stream_id FROM ledger_locked ll
+      WHERE ll.locked_owner = p_instance_id
+        AND ll.locked_lease_expiry > p_now))
+    RETURNING ast.stream_id AS refreshed_stream_id
+  ),
+  -- TAKEOVER: every other locked row, under the ownership rules the pin's ON CONFLICT branch applied (148),
+  -- unchanged. Whoever the CASE leaves as owner holds the lease.
+  taken_over AS (
+    UPDATE __SCHEMA__.wh_active_streams ast
+    SET last_activity_at = p_now,
+        assigned_instance_id = CASE
+          -- 566 (#2555): in map mode the partition's owner claimed the stream, so the ledger names it.
+          WHEN v_map THEN p_instance_id
+          WHEN ast.assigned_instance_id IS NULL THEN p_instance_id
+          WHEN NOT EXISTS (
+            SELECT 1 FROM __SCHEMA__.wh_service_instances si
+            WHERE si.instance_id = ast.assigned_instance_id
+          ) THEN p_instance_id
+          ELSE ast.assigned_instance_id
+        END,
+        lease_expiry = CASE
+          WHEN v_map THEN p_lease_expiry
+          WHEN ast.assigned_instance_id IS NULL THEN p_lease_expiry
+          WHEN ast.assigned_instance_id = p_instance_id THEN p_lease_expiry
+          WHEN NOT EXISTS (
+            SELECT 1 FROM __SCHEMA__.wh_service_instances si
+            WHERE si.instance_id = ast.assigned_instance_id
+          ) THEN p_lease_expiry
+          ELSE ast.lease_expiry
+        END
+    -- 536: by key, as the lock pass found them.
+    WHERE ast.stream_id = ANY(ARRAY(
+      SELECT ll.locked_stream_id FROM ledger_locked ll
+      -- Exactly the rows the refresh does not take. COALESCEd because a NULL owner or lease makes the
+      -- refresh's test NULL, and NOT NULL would leave the row to neither path.
+      WHERE NOT COALESCE(ll.locked_owner = p_instance_id AND ll.locked_lease_expiry > p_now, FALSE)))
+    RETURNING ast.stream_id AS taken_stream_id
+  ),
+  -- PIN: the streams with no ledger row, inserted after the lock pass and in stream_id order, ON CONFLICT DO
+  -- NOTHING. A row another session created since this statement's snapshot is left to it rather than locked
+  -- here, out of order.
+  pinned AS (
+    INSERT INTO __SCHEMA__.wh_active_streams AS ast
+      (stream_id, partition_number, assigned_instance_id, last_activity_at, lease_expiry)
+    SELECT DISTINCT ON (sub.stream_id) sub.stream_id, sub.partition_number, p_instance_id, p_now, p_lease_expiry
+    FROM (
+      SELECT c.c_stream_id AS stream_id, COALESCE(c.c_partition_number, 0) AS partition_number
+      FROM claimed c
+      WHERE c.c_stream_id IS NOT NULL
+        AND NOT p_ledger_deferred
+        AND NOT EXISTS (
+          SELECT 1 FROM ledger_locked ll WHERE ll.locked_stream_id = c.c_stream_id
+        )
+    ) sub
+    ORDER BY sub.stream_id
+    ON CONFLICT (stream_id) DO NOTHING
+    RETURNING ast.stream_id AS pinned_stream_id
+  )
+  SELECT c.c_event_work_id AS event_work_id, c.c_stream_id AS stream_id, c.c_perspective_name AS perspective_name,
+         c.c_partition_number AS partition_number
+  FROM claimed c;
+  END IF;
+END;
+$$ LANGUAGE plpgsql;
+COMMENT ON FUNCTION __SCHEMA__.claim_orphaned_perspective_events(UUID, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER, INTEGER, INTEGER, INTEGER, BOOLEAN, SMALLINT[], BOOLEAN) IS
+  '1121 (#2958, C7): the window reads the claimer''s own intake (intake_owner, map mode) and events of no recorded owner, never another owner''s, each in urgency order, and the lapsed leases by expiry. '
+  '1121 (#2958, Q10): p_idle_admitted = FALSE acquires no idle-band event (priority above 399), as the inbox withholds the band (167, 170). '
+  '1121 (#2958): in map mode a claimer that owns every partition (_wh_i_own_every_partition) reads no ownership set, and '
+  'while the safety sweep runs (wh_lapsed_lease_sweep_is_fresh) its expired-lease window reads only its own lapsed leases. '
+  'Acquires unowned/abandoned pending perspective events for an instance, by stream (027 ownership, 140 per-stream gate, 148 stream leases). 150: the streams with the most urgent claimable event are selected first, oldest first within a priority. 160: bounded by ROWS as well as by streams -- it used to take a batch of streams and lease every pending event of each, so one call cost whatever a consumer''s streams happened to hold; a stream deeper than the bound is now captured from its head over consecutive polls. 202: the stream ledger is '
+  'written in one stream_id pass (lock every existing row first, then refresh, take over, and insert new streams), and '
+  'p_ledger_deferred leaves it to the caller (claim_work), each row carrying its partition number for that write. '
+  '536 (#2286): the window''s ownership and ordering tests are one probe per window row, and the lock, the lease and the '
+  'ledger pass reach their rows by key, so an acquisition reads in proportion to what it leases, never the queue or '
+  'the ledger. 557 (#2523): the per-stream walk''s ordering probe is a boolean the planner expects to pass, so each '
+  'selected stream is walked in event order and stops at the row bound at every depth, never read whole and sorted. 566 (#2554, #2555): with the service''s switch on (wh_partition_ownership_by_map), decided through wh_i_own alone. '
+  '923 (#2800): a stream''s work is ordered and blocked by its stream version (a row without one first), the id only as the '
+  'last tie-break, and the row bound takes a prefix of each stream; until idx_perspective_stream_order and '
+  'idx_perspective_stream_probe are valid, 566''s query runs unchanged. 1231 (#3008): a row the claimer itself still holds '
+  '(its own lapsed lease) is re-taken without another attempt; any other re-take is charged as before.';
