@@ -34,7 +34,7 @@ internal static class ConvergenceCycle {
     new("origin: close digest epochs", IntegrityMechanism.Folds, typeof(MaintenanceWorker),
       async p => _ = await p.Harness.CloseDigestEpochsAsync(p.Harness.Origin)),
     new("origin: checkpoint", IntegrityMechanism.Checkpoint, typeof(IntegrityCheckpointWorker),
-      p => p.Harness.CheckpointAsync()),
+      p => p.Harness.RunOriginCheckpointAsync()),
     new("consumer: close digest epochs", IntegrityMechanism.Folds, typeof(MaintenanceWorker),
       async p => _ = await p.Harness.CloseDigestEpochsAsync(p.Harness.Consumer)),
     new("consumer: audit", IntegrityMechanism.AuditSealAndReAnswer, typeof(IntegrityAuditWorker),
@@ -49,6 +49,10 @@ internal static class ConvergenceCycle {
       async p => _ = await p.Harness.RunConsumerVerifiedPlacementAsync()),
     new("consumer: integrity exclusions", IntegrityMechanism.Exclusion, typeof(IntegrityExclusionStep),
       async p => _ = await p.Harness.RunConsumerExclusionStepAsync()),
+    // The routes the staged metadata distills into hold an event's first hop, which written-here restoration reads as its
+    // proof once the staged row is gone; a host runs the distillation in the same maintenance.
+    .. _onBothSides("metadata distillation", IntegrityMechanism.Folds, typeof(MetadataDistillationStep),
+      _ => new MetadataDistillationStep(NullLogger<MetadataDistillationStep>.Instance)),
     .. _onBothSides("written-here restoration", IntegrityMechanism.Folds, typeof(WrittenHereOriginRestorationStep),
       WrittenHereOriginRestorationStep.FromServices),
     .. _onBothSides("misattributed-origin correction", IntegrityMechanism.Folds, typeof(MisattributedOriginCorrectionStep),
@@ -79,7 +83,7 @@ internal static class ConvergenceCycle {
   public static IReadOnlyList<string> WireReceptors { get; } = [
     nameof(IntegrityManifestRequestReceptor), nameof(IntegrityManifestReceptor), nameof(BackfillWindowAnswerReceptor),
     nameof(RedeliveryRequestReceptor), nameof(RequestOriginPositionsReceptor), nameof(OriginPositionsAnswerReceptor),
-    nameof(IntegrityDeliveryWorker), "IntegrityDeferringReceptor",
+    nameof(IntegrityDeliveryWorker), "IntegrityDeferringReceptor", nameof(IntegrityCheckpointReceptor),
   ];
 
   /// <summary>

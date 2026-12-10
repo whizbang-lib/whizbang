@@ -131,19 +131,23 @@ internal static class ConvergenceRunner {
 
     var churned = new List<string>();
     var repeated = new List<string>();
+    var tail = cycles.TakeLast(options.TailCycles).ToList();
     if (quiet < options.QuietCycles) {
-      var tail = cycles.TakeLast(options.TailCycles).ToList();
       if (tail.Any(c => c.Progressed)) {
         liveness |= LivenessFinding.NoFixedPoint;
       } else {
         liveness |= LivenessFinding.RepeatsWithoutProgress;
         churned.AddRange(tail.SelectMany(c => c.Churn).Distinct());
-        repeated.AddRange(tail.SelectMany(c => c.Asks.Distinct().Select(a => (c.Cycle, Ask: a)))
-          .GroupBy(x => x.Ask).Where(g => g.Count() > 1)
-          .Select(g => $"{g.Key} (cycles {string.Join(", ", g.Select(x => x.Cycle))})"));
-        if (repeated.Count > 0) {
-          liveness |= LivenessFinding.RepeatedAsk;
-        }
+      }
+    }
+    // A work ask sent again unchanged at the end of the run repeats without progress, whether or not the store moved: a
+    // drill-down that finds nothing to record every audit leaves no trace in the tables.
+    if ((liveness & LivenessFinding.NoFixedPoint) == 0) {
+      repeated.AddRange(tail.SelectMany(c => c.Asks.Distinct().Select(a => (c.Cycle, Ask: a)))
+        .GroupBy(x => x.Ask).Where(g => g.Count() > 1)
+        .Select(g => $"{g.Key} (cycles {string.Join(", ", g.Select(x => x.Cycle))})"));
+      if (repeated.Count > 0) {
+        liveness |= LivenessFinding.RepeatedAsk;
       }
     }
     if (duplicates.Count > 0) {
@@ -268,8 +272,15 @@ internal static class ConvergenceRunner {
     foreach (var line in log) {
       r.AppendLine(line);
     }
+    foreach (var warning in pair.Logs.Entries.Where(e => e.Level >= LogLevel.Warning)
+               .GroupBy(e => (e.Category, e.Message)).Take(15)) {
+      r.AppendLine(CultureInfo.InvariantCulture,
+        $"engine warning (cycles {string.Join(",", warning.Select(e => e.Cycle).Distinct().Take(6))}, {_short(warning.Key.Category)}): {warning.Key.Message}");
+    }
     var lastCycle = pair.Logs.Entries.Count == 0 ? 0 : pair.Logs.Entries.Max(e => e.Cycle);
-    foreach (var entry in pair.Logs.Entries.Where(e => e.Cycle == lastCycle && e.Level >= LogLevel.Information).Take(25)) {
+    // The first cycle, where the pair meets the engine, and the last, where it ended up.
+    foreach (var entry in pair.Logs.Entries.Where(e => (e.Cycle == 1 || e.Cycle == lastCycle) && e.Level >= LogLevel.Information)
+               .GroupBy(e => (e.Cycle, e.Message)).Select(g => g.First()).Take(40)) {
       r.AppendLine(CultureInfo.InvariantCulture, $"engine (cycle {entry.Cycle}, {entry.Level}, {_short(entry.Category)}): {entry.Message}");
     }
     return r.ToString();

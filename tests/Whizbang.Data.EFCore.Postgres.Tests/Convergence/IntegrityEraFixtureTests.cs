@@ -75,7 +75,12 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
       _ = await b.H.DeliverAsync([b.Undelivered], withStreamVersion: true);
       await EraFixtures.ExcludeAsDuplicateByRuleAsync(b.H, [phantom]);
     },
-    [IntegrityEra.WrittenHereUnderAnotherOrigin] = b => EraFixtures.RecordOwnEventsAsReceivedAsync(b.H, [b.Entries[0]], b.H.ConsumerId),
+    [IntegrityEra.WrittenHereUnderAnotherOrigin] = async b => _ = await EraFixtures.RecordOwnEventUnderAnotherOriginAsync(b.H, b.Stream),
+    [IntegrityEra.OriginLaneSplitByEarlierRepair] = b => EraFixtures.RecordOwnEventsAsReceivedAsync(b.H, [b.Entries[0]], b.H.ConsumerId),
+    [IntegrityEra.SupersedingPlacesBeforeMigration461] = async b => _ = await EraFixtures.HoldASupersedingEventWithoutItsPlaceAsync(b.H, b.Stream),
+    [IntegrityEra.EphemeralHistoryBeforeDeclaration] = async b => _ = await EraFixtures.StorePresenceBeforeItWasDeclaredEphemeralAsync(b.H, b.Stream),
+    [IntegrityEra.SupersedingHistoryBeforeDeclaration] = async b => _ = await EraFixtures.StoreSupersedingHistoryBeforeItsDeclarationAsync(b.H, TrackedGuid.New().Value),
+    [IntegrityEra.ReceivedWithoutOrigin] = b => EraFixtures.StripOriginsAsReceivedBeforeOriginsWereKeptAsync(b.H, [b.Entries[0]]),
     [IntegrityEra.MisattributedOrigin] = b => EraFixtures.MisattributeToAnotherOriginAsync(b.H, [b.Entries[0]], TrackedGuid.New().Value),
     [IntegrityEra.OriginHistoryOnlyInArchive] = b => EraFixtures.ArchiveOnOriginAsync(b.H, b.Stream),
     [IntegrityEra.ObjectArchivesBeforePositionsKept] = b => EraFixtures.ArchiveToObjectsBeforePositionsWereKeptAsync(b.H, b.Stream),
@@ -89,6 +94,11 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
     [IntegrityEra.ArchivedBeforeCutsCarriedDigest] = b => EraFixtures.ArchiveBeforeCutsCarriedTheirDigestAsync(b.H, b.Stream),
   };
 
+  /// <summary>What the base pair's consumer consumes: every contract a fixture writes.</summary>
+  private static readonly string[] _typesOf = [
+    ConvergenceEmit.TypeOf<EntryAppended>(), ConvergenceEmit.TypeOf<StepRecorded>(), ConvergenceEmit.TypeOf<PresenceNoted>(),
+    ConvergenceEmit.TypeOf<SupersedingProbeEmbedded>()];
+
   /// <summary>The eras with a fixture.</summary>
   public static IEnumerable<Func<string>> ErasWithAFixture() =>
     IntegrityEras.All.Where(d => d.Fixture is not null).Select(d => (Func<string>)(() => d.Era.ToString()));
@@ -99,8 +109,9 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
     var era = Enum.Parse<IntegrityEra>(name);
     var definition = IntegrityEras.All.Single(d => d.Era == era);
     await using var pair = await ConvergencePair.CreateAsync("era-" + era, ConnectionString, DbContextOptions,
-      [ConvergenceEmit.TypeOf<EntryAppended>(), ConvergenceEmit.TypeOf<StepRecorded>()], o => o.MaxAuditWindowSequences = 10,
-      objectArchives: era == IntegrityEra.ObjectArchivesBeforePositionsKept);
+      _typesOf, o => o.MaxAuditWindowSequences = 10,
+      objectArchives: era == IntegrityEra.ObjectArchivesBeforePositionsKept,
+      declaredEphemeral: era == IntegrityEra.EphemeralHistoryBeforeDeclaration ? [typeof(PresenceNoted)] : null);
     var b = await BaseAsync(pair);
 
     await Assert.That(await _recognizedAsync(definition, pair)).IsEqualTo(0L).Because($"precondition: the base pair holds no {era}");
@@ -121,8 +132,9 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
   public async Task EachEra_RunThroughTheWholeEngine_ConvergesAsync(string name) {
     var era = Enum.Parse<IntegrityEra>(name);
     await using var pair = await ConvergencePair.CreateAsync("era-" + era, ConnectionString, DbContextOptions,
-      [ConvergenceEmit.TypeOf<EntryAppended>(), ConvergenceEmit.TypeOf<StepRecorded>()], o => o.MaxAuditWindowSequences = 10,
-      objectArchives: era == IntegrityEra.ObjectArchivesBeforePositionsKept);
+      _typesOf, o => o.MaxAuditWindowSequences = 10,
+      objectArchives: era == IntegrityEra.ObjectArchivesBeforePositionsKept,
+      declaredEphemeral: era == IntegrityEra.EphemeralHistoryBeforeDeclaration ? [typeof(PresenceNoted)] : null);
     var b = await BaseAsync(pair);
     await Fixtures[era](b);
 

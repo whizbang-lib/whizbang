@@ -307,6 +307,17 @@ internal sealed class IntegrityServiceNode : IAsyncDisposable {
     if (spec.DeferDeliveries) {
       services.AddSingleton<IntegrityDeliveryRegistry>();
     }
+    if (spec.Catalog is { } catalog) {
+      // #3010: the message-type catalog a host's generator registers, and the opt-in that settles ephemeral history the
+      // catalog declares (a host that declares a type ephemeral after storing it turns it on).
+      services.AddSingleton(catalog);
+      services.AddSingleton(Options.Create(new Whizbang.Core.Configuration.EphemeralOptions { ReconcileHistoricalOnStartup = true }));
+    }
+    if (spec.OwnedDomains is { Count: > 0 } owned) {
+      // #3010: the domains this service owns, as its routing declares them: its checkpoint announces them, and every
+      // service that hears it knows who authors those types.
+      services.AddSingleton(Options.Create(new Whizbang.Core.Routing.RoutingOptions().OwnDomains([.. owned])));
+    }
     return services.BuildServiceProvider();
   }
 
@@ -409,6 +420,12 @@ internal sealed record IntegrityProviderSpec(
 
   /// <summary>#3010: register the integrity delivery registry, so integrity messages are recorded and drained.</summary>
   public bool DeferDeliveries { get; init; }
+
+  /// <summary>#3010: the message-type catalog the service's generator would register; null registers none.</summary>
+  public IMessageTypeCatalog? Catalog { get; init; }
+
+  /// <summary>#3010: the domains this service owns (its routing's owned namespaces); null or empty owns none.</summary>
+  public IReadOnlyList<string>? OwnedDomains { get; init; }
 
   /// <summary>#3010: archive to this object store through the engine's object archive coordinator; null archives to the table.</summary>
   public Whizbang.Core.Archival.IArchiveObjectStore? ArchiveObjects { get; init; }

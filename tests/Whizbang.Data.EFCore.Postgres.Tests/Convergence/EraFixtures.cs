@@ -301,4 +301,83 @@ internal static class EraFixtures {
       WHERE stream_id = @s
       """, ("s", stream));
   }
+
+  /// <summary>
+  /// Era "received without an origin" (before migration 325, #2008): the consumer holds received events with no origin and
+  /// no origin position, their first hop naming the service that wrote them, as a release before origins were recorded
+  /// stored them; their stream buckets are refolded into the local lane, where that release folded them.
+  /// </summary>
+  public static async Task StripOriginsAsReceivedBeforeOriginsWereKeptAsync(TwoServiceHarness h, IReadOnlyList<Guid> events) {
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      UPDATE wh_event_body SET metadata = jsonb_build_object('Hops', jsonb_build_array(jsonb_build_object('si', jsonb_build_object('sn', @writer::text))))
+      WHERE event_id = ANY(@e);
+      UPDATE wh_event_store SET origin_service_id = NULL, origin_commit_sequence = NULL WHERE event_id = ANY(@e);
+      """, ("e", events.ToArray()), ("writer", TwoServiceHarness.ORIGIN_NAME));
+    await _refoldStreamsOfAsync(h.Consumer, events);
+  }
+
+  /// <summary>
+  /// Era "written here, stored under another origin" (before migration 594, #2573), on the writer's side: the consumer
+  /// writes an event of its own and its store records it under the origin, as that release did, refolded by lane.
+  /// Returns the event.
+  /// </summary>
+  public static async Task<Guid> RecordOwnEventUnderAnotherOriginAsync(TwoServiceHarness h, Guid stream) {
+    var id = (await h.EmitOnConsumerAsync(ConvergenceEmit.Of(stream, new EntryAppended(stream, 99))))[0];
+    // Its first hop names the consumer, as every envelope a service writes does: that is how the event is known as its own.
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      UPDATE wh_event_body SET metadata = jsonb_build_object('Hops', jsonb_build_array(jsonb_build_object('si', jsonb_build_object('sn', @writer::text))))
+      WHERE event_id = @e
+      """, ("e", id), ("writer", TwoServiceHarness.CONSUMER_NAME));
+    await TwoServiceHarness.ExecuteAsync(h.Consumer,
+      "UPDATE wh_event_store SET origin_service_id = @o, origin_commit_sequence = NULL WHERE event_id = @e", ("o", h.OriginId), ("e", id));
+    await _refoldStreamsOfAsync(h.Consumer, [id]);
+    return id;
+  }
+
+  /// <summary>Refolds the stream buckets of the events' streams from what the store now holds, every lane together.</summary>
+  private static Task _refoldStreamsOfAsync(TwoServiceStore store, IReadOnlyList<Guid> events) =>
+    TwoServiceHarness.ExecuteAsync(store, """
+      DELETE FROM wh_stream_digests d USING wh_event_store e WHERE e.event_id = ANY(@e) AND d.stream_id = e.stream_id;
+      SELECT _wh_fold_stream_digests(
+        array_agg(COALESCE(s.origin_service_id, '00000000-0000-0000-0000-000000000000'::uuid)),
+        array_agg(COALESCE(s.scope ->> 't', '')), array_agg(s.event_type), array_agg(s.stream_id), array_agg(s.event_id), 'fold', NOW())
+      FROM wh_event_store s WHERE s.stream_id IN (SELECT stream_id FROM wh_event_store WHERE event_id = ANY(@e));
+      """, ("e", events.ToArray()));
+
+  /// <summary>
+  /// Era "superseding places before migration 461": the origin writes a superseding (latest-wins) event under a key and
+  /// the consumer receives it with its flag and key, then the place a later release records for the key is taken away, as
+  /// a store before 461 kept none. Returns the event.
+  /// </summary>
+  public static async Task<Guid> HoldASupersedingEventWithoutItsPlaceAsync(TwoServiceHarness h, Guid stream) {
+    var id = (await h.EmitAsync(new TwoServiceEmit(stream, ConvergenceEmit.TypeOf<EntryAppended>(), TwoServiceHarness.FLAG_SUPERSEDING,
+      "slot-key", System.Text.Json.JsonSerializer.Serialize(new EntryAppended(stream, 50)))))[0];
+    _ = await h.DeliverAsync([id], withStreamVersion: true);
+    await TwoServiceHarness.ExecuteAsync(h.Consumer,
+      "UPDATE wh_event_store SET supersede_slot_at = NULL, supersede_slot_type = NULL WHERE event_id = @e", ("e", id));
+    return id;
+  }
+
+  /// <summary>
+  /// Era "ephemeral history before its declaration" (#2206): the origin writes presence pings as ordinary durable events and
+  /// the consumer receives them, before either declares the type ephemeral. The pair must run with the type declared
+  /// (<see cref="ConvergencePair.CreateAsync"/>, <c>declaredEphemeral</c>). Returns the events.
+  /// </summary>
+  public static async Task<Guid[]> StorePresenceBeforeItWasDeclaredEphemeralAsync(TwoServiceHarness h, Guid stream) {
+    var ids = await h.EmitAsync([.. Enumerable.Range(1, 2).Select(n => ConvergenceEmit.Of(stream, new PresenceNoted(stream, n)))]);
+    _ = await h.DeliverAsync(ids, withStreamVersion: true);
+    return ids;
+  }
+
+  /// <summary>
+  /// Era "superseding history before its declaration" (#2110): events of a type the engine's registry declares superseding,
+  /// stored with no superseding flag and no key, as before the type was declared, on the origin and the consumer alike.
+  /// Returns the events.
+  /// </summary>
+  public static async Task<Guid[]> StoreSupersedingHistoryBeforeItsDeclarationAsync(TwoServiceHarness h, Guid stream) {
+    var ids = await h.EmitAsync([.. Enumerable.Range(1, 2).Select(n => ConvergenceEmit.Of(stream,
+      new SupersedingProbeEmbedded { DocumentId = stream, Model = "model-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture) }))]);
+    _ = await h.DeliverAsync(ids, withStreamVersion: true);
+    return ids;
+  }
 }

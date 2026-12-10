@@ -110,9 +110,6 @@ internal sealed record EraDefinition(
 
 /// <summary>The era list (#3010), machine-readable: <see cref="All"/> holds one definition per <see cref="IntegrityEra"/>.</summary>
 internal static class IntegrityEras {
-  private const string NO_FIXTURE =
-    "no fixture yet: no convergence scenario needs this era, and its matrix row says what that leaves untested";
-
   /// <summary>Every era's definition.</summary>
   public static IReadOnlyList<EraDefinition> All { get; } = [
     new(IntegrityEra.CommitSequencesBeforeMigration197, "migration 197", "#1352, #2994",
@@ -148,7 +145,7 @@ internal static class IntegrityEras {
       WHERE NOT EXISTS (SELECT 1 FROM wh_purged_event_positions p WHERE p.stream_id = m.stream_id)
       """,
       [], nameof(EraFixtures.PurgeBeforePositionsWereKeptAsync)),
-    new(IntegrityEra.ObjectArchivesBeforePositionsKept, "migration 800 (indexed by migration 908)", "#2701, #2708, #2727, #2932",
+    new(IntegrityEra.ObjectArchivesBeforePositionsKept, "migration 800 (indexed by migration 908)", "#2701, #2708, #2727, #2932, #3034",
       "Events archived to an object store with no position index: the manifest names the object, not where each event stood.",
       EraSide.Origin,
       "SELECT count(*) FROM wh_archive_manifest WHERE NOT positions_indexed",
@@ -171,10 +168,8 @@ internal static class IntegrityEras {
       "SELECT count(*) FROM wh_integrity_exclusions",
       [], nameof(EraFixtures.ExcludeAsDuplicateByRuleAsync)),
     new(IntegrityEra.WrittenHereUnderAnotherOrigin, "migration 594", "#2573",
-      "Events a service wrote itself, recorded as received from another service.",
-      EraSide.Origin,
-      "SELECT count(*) FROM wh_event_store WHERE origin_service_id IS NOT NULL AND origin_commit_sequence IS NULL",
-      [], nameof(EraFixtures.RecordOwnEventsAsReceivedAsync)),
+      "Events a service wrote itself, recorded in its own store as received from another service.",
+      EraSide.Pair, null, [BlockerKind.UnknownToOrigin], nameof(EraFixtures.RecordOwnEventUnderAnotherOriginAsync)),
     new(IntegrityEra.MisattributedOrigin, "#2116 (correction step)", "#2116",
       "Received events of one type recorded under more than one origin, one of which does not own the type.",
       EraSide.Consumer,
@@ -184,15 +179,22 @@ internal static class IntegrityEras {
         GROUP BY event_type HAVING count(DISTINCT origin_service_id) > 1) x
       """,
       [], nameof(EraFixtures.MisattributeToAnotherOriginAsync)),
-    new(IntegrityEra.OriginHistoryOnlyInArchive, "none: still written", "#2970",
+    new(IntegrityEra.OriginHistoryOnlyInArchive, "none: still written", "#2970, #3034",
       "History the origin archived before a consumer received it: the origin holds it only in its archive.",
       EraSide.Origin,
       "SELECT count(*) FROM wh_event_archive WHERE origin_service_id IS NULL",
       [], nameof(EraFixtures.ArchiveOnOriginAsync)),
     new(IntegrityEra.ReceivedWithoutOrigin, "migration 325 (#2008)", "#2008",
-      "Received events stored with no origin, indistinguishable by their columns from events the service wrote.",
-      EraSide.Consumer, null, [], null, NO_FIXTURE,
-      "only the first hop names the writer; OriginReattributionWorker reads it on an operator's request"),
+      "Received events stored with no origin and no origin position; only their first hop names the service that wrote them.",
+      EraSide.Consumer,
+      """
+      SELECT count(*) FROM wh_event_store e JOIN wh_event_body b ON b.event_id = e.event_id
+      WHERE e.origin_service_id IS NULL
+        AND NULLIF(btrim(b.metadata -> 'Hops' -> 0 -> 'si' ->> 'sn'), '') IS NOT NULL
+        AND lower(btrim(b.metadata -> 'Hops' -> 0 -> 'si' ->> 'sn'))
+            IS DISTINCT FROM lower((SELECT service_name FROM wh_service_config LIMIT 1))
+      """,
+      [], nameof(EraFixtures.StripOriginsAsReceivedBeforeOriginsWereKeptAsync)),
     new(IntegrityEra.ArchivedBeforeCutsCarriedDigest, "migration 460", "#2363",
       "A stream cut or archived without carrying its digest: its folds lost the events it removed.",
       EraSide.Consumer,
@@ -221,15 +223,21 @@ internal static class IntegrityEras {
       [], nameof(EraFixtures.DeliverAfterALaterEventAsync)),
     new(IntegrityEra.SupersedingHistoryBeforeDeclaration, "SupersedingHistoryReconcileStep (#2110)", "#2110",
       "Events of a type stored before the type was declared superseding: no key, every one counted.",
-      EraSide.Consumer, null, [], null, NO_FIXTURE, "recognized against the catalog's declarations, which a store does not hold"),
+      EraSide.Consumer,
+      "SELECT count(*) FROM wh_event_store WHERE event_type = '" + ConvergenceEmit.TypeOf<SupersedingProbeEmbedded>() + "' AND supersede_key IS NULL",
+      [], nameof(EraFixtures.StoreSupersedingHistoryBeforeItsDeclarationAsync), null,
+      "in a real store, against the catalog's declarations; here, against the harness's declared superseding type"),
     new(IntegrityEra.SupersedingPlacesBeforeMigration461, "migration 461", "#2865",
       "Superseding events stored with a key and no recorded place for it.",
       EraSide.Consumer,
       "SELECT count(*) FROM wh_event_store WHERE supersede_key IS NOT NULL AND supersede_slot_at IS NULL",
-      [], null, NO_FIXTURE),
+      [], nameof(EraFixtures.HoldASupersedingEventWithoutItsPlaceAsync)),
     new(IntegrityEra.EphemeralHistoryBeforeDeclaration, "EphemeralHistoryReclassifyStep (#2206)", "#2206",
       "Events of a type stored before the type was declared ephemeral: durable rows the folds count.",
-      EraSide.Consumer, null, [], null, NO_FIXTURE, "recognized against the catalog's declarations, which a store does not hold"),
+      EraSide.Consumer,
+      "SELECT count(*) FROM wh_event_store WHERE event_type = '" + ConvergenceEmit.TypeOf<PresenceNoted>() + "' AND COALESCE(flags, 0) & 8 = 0",
+      [], nameof(EraFixtures.StorePresenceBeforeItWasDeclaredEphemeralAsync), null,
+      "in a real store, against the catalog's declarations; here, against the harness's declared ephemeral type"),
     new(IntegrityEra.StreamsBeforeLifecycleRows, "StreamLifecycleBackfillMaintenanceStep", "#1734",
       "Streams with events and no lifecycle row, so nothing records whether they are archived.",
       EraSide.Consumer,
@@ -242,7 +250,9 @@ internal static class IntegrityEras {
       "Stream digests with no id lanes, folded before they were kept.",
       EraSide.Consumer, "SELECT count(*) FROM wh_stream_digests WHERE id_lo IS NULL", [], nameof(EraFixtures.RemoveIdLanesAsync)),
     new(IntegrityEra.OriginLaneSplitByEarlierRepair, "migration 1036 (#2943)", "#2943",
-      "An origin holding a consumer's events under the consumer's lane, stored there by an earlier release's repair.",
-      EraSide.Pair, null, [], null, NO_FIXTURE),
+      "An origin holding events it wrote under a consumer's lane, stored there by an earlier release's repair.",
+      EraSide.Origin,
+      "SELECT count(*) FROM wh_event_store WHERE origin_service_id IS NOT NULL AND origin_commit_sequence IS NULL",
+      [], nameof(EraFixtures.RecordOwnEventsAsReceivedAsync)),
   ];
 }

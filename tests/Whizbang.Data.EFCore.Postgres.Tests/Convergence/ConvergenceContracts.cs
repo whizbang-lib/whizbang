@@ -22,6 +22,9 @@ public sealed record EntryAppended(Guid EntryId, int Sequence);
 /// <summary>A child of a composite emitted by a workflow step: one of several events derived from one command.</summary>
 public sealed record StepRecorded(Guid StepId, int Ordinal);
 
+/// <summary>A presence ping: a type a service later declares ephemeral (#2206), after it stored a history of it.</summary>
+public sealed record PresenceNoted(Guid ItemId, int Step);
+
 /// <summary>How a scenario writes one of the contracts.</summary>
 internal static class ConvergenceEmit {
   private static readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web);

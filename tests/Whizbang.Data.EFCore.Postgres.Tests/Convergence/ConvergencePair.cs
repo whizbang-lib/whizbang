@@ -62,7 +62,8 @@ internal sealed class ConvergencePair : IAsyncDisposable {
   /// </summary>
   public static async Task<ConvergencePair> CreateAsync(
       string name, string consumerConnectionString, DbContextOptions<WorkCoordinationDbContext> consumerOptions,
-      IReadOnlyList<string> consumedTypes, Action<StreamIntegrityOptions>? configure = null, bool objectArchives = false) {
+      IReadOnlyList<string> consumedTypes, Action<StreamIntegrityOptions>? configure = null, bool objectArchives = false,
+      IReadOnlyList<Type>? declaredEphemeral = null) {
     var clock = new ConvergenceClock(Start);
     var logs = new ConvergenceLogs();
     var defaults = new StreamIntegrityOptions();
@@ -72,15 +73,20 @@ internal sealed class ConvergencePair : IAsyncDisposable {
         o.MaxRepairAttemptsPerBucket = defaults.MaxRepairAttemptsPerBucket;
         configure?.Invoke(o);
       },
-      loggerFactory: logs, engine: Engine(clock) with { ObjectArchives = objectArchives });
+      loggerFactory: logs, engine: Engine(clock) with {
+        ObjectArchives = objectArchives,
+        Catalog = declaredEphemeral is { Count: > 0 } ephemeral ? new DeclaredCatalog(ephemeral) : null,
+      });
     return new ConvergencePair(name, harness, clock, consumedTypes, logs);
   }
 
   /// <summary>
   /// The whole engine, on both sides (#3010): the pair's clock on the origin as on the consumer, the maintenance steps'
-  /// services, and the wire through the integrity delivery queue.
+  /// services, the wire through the integrity delivery queue, and the origin owning the contracts' domain, which its
+  /// checkpoints announce as a deployed origin's do.
   /// </summary>
-  public static TwoServiceEngine Engine(ConvergenceClock clock) => new(clock, Maintenance: true, DeferDeliveries: true);
+  public static TwoServiceEngine Engine(ConvergenceClock clock) =>
+    new(clock, Maintenance: true, DeferDeliveries: true, OriginOwnedDomains: [typeof(ItemStarted).Namespace!], WriterHops: true);
 
   /// <summary>
   /// Provisions a pair from a convergence snapshot (<see cref="ConvergenceSnapshot"/>): the origin's and the consumer's
@@ -92,6 +98,10 @@ internal sealed class ConvergencePair : IAsyncDisposable {
       string originSnapshot, string consumerSnapshot, Action<StreamIntegrityOptions>? configure = null) {
     var originId = ConvergenceSnapshot.ServiceIdOf(originSnapshot);
     var consumedTypes = new List<string>();
+    // The replayed origin owns the namespaces of the types it wrote, as the live origin owns its contracts' namespace: an
+    // origin with owned domains reports only the types in them (#2814), so ownership that misses a renamed type would
+    // leave it out of every answer and let the consumer seal a window it never compared.
+    var owned = new List<string>();
     var clock = new ConvergenceClock(Start);
     var logs = new ConvergenceLogs();
     var defaults = new StreamIntegrityOptions();
@@ -113,11 +123,36 @@ internal sealed class ConvergencePair : IAsyncDisposable {
         while (await reader.ReadAsync()) {
           consumedTypes.Add(reader.GetString(0));
         }
+        owned.AddRange(await _namespacesWrittenByAsync(origin));
       },
-      engine: Engine(clock));
+      engine: Engine(clock) with { OriginOwnedDomains = owned });
     return new ConvergencePair(name, harness, clock, consumedTypes, logs);
   }
 
   /// <inheritdoc />
   public ValueTask DisposeAsync() => Harness.DisposeAsync();
+
+  /// <summary>The namespaces of the event types a loaded store wrote itself (stored with no origin).</summary>
+  private static async Task<List<string>> _namespacesWrittenByAsync(TwoServiceStore store) {
+    await using var conn = await IntegrityServiceNode.OpenAsync(store);
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = """
+      SELECT DISTINCT regexp_replace(split_part(event_type, ',', 1), '\.[^.]*$', '')
+      FROM wh_event_store WHERE origin_service_id IS NULL ORDER BY 1
+      """;
+    var namespaces = new List<string>();
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      namespaces.Add(reader.GetString(0));
+    }
+    return namespaces;
+  }
+
+  /// <summary>A catalog declaring the given types ephemeral, as the generator writes their entries.</summary>
+  private sealed class DeclaredCatalog(IReadOnlyList<Type> ephemeral) : Whizbang.Core.IMessageTypeCatalog {
+    public IReadOnlyList<Whizbang.Core.MessageTypeCatalogEntry> GetAll() => [.. ephemeral.Select(t =>
+      new Whizbang.Core.MessageTypeCatalogEntry(t, Whizbang.Core.TypeNameFormatter.FormatClrTypeName(t), "event", null) {
+        Ephemeral = new Whizbang.Core.Attributes.EphemeralInfo(default, default),
+      })];
+  }
 }
