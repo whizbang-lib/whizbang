@@ -898,7 +898,7 @@ public sealed partial class IntegrityManifestReceptor(
     // #80-F: the generation guard runs before ANY comparison. A changed generation means the
     // origin's history legitimately moved (a close, a reclassification) — this round's windows
     // and folds were aligned to the OLD world, and comparing them would alarm on deliberate
-    // change. The guard resets the seal once; the next audit re-verifies from the beginning.
+    // change. The guard lowers the seal once, and (#3024) the audit's walk re-verifies from there at once.
     if (message.OriginGeneration is long carriedGeneration) {
       // #2262: with the origin's rewrite floor, the guard lowers the seal only as far as the rewrite reached. #2964: and
       // only for a rewrite of a type this service consumes.
@@ -911,6 +911,8 @@ public sealed partial class IntegrityManifestReceptor(
         LogGenerationChanged(logger, message.OriginServiceName, carriedGeneration);
         // #2365: the guard lowered the seal because the origin's history moved, for the reason its answer gives.
         services.GetService<StreamIntegrityMetrics>()?.RecordSealLowered(IntegrityHistoryMoved.Counted(message.HistoryMovedReason));
+        // #3024 (owner's decision): the audit that learns of the rewrite starts re-verifying in the same cycle.
+        await _reverifyFromTheLoweredSealAsync(services, options, coordinator, message, cancellationToken).ConfigureAwait(false);
         return;
       }
     }
@@ -2300,6 +2302,38 @@ public sealed partial class IntegrityManifestReceptor(
   }
 
   /// <summary>
+  /// #3024: the audit's walk goes on from the seal the generation guard just lowered, instead of leaving re-verification to
+  /// the next audit (owner's decision, 2026-12-10: no audit only learns of a rewrite). Only the walk's own answer goes on,
+  /// a type-level window that is neither a narrowing nor a re-check: a drill-down, a narrowing or a re-check belongs to a
+  /// window the walk asks again. The skipped window is charged to the walk's budget like any other, since the origin folded
+  /// it, so the re-ask is bounded by the budget that bounds every walk.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-audit-that-learns-of-a-rewrite-re-verifies-at-once</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.RewriteReverify.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceRewriteTests.cs:OnceTheOriginStopsRewriting_TheSealReturnsToTheHead_InTheAuditsItsHistoryNeedsAsync</tests>
+  private async Task _reverifyFromTheLoweredSealAsync(
+      IServiceProvider services, StreamIntegrityOptions options, IWorkCoordinator coordinator, IntegrityManifest message,
+      CancellationToken cancellationToken) {
+    if (message.Level != ManifestLevel.Types || message.ComputedThrough is not long through || message.NarrowingUntil is not null
+        || message.Recheck) {
+      return;
+    }
+    var window = Math.Max(1, message.WindowNumber);
+    var width = Math.Max(0, through - (message.SinceSequence ?? through));
+    long? walked = message.AuditPositionsWalked is long before ? before + width : null;
+    var spent = walked is long positions
+      ? positions >= (long)options.MaxAuditWindowsPerAudit * options.MaxAuditWindowSequences
+      : window >= options.MaxAuditWindowsPerAudit;
+    if (spent) {
+      LogAuditWindowBudgetSpent(logger, message.OriginServiceName, window, through);
+      return;
+    }
+    var seal = await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false);
+    await _continueAfterCappedWindowAsync(services, options, message, new TypeWindowAsk(seal, null, window + 1, null, walked),
+      cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
   /// One type-level window a walk asks for: from <paramref name="Since"/> (to <paramref name="Until"/> when bounded),
   /// numbered <paramref name="Window"/>, with (#2813) the width hint after a shortened window and the positions the walk
   /// covered so far (null when unknown).
@@ -2780,7 +2814,7 @@ public sealed partial class IntegrityManifestReceptor(
   [LoggerMessage(EventId = 61, Level = LogLevel.Information,
     Message = "Origin '{OriginServiceName}' history generation changed to {Generation} — a legitimate " +
               "rewrite of its history below the seal; the seal fell to the rewrite point (or to the start when the origin " +
-              "could not say how far the rewrite reached), this comparison round skipped, re-verifying from there next audit")]
+              "could not say how far the rewrite reached), this comparison round skipped, the audit re-verifying from there at once")]
   static partial void LogGenerationChanged(ILogger logger, string originServiceName, long generation);
 
   [LoggerMessage(EventId = 62, Level = LogLevel.Debug,
