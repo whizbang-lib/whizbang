@@ -611,7 +611,8 @@ public sealed class OriginPositionStore {
   /// the event types each one's perspective handles (<c>wh_origin_position_fill_readers</c>). Each cursor whose own events'
   /// replay order the fill changes (<see cref="ReceivedStreamOrder.FirstSlotTheFillChanges"/>) is rewound from the first
   /// changed version (#2571); the positions are filled, NULL ones only, and the unknown answers recorded
-  /// (<c>wh_fill_origin_positions</c>).
+  /// (<c>wh_fill_origin_positions</c>). #2991: the origin's id of each child it placed by correspondence is recorded in the
+  /// same transaction, so a record never outlives its fill or the other way round.
   /// </summary>
   /// <param name="answer">The origin's answer.</param>
   /// <param name="now">The clock.</param>
@@ -675,8 +676,38 @@ public sealed class OriginPositionStore {
         rewinds.Select(r => r.Stream).Concat(skipped.Select(r => r.StreamId)).Distinct().Count(),
         reader.GetInt32(2), skipped.Count, skipped.FirstOrDefault());
     }
+    await _recordOriginIdsAsync(connection, transaction, answer, fills, now, cancellationToken).ConfigureAwait(false);
     await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     return result;
+  }
+
+  /// <summary>
+  /// #2991: records, in the fill's transaction, the origin's id of each child the answer placed by correspondence
+  /// (<c>wh_record_placed_child_origin_ids</c>), so the windowed folds read the child under the id the origin folds. The
+  /// event keeps the id it is held under. An answer that names no origin's id (an origin on an earlier release, or events
+  /// asked by their own ids) records nothing and sends nothing.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  private async Task _recordOriginIdsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, OriginPositionsAnswer answer,
+      Dictionary<Guid, long> fills, DateTimeOffset now, CancellationToken cancellationToken) {
+    var originIds = new Dictionary<Guid, Guid>();
+    foreach (var position in answer.Positions) {
+      if (position.OriginEventId is Guid originId) {
+        originIds[position.EventId] = originId;
+      }
+    }
+    if (originIds.Count == 0) {
+      return;
+    }
+    var eventIds = originIds.Keys.ToArray();
+    await using var record = new NpgsqlCommand(
+      $"SELECT {_prefix}wh_record_placed_child_origin_ids($1, $2, $3, $4, $5)", connection, transaction);
+    record.Parameters.AddWithValue(answer.OriginServiceId);
+    record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = eventIds });
+    record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = eventIds.Select(id => originIds[id]).ToArray() });
+    record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = eventIds.Select(id => fills[id]).ToArray() });
+    record.Parameters.AddWithValue(now);
+    _ = await record.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>

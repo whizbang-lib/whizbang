@@ -29,7 +29,7 @@ public class PlacedChildRefoldChainSqlTests : EFCoreTestBase {
   [Test]
   public async Task ADrainWriteIntoASealedEpoch_WritesNothingMore_AndReadsTheRecordAFixedNumberOfTimes_EmptyOrPopulatedAsync() {
     await using var conn = await PlacedChildSql.OpenAsync(ConnectionString);
-    await PlacedChildSql.EpochWidthAsync(conn, 4);
+    await PlacedChildSql.EpochWidthAsync(conn, 8);
     var empty = await _laneAsync(conn, placeAChild: false);
     await PlacedChildSql.SealAsync(conn);
     await Assert.That(await PlacedChildSql.CountAsync(conn, $"SELECT count(*) FROM {RECORD}")).IsEqualTo(0L)
@@ -69,55 +69,61 @@ public class PlacedChildRefoldChainSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// One origin's stream, epoch width 4: an event at 1 and 2, one at 5 (a composite child placed there by correspondence
-  /// when <paramref name="placeAChild"/>, else an ordinary event), and the head at 9.
+  /// One origin's stream, epoch width 8: an event at 1 and 2, one at 9 (a composite child placed there by correspondence
+  /// when <paramref name="placeAChild"/>, else an ordinary event), and the head at 20, so [0, 8) and [8, 16) are sealed.
   /// </summary>
   private async Task<Lane> _laneAsync(NpgsqlConnection conn, bool placeAChild) {
     var origin = TrackedGuid.New().Value;
     var stream = TrackedGuid.New().Value;
     var inTheEpoch = TrackedGuid.New().Value;
     await PlacedChildSql.ReceiveAsync(conn, origin, stream,
-      [(TrackedGuid.New().Value, 1), (TrackedGuid.New().Value, 2), (inTheEpoch, placeAChild ? null : 5), (TrackedGuid.New().Value, 9)]);
+      [(TrackedGuid.New().Value, 1), (TrackedGuid.New().Value, 2), (inTheEpoch, placeAChild ? null : 9), (TrackedGuid.New().Value, 20)]);
     if (!placeAChild) {
       return new Lane(origin, stream, inTheEpoch, null);
     }
     var originsId = TrackedGuid.New().Value;
     _ = await PlacedChildSql.Store(ConnectionString).FillAsync(new OriginPositionsAnswer {
       OriginServiceId = origin,
-      Positions = [new OriginPosition(inTheEpoch, 5) { OriginEventId = originsId }],
+      Positions = [new OriginPosition(inTheEpoch, 9) { OriginEventId = originsId }],
     }, _t0, CancellationToken.None);
     return new Lane(origin, stream, inTheEpoch, originsId);
   }
 
   /// <summary>
-  /// The drain stores <paramref name="count"/> events of the lane at positions 6 onward, in the sealed epoch [4, 8), and
+  /// The drain stores <paramref name="count"/> events of the lane at positions 10 onward, in the sealed epoch [8, 16), and
   /// the commit's refold runs (SET CONSTRAINTS ALL IMMEDIATE). Returns the rows each table was written in that span, and
   /// how many times the record was scanned.
   /// </summary>
   private static async Task<(Dictionary<string, long> Writes, long Reads)> _drainIntoTheSealedEpochAsync(
       NpgsqlConnection conn, Lane lane, int count) {
-    (Guid Id, long? Sequence)[] events = [.. Enumerable.Range(0, count).Select(i => (TrackedGuid.New().Value, (long?)(6 + lane.Written.Count + i)))];
-    var instance = TrackedGuid.New().Value;
-    await using (var tx = await conn.BeginTransactionAsync()) {
-      await PlacedChildSql.StoreInInboxAsync(conn, lane.Origin, lane.Stream, events, instance);
-      var before = await _statsAsync(conn);
-      await PlacedChildSql.DrainAsync(conn, instance);
-      await PlacedChildSql.ExecAsync(conn, "SET CONSTRAINTS ALL IMMEDIATE");
-      var after = await _statsAsync(conn);
-      await tx.CommitAsync();
-      lane.Written.AddRange(events.Select(e => e.Id));
-      var writes = new Dictionary<string, long>(StringComparer.Ordinal);
-      foreach (var (table, (w, _)) in after) {
-        var delta = w - (before.TryGetValue(table, out var b) ? b.Writes : 0);
-        if (delta != 0) {
-          writes[table] = delta;
-        }
+    (Guid Id, long? Sequence)[] events = [.. Enumerable.Range(0, count).Select(i => (TrackedGuid.New().Value, (long?)(10 + lane.Written.Count + i)))];
+    var (before, after) = await _measuredDrainAsync(conn, lane, events);
+    lane.Written.AddRange(events.Select(e => e.Id));
+    var writes = new Dictionary<string, long>(StringComparer.Ordinal);
+    foreach (var (table, (w, _)) in after) {
+      var delta = w - (before.TryGetValue(table, out var b) ? b.Writes : 0);
+      if (delta != 0) {
+        writes[table] = delta;
       }
-      var scansBefore = before.TryGetValue(RECORD, out var rb) ? rb.Scans : 0;
-      var reads = after.TryGetValue(RECORD, out var r) ? r.Scans - scansBefore : 0;
-      await PlacedChildSql.SettleAsync(conn, events);
-      return (writes, reads);
     }
+    var scansBefore = before.TryGetValue(RECORD, out var rb) ? rb.Scans : 0;
+    var reads = after.TryGetValue(RECORD, out var r) ? r.Scans - scansBefore : 0;
+    await PlacedChildSql.SettleAsync(conn, events);
+    return (writes, reads);
+  }
+
+  /// <summary>The drain and the commit's refold in one transaction, with this transaction's table statistics around them.</summary>
+  private static async Task<(Dictionary<string, (long Writes, long Scans)> Before, Dictionary<string, (long Writes, long Scans)> After)>
+      _measuredDrainAsync(NpgsqlConnection conn, Lane lane, (Guid Id, long? Sequence)[] events) {
+    var instance = TrackedGuid.New().Value;
+    await using var tx = await conn.BeginTransactionAsync();
+    await PlacedChildSql.StoreInInboxAsync(conn, lane.Origin, lane.Stream, events, instance);
+    var before = await _statsAsync(conn);
+    await PlacedChildSql.DrainAsync(conn, instance);
+    await PlacedChildSql.ExecAsync(conn, "SET CONSTRAINTS ALL IMMEDIATE");
+    var after = await _statsAsync(conn);
+    await tx.CommitAsync();
+    return (before, after);
   }
 
   /// <summary>This transaction's rows written (inserted, updated, deleted) and scans, per table.</summary>
