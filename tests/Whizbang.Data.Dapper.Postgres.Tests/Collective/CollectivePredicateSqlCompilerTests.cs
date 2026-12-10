@@ -57,7 +57,8 @@ public class CollectivePredicateSqlCompilerTests {
     Expression<Func<PerspectiveRow<JobModel>, bool>> filter = row => !(row.Data.Status == "Archived");
 #pragma warning restore RCS1068
     var result = CollectivePredicateSqlCompiler<JobModel>.Compile(filter);
-    await Assert.That(result.SqlFragment).IsEqualTo("NOT (data->>'Status' = @where_status)");
+    // Made false for a null Status before it is negated: C#'s !(null == "Archived") is true (#3000).
+    await Assert.That(result.SqlFragment).IsEqualTo("NOT (COALESCE(data->>'Status' = @where_status, FALSE))");
     await Assert.That(result.Parameters["where_status"]).IsEqualTo("Archived");
   }
 

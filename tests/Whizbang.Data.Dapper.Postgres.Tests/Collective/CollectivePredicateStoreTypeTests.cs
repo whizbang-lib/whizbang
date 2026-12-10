@@ -25,6 +25,11 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Collective;
 public class CollectivePredicateStoreTypeTests {
   private const string TABLE = "wh_per_store_type";
 
+  static CollectivePredicateStoreTypeTests() {
+    // What the perspective runner's [ModuleInitializer] registers for a member whose declaration carries an initializer.
+    PerspectiveMemberDefaultRegistry.Register(typeof(TypedModel), nameof(TypedModel.Grade), 'D');
+  }
+
   [SuppressIndexAdvisory("test fixture; compiled to SQL text, never queried")]
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S1144:Unused private types or members should be removed", Justification = "The members are read by the expression trees under test.")]
   private sealed class TypedModel {
@@ -53,6 +58,7 @@ public class CollectivePredicateStoreTypeTests {
     public int? Optional { get; init; }
     public char Letter { get; init; }
     public char? MaybeLetter { get; init; }
+    public char Grade { get; init; } = 'D';
   }
 
   private enum Grade : long { Low, High }
@@ -187,14 +193,17 @@ public class CollectivePredicateStoreTypeTests {
     await Assert.That(result.Parameters["where_reference_0"]).IsEqualTo(_reference);
   }
 
-  // ── A char member (#2954) ─────────────────────────────────────────────
+  // ── A char member (#2954, #2986) ──────────────────────────────────────
 
   [Test]
   public async Task CharEquality_BindsTheCharacterNotItsCodePointAsync() {
     var result = _compile(r => r.Data.Letter == 'x');
 
-    await Assert.That(result.SqlFragment).IsEqualTo("data->>'Letter' = @where_letter")
-      .Because("a char is stored as the one-character string it is, which is what a text index is built over");
+    await Assert.That(result.SqlFragment)
+      .IsEqualTo("((data ->> 'Letter')::character(1)) = @where_letter::character(1)")
+      .Because("a char is read through the character(1) cast its index is built over, the cast Entity Framework "
+        + "compares through, and the bound text is cast to match, or PostgreSQL compares the two as text and the "
+        + "index goes unused (#2986)");
     await Assert.That(result.Parameters["where_letter"]).IsEqualTo("x")
       .Because("C# compares two chars as their code points, so the predicate carries 120, not 'x'");
   }
@@ -219,13 +228,95 @@ public class CollectivePredicateStoreTypeTests {
   }
 
   [Test]
-  public async Task CharContains_BindsEachCharacterAndANullAsNullAsync() {
+  public async Task CharContains_BindsEachCharacterAndTestsANullBesideThemAsync() {
     var wanted = new List<char?> { null, 'y' };
 
     var result = _compile(r => wanted.Contains(r.Data.MaybeLetter));
 
-    await Assert.That(result.Parameters["where_maybeletter_0"]).IsNull();
-    await Assert.That(result.Parameters["where_maybeletter_1"]).IsEqualTo("y");
+    await Assert.That(result.Parameters.Count).IsEqualTo(1)
+      .Because("a null in the list is a null test, never a bound value IN can match nothing with (#2998)");
+    await Assert.That(result.Parameters["where_maybeletter_0"]).IsEqualTo("y");
+  }
+
+  [Test]
+  public async Task CharContains_CastsEachBoundCharacterAsync() {
+    var wanted = new List<char> { 'x', 'y' };
+
+    var result = _compile(r => wanted.Contains(r.Data.Letter));
+
+    await Assert.That(result.SqlFragment).IsEqualTo(
+      "((data ->> 'Letter')::character(1)) IN (@where_letter_0::character(1), @where_letter_1::character(1))");
+  }
+
+  [Test]
+  public async Task CharNullTest_ReadsTheMemberThroughItsCastAsync() {
+    var result = _compile(r => r.Data.MaybeLetter == null);
+
+    await Assert.That(result.SqlFragment).IsEqualTo("((data ->> 'MaybeLetter')::character(1)) IS NULL");
+    await Assert.That(result.Parameters).IsEmpty();
+  }
+
+  [Test]
+  public async Task CharIndexCandidate_IsTheCastTheIndexIsBuiltOverAsync() {
+    var result = _compile(r => r.Data.Letter == 'x');
+
+    await Assert.That(result.ReferencedJsonPaths)
+      .IsEquivalentTo([new ReferencedJsonPath(TABLE, "((data ->> 'Letter')::character(1))")]);
+  }
+
+  [Test]
+  public async Task CharCorrelation_ComparesTheTwoCastsAsync() {
+    var result = _compile(r => r.Data.Letter == r.Data.MaybeLetter);
+
+    await Assert.That(result.SqlFragment).IsEqualTo(
+      "(((data ->> 'Letter')::character(1)) = ((data ->> 'MaybeLetter')::character(1)) OR "
+      + "(((data ->> 'Letter')::character(1)) IS NULL AND ((data ->> 'MaybeLetter')::character(1)) IS NULL))")
+      .Because("neither side declares a default here, so both can read as null, and C# holds null == null true (#3000)");
+  }
+
+  [Test]
+  public async Task DefaultedCharEquality_AddsTheAbsentKeysWhenTheDefaultMatchesAsync() {
+    var result = _compile(r => r.Data.Grade == 'D');
+
+    await Assert.That(result.SqlFragment).IsEqualTo(
+      "(((data ->> 'Grade')::character(1)) = @where_grade::character(1) OR ((data ->> 'Grade')::character(1)) IS NULL)")
+      .Because("an absent key reads as the declared default 'D', which the comparison holds for (#2953)");
+    await Assert.That(result.Parameters["where_grade"]).IsEqualTo("D");
+  }
+
+  [Test]
+  public async Task DefaultedCharEquality_IsTheBareComparisonWhenTheDefaultDoesNotMatchAsync() {
+    var result = _compile(r => r.Data.Grade == 'O');
+
+    await Assert.That(result.SqlFragment).IsEqualTo("((data ->> 'Grade')::character(1)) = @where_grade::character(1)");
+  }
+
+  [Test]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Sonar", "S1940:Boolean checks should not be inverted", Justification = "The negated equality is the case under test.")]
+  public async Task DefaultedCharUnderNot_CoalescesWithTheCastDefaultAsync() {
+#pragma warning disable RCS1068 // the negation of an equality is the shape under test
+    var result = _compile(r => !(r.Data.Grade == 'D'));
+#pragma warning restore RCS1068
+
+    await Assert.That(result.SqlFragment).IsEqualTo(
+      "NOT (COALESCE(((data ->> 'Grade')::character(1)), @where_grade_else::character(1)) = @where_grade::character(1))")
+      .Because("both sides of COALESCE must be character(1), and the bound text is cast to match");
+    await Assert.That(result.Parameters["where_grade_else"]).IsEqualTo("D");
+  }
+
+  [Test]
+  public async Task DefaultedCharCorrelation_CastsTheDefaultPlaceholderAsync() {
+    var result = _compile(r => r.Data.Grade == r.Data.Letter);
+
+    await Assert.That(result.SqlFragment).IsEqualTo(
+      "(((data ->> 'Grade')::character(1)) = ((data ->> 'Letter')::character(1)) OR "
+      + "(((data ->> 'Grade')::character(1)) IS NULL AND @where_grade_else::character(1) = ((data ->> 'Letter')::character(1))))");
+  }
+
+  [Test]
+  public async Task CharOrdering_IsRefusedAsync() {
+    await Assert.That(() => _compile(r => r.Data.Letter > 'a')).Throws<NotSupportedException>()
+      .Because("PostgreSQL orders character(1) by collation and C# orders chars by code point, so the two would disagree");
   }
 
   [Test]

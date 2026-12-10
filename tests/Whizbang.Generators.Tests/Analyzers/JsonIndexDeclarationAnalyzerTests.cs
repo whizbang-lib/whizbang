@@ -58,13 +58,16 @@ public class JsonIndexDeclarationAnalyzerTests {
   /// </para>
   /// <para>
   /// What is left is genuinely unreachable rather than awkwardly stored: a nested object or a
-  /// collection has no single scalar to extract, so there is nothing an index could be built over.
+  /// collection has no single scalar to extract, so there is nothing an index could be built over,
+  /// and no PostgreSQL integer holds every unsigned long. A char was here too until #2986: it is
+  /// stored as the one-character string it is, and indexed through the character(1) cast Entity
+  /// Framework compares it by.
   /// </para>
   /// </remarks>
   [Test]
   [RequiresAssemblyFiles]
-  [Arguments("char")]
   [Arguments("object")]
+  [Arguments("ulong")]
   public async Task ATypeThatCannotCarryAnIndex_IsReportedAsync(string type) {
     var source = _model($$"""
         [Indexed]
@@ -102,6 +105,8 @@ public class JsonIndexDeclarationAnalyzerTests {
   [Arguments("TimeOnly")]
   [Arguments("TimeSpan")]
   [Arguments("DateTime?")]
+  [Arguments("char")]
+  [Arguments("char?")]
   public async Task AnIndexableType_IsNotReportedAsync(string type) {
     var source = _model($$"""
         [Indexed]
@@ -336,6 +341,8 @@ public class JsonIndexDeclarationAnalyzerTests {
   [Arguments("[Indexed(caseInsensitive: true)]", "Guid Reference", "case folding")]
   [Arguments("[Indexed(IndexKinds.Search)]", "int Count", "search")]
   [Arguments("[Indexed(IndexKinds.Search)]", "DateTime OccurredAt", "search")]
+  [Arguments("[Indexed(IndexKinds.Substring)]", "char Initial", "substring matching")]
+  [Arguments("[Indexed(caseInsensitive: true)]", "char Initial", "case folding")]
   public async Task ACapabilityThatOnlyAppliesToText_IsReportedAsync(
     string declaration, string property, string expected) {
     var source = _model($$"""
@@ -373,6 +380,7 @@ public class JsonIndexDeclarationAnalyzerTests {
   [Arguments("[Indexed]", "int Count")]
   [Arguments("[Indexed(\"ordered\", \"yes\")]", "int Count")]
   [Arguments("[Indexed(IndexKinds.Ordered)]", "DateTime OccurredAt")]
+  [Arguments("[Indexed]", "char Initial")]
   public async Task ACapabilityThatApplies_IsNotReportedAsync(string declaration, string property) {
     var source = _model($$"""
         {{declaration}}
@@ -399,7 +407,7 @@ public class JsonIndexDeclarationAnalyzerTests {
   public async Task AFieldThatCanCarryNoIndexIsNotAlsoToldAboutTheCapabilityAsync() {
     var source = _model("""
         [Indexed(IndexKinds.Substring, caseInsensitive: true)]
-        public char Initial { get; init; }
+        public object Initial { get; init; }
       """);
 
     var diagnostics = await AnalyzerTestHelper.GetDiagnosticsAsync<JsonIndexDeclarationAnalyzer>(source);

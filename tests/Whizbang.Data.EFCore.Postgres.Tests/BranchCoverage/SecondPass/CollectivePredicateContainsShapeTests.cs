@@ -87,8 +87,9 @@ public class CollectivePredicateContainsShapeTests {
       .WithMessageContaining("Method=Holder.Contains, Object=null, Args=1 [Int32, -]");
   }
 
-  // Each IN value is bound as what the member's read compares: a text member's value as its text (a null stays null),
-  // and an enum, read through its store type (#2823), as its number (how the document stores it).
+  // Each IN value is bound as what the member's read compares: a text member's value as its text, and an enum, read
+  // through its store type (#2823), as its number (how the document stores it). A listed null is never bound: IN never
+  // matches a NULL, so it is a null test beside the list (#2998).
   [Test]
   public async Task InListValues_AreBoundAsTheMembersStoredValueAsync() {
     string?[] names = [null, "north"];
@@ -99,8 +100,9 @@ public class CollectivePredicateContainsShapeTests {
     var nameClause = CollectivePredicateSqlCompiler<JobModel>.Compile(byName);
     var kindClause = CollectivePredicateSqlCompiler<JobModel>.Compile(byKind);
 
-    await Assert.That(nameClause.Parameters["where_name_0"]).IsNull();
-    await Assert.That(nameClause.Parameters["where_name_1"]).IsEqualTo("north");
+    await Assert.That(nameClause.Parameters.Count).IsEqualTo(1);
+    await Assert.That(nameClause.Parameters["where_name_0"]).IsEqualTo("north");
+    await Assert.That(nameClause.SqlFragment).IsEqualTo("(data->>'Name' IN (@where_name_0) OR data->>'Name' IS NULL)");
     await Assert.That(kindClause.Parameters["where_kind_0"]).IsEqualTo(1L)
       .Because("a plain enum is stored as its underlying number, so its name would never match");
   }
