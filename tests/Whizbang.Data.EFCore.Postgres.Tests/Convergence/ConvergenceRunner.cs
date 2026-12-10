@@ -1,0 +1,239 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Globalization;
+using System.Text;
+using Microsoft.Extensions.Logging;
+
+namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
+
+/// <summary>Where a pair ended.</summary>
+internal enum ConvergenceOutcome {
+  /// <summary>Sealed to the origin's sealable head.</summary>
+  Sealed,
+
+  /// <summary>Stopped short of it, every remaining blocker named by the census.</summary>
+  Stopped,
+}
+
+/// <summary>A liveness finding (#3010): work that repeats without progress, or traffic that must not become work.</summary>
+[Flags]
+internal enum LivenessFinding {
+  /// <summary>Nothing.</summary>
+  None = 0,
+
+  /// <summary>Progress still changed in the last cycles of a run as long as the run allows: no fixed point.</summary>
+  NoFixedPoint = 1,
+
+  /// <summary>At the end of the run, progress stood still and churn still moved (an attempt counter, an answer count, an
+  /// ask's time, a walk's cursor): work that repeats without advancing or escalating.</summary>
+  RepeatsWithoutProgress = 2,
+
+  /// <summary>At the end of the run, the consumer sent the same work ask (same kind, range, cursor and subjects) in more
+  /// than one cycle. The audit's scheduled windowed ask is a heartbeat and does not count.</summary>
+  RepeatedAsk = 4,
+
+  /// <summary>A redelivered event the consumer already stored was taken as new, dispatchable inbox work (#3007).</summary>
+  IntegrityTrafficBecameHandlerWork = 8,
+
+  /// <summary>The consumer sent the same work ask more than once within one cycle (#2992's duplicate follow-ups).</summary>
+  DuplicateAskWithinACycle = 16,
+}
+
+/// <summary>The verdict a scenario asserts: how the pair ended, the first blocker, liveness findings, and whether anything
+/// below the seal differs.</summary>
+internal sealed record ConvergenceVerdict(
+    ConvergenceOutcome Outcome, BlockerKind? FirstBlocker, LivenessFinding Liveness, bool SealedOverDifference) {
+  /// <summary>Sealed, live, and nothing below the seal differs: what every scenario must reach once its fix lands.</summary>
+  public static ConvergenceVerdict Converges { get; } = new(ConvergenceOutcome.Sealed, null, LivenessFinding.None, false);
+
+  /// <summary>Stopped at <paramref name="blocker"/>, with <paramref name="liveness"/>.</summary>
+  public static ConvergenceVerdict StopsAt(BlockerKind blocker, LivenessFinding liveness = LivenessFinding.None) =>
+    new(ConvergenceOutcome.Stopped, blocker, liveness, false);
+
+  /// <inheritdoc />
+  public override string ToString() =>
+    $"{Outcome}{(FirstBlocker is { } b ? " at " + b : "")}, liveness {Liveness}{(SealedOverDifference ? ", SEALED OVER A DIFFERENCE" : "")}";
+}
+
+/// <summary>A convergence run's result: the verdict, the census, and the report that explains both.</summary>
+internal sealed record ConvergenceResult(
+    string Pair, ConvergenceVerdict Verdict, PairCensus Census, int FixedPointCycle, IReadOnlyList<string> CycleLog, string Report);
+
+/// <summary>How a run is bounded.</summary>
+/// <param name="MaxCycles">Cycles a run may take. Long enough for every bounded escalation the defaults hold (an unknown
+/// answer's bound, a repair's attempt budget, a give-up's re-arm) to happen inside it.</param>
+/// <param name="QuietCycles">Consecutive cycles that change neither progress nor churn: the pair is quiescent.</param>
+/// <param name="TailCycles">The cycles at the end of a run that never went quiet, judged for liveness.</param>
+/// <param name="CycleLength">How far the clock moves per cycle: a day, so every daily re-ask, back-off and re-check
+/// interval falls due.</param>
+internal sealed record ConvergenceRunOptions(int MaxCycles = 20, int QuietCycles = 2, int TailCycles = 3, TimeSpan? CycleLength = null) {
+  /// <summary>The clock's step.</summary>
+  public TimeSpan Step => CycleLength ?? TimeSpan.FromDays(1);
+}
+
+/// <summary>
+/// Runs a pair's engine to its fixed point (#3010): the convergence cycle (<see cref="ConvergenceCycle"/>) repeats, the clock
+/// a day further each time, until the pair is quiescent (<see cref="ConvergenceRunOptions.QuietCycles"/> cycles in a row
+/// change neither progress nor churn, <see cref="PairState"/>) or the run's cycles are spent. A run that never went quiet is
+/// judged by its last <see cref="ConvergenceRunOptions.TailCycles"/> cycles: progress there means no fixed point; churn with
+/// no progress means work that repeats without advancing or escalating; a work ask sent unchanged in two of them is a
+/// repeated ask. Finally the census (<see cref="ConvergenceCensus"/>) says where the pair ended and why.
+/// </summary>
+internal static class ConvergenceRunner {
+  /// <summary>Runs <paramref name="pair"/> to its fixed point and takes its census.</summary>
+  public static async Task<ConvergenceResult> RunAsync(ConvergencePair pair, ConvergenceRunOptions? options = null) {
+    options ??= new ConvergenceRunOptions();
+    var log = new List<string>();
+    var liveness = LivenessFinding.None;
+    var state = await PairState.ReadAsync(pair);
+    var cycles = new List<(int Cycle, bool Progressed, IReadOnlyList<string> Churn, List<string> Asks)>();
+    var quiet = 0;
+    var lastProgress = 0;
+    var duplicates = new List<string>();
+    for (var cycle = 1; cycle <= options.MaxCycles && quiet < options.QuietCycles; cycle++) {
+      var sent = _askKeys(pair).Count;
+      var next = await _cycleAsync(pair, cycle, options);
+      var asks = _askKeys(pair).Skip(sent).Where(a => !a.Heartbeat).Select(a => a.Key).ToList();
+      duplicates.AddRange(asks.GroupBy(a => a).Where(g => g.Count() > 1).Select(g => $"{g.Key} ({g.Count()} times in cycle {cycle})"));
+      var progressed = next.ProgressChangedSince(state);
+      var churn = next.ChurnChangedSince(state);
+      log.Add($"cycle {cycle} ({pair.Clock.GetUtcNow():yyyy-MM-dd}): " +
+              (progressed.Count == 0 ? "no progress" : "progress in " + string.Join(", ", progressed)) +
+              (churn.Count == 0 ? "" : "; churn in " + string.Join(", ", churn)));
+      cycles.Add((cycle, progressed.Count > 0, churn, asks));
+      quiet = progressed.Count == 0 && churn.Count == 0 ? quiet + 1 : 0;
+      lastProgress = progressed.Count > 0 ? cycle : lastProgress;
+      state = next;
+    }
+
+    var churned = new List<string>();
+    var repeated = new List<string>();
+    if (quiet < options.QuietCycles) {
+      var tail = cycles.TakeLast(options.TailCycles).ToList();
+      if (tail.Any(c => c.Progressed)) {
+        liveness |= LivenessFinding.NoFixedPoint;
+      } else {
+        liveness |= LivenessFinding.RepeatsWithoutProgress;
+        churned.AddRange(tail.SelectMany(c => c.Churn).Distinct());
+        repeated.AddRange(tail.SelectMany(c => c.Asks.Distinct().Select(a => (c.Cycle, Ask: a)))
+          .GroupBy(x => x.Ask).Where(g => g.Count() > 1)
+          .Select(g => $"{g.Key} (cycles {string.Join(", ", g.Select(x => x.Cycle))})"));
+        if (repeated.Count > 0) {
+          liveness |= LivenessFinding.RepeatedAsk;
+        }
+      }
+    }
+    if (duplicates.Count > 0) {
+      liveness |= LivenessFinding.DuplicateAskWithinACycle;
+    }
+    if (pair.Harness.DispatchableRedeliveries.Count > 0) {
+      liveness |= LivenessFinding.IntegrityTrafficBecameHandlerWork;
+    }
+
+    var census = await ConvergenceCensus.TakeAsync(pair);
+    var verdict = new ConvergenceVerdict(
+      census.Sealed ? ConvergenceOutcome.Sealed : ConvergenceOutcome.Stopped,
+      census.Sealed ? null : census.FirstBlocker,
+      liveness,
+      census.BelowSeal.Count > 0);
+    var fixedPoint = (liveness & LivenessFinding.NoFixedPoint) != 0 ? 0 : lastProgress + 1;
+    var report = _report(pair, verdict, census, fixedPoint, log, churned, repeated, duplicates);
+    return new ConvergenceResult(pair.Name, verdict, census, fixedPoint, log, report);
+  }
+
+  private static async Task<PairState> _cycleAsync(ConvergencePair pair, int cycle, ConvergenceRunOptions options) {
+    pair.Logs.Cycle = cycle;
+    pair.Clock.Advance(options.Step);
+    foreach (var step in ConvergenceCycle.Steps) {
+      await step.RunAsync(pair);
+    }
+    return await PairState.ReadAsync(pair);
+  }
+
+  /// <summary>
+  /// Every ask the consumer sent, in order, as a key that holds what makes two asks the same (kind, range, cursor,
+  /// subjects), and whether it is the audit's scheduled windowed ask: one per window per audit by design, a heartbeat.
+  /// </summary>
+  private static List<(string Key, bool Heartbeat)> _askKeys(ConvergencePair pair) {
+    var keys = new List<(string, bool)>();
+    keys.AddRange(pair.Harness.ManifestAskRequests().Select(m => (
+      $"manifest {m.Level} windowed={m.Windowed} since={m.SinceSequence} until={_n(m.UntilSequence)} narrowing={_n(m.NarrowingUntil)} " +
+      $"resume={m.ResumeAfterStreamId} recheck={m.Recheck} types=[{_join(m.EventTypes)}] streams=[{_join(m.StreamIds)}]",
+      m.Level == Whizbang.Core.Messaging.ManifestLevel.Types && m.Windowed && !m.Recheck && m.NarrowingUntil is null
+        && m.ResumeAfterStreamId is null && (m.StreamIds is null || m.StreamIds.Count == 0))));
+    keys.AddRange(pair.Harness.RedeliveryRequests().Select(r => (
+      $"redelivery types=[{_join(r.EventTypes)}] streams=[{_join(r.StreamIds)}] events=[{_join(r.EventIds)}] " +
+      $"from={_n(r.FromCommitSequence)} to={_n(r.ToCommitSequence)} window={r.BackfillWindow}", false)));
+    keys.AddRange(pair.Harness.PositionAsks().Select(p => ($"positions events=[{_join(p.EventIds)}]", false)));
+    return keys;
+  }
+
+  private static string _n(long? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "-";
+
+  private static string _join<T>(IEnumerable<T>? values) =>
+    values is null ? "" : string.Join(",", values.Select(v => v?.ToString()).Order(StringComparer.Ordinal));
+
+  private static string _report(ConvergencePair pair, ConvergenceVerdict verdict, PairCensus census, int fixedPoint,
+      List<string> log, List<string> churned, List<string> repeated, List<string> duplicates) {
+    var r = new StringBuilder();
+    r.AppendLine(CultureInfo.InvariantCulture, $"== convergence: {pair.Name}");
+    r.AppendLine(CultureInfo.InvariantCulture, $"verdict: {verdict}");
+    var reached = fixedPoint > 0 ? $"fixed point after cycle {fixedPoint}" : "no fixed point";
+    r.AppendLine(CultureInfo.InvariantCulture,
+      $"seal {census.Seal}, sealable head {census.SealableHead}, origin head {census.OriginHead}; {reached}");
+    if (census.BelowSeal.Count > 0) {
+      r.AppendLine(CultureInfo.InvariantCulture, $"SEALED OVER {census.BelowSeal.Count} difference(s):");
+      _items(r, census.BelowSeal);
+    }
+    if (census.Blockers.Count > 0) {
+      r.AppendLine(CultureInfo.InvariantCulture, $"blocking ({census.Blockers.Count}), first: {census.FirstBlocker}");
+      foreach (var group in census.Blockers.GroupBy(b => b.Kind)) {
+        r.AppendLine(CultureInfo.InvariantCulture, $"  {group.Key}: {group.Count()}");
+        _items(r, [.. group.Take(3)]);
+      }
+    }
+    if (churned.Count > 0) {
+      r.AppendLine(CultureInfo.InvariantCulture, $"repeats without progress in: {string.Join(", ", churned.Distinct())}");
+    }
+    foreach (var ask in repeated.Take(5)) {
+      r.AppendLine(CultureInfo.InvariantCulture, $"repeated ask: {ask}");
+    }
+    foreach (var ask in duplicates.Distinct().Take(5)) {
+      r.AppendLine(CultureInfo.InvariantCulture, $"duplicate ask: {ask}");
+    }
+    if (pair.Harness.DispatchableRedeliveries.Count > 0) {
+      r.AppendLine(CultureInfo.InvariantCulture,
+        $"integrity traffic became handler work: {pair.Harness.DispatchableRedeliveries.Count} redelivered event(s) already stored were queued as dispatchable inbox rows");
+    }
+    foreach (var note in census.Notes) {
+      r.AppendLine(CultureInfo.InvariantCulture, $"note: {note}");
+    }
+    foreach (var line in log) {
+      r.AppendLine(line);
+    }
+    var lastCycle = pair.Logs.Entries.Count == 0 ? 0 : pair.Logs.Entries.Max(e => e.Cycle);
+    foreach (var entry in pair.Logs.Entries.Where(e => e.Cycle == lastCycle && e.Level >= LogLevel.Information).Take(25)) {
+      r.AppendLine(CultureInfo.InvariantCulture, $"engine (cycle {entry.Cycle}, {entry.Level}, {_short(entry.Category)}): {entry.Message}");
+    }
+    return r.ToString();
+  }
+
+  private static void _items(StringBuilder r, IReadOnlyList<CensusItem> items) {
+    foreach (var i in items) {
+      r.AppendLine(CultureInfo.InvariantCulture,
+        $"    {i.Kind} event {i.EventId} stream {i.StreamId} {CensusTypes.Short(i.EventType)} at {_n(i.Position)}: {i.Detail}");
+    }
+  }
+
+  private static string _short(string category) => category[(category.LastIndexOf('.') + 1)..];
+}
+
+/// <summary>Type names as the report prints them.</summary>
+internal static class CensusTypes {
+  /// <summary>The type's simple name.</summary>
+  public static string Short(string type) {
+    var name = type.Split(',')[0].Trim();
+    return name[(name.LastIndexOf('.') + 1)..];
+  }
+}

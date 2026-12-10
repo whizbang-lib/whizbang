@@ -35,6 +35,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- #3010: the convergence snapshot's table specification, the one list the export script, the loader and the state
+         fingerprint read. -->
+    <EmbeddedResource Include="..\..\scripts\integrity\convergence-snapshot-tables.json" LogicalName="convergence-snapshot-tables.json" />
+    <EmbeddedResource Include="..\..\scripts\integrity\convergence-snapshot-export.sql" LogicalName="convergence-snapshot-export.sql" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />

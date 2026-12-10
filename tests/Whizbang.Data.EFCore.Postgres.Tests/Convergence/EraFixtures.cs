@@ -1,0 +1,239 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Security.Cryptography;
+using System.Text;
+using Npgsql;
+using Whizbang.Core.Archival;
+using Whizbang.Data.Postgres;
+
+namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
+
+/// <summary>
+/// The era fixtures (#3010): each writes, over a pair's real stores, the shape an earlier release left in its data, through
+/// the engine's own write paths wherever those still write it, and otherwise by undoing exactly what a later release added
+/// (a kept position, a recorded stream version). A scenario composes them; the era matrix names the one each era uses.
+/// </summary>
+internal static class EraFixtures {
+  /// <summary>The purge reason a stream disposition records (#2967).</summary>
+  public const string DISPOSITION_PURGE_REASON =
+    "Nothing was appended to the stream for its type's IdleTtl, and its end-of-life action purges it";
+
+  /// <summary>
+  /// Both stores seal digest epochs <paramref name="width"/> positions wide, and the origin numbers its events one by one,
+  /// so a history sits at the positions a scenario lays out.
+  /// </summary>
+  public static async Task UseEpochWidthAsync(TwoServiceHarness h, long width) {
+    foreach (var store in new[] { h.Origin, h.Consumer }) {
+      await TwoServiceHarness.ExecuteAsync(store, """
+        INSERT INTO wh_settings (setting_key, setting_value, value_type, description) VALUES ('integrity_epoch_width', @w, 'integer', 'convergence scenario')
+        ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value
+        """, ("w", width.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+    }
+    await TwoServiceHarness.ExecuteAsync(h.Origin, "ALTER SEQUENCE wh_commit_seq CACHE 1");
+    NpgsqlConnection.ClearPool(new NpgsqlConnection(h.Origin.ConnectionString));
+  }
+
+  /// <summary>
+  /// Era "purged before positions were kept" (before migration 1175, #2967): the origin purges the streams by their
+  /// disposition through the engine's purge, which carries their digest, and keeps no per-event position, as a purge did
+  /// before 1175 (the positions the current purge keeps are removed).
+  /// </summary>
+  public static async Task PurgeBeforePositionsWereKeptAsync(TwoServiceHarness h, IReadOnlyList<Guid> streams) {
+    await TwoServiceHarness.ExecuteAsync(h.Origin,
+      "SELECT count(*) FROM wh_purge_streams(@s, false, @p, 0, 'stream-disposition', @r)",
+      ("s", streams.ToArray()), ("p", (Guid)Whizbang.Core.ValueObjects.TrackedGuid.New()), ("r", DISPOSITION_PURGE_REASON));
+    await TwoServiceHarness.ExecuteAsync(h.Origin, "DELETE FROM wh_purged_event_positions WHERE stream_id = ANY(@s)",
+      ("s", streams.ToArray()));
+  }
+
+  /// <summary>
+  /// Emits <paramref name="emit"/> on the origin and checks the position the origin gave it, so a history sits exactly where
+  /// a scenario lays it out.
+  /// </summary>
+  public static async Task<Guid> EmitAtAsync(TwoServiceHarness h, TwoServiceEmit emit, long position) {
+    var id = (await h.EmitAsync(emit))[0];
+    var at = await TwoServiceHarness.CountAsync(h.Origin, "SELECT commit_sequence FROM wh_event_store WHERE event_id = @id", ("id", id));
+    if (at != position) {
+      throw new InvalidOperationException($"the scenario laid an event out at {position}; the origin wrote it at {at}");
+    }
+    return id;
+  }
+
+  /// <summary>The origin's highest position.</summary>
+  public static Task<long> OriginHeadAsync(TwoServiceHarness h) =>
+    TwoServiceHarness.CountAsync(h.Origin, "SELECT COALESCE(MAX(commit_sequence), 0) FROM wh_event_store");
+
+  /// <summary>Emits the events <paramref name="make"/> builds until the origin's head is
+  /// <paramref name="head"/>, collecting their ids.</summary>
+  public static async Task FillToAsync(TwoServiceHarness h, long head, Func<int, TwoServiceEmit> make, List<Guid> into) {
+    var step = 0;
+    while (await OriginHeadAsync(h) < head) {
+      into.Add((await h.EmitAsync(make(step++)))[0]);
+    }
+  }
+  /// <summary>The reason the #2818 rule records when it excludes a duplicate held under an id its origin never stored.</summary>
+  public const string DUPLICATE_RULE_REASON =
+    "The origin answered this event unknown 3 times, and its stream holds the origin's copy of it (#2818)";
+
+  /// <summary>
+  /// The id a receiver derived for a composite's child before #2266 (era "legacy composite child ids"): the composite's
+  /// first 80 bits, the ordinal, and SHA-256 over the type name exactly as that receiver's build rendered it, version
+  /// included. No current build derives it; it is reproduced here only to write the shape that history holds.
+  /// </summary>
+  public static Guid LegacyChildId(Guid composite, int ordinal, string renderedTypeName) {
+    var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"whizbang.composite-child.v2\n{composite:N}\n{ordinal}\n{renderedTypeName}"));
+    var id = new byte[16];
+    composite.TryWriteBytes(id, bigEndian: true, out _);
+    id[6] = (byte)(0x70 | (id[6] & 0x0F));
+    id[8] = (byte)(0x80 | (id[8] & 0x3F));
+    id[10] = (byte)(ordinal >> 4);
+    id[11] = (byte)(((ordinal & 0x0F) << 4) | (hash[0] & 0x0F));
+    Array.Copy(hash, 1, id, 12, 4);
+    return new Guid(id, bigEndian: true);
+  }
+
+  /// <summary>
+  /// Era "legacy composite child ids" on the origin's side (before migration 984): the origin's copies of a composite's
+  /// children were written before the legacy-child boundary, and each copy's first hop names the inbound command that made
+  /// the receptor emit the composite, not the composite (#2962).
+  /// </summary>
+  public static async Task ChildrenWrittenBeforeTheLegacyBoundaryAsync(TwoServiceHarness h, Guid command, IReadOnlyList<Guid> copies) {
+    await TwoServiceHarness.ExecuteAsync(h.Origin, """
+      UPDATE wh_event_body SET metadata = jsonb_build_object('Hops', jsonb_build_array(jsonb_build_object('ca', @command::text)))
+      WHERE event_id = ANY(@ids)
+      """, ("ids", copies.ToArray()), ("command", command));
+    await TwoServiceHarness.ExecuteAsync(h.Origin, "UPDATE wh_legacy_child_id_boundary SET written_before = NOW()");
+  }
+
+  /// <summary>
+  /// Era "integrity-excluded duplicates" (#2818): the consumer holds the origin's copy of an event beside a duplicate it
+  /// stored under an id the origin never stored, and the duplicate was excluded from integrity by the rule, through the
+  /// engine's exclusion (<c>wh_integrity_exclude</c>) with the rule's reason and author.
+  /// </summary>
+  public static async Task ExcludeAsDuplicateByRuleAsync(TwoServiceHarness h, IReadOnlyList<Guid> duplicates) {
+    await TwoServiceHarness.ExecuteAsync(h.Consumer,
+      "SELECT count(*) FROM wh_integrity_exclude(@ids, @reason, 'integrity (by rule)', NULL, @service, NOW())",
+      ("ids", duplicates.ToArray()), ("reason", DUPLICATE_RULE_REASON), ("service", TwoServiceHarness.CONSUMER_NAME));
+  }
+
+  /// <summary>
+  /// Era "streams archived before their history arrived" (#2993): the consumer archives a stream through the engine's
+  /// archive store while it still lacks some of the origin's events of it.
+  /// </summary>
+  public static async Task ArchiveOnConsumerAsync(TwoServiceHarness h, Guid stream) {
+    await using var source = NpgsqlDataSource.Create(h.Consumer.ConnectionString);
+    var result = await new PostgresTableArchiveStore(source.OpenConnectionAsync).WriteAsync(ArchiveBatch.WholeStream(stream));
+    if (result.Status != ArchiveStatus.ARCHIVED) {
+      throw new InvalidOperationException($"the consumer did not archive {stream}: {result.Status}");
+    }
+  }
+
+  /// <summary>
+  /// Era "deduplication rows past retention" (#3007): the consumer's deduplication rows of the events were written longer
+  /// ago than <c>dedup_retention_days</c>, and the engine's maintenance purged them, so a redelivery of any of them is a
+  /// first observation again.
+  /// </summary>
+  public static async Task AgeDeduplicationPastRetentionAsync(TwoServiceHarness h, IReadOnlyList<Guid> events) {
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      UPDATE wh_message_deduplication
+      SET first_seen_at = NOW() - make_interval(days => COALESCE(
+            (SELECT setting_value::int FROM wh_settings WHERE setting_key = 'dedup_retention_days'), 30) + 1)
+      WHERE message_id = ANY(@ids)
+      """, ("ids", events.ToArray()));
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, "SELECT count(*) FROM perform_maintenance()");
+    var left = await TwoServiceHarness.CountAsync(h.Consumer,
+      "SELECT count(*) FROM wh_message_deduplication WHERE message_id = ANY(@ids)", ("ids", events.ToArray()));
+    if (left != 0) {
+      throw new InvalidOperationException($"the engine's maintenance kept {left} deduplication row(s) past their retention");
+    }
+  }
+
+  /// <summary>
+  /// Era "commit sequences stamped before migration 197" (#1352): the origin's stamps of two events of one stream run
+  /// against their stream versions, as the stamper before 197 left them. Run before the origin closes the epochs the two
+  /// positions fall in, as such history was stamped long before any epoch over it closed.
+  /// </summary>
+  public static async Task InvertStampsAsBeforeMigration197Async(TwoServiceHarness h, Guid earlier, Guid later) {
+    await TwoServiceHarness.ExecuteAsync(h.Origin, """
+      DO $$
+      DECLARE a BIGINT; b BIGINT;
+      BEGIN
+        SELECT commit_sequence INTO a FROM wh_event_store WHERE event_id = '{0}';
+        SELECT commit_sequence INTO b FROM wh_event_store WHERE event_id = '{1}';
+        UPDATE wh_event_store SET commit_sequence = -a WHERE event_id = '{0}';
+        UPDATE wh_event_store SET commit_sequence = a WHERE event_id = '{1}';
+        UPDATE wh_event_store SET commit_sequence = b WHERE event_id = '{0}';
+      END $$
+      """.Replace("{0}", earlier.ToString(), StringComparison.Ordinal).Replace("{1}", later.ToString(), StringComparison.Ordinal));
+  }
+
+  /// <summary>
+  /// Era "received without an origin stream version" (before #2800): the consumer receives the events with the origin's
+  /// position and without the version the origin appended them at, as the wire carried them before migration 912.
+  /// </summary>
+  public static Task<List<Guid>> DeliverWithoutOriginStreamVersionAsync(TwoServiceHarness h, IReadOnlyList<Guid> events) =>
+    h.DeliverAsync(events, withSequence: true, withStreamVersion: false);
+
+  /// <summary>
+  /// Era "received without an origin position": the consumer receives the events with no origin commit sequence, as an
+  /// origin that did not stamp one sent them (#2544 fills them later).
+  /// </summary>
+  public static Task<List<Guid>> DeliverWithoutOriginPositionAsync(TwoServiceHarness h, IReadOnlyList<Guid> events) =>
+    h.DeliverAsync(events, withSequence: false, withStreamVersion: true);
+
+  /// <summary>
+  /// Era "legacy composite child ids" (#2962), both sides: the origin's copies of a composite's children are written before
+  /// the boundary with first hops naming <paramref name="command"/>, and the consumer holds each under the id it derived
+  /// before #2266 from <paramref name="olderRendering"/>, without a position. Returns the consumer's ids.
+  /// </summary>
+  public static async Task<Guid[]> HoldChildrenUnderLegacyIdsAsync(
+      TwoServiceHarness h, Guid command, Guid composite, IReadOnlyList<Guid> copies, string olderRendering) {
+    await ChildrenWrittenBeforeTheLegacyBoundaryAsync(h, command, copies);
+    var held = new Guid[copies.Count];
+    for (var k = 0; k < copies.Count; k++) {
+      held[k] = LegacyChildId(composite, k, olderRendering);
+      _ = await h.DeliverUnderAsync(copies[k], held[k], withSequence: false);
+    }
+    return held;
+  }
+
+  /// <summary>
+  /// Era "written here, stored under another origin" (before migration 594, #2573): the origin holds events it wrote as if
+  /// it had received them from <paramref name="from"/>, refolded by lane as that release stored them.
+  /// </summary>
+  public static async Task RecordOwnEventsAsReceivedAsync(TwoServiceHarness h, IReadOnlyList<Guid> events, Guid from) {
+    foreach (var id in events) {
+      await h.RecordAsReceivedOnTheOriginAsync(id, from);
+    }
+  }
+
+  /// <summary>
+  /// Era "misattributed origin" (#2116): the consumer holds received events of a type under <paramref name="wrongOrigin"/>,
+  /// a service that does not own the type, beside the rest of the type under its real origin. Their stream buckets are
+  /// refolded by lane, as a store that recorded them so folded them.
+  /// </summary>
+  public static async Task MisattributeToAnotherOriginAsync(TwoServiceHarness h, IReadOnlyList<Guid> events, Guid wrongOrigin) {
+    await TwoServiceHarness.ExecuteAsync(h.Consumer,
+      "UPDATE wh_event_store SET origin_service_id = @o WHERE event_id = ANY(@e)", ("o", wrongOrigin), ("e", events.ToArray()));
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      DELETE FROM wh_stream_digests d USING wh_event_store e WHERE e.event_id = ANY(@e) AND d.stream_id = e.stream_id;
+      SELECT _wh_fold_stream_digests(
+        array_agg(COALESCE(s.origin_service_id, '00000000-0000-0000-0000-000000000000'::uuid)),
+        array_agg(COALESCE(s.scope ->> 't', '')), array_agg(s.event_type), array_agg(s.stream_id), array_agg(s.event_id), 'fold', NOW())
+      FROM wh_event_store s WHERE s.stream_id IN (SELECT stream_id FROM wh_event_store WHERE event_id = ANY(@e));
+      """, ("e", events.ToArray()));
+  }
+
+  /// <summary>
+  /// Era "origin history only in its archive" (#2970): the origin archives a stream through the engine's archive store
+  /// before the consumer received all of it.
+  /// </summary>
+  public static async Task ArchiveOnOriginAsync(TwoServiceHarness h, Guid stream) {
+    await using var source = NpgsqlDataSource.Create(h.Origin.ConnectionString);
+    var result = await new PostgresTableArchiveStore(source.OpenConnectionAsync).WriteAsync(ArchiveBatch.WholeStream(stream));
+    if (result.Status != ArchiveStatus.ARCHIVED) {
+      throw new InvalidOperationException($"the origin did not archive {stream}: {result.Status}");
+    }
+  }
+}

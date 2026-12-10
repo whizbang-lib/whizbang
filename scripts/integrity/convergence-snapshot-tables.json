@@ -1,0 +1,195 @@
+{
+  "formatVersion": 1,
+  "about": "The tables a convergence snapshot holds (#3010), how each column is scrubbed on export, which columns are churn (work that changes without progress: attempts, answers, ask times, walk cursors) and which are heartbeat (change every cycle by design: a checkpoint received, an audit asked, a seal reported). Read by Export-ConvergenceSnapshot.ps1, by the harness that loads a snapshot, and by the guard test that fails when a wh_ table or a text column is not classified here. Docs: resilience/integrity-convergence-harness.",
+  "scrubKinds": {
+    "keep": "Exported as stored: framework values (states, actions, outcomes, hashes, framework table names).",
+    "type": "A type name: the type and assembly become an alias (the same alias on every database exported with the same salt); any version, culture and key suffix is kept, so version-free comparisons still hold.",
+    "typeArray": "An array of type names, each scrubbed as type.",
+    "tenant": "A tenant value: an alias derived from the salt, equal values stay equal.",
+    "tenantArray": "An array of tenant values, each scrubbed as tenant.",
+    "scope": "A scope document: only the tenant ('t') is kept, scrubbed as tenant.",
+    "service": "A service, topic or operator name: an alias derived from the salt.",
+    "key": "A business key or locator (superseding key, archive path): an alias derived from the salt, equal values stay equal.",
+    "payload": "An event or message body: replaced by an empty document.",
+    "hopCause": "Envelope metadata: only the first hop's cause id is kept (legacy composite children are matched on it); everything else is dropped.",
+    "redact": "Free text an application or operator may have written: replaced by 'redacted' (null stays null).",
+    "null": "Dropped: exported as null."
+  },
+  "tables": [
+    { "name": "wh_service_config", "order": "service_id", "scrub": { "service_name": "service" } },
+    {
+      "name": "wh_settings", "order": "setting_key", "fingerprint": false,
+      "where": "setting_key LIKE 'integrity%' OR setting_key LIKE '%retention%' OR setting_key LIKE '%epoch%' OR setting_key LIKE 'dedup%'",
+      "scrub": { "setting_key": "keep", "setting_value": "keep", "value_type": "keep", "description": "redact", "updated_by": "service" },
+      "churn": ["updated_at"]
+    },
+    {
+      "name": "wh_event_store", "order": "event_id",
+      "scrub": {
+        "aggregate_type": "type", "event_type": "type", "scope": "scope", "supersede_key": "key", "supersede_group": "type",
+        "supersede_slot_type": "type", "predecessor_event_type": "type", "subject_ids": "null"
+      }
+    },
+    { "name": "wh_event_body", "order": "event_id", "scrub": { "event_data": "payload", "metadata": "hopCause" } },
+    {
+      "name": "wh_event_archive", "order": "event_id",
+      "scrub": { "aggregate_type": "type", "event_type": "type", "event_data": "payload", "metadata": "hopCause", "scope": "scope" }
+    },
+    { "name": "wh_archived_event_positions", "order": "event_id", "scrub": { "tenant_scope": "tenant", "event_type": "type" } },
+    { "name": "wh_archive_manifest", "order": "stream_id, first_version", "scrub": { "locator": "key", "sha256": "keep", "relative_path": "key" } },
+    {
+      "name": "wh_stream_lifecycle", "order": "stream_id",
+      "scrub": { "stream_type": "type", "tenant": "tenant", "state": "keep", "archive_locator": "key", "sealed_reason": "redact" }
+    },
+    { "name": "wh_stream_type_policies", "order": "stream_type", "scrub": { "stream_type": "type", "append_to_archived": "keep" }, "heartbeat": ["synced_at"] },
+    { "name": "wh_stream_purge_markers", "order": "stream_id, perspective_name", "scrub": { "perspective_name": "type" } },
+    { "name": "wh_stream_purge_audit", "order": "purge_id, batch_index", "scrub": { "requested_by": "service", "reason": "redact", "row_counts": "keep" } },
+    { "name": "wh_purged_event_positions", "order": "event_id", "scrub": { "tenant_scope": "tenant", "event_type": "type" } },
+    { "name": "wh_stream_digests", "order": "origin_service_id, stream_id, scope_tenant, event_type", "scrub": { "scope_tenant": "tenant", "event_type": "type" }, "churn": ["updated_at", "carried_at"] },
+    { "name": "wh_digest_epochs", "order": "origin_service_id, epoch_id, scope_tenant, event_type", "scrub": { "scope_tenant": "tenant", "event_type": "type" } },
+    { "name": "wh_digest_epoch_frontiers", "order": "origin_service_id", "heartbeat": ["updated_at"] },
+    { "name": "wh_digest_epoch_removed", "order": "origin_service_id, epoch_id, scope_tenant, event_type", "scrub": { "scope_tenant": "tenant", "event_type": "type" } },
+    { "name": "wh_digest_epoch_seals", "order": "origin_service_id, epoch_id", "churn": ["sealed_at", "rechecked_at"] },
+    { "name": "wh_digest_epoch_heal_queue", "order": "origin_service_id, epoch_id", "churn": ["queued_at"] },
+    { "name": "wh_unsequenced_digest_changes", "order": "change_id", "scrub": { "scope_tenant": "tenant", "event_type": "type" } },
+    { "name": "wh_unsequenced_digest_totals", "order": "origin_service_id, scope_tenant, event_type", "scrub": { "scope_tenant": "tenant", "event_type": "type" } },
+    { "name": "wh_carried_slots", "order": "lane, stream_id, slot_group, slot_key", "scrub": { "slot_group": "type", "slot_key": "key" }, "churn": ["carried_at"] },
+    { "name": "wh_unplaced_carried_events", "order": "event_id", "scrub": { "scope_tenant": "tenant", "event_type": "type" } },
+    { "name": "wh_archived_carried_candidates", "order": "event_id", "scrub": { "scope_tenant": "tenant", "event_type": "type" } },
+    { "name": "wh_message_deduplication", "order": "message_id", "churn": ["first_seen_at", "observation_count"] },
+    {
+      "name": "wh_inbox", "order": "message_id",
+      "scrub": { "handler_name": "type", "message_type": "type", "event_data": "payload", "metadata": "hopCause", "scope": "scope" }
+    },
+    { "name": "wh_inbox_state", "order": "message_id", "scrub": { "error": "redact" }, "churn": ["instance_id", "lease_expiry", "attempts"] },
+    { "name": "wh_consumed_types", "order": "event_type", "scrub": { "event_type": "type" }, "churn": ["backfill_requested_at"] },
+    {
+      "name": "wh_integrity_answer_progress", "order": "origin_service_id, answer_id",
+      "scrub": { "lane_tenants": "tenantArray", "lane_types": "typeArray", "lane_states": "keep" }, "churn": ["last_touched"]
+    },
+    { "name": "wh_integrity_consumer_seals", "order": "requester_service", "scrub": { "requester_service": "service" }, "heartbeat": ["reported_at"] },
+    { "name": "wh_integrity_cuts_awaiting_seal", "order": "stream_id, task", "scrub": { "task": "keep" }, "churn": ["since", "refusals"] },
+    { "name": "wh_integrity_domain_claims", "order": "domain", "scrub": { "domain": "key", "owner_service_name": "service", "request_topic": "service" }, "churn": ["claimed_at"] },
+    { "name": "wh_integrity_drill_cursors", "order": "origin_service_id, window_since", "churnTable": true },
+    { "name": "wh_integrity_drill_type_cursors", "order": "origin_service_id, window_since, event_type", "scrub": { "event_type": "type" }, "churnTable": true },
+    { "name": "wh_integrity_exclusion_log", "order": "log_id", "scrub": { "action": "keep", "reason": "redact", "requested_by": "service" }, "churn": ["logged_at"] },
+    { "name": "wh_integrity_exclusion_origins", "order": "origin_service_id", "churn": ["updated_at"] },
+    {
+      "name": "wh_integrity_exclusion_requests", "order": "request_id",
+      "scrub": { "action": "keep", "selection": "payload", "reason": "redact", "requested_by": "service", "status": "keep", "error": "redact" }
+    },
+    {
+      "name": "wh_integrity_exclusions", "order": "event_id",
+      "scrub": { "tenant_scope": "tenant", "event_type": "type", "reason": "redact", "marked_by": "service" }, "churn": ["asked_at"]
+    },
+    {
+      "name": "wh_integrity_known_origins", "order": "origin_service_id",
+      "scrub": { "origin_service_name": "service", "request_topic": "service" }, "heartbeat": ["last_checkpoint_at", "last_asked_at"]
+    },
+    {
+      "name": "wh_integrity_ledger", "order": "origin_service_id, tenant_scope, event_type, stream_id, window_from",
+      "scrub": { "tenant_scope": "tenant", "event_type": "type", "trace_parent": "null" },
+      "churn": [
+        "last_reported_at", "last_repair_at", "repair_attempts", "last_touched", "answer_pending_until", "answered_at", "rechecked_at",
+        "trace_parent", "trace_request_id", "walk_after", "walk_request_id", "given_up_rearms", "counted_short_at"
+      ]
+    },
+    { "name": "wh_integrity_ledger_tally", "order": "minute_start", "churnTable": true },
+    { "name": "wh_integrity_origin_correction", "order": "singleton", "scrub": { "ownership_fingerprint": "keep" }, "churn": ["updated_at"] },
+    { "name": "wh_integrity_origin_rewrites", "order": "generation" },
+    {
+      "name": "wh_integrity_pair_halts", "order": "halt_id",
+      "scrub": { "peer": "service", "differing_types": "typeArray", "local_fingerprint": "keep", "peer_fingerprint": "keep" }
+    },
+    {
+      "name": "wh_integrity_pending_gaps", "order": "origin_service_id, tenant_scope, event_type, from_commit_sequence",
+      "scrub": { "origin_service_name": "service", "tenant_scope": "tenant", "event_type": "type" }
+    },
+    { "name": "wh_integrity_reattribution", "order": "singleton", "scrub": { "ownership_fingerprint": "keep" }, "churn": ["updated_at"] },
+    { "name": "wh_integrity_seal_narrowing_pins", "order": "origin_service_id", "churn": ["pinned_at"] },
+    { "name": "wh_integrity_seals", "order": "origin_service_id", "heartbeat": ["updated_at"] },
+    { "name": "wh_integrity_uncarried_cuts", "order": "stream_id", "churn": ["recorded_at"] },
+    { "name": "wh_origin_position_unknown", "order": "event_id", "churn": ["recorded_at", "answers"] },
+    { "name": "wh_origin_position_walk", "order": "origin_service_id", "churnTable": true },
+    { "name": "wh_place_checks", "order": "event_id", "churn": ["asked_at"] },
+    { "name": "wh_legacy_child_id_boundary", "order": "singleton" },
+    {
+      "name": "wh_verified_placements", "order": "event_id",
+      "scrub": { "scope_tenant": "tenant", "event_type": "type", "reason": "keep" }, "churn": ["verified_at", "request_id"]
+    },
+    {
+      "name": "wh_verified_placement_asks", "order": "origin_service_id, scope_tenant, event_type, epoch_id",
+      "scrub": { "scope_tenant": "tenant", "event_type": "type", "outcome": "keep", "outcome_reason": "keep" },
+      "churn": ["request_id", "asked_at", "settled_at"]
+    },
+    {
+      "name": "wh_verified_placement_proofs", "order": "origin_service_id, scope_tenant, event_type, stream_id",
+      "scrub": { "scope_tenant": "tenant", "event_type": "type" }, "churn": ["proven_at"]
+    },
+    { "name": "wh_verified_placement_proof_asks", "order": "origin_service_id, event_type", "scrub": { "event_type": "type" }, "churnTable": true },
+    { "name": "wh_written_here_restoration", "order": "singleton", "scrub": { "service_name": "service" }, "churn": ["updated_at"] }
+  ],
+  "notExported": [
+    {
+      "reason": "Perspective storage and its work: projections of events, not integrity state; a convergence run settles event stores and seals, not read models.",
+      "prefixes": ["wh_per_"],
+      "tables": [
+        "wh_perspective_applied", "wh_perspective_cursors", "wh_perspective_events", "wh_perspective_evictions", "wh_perspective_forms",
+        "wh_perspective_registry", "wh_perspective_row_hold", "wh_perspective_snapshots", "wh_apply_fold_watermarks", "wh_apply_paths",
+        "wh_collective_apply_progress", "wh_collective_ordering_heads", "wh_row_eviction_journal", "wh_physical_column_fills",
+        "wh_shared_vector_fields", "wh_event_vector_paths", "wh_packed_vector_paths", "wh_vector_unpack_request", "wh_stored_form_migrations",
+        "wh_event_archive_cursors", "wh_event_archive_rows", "wh_replay_order_catch_up", "wh_superseded_events", "wh_superseding_history",
+        "wh_lifecycle_completions", "wh_receptor_handled", "wh_receptor_handled_coverage", "wh_receptor_handled_default"
+      ]
+    },
+    {
+      "reason": "Outbound and in-flight work, claims, leases and partition ownership: a snapshot is taken of settled state, and the harness's wire carries the traffic a run generates.",
+      "tables": [
+        "wh_outbox", "wh_integrity_deliveries", "wh_active_streams", "wh_partition_ownership", "wh_partition_flips", "wh_partition_assignments",
+        "wh_published_partition_assignment", "wh_role_assignments", "wh_role_candidates", "wh_role_pending_work", "wh_doorbell_queue",
+        "wh_notify_state", "wh_signal_cursors", "wh_signals", "wh_offload_claims", "wh_unique_emission_claims", "wh_request_response",
+        "wh_sequences", "wh_multi_stream_runs", "wh_multi_stream_run_streams", "wh_schedules", "wh_schedule_runs", "wh_message_associations",
+        "wh_routes", "wh_consumer_directory", "wh_subscription_backfills", "wh_sealed_epoch_touches",
+        "wh_mixed_stream_allowances", "wh_advisory_ledger"
+      ]
+    },
+    {
+      "reason": "Instances, fleet, startup and operating mode: about the processes running a service, not the history it holds.",
+      "tables": [
+        "wh_service_instances", "wh_instance_capabilities", "wh_instance_evictions", "wh_instance_exits", "wh_instance_keep_sets",
+        "wh_keep_sets", "wh_keep_set_members", "wh_service_keep_sets", "wh_startup_permits", "wh_startup_work", "wh_bootstrap_closure",
+        "wh_operating_state", "wh_operating_state_history", "wh_operating_fleet_answers", "wh_operating_fleet_instances",
+        "wh_operating_fleet_requests", "wh_operating_dry_run_ledger", "wh_standby_requests", "wh_environment_binding", "wh_operations",
+        "wh_locks", "wh_lock_history", "wh_lock_holdings", "wh_lock_waiters", "wh_lock_store_epoch", "wh_housekeeping_deferrals"
+      ]
+    },
+    {
+      "reason": "Schema, catalog and table maintenance: derived from the code at startup or about physical storage, not history.",
+      "tables": [
+        "wh_schema_migrations", "wh_schema_versions", "wh_managed_objects", "wh_managed_object_declarations", "wh_message_type_registry",
+        "wh_type_definitions", "wh_definition_lineage", "wh_index_equivalents", "wh_index_statistics_pending", "wh_fillfactor_rewrite_requests",
+        "wh_table_rewrite_history", "wh_table_rewrite_measurements", "wh_work_table_vacuums", "wh_queue_statistics_backoff",
+        "wh_metadata_history_conversion", "wh_event_metadata_staging", "wh_event_metadata_staging_default", "wh_read_contracts",
+        "wh_read_contract_window", "wh_type_history_walks"
+      ]
+    },
+    {
+      "reason": "Diagnostics and observability: traces, logs, stacks and dead letters describe what happened to processing, not which events a service holds.",
+      "tables": [
+        "wh_traces", "wh_traces_default", "wh_log", "wh_stacks", "wh_stack_frames", "wh_stack_links", "wh_stack_daily", "wh_dead_letters",
+        "wh_dead_letter_summary", "wh_dlq_probe_campaigns"
+      ]
+    },
+    {
+      "reason": "Archive storage configuration and object bookkeeping: connection details and copies of objects; the manifest and the position index carry what integrity reads.",
+      "tables": ["wh_archive_locations", "wh_archive_object_copies", "wh_archive_object_deletions", "wh_archive_restore_requests"]
+    },
+    {
+      "reason": "Ephemeral events and data protection: reaping and erasure state; their effect on history is what the event store and the purge records already show.",
+      "tables": [
+        "wh_ephemeral_blockers", "wh_ephemeral_reap_scan_cursors", "wh_ephemeral_type_grace", "wh_event_destruction_hold",
+        "wh_subject_erasure_cursor", "wh_subject_erasure_tombstones"
+      ]
+    }
+  ]
+}

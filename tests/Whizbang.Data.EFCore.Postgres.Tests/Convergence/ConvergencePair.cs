@@ -1,0 +1,101 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using Microsoft.EntityFrameworkCore;
+using Whizbang.Core.Messaging;
+
+namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
+
+/// <summary>
+/// One origin and consumer pair under the convergence harness (#3010): two real stores and the real integrity receptors
+/// between them (<see cref="TwoServiceHarness"/>), the clock the consumer's mechanisms read, the event types the consumer
+/// consumes, and the capture of what the engine logged.
+/// </summary>
+internal sealed class ConvergencePair : IAsyncDisposable {
+  /// <summary>Where every pair's clock starts. The day itself carries no meaning.</summary>
+  public static readonly DateTimeOffset Start = new(2026, 1, 5, 9, 0, 0, TimeSpan.Zero);
+
+  private ConvergencePair(string name, TwoServiceHarness harness, ConvergenceClock clock, IReadOnlyList<string> consumedTypes,
+      ConvergenceLogs logs) {
+    Name = name;
+    Harness = harness;
+    Clock = clock;
+    ConsumedTypes = consumedTypes;
+    Logs = logs;
+  }
+
+  /// <summary>The pair's name in the report: the shape it reproduces, never a service's name.</summary>
+  public string Name { get; }
+
+  /// <summary>The two services.</summary>
+  public TwoServiceHarness Harness { get; }
+
+  /// <summary>The consumer's clock.</summary>
+  public ConvergenceClock Clock { get; }
+
+  /// <summary>The event types the consumer consumes from the origin, as stored.</summary>
+  public IReadOnlyList<string> ConsumedTypes { get; }
+
+  /// <summary>What the engine logged.</summary>
+  public ConvergenceLogs Logs { get; }
+
+  /// <summary>
+  /// Provisions a pair: the consumer over the test's own store, the origin over a store of its own. The integrity options
+  /// are the shipped defaults with automatic repair on, except where a default is a wait the database measures on its own
+  /// clock (<c>NOW()</c>), which no injected clock can move: those are zero, which on a cycle a day long is what the default
+  /// gives (every such wait is shorter than a day). <paramref name="configure"/> runs last.
+  /// </summary>
+  public static async Task<ConvergencePair> CreateAsync(
+      string name, string consumerConnectionString, DbContextOptions<WorkCoordinationDbContext> consumerOptions,
+      IReadOnlyList<string> consumedTypes, Action<StreamIntegrityOptions>? configure = null) {
+    var clock = new ConvergenceClock(Start);
+    var logs = new ConvergenceLogs();
+    var defaults = new StreamIntegrityOptions();
+    var harness = await TwoServiceHarness.CreateAsync(consumerConnectionString, consumerOptions, [], consumedTypes,
+      consumerClock: clock, repairDrainEnabled: true,
+      configure: o => {
+        o.MaxRepairAttemptsPerBucket = defaults.MaxRepairAttemptsPerBucket;
+        configure?.Invoke(o);
+      },
+      loggerFactory: logs);
+    return new ConvergencePair(name, harness, clock, consumedTypes, logs);
+  }
+
+  /// <summary>
+  /// Provisions a pair from a convergence snapshot (<see cref="ConvergenceSnapshot"/>): the origin's and the consumer's
+  /// exports are loaded into fresh stores before the services are built over them, and the consumer consumes every type it
+  /// holds from the origin.
+  /// </summary>
+  public static async Task<ConvergencePair> FromSnapshotAsync(
+      string name, string consumerConnectionString, DbContextOptions<WorkCoordinationDbContext> consumerOptions,
+      string originSnapshot, string consumerSnapshot, Action<StreamIntegrityOptions>? configure = null) {
+    var originId = ConvergenceSnapshot.ServiceIdOf(originSnapshot);
+    var consumedTypes = new List<string>();
+    var clock = new ConvergenceClock(Start);
+    var logs = new ConvergenceLogs();
+    var defaults = new StreamIntegrityOptions();
+    var harness = await TwoServiceHarness.CreateAsync(consumerConnectionString, consumerOptions, [], consumedTypes,
+      consumerClock: clock, repairDrainEnabled: true,
+      configure: o => {
+        o.MaxRepairAttemptsPerBucket = defaults.MaxRepairAttemptsPerBucket;
+        configure?.Invoke(o);
+      },
+      loggerFactory: logs,
+      loadStores: async (origin, consumer) => {
+        await ConvergenceSnapshot.LoadAsync(origin, originSnapshot);
+        await ConvergenceSnapshot.LoadAsync(consumer, consumerSnapshot);
+        await using var conn = await IntegrityServiceNode.OpenAsync(consumer);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT DISTINCT event_type::text FROM wh_event_store WHERE origin_service_id = @o ORDER BY 1";
+        cmd.Parameters.AddWithValue("o", originId);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync()) {
+          consumedTypes.Add(reader.GetString(0));
+        }
+      });
+    return new ConvergencePair(name, harness, clock, consumedTypes, logs);
+  }
+
+  /// <inheritdoc />
+  public ValueTask DisposeAsync() => Harness.DisposeAsync();
+}
