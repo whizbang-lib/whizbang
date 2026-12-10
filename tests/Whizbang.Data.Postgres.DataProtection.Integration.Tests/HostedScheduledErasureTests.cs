@@ -97,8 +97,10 @@ public class HostedScheduledErasureTests {
       }
 
       step.Name = "checking what was erased";
+      var registry = host.Services.GetService<Whizbang.Core.Messaging.IReceptorRegistry>()?.GetType().Name ?? "none";
       await Assert.That(occurrencePublishedFirst).IsFalse()
-        .Because("the hosted pipeline hands the fired occurrence to the built-in receptor before it reports the outbox row published");
+        .Because($"(receptor registry: {registry}; logged: {string.Join(" | ", log.Entries.Where(e => e.Contains("lifecycle", StringComparison.OrdinalIgnoreCase) || e.Contains("envelope", StringComparison.OrdinalIgnoreCase) || e.Contains("Security", StringComparison.Ordinal)).Take(10))}) "
+          + "the hosted pipeline hands the fired occurrence to the built-in receptor before it reports the outbox row published");
       var selector = await erased.Task;
       await Assert.That(selector.Origin).IsEqualTo(SubjectErasureOrigin.Scheduled);
       await Assert.That(selector.Level).IsEqualTo(SubjectErasureLevel.Class);
@@ -164,6 +166,7 @@ public class HostedScheduledErasureTests {
     builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:db"] = serviceConnection });
     builder.Logging.ClearProviders();
     builder.Logging.AddProvider(log);
+    builder.Logging.SetMinimumLevel(LogLevel.Debug);
     builder.Services.Configure<SchemaInitializationOptions>(o => o.NonBlockingSchemaInit = false);
     // The composition of a host whose outbox provably drains onto a wire (MessageParseCountFlowTests): one shared topic
     // in and out over the in-memory wire, whose boundary is real JSON bytes, and a transport consumer.
@@ -210,7 +213,8 @@ public class HostedScheduledErasureTests {
     private sealed class Logger(string category, System.Collections.Concurrent.ConcurrentQueue<string> entries) : ILogger {
       public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
-      public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
+      public bool IsEnabled(LogLevel logLevel) =>
+        logLevel >= LogLevel.Warning || (logLevel >= LogLevel.Debug && category.EndsWith("OutboxDrainWorker", StringComparison.Ordinal));
 
       public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
         if (IsEnabled(logLevel)) {

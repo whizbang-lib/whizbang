@@ -78,7 +78,7 @@ internal static class ScheduledErasureHarness {
     List<ScheduledSubjectErasure> fired = [];
     foreach (var occurrence in occurrences) {
       var payload = await service.ScalarAsync<string>(
-        $"SELECT (event_data::jsonb -> 'Payload')::text FROM wh_outbox WHERE message_id = '{occurrence}' AND message_type = '{SubjectErasureSchedule.EventType}'", ct);
+        $"SELECT COALESCE(event_data::jsonb -> 'p', event_data::jsonb -> 'Payload')::text FROM wh_outbox WHERE message_id = '{occurrence}' AND message_type = '{SubjectErasureSchedule.EventType}'", ct);
       var target = SubjectErasureSchedule.TargetOf(payload);
       await receptor.HandleAsync(target, ct);
       fired.Add(target);
