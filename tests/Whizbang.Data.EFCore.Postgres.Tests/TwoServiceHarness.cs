@@ -538,6 +538,17 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   }
 
   /// <summary>
+  /// #2994: records, through the store's coordinator, the heartbeat of an instance of this build, whose metadata says it
+  /// orders an origin's events by their origin stream version: the store then counts one live instance that has reached
+  /// stream order rule 2. Returns whether the heartbeat was accepted.
+  /// </summary>
+  public async Task<bool> RecordThisBuildsHeartbeatAsync(TwoServiceStore store) {
+    await using var ctx = new WorkCoordinationDbContext(store.Options);
+    return await new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, _json)
+      .RecordHeartbeatAsync(new HeartbeatRequest((Guid)TrackedGuid.New(), store.Name, "convergence-host", 1));
+  }
+
+  /// <summary>
   /// #3007: the redelivered events the consumer already stored that its inbox nevertheless took as new, dispatchable work
   /// (not settled at receipt), in arrival order. A state-only row counts: perspectives still apply it. Integrity traffic
   /// must never become handler work.

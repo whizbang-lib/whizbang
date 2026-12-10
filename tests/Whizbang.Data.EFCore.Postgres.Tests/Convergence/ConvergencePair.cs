@@ -54,6 +54,31 @@ internal sealed class ConvergencePair : IAsyncDisposable {
   }
 
   /// <summary>
+  /// #2994: the fleet a rolling upgrade leaves: an instance of this build is live on each side, so the cycle's stream order
+  /// gate (<see cref="Whizbang.Data.Postgres.StreamOrderGateStep"/>) latches rule 2, origin stream version first, on its
+  /// first run, over history written under rule 1.
+  /// </summary>
+  public async Task UpgradeTheFleetAsync() {
+    foreach (var store in new[] { Harness.Origin, Harness.Consumer }) {
+      if (!await Harness.RecordThisBuildsHeartbeatAsync(store)) {
+        throw new InvalidOperationException($"the {store.Name}'s store refused the heartbeat of an instance of this build");
+      }
+    }
+  }
+
+  /// <summary>#2994: the sides whose store decides stream positions by rule 2 (origin stream version first).</summary>
+  public async Task<IReadOnlyList<string>> SidesOrderingByOriginStreamVersionAsync() {
+    var sides = new List<string>();
+    foreach (var store in new[] { Harness.Origin, Harness.Consumer }) {
+      if (await TwoServiceHarness.CountAsync(store,
+            "SELECT count(*) FROM wh_settings WHERE setting_key = 'stream_order_rule' AND setting_value = '2'") > 0) {
+        sides.Add(store.Name);
+      }
+    }
+    return sides;
+  }
+
+  /// <summary>
   /// Provisions a pair: the consumer over the test's own store, the origin over a store of its own. The integrity options
   /// are the shipped defaults with automatic repair on, except where a default is a wait the database measures on its own
   /// clock (<c>NOW()</c>), which no injected clock can move: those are zero, which on a cycle a day long is what the default

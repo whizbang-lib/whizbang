@@ -131,10 +131,7 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
   [MethodDataSource(nameof(ErasWithAFixture))]
   public async Task EachEra_RunThroughTheWholeEngine_ConvergesAsync(string name) {
     var era = Enum.Parse<IntegrityEra>(name);
-    await using var pair = await ConvergencePair.CreateAsync("era-" + era, ConnectionString, DbContextOptions,
-      _typesOf, o => o.MaxAuditWindowSequences = 10,
-      objectArchives: era == IntegrityEra.ObjectArchivesBeforePositionsKept,
-      declaredEphemeral: era == IntegrityEra.EphemeralHistoryBeforeDeclaration ? [typeof(PresenceNoted)] : null);
+    await using var pair = await _eraPairAsync(era);
     var b = await BaseAsync(pair);
     await Fixtures[era](b);
 
@@ -142,6 +139,35 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
 
     await Assert.That(result.Verdict).IsEqualTo(ConvergenceVerdict.Converges).Because($"{era} through the whole engine\n{result.Report}");
   }
+
+  /// <summary>
+  /// The same run once the fleet has upgraded (#2994): the base pair and the era's fixture are written under stream order
+  /// rule 1, then an instance of this build is live on each side, so the cycle's gate latches rule 2 (origin stream version
+  /// first) and the origin stream version walk and the re-sequence by the rule in force meet the era. It must converge, and
+  /// both sides must have switched: a run the gate never opened would prove nothing about rule 2.
+  /// </summary>
+  [Test]
+  [MethodDataSource(nameof(ErasWithAFixture))]
+  public async Task EachEra_AfterTheFleetOrdersByOriginStreamVersion_RunThroughTheWholeEngine_ConvergesAsync(string name) {
+    var era = Enum.Parse<IntegrityEra>(name);
+    await using var pair = await _eraPairAsync(era);
+    var b = await BaseAsync(pair);
+    await Fixtures[era](b);
+    await pair.UpgradeTheFleetAsync();
+
+    var result = await ConvergenceRunner.RunAsync(pair);
+
+    await Assert.That(await pair.SidesOrderingByOriginStreamVersionAsync()).IsEquivalentTo(["origin", "consumer"])
+      .Because("the cycle's stream order gate latches rule 2 on both sides once an instance of this build is live on each");
+    await Assert.That(result.Verdict).IsEqualTo(ConvergenceVerdict.Converges)
+      .Because($"{era} through the whole engine under stream order rule 2\n{result.Report}");
+  }
+
+  private Task<ConvergencePair> _eraPairAsync(IntegrityEra era) =>
+    ConvergencePair.CreateAsync("era-" + era, ConnectionString, DbContextOptions,
+      _typesOf, o => o.MaxAuditWindowSequences = 10,
+      objectArchives: era == IntegrityEra.ObjectArchivesBeforePositionsKept,
+      declaredEphemeral: era == IntegrityEra.EphemeralHistoryBeforeDeclaration ? [typeof(PresenceNoted)] : null);
 
   [Test]
   public async Task EveryColumnOfEveryHistoryTable_NamesTheEraItsAbsenceOpens_OrWhyItOpensNoneAsync() {
