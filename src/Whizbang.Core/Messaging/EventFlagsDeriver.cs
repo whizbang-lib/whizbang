@@ -29,7 +29,10 @@ public static class EventFlagsDeriver {
     if (markerResolver is not null && ToClrTypeName(wireTypeName) is { } clrTypeName) {
       var resolved = markerResolver.Resolve(clrTypeName);
       if (resolved is not null) {
-        return resolved.Value;
+        // #3013: a type a keyed perspective routes stream-wide is kept whole, whatever its compile-time stamp says.
+        return Perspectives.KeyedReachCatalog.KeepsEveryEventNamed(clrTypeName)
+          ? resolved.Value & ~(EventFlags.Superseding | EventFlags.Ephemeral)
+          : resolved.Value;
       }
     }
     return FromPayload(payload, ephemeralModeResolver);

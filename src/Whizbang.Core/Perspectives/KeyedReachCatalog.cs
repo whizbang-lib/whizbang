@@ -48,6 +48,7 @@ public sealed record KeyedRoutedEvent(string PerspectiveName, Type EventType, Ke
 public static class KeyedReachCatalog {
   private static readonly ConcurrentDictionary<(string Perspective, Type EventType), KeyedRoutedEvent> _routes = new();
   private static readonly ConcurrentDictionary<Type, bool> _kept = new();
+  private static readonly ConcurrentDictionary<string, bool> _keptNames = new(StringComparer.Ordinal);
 
   /// <summary>Registers one route. A generated keyed runner calls it for each event it routes.</summary>
   /// <param name="perspectiveName">The perspective.</param>
@@ -60,6 +61,7 @@ public static class KeyedReachCatalog {
     _routes[(perspectiveName, eventType)] = new KeyedRoutedEvent(perspectiveName, eventType, reach, reapingAllowed);
     if (reach == KeyedReach.StreamWide && !reapingAllowed) {
       _kept[eventType] = true;
+      _keptNames[TypeNameFormatter.FormatClrTypeName(eventType)] = true;
     }
   }
 
@@ -79,6 +81,17 @@ public static class KeyedReachCatalog {
   public static bool KeepsEveryEvent(Type eventType) {
     ArgumentNullException.ThrowIfNull(eventType);
     return _kept.ContainsKey(eventType);
+  }
+
+  /// <summary>
+  /// <see cref="KeepsEveryEvent(Type)"/> by the catalog's CLR type name (<c>Ns.Outer+Nested</c>), for a payload known only
+  /// by its wire type name, as on the transport receive path.
+  /// </summary>
+  /// <param name="clrTypeName">The event type's CLR name, without an assembly.</param>
+  /// <returns>True when no reaper may delete an event of the type.</returns>
+  public static bool KeepsEveryEventNamed(string clrTypeName) {
+    ArgumentNullException.ThrowIfNull(clrTypeName);
+    return _keptNames.ContainsKey(clrTypeName);
   }
 
   /// <summary>Every registered route, in perspective then event type order.</summary>

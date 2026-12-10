@@ -83,6 +83,30 @@ public class EventFlagsDeriverTests {
       .Because("a received payload is a JsonElement, so the receive path reads the terminal stamp from the catalog by name");
   }
 
+  [Test]
+  public async Task Derive_ByWireName_ATypeAKeyedPerspectiveRoutesStreamWide_IsKeptWholeAsync() {
+    var name = TypeNameFormatter.FormatClrTypeName(typeof(RoutedStreamWide));
+    Whizbang.Core.Perspectives.KeyedReachCatalog.Register(
+      "Tests.KeptWholeByName", typeof(RoutedStreamWide), Whizbang.Core.Perspectives.KeyedReach.StreamWide);
+    var resolver = new EventMarkerResolver(new StampedCatalog(name));
+
+    var kept = EventFlagsDeriver.Derive(payload: null, name + ", Probe.Contracts", resolver, null);
+    var other = EventFlagsDeriver.Derive(payload: null, "Probe.Contracts.AccountClosed, Probe.Contracts", resolver, null);
+
+    await Assert.That(kept).IsEqualTo(EventFlags.Terminal)
+      .Because("the superseding stamp is dropped for a type kept whole, and every other bit stays");
+    await Assert.That(other).IsEqualTo(EventFlags.Superseding | EventFlags.Terminal);
+    await Assert.That(Whizbang.Core.Perspectives.KeyedReachCatalog.KeepsEveryEventNamed(name)).IsTrue();
+    await Assert.That(() => Whizbang.Core.Perspectives.KeyedReachCatalog.KeepsEveryEventNamed(null!)).Throws<ArgumentNullException>();
+  }
+
+  private sealed class StampedCatalog(string keptName) : IMessageTypeCatalog {
+    public IReadOnlyList<MessageTypeCatalogEntry> GetAll() => [
+      new(typeof(RoutedStreamWide), keptName, "event", null) { IsTerminal = true, IsSuperseding = true },
+      new(typeof(Closed), "Probe.Contracts.AccountClosed", "event", null) { IsTerminal = true, IsSuperseding = true },
+    ];
+  }
+
   private sealed class TerminalCatalog : IMessageTypeCatalog {
     public IReadOnlyList<MessageTypeCatalogEntry> GetAll() => [
       new(typeof(Closed), "Probe.Contracts.AccountClosed", "event", null) { IsTerminal = true },
