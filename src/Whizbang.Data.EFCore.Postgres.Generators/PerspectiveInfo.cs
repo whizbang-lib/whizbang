@@ -36,7 +36,8 @@ internal sealed record PerspectiveInfo(
     bool HasPolymorphicProperties,
     bool BuildsDataIndex = false,
     Location? ModelLocation = null,
-    bool IsManualTableName = false
+    bool IsManualTableName = false,
+    EquatableArray<string>? RowKeyColumns = null
 );
 
 /// <summary>
@@ -55,5 +56,6 @@ internal sealed record PerspectiveCandidate(
     ImmutableArray<PhysicalFieldInfo> PhysicalFields,
     bool HasPolymorphicProperties,
     bool BuildsDataIndex = false,
-    Location? ModelLocation = null
+    Location? ModelLocation = null,
+    EquatableArray<string>? RowKeyColumns = null
 );

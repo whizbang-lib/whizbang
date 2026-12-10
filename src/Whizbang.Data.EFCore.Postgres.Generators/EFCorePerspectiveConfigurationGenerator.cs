@@ -379,8 +379,10 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
     // Perspective discovered - extract TModel from first type argument
     var modelType = perspectiveForInterface.TypeArguments[0];
 
-    // Extract physical fields from model type
-    var physicalFields = _extractPhysicalFields(modelType as INamedTypeSymbol);
+    // Extract physical fields from model type. A keyed model's row-key parts are columns of its composite key (#3013).
+    var keyParts = KeyedModelDiscovery.HasRowKeys(modelType) ? KeyedModelDiscovery.From(modelType).Parts : null;
+    var physicalFields = _extractPhysicalFields(modelType as INamedTypeSymbol)
+        .AddRange(keyParts is null ? [] : keyParts.Select(KeyedModelDiscovery.ToPhysicalField));
 
     // Detect polymorphic properties in model type
     var hasPolymorphicProperties = _hasPolymorphicProperties(modelType as INamedTypeSymbol);
@@ -392,7 +394,8 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
         PhysicalFields: physicalFields,
         HasPolymorphicProperties: hasPolymorphicProperties,
         BuildsDataIndex: PerspectiveQueriesDiscovery.From(modelType as INamedTypeSymbol).BuildsDataIndex,
-        ModelLocation: LocationUtilities.FirstOrNone(modelType)
+        ModelLocation: LocationUtilities.FirstOrNone(modelType),
+        RowKeyColumns: keyParts is null ? null : [.. keyParts.Select(static p => p.ColumnName)]
     );
   }
 
@@ -413,7 +416,8 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
         HasPolymorphicProperties: candidate.HasPolymorphicProperties,
         BuildsDataIndex: candidate.BuildsDataIndex,
         ModelLocation: candidate.ModelLocation,
-        IsManualTableName: candidate.TableSource.IsManual);
+        IsManualTableName: candidate.TableSource.IsManual,
+        RowKeyColumns: candidate.RowKeyColumns);
   }
 
   private const string GLOBAL_PREFIX = "global::";
@@ -999,9 +1003,24 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
         .Replace("__TABLE_NAME__", perspective.TableName)
         .Replace("__SCHEMA__", effectiveSchema)
         .Replace("__DATA_GIN_INDEX__", dataIndex)
-        .Replace("__PHYSICAL_FIELD_CONFIGS__", physicalFieldConfigs)
-        .Replace("/*__DATA_EXCLUSIONS__*/", _generateDocumentExclusions(perspective.PhysicalFields));
+        .Replace("__PHYSICAL_FIELD_CONFIGS__", physicalFieldConfigs + _compositeKeyOf(perspective))
+        .Replace("/*__DATA_EXCLUSIONS__*/", _generateDocumentExclusions(perspective.PhysicalFields))
+        .Replace("entity.HasKey(e => e.Id);", _keyOf(perspective));
   }
+
+  /// <summary>
+  /// The entity's key: the stream id for an ordinary perspective row; for a keyed model's row (#3013), the stream id and
+  /// each row-key column in order, matching the table's composite primary key.
+  /// </summary>
+  /// <remarks>A keyed row's key names its row-key columns, so it is declared after them, at the end of the configuration.</remarks>
+  private static string _keyOf(PerspectiveInfo perspective) =>
+    perspective.RowKeyColumns is null ? "entity.HasKey(e => e.Id);" : "// Keyed model (#3013): the composite key is declared after its columns.";
+
+  /// <summary>A keyed model's composite key (#3013): the stream id, then each row-key column in order.</summary>
+  private static string _compositeKeyOf(PerspectiveInfo perspective) =>
+    perspective.RowKeyColumns is { } columns
+      ? $"      entity.HasKey(\"Id\", {string.Join(", ", columns.Select(static c => $"\"{c}\""))});\n"
+      : "";
 
   /// <summary>
   /// Applies vector extension configuration to the template based on whether any perspectives have vector fields.
