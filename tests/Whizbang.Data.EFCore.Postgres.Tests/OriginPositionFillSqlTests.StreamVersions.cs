@@ -147,7 +147,8 @@ public partial class OriginPositionFillSqlTests {
 
     var next = await _store().AskVersionsAsync(1, 1, _t0.AddMinutes(2), CancellationToken.None);
 
-    await Assert.That(new[] { firstAsked, lastAsked }).IsEquivalentTo([a, b]);
+    Guid[] asked = [firstAsked, lastAsked];
+    await Assert.That(asked).IsEquivalentTo([a, b]);
     await Assert.That(next).IsNotNull()
       .Because("the origin asked longest ago has nothing after its position, so it is passed, not taken for an empty ask");
     await Assert.That(next!.OriginServiceId).IsEqualTo(lastAsked);
