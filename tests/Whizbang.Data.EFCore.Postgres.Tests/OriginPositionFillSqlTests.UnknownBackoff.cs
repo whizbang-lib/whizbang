@@ -67,6 +67,8 @@ public partial class OriginPositionFillSqlTests {
     var recheck = TimeSpan.FromDays(1);
 
     var backedOff = await store.AskAsync(10, 10, TimeSpan.FromMinutes(30), recheck, 3, 2.0, _t0, CancellationToken.None);
+    // The lap asked nothing, so the walk parked (#3029); unparked here, so the next call reads the rule it is given.
+    await _execAsync(conn, "UPDATE wh_origin_position_walk SET next_lap_at = NULL, parked_count = NULL");
     var previousRelease = await store.AskAsync(10, 10, TimeSpan.FromMinutes(30), recheck, _t0.AddMinutes(30), CancellationToken.None);
 
     await Assert.That(backedOff!.EventIds).IsEmpty()
@@ -75,9 +77,9 @@ public partial class OriginPositionFillSqlTests {
       .Because("an instance of the previous release passes no bound, and asks after one interval as before");
 
     await _execAsync(conn, $"UPDATE wh_origin_position_unknown SET answers = 4, recorded_at = '{_t0.AddDays(-3.5):O}' WHERE event_id = '{held}'");
-    await _execAsync(conn, "UPDATE wh_origin_position_walk SET next_lap_at = NULL");
+    await _execAsync(conn, "UPDATE wh_origin_position_walk SET next_lap_at = NULL, parked_count = NULL");
     var notYet = await store.AskAsync(10, 10, TimeSpan.FromMinutes(30), recheck, 3, 2.0, _t0, CancellationToken.None);
-    await _execAsync(conn, "UPDATE wh_origin_position_walk SET next_lap_at = NULL");
+    await _execAsync(conn, "UPDATE wh_origin_position_walk SET next_lap_at = NULL, parked_count = NULL");
     var due = await store.AskAsync(10, 10, TimeSpan.FromMinutes(30), recheck, 3, 2.0, _t0.AddDays(0.5), CancellationToken.None);
 
     await Assert.That(notYet!.EventIds).IsEmpty().Because("one answer past the bound waits four intervals, not three and a half");

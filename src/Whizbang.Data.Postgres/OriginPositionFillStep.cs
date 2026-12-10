@@ -157,6 +157,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     while (walk.Batches < budget) {
       var ask = await sources.NextAsync(cancellationToken).ConfigureAwait(false);
       if (ask is null) {
+        _reportRepeats(sources, metrics);
         return _ended(walk, CAUGHT_UP);
       }
       walk.Count(ask);
@@ -195,7 +196,17 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
       metrics?.OriginPositionsRequested.Add(ask.EventIds.Count, new KeyValuePair<string, object?>("origin", origin.Name));
       LogAsked(_logger, ask.EventIds.Count, origin.Name, ask.OriginServiceId, ask.LapEnded);
     }
+    _reportRepeats(sources, metrics);
     return _ended(walk, BUDGET);
+  }
+
+  // #3016: what a cycle dropped as a repeat of an ask it had already sent, counted and logged once per cycle.
+  private void _reportRepeats(AskSources sources, StreamIntegrityMetrics? metrics) {
+    if (sources.Repeats == 0) {
+      return;
+    }
+    metrics?.DuplicateRequestsDropped.Add(sources.Repeats, new KeyValuePair<string, object?>("kind", "origin_positions"));
+    LogRepeatsDropped(_logger, sources.Repeats);
   }
 
   // What the cycle's batches took and passed (#2862).
@@ -229,14 +240,30 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
   /// <summary>
   /// The batches one cycle asks for, in order: the pending exclusions first (#2588), then the copies counted at an
   /// inherited place their origin has not confirmed (#2865, whose answer carries the place), then the held rows the walk
-  /// reaches. A source that answers nothing is not asked again in the cycle.
+  /// reaches. A source that answers nothing is not asked again in the cycle. #3016: a batch naming the same events of the
+  /// same origin as one the cycle already took (a walk whose lap pause passed inside the cycle starts over before the
+  /// origin's answer to its first ask has arrived) comes back empty, so it is not sent, and is counted.
   /// </summary>
   private sealed class AskSources(
       IntegrityExclusionStore exclusions, OriginPositionStore store, OriginPositionFillOptions options, TimeProvider clock) {
     private bool _exclusionsCaughtUp;
     private bool _placesCaughtUp;
+    private readonly HashSet<string> _taken = new(StringComparer.Ordinal);
+
+    /// <summary>The batches this cycle dropped as repeats of one it had already taken.</summary>
+    public int Repeats { get; private set; }
 
     public async Task<OriginPositionAsk?> NextAsync(CancellationToken cancellationToken) {
+      var ask = await _nextAsync(cancellationToken).ConfigureAwait(false);
+      if (ask is null || ask.EventIds.Count == 0
+          || _taken.Add(ask.OriginServiceId.ToString("N") + ":" + string.Join(",", ask.EventIds.Select(id => id.ToString("N")).Order(StringComparer.Ordinal)))) {
+        return ask;
+      }
+      Repeats++;
+      return ask with { EventIds = [] };
+    }
+
+    private async Task<OriginPositionAsk?> _nextAsync(CancellationToken cancellationToken) {
       if (!_exclusionsCaughtUp) {
         var exclusion = await exclusions.AskAsync(options.BatchSize, options.LapPause, clock.GetUtcNow(), cancellationToken)
           .ConfigureAwait(false);
@@ -315,6 +342,11 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
   [LoggerMessage(EventId = 6, Level = LogLevel.Debug,
     Message = "Origin position fill {Status}: nothing to fill (#2862)")]
   static partial void LogNothingToFill(ILogger logger, string status);
+
+  [LoggerMessage(EventId = 8, Level = LogLevel.Information,
+    Message = "Origin position fill dropped {Repeats} batch(es) that named the same events of the same origin as an ask " +
+              "already sent this cycle: one request per origin, events and kind per cycle (#3016)")]
+  static partial void LogRepeatsDropped(ILogger logger, int repeats);
 
   [LoggerMessage(EventId = 7, Level = LogLevel.Warning,
     Message = "{Count} composite prefix(es) of events origin '{OriginServiceName}' ({OriginServiceId}) answered unknown hold " +

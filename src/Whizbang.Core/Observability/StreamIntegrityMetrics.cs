@@ -356,6 +356,13 @@ public sealed class StreamIntegrityMetrics {
   public PassiveCounter<long> OriginPositionsEscalated { get; }
 
   /// <summary>
+  /// #3016: integrity requests dropped before they were sent because the same request (same origin, same events, same
+  /// kind) had already been sent in the same cycle, tagged by <c>kind</c>.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#one-request-per-cycle</docs>
+  public PassiveCounter<long> DuplicateRequestsDropped { get; }
+
+  /// <summary>
   /// #2979: received events placed in an epoch by verification, their origin having purged them before it kept positions,
   /// tagged by <c>origin</c>.
   /// </summary>
@@ -667,6 +674,9 @@ public sealed class StreamIntegrityMetrics {
     OriginPositionsUnfilled = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_positions_not_filled",
       description: "Position answers that filled nothing; tagged by origin and answer (not_yet_stamped | unknown)");
+    DuplicateRequestsDropped = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.duplicate_requests_dropped",
+      description: "Integrity requests dropped before they were sent, as repeats of one sent in the same cycle; tagged by kind");
     OriginPositionsEscalated = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_positions_escalated",
       description: "Received events escalated to an operator, their origin having answered them unknown the resolution bound's number of times; tagged by origin");
