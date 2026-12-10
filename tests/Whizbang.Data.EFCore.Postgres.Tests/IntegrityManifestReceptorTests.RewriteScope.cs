@@ -63,6 +63,42 @@ public partial class IntegrityManifestReceptorTests {
       .Because("#2262's floor still holds for a consumer of the rewritten type: its seal falls to the rewrite point");
   }
 
+  /// <summary>
+  /// #3024: a rewrite of a type the origin does not own lowers no seal. A deployed origin held a few events of another
+  /// service's types in its own lane and rewrote them, one type at a time, inside sealed epochs; each time, a consumer
+  /// whose claims name the other service as the owner (so the comparison ignores the origin's counts for those types,
+  /// #2032) still lowered its seal against the origin to the epoch's start, millions of positions below its head.
+  /// </summary>
+  [Test]
+  public async Task ManifestReceptor_ARewriteOfATypeTheOriginDoesNotOwn_KeepsTheSeal_AndAdoptsTheGenerationAsync() {
+    var coordinator = new AuditCoordinator {
+      SealGenerationCoherent = true,
+      Claims = [new IntegrityDomainClaim {
+        Domain = "Contracts", OwnerServiceId = TrackedGuid.New().Value, OwnerServiceName = "owner-svc",
+      }],
+    };
+
+    await _scopedConsumer(coordinator, OTHER_TYPE, REWRITTEN_TYPE).HandleAsync(_rewrittenAnswer(coordinator,
+      new IntegrityRewriteScope { Types = [new IntegrityTypeRewrite(REWRITTEN_TYPE, 1_800_000)] }));
+
+    await Assert.That(coordinator.GuardRewriteSeen).IsEqualTo(new IntegrityHistoryRewrite(60967, null))
+      .Because("the comparison ignores this origin's counts of a type another service owns, so its rewrite of that type "
+        + "changes nothing this consumer verified against it");
+  }
+
+  [Test]
+  public async Task ManifestReceptor_ARewriteOfATypeTheOriginOwns_StillLowersTheSealAsync() {
+    var coordinator = new AuditCoordinator { SealGenerationCoherent = false };
+    coordinator.Claims = [new IntegrityDomainClaim {
+      Domain = "Contracts", OwnerServiceId = coordinator.OriginId, OwnerServiceName = "origin-svc",
+    }];
+
+    await _scopedConsumer(coordinator, OTHER_TYPE, REWRITTEN_TYPE).HandleAsync(_rewrittenAnswer(coordinator,
+      new IntegrityRewriteScope { Types = [new IntegrityTypeRewrite(REWRITTEN_TYPE, 1_800_000)] }));
+
+    await Assert.That(coordinator.GuardRewriteSeen).IsEqualTo(new IntegrityHistoryRewrite(60967, 1_800_000));
+  }
+
   [Test]
   public async Task ManifestReceptor_TheFloorIsTheLowestOfTheConsumedTypes_AndOfAnyRewriteWithoutTypesAsync() {
     var coordinator = new AuditCoordinator { SealGenerationCoherent = false };
