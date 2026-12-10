@@ -57,8 +57,8 @@ public static class PostgresServerDatabase {
     if (_names.TryGetValue(requested, out var known)) {
       return known;
     }
-    await using var command = connection.CreateWhizbangCommand();
-    command.CommandText = "SELECT current_database()";
+    // Unattributed: it runs as the application's own connection opens, and is not the framework's statement to count.
+    await using var command = WhizbangNpgsqlCommand.Unattributed(WhizbangCommand.NpgsqlOf(connection), "SELECT current_database()");
     var name = (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     return _record(requested, name);
   }
@@ -72,8 +72,7 @@ public static class PostgresServerDatabase {
     if (_names.TryGetValue(requested, out var known)) {
       return known;
     }
-    using var command = connection.CreateWhizbangCommand();
-    command.CommandText = "SELECT current_database()";
+    using var command = WhizbangNpgsqlCommand.Unattributed(WhizbangCommand.NpgsqlOf(connection), "SELECT current_database()");
     return _record(requested, (string)command.ExecuteScalar()!);
   }
 

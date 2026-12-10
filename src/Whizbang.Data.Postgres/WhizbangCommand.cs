@@ -42,10 +42,8 @@ public static class WhizbangCommand {
   /// <param name="connection">The connection the command runs on.</param>
   /// <returns>The command.</returns>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReadOnlySession/ReadOnlySessionEntityFrameworkTests.cs:ACommandCreatedOnTheContextsConnection_IsHealedAsync</tests>
-  public static DbCommand CreateWhizbangCommand(this DbConnection connection) =>
-    connection is AttributedDbConnection attributed
-      ? attributed.Inner.CreateWhizbangCommand()
-      : ((NpgsqlConnection)connection).CreateWhizbangCommand();
+  public static DbCommand CreateWhizbangCommand(this DbConnection connection) => NpgsqlOf(connection).CreateWhizbangCommand();
+
 
   /// <summary>
   /// Creates an attributed command that opens a connection from <paramref name="dataSource"/> as it first runs and closes
@@ -68,6 +66,12 @@ public static class WhizbangCommand {
   /// <returns>The command.</returns>
   public static WhizbangNpgsqlCommand CreateCoordinatorCommand(this NpgsqlConnection connection) =>
     CoordinatorCommandTimeout.Apply(connection.CreateWhizbangCommand());
+
+  /// <summary>The Npgsql connection a framework connection held as its base type is, or wraps.</summary>
+  /// <param name="connection">The connection, always an Npgsql one or the framework's wrapper of one.</param>
+  /// <returns>The Npgsql connection.</returns>
+  internal static NpgsqlConnection NpgsqlOf(DbConnection connection) =>
+    connection is AttributedDbConnection attributed ? attributed.Inner : (NpgsqlConnection)connection;
 
   /// <summary>
   /// Prepends <paramref name="mechanism"/>'s comment to <paramref name="sql"/>, unless the text already leads with a
