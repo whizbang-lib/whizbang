@@ -65,6 +65,36 @@ public partial class PerspectiveWorkerDrainModeTests {
     await Assert.That(rig.Coordinator.Reported.Count(c => c.PerspectiveName == PER_STREAM)).IsEqualTo(2);
   }
 
+  /// <summary>
+  /// #3008 (F2, F3): a lap's rewind replayed its stream inline while the lap began, so the batch's apply, and with it every
+  /// pair's lease and gate, waited for the slowest replay; and a pair's completed rows waited for the consumer's next
+  /// batch. The rewind runs after the batch: by the time it begins, the batched pair has been reported, has let its stream
+  /// go, and has handed its rows over.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task SetBasedDrain_ARewindRunsAfterTheBatch_WhoseFinishedPairsHaveLetTheirStreamsGo_AndHandedTheirRowsOverAsync(
+      CancellationToken cancellationToken) {
+    var inverted = Guid.NewGuid();
+    var healthy = Guid.NewGuid();
+    SetBasedRig rig = null!;
+    (bool Reported, bool Released, bool HandedOver)? atRewind = null;
+    rig = new SetBasedRig(PerspectiveWriteMode.SetBased) {
+      CommitSequenceAheadOf = inverted,
+      AtRewind = () => atRewind = (
+        rig.Coordinator.Reported.Any(c => c.StreamId == healthy),
+        rig.GatesReleased.Any(g => g.StreamId == healthy),
+        rig.LeasedRows.Any(r => r.StreamId == healthy)
+          && rig.LeasedRows.Where(r => r.StreamId == healthy).All(r => rig.Completions.EventWorkIds.Contains(r.EventWorkId))),
+    };
+
+    await rig.DrainAsync([inverted, healthy], cancellationToken);
+
+    await Assert.That(rig.Runners.Rewound).IsEquivalentTo([inverted]);
+    await Assert.That(atRewind).IsEqualTo((true, true, true))
+      .Because("the rewind begins after the batch, whose pair has reported, released its gate and handed its rows over");
+  }
+
   [Test]
   [Timeout(30000)]
   public async Task SetBasedDrain_AnInversion_IsRewoundPerPair_AndTheOtherPairsAreBatchedAsync(CancellationToken cancellationToken) {
@@ -529,6 +559,12 @@ public partial class PerspectiveWorkerDrainModeTests {
     public Guid[] LeasedWorkIds { get; private set; } = [];
     /// <summary>What the worker sent its failure channel: the rows it parked.</summary>
     public CapturingFailureChannel Failures { get; private set; } = new();
+    /// <summary>What the worker handed its completion channel: the rows it completed.</summary>
+    public CapturingPerspectiveCompletionChannel Completions { get; private set; } = new();
+    /// <summary>Each leased row's stream and work id.</summary>
+    public List<(Guid StreamId, Guid EventWorkId)> LeasedRows { get; private set; } = [];
+    /// <summary>Runs as a rewind begins, before the rewind replays anything.</summary>
+    public Action? AtRewind { get; init; }
     public Guid? LeaseExpiresOnReportOf { get; init; }
     public bool RewindThrows { get; init; }
     public bool RewindOutlivesLease { get; init; }
@@ -648,7 +684,7 @@ public partial class PerspectiveWorkerDrainModeTests {
         RewindThrows = RewindThrows,
         ReadThrowsFor = ReadThrowsFor,
         SetBasedUnresolvable = SetBasedUnresolvable,
-        OnRewind = RewindOutlivesLease ? () => time.Advance(TimeSpan.FromHours(1)) : null,
+        OnRewind = RewindOutlivesLease ? () => time.Advance(TimeSpan.FromHours(1)) : AtRewind,
         OnComplete = CompletionOutlivesLease ? () => time.Advance(TimeSpan.FromHours(1)) : null,
       };
       Coordinator.Expect(expectedReports, expectedFailures);
@@ -700,6 +736,7 @@ public partial class PerspectiveWorkerDrainModeTests {
         CommitSequence = s == CommitSequenceAheadOf ? 50 : null,
       }))];
       LeasedWorkIds = [.. Coordinator.StreamEventsToReturn.Select(r => r.EventWorkId)];
+      LeasedRows = [.. Coordinator.StreamEventsToReturn.Select(r => (r.StreamId, r.EventWorkId))];
       var eventStore = new DrainModeEventStore { DeserializedEventsToReturn = [.. events.Values] };
       if (BatchedReads) {
         // Every stream asked for, with its one event: the worker cuts each to the events after its pair's cursor.
@@ -713,6 +750,7 @@ public partial class PerspectiveWorkerDrainModeTests {
       var instanceProvider = new FakeServiceInstanceProvider();
       var harness = new PerspectiveWorkerTestHarness();
       Failures = harness.FailureCapture;
+      Completions = harness.CompletionCapture;
 
       var services = new ServiceCollection();
       services.TryAddWhizbangDefaults();
