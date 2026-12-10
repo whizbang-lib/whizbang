@@ -601,7 +601,7 @@ public static class GeneratedModelRegistration {
           npgsqlOptions.UseVector();
           // Whizbang custom function translators (JsonbSet, etc.), required for collective-apply ExecuteUpdate.
           npgsqlOptions.UseWhizbangFunctions();
-          npgsqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorCodesToAdd: null);
+          npgsqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorCodesToAdd: new[] { global::Whizbang.Data.Postgres.ReadOnlySessionHeal.READ_ONLY_SQL_STATE });
         });
         options.UseWhizbangPhysicalFields();
       });
@@ -664,7 +664,7 @@ public static class GeneratedModelRegistration {
           npgsqlOptions.UseVector();
           // Whizbang custom function translators (JsonbSet, etc.), required for collective-apply ExecuteUpdate.
           npgsqlOptions.UseWhizbangFunctions();
-          npgsqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorCodesToAdd: null);
+          npgsqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorCodesToAdd: new[] { global::Whizbang.Data.Postgres.ReadOnlySessionHeal.READ_ONLY_SQL_STATE });
         });
         initOptionsBuilder.UseWhizbangPhysicalFields();
         var initOptions = initOptionsBuilder.Options;
