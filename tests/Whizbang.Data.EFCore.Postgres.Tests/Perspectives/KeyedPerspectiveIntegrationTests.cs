@@ -98,8 +98,8 @@ public class KeyedPerspectiveIntegrationTests {
         Timestamp = DateTimeOffset.UnixEpoch.AddDays(1).AddMinutes(_version),
       }],
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+      LocalStreamVersion = ++_version
     };
-    envelope.LocalStreamVersion = ++_version;
     return envelope;
   }
 
@@ -141,9 +141,9 @@ public class KeyedPerspectiveIntegrationTests {
     await _applyAsync(_owner, new KeyedAssignmentApproved(Guid.Empty, _item1));
 
     var rows = await _rowsAsync(_owner);
-    await Assert.That(rows).IsEquivalentTo(new[] {
+    await Assert.That(rows).IsEquivalentTo([
       new KeyedAssignment { OwnerId = _owner, ItemId = _item1, ProposedLevelId = _level, IsApproved = true, Changes = 2 },
-    });
+    ]);
     await Assert.That(await _scalarAsync($"SELECT version FROM {ASSIGNMENTS}")).IsEqualTo(2)
       .Because("the second event updated the row the first created");
   }
@@ -172,7 +172,7 @@ public class KeyedPerspectiveIntegrationTests {
 
     await _applyAsync(_owner, new KeyedAssignmentsReset(Guid.Empty, Approved: false));
 
-    await Assert.That((await _rowsAsync(_owner)).Select(r => r.ItemId)).IsEquivalentTo(new[] { _item2 });
+    await Assert.That((await _rowsAsync(_owner)).Select(r => r.ItemId)).IsEquivalentTo([_item2]);
     await Assert.That(await _rowsAsync(_otherOwner)).Count().IsEqualTo(1);
   }
 
@@ -252,7 +252,7 @@ public class KeyedPerspectiveIntegrationTests {
     await Assert.That((await store.GetAsync(_owner, _item1))!.ProposedLevelId).IsEqualTo(_otherLevel);
     await Assert.That(await store.GetAsync(_owner, Guid.NewGuid())).IsNull();
     await Assert.That((await store.ListAsync(_owner)).Select(r => r.ItemId))
-      .IsEquivalentTo(new[] { _item1, _item2 }, TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("listed in key order");
+      .IsEquivalentTo([_item1, _item2], TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("listed in key order");
     await Assert.That((await lens.GetAsync(_owner, _item1))!.ProposedLevelId).IsEqualTo(_otherLevel);
     await Assert.That(await lens.GetAsync(_owner, Guid.NewGuid())).IsNull();
     await Assert.That((await lens.ListAsync(_owner)).Select(r => r.ItemId)).IsEquivalentTo(new[] { _item1, _item2 });
@@ -299,8 +299,27 @@ public class KeyedPerspectiveIntegrationTests {
       .Throws<ArgumentNullException>();
     await Assert.That(() => new EFCorePostgresKeyedPerspectiveStore<KeyedAssignment>(context, ASSIGNMENTS, []))
       .Throws<ArgumentException>();
+    await Assert.That(() => new EFCorePostgresKeyedPerspectiveStore<KeyedAssignment>(context, ASSIGNMENTS, ["item_id"], null, [typeof(Guid), typeof(Guid)]))
+      .Throws<ArgumentException>().Because("a key type names one entry per column");
+    await Assert.That(() => new EFCorePostgresKeyedPerspectiveStore<KeyedAssignment>(context, ASSIGNMENTS, ["item_id"], null, null, [null, null]))
+      .Throws<ArgumentException>().Because("a conversion names one entry per column");
     var store = new EFCorePostgresKeyedPerspectiveStore<KeyedAssignment>(context, ASSIGNMENTS, ["item_id"]);
     await Assert.That(await store.ListAsync(_owner)).IsEmpty().Because("with no strategy given, the Postgres one prepares its rows");
+  }
+
+  [Test]
+  public async Task ARouteManyChange_WithANullValueInItsPredicate_BindsItAsNullAsync() {
+    await _applyAsync(_owner, new KeyedAssignmentProposed(Guid.Empty, _item1, _level));
+    await using var services = _services();
+    await using var scope = services.CreateAsyncScope();
+    var store = scope.ServiceProvider.GetRequiredService<IKeyedPerspectiveStore<KeyedAssignment>>();
+    Guid? none = null;
+
+    var changed = await store.ApplyChangeAsync(_owner,
+      RowsChange.Delete<KeyedAssignment>(r => r.ProposedLevelId == none), new PerspectiveMetadata { EventId = Guid.NewGuid().ToString("D") });
+
+    await Assert.That(changed).IsEqualTo(0).Because("a comparison with a null parameter matches no row");
+    await Assert.That(await _rowsAsync(_owner)).Count().IsEqualTo(1);
   }
 
   [Test]

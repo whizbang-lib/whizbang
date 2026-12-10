@@ -4,6 +4,8 @@
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.CodeAnalysis;
 
+using Whizbang.Generators.Shared.Models;
+
 namespace Whizbang.Generators.Tests;
 
 /// <summary>
@@ -292,6 +294,27 @@ public class KeyedPerspectiveRunnerGeneratorTests {
   }
 
   [Test]
+  [Arguments("internal Row() { }", false)]
+  [Arguments("public Row(int x) { }", true)]
+  [RequiresAssemblyFiles]
+  public async Task Generator_AModelsConstructors_DecideWhetherANewRowCanBeMadeAsync(string constructor, bool reported) {
+    var source = PREAMBLE + $$"""
+        public sealed record Row {
+          {{constructor}}
+          [StreamId] public Guid OwnerId { get; init; }
+          [RowKey(Order = 1)] public Guid ItemId { get; init; }
+        }
+        public sealed class Rows : IRouteMany<Row, LevelRemoved> {
+          public RowsChange<Row> Change(LevelRemoved e) => RowsChange.Delete<Row>(r => true);
+        }
+        """;
+    var (result, _) = _run(source);
+
+    await Assert.That(_whiz194(result).Any()).IsEqualTo(reported);
+    await Assert.That(KeyedModelDiscovery.HasRowKeys(null)).IsFalse();
+  }
+
+  [Test]
   [RequiresAssemblyFiles]
   public async Task Generator_ACompilationWithNoAssemblyName_GeneratesIntoTheCoreNamespaceAsync() {
     var (result, _) = GeneratorTestHelper.RunGeneratorsWithFullReferences([new KeyedPerspectiveRunnerGenerator()], ASSIGNMENTS, null!);
@@ -358,6 +381,13 @@ public class KeyedPerspectiveRunnerGeneratorTests {
   [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey] public Guid ItemId { get; init; }", "the [RowKey] orders must run 1, 2, 3")]
   [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public Guid? ItemId { get; init; }", "the row-key part ItemId is a Guid?; a part is a Guid, string, int, long, an enumeration or a strongly typed id over one of them (a public Value and a static From), not nullable")]
   [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public NoFrom ItemId { get; init; }", "the row-key part ItemId is a NoFrom;")]
+  [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public StaticValue ItemId { get; init; }", "the row-key part ItemId is a StaticValue;")]
+  [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public HiddenValue ItemId { get; init; }", "the row-key part ItemId is a HiddenValue;")]
+  [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public InstanceFrom ItemId { get; init; }", "the row-key part ItemId is a InstanceFrom;")]
+  [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public HiddenFrom ItemId { get; init; }", "the row-key part ItemId is a HiddenFrom;")]
+  [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public TwoArgFrom ItemId { get; init; }", "the row-key part ItemId is a TwoArgFrom;")]
+  [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public OtherArgFrom ItemId { get; init; }", "the row-key part ItemId is a OtherArgFrom;")]
+  [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public OtherReturnFrom ItemId { get; init; }", "the row-key part ItemId is a OtherReturnFrom;")]
   [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public DoubleId ItemId { get; init; }", "the row-key part ItemId is a DoubleId;")]
   [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public System.DateTime ItemId { get; init; }", "the row-key part ItemId is a DateTime;")]
   [Arguments("[StreamId] public Guid OwnerId { get; init; } [RowKey(Order = 1)] public Guid ItemId { get; init; } [PhysicalField] public string Name { get; init; } = \"\";", "promoted fields on a keyed model are not supported yet")]
@@ -372,6 +402,13 @@ public class KeyedPerspectiveRunnerGeneratorTests {
         public readonly record struct DoubleId(double Value) {
           public static DoubleId From(double value) => new(value);
         }
+        public readonly struct StaticValue { public static Guid Value => Guid.Empty; public static StaticValue From(Guid value) => default; }
+        public readonly struct HiddenValue { private Guid Value => Guid.Empty; public static HiddenValue From(Guid value) => default; }
+        public readonly record struct InstanceFrom(Guid Value) { public InstanceFrom From(Guid value) => this; }
+        public readonly record struct HiddenFrom(Guid Value) { private static HiddenFrom From(Guid value) => default; }
+        public readonly record struct TwoArgFrom(Guid Value) { public static TwoArgFrom From(Guid value, int x) => default; }
+        public readonly record struct OtherArgFrom(Guid Value) { public static OtherArgFrom From(string value) => default; }
+        public readonly record struct OtherReturnFrom(Guid Value) { public static Guid From(Guid value) => value; }
         public sealed class Rows : IRouteMany<Row, LevelRemoved> {
           public RowsChange<Row> Change(LevelRemoved e) => RowsChange.Delete<Row>(r => true);
         }

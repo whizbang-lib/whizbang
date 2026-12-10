@@ -102,6 +102,16 @@ public class KeyedPerspectiveCodeFixProviderTests {
       "Rows", "LevelId", "Row", "Apply(Noted)");
 
     await Assert.That(await _actionsAsync(new KeyedKeyAssignmentCodeFixProvider(), document, other)).IsEmpty();
+    // An assignment that is neither an initializer entry nor a statement, and a call that is not a member's, are left alone.
+    using var shapesWorkspace = new AdhocWorkspace();
+    var shapes = _document(shapesWorkspace, _source("{ var n = 0; var m = n = 1; return current with { Note = Get() }; } static string Get() => \"\";", PLAIN_CHANGE));
+    var shapesTree = (await shapes.GetSyntaxTreeAsync())!;
+    var shapesText = (await shapesTree.GetTextAsync()).ToString();
+    foreach (var (text, length) in new[] { ("n = 1", 5), ("Get()", 5) }) {
+      var at = Diagnostic.Create(KeyedPerspectiveAnalyzer.KeyPropertyAssigned,
+        Location.Create(shapesTree, new TextSpan(shapesText.IndexOf(text, StringComparison.Ordinal), length)), "Rows", "LevelId", "Row", "Apply(Noted)");
+      await Assert.That(await _actionsAsync(new KeyedKeyAssignmentCodeFixProvider(), shapes, at)).IsEmpty();
+    }
     await Assert.That(new KeyedKeyAssignmentCodeFixProvider().FixableDiagnosticIds).IsEquivalentTo(_whiz199);
     await Assert.That(new KeyedKeyAssignmentCodeFixProvider().GetFixAllProvider()).IsNotNull();
   }
@@ -138,6 +148,7 @@ public class KeyedPerspectiveCodeFixProviderTests {
     var unchanged = await _appliedAsync((await _actionsAsync(new KeyedRowKeyTupleNamesCodeFixProvider(), noRouteOne, onlyMany)).Single());
     await Assert.That(unchanged).IsEqualTo((await noRouteOne.GetTextAsync()).ToString());
     await Assert.That(new KeyedRowKeyTupleNamesCodeFixProvider().GetFixAllProvider()).IsNull();
+    await Assert.That(new KeyedRowKeyTupleNamesCodeFixProvider().FixableDiagnosticIds.Single()).IsEqualTo("WHIZ194");
     await Assert.That((await _actionsAsync(new KeyedRowKeyTupleNamesCodeFixProvider(), document, naming)).Count).IsEqualTo(1);
   }
 

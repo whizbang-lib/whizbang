@@ -195,10 +195,11 @@ public class KeyedPerspectiveAnalyzer : DiagnosticAnalyzer {
     }
   }
 
-  private static ExpressionSyntax? _whereArgument(InvocationExpressionSyntax invocation) {
+  private static ExpressionSyntax _whereArgument(InvocationExpressionSyntax invocation) {
     var arguments = invocation.ArgumentList.Arguments;
-    return arguments.FirstOrDefault(static a => a.NameColon?.Name.Identifier.ValueText == "where")?.Expression
-      ?? arguments.FirstOrDefault(static a => a.NameColon is null)?.Expression;
+    // A call that binds to RowsChange.Update or Delete always passes where: by name, or as its first positional argument.
+    return (arguments.FirstOrDefault(static a => a.NameColon?.Name.Identifier.ValueText == "where")
+      ?? arguments.First(static a => a.NameColon is null)).Expression;
   }
 
   // The property a SetProperty(r => r.X, ...) sets.

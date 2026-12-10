@@ -4,8 +4,8 @@
 using Microsoft.Extensions.DependencyInjection;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using Whizbang.Core.Lenses;
 using Whizbang.Core.Dispatch;
+using Whizbang.Core.Lenses;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
@@ -146,9 +146,9 @@ public class KeyedPerspectiveRunnerBaseTests {
         Scope = tenant is null ? null : ScopeDelta.FromPerspectiveScope(new PerspectiveScope { TenantId = tenant }),
       }],
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+      LocalStreamVersion = version,
+      LocalCommitSequence = version
     };
-    envelope.LocalStreamVersion = version;
-    envelope.LocalCommitSequence = version;
     return envelope;
   }
 
@@ -182,14 +182,14 @@ public class KeyedPerspectiveRunnerBaseTests {
 
     var completion = await runner.RunWithEventsAsync(_stream, NAME, null, [second, first, third]);
 
-    await Assert.That(store.Log).IsEquivalentTo(new[] {
+    await Assert.That(store.Log).IsEquivalentTo([
       "begin",
       $"get ({_item1})",
       $"get ({_item2})",
       $"upsert ({_item1}) level={_level} changes=2 event={PerspectiveRunnerTypeNames.Recorded(typeof(Proposed))}",
       $"upsert ({_item2}) level={_level} changes=1 event={PerspectiveRunnerTypeNames.Recorded(typeof(Proposed))}",
       "commit",
-    }, TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("the second event of item-1 starts from the pending row, which is read once and written once");
+    ], TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("the second event of item-1 starts from the pending row, which is read once and written once");
     await Assert.That(store.Rows[new KeyedRowKey(_item1)]).IsEqualTo(new Row { OwnerId = _stream, ItemId = _item1, LevelId = _level, Changes = 2 });
     await Assert.That(completion.Status).IsEqualTo(PerspectiveProcessingStatus.Completed);
     await Assert.That(completion.LastEventId).IsEqualTo(third.MessageId.Value);
@@ -218,7 +218,7 @@ public class KeyedPerspectiveRunnerBaseTests {
       _envelope(new Proposed(_item1, _level), 3),
     ]);
 
-    await Assert.That(store.Log).IsEquivalentTo(new[] {
+    await Assert.That(store.Log).IsEquivalentTo([
       "begin",
       $"get ({_item1})",
       $"upsert ({_item1}) level={_level} changes=1 event={recorded}",
@@ -226,7 +226,7 @@ public class KeyedPerspectiveRunnerBaseTests {
       $"get ({_item1})",
       $"upsert ({_item1}) level={_level} changes=2 event={recorded}",
       "commit",
-    }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    ], TUnit.Assertions.Enums.CollectionOrdering.Matching);
   }
 
   [Test]
@@ -276,7 +276,7 @@ public class KeyedPerspectiveRunnerBaseTests {
 
     var selected = runner.SelectEvents([routed, _envelope(new Ignored(), 2), many]);
 
-    await Assert.That(selected).IsEquivalentTo(new[] { routed, many }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(selected).IsEquivalentTo([routed, many], TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That(runner.PerspectiveType).IsEqualTo(typeof(AssignmentRules));
   }
 
@@ -296,14 +296,14 @@ public class KeyedPerspectiveRunnerBaseTests {
     var completion = await runner.RewindAndRunAsync(_stream, NAME, first.MessageId.Value);
 
     await Assert.That(store.Log[0..2]).IsEquivalentTo(_beginThenDelete, TUnit.Assertions.Enums.CollectionOrdering.Matching);
-    await Assert.That(store.Rows.Keys).IsEquivalentTo(new[] { new KeyedRowKey(_item1) })
+    await Assert.That(store.Rows.Keys).IsEquivalentTo([new KeyedRowKey(_item1)])
       .Because("a row only the deleted state held is gone; the replay writes the stream's rows again");
     await Assert.That(store.Rows[new KeyedRowKey(_item1)].Changes).IsEqualTo(2);
     await Assert.That(completion.EventsProcessed).IsEqualTo(2);
     await Assert.That(completion.LastEventId).IsEqualTo(second.MessageId.Value);
     await Assert.That(completion.RowChanged).IsTrue();
     await Assert.That(coordinator.Acquired).IsEqualTo(1);
-    await Assert.That(store.TransactionStreams).IsEquivalentTo(new[] { _stream });
+    await Assert.That(store.TransactionStreams).IsEquivalentTo([_stream]);
   }
 
   [Test]
@@ -354,10 +354,10 @@ public class KeyedPerspectiveRunnerBaseTests {
 
     var completions = await runner.RunRebuildWithEventsAsync(_stream, NAME, [removed, proposed]);
 
-    await Assert.That(store.Log).IsEquivalentTo(new[] {
+    await Assert.That(store.Log).IsEquivalentTo([
       "begin", "delete stream", $"get ({_item1})", $"upsert ({_item1}) level={_level} changes=1 event={PerspectiveRunnerTypeNames.Recorded(typeof(Proposed))}",
       "change Update", "commit",
-    }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    ], TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That(completions[0].EventsProcessed).IsEqualTo(2);
     await Assert.That(async () => await runner.RunRebuildWithEventsAsync(_stream, NAME, null!)).Throws<ArgumentNullException>();
   }

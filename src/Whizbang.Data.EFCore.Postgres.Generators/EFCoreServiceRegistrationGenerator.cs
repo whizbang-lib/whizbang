@@ -460,7 +460,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     return sb.ToString();
   }
 
-  private static string _camel(string name) => char.ToLowerInvariant(name[0]) + name.Substring(1);
+  private static string _camel(string name) => char.ToLowerInvariant(name[0]) + name[1..];
 
   private static string _schemaRequirements(DbContextInfo dbContext) =>
     $"global::{_generatedNamespace(dbContext.Namespace)}.{dbContext.ClassName}SchemaExtensions.GetCapabilityRequirements()";

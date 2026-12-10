@@ -57,7 +57,7 @@ public class KeyedPerspectiveRebuilderTests {
 
     await Assert.That(inPlace.Success).IsTrue().Because(inPlace.Error ?? "");
     await Assert.That(selected.Success).IsTrue().Because(selected.Error ?? "");
-    await Assert.That(store.Rows.Keys).IsEquivalentTo(new[] { new KeyedRowKey(_item) })
+    await Assert.That(store.Rows.Keys).IsEquivalentTo([new KeyedRowKey(_item)])
       .Because("a row the stream's events no longer produce is gone after the rebuild");
     await Assert.That(store.Log.Count(l => l == "delete stream")).IsEqualTo(2);
   }
@@ -69,9 +69,9 @@ public class KeyedPerspectiveRebuilderTests {
       Payload = new Proposed(_item, _level),
       Hops = [new MessageHop { Type = HopType.Current, ServiceInstance = ServiceInstanceInfo.Unknown, Timestamp = DateTimeOffset.UnixEpoch }],
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+      LocalStreamVersion = 1,
+      LocalCommitSequence = 1
     };
-    envelope.LocalStreamVersion = 1;
-    envelope.LocalCommitSequence = 1;
     await events.AppendAsync(_stream, envelope);
 
     var services = new ServiceCollection();

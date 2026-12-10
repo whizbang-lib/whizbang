@@ -95,9 +95,9 @@ public class KeyedPerspectiveRebuildIntegrationTests {
         Timestamp = DateTimeOffset.UnixEpoch.AddDays(1).AddMinutes(++_sequence),
       }],
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+      LocalStreamVersion = version,
+      LocalCommitSequence = _sequence
     };
-    envelope.LocalStreamVersion = version;
-    envelope.LocalCommitSequence = _sequence;
     await _events.AppendAsync(owner, envelope);
     return envelope;
   }
@@ -140,7 +140,7 @@ public class KeyedPerspectiveRebuildIntegrationTests {
 
     var rebuilt = await _withRunnerAsync((runner, _) => runner.RunRebuildAsync(_owner, NAME));
 
-    await Assert.That(live.Select(r => r.ItemId)).IsEquivalentTo(new[] { _item1, _item3 }, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+    await Assert.That(live.Select(r => r.ItemId)).IsEquivalentTo([_item1, _item3], TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("item-2 was approved, so the reset of approved rows deleted it");
     await Assert.That(await _rowsAsync(_owner)).IsEquivalentTo(live, TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That(await _rowsAsync(_other)).IsEquivalentTo(other);

@@ -16,10 +16,7 @@ namespace Whizbang.Generators.Shared.Models;
 /// <param name="IdScalarType">For a strongly typed id, the type of its <c>Value</c>, which its column holds; else null.</param>
 public sealed record RowKeyPartInfo(
     string PropertyName, string ColumnName, string TypeName, int Order, bool IsSettable,
-    string? EnumScalarType = null, string? IdScalarType = null) {
-  /// <summary>The scalar the part's column holds: the enumeration's or the id's scalar, else the part's own type.</summary>
-  public string ColumnScalarType => EnumScalarType is { } e ? "global::" + e : IdScalarType ?? TypeName;
-}
+    string? EnumScalarType = null, string? IdScalarType = null);
 
 /// <summary>
 /// A keyed perspective model's identity (#3013): its <c>[StreamId]</c> property and its <c>[RowKey]</c> parts in order,

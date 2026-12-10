@@ -85,9 +85,9 @@ public class KeyedPerspectiveKeyTypesIntegrationTests {
         Timestamp = DateTimeOffset.UnixEpoch.AddDays(1).AddMinutes(_version),
       }],
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+      LocalStreamVersion = ++_version,
+      LocalCommitSequence = _version
     };
-    envelope.LocalStreamVersion = ++_version;
-    envelope.LocalCommitSequence = _version;
     return envelope;
   }
 
@@ -158,7 +158,7 @@ public class KeyedPerspectiveKeyTypesIntegrationTests {
     await _applyAsync(new KeyedSeatReleased(_owner, _seat1));
     var afterSeat = await _rowsAsync();
 
-    await Assert.That(afterSlot.Select(r => r.Kind).Distinct()).IsEquivalentTo(new[] { KeyedSlotKind.Morning });
+    await Assert.That(afterSlot.Select(r => r.Kind).Distinct()).IsEquivalentTo([KeyedSlotKind.Morning]);
     await Assert.That(afterSeat.Select(r => r.SeatId)).IsEquivalentTo(new[] { KeyedSeatId.From(_seat2) });
   }
 }
