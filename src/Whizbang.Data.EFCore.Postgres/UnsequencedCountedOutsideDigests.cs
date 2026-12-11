@@ -22,7 +22,8 @@ internal static class UnsequencedCountedOutsideDigests {
   /// <summary>
   /// The held events of one (tenant, type) the checkpoint counts and no digest folds, reading at most
   /// <paramref name="limit"/> of them (<c>wh_unsequenced_received_counted_outside_digests</c>). Zero without a store
-  /// connection or a positive limit.
+  /// connection or a positive limit. Finding one wakes the origin's parked position walk (migration 1301, #3029): the held
+  /// set the walk parks on is the digests', which such an event never changes.
   /// </summary>
   /// <param name="services">The checkpoint's services.</param>
   /// <param name="originServiceId">The origin the events were received from.</param>
