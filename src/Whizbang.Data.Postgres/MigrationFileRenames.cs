@@ -37,8 +37,9 @@ namespace Whizbang.Data.Postgres;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/MigrationFileRenameSqlTests.cs</tests>
 public static class MigrationFileRenames {
   /// <summary>
-  /// Every shipped migration file that was renamed, old name to new. 1176: two migrations shipped under one number;
-  /// the second in run order took 1177, which keeps the order both ran in.
+  /// Every shipped migration file that was renamed, old name to new, as the EF Core pass records it (with ".sql"; the Dapper
+  /// initializer's name without it is renamed too). 1176: two migrations shipped under one number; the second in run
+  /// order took 1177, which keeps the order both ran in.
   /// </summary>
   public static IReadOnlyDictionary<string, string> Renamed { get; } = new Dictionary<string, string>(StringComparer.Ordinal) {
     ["1176_AnEventPurgedBeforeItsPositionWasKeptIsPlacedByVerification.sql"] =
@@ -84,14 +85,20 @@ public static class MigrationFileRenames {
         AND NOT EXISTS (SELECT 1 FROM {ledger} n WHERE n.file_name = r.new_name)
       """, connection);
 #pragma warning restore S2077
-    command.Parameters.AddWithValue(renamed.Keys.ToArray());
-    command.Parameters.AddWithValue(renamed.Keys.Select(k => renamed[k]).ToArray());
+    // The EF Core pass records a file by its resource name (".sql"), the Dapper initializer by its name without the
+    // extension: each pair is renamed in both forms.
+    var pairs = renamed.SelectMany(r => new[] { (r.Key, r.Value), (_bare(r.Key), _bare(r.Value)) }).Distinct().ToList();
+    command.Parameters.AddWithValue(pairs.Select(p => p.Item1).ToArray());
+    command.Parameters.AddWithValue(pairs.Select(p => p.Item2).ToArray());
     var count = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     if (count > 0 && logger is not null) {
       MigrationFileRenamesLog.Renamed(logger, count, schema);
     }
     return count;
   }
+
+  private static string _bare(string name) =>
+    name.EndsWith(".sql", StringComparison.Ordinal) ? name[..^".sql".Length] : name;
 }
 
 /// <summary>Source-generated logging for the migration file rename.</summary>

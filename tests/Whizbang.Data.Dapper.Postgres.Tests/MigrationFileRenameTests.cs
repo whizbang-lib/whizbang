@@ -94,8 +94,9 @@ public class MigrationFileRenameTests {
 
     await Assert.That(MigrationFileRenames.Renamed).IsNotEmpty();
     foreach (var (old, renamed) in MigrationFileRenames.Renamed) {
-      await Assert.That(shipped).Contains(renamed);
-      await Assert.That(shipped).DoesNotContain(old);
+      // The Dapper provider names a file without its extension.
+      await Assert.That(shipped).Contains(renamed[..^".sql".Length]);
+      await Assert.That(shipped).DoesNotContain(old[..^".sql".Length]);
     }
     await Assert.That(MigrationFileRenames.Renamed[OLD_NAME]).IsEqualTo(NEW_NAME);
   }
@@ -131,6 +132,19 @@ public class MigrationFileRenameTests {
       .IsEqualTo(1L);
     await Assert.That(async () => await MigrationFileRenames.ApplyAsync(null!, "public")).Throws<ArgumentNullException>();
     await Assert.That(async () => await MigrationFileRenames.ApplyAsync(connection, "public", null!, null)).Throws<ArgumentNullException>();
+  }
+
+  /// <summary>The Dapper initializer records a shipped file without its extension; that form is carried over too.</summary>
+  [Test]
+  public async Task AMigrationAppliedUnderItsOldBareName_IsCarriedOverToItsNewBareNameAsync() {
+    var (oldBare, newBare) = (OLD_NAME[..^".sql".Length], NEW_NAME[..^".sql".Length]);
+    await _initAsync(new Provider("1.0.0-rename", _bootstrap(), new("100_table", TABLE_SQL), new(oldBare, PROBE_SQL)));
+
+    await _initAsync(new Provider("2.0.0-rename", _bootstrap(), new("100_table", TABLE_SQL), new(newBare, PROBE_SQL)));
+
+    await Assert.That(await _scalarAsync<long>("SELECT count(*) FROM wh_rename_probe")).IsEqualTo(1L);
+    await Assert.That(await _scalarAsync<long>("SELECT count(*) FROM wh_schema_migrations WHERE file_name = @n", new { n = newBare }))
+      .IsEqualTo(1L);
   }
 
   [Test]
