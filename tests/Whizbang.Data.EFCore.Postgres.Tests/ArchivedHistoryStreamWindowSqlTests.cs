@@ -227,20 +227,20 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
     var (p1Id, p1Position) = await _appendAsync(conn, purged);
     var (a1Id, _) = await _appendAsync(conn, archived);
     var (l1Id, _) = await _appendAsync(conn, live);
-    var o1 = await _appendAsync(conn, other);
+    var (_, o1Position) = await _appendAsync(conn, other);
     await _executeAsync(conn, "SELECT count(*) FROM wh_purge_streams(@s, false, @p, 0, 'test', 'test')",
       ("s", new[] { purged }), ("p", TrackedGuid.New().Value));
     await _archiveAsync(archived);
     await using var ctx = CreateDbContext();
 
     var answer = await _coordinator(ctx).ComputeStreamDigestsWindowedForStreamsCountingArchivedAsync(
-      [TYPE], p1Position, o1.Position + 1, [purged, archived, live], TimeSpan.Zero);
+      [TYPE], p1Position, o1Position + 1, [purged, archived, live], TimeSpan.Zero);
 
     await Assert.That(answer!.Digests.Select(d => (d.StreamId, d.DigestLo, d.EventCount)))
       .IsEquivalentTo([(purged, await _laneAsync(conn, p1Id), 1), (archived, await _laneAsync(conn, a1Id), 1),
         (live, await _laneAsync(conn, l1Id), 1)])
       .Because("each named stream is counted, the one not named is not");
-    await Assert.That(answer.ComputedThrough).IsEqualTo(o1.Position + 1);
+    await Assert.That(answer.ComputedThrough).IsEqualTo(o1Position + 1);
   }
 
   [Test]
