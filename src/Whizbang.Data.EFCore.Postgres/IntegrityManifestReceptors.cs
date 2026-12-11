@@ -1858,13 +1858,26 @@ public sealed partial class IntegrityManifestReceptor(
   /// answer: a multi-chunk answer arrives as several messages, and continuing from each would ask for the next window
   /// once per chunk.
   /// </summary>
+  /// <remarks>
+  /// #3051: the walk goes on where the store says (<see cref="IWorkCoordinator.IntegrityWalkFromAsync"/>): past every range
+  /// kept beside the seal, and past a window that did not seal from where the last audit's walk stopped, so a window the
+  /// seal is stuck at costs each audit one window and the rest of the budget reaches history the last audit did not. A
+  /// walk that spends its budget records where it stopped; one that reaches the origin's settled head clears it.
+  /// </remarks>
+  /// <docs>resilience/stream-integrity#an-audit-walks-past-a-window-it-cannot-seal</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.StuckSealWalk.cs</tests>
   private async Task _handleTypeLevelAsync(
       IServiceProvider services, StreamIntegrityOptions options, IntegrityManifest message, TypeLevelScope scope,
       CancellationToken cancellationToken) {
     var compared = await _compareTypeLevelAsync(services, options, message, scope, cancellationToken).ConfigureAwait(false);
     // #2865: a narrowed answer covers part of a window the walk already went on from: it never walks on itself.
-    if (!compared || !message.WindowCapped || message.ChunkCount != 1 || message.ComputedThrough is not long through
-        || message.NarrowingUntil is not null) {
+    if (!compared || message.ChunkCount != 1 || message.ComputedThrough is not long through || message.NarrowingUntil is not null) {
+      return;
+    }
+    var coordinator = services.GetRequiredService<IWorkCoordinator>();
+    if (!message.WindowCapped) {
+      // #3051: the walk reached the origin's settled head; the next walk past a window that does not seal starts over.
+      await coordinator.IntegrityRecordWalkStoppedAsync(message.OriginServiceId, null, cancellationToken).ConfigureAwait(false);
       return;
     }
     var window = Math.Max(1, message.WindowNumber);   // 0: the audit's first window, from an asker that never numbered it
@@ -1877,12 +1890,14 @@ public sealed partial class IntegrityManifestReceptor(
       : window >= options.MaxAuditWindowsPerAudit;
     if (spent) {
       LogAuditWindowBudgetSpent(logger, message.OriginServiceName, window, through);
+      // #3051: the next audit's walk past a window that does not seal goes on from here.
+      await coordinator.IntegrityRecordWalkStoppedAsync(message.OriginServiceId, through, cancellationToken).ConfigureAwait(false);
       return;
     }
     // #3024: from the seal when it ended past the window: the advance took the verified history kept above it, which no
-    // rewrite reached, and asking for it again would spend the walk's budget on it.
-    var coordinator = services.GetRequiredService<IWorkCoordinator>();
-    var from = Math.Max(through, await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false));
+    // rewrite reached, and asking for it again would spend the walk's budget on it. #3051: past every range kept beside
+    // the seal, and past a window that did not seal from where the last audit's walk stopped.
+    var from = await coordinator.IntegrityWalkFromAsync(message.OriginServiceId, through, cancellationToken).ConfigureAwait(false);
     await _continueAfterCappedWindowAsync(services, options, message,
       new TypeWindowAsk(from, null, window + 1, message.Shortened ? 2 * width : null, walked), cancellationToken).ConfigureAwait(false);
   }
@@ -2052,11 +2067,11 @@ public sealed partial class IntegrityManifestReceptor(
       // #2107: a quiet answer verifies its window only when this service holds nothing there either; and the window must
       // start at or below the seal, or sealing it would certify the history beneath it unverified (a seal reset while a
       // continuation was in flight). #2814: what this service holds there counts only in the types the origin reports.
-      if (windowed && message.ChunkCount == 1 && message.ResumeAfterStreamId is null
-          && message.ComputedThrough is long through
+      var verifiedWhole = windowed && message.ChunkCount == 1 && message.ResumeAfterStreamId is null
           // #2927: what this service holds there counts without the cut prefix it left out, so a window wholly inside
           // history the origin cut is quiet on both sides.
-          && (message.Digests.Count > 0 || !localByBucket.Values.Any(d => originReports(d.EventType)))
+          && (message.Digests.Count > 0 || !localByBucket.Values.Any(d => originReports(d.EventType)));
+      if (verifiedWhole && message.ComputedThrough is long through
           && (message.SinceSequence ?? 0) <= await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false)) {
         await coordinator.AdvanceIntegritySealAsync(message.OriginServiceId, through, cancellationToken)
           .ConfigureAwait(false);
@@ -2080,6 +2095,16 @@ public sealed partial class IntegrityManifestReceptor(
           await _healTypeLanesThroughAsync(services, coordinator, message.OriginServiceId, through, cancellationToken)
             .ConfigureAwait(false);
         }
+        return true;
+      }
+      if (verifiedWhole && message.OriginGeneration is long generation) {
+        // #3051: a window above the seal that verified on its own, as a sealing window must: kept beside the seal, against
+        // the generation it was verified under, so the seal takes it once it reaches it and no walk asks for it again.
+        var keptFrom = message.SinceSequence.GetValueOrDefault();
+        var keptUntil = message.ComputedThrough.GetValueOrDefault();
+        await coordinator.IntegrityKeepVerifiedRangeAsync(message.OriginServiceId, generation, keptFrom, keptUntil, cancellationToken)
+          .ConfigureAwait(false);
+        LogVerifiedAboveSealKept(logger, message.OriginServiceName, keptFrom, keptUntil);
         return true;
       }
       if (windowed) {
@@ -2913,6 +2938,11 @@ public sealed partial class IntegrityManifestReceptor(
     Message = "Integrity seal vs origin '{OriginServiceName}' advanced through sequence {Through} — " +
               "the window audited clean and complete; future audits start here")]
   static partial void LogSealAdvanced(ILogger logger, string originServiceName, long through);
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Integrity vs origin '{OriginServiceName}': the window [{Since}, {Through}) above the seal audited clean and is " +
+              "kept beside it; the seal takes it once everything below it is verified (#3051)")]
+  static partial void LogVerifiedAboveSealKept(ILogger logger, string originServiceName, long since, long through);
 
   [LoggerMessage(EventId = 81, Level = LogLevel.Information,
     Message = "Integrity audit vs origin '{OriginServiceName}': the origin capped the window at sequence {Through}; " +
