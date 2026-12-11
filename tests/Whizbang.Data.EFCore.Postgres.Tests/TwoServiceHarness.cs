@@ -896,6 +896,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     IntegrityServiceNode.BuildProvider(new IntegrityProviderSpec(store, transport, dispatcher, serviceName, options, tracker, CONSUMER_TOPIC,
       _json, _markers) {
       ConsumedEventTypes = consumedEventTypes,
+      KeepsOnlyConsumed = _engine.ConsumerKeepsOnlyConsumed,
       Clock = clock,
       Rules = rules,
       Metrics = metrics,
@@ -975,6 +976,9 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
 /// <param name="OriginOwnedDomains">The domains the origin's routing owns, which its checkpoints announce.</param>
 /// <param name="Catalog">The message-type catalog both services' generators would register; null registers none.</param>
 /// <param name="WriterHops">Whether an emitted event's first hop names the service that wrote it, as every real envelope's does.</param>
+/// <param name="ConsumerKeepsOnlyConsumed">#3046: the consumer's receive boundary keeps only the types it consumes, as a
+/// generated consumer registry's does; otherwise it keeps everything it receives.</param>
 internal sealed record TwoServiceEngine(
     TimeProvider? OriginClock = null, bool Maintenance = false, bool DeferDeliveries = false, bool ObjectArchives = false,
-    IReadOnlyList<string>? OriginOwnedDomains = null, IMessageTypeCatalog? Catalog = null, bool WriterHops = false);
+    IReadOnlyList<string>? OriginOwnedDomains = null, IMessageTypeCatalog? Catalog = null, bool WriterHops = false,
+    bool ConsumerKeepsOnlyConsumed = false);

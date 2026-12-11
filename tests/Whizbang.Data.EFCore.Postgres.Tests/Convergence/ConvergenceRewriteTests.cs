@@ -6,6 +6,7 @@ using System.Text;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Messaging;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 
@@ -54,6 +55,45 @@ public class ConvergenceRewriteTests : EFCoreTestBase {
                + "positions, so a rewrite that makes it re-verify everything above the rewrite's lowest position, rather than the "
                + "range the rewrite reached, never lets a history longer than that reach the head while the origin rewrites at "
                + "least once per audit interval\n" + timeline);
+  }
+
+  /// <summary>
+  /// #3046: the origin retires a type the consumer does not consume, through the engine's purge. The purge reaches the whole
+  /// history (a step every third position), so a rewrite recorded for every type lowers the consumer's seal to the first
+  /// step and leaves it re-verifying history of a type nothing of which changed.
+  /// </summary>
+  [Test]
+  public async Task RetiringATypeTheConsumerDoesNotConsume_LeavesItsSealWhereItWasAsync() {
+    await using var pair = await ConvergenceScenarios.OriginWithATypeTheConsumerDoesNotConsumeAsync(ConnectionString, DbContextOptions);
+    var settled = await ConvergenceRunner.RunAsync(pair);
+    await Assert.That(settled.Census.Sealed).IsTrue().Because($"precondition: the pair seals before the purge\n{settled.Report}");
+
+    await TwoServiceHarness.ExecuteAsync(pair.Harness.Origin, "SELECT * FROM wh_retire_event_types(@n, 500)",
+      ("n", new[] { RuleTypeName.Of(ConvergenceEmit.TypeOf<StepRecorded>()) }));
+    _ = await ConvergenceRunner.CycleAsync(pair, 101);
+    var census = await ConvergenceCensus.TakeAsync(pair);
+
+    await Assert.That(census.Seal).IsGreaterThanOrEqualTo(settled.Census.Seal)
+      .Because($"the purge changed only steps, which this consumer does not consume: its seal was {settled.Census.Seal} and is "
+               + $"{census.Seal} after the audit that learned of the purge");
+  }
+
+  /// <summary>#3046: as <see cref="RetiringATypeTheConsumerDoesNotConsume_LeavesItsSealWhereItWasAsync"/>, for the
+  /// reclassification of the type's history as ephemeral.</summary>
+  [Test]
+  public async Task ReclassifyingATypeTheConsumerDoesNotConsume_LeavesItsSealWhereItWasAsync() {
+    await using var pair = await ConvergenceScenarios.OriginWithATypeTheConsumerDoesNotConsumeAsync(ConnectionString, DbContextOptions);
+    var settled = await ConvergenceRunner.RunAsync(pair);
+    await Assert.That(settled.Census.Sealed).IsTrue().Because($"precondition: the pair seals before the reclassification\n{settled.Report}");
+
+    await TwoServiceHarness.ExecuteAsync(pair.Harness.Origin, "SELECT * FROM reclassify_events_ephemeral(@n)",
+      ("n", new[] { ConvergenceEmit.TypeOf<StepRecorded>() }));
+    _ = await ConvergenceRunner.CycleAsync(pair, 101);
+    var census = await ConvergenceCensus.TakeAsync(pair);
+
+    await Assert.That(census.Seal).IsGreaterThanOrEqualTo(settled.Census.Seal)
+      .Because("the reclassification changed only steps, which this consumer does not consume: its seal was "
+               + $"{settled.Census.Seal} and is {census.Seal} after the audit that learned of it");
   }
 
   [Test]
