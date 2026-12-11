@@ -56,6 +56,15 @@ internal static class ConvergenceScenarios {
       "the origin counts an object-archived stream only when its indexed positions equal the carried count, which a roll-off "
       + "clears, so its window leaves the stream out and the drill-down names no stream",
       (cs, o) => StreamTheOriginArchivedToObjectsAsync(cs, o, rolledOff: true)),
+    new("stream-whose-prefix-the-consumer-truncated-with-its-archive", "#3054",
+      "the consumer's truncate archives the prefix without its origin or position, so nothing that reads its archive by origin "
+      + "finds the two events: the repair of them is refused below the cut, and the seal passes events the consumer holds "
+      + "nowhere an audit can count them",
+      (cs, o) => StreamWhosePrefixWasTruncatedWithItsArchiveAsync(cs, o, onOrigin: false)),
+    new("stream-whose-prefix-the-origin-truncated-with-its-archive", "#3054",
+      "the origin's truncate archives the prefix without its position, so its window leaves the prefix out: the consumer's "
+      + "copies read as unknown to the origin, the event it never received is never named, and the drill-down repeats",
+      (cs, o) => StreamWhosePrefixWasTruncatedWithItsArchiveAsync(cs, o, onOrigin: true)),
     new("seal-re-answer-older-than-the-deduplication-window", "#3007",
       "thousands of redelivered events the consumer already stored become dispatchable inbox work (#3007 a)",
       SealReAnswerAtVolumeAsync),
@@ -187,6 +196,27 @@ internal static class ConvergenceScenarios {
     }
     if (rolledOff) {
       await EraFixtures.RollOffCarriedDetailAsync(pair.Harness.Origin, stream);
+    }
+    return pair;
+  }
+
+  /// <summary>
+  /// #3054: the stream of <see cref="_streamWithAGapAsync"/>, whose first two versions one side then truncates with their
+  /// archive, through the engine's prefix truncate (<c>wh_truncate_stream_prefix</c> with archive, the path a truncate
+  /// takes with no archive store registered and a closed saga run's reclaim always takes). The consumer still lacks the
+  /// stream's third event, above the cut.
+  /// </summary>
+  public static async Task<ConvergencePair> StreamWhosePrefixWasTruncatedWithItsArchiveAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options, bool onOrigin) {
+    var name = onOrigin
+      ? "stream-whose-prefix-the-origin-truncated-with-its-archive"
+      : "stream-whose-prefix-the-consumer-truncated-with-its-archive";
+    var (pair, stream, _, _) = await _streamWithAGapAsync(name, connectionString, options);
+    var side = onOrigin ? pair.Harness.Origin : pair.Harness.Consumer;
+    var truncated = await TwoServiceHarness.CountAsync(side,
+      "SELECT count(*) FROM wh_truncate_stream_prefix(@s, 2, true) WHERE truncate_status = 'truncated'", ("s", stream));
+    if (truncated != 1) {
+      throw new InvalidOperationException($"the {(onOrigin ? "origin" : "consumer")} did not truncate {stream} with its archive");
     }
     return pair;
   }

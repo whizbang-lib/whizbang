@@ -284,6 +284,35 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task Consumer_AStreamWhoseArchiveHoldsAnEventWithNeitherOriginNorPosition_IsNamedUnfoldableAsync() {
+    await using var conn = await _openAsync();
+    await using var ctx = CreateDbContext();
+    var origin = TrackedGuid.New().Value;
+    var placeless = TrackedGuid.New().Value;
+    var archived = TrackedGuid.New().Value;
+    var p1 = await _appendAsync(conn, placeless, origin, originPosition: 11);
+    _ = await _appendAsync(conn, placeless, origin, originPosition: 12);
+    await _archiveAsync(placeless);
+    // #3054: the first event as a prefix truncate's archive left it before migration 1277: nothing of its place.
+    await _executeAsync(conn, """
+      UPDATE wh_event_archive SET origin_service_id = NULL, origin_commit_sequence = NULL, commit_sequence = NULL, flags = NULL
+      WHERE event_id = @e
+      """, ("e", p1.Id));
+    var a1 = await _appendAsync(conn, archived, origin, originPosition: 13);
+    await _archiveAsync(archived);
+
+    var fold = await _coordinator(ctx).ComputeStreamDigestsForChunkCountingArchivedAsync(
+      origin, [placeless, archived], 10, 20, TimeSpan.Zero);
+
+    await Assert.That(fold).IsNotNull();
+    await Assert.That(fold!.Digests.Select(d => (d.StreamId, d.DigestLo, d.EventCount))).IsEquivalentTo([
+      (archived, await _laneAsync(conn, a1.Id), 1)]);
+    await Assert.That(fold.Unfoldable).IsEquivalentTo([placeless])
+      .Because("an archived event with neither an origin nor a position cannot be placed in a window, and it is held here, "
+        + "so counting the stream would read a deficit no repair can fill");
+  }
+
+  [Test]
   public async Task Origin_TheCoordinator_FoldsThroughTheArchivedWindow_AndSaysItCountsArchivedHistoryAsync() {
     await using var conn = await _openAsync();
     await using var ctx = CreateDbContext();
