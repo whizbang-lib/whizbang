@@ -308,6 +308,20 @@ public class CollectivePhysicalColumnIntegrationTests {
       .Because("The enum number, the vector and the keyed array must come out the same live and replayed.");
   }
 
+  [Test]
+  public async Task ApplyToRow_ARowTheCollectiveDoesNotMatch_IsReturnedUnchangedAsync() {
+    // The uncached apply (a handler that is not pure, or the spec cache turned off) must leave a row outside the
+    // collective's cohort exactly as it was: same instance, no setter run (#3048).
+    var row = new TicketModel { Lane = "cold", Priority = 2, Title = "First" };
+    var spec = new TicketSpec(s => s.SetProperty(t => t.Priority, 8), r => r.Data.Lane == "hot");
+
+    var result = new CollectiveInMemoryExecutor<TicketModel>().ApplyToRow(spec, row, Guid.NewGuid());
+
+    await Assert.That(result).IsSameReferenceAs(row);
+    await Assert.That(row.Priority).IsEqualTo(2)
+      .Because("A row the collective's predicate does not match takes none of its setters.");
+  }
+
   // ── Replay equals live ────────────────────────────────────────────────────────────────────────
 
   [Test]
