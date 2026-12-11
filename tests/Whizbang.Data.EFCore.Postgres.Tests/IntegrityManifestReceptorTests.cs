@@ -3412,6 +3412,29 @@ public partial class IntegrityManifestReceptorTests {
     /// <summary>#3024: the seal an advance ends at (the advance took the kept ranges it reached); null leaves it.</summary>
     public long? SealAfterAdvance { get; set; }
 
+    /// <summary>#3051: each window kept beside the seal, in order.</summary>
+    public List<(long Generation, long From, long Until)> KeptRanges { get; } = [];
+
+    public Task IntegrityKeepVerifiedRangeAsync(
+        Guid originServiceId, long generation, long from, long until, CancellationToken cancellationToken = default) {
+      KeptRanges.Add((generation, from, until));
+      return Task.CompletedTask;
+    }
+
+    /// <summary>#3051: where the store says a walk goes on; null: the later of the window's end and the seal.</summary>
+    public long? WalkFrom { get; set; }
+
+    public Task<long> IntegrityWalkFromAsync(Guid originServiceId, long from, CancellationToken cancellationToken = default) =>
+      Task.FromResult(WalkFrom ?? Math.Max(from, Seal));
+
+    /// <summary>#3051: each place a walk was recorded stopping (null: it reached the head), in order.</summary>
+    public List<long?> WalkStops { get; } = [];
+
+    public Task IntegrityRecordWalkStoppedAsync(Guid originServiceId, long? resumeFrom, CancellationToken cancellationToken = default) {
+      WalkStops.Add(resumeFrom);
+      return Task.CompletedTask;
+    }
+
     /// <summary>#2349: each compare outcome recorded, in order.</summary>
     public List<(Guid Origin, bool FullMatch)> CompareOutcomes { get; } = [];
 

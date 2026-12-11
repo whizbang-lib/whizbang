@@ -1340,6 +1340,38 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task IntegrityKeepVerifiedRangeAsync_WithoutProviderSupport_KeepsNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    await Assert.That(async () => await coordinator.IntegrityKeepVerifiedRangeAsync(Guid.Empty, 1, 10, 20)).ThrowsNothing()
+      .Because("#3051: an engine without the seal store keeps nothing, and its walks ask from the seal as before");
+  }
+
+  [Test]
+  [Arguments(10L, 0L, 10L)]
+  [Arguments(10L, 30L, 30L)]
+  public async Task IntegrityWalkFromAsync_WithoutProviderSupport_GoesOnFromTheLaterOfTheWindowsEndAndTheSealAsync(
+      long from, long seal, long expected) {
+    IWorkCoordinator coordinator = new SealOnlyCoordinator(seal);
+
+    await Assert.That(await coordinator.IntegrityWalkFromAsync(Guid.Empty, from)).IsEqualTo(expected)
+      .Because("#3051: without the seal store's cursor and kept ranges, a walk goes on as it always did");
+  }
+
+  /// <summary>#3051: an engine that reads a seal and nothing else.</summary>
+  private sealed class SealOnlyCoordinator(long seal) : MinimalWorkCoordinator, IWorkCoordinator {
+    Task<long> IWorkCoordinator.GetIntegritySealAsync(Guid originServiceId, CancellationToken cancellationToken) =>
+      Task.FromResult(seal);
+  }
+
+  [Test]
+  public async Task IntegrityRecordWalkStoppedAsync_WithoutProviderSupport_RecordsNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    await Assert.That(async () => await coordinator.IntegrityRecordWalkStoppedAsync(Guid.Empty, 40)).ThrowsNothing();
+  }
+
+  [Test]
   public async Task VerifyDigestEpochsAsync_WithoutProviderSupport_UsesInheritedDefaultAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

@@ -4048,6 +4048,54 @@ public interface IWorkCoordinator {
     Task.CompletedTask;
 
   /// <summary>
+  /// #3051: keeps a window that verified on its own above the seal, <c>[from, until)</c>, beside the seal, so the seal takes
+  /// it once it reaches it and no later walk asks for it again. Nothing is kept against a generation other than the one
+  /// recorded beside the seal; a window starting at or below the seal advances it instead. Default no-op: an engine without
+  /// the seal store keeps nothing, and its walks ask from the seal as before.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="generation">The origin generation the window was verified against (the answer's).</param>
+  /// <param name="from">The window's first position.</param>
+  /// <param name="until">The window's end, exclusive.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#an-audit-walks-past-a-window-it-cannot-seal</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityKeepVerifiedRangeAsync_WithoutProviderSupport_KeepsNothingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/AuditWalkPastStuckSealSqlTests.cs</tests>
+  Task IntegrityKeepVerifiedRangeAsync(
+      Guid originServiceId, long generation, long from, long until, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
+
+  /// <summary>
+  /// #3051: where an audit's walk goes on after a window ending at <paramref name="from"/>: from the seal when the window
+  /// sealed; past a window that did not seal, from where the last audit's walk stopped when that lies further up (so each
+  /// audit spends its budget on history the last one did not reach); in either case past every range kept beside the seal.
+  /// Default: the later of <paramref name="from"/> and the seal, as every walk went on before.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="from">The end of the window the walk compared.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The first position of the walk's next window.</returns>
+  /// <docs>resilience/stream-integrity#an-audit-walks-past-a-window-it-cannot-seal</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityWalkFromAsync_WithoutProviderSupport_GoesOnFromTheLaterOfTheWindowsEndAndTheSealAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/AuditWalkPastStuckSealSqlTests.cs</tests>
+  async Task<long> IntegrityWalkFromAsync(Guid originServiceId, long from, CancellationToken cancellationToken = default) =>
+    Math.Max(from, await GetIntegritySealAsync(originServiceId, cancellationToken).ConfigureAwait(false));
+
+  /// <summary>
+  /// #3051: records where an audit's walk stopped: <paramref name="resumeFrom"/>, the next window's start, when the walk
+  /// spent its budget (kept only above the seal); null when the walk reached the origin's settled head, so the next walk
+  /// past a window that does not seal starts over above the seal. Default no-op: nothing is recorded.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="resumeFrom">Where the next walk goes on, or null to start over.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#an-audit-walks-past-a-window-it-cannot-seal</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRecordWalkStoppedAsync_WithoutProviderSupport_RecordsNothingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/AuditWalkPastStuckSealSqlTests.cs</tests>
+  Task IntegrityRecordWalkStoppedAsync(Guid originServiceId, long? resumeFrom, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
+
+  /// <summary>
   /// #2349: records how a type-level compare of an origin's window above the seal ended. A full match (the seal advanced
   /// over it, or the origin had nothing settled above it) remembers the seal, the origin generation recorded beside it,
   /// the origin's last checkpoint position and the highest position this store holds from the origin, so a later audit

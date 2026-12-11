@@ -241,6 +241,38 @@ public class ConvergenceCapabilityTests : EFCoreTestBase {
   }
 
   /// <summary>
+  /// #3051: a seal stopped at an event nobody can redeliver must not hide the gaps above it, in another tenant (the healthy
+  /// tenants one audit's reach above the broken one) or in its own (a repairable gap three audits' reach above a blocker low
+  /// in the same tenant's history). The gaps are repaired within the audits it takes the seal to reach the blocker, plus a
+  /// walk of the history above it at the budget left beside the window at the seal (a window per audit for the blocker,
+  /// the rest for history the last audit did not reach), plus the repair and the audit that verifies it; the seal stays
+  /// at the blocker and passes nothing.
+  /// </summary>
+  [Test]
+  [Arguments(false, 1)]
+  [Arguments(true, 3)]
+  public async Task ABlockerNeverHoldsBackTheRepairOfAGapAboveIt_InAnotherTenantOrItsOwnAsync(bool oneTenant, int reaches) {
+    await using var pair = await ConvergenceScenarios.OriginWithHistoryLongerThanOneAuditAsync(ConnectionString, DbContextOptions);
+    var tenants = new Tenants(oneTenant: oneTenant, reaches: reaches);
+    var options = pair.Harness.Options;
+    var width = (long)options.MaxAuditWindowSequences;
+    var reach = width * options.MaxAuditWindowsPerAudit;
+
+    var result = await ConvergenceRunner.RunAsync(pair, new ConvergenceRunOptions(Capabilities: [tenants]));
+
+    await Assert.That(result.Verdict.Capability & CapabilityFinding.HealthyTenantBlocked).IsEqualTo(CapabilityFinding.None)
+      .Because($"a gap above the stuck seal is compared and repaired on schedule\n{result.Report}");
+    await Assert.That(result.Verdict.SealedOverDifference).IsFalse().Because(result.Report);
+    await Assert.That(result.Verdict.FirstBlocker).IsEqualTo(BlockerKind.NeverReceived)
+      .Because($"the seal stays at the event nobody can redeliver\n{result.Report}");
+    var seal = result.Census.Seal;
+    var catchUp = (int)Math.Ceiling(seal / (double)reach);
+    var walk = (int)Math.Ceiling((result.Census.OriginHead - seal) / (double)(reach - width));
+    await Assert.That(result.FixedPointCycle).IsBetween(1, catchUp + walk + 2)
+      .Because($"bounded: {catchUp} audit(s) to the blocker, {walk} to walk past it, one to repair and one to verify\n{result.Report}");
+  }
+
+  /// <summary>
   /// The broken tenant alone: an event the origin wrote and kept the position of, which the consumer never received, and
   /// whose stream the origin then purged, so nobody can redeliver it. The pair must stop at it, never seal over it, record
   /// it where an operator sees it, and not ask for it again every cycle.
