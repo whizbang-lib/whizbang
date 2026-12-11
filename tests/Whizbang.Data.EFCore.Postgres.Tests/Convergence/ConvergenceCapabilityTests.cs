@@ -4,7 +4,10 @@
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Startup;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Core.Versioning;
+using Whizbang.Data.EFCore.Postgres.Tests.Generated;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 
@@ -289,19 +292,48 @@ public class ConvergenceCapabilityTests : EFCoreTestBase {
 
   /// <summary>
   /// #2994 with migration 1207 (option A on the convergence round): once the stream order switch opens, an instance of the
-  /// release before it starting up is refused by the startup gate, which names the switch; started once with
-  /// Whizbang:Startup:Platform:AllowLossyRollback=true it reverses 1207 to 1200 and the switch with it, serves on rule 1, and
-  /// the pair converges again with nothing sealed over that rule 2 placed differently.
+  /// release before it starting up on the consumer's store is refused by the startup gate, which names the switch; started
+  /// once with Whizbang:Startup:Platform:AllowLossyRollback=true it reverses 1207 to 1200 and the switch with it, and serves
+  /// on rule 1. This build then deploys again: it applies 1200 to 1207 again, the gate latches rule 2 once more, and the pair
+  /// converges again with nothing sealed over.
   /// </summary>
   [Test]
-  [Skip("Pending: migration 1207 (the switch recorded in the migration ledger, option A on fix/integrity-convergence-round) "
-        + "is not in this branch's base. The earlier-release heartbeat and the gate it keeps closed are built "
-        + "(RecordHeartbeatAsync, RollingDeploy); this scenario runs the startup gate over them once 1207 is merged.")]
   public async Task AfterTheSwitch_AnEarlierInstanceIsRefusedAtStartup_AndAllowLossyRollbackReturnsThePairToRuleOneAsync() {
     await using var pair = await ConvergenceScenarios.OriginWithHistoryLongerThanOneAuditAsync(ConnectionString, DbContextOptions);
     await pair.UpgradeTheFleetAsync();
-    _ = await ConvergenceRunner.RunAsync(pair);
+    var switched = await ConvergenceRunner.RunAsync(pair);
     await Assert.That(await pair.SidesOrderingByOriginStreamVersionAsync()).IsEquivalentTo(["origin", "consumer"]);
+    await Assert.That(switched.Verdict).IsEqualTo(ConvergenceVerdict.Converges).Because(switched.Report);
+
+    var consumer = pair.Harness.Consumer;
+    StartupAssessment refused, allowed, served;
+    int reversed;
+    await using (var conn = await IntegrityServiceNode.OpenAsync(consumer)) {
+      var older = await StreamOrderSwitchFixture.MakeTheReleaseBeforeTheSwitchAsync(conn);
+      refused = await StreamOrderSwitchFixture.AssessAsync(conn, older, SchemaGateOverrides.None);
+      allowed = await StreamOrderSwitchFixture.AssessAsync(conn, older, StreamOrderSwitchFixture.AllowLossyPlatformRollback);
+      reversed = allowed.Rollback is null ? 0 : await StreamOrderSwitchFixture.RollBackAsync(consumer.ConnectionString, older, allowed);
+      served = await StreamOrderSwitchFixture.AssessAsync(conn, older, SchemaGateOverrides.None);
+    }
+
+    await Assert.That(refused.Verdict).IsEqualTo(StartupVerdict.StandDown).Because(refused.Reason);
+    await Assert.That(refused.Reason).Contains(StreamOrderSwitchFixture.SWITCH_ROW_PREFIX).Because("the refusal names the switch");
+    await Assert.That(allowed.Verdict).IsEqualTo(StartupVerdict.Migrate).Because(allowed.Reason);
+    await Assert.That(reversed).IsEqualTo(9).Because("1200 to 1207 and the switch");
+    await Assert.That(served.Verdict).IsEqualTo(StartupVerdict.Current).Because("the release before the switch serves on rule 1: " + served.Reason);
+    await Assert.That(await pair.SidesOrderingByOriginStreamVersionAsync()).IsEquivalentTo(["origin"])
+      .Because("the rollback cleared the consumer's switch");
+
+    // This build deploys on the consumer again: its schema pass applies 1200 to 1207 again, and its instance restarts.
+    await using (var context = new WorkCoordinationDbContext(consumer.Options)) {
+      await context.EnsureWhizbangDatabaseInitializedAsync();
+    }
+    await pair.Harness.RestartConsumerAsync();
+    await pair.UpgradeTheFleetAsync();
+    var again = await ConvergenceRunner.RunAsync(pair);
+
+    await Assert.That(await pair.SidesOrderingByOriginStreamVersionAsync()).IsEquivalentTo(["origin", "consumer"]);
+    await Assert.That(again.Verdict).IsEqualTo(ConvergenceVerdict.Converges).Because(again.Report);
   }
 
   private async Task<ConvergencePair> _shapeAsync(string shape) {
