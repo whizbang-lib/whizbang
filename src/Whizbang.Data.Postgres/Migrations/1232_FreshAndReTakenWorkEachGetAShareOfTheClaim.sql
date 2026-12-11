@@ -461,7 +461,8 @@ BEGIN
            0 AS lane,
            CASE WHEN i.is_event THEN 1 ELSE 0 END AS kind,
            ROW_NUMBER() OVER (PARTITION BY i.stream_id ORDER BY i.received_at, i.message_id) AS stream_seq,
-           i.received_at AS cand_received_at
+           i.received_at AS cand_received_at,
+           i.stream_id AS cand_stream_id, i.retaken AS cand_retaken  -- 1232 (#3007)
     FROM claimable i
     JOIN urgent_streams us ON us.stream_id = i.stream_id
     WHERE TRUE
@@ -490,7 +491,8 @@ BEGIN
            CASE WHEN (i.priority > c_standard_band_end AND i.received_at >= (SELECT background_promote_before FROM params)) THEN 2 ELSE 1 END AS lane,
            0 AS kind,
            ROW_NUMBER() OVER (PARTITION BY i.stream_id ORDER BY i.received_at, i.message_id) AS stream_seq,
-           i.received_at AS cand_received_at
+           i.received_at AS cand_received_at,
+           i.stream_id AS cand_stream_id, i.retaken AS cand_retaken  -- 1232 (#3007)
     FROM claimable i
     WHERE TRUE
       AND i.is_event = FALSE
@@ -577,7 +579,8 @@ BEGIN
            1 AS lane,
            1 AS kind,
            1::BIGINT AS stream_seq,
-           i.received_at AS cand_received_at
+           i.received_at AS cand_received_at,
+           i.stream_id AS cand_stream_id, i.retaken AS cand_retaken  -- 1232 (#3007)
     FROM claimable i
     WHERE (SELECT n_streams > remaining FROM mode_std)
       AND i.is_event = TRUE
@@ -620,12 +623,12 @@ BEGIN
   -- behind older re-taken ones). A sort of the window's rows, with no predecessor probe: a stream's earlier pending events
   -- go with it below (411). The pick decides what is taken.
   event_extra_std AS (
-    SELECT x.cand_message_id, 1 AS lane, 1 AS kind, 1::BIGINT AS stream_seq, x.cand_received_at
+    SELECT x.cand_message_id, 1 AS lane, 1 AS kind, 1::BIGINT AS stream_seq, x.cand_received_at, x.cand_stream_id, x.cand_retaken
     FROM (
-      SELECT h.cand_message_id, h.cand_received_at,
+      SELECT h.cand_message_id, h.cand_received_at, h.stream_id AS cand_stream_id, h.retaken AS cand_retaken,
              ROW_NUMBER() OVER (PARTITION BY h.retaken ORDER BY h.cand_received_at, h.cand_message_id) AS class_rank
       FROM (
-        SELECT DISTINCT ON (i.stream_id) i.message_id AS cand_message_id, i.received_at AS cand_received_at, i.retaken
+        SELECT DISTINCT ON (i.stream_id) i.message_id AS cand_message_id, i.received_at AS cand_received_at, i.retaken, i.stream_id
         FROM claimable i
         WHERE (SELECT mixed FROM class_mix)
           AND i.is_event = TRUE
@@ -658,11 +661,12 @@ BEGIN
            1 AS lane,
            1 AS kind,
            h.rn AS stream_seq,
-           h.received_at AS cand_received_at
+           h.received_at AS cand_received_at,
+           s.stream_id AS cand_stream_id, h.retaken AS cand_retaken  -- 1232 (#3007)
     FROM eligible_event_streams_std s
     CROSS JOIN kk_std
     CROSS JOIN LATERAL (
-      SELECT i.message_id, i.received_at,
+      SELECT i.message_id, i.received_at, i.retaken,
              ROW_NUMBER() OVER (ORDER BY i.received_at, i.message_id) AS rn
       FROM claimable i
       WHERE i.stream_id = s.stream_id
@@ -714,7 +718,8 @@ BEGIN
            2 AS lane,
            1 AS kind,
            1::BIGINT AS stream_seq,
-           i.received_at AS cand_received_at
+           i.received_at AS cand_received_at,
+           i.stream_id AS cand_stream_id, i.retaken AS cand_retaken  -- 1232 (#3007)
     FROM claimable i
     WHERE (SELECT n_streams > remaining FROM mode_bg)
       AND i.is_event = TRUE
@@ -757,12 +762,12 @@ BEGIN
   -- behind older re-taken ones). A sort of the window's rows, with no predecessor probe: a stream's earlier pending events
   -- go with it below (411). The pick decides what is taken.
   event_extra_bg AS (
-    SELECT x.cand_message_id, 2 AS lane, 1 AS kind, 1::BIGINT AS stream_seq, x.cand_received_at
+    SELECT x.cand_message_id, 2 AS lane, 1 AS kind, 1::BIGINT AS stream_seq, x.cand_received_at, x.cand_stream_id, x.cand_retaken
     FROM (
-      SELECT h.cand_message_id, h.cand_received_at,
+      SELECT h.cand_message_id, h.cand_received_at, h.stream_id AS cand_stream_id, h.retaken AS cand_retaken,
              ROW_NUMBER() OVER (PARTITION BY h.retaken ORDER BY h.cand_received_at, h.cand_message_id) AS class_rank
       FROM (
-        SELECT DISTINCT ON (i.stream_id) i.message_id AS cand_message_id, i.received_at AS cand_received_at, i.retaken
+        SELECT DISTINCT ON (i.stream_id) i.message_id AS cand_message_id, i.received_at AS cand_received_at, i.retaken, i.stream_id
         FROM claimable i
         WHERE (SELECT mixed FROM class_mix)
           AND i.is_event = TRUE
@@ -795,11 +800,12 @@ BEGIN
            2 AS lane,
            1 AS kind,
            h.rn AS stream_seq,
-           h.received_at AS cand_received_at
+           h.received_at AS cand_received_at,
+           s.stream_id AS cand_stream_id, h.retaken AS cand_retaken  -- 1232 (#3007)
     FROM eligible_event_streams_bg s
     CROSS JOIN kk_bg
     CROSS JOIN LATERAL (
-      SELECT i.message_id, i.received_at,
+      SELECT i.message_id, i.received_at, i.retaken,
              ROW_NUMBER() OVER (ORDER BY i.received_at, i.message_id) AS rn
       FROM claimable i
       WHERE i.stream_id = s.stream_id
@@ -818,23 +824,24 @@ BEGIN
   pick AS (
     -- A stream with rows in two bands is picked by both lanes (each takes the stream's heads in order); keep
     -- the more urgent lane's row so no message is a candidate twice.
-    SELECT DISTINCT ON (u.cand_message_id) u.cand_message_id, u.lane, u.kind, u.stream_seq, u.cand_received_at
+    SELECT DISTINCT ON (u.cand_message_id) u.cand_message_id, u.lane, u.kind, u.stream_seq, u.cand_received_at,
+           u.cand_stream_id, u.cand_retaken
     FROM (
-      SELECT cand_message_id, lane, kind, stream_seq, cand_received_at FROM pick_urgent
+      SELECT cand_message_id, lane, kind, stream_seq, cand_received_at, cand_stream_id, cand_retaken FROM pick_urgent
       UNION ALL
-      SELECT cand_message_id, lane, kind, stream_seq, cand_received_at FROM pick_commands
+      SELECT cand_message_id, lane, kind, stream_seq, cand_received_at, cand_stream_id, cand_retaken FROM pick_commands
       UNION ALL
-      SELECT cand_message_id, lane, kind, stream_seq, cand_received_at FROM event_heads_std
+      SELECT cand_message_id, lane, kind, stream_seq, cand_received_at, cand_stream_id, cand_retaken FROM event_heads_std
       UNION ALL
-      SELECT cand_message_id, lane, kind, stream_seq, cand_received_at FROM event_few_std
+      SELECT cand_message_id, lane, kind, stream_seq, cand_received_at, cand_stream_id, cand_retaken FROM event_few_std
       UNION ALL
-      SELECT cand_message_id, lane, kind, stream_seq, cand_received_at FROM event_heads_bg
+      SELECT cand_message_id, lane, kind, stream_seq, cand_received_at, cand_stream_id, cand_retaken FROM event_heads_bg
       UNION ALL
-      SELECT cand_message_id, lane, kind, stream_seq, cand_received_at FROM event_few_bg
+      SELECT cand_message_id, lane, kind, stream_seq, cand_received_at, cand_stream_id, cand_retaken FROM event_few_bg
       UNION ALL
-      SELECT cand_message_id, lane, kind, stream_seq, cand_received_at FROM event_extra_std  -- 1232 (#3007)
+      SELECT cand_message_id, lane, kind, stream_seq, cand_received_at, cand_stream_id, cand_retaken FROM event_extra_std  -- 1232 (#3007)
       UNION ALL
-      SELECT cand_message_id, lane, kind, stream_seq, cand_received_at FROM event_extra_bg  -- 1232 (#3007)
+      SELECT cand_message_id, lane, kind, stream_seq, cand_received_at, cand_stream_id, cand_retaken FROM event_extra_bg  -- 1232 (#3007)
     ) u
     ORDER BY u.cand_message_id, u.lane
   ),
@@ -862,10 +869,10 @@ BEGIN
                             <= (SELECT n FROM background_reserved))
                   THEN 0 ELSE 1 END AS tier
       FROM (
+        -- Each candidate carries its stream and class from the lane that offered it, so the window is not read again.
         SELECT u.cand_message_id, u.lane, u.kind, u.stream_seq, u.cand_received_at,
-               bool_or(c.retaken) OVER (PARTITION BY COALESCE(c.stream_id, c.message_id)) AS stream_retaken
+               bool_or(u.cand_retaken) OVER (PARTITION BY COALESCE(u.cand_stream_id, u.cand_message_id)) AS stream_retaken
         FROM pick u
-        JOIN claimable c ON c.message_id = u.cand_message_id
       ) k
     ) r
     ORDER BY r.tier, r.lane, r.kind, r.stream_seq, r.cand_received_at, r.cand_message_id
