@@ -56,6 +56,51 @@ public class HeldSetFairShareClaimSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task BothBusy_OlderFreshEventsInTheSameLane_ReTakenEventsStillGetTheirMinimumAsync() {
+    // The first rows the lane sorts all belong to one class (fresh, received before every re-taken row); the re-taken
+    // class's heads still reach the pick for its reserve.
+    var instance = Guid.CreateVersion7();
+    await using var conn = await _openAsync();
+    await _seedReTakenAsync(conn, instance, 40, priority: 150, isEvent: true);
+    await _seedFreshAsync(conn, "evt", 40, priority: 150, isEvent: true, receivedAgo: "2 hours");
+
+    await _claimAsync(conn, instance, BOUND);
+    var (retaken, fresh) = await _leasedAsync(conn, instance);
+
+    await Assert.That(retaken).IsGreaterThanOrEqualTo(5)
+      .Because($"re-taken events are guaranteed a quarter of the bound however many older fresh events share their lane; got {retaken}");
+    await Assert.That(fresh).IsGreaterThanOrEqualTo(5);
+  }
+
+  [Test]
+  public async Task TheOldestReTakenHeadsOnStreamsALivePeerHolds_AreSkipped_AndTheReserveIsFilledFromTheNextAsync() {
+    // The extra heads run the stream tests (ownership among them) on the class's heads oldest first and stop at its
+    // reserve. The ten oldest re-taken streams are held by a live peer, so they must be passed over, not counted.
+    var instance = Guid.CreateVersion7();
+    var peer = Guid.CreateVersion7();
+    await using var conn = await _openAsync();
+    await _seedReTakenAsync(conn, instance, 40, priority: 150, isEvent: true, noPartition: true);
+    await _seedFreshAsync(conn, "cmd", 40, priority: 50, isEvent: false, noPartition: true);
+    await _executeAsync(conn, $$"""
+      INSERT INTO wh_service_instances (instance_id, service_name, host_name, process_id, last_heartbeat_at, started_at, metadata)
+      VALUES ('{{peer}}', 'volume', 'peer-host', 2, NOW(), NOW(), '{}'::jsonb);
+      INSERT INTO wh_active_streams (stream_id, partition_number, assigned_instance_id, last_activity_at, lease_expiry)
+      SELECT md5('held-stream' || g)::uuid, 0, '{{peer}}', NOW(), NOW() + INTERVAL '5 minutes' FROM generate_series(1, 10) g
+      """);
+
+    await _claimAsync(conn, instance, BOUND);
+    var (retaken, fresh) = await _leasedAsync(conn, instance);
+    var onPeerStreams = await _scalarAsync(conn,
+      $"SELECT count(*) FROM wh_inbox_state WHERE instance_id = '{instance}' AND lease_expiry > NOW() "
+      + "AND stream_id IN (SELECT md5('held-stream' || g)::uuid FROM generate_series(1, 10) g)");
+
+    await Assert.That(onPeerStreams).IsEqualTo(0L).Because("a stream a live peer holds is the peer's");
+    await Assert.That(retaken).IsGreaterThanOrEqualTo(5)
+      .Because($"the reserve is filled from the re-taken heads after the peer's; got {retaken}");
+    await Assert.That(fresh).IsGreaterThanOrEqualTo(5);
+  }
+
+  [Test]
   public async Task ReTakenWorkIdle_FreshWorkTakesTheWholeBoundAsync() {
     var instance = Guid.CreateVersion7();
     await using var conn = await _openAsync();
@@ -150,7 +195,7 @@ public class HeldSetFairShareClaimSqlTests : EFCoreTestBase {
   }
 
   /// <summary>Rows this instance claimed once whose lease lapsed: attempts 1, received an hour ago.</summary>
-  private static Task _seedReTakenAsync(NpgsqlConnection conn, Guid instance, int count, int priority, bool isEvent) =>
+  private static Task _seedReTakenAsync(NpgsqlConnection conn, Guid instance, int count, int priority, bool isEvent, bool noPartition = false) =>
     _executeAsync(conn, $$"""
       WITH m AS (
         INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
@@ -160,22 +205,26 @@ public class HeldSetFairShareClaimSqlTests : EFCoreTestBase {
         RETURNING message_id, stream_id, received_at)
       INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number,
         instance_id, lease_expiry)
-      SELECT m.message_id, m.stream_id, m.received_at, {{priority}}, {{isEvent}}, 0, 1, compute_partition(m.stream_id, 10000),
+      SELECT m.message_id, m.stream_id, m.received_at, {{priority}}, {{isEvent}}, 0, 1,
+             {{(noPartition ? "NULL::INTEGER" : "compute_partition(m.stream_id, 10000)")}},
              '{{instance}}', NOW() - INTERVAL '1 second'
       FROM m
       """);
 
-  /// <summary>Rows never claimed: attempts 0, received now.</summary>
-  private static Task _seedFreshAsync(NpgsqlConnection conn, string tag, int count, int priority, bool isEvent) =>
+  /// <summary>Rows never claimed: attempts 0, received now, or the given interval ago.</summary>
+  private static Task _seedFreshAsync(
+      NpgsqlConnection conn, string tag, int count, int priority, bool isEvent, string? receivedAgo = null, bool noPartition = false) =>
     _executeAsync(conn, $$"""
       WITH m AS (
         INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, received_at, stream_id, is_event, priority)
-        SELECT md5('{{tag}}' || g)::uuid, 'Handler', 'Fresh.Message', '{}', '{}', NOW() + g * INTERVAL '1 ms',
+        SELECT md5('{{tag}}' || g)::uuid, 'Handler', 'Fresh.Message', '{}', '{}',
+               NOW() {{(receivedAgo is null ? "" : $"- INTERVAL '{receivedAgo}'")}} + g * INTERVAL '1 ms',
                md5('{{tag}}-stream' || g)::uuid, {{isEvent}}, {{priority}}
         FROM generate_series(1, {{count}}) g
         RETURNING message_id, stream_id, received_at)
       INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts, partition_number)
-      SELECT m.message_id, m.stream_id, m.received_at, {{priority}}, {{isEvent}}, 0, 0, compute_partition(m.stream_id, 10000) FROM m
+      SELECT m.message_id, m.stream_id, m.received_at, {{priority}}, {{isEvent}}, 0, 0,
+             {{(noPartition ? "NULL::INTEGER" : "compute_partition(m.stream_id, 10000)")}} FROM m
       """);
 
   private static async Task _claimAsync(NpgsqlConnection conn, Guid instance, int rows, double? minimumShare = null) {
