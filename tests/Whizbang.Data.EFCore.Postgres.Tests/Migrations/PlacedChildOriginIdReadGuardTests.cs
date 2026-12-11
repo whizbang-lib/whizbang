@@ -11,7 +11,10 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 
 /// <summary>
 /// #2991 (b): who reads the placed children's record. The windowed folds read it through one helper,
-/// <c>_wh_placed_child_corrections</c>, and the fill writes it; nothing else names the table. The write paths that run on
+/// <c>_wh_placed_child_corrections</c>, or, for a type-level fold that also counts what a cut carried, its epoch variant
+/// <c>_wh_placed_child_epoch_corrections</c> (#3035); the stored digest's readers through
+/// <c>wh_placed_child_stored_corrections</c> (#3035); the exclusion adjustment by its mark's primary key (#3035); and the
+/// fill writes it. Nothing else names the table. The write paths that run on
 /// every emit, claim and inbox store (the stored-digest fold, the held-totals triggers, the claim, the inbox store, the emit
 /// chains and the sealed-epoch touch) never read it at all: the only read reachable from them is the epoch fold a commit
 /// refolds when a write lands in a sealed epoch. Each check reads each function's latest definition across the migrations,
@@ -24,6 +27,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 public partial class PlacedChildOriginIdReadGuardTests {
   private const string TABLE = "wh_placed_child_origin_ids";
   private const string HELPER = "_wh_placed_child_corrections";
+  private const string EPOCH_HELPER = "_wh_placed_child_epoch_corrections";
+  private const string STORED_HELPER = "wh_placed_child_stored_corrections";
 
   /// <summary>The write paths every emit, claim and inbox store runs.</summary>
   private static readonly string[] _hotPaths = [
@@ -63,10 +68,13 @@ public partial class PlacedChildOriginIdReadGuardTests {
     var latest = _latest(_migrations());
 
     List<string> namesTheTable = [.. latest.Where(f => f.Value.Contains(TABLE, StringComparison.Ordinal)).Select(f => f.Key).Order(StringComparer.Ordinal)];
-    List<string> missing = [.. _windowedFolds.Where(f => !latest[f].Contains(HELPER + "(", StringComparison.Ordinal))];
+    List<string> missing = [.. _windowedFolds.Where(f => !latest[f].Contains(HELPER + "(", StringComparison.Ordinal)
+                                                       && !latest[f].Contains(EPOCH_HELPER + "(", StringComparison.Ordinal))];
 
-    await Assert.That(namesTheTable).IsEquivalentTo([HELPER, "wh_record_placed_child_origin_ids"])
-      .Because("the helper is the record's one reader and the fill's record function its one writer");
+    await Assert.That(namesTheTable).IsEquivalentTo(
+        [HELPER, EPOCH_HELPER, STORED_HELPER, "wh_integrity_exclusion_adjustment", "wh_record_placed_child_origin_ids"])
+      .Because("the helpers are the record's readers, the exclusion adjustment reads one mark's child by its key, and the "
+        + "fill's record function is its one writer");
     await Assert.That(missing).IsEmpty()
       .Because("each windowed fold hashing an event id reads the correction, or it folds a placed child under its legacy id: "
         + string.Join(", ", missing));
@@ -89,8 +97,8 @@ public partial class PlacedChildOriginIdReadGuardTests {
       .IsEquivalentTo(["reads_the_helper", "reads_the_table"]);
   }
 
-  private static bool _reads(string body) =>
-    body.Contains(TABLE, StringComparison.Ordinal) || body.Contains(HELPER, StringComparison.Ordinal);
+  // Every helper's name holds "wh_placed_child_", as the table's does.
+  private static bool _reads(string body) => body.Contains("wh_placed_child_", StringComparison.Ordinal);
 
   private static Dictionary<string, string> _latest(IEnumerable<(string Name, string Sql)> migrations) =>
     MigrationFunctionBodies.LastWord(migrations.Select(m => (m.Name, LineComment().Replace(m.Sql, ""))))
