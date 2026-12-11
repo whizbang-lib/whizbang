@@ -198,7 +198,7 @@ public class KeyedPerspectiveRunnerBaseTests {
     await Assert.That(completion.RowChanged).IsTrue();
     await Assert.That(completion.PerspectiveType).IsEqualTo(typeof(AssignmentRules));
     await Assert.That(completion.ProcessedEventIds).IsEquivalentTo(
-      new[] { first.MessageId.Value, second.MessageId.Value, third.MessageId.Value }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+      [first.MessageId.Value, second.MessageId.Value, third.MessageId.Value], TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That(coordinator.Acquired).IsEqualTo(1);
     await Assert.That(store.Tenants[new KeyedRowKey(_item1)]).IsEqualTo("tenant-a")
       .Because("a row keeps the scope of the event that created it");

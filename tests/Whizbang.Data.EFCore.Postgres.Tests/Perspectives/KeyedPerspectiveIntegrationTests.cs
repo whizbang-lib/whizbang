@@ -126,9 +126,9 @@ public class KeyedPerspectiveIntegrationTests {
 
   [Test]
   public async Task TheTable_IsKeyedByTheStreamThenTheRowKeyPartsAsync() {
-    var key = await _scalarAsync($"""
+    var key = await _scalarAsync("""
       SELECT count(*) FROM pg_constraint
-      WHERE conrelid = '{"wh_per_keyed_level_cell__store"}'::regclass AND contype = 'p'
+      WHERE conrelid = 'wh_per_keyed_level_cell__store'::regclass AND contype = 'p'
         AND pg_get_constraintdef(oid) = 'PRIMARY KEY (id, level_id, criterion_id)'
       """);
 
@@ -255,7 +255,7 @@ public class KeyedPerspectiveIntegrationTests {
       .IsEquivalentTo([_item1, _item2], TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("listed in key order");
     await Assert.That((await lens.GetAsync(_owner, _item1))!.ProposedLevelId).IsEqualTo(_otherLevel);
     await Assert.That(await lens.GetAsync(_owner, Guid.NewGuid())).IsNull();
-    await Assert.That((await lens.ListAsync(_owner)).Select(r => r.ItemId)).IsEquivalentTo(new[] { _item1, _item2 });
+    await Assert.That((await lens.ListAsync(_owner)).Select(r => r.ItemId)).IsEquivalentTo([_item1, _item2]);
     await Assert.That(await store.ListAsync(Guid.NewGuid())).IsEmpty();
   }
 

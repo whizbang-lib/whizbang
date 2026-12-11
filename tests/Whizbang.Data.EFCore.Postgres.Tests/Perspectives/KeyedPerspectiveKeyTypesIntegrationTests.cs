@@ -123,7 +123,7 @@ public class KeyedPerspectiveKeyTypesIntegrationTests {
     await Assert.That(await _columnTypeAsync("seat_id")).IsEqualTo("uuid");
     await Assert.That(await _columnTypeAsync("kind")).IsEqualTo("integer");
     await Assert.That(rows.Select(r => (r.SeatId, r.Kind, r.Uses))).IsEquivalentTo(
-      new[] { (KeyedSeatId.From(_seat1), KeyedSlotKind.Morning, 2), (KeyedSeatId.From(_seat1), KeyedSlotKind.Evening, 1) },
+      [(KeyedSeatId.From(_seat1), KeyedSlotKind.Morning, 2), (KeyedSeatId.From(_seat1), KeyedSlotKind.Evening, 1)],
       TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("the rows are keyed and ordered by the id's Guid, then the slot's number");
   }
@@ -142,7 +142,7 @@ public class KeyedPerspectiveKeyTypesIntegrationTests {
     await Assert.That(byStore!.Uses).IsEqualTo(1);
     await Assert.That(missing).IsNull();
     await Assert.That(byLens!.Uses).IsEqualTo(1);
-    await Assert.That(listed.Select(r => r.Kind)).IsEquivalentTo(new[] { KeyedSlotKind.Evening });
+    await Assert.That(listed.Select(r => r.Kind)).IsEquivalentTo([KeyedSlotKind.Evening]);
   }
 
   [Test]
@@ -159,6 +159,6 @@ public class KeyedPerspectiveKeyTypesIntegrationTests {
     var afterSeat = await _rowsAsync();
 
     await Assert.That(afterSlot.Select(r => r.Kind).Distinct()).IsEquivalentTo([KeyedSlotKind.Morning]);
-    await Assert.That(afterSeat.Select(r => r.SeatId)).IsEquivalentTo(new[] { KeyedSeatId.From(_seat2) });
+    await Assert.That(afterSeat.Select(r => r.SeatId)).IsEquivalentTo([KeyedSeatId.From(_seat2)]);
   }
 }

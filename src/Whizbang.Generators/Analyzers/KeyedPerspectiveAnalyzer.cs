@@ -25,6 +25,7 @@ namespace Whizbang.Generators.Analyzers;
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public class KeyedPerspectiveAnalyzer : DiagnosticAnalyzer {
   private const string CATEGORY = "Whizbang.KeyedPerspectives";
+  private const string APPLY = "Apply";
   private const string ROUTE_ONE = "Whizbang.Core.Perspectives.IRouteOne<TModel, TEvent>";
   private const string ROUTE_MANY = "Whizbang.Core.Perspectives.IRouteMany<TModel, TEvent>";
   private const string ROW_KEY_ATTRIBUTE = "Whizbang.Core.Perspectives.RowKeyAttribute";
@@ -131,7 +132,7 @@ public class KeyedPerspectiveAnalyzer : DiagnosticAnalyzer {
   private static void _analyzeMethod(SyntaxNodeAnalysisContext context) {
     var method = (MethodDeclarationSyntax)context.Node;
     var name = method.Identifier.ValueText;
-    if ((name != "Apply" && name != "Change") || method.Parent is not ClassDeclarationSyntax
+    if ((name != APPLY && name != "Change") || method.Parent is not ClassDeclarationSyntax
         || context.SemanticModel.GetDeclaredSymbol(method, context.CancellationToken) is not { Parameters.Length: >= 1 } symbol
         || symbol.ContainingType is not { } perspective
         || _routedModel(perspective, symbol, name) is not { } model) {
@@ -142,7 +143,7 @@ public class KeyedPerspectiveAnalyzer : DiagnosticAnalyzer {
       return;
     }
     var perspectiveName = TypeNameUtilities.SimpleName(perspective);
-    var where = name == "Apply" ? $"Apply({TypeNameUtilities.SimpleName(symbol.Parameters[^1].Type)})" : $"Change({TypeNameUtilities.SimpleName(symbol.Parameters[0].Type)})";
+    var where = name == APPLY ? $"Apply({TypeNameUtilities.SimpleName(symbol.Parameters[^1].Type)})" : $"Change({TypeNameUtilities.SimpleName(symbol.Parameters[0].Type)})";
     var body = (SyntaxNode?)method.Body ?? method.ExpressionBody;
     if (body is null) {
       return;
@@ -210,8 +211,8 @@ public class KeyedPerspectiveAnalyzer : DiagnosticAnalyzer {
 
   // The model a method is the Apply (one row) or the Change (many rows) of: the TModel of the matching route.
   private static ITypeSymbol? _routedModel(INamedTypeSymbol perspective, IMethodSymbol method, string name) {
-    var eventType = name == "Apply" ? method.Parameters[^1].Type : method.Parameters[0].Type;
-    var routeName = name == "Apply" ? ROUTE_ONE : ROUTE_MANY;
+    var eventType = name == APPLY ? method.Parameters[^1].Type : method.Parameters[0].Type;
+    var routeName = name == APPLY ? ROUTE_ONE : ROUTE_MANY;
     return perspective.AllInterfaces
       .FirstOrDefault(i => TypeNameUtilities.IsNamed(i.OriginalDefinition, routeName)
         && SymbolEqualityComparer.Default.Equals(i.TypeArguments[1], eventType))

@@ -3332,7 +3332,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       return;
     }
     // The column list's last line ends without a comma; the key follows it.
-    while (sb[sb.Length - 1] is '\n' or '\r') {
+    while (sb[^1] is '\n' or '\r') {
       sb.Length--;
     }
     sb.AppendLine(",");
