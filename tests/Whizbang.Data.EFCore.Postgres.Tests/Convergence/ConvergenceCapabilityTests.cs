@@ -126,7 +126,7 @@ public class ConvergenceCapabilityTests : EFCoreTestBase {
 
   [Test]
   public async Task Restarts_RestartEachSideMidAuditAndMidRepair_AndThePairStillConvergesAsync() {
-    await using var pair = await IntegrityEraFixtureTests.EraShapeAsync(IntegrityEra.ReceivedWithoutOriginPosition, ConnectionString, DbContextOptions);
+    await using var pair = await _baseWithAGapAsync();
     var restarts = new Restarts(lose: false);
 
     var result = await ConvergenceRunner.RunAsync(pair, new ConvergenceRunOptions(Capabilities: [restarts]));
@@ -138,7 +138,7 @@ public class ConvergenceCapabilityTests : EFCoreTestBase {
 
   [Test]
   public async Task LostInFlight_LosesOneAnswerOfEachKindSent_AndThePairStillConvergesAsync() {
-    await using var pair = await IntegrityEraFixtureTests.EraShapeAsync(IntegrityEra.ReceivedWithoutOriginPosition, ConnectionString, DbContextOptions);
+    await using var pair = await _baseWithAGapAsync();
     var lost = new Restarts(lose: true);
 
     var result = await ConvergenceRunner.RunAsync(pair, new ConvergenceRunOptions(Capabilities: [lost]));
@@ -249,6 +249,16 @@ public class ConvergenceCapabilityTests : EFCoreTestBase {
     return kind == "era"
       ? await IntegrityEraFixtureTests.EraShapeAsync(Enum.Parse<IntegrityEra>(name), ConnectionString, DbContextOptions)
       : await ConvergenceScenarios.All.Single(s => s.Name == name).BuildAsync(ConnectionString, DbContextOptions);
+  }
+
+  /// <summary>
+  /// The era runs' base pair with no era written over it: the consumer misses one event the origin can redeliver, so a run
+  /// audits, drills down, repairs and seals, and every kind of request and answer crosses the wire. It converges.
+  /// </summary>
+  private async Task<ConvergencePair> _baseWithAGapAsync() {
+    var pair = await IntegrityEraFixtureTests.EraPairAsync(IntegrityEra.ReceivedWithoutOriginStreamVersion, ConnectionString, DbContextOptions);
+    _ = await IntegrityEraFixtureTests.BaseAsync(pair);
+    return pair;
   }
 
   private static async Task<string> _gateAsync(TwoServiceStore store) {
