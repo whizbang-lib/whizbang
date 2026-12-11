@@ -3412,6 +3412,29 @@ public partial class IntegrityManifestReceptorTests {
     /// <summary>#3024: the seal an advance ends at (the advance took the kept ranges it reached); null leaves it.</summary>
     public long? SealAfterAdvance { get; set; }
 
+    /// <summary>#3010: the equal-count buckets each call was given, and those recorded (seen before with the same digests).</summary>
+    public List<IntegrityRepairLedger.DivergenceKey> IdentityDifferencesRecorded { get; } = [];
+    public int IdentityDifferenceCalls { get; private set; }
+    private readonly Dictionary<IntegrityRepairLedger.DivergenceKey, (long, long, long, long)> _identitySeen = [];
+
+    public Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityRecordSettledIdentityDifferencesAsync(
+        Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, IReadOnlyList<StreamDigest?> localDigests,
+        long windowSince, long windowUntil, DateTimeOffset now, CancellationToken cancellationToken = default) {
+      IdentityDifferenceCalls++;
+      var marked = new List<IntegrityRepairLedger.DivergenceKey>();
+      for (var i = 0; i < originDigests.Count; i++) {
+        var d = originDigests[i];
+        var key = new IntegrityRepairLedger.DivergenceKey(originServiceId, d.TenantScope, d.EventType, d.StreamId);
+        var digests = (d.DigestLo, d.DigestHi, localDigests[i]?.DigestLo ?? 0, localDigests[i]?.DigestHi ?? 0);
+        if (_identitySeen.TryGetValue(key, out var seen) && seen == digests && !IdentityDifferencesRecorded.Contains(key)) {
+          IdentityDifferencesRecorded.Add(key);
+          marked.Add(key);
+        }
+        _identitySeen[key] = digests;
+      }
+      return Task.FromResult<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>(marked);
+    }
+
     /// <summary>#3051: each position the per-stream ledger rows were healed through, in order.</summary>
     public List<long> HealedStreamRowsThrough { get; } = [];
 

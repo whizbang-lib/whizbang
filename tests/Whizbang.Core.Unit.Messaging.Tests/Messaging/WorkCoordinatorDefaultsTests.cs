@@ -1277,6 +1277,15 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task SettledIdentityDifferences_WithoutProviderSupport_RecordNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var recorded = await coordinator.IntegrityRecordSettledIdentityDifferencesAsync(Guid.Empty, [], [], 0, 10, DateTimeOffset.UnixEpoch);
+
+    await Assert.That(recorded).IsEmpty().Because("an engine without a durable ledger records nothing, and drills as before");
+  }
+
+  [Test]
   public async Task UncomparableStreams_WithoutProviderSupport_NameRecordAndExplainNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

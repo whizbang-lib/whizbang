@@ -67,6 +67,7 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.IntegrityWindowMismatchIsRecordedLossAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityUnplaceableArchivedStreamsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityRecordUncomparableStreamsAsync)] = INTEGRITY,
+    [nameof(IWorkCoordinator.IntegrityRecordSettledIdentityDifferencesAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityWindowMismatchIsUncomparableAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityRecordMissingEventsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityLoadPairHaltsAsync)] = INTEGRITY,
