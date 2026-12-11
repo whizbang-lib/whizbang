@@ -42,7 +42,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>resilience/stream-integrity#a-rewrite-records-only-the-types-it-changed</docs>
 [Category("Integration")]
 [Category("Shard4")]
-public class RewriteWriterTypeScopeSqlTests : EFCoreTestBase {
+public partial class RewriteWriterTypeScopeSqlTests : EFCoreTestBase {
   private const string REWRITTEN = "Contracts.StepRecorded, Contracts";
   private const string OTHER = "Contracts.EntryAppended, Contracts";
   private const string RENAMED = "Contracts.StepNoted, Contracts";
