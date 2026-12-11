@@ -31,7 +31,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.Postgres/StreamOrderGate.cs</code-under-test>
 [Category("Integration")]
 [Category("Shard2")]
-public class StreamOrderGateSqlTests : EFCoreTestBase {
+public partial class StreamOrderGateSqlTests : EFCoreTestBase {
   private static readonly JsonSerializerOptions _json = JsonContextRegistry.CreateCombinedOptions();
 
   [Test]
