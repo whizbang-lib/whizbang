@@ -450,6 +450,24 @@ public class RollbackGateTests : EFCoreTestBase {
     await Assert.That(verdict.Rollback).IsNull();
   }
 
+  /// <summary>
+  /// The EF Core pass records how each library migration it applies is reversed, as the migration's header declares. The
+  /// generator emits each migration's text with its lines indented, so a header read only at the start of a line was
+  /// never found and every migration counted as irreversible on this driver.
+  /// </summary>
+  [Test]
+  [Timeout(60000)]
+  public async Task ThePass_RecordsHowEachLibraryMigrationIsReversed_AsItsHeaderDeclaresAsync(CancellationToken ct) {
+    var recorded = await _scalarAsync<string>("""
+      SELECT string_agg(left(file_name, 4) || '=' || coalesce(reversal, 'none'), ',' ORDER BY file_name)
+      FROM wh_schema_migrations WHERE file_name ~ '^(1200|1204|386)_'
+      """, ct);
+    var reverse = await _scalarAsync<string>("SELECT coalesce(down_sql, '') FROM wh_schema_migrations WHERE file_name LIKE '1200\\_%'", ct);
+
+    await Assert.That(recorded).IsEqualTo("1200=reversible,1204=lossy,386_=irreversible");
+    await Assert.That(reverse).Contains("wh_open_stream_order_gate").Because("a reversible migration carries its reverse script");
+  }
+
   [Test]
   [Timeout(60000)]
   public async Task TheLedger_RecordsHowEachChangeIsReversed_AndAssessReadsItAsync(CancellationToken ct) {
