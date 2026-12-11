@@ -180,6 +180,7 @@ public class DapperUnitBranchCoverageTests {
     services.Configure<PostgresOptions>(o => {
       o.CollectiveApplyBatchSize = 77;
       o.CollectiveApplyStatementTimeoutSeconds = 12;
+      o.CollectiveReplaySpecCacheCapacity = 13;
     });
     services.AddCollectiveEventsDapper();
     await using var provider = services.BuildServiceProvider();
@@ -188,6 +189,7 @@ public class DapperUnitBranchCoverageTests {
 
     await Assert.That(options.BatchSize).IsEqualTo(77);
     await Assert.That(options.StatementTimeoutSeconds).IsEqualTo(12);
+    await Assert.That(options.ReplaySpecCacheCapacity).IsEqualTo(13);
   }
 
   // ========================================

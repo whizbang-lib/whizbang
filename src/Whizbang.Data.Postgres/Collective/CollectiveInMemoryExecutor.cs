@@ -12,7 +12,7 @@ namespace Whizbang.Data.Postgres.Collective;
 /// and Dapper drivers) — the in-memory apply has no SQL, so both drivers use the same executor.
 /// </summary>
 /// <typeparam name="TModel">The perspective model the collective event mutates.</typeparam>
-public sealed class CollectiveInMemoryExecutor<TModel> : ICollectiveInMemoryExecutor
+public sealed class CollectiveInMemoryExecutor<TModel> : ICollectiveInMemoryExecutor, ICompilingCollectiveInMemoryExecutor
     where TModel : class {
 
   /// <inheritdoc/>
@@ -30,6 +30,11 @@ public sealed class CollectiveInMemoryExecutor<TModel> : ICollectiveInMemoryExec
       ? CollectiveInMemoryEvaluator<TModel>.Apply(typedSpec, model)
       : model;
   }
+
+  /// <summary>Compiles <paramref name="spec"/> once, for every row a replay folds its collective into (#3048).</summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:AReplay_CompilesEachCollectiveOnce_AndReusesIt_ForEveryRowAfterTheFirstAsync</tests>
+  ICompiledCollectiveApply ICompilingCollectiveInMemoryExecutor.Compile(object spec) =>
+    CollectiveInMemoryEvaluator<TModel>.Compile((ICollectiveSpec<TModel>)spec);
 
   /// <inheritdoc/>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/FanOutReplayApplierTests.cs:FanOutKeyOf_IsTheStreamTheKeyHolds_AStronglyTypedIdByItsGuidAsync</tests>

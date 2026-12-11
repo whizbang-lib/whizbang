@@ -100,5 +100,13 @@ public class PostgresOptions {
   /// <docs>fundamentals/messaging/collective-events</docs>
   public int? CollectiveApplyStatementTimeoutSeconds { get; set; }
 
+  /// <summary>
+  /// How many collectives' compiled specs one rebuild or rewind keeps for the rows after the first (#3048). Default 4096;
+  /// zero keeps none. Raise it when one tenant has more collectives for one model than this, which
+  /// <c>whizbang.perspective.collective_replay.specs</c> shows as a <c>compiled</c> count keeping pace with <c>reused</c>.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#replay-compiles-each-collective-once</docs>
+  public int CollectiveReplaySpecCacheCapacity { get; set; } = 4096;
+
   #endregion
 }
