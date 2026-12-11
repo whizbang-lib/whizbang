@@ -356,6 +356,11 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// the event store.</summary>
   private async Task<List<Guid>> _storeOnConsumerAsync(InboxMessage[] rows, Func<Task>? afterInbox = null) {
     if (rows.Length == 0) {
+      // #3052: a bundle that carries no event is still committed and reconciled, as the inbox worker commits an empty
+      // composite and reconciles it: an answer that names what it cannot bring (#2703, #3052) arrives that way.
+      if (afterInbox is not null) {
+        await afterInbox();
+      }
       return [];
     }
     _clock = _clock.AddMinutes(1);
