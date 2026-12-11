@@ -126,16 +126,16 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
     await using var conn = await _openAsync();
     var stream = TrackedGuid.New().Value;
     var (firstId, firstPosition) = await _appendAsync(conn, stream);
-    var second = await _appendAsync(conn, stream);
+    var (secondId, secondPosition) = await _appendAsync(conn, stream);
     await _archiveAsync(stream);
     var since = firstPosition;
-    var until = second.Position + 1;
+    var until = secondPosition + 1;
 
     await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window", since, until)).IsEmpty()
       .Because("precondition: the live fold leaves archived history out");
     var counted = await _originWindowAsync(conn, "wh_compute_stream_digests_window_archived", since, until);
 
-    await Assert.That(counted).IsEquivalentTo([(stream, await _laneAsync(conn, firstId, second.Id), 2)])
+    await Assert.That(counted).IsEquivalentTo([(stream, await _laneAsync(conn, firstId, secondId), 2)])
       .Because("the stream's archived events are counted at their positions, folded as every digest fold folds them");
   }
 
@@ -144,10 +144,10 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
     await using var conn = await _openAsync();
     var stream = TrackedGuid.New().Value;
     var (countedId, countedPosition) = await _appendAsync(conn, stream);
-    var atMostOnce = await _appendAsync(conn, stream, flags: FLAG_AT_MOST_ONCE);
+    var (_, atMostOncePosition) = await _appendAsync(conn, stream, flags: FLAG_AT_MOST_ONCE);
     await _archiveAsync(stream);
 
-    var window = await _originWindowAsync(conn, "wh_compute_stream_digests_window_archived", countedPosition, atMostOnce.Position + 1);
+    var window = await _originWindowAsync(conn, "wh_compute_stream_digests_window_archived", countedPosition, atMostOncePosition + 1);
 
     await Assert.That(window).IsEquivalentTo([(stream, await _laneAsync(conn, countedId), 1)]);
   }
@@ -157,10 +157,10 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
     await using var conn = await _openAsync();
     var stream = TrackedGuid.New().Value;
     var (_, firstPosition) = await _appendAsync(conn, stream);
-    var superseding = await _appendAsync(conn, stream, flags: FLAG_SUPERSEDING);
+    var (_, supersedingPosition) = await _appendAsync(conn, stream, flags: FLAG_SUPERSEDING);
     await _archiveAsync(stream);
 
-    await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window_archived", firstPosition, superseding.Position + 1))
+    await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window_archived", firstPosition, supersedingPosition + 1))
       .IsEmpty().Because("a superseding event counts as its key's slot, which its archive row cannot say");
   }
 
@@ -169,12 +169,12 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
     await using var conn = await _openAsync();
     var stream = TrackedGuid.New().Value;
     var (firstId, firstPosition) = await _appendAsync(conn, stream);
-    var second = await _appendAsync(conn, stream);
+    var (secondId, secondPosition) = await _appendAsync(conn, stream);
     await _archiveAsync(stream);
     await _offloadAsync(conn, stream);
 
-    await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window_archived", firstPosition, second.Position + 1))
-      .IsEquivalentTo([(stream, await _laneAsync(conn, firstId, second.Id), 2)]);
+    await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window_archived", firstPosition, secondPosition + 1))
+      .IsEquivalentTo([(stream, await _laneAsync(conn, firstId, secondId), 2)]);
   }
 
   /// <summary>
@@ -186,14 +186,14 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
     await using var conn = await _openAsync();
     var stream = TrackedGuid.New().Value;
     var (firstId, firstPosition) = await _appendAsync(conn, stream);
-    var second = await _appendAsync(conn, stream);
+    var (secondId, secondPosition) = await _appendAsync(conn, stream);
     await _archiveAsync(stream);
     await _offloadAsync(conn, stream);
     await _executeAsync(conn, "UPDATE wh_stream_digests SET carried_at = NOW() - INTERVAL '15 days' WHERE stream_id = @s", ("s", stream));
     await _executeAsync(conn, "SELECT wh_roll_off_carried_detail(INTERVAL '14 days', 100)");
 
-    await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window_archived", firstPosition, second.Position + 1))
-      .IsEquivalentTo([(stream, await _laneAsync(conn, firstId, second.Id), 2)])
+    await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window_archived", firstPosition, secondPosition + 1))
+      .IsEquivalentTo([(stream, await _laneAsync(conn, firstId, secondId), 2)])
       .Because("the rolled-off bucket still carries both events, and the index holds exactly those");
   }
 
@@ -206,14 +206,14 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
     await using var conn = await _openAsync();
     var stream = TrackedGuid.New().Value;
     var (firstId, firstPosition) = await _appendAsync(conn, stream);
-    var second = await _appendAsync(conn, stream);
+    var (secondId, secondPosition) = await _appendAsync(conn, stream);
     await _executeAsync(conn, "SELECT count(*) FROM wh_purge_streams(@s, false, @p, 0, 'test', 'test')",
       ("s", new[] { stream }), ("p", TrackedGuid.New().Value));
 
-    await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window", firstPosition, second.Position + 1))
+    await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window", firstPosition, secondPosition + 1))
       .IsEmpty().Because("precondition: the live fold no longer holds the purged stream");
-    await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window_archived", firstPosition, second.Position + 1))
-      .IsEquivalentTo([(stream, await _laneAsync(conn, firstId, second.Id), 2)]);
+    await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window_archived", firstPosition, secondPosition + 1))
+      .IsEquivalentTo([(stream, await _laneAsync(conn, firstId, secondId), 2)]);
   }
 
   /// <summary>
@@ -225,7 +225,7 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
     await using var conn = await _openAsync();
     var (purged, archived, live, other) = (TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value);
     var (p1Id, p1Position) = await _appendAsync(conn, purged);
-    var a1 = await _appendAsync(conn, archived);
+    var (a1Id, _) = await _appendAsync(conn, archived);
     var l1 = await _appendAsync(conn, live);
     var o1 = await _appendAsync(conn, other);
     await _executeAsync(conn, "SELECT count(*) FROM wh_purge_streams(@s, false, @p, 0, 'test', 'test')",
@@ -237,7 +237,7 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
       [TYPE], p1Position, o1.Position + 1, [purged, archived, live], TimeSpan.Zero);
 
     await Assert.That(answer!.Digests.Select(d => (d.StreamId, d.DigestLo, d.EventCount)))
-      .IsEquivalentTo([(purged, await _laneAsync(conn, p1Id), 1), (archived, await _laneAsync(conn, a1.Id), 1),
+      .IsEquivalentTo([(purged, await _laneAsync(conn, p1Id), 1), (archived, await _laneAsync(conn, a1Id), 1),
         (live, await _laneAsync(conn, l1.Id), 1)])
       .Because("each named stream is counted, the one not named is not");
     await Assert.That(answer.ComputedThrough).IsEqualTo(o1.Position + 1);
@@ -248,11 +248,11 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
     await using var conn = await _openAsync();
     var stream = TrackedGuid.New().Value;
     var (_, firstPosition) = await _appendAsync(conn, stream);
-    var atMostOnce = await _appendAsync(conn, stream, flags: FLAG_AT_MOST_ONCE);
+    var (_, atMostOncePosition) = await _appendAsync(conn, stream, flags: FLAG_AT_MOST_ONCE);
     await _archiveAsync(stream);
     await _offloadAsync(conn, stream);
 
-    await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window_archived", firstPosition, atMostOnce.Position + 1))
+    await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window_archived", firstPosition, atMostOncePosition + 1))
       .IsEmpty().Because("the index keeps no flags, so a stream it holds an uncounted event of cannot be folded by window");
   }
 
@@ -265,7 +265,7 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
     var objectArchived = TrackedGuid.New().Value;
     var live = TrackedGuid.New().Value;
     var (a1Id, _) = await _appendAsync(conn, archived, origin, originPosition: 11);
-    var a2 = await _appendAsync(conn, archived, origin, originPosition: 12);
+    var (a2Id, _) = await _appendAsync(conn, archived, origin, originPosition: 12);
     _ = await _appendAsync(conn, archived, origin, originPosition: 31);   // outside the window
     await _archiveAsync(archived);
     _ = await _appendAsync(conn, objectArchived, origin, originPosition: 13);
@@ -278,7 +278,7 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
 
     await Assert.That(fold).IsNotNull();
     await Assert.That(fold!.Digests.Select(d => (d.StreamId, d.DigestLo, d.EventCount))).IsEquivalentTo([
-      (archived, await _laneAsync(conn, a1Id, a2.Id), 2), (live, await _laneAsync(conn, l1.Id), 1)]);
+      (archived, await _laneAsync(conn, a1Id, a2Id), 2), (live, await _laneAsync(conn, l1.Id), 1)]);
     await Assert.That(fold.Unfoldable).IsEquivalentTo([objectArchived])
       .Because("a received event archived to an object store keeps no position index, so neither side compares its stream");
   }
@@ -298,7 +298,7 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
       UPDATE wh_event_archive SET origin_service_id = NULL, origin_commit_sequence = NULL, commit_sequence = NULL, flags = NULL
       WHERE event_id = @e
       """, ("e", p1Id));
-    var a1 = await _appendAsync(conn, archived, origin, originPosition: 13);
+    var (a1Id, _) = await _appendAsync(conn, archived, origin, originPosition: 13);
     await _archiveAsync(archived);
 
     var fold = await _coordinator(ctx).ComputeStreamDigestsForChunkCountingArchivedAsync(
@@ -306,7 +306,7 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
 
     await Assert.That(fold).IsNotNull();
     await Assert.That(fold!.Digests.Select(d => (d.StreamId, d.DigestLo, d.EventCount))).IsEquivalentTo([
-      (archived, await _laneAsync(conn, a1.Id), 1)]);
+      (archived, await _laneAsync(conn, a1Id), 1)]);
     await Assert.That(fold.Unfoldable).IsEquivalentTo([placeless])
       .Because("an archived event with neither an origin nor a position cannot be placed in a window, and it is held here, "
         + "so counting the stream would read a deficit no repair can fill");
