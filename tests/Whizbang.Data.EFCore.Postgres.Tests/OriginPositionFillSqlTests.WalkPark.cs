@@ -42,7 +42,7 @@ public partial class OriginPositionFillSqlTests {
     return held;
   }
 
-  private static Task<string> _walkRowAsync(NpgsqlConnection conn, Guid origin) =>
+  private static Task<string> _parkedWalkRowAsync(NpgsqlConnection conn, Guid origin) =>
     _textAsync(conn, $"SELECT to_jsonb(w)::text FROM wh_origin_position_walk w WHERE origin_service_id = '{origin}'");
 
   private static async Task<string> _textAsync(NpgsqlConnection conn, string sql) {
@@ -61,12 +61,12 @@ public partial class OriginPositionFillSqlTests {
     _ = await _backedOffAsync(conn, origin);
 
     var parking = await _askAsync(_t0.AddHours(1));
-    var parked = await _walkRowAsync(conn, origin);
+    var parked = await _parkedWalkRowAsync(conn, origin);
     var whileParked = await _askAsync(_t0.AddHours(2));
 
     await Assert.That(parking!.EventIds).IsEmpty().Because("the one held event waits two days on its backoff");
     await Assert.That(whileParked).IsNull().Because("a walk whose lap asked nothing is parked, not due after the lap pause");
-    await Assert.That(await _walkRowAsync(conn, origin)).IsEqualTo(parked).Because("a parked walk writes nothing");
+    await Assert.That(await _parkedWalkRowAsync(conn, origin)).IsEqualTo(parked).Because("a parked walk writes nothing");
 
     var newlyHeld = await _seedAsync(conn, origin, null, minutesAgo: 5);
     var woken = await _askAsync(_t0.AddHours(3));
@@ -98,12 +98,12 @@ public partial class OriginPositionFillSqlTests {
     await _fillAsync(conn, origin, [filled], [4_242], unknown: []);
 
     var emptyLap = await _askAsync(_t0.AddHours(1));
-    var parked = await _walkRowAsync(conn, origin);
+    var parked = await _parkedWalkRowAsync(conn, origin);
     var whileParked = await _askAsync(_t0.AddDays(3));
 
     await Assert.That(emptyLap!.EventIds).IsEmpty();
     await Assert.That(whileParked).IsNull().Because("an origin with nothing held has nothing to ask, so its walk stays parked");
-    await Assert.That(await _walkRowAsync(conn, origin)).IsEqualTo(parked);
+    await Assert.That(await _parkedWalkRowAsync(conn, origin)).IsEqualTo(parked);
 
     var later = await _seedAsync(conn, origin, null, minutesAgo: 1);
     await Assert.That((await _askAsync(_t0.AddDays(3).AddMinutes(1)))!.EventIds).IsEquivalentTo([later]);
