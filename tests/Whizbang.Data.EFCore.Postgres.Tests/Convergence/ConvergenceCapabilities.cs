@@ -14,12 +14,13 @@ internal enum CapabilityFinding {
   /// <summary>Nothing.</summary>
   None = 0,
 
-  /// <summary>An event delivered live, with its position, was redelivered or asked for by position: live traffic became
-  /// repair work.</summary>
+  /// <summary>An event delivered live, with its position, was named by a redelivery request or a position ask, or a
+  /// stream only live traffic wrote was asked to be redelivered: live traffic became repair work. A live event that rides
+  /// along in the redelivery of a stream asked for another reason is reported, not found.</summary>
   LiveTrafficBecameRepair = 1,
 
-  /// <summary>While live traffic ran and nothing blocked the pair, the seal fell more than two cycles behind the origin's
-  /// sealable head.</summary>
+  /// <summary>From the third cycle of live traffic on, the seal stopped short of the sealable head with nothing in the stores
+  /// to explain it, though the pair sealed once the traffic ended: the seal did not follow the moving head.</summary>
   SealFellBehindTheMovingHead = 2,
 
   /// <summary>A side's store latched stream order rule 2 while an instance of a release before the round was live on it
@@ -144,6 +145,7 @@ internal sealed record LiveTrafficOptions(
 /// </summary>
 internal sealed class LiveTraffic(LiveTrafficOptions options) : ConvergenceCapability {
   private readonly HashSet<Guid> _live = [];
+  private readonly HashSet<Guid> _liveOnlyStreams = [];
   private readonly List<Guid> _ownStreams = [];
   private readonly List<Guid> _consumerStreams = [];
   private readonly List<(int Cycle, long Seal, long Sealable, int Blockers)> _timeline = [];
@@ -165,6 +167,7 @@ internal sealed class LiveTraffic(LiveTrafficOptions options) : ConvergenceCapab
   /// <inheritdoc />
   public override Task PrepareAsync(ConvergencePair pair) {
     _ownStreams.AddRange(Enumerable.Range(0, 3).Select(_ => TrackedGuid.New().Value));
+    _liveOnlyStreams.UnionWith(_ownStreams);
     _consumerStreams.AddRange(Enumerable.Range(0, 2).Select(_ => TrackedGuid.New().Value));
     return Task.CompletedTask;
   }
@@ -188,23 +191,26 @@ internal sealed class LiveTraffic(LiveTrafficOptions options) : ConvergenceCapab
   /// <inheritdoc />
   public override Task<CapabilityFinding> JudgeAsync(ConvergencePair pair, PairCensus census) {
     var found = CapabilityFinding.None;
-    var redelivered = pair.Harness.Redelivered.Where(_live.Contains).Distinct().ToList();
+    var requests = pair.Harness.RedeliveryRequests();
+    var namedById = requests.SelectMany(r => r.EventIds ?? []).Where(_live.Contains).Distinct().ToList();
+    var liveStreamsAsked = requests.SelectMany(r => r.StreamIds ?? []).Where(_liveOnlyStreams.Contains).Distinct().ToList();
     var asked = pair.Harness.PositionAsks().SelectMany(a => a.EventIds).Where(_live.Contains).Distinct().ToList();
-    Notes.Add($"live traffic: {_live.Count} event(s) delivered live in {options.Cycles} cycle(s); "
+    var alongside = pair.Harness.Redelivered.Where(_live.Contains).Distinct().Count();
+    Notes.Add($"live traffic: {_live.Count} event(s) delivered live in {options.Cycles} cycle(s), {alongside} of them redelivered "
+              + "with a stream asked for another reason; "
               + string.Join("; ", _timeline.Select(t => $"cycle {t.Cycle} seal {t.Seal} of {t.Sealable}, {t.Blockers} blocker(s)")));
-    if (redelivered.Count > 0 || asked.Count > 0) {
+    if (namedById.Count > 0 || liveStreamsAsked.Count > 0 || asked.Count > 0) {
       found |= CapabilityFinding.LiveTrafficBecameRepair;
-      Notes.Add($"live traffic became repair: {redelivered.Count} live event(s) redelivered, {asked.Count} asked for by position"
-                + $" (first: {string.Join(", ", redelivered.Concat(asked).Take(3))})");
+      Notes.Add($"live traffic became repair: {namedById.Count} live event(s) named by a redelivery request, {liveStreamsAsked.Count} "
+                + $"stream(s) only live traffic wrote asked to be redelivered, {asked.Count} live event(s) asked for by position (first: "
+                + $"{string.Join(", ", namedById.Concat(liveStreamsAsked).Concat(asked).Take(3))})");
     }
-    if (_timeline.Count >= 3) {
-      var last = _timeline[^1];
-      var twoBefore = _timeline[^3];
-      if (last.Blockers == 0 && last.Seal < twoBefore.Sealable) {
-        found |= CapabilityFinding.SealFellBehindTheMovingHead;
-        Notes.Add($"the seal fell behind the moving head: at cycle {last.Cycle} it was {last.Seal}, short of the sealable head "
-                  + $"{twoBefore.Sealable} of cycle {twoBefore.Cycle}, with nothing blocking");
-      }
+    // The first two cycles are the era's own history settling; from the third, a seal short of the head with nothing in the
+    // stores to explain it is the traffic's, when the pair seals once the traffic stops.
+    var lagging = _timeline.Where(t => t.Cycle >= 3 && t.Blockers == 0 && t.Seal < t.Sealable).ToList();
+    if (lagging.Count > 0 && census.Sealed) {
+      found |= CapabilityFinding.SealFellBehindTheMovingHead;
+      Notes.Add("the seal fell behind the moving head: " + string.Join("; ", lagging.Select(t => $"cycle {t.Cycle} at {t.Seal} of {t.Sealable}")));
     }
     return Task.FromResult(found);
   }
@@ -225,6 +231,7 @@ internal sealed class LiveTraffic(LiveTrafficOptions options) : ConvergenceCapab
         _written.Add($"existing {tenant}");
       } else if (roll < options.ExistingStreamShare + options.ShortLivedShare && _consumes<ItemStarted>(pair) && _consumes<ItemCompleted>(pair)) {
         var item = TrackedGuid.New().Value;
+        _ = _liveOnlyStreams.Add(item);
         emits.Add(ConvergenceEmit.Of(item, new ItemStarted(item, _n++)) with { Tenant = tenant });
         emits.Add(ConvergenceEmit.Of(item, new ItemCompleted(item, _n++)) with { Tenant = tenant });
         _written.Add($"short-lived {tenant}");
@@ -578,18 +585,19 @@ internal sealed class Restarts(bool lose) : ConvergenceCapability {
   private readonly List<(int From, TwoServiceWireDirection Direction, string Kind, string Side)> _pending = lose
     ? [
       (1, TwoServiceWireDirection.ToConsumer, nameof(Whizbang.Core.Messaging.IntegrityManifest), ""),
-      (2, TwoServiceWireDirection.ToOrigin, nameof(Whizbang.Core.Messaging.RequestRedeliveryCommand), ""),
-      (2, TwoServiceWireDirection.ToConsumer, "RedeliveryComposite", ""),
-      (2, TwoServiceWireDirection.ToConsumer, nameof(Whizbang.Core.Messaging.OriginPositionsAnswer), ""),
-      (3, TwoServiceWireDirection.ToConsumer, nameof(Whizbang.Core.Messaging.BackfillWindowAnswer), ""),
+      (1, TwoServiceWireDirection.ToOrigin, nameof(Whizbang.Core.Messaging.RequestRedeliveryCommand), ""),
+      (1, TwoServiceWireDirection.ToConsumer, "RedeliveryComposite", ""),
+      (1, TwoServiceWireDirection.ToConsumer, nameof(Whizbang.Core.Messaging.OriginPositionsAnswer), ""),
+      (1, TwoServiceWireDirection.ToConsumer, nameof(Whizbang.Core.Messaging.BackfillWindowAnswer), ""),
     ]
     : [
+      // Each at the first message of its kind: repairs and position asks happen in a shape's first cycles, if at all.
       (1, TwoServiceWireDirection.ToOrigin, nameof(Whizbang.Core.Messaging.RequestIntegrityManifest), "origin"),
       (2, TwoServiceWireDirection.ToConsumer, nameof(Whizbang.Core.Messaging.IntegrityManifest), "consumer"),
-      (2, TwoServiceWireDirection.ToOrigin, nameof(Whizbang.Core.Messaging.RequestRedeliveryCommand), "origin"),
-      (3, TwoServiceWireDirection.ToConsumer, "RedeliveryComposite", "consumer"),
-      (3, TwoServiceWireDirection.ToOrigin, nameof(Whizbang.Core.Messaging.RequestOriginPositions), "origin"),
-      (4, TwoServiceWireDirection.ToConsumer, nameof(Whizbang.Core.Messaging.OriginPositionsAnswer), "consumer"),
+      (1, TwoServiceWireDirection.ToOrigin, nameof(Whizbang.Core.Messaging.RequestRedeliveryCommand), "origin"),
+      (1, TwoServiceWireDirection.ToConsumer, "RedeliveryComposite", "consumer"),
+      (1, TwoServiceWireDirection.ToOrigin, nameof(Whizbang.Core.Messaging.RequestOriginPositions), "origin"),
+      (1, TwoServiceWireDirection.ToConsumer, nameof(Whizbang.Core.Messaging.OriginPositionsAnswer), "consumer"),
     ];
   private readonly List<string> _fired = [];
   private int _cycle;

@@ -130,6 +130,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   private readonly List<Guid> _dispatchableRedeliveries = [];
   private bool _originBuilt;
   private bool _consumerBuilt;
+  private readonly Dictionary<string, Convergence.ConvergenceObjectStore> _objectStores = new(StringComparer.Ordinal);
 
   private TwoServiceHarness(Dictionary<string, EventFlags> markers) => _markers = markers;
 
@@ -1034,10 +1035,22 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       Pump = pump,
       Maintenance = _engine.Maintenance,
       DeferDeliveries = _engine.DeferDeliveries,
-      ArchiveObjects = _engine.ObjectArchives ? new Convergence.ConvergenceObjectStore(clock ?? TimeProvider.System, serviceName) : null,
+      ArchiveObjects = _engine.ObjectArchives ? _objectStoreOf(serviceName, clock) : null,
       OwnedDomains = ownedDomains,
       Catalog = _engine.Catalog,
     });
+
+  /// <summary>
+  /// #3010: one side's object store, made once for the harness's life: it is storage outside the service, so a restart
+  /// finds the objects the earlier process wrote.
+  /// </summary>
+  private Convergence.ConvergenceObjectStore _objectStoreOf(string serviceName, TimeProvider? clock) {
+    if (!_objectStores.TryGetValue(serviceName, out var store)) {
+      store = new Convergence.ConvergenceObjectStore(clock ?? TimeProvider.System, serviceName);
+      _objectStores[serviceName] = store;
+    }
+    return store;
+  }
 
   /// <summary>
   /// #3010: one pass of the origin's own checkpoint worker, as a host runs it: it advances the origin's checkpoint window and

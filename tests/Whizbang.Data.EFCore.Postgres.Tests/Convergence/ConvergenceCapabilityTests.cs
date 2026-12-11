@@ -85,6 +85,8 @@ public class ConvergenceCapabilityTests : EFCoreTestBase {
     var with = ConvergenceCapabilities.Make(capability);
 
     var result = await ConvergenceRunner.RunAsync(pair, new ConvergenceRunOptions(Capabilities: [with]));
+    // What the capability did, printed for a passing run too: a disturbance that never fired proves nothing.
+    Console.WriteLine($"{capability} on {shape}: {result.Verdict}; {string.Join(" | ", with.Notes)}");
 
     await Assert.That(with.Accepts(result.Verdict)).IsTrue()
       .Because($"{shape} with {capability} must reach {with.Expectation}; it reached {result.Verdict}\n{result.Report}");
@@ -134,6 +136,17 @@ public class ConvergenceCapabilityTests : EFCoreTestBase {
     await Assert.That(pair.Harness.Restarts.Origin).IsGreaterThanOrEqualTo(3).Because(string.Join("\n", restarts.Notes));
     await Assert.That(pair.Harness.Restarts.Consumer).IsGreaterThanOrEqualTo(2).Because(string.Join("\n", restarts.Notes));
     await Assert.That(result.Verdict).IsEqualTo(ConvergenceVerdict.Converges).Because(result.Report);
+  }
+
+  [Test]
+  public async Task ARestart_FindsTheObjectsItsSideArchivedBefore_AsStorageOutsideTheServiceAsync() {
+    await using var pair = await IntegrityEraFixtureTests.EraShapeAsync(IntegrityEra.ObjectArchivesBeforePositionsKept, ConnectionString, DbContextOptions);
+    await pair.RestartAsync("origin");
+
+    _ = await ConvergenceRunner.CycleAsync(pair, 1);
+
+    await Assert.That(await TwoServiceHarness.CountAsync(pair.Harness.Origin, "SELECT count(*) FROM wh_archived_event_positions"))
+      .IsGreaterThan(0L).Because("the restarted origin indexes the positions of the objects its earlier process archived");
   }
 
   [Test]
