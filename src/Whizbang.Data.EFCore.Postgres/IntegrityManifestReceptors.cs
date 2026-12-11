@@ -1310,6 +1310,7 @@ public sealed partial class IntegrityManifestReceptor(
     var reportFlags = divergent.Count > 0
       ? await ledger.TryBeginReportBatchAsync(observations, now, cooldown, cancellationToken).ConfigureAwait(false)
       : [];
+    await _recordIdentityDifferencesAsync(coordinator, message, divergent, now, cancellationToken).ConfigureAwait(false);
     // #2365: the deficits a redelivery answer had filled, short again: one turn of the resync loop each, counted once per
     // answer by the ledger.
     var shortAgainKeys = new List<IntegrityRepairLedger.DivergenceKey>();
@@ -2401,6 +2402,44 @@ public sealed partial class IntegrityManifestReceptor(
     }
     return message with { Digests = [.. message.Digests.Where(d => !uncomparable.Contains(d.StreamId))] };
   }
+
+  /// <summary>
+  /// #3010: the streams of a windowed stream-level answer that hold as many events as the origin's under other identities
+  /// (an equal count, a different fold): a difference no redelivery changes, since the consumer already holds that many
+  /// events and the origin's copies are dropped as the duplicates they are not. Each is recorded once, as the stream the
+  /// origin cannot compare is (#3054, <see cref="IWorkCoordinator.IntegrityRecordUncomparableStreamsAsync"/>), with one
+  /// warning; the window's type-level mismatch is then learned and not drilled into every audit, and the seal's narrowing
+  /// stops below the row (it is unhealable). The window stays unsealed, and the first sighting is reported as before. A
+  /// composite child placed under its legacy id with no origin id recorded (an origin before 1192 answered none, or this
+  /// service's release did not keep it) is such a stream. A whole-history answer has no window to learn, and is left as is.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:ManifestReceptor_AWindowedEqualCountDifferentFold_IsRecordedOnceAsADifferenceNoRepairChanges_AndStillAlarmsAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:ManifestReceptor_AWholeHistoryEqualCountDifferentFold_IsNotRecordedAsync</tests>
+  private async Task _recordIdentityDifferencesAsync(
+      IWorkCoordinator coordinator, IntegrityManifest message,
+      List<(StreamDigest Origin, StreamDigest? Mine, bool IsDeficit, string Reason)> divergent, DateTimeOffset now,
+      CancellationToken cancellationToken) {
+    if (message.ComputedThrough is not long until) {
+      return;
+    }
+    var identities = divergent.FindAll(d => d.Reason == "identity_mismatch");
+    if (identities.Count == 0) {
+      return;
+    }
+    var recorded = await coordinator.IntegrityRecordUncomparableStreamsAsync(message.OriginServiceId,
+      identities.ConvertAll(d => d.Origin), identities.ConvertAll(d => d.Mine), message.SinceSequence.GetValueOrDefault(), until,
+      now, cancellationToken).ConfigureAwait(false);
+    foreach (var key in recorded) {
+      LogIdentityDifferenceRecorded(logger, key.EventType, key.TenantScope, key.StreamId, message.OriginServiceName);
+    }
+  }
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Integrity audit: {EventType} (tenant {TenantScope}) on stream {StreamId} holds as many events as origin "
+            + "'{OriginServiceName}' under other identities, which no redelivery changes. Recorded once as a difference no "
+            + "repair changes; the window it sits in is not drilled into again and is never sealed over (#3010)")]
+  private static partial void LogIdentityDifferenceRecorded(ILogger logger, string eventType, string? tenantScope, Guid streamId, string originServiceName);
 
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "Integrity audit cannot compare {EventType} (tenant {TenantScope}) on stream {StreamId} with origin '{OriginServiceName}': "
