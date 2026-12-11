@@ -1,6 +1,6 @@
 # Central service, minimal 1.0 version: the shared subject key store
 
-Status: **reviewed** (owner answers 2026-12-06; no open questions). Prerequisite S0 of `plans/subject-data-protection.md`.
+Status: **reviewed** (owner answers 2026-12-06; no open questions). C1 complete (see C1 status). Prerequisite S0 of `plans/subject-data-protection.md`.
 Issues: #2852 (this work), #2850 (subject-scoped data protection), #1474 (the central service in general).
 
 ## Goal
@@ -143,6 +143,60 @@ whether the client is registered.
   piggybacking and client catch-up, unavailable-versus-erased handling, startup readiness gate, sample host.
   Integration tests run two services and a central service against real Postgres, including a service that
   was down during an erasure.
+### C1 status (2026-12-09, `feat/2852-central-service`)
+
+Complete. The erasure feed came with #2980 (`SubjectErasure`, `GetErasureSequenceAsync`, `ReadErasuresAsync`, the
+follower and the cascade); C1 serves it through the central service: `GET /whizbang/central/keys/erasures/sequence` and
+`GET /whizbang/central/keys/erasures?after=&max=`, the client's two members over them, and the feed's head on every key
+response, which the client hands to the service's follower (`SubjectErasureFollower.SequenceSeen`). Integration tests run
+two services and a central service against real Postgres, including a service that was down during an erasure, in both
+hosting shapes.
+
+Decisions made while building C1:
+- **The separate-database backend stays where it is** (`Whizbang.Data.Postgres.DataProtection.PostgresSubjectKeyStore`);
+  no `Whizbang.DataProtection.KeyDatabase` package. One implementation, two placements, as planned.
+- **The central tables live in the key database**, beside `wh_subjects` and in its schema (`wh_central_services`,
+  `wh_central_credentials`, `wh_central_external_identities`, `wh_central_signing_keys`, `wh_central_assertions`,
+  `wh_central_destroy_audit`), created on first use like the key store's tables. So a dedicated host needs no startup
+  pipeline, and the hosted shape never puts them in the application's own database. No numbered migration.
+- **Wire contracts, routes and the token format live in the client package**, internal and shared with the server
+  (`InternalsVisibleTo`, as Core shares with the drivers): no third contracts package, and no public DTO surface.
+- **JWTs are written by hand** over `Utf8JsonWriter`/`JsonDocument` with `System.Security.Cryptography` (ES256 for what
+  Whizbang signs; RS256 or ES256 to verify an external issuer): no JWT library dependency, AOT-safe.
+- **Cloud identity tokens are exchanged at the token endpoint**, not presented on key calls, so every key endpoint
+  validates one kind of token (the central service's own, carrying the mapped service's grants).
+- **Grants per operation:** get-or-create needs read and create (it returns existing keys); index keys need read.
+- **A fully open selector is refused for a get by selector as well as a destroy**, at the server and before any call in
+  the client: handing out every key over the network is never a warm-up.
+- **Assertions are one-use:** their ids are recorded until they expire (`wh_central_assertions`), and an assertion may
+  live at most five minutes.
+- **Signing keys rotate lazily:** the first token signed after the rotation period creates the next key (an insert that
+  is a no-op when another instance already did); retired keys stay published for a token's lifetime plus the skew.
+- **The destroy audit is written before the destroy and completed after it**, so a destroy that fails part-way stays on
+  record. Dry runs are not audited.
+- **The enrollment endpoints are a separate mapper** (`MapWhizbangCentralEnrollment`) the application puts behind its
+  own authorization; `MapWhizbangCentral` never maps them. The CLI calls them (`whizbang central keygen|enroll|revoke`),
+  so the CLI takes no ASP.NET Core dependency.
+- **Registering both the role and the client fails at registration**, whichever is first, unconditionally: a service
+  cannot tell whether a configured address is itself.
+- **Operating mode:** the client's HTTP client is marked with the new `AsWhizbangInfrastructure()`, which the egress
+  filter skips; a real destroy checks `whizbang.commands.accept` and is answered 503 with the mode header (dry runs,
+  reads and creates go on).
+- **The feed needs `keys:read`.** Every service that reads protected data must follow the feed to drop and cascade what
+  was erased, and the feed holds references, never key material, so it takes the grant those services already hold.
+- **The head is piggybacked, the poll is the fallback.** Every key response carries the head; a head above any the
+  follower knows wakes it at once (`SequenceSeen`, new in Core), the same head on every later answer wakes nothing. The
+  head is one primary-key read per key request on the central service. A service that makes no key calls still follows
+  the feed on its poll interval.
+- **The destroy audit and the feed cannot disagree.** The central destroy goes through the key database's store with the
+  audit record's id (`PostgresSubjectKeyStore.DestroyManyAsync(selector, requestedBy)`, recorded in the feed's new
+  `requested_by` column) in the same statement that removes the keys and appends the erasure. Reading the audit joins each
+  record to its erasure, so a record whose completion was lost still reads what it removed, when, and the sequence.
+- **The directory takes its times from its clock** (`TimeProvider`), never the database server's, like the key store.
+- **The health check is not a readiness check** (tags `whizbang`, `central`): a central outage must not take every
+  service out of its load balancer while cached keys still work. Readiness at startup is the `CentralKeyStore` step,
+  which gets a token.
+
 - **C2.** Broker push for erasure notifications.
 - **C3 (with data-protection S5).** Azure Key Vault backend.
 

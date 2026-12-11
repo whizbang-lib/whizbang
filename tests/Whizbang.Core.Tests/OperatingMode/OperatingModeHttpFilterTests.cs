@@ -76,6 +76,25 @@ public class OperatingModeHttpFilterTests {
   }
 
   [Test]
+  public async Task HttpFilter_AnInfrastructureClient_IsNotGated_InAnyModeAsync() {
+    // #2852: a client Whizbang needs to keep processing at all (the central key store's) is infrastructure, not an
+    // outbound effect: a mode that suppresses external effects must not cut a service off from its own keys.
+    var handler = new CountingHandler();
+    await using var provider = _provider(ISOLATED, new CountingHandler(), services =>
+      services.AddHttpClient("keys").AsWhizbangInfrastructure().ConfigurePrimaryHttpMessageHandler(() => handler));
+
+    var response = await provider.GetRequiredService<IHttpClientFactory>().CreateClient("keys").GetAsync(new Uri("https://central.internal/"));
+
+    await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+    await Assert.That(handler.Sent).IsEqualTo(1);
+    var options = provider.GetRequiredService<IOptions<OperatingModeHttpOptions>>().Value;
+    await Assert.That(options.IsInfrastructure("keys")).IsTrue();
+    await Assert.That(options.IsInfrastructure("payroll")).IsFalse();
+    await Assert.That(options.IsInfrastructure(null)).IsFalse();
+    await Assert.That(() => ((IHttpClientBuilder)null!).AsWhizbangInfrastructure()).Throws<ArgumentNullException>();
+  }
+
+  [Test]
   public async Task HttpFilter_ASubstituteResponse_IsReturned_AnythingElseIsNotSentAsync() {
     var handler = new CountingHandler();
     await using var provider = _provider(ISOLATED, handler, services => {

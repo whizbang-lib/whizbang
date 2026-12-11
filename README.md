@@ -156,6 +156,15 @@ Message body offload and event archive objects in a storage account, active when
 |---|---|---|
 | [Whizbang.Storage.AzureBlob](https://www.nuget.org/packages/SoftwareExtravaganza.Whizbang.Storage.AzureBlob/) | [![NuGet](https://img.shields.io/nuget/vpre/SoftwareExtravaganza.Whizbang.Storage.AzureBlob.svg?label=)](https://www.nuget.org/packages/SoftwareExtravaganza.Whizbang.Storage.AzureBlob/) | Azure Blob Storage for Whizbang: message body offload (claim check) and event archive objects, active when referenced and configured (Whizbang:Storage:AzureBlob). |
 
+#### Central service
+
+The one place every service reaches subject keys through: the server a deployment hosts, and the client every other service uses.
+
+| Package | Version | What it is for |
+|---|---|---|
+| [Whizbang.Central](https://www.nuget.org/packages/SoftwareExtravaganza.Whizbang.Central/) | [![NuGet](https://img.shields.io/nuget/vpre/SoftwareExtravaganza.Whizbang.Central.svg?label=)](https://www.nuget.org/packages/SoftwareExtravaganza.Whizbang.Central/) | The Whizbang central service: the one place every service reaches subject keys through, as a library a deployment hosts in its own ASP.NET Core app (dedicated, or inside an application service). |
+| [Whizbang.Central.Client](https://www.nuget.org/packages/SoftwareExtravaganza.Whizbang.Central.Client/) | [![NuGet](https://img.shields.io/nuget/vpre/SoftwareExtravaganza.Whizbang.Central.Client.svg?label=)](https://www.nuget.org/packages/SoftwareExtravaganza.Whizbang.Central.Client/) | The Whizbang central-service client: the subject key store every service reaches its keys through, over an authenticated, batched HTTP/2 API, with service-token exchange (a key-pair credential or a cloud identity), a reachability health check and a startup readiness gate. |
+
 #### Message offload
 
 Move large message bodies out of the broker and database (claim check).
@@ -278,7 +287,7 @@ dotnet add package SoftwareExtravaganza.Whizbang.Data.EFCore.Postgres
 ## Quality
 
 <!-- auto:quality -->
-- **Tests:** 51,000+ across unit, generator, integration and transport suites, run on every pull request.
+- **Tests:** 52,000+ across unit, generator, integration and transport suites, run on every pull request.
 - **Coverage:** 99.8% of library lines; every pull request must cover all of its new lines and add no
   SonarCloud findings.
 <!-- /auto:quality -->

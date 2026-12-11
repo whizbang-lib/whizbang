@@ -43,6 +43,28 @@ public class SubjectErasureFollowerLoopTests {
   }
 
   [Test]
+  public async Task ASequenceSeenAboveTheHead_PollsAtOnce_WithNoTimePassingAsync() {
+    // #2852: the central-service client hands the head each key response carries to the follower.
+    var store = new FeedStore();
+    var clock = new FakeTimeProvider();
+    var options = Options.Create(new SubjectErasureFollowerOptions { PollInterval = TimeSpan.FromSeconds(30) });
+    var cache = new SubjectKeyCache(store, Options.Create(new SubjectKeyCacheOptions()), clock);
+    using var follower = new SubjectErasureFollower(store, cache, options, null, null, null, clock, null);
+    var polls = new PollRecorder(follower);
+
+    await follower.StartAsync(CancellationToken.None);
+    await polls.WaitForAsync(1);
+    store.Head = 1;
+    var woke = follower.SequenceSeen(1);
+    var next = await polls.WaitForAsync(2);
+    await follower.StopAsync(CancellationToken.None);
+
+    await Assert.That(woke).IsTrue();
+    await Assert.That(next.Head).IsEqualTo(1L).Because("the follower pulled at once, with no time passing");
+    await Assert.That(next.EvictedThrough).IsEqualTo(1L);
+  }
+
+  [Test]
   public async Task AFailedPoll_IsReported_AndTheNextIntervalPollsAgainAsync() {
     var store = new FeedStore { Failure = new TimeoutException("the key store did not answer") };
     var clock = new FakeTimeProvider();

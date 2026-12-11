@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The central service over a real PostgreSQL key database (#2852): the directory's tables, and a central service with
+       two services calling it, in its dedicated shape and hosted inside an application service. Its name keeps it out of
+       the EF Core and Dapper legs' project filters; ci.yml runs it on a Postgres leg of its own. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <!-- Integration: requires PostgreSQL via Testcontainers -->
+    <WhizbangTestType>Integration</WhizbangTestType>
+    <WhizbangTestTags>Postgres;Docker;Data</WhizbangTestTags>
+    <NoWarn>$(NoWarn);CA1707</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
+    <PackageReference Include="TUnit" />
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="SSH.NET" />
+    <PackageReference Include="Testcontainers.PostgreSql" />
+    <PackageReference Include="Microsoft.AspNetCore.TestHost" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- A service's recorded ledger and cascade, shared with the component tests rather than copied. -->
+    <Compile Include="../Whizbang.Central.Component.Tests/ErasureFakes.cs" Link="ErasureFakes.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Whizbang.Core/Whizbang.Core.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Central.Client/Whizbang.Central.Client.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Central/Whizbang.Central.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Data.Postgres/Whizbang.Data.Postgres.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Testing/Whizbang.Testing.csproj" />
+  </ItemGroup>
+
+</Project>

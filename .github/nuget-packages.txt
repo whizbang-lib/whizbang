@@ -2,6 +2,8 @@
 # verify-packages action: a publish must contain exactly these, at exactly one version.
 # Add a line when a project becomes packable; remove one when it stops.
 SoftwareExtravaganza.Whizbang.Archive.AzureBlob
+SoftwareExtravaganza.Whizbang.Central
+SoftwareExtravaganza.Whizbang.Central.Client
 SoftwareExtravaganza.Whizbang.CLI
 SoftwareExtravaganza.Whizbang.Core
 SoftwareExtravaganza.Whizbang.Data.Dapper.Custom
