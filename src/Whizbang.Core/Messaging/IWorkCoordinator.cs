@@ -4038,6 +4038,8 @@ public interface IWorkCoordinator {
   /// no resume cursor). Monotonic — a late or replayed advance can only move it forward. Default
   /// no-op for engines without the seal store.
   /// </summary>
+  /// <remarks>#3024: the seal then takes every range of verified history kept above it (by the generation guard, when a
+  /// rewrite reached below it) that it now reaches, so it can end past <c>through</c>.</remarks>
   /// <param name="originServiceId">The origin the seal is against.</param>
   /// <param name="through">The verified window's exclusive end — the next audit's start.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
@@ -4381,12 +4383,19 @@ public interface IWorkCoordinator {
   /// from a later generation, a generation that went back) the seal resets to zero as before (false). Default: the
   /// generation-only guard.
   /// </summary>
+  /// <remarks>
+  /// #3024: with <see cref="IntegrityHistoryRewrite.Ranges"/> set, the rewritten ranges are subtracted from what this
+  /// consumer verified instead: the seal falls to the first position they reached below it (false), and the verified
+  /// history above that point they did not reach is kept, for <see cref="AdvanceIntegritySealAsync"/> to take back. Without
+  /// ranges a floor is one range with no end, so nothing above it is kept.
+  /// </remarks>
   /// <param name="originServiceId">The origin whose generation the manifest carried.</param>
   /// <param name="generation">The carried generation.</param>
   /// <param name="rewrite">How far the origin's history was rewritten since a generation; null when it cannot say.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <docs>resilience/stream-integrity</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginRewriteFloorSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealKeptRangesSqlTests.cs</tests>
   Task<bool> EnsureIntegritySealGenerationAsync(
     Guid originServiceId, long generation, IntegrityHistoryRewrite? rewrite, CancellationToken cancellationToken = default) =>
     EnsureIntegritySealGenerationAsync(originServiceId, generation, cancellationToken);
