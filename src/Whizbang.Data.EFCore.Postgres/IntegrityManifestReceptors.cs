@@ -2154,8 +2154,11 @@ public sealed partial class IntegrityManifestReceptor(
           .ConfigureAwait(false);
         LogSealAdvanced(logger, message.OriginServiceName, through);
         // #2930: every per-stream row whose window lies below the seal is a gap the advance proved closed, whether the
-        // window was narrowed, capped or reached the head.
-        _recordHeals(services, await coordinator.IntegrityHealStreamRowsThroughAsync(message.OriginServiceId, through, cancellationToken)
+        // window was narrowed, capped or reached the head. #3051: the seal ends past the window when the advance took the
+        // ranges kept above it, and the rows inside those are below the seal too.
+        var sealedThrough = Math.Max(through,
+          await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false));
+        _recordHeals(services, await coordinator.IntegrityHealStreamRowsThroughAsync(message.OriginServiceId, sealedThrough, cancellationToken)
           .ConfigureAwait(false));
         if (message.NarrowingUntil is not null) {
           // #2865: only the first part of a window that did not match is proven. The window above the seal did not match in
