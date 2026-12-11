@@ -134,6 +134,67 @@ internal static class ConvergenceScenarios {
   }
 
   /// <summary>
+  /// #3047, the deployed lane split. A workflow step's composite emitted four children of two types. The consumer holds them
+  /// under the ids it derived before #2266 (legacy ids, without the origin's position), each copy's first hop naming the
+  /// origin, and the origin's own copies of the second and third reached it later through repair, so the stream holds both,
+  /// interleaved. An earlier consumer release answered a repair with every event it held of the stream, all named as its
+  /// own, so the origin holds the consumer's copies of the second and third children under the consumer's lane, and an
+  /// earlier release's lane return (#2657, #2943) took those two copies for the consumer's own and moved them into its own
+  /// lane. The consumer also writes history of its own, so its own lane seals epochs over the copies.
+  /// </summary>
+  /// <param name="connectionString">The consumer's store.</param>
+  /// <param name="options">Its context options.</param>
+  /// <returns>The pair, the copies the origin holds under the consumer's lane, and the composite's stream.</returns>
+  public static async Task<(ConvergencePair Pair, Guid[] ShippedBack, Guid Stream)> OriginLaneSplitAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    var step = ConvergenceEmit.TypeOf<StepRecorded>();
+    var item = ConvergenceEmit.TypeOf<ItemStarted>();
+    string[] types = [step, item, ConvergenceEmit.TypeOf<EntryAppended>()];
+    const string name = "origin-events-returned-to-the-consumers-own-lane";
+    var pair = await ConvergencePair.CreateAsync(name, connectionString, options, types, o => o.MaxAuditWindowSequences = (int)WIDTH);
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+
+    var fillers = TrackedGuid.New().Value;
+    var delivered = new List<Guid>();
+    TwoServiceEmit filler(int n) => ConvergenceEmit.Of(fillers, new EntryAppended(fillers, n));
+    delivered.Add((await h.EmitAsync(filler(0)))[0]);
+    var b = ((await EraFixtures.OriginHeadAsync(h) / WIDTH) + 2) * WIDTH;
+    await EraFixtures.FillToAsync(h, b, filler, delivered);
+
+    var command = TrackedGuid.New().Value;
+    var composite = TrackedGuid.New().Value;
+    var stream = TrackedGuid.New().Value;
+    string[] childTypes = [step, item, step, item];
+    TwoServiceEmit child(int k, Guid? id) => k % 2 == 0
+      ? ConvergenceEmit.Of(stream, new StepRecorded(stream, k), id)
+      : ConvergenceEmit.Of(stream, new ItemStarted(stream, k), id);
+    var copies = await h.EmitAsync([.. Enumerable.Range(0, 4).Select(k =>
+      child(k, Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, k, childTypes[k])))]);
+    await EraFixtures.FillToAsync(h, b + 22, filler, delivered);
+    _ = await h.DeliverAsync(delivered, withStreamVersion: true);
+
+    await EraFixtures.ChildrenWrittenBeforeTheLegacyBoundaryAsync(h, command, copies);
+    var held = new Guid[copies.Length];
+    for (var k = 0; k < copies.Length; k++) {
+      var rendering = k % 2 == 0 ? ConvergenceEmit.OlderBuildOf<StepRecorded>(1, 65) : ConvergenceEmit.OlderBuildOf<ItemStarted>(1, 65);
+      held[k] = EraFixtures.LegacyChildId(composite, k, rendering);
+      _ = await h.DeliverUnderAsync(copies[k], held[k], withSequence: false);
+    }
+    _ = await h.DeliverAsync([copies[1], copies[2]], withStreamVersion: true);
+    Guid[] shippedBack = [held[1], held[2]];
+    await EraFixtures.ShipCopiesBackToTheOriginAsync(h, composite, [(held[1], child(1, null)), (held[2], child(2, null))]);
+    await EraFixtures.ReturnToTheConsumersOwnLaneAsAnEarlierReleaseDidAsync(h, shippedBack);
+
+    var notes = TrackedGuid.New().Value;
+    var copiesAt = await TwoServiceHarness.CountAsync(h.Consumer,
+      "SELECT COALESCE(MAX(commit_sequence), 0) FROM wh_event_store WHERE event_id = ANY(@ids)", ("ids", held));
+    await EraFixtures.FillConsumerToAsync(h, ((copiesAt / WIDTH) + 2) * WIDTH,
+      n => ConvergenceEmit.Of(notes, new ConvergenceConsumer.NoteTaken(notes, n)));
+    return (pair, shippedBack, stream);
+  }
+
+  /// <summary>
   /// A long-lived stream of the origin's: the consumer received some of its events, never one in the middle, and archived
   /// the stream before that event's history arrived. Its type refuses appends to an archived stream (the default).
   /// </summary>
