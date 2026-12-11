@@ -17,6 +17,12 @@ internal interface ICompiledCollectiveApply {
   /// <param name="streamId">The row's id.</param>
   /// <returns>The model, mutated when it is in the cohort.</returns>
   object ApplyToRow(Func<object> spec, object currentModel, Guid streamId);
+
+  /// <summary>
+  /// True when every value the spec sets is immutable (#3055), so every row folds the values of the spec it was compiled
+  /// from and <see cref="ApplyToRow"/> never asks for a row's own spec.
+  /// </summary>
+  bool SharesValues { get; }
 }
 
 /// <summary>An in-memory executor that can compile a spec once for every row a replay folds it into (#3048).</summary>
