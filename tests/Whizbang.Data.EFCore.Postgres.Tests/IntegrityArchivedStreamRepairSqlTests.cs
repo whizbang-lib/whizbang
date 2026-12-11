@@ -101,6 +101,39 @@ public class IntegrityArchivedStreamRepairSqlTests : EFCoreTestBase {
       .IsEqualTo(1L).Because("the answer is recorded, so the row is re-checked first; it is not marked as one repair cannot change");
   }
 
+  [Test]
+  public async Task ARepairOfHistoryAStreamArchivedHereNeverHad_WaitsForTheRestore_AndTheRowIsAnswered_NotHealedNorMarkedAsync() {
+    // #2993: the repair waits for the stream's restore and is stored after it. Until then nothing it brings is stored, so the
+    // answer heals nothing and marks nothing the repair cannot change: the row stays open for the audit that finds it whole.
+    var (coordinator, _, conn) = await _arrangeAsync();
+    var origin = (Guid)TrackedGuid.New();
+    var stream = (Guid)TrackedGuid.New();
+    await _receiveAsync(coordinator, conn, _received(origin, stream, originSequence: 150));
+    var type = await _textAsync(conn, "SELECT normalize_event_type(@t)", ("t", EVENT_TYPE));
+    await _archiveWholeAsync(stream);
+    var key = new IntegrityRepairLedger.DivergenceKey(origin, null, type, stream);
+    await _reportAsync(coordinator, key, 0x5151, 0x6161);
+    await coordinator.IntegrityStampRepairWindowsAsync(origin, [key], 100, 200);
+
+    var child = _received(origin, stream, originSequence: 160) with { RestoreIfMissing = true };
+    await _receiveAsync(coordinator, conn, child);
+    var answer = await coordinator.IntegrityRecordBundleAnswerAsync(origin, [child.MessageId], [160L],
+      new RedeliveryAnswerWindow(100, 200), _t0.AddMinutes(5));
+
+    await Assert.That(await _countAsync(conn,
+        "SELECT count(*) FROM wh_dead_letters WHERE source_id = @id AND failure_reason = 27", ("id", child.MessageId)))
+      .IsEqualTo(1L).Because("the repair waits for the stream's restore");
+    await Assert.That(await _countAsync(conn,
+        "SELECT count(*) FROM wh_archive_restore_requests WHERE stream_id = @s AND state = 'Pending'", ("s", stream)))
+      .IsEqualTo(1L);
+    await Assert.That(answer!.Healed).IsEmpty().Because("nothing the repair brings is stored yet");
+    await Assert.That(answer.MarkedUnchanged).IsEmpty();
+    await Assert.That(answer.MarkedRefusedTruncated).IsEmpty();
+    await Assert.That(await _countAsync(conn,
+        "SELECT count(*) FROM wh_integrity_ledger WHERE stream_id = @s AND unhealable_at IS NULL", ("s", stream)))
+      .IsEqualTo(1L);
+  }
+
   // ===== the stored whole-stream digest, read for a re-check =====
 
   [Test]

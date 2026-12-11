@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -1605,9 +1606,21 @@ public sealed partial class IntegrityManifestReceptor(
   /// an unbounded chain, the exact failure the bound exists to stop. Entries expire by
   /// timestamp (a fresh audit round restarts the budget), complete windows remove theirs, and a drill-down removes its
   /// window's (#2211: a new walk gets a fresh budget). Where a walk stopped at the budget is kept in the store instead
-  /// (IWorkCoordinator.IntegritySaveDrillCursorAsync), so the next audit resumes there on any replica.
+  /// (IWorkCoordinator.IntegritySaveDrillCursorAsync), so the next audit resumes there on any replica. #2992: each entry
+  /// also holds the answers the walk already followed or stopped at, so the chunks of one answer spend one page.
   /// </summary>
-  private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Guid Origin, long Since, long Until), (int Pages, DateTimeOffset Last)> _pagesFollowed = new();
+  private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Guid Origin, long Since, long Until), FollowedWalk> _pagesFollowed = new();
+
+  /// <summary>Serializes the read and write of one <see cref="_pagesFollowed"/> entry, so two chunks of one answer cannot
+  /// both find it unhandled.</summary>
+  private static readonly Lock _pagesFollowedGate = new();
+
+  /// <summary>
+  /// #2992: one walk of a window in the current audit burst: the pages it followed, when it last followed one, and the
+  /// answers it already handled, each by its request id (null from an origin that predates #2365) and resume cursor. Every
+  /// chunk of a multi-chunk answer carries both, so the walk follows the cursor from the first chunk only.
+  /// </summary>
+  private sealed record FollowedWalk(int Pages, DateTimeOffset Last, ImmutableHashSet<(Guid? RequestId, Guid Cursor)> Answers);
 
   /// <summary>
   /// Per-(origin, type) drill-down recency for the rotation fairness in the type-level handler.
@@ -1705,13 +1718,15 @@ public sealed partial class IntegrityManifestReceptor(
       _pagesFollowed.TryRemove(key, out _);   // window answered completely — budget resets.
       return;
     }
-    var now = DateTimeOffset.UtcNow;
+    var now = _clock(services).GetUtcNow();
     var burstWindow = TimeSpan.FromMinutes(Math.Max(1, options.AuditIntervalMinutes));
-    var (Pages, _) = _pagesFollowed.TryGetValue(key, out var seen) && now - seen.Last < burstWindow
-      ? seen
-      : (Pages: 0, Last: now);
-    if (Pages >= Math.Max(0, options.MaxManifestPagesPerAudit)) {
-      LogCursorFollowCapped(logger, message.OriginServiceName, Pages);
+    // #2992: every chunk of a multi-chunk answer carries the same cursor; the walk follows it, or stops at the budget,
+    // once per answer, and the other chunks are compared and ask nothing. The budget therefore counts distinct pages.
+    if (_claimAnswer(key, (message.RequestId, cursor), now, burstWindow) is not int pages) {
+      return;
+    }
+    if (pages >= Math.Max(0, options.MaxManifestPagesPerAudit)) {
+      LogCursorFollowCapped(logger, message.OriginServiceName, pages);
       services.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()?.ManifestPagesCapped.Add(1,
         new KeyValuePair<string, object?>(IntegrityManifestTags.ORIGIN, message.OriginServiceName));
       // #2211: the next drill-down of this window resumes here. Dropping the cursor restarted every audit's walk at the
@@ -1741,12 +1756,9 @@ public sealed partial class IntegrityManifestReceptor(
       return;
     }
 
-    _pagesFollowed[key] = (Pages + 1, now);
+    _countPageFollowed(key, now);
     services.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()?.ManifestPagesFollowed.Add(1,
       new KeyValuePair<string, object?>(IntegrityManifestTags.ORIGIN, message.OriginServiceName));
-    if (_pagesFollowed.Count > 256) {
-      _pagesFollowed.Clear();   // windows advance; stale keys are waste, not state.
-    }
     var envelope = new MessageEnvelope<RequestIntegrityManifest> {
       Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
       MessageId = new MessageId(TrackedGuid.New()),
@@ -1784,7 +1796,36 @@ public sealed partial class IntegrityManifestReceptor(
     await transport.PublishAsync(serialized.JsonEnvelope,
       Whizbang.Core.Transports.IntegrityControlDestination.For(originRequestTopic, envelope.MessageId.Value, typeof(RequestIntegrityManifest), options), serialized.EnvelopeType,
       cancellationToken: cancellationToken).ConfigureAwait(false);
-    LogCursorFollowed(logger, Pages + 1, message.OriginServiceName);
+    LogCursorFollowed(logger, pages + 1, message.OriginServiceName);
+  }
+
+  /// <summary>
+  /// #2992: claims an answer for its walk: the pages the walk followed so far, or null when the walk already handled this
+  /// answer (another chunk of it came first). A walk idle for longer than the burst window starts over.
+  /// </summary>
+  private static int? _claimAnswer(
+      (Guid Origin, long Since, long Until) key, (Guid? RequestId, Guid Cursor) answer, DateTimeOffset now, TimeSpan burstWindow) {
+    lock (_pagesFollowedGate) {
+      if (_pagesFollowed.Count > 256) {
+        _pagesFollowed.Clear();   // windows advance; stale keys are waste, not state.
+      }
+      var walk = _pagesFollowed.TryGetValue(key, out var seen) && now - seen.Last < burstWindow
+        ? seen
+        : new FollowedWalk(0, now, []);
+      if (walk.Answers.Contains(answer)) {
+        return null;
+      }
+      _pagesFollowed[key] = walk with { Answers = walk.Answers.Add(answer) };
+      return walk.Pages;
+    }
+  }
+
+  /// <summary>#2992: counts a page followed against its walk, keeping the answers the walk handled.</summary>
+  private static void _countPageFollowed((Guid Origin, long Since, long Until) key, DateTimeOffset now) {
+    lock (_pagesFollowedGate) {
+      var walk = _pagesFollowed.GetValueOrDefault(key, new FollowedWalk(0, now, []));
+      _pagesFollowed[key] = walk with { Pages = walk.Pages + 1, Last = now };
+    }
   }
 
   /// <summary>
