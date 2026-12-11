@@ -15,11 +15,12 @@ internal sealed class ConvergencePair : IAsyncDisposable {
   /// <summary>Where every pair's clock starts. The day itself carries no meaning.</summary>
   public static readonly DateTimeOffset Start = new(2026, 1, 5, 9, 0, 0, TimeSpan.Zero);
 
-  private ConvergencePair(string name, TwoServiceHarness harness, ConvergenceClock clock, IReadOnlyList<string> consumedTypes,
-      ConvergenceLogs logs) {
+  private ConvergencePair(string name, TwoServiceHarness harness, ConvergenceClock clock, ConvergenceSkewedClock originClock,
+      IReadOnlyList<string> consumedTypes, ConvergenceLogs logs) {
     Name = name;
     Harness = harness;
     Clock = clock;
+    OriginClock = originClock;
     ConsumedTypes = consumedTypes;
     Logs = logs;
   }
@@ -32,6 +33,9 @@ internal sealed class ConvergencePair : IAsyncDisposable {
 
   /// <summary>The consumer's clock.</summary>
   public ConvergenceClock Clock { get; }
+
+  /// <summary>#3010: the origin's clock: the consumer's, moved by the skew a capability sets.</summary>
+  public ConvergenceSkewedClock OriginClock { get; }
 
   /// <summary>The event types the consumer consumes from the origin, as stored.</summary>
   public IReadOnlyList<string> ConsumedTypes { get; }
@@ -51,6 +55,21 @@ internal sealed class ConvergencePair : IAsyncDisposable {
       _steps[(side, step)] = instance;
     }
     return instance;
+  }
+
+  /// <summary>
+  /// #3010: one side restarts (or is redeployed with the same build): its services, receptors and workers are built again,
+  /// and the maintenance steps it keeps for its life are made again, so nothing it held in memory survives.
+  /// </summary>
+  public async Task RestartAsync(string side) {
+    if (side == "origin") {
+      await Harness.RestartOriginAsync();
+    } else {
+      await Harness.RestartConsumerAsync();
+    }
+    foreach (var key in _steps.Keys.Where(k => k.Side == side).ToList()) {
+      _ = _steps.Remove(key);
+    }
   }
 
   /// <summary>
@@ -90,6 +109,7 @@ internal sealed class ConvergencePair : IAsyncDisposable {
       IReadOnlyList<string> consumedTypes, Action<StreamIntegrityOptions>? configure = null, bool objectArchives = false,
       IReadOnlyList<Type>? declaredEphemeral = null) {
     var clock = new ConvergenceClock(Start);
+    var originClock = new ConvergenceSkewedClock(clock);
     var logs = new ConvergenceLogs();
     var defaults = new StreamIntegrityOptions();
     var harness = await TwoServiceHarness.CreateAsync(consumerConnectionString, consumerOptions, [], consumedTypes,
@@ -98,20 +118,21 @@ internal sealed class ConvergencePair : IAsyncDisposable {
         o.MaxRepairAttemptsPerBucket = defaults.MaxRepairAttemptsPerBucket;
         configure?.Invoke(o);
       },
-      loggerFactory: logs, engine: Engine(clock) with {
+      loggerFactory: logs, engine: Engine(clock, originClock) with {
         ObjectArchives = objectArchives,
         Catalog = declaredEphemeral is { Count: > 0 } ephemeral ? new DeclaredCatalog(ephemeral) : null,
       });
-    return new ConvergencePair(name, harness, clock, consumedTypes, logs);
+    return new ConvergencePair(name, harness, clock, originClock, consumedTypes, logs);
   }
 
   /// <summary>
-  /// The whole engine, on both sides (#3010): the pair's clock on the origin as on the consumer, the maintenance steps'
-  /// services, the wire through the integrity delivery queue, and the origin owning the contracts' domain, which its
-  /// checkpoints announce as a deployed origin's do.
+  /// The whole engine, on both sides (#3010): the origin's clock (the pair's, or <paramref name="originClock"/>, which a
+  /// capability may skew), the maintenance steps' services, the wire through the integrity delivery queue, and the origin
+  /// owning the contracts' domain, which its checkpoints announce as a deployed origin's do.
   /// </summary>
-  public static TwoServiceEngine Engine(ConvergenceClock clock) =>
-    new(clock, Maintenance: true, DeferDeliveries: true, OriginOwnedDomains: [typeof(ItemStarted).Namespace!], WriterHops: true);
+  public static TwoServiceEngine Engine(ConvergenceClock clock, TimeProvider? originClock = null) =>
+    new(originClock ?? clock, Maintenance: true, DeferDeliveries: true, OriginOwnedDomains: [typeof(ItemStarted).Namespace!],
+      WriterHops: true);
 
   /// <summary>
   /// Provisions a pair from a convergence snapshot (<see cref="ConvergenceSnapshot"/>): the origin's and the consumer's
@@ -128,6 +149,7 @@ internal sealed class ConvergencePair : IAsyncDisposable {
     // leave it out of every answer and let the consumer seal a window it never compared.
     var owned = new List<string>();
     var clock = new ConvergenceClock(Start);
+    var originClock = new ConvergenceSkewedClock(clock);
     var logs = new ConvergenceLogs();
     var defaults = new StreamIntegrityOptions();
     var harness = await TwoServiceHarness.CreateAsync(consumerConnectionString, consumerOptions, [], consumedTypes,
@@ -150,8 +172,8 @@ internal sealed class ConvergencePair : IAsyncDisposable {
         }
         owned.AddRange(await _namespacesWrittenByAsync(origin));
       },
-      engine: Engine(clock) with { OriginOwnedDomains = owned });
-    return new ConvergencePair(name, harness, clock, consumedTypes, logs);
+      engine: Engine(clock, originClock) with { OriginOwnedDomains = owned });
+    return new ConvergencePair(name, harness, clock, originClock, consumedTypes, logs);
   }
 
   /// <inheritdoc />

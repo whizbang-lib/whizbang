@@ -56,7 +56,9 @@ internal enum BlockerKind {
 /// <param name="EventType">Its type.</param>
 /// <param name="Position">The origin's position for it, when the census knows one.</param>
 /// <param name="Detail">What the engine recorded about it: answers, placements, exclusions.</param>
-internal sealed record CensusItem(BlockerKind Kind, Guid EventId, Guid StreamId, string EventType, long? Position, string Detail);
+/// <param name="Tenant">#3010: the tenant the event was written under (its scope's <c>t</c>), empty when tenantless.</param>
+internal sealed record CensusItem(
+    BlockerKind Kind, Guid EventId, Guid StreamId, string EventType, long? Position, string Detail, string Tenant = "");
 
 /// <summary>The census of a pair: its seal, how far it can seal, and every blocking event.</summary>
 /// <param name="Seal">The consumer's seal for the origin.</param>
@@ -172,6 +174,12 @@ internal static class ConvergenceCensus {
         _detail(c.Id, unknown, excluded, placed, "the origin holds no copy")));
     }
 
+    // #3010: each blocker's tenant, as the consumer holds the event or else as the origin wrote it.
+    var tenants = await _tenantsAsync(origin);
+    foreach (var (id, tenant) in await _tenantsAsync(consumer)) {
+      tenants[id] = tenant;
+    }
+    blockers = [.. blockers.Select(b => tenants.TryGetValue(b.EventId, out var t) ? b with { Tenant = t } : b)];
     var ordered = blockers.OrderBy(b => b.Position is null).ThenBy(b => b.Position).ThenBy(b => b.EventId).ToList();
     var below = ordered.Where(b => b.Position is long p && p < seal).ToList();
     var above = ordered.Except(below).ToList();
@@ -323,6 +331,21 @@ internal static class ConvergenceCensus {
     await using var reader = await cmd.ExecuteReaderAsync();
     _ = await reader.ReadAsync();
     return (reader.IsDBNull(0) ? null : reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1));
+  }
+
+  /// <summary>The tenant of every event a store holds under one (live or archived).</summary>
+  private static async Task<Dictionary<Guid, string>> _tenantsAsync(NpgsqlConnection conn) {
+    var map = new Dictionary<Guid, string>();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = """
+      SELECT event_id, scope ->> 't' FROM wh_event_store WHERE scope ->> 't' IS NOT NULL
+      UNION ALL SELECT event_id, scope ->> 't' FROM wh_event_archive WHERE scope ->> 't' IS NOT NULL
+      """;
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      map[reader.GetGuid(0)] = reader.GetString(1);
+    }
+    return map;
   }
 
   private static async Task<HashSet<Guid>> _guidsAsync(NpgsqlConnection conn, string sql) {

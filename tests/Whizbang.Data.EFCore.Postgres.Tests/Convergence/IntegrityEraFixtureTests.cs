@@ -163,11 +163,23 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
       .Because($"{era} through the whole engine under stream order rule 2\n{result.Report}");
   }
 
-  private Task<ConvergencePair> _eraPairAsync(IntegrityEra era) =>
-    ConvergencePair.CreateAsync("era-" + era, ConnectionString, DbContextOptions,
+  private Task<ConvergencePair> _eraPairAsync(IntegrityEra era) => EraPairAsync(era, ConnectionString, DbContextOptions);
+
+  /// <summary>An era's pair before its base and fixture are written: as every era run provisions it.</summary>
+  internal static Task<ConvergencePair> EraPairAsync(
+      IntegrityEra era, string connectionString, Microsoft.EntityFrameworkCore.DbContextOptions<WorkCoordinationDbContext> options) =>
+    ConvergencePair.CreateAsync("era-" + era, connectionString, options,
       _typesOf, o => o.MaxAuditWindowSequences = 10,
       objectArchives: era == IntegrityEra.ObjectArchivesBeforePositionsKept,
       declaredEphemeral: era == IntegrityEra.EphemeralHistoryBeforeDeclaration ? [typeof(PresenceNoted)] : null);
+
+  /// <summary>An era's pair with its base and its fixture written: what every era run starts from.</summary>
+  internal static async Task<ConvergencePair> EraShapeAsync(
+      IntegrityEra era, string connectionString, Microsoft.EntityFrameworkCore.DbContextOptions<WorkCoordinationDbContext> options) {
+    var pair = await EraPairAsync(era, connectionString, options);
+    await Fixtures[era](await BaseAsync(pair));
+    return pair;
+  }
 
   [Test]
   public async Task EveryColumnOfEveryHistoryTable_NamesTheEraItsAbsenceOpens_OrWhyItOpensNoneAsync() {
