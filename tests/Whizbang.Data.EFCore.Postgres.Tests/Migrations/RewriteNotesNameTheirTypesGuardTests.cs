@@ -65,6 +65,8 @@ public partial class RewriteNotesNameTheirTypesGuardTests {
     ["wh_normalize_aggregate_type_batch"] = "normalizes the aggregate type, which no fold reads",
     ["wh_refile_events"] = "moves events between streams at their positions, types and tenants, which is what a window compares",
     ["wh_resequence_stream"] = "renumbers stream versions, which no fold reads",
+    ["wh_resequence_stream_by_rule"] = "renumbers stream versions by the stream order rule in force (#2994), which no fold reads",
+    ["wh_fill_origin_stream_versions"] = "records a received event's origin stream version (#2994), which no fold reads",
     ["prune_ancient_ephemeral_pointers"] = "removes ephemeral events, which no fold counts",
     // One-time passes, run by their own migration or worklist with the definition that held then.
     ["_wh_flag_at_most_once_occurrences"] = "a one-time upgrade pass: only migration 214 calls it, while applying",

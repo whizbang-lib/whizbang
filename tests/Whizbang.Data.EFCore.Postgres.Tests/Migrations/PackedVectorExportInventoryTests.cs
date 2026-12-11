@@ -80,10 +80,11 @@ public partial class PackedVectorExportInventoryTests {
 
   /// <summary>Every driver source whose SQL names a stored-body table, with how many times, and why its form is right.</summary>
   private static readonly Dictionary<string, (int Count, Use Use, string Reason)> _sources = new(StringComparer.Ordinal) {
-    ["src/Whizbang.Data.EFCore.Postgres/EFCoreWorkCoordinator.cs"] = (5, Use.Export,
+    ["src/Whizbang.Data.EFCore.Postgres/EFCoreWorkCoordinator.cs"] = (6, Use.Export,
       "the redelivery selection sends bodies to a peer (integrity repair) and to the audit rebuild, both onto the "
-      + "transport, so it reads the wire form; its other reads are the orphaned-lifecycle probe and (#3034) the window "
-      + "fold that counts archived history, which read ids, flags and positions, never a body"),
+      + "transport, so it reads the wire form; its other reads are the orphaned-lifecycle probe, (#3034) the window "
+      + "fold that counts archived history and (#3054) its probe for archived rows without a place, which read ids, "
+      + "flags and positions, never a body"),
     ["src/Whizbang.Data.Dapper.Postgres/DapperPostgresEventStore.cs"] = (5, Use.InProcess,
       "the Dapper event store's reads and writes: typed through the generated readers, and its append writes through wh_append_event"),
     ["src/Whizbang.Data.EFCore.Postgres/Configuration/WhizbangModelBuilderExtensions.cs"] = (1, Use.InProcess,
