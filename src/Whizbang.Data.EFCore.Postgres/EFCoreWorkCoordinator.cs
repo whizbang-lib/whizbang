@@ -2400,7 +2400,24 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// caller's form, an absent tenant as null.</remarks>
   public Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityRecordUncomparableStreamsAsync(
       Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, IReadOnlyList<StreamDigest?> localDigests,
-      long windowSince, long windowUntil, DateTimeOffset now, CancellationToken cancellationToken = default) {
+      long windowSince, long windowUntil, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    _recordStreamLossesAsync("wh_integrity_record_uncomparable_streams", originServiceId, originDigests, localDigests,
+      windowSince, windowUntil, now, cancellationToken);
+
+  /// <inheritdoc />
+  /// <remarks>One call of <c>wh_integrity_record_settled_identity_differences</c> (migration 1304).</remarks>
+  public Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityRecordSettledIdentityDifferencesAsync(
+      Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, IReadOnlyList<StreamDigest?> localDigests,
+      long windowSince, long windowUntil, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    _recordStreamLossesAsync("wh_integrity_record_settled_identity_differences", originServiceId, originDigests, localDigests,
+      windowSince, windowUntil, now, cancellationToken);
+
+  // The two stream-level loss records (1278, 1304) take the same arguments and return the rows they marked.
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "One call of a record function: each value is one of its arguments, plus the function and the cancellation.")]
+  private Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> _recordStreamLossesAsync(
+      string function, Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, IReadOnlyList<StreamDigest?> localDigests,
+      long windowSince, long windowUntil, DateTimeOffset now, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(originDigests);
     ArgumentNullException.ThrowIfNull(localDigests);
     if (originDigests.Count == 0) {
@@ -2409,7 +2426,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     return _withCoordinatorCommandAsync(async (cmd, schema) => {
 #pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
       cmd.CommandText = "SELECT tenant_scope, event_type, stream_id " +
-        $"FROM {BuildSchemaQualifiedName(schema, "wh_integrity_record_uncomparable_streams")}" +
+        $"FROM {BuildSchemaQualifiedName(schema, function)}" +
         "(@p_origin, @p_tenants, @p_types, @p_streams, @p_origin_los, @p_origin_his, @p_local_los, @p_local_his, @p_since, @p_until, @p_now)";
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));

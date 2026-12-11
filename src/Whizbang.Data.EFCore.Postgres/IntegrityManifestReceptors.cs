@@ -756,6 +756,8 @@ public sealed partial class IntegrityManifestRequestReceptor(
 public sealed partial class IntegrityManifestReceptor(
     IServiceScopeFactory scopeFactory,
     ILogger<IntegrityManifestReceptor> logger) : IReceptor<IntegrityManifest> {
+  /// <summary>The divergence reason of a stream bucket holding as many events as the origin's under other identities.</summary>
+  private const string IDENTITY_MISMATCH = "identity_mismatch";
 
   /// <summary>
   /// #2103: the most named events one repair request carries. A larger missing set is paged into several requests, so
@@ -1219,7 +1221,7 @@ public sealed partial class IntegrityManifestReceptor(
       var isDeficit = localCount < origin.EventCount;
       var reason = (isDeficit, localCount == origin.EventCount) switch {
         (true, _) => "deficit",
-        (false, true) => "identity_mismatch",
+        (false, true) => IDENTITY_MISMATCH,
         _ => "local_extra",
       };
       divergent.Add((origin, mine, isDeficit, reason));
@@ -1296,6 +1298,8 @@ public sealed partial class IntegrityManifestReceptor(
       divergent = await _admitToRepairDrainAsync(coordinator, options, message, divergent, metrics, cancellationToken)
         .ConfigureAwait(false);
     }
+    divergent = await _recordSettledIdentityDifferencesAsync(coordinator, message, divergent, now, cancellationToken)
+      .ConfigureAwait(false);
     var observations = new IntegrityReportObservation[divergent.Count];
     for (var i = 0; i < divergent.Count; i++) {
       // #1842: the kind rides the report, because the ledger row cannot derive it (its digest halves are
@@ -2401,6 +2405,44 @@ public sealed partial class IntegrityManifestReceptor(
     }
     return message with { Digests = [.. message.Digests.Where(d => !uncomparable.Contains(d.StreamId))] };
   }
+
+  /// <summary>
+  /// #3010: of a windowed stream-level answer's divergent buckets, the equal-count, different-fold ones an earlier audit
+  /// already reported with exactly the same digests (<see cref="IWorkCoordinator.IntegrityRecordSettledIdentityDifferencesAsync"/>)
+  /// are recorded once as differences no repair changes, with one warning each, and left out of this compare's report: their
+  /// window's type-level mismatch is then learned (#3054) and not drilled into every audit, and the seal's narrowing stops
+  /// below the unhealable row. A difference seen for the first time, or one whose digests moved (a lane return or a fill
+  /// resolving it), is reported as before. A whole-history answer has no window to learn, and is left as it is.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.IdentityDifferences.cs</tests>
+  private async Task<List<(StreamDigest Origin, StreamDigest? Mine, bool IsDeficit, string Reason)>> _recordSettledIdentityDifferencesAsync(
+      IWorkCoordinator coordinator, IntegrityManifest message,
+      List<(StreamDigest Origin, StreamDigest? Mine, bool IsDeficit, string Reason)> divergent, DateTimeOffset now,
+      CancellationToken cancellationToken) {
+    var identities = divergent.FindAll(d => d.Reason == IDENTITY_MISMATCH);
+    if (message.ComputedThrough is not long until || identities.Count == 0) {
+      return divergent;
+    }
+    var recorded = await coordinator.IntegrityRecordSettledIdentityDifferencesAsync(message.OriginServiceId,
+      identities.ConvertAll(d => d.Origin), identities.ConvertAll(d => d.Mine), message.SinceSequence.GetValueOrDefault(), until,
+      now, cancellationToken).ConfigureAwait(false);
+    if (recorded.Count == 0) {
+      return divergent;
+    }
+    foreach (var key in recorded) {
+      LogIdentityDifferenceRecorded(logger, key.EventType, key.TenantScope, key.StreamId, message.OriginServiceName);
+    }
+    var keys = recorded.Select(k => (k.TenantScope ?? "", k.EventType, k.StreamId)).ToHashSet();
+    return divergent.FindAll(d => !keys.Contains((d.Origin.TenantScope ?? "", d.Origin.EventType, d.Origin.StreamId)));
+  }
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Integrity audit: {EventType} (tenant {TenantScope}) on stream {StreamId} holds as many events as origin "
+            + "'{OriginServiceName}' under other identities, the same way two audits running, which no redelivery changes. "
+            + "Recorded once as a difference no repair changes; the window it sits in is not drilled into again and is never "
+            + "sealed over (#3010)")]
+  private static partial void LogIdentityDifferenceRecorded(ILogger logger, string eventType, string? tenantScope, Guid streamId, string originServiceName);
 
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "Integrity audit cannot compare {EventType} (tenant {TenantScope}) on stream {StreamId} with origin '{OriginServiceName}': "
