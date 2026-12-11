@@ -55,6 +55,15 @@ remaining blocker, so the next layer is found without a deploy.
   hops are dropped); metadata distillation runs so restoration can read routes; the consumer keeps one
   `IntegrityAuditWorker` across cycles so `FullSweepEveryNthAudit` counts. Bypassing any of these produced verdicts a
   deployed pair never reaches.
+- **An empty bundle is still reconciled** (#3052). The inbox worker commits a redelivery bundle that carries no event and
+  reconciles it; answers that name what they cannot bring (#2703's types not served, #3052's purged streams) arrive that
+  way. The harness's consumer store returned before the reconcile when a bundle had no rows, so such answers never
+  reached the ledger.
+- **Era fixtures write what the earlier release wrote, whole** (#3037). `ArchiveBeforeCutsCarriedTheirDigestAsync` once
+  only zeroed the carried columns, leaving the events in the bucket and in their epochs' removed rows: a shape no release
+  wrote, which double-counted on restore. A pre-460 archive removed the buckets, recorded nothing removed and refolded
+  the epochs; the fixture now undoes exactly what the current archive carried. The reachable cousin of that shape (carried
+  detail rolled off, `RollOffCarriedDetailAsync`) has scenarios of its own.
 - **Count asks kind by kind.** A cycle's asks are each kind's list past that kind's count before the cycle. Skipping a
   combined list by its total recounted earlier requests as new and fabricated the #3016 duplicates.
 - **A replayed origin owns the namespaces it wrote.** With owned domains an origin reports only types inside them
