@@ -52,7 +52,9 @@ public sealed partial record MigrationReversal(SchemaChangeReversal Kind, string
   /// <summary>A change that cannot be reversed.</summary>
   public static readonly MigrationReversal Irreversible = new(SchemaChangeReversal.Irreversible, null);
 
-  [GeneratedRegex(@"^--\s*Reversal:\s*(\S+)", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
+  // A line may be indented: the EF Core generator emits each migration's text with its lines indented, and a header
+  // read only at the start of a line was never found there, so every migration counted as irreversible on that driver.
+  [GeneratedRegex(@"^[ \t]*--\s*Reversal:\s*(\S+)", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
   private static partial Regex _header();
 
   /// <summary>The kind a migration's header declares; null when it declares none.</summary>
