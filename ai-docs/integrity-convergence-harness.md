@@ -79,6 +79,13 @@ remaining blocker, so the next layer is found without a deploy.
   `reclassify_events_ephemeral`) on streams of that type alone (a mixed stream is refused whole), and the pair is created
   with `consumerKeepsOnlyConsumed`: the harness consumer otherwise keeps everything it receives, which a generated
   consumer registry never does, so it would count a rewrite of a type it does not consume.
+- **A short lowering is gone by the census** (#3046). The audit re-verifies from a lowered seal in the same cycle
+  (#3024), so a rewrite that lowers a seal by a few positions leaves it back at the head when the census reads it. To
+  prove a rewrite lowered nothing, assert the cycle logged no event 61 (the receptor's "history generation changed", the
+  guard's own account of a lowering), as `RestoringAnArchivedStreamOfATypeTheConsumerDoesNotConsume_...` does. Archive
+  a stream only after the pair has run once: before that its events carry no positions. A stream archived by a release
+  before cuts carried (460) is written by hand (`ArchiveAsAnEarlierReleaseDidAsync`), since today's archive carries its
+  digest and refuses a stream above the sealed end.
 - **No hand-written JSON or type names.** Contracts are real records in `ConvergenceContracts.cs`; names come from
   `TypeNameFormatter`.
 
