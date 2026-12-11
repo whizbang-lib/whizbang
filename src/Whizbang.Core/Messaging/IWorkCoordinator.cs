@@ -3872,6 +3872,70 @@ public interface IWorkCoordinator {
     Task.FromResult(false);
 
   /// <summary>
+  /// #3054: of <paramref name="streamIds"/>, the streams whose archived history this service cannot place in a window: its
+  /// archive holds a row of the stream with neither an origin nor a commit sequence (a prefix truncate's archive before it
+  /// kept each event's place). A stream-level answer names them (<see cref="IntegrityManifest.UncomparableStreamIds"/>).
+  /// The default names none, as an engine whose archive keeps every event's place.
+  /// </summary>
+  /// <param name="streamIds">The streams an answer names.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The streams among them that cannot be compared.</returns>
+  /// <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UncomparableStreamSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:UncomparableStreams_WithoutProviderSupport_NameRecordAndExplainNothingAsync</tests>
+  Task<IReadOnlyList<Guid>> IntegrityUnplaceableArchivedStreamsAsync(IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<Guid>>([]);
+
+  /// <summary>
+  /// #3054: records, under <paramref name="originServiceId"/>, each stream its stream-level answer named as one it cannot
+  /// compare: a repair-ledger row each, never a deficit, marked as a loss no repair changes, so no repair asks for it and the
+  /// ledger re-check leaves it alone. Pairs by position: <paramref name="originDigests"/> are the answer's digests of those
+  /// streams, <paramref name="localDigests"/> this service's (null where it holds none). Returns the rows this call recorded
+  /// (a row recorded so already is not returned), so each is reported once. The default records none.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="originDigests">The answer's digests of the streams it cannot compare.</param>
+  /// <param name="localDigests">This service's digests of the same buckets, or null.</param>
+  /// <param name="windowSince">The answer's window start.</param>
+  /// <param name="windowUntil">The answer's window end (exclusive).</param>
+  /// <param name="now">The record's instant.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The rows recorded.</returns>
+  /// <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UncomparableStreamSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:UncomparableStreams_WithoutProviderSupport_NameRecordAndExplainNothingAsync</tests>
+  Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityRecordUncomparableStreamsAsync(
+    Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, IReadOnlyList<StreamDigest?> localDigests,
+    long windowSince, long windowUntil, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>([]);
+
+  /// <summary>
+  /// #3054: whether a window's type-level mismatch is the difference the streams the origin cannot compare were learned to
+  /// explain. With such a stream recorded in the window, the difference is learned once the window's drill-down is done (no
+  /// stream row of the type still open in it, no drill-down cursor of it kept); a learned difference that no longer
+  /// matches is forgotten, so the window is drilled again and anything new in it is named. Such a window is not drilled down
+  /// again and stays unsealed. The default is false.
+  /// </summary>
+  /// <param name="originServiceId">The origin compared.</param>
+  /// <param name="tenantScope">The tenant; null for none.</param>
+  /// <param name="eventType">The type.</param>
+  /// <param name="sinceSequence">Inclusive window start.</param>
+  /// <param name="untilSequence">Exclusive window end.</param>
+  /// <param name="differenceLo">The origin's lane 0 XOR this service's.</param>
+  /// <param name="differenceHi">The origin's lane 1 XOR this service's.</param>
+  /// <param name="differenceCount">The origin's count minus this service's.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>True when the streams the origin cannot compare explain the whole difference.</returns>
+  /// <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UncomparableStreamSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:UncomparableStreams_WithoutProviderSupport_NameRecordAndExplainNothingAsync</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The window's key (origin, tenant, type), its range, and the difference to explain (two lanes and a count).")]
+  Task<bool> IntegrityWindowMismatchIsUncomparableAsync(
+    Guid originServiceId, string? tenantScope, string eventType, long sinceSequence, long untilSequence,
+    long differenceLo, long differenceHi, long differenceCount, CancellationToken cancellationToken = default) =>
+    Task.FromResult(false);
+
+  /// <summary>
   /// #3034: <see cref="ComputeStreamDigestsWindowedAsync"/> over this service's own lane, counting in each stream's digest
   /// the stream's history held only in the archive: events archived to the archive table, and events archived to an object
   /// store whose positions are indexed, where the index accounts for every event the stream's cut carried (so an event the

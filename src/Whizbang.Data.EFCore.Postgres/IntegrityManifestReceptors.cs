@@ -370,6 +370,11 @@ public sealed partial class IntegrityManifestRequestReceptor(
     var chunks = 0;
     // #2927: the cuts this origin made before cuts carried their digest, which its answer describes without.
     var cutFloors = await _cutFloorsAsync(coordinator, message.Level, digests, cancellationToken).ConfigureAwait(false);
+    // #3054: the streams of a stream-level answer whose archived history this origin cannot place in a window.
+    var uncomparable = message.Level == ManifestLevel.Streams && digests.Count > 0
+      ? (await coordinator.IntegrityUnplaceableArchivedStreamsAsync([.. digests.Select(d => d.StreamId).Distinct()], cancellationToken)
+          .ConfigureAwait(false)).ToHashSet()
+      : [];
 
     // do-while: a WINDOWED quiet window (zero digests, watermark advanced) must still publish —
     // only an answer can carry the watermark, and silence would freeze the asker's seal forever
@@ -423,6 +428,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
           EpochWidth = answeredWindowed ? grid?.Width : null,
           EpochSealedEnd = answeredWindowed ? grid?.SealedEnd : null,
           CutFloors = _floorsFor(cutFloors, message.Level, chunk),
+          UncomparableStreamIds = _uncomparableIn(uncomparable, chunk),
           RuleFingerprint = rules,
           RequestId = message.RequestId,
           TraceParent = IntegrityTracing.CurrentTraceParent,
@@ -468,6 +474,15 @@ public sealed partial class IntegrityManifestRequestReceptor(
       ? []
       : await coordinator.IntegrityUncarriedCutFloorsAsync(
           [.. digests.Select(d => d.StreamId).Distinct()], MAX_CUT_FLOORS_PER_ANSWER, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>#3054: the streams of one chunk this origin cannot compare; null when it names none, as from an origin that
+  /// predates the field.</summary>
+  /// <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceUncomparableStreamTests.cs:AStreamTheOriginCannotPlaceItsArchivedHistoryOf_IsRecordedOnce_AndNotDrilledIntoEveryCycleAsync</tests>
+  private static List<Guid>? _uncomparableIn(HashSet<Guid> uncomparable, List<StreamDigest> chunk) {
+    List<Guid> named = [.. chunk.Select(d => d.StreamId).Distinct().Where(uncomparable.Contains)];
+    return named.Count == 0 ? null : named;
   }
 
   /// <summary>#2927: the floors one chunk carries: all of them on a type-level answer, those of the chunk's streams on a
@@ -1083,6 +1098,8 @@ public sealed partial class IntegrityManifestReceptor(
           ?? await coordinator.ComputeStreamDigestsAsync(message.OriginServiceId, types, settle, cancellationToken).ConfigureAwait(false);
     }
     var localByBucket = local.ToDictionary(d => (d.TenantScope, d.EventType, d.StreamId));
+    // #3054: a stream the origin named as one it cannot compare is compared by neither side: recorded once, left out here.
+    message = await _recordUncomparableAsync(coordinator, message, localByBucket, cancellationToken).ConfigureAwait(false);
     // #2927: what this service holds of a stream at or below a cut the origin could not carry is compared by neither side.
     var cutPrefix = await _cutPrefixAsync(coordinator, message, chunkStreams, settle, cancellationToken).ConfigureAwait(false);
     _leaveOut(localByBucket, cutPrefix?.Placed, typeLevel: false);
@@ -2265,12 +2282,48 @@ public sealed partial class IntegrityManifestReceptor(
   }
 
   /// <summary>
+  /// #3054: records, once each, the streams of a stream-level answer the origin named as ones it cannot compare
+  /// (<see cref="IntegrityManifest.UncomparableStreamIds"/>, <see cref="IWorkCoordinator.IntegrityRecordUncomparableStreamsAsync"/>),
+  /// with one warning per stream recorded, and answers the manifest without them, so neither side compares them. An answer
+  /// from an origin that predates the field names none and is returned as it is.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceUncomparableStreamTests.cs:AStreamTheOriginCannotPlaceItsArchivedHistoryOf_IsRecordedOnce_AndNotDrilledIntoEveryCycleAsync</tests>
+  private async Task<IntegrityManifest> _recordUncomparableAsync(
+      IWorkCoordinator coordinator, IntegrityManifest message,
+      Dictionary<(string? TenantScope, string EventType, Guid StreamId), StreamDigest> localByBucket, CancellationToken cancellationToken) {
+    if (message.UncomparableStreamIds is null) {
+      return message;
+    }
+    var uncomparable = message.UncomparableStreamIds.ToHashSet();
+    List<StreamDigest> theirs = [.. message.Digests.Where(d => uncomparable.Contains(d.StreamId))];
+    var recorded = await coordinator.IntegrityRecordUncomparableStreamsAsync(message.OriginServiceId, theirs,
+      [.. theirs.Select(d => localByBucket.GetValueOrDefault((d.TenantScope, d.EventType, d.StreamId)))],
+      message.SinceSequence.GetValueOrDefault(), message.ComputedThrough.GetValueOrDefault(long.MaxValue), DateTimeOffset.UtcNow,
+      cancellationToken).ConfigureAwait(false);
+    foreach (var key in recorded) {
+      LogStreamCannotBeCompared(logger, key.EventType, key.TenantScope, key.StreamId, message.OriginServiceName);
+    }
+    return message with { Digests = [.. message.Digests.Where(d => !uncomparable.Contains(d.StreamId))] };
+  }
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Integrity audit cannot compare {EventType} (tenant {TenantScope}) on stream {StreamId} with origin '{OriginServiceName}': "
+            + "the origin cannot place its archived history of the stream in a window (archived before it kept each event's place). "
+            + "Recorded once as a difference no repair changes; the stream is not compared or drilled into again, and the "
+            + "window it sits in is never sealed over (#3054)")]
+  private static partial void LogStreamCannotBeCompared(ILogger logger, string eventType, string? tenantScope, Guid streamId, string originServiceName);
+
+  /// <summary>
   /// #3052: the mismatched types of a windowed comparison whose difference, in every (tenant) bucket of the type, is
   /// exactly what this service recorded as lost in the window <c>[since, until)</c>
-  /// (<see cref="IWorkCoordinator.IntegrityWindowMismatchIsRecordedLossAsync"/>).
+  /// (<see cref="IWorkCoordinator.IntegrityWindowMismatchIsRecordedLossAsync"/>). #3054: or, failing that, the difference
+  /// the streams the origin cannot compare were learned to explain there
+  /// (<see cref="IWorkCoordinator.IntegrityWindowMismatchIsUncomparableAsync"/>).
   /// </summary>
   /// <docs>resilience/stream-integrity#an-event-the-origin-purged-is-a-recorded-loss</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergencePurgedBeforeReceiptTests.cs:AnEventTheOriginPurgedBeforeTheConsumerReceivedIt_IsRecorded_AndNotAskedForEveryCycleAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceUncomparableStreamTests.cs:AStreamTheOriginCannotPlaceItsArchivedHistoryOf_IsRecordedOnce_AndNotDrilledIntoEveryCycleAsync</tests>
   private static async Task<HashSet<string>> _recordedLossesAsync(
       IWorkCoordinator coordinator, Guid originServiceId, long since, long until,
       List<(StreamDigest Origin, StreamDigest? Mine)> buckets, CancellationToken cancellationToken) {
@@ -2280,7 +2333,9 @@ public sealed partial class IntegrityManifestReceptor(
       foreach (var (origin, mine) in type) {
         var (lo, hi, count) = IntegrityDigestMath.Difference(origin, mine);
         all &= await coordinator.IntegrityWindowMismatchIsRecordedLossAsync(
-          originServiceId, origin.TenantScope, origin.EventType, since, until, lo, hi, count, cancellationToken).ConfigureAwait(false);
+                 originServiceId, origin.TenantScope, origin.EventType, since, until, lo, hi, count, cancellationToken).ConfigureAwait(false)
+               || await coordinator.IntegrityWindowMismatchIsUncomparableAsync(
+                 originServiceId, origin.TenantScope, origin.EventType, since, until, lo, hi, count, cancellationToken).ConfigureAwait(false);
       }
       if (all) {
         recorded.Add(type.Key);
@@ -2290,7 +2345,7 @@ public sealed partial class IntegrityManifestReceptor(
   }
 
   [LoggerMessage(Level = LogLevel.Debug,
-    Message = "Integrity audit vs origin '{OriginServiceName}': the mismatch of {EventTypes} in [{Since}, {Until}) is what this service recorded as lost (streams the origin purged before they arrived); not drilled down again, and the window stays unsealed (#3052)")]
+    Message = "Integrity audit vs origin '{OriginServiceName}': the mismatch of {EventTypes} in [{Since}, {Until}) is what this service recorded as lost (streams the origin purged before they arrived, #3052) or what the streams the origin cannot compare explain (#3054); not drilled down again, and the window stays unsealed")]
   private static partial void LogMismatchIsRecordedLoss(ILogger logger, string originServiceName, IEnumerable<string> eventTypes, long since, long until);
 
   /// <summary>

@@ -1264,6 +1264,19 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task UncomparableStreams_WithoutProviderSupport_NameRecordAndExplainNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var named = await coordinator.IntegrityUnplaceableArchivedStreamsAsync([Guid.Empty]);
+    var recorded = await coordinator.IntegrityRecordUncomparableStreamsAsync(Guid.Empty, [], [], 0, 10, DateTimeOffset.UnixEpoch);
+    var explained = await coordinator.IntegrityWindowMismatchIsUncomparableAsync(Guid.Empty, null, "T", 0, 10, 1, 1, 1);
+
+    await Assert.That(named).IsEmpty().Because("an engine whose archive keeps every event's place names no stream it cannot compare");
+    await Assert.That(recorded).IsEmpty().Because("an engine without a durable ledger records nothing");
+    await Assert.That(explained).IsFalse().Because("an engine that records nothing explains no mismatch, so the window is drilled as before");
+  }
+
+  [Test]
   public async Task IntegrityRequesterLaneDigestsAsync_WithoutProviderSupport_NamesNoneAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 
