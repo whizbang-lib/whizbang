@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <WhizbangTestTags>Component</WhizbangTestTags>
+    <!-- Component: the central service's endpoints on an in-process test server (#2852), called by the real client, over an
+         in-memory directory and key store; no database. Real Postgres runs in Whizbang.Central.Integration.Tests. -->
+    <WhizbangTestType>Component</WhizbangTestType>
+    <NoWarn>$(NoWarn);CA1707</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" />
+    <PackageReference Include="Microsoft.AspNetCore.TestHost" />
+    <PackageReference Include="Microsoft.Extensions.Diagnostics.Testing" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Whizbang.Core/Whizbang.Core.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Central.Client/Whizbang.Central.Client.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Central/Whizbang.Central.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The unit project's in-memory directory, shared rather than copied. -->
+    <Compile Include="../Whizbang.Central.Tests/InMemoryCentralDirectory.cs" Link="InMemoryCentralDirectory.cs" />
+  </ItemGroup>
+
+</Project>

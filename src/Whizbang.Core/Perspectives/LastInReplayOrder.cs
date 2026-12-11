@@ -16,26 +16,37 @@ namespace Whizbang.Core.Perspectives;
 /// event has been seen. So the last event under each ordering is kept as the events pass, and the ordering is chosen at
 /// the end exactly as <see cref="ReplayEventOrder.Order"/> chooses it. Ties break as that sort breaks them: on the id's
 /// canonical text, then the later event read.
+/// <para>
+/// Under <see cref="StreamOrderRule.VersionFirst"/> (#2994) a single-origin stream's last event is its event with the
+/// highest origin stream version, once every event without a version precedes a versioned one. A stream with no versions
+/// keeps rule 1's answer. Where an event without a version may follow the versioned ones, the last event depends on the
+/// whole stream, which is not kept: <see cref="Last"/> is then null and the caller folds the stream in full.
+/// </para>
 /// </remarks>
+/// <param name="rule">The stream order rule in force (<see cref="IStreamOrderRuleSource"/>).</param>
 /// <param name="alsoTrack">
 /// Events to find the last of too, in the same ordering (<see cref="LastMatching"/>); null tracks none.
 /// </param>
 /// <docs>fundamentals/perspectives/rewind#overwrite-only</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/LastInReplayOrderTests.cs</tests>
-public sealed class LastInReplayOrder(Func<MessageEnvelope<IEvent>, bool>? alsoTrack = null) {
+public sealed class LastInReplayOrder(StreamOrderRule rule, Func<MessageEnvelope<IEvent>, bool>? alsoTrack = null) {
   private readonly Candidates _last = new();
   private readonly Candidates _lastMatching = new();
   private Guid _origin;
   private bool _singleOrigin = true;
   private bool _allVersioned = true;
   private bool _allStamped = true;
+  private readonly StreamOrderRule _rule = rule;
 
   /// <summary>How many events were offered.</summary>
   /// <docs>fundamentals/perspectives/rewind#overwrite-only</docs>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/LastInReplayOrderTests.cs:NothingOffered_HasNoLastEventAsync</tests>
   public int Count { get; private set; }
 
-  /// <summary>The last event in replay order; null when none was offered.</summary>
+  /// <summary>
+  /// The last event in replay order; null when none was offered, or when the events kept cannot say which is last
+  /// (rule 2, an event without a version that may follow the versioned ones).
+  /// </summary>
   /// <docs>fundamentals/perspectives/rewind#overwrite-only</docs>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/LastInReplayOrderTests.cs:Last_IsTheEventAFullReplayFoldsLastAsync</tests>
   public MessageEnvelope<IEvent>? Last => _last.Pick(this);
@@ -78,8 +89,16 @@ public sealed class LastInReplayOrder(Func<MessageEnvelope<IEvent>, bool>? alsoT
     private MessageEnvelope<IEvent>? _byVersion;
     private MessageEnvelope<IEvent>? _byCommit;
     private MessageEnvelope<IEvent>? _byId;
+    // #2994 (rule 2): the versioned event last in version order, and what places the events without a version against
+    // the versioned ones.
+    private MessageEnvelope<IEvent>? _lastVersioned;
+    private long? _maxVersionedSequence;
+    private string? _maxVersionedId;
+    private long? _maxUnversionedSequence;
+    private string? _maxUnversionedIdWithoutSequence;
 
     public void Offer(MessageEnvelope<IEvent> envelope) {
+      _offerByVersionFirst(envelope);
       // A later event wins a tie, as the stable sort leaves it last.
       if (envelope.SourceCommitSequence > 0) {
         _offerPositioned(envelope);
@@ -98,12 +117,41 @@ public sealed class LastInReplayOrder(Func<MessageEnvelope<IEvent>, bool>? alsoT
 
     public MessageEnvelope<IEvent>? Pick(LastInReplayOrder order) {
       if (order._singleOrigin) {
-        return _lastOfTheOrigin();
+        return order._rule == StreamOrderRule.VersionFirst ? _lastOfTheOriginByVersionFirst() : _lastOfTheOrigin();
       }
       if (order._allVersioned) {
         return _byVersion;
       }
       return order._allStamped ? _byCommit : _byId;
+    }
+
+    private void _offerByVersionFirst(MessageEnvelope<IEvent> envelope) {
+      var id = ReplayEventOrder.TieBreak(envelope);
+      var sequence = envelope.SourceCommitSequence;
+      if (_originVersion(envelope) is not null) {
+        _lastVersioned = _atLeast(envelope, _lastVersioned, static e => e.SourceStreamVersion.GetValueOrDefault()) ? envelope : _lastVersioned;
+        _maxVersionedId = _later(_maxVersionedId, id);
+        if (sequence > 0) {
+          _maxVersionedSequence = Math.Max(_maxVersionedSequence ?? long.MinValue, sequence);
+        }
+      } else if (sequence > 0) {
+        _maxUnversionedSequence = Math.Max(_maxUnversionedSequence ?? long.MinValue, sequence);
+      } else {
+        _maxUnversionedIdWithoutSequence = _later(_maxUnversionedIdWithoutSequence, id);
+      }
+    }
+
+    // Rule 2 (ReplayEventOrder): the versioned events are the backbone, in version order, and an event without a version
+    // goes before the first backbone event it precedes. The backbone's last event is the stream's last once every event
+    // without a version precedes one: a sequenced one when a versioned event carries a higher sequence, an unsequenced one
+    // when a versioned event's id sorts above its own. Otherwise the last event is decided by the whole stream: null.
+    private MessageEnvelope<IEvent>? _lastOfTheOriginByVersionFirst() {
+      if (_lastVersioned is null) {
+        return _lastOfTheOrigin();
+      }
+      var sequencedPrecede = _maxUnversionedSequence is not { } sequence || _maxVersionedSequence > sequence;
+      var unsequencedPrecede = _maxUnversionedIdWithoutSequence is not { } id || string.CompareOrdinal(_maxVersionedId, id) > 0;
+      return sequencedPrecede && unsequencedPrecede ? _lastVersioned : null;
     }
 
     private void _offerPositioned(MessageEnvelope<IEvent> envelope) {

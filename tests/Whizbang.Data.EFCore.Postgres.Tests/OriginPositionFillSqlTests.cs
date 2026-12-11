@@ -1174,7 +1174,7 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
 
   // #2588: the answer also names each event's bucket; these assertions are about the state and the sequence.
   private static OriginPositionLookup _withoutBucket(OriginPositionLookup lookup) =>
-    lookup with { TenantScope = null, EventType = null, StreamId = null };
+    lookup with { TenantScope = null, EventType = null, StreamId = null, StreamVersion = null };
 
   private sealed class AnswerLogger : ILogger<OriginPositionsAnswerReceptor> {
     public List<(LogLevel Level, string Message)> Entries { get; } = [];

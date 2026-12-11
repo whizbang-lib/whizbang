@@ -131,7 +131,7 @@ internal static class IntegrityEras {
       EraSide.Consumer,
       "SELECT count(*) FROM wh_event_store WHERE origin_service_id IS NOT NULL AND origin_commit_sequence IS NULL",
       [], nameof(EraFixtures.DeliverWithoutOriginPositionAsync)),
-    new(IntegrityEra.LegacyCompositeChildIds, "#2266 (boundary recorded by migration 984)", "#2266, #2868, #2962, #2991",
+    new(IntegrityEra.LegacyCompositeChildIds, "#2266 (boundary recorded by migration 984)", "#2266, #2868, #2962, #2991, #3035",
       "A receiver derived a composite child's id from the composite, the ordinal and its own build's versioned type name; "
       + "the origin stored the child under the id current builds derive, its first hop naming the inbound command.",
       EraSide.Pair, null,
@@ -145,7 +145,7 @@ internal static class IntegrityEras {
       WHERE NOT EXISTS (SELECT 1 FROM wh_purged_event_positions p WHERE p.stream_id = m.stream_id)
       """,
       [], nameof(EraFixtures.PurgeBeforePositionsWereKeptAsync)),
-    new(IntegrityEra.ObjectArchivesBeforePositionsKept, "migration 800 (indexed by migration 908)", "#2701, #2708, #2727, #2932",
+    new(IntegrityEra.ObjectArchivesBeforePositionsKept, "migration 800 (indexed by migration 908)", "#2701, #2708, #2727, #2932, #3034",
       "Events archived to an object store with no position index: the manifest names the object, not where each event stood.",
       EraSide.Origin,
       "SELECT count(*) FROM wh_archive_manifest WHERE NOT positions_indexed",
@@ -179,7 +179,7 @@ internal static class IntegrityEras {
         GROUP BY event_type HAVING count(DISTINCT origin_service_id) > 1) x
       """,
       [], nameof(EraFixtures.MisattributeToAnotherOriginAsync)),
-    new(IntegrityEra.OriginHistoryOnlyInArchive, "none: still written", "#2970",
+    new(IntegrityEra.OriginHistoryOnlyInArchive, "none: still written", "#2970, #3034",
       "History the origin archived before a consumer received it: the origin holds it only in its archive.",
       EraSide.Origin,
       "SELECT count(*) FROM wh_event_archive WHERE origin_service_id IS NULL",

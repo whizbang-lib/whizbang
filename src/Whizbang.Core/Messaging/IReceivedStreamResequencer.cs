@@ -60,6 +60,15 @@ public sealed record ReceivedStreamResequenceRequest {
   /// <summary>Starts after this stream id (a report's <see cref="ReceivedStreamResequenceReport.ResumeAfterStreamId"/>); null starts at the first stream.</summary>
   public Guid? StartAfterStreamId { get; init; }
 
+  /// <summary>
+  /// The most perspective rewinds this run declares (#2994); null declares as many as it finds. A re-sequenced stream
+  /// rewinds every perspective that reads it, so the run stops at the stream that would pass the bound and the report
+  /// says where to resume. The first stream a run re-sequences is always taken whole, so a stream read by more
+  /// perspectives than the bound cannot stop the walk for good. Zero or less re-sequences nothing. Not read by a dry run.
+  /// </summary>
+  /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
+  public int? MaxRewinds { get; init; }
+
   /// <summary>Identifies this run in the log.</summary>
   public Guid RunId { get; init; } = ValueObjects.TrackedGuid.New().Value;
 
@@ -131,13 +140,25 @@ public sealed record ReceivedStreamResequenceReport(
   IReadOnlyList<StreamLeftAlone> Skipped,
   Guid? ResumeAfterStreamId) {
 
+  /// <summary>
+  /// True when the run stopped because the next stream would have passed
+  /// <see cref="ReceivedStreamResequenceRequest.MaxRewinds"/> (#2994); it resumes at that stream.
+  /// </summary>
+  /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
+  public bool RewindCapReached { get; init; }
+
+  /// <summary>The perspective rewinds the run declared, or in a dry run would declare.</summary>
+  /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
+  public int Rewinds => Resequenced.Sum(s => s.PerspectivesRewound);
+
   /// <summary>A summary an operator can read.</summary>
   /// <returns>One line for the run, one per stream re-sequenced, one per stream left alone.</returns>
   public string Format() {
     var lines = new List<string> {
       $"{(DryRun ? "Dry run: would re-sequence" : "Re-sequenced")} {Resequenced.Count} stream(s) of {StreamsExamined} examined "
         + $"({Resequenced.Sum(s => s.Moves.Count)} event(s) moved); {Skipped.Count} left alone; "
-        + (ResumeAfterStreamId is { } resume ? $"stopped after {resume}" : "whole store walked") + $"; run {RunId}",
+        + (ResumeAfterStreamId is { } resume ? $"stopped after {resume}" : "whole store walked")
+        + (RewindCapReached ? " at the cap on rewinds a pass" : string.Empty) + $"; run {RunId}",
     };
     foreach (var stream in Resequenced) {
       lines.Add($"  {stream.StreamId}: {stream.Moves.Count} moved, {stream.PerspectivesRewound} perspective(s) rewound, "

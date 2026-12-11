@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>true</IsPackable>
+    <Description>The Whizbang central service: the one place every service reaches subject keys through, as a library a deployment hosts in its own ASP.NET Core app (dedicated, or inside an application service). Batched key endpoints over the separate key database, a service-token issuer (ES256, key-pair credentials, cloud identities), per-operation grants, and an audit of every destroy.</Description>
+    <!-- The README package table groups by these (scripts/Update-ReadmeStats.ps1). -->
+    <WhizbangPackageTier>Application</WhizbangPackageTier>
+    <WhizbangPackageArea>Central service</WhizbangPackageArea>
+    <IsTrimmable>true</IsTrimmable>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+    <!-- No stable release on nuget.org yet, so package validation has no baseline to download. Delete this after the
+         package's first stable release, when the baseline moves (docs/RELEASING.md, "Public API baseline"). -->
+    <WhizbangUnreleasedPackage>true</WhizbangUnreleasedPackage>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Whizbang.Central.Tests" />
+    <InternalsVisibleTo Include="Whizbang.Central.Component.Tests" />
+    <InternalsVisibleTo Include="Whizbang.Central.Integration.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Npgsql" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Whizbang.Core/Whizbang.Core.csproj" />
+    <ProjectReference Include="../Whizbang.Central.Client/Whizbang.Central.Client.csproj" />
+    <ProjectReference Include="../Whizbang.Data.Postgres/Whizbang.Data.Postgres.csproj" />
+    <ProjectReference Include="../Whizbang.Hosting.AspNet/Whizbang.Hosting.AspNet.csproj" />
+  </ItemGroup>
+
+</Project>

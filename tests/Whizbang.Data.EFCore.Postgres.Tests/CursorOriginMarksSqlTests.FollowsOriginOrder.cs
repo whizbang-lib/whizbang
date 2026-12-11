@@ -266,7 +266,10 @@ public partial class CursorOriginMarksSqlTests {
       "SELECT last_event_id FROM wh_perspective_cursors WHERE stream_id = @s AND perspective_name = @p", ("s", Stream), ("p", PERSPECTIVE)))!;
 
     /// <summary>The stream's events in the order a replay folds them (ReplayEventOrder), from their stored columns.</summary>
-    public async Task<List<Guid>> ReplayOrderAsync() {
+    public Task<List<Guid>> ReplayOrderAsync() => ReplayOrderAsync(StreamOrderRule.SequenceFirst);
+
+    /// <summary>The stream's events in the order a replay folds them by <paramref name="rule"/> (#2994).</summary>
+    public async Task<List<Guid>> ReplayOrderAsync(StreamOrderRule rule) {
       await using var cmd = new NpgsqlCommand("""
         SELECT event_id, version, origin_service_id, COALESCE(origin_commit_sequence, 0), origin_stream_version
         FROM wh_event_store WHERE stream_id = @s
@@ -287,7 +290,7 @@ public partial class CursorOriginMarksSqlTests {
           });
         }
       }
-      return [.. ReplayEventOrder.Order(envelopes).Select(e => e.MessageId.Value)];
+      return [.. ReplayEventOrder.Order(envelopes, rule).Select(e => e.MessageId.Value)];
     }
 
     /// <summary>Each fetched row's verdict, by event: the stream's work released and fetched by a new instance.</summary>

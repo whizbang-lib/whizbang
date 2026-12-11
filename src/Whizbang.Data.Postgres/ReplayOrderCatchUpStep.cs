@@ -175,6 +175,8 @@ public sealed partial class ReplayOrderCatchUpStep : IMaintenanceStep {
       return COMPLETED;
     }
     var events = await _eventsAsync(connection, transaction, pass, cursors, cancellationToken).ConfigureAwait(false);
+    // #2994: the replay order is the stream order rule in force's.
+    var rule = await StreamOrderGate.RuleAsync(connection, transaction, pass.Prefix, cancellationToken).ConfigureAwait(false);
     var room = pass.Declares ? Math.Max(0, pass.Options.MaxRewindsPerPass) - pass.Declared : int.MaxValue;
     var (walked, outOfOrder) = (0, 0);
     var byPerspective = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -183,7 +185,7 @@ public sealed partial class ReplayOrderCatchUpStep : IMaintenanceStep {
     string? status = null;
     for (var i = 0; i < cursors.Count; i++) {
       var cursor = cursors[i];
-      var trigger = events.TryGetValue(i + 1, out var applied) ? ReplayOrderCatchUp.FirstOutOfPlace(applied) : null;
+      var trigger = events.TryGetValue(i + 1, out var applied) ? ReplayOrderCatchUp.FirstOutOfPlace(applied, rule) : null;
       if (trigger is Guid t) {
         if (rewinds.Count >= room) {
           status = REWIND_CAP;

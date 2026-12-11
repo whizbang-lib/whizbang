@@ -31,6 +31,9 @@ internal sealed record ConvergenceStep(
 internal static class ConvergenceCycle {
   /// <summary>The steps, in the order a cycle runs them.</summary>
   public static IReadOnlyList<ConvergenceStep> Steps { get; } = [
+    // The stream order rule every later step decides positions by (#2994): latched once every live instance of a side
+    // orders an origin's events by their origin stream version; a pair with no such instance stays on rule 1.
+    .. _onBothSides("stream order gate", IntegrityMechanism.Folds, typeof(StreamOrderGateStep), StreamOrderGateStep.FromServices),
     new("origin: close digest epochs", IntegrityMechanism.Folds, typeof(MaintenanceWorker),
       async p => _ = await p.Harness.CloseDigestEpochsAsync(p.Harness.Origin)),
     new("origin: checkpoint", IntegrityMechanism.Checkpoint, typeof(IntegrityCheckpointWorker),

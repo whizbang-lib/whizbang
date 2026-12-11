@@ -45,25 +45,36 @@ namespace Whizbang.Core.Perspectives;
 /// newer one it preceded.
 /// </para>
 /// <para>
+/// Which of an origin's two positions decides first is the <see cref="StreamOrderRule"/> in force (#2994). Under
+/// <see cref="StreamOrderRule.VersionFirst"/> two events that both carry an origin stream version are ordered by it,
+/// whatever their commit sequences say: sequences stamped before the stamper followed a stream's versions can be inverted
+/// within a stream, and folding by them applied an update before the event that created its row. The commit sequence
+/// decides only when either event lacks a version. <see cref="StreamOrderRule.SequenceFirst"/> is the rule of every
+/// earlier release, kept while an instance of one can still be live.
+/// </para>
+/// <para>
 /// Ties break on the id's canonical text, so the order is total and the same on every run.
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/perspectives/perspectives#rebuild</docs>
+/// <docs>fundamentals/event-store/origin-version-order</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/ReplayEventOrderTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/ReplayEventOrderVersionFirstTests.cs</tests>
 public static class ReplayEventOrder {
   /// <summary>
   /// Returns <paramref name="events"/> in replay order. A batch of zero or one event is returned as it is.
   /// </summary>
   /// <param name="events">The events read for one stream.</param>
+  /// <param name="rule">The stream order rule in force (<see cref="IStreamOrderRuleSource"/>).</param>
   /// <returns>The same events, ordered for folding.</returns>
-  public static IReadOnlyList<MessageEnvelope<IEvent>> Order(IReadOnlyList<MessageEnvelope<IEvent>> events) {
+  public static IReadOnlyList<MessageEnvelope<IEvent>> Order(IReadOnlyList<MessageEnvelope<IEvent>> events, StreamOrderRule rule) {
     ArgumentNullException.ThrowIfNull(events);
     // A row folded from several streams arrives merged across them (RebuildRowRouting.Merge); ordering it as one
     // stream would sort it by versions of different streams (#1820).
     if (events.Count < 2 || events is MergedReplayBatch) {
       return events;
     }
-    return _inOriginOrderWithinTheirSlots(_localOrder(events));
+    return _inOriginOrderWithinTheirSlots(_localOrder(events), rule);
   }
 
   private static MessageEnvelope<IEvent>[] _localOrder(IReadOnlyList<MessageEnvelope<IEvent>> events) {
@@ -81,9 +92,9 @@ public static class ReplayEventOrder {
 
   // #2257: each origin's events dealt, in origin order, into the places that origin holds in the local order. #2379, #2800:
   // an event of the origin with no origin position takes its place among them by its origin stream version, else its id.
-  private static MessageEnvelope<IEvent>[] _inOriginOrderWithinTheirSlots(MessageEnvelope<IEvent>[] local) =>
+  private static MessageEnvelope<IEvent>[] _inOriginOrderWithinTheirSlots(MessageEnvelope<IEvent>[] local, StreamOrderRule rule) =>
     InOriginOrderWithinTheirSlots(local, e => e.SourceServiceId, e => e.SourceCommitSequence, e => e.SourceStreamVersion,
-      e => e.MessageId.Value);
+      e => e.MessageId.Value, rule);
 
   /// <summary>
   /// Deals each origin's items, in the origin's order, into the places that origin holds in <paramref name="local"/>
@@ -97,9 +108,11 @@ public static class ReplayEventOrder {
   /// <param name="originSequence">Its commit sequence at the origin; zero or less when it carries none.</param>
   /// <param name="originVersion">Its stream version at the origin; null (or zero or less) when it carries none.</param>
   /// <param name="id">Its id.</param>
+  /// <param name="rule">The stream order rule in force.</param>
   /// <returns><paramref name="local"/>, each origin's items now in the origin's order.</returns>
   internal static T[] InOriginOrderWithinTheirSlots<T>(
-      T[] local, Func<T, Guid> origin, Func<T, long> originSequence, Func<T, long?> originVersion, Func<T, Guid> id) {
+      T[] local, Func<T, Guid> origin, Func<T, long> originSequence, Func<T, long?> originVersion, Func<T, Guid> id,
+      StreamOrderRule rule) {
     var slotsByOrigin = new Dictionary<Guid, List<int>>();
     for (var i = 0; i < local.Length; i++) {
       var from = origin(local[i]);
@@ -114,7 +127,7 @@ public static class ReplayEventOrder {
     var ordered = local;
     foreach (var slots in slotsByOrigin.Values.Where(s => s.Count > 1)) {
       // Read before any write: each origin's slots are its own, so dealing one origin never moves another's events.
-      var inOriginOrder = _inOriginOrder(slots.Select(i => local[i]), originSequence, originVersion, id);
+      var inOriginOrder = _inOriginOrder([.. slots.Select(i => local[i])], originSequence, originVersion, id, rule);
       for (var k = 0; k < slots.Count; k++) {
         ordered[slots[k]] = inOriginOrder[k];
       }
@@ -123,8 +136,93 @@ public static class ReplayEventOrder {
   }
 
   /// <summary>
-  /// One origin's events in the origin's order (#2257, #2379, #2800). The precedence is the origin's commit sequence, then
-  /// its stream version, then the id:
+  /// One origin's events in the origin's order, by the rule in force (#2994).
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// Under <see cref="StreamOrderRule.VersionFirst"/> the events that carry an origin stream version are the backbone, in
+  /// version order (ties on the id's canonical text). An event without a version keeps, among the others without one,
+  /// the order it had before (<see cref="_bySequenceFirst{T}"/>), and goes before the first backbone event it precedes: by
+  /// the commit sequences when both carry one, by id otherwise (it has no sequence, or the backbone event has none), and
+  /// after the whole backbone when it precedes none. So two versioned events are always in version order, a stream with
+  /// no versions orders exactly as before, and a mixed one has one total order that is the same on every run.
+  /// </para>
+  /// </remarks>
+  /// <param name="events">The events of one origin.</param>
+  /// <param name="originSequence">An event's commit sequence at the origin.</param>
+  /// <param name="originVersion">An event's stream version at the origin.</param>
+  /// <param name="id">An event's id.</param>
+  /// <param name="rule">The stream order rule in force.</param>
+  /// <returns>The same events in the origin's order.</returns>
+  private static List<T> _inOriginOrder<T>(
+      List<T> events, Func<T, long> originSequence, Func<T, long?> originVersion, Func<T, Guid> id, StreamOrderRule rule) {
+    if (rule != StreamOrderRule.VersionFirst) {
+      return _bySequenceFirst(events, originSequence, originVersion, id);
+    }
+    List<T> backbone = [.. events
+      .Where(e => originVersion(e) is > 0)
+      .OrderBy(e => originVersion(e)!.Value)
+      .ThenBy(e => id(e).ToString("D"), StringComparer.Ordinal)];
+    if (backbone.Count == 0) {
+      return _bySequenceFirst(events, originSequence, originVersion, id);
+    }
+    var others = _bySequenceFirst([.. events.Where(e => originVersion(e) is not > 0)], originSequence, static _ => null, id);
+    return others.Count == 0 ? backbone : _dealtAmongTheBackbone(backbone, others, originSequence, id);
+  }
+
+  // Rule 2: each event without a version, in the order they have among themselves, just before the first backbone event
+  // it precedes: by the commit sequences when both carry one, by id otherwise; after the backbone when it precedes none.
+  private static List<T> _dealtAmongTheBackbone<T>(List<T> backbone, List<T> others, Func<T, long> originSequence, Func<T, Guid> id) {
+    var (maxSequence, maxIdWithoutSequence, maxId) = _backboneMaxima(backbone, originSequence, id);
+    var places = new List<T>?[backbone.Count + 1];
+    foreach (var item in others) {
+      var text = id(item).ToString("D");
+      var sequence = originSequence(item);
+      var place = sequence > 0
+        ? Math.Min(
+            _firstAbove(maxSequence, m => m > sequence),
+            _firstAbove(maxIdWithoutSequence, m => string.CompareOrdinal(m, text) > 0))
+        : _firstAbove(maxId, m => string.CompareOrdinal(m, text) > 0);
+      (places[place] ??= []).Add(item);
+    }
+    var ordered = new List<T>(backbone.Count + others.Count);
+    for (var i = 0; i <= backbone.Count; i++) {
+      ordered.AddRange(places[i] ?? []);
+      if (i < backbone.Count) {
+        ordered.Add(backbone[i]);
+      }
+    }
+    return ordered;
+  }
+
+  // Running maxima over the backbone, in its order: its commit sequences, the ids of its events without one, and every
+  // id. A null running maximum (none yet) compares below every id (CompareOrdinal).
+  private static (long[] Sequence, string?[] IdWithoutSequence, string?[] Id) _backboneMaxima<T>(
+      List<T> backbone, Func<T, long> originSequence, Func<T, Guid> id) {
+    var maxSequence = new long[backbone.Count];
+    var maxIdWithoutSequence = new string?[backbone.Count];
+    var maxId = new string?[backbone.Count];
+    var runningSequence = long.MinValue;
+    string? runningIdWithoutSequence = null;
+    string? runningId = null;
+    for (var i = 0; i < backbone.Count; i++) {
+      var text = id(backbone[i]).ToString("D");
+      if (originSequence(backbone[i]) > 0) {
+        runningSequence = Math.Max(runningSequence, originSequence(backbone[i]));
+      } else {
+        runningIdWithoutSequence = _later(runningIdWithoutSequence, text);
+      }
+      runningId = _later(runningId, text);
+      maxSequence[i] = runningSequence;
+      maxIdWithoutSequence[i] = runningIdWithoutSequence;
+      maxId[i] = runningId;
+    }
+    return (maxSequence, maxIdWithoutSequence, maxId);
+  }
+
+  /// <summary>
+  /// One origin's events by rule 1 (#2257, #2379, #2800), and the order rule 2 keeps for the events without a version.
+  /// The precedence is the origin's commit sequence, then its stream version, then the id:
   /// <list type="bullet">
   /// <item><description>the events with a commit sequence by it, ties broken on the id's canonical text;</description></item>
   /// <item><description>an event without one goes before the first of them (in that order) it precedes: by version when
@@ -133,16 +231,14 @@ public static class ReplayEventOrder {
   /// <item><description>events placed before the same one go those without a version first (they are older history),
   /// then by version, then by id.</description></item>
   /// </list>
-  /// Within one origin and one stream the commit sequence and the version agree (the stamper stamps a stream in version
-  /// order), so the two positions never contradict each other; the id decides only where neither side has a version.
   /// </summary>
   /// <param name="events">The events of one origin.</param>
   /// <param name="originSequence">An event's commit sequence at the origin.</param>
   /// <param name="originVersion">An event's stream version at the origin.</param>
   /// <param name="id">An event's id.</param>
   /// <returns>The same events in the origin's order.</returns>
-  private static List<T> _inOriginOrder<T>(
-      IEnumerable<T> events, Func<T, long> originSequence, Func<T, long?> originVersion, Func<T, Guid> id) {
+  private static List<T> _bySequenceFirst<T>(
+      List<T> events, Func<T, long> originSequence, Func<T, long?> originVersion, Func<T, Guid> id) {
     var positioned = new List<T>();
     var unpositioned = new List<T>();
     foreach (var item in events) {

@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.Helpers;
 using Whizbang.Data.EFCore.Postgres.Perspectives;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
@@ -17,6 +18,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 /// <docs>fundamentals/identity/whizbang-ids#stored-form-switch</docs>
 [Category("Unit")]
 [Category("Shard2")]
+[NotInParallel] // ThreadAllocationMeter counts only in a test that runs alone: no other test's code on this thread
 public class StrongIdDocumentTargetAllocationTests {
   public sealed class Row {
     public Guid Id { get; set; }
@@ -46,13 +48,9 @@ public class StrongIdDocumentTargetAllocationTests {
     return context;
   }
 
-  /// <summary>The bytes this thread allocates taking and leaving the scope once, after one warm pass.</summary>
-  private static long _allocatedNaming(RowContext context) {
-    StrongIdDocumentTarget.OfTracked(context).Dispose();
-    var before = GC.GetAllocatedBytesForCurrentThread();
-    StrongIdDocumentTarget.OfTracked(context).Dispose();
-    return GC.GetAllocatedBytesForCurrentThread() - before;
-  }
+  /// <summary>The bytes this thread allocates taking and leaving the scope once, after two warm passes.</summary>
+  private static long _allocatedNaming(RowContext context) =>
+    ThreadAllocationMeter.AllocatedBy(() => StrongIdDocumentTarget.OfTracked(context).Dispose(), 1);
 
   [Test]
   public async Task NamingTheTrackedSchemas_AllocatesTheSame_WhateverTheRowCountAsync() {

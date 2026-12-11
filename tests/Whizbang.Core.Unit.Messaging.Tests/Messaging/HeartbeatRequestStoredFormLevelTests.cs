@@ -28,7 +28,7 @@ public class HeartbeatRequestStoredFormLevelTests {
     await Assert.That(json.RootElement.EnumerateObject().Select(p => p.Name))
       .IsEquivalentTo([HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY,
         HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY,
-        HeartbeatRequest.READ_CONTRACT_LEVEL_KEY]);
+        HeartbeatRequest.READ_CONTRACT_LEVEL_KEY, HeartbeatRequest.STREAM_ORDER_LEVEL_KEY]);
     await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.STORED_FORM_LEVEL_KEY).GetInt32())
       .IsEqualTo(HeartbeatRequest.STORED_FORM_LEVEL);
   }
@@ -43,7 +43,7 @@ public class HeartbeatRequestStoredFormLevelTests {
     await Assert.That(json.RootElement.GetProperty("zone").GetString()).IsEqualTo("a");
     await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.STORED_FORM_LEVEL_KEY).GetInt32())
       .IsEqualTo(HeartbeatRequest.STORED_FORM_LEVEL).Because("the marker says what this build reads; a caller cannot lower it");
-    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(6).Because("each marker is written once");
+    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(7).Because("each marker is written once");
   }
 
   [Test]
@@ -101,7 +101,8 @@ public class HeartbeatRequestStoredFormLevelTests {
     await Assert.That(after.RootElement.EnumerateObject().Select(p => p.Name).Order().ToList()).IsEquivalentTo([
       HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY, HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY,
       HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.STRONG_ID_DOCUMENT_FORM_KEY,
-      HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.READ_CONTRACT_LEVEL_KEY, "zone"])
+      HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.READ_CONTRACT_LEVEL_KEY,
+      HeartbeatRequest.STREAM_ORDER_LEVEL_KEY, "zone"])
       .Because("each marker is written once, beside the caller's keys");
   }
 
@@ -123,5 +124,16 @@ public class HeartbeatRequestStoredFormLevelTests {
     await Assert.That(json.RootElement.GetProperty("read_contract_level").GetInt32()).IsEqualTo(1)
       .Because("migration 898 closes the read contract window only once every live instance says level 1 or higher under this key (#2773)");
     await Assert.That(json.RootElement.EnumerateObject().Count(p => p.Name == HeartbeatRequest.READ_CONTRACT_LEVEL_KEY)).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task StreamOrderLevel_IsOne_TheLevelThatOrdersByOriginStreamVersionAsync() {
+    using var given = JsonDocument.Parse("""{"stream_order_level":0}""");
+    using var json = JsonDocument.Parse(new HeartbeatRequest(_instance, "svc", "host", 1, Metadata: given.RootElement).MetadataJson());
+
+    await Assert.That(json.RootElement.GetProperty("stream_order_level").GetInt32()).IsEqualTo(1)
+      .Because("migration 1200 puts stream order rule 2 in force only once every live instance says level 1 or higher under this key (#2994)");
+    await Assert.That(json.RootElement.EnumerateObject().Count(p => p.Name == HeartbeatRequest.STREAM_ORDER_LEVEL_KEY)).IsEqualTo(1)
+      .Because("a caller cannot set or leave out the marker");
   }
 }

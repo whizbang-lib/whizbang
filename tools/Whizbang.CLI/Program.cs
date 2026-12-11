@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using Whizbang.CLI.Audit;
+using Whizbang.CLI.Central;
 using Whizbang.Core.Diagnostics;
 using Whizbang.Data.Dapper.Sqlite.Schema;
 using Whizbang.Data.Postgres.Schema;
@@ -12,7 +13,7 @@ using Whizbang.Migrate.Commands;
 const string version = "0.1.0";
 
 // Show branded banner with tool info (not in front of a JSON report, which must parse on its own)
-if (!AuditCommand.SuppressesBanner(args)) {
+if (!AuditCommand.SuppressesBanner(args) && !CentralCommand.SuppressesBanner(args)) {
   WhizbangBanner.PrintHeader("Whizbang CLI", version);
 }
 
@@ -36,6 +37,7 @@ try {
     "streams" => await _handleStreamsCommandAsync(args),
     "redeliver" => await _handleRedeliverCommandAsync(args),
     "audit" => await AuditCommand.RunAsync(args[1..], Console.Out, Console.Error),
+    "central" => await CentralCommand.RunAsync(args[1..], Console.Out, Console.Error),
     _ => throw new InvalidOperationException($"Unknown command: {args[0]}")
   };
 } catch (Exception ex) {
@@ -757,6 +759,7 @@ void _showHelp() {
   Console.WriteLine("  streams         Purge durable streams from a service's store (dry run, audited)");
   Console.WriteLine("  redeliver       Ask an origin service to republish the stored events of a list of streams");
   Console.WriteLine("  audit           Check the Whizbang packages a project uses against published security advisories");
+  Console.WriteLine("  central         Enroll services with the central service: key pairs, enrollment, revocation");
   Console.WriteLine();
   Console.WriteLine("Options:");
   Console.WriteLine("  --help, -h      Show this help message");

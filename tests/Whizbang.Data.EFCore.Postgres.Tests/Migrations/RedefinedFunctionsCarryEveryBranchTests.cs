@@ -90,6 +90,9 @@ public class RedefinedFunctionsCarryEveryBranchTests {
     ["_wh_refold_epochs_covering"] = "_wh_refold_epochs_covering_types",
     // 1251 (#3024): the floor guard is the ranges guard with one range from the floor.
     ["wh_integrity_seal_guard"] = "wh_integrity_seal_guard_ranges",
+    // 1203 (#2994): the re-sequence apply, which takes the rule its caller planned by; the wrapper is the call of an
+    // earlier release, which plans by rule 1.
+    ["wh_resequence_stream"] = "wh_resequence_stream_by_rule",
   };
 
   private static IReadOnlyList<LostRedefinitionChange> _lost(params (string Name, string Sql)[] migrations) =>

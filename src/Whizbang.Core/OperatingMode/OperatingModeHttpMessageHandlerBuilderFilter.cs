@@ -20,12 +20,29 @@ public sealed class OperatingModeHttpOptions {
   /// <returns>Its capability.</returns>
   public string CapabilityOf(string? clientName) =>
     ClientCapabilities.GetValueOrDefault(clientName ?? string.Empty) ?? OperatingCapabilities.EXTERNAL;
+
+  /// <summary>
+  /// The names of the clients that are Whizbang's own infrastructure rather than outbound effects (#2852), such as the
+  /// central key store's: no operating mode holds or suppresses them, because a service that still processes anything
+  /// needs them. Set with <see cref="OperatingModeHttpClientBuilderExtensions.AsWhizbangInfrastructure"/>.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingModeHttpFilterTests.cs</tests>
+  /// <docs>operations/operating-mode/app-hooks#infrastructure-clients</docs>
+  public HashSet<string> InfrastructureClients { get; } = new(StringComparer.Ordinal);
+
+  /// <summary>Whether the client named <paramref name="clientName"/> is infrastructure, which the operating state never gates.</summary>
+  /// <param name="clientName">The client's name (empty for the default client).</param>
+  /// <returns>Whether it is infrastructure.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingModeHttpFilterTests.cs</tests>
+  /// <docs>operations/operating-mode/app-hooks#infrastructure-clients</docs>
+  public bool IsInfrastructure(string? clientName) => InfrastructureClients.Contains(clientName ?? string.Empty);
 }
 
 /// <summary>
 /// Gates every client <c>IHttpClientFactory</c> creates (#2714): a request is sent only when the client's capability
 /// allows it (whizbang.external, unless the client is mapped with
-/// <see cref="OperatingModeHttpClientBuilderExtensions.RequiresCapability"/>). Registered by the operating state, so a new
+/// <see cref="OperatingModeHttpClientBuilderExtensions.RequiresCapability"/>). A client marked as Whizbang's own
+/// infrastructure (<see cref="OperatingModeHttpClientBuilderExtensions.AsWhizbangInfrastructure"/>, #2852) is not gated. Registered by the operating state, so a new
 /// client is gated without anyone remembering to: default-deny, since whizbang.external suppresses in Isolated.
 /// </summary>
 /// <param name="gate">The external-effect gate.</param>
@@ -42,6 +59,9 @@ public sealed class OperatingModeHttpMessageHandlerBuilderFilter(ExternalEffectG
     ArgumentNullException.ThrowIfNull(next);
     return builder => {
       next(builder);
+      if (_options.IsInfrastructure(builder.Name)) {
+        return;
+      }
       // First, so the operating state is decided before any retry or other handler the client adds.
       builder.AdditionalHandlers.Insert(0, new OperatingModeHttpHandler(_gate, _options.CapabilityOf(builder.Name)));
     };
@@ -112,6 +132,23 @@ public static class OperatingModeHttpClientBuilderExtensions {
     var name = builder.Name;
     builder.Services.AddWhizbangOperatingState();
     builder.Services.Configure<OperatingModeHttpOptions>(options => options.ClientCapabilities[name] = capability);
+    return builder;
+  }
+
+  /// <summary>
+  /// Marks this client as Whizbang's own infrastructure (#2852): the operating state's filter adds no gate to it, so no
+  /// mode holds or suppresses its requests. Reserved for what a service needs to process anything at all, such as the
+  /// central key store; an application's outbound calls stay gated.
+  /// </summary>
+  /// <param name="builder">The client's builder.</param>
+  /// <returns>The same builder.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingModeHttpFilterTests.cs</tests>
+  /// <docs>operations/operating-mode/app-hooks#infrastructure-clients</docs>
+  public static IHttpClientBuilder AsWhizbangInfrastructure(this IHttpClientBuilder builder) {
+    ArgumentNullException.ThrowIfNull(builder);
+    var name = builder.Name;
+    builder.Services.AddWhizbangOperatingState();
+    builder.Services.Configure<OperatingModeHttpOptions>(options => options.InfrastructureClients.Add(name));
     return builder;
   }
 }

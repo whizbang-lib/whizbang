@@ -49,12 +49,20 @@ internal enum LivenessFinding {
 
   /// <summary>The same escalation to an operator was raised in more than one cycle (#3015): an event escalates once.</summary>
   EscalatedMoreThanOnce = 64,
+
+  /// <summary>
+  /// The same warning (or worse) was logged in two or more cycles in which the pair made no progress (#3010, #3015): the
+  /// engine says something is wrong and says it again with nothing changing. Only a warning
+  /// <see cref="ConvergenceWarnings.Allowlist"/> names as repeating by design is exempt.
+  /// </summary>
+  WarnsWithoutProgress = 128,
 }
 
-/// <summary>The verdict a scenario asserts: how the pair ended, the first blocker, liveness findings, and whether anything
-/// below the seal differs.</summary>
+/// <summary>The verdict a scenario asserts: how the pair ended, the first blocker, liveness findings, whether anything
+/// below the seal differs, and what the run's capabilities found (#3010).</summary>
 internal sealed record ConvergenceVerdict(
-    ConvergenceOutcome Outcome, BlockerKind? FirstBlocker, LivenessFinding Liveness, bool SealedOverDifference) {
+    ConvergenceOutcome Outcome, BlockerKind? FirstBlocker, LivenessFinding Liveness, bool SealedOverDifference,
+    CapabilityFinding Capability = CapabilityFinding.None) {
   /// <summary>Sealed to the origin's head, nothing sealed over, and liveness clean: what every scenario asserts (#3010).</summary>
   public static ConvergenceVerdict Converges { get; } = new(ConvergenceOutcome.Sealed, null, LivenessFinding.None, false);
 
@@ -76,7 +84,8 @@ internal sealed record ConvergenceVerdict(
 
   /// <inheritdoc />
   public override string ToString() =>
-    $"{Outcome}{(FirstBlocker is { } b ? " at " + b : "")}, liveness {Liveness}{(SealedOverDifference ? ", SEALED OVER A DIFFERENCE" : "")}";
+    $"{Outcome}{(FirstBlocker is { } b ? " at " + b : "")}, liveness {Liveness}{(SealedOverDifference ? ", SEALED OVER A DIFFERENCE" : "")}"
+    + (Capability == CapabilityFinding.None ? "" : $", capability findings {Capability}");
 }
 
 /// <summary>A convergence run's result: the verdict, the census, and the report that explains both.</summary>
@@ -90,9 +99,19 @@ internal sealed record ConvergenceResult(
 /// <param name="TailCycles">The cycles at the end of a run that never went quiet, judged for liveness.</param>
 /// <param name="CycleLength">How far the clock moves per cycle: a day, so every daily re-ask, back-off and re-check
 /// interval falls due.</param>
-internal sealed record ConvergenceRunOptions(int MaxCycles = 20, int QuietCycles = 2, int TailCycles = 3, TimeSpan? CycleLength = null) {
+/// <param name="Capabilities">#3010: what the run lives with besides its history (<see cref="ConvergenceCapabilities"/>). Their
+/// disturbed cycles come first and are added to <paramref name="MaxCycles"/>, and none of them counts toward quiescence.</param>
+internal sealed record ConvergenceRunOptions(
+    int MaxCycles = 20, int QuietCycles = 2, int TailCycles = 3, TimeSpan? CycleLength = null,
+    IReadOnlyList<ConvergenceCapability>? Capabilities = null) {
   /// <summary>The clock's step.</summary>
   public TimeSpan Step => CycleLength ?? TimeSpan.FromDays(1);
+
+  /// <summary>The capabilities, none when unset.</summary>
+  public IReadOnlyList<ConvergenceCapability> With => Capabilities ?? [];
+
+  /// <summary>The cycles the capabilities disturb, from the first.</summary>
+  public int Disturbed => With.Count == 0 ? 0 : With.Max(c => c.DisturbedCycles);
 }
 
 /// <summary>
@@ -118,7 +137,10 @@ internal static class ConvergenceRunner {
     // where it was, and only a state never seen counts as moving forward.
     var seen = new HashSet<string>(StringComparer.Ordinal) { state.ProgressKey };
     var askedIn = new Dictionary<Guid, List<int>>();
-    for (var cycle = 1; cycle <= options.MaxCycles && quiet < options.QuietCycles; cycle++) {
+    foreach (var capability in options.With) {
+      await capability.PrepareAsync(pair);
+    }
+    for (var cycle = 1; cycle <= options.MaxCycles + options.Disturbed && quiet < options.QuietCycles; cycle++) {
       var sent = AskCounts.Of(pair);
       var next = await _cycleAsync(pair, cycle, options);
       foreach (var id in pair.Harness.PositionAsks().Skip(sent.Positions).SelectMany(a => a.EventIds).Distinct()) {
@@ -139,7 +161,7 @@ internal static class ConvergenceRunner {
               (progressed.Count == 0 ? "no progress" : "progress in " + string.Join(", ", progressed)) +
               (churn.Count == 0 ? "" : "; churn in " + string.Join(", ", churn)));
       cycles.Add((cycle, progressed.Count > 0, churn, asks));
-      quiet = progressed.Count == 0 && churn.Count == 0 ? quiet + 1 : 0;
+      quiet = progressed.Count == 0 && churn.Count == 0 && cycle > options.Disturbed ? quiet + 1 : 0;
       lastProgress = progressed.Count > 0 ? cycle : lastProgress;
       state = next;
     }
@@ -185,11 +207,22 @@ internal static class ConvergenceRunner {
     if (escalations.Count > 0) {
       liveness |= LivenessFinding.EscalatedMoreThanOnce;
     }
+    // #3010: a warning logged again in cycles that moved nothing; a disturbed cycle is never one of them.
+    var stillCycles = cycles.Where(c => !c.Progressed && c.Cycle > options.Disturbed).Select(c => c.Cycle).ToHashSet();
+    var warned = ConvergenceWarnings.Find(pair.Logs.Entries, stillCycles, ConvergenceWarnings.Allowlist).Select(w => w.ToString()).ToList();
+    if (warned.Count > 0) {
+      liveness |= LivenessFinding.WarnsWithoutProgress;
+    }
 
     var census = await ConvergenceCensus.TakeAsync(pair);
-    var verdict = ConvergenceVerdict.Of(census, liveness);
+    var found = CapabilityFinding.None;
+    foreach (var capability in options.With) {
+      found |= await capability.JudgeAsync(pair, census);
+    }
+    var verdict = ConvergenceVerdict.Of(census, liveness) with { Capability = found };
     var fixedPoint = (liveness & LivenessFinding.NoFixedPoint) != 0 ? 0 : lastProgress + 1;
-    var report = _report(pair, verdict, census, fixedPoint, log, churned, repeated, [.. duplicates, .. pastTheBound, .. escalations]);
+    var report = _report(pair, verdict, census, fixedPoint, log, churned, repeated,
+      [.. duplicates, .. pastTheBound, .. escalations, .. warned, .. options.With.SelectMany(c => c.Notes)]);
     return new ConvergenceResult(pair.Name, verdict, census, fixedPoint, log, report);
   }
 
@@ -204,8 +237,24 @@ internal static class ConvergenceRunner {
     pair.Logs.Cycle = cycle;
     pair.Cycle = cycle;
     pair.Clock.Advance(options.Step);
+    foreach (var capability in options.With) {
+      await capability.BeforeCycleAsync(pair, cycle);
+    }
     foreach (var step in ConvergenceCycle.Steps) {
+      var runs = true;
+      foreach (var capability in options.With) {
+        runs &= await capability.BeforeStepAsync(pair, cycle, step);
+      }
+      if (!runs) {
+        continue;
+      }
       await step.RunAsync(pair);
+      foreach (var capability in options.With) {
+        await capability.AfterStepAsync(pair, cycle, step);
+      }
+    }
+    foreach (var capability in options.With) {
+      await capability.AfterCycleAsync(pair, cycle);
     }
     return await PairState.ReadAsync(pair);
   }
@@ -274,7 +323,7 @@ internal static class ConvergenceRunner {
     foreach (var ask in repeated.Take(5)) {
       r.AppendLine(CultureInfo.InvariantCulture, $"repeated ask: {ask}");
     }
-    foreach (var finding in duplicates.Distinct().Take(8)) {
+    foreach (var finding in duplicates.Distinct().Take(24)) {
       r.AppendLine(CultureInfo.InvariantCulture, $"liveness: {finding}");
     }
     if (pair.Harness.DispatchableRedeliveries.Count > 0) {

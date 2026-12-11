@@ -71,7 +71,7 @@ public partial class QueuedPerspectiveWorkCarriesItsStreamVersionGuardTests {
     foreach (var expected in new[] {
         // #2958: the inbox chain queues through its body, _wh_emit_received_events, which the wrapper and the drain call.
         "_emit_event_store_chain", "_wh_emit_received_events", "store_perspective_events",
-        "_wh_rewind_perspectives_from", "wh_resequence_stream" }) {
+        "_wh_rewind_perspectives_from", "wh_resequence_stream_by_rule" }) {
       await Assert.That(queuing).Contains(expected).Because($"precondition: {expected} queues perspective work");
     }
 
@@ -90,7 +90,7 @@ public partial class QueuedPerspectiveWorkCarriesItsStreamVersionGuardTests {
     var functions = _latestDefinitions(_migrations(_migrationsDirectory()));
     var renumbering = functions.Where(f => RenumbersEvents().IsMatch(f.Value)).Select(f => f.Key).ToList();
 
-    await Assert.That(renumbering).Contains("wh_resequence_stream").Because("precondition: the re-sequence renumbers a stream");
+    await Assert.That(renumbering).Contains("wh_resequence_stream_by_rule").Because("precondition: the re-sequence renumbers a stream");
     await Assert.That(renumbering).Contains("wh_refile_events").Because("precondition: the refile renumbers the streams it moves events between");
 
     var stale = renumbering.Where(f => !KeepsTheQueuedCopy().IsMatch(functions[f])).ToList();
