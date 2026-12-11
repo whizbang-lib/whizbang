@@ -23,10 +23,12 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <c>lease_expiry</c> into the past, thirty cycles (the 300-second default lease) after it was taken.
 /// </para>
 /// <para>
-/// Dispatch is modeled as the inbox dispatch worker runs it: eight first-in, first-out queues keyed by stream, each row
-/// queued as its lease is taken. A command at a queue's head completes at once; a held event at a head takes the handler,
-/// which completes one held event a cycle. A row whose lease lapsed leaves its queue (its hold is gone) and is queued again
-/// at the back when it is leased again. Completing a row deletes it, as the completion flush does.
+/// Dispatch is the inbox dispatch worker's own queue (<see cref="FairShareDispatchQueue{T}"/>) over its eight slots, each
+/// row queued as its lease is taken, a row re-taken when its attempts show a claim before this one. A command taken into
+/// a slot completes at once; a held event taken into a slot waits there for the handler, which completes one held event a
+/// cycle, the one that has waited longest. A row whose lease lapsed leaves its slot, or is skipped when its queued copy is
+/// taken (its hold is gone, as the worker skips a copy it no longer holds), and is queued again when it is leased again.
+/// Completing a row deletes it, as the completion flush does.
 /// </para>
 /// </remarks>
 /// <docs>operations/workers/claim-worker</docs>
@@ -38,7 +40,8 @@ public class HeldSetStarvationVolumeSqlTests : EFCoreTestBase {
   private const int FRESH_PER_CYCLE = 100;
   private const int LEASE_CYCLES = 30;
   private const int LEASE_SECONDS = 300;
-  private const int QUEUES = 8;
+  private const int SLOTS = 8;
+  private const double MINIMUM_SHARE = 0.25;
   private const int FRESH_BOUND_CYCLES = 240;
   private const double HELD_MIN_PER_CYCLE = 0.5;
 
@@ -61,10 +64,15 @@ public class HeldSetStarvationVolumeSqlTests : EFCoreTestBase {
       FROM m
       """);
     var budget = new AdaptiveOutstandingBudget(LEASE_SECONDS, ceiling: 10_000);
-    var queues = Enumerable.Range(0, QUEUES).Select(_ => new LinkedList<(Guid Id, bool Held)>()).ToArray();
-    var leasedAt = new Dictionary<Guid, int>();
-    var heldIds = new HashSet<Guid>();
-    await _seedHeldQueuesAsync(conn, instance, queues, leasedAt, heldIds);
+    var dispatch = new FairShareDispatchQueue<Entry>(SLOTS, MINIMUM_SHARE, e => e.Stream, e => e.Attempts > 1);
+    var leasedAt = new Dictionary<Guid, Entry>();
+    var gone = new HashSet<Entry>();
+    var waitingForHandler = new LinkedList<Entry>();
+    foreach (var lease in await _liveLeasesAsync(conn, instance)) {
+      var entry = new Entry(lease.Id, lease.Stream, lease.IsEvent, lease.Attempts, Cycle: 0);
+      leasedAt[lease.Id] = entry;
+      dispatch.Enqueue(entry);
+    }
 
     var freshArrived = 0;
     var freshDone = 0;
@@ -78,14 +86,18 @@ public class HeldSetStarvationVolumeSqlTests : EFCoreTestBase {
         freshArrived += FRESH_PER_CYCLE;
       }
       var freshPending = freshArrived - freshDone > 0;
-      // Leases taken thirty cycles ago lapse: the rows leave their queues, and the claim may take them again.
-      var lapsed = leasedAt.Where(l => cycle - l.Value >= LEASE_CYCLES).Select(l => l.Key).ToArray();
+      // Leases taken thirty cycles ago lapse: the rows leave their slots or are skipped when taken, and the claim may
+      // take them again.
+      var lapsed = leasedAt.Values.Where(e => cycle - e.Cycle >= LEASE_CYCLES).ToArray();
       if (lapsed.Length > 0) {
-        await _executeAsync(conn, "UPDATE wh_inbox_state SET lease_expiry = NOW() - INTERVAL '1 second' WHERE message_id = ANY(@ids)", lapsed);
-        foreach (var id in lapsed) {
-          leasedAt.Remove(id);
-          foreach (var q in queues) {
-            _ = q.Remove(q.FirstOrDefault(e => e.Id == id));
+        await _executeAsync(conn, "UPDATE wh_inbox_state SET lease_expiry = NOW() - INTERVAL '1 second' WHERE message_id = ANY(@ids)",
+          [.. lapsed.Select(e => e.Id)]);
+        foreach (var entry in lapsed) {
+          leasedAt.Remove(entry.Id);
+          if (waitingForHandler.Remove(entry)) {
+            dispatch.Complete(entry);
+          } else {
+            gone.Add(entry);
           }
         }
       }
@@ -94,33 +106,45 @@ public class HeldSetStarvationVolumeSqlTests : EFCoreTestBase {
         $"SELECT count(*) FROM wh_inbox_state WHERE instance_id = '{instance}' AND lease_expiry > NOW() AND processed_at IS NULL");
       var rows = Math.Max(1, Math.Min(budget.Headroom(outstanding), 10_000));
       await _claimAsync(conn, instance, rows);
-      // What the claim leased (or renewed) and no queue holds yet joins the back of its stream's queue.
-      foreach (var (id, stream, isEvent) in await _liveLeasesAsync(conn, instance)) {
-        if (leasedAt.ContainsKey(id)) {
+      // What the claim leased (or renewed) and is not queued yet is queued behind its stream's earlier rows.
+      foreach (var lease in await _liveLeasesAsync(conn, instance)) {
+        if (leasedAt.ContainsKey(lease.Id)) {
           continue;
         }
-        leasedAt[id] = cycle;
-        queues[(stream.GetHashCode() & int.MaxValue) % QUEUES].AddLast((id, isEvent));
+        var entry = new Entry(lease.Id, lease.Stream, lease.IsEvent, lease.Attempts, cycle);
+        leasedAt[lease.Id] = entry;
+        dispatch.Enqueue(entry);
       }
 
-      // Dispatch: commands at a head complete at once; the handler completes one held event a cycle.
+      // Dispatch: a command taken into a slot completes at once; a held event waits in its slot for the handler, which
+      // completes one held event a cycle. A freed slot is taken again in the same cycle.
       var completed = new List<Guid>();
       var handlerFree = true;
-      foreach (var q in queues) {
-        while (q.First is { } head && (!head.Value.Held || handlerFree)) {
-          if (head.Value.Held) {
-            handlerFree = false;
-            heldDone++;
-            if (freshPending) {
-              heldDoneWhileFreshPending++;
-            }
+      while (true) {
+        while (dispatch.TryTake(out var entry)) {
+          if (gone.Remove(entry)) {
+            dispatch.Complete(entry);
+          } else if (entry.Held) {
+            waitingForHandler.AddLast(entry);
           } else {
             freshDone++;
+            completed.Add(entry.Id);
+            leasedAt.Remove(entry.Id);
+            dispatch.Complete(entry);
           }
-          completed.Add(head.Value.Id);
-          leasedAt.Remove(head.Value.Id);
-          q.RemoveFirst();
         }
+        if (!handlerFree || waitingForHandler.First is not { } longest) {
+          break;
+        }
+        handlerFree = false;
+        heldDone++;
+        if (freshPending) {
+          heldDoneWhileFreshPending++;
+        }
+        waitingForHandler.RemoveFirst();
+        completed.Add(longest.Value.Id);
+        leasedAt.Remove(longest.Value.Id);
+        dispatch.Complete(longest.Value);
       }
       if (completed.Count > 0) {
         await _executeAsync(conn, "DELETE FROM wh_inbox_state WHERE message_id = ANY(@ids); DELETE FROM wh_inbox WHERE message_id = ANY(@ids)", [.. completed]);
@@ -134,21 +158,22 @@ public class HeldSetStarvationVolumeSqlTests : EFCoreTestBase {
       }
     }
 
-    await Assert.That(freshDone).IsEqualTo(FRESH)
-      .Because($"every command completes within {FRESH_BOUND_CYCLES} cycles while the held set exists; {freshDone} did");
-    await Assert.That(heldDoneWhileFreshPending).IsGreaterThanOrEqualTo((int)(cyclesWithFreshPending * HELD_MIN_PER_CYCLE))
-      .Because($"the held set keeps completing while commands keep arriving: {heldDoneWhileFreshPending} held events in "
-        + $"{cyclesWithFreshPending} cycles with commands pending");
-  }
-
-  private static async Task _seedHeldQueuesAsync(NpgsqlConnection conn, Guid instance,
-      LinkedList<(Guid Id, bool Held)>[] queues, Dictionary<Guid, int> leasedAt, HashSet<Guid> heldIds) {
-    foreach (var (id, stream, _) in await _liveLeasesAsync(conn, instance)) {
-      leasedAt[id] = 0;
-      heldIds.Add(id);
-      queues[(stream.GetHashCode() & int.MaxValue) % QUEUES].AddLast((id, true));
+    var heldRate = cyclesWithFreshPending == 0 ? 0.0 : (double)heldDoneWhileFreshPending / cyclesWithFreshPending;
+    Console.WriteLine($"#3007 held set: {freshDone} of {FRESH} commands complete"
+      + (freshFinishedAt < 0 ? "" : $" (the last at cycle {freshFinishedAt})")
+      + $"; {heldDoneWhileFreshPending} held events in {cyclesWithFreshPending} cycles with commands pending ({heldRate:F2} a cycle)");
+    using (Assert.Multiple()) {
+      await Assert.That(freshDone).IsEqualTo(FRESH)
+        .Because($"every command completes within {FRESH_BOUND_CYCLES} cycles while the held set exists; {freshDone} did"
+          + (freshFinishedAt < 0 ? "" : $", the last at cycle {freshFinishedAt}"));
+      await Assert.That(heldDoneWhileFreshPending).IsGreaterThanOrEqualTo((int)(cyclesWithFreshPending * HELD_MIN_PER_CYCLE))
+        .Because($"the held set keeps completing while commands keep arriving: {heldDoneWhileFreshPending} held events in "
+          + $"{cyclesWithFreshPending} cycles with commands pending ({heldRate:F2} a cycle)");
     }
   }
+
+  /// <summary>One lease of a row: a row leased again after a lapse is a new entry, so its old copy is told apart.</summary>
+  private sealed record Entry(Guid Id, Guid Stream, bool Held, int Attempts, int Cycle);
 
   private static Task _arriveAsync(NpgsqlConnection conn, int from, int count) => _executeAsync(conn, $$"""
     WITH m AS (
@@ -160,17 +185,17 @@ public class HeldSetStarvationVolumeSqlTests : EFCoreTestBase {
     SELECT m.message_id, m.stream_id, m.received_at, 50, FALSE, 0, 0, compute_partition(m.stream_id, 10000) FROM m
     """);
 
-  private static async Task<List<(Guid Id, Guid Stream, bool IsEvent)>> _liveLeasesAsync(NpgsqlConnection conn, Guid instance) {
+  private static async Task<List<(Guid Id, Guid Stream, bool IsEvent, int Attempts)>> _liveLeasesAsync(NpgsqlConnection conn, Guid instance) {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = $"""
-      SELECT message_id, stream_id, is_event FROM wh_inbox_state
+      SELECT message_id, stream_id, is_event, attempts FROM wh_inbox_state
       WHERE instance_id = '{instance}' AND lease_expiry > NOW() AND processed_at IS NULL
       ORDER BY received_at, message_id
       """;
-    var rows = new List<(Guid, Guid, bool)>();
+    var rows = new List<(Guid, Guid, bool, int)>();
     await using var reader = await cmd.ExecuteReaderAsync();
     while (await reader.ReadAsync()) {
-      rows.Add((reader.GetGuid(0), reader.GetGuid(1), reader.GetBoolean(2)));
+      rows.Add((reader.GetGuid(0), reader.GetGuid(1), reader.GetBoolean(2), reader.GetInt32(3)));
     }
     return rows;
   }

@@ -114,6 +114,9 @@
     <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/Fixtures/LegacyMigrationLedgers/LegacyMigrationLedger.cs" Link="Shared/Fixtures/LegacyMigrationLedgers/LegacyMigrationLedger.cs" />
     <!-- #2970: the in-memory archive object store the archive coordinator tests run on, shared with the Dapper tests. -->
     <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/InMemoryArchiveObjectStore.cs" Link="Shared/Archival/InMemoryArchiveObjectStore.cs" />
+    <!-- #3007: the held-set volume scenario dispatches through the inbox dispatch's own queue, compiled here from its source
+         (an internal type; granting this project Core's internals makes Core's internal query extensions ambiguous here). -->
+    <Compile Include="../../src/Whizbang.Core/Workers/FairShareDispatchQueue.cs" Link="Shared/Workers/FairShareDispatchQueue.cs" />
     <None Include="../Whizbang.Data.Dapper.Postgres.Tests/Fixtures/LegacyMigrationLedgers/**/*.tsv" Link="Fixtures/LegacyMigrationLedgers/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- The allocation meter the Core test assemblies share (#2886, #2955): compiled in, so there is one copy. -->

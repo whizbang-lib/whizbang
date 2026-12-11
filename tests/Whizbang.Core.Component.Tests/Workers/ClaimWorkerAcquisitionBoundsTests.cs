@@ -48,6 +48,23 @@ public class ClaimWorkerAcquisitionBoundsTests {
       .Because("the claim loop's drain stores what it fetches, so its claims say so (p_drain_stores)");
   }
 
+  [Test]
+  public async Task Claim_CarriesTheConfiguredMinimumWorkShareAsync() {
+    // #3007: the share of the acquisition's bound that fresh and re-taken rows each get while both have rows is the
+    // host's to configure, and the claim carries it to the store (p_minimum_share).
+    var coord = new ScriptedCoordinator(_ => _emptyBatch());
+    using var harness = _startWorker(coord, new ClaimWorkerOptions {
+      PollingIntervalMilliseconds = 20,
+      PollingMaxIntervalMilliseconds = 60,
+      AdaptiveOutstandingBudget = false,
+      MinimumWorkShare = 0.4,
+    });
+
+    await coord.WaitForCallsAsync(1, TimeSpan.FromSeconds(5));
+
+    await Assert.That(coord.Requests[0].MinimumWorkShare).IsEqualTo(0.4);
+  }
+
   // ---- #714: acquisition is bounded in rows -----------------------------------------------------
 
   [Test]
@@ -848,19 +865,23 @@ public class ClaimWorkerAcquisitionBoundsTests {
         Guid instanceId, IReadOnlyList<Guid> inboxStreamIds, IReadOnlyList<Guid> perspectiveStreamIds,
         CancellationToken cancellationToken = default) {
       lock (_lock) {
-        ReleaseCalls++;
-        _released.TrySetResult();
-        OnRelease?.Invoke();
-        if (ReleaseThrowsNotImplemented) {
+        // The signal a test waits on is the release having been recorded (or having thrown), never its start: it was set
+        // first, so a test awaiting it could read ReleasedInboxStreams before the release had added to it, and under load
+        // it did (#3007's run). Set in the finally, after every write the test reads, whichever way the release ends.
+        try {
+          ReleaseCalls++;
+          OnRelease?.Invoke();
+          if (ReleaseThrowsNotImplemented) {
+            throw new NotImplementedException("this store does not implement ReleaseUnstartedLeasesAsync.");
+          }
+          ReleasedInstanceId = instanceId;
+          ReleasedAtCall ??= Requests.Count;
+          ReleasedInboxStreams.AddRange(inboxStreamIds);
+          ReleasedPerspectiveStreams.AddRange(perspectiveStreamIds);
+        } finally {
           _released.TrySetResult();
-          throw new NotImplementedException("this store does not implement ReleaseUnstartedLeasesAsync.");
         }
-        ReleasedInstanceId = instanceId;
-        ReleasedAtCall ??= Requests.Count;
-        ReleasedInboxStreams.AddRange(inboxStreamIds);
-        ReleasedPerspectiveStreams.AddRange(perspectiveStreamIds);
       }
-      _released.TrySetResult();
       return Task.FromResult(new UnstartedLeaseRelease(inboxStreamIds.Count, perspectiveStreamIds.Count));
     }
 

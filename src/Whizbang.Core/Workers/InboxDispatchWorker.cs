@@ -98,6 +98,14 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   // as they did pre-slice-3.
   private readonly Whizbang.Core.Messaging.WorkCoordinatorGate? _gate;
 
+  // #3007: the dispatch's slots, shared by fresh and re-taken work; every call is made under _dispatchLock. A consumer that
+  // finds nothing it may take counts itself in _dispatchWaiters and waits on _dispatchWake, which is released once per
+  // waiter woken, so the semaphore never counts more than the consumers waiting.
+  private readonly FairShareDispatchQueue<InboxWork> _dispatchQueue;
+  private readonly Lock _dispatchLock = new();
+  private readonly SemaphoreSlim _dispatchWake = new(0);
+  private int _dispatchWaiters;
+
   /// <summary>Constructor.</summary>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Worker has many cooperating DI-injected dependencies by design; bundling them into a container type would add indirection without reducing coupling.")]
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE0290:Use primary constructor", Justification = "Explicit constructor required because dotnet format's IDE0290 rewrite collided with the leading [SuppressMessage] attribute + multi-paragraph XML doc, producing CS1587. Keeping explicit form.")]
@@ -127,7 +135,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     Whizbang.Core.Messaging.WorkCoordinatorGate? gate = null,
     WorkCompletionMeter? completionMeter = null,
     Whizbang.Core.Observability.CompositeMetrics? compositeMetrics = null,
-    DeadLetterLoggingOptions? deadLetterLogging = null) {
+    DeadLetterLoggingOptions? deadLetterLogging = null,
+    IOptions<ClaimWorkerOptions>? claimOptions = null) {
     _deadLetterLevel = DeadLetterLog.LevelFrom(deadLetterLogging);
     _integrityOptions = ArgumentGuard.NotNull(integrityOptions).Value;
     ArgumentNullException.ThrowIfNull(scopeFactory);
@@ -160,7 +169,18 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     _dlqMetrics = dlqMetrics;
     _inboxMetrics = inboxMetrics;
     _gate = gate;
+    // #3007: a row is re-taken work when its claim charged a second attempt or later: its lease lapsed, or an attempt failed.
+    // A row with no stream shares the empty stream's order, as it shared one queue before.
+    _dispatchQueue = new FairShareDispatchQueue<InboxWork>(
+      ClampPartitionCount(_options.MaxConcurrentDispatch, _gate?.MaxConcurrent),
+      claimOptions?.Value.MinimumWorkShare ?? ClaimWorkerOptions.DEFAULT_MINIMUM_WORK_SHARE,
+      work => work.StreamId.GetValueOrDefault(),
+      work => work.Attempts > 1);
   }
+
+  /// <summary>The dispatch consumers reserved for fresh work, and guaranteed to re-taken work while both have work (#3007).</summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerParallelismTests.cs:TheReservedConsumers_FollowTheConfiguredMinimumWorkShareAsync</tests>
+  internal int ReservedDispatchSlots => _dispatchQueue.Reserved;
 
   /// <summary>
   /// Clamp the configured internal-dispatch fan-out against the gate's
@@ -205,21 +225,19 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       return;
     }
 
-    // Slice 14: stream-affinity hash partitioning. Spawn N internal queues + N consumer tasks.
-    // The demux loop reads from the main inbox channel and routes each work to the queue indexed
-    // by (StreamId.GetHashCode() mod N). Same-stream messages always land in the same queue, so
-    // per-stream FIFO is preserved automatically — different streams parallelize across queues.
-    // Different streams that hash-collide share a queue and process serially within that queue,
-    // which is benign (different-stream order has no FIFO requirement).
-    // v0.660 slice 3: clamp internal dispatch fan-out against the gate's cap.
-    // See ClampPartitionCount XML doc for rationale.
+    // Slice 14: N consumers dispatch in parallel; a stream's rows run one at a time and in order. #3007: the consumers take
+    // from one queue shared by fresh and re-taken work (FairShareDispatchQueue) instead of N first-in, first-out queues
+    // chosen by stream, where a row waited behind whatever slow row sat at its queue's head, whatever either's class.
+    // v0.660 slice 3: the fan-out is clamped against the gate's cap. See ClampPartitionCount XML doc for rationale.
     var configured = _options.MaxConcurrentDispatch;
-    var partitionCount = ClampPartitionCount(configured, _gate?.MaxConcurrent);
+    var partitionCount = _dispatchQueue.Slots;
     if (partitionCount < Math.Max(1, configured)) {
       LogPartitionCountClamped(_logger, configured, partitionCount, _gate!.MaxConcurrent);
     }
-    var partitions = new Channel<InboxWork>[partitionCount];
-    var consumers = _startPartitionConsumers(partitions, stoppingToken);
+    var consumers = new Task[partitionCount];
+    for (var i = 0; i < partitionCount; i++) {
+      consumers[i] = Task.Run(() => _consumeDispatchQueueAsync(stoppingToken), stoppingToken);
+    }
     // #1788: the rows this process holds keep their leases while they wait. The finally below disposes the timer,
     // which ends the keeper, before awaiting it.
     var keeperTimer = _leaseRenewalOptions.Enabled
@@ -229,15 +247,18 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
 
     try {
       await foreach (var work in _inboxChannelWriter.Reader.ReadAllAsync(stoppingToken)) {
-        var partitionIndex = (int)((uint)work.StreamId.GetHashCode() % (uint)partitionCount);
-        await partitions[partitionIndex].Writer.WriteAsync(work, stoppingToken).ConfigureAwait(false);
+        lock (_dispatchLock) {
+          _dispatchQueue.Enqueue(work);
+        }
+        _wakeDispatchConsumers(all: false);
       }
     } catch (OperationCanceledException) {
       // expected on shutdown
     } finally {
-      foreach (var p in partitions) {
-        p.Writer.TryComplete();
+      lock (_dispatchLock) {
+        _dispatchQueue.EndInput();
       }
+      _wakeDispatchConsumers(all: true);
       try {
         await Task.WhenAll(consumers).ConfigureAwait(false);
       } catch (OperationCanceledException) {
@@ -264,35 +285,64 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   }
 
   /// <summary>
-  /// Creates each partition's queue and starts its single consumer, which dispatches the partition's
-  /// work in order until the queue completes or the worker stops.
+  /// One dispatch consumer (#3007): takes the next row the dispatch queue lets run, dispatches it, and frees its slot,
+  /// until the input has ended and nothing is left queued, or the worker stops.
   /// </summary>
   /// <remarks>
-  /// Its own method rather than inline in <see cref="ExecuteAsync"/>: inside the async state machine
-  /// the loop picked up a compiler-generated branch beside its own condition, and here it has only the
-  /// condition it was written with.
+  /// A consumer that finds nothing it may take waits to be woken by a row queued, a slot freed or the input ending. The
+  /// queue decides which (<see cref="FairShareDispatchQueue{T}.Next"/>): a row may be queued and still not runnable, and
+  /// a consumer waits for it rather than stopping.
   /// </remarks>
-  private Task[] _startPartitionConsumers(Channel<InboxWork>[] partitions, CancellationToken stoppingToken) {
-    var partitionCount = partitions.Length;
-    var consumers = new Task[partitionCount];
-    for (var i = 0; i < partitionCount; i++) {
-      partitions[i] = Channel.CreateUnbounded<InboxWork>(new UnboundedChannelOptions {
-        SingleReader = true,
-        SingleWriter = true,
-        AllowSynchronousContinuations = false
-      });
-      var partitionReader = partitions[i].Reader;
-      consumers[i] = Task.Run(async () => {
-        try {
-          await foreach (var work in partitionReader.ReadAllAsync(stoppingToken)) {
-            await DispatchQueuedAsync(work, stoppingToken);
+  /// <docs>fundamentals/work-coordinator/inbox-dispatch#fresh-and-re-taken-work</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerParallelismTests.cs</tests>
+  private async Task _consumeDispatchQueueAsync(CancellationToken stoppingToken) {
+    try {
+      while (true) {
+        DispatchStep step;
+        InboxWork work;
+        lock (_dispatchLock) {
+          step = _dispatchQueue.Next(out work);
+          if (step == DispatchStep.Wait) {
+            _dispatchWaiters++;
           }
-        } catch (OperationCanceledException) {
-          // shutdown
         }
-      }, stoppingToken);
+        if (step == DispatchStep.Take) {
+          await _dispatchTakenAsync(work, stoppingToken).ConfigureAwait(false);
+        } else if (step == DispatchStep.Finished) {
+          // Pass the end on: another consumer may be waiting to learn it.
+          _wakeDispatchConsumers(all: false);
+          return;
+        } else {
+          await _dispatchWake.WaitAsync(stoppingToken).ConfigureAwait(false);
+        }
+      }
+    } catch (OperationCanceledException) {
+      // shutdown
     }
-    return consumers;
+  }
+
+  /// <summary>Dispatches a taken row and frees its slot however the dispatch ends, waking a consumer that may now take one.</summary>
+  private async Task _dispatchTakenAsync(InboxWork work, CancellationToken stoppingToken) {
+    try {
+      await DispatchQueuedAsync(work, stoppingToken).ConfigureAwait(false);
+    } finally {
+      lock (_dispatchLock) {
+        _dispatchQueue.Complete(work);
+      }
+      _wakeDispatchConsumers(all: false);
+    }
+  }
+
+  /// <summary>Wakes one waiting dispatch consumer, or all of them; never counts a wake no consumer is waiting for.</summary>
+  private void _wakeDispatchConsumers(bool all) {
+    int wake;
+    lock (_dispatchLock) {
+      wake = all ? _dispatchWaiters : Math.Min(1, _dispatchWaiters);
+      _dispatchWaiters -= wake;
+    }
+    if (wake > 0) {
+      _ = _dispatchWake.Release(wake);
+    }
   }
 
   /// <summary>Lapsed held rows one keeper sweep logs individually before the rest are summarized (#1788).</summary>
