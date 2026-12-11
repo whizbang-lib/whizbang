@@ -226,7 +226,7 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
     var (purged, archived, live, other) = (TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value);
     var (p1Id, p1Position) = await _appendAsync(conn, purged);
     var (a1Id, _) = await _appendAsync(conn, archived);
-    var l1 = await _appendAsync(conn, live);
+    var (l1Id, _) = await _appendAsync(conn, live);
     var o1 = await _appendAsync(conn, other);
     await _executeAsync(conn, "SELECT count(*) FROM wh_purge_streams(@s, false, @p, 0, 'test', 'test')",
       ("s", new[] { purged }), ("p", TrackedGuid.New().Value));
@@ -238,7 +238,7 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
 
     await Assert.That(answer!.Digests.Select(d => (d.StreamId, d.DigestLo, d.EventCount)))
       .IsEquivalentTo([(purged, await _laneAsync(conn, p1Id), 1), (archived, await _laneAsync(conn, a1Id), 1),
-        (live, await _laneAsync(conn, l1.Id), 1)])
+        (live, await _laneAsync(conn, l1Id), 1)])
       .Because("each named stream is counted, the one not named is not");
     await Assert.That(answer.ComputedThrough).IsEqualTo(o1.Position + 1);
   }
@@ -271,14 +271,14 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
     _ = await _appendAsync(conn, objectArchived, origin, originPosition: 13);
     await _archiveAsync(objectArchived);
     await _offloadAsync(conn, objectArchived);
-    var l1 = await _appendAsync(conn, live, origin, originPosition: 14);
+    var (l1Id, _) = await _appendAsync(conn, live, origin, originPosition: 14);
 
     var fold = await _coordinator(ctx).ComputeStreamDigestsForChunkCountingArchivedAsync(
       origin, [archived, objectArchived, live], 10, 20, TimeSpan.Zero);
 
     await Assert.That(fold).IsNotNull();
     await Assert.That(fold!.Digests.Select(d => (d.StreamId, d.DigestLo, d.EventCount))).IsEquivalentTo([
-      (archived, await _laneAsync(conn, a1Id, a2Id), 2), (live, await _laneAsync(conn, l1.Id), 1)]);
+      (archived, await _laneAsync(conn, a1Id, a2Id), 2), (live, await _laneAsync(conn, l1Id), 1)]);
     await Assert.That(fold.Unfoldable).IsEquivalentTo([objectArchived])
       .Because("a received event archived to an object store keeps no position index, so neither side compares its stream");
   }
