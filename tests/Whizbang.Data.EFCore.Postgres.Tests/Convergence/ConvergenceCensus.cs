@@ -32,8 +32,10 @@ internal enum BlockerKind {
   /// excluded from integrity, which the held set sent to the origin still names (#2991, part a).</summary>
   LegacyChildUnplacedBesideExcludedDuplicate,
 
-  /// <summary>The consumer holds the event under its legacy child id at the origin's position, so every fold that hashes the
-  /// id differs from the origin's at that position (#2991, part b).</summary>
+  /// <summary>The consumer holds the event under its legacy child id at the origin's position, and either no origin id was
+  /// recorded for it, so every fold that hashes the id differs from the origin's at that position (#2991, part b), or the
+  /// placements do not explain its stream's stored digest exactly (#3035). A stream whose stored digest they do explain, and
+  /// whose difference the engine's stored-digest heal names known, is no blocker: the census notes it.</summary>
   LegacyChildPlacedUnderItsLegacyId,
 
   /// <summary>The consumer holds an event of a stream the origin purged before it kept per-event positions (before
@@ -127,8 +129,9 @@ internal static class ConvergenceCensus {
 
     var heldById = held.ToDictionary(e => e.Id);
     var writtenById = written.ToDictionary(e => e.Id);
-    var legacyCopyOf = _legacyCopies(written, held, writtenById, excluded);
+    var (legacyCopyOf, excludedCopyOf) = _legacyCopies(written, held, writtenById, excluded);
     var blockers = new List<CensusItem>();
+    var placedUnderLegacyIds = new List<(OriginEvent Origin, HeldEvent Legacy)>();
 
     foreach (var o in written) {
       if (heldById.TryGetValue(o.Id, out var c)) {
@@ -140,11 +143,17 @@ internal static class ConvergenceCensus {
           _detail(o.Id, unknown, excluded, placed, $"held at {_pos(c.Position)}, origin wrote it at {o.Position} ({o.Where})")));
         continue;
       }
-      if (excluded.ContainsKey(o.Id)) {
+      if (excluded.ContainsKey(o.Id) || excludedCopyOf.ContainsKey(o.Id)) {
+        // Excluded here, by its own id or, #3035, as the legacy child placed at its position.
         continue;
       }
       if (legacyCopyOf.TryGetValue(o.Id, out var legacy)) {
-        blockers.Add(_legacyItem(o, legacy, held, excluded, unknown, foldedAs));
+        if (legacy.Position == o.Position && foldedAs.TryGetValue(legacy.Id, out var foldedUnder) && foldedUnder == o.Id.ToString()) {
+          // #3035: decided per stream below, by whether the placements explain its stored digest exactly.
+          placedUnderLegacyIds.Add((o, legacy));
+          continue;
+        }
+        blockers.Add(_legacyItem(o, legacy, held, excluded, unknown));
         continue;
       }
       blockers.Add(new CensusItem(
@@ -152,7 +161,22 @@ internal static class ConvergenceCensus {
         o.Id, o.Stream, o.Type, o.Position, $"origin wrote it at {o.Position} ({o.Where})"));
     }
 
-    var legacyHeld = legacyCopyOf.Values.Select(l => l.Id).ToHashSet();
+    var known = new List<string>();
+    foreach (var stream in placedUnderLegacyIds.GroupBy(p => p.Origin.Stream)) {
+      var excludedThere = excludedCopyOf.Where(e => e.Value.Stream == stream.Key).Select(e => writtenById[e.Key]).ToList();
+      var verdict = await _knownByPlacementAsync(origin, consumer, h.OriginId, stream.Key, [.. stream], excludedThere);
+      if (verdict is null) {
+        known.Add($"known, explained by placement (#3035): stream {stream.Key} holds {stream.Count()} placed child(ren) under "
+          + "legacy ids; its stored digest differs from the origin's by exactly them, and the stored-digest heal says so");
+        continue;
+      }
+      blockers.AddRange(stream.Select(p => new CensusItem(BlockerKind.LegacyChildPlacedUnderItsLegacyId, p.Legacy.Id, p.Origin.Stream,
+        p.Origin.Type, p.Origin.Position,
+        $"held as {p.Legacy.Id} at the origin's position {p.Origin.Position}, its windows folded under the origin's {p.Origin.Id} "
+        + $"(#2991); {verdict} (#3035)")));
+    }
+
+    var legacyHeld = legacyCopyOf.Values.Concat(excludedCopyOf.Values).Select(l => l.Id).ToHashSet();
     foreach (var c in held) {
       if (writtenById.ContainsKey(c.Id) || legacyHeld.Contains(c.Id) || excluded.ContainsKey(c.Id)
           || !consumed.Contains(VersionFree(c.Type))) {
@@ -184,6 +208,7 @@ internal static class ConvergenceCensus {
       $"origin frontier: closed through epoch {_pos(closedThrough)}, width {_pos(width)}",
       $"exclusions: {excluded.Count}; verified placements: {placed.Count}; answered unknown: {unknown.Count}; consumer streams archived: {archived.Count}",
     };
+    notes.AddRange(known);
     notes.AddRange(await _ledgerAsync(consumer, h.OriginId));
     return new PairCensus(seal, sealable, originHead, above, below, notes);
   }
@@ -199,16 +224,29 @@ internal static class ConvergenceCensus {
 
   /// <summary>
   /// Pairs each origin event the consumer does not hold by id with the consumer's event that holds it under a legacy
-  /// composite-child id: the same 80-bit prefix, the same version-free type, and the same ordinal rank within the prefix
-  /// among the events not already matched by id. An event the consumer excluded is a duplicate it settled, not a copy.
+  /// composite-child id: the same 80-bit prefix and the same version-free type. A child the consumer holds at the origin
+  /// event's own position is its copy, whatever else it holds (#3035: excluded or not). The rest pair by ordinal rank within
+  /// the prefix among the events not already matched; there, an event the consumer excluded is a duplicate it settled, not
+  /// a copy. Returns the copies, and apart the copies placed at their origin's position that the consumer excluded.
   /// </summary>
-  private static Dictionary<Guid, HeldEvent> _legacyCopies(
+  private static (Dictionary<Guid, HeldEvent> Copies, Dictionary<Guid, HeldEvent> Excluded) _legacyCopies(
       List<OriginEvent> written, List<HeldEvent> held, Dictionary<Guid, OriginEvent> writtenById, Dictionary<Guid, string> excluded) {
     var copies = new Dictionary<Guid, HeldEvent>();
+    var excludedCopies = new Dictionary<Guid, HeldEvent>();
     var heldIds = held.Select(e => e.Id).ToHashSet();
-    var unmatchedOrigin = written.Where(o => !heldIds.Contains(o.Id))
+    var unmatched = written.Where(o => !heldIds.Contains(o.Id)).ToList();
+    var paired = new HashSet<Guid>();
+    var byPlace = unmatched.ToDictionary(o => (Prefix80(o.Id), VersionFree(o.Type), o.Position));
+    foreach (var c in held.Where(c => !writtenById.ContainsKey(c.Id) && c.Position is not null)) {
+      if (byPlace.TryGetValue((Prefix80(c.Id), VersionFree(c.Type), c.Position!.Value), out var o) && paired.Add(o.Id)) {
+        (excluded.ContainsKey(c.Id) ? excludedCopies : copies)[o.Id] = c;
+      }
+    }
+    var pairedHeld = copies.Values.Concat(excludedCopies.Values).Select(c => c.Id).ToHashSet();
+    var unmatchedOrigin = unmatched.Where(o => !paired.Contains(o.Id))
       .GroupBy(o => (Prefix80(o.Id), VersionFree(o.Type))).ToDictionary(g => g.Key, g => g.OrderBy(o => o.Id).ToList());
-    foreach (var group in held.Where(c => !writtenById.ContainsKey(c.Id) && !excluded.ContainsKey(c.Id)).GroupBy(c => (Prefix80(c.Id), VersionFree(c.Type)))) {
+    foreach (var group in held.Where(c => !writtenById.ContainsKey(c.Id) && !excluded.ContainsKey(c.Id) && !pairedHeld.Contains(c.Id))
+               .GroupBy(c => (Prefix80(c.Id), VersionFree(c.Type)))) {
       if (!unmatchedOrigin.TryGetValue(group.Key, out var origins)) {
         continue;
       }
@@ -217,20 +255,87 @@ internal static class ConvergenceCensus {
         copies[origins[k].Id] = mine[k];
       }
     }
-    return copies;
+    return (copies, excludedCopies);
+  }
+
+  /// <summary>
+  /// #3035: whether a stream's stored digest differs from the origin's by exactly its placed children, and the engine says
+  /// so. The census folds it itself: the consumer's stored digest of the stream with each placed child's legacy id turned
+  /// into the origin's, against the origin's stored digest of it less the copies the consumer excluded, lanes and count.
+  /// Then the engine's stored-digest heal (<c>wh_integrity_stored_digests_match</c>) is asked of each of the origin's buckets
+  /// of the stream, as its own exclusions leave them. Null when both agree; otherwise what differs.
+  /// </summary>
+  private static async Task<string?> _knownByPlacementAsync(NpgsqlConnection origin, NpgsqlConnection consumer, Guid originId,
+      Guid stream, List<(OriginEvent Origin, HeldEvent Legacy)> placed, List<OriginEvent> excludedCopies) {
+    var mine = await _storedAsync(consumer, originId, stream);
+    var theirs = await _storedAsync(origin, _ownLane, stream);
+    var swap = await _lanesAsync(consumer, """
+      SELECT bit_xor(_wh_digest_lane(a, 0) # _wh_digest_lane(b, 0)), bit_xor(_wh_digest_lane(a, 1) # _wh_digest_lane(b, 1)), 0
+      FROM unnest(@a, @b) AS t(a, b)
+      """, ("a", placed.Select(p => p.Legacy.Id).ToArray()), ("b", placed.Select(p => p.Origin.Id).ToArray()));
+    var less = await _excludedLanesAsync(consumer, excludedCopies, null);
+    if ((mine.Lo ^ swap.Lo, mine.Hi ^ swap.Hi, mine.Count) != (theirs.Lo ^ less.Lo, theirs.Hi ^ less.Hi, theirs.Count - less.Count)) {
+      return "the stored stream digest differs from the origin's beyond its placed children";
+    }
+    foreach (var (tenant, type, lo, hi) in await _bucketsAsync(origin, stream)) {
+      var bucketLess = await _excludedLanesAsync(consumer, excludedCopies, type);
+      await using var cmd = consumer.CreateCommand();
+      cmd.CommandText = "SELECT (wh_integrity_stored_digests_match(@o, ARRAY[@te], ARRAY[@ty], ARRAY[@s], ARRAY[@lo], ARRAY[@hi]))[1]";
+      cmd.Parameters.AddWithValue("o", originId);
+      cmd.Parameters.AddWithValue("te", tenant);
+      cmd.Parameters.AddWithValue("ty", type);
+      cmd.Parameters.AddWithValue("s", stream);
+      cmd.Parameters.AddWithValue("lo", lo ^ bucketLess.Lo);
+      cmd.Parameters.AddWithValue("hi", hi ^ bucketLess.Hi);
+      if (await cmd.ExecuteScalarAsync() is not true) {
+        return "the stored stream digest still folds the legacy ids, and the stored-digest heal does not name the difference known";
+      }
+    }
+    return null;
+  }
+
+  private static Task<(long Lo, long Hi, long Count)> _storedAsync(NpgsqlConnection conn, Guid lane, Guid stream) =>
+    _lanesAsync(conn, """
+      SELECT COALESCE(bit_xor(digest_lo), 0), COALESCE(bit_xor(digest_hi), 0), COALESCE(sum(event_count), 0)
+      FROM wh_stream_digests WHERE origin_service_id = @o AND stream_id = @s
+      """, ("o", lane), ("s", stream));
+
+  private static Task<(long Lo, long Hi, long Count)> _excludedLanesAsync(NpgsqlConnection conn, List<OriginEvent> excludedCopies, string? type) =>
+    _lanesAsync(conn, "SELECT COALESCE(bit_xor(_wh_digest_lane(i, 0)), 0), COALESCE(bit_xor(_wh_digest_lane(i, 1)), 0), count(*) FROM unnest(@ids) AS i",
+      ("ids", excludedCopies.Where(o => type is null || o.Type == type).Select(o => o.Id).ToArray()));
+
+  private static async Task<(long Lo, long Hi, long Count)> _lanesAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] args) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = sql;
+    foreach (var (name, value) in args) {
+      cmd.Parameters.AddWithValue(name, value);
+    }
+    await using var reader = await cmd.ExecuteReaderAsync();
+    _ = await reader.ReadAsync();
+    long At(int i) => reader.IsDBNull(i) ? 0 : Convert.ToInt64(reader.GetValue(i), System.Globalization.CultureInfo.InvariantCulture);
+    return (At(0), At(1), At(2));
+  }
+
+  private static async Task<List<(string Tenant, string Type, long Lo, long Hi)>> _bucketsAsync(NpgsqlConnection origin, Guid stream) {
+    var buckets = new List<(string, string, long, long)>();
+    await using var cmd = origin.CreateCommand();
+    cmd.CommandText = "SELECT scope_tenant, event_type, digest_lo, digest_hi FROM wh_stream_digests WHERE origin_service_id = @o AND stream_id = @s";
+    cmd.Parameters.AddWithValue("o", _ownLane);
+    cmd.Parameters.AddWithValue("s", stream);
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      buckets.Add((reader.GetString(0), reader.GetString(1), reader.GetInt64(2), reader.GetInt64(3)));
+    }
+    return buckets;
   }
 
   private static CensusItem _legacyItem(
-      OriginEvent o, HeldEvent legacy, List<HeldEvent> held, Dictionary<Guid, string> excluded, Dictionary<Guid, string> unknown,
-      Dictionary<Guid, string> foldedAs) {
+      OriginEvent o, HeldEvent legacy, List<HeldEvent> held, Dictionary<Guid, string> excluded, Dictionary<Guid, string> unknown) {
     if (legacy.Position == o.Position) {
-      // #2991 folds a placed child's windows under the origin's id; the stored stream digest still folds the id it is held
-      // under (#3035), so the difference remains, and the report names which part of it is left.
+      // #2991: a child placed at the origin's position whose origin id was never recorded (an origin before 1192 answered
+      // none) folds under its legacy id everywhere.
       return new CensusItem(BlockerKind.LegacyChildPlacedUnderItsLegacyId, legacy.Id, o.Stream, o.Type, o.Position,
-        foldedAs.TryGetValue(legacy.Id, out var origin) && origin == o.Id.ToString()
-          ? $"held as {legacy.Id} at the origin's position {o.Position}, its windows folded under the origin's {o.Id} (#2991); "
-            + $"the stored stream digest still folds {legacy.Id} (#3035)"
-          : $"held as {legacy.Id} at the origin's position {o.Position}; the origin folds {o.Id} there");
+        $"held as {legacy.Id} at the origin's position {o.Position}; the origin folds {o.Id} there");
     }
     var prefix = Prefix80(legacy.Id);
     var excludedSiblings = held.Count(c => c.Id != legacy.Id && Prefix80(c.Id) == prefix && excluded.ContainsKey(c.Id));

@@ -36,11 +36,17 @@ internal static class ConvergenceScenarios {
       "the seal passes an event nobody can position (#3014), and the position walk re-reads the placed event every lap",
       PurgedBeforePositionsKeptAsync),
     new("legacy-children-beside-an-excluded-duplicate", "#2962, #2991, #3015, #3016, #3035",
-      "the position walk re-reads the placed children every lap, and the stored stream digest still folds their legacy ids (#3035)",
+      "the position walk re-reads the placed children every lap (#3015, #3016)",
       (cs, o) => LegacyChildrenAsync(cs, o, withExcludedDuplicate: true)),
     new("legacy-children-placed-under-their-legacy-ids", "#2962, #2991, #3015, #3016, #3035",
-      "the position walk re-reads the placed children every lap, and the stored stream digest still folds their legacy ids (#3035)",
+      "the position walk re-reads the placed children every lap (#3015, #3016)",
       (cs, o) => LegacyChildrenAsync(cs, o, withExcludedDuplicate: false)),
+    new("legacy-children-placed-then-archived", "#2962, #2991, #3015, #3016, #3035",
+      "the position walk re-reads the placed children every lap (#3015, #3016)",
+      LegacyChildrenPlacedThenArchivedAsync),
+    new("legacy-child-excluded-after-placement", "#2962, #2991, #3015, #3016, #3035",
+      "the position walk re-reads the placed children every lap (#3015, #3016)",
+      LegacyChildExcludedAfterPlacementAsync),
     new("stream-archived-before-its-history-arrived", "#2993, #3016",
       "the repair is refused by the archived stream, given up, re-armed and given up again (#2993)",
       StreamArchivedBeforeItsHistoryArrivedAsync),
@@ -93,6 +99,7 @@ internal static class ConvergenceScenarios {
     await EraFixtures.PurgeBeforePositionsWereKeptAsync(h, [inEpoch, spanning]);
     return pair;
   }
+
   /// <summary>
   /// A workflow step's composite emitted three children. The origin stored them under the ids current builds derive, before
   /// the legacy-child boundary, each first hop naming the inbound command. The consumer derived its own ids for them before
@@ -102,34 +109,39 @@ internal static class ConvergenceScenarios {
   /// </summary>
   public static async Task<ConvergencePair> LegacyChildrenAsync(
       string connectionString, DbContextOptions<WorkCoordinationDbContext> options, bool withExcludedDuplicate) {
-    var step = ConvergenceEmit.TypeOf<StepRecorded>();
-    string[] types = [step, ConvergenceEmit.TypeOf<EntryAppended>()];
     var name = withExcludedDuplicate ? "legacy-children-beside-an-excluded-duplicate" : "legacy-children-placed-under-their-legacy-ids";
-    var pair = await ConvergencePair.CreateAsync(name, connectionString, options, types, o => o.MaxAuditWindowSequences = (int)WIDTH);
-    var h = pair.Harness;
-    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
-
-    var fillers = TrackedGuid.New().Value;
-    var delivered = new List<Guid>();
-    TwoServiceEmit filler(int n) => ConvergenceEmit.Of(fillers, new EntryAppended(fillers, n));
-    delivered.Add((await h.EmitAsync(filler(0)))[0]);
-    var b = ((await EraFixtures.OriginHeadAsync(h) / WIDTH) + 2) * WIDTH;
-    await EraFixtures.FillToAsync(h, b, filler, delivered);
-
-    var command = TrackedGuid.New().Value;
-    var composite = TrackedGuid.New().Value;
-    var stream = TrackedGuid.New().Value;
-    var copies = await h.EmitAsync([.. Enumerable.Range(0, 3).Select(k =>
-      ConvergenceEmit.Of(stream, new StepRecorded(stream, k), Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, k, step)))]);
-    await EraFixtures.FillToAsync(h, b + 22, filler, delivered);
-
-    _ = await h.DeliverAsync(delivered, withStreamVersion: true);
-    var held = await EraFixtures.HoldChildrenUnderLegacyIdsAsync(h, command, composite, copies,
-      ConvergenceEmit.OlderBuildOf<StepRecorded>(1, 65));
+    var (pair, _, copies, held) = await _legacyChildrenAsync(name, connectionString, options);
     if (withExcludedDuplicate) {
+      var h = pair.Harness;
       _ = await h.DeliverAsync([copies[1]], withStreamVersion: true);
       await EraFixtures.ExcludeAsDuplicateByRuleAsync(h, [held[1]]);
     }
+    return pair;
+  }
+
+  /// <summary>
+  /// #3035: the legacy children of <see cref="LegacyChildrenAsync"/> are placed at their origin's copies with the origin's
+  /// ids recorded, and the consumer then archives their stream. The cut carries the children's digest under the legacy ids
+  /// they are held under, and the consumer's epochs close after it.
+  /// </summary>
+  public static async Task<ConvergencePair> LegacyChildrenPlacedThenArchivedAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    var (pair, stream, _, held) = await _legacyChildrenAsync("legacy-children-placed-then-archived", connectionString, options);
+    await EraFixtures.PlaceLegacyChildrenAsync(pair.Harness, held);
+    await EraFixtures.ArchiveOnConsumerAsync(pair.Harness, stream);
+    return pair;
+  }
+
+  /// <summary>
+  /// #3035: the legacy children of <see cref="LegacyChildrenAsync"/> are placed at their origin's copies with the origin's
+  /// ids recorded, and an operator then excludes the middle one from integrity. The origin still counts its copy, under its
+  /// own id.
+  /// </summary>
+  public static async Task<ConvergencePair> LegacyChildExcludedAfterPlacementAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    var (pair, _, _, held) = await _legacyChildrenAsync("legacy-child-excluded-after-placement", connectionString, options);
+    await EraFixtures.PlaceLegacyChildrenAsync(pair.Harness, held);
+    await EraFixtures.ExcludeByOperatorAsync(pair.Harness, [held[1]]);
     return pair;
   }
 
@@ -209,6 +221,39 @@ internal static class ConvergenceScenarios {
       emitted);
     _ = await h.DeliverInBatchesAsync(emitted, withStreamVersion: true);
     return pair;
+  }
+
+  /// <summary>
+  /// The shape <see cref="LegacyChildrenAsync"/> describes, before any duplicate: fillers to B, a workflow step's composite
+  /// emitting three children of one stream at B+1 to B+3 under the ids current builds derive, fillers to B+22, every filler
+  /// delivered with its position, and the children held by the consumer under the ids it derived before #2266.
+  /// </summary>
+  private static async Task<(ConvergencePair Pair, Guid Stream, List<Guid> Copies, Guid[] Held)> _legacyChildrenAsync(
+      string name, string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    var step = ConvergenceEmit.TypeOf<StepRecorded>();
+    string[] types = [step, ConvergenceEmit.TypeOf<EntryAppended>()];
+    var pair = await ConvergencePair.CreateAsync(name, connectionString, options, types, o => o.MaxAuditWindowSequences = (int)WIDTH);
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+
+    var fillers = TrackedGuid.New().Value;
+    var delivered = new List<Guid>();
+    TwoServiceEmit filler(int n) => ConvergenceEmit.Of(fillers, new EntryAppended(fillers, n));
+    delivered.Add((await h.EmitAsync(filler(0)))[0]);
+    var b = ((await EraFixtures.OriginHeadAsync(h) / WIDTH) + 2) * WIDTH;
+    await EraFixtures.FillToAsync(h, b, filler, delivered);
+
+    var command = TrackedGuid.New().Value;
+    var composite = TrackedGuid.New().Value;
+    var stream = TrackedGuid.New().Value;
+    var copies = await h.EmitAsync([.. Enumerable.Range(0, 3).Select(k =>
+      ConvergenceEmit.Of(stream, new StepRecorded(stream, k), Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, k, step)))]);
+    await EraFixtures.FillToAsync(h, b + 22, filler, delivered);
+
+    _ = await h.DeliverAsync(delivered, withStreamVersion: true);
+    var held = await EraFixtures.HoldChildrenUnderLegacyIdsAsync(h, command, composite, copies,
+      ConvergenceEmit.OlderBuildOf<StepRecorded>(1, 65));
+    return (pair, stream, [.. copies], held);
   }
 
   /// <summary>
