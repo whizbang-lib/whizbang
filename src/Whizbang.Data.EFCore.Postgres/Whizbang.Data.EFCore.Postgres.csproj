@@ -59,4 +59,10 @@ internal static class LibraryVersionInfo {
       <FileWrites Include="$(_WhizbangLibraryVersionInfoFile)" />
     </ItemGroup>
   </Target>
+  <!-- #3019: every statement runs as the framework's command (WhizbangNpgsqlCommand), which attributes it and heals a
+       pooled session another client left read-only; Npgsql's own commands, batches, copies and readers are refused. -->
+  <ItemGroup>
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)../../BannedSymbols.Npgsql.txt" />
+  </ItemGroup>
+
 </Project>

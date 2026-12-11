@@ -288,7 +288,7 @@ public static partial class ConcurrentIndexBuild {
     if (index.Replaces is not { } replaced) {
       return;
     }
-    await using (var exists = new NpgsqlCommand("""
+    await using (var exists = new WhizbangNpgsqlCommand("""
       SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                      WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind = 'i')
       """, connection)) {
@@ -338,7 +338,7 @@ public static partial class ConcurrentIndexBuild {
 
   private static async Task<IndexState> _stateAsync(
       NpgsqlConnection connection, string schema, ConcurrentIndexDefinition index, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand("""
+    await using var command = new WhizbangNpgsqlCommand("""
       SELECT CASE
         WHEN to_regclass(format('%I.%I', $1, $2)) IS NULL THEN 'table-absent'
         WHEN EXISTS (SELECT 1 FROM pg_stat_progress_create_index p
@@ -367,7 +367,7 @@ public static partial class ConcurrentIndexBuild {
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2077:Formatting SQL queries is security-sensitive",
     Justification = "Identifiers are quoted by PgIdentifier from the framework's own definitions; the columns and predicate are framework constants.")]
   private static async Task _executeAsync(NpgsqlConnection connection, string sql, int commandTimeoutSeconds, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = commandTimeoutSeconds };
+    await using var command = new WhizbangNpgsqlCommand(sql, connection) { CommandTimeout = commandTimeoutSeconds };
     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 

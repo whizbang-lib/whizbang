@@ -132,7 +132,7 @@ public static class StoredFormSettlement {
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))! > 0;
   }
 
-  private static NpgsqlCommand _command(NpgsqlConnection connection, string sql, string schema, string[] names, string[] tables) {
+  private static WhizbangNpgsqlCommand _command(NpgsqlConnection connection, string sql, string schema, string[] names, string[] tables) {
     var command = connection.CreateWhizbangCommand();
 #pragma warning disable S2077 // the schema is quoted by PgIdentifier; every value is bound
     command.CommandText = sql;

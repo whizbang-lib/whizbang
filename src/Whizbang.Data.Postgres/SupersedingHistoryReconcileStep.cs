@@ -194,7 +194,7 @@ public sealed partial class SupersedingHistoryReconcileStep : IMaintenanceStep {
       NpgsqlTransaction transaction, string prefix, SupersedingTarget target, TypeHistoryWindow window,
       JsonSerializerOptions json, CancellationToken cancellationToken) {
     var (ids, keys) = await _keysAsync(transaction, prefix, target, window, json, cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT status, events_stamped, events_queued, events_total, events_matched " +
       $"FROM {prefix}wh_superseding_history_apply($1, $2, $3, $4, $5, $6, $7)", transaction.Connection, transaction);
     command.Parameters.AddWithValue(target.EventType);
@@ -212,7 +212,7 @@ public sealed partial class SupersedingHistoryReconcileStep : IMaintenanceStep {
   private async Task<(Guid[] Ids, string?[] Keys)> _keysAsync(
       NpgsqlTransaction transaction, string prefix, SupersedingTarget target, TypeHistoryWindow window,
       JsonSerializerOptions json, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT event_id, event_data::text FROM {prefix}wh_superseding_history_rows($1, $2, $3)", transaction.Connection, transaction);
     command.Parameters.AddWithValue(target.EventType);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)window.After ?? DBNull.Value });

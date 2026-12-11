@@ -160,14 +160,14 @@ public sealed partial record MigrationReversal(SchemaChangeReversal Kind, string
     if (reversal is null) {
       return;
     }
-    await using (var probe = connection.CreateCommand()) {
+    await using (var probe = connection.CreateWhizbangCommand()) {
       probe.CommandText = "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($1) AND attname = 'reversal' AND NOT attisdropped)";
       probe.Parameters.AddWithValue(ledger);
       if (await probe.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true) {
         return;
       }
     }
-    await using var command = connection.CreateCommand();
+    await using var command = connection.CreateWhizbangCommand();
 #pragma warning disable S2077 // the ledger name is the caller's own constant; every value is bound
     command.CommandText = $"UPDATE {ledger} SET reversal = $1, down_sql = $2 WHERE file_name = $3";
 #pragma warning restore S2077

@@ -81,7 +81,7 @@ public static class AdvisoryLockProbe {
       CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(connection);
 
-    await using var command = new NpgsqlCommand(SQL, connection);
+    await using var command = new WhizbangNpgsqlCommand(SQL, connection);
     command.Parameters.AddWithValue(key);
     return BooleanScalar.Read(await command.ExecuteScalarAsync(cancellationToken), "advisory lock probe");
   }

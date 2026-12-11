@@ -19,7 +19,7 @@ public static class ManagedSchemaLedger {
       NpgsqlConnection connection, string schema, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(connection);
     var ledgerTable = _ledgerTable(schema);
-    await using (var exists = new NpgsqlCommand("SELECT to_regclass(@t) IS NOT NULL", connection)) {
+    await using (var exists = new WhizbangNpgsqlCommand("SELECT to_regclass(@t) IS NOT NULL", connection)) {
       exists.Parameters.AddWithValue("t", ledgerTable);
       if (await exists.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true) {
         return [];
@@ -84,7 +84,7 @@ public static class ManagedSchemaLedger {
   private static async Task<string> _callAsync(
       NpgsqlConnection connection, string sql, CancellationToken cancellationToken, params (string Name, object Value)[] parameters) {
     ArgumentNullException.ThrowIfNull(connection);
-    await using var command = new NpgsqlCommand(sql, connection);
+    await using var command = new WhizbangNpgsqlCommand(sql, connection);
     foreach (var (name, value) in parameters) {
       command.Parameters.AddWithValue(name, value);
     }

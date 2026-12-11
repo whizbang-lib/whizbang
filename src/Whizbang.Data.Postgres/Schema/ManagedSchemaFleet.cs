@@ -46,13 +46,13 @@ internal static class ManagedSchemaFleet {
       return new HashSet<string>(StringComparer.Ordinal);
     }
 
-    await using (var forget = new NpgsqlCommand(
+    await using (var forget = new WhizbangNpgsqlCommand(
       $"DELETE FROM {declarations} d WHERE NOT EXISTS (SELECT 1 FROM {instances} i "
       + $"WHERE i.instance_id = d.instance_id AND i.instance_id IN {live})", connection)) {
       await forget.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    await using var read = new NpgsqlCommand(
+    await using var read = new WhizbangNpgsqlCommand(
       $"SELECT d.objects FROM {instances} i LEFT JOIN {declarations} d ON d.instance_id = i.instance_id "
       + $"WHERE i.instance_id IN {live} AND i.instance_id IS DISTINCT FROM @self", connection);
     read.Parameters.Add(new NpgsqlParameter(nameof(self), NpgsqlTypes.NpgsqlDbType.Uuid) { Value = (object?)self ?? DBNull.Value });
@@ -75,7 +75,7 @@ internal static class ManagedSchemaFleet {
   internal static async Task ReportAsync(
       NpgsqlConnection connection, string schema, Guid self, ManagedSchemaObjectSet declared,
       CancellationToken cancellationToken) {
-    await using var report = new NpgsqlCommand(
+    await using var report = new WhizbangNpgsqlCommand(
       $"INSERT INTO {PgIdentifier.Quote(schema)}.wh_managed_object_declarations (instance_id, objects, reported_at) "
       + "VALUES (@id, @objects, now()) "
       + "ON CONFLICT (instance_id) DO UPDATE SET objects = EXCLUDED.objects, reported_at = EXCLUDED.reported_at",
@@ -87,7 +87,7 @@ internal static class ManagedSchemaFleet {
 
   private static async Task<object?> _scalarAsync(
       NpgsqlConnection connection, string sql, (string Name, object Value) parameter, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(sql, connection);
+    await using var command = new WhizbangNpgsqlCommand(sql, connection);
     command.Parameters.AddWithValue(parameter.Name, parameter.Value);
     return await command.ExecuteScalarAsync(cancellationToken);
   }

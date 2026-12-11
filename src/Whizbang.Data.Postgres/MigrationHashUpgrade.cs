@@ -98,7 +98,7 @@ public static class MigrationHashUpgrade {
     }
 
 #pragma warning disable S2077 // The schema cannot be a bind parameter; PgIdentifier.Qualify quotes it. Every value is bound.
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"""
       UPDATE {PgIdentifier.Qualify(schema, "wh_schema_migrations")} AS m
       SET content_hash = r.normalized, version_id = $4, updated_at = NOW()

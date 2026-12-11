@@ -165,11 +165,11 @@ public static class CanonicalTemporalRewritePhase {
         await transaction.SaveAsync(SAVEPOINT, cancellationToken);
         try {
           // #2553: what this statement applies, recorded by the conversion beside who applied it.
-          await using (var content = new NpgsqlCommand($"SELECT set_config('{StoredFormApplier.CONTENT_SETTING}', $1, true)", connection)) {
+          await using (var content = new WhizbangNpgsqlCommand($"SELECT set_config('{StoredFormApplier.CONTENT_SETTING}', $1, true)", connection)) {
             content.Parameters.AddWithValue(StoredFormApplier.ContentHash(sql));
             await content.ExecuteNonQueryAsync(cancellationToken);
           }
-          await using var command = new NpgsqlCommand(sql, connection) {
+          await using var command = new WhizbangNpgsqlCommand(sql, connection) {
             CommandTimeout = commandTimeoutSeconds,
           };
           await command.ExecuteNonQueryAsync(cancellationToken);
@@ -281,7 +281,7 @@ public static class CanonicalTemporalRewritePhase {
     var transaction = await connection.BeginTransactionAsync(cancellationToken);
     bool held;
     try {
-      await using var command = new NpgsqlCommand("SELECT pg_try_advisory_xact_lock($1)", connection);
+      await using var command = new WhizbangNpgsqlCommand("SELECT pg_try_advisory_xact_lock($1)", connection);
       command.Parameters.AddWithValue(lockId);
       held = BooleanScalar.Read(await command.ExecuteScalarAsync(cancellationToken), "temporal rewrite lock");
     } catch {

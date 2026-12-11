@@ -52,7 +52,7 @@ internal static partial class EFCorePerspectiveWriteFence {
     var connection = (NpgsqlConnection)context.Database.GetDbConnection();
     await context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
     try {
-      await using var cmd = connection.CreateCommand();
+      await using var cmd = connection.CreateWhizbangCommand();
       cmd.Transaction = (NpgsqlTransaction)context.Database.CurrentTransaction!.GetDbTransaction();
       cmd.CommandText = "SELECT " + Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.Hold(PrefixOf(context), "@s", "@n", "@g", "@h");
       cmd.Parameters.Add(new NpgsqlParameter("s", streamId));
@@ -85,7 +85,7 @@ internal static partial class EFCorePerspectiveWriteFence {
     var connection = (NpgsqlConnection)context.Database.GetDbConnection();
     await context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
     try {
-      await using var cmd = connection.CreateCommand();
+      await using var cmd = connection.CreateWhizbangCommand();
       // Always in a transaction: the caller's, or the one the write opened for the hold (BaseUpsertStrategy).
       cmd.Transaction = (NpgsqlTransaction)context.Database.CurrentTransaction!.GetDbTransaction();
       cmd.CommandText = "SELECT " + fence.Hold("@p", "@e");

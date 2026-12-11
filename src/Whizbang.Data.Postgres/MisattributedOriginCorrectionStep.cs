@@ -138,7 +138,7 @@ public sealed partial class MisattributedOriginCorrectionStep : IHeavyMaintenanc
   private static async Task<List<IntegrityDomainClaim>> _claimsAsync(
       PostgresArchiveConnection database, string prefix, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT domain, owner_service_id, owner_service_name FROM {prefix}wh_integrity_domain_claims", connection);
     var claims = new List<IntegrityDomainClaim>();
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -156,7 +156,7 @@ public sealed partial class MisattributedOriginCorrectionStep : IHeavyMaintenanc
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
     long after, through;
     string[] types;
-    await using (var window = new NpgsqlCommand(
+    await using (var window = new WhizbangNpgsqlCommand(
       $"SELECT after_commit_sequence, through_commit_sequence, event_types FROM {walk.Prefix}wh_integrity_origin_correction_window($1, $2)",
       connection, transaction)) {
       window.Parameters.AddWithValue(walk.Fingerprint);
@@ -173,7 +173,7 @@ public sealed partial class MisattributedOriginCorrectionStep : IHeavyMaintenanc
       .Select(t => (Type: t, Owner: MisattributedOrigin.TrueOwner(t, Guid.Empty, walk.Ownership, walk.OwnedDomains)))
       .Where(t => t.Owner is not null)
       .ToList();
-    await using var correct = new NpgsqlCommand(
+    await using var correct = new WhizbangNpgsqlCommand(
       $"SELECT advanced, event_type, from_origin, to_owner, corrected_count FROM {walk.Prefix}wh_integrity_correct_origins($1, $2, $3, $4)",
       connection, transaction);
     correct.Parameters.AddWithValue(after);

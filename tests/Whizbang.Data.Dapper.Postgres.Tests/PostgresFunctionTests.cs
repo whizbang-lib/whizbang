@@ -1717,7 +1717,7 @@ public class PostgresFunctionTests : PostgresTestBase {
   /// <summary>One claim, returning the notices it raised (196: a missing or stale registration is one).</summary>
   private static async Task<List<string>> _claimCapturingNoticesAsync(
       System.Data.IDbConnection connection, Guid instanceId, string service, string host, int processId) {
-    var npgsql = (Npgsql.NpgsqlConnection)connection;
+    var npgsql = connection.AsNpgsql();
     var notices = new List<string>();
     void OnNotice(object? sender, Npgsql.NpgsqlNoticeEventArgs e) => notices.Add(e.Notice.MessageText);
     npgsql.Notice += OnNotice;

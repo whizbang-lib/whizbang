@@ -111,7 +111,7 @@ public sealed partial class UnauditedSealReportStep : IMaintenanceStep {
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     var forgotten = new List<ForgottenOrigin>();
     await using (var connection = await database.Open(cancellationToken).ConfigureAwait(false)) {
-      await using var command = new NpgsqlCommand(
+      await using var command = new WhizbangNpgsqlCommand(
         $"SELECT origin_service_id, sealed_through, last_heard_at, known FROM {prefix}wh_integrity_forget_unaudited_origins(@p_heard_before)",
         connection);
       command.Parameters.Add(new NpgsqlParameter("p_heard_before", _clock.GetUtcNow() - _retention));
@@ -137,7 +137,7 @@ public sealed partial class UnauditedSealReportStep : IMaintenanceStep {
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     var seals = new List<UnauditedSeal>();
     await using (var connection = await database.Open(cancellationToken).ConfigureAwait(false)) {
-      await using var command = new NpgsqlCommand(
+      await using var command = new WhizbangNpgsqlCommand(
         $"SELECT origin_service_id, sealed_through, updated_at, known FROM {prefix}wh_integrity_unaudited_seals()", connection);
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {

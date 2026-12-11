@@ -119,6 +119,8 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it bounds the position requests one catching-up cycle sends, and a bound below one sends none (#2817)");
     _positive(failures, "OriginPositionFill:CatchUpTarget", options.OriginPositionFill.CatchUpTarget,
       "it is the time a catching-up backlog is sized to drain in, and an empty target cannot size a cycle (#2862)");
+    _atLeastOne(failures, "OriginPositionFill:CatchUpMaxPendingRewinds", options.OriginPositionFill.CatchUpMaxPendingRewinds,
+      "it is how many perspective rewinds may wait before a catching-up cycle keeps to the base budget, and a ceiling below one never catches up (#3008)");
     _atLeastOne(failures, "OriginPositionFill:MaxRowsReadPerBatch", options.OriginPositionFill.MaxRowsReadPerBatch,
       "it bounds the held rows one position request's batch reads, and a bound below one reads none (#2862)");
     _atLeastOne(failures, "OriginPositionFill:MaxPlacementAsksPerCycle", options.OriginPositionFill.MaxPlacementAsksPerCycle,

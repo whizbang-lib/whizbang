@@ -23,7 +23,7 @@ public sealed partial class PostgresObjectArchiveStore {
     var sizes = new Dictionary<(Guid, long), long>();
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     // One primary-key probe per object.
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT m.stream_id, m.first_version, m.byte_length FROM unnest($1::uuid[], $2::bigint[]) AS k(stream_id, first_version) " +
       $"JOIN {_prefix}wh_archive_manifest m ON m.stream_id = k.stream_id AND m.first_version = k.first_version",
       connection);

@@ -217,7 +217,7 @@ public sealed class OriginPositionStore {
   public async Task<OriginPositionAsk?> AskAsync(int batchSize, int maxRead, TimeSpan lapPause, TimeSpan? unknownRecheckAfter,
       int? unknownBound, double? backoffFactor, DateTimeOffset now, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT origin_service_id, event_ids, lap_ended, passed_unknown, passed_ineligible FROM {_prefix}wh_origin_position_ask($1, $2, $3, $4, $5, $6, $7)",
       connection);
     command.Parameters.AddWithValue(batchSize);
@@ -252,7 +252,7 @@ public sealed class OriginPositionStore {
   public async Task<OriginPositionAsk?> AskPlacesAsync(int batchSize, TimeSpan recheckAfter, DateTimeOffset now,
       CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT origin_service_id, event_ids FROM {_prefix}wh_place_check_ask($1, $2, $3)", connection);
     command.Parameters.AddWithValue(batchSize);
     command.Parameters.AddWithValue(recheckAfter);
@@ -279,7 +279,7 @@ public sealed class OriginPositionStore {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:Ask_NamesTheReceivedEventsThatHoldASequenceAndNoVersion_InTheOriginsOrder_AndAdvancesPastWhatItReadAsync</tests>
   public async Task<OriginPositionAsk?> AskVersionsAsync(int batchSize, int maxRead, DateTimeOffset now, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT origin_service_id, event_ids FROM {_prefix}wh_origin_version_ask($1, $2, $3)", connection);
     command.Parameters.AddWithValue(batchSize);
     command.Parameters.AddWithValue(maxRead);
@@ -307,7 +307,7 @@ public sealed class OriginPositionStore {
   public async Task<bool> AskVersionsAgainAsync(Guid originServiceId, IReadOnlyList<Guid> eventIds, DateTimeOffset notBefore,
       CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_origin_version_ask_again($1, $2, $3)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_origin_version_ask_again($1, $2, $3)", connection);
     command.Parameters.AddWithValue(originServiceId);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = eventIds.ToArray() });
     command.Parameters.AddWithValue(notBefore);
@@ -329,7 +329,7 @@ public sealed class OriginPositionStore {
       CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(places);
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_apply_origin_places($1, $2, $3, $4)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_apply_origin_places($1, $2, $3, $4)", connection);
     command.Parameters.AddWithValue(originServiceId);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = places.Select(p => p.EventId).ToArray() });
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = places.Select(p => p.Place).ToArray() });
@@ -361,7 +361,7 @@ public sealed class OriginPositionStore {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
     var resolved = new List<OriginPositionUnknownResolution>();
-    await using (var command = new NpgsqlCommand(
+    await using (var command = new WhizbangNpgsqlCommand(
       $"SELECT event_id, excluded, escalated FROM {_prefix}wh_origin_position_resolve_unknown($1, $2, $3, $4, $5)", connection, transaction)) {
       command.Parameters.AddWithValue(originServiceId);
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = unknown.ToArray() });
@@ -492,7 +492,7 @@ public sealed class OriginPositionStore {
   // What the store and the archive table say about each asked event.
   private async Task<List<OriginPositionLookup>> _storedPositionsAsync(IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT event_id, state, commit_sequence, tenant_scope, event_type, stream_id, slot_place, stream_version FROM {_prefix}wh_origin_positions_of($1)", connection);
     var asked = eventIds.Take(MAX_EVENTS_PER_ANSWER).ToArray();
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = asked });
@@ -538,7 +538,7 @@ public sealed class OriginPositionStore {
   // #2962: the events this service wrote before the legacy boundary under each prefix of the given ids, read bounded.
   private async Task<List<LegacyChildCopy>> _legacyCopiesAsync(Guid[] unknown, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT prefix_of, event_id, event_type, state, commit_sequence, tenant_scope, stream_id, truncated FROM {_prefix}wh_legacy_child_copies($1, $2)",
       connection);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = unknown });
@@ -599,7 +599,7 @@ public sealed class OriginPositionStore {
       CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(eventIds);
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT event_id, to_origin FROM {_prefix}wh_integrity_return_disowned($1, $2)", connection);
     command.Parameters.AddWithValue(originServiceId);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = eventIds.ToArray() });
@@ -626,7 +626,7 @@ public sealed class OriginPositionStore {
     ArgumentNullException.ThrowIfNull(eventIds);
     ArgumentNullException.ThrowIfNull(catalog);
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT DISTINCT es.event_type FROM {_prefix}wh_event_store es WHERE es.event_id = ANY($1)", connection);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = eventIds.ToArray() });
     var render = LegacyCompositeChildIds.LegacyTypeNames(catalog);
@@ -657,7 +657,7 @@ public sealed class OriginPositionStore {
       CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(eventIds);
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT event_ids, event_types, truncated FROM {_prefix}wh_legacy_held_children($1, $2, $3)", connection);
     command.Parameters.AddWithValue(originServiceId);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = eventIds.ToArray() });
@@ -680,7 +680,7 @@ public sealed class OriginPositionStore {
   // #2868: the events this service wrote under each unknown id's composite, before the legacy boundary.
   private async Task<List<LegacyChildCandidate>> _legacyCandidatesAsync(Guid[] unknown, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT event_id, causation_id, event_type, state, commit_sequence, tenant_scope, stream_id FROM {_prefix}wh_legacy_composite_child_candidates($1, $2)",
       connection);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = unknown });
@@ -726,7 +726,7 @@ public sealed class OriginPositionStore {
     // #2994: whether a filled position reorders a stream is judged by the stream order rule in force.
     var rule = await StreamOrderGate.RuleAsync(connection, transaction, _prefix, cancellationToken).ConfigureAwait(false);
     var streams = new Dictionary<Guid, List<(StoredStreamEvent Event, string Type)>>();
-    await using (var plan = new NpgsqlCommand(
+    await using (var plan = new WhizbangNpgsqlCommand(
       $"SELECT stream_id, event_id, version, origin_commit_sequence, event_type, origin_stream_version FROM {_prefix}wh_origin_position_fill_plan($1, $2)",
       connection, transaction)) {
       plan.Parameters.AddWithValue(answer.OriginServiceId);
@@ -742,7 +742,7 @@ public sealed class OriginPositionStore {
     }
     var rewinds = new List<(Guid Stream, string Perspective, Guid Trigger)>();
     if (streams.Count > 0) {
-      await using var readers = new NpgsqlCommand(
+      await using var readers = new WhizbangNpgsqlCommand(
         $"SELECT stream_id, perspective_name, event_types FROM {_prefix}wh_origin_position_fill_readers($1)", connection, transaction);
       readers.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = streams.Keys.ToArray() });
       await using var reader = await readers.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -758,7 +758,7 @@ public sealed class OriginPositionStore {
     var (floored, skipped) = await _reapFloorAsync(connection, transaction, rewinds, cancellationToken).ConfigureAwait(false);
     rewinds = floored;
     OriginPositionFillResult result;
-    await using (var fill = new NpgsqlCommand(
+    await using (var fill = new WhizbangNpgsqlCommand(
       $"SELECT filled, unknown_recorded, perspectives_rewound FROM {_prefix}wh_fill_origin_positions($1, $2, $3, $4, $5, $6, $7, $8)",
       connection, transaction)) {
       fill.Parameters.AddWithValue(answer.OriginServiceId);
@@ -800,7 +800,7 @@ public sealed class OriginPositionStore {
       return;
     }
     var eventIds = originIds.Keys.ToArray();
-    await using var record = new NpgsqlCommand(
+    await using var record = new WhizbangNpgsqlCommand(
       $"SELECT {_prefix}wh_record_placed_child_origin_ids($1, $2, $3, $4, $5)", connection, transaction);
     record.Parameters.AddWithValue(answer.OriginServiceId);
     record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = eventIds });
@@ -820,7 +820,7 @@ public sealed class OriginPositionStore {
     if (versioned.Count == 0) {
       return 0;
     }
-    await using var fill = new NpgsqlCommand($"SELECT {_prefix}wh_fill_origin_stream_versions($1, $2, $3)", connection, transaction);
+    await using var fill = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_fill_origin_stream_versions($1, $2, $3)", connection, transaction);
     fill.Parameters.AddWithValue(answer.OriginServiceId);
     fill.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = versioned.Select(p => p.EventId).ToArray() });
     fill.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = versioned.Select(p => p.StreamVersion!.Value).ToArray() });
@@ -840,7 +840,7 @@ public sealed class OriginPositionStore {
     if (rewinds.Count == 0) {
       return (floored, skipped);
     }
-    await using var floor = new NpgsqlCommand(
+    await using var floor = new WhizbangNpgsqlCommand(
       $"SELECT stream_id, perspective_name, asked_trigger_event_id, trigger_event_id FROM {_prefix}wh_rewind_reap_floor($1, $2, $3)",
       connection, transaction);
     floor.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = rewinds.Select(r => r.Stream).ToArray() });
@@ -876,7 +876,7 @@ public sealed class OriginPositionStore {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownBackoff.cs:AwaitingOperator_CountsTheEscalatedEventsStillUnsettled_PerOriginAsync</tests>
   public async Task<IReadOnlyList<(Guid OriginServiceId, long Awaiting)>> AwaitingOperatorAsync(CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT origin_service_id, awaiting FROM {_prefix}wh_origin_positions_awaiting_operator()", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT origin_service_id, awaiting FROM {_prefix}wh_origin_positions_awaiting_operator()", connection);
     var counts = new List<(Guid, long)>();
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
@@ -890,7 +890,7 @@ public sealed class OriginPositionStore {
   /// <returns>The count per origin; origins with none are left out.</returns>
   public async Task<IReadOnlyList<(Guid OriginServiceId, long Unfilled)>> UnfilledAsync(CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT origin_service_id, unfilled FROM {_prefix}wh_origin_positions_unfilled()", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT origin_service_id, unfilled FROM {_prefix}wh_origin_positions_unfilled()", connection);
     var counts = new List<(Guid, long)>();
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {

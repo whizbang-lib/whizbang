@@ -15,7 +15,7 @@ public sealed partial class PgOperatingStateStore : ILockStore {
   public async Task<long> AcquireHoldAsync(
       string lockName, string scopeKey, string lockKey, LockHolderKind holderKind, Guid instanceId, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT wh_lock_hold_acquire(@lock_name, @scope_key, @lock_key, @holder_kind, @instance_id)", conn);
     cmd.Parameters.AddWithValue("lock_name", lockName);
     cmd.Parameters.AddWithValue("scope_key", scopeKey);
@@ -28,7 +28,7 @@ public sealed partial class PgOperatingStateStore : ILockStore {
   /// <inheritdoc />
   public async Task<bool> ReleaseAsync(long token, string reason, string actor, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand("SELECT wh_lock_release_token(@token, @reason, @actor)", conn);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT wh_lock_release_token(@token, @reason, @actor)", conn);
     cmd.Parameters.AddWithValue(nameof(token), token);
     cmd.Parameters.AddWithValue(nameof(reason), reason);
     cmd.Parameters.AddWithValue(nameof(actor), actor);
@@ -46,7 +46,7 @@ public sealed partial class PgOperatingStateStore : ILockStore {
   public async Task<bool> ParkInboxMessageAsync(
       Guid messageId, string? lockName, string? lockKey, LockHolderKind? holdAs, Guid instanceId, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT wh_lock_park_inbox_message(@message_id, @lock_name, @scope_key, @lock_key, @hold_as, @instance_id)", conn);
     cmd.Parameters.AddWithValue("message_id", messageId);
     cmd.Parameters.Add(_text("lock_name", lockName));
@@ -60,7 +60,7 @@ public sealed partial class PgOperatingStateStore : ILockStore {
   /// <inheritdoc />
   public async Task<IReadOnlyList<Guid>> RedispatchParkedAsync(int maxRuns, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand("SELECT message_id FROM wh_lock_redispatch_parked(@max_runs)", conn);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT message_id FROM wh_lock_redispatch_parked(@max_runs)", conn);
     cmd.Parameters.AddWithValue("max_runs", maxRuns);
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     var returned = new List<Guid>();
@@ -73,7 +73,7 @@ public sealed partial class PgOperatingStateStore : ILockStore {
   /// <inheritdoc />
   public async Task<ParkedMessages> ParkedAsync(CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT count(*), min(requested_at), COALESCE(array_agg(DISTINCT stream_id) FILTER (WHERE stream_id IS NOT NULL), '{}') "
       + "FROM wh_lock_waiters WHERE waiter_kind = 1", conn);
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -87,7 +87,7 @@ public sealed partial class PgOperatingStateStore : ILockStore {
   /// <inheritdoc />
   public async Task<IReadOnlyList<LockHolding>> ListHoldingsAsync(string? lockName, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT token, lock_name, scope_key, lock_key, mode, holder_kind, holder_instance_id, acquired_at, waiters, oldest_waiter_at "
       + "FROM wh_lock_status(@lock_name)", conn);
     cmd.Parameters.Add(_text("lock_name", lockName));

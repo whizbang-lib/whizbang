@@ -40,7 +40,7 @@ internal static class PostgresFleetStatus {
   /// <returns>The assignments, by instance id.</returns>
   internal static async Task<IReadOnlyList<InstanceAssignment>> ReadAssignmentsAsync(
       NpgsqlConnection connection, string prefix, CancellationToken cancellationToken) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = connection.CreateWhizbangCommand();
 #pragma warning disable S2077 // the schema is escaped through PgIdentifier; nothing else is interpolated
     cmd.CommandText = "SELECT instance_id, service_name, host_name, library_version, eligible, is_live, roles, "
       + $"owned_partitions, map_revision, assignment FROM {prefix}{ASSIGNMENTS_FUNCTION}";
@@ -79,7 +79,7 @@ internal static class PostgresFleetStatus {
   };
 
   private static async Task<bool> _assignmentsExistAsync(NpgsqlConnection connection, string prefix, CancellationToken cancellationToken) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = connection.CreateWhizbangCommand();
     cmd.CommandText = "SELECT to_regprocedure(@fn) IS NOT NULL";
     _ = cmd.Parameters.AddWithValue("fn", prefix + ASSIGNMENTS_FUNCTION);
     // "x IS NOT NULL" is never NULL, and a one-expression SELECT always returns its row: the answer is always a boolean.
@@ -91,7 +91,7 @@ internal static class PostgresFleetStatus {
     var (assignmentColumns, assignmentJoin) = withAssignments
       ? ("a.assignment, a.owned_partitions", $"LEFT JOIN {prefix}{ASSIGNMENTS_FUNCTION} a ON a.instance_id = i.instance_id")
       : ("NULL::TEXT, NULL::INTEGER", string.Empty);
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = connection.CreateWhizbangCommand();
 #pragma warning disable S2077 // the schema is escaped through PgIdentifier; values are bound parameters
     // Capabilities ride along as a subquery, not a fan-out: "which instance is the migrator right now" answered from the
     // recorded holdings (derived state: the vote decides, the row reports).

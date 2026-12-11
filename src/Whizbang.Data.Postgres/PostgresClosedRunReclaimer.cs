@@ -38,7 +38,7 @@ public sealed class PostgresClosedRunReclaimer(
     var prefix = schema is null ? string.Empty : SqlText.Identifier(schema) + ".";
 
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
-    await using var call = new NpgsqlCommand(
+    await using var call = new WhizbangNpgsqlCommand(
       $"SELECT reclaim_status, eligible_at, item_streams, events_truncated FROM {prefix}wh_reclaim_closed_saga_run($1, $2, $3, $4, $5, $6, $7)",
       connection);
     call.Parameters.Add(new NpgsqlParameter { Value = request.ClosedClaimKey, NpgsqlDbType = NpgsqlDbType.Text });
@@ -73,7 +73,7 @@ public sealed class PostgresClosedRunReclaimer(
     var prefix = schema is null ? string.Empty : SqlText.Identifier(schema) + ".";
 
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
-    await using var call = new NpgsqlCommand(
+    await using var call = new WhizbangNpgsqlCommand(
       $"SELECT closed_claim_key, saga_name, run_id, closed_at, reclaim_armed, tenant_id, entity_id FROM {prefix}wh_scan_closed_saga_runs($1, $2, $3)",
       connection);
     call.Parameters.Add(new NpgsqlParameter { Value = (object?)after ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Text });

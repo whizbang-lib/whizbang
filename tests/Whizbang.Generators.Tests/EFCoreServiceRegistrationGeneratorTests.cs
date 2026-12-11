@@ -1817,6 +1817,7 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
     var configurations = 0;
     var functions = 0;
     var retries = 0;
+    var retriesOnReadOnlySessions = 0;
     var vectorMappings = 0;
 
     foreach (var generated in result.GeneratedSources) {
@@ -1830,6 +1831,10 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
         if (line.Contains(".UseNpgsql(", StringComparison.Ordinal)) { configurations++; }
         if (line.Contains("npgsqlOptions.UseWhizbangFunctions()", StringComparison.Ordinal)) { functions++; }
         if (line.Contains("npgsqlOptions.EnableRetryOnFailure(", StringComparison.Ordinal)) { retries++; }
+        if (line.Contains("npgsqlOptions.EnableRetryOnFailure(", StringComparison.Ordinal)
+            && line.Contains("global::Whizbang.Data.Postgres.ReadOnlySessionHeal.READ_ONLY_SQL_STATE", StringComparison.Ordinal)) {
+          retriesOnReadOnlySessions++;
+        }
         if (line.Contains("npgsqlOptions.UseVector()", StringComparison.Ordinal)) { vectorMappings++; }
       }
     }
@@ -1841,6 +1846,9 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
       .Because("collective-apply ExecuteUpdate cannot translate JsonbSet without the translators");
     await Assert.That(retries).IsEqualTo(configurations)
       .Because("a context without retry fails on the first transient error instead of surviving it");
+    await Assert.That(retriesOnReadOnlySessions).IsEqualTo(configurations)
+      .Because("a write that met a pooled session another client left read-only (#3019) fails its transaction once, "
+        + "after the session is healed; Entity Framework retries it only if 25006 is among the codes it retries");
     await Assert.That(vectorMappings).IsEqualTo(configurations)
       .Because("the data-source handler is not the EF mapping: without npgsqlOptions.UseVector() the "
         + "model refuses a vector property and nothing can be initialized");

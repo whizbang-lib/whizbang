@@ -109,7 +109,7 @@ public static partial class PerspectiveRetentionIndexes {
     var standIns = equivalents.Where(e => present.Contains(e.Existing)).Select(e => (e.Table, e.Declared)).ToHashSet();
     var quotedSchema = PgIdentifier.Quote(schema);
     foreach (var index in declared.Where(d => !present.Contains(d.Name) && !standIns.Contains((d.Table, d.Name)))) {
-      await using var command = new NpgsqlCommand(
+      await using var command = new WhizbangNpgsqlCommand(
         $"SELECT {quotedSchema}.wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS {PgIdentifier.Quote(index.Name)} "
         + $"ON {quotedSchema}.{PgIdentifier.Quote(index.Table)} (updated_at)$wbix$)", connection);
       // wh_ensure_index returns what it did: created, or equivalent:<name> when an index of the same definition
@@ -124,7 +124,7 @@ public static partial class PerspectiveRetentionIndexes {
   // (or a registry some other code created) has no enrolled table.
   private static async Task<bool> _registryCarriesEnrollmentAsync(
       NpgsqlConnection connection, string schema, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand($"""
+    await using var command = new WhizbangNpgsqlCommand($"""
       SELECT EXISTS (
         SELECT 1 FROM pg_catalog.pg_attribute a
         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
@@ -139,7 +139,7 @@ public static partial class PerspectiveRetentionIndexes {
   // a perspective table with the row columns, has nothing to index.
   private static async Task<List<string>> _enrolledTablesAsync(
       NpgsqlConnection connection, string schema, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand($"""
+    await using var command = new WhizbangNpgsqlCommand($"""
       SELECT DISTINCT r.table_name
       FROM {PgIdentifier.Quote(schema)}.{REGISTRY} r
       JOIN pg_catalog.pg_namespace n ON n.nspname = @schema
@@ -159,7 +159,7 @@ public static partial class PerspectiveRetentionIndexes {
 
   private static async Task<HashSet<string>> _presentIndexesAsync(
       NpgsqlConnection connection, string schema, string[] names, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand("""
+    await using var command = new WhizbangNpgsqlCommand("""
       SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = @schema AND c.relkind = 'i' AND c.relname = ANY (@names)
       """, connection);

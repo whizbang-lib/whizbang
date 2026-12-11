@@ -135,18 +135,18 @@ internal sealed partial class PostgresCapabilityProvisioner : ICapabilityProvisi
   private async Task _lockSchemaAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, CapabilityStatus status, CancellationToken cancellationToken) {
     string? schema;
-    await using (var current = new NpgsqlCommand("SELECT current_schema()", connection, transaction)) {
+    await using (var current = new WhizbangNpgsqlCommand("SELECT current_schema()", connection, transaction)) {
       schema = await current.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
     }
     var key = SchemaInitializationLockKey.Compute(schema);
-    await using (var attempt = new NpgsqlCommand("SELECT pg_try_advisory_xact_lock(@key)", connection, transaction)) {
+    await using (var attempt = new WhizbangNpgsqlCommand("SELECT pg_try_advisory_xact_lock(@key)", connection, transaction)) {
       attempt.Parameters.AddWithValue("key", key);
       if (await attempt.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true) {
         return;
       }
     }
     LogWaitingForSchemaLock(_logger, status.Descriptor.Id, status.Scope, schema);
-    await using var wait = new NpgsqlCommand("SELECT pg_advisory_xact_lock(@key)", connection, transaction) { CommandTimeout = 0 };
+    await using var wait = new WhizbangNpgsqlCommand("SELECT pg_advisory_xact_lock(@key)", connection, transaction) { CommandTimeout = 0 };
     wait.Parameters.AddWithValue("key", key);
     await wait.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
@@ -157,7 +157,7 @@ internal sealed partial class PostgresCapabilityProvisioner : ICapabilityProvisi
   /// </summary>
   private static async Task<PostgresException?> _updateAsync(NpgsqlConnection connection, string extension, CancellationToken cancellationToken) {
     try {
-      await using var update = new NpgsqlCommand($"ALTER EXTENSION {PostgresRequiredExtension.Quote(extension)} UPDATE", connection);
+      await using var update = new WhizbangNpgsqlCommand($"ALTER EXTENSION {PostgresRequiredExtension.Quote(extension)} UPDATE", connection);
       await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       return null;
     } catch (PostgresException ex) when (OptionalExtensionBlocks.IsUnavailable(ex.SqlState)) {

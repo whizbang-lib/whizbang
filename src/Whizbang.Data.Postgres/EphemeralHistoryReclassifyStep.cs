@@ -255,7 +255,7 @@ public sealed partial class EphemeralHistoryReclassifyStep : IMaintenanceStep {
   private static async Task<List<EphemeralMixedInput>> _mixedInputsAsync(
       PostgresArchiveConnection database, string prefix, string[] durable, string[] ephemeral, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT event_type, events_stored, streams_stored, streams_mixed FROM {prefix}wh_ephemeral_mixed_inputs($1, $2)", connection);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = durable });
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = ephemeral });
@@ -283,7 +283,7 @@ public sealed partial class EphemeralHistoryReclassifyStep : IMaintenanceStep {
   private static async Task<List<EphemeralBlocker>> _readReportAsync(
       PostgresArchiveConnection database, string prefix, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT ephemeral_type, blocking_type, events_blocked, streams_blocked, bytes_blocked, sample_stream_id, walk_complete, " +
       "route_service, route_topic, route_caller_class, route_caller_member " +
       $"FROM {prefix}wh_ephemeral_blockers_report()", connection);
@@ -377,7 +377,7 @@ public sealed partial class EphemeralHistoryReclassifyStep : IMaintenanceStep {
 
   private static async Task<(TypeHistoryBatch Batch, long Released, long WithStream)> _applyAsync(
       NpgsqlTransaction transaction, string prefix, EphemeralTarget target, TypeHistoryWindow window, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT status, events_reclassified, events_blocked, events_total, events_matched, events_released, events_declared " +
       $"FROM {prefix}wh_ephemeral_history_apply($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)", transaction.Connection, transaction);
     command.Parameters.AddWithValue(target.EventType);

@@ -234,6 +234,19 @@ public sealed class OriginPositionFillOptions {
   public TimeSpan CatchUpTarget { get; set; } = TimeSpan.FromHours(2);
 
   /// <summary>
+  /// The perspective rewinds that may wait before a catching-up cycle keeps to the base budget
+  /// (<c>...:OriginPositionFill:CatchUpMaxPendingRewinds</c>, default 1,000, #3008). A fill that reorders a stream flags a
+  /// full-replay rewind for every perspective on it, and those rewinds land on the perspective drain, which is not
+  /// throttled against the fill: at the catch-up pace a large unpositioned history flagged tens of thousands of them in a
+  /// few hours, and the drain fell behind. While at least this many cursors wait for their rewind, a cycle sends
+  /// <see cref="MaxBatchesPerCycle"/> requests instead of the catch-up budget, and catches up again once the drain has
+  /// worked them down. Read only by a catching-up cycle, as one bounded read of the flagged cursors' index. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#catching-up-a-large-backlog</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Step_ACatchingUpCycle_KeepsToTheBaseBudget_WhileTheRewindsItCausedWaitAsync</tests>
+  public int CatchUpMaxPendingRewinds { get; set; } = 1_000;
+
+  /// <summary>
   /// The most held rows one request's batch reads (<c>...:OriginPositionFill:MaxRowsReadPerBatch</c>, default 2,000, #2862).
   /// A batch asks only about events an integrity digest counts and not answered unknown within
   /// <see cref="UnknownRecheckAfter"/>; it reads past the other rows, up to this many, so they never spend a request. Never

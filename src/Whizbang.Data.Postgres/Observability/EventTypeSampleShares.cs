@@ -35,7 +35,7 @@ internal static class EventTypeSampleShares {
   /// </summary>
   internal static async Task<(double Body, double Pointer, double Outbox)> ReadAsync(
       NpgsqlConnection connection, string quotedSchema, EventTypeSampleRequest request, CancellationToken ct = default) {
-    await using var cmd = new NpgsqlCommand("""
+    await using var cmd = new WhizbangNpgsqlCommand("""
       SELECT COALESCE((SELECT c.reltuples FROM pg_catalog.pg_class c WHERE c.oid = to_regclass(@body)), -1)::DOUBLE PRECISION,
              COALESCE((SELECT c.reltuples FROM pg_catalog.pg_class c WHERE c.oid = to_regclass(@pointer)), -1)::DOUBLE PRECISION,
              COALESCE((SELECT c.reltuples FROM pg_catalog.pg_class c WHERE c.oid = to_regclass(@outbox)), -1)::DOUBLE PRECISION

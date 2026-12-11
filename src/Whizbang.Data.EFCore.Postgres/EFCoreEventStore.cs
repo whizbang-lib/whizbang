@@ -21,6 +21,7 @@ using Whizbang.Core.Observability;
 using Whizbang.Core.Security;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Data.EFCore.Postgres.Serialization;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres;
 
@@ -182,7 +183,7 @@ public sealed class EFCoreEventStore<TDbContext>(
     // current transaction, so an ambient transaction covers the append.
     await _context.Database.OpenConnectionAsync(cancellationToken);
     try {
-      await using var command = _context.Database.GetDbConnection().CreateCommand();
+      await using var command = _context.Database.GetDbConnection().CreateWhizbangCommand();
       command.Transaction = _context.Database.CurrentTransaction?.GetDbTransaction();
 #pragma warning disable S2077 // The function name is schema-qualified from the EF model, never from input.
       command.CommandText = $"SELECT {functionName}(@p_event_id, @p_stream_id, @p_aggregate_id, @p_aggregate_type, @p_event_type, @p_event_data, @p_metadata, @p_scope, @p_created_at, @p_flags)";
@@ -417,7 +418,7 @@ public sealed class EFCoreEventStore<TDbContext>(
     var storedByStream = new Dictionary<Guid, List<string?>>();
     await _context.Database.OpenConnectionAsync(cancellationToken);
     try {
-      await using var command = _context.Database.GetDbConnection().CreateCommand();
+      await using var command = _context.Database.GetDbConnection().CreateWhizbangCommand();
       command.Transaction = _context.Database.CurrentTransaction?.GetDbTransaction();
 #pragma warning disable S2077 // The schema prefix is quoted from the EF model, never from input; values are parameters.
       command.CommandText = Whizbang.Data.Postgres.ArchivedStreamHistorySql.EventTypesBeforeMany(prefix);
@@ -471,7 +472,7 @@ public sealed class EFCoreEventStore<TDbContext>(
     T result;
     await _context.Database.OpenConnectionAsync(cancellationToken);
     try {
-      await using var command = _context.Database.GetDbConnection().CreateCommand();
+      await using var command = _context.Database.GetDbConnection().CreateWhizbangCommand();
       command.Transaction = _context.Database.CurrentTransaction?.GetDbTransaction();
 #pragma warning disable S2077 // The schema prefix is quoted from the EF model, never from input; values are parameters.
       command.CommandText = sql(prefix);

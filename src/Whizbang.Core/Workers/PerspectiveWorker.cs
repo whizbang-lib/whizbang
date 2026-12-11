@@ -309,7 +309,7 @@ public partial class PerspectiveWorker(
   /// same instance retrieved from
   /// <see cref="ConcurrentDictionary{TKey,TValue}.GetOrAdd(TKey,Func{TKey,TValue})"/>.
   /// </summary>
-  private sealed class StreamAffinityGateEntry(long createdUtcTicks) : IDisposable {
+  internal sealed class StreamAffinityGateEntry(long createdUtcTicks) : IDisposable {
     public readonly SemaphoreSlim Semaphore = new(1, 1);
     /// <summary>Worker-clock UTC ticks of the last acquire or release.</summary>
     public long LastActivityTicks = createdUtcTicks;
@@ -1921,6 +1921,20 @@ public partial class PerspectiveWorker(
   /// the strategy entries as "Sent". Returns counts for local acknowledgement.
   /// </summary>
   private async Task<(int CompletionCount, int FailureCount)> _flushPendingCompletionsToChannelsAsync(
+    CancellationToken ct) {
+    // #3008 (F3): a drain pair hands its completions over as it ends, beside the consumers' batch flushes; one flush at a
+    // time, so two never take the same pending entries and send them twice.
+    await _completionFlushGate.WaitAsync(ct).ConfigureAwait(false);
+    try {
+      return await _flushPendingCompletionsToChannelsUnderGateAsync(ct).ConfigureAwait(false);
+    } finally {
+      _completionFlushGate.Release();
+    }
+  }
+
+  private readonly SemaphoreSlim _completionFlushGate = new(1, 1);
+
+  private async Task<(int CompletionCount, int FailureCount)> _flushPendingCompletionsToChannelsUnderGateAsync(
     CancellationToken ct) {
     var pendingCompletions = _completionStrategy.GetPendingCompletions();
     var pendingFailures = _completionStrategy.GetPendingFailures();

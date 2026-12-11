@@ -2405,7 +2405,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
   // The forget functions' one row (migration 399): the rows removed, answered to the caller, and those of them still
   // open, counted as forgotten (#2256). A row already marked unhealable was closed by the mark.
-  private async Task<int> _readForgottenAsync(Npgsql.NpgsqlCommand cmd, CancellationToken cancellationToken) {
+  private async Task<int> _readForgottenAsync(Whizbang.Data.Postgres.WhizbangNpgsqlCommand cmd, CancellationToken cancellationToken) {
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);   // one row, always
     _recordClosed(reader.GetInt32(1), Whizbang.Core.Observability.StreamIntegrityMetrics.CLOSED_FORGOTTEN);
@@ -2716,7 +2716,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     });
   }
 
-  private static async Task<IReadOnlyList<Guid>> _readGuidsAsync(Npgsql.NpgsqlCommand cmd, CancellationToken cancellationToken) {
+  private static async Task<IReadOnlyList<Guid>> _readGuidsAsync(Whizbang.Data.Postgres.WhizbangNpgsqlCommand cmd, CancellationToken cancellationToken) {
     var ids = new List<Guid>();
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {

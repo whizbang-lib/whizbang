@@ -31,7 +31,7 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
   /// <inheritdoc />
   public async Task<int> ScheduleAsync(TimeSpan grace, int limit, DateTimeOffset now, CancellationToken cancellationToken = default) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_schedule_stream_dispositions($1, $2, $3)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_schedule_stream_dispositions($1, $2, $3)", connection);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = grace });
     command.Parameters.AddWithValue(limit);
     command.Parameters.AddWithValue(now);
@@ -41,7 +41,7 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
   /// <inheritdoc />
   public async Task<IReadOnlyList<DueStreamDisposition>> GetDueAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken = default) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT due_stream_id, readiness, due_stream_type FROM {_prefix}wh_due_stream_dispositions($1, $2)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT due_stream_id, readiness, due_stream_type FROM {_prefix}wh_due_stream_dispositions($1, $2)", connection);
     command.Parameters.AddWithValue(now);
     command.Parameters.AddWithValue(limit);
     var due = new List<DueStreamDisposition>();
@@ -56,7 +56,7 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
   /// <inheritdoc />
   public async Task<IReadOnlyList<StreamCursorPosition>> GetCursorsAsync(Guid streamId, CancellationToken cancellationToken = default) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT perspective_name, last_event_id FROM {_prefix}wh_perspective_cursors WHERE stream_id = $1 ORDER BY perspective_name", connection);
     command.Parameters.AddWithValue(streamId);
     var cursors = new List<StreamCursorPosition>();
@@ -70,7 +70,7 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
   /// <inheritdoc />
   public async Task SetDueAsync(Guid streamId, DateTimeOffset? due, CancellationToken cancellationToken = default) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_set_stream_disposition_due($1, $2)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_set_stream_disposition_due($1, $2)", connection);
     command.Parameters.AddWithValue(streamId);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = due is { } at ? at : DBNull.Value });
     _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
@@ -81,7 +81,7 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
       IReadOnlyList<StreamEndOfLifePolicy> policies, DateTimeOffset now, int limit, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(policies);
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT candidate_stream_id, candidate_stream_type, end_of_life_trigger, candidate_last_version, through_version " +
       $"FROM {_prefix}wh_stream_policy_candidates($1, $2, $3, $4, $5, $6, $7, $8, $9)", connection);
     command.Parameters.AddWithValue(now);
@@ -111,7 +111,7 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
   public async Task<IReadOnlyDictionary<Guid, StreamDispositionReadiness>> GetReadinessAsync(IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(streamIds);
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT ready_stream_id, readiness FROM {_prefix}wh_stream_disposition_readiness($1)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT ready_stream_id, readiness FROM {_prefix}wh_stream_disposition_readiness($1)", connection);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = streamIds.ToArray() });
     var readiness = new Dictionary<Guid, StreamDispositionReadiness>();
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -124,7 +124,7 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
   /// <inheritdoc />
   public async Task<bool> SealIfUnchangedAsync(Guid streamId, long lastVersion, string reason, DateTimeOffset now, CancellationToken cancellationToken = default) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_seal_stream_if_unchanged($1, $2, $3, $4)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_seal_stream_if_unchanged($1, $2, $3, $4)", connection);
     command.Parameters.AddWithValue(streamId);
     command.Parameters.AddWithValue(lastVersion);
     command.Parameters.AddWithValue(reason);
@@ -135,7 +135,7 @@ public sealed class PostgresStreamDispositionLedger(PostgresArchiveConnection da
   /// <inheritdoc />
   public async Task SetTruncatedThroughAsync(Guid streamId, long throughVersion, CancellationToken cancellationToken = default) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_set_stream_truncated_through($1, $2)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_set_stream_truncated_through($1, $2)", connection);
     command.Parameters.AddWithValue(streamId);
     command.Parameters.AddWithValue(throughVersion);
     _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);

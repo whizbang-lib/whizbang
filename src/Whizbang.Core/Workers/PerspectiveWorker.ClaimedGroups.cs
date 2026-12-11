@@ -526,7 +526,7 @@ public partial class PerspectiveWorker {
   /// </summary>
   /// <remarks>Internal so a test can hold it to its release on cancellation.</remarks>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeTests.SetBased.cs:AffinityGates_TakenForABatch_AreReleased_WhenTakingOneIsCanceledAsync</tests>
-  internal async Task<IDisposable> AcquireAffinityGatesInOrderAsync(
+  internal async Task<HeldAffinityGates> AcquireAffinityGatesInOrderAsync(
       IEnumerable<(Guid StreamId, string PerspectiveName)> pairs, string path, CancellationToken ct) {
     _ensureCursorCacheEvictionSubscribed();
     var held = new HeldAffinityGates(this);
@@ -544,16 +544,48 @@ public partial class PerspectiveWorker {
     return held;
   }
 
-  /// <summary>Gates taken by <see cref="AcquireAffinityGatesInOrderAsync"/>, released in the reverse order.</summary>
-  private sealed class HeldAffinityGates(PerspectiveWorker worker) : IDisposable {
+  /// <summary>
+  /// Gates taken by <see cref="AcquireAffinityGatesInOrderAsync"/>: each released as its pair ends
+  /// (<see cref="Release"/>), and the rest in the reverse order when disposed.
+  /// </summary>
+  internal sealed class HeldAffinityGates(PerspectiveWorker worker) : IDisposable {
     private readonly List<(Guid StreamId, string PerspectiveName, StreamAffinityGateEntry Entry)> _held = [];
+    private readonly HashSet<(Guid StreamId, string PerspectiveName)> _released = [];
+    private readonly Lock _lock = new();
 
     public void Add(Guid streamId, string perspectiveName, StreamAffinityGateEntry entry) => _held.Add((streamId, perspectiveName, entry));
 
-    // Disposed once: by the batch that took the gates, or by a failed acquisition before it is handed out.
+    /// <summary>
+    /// #3008 (F2): releases one pair's gate as the pair ends, so a pair that finished does not wait on its batch's slowest
+    /// pair to let its stream go. A pair released already, or never held here, is left alone.
+    /// </summary>
+    /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeTests.SetBased.cs:SetBasedDrain_ARewindRunsAfterTheBatch_WhoseFinishedPairsHaveLetTheirStreamsGo_AndHandedTheirRowsOverAsync</tests>
+    public void Release(Guid streamId, string perspectiveName) {
+      (Guid StreamId, string PerspectiveName, StreamAffinityGateEntry Entry)? found = null;
+      lock (_lock) {
+        foreach (var held in _held) {
+          if (held.StreamId == streamId && held.PerspectiveName == perspectiveName && _released.Add((streamId, perspectiveName))) {
+            found = held;
+            break;
+          }
+        }
+      }
+      if (found is { } gate) {
+        worker._releaseStreamAffinityGate(gate.StreamId, gate.PerspectiveName, gate.Entry, abandoned: false);
+      }
+    }
+
+    // Disposed once: by the batch that took the gates, or by a failed acquisition before it is handed out. A gate its
+    // pair released already is not released twice.
     public void Dispose() {
       for (var i = _held.Count - 1; i >= 0; i--) {
-        worker._releaseStreamAffinityGate(_held[i].StreamId, _held[i].PerspectiveName, _held[i].Entry, abandoned: false);
+        bool release;
+        lock (_lock) {
+          release = _released.Add((_held[i].StreamId, _held[i].PerspectiveName));
+        }
+        if (release) {
+          worker._releaseStreamAffinityGate(_held[i].StreamId, _held[i].PerspectiveName, _held[i].Entry, abandoned: false);
+        }
       }
     }
   }

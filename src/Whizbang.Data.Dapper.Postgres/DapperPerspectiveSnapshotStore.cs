@@ -65,7 +65,7 @@ public sealed partial class DapperPerspectiveSnapshotStore(
       LIMIT 1
       """;
 
-    await using var cmd = new NpgsqlCommand(sql, connection);
+    await using var cmd = new WhizbangNpgsqlCommand(sql, connection);
     cmd.Parameters.AddWithValue(PARAM_STREAM_ID, streamId);
     cmd.Parameters.AddWithValue(PARAM_PERSPECTIVE_NAME, perspectiveName);
 
@@ -137,7 +137,7 @@ public sealed partial class DapperPerspectiveSnapshotStore(
         WHERE stream_id = @p_stream_id AND perspective_name = @p_perspective_name)
       """;
 
-    await using var cmd = new NpgsqlCommand(sql, connection);
+    await using var cmd = new WhizbangNpgsqlCommand(sql, connection);
     cmd.Parameters.AddWithValue(PARAM_STREAM_ID, streamId);
     cmd.Parameters.AddWithValue(PARAM_PERSPECTIVE_NAME, perspectiveName);
 
@@ -207,7 +207,7 @@ public sealed partial class DapperPerspectiveSnapshotStore(
       WHERE stream_id = @p_stream_id AND perspective_name = @p_perspective_name
       """;
 
-    await using var cmd = new NpgsqlCommand(sql, connection);
+    await using var cmd = new WhizbangNpgsqlCommand(sql, connection);
     cmd.Parameters.AddWithValue(PARAM_STREAM_ID, streamId);
     cmd.Parameters.AddWithValue(PARAM_PERSPECTIVE_NAME, perspectiveName);
 

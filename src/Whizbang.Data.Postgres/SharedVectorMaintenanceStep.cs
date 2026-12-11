@@ -91,7 +91,7 @@ public sealed partial class SharedVectorMaintenanceStep : IMaintenanceStep {
       var done = false;
       while (!done && batches < _maxBatches) {
         await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-        await using var command = new NpgsqlCommand(
+        await using var command = new WhizbangNpgsqlCommand(
           $"SELECT rows_converted, finished FROM {prefix}wh_convert_shared_vectors($1, $2, $3)", connection);
         command.Parameters.AddWithValue(table);
         command.Parameters.AddWithValue(column);
@@ -105,7 +105,7 @@ public sealed partial class SharedVectorMaintenanceStep : IMaintenanceStep {
     }
     int dropped;
     await using (var connection = await database.Open(cancellationToken).ConfigureAwait(false)) {
-      await using var drop = new NpgsqlCommand($"SELECT {prefix}wh_drop_settled_shared_vector_fields()", connection);
+      await using var drop = new WhizbangNpgsqlCommand($"SELECT {prefix}wh_drop_settled_shared_vector_fields()", connection);
       dropped = (int)(await drop.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     }
     fields.RemoveAll(f => f.State == CONVERTED_OUT);
@@ -113,7 +113,7 @@ public sealed partial class SharedVectorMaintenanceStep : IMaintenanceStep {
       var finished = false;
       while (!finished && batches < _maxBatches) {
         await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-        await using var command = new NpgsqlCommand(
+        await using var command = new WhizbangNpgsqlCommand(
           $"SELECT vectors_scanned, vectors_deleted, finished FROM {prefix}wh_reclaim_shared_vectors($1, $2, $3)", connection);
         command.Parameters.AddWithValue(table);
         command.Parameters.AddWithValue(column);
@@ -140,7 +140,7 @@ public sealed partial class SharedVectorMaintenanceStep : IMaintenanceStep {
       PostgresArchiveConnection database, string prefix, CancellationToken cancellationToken) {
     var fields = new List<(string, string, string)>();
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT table_name, column_name, state FROM {prefix}wh_shared_vector_fields ORDER BY table_name, column_name", connection);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {

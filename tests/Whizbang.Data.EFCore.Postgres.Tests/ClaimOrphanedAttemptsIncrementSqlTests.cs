@@ -317,6 +317,35 @@ public class ClaimOrphanedAttemptsIncrementSqlTests : EFCoreTestBase {
     await Assert.That(attempts).IsEqualTo(2);
   }
 
+  /// <summary>
+  /// #3008 F5 (the owner's decision of 2026-12-09): a row the claimer itself still holds, whose lease lapsed while it
+  /// waited behind its batch, is re-taken without another attempt. The lapse was the holder's, not the row's; charging it
+  /// left rows with attempts 5 to 9 and failures 0, none of them ever failed.
+  /// </summary>
+  [Test]
+  public async Task ClaimOrphanedPerspectiveEvents_ItsOwnLapsedLease_IsRetakenWithoutAnotherAttemptAsync() {
+    await using var dbContext = CreateDbContext();
+    var conn = (NpgsqlConnection)dbContext.Database.GetDbConnection();
+    if (conn.State != System.Data.ConnectionState.Open) {
+      await conn.OpenAsync();
+    }
+
+    var meId = (Guid)TrackedGuid.New();
+    var workId = (Guid)TrackedGuid.New();
+    var streamId = (Guid)TrackedGuid.New();
+    var eventId = (Guid)TrackedGuid.New();
+    await _registerInstanceAsync(conn, meId);
+    await _insertPerspectiveEventAsync(conn, workId, streamId, "Projection.Test", eventId,
+      instanceId: meId, leaseExpiry: DateTimeOffset.UtcNow.AddSeconds(-10), attempts: 1);
+
+    await _callClaimOrphanedPerspectiveEventsAsync(conn, meId);
+
+    await Assert.That(await _readHolderAsync(conn, workId)).IsEqualTo(meId)
+      .Because("the claimer takes its own lapsed row again");
+    await Assert.That(await _readAttemptsAsync(conn, "wh_perspective_events", "event_work_id", workId)).IsEqualTo(1)
+      .Because("re-taking a row it still holds charges the row nothing: the lapse was the holder's");
+  }
+
   [Test]
   public async Task ProcessPerspectiveEventFailures_DoesNotDoubleCountAttemptsAsync() {
     await using var dbContext = CreateDbContext();
@@ -383,6 +412,13 @@ public class ClaimOrphanedAttemptsIncrementSqlTests : EFCoreTestBase {
     cmd.Parameters.AddWithValue(nameof(id), id);
     var result = await cmd.ExecuteScalarAsync();
     return Convert.ToInt32(result, System.Globalization.CultureInfo.InvariantCulture);
+  }
+
+  private static async Task<Guid?> _readHolderAsync(NpgsqlConnection conn, Guid workId) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT instance_id FROM wh_perspective_events WHERE event_work_id = @id";
+    cmd.Parameters.AddWithValue("id", workId);
+    return await cmd.ExecuteScalarAsync() as Guid?;
   }
 
   private static async Task _insertInboxRowAsync(

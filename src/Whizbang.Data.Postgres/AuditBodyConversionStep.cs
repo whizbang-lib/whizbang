@@ -153,7 +153,7 @@ public sealed partial class AuditBodyConversionStep : IMaintenanceStep {
 
   private static async Task<TypeHistoryBatch> _applyAsync(
       NpgsqlTransaction transaction, string prefix, AuditTarget target, TypeHistoryWindow window, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT status, records_converted, records_kept, events_total, events_matched " +
       $"FROM {prefix}wh_audit_body_apply($1, $2, $3, $4, $5, $6)", transaction.Connection, transaction);
     command.Parameters.AddWithValue(target.EventType);

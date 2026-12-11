@@ -159,7 +159,7 @@ public sealed partial class StoredVectorConversionStep : IMaintenanceStep {
       PostgresArchiveConnection database, string prefix, CancellationToken cancellationToken) {
     var targets = new List<TypeHistoryTarget>();
     await using (var connection = await database.Open(cancellationToken).ConfigureAwait(false)) {
-      await using var command = new NpgsqlCommand(
+      await using var command = new WhizbangNpgsqlCommand(
         $"SELECT DISTINCT event_type FROM {prefix}wh_packed_vector_paths ORDER BY event_type", connection);
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
@@ -175,7 +175,7 @@ public sealed partial class StoredVectorConversionStep : IMaintenanceStep {
     var changed = walk.Changed;
     while (batches < _maxBatches) {
       await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-      await using var command = new NpgsqlCommand(
+      await using var command = new WhizbangNpgsqlCommand(
         $"SELECT status, rows_scanned, rows_changed FROM {prefix}wh_vector_archive_unpack_batch($1)", connection);
       command.Parameters.AddWithValue(_scanSize);
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -217,13 +217,13 @@ public sealed partial class StoredVectorConversionStep : IMaintenanceStep {
 
   private static async Task<string> _scalarAsync(PostgresArchiveConnection database, string sql, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(sql, connection);
+    await using var command = new WhizbangNpgsqlCommand(sql, connection);
     return (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
   private static async Task<TypeHistoryBatch> _packBatchAsync(
       NpgsqlTransaction transaction, string prefix, TypeHistoryTarget target, TypeHistoryWindow window, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT status, bodies_changed, bodies_kept, events_total, events_matched " +
       $"FROM {prefix}wh_vector_history_pack_apply($1, $2, $3, $4, $5, $6::jsonb)", transaction.Connection, transaction);
     _window(command, target.EventType, window);
@@ -234,14 +234,14 @@ public sealed partial class StoredVectorConversionStep : IMaintenanceStep {
 
   private static async Task<TypeHistoryBatch> _unpackBatchAsync(
       NpgsqlTransaction transaction, string prefix, TypeHistoryTarget target, TypeHistoryWindow window, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT status, bodies_changed, 0::bigint, events_total, events_matched " +
       $"FROM {prefix}wh_vector_history_unpack_apply($1, $2, $3, $4, $5)", transaction.Connection, transaction);
     _window(command, target.EventType, window);
     return await _batchAsync(command, cancellationToken).ConfigureAwait(false);
   }
 
-  private static void _window(NpgsqlCommand command, string eventType, TypeHistoryWindow window) {
+  private static void _window(WhizbangNpgsqlCommand command, string eventType, TypeHistoryWindow window) {
     command.Parameters.AddWithValue(eventType);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)window.After ?? DBNull.Value });
     command.Parameters.AddWithValue(window.Through);
@@ -249,7 +249,7 @@ public sealed partial class StoredVectorConversionStep : IMaintenanceStep {
     command.Parameters.AddWithValue(window.Scanned);
   }
 
-  private static async Task<TypeHistoryBatch> _batchAsync(NpgsqlCommand command, CancellationToken cancellationToken) {
+  private static async Task<TypeHistoryBatch> _batchAsync(WhizbangNpgsqlCommand command, CancellationToken cancellationToken) {
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
     return new TypeHistoryBatch(reader.GetString(0), reader.GetInt64(1), 0, reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4));

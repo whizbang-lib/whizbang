@@ -109,7 +109,11 @@ internal static class PostgresPerspectiveCopyLoader {
     }
     try {
       var copy = "COPY " + shape.Table + " (" + string.Join(", ", columns.Select(PerspectiveWriteSql.QuoteColumn)) + ") FROM STDIN (FORMAT BINARY)";
+      // #3019: a copy is not a WhizbangNpgsqlCommand, so it is not healed itself; a copy refused by a session another
+      // client left read-only fails here and the group is written by statements, which are.
+#pragma warning disable RS0030
       await using var importer = await connection.BeginBinaryImportAsync(copy, cancellationToken).ConfigureAwait(false);
+#pragma warning restore RS0030
       foreach (var write in rows) {
         var row = write.Row!;
         await importer.StartRowAsync(cancellationToken).ConfigureAwait(false);
@@ -150,7 +154,7 @@ internal static class PostgresPerspectiveCopyLoader {
   /// <summary>Every column of the table and the type a binary copy must send its value as.</summary>
   private static async Task<Dictionary<string, string>> _columnTypesAsync(
       NpgsqlConnection connection, NpgsqlTransaction? transaction, string table, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT a.attname, format_type(a.atttypid, NULL) FROM pg_attribute a " +
       "WHERE a.attrelid = @table::regclass AND a.attnum > 0 AND NOT a.attisdropped", connection, transaction);
     command.Parameters.AddWithValue(nameof(table), table);

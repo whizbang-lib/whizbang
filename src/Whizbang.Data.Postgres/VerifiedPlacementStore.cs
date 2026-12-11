@@ -82,7 +82,7 @@ public sealed class VerifiedPlacementStore {
       CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(matched);
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT {_prefix}wh_verified_placement_record_proofs($1, $2, $3, $4, $5, $6, $7)", connection);
     command.Parameters.AddWithValue(originServiceId);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = matched.Select(d => d.TenantScope ?? string.Empty).ToArray() });
@@ -108,7 +108,7 @@ public sealed class VerifiedPlacementStore {
   public async Task<IReadOnlyList<string>> UnprovenTypesAsync(Guid originServiceId, int unknownAnswers, DateTimeOffset reaskBefore,
       DateTimeOffset now, int limit, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT event_type FROM {_prefix}wh_verified_placement_unproven_types($1, $2, $3, $4, $5)", connection);
     command.Parameters.AddWithValue(originServiceId);
     command.Parameters.AddWithValue(unknownAnswers);
@@ -136,7 +136,7 @@ public sealed class VerifiedPlacementStore {
       DateTimeOffset settledBefore, DateTimeOffset askedBefore, DateTimeOffset failedBefore, int limit,
       CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT scope_tenant, event_type, epoch_id, epoch_width, event_ids FROM {_prefix}wh_verified_placement_candidates($1, $2, $3, $4, $5, $6)",
       connection);
     command.Parameters.AddWithValue(originServiceId);
@@ -165,7 +165,7 @@ public sealed class VerifiedPlacementStore {
       CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(group);
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT {_prefix}wh_verified_placement_ask($1, $2, $3, $4, $5, $6, $7, $8)", connection);
     command.Parameters.AddWithValue(requestId);
     command.Parameters.AddWithValue(originServiceId);
@@ -192,7 +192,7 @@ public sealed class VerifiedPlacementStore {
     ArgumentNullException.ThrowIfNull(answer);
     var digests = answer.Digests;
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT outcome, scope_tenant, event_type, epoch_id, placed FROM {_prefix}wh_verified_placement_settle($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
       connection);
     command.Parameters.AddWithValue(answer.RequestId);

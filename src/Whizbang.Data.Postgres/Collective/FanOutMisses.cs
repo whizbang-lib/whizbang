@@ -23,7 +23,7 @@ internal static class FanOutMisses {
   public static async Task<int> RewindAsync(
       PostgresArchiveConnection database, IReadOnlyList<string> eventTypes, FanOutMissCheck check, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT " + PgIdentifier.Qualify(database.Schema, "wh_rewind_row_fan_outs_missed")
       + "(@row, @perspective, @trigger, @tenant, @types, @keys, @sequences, @ids, @folded, now())", connection);
     command.Parameters.AddWithValue("row", check.RowId);

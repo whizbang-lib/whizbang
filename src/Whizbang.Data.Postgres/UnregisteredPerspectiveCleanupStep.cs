@@ -135,7 +135,7 @@ public sealed partial class UnregisteredPerspectiveCleanupStep : IMaintenanceSte
   private static async Task<List<(string Perspective, int Cursors, int Rows, int Snapshots)>> _batchAsync(
       PostgresArchiveConnection database, string prefix, string[] registered, int batchCursors, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT perspective_name, cursors_removed, rows_removed, snapshots_removed FROM {prefix}wh_remove_unregistered_perspective_cursors($1, $2)",
       connection);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = registered });

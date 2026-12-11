@@ -101,7 +101,7 @@ internal static class SupersededRowVersionFence {
   /// </remarks>
   internal static async Task<string?> CaptureWriterAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(CAPTURE_SQL, connection, transaction);
+    await using var command = new WhizbangNpgsqlCommand(CAPTURE_SQL, connection, transaction);
     return await command.ExecuteScalarAsync(cancellationToken) as string;
   }
 
@@ -159,7 +159,7 @@ internal static class SupersededRowVersionFence {
 
   private static async Task<IReadOnlyList<string>> _holdersAsync(
       NpgsqlConnection connection, string writerTransactionId, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(HOLDERS_SQL, connection);
+    await using var command = new WhizbangNpgsqlCommand(HOLDERS_SQL, connection);
     command.Parameters.AddWithValue(writerTransactionId);
 
     var holders = new List<string>();

@@ -41,7 +41,7 @@ internal static class ManagedSchemaCatalog {
 
   /// <summary>Every object a reconcile may own on the schema's perspective tables.</summary>
   public static async Task<List<LiveSchemaObject>> ReadLiveAsync(NpgsqlConnection connection, string schema, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(LIVE_OBJECTS_SQL, connection);
+    await using var command = new WhizbangNpgsqlCommand(LIVE_OBJECTS_SQL, connection);
     command.Parameters.AddWithValue(nameof(schema), schema);
     var objects = new List<LiveSchemaObject>();
     await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -54,7 +54,7 @@ internal static class ManagedSchemaCatalog {
 
   /// <summary>Every ledger row.</summary>
   public static async Task<List<LedgerRow>> ReadLedgerAsync(NpgsqlConnection connection, string ledgerTable, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT table_name, object_name, object_kind, owner, status, code_pinned, code_pin_source, code_pin_reason, db_pinned, db_pin_source, db_pin_reason, undeclared_since FROM {ledgerTable}",
       connection);
     var rows = new List<LedgerRow>();
@@ -78,13 +78,13 @@ internal static class ManagedSchemaCatalog {
       NpgsqlConnection connection, string schema, CancellationToken cancellationToken) {
     var table = PgIdentifier.Quote(schema) + ".wh_index_equivalents";
     var pairs = new List<(string, string, string)>();
-    await using (var exists = new NpgsqlCommand("SELECT to_regclass(@t) IS NOT NULL", connection)) {
+    await using (var exists = new WhizbangNpgsqlCommand("SELECT to_regclass(@t) IS NOT NULL", connection)) {
       exists.Parameters.AddWithValue("t", table);
       if (await exists.ExecuteScalarAsync(cancellationToken) is not true) {
         return pairs;
       }
     }
-    await using var command = new NpgsqlCommand($"SELECT table_name, declared_name, existing_name FROM {table}", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT table_name, declared_name, existing_name FROM {table}", connection);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken);
     while (await reader.ReadAsync(cancellationToken)) {
       pairs.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2)));
@@ -105,7 +105,7 @@ internal static class ManagedSchemaCatalog {
     }
 
     foreach (var record in records) {
-      await using var command = new NpgsqlCommand($"""
+      await using var command = new WhizbangNpgsqlCommand($"""
         INSERT INTO {ledgerTable} AS m (table_name, object_name, object_kind, definition, owner, status, declared_by,
           undeclared_since, last_seen_at, code_pinned, code_pin_source, code_pin_reason,
           db_pinned, db_pin_source, db_pin_reason, db_pinned_by, db_pinned_at, retired_at)

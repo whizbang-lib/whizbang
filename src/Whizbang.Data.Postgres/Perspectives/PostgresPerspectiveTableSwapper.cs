@@ -74,7 +74,7 @@ public sealed class PostgresPerspectiveTableSwapper(
       : modelTypeName;
 
     await using var conn = await _openConnection(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       $"SELECT table_name FROM {PgIdentifier.Qualify(schema, "wh_perspective_registry")} " +
       "WHERE clr_type_name = @name OR replace(clr_type_name, '+', '.') = @dotted LIMIT 1", conn);
     cmd.Parameters.AddWithValue("name", key);
@@ -94,7 +94,7 @@ public sealed class PostgresPerspectiveTableSwapper(
     // LIKE copies no storage parameters (#2299). The shadow takes the live table's own before the replay writes a page,
     // so the rebuilt table is filled at the live fillfactor. What is live is copied, not what the model declares, so a
     // table an operator manages by hand keeps the values it holds.
-    await using (var copy = new NpgsqlCommand(COPY_STORAGE_SETTINGS, conn, tx)) {
+    await using (var copy = new WhizbangNpgsqlCommand(COPY_STORAGE_SETTINGS, conn, tx)) {
       copy.Parameters.AddWithValue("live", _table(liveTable));
       copy.Parameters.AddWithValue(nameof(shadow), _table(shadow));
       if (await copy.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is string alter) {
@@ -141,7 +141,7 @@ public sealed class PostgresPerspectiveTableSwapper(
     ArgumentException.ThrowIfNullOrWhiteSpace(table);
     ArgumentNullException.ThrowIfNull(ids);
     await using var conn = await _openConnection(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand($"DELETE FROM {_table(table)} WHERE id = ANY(@ids)", conn);
+    await using var cmd = new WhizbangNpgsqlCommand($"DELETE FROM {_table(table)} WHERE id = ANY(@ids)", conn);
     cmd.Parameters.AddWithValue(nameof(ids), ids.ToArray());
     await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
@@ -150,7 +150,7 @@ public sealed class PostgresPerspectiveTableSwapper(
   public async Task DropAsync(string table, CancellationToken cancellationToken) {
     ArgumentException.ThrowIfNullOrWhiteSpace(table);
     await using var conn = await _openConnection(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand($"DROP TABLE IF EXISTS {_table(table)}", conn);
+    await using var cmd = new WhizbangNpgsqlCommand($"DROP TABLE IF EXISTS {_table(table)}", conn);
     await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 
@@ -202,7 +202,7 @@ public sealed class PostgresPerspectiveTableSwapper(
 
     // A table just created reads as never analyzed: the planner guesses its size, and a rewrite's re-measure divides by
     // a row count it does not have (#2301). ANALYZE samples it, outside the swap's transaction and its locks.
-    await using (var analyze = new NpgsqlCommand($"ANALYZE {_table(swap.LiveTable)}", conn)) {
+    await using (var analyze = new WhizbangNpgsqlCommand($"ANALYZE {_table(swap.LiveTable)}", conn)) {
       await analyze.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
     return previous;
@@ -213,7 +213,7 @@ public sealed class PostgresPerspectiveTableSwapper(
   public async Task<string?> FindPerspectiveAsync(string table, CancellationToken cancellationToken) {
     ArgumentException.ThrowIfNullOrWhiteSpace(table);
     await using var conn = await _openConnection(cancellationToken).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT CASE WHEN count(DISTINCT p.name) = 1 THEN min(p.name) END " +
       $"FROM {PgIdentifier.Qualify(schema, "wh_perspective_registry")} r CROSS JOIN LATERAL unnest(r.perspective_names) p(name) " +
       "WHERE r.table_name = @table", conn);
@@ -231,7 +231,7 @@ public sealed class PostgresPerspectiveTableSwapper(
     await using var conn = await _openConnection(cancellationToken).ConfigureAwait(false);
     await using var tx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
     var deferred = new List<(string Name, string Definition)>();
-    await using (var cmd = new NpgsqlCommand(DEFERRABLE_INDEXES, conn, tx)) {
+    await using (var cmd = new WhizbangNpgsqlCommand(DEFERRABLE_INDEXES, conn, tx)) {
       cmd.Parameters.AddWithValue("table", _table(shadowTable));
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
@@ -265,7 +265,7 @@ public sealed class PostgresPerspectiveTableSwapper(
     }
     await using var conn = await _openConnection(cancellationToken).ConfigureAwait(false);
     foreach (var definition in definitions) {
-      await using var cmd = new NpgsqlCommand(definition, conn);
+      await using var cmd = new WhizbangNpgsqlCommand(definition, conn);
       await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
   }
@@ -278,7 +278,7 @@ public sealed class PostgresPerspectiveTableSwapper(
   private async Task _copyOwnerAndGrantsAsync(
       NpgsqlConnection conn, NpgsqlTransaction tx, PerspectiveTableSwap swap, CancellationToken cancellationToken) {
     var statements = new List<string>();
-    await using (var cmd = new NpgsqlCommand(OWNER_AND_GRANTS, conn, tx)) {
+    await using (var cmd = new WhizbangNpgsqlCommand(OWNER_AND_GRANTS, conn, tx)) {
       cmd.Parameters.AddWithValue("live", _table(swap.LiveTable));
       cmd.Parameters.AddWithValue("shadow", _table(swap.ShadowTable));
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -320,7 +320,7 @@ public sealed class PostgresPerspectiveTableSwapper(
   /// </summary>
   private async Task<(List<string> LiveIndexes, List<(string Live, string Shadow)> Renames)> _indexesAsync(
       NpgsqlConnection conn, NpgsqlTransaction tx, PerspectiveTableSwap swap, CancellationToken cancellationToken) {
-    await using var cmd = new NpgsqlCommand("""
+    await using var cmd = new WhizbangNpgsqlCommand("""
       SELECT t.relname, i.relname, x.indisunique, substring(pg_get_indexdef(i.oid) from ' USING .*$')
       FROM pg_index x
       JOIN pg_class i ON i.oid = x.indexrelid
@@ -353,7 +353,7 @@ public sealed class PostgresPerspectiveTableSwapper(
   private static async Task _executeAsync(
       NpgsqlConnection conn, NpgsqlTransaction tx, string sql, CancellationToken cancellationToken,
       params (string Name, object Value)[] parameters) {
-    await using var cmd = new NpgsqlCommand(sql, conn, tx);
+    await using var cmd = new WhizbangNpgsqlCommand(sql, conn, tx);
     foreach (var (name, value) in parameters) {
       cmd.Parameters.AddWithValue(name, value);
     }

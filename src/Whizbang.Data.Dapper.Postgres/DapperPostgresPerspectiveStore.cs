@@ -54,7 +54,7 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     await conn.OpenAsync(cancellationToken);
 
     var sql = $"SELECT data{physicalSelect} FROM {_table} WHERE id = @p_id";
-    await using var cmd = new NpgsqlCommand(sql, conn);
+    await using var cmd = new WhizbangNpgsqlCommand(sql, conn);
     cmd.Parameters.AddWithValue("p_id", streamId);
 
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
@@ -99,7 +99,7 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
       Guid streamId, CancellationToken cancellationToken = default) {
     await using var conn = new NpgsqlConnection(connectionString);
     await conn.OpenAsync(cancellationToken);
-    await using var cmd = new NpgsqlCommand(PerspectiveRowVersionCommands.ReadForApplySql(_table), conn);
+    await using var cmd = new WhizbangNpgsqlCommand(PerspectiveRowVersionCommands.ReadForApplySql(_table), conn);
     cmd.Parameters.AddWithValue("id", streamId);
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
     return await PerspectiveRowVersionCommands.ReadApplyAsync(reader, cancellationToken);
@@ -221,7 +221,7 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     // #2788: a strict perspective's purge lands only while its cursor holds the generation the worker read.
     var fence = PerspectiveCursorFences.For(streamId);
     var sql = $"DELETE FROM {_table} WHERE id = @p_id" + (fence is null ? "" : " AND " + _hold("@p_id"));
-    await using var cmd = new NpgsqlCommand(sql, conn);
+    await using var cmd = new WhizbangNpgsqlCommand(sql, conn);
     cmd.Parameters.AddWithValue("p_id", streamId);
     await _executeFencedAsync(cmd, streamId, fence, cancellationToken);
   }
@@ -365,7 +365,7 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
         """,
     };
 
-    await using var cmd = new NpgsqlCommand(sql, conn);
+    await using var cmd = new WhizbangNpgsqlCommand(sql, conn);
     cmd.Parameters.AddWithValue("p_id", id);
     cmd.Parameters.Add(new NpgsqlParameter("p_data", NpgsqlDbType.Jsonb) { Value = dataJson });
     cmd.Parameters.Add(new NpgsqlParameter("p_metadata", NpgsqlDbType.Jsonb) { Value = metadataJson });
@@ -400,7 +400,7 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
   /// </remarks>
   private async Task _explainRefusedWriteAsync(
       NpgsqlConnection conn, Guid streamId, PerspectiveRowVersion expected, CancellationToken cancellationToken) {
-    await using var cmd = new NpgsqlCommand(PerspectiveRowVersionCommands.ReadVersionSql(_table, lockRow: false), conn);
+    await using var cmd = new WhizbangNpgsqlCommand(PerspectiveRowVersionCommands.ReadVersionSql(_table, lockRow: false), conn);
     cmd.Parameters.AddWithValue("id", streamId);
     var actual = await cmd.ExecuteScalarAsync(cancellationToken) is uint xmin
       ? PerspectiveRowVersion.Of(xmin)

@@ -1014,6 +1014,48 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
       .IsEqualTo(catchUpLogged).Because("a cycle that takes the catch-up budget says so, naming the origin with the largest backlog");
   }
 
+  /// <summary>
+  /// #3008 (F1): a catching-up cycle filled a large unpositioned history at many times the base rate, and each fill that
+  /// reorders a stream flags a full-replay rewind for every perspective on it, which the perspective drain, not throttled
+  /// against the fill, could not keep up with. While <c>CatchUpMaxPendingRewinds</c> rewinds (default 1,000) wait, the
+  /// cycle keeps to the base budget; below it, it catches up as before.
+  /// </summary>
+  [Test]
+  [Arguments(999, 4, false)]
+  [Arguments(1_000, 2, true)]
+  public async Task Step_ACatchingUpCycle_KeepsToTheBaseBudget_WhileTheRewindsItCausedWaitAsync(
+      int pendingRewinds, int expectedBatches, bool heldBack) {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    for (var i = 0; i < 6; i++) {
+      _ = await _seedAsync(conn, origin, null, minutesAgo: 60 - i);
+    }
+    await using (var flag = conn.CreateCommand()) {
+      flag.CommandText = """
+        INSERT INTO wh_perspective_cursors (stream_id, perspective_name, last_event_id, status, processed_at)
+        SELECT gen_random_uuid(), 'Projection.Rewound', NULL, 32, NOW() FROM generate_series(1, @n)
+        """;
+      flag.Parameters.AddWithValue("n", pendingRewinds);
+      await flag.ExecuteNonQueryAsync();
+    }
+    var transport = new IntegrityWireTransport();
+    var tracker = new IntegrityGapTracker();
+    tracker.RecordCheckpoint(origin, "busy-svc", _t0, "busy.requests");
+    var options = new StreamIntegrityOptions {
+      OriginPositionFill = { BatchSize = 1, MaxBatchesPerCycle = 2, CatchUpBacklog = 6, CatchUpMaxBatchesPerCycle = 4 },
+    };
+    await using var services = _services(options, transport, tracker, metrics: null);
+    var logger = new ListLogger();
+
+    var cycle = await new OriginPositionFillStep(logger).FillAsync(services, CancellationToken.None);
+
+    await Assert.That(cycle.Batches).IsEqualTo(expectedBatches)
+      .Because("the catch-up budget is taken only while fewer rewinds than the ceiling wait for the perspective drain");
+    await Assert.That(logger.Entries.Any(e => e.Level == LogLevel.Information
+        && e.Message.Contains("perspective rewind", StringComparison.Ordinal)))
+      .IsEqualTo(heldBack).Because("a cycle held to the base budget says why");
+  }
+
   [Test]
   public async Task Step_IsSkipped_WhenOffOrWithoutTheWire_AndItsArgumentsAreCheckedAsync() {
     await using var off = _services(new StreamIntegrityOptions { OriginPositionFill = { Enabled = false } }, null, null, null);

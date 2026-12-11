@@ -70,7 +70,7 @@ public sealed class CollectiveApplyReach {
     ArgumentNullException.ThrowIfNull(eventIds);
     var rows = new List<(Guid EventId, string? EntryKey, Guid? Through, bool Completed, bool Abandoned, bool Queued)>();
     await using (var connection = await database.Open(cancellationToken).ConfigureAwait(false)) {
-      await using var command = new NpgsqlCommand(
+      await using var command = new WhizbangNpgsqlCommand(
         "SELECT out_event_id, out_entry_key, out_through_id, out_completed, out_abandoned, out_queued FROM "
         + PgIdentifier.Qualify(database.Schema, "wh_collective_apply_reach") + "(@ids)", connection);
       command.Parameters.Add(new NpgsqlParameter("ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = eventIds.ToArray() });

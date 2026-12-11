@@ -26,7 +26,7 @@ internal static class StreamOrderGate {
   /// <returns>The rule every position decision of the caller's work takes.</returns>
   internal static async Task<StreamOrderRule> RuleAsync(
       NpgsqlConnection connection, NpgsqlTransaction? transaction, string prefix, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand($"SELECT {prefix}_wh_stream_order_version_first()", connection, transaction);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {prefix}_wh_stream_order_version_first()", connection, transaction);
     return (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!
       ? StreamOrderRule.VersionFirst
       : StreamOrderRule.SequenceFirst;
@@ -141,7 +141,7 @@ public sealed partial class StreamOrderGateStep : IMaintenanceStep {
     var database = PostgresArchiveConnection.For(services);
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {prefix}wh_open_stream_order_gate()", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {prefix}wh_open_stream_order_gate()", connection);
     var status = (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     if (status == OPENED) {
       LogOpened(_logger);

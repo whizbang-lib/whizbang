@@ -47,7 +47,7 @@ public sealed class PostgresSubjectErasureStore(
   /// <inheritdoc />
   public async ValueTask<long> GetCursorAsync(CancellationToken cancellationToken = default) {
     await using var connection = await _open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT sequence FROM {_prefix}wh_subject_erasure_cursor WHERE id", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT sequence FROM {_prefix}wh_subject_erasure_cursor WHERE id", connection);
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
@@ -57,7 +57,7 @@ public sealed class PostgresSubjectErasureStore(
     NpgsqlTransaction? transaction = null;
     try {
       transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-      await using var command = new NpgsqlCommand(
+      await using var command = new WhizbangNpgsqlCommand(
         $"SELECT sequence FROM {_prefix}wh_subject_erasure_cursor WHERE id FOR UPDATE SKIP LOCKED", connection, transaction);
       if (await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is long cursor) {
         return new Claim(connection, transaction, cursor, _prefix, _time);
@@ -152,7 +152,7 @@ public sealed class PostgresSubjectErasureStore(
     var changed = new HashSet<string>(StringComparer.Ordinal);
     await using var connection = await _open(cancellationToken).ConfigureAwait(false);
     foreach (var redaction in redactions) {
-      await using var command = new NpgsqlCommand(sqlFor(redaction), connection);
+      await using var command = new WhizbangNpgsqlCommand(sqlFor(redaction), connection);
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = redaction.JsonName });
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = ids.NpgsqlDbType, Value = ids.Value });
       command.Parameters.Add(_texts([.. redaction.Subjects.Select(static s => s.ToString("D"))]));
@@ -174,7 +174,7 @@ public sealed class PostgresSubjectErasureStore(
 
   private async ValueTask<IReadOnlyList<Guid>> _guidsAsync(string sql, NpgsqlParameter[] parameters, CancellationToken cancellationToken) {
     await using var connection = await _open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(sql, connection);
+    await using var command = new WhizbangNpgsqlCommand(sql, connection);
     command.Parameters.AddRange(parameters);
     List<Guid> ids = [];
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -186,7 +186,7 @@ public sealed class PostgresSubjectErasureStore(
 
   private async ValueTask<int> _executeAsync(string sql, NpgsqlParameter[] parameters, CancellationToken cancellationToken) {
     await using var connection = await _open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(sql, connection);
+    await using var command = new WhizbangNpgsqlCommand(sql, connection);
     command.Parameters.AddRange(parameters);
     return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
@@ -215,7 +215,7 @@ public sealed class PostgresSubjectErasureStore(
       var cascadedAt = time.GetUtcNow();
       // The tombstone records no personal data: how many subjects the selector named (never which), the classes and
       // purposes (labels, not data), the counts and the times.
-      await using (var tombstone = new NpgsqlCommand($"""
+      await using (var tombstone = new WhizbangNpgsqlCommand($"""
         INSERT INTO {prefix}wh_subject_erasure_tombstones
           (sequence, selector_subject_count, selector_classes, selector_purposes, keys_removed, subjects_removed,
            streams_located, streams_rebuilt, rows_purged, rows_redacted, hashes_cleared, snapshots_redacted, erased_at, cascaded_at)
@@ -242,7 +242,7 @@ public sealed class PostgresSubjectErasureStore(
         tombstone.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = cascadedAt.UtcDateTime });
         await tombstone.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       }
-      await using (var advance = new NpgsqlCommand(
+      await using (var advance = new WhizbangNpgsqlCommand(
           $"UPDATE {prefix}wh_subject_erasure_cursor SET sequence = GREATEST(sequence, $1), updated_at = NOW() WHERE id",
           connection, transaction)) {
         advance.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = erasure.Sequence });
