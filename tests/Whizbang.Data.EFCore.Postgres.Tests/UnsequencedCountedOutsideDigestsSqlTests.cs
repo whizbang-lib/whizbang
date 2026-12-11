@@ -1,12 +1,14 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -16,8 +18,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// count includes is not counted short. Exactly one (tenant, type) of one origin, only rows without a sequence, only what
 /// the checkpoint counts and the digests leave out, and never more rows than the limit.
 /// </summary>
-/// <code-under-test>src/Whizbang.Data.EFCore.Postgres/EFCoreWorkCoordinator.cs</code-under-test>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1260_AnEventTheCheckpointCountsIsCountedAndPositionedWhileHeldWithoutItsPosition.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.EFCore.Postgres/UnsequencedCountedOutsideDigests.cs</code-under-test>
 /// <docs>resilience/stream-integrity#events-held-without-an-origin-sequence</docs>
 [Category("Integration")]
 [Category("Shard2")]
@@ -33,9 +34,12 @@ public class UnsequencedCountedOutsideDigestsSqlTests : EFCoreTestBase {
     return conn;
   }
 
-  // Through the interface: the count is an IWorkCoordinator capability.
-  private static IWorkCoordinator _coordinator(WorkCoordinationDbContext ctx) =>
-    new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());
+  private ServiceProvider _services(string? schema) =>
+    new ServiceCollection().AddSingleton(new PostgresArchiveConnection(async ct => {
+      var conn = new NpgsqlConnection(ConnectionString);
+      await conn.OpenAsync(ct);
+      return conn;
+    }, schema)).BuildServiceProvider();
 
   private static async Task _seedAsync(NpgsqlConnection conn, Guid? origin, Guid stream, string type, long? originSeq,
       int flags = 0, string tenant = "tenant-a") {
@@ -74,10 +78,10 @@ public class UnsequencedCountedOutsideDigestsSqlTests : EFCoreTestBase {
     await _seedAsync(conn, origin, stream, TYPE, null, EPHEMERAL, tenant: "tenant-b");                     // another tenant
     await _seedAsync(conn, TrackedGuid.New().Value, stream, TYPE, null, EPHEMERAL);                        // another origin
     await _seedAsync(conn, null, stream, TYPE, null, EPHEMERAL);                                           // written here
-    await using var ctx = CreateDbContext();
+    await using var services = _services(schema: null);
 
-    var count = await _coordinator(ctx).CountUnsequencedReceivedOutsideDigestsAsync(origin, "tenant-a", TYPE, 100);
-    var otherTenant = await _coordinator(ctx).CountUnsequencedReceivedOutsideDigestsAsync(origin, "tenant-b", TYPE, 100);
+    var count = await UnsequencedCountedOutsideDigests.CountAsync(services, origin, "tenant-a", TYPE, 100, CancellationToken.None);
+    var otherTenant = await UnsequencedCountedOutsideDigests.CountAsync(services, origin, "tenant-b", TYPE, 100, CancellationToken.None);
 
     await Assert.That(count).IsEqualTo(2)
       .Because("only the origin's ephemeral events of the tenant and type held without a position are counted by the checkpoint and folded by no digest");
@@ -91,12 +95,21 @@ public class UnsequencedCountedOutsideDigestsSqlTests : EFCoreTestBase {
     for (var i = 0; i < 5; i++) {
       await _seedAsync(conn, origin, TrackedGuid.New().Value, TYPE, null, EPHEMERAL, tenant: "");
     }
-    await using var ctx = CreateDbContext();
+    await using var services = _services(schema: "public");
 
-    var limited = await _coordinator(ctx).CountUnsequencedReceivedOutsideDigestsAsync(origin, null, TYPE, 3);
-    var none = await _coordinator(ctx).CountUnsequencedReceivedOutsideDigestsAsync(origin, null, TYPE, 0);
+    var limited = await UnsequencedCountedOutsideDigests.CountAsync(services, origin, null, TYPE, 3, CancellationToken.None);
+    var none = await UnsequencedCountedOutsideDigests.CountAsync(services, origin, null, TYPE, 0, CancellationToken.None);
 
     await Assert.That(limited).IsEqualTo(3).Because("the read stops at the deficit the count can still close");
     await Assert.That(none).IsEqualTo(0).Because("a bucket with no deficit reads nothing");
+  }
+
+  [Test]
+  public async Task Count_WithoutAStoreConnection_IsZeroAsync() {
+    await using var services = new ServiceCollection().BuildServiceProvider();
+
+    var count = await UnsequencedCountedOutsideDigests.CountAsync(services, TrackedGuid.New().Value, null, TYPE, 10, CancellationToken.None);
+
+    await Assert.That(count).IsEqualTo(0);
   }
 }

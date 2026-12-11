@@ -159,7 +159,7 @@ public sealed partial class IntegrityCheckpointReceptor(
       }
       if (actual < pending.ExpectedCount) {
         // #3045: and the held events the checkpoint counts that the held fold, a digest, leaves out (ephemeral events).
-        actual += await coordinator.CountUnsequencedReceivedOutsideDigestsAsync(pending.OriginServiceId, pending.TenantScope,
+        actual += await UnsequencedCountedOutsideDigests.CountAsync(services, pending.OriginServiceId, pending.TenantScope,
           pending.EventType, pending.ExpectedCount - actual, cancellationToken).ConfigureAwait(false);
       }
       if (actual < pending.ExpectedCount) {
@@ -334,7 +334,7 @@ public sealed partial class IntegrityCheckpointReceptor(
         + excluded.GetValueOrDefault((bucket.TenantScope, bucket.EventType));
       if (actual < bucket.Count) {
         // #3045: the held events the checkpoint counts that the held fold leaves out, read only for a bucket still short.
-        actual += await coordinator.CountUnsequencedReceivedOutsideDigestsAsync(message.OriginServiceId, bucket.TenantScope,
+        actual += await UnsequencedCountedOutsideDigests.CountAsync(services, message.OriginServiceId, bucket.TenantScope,
           bucket.EventType, bucket.Count - actual, cancellationToken).ConfigureAwait(false);
       }
       if (actual < bucket.Count) {

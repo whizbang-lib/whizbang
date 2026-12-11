@@ -3926,27 +3926,6 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<StreamDigest>>([]);
 
   /// <summary>
-  /// #3045: how many events of one (tenant, type) this store holds from <paramref name="originServiceId"/> without the
-  /// origin's commit sequence that the continuity checkpoint counts and no digest folds (ephemeral events: the checkpoint
-  /// counts what was received; a digest leaves out what can be reaped). The checkpoint's recount adds back the held events
-  /// through <see cref="ComputeUnsequencedReceivedDigestsAsync"/>, a digest, so without these it counted an ephemeral event
-  /// the origin's count includes short. Reads at most <paramref name="limit"/> events: the deficit the count can still
-  /// close. The default counts none: a store that cannot tell compares as before.
-  /// </summary>
-  /// <param name="originServiceId">The origin the events were received from.</param>
-  /// <param name="tenantScope">The bucket's tenant; null when unscoped.</param>
-  /// <param name="eventType">The bucket's stored event type.</param>
-  /// <param name="limit">The most events to read.</param>
-  /// <param name="cancellationToken">Cancellation token.</param>
-  /// <returns>The count, at most <paramref name="limit"/>.</returns>
-  /// <docs>resilience/stream-integrity#events-held-without-an-origin-sequence</docs>
-  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UnsequencedCountedOutsideDigestsSqlTests.cs</tests>
-  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:CountUnsequencedReceivedOutsideDigestsAsync_WithoutProviderSupport_CountsNoneAsync</tests>
-  Task<int> CountUnsequencedReceivedOutsideDigestsAsync(
-    Guid originServiceId, string? tenantScope, string eventType, int limit, CancellationToken cancellationToken = default) =>
-    Task.FromResult(0);
-
-  /// <summary>
   /// The consumer's verified watermark for an origin (#80-C): every sequence below it proved
   /// clean in a past complete-window audit, so steady-state audits start here instead of zero —
   /// what stops verified history from being re-shipped and re-verified forever. Default 0 =

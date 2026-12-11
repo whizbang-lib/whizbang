@@ -54,7 +54,6 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.ComputeTypeDigestsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.ComputeTypeDigestsWindowedAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.ComputeUnsequencedReceivedDigestsAsync)] = INTEGRITY,
-    [nameof(IWorkCoordinator.CountUnsequencedReceivedOutsideDigestsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityRecordMissingEventsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityLoadPairHaltsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityRecordPairHaltAsync)] = INTEGRITY,

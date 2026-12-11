@@ -4388,26 +4388,6 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken).ConfigureAwait(false);
   }
 
-  /// <inheritdoc />
-  /// <remarks>One call of <c>wh_unsequenced_received_counted_outside_digests</c> (migration 1260), through the held index,
-  /// reading at most <paramref name="limit"/> rows; nothing is read for a limit below one.</remarks>
-  public Task<int> CountUnsequencedReceivedOutsideDigestsAsync(
-    Guid originServiceId, string? tenantScope, string eventType, int limit, CancellationToken cancellationToken = default) {
-    ArgumentNullException.ThrowIfNull(eventType);
-    if (limit <= 0) {
-      return Task.FromResult(0);
-    }
-    return _withCoordinatorCommandAsync(async (cmd, schema) => {
-      cmd.CommandText =
-        $"SELECT {BuildSchemaQualifiedName(schema, "wh_unsequenced_received_counted_outside_digests")}(@p_origin, @p_tenant, @p_type, @p_limit)";
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenant", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)tenantScope ?? DBNull.Value });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_type", NpgsqlTypes.NpgsqlDbType.Text) { Value = eventType });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_limit", NpgsqlTypes.NpgsqlDbType.Integer) { Value = limit });
-      return (int)(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
-    }, cancellationToken);
-  }
-
   /// <summary>
   /// #2102: the fold of the named streams' events held from the origin without its commit sequence, one row per
   /// (tenant, type, stream). Bounded by the chunk: the named streams' rows, found through the stream index.
