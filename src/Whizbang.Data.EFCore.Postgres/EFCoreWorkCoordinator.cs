@@ -4058,18 +4058,30 @@ public class EFCoreWorkCoordinator<TDbContext>(
   public Task<bool> EnsureIntegritySealGenerationAsync(
     Guid originServiceId, long generation, IntegrityHistoryRewrite? rewrite, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
-#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
-      cmd.CommandText =
-        $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_seal_guard")}(@p_origin, @p_generation, @p_rewritten_since, @p_rewritten_from)";
-#pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_generation", generation));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_rewritten_since", NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = (object?)rewrite?.SinceGeneration ?? DBNull.Value
       });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_rewritten_from", NpgsqlTypes.NpgsqlDbType.Bigint) {
-        Value = (object?)rewrite?.RewrittenFrom ?? DBNull.Value
-      });
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      if (rewrite?.Ranges is { } ranges) {
+        // #3024 (migration 1251): the rewritten ranges are subtracted from what this consumer verified, and the rest kept.
+        cmd.CommandText =
+          $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_seal_guard_ranges")}(@p_origin, @p_generation, @p_rewritten_since, @p_froms, @p_untils)";
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_froms", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = ranges.Select(r => r.From).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_untils", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = ranges.Select(r => r.Until).ToArray()
+        });
+      } else {
+        cmd.CommandText =
+          $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_seal_guard")}(@p_origin, @p_generation, @p_rewritten_since, @p_rewritten_from)";
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_rewritten_from", NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = (object?)rewrite?.RewrittenFrom ?? DBNull.Value
+        });
+      }
+#pragma warning restore S2077
       var result = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
       return ScalarResult.IsTrue(result);
     }, cancellationToken);
@@ -4085,13 +4097,15 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
   /// <inheritdoc />
   /// <remarks>#2964 (migration 1172): read through <c>wh_integrity_history_rewrite_scope</c>, which answers 408's floor and,
-  /// over the same log rows, the rewrites since by type (<see cref="IntegrityHistoryRewrite.Scope"/>).</remarks>
+  /// over the same log rows, the rewrites since by type (<see cref="IntegrityHistoryRewrite.Scope"/>). #3024 (migration
+  /// 1250): through <c>wh_integrity_history_rewrite_ranges</c>, which also answers the ranges they reached, per type
+  /// (<see cref="IntegrityRewriteScope.Ranges"/>).</remarks>
   public Task<IntegrityHistoryRewrite?> GetIntegrityHistoryRewriteAsync(long sinceGeneration, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
 #pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
       cmd.CommandText =
-        "SELECT vouched, rewritten_from, unscoped_from, rewritten_types, type_floors " +
-        $"FROM {BuildSchemaQualifiedName(schema, "wh_integrity_history_rewrite_scope")}(@p_since)";
+        "SELECT vouched, rewritten_from, unscoped_from, rewritten_types, type_floors, range_types, range_froms, range_untils " +
+        $"FROM {BuildSchemaQualifiedName(schema, "wh_integrity_history_rewrite_ranges")}(@p_since)";
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceGeneration));
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -4103,10 +4117,15 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // #2964: the rewrites since by type; no row since names none.
       string[] types = reader.IsDBNull(3) ? [] : reader.GetFieldValue<string[]>(3);
       long[] floors = reader.IsDBNull(4) ? [] : reader.GetFieldValue<long[]>(4);
+      // #3024: the ranges since, in step (a null type: types not known; a null end: no end known).
+      var rangeTypes = reader.GetFieldValue<string?[]>(5);
+      var rangeFroms = reader.GetFieldValue<long[]>(6);
+      var rangeUntils = reader.GetFieldValue<long?[]>(7);
       return new IntegrityHistoryRewrite(sinceGeneration, rewrittenFrom) {
         Scope = new IntegrityRewriteScope {
           UnscopedFrom = reader.IsDBNull(2) ? null : reader.GetInt64(2),
           Types = [.. types.Zip(floors, (type, floor) => new IntegrityTypeRewrite(type, floor))],
+          Ranges = [.. rangeTypes.Select((type, i) => new IntegrityRewriteRange(type, rangeFroms[i], rangeUntils[i]))],
         },
       };
     }, cancellationToken);
@@ -4557,17 +4576,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // GREATEST: monotonic by construction — a late or replayed advance can only move forward.
       // 795 (#2666): every held stream the seal now passes is made due at once, so it is retried on the next run rather
       // than after its backoff. It runs only on an advance, and reads only that origin's held streams below the seal.
-      cmd.CommandText = $"""
-        WITH sealed AS (
-          INSERT INTO {schema}.wh_integrity_seals (origin_service_id, sealed_through, updated_at)
-          VALUES (@p_origin, @p_through, NOW())
-          ON CONFLICT (origin_service_id) DO UPDATE
-            SET sealed_through = GREATEST(wh_integrity_seals.sealed_through, EXCLUDED.sealed_through),
-                updated_at = NOW()
-          RETURNING sealed_through
-        )
-        SELECT {BuildSchemaQualifiedName(schema, "wh_release_cuts_held_by_seal")}(@p_origin, sealed.sealed_through) FROM sealed
-        """;
+      // #3024 (migration 1251): and the seal takes every range kept above it that it now reaches.
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_advance_seal")}(@p_origin, @p_through)";
+#pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_THROUGH, through));
       return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);

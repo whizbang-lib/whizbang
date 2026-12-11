@@ -859,6 +859,19 @@ public sealed partial class IntegrityManifestReceptor(
     return scope.Types.Where(t => keeps(t.EventType)).Select(t => (long?)t.RewrittenFrom).Append(scope.UnscopedFrom).Min();
   }
 
+  /// <summary>
+  /// #3024: the rewritten ranges this service's guard subtracts from what it verified against the answering origin: those of
+  /// a type it compares against the origin, and those whose types are not known. Null when the answer carries no ranges (an
+  /// origin that predates them): the guard then lowers the seal to <see cref="RewriteFloorFor"/>'s floor, as before.
+  /// </summary>
+  /// <param name="message">The origin's answer.</param>
+  /// <param name="keeps">Whether this service compares a type against the origin, as for <see cref="RewriteFloorFor"/>.</param>
+  /// <returns>The ranges counted, or null.</returns>
+  /// <docs>resilience/stream-integrity#a-seal-keeps-what-a-rewrite-did-not-reach</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.RewriteRanges.cs</tests>
+  internal static List<IntegrityRewriteRange>? RewriteRangesFor(IntegrityManifest message, Predicate<string> keeps) =>
+    message.RewriteScope?.Ranges?.Where(r => r.EventType is null || keeps(r.EventType)).ToList();
+
   [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Comparing a manifest decides first whether to act at all (collaborators wired, not our own manifest, generation coherent, the level), then per digest whether it matches, whether it falls inside the settle window, and whether the difference is a deficit worth stamping for repair. Each stage narrows the set the next one walks, and the settle rule needs both sides' timestamps.")]
   private async Task _handleCoreAsync(IntegrityManifest message, CancellationToken cancellationToken) {
     await using var scope = scopeFactory.CreateAsyncScope();
@@ -925,9 +938,10 @@ public sealed partial class IntegrityManifestReceptor(
       // comparison ignores the origin's counts of a type another service owns, so its rewrite of one changes nothing this
       // service verified against it.
       var origin = message.OriginServiceId;
+      bool Counts(string t) => keeps(t) && !ownership.IsNotAuthoritative(t, origin, ownDomains);
+      // #3024: and, from an origin that records them, only over the ranges the rewrites reached.
       var rewrite = message.RewrittenSinceGeneration is long rewrittenSince
-        ? new IntegrityHistoryRewrite(rewrittenSince,
-          RewriteFloorFor(message, t => keeps(t) && !ownership.IsNotAuthoritative(t, origin, ownDomains)))
+        ? new IntegrityHistoryRewrite(rewrittenSince, RewriteFloorFor(message, Counts)) { Ranges = RewriteRangesFor(message, Counts) }
         : null;
       var coherent = await coordinator.EnsureIntegritySealGenerationAsync(
         message.OriginServiceId, carriedGeneration, rewrite, cancellationToken).ConfigureAwait(false);
@@ -1824,8 +1838,12 @@ public sealed partial class IntegrityManifestReceptor(
       LogAuditWindowBudgetSpent(logger, message.OriginServiceName, window, through);
       return;
     }
+    // #3024: from the seal when it ended past the window: the advance took the verified history kept above it, which no
+    // rewrite reached, and asking for it again would spend the walk's budget on it.
+    var coordinator = services.GetRequiredService<IWorkCoordinator>();
+    var from = Math.Max(through, await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false));
     await _continueAfterCappedWindowAsync(services, options, message,
-      new TypeWindowAsk(through, null, window + 1, message.Shortened ? 2 * width : null, walked), cancellationToken).ConfigureAwait(false);
+      new TypeWindowAsk(from, null, window + 1, message.Shortened ? 2 * width : null, walked), cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>

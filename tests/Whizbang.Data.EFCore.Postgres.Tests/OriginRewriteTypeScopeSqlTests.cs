@@ -61,13 +61,15 @@ public class OriginRewriteTypeScopeSqlTests : EFCoreTestBase {
     await _sealLocalLaneAsync(conn);
     var since = await _generationAsync(conn);
 
-    await _rangeRewriteAsync(conn, 13, 17);
+    // #3046 (migration 1250): above the sealed end (20), where no epoch fold says which types changed. A range inside
+    // sealed epochs is recorded by each epoch's refold, by the types whose bucket changed.
+    await _rangeRewriteAsync(conn, 23, 24);
 
     var rewrite = await _coordinator().GetIntegrityHistoryRewriteAsync(since);
     await Assert.That(rewrite!.Scope).IsNotNull();
-    await Assert.That(rewrite.Scope!.UnscopedFrom).IsEqualTo(13L)
+    await Assert.That(rewrite.Scope!.UnscopedFrom).IsEqualTo(23L)
       .Because("a range of history may hold any type: the rewrite counts for every consumer, from the range's start");
-    await Assert.That(rewrite.RewrittenFrom!.Value).IsLessThanOrEqualTo(13L);
+    await Assert.That(rewrite.RewrittenFrom!.Value).IsLessThanOrEqualTo(23L);
   }
 
   [Test]
