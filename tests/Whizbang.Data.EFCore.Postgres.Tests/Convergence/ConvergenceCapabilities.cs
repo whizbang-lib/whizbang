@@ -478,7 +478,7 @@ internal sealed class Tenants(bool healthy = true) : ConvergenceCapability {
     var h = pair.Harness;
     var width = (long)h.Options.MaxAuditWindowSequences;
     var reach = width * h.Options.MaxAuditWindowsPerAudit;
-    var entry = (Guid s, int n, string tenant) => ConvergenceEmit.Of(s, new EntryAppended(s, n)) with { Tenant = tenant };
+    TwoServiceEmit entry(Guid s, int n, string tenant) => ConvergenceEmit.Of(s, new EntryAppended(s, n)) with { Tenant = tenant };
     var fillers = TrackedGuid.New().Value;
     var delivered = new List<Guid>();
     var n = 0;
