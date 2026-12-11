@@ -341,7 +341,7 @@ internal static class ConvergenceRunner {
 
   /// <summary>
   /// Every ask the consumer sent after <paramref name="since"/>, as a key that holds what makes two asks the same (kind,
-  /// range, cursor, subjects), and whether it is the audit's scheduled windowed ask: one per window per audit by design, a
+  /// range, cursor, subjects, and a redelivery's tenant, since a bulk backfill asks a type's window once per tenant), and whether it is the audit's scheduled windowed ask: one per window per audit by design, a
   /// heartbeat. Each kind is taken past its own count (#3016): taken past the total of one list of all three kinds, each
   /// cycle's new manifest asks shifted the boundary, and requests of the other kinds sent in earlier cycles were counted
   /// again as this cycle's.
@@ -354,7 +354,7 @@ internal static class ConvergenceRunner {
       m.Level == Whizbang.Core.Messaging.ManifestLevel.Types && m.Windowed && !m.Recheck && m.NarrowingUntil is null
         && m.ResumeAfterStreamId is null && (m.StreamIds is null || m.StreamIds.Count == 0))));
     keys.AddRange(pair.Harness.RedeliveryRequests().Skip(since.Redeliveries).Select(r => (
-      $"redelivery types=[{_join(r.EventTypes)}] streams=[{_join(r.StreamIds)}] events=[{_join(r.EventIds)}] " +
+      $"redelivery tenant={r.TenantScope ?? "-"} types=[{_join(r.EventTypes)}] streams=[{_join(r.StreamIds)}] events=[{_join(r.EventIds)}] " +
       $"from={_n(r.FromCommitSequence)} to={_n(r.ToCommitSequence)} window={r.BackfillWindow}", false)));
     keys.AddRange(pair.Harness.PositionAsks().Skip(since.Positions).Select(p => ($"positions events=[{_join(p.EventIds)}]", false)));
     return keys;
