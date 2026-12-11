@@ -24,7 +24,7 @@ public class DapperStreamOrderSwitchTests {
   [Before(Test)]
   public async Task SetupAsync() {
     await SharedPostgresContainer.InitializeAsync();
-    _database = await PerTestDatabaseFactory.CreateAsync("dapper_order_switch");
+    _database = await PerTestDatabaseFactory.CreateAsync("dapper_oswitch");
   }
 
   [After(Test)]
@@ -41,7 +41,7 @@ public class DapperStreamOrderSwitchTests {
       new { i = (Guid)TrackedGuid.New() });
 
     var opened = await db.ExecuteScalarAsync<string>("SELECT wh_open_stream_order_gate()");
-    var row = await db.QuerySingleAsync<(string Name, string Reversal, int AppliedBy, string DownSql)>("""
+    var (name, reversal, appliedBy, downSql) = await db.QuerySingleAsync<(string Name, string Reversal, int AppliedBy, string DownSql)>("""
       SELECT file_name, reversal, applied_version_id, down_sql FROM wh_schema_migrations
       WHERE file_name LIKE '0000_stream order switched to rule 2%'
       """);
@@ -51,11 +51,11 @@ public class DapperStreamOrderSwitchTests {
     await Assert.That(opened).IsEqualTo("opened");
     await Assert.That(await db.ExecuteScalarAsync<string>("SELECT reversal FROM wh_schema_migrations WHERE file_name LIKE '1204\\_%'"))
       .IsEqualTo("lossy").Because("the pass records each library migration's reversal");
-    await Assert.That(row.Reversal).IsEqualTo("lossy");
-    await Assert.That(row.AppliedBy).IsEqualTo(applierOf1200);
-    await Assert.That(row.Name).Contains("Whizbang:Startup:Platform:AllowLossyRollback=true");
+    await Assert.That(reversal).IsEqualTo("lossy");
+    await Assert.That(appliedBy).IsEqualTo(applierOf1200);
+    await Assert.That(name).Contains("Whizbang:Startup:Platform:AllowLossyRollback=true");
 
-    await db.ExecuteAsync(row.DownSql);
+    await db.ExecuteAsync(downSql);
 
     await Assert.That(await db.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_settings WHERE setting_key = 'stream_order_rule'"))
       .IsEqualTo(0L).Because("the switch's reverse script clears the switch");
