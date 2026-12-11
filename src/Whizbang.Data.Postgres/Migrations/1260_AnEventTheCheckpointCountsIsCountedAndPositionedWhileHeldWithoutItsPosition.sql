@@ -6,8 +6,8 @@
 -- Description: An event the continuity checkpoint counts is counted by the consumer's recount, and asked its position by
 --              the fill, while the consumer holds it without its origin position (#3045).
 --
---              The checkpoint counts by __INTEGRITY_COUNTED_V2__, which keeps ephemeral events (received live, its row
---              kept when its body is reaped); every digest folds by __DIGEST_ELIGIBLE_V2__, which leaves them out. The
+--              The checkpoint counts by the INTEGRITY_COUNTED_V2 constant, which keeps ephemeral events (received live, its row
+--              kept when its body is reaped); every digest folds by the DIGEST_ELIGIBLE_V2 constant, which leaves them out. The
 --              consumer's recount adds back the events it holds without a position through the held fold, a digest, so
 --              an ephemeral event published before its origin stamped it was counted by the origin and not by the
 --              recount: a complete window was CONFIRMED as a gap. And the fill asked only about events a digest counts
@@ -20,7 +20,7 @@
 --                                       The checkpoint receptor adds them to its recount after the held fold, only for
 --                                       a bucket still short, bounded by its deficit.
 --                wh_origin_position_ask  last word 1176, copied whole; an event is asked when the checkpoint counts it
---                                       (__INTEGRITY_COUNTED_V2__), so the fill positions every event a count includes.
+--                                       (the INTEGRITY_COUNTED_V2 constant), so the fill positions every event a count includes.
 --
 --              Cost: the new read runs only for a checkpoint bucket still short after the held fold, and stops at the
 --              deficit; nothing on the receive, claim or drain path reads it. The ask reads the rows it read before.
@@ -33,16 +33,16 @@
 -- Reversal: reversible (the down file restores 1176's ask and drops the new function)
 -- Dependencies: 1176 (wh_origin_position_ask), 452 (idx_event_store_unsequenced_received)
 -- Objects: wh_unsequenced_received_counted_outside_digests, wh_origin_position_ask
--- Constants: the double-underscore tokens in this file (for example __INTEGRITY_COUNTED_V2__) are substituted at apply
+-- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply
 --            time (README rule 12).
 
 -- ── wh_unsequenced_received_counted_outside_digests: new in 1260 ──
+SELECT __SCHEMA__.drop_all_overloads('wh_unsequenced_received_counted_outside_digests');
 -- <docs>resilience/stream-integrity#events-held-without-an-origin-sequence</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UnsequencedCountedOutsideDigestsSqlTests.cs:Count_CountsTheHeldEventsTheCheckpointCountsAndNoDigestFolds_OnlyAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UnsequencedCountedOutsideDigestsSqlTests.cs:Count_ReadsNoMoreThanItsLimitAsync</tests>
 -- <docs>resilience/integrity-convergence-harness#the-scenario-set</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceScenarioTests.cs:Scenario_RunToItsFixedPoint_ReachesTheVerdictItRecordsAsync</tests>
-SELECT __SCHEMA__.drop_all_overloads('wh_unsequenced_received_counted_outside_digests');
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_unsequenced_received_counted_outside_digests(
   p_origin_service_id UUID,
   p_scope_tenant TEXT,
@@ -64,7 +64,7 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_unsequenced_received_counted_outside_di
   ) h;
 $$ LANGUAGE sql STABLE;
 COMMENT ON FUNCTION __SCHEMA__.wh_unsequenced_received_counted_outside_digests(UUID, TEXT, TEXT, INTEGER) IS
-'1260 (#3045): the events of one (tenant, type) held from the origin without its commit sequence that the checkpoint counts (__INTEGRITY_COUNTED_V2__) and no digest folds (__DIGEST_ELIGIBLE_V2__): ephemeral events. Reads at most p_limit rows. Read-only.';
+'1260 (#3045): the events of one (tenant, type) held from the origin without its commit sequence that the checkpoint counts (the INTEGRITY_COUNTED_V2 constant) and no digest folds (the DIGEST_ELIGIBLE_V2 constant): ephemeral events. Reads at most p_limit rows. Read-only.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 SELECT __SCHEMA__.drop_all_overloads('wh_origin_position_ask');
