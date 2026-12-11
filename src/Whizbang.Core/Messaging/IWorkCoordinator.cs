@@ -3812,6 +3812,8 @@ public interface IWorkCoordinator {
   /// default is false: such a store asks and answers live history only, as before.
   /// </summary>
   /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:ArchivedHistoryInWindows_WithoutProviderSupport_IsNeitherCountedNorAskedForAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedHistoryStreamWindowSqlTests.cs:Origin_TheCoordinator_FoldsThroughTheArchivedWindow_AndSaysItCountsArchivedHistoryAsync</tests>
   bool CountsArchivedHistoryInWindows => false;
 
   /// <summary>
