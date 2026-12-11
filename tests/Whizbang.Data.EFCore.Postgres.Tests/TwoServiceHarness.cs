@@ -951,6 +951,65 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     return result.Status;
   }
 
+  /// <summary>
+  /// #3046: archives, on one side, the stream holding that side's latest event of <paramref name="eventType"/> as a release
+  /// before cuts carried their digest (460) did: the events and their bodies move to the archive and the stream's buckets
+  /// go, carrying nothing, and the sealed epochs they sat in are refolded without them and the generation moves. Written
+  /// by hand, since today's archive carries its digest and refuses a stream above the sealed end.
+  /// </summary>
+  /// <returns>The stream archived.</returns>
+  public static async Task<Guid> ArchiveAsAnEarlierReleaseDidAsync(TwoServiceStore side, string eventType) {
+    await using var conn = await _openAsync(side);
+    Guid stream;
+    await using (var pick = conn.CreateCommand()) {
+      pick.CommandText = """
+        SELECT es.stream_id FROM wh_event_store es
+        WHERE es.event_type = @t AND es.origin_service_id IS NULL
+        ORDER BY es.commit_sequence DESC LIMIT 1
+        """;
+      pick.Parameters.AddWithValue("t", eventType);
+      stream = (Guid)(await pick.ExecuteScalarAsync())!;
+    }
+    await using var tx = await conn.BeginTransactionAsync();
+    await _executeAsync(conn, """
+      DO $archive$
+      DECLARE
+        v_stream UUID := '{{STREAM}}'::uuid;
+        v_min BIGINT;
+        v_max BIGINT;
+        v_width BIGINT;
+      BEGIN
+        SELECT MIN(es.commit_sequence), MAX(es.commit_sequence) INTO v_min, v_max
+        FROM wh_event_store es WHERE es.stream_id = v_stream AND es.origin_service_id IS NULL;
+        INSERT INTO wh_event_archive
+          (event_id, stream_id, aggregate_id, aggregate_type, event_type, event_data, metadata, scope, version, created_at,
+           flags, commit_sequence, origin_service_id, origin_commit_sequence, insert_order, origin_stream_version)
+        SELECT es.event_id, es.stream_id, es.aggregate_id, es.aggregate_type, es.event_type, eb.event_data, eb.metadata, es.scope,
+               es.version, es.created_at, es.flags, es.commit_sequence, es.origin_service_id, es.origin_commit_sequence,
+               es.insert_order, es.origin_stream_version
+        FROM wh_event_store es LEFT JOIN wh_event_body eb ON eb.event_id = es.event_id
+        WHERE es.stream_id = v_stream;
+        INSERT INTO wh_event_archive_cursors (stream_id, perspective_name, cursor_row)
+        SELECT c.stream_id, c.perspective_name, to_jsonb(c) FROM wh_perspective_cursors c WHERE c.stream_id = v_stream;
+        DELETE FROM wh_perspective_cursors c WHERE c.stream_id = v_stream;
+        DELETE FROM wh_perspective_events pe WHERE pe.stream_id = v_stream;
+        DELETE FROM wh_event_body eb USING wh_event_store es WHERE eb.event_id = es.event_id AND es.stream_id = v_stream;
+        DELETE FROM wh_stream_digests d WHERE d.stream_id = v_stream;
+        DELETE FROM wh_event_store es WHERE es.stream_id = v_stream;
+        UPDATE wh_stream_lifecycle l SET state = 'Archived', approx_bytes = 0 WHERE l.stream_id = v_stream;
+        SELECT f.epoch_width INTO v_width
+        FROM wh_digest_epoch_frontiers f WHERE f.origin_service_id = '00000000-0000-0000-0000-000000000000'::uuid;
+        IF v_width IS NOT NULL AND v_min IS NOT NULL
+           AND refold_digest_epochs('00000000-0000-0000-0000-000000000000'::uuid, v_min / v_width, v_max / v_width) > 0 THEN
+          PERFORM _wh_bump_origin_generation();
+        END IF;
+      END
+      $archive$
+      """.Replace("{{STREAM}}", stream.ToString(), StringComparison.Ordinal));
+    await tx.CommitAsync();
+    return stream;
+  }
+
   /// <summary>#3010: the logger factory the harness's engine pieces log to.</summary>
   public ILoggerFactory Loggers => _loggers;
 
