@@ -20,6 +20,20 @@ internal sealed class ConvergenceClock(DateTimeOffset start) : TimeProvider {
   public void Advance(TimeSpan by) => _now += by;
 }
 
+/// <summary>
+/// #3010: the origin's clock in a convergence run: the consumer's clock moved by a skew a capability sets and changes
+/// (<see cref="ConvergenceCapabilities"/>), so the two services read separate clocks, ahead of or behind each other, as two
+/// hosts do. With no skew it reads exactly the consumer's time. The database's own clock (<c>NOW()</c>) is one server's for
+/// both stores and is not skewed.
+/// </summary>
+internal sealed class ConvergenceSkewedClock(ConvergenceClock consumer) : TimeProvider {
+  /// <summary>How far this clock runs ahead of the consumer's (negative: behind).</summary>
+  public TimeSpan Skew { get; set; }
+
+  /// <inheritdoc />
+  public override DateTimeOffset GetUtcNow() => consumer.GetUtcNow() + Skew;
+}
+
 /// <summary>One line an engine component logged during a convergence run, with the cycle it was logged in.</summary>
 internal sealed record ConvergenceLogEntry(int Cycle, string Category, LogLevel Level, int EventId, string Message);
 
