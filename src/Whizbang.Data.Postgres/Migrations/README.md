@@ -64,7 +64,9 @@ whole (rule 5).
 8. **Ordering** is **by the number the filename starts with, then by the whole filename**
    (`MigrationFileOrder` at run time, `MigrationResourceOrder` in the EF Core generator). A number past 999
    simply has four digits (`1006_...` runs after `993_...`); keep the 3-digit prefix zero-padded below 1000, keep
-   it **unique** (existing collisions `040/042/044` keep their filename order; don't add more), never renumber.
+   it **unique** (the collisions that shipped before `MigrationNumberUniquenessGuardTests` keep their filename order and are
+   listed there; a new one fails that test), and never renumber a shipped file except through `MigrationFileRenames`, which
+   carries a database's ledger row over to the new name so the file is not applied again (1176 was renumbered 1177 so).
    It was lexicographic on the whole filename until 4-digit numbers arrived, which put `1006_` between `099_` and
    `100_`; every 3-digit number is zero-padded, so no shipped file moved. Anything that lists migrations in order
    uses the one rule and matches a number as `(\d{3,})_`, never `(\d{3})_` or the first three characters

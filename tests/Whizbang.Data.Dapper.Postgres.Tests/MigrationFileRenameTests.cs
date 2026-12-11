@@ -87,6 +87,52 @@ public class MigrationFileRenameTests {
         + "applied a change, 359, leaves the applier on a write that keeps the hash; the EF Core test reads it)");
   }
 
+  /// <summary>Every rename names a file the build ships under its new name, and none under its old one.</summary>
+  [Test]
+  public async Task EveryRename_NamesAFileShippedUnderItsNewName_AndNoneUnderItsOldOneAsync() {
+    var shipped = new PostgresMigrationProvider().GetMigrations().Select(m => m.Name).ToHashSet(StringComparer.Ordinal);
+
+    await Assert.That(MigrationFileRenames.Renamed).IsNotEmpty();
+    foreach (var (old, renamed) in MigrationFileRenames.Renamed) {
+      await Assert.That(shipped).Contains(renamed);
+      await Assert.That(shipped).DoesNotContain(old);
+    }
+    await Assert.That(MigrationFileRenames.Renamed[OLD_NAME]).IsEqualTo(NEW_NAME);
+  }
+
+  /// <summary>A rename with nothing to rename, or whose new name is already recorded, writes nothing.</summary>
+  [Test]
+  public async Task ARename_WithNothingToRename_OrItsNewNameAlreadyRecorded_WritesNothingAsync() {
+    await _initAsync(new Provider("2.0.0-rename", _bootstrap(), new("100_table", TABLE_SQL), new(NEW_NAME, PROBE_SQL)));
+    await using var connection = new NpgsqlConnection(_connectionString);
+    await connection.OpenAsync();
+    await connection.ExecuteAsync(
+      "INSERT INTO wh_schema_migrations (file_name, content_hash, version_id, status) SELECT @o, content_hash, version_id, status FROM wh_schema_migrations WHERE file_name = @n",
+      new { o = OLD_NAME, n = NEW_NAME });
+
+    var none = await MigrationFileRenames.ApplyAsync(connection, "public", new Dictionary<string, string>(), null);
+    var taken = await MigrationFileRenames.ApplyAsync(connection, "public");
+
+    await Assert.That(none).IsEqualTo(0);
+    await Assert.That(taken).IsEqualTo(0).Because("the new name is recorded already; the old row is left for an operator to remove");
+  }
+
+  /// <summary>The rename on its own: it moves the row, says how many it moved, and refuses a missing argument.</summary>
+  [Test]
+  public async Task ARename_MovesTheRow_AndRefusesAMissingArgumentAsync() {
+    await _initAsync(new Provider("1.0.0-rename", _bootstrap(), new("100_table", TABLE_SQL), new(OLD_NAME, PROBE_SQL)));
+    await using var connection = new NpgsqlConnection(_connectionString);
+    await connection.OpenAsync();
+
+    var moved = await MigrationFileRenames.ApplyAsync(connection, "public", Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+
+    await Assert.That(moved).IsEqualTo(1);
+    await Assert.That(await _scalarAsync<long>("SELECT count(*) FROM wh_schema_migrations WHERE file_name = @n", new { n = NEW_NAME }))
+      .IsEqualTo(1L);
+    await Assert.That(async () => await MigrationFileRenames.ApplyAsync(null!, "public")).Throws<ArgumentNullException>();
+    await Assert.That(async () => await MigrationFileRenames.ApplyAsync(connection, "public", null!, null)).Throws<ArgumentNullException>();
+  }
+
   [Test]
   public async Task AFreshDatabase_AppliesTheRenamedFileOnce_UnderItsNewNameAsync() {
     await _initAsync(new Provider("2.0.0-rename", _bootstrap(), new("100_table", TABLE_SQL), new(NEW_NAME, PROBE_SQL)));

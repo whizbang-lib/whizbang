@@ -1021,6 +1021,8 @@ public sealed class PostgresSchemaInitializer {
 
     // Step 2b: rows an earlier release recorded over the raw text are moved onto normalized hashes before any hash is
     // read, so a file that did not change is not applied again.
+    // The rows of a renumbered migration move onto its new name first (#3010), so the rewrite below reads them there.
+    await MigrationFileRenames.ApplyAsync(connection, schema, Logger, cancellationToken);
     await _rewriteLegacyMigrationHashesAsync(connection, schema, ordered, versionId, cancellationToken);
 
     // Redefinition-closure pre-pass (mirrors the EF Core schema-init): whenever a migration

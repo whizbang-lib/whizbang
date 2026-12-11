@@ -1996,7 +1996,9 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
       return untracked;
     }
 
-    // Before any hash is read: rows an earlier release recorded over the raw text move onto normalized hashes.
+    // Before any hash is read: rows an earlier release recorded over the raw text move onto normalized hashes, and rows
+    // of a renumbered migration move onto its new name (#3010), so neither is applied again.
+    await Whizbang.Data.Postgres.MigrationFileRenames.ApplyAsync(connection, "__SCHEMA__", logger, ct);
     await _rewriteLegacyMigrationHashesAsync(connection, logger, ct);
 
     var rows = await _bulkGetHashesAsync(connection, ct);

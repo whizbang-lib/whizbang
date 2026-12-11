@@ -1,7 +1,11 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 1176_AnEventPurgedBeforeItsPositionWasKeptIsPlacedByVerification.sql
+-- Migration: 1177_AnEventPurgedBeforeItsPositionWasKeptIsPlacedByVerification.sql
+-- Renumbered: shipped as 1176_AnEventPurgedBeforeItsPositionWasKeptIsPlacedByVerification.sql beside
+--             1176_AServiceRemembersTheErasuresItCascaded.sql; 1177 keeps the order the two ran in. A database that applied
+--             it under the old name has its ledger row carried over to this name before the ledger is read
+--             (MigrationFileRenames), so it is not applied again. Its statements are unchanged, and still name 1176.
 -- Date: 2026-12-09
 -- Description: A received event its origin purged before it kept per-event positions (1175, #2967) is placed in an epoch
 --              by verification, so its windows settle instead of waiting for an operator forever (#2979).
