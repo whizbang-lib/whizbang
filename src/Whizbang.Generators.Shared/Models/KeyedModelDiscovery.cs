@@ -62,8 +62,8 @@ public static class KeyedModelDiscovery {
   /// <summary>Whether <paramref name="model"/> declares a <c>[RowKey]</c> property, which keys its table by the parts.</summary>
   /// <param name="model">A perspective model.</param>
   /// <returns>True for a keyed model.</returns>
-  public static bool HasRowKeys(ITypeSymbol? model) =>
-    model is not null && _properties(model).Any(static p => _rowKeyOf(p) is not null);
+  public static bool HasRowKeys(ITypeSymbol model) =>
+    _properties(model).Any(static p => _rowKeyOf(p) is not null);
 
   /// <summary>The model's stream id and row-key parts, and the first reason a runner cannot be built from them.</summary>
   /// <param name="model">A keyed perspective's model.</param>
@@ -148,8 +148,10 @@ public static class KeyedModelDiscovery {
       ? null
       : "the key properties cannot be set after Apply; make the model a record, or give its [StreamId] and [RowKey] properties a setter";
 
+  // Reached only once the model's [StreamId] property was found, and only a named type declares properties, so the
+  // model is a named type here.
   private static bool _hasParameterlessConstructor(ITypeSymbol model) =>
-    model is INamedTypeSymbol named && named.InstanceConstructors.Any(static c =>
+    ((INamedTypeSymbol)model).InstanceConstructors.Any(static c =>
       c.Parameters.Length == 0 && c.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal);
 
   private static bool _ordersRunFromOne(List<RowKeyPartInfo> parts) {

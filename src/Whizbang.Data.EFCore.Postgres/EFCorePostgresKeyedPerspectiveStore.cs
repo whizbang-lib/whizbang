@@ -54,7 +54,8 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
   private readonly string _tableName;
   private readonly string[] _keyColumns;
   private readonly Type[] _keyTypes;
-  private readonly Func<object, object>?[] _toColumn;
+  private static readonly Func<object, object> _asItIs = static value => value;
+  private readonly Func<object, object>[] _toColumn;
   private readonly BaseUpsertStrategy _upsertStrategy;
 
   /// <summary>Creates the store over the model's table and key columns.</summary>
@@ -91,7 +92,8 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
       throw new ArgumentException("A keyed perspective's key types and conversions name one entry per row-key column.", nameof(keyColumns));
     }
     _keyTypes = keyTypes is null ? [.. keyColumns.Select(static _ => typeof(object))] : [.. keyTypes];
-    _toColumn = keyToColumn is null ? new Func<object, object>?[keyColumns.Count] : [.. keyToColumn];
+    // A part with no conversion is stored as it is.
+    _toColumn = [.. keyColumns.Select((_, i) => keyToColumn?[i] ?? _asItIs)];
     // Every strategy the framework ships is a BaseUpsertStrategy; its preparation is the one an ordinary row is written from.
     _upsertStrategy = upsertStrategy as BaseUpsertStrategy ?? new PostgresUpsertStrategy();
   }
@@ -155,7 +157,7 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
     Perspectives.ProtectedDocumentMembers.UseKeysOf(_context);
     var columns = new Dictionary<string, object?>(StringComparer.Ordinal);
     for (var i = 0; i < _keyColumns.Length; i++) {
-      columns[_keyColumns[i]] = _toColumn[i] is { } toColumn ? toColumn(row.Key[i]) : row.Key[i];
+      columns[_keyColumns[i]] = _toColumn[i](row.Key[i]);
     }
     var prepared = _upsertStrategy.PreparePendingWrite(_context, new BaseUpsertStrategy.UpsertRowArgs<TModel>(
         _tableName, row.StreamId, row.Model, row.Metadata, row.Scope, columns, ForceUpdateScope: false, PerspectiveRowVersion.Unchecked))
@@ -299,7 +301,7 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
 
   // The model predicate as a predicate over the row, which the collective compiler reads (row.Data.X).
   private static Expression<Func<PerspectiveRow<TModel>, bool>> _overRow(Expression<Func<TModel, bool>> predicate) {
-    var body = new ParameterSwap(predicate.Parameters[0], _dataOf.Body).Visit(predicate.Body);
+    var body = Microsoft.EntityFrameworkCore.Query.ReplacingExpressionVisitor.Replace(predicate.Parameters[0], _dataOf.Body, predicate.Body);
     return Expression.Lambda<Func<PerspectiveRow<TModel>, bool>>(body, _dataOf.Parameters);
   }
 
@@ -308,7 +310,7 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
       return null;
     }
     var index = Array.IndexOf(_keyTypes, value.GetType());
-    return index >= 0 && _toColumn[index] is { } toColumn ? toColumn(value) : value;
+    return index >= 0 ? _toColumn[index](value) : value;
   }
 
   private static string _serialize(PerspectiveMetadata metadata) =>
@@ -332,7 +334,4 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
     public object Value { get; } = value;
   }
 
-  private sealed class ParameterSwap(ParameterExpression from, Expression to) : ExpressionVisitor {
-    protected override Expression VisitParameter(ParameterExpression node) => node == from ? to : base.VisitParameter(node);
-  }
 }

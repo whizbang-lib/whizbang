@@ -311,7 +311,6 @@ public class KeyedPerspectiveRunnerGeneratorTests {
     var (result, _) = _run(source);
 
     await Assert.That(_whiz194(result).Any()).IsEqualTo(reported);
-    await Assert.That(KeyedModelDiscovery.HasRowKeys(null)).IsFalse();
   }
 
   [Test]

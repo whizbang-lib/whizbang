@@ -76,6 +76,7 @@ public sealed class KeyedAssignments :
   public KeyedAssignment Apply(KeyedAssignment current, KeyedAssignmentRefused eventData) =>
     throw new InvalidOperationException("A refused assignment fails its batch.");
 
+#pragma warning disable WHIZ204 // deliberate: the tests change rows by a field that is not the leading key part, which a stream's few rows answer without an index
   /// <inheritdoc />
   public RowsChange<KeyedAssignment> Change(KeyedLevelRemoved eventData) =>
     RowsChange.Update<KeyedAssignment>(
@@ -85,6 +86,7 @@ public sealed class KeyedAssignments :
   /// <inheritdoc />
   public RowsChange<KeyedAssignment> Change(KeyedAssignmentsReset eventData) =>
     RowsChange.Delete<KeyedAssignment>(where: r => r.IsApproved == eventData.Approved);
+#pragma warning restore WHIZ204
 }
 
 /// <summary>One row per (level, criterion) of an owner's stream.</summary>
@@ -186,9 +188,11 @@ public sealed class KeyedSeats :
   /// <inheritdoc />
   public KeyedSeat Apply(KeyedSeat current, KeyedSeatUsed eventData) => current with { Uses = current.Uses + 1 };
 
+#pragma warning disable WHIZ204 // deliberate: the tests change rows by the second key part alone, which a stream's few rows answer without an index
   /// <inheritdoc />
   public RowsChange<KeyedSeat> Change(KeyedSlotReleased eventData) =>
     RowsChange.Delete<KeyedSeat>(r => r.Kind == eventData.Kind);
+#pragma warning restore WHIZ204
 
   /// <inheritdoc />
   public RowsChange<KeyedSeat> Change(KeyedSeatReleased eventData) {

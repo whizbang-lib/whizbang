@@ -313,12 +313,13 @@ public class KeyedPerspectiveIntegrationTests {
     await using var services = _services();
     await using var scope = services.CreateAsyncScope();
     var store = scope.ServiceProvider.GetRequiredService<IKeyedPerspectiveStore<KeyedAssignment>>();
-    Guid? none = null;
+    int? cap = null;
 
+    // An equality with null compiles to IS NULL; an ordering comparison binds the null as a parameter.
     var changed = await store.ApplyChangeAsync(_owner,
-      RowsChange.Delete<KeyedAssignment>(r => r.ProposedLevelId == none), new PerspectiveMetadata { EventId = Guid.NewGuid().ToString("D") });
+      RowsChange.Delete<KeyedAssignment>(r => r.Changes < cap), new PerspectiveMetadata { EventId = Guid.NewGuid().ToString("D") });
 
-    await Assert.That(changed).IsEqualTo(0).Because("a comparison with a null parameter matches no row");
+    await Assert.That(changed).IsEqualTo(0).Because("an ordering comparison with a null parameter matches no row, as in C#");
     await Assert.That(await _rowsAsync(_owner)).Count().IsEqualTo(1);
   }
 
