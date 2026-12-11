@@ -652,7 +652,7 @@ internal static class ConvergenceScenarios {
     await EraFixtures.FillToAsync(h, 42, n => ConvergenceEmit.Of(streams[n % streams.Length], new EntryAppended(streams[n % streams.Length], n)),
       emitted);
     var backupPoint = emitted.Count / 2;
-    _ = await h.DeliverAsync(emitted.Take(backupPoint).ToList(), withStreamVersion: true);
+    _ = await h.DeliverAsync([.. emitted.Take(backupPoint)], withStreamVersion: true);
     return pair;
   }
 

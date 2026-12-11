@@ -325,7 +325,7 @@ public class StreamStartSettlementSqlTests : EFCoreTestBase {
     var unknown = TrackedGuid.New().Value;
 
     var rows = await _rowsAsync(conn, "SELECT stream_id, held_from, cut_through FROM wh_integrity_stream_starts($1) ORDER BY stream_id",
-      new[] { live, archived, manifest, cut, uncarried, unknown });
+      [live, archived, manifest, cut, uncarried, unknown]);
 
     await Assert.That(rows).IsEquivalentTo([
       (live, (long?)1L, (long?)null), (archived, 1L, 1L), (manifest, 1L, 4L), (cut, 6L, 5L), (uncarried, 8L, 7L),

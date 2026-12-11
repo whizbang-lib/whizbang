@@ -290,11 +290,10 @@ public static partial class ReadOnlySessionHeal {
     // leaves before it commits, or the commit's own reader closing would run it again.
     private DbDataReader _commitOnClose(DbDataReader reader) {
       var npgsqlReader = (NpgsqlDataReader)reader;
-      EventHandler? onClosed = null;
-      onClosed = (_, _) => {
+      void onClosed(object? _, EventArgs __) {
         npgsqlReader.ReaderClosed -= onClosed;
         _commit();
-      };
+      }
       npgsqlReader.ReaderClosed += onClosed;
       return reader;
     }

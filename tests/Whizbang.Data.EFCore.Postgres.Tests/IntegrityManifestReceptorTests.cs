@@ -4238,9 +4238,9 @@ public partial class IntegrityManifestReceptorTests {
 
     await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
 
-    var placement = coordinator.HeldPlacements.Single();
-    await Assert.That((placement.Since, placement.Until)).IsEqualTo((100L, 300L));
-    await Assert.That(placement.Buckets.Select(b => (b.EventType, b.DigestLo, b.EventCount)))
+    var (placementSince, placementUntil, placementBuckets, placementBound) = coordinator.HeldPlacements.Single();
+    await Assert.That((placementSince, placementUntil)).IsEqualTo((100L, 300L));
+    await Assert.That(placementBuckets.Select(b => (b.EventType, b.DigestLo, b.EventCount)))
       .IsEquivalentTo([("Contracts.TypeX", 0x7L, 3)]).Because("the origin's digest of each bucket the held events completed");
     await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(300L)
       .Because("the held events completing the window are placed in it by verification, so the window is verified (#3014)");
