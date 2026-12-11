@@ -456,6 +456,8 @@ public class CollectiveReplaySpecCacheTests {
 
     await Assert.That(replay.Tickets.Renames).IsEqualTo(3)
       .Because("every row is in this cohort, so each folds its own event's values; with no metrics registered nothing is counted");
+    var direct = (Ticket)replay.Applier.ApplyInMemory(typeof(Ticket), new Ticket(), Guid.CreateVersion7(), new RenameAll("direct"));
+    await Assert.That(direct.Name).IsEqualTo("direct").Because("an event the replay did not read folds uncounted too");
   }
 
   // ===== fan-outs =====

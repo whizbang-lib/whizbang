@@ -104,6 +104,7 @@ public static class CollectiveEventsEFCoreExtensions {
         : new CollectiveApplyOptions {
           BatchSize = pg.CollectiveApplyBatchSize,
           StatementTimeoutSeconds = pg.CollectiveApplyStatementTimeoutSeconds,
+          ReplaySpecCacheCapacity = pg.CollectiveReplaySpecCacheCapacity,
         };
     });
     // Collective apply-hook registry, seeded with the framework defaults (whizbang.timestamps: stamp updated_at
