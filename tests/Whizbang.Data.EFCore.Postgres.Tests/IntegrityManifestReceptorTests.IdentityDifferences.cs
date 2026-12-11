@@ -49,6 +49,7 @@ public partial class IntegrityManifestReceptorTests {
     await receptor.HandleAsync(manifest);
 
     await Assert.That(firstReports).IsEqualTo(1).Because("seen once it is reported: the engine may still resolve it");
+    await Assert.That(coordinator.IdentityDifferenceCalls).IsEqualTo(3).Because("each windowed compare offers its equal-count buckets");
     await Assert.That(coordinator.IdentityDifferencesRecorded.Select(k => k.StreamId)).IsEquivalentTo([identity])
       .Because("seen the same way again, it is settled; the deficit beside it is repaired, never offered as one");
     await Assert.That(dispatcher.Published.OfType<IntegrityDivergenceDetected>().Count(r => r.AuditedStreamId == identity)).IsEqualTo(1)

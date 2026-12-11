@@ -76,8 +76,8 @@ public class SettledIdentityDifferenceSqlTests : EFCoreTestBase {
     await Assert.That(first.Select(k => k.StreamId)).IsEquivalentTo([same])
       .Because("only the row an earlier audit reported with these same digests, and no deficit, is settled");
     await Assert.That(again).IsEmpty().Because("recorded once");
-    await Assert.That(await _rowAsync(same)).IsEqualTo("uncomparable|true|20|30");
-    await Assert.That(await _rowAsync(moved)).IsEqualTo("false").Because("its digests moved: the engine may still be resolving it");
+    await Assert.That(await _rowAsync(same)).IsEqualTo("uncomparable|t|20|30");
+    await Assert.That(await _rowAsync(moved)).IsEqualTo("f").Because("its digests moved: the engine may still be resolving it");
     await Assert.That(await coordinator.IntegrityRecordSettledIdentityDifferencesAsync(origin, [], [], 20, 30, now)).IsEmpty();
   }
 }
