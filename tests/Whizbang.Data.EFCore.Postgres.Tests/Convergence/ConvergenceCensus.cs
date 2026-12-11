@@ -514,7 +514,7 @@ internal static class ConvergenceCensus {
          FROM wh_dead_letters d WHERE d.source_id = @id LIMIT 1),
         (SELECT 'deduplication remembers it' FROM wh_message_deduplication m WHERE m.message_id = @id LIMIT 1))
       """;
-    cmd.Parameters.AddWithValue("id", id);
+    cmd.Parameters.AddWithValue(nameof(id), id);
     var found = await cmd.ExecuteScalarAsync() as string;
     return string.IsNullOrEmpty(found) ? "" : "; the consumer keeps: " + found;
   }
