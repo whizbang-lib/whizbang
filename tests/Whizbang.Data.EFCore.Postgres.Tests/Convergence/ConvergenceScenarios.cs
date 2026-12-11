@@ -57,13 +57,14 @@ internal static class ConvergenceScenarios {
       "the redelivered history the consumer already stored becomes dispatchable inbox work (#3007 a); the small shape, "
       + "with the bulk threshold lowered to its one missing event",
       SealReAnswerOlderThanTheDeduplicationWindowAsync),
-    new("published-without-a-sequence-received-before-its-position", "#3045",
-      "the checkpoint recount adds back the events held without a position by the digest rule, which leaves out ephemeral "
-      + "events the origin's count includes, so complete windows are CONFIRMED as gaps, and the position fill never asks "
-      + "for an ephemeral event's position",
+    new("published-without-a-sequence-received-before-its-position", "#3045, #3016, #3029",
+      "once every held event is positioned, the position walk still rewrites its row every lap with nothing to ask "
+      + "(#3016, #3029: a walk with nothing to ask parks). Before #3045 the fill never asked an ephemeral event's position, "
+      + "so the seal passed four events held without one",
       PublishedWithoutASequenceAsync),
-    new("eligibility-matrix", "#3045",
-      "every eligibility class in every state, where every count must agree and no window may be reported short",
+    new("eligibility-matrix", "#3045, #3016, #3029",
+      "the position walk rewrites its row every lap over the excluded events it never asks (#3016, #3029: a walk with "
+      + "nothing to ask parks). Before #3045 the seal passed the ephemeral events held without a position",
       EligibilityMatrixAsync),
     new("deduplication-remembers-an-event-the-store-never-held", "#3044",
       "the engine's purge of a stuck inbox row keeps the deduplication row of an event it never stored",
