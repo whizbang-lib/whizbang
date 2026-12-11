@@ -80,6 +80,54 @@ public class TypeHistoryWalkSqlTests : EFCoreTestBase {
   /// type's events are split by 20,000 events of other types in commit order, so a walk of the commit-sequence index
   /// across a window, or of the primary key, would fetch them.
   /// </summary>
+  /// <summary>
+  /// #3046: the walk's note of the rows it stamped reads each stamped row's superseding key through the superseding group
+  /// index by its stream, group and key, so the reads it adds track the stamped rows, not the index: here the store also
+  /// holds 5,000 superseding events of another type (a deployed store's partial index), and the walk still reads under the
+  /// bound the store without them keeps.
+  /// </summary>
+  [Test]
+  public async Task TheWalk_AmongThousandsOfOtherSupersedingEvents_ReadsTheTypeThroughItsIndexAsync() {
+    await using (var conn = await _openAsync()) {
+      for (var half = 0; half < 2; half++) {
+        for (var i = 0; i < 25; i++) {
+          var stream = (Guid)TrackedGuid.New();
+          await _appendAsync(conn, stream, _embedded, _embeddedJson(stream, "k"));
+        }
+        await EventStorePlanCapture.SeedOtherTypesAsync(conn, 20_000);
+      }
+      await _seedOtherSupersedingAsync(conn, 5_000);
+      await EventStorePlanCapture.BuildTypeIndexAsync(conn);
+    }
+    var capture = new EventStorePlanCapture();
+
+    var result = await _step(20, 100, typeof(SupersedingProbeEmbedded))
+      .ReconcileAsync(_services(capture.Connection(ConnectionString)), CancellationToken.None);
+
+    var scans = capture.Scans();
+    await Assert.That(result.EventsStamped).IsEqualTo(50L).Because("precondition: the walk did its work");
+    var fetched = scans.Sum(s => s.RowsFetched);
+    await Assert.That(fetched).IsLessThan(2_000L)
+      .Because($"the walk reads the type's 50 events a few times over; it fetched {fetched} rows of a 45,050-event store: "
+        + string.Join("; ", scans.Where(s => s.RowsFetched > 100).Select(s => $"{s.Node} [{s.IndexConditions}] {s.RowsFetched} in: {s.Statement}")));
+  }
+
+  /// <summary>Superseding events of another type, each on a stream of its own, in the superseding group index.</summary>
+  private static async Task _seedOtherSupersedingAsync(NpgsqlConnection conn, int rows) {
+    await using var seed = conn.CreateCommand();
+    seed.CommandText = """
+      INSERT INTO wh_event_store
+        (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, commit_sequence, flags, created_at, supersede_key)
+      SELECT x.id, x.id, x.id, 'Probe', normalize_event_type('Contracts.OtherSuperseding, Contracts'), 1, nextval('wh_commit_seq'),
+             128, NOW(), 'key-' || g
+      FROM generate_series(1, @rows) AS g, LATERAL (SELECT gen_random_uuid() AS id) x;
+      ANALYZE wh_event_store;
+      """;
+    seed.Parameters.AddWithValue(nameof(rows), rows);
+    seed.CommandTimeout = 300;
+    await seed.ExecuteNonQueryAsync();
+  }
+
   [Test]
   public async Task TheWalk_ReadsTheTypeThroughItsIndex_NeverTheStoreAsync() {
     await using (var conn = await _openAsync()) {
