@@ -1904,7 +1904,7 @@ public sealed partial class IntegrityManifestReceptor(
       message.OriginServiceId, requestId, message.StreamStarts, clock.GetUtcNow(), cancellationToken).ConfigureAwait(false);
     foreach (var start in settled) {
       if (start.Outcome is StreamStartOutcome.NotTruncated or StreamStartOutcome.Truncated) {
-        LogStreamStartSettled(logger, start.StreamId, message.OriginServiceName, start.TruncatedThrough ?? 0);
+        LogStreamStartSettled(logger, start.StreamId, message.OriginServiceName, start.TruncatedThrough.GetValueOrDefault());
       } else {
         LogStreamStartUnsettled(logger, start.StreamId, message.OriginServiceName,
           start.Outcome == StreamStartOutcome.OriginLacksItToo

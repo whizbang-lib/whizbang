@@ -332,6 +332,21 @@ public class StreamStartSettlementSqlTests : EFCoreTestBase {
       (unknown, null, null)]);
   }
 
+  [Test]
+  public async Task Starts_ThroughTheCoordinator_AnswerEveryStreamAsked_HeldOrNotAsync() {
+    await using var conn = await _openAsync();
+    var (held, absent) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    _ = await _storeEventAsync(conn, held, 3, origin: null);
+    await _lifecycleAsync(conn, held, 3, 2);
+    var ctx = CreateDbContext();
+    _contexts.Add(ctx);
+
+    var answers = await new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, JsonContextRegistry.CreateCombinedOptions())
+      .IntegrityStreamStartsAsync([held, absent]);
+
+    await Assert.That(answers).IsEquivalentTo([new StreamStartAnswer(held, 3, 2), new StreamStartAnswer(absent, null, null)]);
+  }
+
   // ===== the consumer asks, and records the answer =====
 
   [Test]
