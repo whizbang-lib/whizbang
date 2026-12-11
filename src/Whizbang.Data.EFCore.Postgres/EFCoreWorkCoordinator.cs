@@ -4298,8 +4298,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <remarks>
   /// The chunk fold of <see cref="ComputeStreamDigestsForChunkAsync"/> over the window, plus the events of the origin this
   /// store holds in its archive table at their origin positions (read through <c>idx_event_archive_received_position</c>,
-  /// migration 1221). A chunk stream with an object-archive manifest row here, or with a superseding event in its archive
-  /// table, is returned unfoldable and contributes no digest.
+  /// migration 1221). A chunk stream with an object-archive manifest row here, with a superseding event in its archive
+  /// table, or with an archived event that has neither an origin nor a position (#3054), is returned unfoldable and
+  /// contributes no digest.
   /// </remarks>
   public Task<ArchivedChunkFold?> ComputeStreamDigestsForChunkCountingArchivedAsync(
     Guid originServiceId, IReadOnlyList<Guid> streamIds, long sinceSequence, long untilSequence, TimeSpan settleWindow,
@@ -4311,12 +4312,16 @@ public class EFCoreWorkCoordinator<TDbContext>(
         Value = streamIds.ToArray()
       });
       // The streams whose archived history cannot be folded by window here: archived to an object store (no position
-      // index for received events) or holding a superseding event (EventFlags.Superseding, 128) in the archive table.
+      // index for received events), holding a superseding event (EventFlags.Superseding, 128) in the archive table, or
+      // holding an archived event with neither an origin nor a position (#3054: a prefix truncate's archive before migration
+      // 1277, whose place no record holds), which would read as a deficit no repair can fill.
       cmd.CommandText = $"""
         SELECT s.id FROM unnest(@p_streams::uuid[]) AS s(id)
         WHERE EXISTS (SELECT 1 FROM {schema}.wh_archive_manifest m WHERE m.stream_id = s.id)
            OR EXISTS (SELECT 1 FROM {schema}.wh_event_archive x
                       WHERE x.stream_id = s.id AND x.origin_service_id = @p_origin AND COALESCE(x.flags, 0) & 128 <> 0)
+           OR EXISTS (SELECT 1 FROM {schema}.wh_event_archive x
+                      WHERE x.stream_id = s.id AND x.origin_service_id IS NULL AND x.commit_sequence IS NULL)
         """;
       var unfoldable = new List<Guid>();
       await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {

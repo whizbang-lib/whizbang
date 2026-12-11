@@ -3917,8 +3917,10 @@ public interface IWorkCoordinator {
   /// #3034: <see cref="ComputeStreamDigestsForChunkAsync"/> over the window <c>[sinceSequence, untilSequence)</c>,
   /// counting the events this store holds from the origin in its archive table at their origin positions, as the origin
   /// counts its archived history when it echoes <see cref="IntegrityManifest.CountsArchivedHistory"/>. A stream this store
-  /// archived to an object store (whose received events keep no position index) or whose archive holds a superseding event
-  /// cannot be folded by window, and is returned as <see cref="ArchivedChunkFold.Unfoldable"/>: neither side compares it.
+  /// archived to an object store (whose received events keep no position index), whose archive holds a superseding event, or
+  /// whose archive holds an event with neither an origin nor a position (#3054: a prefix truncate's archive before it kept
+  /// each event's place) cannot be folded by window, and is returned as <see cref="ArchivedChunkFold.Unfoldable"/>: neither
+  /// side compares it.
   /// Null when this engine cannot.
   /// </summary>
   /// <param name="originServiceId">The origin whose received lane is compared.</param>
