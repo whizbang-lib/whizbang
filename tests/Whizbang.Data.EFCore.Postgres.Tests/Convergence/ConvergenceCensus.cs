@@ -173,7 +173,7 @@ internal static class ConvergenceCensus {
       }
       blockers.Add(new CensusItem(
         archived.Contains(o.Stream) ? BlockerKind.MissingFromArchivedStream : BlockerKind.NeverReceived,
-        o.Id, o.Stream, o.Type, o.Position, $"origin wrote it at {o.Position} ({o.Where})"));
+        o.Id, o.Stream, o.Type, o.Position, $"origin wrote it at {o.Position} ({o.Where}){await _whereHeldAsync(consumer, o.Id)}"));
     }
 
     var known = new List<string>();
@@ -499,6 +499,24 @@ internal static class ConvergenceCensus {
       map[reader.GetGuid(0)] = reader.GetString(1);
     }
     return map;
+  }
+
+  /// <summary>
+  /// What the consumer keeps of an event it does not hold, so a report says why it is missing: its inbox row, its dead
+  /// letter, its deduplication row. Empty when it keeps none of them.
+  /// </summary>
+  private static async Task<string> _whereHeldAsync(NpgsqlConnection consumer, Guid id) {
+    await using var cmd = consumer.CreateCommand();
+    cmd.CommandText = """
+      SELECT concat_ws('; ',
+        (SELECT 'inbox ' || (to_jsonb(i) - 'event_data' - 'metadata' - 'scope')::text FROM wh_inbox i WHERE i.message_id = @id LIMIT 1),
+        (SELECT 'dead-lettered (reason ' || d.failure_reason || '): ' || left(COALESCE(d.error_text, ''), 200)
+         FROM wh_dead_letters d WHERE d.source_id = @id LIMIT 1),
+        (SELECT 'deduplication remembers it' FROM wh_message_deduplication m WHERE m.message_id = @id LIMIT 1))
+      """;
+    cmd.Parameters.AddWithValue("id", id);
+    var found = await cmd.ExecuteScalarAsync() as string;
+    return string.IsNullOrEmpty(found) ? "" : "; the consumer keeps: " + found;
   }
 
   private static async Task<HashSet<Guid>> _guidsAsync(NpgsqlConnection conn, string sql) {
