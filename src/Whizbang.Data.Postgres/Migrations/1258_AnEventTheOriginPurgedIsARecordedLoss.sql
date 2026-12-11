@@ -130,6 +130,8 @@ $$;
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_window_mismatch_is_recorded_loss(UUID, TEXT, TEXT, BIGINT, BIGINT, BIGINT, BIGINT, BIGINT) IS
 '1258 (#3052): whether the unhealable stream rows of the (tenant, type) under the origin, over their windows inside [p_since, p_until), account for the whole type-level difference of that window (both hash lanes and the count): a window whose mismatch is a recorded loss is not drilled down again.';
 
+SELECT __SCHEMA__.drop_all_overloads('wh_integrity_claim_ledger_recheck_rearming');
+
 -- ── wh_integrity_claim_ledger_recheck_rearming: last word 1170, copied whole; 1258: a final loss is left alone ──
 -- <docs>resilience/stream-integrity#an-event-the-origin-purged-is-a-recorded-loss</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PurgedStreamRecordedLossSqlTests.cs:ClaimLedgerRecheck_ARowMarkedAsAFinalLoss_IsNeitherRecheckedNorReArmed_UntilTheMarkIsLiftedAsync</tests>

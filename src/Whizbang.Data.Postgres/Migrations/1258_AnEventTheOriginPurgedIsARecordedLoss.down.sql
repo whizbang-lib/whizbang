@@ -11,6 +11,8 @@ DROP FUNCTION IF EXISTS __SCHEMA__.wh_integrity_window_mismatch_is_recorded_loss
 DROP FUNCTION IF EXISTS __SCHEMA__.wh_integrity_mark_purged_streams_unhealable(UUID, UUID[], TIMESTAMPTZ);
 DROP FUNCTION IF EXISTS __SCHEMA__.wh_integrity_purged_streams(UUID[]);
 
+SELECT __SCHEMA__.drop_all_overloads('wh_integrity_claim_ledger_recheck_rearming');
+
 -- ── wh_integrity_claim_ledger_recheck_rearming: back to 1170 ──
 -- <docs>resilience/stream-integrity#a-given-up-row-is-rechecked-whatever-its-last-report</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityGivenUpReReportedRecheckSqlTests.cs:Claim_AGivenUpRowOnAStreamArchivedHere_TheAuditKeepsReReporting_IsHealedByItsStoredDigestAsync</tests>
