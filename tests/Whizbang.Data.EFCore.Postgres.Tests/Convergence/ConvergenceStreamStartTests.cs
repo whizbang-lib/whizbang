@@ -30,8 +30,8 @@ public class ConvergenceStreamStartTests : EFCoreTestBase {
     await Assert.That(await _startAsync(pair)).IsEqualTo("settled:origin:0:")
       .Because("the origin still holds versions 1 and 2, so they were lost here, not cut");
     await Assert.That(await TwoServiceHarness.CountAsync(pair.Harness.Consumer,
-      "SELECT count(*) FROM wh_event_store es JOIN wh_stream_starts s ON s.stream_id = es.stream_id WHERE es.version <= 2"))
-      .IsEqualTo(2L).Because("repair resent the two lost events once the start was settled");
+      "SELECT count(*) FROM wh_event_store es JOIN wh_stream_starts s ON s.stream_id = es.stream_id"))
+      .IsEqualTo(5L).Because("repair resent the two lost events once the start was settled, so the stream is whole again");
   }
 
   [Test]
@@ -68,8 +68,9 @@ public class ConvergenceStreamStartTests : EFCoreTestBase {
     await Assert.That(_reports(pair)).IsEqualTo(1).Because("reported once, however often the audit runs");
 
     var stream = await _streamAsync(pair);
-    await TwoServiceHarness.ExecuteAsync(pair.Harness.Consumer,
-      "SELECT wh_settle_stream_start(@s, 2, 'operator', 'both sides cut it before 460', NOW())", ("s", stream));
+    await using (var conn = await IntegrityServiceNode.OpenAsync(pair.Harness.Consumer)) {
+      await Whizbang.Data.Postgres.PostgresStreamStartSettler.SettleAsync(conn, null, stream, 2, "both sides cut it before 460");
+    }
     var after = await ConvergenceRunner.RunAsync(pair);
 
     await Assert.That(after.Verdict).IsEqualTo(ConvergenceVerdict.Converges).Because(after.Report);

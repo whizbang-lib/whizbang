@@ -45,7 +45,7 @@ public class StreamStartSettlementSqlTests : EFCoreTestBase {
 
     await Assert.That(await _refusalAsync(conn, lost)).IsNull()
       .Because("since 460 every cut records its floor, so a missing first event with none recorded was lost, not cut");
-    await Assert.That(await _scalarAsync<bool>(conn, "SELECT EXISTS (SELECT 1 FROM wh_inbox WHERE message_id = $1 AND processed_at IS NULL)", lost))
+    await Assert.That(await _scalarAsync<bool>(conn, "SELECT EXISTS (SELECT 1 FROM wh_inbox i JOIN wh_inbox_state st ON st.message_id = i.message_id WHERE i.message_id = $1 AND st.processed_at IS NULL)", lost))
       .IsTrue().Because("the repair is stored again as work, state only, as any remembered event the store lost is");
   }
 
@@ -261,7 +261,7 @@ public class StreamStartSettlementSqlTests : EFCoreTestBase {
       .IsEqualTo("operator:0:the origin restored its backup");
     await Assert.That(await _scalarAsync<string>(conn,
       "SELECT repair_attempts || ':' || (unhealable_at IS NULL) || ':' || given_up_rearms FROM wh_integrity_ledger WHERE stream_id = $1", stream))
-      .IsEqualTo("0:True:1").Because("a start settled whole is repaired now, not after the given-up back-off");
+      .IsEqualTo("0:true:1").Because("a start settled whole is repaired now, not after the given-up back-off");
   }
 
   [Test]

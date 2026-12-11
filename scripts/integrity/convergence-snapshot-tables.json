@@ -108,6 +108,10 @@
     { "name": "wh_integrity_seal_narrowing_pins", "order": "origin_service_id", "churn": ["pinned_at"] },
     { "name": "wh_integrity_seals", "order": "origin_service_id", "heartbeat": ["updated_at"] },
     { "name": "wh_integrity_uncarried_cuts", "order": "stream_id", "churn": ["recorded_at"] },
+    {
+      "name": "wh_stream_starts", "order": "stream_id", "churn": ["asked_at", "asked_request_id"],
+      "scrub": { "unsettled_reason": "keep", "settled_by": "keep", "settled_reason": "redact" }
+    },
     { "name": "wh_origin_position_unknown", "order": "event_id", "churn": ["recorded_at", "answers"] },
     { "name": "wh_origin_position_walk", "order": "origin_service_id", "churnTable": true },
     { "name": "wh_origin_version_walk", "order": "origin_service_id", "churnTable": true },

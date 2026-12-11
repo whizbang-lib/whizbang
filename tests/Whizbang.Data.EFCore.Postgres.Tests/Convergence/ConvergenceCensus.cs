@@ -125,8 +125,16 @@ internal static class ConvergenceCensus {
       h.OriginId, requires: "wh_placed_child_origin_ids");
     var placementAsks = await _placementAsksAsync(consumer, h.OriginId);
 
-    var heldById = held.ToDictionary(e => e.Id);
     var writtenById = written.ToDictionary(e => e.Id);
+    // #3044: a prefix cut archives a received event without its origin and its origin position (wh_truncate_stream_prefix
+    // keeps neither, before 460 and since): the event the origin wrote is held all the same, in this side's archive, at
+    // the position its identity has at the origin. The whole-stream archive keeps both, and is matched by origin above.
+    var archivedWithoutOrigin = await _guidsAsync(consumer, "SELECT event_id FROM wh_event_archive WHERE origin_service_id IS NULL");
+    var heldIds = held.Select(e => e.Id).ToHashSet();
+    held.AddRange(written
+      .Where(o => archivedWithoutOrigin.Contains(o.Id) && !heldIds.Contains(o.Id))
+      .Select(o => new HeldEvent(o.Id, o.Stream, o.Type, o.Position, DateTimeOffset.MinValue)));
+    var heldById = held.ToDictionary(e => e.Id);
     var legacyCopyOf = _legacyCopies(written, held, writtenById, excluded);
     var blockers = new List<CensusItem>();
 

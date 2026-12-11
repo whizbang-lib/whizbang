@@ -198,6 +198,12 @@ public sealed partial class IntegrityManifestRequestReceptor(
     }
     // #2657: of the asker's candidates, the events this store holds as received from it: the proof it wrote them.
     var receivedFromRequester = await _receivedFromRequesterAsync(coordinator, message, eventTypes, cancellationToken).ConfigureAwait(false);
+    // #3044: where this origin holds each stream the asker could not settle the start of, and how far it cut each, answered
+    // on every chunk. Nothing is read for an ask that asked nothing.
+    IReadOnlyList<StreamStartAnswer>? streamStarts = message.StreamStartQuestions is { Count: > 0 } questions
+      ? await coordinator.IntegrityStreamStartsAsync(
+          [.. questions.Take(RequestIntegrityManifest.MAX_STREAM_START_QUESTIONS)], cancellationToken).ConfigureAwait(false)
+      : null;
     IReadOnlyList<StreamDigest> digests;
     var recomputed = message.UseRecompute;
     long? computedThrough = null;
@@ -405,6 +411,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
           EpochWidth = answeredWindowed ? grid?.Width : null,
           EpochSealedEnd = answeredWindowed ? grid?.SealedEnd : null,
           CutFloors = _floorsFor(cutFloors, message.Level, chunk),
+          StreamStarts = streamStarts,
           RuleFingerprint = rules,
           RequestId = message.RequestId,
           TraceParent = IntegrityTracing.CurrentTraceParent,
@@ -743,6 +750,12 @@ public sealed partial class IntegrityManifestReceptor(
     // stream), proven by the bucket they fold to.
     if (message.RequesterLaneDigests is { Count: > 0 } lanes) {
       await _returnByRequesterLaneAsync(message, lanes, cancellationToken).ConfigureAwait(false);
+    }
+    // #3044: the answer to the stream start questions the audit's ask carried, recorded before anything is compared, so a
+    // start the origin says was lost is repaired by this same audit. Only a type-level audit answer of an admitted pair
+    // answers them; an answer without the field is one from an origin that cannot.
+    if (message.Level == ManifestLevel.Types && !message.Recheck && !message.PairHalted && message.RequestId is Guid requestId) {
+      await _settleStreamStartsAsync(message, requestId, cancellationToken).ConfigureAwait(false);
     }
     if (message.Digests.Count == 0 && !_isQuietWindow(message) && !_continuesAWalk(message) && !message.PairHalted
         && !_isCompleteRecheck(message) && !_isCompleteTypeRecheck(message)) {
@@ -1878,6 +1891,36 @@ public sealed partial class IntegrityManifestReceptor(
   [LoggerMessage(Level = LogLevel.Information,
     Message = "{Moved} of {Named} event(s) '{OriginServiceName}' holds as received from this service were stored here under its origin and are returned to the local lane")]
   private static partial void LogProvenWrittenHereReturned(ILogger logger, int moved, int named, string originServiceName);
+
+  /// <summary>
+  /// #3044: records the origin's answer to the stream start questions an audit ask carried, and reports, once each, the
+  /// starts neither side can settle, for an operator (<c>whizbang streams settle-start</c>).
+  /// </summary>
+  private async Task _settleStreamStartsAsync(IntegrityManifest message, Guid requestId, CancellationToken cancellationToken) {
+    await using var scope = scopeFactory.CreateAsyncScope();
+    var coordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
+    var clock = scope.ServiceProvider.GetService<TimeProvider>() ?? TimeProvider.System;
+    var settled = await coordinator.IntegritySettleStreamStartsAsync(
+      message.OriginServiceId, requestId, message.StreamStarts, clock.GetUtcNow(), cancellationToken).ConfigureAwait(false);
+    foreach (var start in settled) {
+      if (start.Outcome is StreamStartOutcome.NotTruncated or StreamStartOutcome.Truncated) {
+        LogStreamStartSettled(logger, start.StreamId, message.OriginServiceName, start.TruncatedThrough ?? 0);
+      } else {
+        LogStreamStartUnsettled(logger, start.StreamId, message.OriginServiceName,
+          start.Outcome == StreamStartOutcome.OriginLacksItToo
+            ? "the origin no longer holds its first versions and recorded no cut of them either"
+            : "the origin runs a release that cannot answer the question");
+      }
+    }
+  }
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Integrity: the start of stream {StreamId} was settled by origin '{OriginServiceName}': truncated through version {TruncatedThrough} (0: not truncated, so repair resends what was lost)")]
+  private static partial void LogStreamStartSettled(ILogger logger, Guid streamId, string originServiceName, long truncatedThrough);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Integrity: the start of stream {StreamId} from origin '{OriginServiceName}' cannot be settled: {Reason}. A repair below its lowest held version is refused until an operator records the decision (whizbang streams settle-start)")]
+  private static partial void LogStreamStartUnsettled(ILogger logger, Guid streamId, string originServiceName, string reason);
 
   [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "The type-level compare matches each type's roll-up, applies the settle window, sorts the mismatches into bulk-backfill candidates and drill-down requests, applies the repair grant cap over the candidates, and addresses each drill-down to its origin's request topic. The stages share the mismatch set they narrow.")]
   private async Task<bool> _compareTypeLevelAsync(
