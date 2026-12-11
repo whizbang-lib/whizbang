@@ -71,6 +71,14 @@ remaining blocker, so the next layer is found without a deploy.
   re-check) repeated unchanged at the end of a run is a liveness finding.
 - **NOW() is not the injected clock.** Waits the database measures on its own clock cannot be moved; the pair zeroes
   the ones shorter than a cycle (report cooldown, repair back-off), which on a day-long cycle is what the default gives.
+- **Model a rewrite by what the engine records** (#3024). A rewrite costs a consumer what its record says it reached: a
+  refold of a sealed epoch records the epoch for the types whose bucket changed (`RefoldOriginEpochAsync`), a range rewrite
+  its range, a note with a floor only everything above the floor (`RewriteOriginHistoryAsync`). A scenario that means a
+  small correction must use the epoch refold; the floor-only note re-verifies the whole history above it by design. A
+  rewrite of a type the consumer does not consume goes through the writer's own entry point (`wh_retire_event_types`,
+  `reclassify_events_ephemeral`) on streams of that type alone (a mixed stream is refused whole), and the pair is created
+  with `consumerKeepsOnlyConsumed`: the harness consumer otherwise keeps everything it receives, which a generated
+  consumer registry never does, so it would count a rewrite of a type it does not consume.
 - **No hand-written JSON or type names.** Contracts are real records in `ConvergenceContracts.cs`; names come from
   `TypeNameFormatter`.
 
