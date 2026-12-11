@@ -49,6 +49,13 @@ internal static class ConvergenceScenarios {
       "the restore folds the stream's events into its bucket a second time and leaves them in their epochs' removed part, "
       + "so the type fold of the sealed epoch mismatches while every stream matches: the drill-down names no stream (#3037)",
       StreamArchivedAfterItsCarriedDetailRolledOffAsync),
+    new("stream-the-origin-archived-to-objects-before-the-consumer-received-it", "#3034",
+      "the origin's stream-level window leaves out the history only its object store holds, so the drill-down names no stream (#3034)",
+      (cs, o) => StreamTheOriginArchivedToObjectsAsync(cs, o, rolledOff: false)),
+    new("stream-the-origin-archived-to-objects-after-its-carried-detail-rolled-off", "#3034, #3037",
+      "the origin counts an object-archived stream only when its indexed positions equal the carried count, which a roll-off "
+      + "clears, so its window leaves the stream out and the drill-down names no stream",
+      (cs, o) => StreamTheOriginArchivedToObjectsAsync(cs, o, rolledOff: true)),
     new("seal-re-answer-older-than-the-deduplication-window", "#3007",
       "thousands of redelivered events the consumer already stored become dispatchable inbox work (#3007 a)",
       SealReAnswerAtVolumeAsync),
@@ -163,6 +170,28 @@ internal static class ConvergenceScenarios {
   }
 
   /// <summary>
+  /// A long-lived stream of the origin's that the consumer received all but one event of, which the origin then archives
+  /// whole to its object store, keeping each event's position in the store's index (800). With <paramref name="rolledOff"/>,
+  /// the archive is older than the carried detail's resting period, so the origin's roll-off has cleared the stream's
+  /// carried detail: the bucket keeps its digest, and still carries what the archive removed (#3037).
+  /// </summary>
+  public static async Task<ConvergencePair> StreamTheOriginArchivedToObjectsAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options, bool rolledOff) {
+    var name = rolledOff
+      ? "stream-the-origin-archived-to-objects-after-its-carried-detail-rolled-off"
+      : "stream-the-origin-archived-to-objects-before-the-consumer-received-it";
+    var (pair, stream, _, _) = await _streamWithAGapAsync(name, connectionString, options, objectArchives: true);
+    var status = await pair.Harness.ArchiveWholeStreamAsync(pair.Harness.Origin, stream);
+    if (status != Whizbang.Core.Archival.ArchiveStatus.ARCHIVED) {
+      throw new InvalidOperationException($"the origin did not archive {stream} to its objects: {status}");
+    }
+    if (rolledOff) {
+      await EraFixtures.RollOffCarriedDetailAsync(pair.Harness.Origin, stream);
+    }
+    return pair;
+  }
+
+  /// <summary>
   /// The consumer holds an origin's early history, minus one event it never received, and every deduplication row of that
   /// history is older than the retention window, so the engine purged it. The seal's re-answer for the early range redelivers
   /// the stream.
@@ -235,12 +264,12 @@ internal static class ConvergenceScenarios {
   /// </summary>
   private static async Task<(ConvergencePair Pair, Guid Stream, List<Guid> Delivered, Guid Missing)> _streamWithAGapAsync(
       string name, string connectionString, DbContextOptions<WorkCoordinationDbContext> options,
-      Action<Whizbang.Core.Messaging.StreamIntegrityOptions>? configure = null) {
+      Action<Whizbang.Core.Messaging.StreamIntegrityOptions>? configure = null, bool objectArchives = false) {
     string[] types = [ConvergenceEmit.TypeOf<EntryAppended>()];
     var pair = await ConvergencePair.CreateAsync(name, connectionString, options, types, o => {
       o.MaxAuditWindowSequences = (int)WIDTH;
       configure?.Invoke(o);
-    });
+    }, objectArchives);
     var h = pair.Harness;
     await EraFixtures.UseEpochWidthAsync(h, WIDTH);
     var fillers = TrackedGuid.New().Value;

@@ -90,6 +90,15 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
     await cmd.ExecuteNonQueryAsync();
   }
 
+  private static async Task _executeAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = sql;
+    foreach (var (name, value) in parameters) {
+      cmd.Parameters.AddWithValue(name, value);
+    }
+    _ = await cmd.ExecuteScalarAsync();
+  }
+
   private static async Task<long> _laneAsync(NpgsqlConnection conn, params Guid[] events) {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = "SELECT COALESCE(bit_xor(_wh_digest_lane(e, 0)), 0) FROM unnest(@ids) AS e";
@@ -166,6 +175,26 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
 
     await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window_archived", first.Position, second.Position + 1))
       .IsEquivalentTo([(stream, await _laneAsync(conn, first.Id, second.Id), 2)]);
+  }
+
+  /// <summary>
+  /// #3037: a roll-off clears the carried count, not what the cut carried. The bucket's stored digest without its live
+  /// events is what the cut removed (#2927), so an object archive whose index accounts for that is still counted.
+  /// </summary>
+  [Test]
+  public async Task Origin_AnObjectArchiveWhoseCarriedDetailRolledOff_IsStillCountedByItsIndexedPositionsAsync() {
+    await using var conn = await _openAsync();
+    var stream = TrackedGuid.New().Value;
+    var first = await _appendAsync(conn, stream);
+    var second = await _appendAsync(conn, stream);
+    await _archiveAsync(stream);
+    await _offloadAsync(conn, stream);
+    await _executeAsync(conn, "UPDATE wh_stream_digests SET carried_at = NOW() - INTERVAL '15 days' WHERE stream_id = @s", ("s", stream));
+    await _executeAsync(conn, "SELECT wh_roll_off_carried_detail(INTERVAL '14 days', 100)");
+
+    await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window_archived", first.Position, second.Position + 1))
+      .IsEquivalentTo([(stream, await _laneAsync(conn, first.Id, second.Id), 2)])
+      .Because("the rolled-off bucket still carries both events, and the index holds exactly those");
   }
 
   [Test]
