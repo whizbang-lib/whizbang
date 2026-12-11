@@ -119,9 +119,27 @@ public sealed class RedeliveryAnswerPublication {
   /// <returns>The number of bundles this call published: 1, or 0 when the answer had already ended.</returns>
   /// <docs>resilience/stream-integrity#an-origin-answers-every-request</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryPumpWindowTests.NotServed.cs</tests>
-  public async Task<int> CompleteWholeAsync(
+  public Task<int> CompleteWholeAsync(
       RedeliveryAnswerWindow requestedWindow, IReadOnlyList<string>? notServedEventTypes,
+      CancellationToken cancellationToken = default) =>
+    CompleteWholeAsync(requestedWindow, notServedEventTypes, purgedStreamIds: null, cancellationToken);
+
+  /// <summary>
+  /// As <see cref="CompleteWholeAsync(RedeliveryAnswerWindow, IReadOnlyList{string}, CancellationToken)"/>, and the last
+  /// bundle also names <paramref name="purgedStreamIds"/> (#3052): the requested streams this origin purged, whose events
+  /// the answer carried none of, so the requester records them as lost instead of asking again.
+  /// </summary>
+  /// <param name="requestedWindow">The window the request asked for, which an empty answer covers.</param>
+  /// <param name="notServedEventTypes">The requested types this origin does not serve; null or empty names none.</param>
+  /// <param name="purgedStreamIds">The requested streams this origin purged; null or empty names none.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The number of bundles this call published: 1, or 0 when the answer had already ended.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-purged-is-a-recorded-loss</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryPumpWindowTests.NotServed.cs</tests>
+  public async Task<int> CompleteWholeAsync(
+      RedeliveryAnswerWindow requestedWindow, IReadOnlyList<string>? notServedEventTypes, IReadOnlyList<Guid>? purgedStreamIds,
       CancellationToken cancellationToken = default) {
+    _ = purgedStreamIds;
     if (_ended) {
       return 0;
     }

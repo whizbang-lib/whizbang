@@ -197,6 +197,25 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
       .Because("the rolled-off bucket still carries both events, and the index holds exactly those");
   }
 
+  /// <summary>
+  /// #3052: a purge keeps the position of each event this service wrote that it removes (1175), and the stream's bucket
+  /// carries them. The window counts them there, so a consumer missing one is named a deficit, not left out.
+  /// </summary>
+  [Test]
+  public async Task Origin_AStreamPurgedWithItsPositionsKept_IsCountedInTheWindowAsync() {
+    await using var conn = await _openAsync();
+    var stream = TrackedGuid.New().Value;
+    var first = await _appendAsync(conn, stream);
+    var second = await _appendAsync(conn, stream);
+    await _executeAsync(conn, "SELECT count(*) FROM wh_purge_streams(@s, false, @p, 0, 'test', 'test')",
+      ("s", new[] { stream }), ("p", TrackedGuid.New().Value));
+
+    await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window", first.Position, second.Position + 1))
+      .IsEmpty().Because("precondition: the live fold no longer holds the purged stream");
+    await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window_archived", first.Position, second.Position + 1))
+      .IsEquivalentTo([(stream, await _laneAsync(conn, first.Id, second.Id), 2)]);
+  }
+
   [Test]
   public async Task Origin_AnObjectArchiveWhoseIndexHoldsAnEventTheCutDidNotCarry_IsNotCountedAsync() {
     await using var conn = await _openAsync();

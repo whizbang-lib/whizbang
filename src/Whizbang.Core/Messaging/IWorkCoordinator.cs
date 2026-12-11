@@ -3815,6 +3815,63 @@ public interface IWorkCoordinator {
   bool CountsArchivedHistoryInWindows => false;
 
   /// <summary>
+  /// #3052: of <paramref name="streamIds"/>, the streams this service purged (a purge marker or a kept position): no
+  /// answer from this service can bring their purged events back. An origin names them on its answer's last bundle
+  /// (<see cref="Whizbang.Core.Minting.RedeliveryComposite.PurgedStreamIds"/>) when the answer carried none of their
+  /// events. The default names none, as an engine that keeps no purge record.
+  /// </summary>
+  /// <param name="streamIds">The streams a redelivery request named that its answer did not reach.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The purged streams among them.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-purged-is-a-recorded-loss</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PurgedStreamRecordedLossSqlTests.cs</tests>
+  Task<IReadOnlyList<Guid>> IntegrityPurgedStreamsAsync(IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<Guid>>([]);
+
+  /// <summary>
+  /// #3052: marks this service's repair-ledger deficit rows of <paramref name="streamIds"/> under
+  /// <paramref name="originServiceId"/> as ones repair cannot change, because the origin answered that it purged those
+  /// streams: no answer will bring their missing events. Returns the rows this call marked (a row already marked is not
+  /// returned), so each is reported once. A marked row stops being requested and is reported again only if either side's
+  /// digest changes. The default marks none.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="streamIds">The streams it said it purged.</param>
+  /// <param name="now">The mark's instant.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The rows marked.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-purged-is-a-recorded-loss</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PurgedStreamRecordedLossSqlTests.cs</tests>
+  Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityMarkPurgedStreamsUnhealableAsync(
+    Guid originServiceId, IReadOnlyList<Guid> streamIds, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>([]);
+
+  /// <summary>
+  /// #3052: whether a window's type-level mismatch is exactly what this service has recorded as lost: the per-stream
+  /// ledger rows of the (tenant, type) under <paramref name="originServiceId"/> that repair cannot change, over their
+  /// windows inside <c>[sinceSequence, untilSequence)</c>, account for the whole difference (both hash lanes and the
+  /// count). Such a window is not drilled down again: every stream it would name is already recorded. Any other
+  /// difference beside them (a new gap, a changed digest) and the answer is false. The default is false.
+  /// </summary>
+  /// <param name="originServiceId">The origin compared.</param>
+  /// <param name="tenantScope">The tenant; null for none.</param>
+  /// <param name="eventType">The type.</param>
+  /// <param name="sinceSequence">Inclusive window start.</param>
+  /// <param name="untilSequence">Exclusive window end.</param>
+  /// <param name="differenceLo">The origin's lane 0 XOR this service's.</param>
+  /// <param name="differenceHi">The origin's lane 1 XOR this service's.</param>
+  /// <param name="differenceCount">The origin's count minus this service's.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>True when the recorded losses account for the whole difference.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-purged-is-a-recorded-loss</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PurgedStreamRecordedLossSqlTests.cs</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The window's key (origin, tenant, type), its range, and the difference to account for (two lanes and a count).")]
+  Task<bool> IntegrityWindowMismatchIsRecordedLossAsync(
+    Guid originServiceId, string? tenantScope, string eventType, long sinceSequence, long untilSequence,
+    long differenceLo, long differenceHi, long differenceCount, CancellationToken cancellationToken = default) =>
+    Task.FromResult(false);
+
+  /// <summary>
   /// #3034: <see cref="ComputeStreamDigestsWindowedAsync"/> over this service's own lane, counting in each stream's digest
   /// the stream's history held only in the archive: events archived to the archive table, and events archived to an object
   /// store whose positions are indexed, where the index accounts for every event the stream's cut carried (so an event the
