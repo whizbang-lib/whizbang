@@ -54,8 +54,10 @@ internal sealed class EventStorePlanCapture {
     lock (_plans) {
       foreach (var plan in _plans) {
         using var document = JsonDocument.Parse(plan[plan.IndexOf('{', StringComparison.Ordinal)..]);
-        var statement = document.RootElement.TryGetProperty("Query Text", out var text) ? text.GetString() ?? "" : "";
-        _collectScans(document.RootElement.GetProperty("Plan"), scans, statement.Length > 160 ? statement[..160] : statement);
+        var statement = document.RootElement.TryGetProperty("Query Text", out var text)
+          ? string.Join(' ', (text.GetString() ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+          : "";
+        _collectScans(document.RootElement.GetProperty("Plan"), scans, statement.Length > 400 ? statement[..400] : statement);
       }
     }
     return scans;
