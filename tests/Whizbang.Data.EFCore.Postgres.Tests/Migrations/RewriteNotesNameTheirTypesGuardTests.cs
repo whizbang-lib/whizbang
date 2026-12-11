@@ -64,7 +64,6 @@ public partial class RewriteNotesNameTheirTypesGuardTests {
     ["wh_complete_outbox_published_as_sent"] = "marks how an event was published; no field a fold reads",
     ["wh_normalize_aggregate_type_batch"] = "normalizes the aggregate type, which no fold reads",
     ["wh_refile_events"] = "moves events between streams at their positions, types and tenants, which is what a window compares",
-    ["wh_resequence_stream"] = "renumbers stream versions, which no fold reads",
     ["wh_resequence_stream_by_rule"] = "renumbers stream versions by the stream order rule in force (#2994), which no fold reads",
     ["wh_fill_origin_stream_versions"] = "records a received event's origin stream version (#2994), which no fold reads",
     ["prune_ancient_ephemeral_pointers"] = "removes ephemeral events, which no fold counts",
