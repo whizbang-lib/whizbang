@@ -117,6 +117,7 @@ public sealed record ReferencedJsonPath(string Table, string ColumnExpression);
 public static class CollectivePredicateSqlCompiler<TModel> where TModel : class {
   // The store type a char is read as: the cast Entity Framework compares a char through (#2986).
   private const string CHAR_STORE_TYPE = "character(1)";
+  private const string COALESCE_OPEN = "COALESCE(";
 
   /// <summary>Compiled <c>WHERE</c> fragment + the named parameters it binds + the jsonb column paths it
   /// filters on (§7 — btree expression-index candidates).</summary>
@@ -274,7 +275,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
       if (op == "<>") {
         comparison = _orAbsent(comparison, column.Sql);
       } else if (ctx.Negated) {
-        comparison = "COALESCE(" + comparison + ", FALSE)";
+        comparison = COALESCE_OPEN + comparison + ", FALSE)";
       }
     }
     sql.Append(comparison);
@@ -362,7 +363,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
 
   // COALESCE(<read>, <placeholder>), or the read alone when there is no placeholder.
   private static string _coalesce(string read, string? placeholder) =>
-    placeholder is null ? read : "COALESCE(" + read + ", " + placeholder + ")";
+    placeholder is null ? read : COALESCE_OPEN + read + ", " + placeholder + ")";
 
   // Binds the value a column reads an absent key as, for a comparison that needs it in the SQL, and returns its
   // placeholder; null when the column reads an absent key as null.
@@ -442,7 +443,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
 
     // Under a NOT a null comparison must be false before it is negated: C#'s !(null < 5) is true, SQL's NOT (NULL)
     // is NULL and drops the row. Outside a NOT the plain form keeps the comparison usable by an index.
-    sql.Append(ctx.Negated ? "COALESCE(" + comparison + ", FALSE)" : comparison);
+    sql.Append(ctx.Negated ? COALESCE_OPEN + comparison + ", FALSE)" : comparison);
   }
 
   /// <summary>
@@ -783,7 +784,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     }
     // Under a NOT, membership that can be NULL (a NULL read, or IN (NULL)) is made false before it is negated: C#'s
     // !wanted.Contains(x) is true for a value it does not list, SQL's NOT (NULL) is NULL and drops the row (#2998).
-    sql.Append(ctx.Negated && (nullable || names.Count == 0) ? "COALESCE(" + membership + ", FALSE)" : membership);
+    sql.Append(ctx.Negated && (nullable || names.Count == 0) ? COALESCE_OPEN + membership + ", FALSE)" : membership);
   }
 
   // q.Of<TOther>().Any(s => s.Id == r.Id && …) → EXISTS (SELECT 1 FROM <TOther table> s WHERE …).
