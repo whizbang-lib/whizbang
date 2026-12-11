@@ -2,6 +2,17 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
+  <!-- The two Roslyn versions every analyzer and generator is built against (#2989). The repository builds them against
+       the latest, the Roslyn of the SDK in global.json (.NET 11.0.100 ships 5.12). Each shipped one also has a baseline
+       build, <name>.RoslynBaseline.csproj, against the Roslyn of the oldest SDK the packages support (.NET 10.0.100
+       ships 5.0): a compiler cannot load an analyzer built against a newer Roslyn than its own (CS8032). Each package
+       carries both, in analyzers/dotnet/roslyn5.0/cs and analyzers/dotnet/roslyn5.12/cs, and the SDK loads the
+       newest one its compiler can (.github/scripts/Test-AnalyzerPackageLayout.ps1 checks every package). Move the
+       latest with the SDK; move the baseline only when the packages drop the SDK it serves. -->
+  <PropertyGroup>
+    <WhizbangRoslynBaselineVersion>5.0.0</WhizbangRoslynBaselineVersion>
+    <WhizbangRoslynLatestVersion>5.12.0</WhizbangRoslynLatestVersion>
+  </PropertyGroup>
   <!--
     NuGetAudit suppressions. Scoped to specific advisories with no available upstream fix, so the
     build's TreatWarningsAsErrors does not block on unactionable transitive CVEs. Every other
@@ -69,14 +80,20 @@
     <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="10.0.16" />
     <!-- Transitively pinned to patch GHSA-v5pm-xwqc-g5wc (CVE-2026-49451): Microsoft.AspNetCore.OpenApi 10.0.2 pulls Microsoft.OpenApi 2.0.0, which is vulnerable. 2.7.5 is the first patched 2.x release. -->
     <PackageVersion Include="Microsoft.OpenApi" Version="2.13.0" />
-    <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="4.14.0" />
+    <!-- 5.9.0 is what Microsoft.CodeAnalysis.CSharp 5.12.0 asks for; lower would be a downgrade at restore (#2989). -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.9.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="4.14.0" />
-    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
+    <!-- Roslyn (#2989): two versions, chosen per build by WhizbangRoslynBaseline (Directory.Build.props sets it for each
+         <name>.RoslynBaseline.csproj; Directory.Build.targets sets it for the net10.0 build of a project that asks with
+         WhizbangRoslynFollowsFramework). The versions are the properties below. -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="$(WhizbangRoslynLatestVersion)" Condition="'$(WhizbangRoslynBaseline)' != 'true'" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="$(WhizbangRoslynBaselineVersion)" Condition="'$(WhizbangRoslynBaseline)' == 'true'" />
     <PackageVersion Include="Roslynator.Analyzers" Version="4.15.0" />
     <PackageVersion Include="SonarAnalyzer.CSharp" Version="10.35.0.4138" />
     <PackageVersion Include="Roslynator.CodeAnalysis.Analyzers" Version="4.15.0" />
     <PackageVersion Include="Roslynator.Formatting.Analyzers" Version="4.15.0" />
-    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.0.0" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="$(WhizbangRoslynLatestVersion)" Condition="'$(WhizbangRoslynBaseline)' != 'true'" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="$(WhizbangRoslynBaselineVersion)" Condition="'$(WhizbangRoslynBaseline)' == 'true'" />
     <!-- Security pin: SSH.NET arrives transitively (Testcontainers). 2025.1.0 carries
          GHSA-q939-rpr3-3284 (high); pin the patched release. Remove once the transitive
          chain flows a patched SSH.NET on its own. -->

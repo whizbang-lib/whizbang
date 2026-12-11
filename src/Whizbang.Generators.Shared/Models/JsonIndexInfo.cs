@@ -80,6 +80,14 @@ public enum JsonIndexCast {
   /// is a different index and the planner never uses it (#2560).
   /// </remarks>
   StrongId = 9,
+
+  /// <summary>A <c>character(1)</c>, for a char.</summary>
+  /// <remarks>
+  /// A char is stored as the one-character string it is. Entity Framework compares one through this cast, and the
+  /// collective predicate compiler reads one through it and casts each bound value to match, so one index answers both
+  /// (#2986). An index over the bare text extraction would answer only the collective filter.
+  /// </remarks>
+  Character = 10,
 }
 
 /// <summary>
@@ -140,6 +148,7 @@ public static class JsonIndexSql {
     JsonIndexCast.Float8 => "double precision",
     JsonIndexCast.Bool => "boolean",
     JsonIndexCast.Uuid or JsonIndexCast.StrongId => "uuid",
+    JsonIndexCast.Character => "character(1)",
     _ => null,
   };
 

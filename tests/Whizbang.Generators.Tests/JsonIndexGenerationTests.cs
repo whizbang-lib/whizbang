@@ -81,6 +81,56 @@ public class JsonIndexGenerationTests {
       .Because("the extraction is already text and the comparison adds no cast, so neither may this");
   }
 
+  /// <summary>
+  /// A char is indexed over the character(1) cast of its extraction, the expression Entity Framework and a collective
+  /// filter both compare it through (#2986).
+  /// </summary>
+  /// <remarks>
+  /// A char is stored as the one-character string it is (#2954). Entity Framework compares it as <c>character(1)</c>,
+  /// and so does the collective filter, so one index answers both. Declared on a char, and under a blanket declaration.
+  /// </remarks>
+  [Test]
+  public async Task ACharIsIndexedOverItsCharacterCastAsync() {
+    var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync("""
+      using System;
+      using Microsoft.EntityFrameworkCore;
+      using Whizbang.Core;
+      using Whizbang.Core.Perspectives;
+      using Whizbang.Data.EFCore.Custom;
+
+      namespace TestApp;
+
+      public record Graded : IEvent;
+
+      [IndexAllFields]
+      public record GradeModel {
+        [StreamId]
+        public Guid GradeId { get; init; }
+
+        [Indexed]
+        public char Letter { get; init; }
+
+        public char? Initial { get; init; }
+      }
+
+      public class GradePerspective : IPerspectiveFor<GradeModel, Graded> {
+        public GradeModel Apply(GradeModel currentData, Graded eventData) => currentData;
+      }
+
+      [WhizbangDbContext]
+      public class GradeDbContext : DbContext {
+        public GradeDbContext(DbContextOptions<GradeDbContext> options) : base(options) { }
+      }
+      """);
+
+    var output = string.Join("\n", result.GeneratedSources.Select(s => s.SourceText.ToString()));
+
+    await Assert.That(output).Contains("((data ->> 'Letter')::character(1))", StringComparison.Ordinal)
+      .Because("a declared index on a char is built over the cast Entity Framework and the collective filter compare");
+    await Assert.That(output).Contains("((data ->> 'Initial')::character(1))", StringComparison.Ordinal)
+      .Because("a blanket declaration covers a nullable char like any other eligible member");
+  }
+
   /// <summary>A trigram declaration creates a trigram index, which is a different method entirely.</summary>
   [Test]
   public async Task ATrigramIndexUsesGinWithTheTrigramOperatorClassAsync() {

@@ -90,7 +90,8 @@ public class DapperCollectiveUnitTests {
     // A consumer's cohort handlers use `!=` (e.g. r.Data.Status != "Archived"); the compiler must emit SQL `<>`.
     Expression<Func<PerspectiveRow<JobModel>, bool>> filter = row => row.Data.Status != "Archived";
     var result = CollectivePredicateSqlCompiler<JobModel>.Compile(filter);
-    await Assert.That(result.SqlFragment).IsEqualTo("data->>'Status' <> @where_status");
+    // A null Status is not "Archived" in C#, so the null rows stay in the cohort (#3000).
+    await Assert.That(result.SqlFragment).IsEqualTo("(data->>'Status' <> @where_status OR data->>'Status' IS NULL)");
     await Assert.That(result.Parameters["where_status"]).IsEqualTo("Archived");
   }
 

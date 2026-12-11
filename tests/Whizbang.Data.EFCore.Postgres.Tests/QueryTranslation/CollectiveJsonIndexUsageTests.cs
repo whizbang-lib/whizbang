@@ -74,6 +74,8 @@ public class CollectiveJsonIndexUsageTests {
     public TimeOnly Clock { get; init; }
     public TimeSpan Span { get; init; }
     public int? Optional { get; init; }
+    public char Initial { get; init; }
+    public char? MaybeInitial { get; init; }
   }
 
   private static readonly Guid _targetReference = Guid.Parse("01938a4e-0000-7000-8000-000000002823");
@@ -132,7 +134,7 @@ public class CollectiveJsonIndexUsageTests {
                'Title', 'bulk-' || g, 'Flag', false, 'Tiny', g % 100, 'Small', g, 'Unsigned16', g, 'Rank', g,
                'Unsigned32', g, 'Big', g, 'Money', (g || '.25')::numeric, 'Flt', g + 0.25, 'Dbl', g + 0.5,
                'Level', g % 2, 'Reference', gen_random_uuid()::text, 'Stamp', g, 'At', g, 'Day', g, 'Clock', g,
-               'Span', g, 'Optional', g),
+               'Span', g, 'Optional', g, 'Initial', chr(97 + g % 20), 'MaybeInitial', chr(97 + g % 20)),
              '{}'::jsonb, '{}'::jsonb
       FROM generate_series(1, {{ROWS}}) g;
       INSERT INTO {{TABLE}} (id, created_at, updated_at, version, data, metadata, scope) VALUES
@@ -146,7 +148,7 @@ public class CollectiveJsonIndexUsageTests {
            'Day', {{CanonicalTemporalFormat.ToEpochMicroseconds(_targetDay)}},
            'Clock', {{CanonicalTemporalFormat.ToMicrosecondsOfDay(_targetClock)}},
            'Span', {{CanonicalTemporalFormat.ToMicroseconds(_targetSpan)}},
-           'Optional', NULL::int),
+           'Optional', NULL::int, 'Initial', 'z', 'MaybeInitial', NULL::text),
          '{}', '{}');
       {{indexes}}
       ANALYZE {{TABLE}};
@@ -322,6 +324,15 @@ public class CollectiveJsonIndexUsageTests {
           return ("Span", [("equality", r => r.Data.Span == span), ("contains", r => values.Contains(r.Data.Span)),
           ("ordering", r => r.Data.Span > bound)]);
         }
+      case "char": {
+          // A char is stored as the one-character string it is (#2954) and compared through the character(1) cast
+          // Entity Framework compares it by, which its index is built over (#2986).
+          var values = new List<char> { 'z' };
+          return ("Initial", [("equality", r => r.Data.Initial == 'z'), ("contains", r => values.Contains(r.Data.Initial))]);
+        }
+      case "nullable char": {
+          return ("MaybeInitial", [("null test", r => r.Data.MaybeInitial == null)]);
+        }
       default:
         return ("Optional", [("null test", r => r.Data.Optional == null)]);
     }
@@ -348,6 +359,8 @@ public class CollectiveJsonIndexUsageTests {
   [Arguments("timeonly")]
   [Arguments("timespan")]
   [Arguments("nullable")]
+  [Arguments("char")]
+  [Arguments("nullable char")]
   public async Task ACollectiveFilter_IsAnsweredByTheMembersIndexAsync(string type) {
     var (key, filters) = _casesFor(type);
 
@@ -360,6 +373,28 @@ public class CollectiveJsonIndexUsageTests {
       await Assert.That(plan).Contains("Index Cond", StringComparison.Ordinal)
         .Because($"the index must be read by the {shape}'s condition, not walked: {sql}\n{plan}");
     }
+  }
+
+  /// <summary>
+  /// A negated filter on a char member, which no index answers, finds every other row: <c>!=</c> and <c>!(==)</c> on a
+  /// char, and a null test negated on a <c>char?</c>. The bound value is cast to <c>character(1)</c> under a negation as
+  /// well, so the comparison is between two characters, never between a character and text (#2986).
+  /// </summary>
+  [Test]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Sonar", "S1940:Boolean checks should not be inverted", Justification = "The negated equality is the case under test.")]
+  public async Task ANegatedCharFilter_FindsEveryOtherRowAsync() {
+#pragma warning disable RCS1068 // the negation of an equality is the shape under test
+    var (notEqual, sql, _) = await _collectiveAsync(r => r.Data.Initial != 'z');
+    var (negated, negatedSql, _) = await _collectiveAsync(r => !(r.Data.Initial == 'z'));
+    var (notNull, notNullSql, _) = await _collectiveAsync(r => !(r.Data.MaybeInitial == null));
+#pragma warning restore RCS1068
+
+    await Assert.That(notEqual.Count).IsEqualTo(ROWS).Because(sql);
+    await Assert.That(notEqual).DoesNotContain(TARGET).Because(sql);
+    await Assert.That(negated.Count).IsEqualTo(ROWS).Because(negatedSql);
+    await Assert.That(negated).DoesNotContain(TARGET).Because(negatedSql);
+    await Assert.That(notNull.Count).IsEqualTo(ROWS).Because(notNullSql);
+    await Assert.That(notNull).DoesNotContain(TARGET).Because($"the target's char? is null: {notNullSql}");
   }
 
   /// <summary>
@@ -405,7 +440,7 @@ public class CollectiveJsonIndexUsageTests {
 
   private static readonly string[] _memberTypes = [
     "string", "bool", "byte", "short", "ushort", "int", "uint", "long", "decimal", "float", "double", "enum", "guid",
-    "datetimeoffset", "datetime", "dateonly", "timeonly", "timespan", "nullable",
+    "datetimeoffset", "datetime", "dateonly", "timeonly", "timespan", "nullable", "char", "nullable char",
   ];
 
   /// <summary>An expression with its whitespace and enclosing parentheses removed, so two spellings of one expression compare equal.</summary>

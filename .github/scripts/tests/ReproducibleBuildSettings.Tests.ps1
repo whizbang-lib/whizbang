@@ -60,7 +60,9 @@ Describe 'every ILRepack merge' {
   BeforeAll {
     $script:Targets = @(Get-ChildItem -Path (Join-Path $script:RepoRoot 'src') -Filter 'ILRepack.targets' -Recurse -File)
     $script:Projects = @($script:Targets | ForEach-Object {
-        Get-ChildItem -LiteralPath $_.DirectoryName -Filter '*.csproj' -File | Select-Object -First 1 })
+        # The project itself, not its baseline Roslyn build (#2989), which imports it.
+        Get-ChildItem -LiteralPath $_.DirectoryName -Filter '*.csproj' -File |
+          Where-Object { $_.Name -notlike '*.RoslynBaseline.csproj' } | Select-Object -First 1 })
   }
 
   It 'is found, so the checks below read something' {

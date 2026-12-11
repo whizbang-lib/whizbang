@@ -275,7 +275,9 @@ function Get-LockedProject {
   Assert-ExitCode 'git ls-files'
   foreach ($file in ($files | Sort-Object -Unique)) {
     $dir = Split-Path -Parent $file
-    $project = Get-ChildItem -Path $(if ($dir) { $dir } else { '.' }) -Filter '*.csproj' -File | Select-Object -First 1
+    # A project's baseline Roslyn build sits beside it with a lock file of its own under RoslynBaseline/ (#2989).
+    $project = Get-ChildItem -Path $(if ($dir) { $dir } else { '.' }) -Filter '*.csproj' -File |
+      Where-Object { $_.Name -notlike '*.RoslynBaseline.csproj' } | Select-Object -First 1
     if ($project -and $dir) { "$($dir.Replace('\', '/'))/$($project.Name)" }
     elseif ($project) { $project.Name }
   }
