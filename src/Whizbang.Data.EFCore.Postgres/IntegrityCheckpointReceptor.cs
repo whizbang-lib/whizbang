@@ -158,6 +158,11 @@ public sealed partial class IntegrityCheckpointReceptor(
           .ConfigureAwait(false), pending.TenantScope, pending.EventType);
       }
       if (actual < pending.ExpectedCount) {
+        // #3045: and the held events the checkpoint counts that the held fold, a digest, leaves out (ephemeral events).
+        actual += await coordinator.CountUnsequencedReceivedOutsideDigestsAsync(pending.OriginServiceId, pending.TenantScope,
+          pending.EventType, pending.ExpectedCount - actual, cancellationToken).ConfigureAwait(false);
+      }
+      if (actual < pending.ExpectedCount) {
         // #2588: the events this side excluded that the origin counts in the window are not missing.
         actual += (await IntegrityExclusionAdjustment.CheckpointCountsAsync(services, pending.OriginServiceId,
           pending.FromCommitSequence, pending.ToCommitSequence, cancellationToken).ConfigureAwait(false))
@@ -327,6 +332,11 @@ public sealed partial class IntegrityCheckpointReceptor(
       var actual = _bucketCount(actualBuckets, bucket.TenantScope, bucket.EventType)
         + _heldCount(held, bucket.TenantScope, bucket.EventType)
         + excluded.GetValueOrDefault((bucket.TenantScope, bucket.EventType));
+      if (actual < bucket.Count) {
+        // #3045: the held events the checkpoint counts that the held fold leaves out, read only for a bucket still short.
+        actual += await coordinator.CountUnsequencedReceivedOutsideDigestsAsync(message.OriginServiceId, bucket.TenantScope,
+          bucket.EventType, bucket.Count - actual, cancellationToken).ConfigureAwait(false);
+      }
       if (actual < bucket.Count) {
         tracker.AddPending(new IntegrityGapTracker.PendingGap {
           OriginServiceId = message.OriginServiceId,

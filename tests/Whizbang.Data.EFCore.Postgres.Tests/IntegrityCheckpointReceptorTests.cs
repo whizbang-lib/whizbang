@@ -745,6 +745,16 @@ public class IntegrityCheckpointReceptorTests {
       return Task.FromResult<IReadOnlyList<StreamDigest>>([.. Unsequenced.Where(d => eventTypes.Contains(d.EventType))]);
     }
 
+    /// <summary>#3045: per (tenant, type), the held events without a sequence the checkpoint counts and no digest folds.</summary>
+    public Dictionary<(string? Tenant, string Type), int> OutsideDigests { get; } = [];
+    public List<(string? Tenant, string Type, int Limit)> OutsideDigestAsks { get; } = [];
+
+    public Task<int> CountUnsequencedReceivedOutsideDigestsAsync(
+        Guid originServiceId, string? tenantScope, string eventType, int limit, CancellationToken cancellationToken = default) {
+      OutsideDigestAsks.Add((tenantScope, eventType, limit));
+      return Task.FromResult(Math.Min(limit, OutsideDigests.GetValueOrDefault((tenantScope, eventType))));
+    }
+
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) =>
       Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
     public Task DeregisterInstanceAsync(Guid instanceId, CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -1155,6 +1165,56 @@ public class IntegrityCheckpointReceptorTests {
     await Assert.That(fx.Transport.Published).IsEmpty().Because("nothing is missing, so nothing is redelivered");
     await Assert.That(await fx.Ledger.TryBeginRepairAsync(key, _fixedNow, TimeSpan.FromHours(1), 1)).IsTrue()
       .Because("the type lane healed, so its spent attempt is forgotten");
+  }
+
+  // ── #3045: the ephemeral events held without a sequence, which the checkpoint counts and no digest folds ──
+
+  [Test]
+  public async Task AShortWindow_TheEphemeralEventsHeldWithoutASequenceFill_IsNoGap_AndTheReadStopsAtTheDeficitAsync() {
+    // The window counts three; one is held by its origin sequence and none in the held fold, a digest, which leaves out
+    // ephemeral events. Five ephemeral events of the type are held without a sequence: the read stops at the two missing.
+    var fx = _fixture(new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.ReportOnly, PublishReportEvents = true });
+    fx.Coordinator.Counts = _ => [new CheckpointBucket { TenantScope = "tenant-a", EventType = _verifiedType, Count = 1 }];
+    fx.Coordinator.OutsideDigests[("tenant-a", _verifiedType)] = 5;
+
+    await fx.Receptor.HandleAsync(_checkpoint(fx, from: 0, to: 5, count: 3));
+    await fx.Receptor.HandleAsync(_checkpoint(fx, from: 5, to: 5, count: 0, emptyBuckets: true));
+
+    await Assert.That(fx.Dispatcher.Published).IsEmpty()
+      .Because("the origin counts the ephemeral events the consumer holds without a sequence, and so does the recount");
+    await Assert.That(fx.Coordinator.OutsideDigestAsks.Single()).IsEqualTo(("tenant-a", _verifiedType, 2))
+      .Because("only a bucket still short after the held fold reads them, and never more than its deficit");
+  }
+
+  [Test]
+  public async Task APendingGap_TheEphemeralEventsHeldWithoutASequenceFillOnTheRecount_HealsAsync() {
+    var fx = _fixture(new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, PublishReportEvents = true });
+    fx.Coordinator.Counts = _ => [];
+
+    await fx.Receptor.HandleAsync(_checkpoint(fx, from: 0, to: 5, count: 3, requestTopic: "origin.requests"));
+    fx.Coordinator.Unsequenced = [_unsequenced(1)];
+    fx.Coordinator.OutsideDigests[("tenant-a", _verifiedType)] = 2;
+    await fx.Receptor.HandleAsync(_checkpoint(fx, from: 5, to: 5, count: 0, emptyBuckets: true, requestTopic: "origin.requests"));
+
+    await Assert.That(fx.Dispatcher.Published).IsEmpty()
+      .Because("one held event in the held fold and two ephemeral ones outside it are the window's three");
+    await Assert.That(fx.Transport.Published).IsEmpty().Because("nothing is missing, so nothing is redelivered");
+    await Assert.That(fx.Coordinator.OutsideDigestAsks[^1]).IsEqualTo(("tenant-a", _verifiedType, 2))
+      .Because("the recount reads past the held fold only for the deficit it leaves");
+  }
+
+  [Test]
+  public async Task AWindowShortByMoreThanEveryHeldEvent_IsStillAGapAsync() {
+    var fx = _fixture(new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.ReportOnly, PublishReportEvents = true });
+    fx.Coordinator.Counts = _ => [];
+    fx.Coordinator.OutsideDigests[("tenant-a", _verifiedType)] = 1;
+
+    await fx.Receptor.HandleAsync(_checkpoint(fx, from: 0, to: 5, count: 3));
+    await fx.Receptor.HandleAsync(_checkpoint(fx, from: 5, to: 5, count: 0, emptyBuckets: true));
+
+    var report = (IntegrityGapDetected)fx.Dispatcher.Published.Single();
+    await Assert.That(report.ActualCount).IsEqualTo(1)
+      .Because("three expected and one ephemeral event held: a genuinely missing event is still a gap, counted with what is held");
   }
 
   // ── #2186: the gap tracker judges ownership by the same rule as the ledger ──

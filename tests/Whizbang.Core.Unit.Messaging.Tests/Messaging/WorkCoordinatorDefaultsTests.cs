@@ -1142,6 +1142,16 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task CountUnsequencedReceivedOutsideDigestsAsync_WithoutProviderSupport_CountsNoneAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var count = await coordinator.CountUnsequencedReceivedOutsideDigestsAsync(Guid.Empty, null, "Contracts.T", 5);
+
+    await Assert.That(count).IsEqualTo(0)
+      .Because("a store that cannot tell holds no such events as far as a checkpoint knows, and counts as before (#3045)");
+  }
+
+  [Test]
   public async Task IntegrityRecordMissingEventsAsync_WithoutProviderSupport_RecordsNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 
