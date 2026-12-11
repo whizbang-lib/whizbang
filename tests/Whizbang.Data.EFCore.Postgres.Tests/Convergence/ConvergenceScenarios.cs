@@ -45,6 +45,10 @@ internal static class ConvergenceScenarios {
     new("stream-archived-before-its-history-arrived", "#2993, #3016",
       "the repair is refused by the archived stream, given up, re-armed and given up again (#2993)",
       StreamArchivedBeforeItsHistoryArrivedAsync),
+    new("stream-archived-after-its-carried-detail-rolled-off", "#2993, #3037",
+      "the restore folds the stream's events into its bucket a second time and leaves them in their epochs' removed part, "
+      + "so the type fold of the sealed epoch mismatches while every stream matches: the drill-down names no stream (#3037)",
+      StreamArchivedAfterItsCarriedDetailRolledOffAsync),
     new("seal-re-answer-older-than-the-deduplication-window", "#3007",
       "thousands of redelivered events the consumer already stored become dispatchable inbox work (#3007 a)",
       SealReAnswerAtVolumeAsync),
@@ -142,6 +146,19 @@ internal static class ConvergenceScenarios {
       string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
     var (pair, stream, _, _) = await _streamWithAGapAsync("stream-archived-before-its-history-arrived", connectionString, options);
     await EraFixtures.ArchiveOnConsumerAsync(pair.Harness, stream);
+    return pair;
+  }
+
+  /// <summary>
+  /// As <see cref="StreamArchivedBeforeItsHistoryArrivedAsync"/>, and the archive is older than the carried detail's resting
+  /// period: the maintenance cycle rolled the stream's carried detail off, so its bucket keeps its digest with the detail
+  /// cleared, and its epochs keep the removed part (#3037).
+  /// </summary>
+  public static async Task<ConvergencePair> StreamArchivedAfterItsCarriedDetailRolledOffAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    var (pair, stream, _, _) = await _streamWithAGapAsync("stream-archived-after-its-carried-detail-rolled-off", connectionString, options);
+    await EraFixtures.ArchiveOnConsumerAsync(pair.Harness, stream);
+    await EraFixtures.RollOffCarriedDetailAsync(pair.Harness.Consumer, stream);
     return pair;
   }
 

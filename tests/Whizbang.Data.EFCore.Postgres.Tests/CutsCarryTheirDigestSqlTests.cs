@@ -279,6 +279,44 @@ public class CutsCarryTheirDigestSqlTests : EFCoreTestBase {
       .Because("with nothing carried, the restored events fold back in, as before");
   }
 
+  /// <summary>
+  /// #3037: a bucket whose carried detail rolled off carried its events all the same. Its restore leaves the bucket's
+  /// digest and cleared detail as they were, takes the events out of their epochs' removed rows, refolds nothing and bumps
+  /// nothing: every digest, seal and answer is what it was before the archive. Taken for a stream archived before cuts
+  /// carried, it folded the events in a second time and left them in their epochs, so each counted twice.
+  /// </summary>
+  [Test]
+  public async Task Restore_OfAStreamWhoseCarriedDetailRolledOff_GivesItsEventsBackAndLeavesTheBucketAsItWasAsync() {
+    await using var conn = await _openAsync();
+    var stream = (Guid)TrackedGuid.New();
+    await _emitAsync(conn, stream, 3);
+    await _emitAsync(conn, (Guid)TrackedGuid.New(), 4);
+    await _sealAsync(conn, width: 2);
+    var before = await _bucketAsync(conn, stream);
+    var generation = await _generationAsync(conn);
+    var epochs = await _epochsAsync(conn);
+    var answer = await _typeAnswerAsync(conn);
+    await _archiveAsync(conn, stream, null);
+    await _executeAsync(conn, "UPDATE wh_stream_digests SET carried_at = NOW() - INTERVAL '15 days' WHERE stream_id = @s", ("s", stream));
+    await Assert.That(await _scalarAsync(conn, "SELECT wh_roll_off_carried_detail(INTERVAL '14 days', 100)")).IsEqualTo(1L)
+      .Because("precondition: the archived stream's carried detail rolls off");
+
+    await _executeAsync(conn, "SELECT * FROM wh_restore_archived_stream(@s)", ("s", stream));
+
+    var restored = await _bucketAsync(conn, stream);
+    await Assert.That((restored.Lo, restored.Hi, restored.Count)).IsEqualTo((before.Lo, before.Hi, before.Count))
+      .Because("the bucket counted the events all along; folding them in again cancels their hashes and doubles their count");
+    await Assert.That(await _scalarAsync(conn,
+      "SELECT COUNT(*) FROM wh_stream_digests WHERE stream_id = @s AND carried_lo IS NULL AND carried_count IS NULL", ("s", stream)))
+      .IsEqualTo(1L).Because("the detail that rolled off stays cleared");
+    await Assert.That(await _removedAsync(conn)).IsEqualTo((0L, 0L, 0L))
+      .Because("the restored events are live again, so no epoch counts them as removed");
+    await Assert.That(await _epochsAsync(conn)).IsEqualTo(epochs).Because("no seal moves");
+    await Assert.That(await _typeAnswerAsync(conn)).IsEqualTo(answer).Because("the type-level answer is what it was before the archive");
+    await Assert.That(await _generationAsync(conn)).IsEqualTo(generation)
+      .Because("nothing a consumer verified changed, so the generation is not bumped");
+  }
+
   // ===== purge =====
 
   [Test]

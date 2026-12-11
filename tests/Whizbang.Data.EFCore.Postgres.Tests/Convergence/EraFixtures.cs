@@ -130,6 +130,22 @@ internal static class EraFixtures {
   }
 
   /// <summary>
+  /// The carried detail of a stream's cut has passed its resting period (#3037): its cut is dated past the
+  /// <c>CarriedDetail</c> rest (14 days by default; the database measures it on its own clock, which no injected clock
+  /// moves), and the engine's roll-off (<c>wh_roll_off_carried_detail</c>, which the maintenance cycle runs) clears it.
+  /// </summary>
+  public static async Task RollOffCarriedDetailAsync(TwoServiceStore store, Guid stream) {
+    await TwoServiceHarness.ExecuteAsync(store,
+      "UPDATE wh_stream_digests SET carried_at = NOW() - INTERVAL '15 days' WHERE stream_id = @s AND carried_at IS NOT NULL", ("s", stream));
+    await TwoServiceHarness.ExecuteAsync(store, "SELECT wh_roll_off_carried_detail(INTERVAL '14 days', 1000)");
+    var kept = await TwoServiceHarness.CountAsync(store,
+      "SELECT count(*) FROM wh_stream_digests WHERE stream_id = @s AND carried_lo IS NOT NULL AND carried_count <> 0", ("s", stream));
+    if (kept != 0) {
+      throw new InvalidOperationException($"the roll-off kept the carried detail of {kept} bucket(s) of {stream}");
+    }
+  }
+
+  /// <summary>
   /// Era "deduplication rows past retention" (#3007): the consumer's deduplication rows of the events were written longer
   /// ago than <c>dedup_retention_days</c>, and the engine's maintenance purged them, so a redelivery of any of them is a
   /// first observation again.
