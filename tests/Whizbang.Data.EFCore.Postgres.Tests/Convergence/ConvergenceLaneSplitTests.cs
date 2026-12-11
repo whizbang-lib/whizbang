@@ -38,7 +38,10 @@ public class ConvergenceLaneSplitTests : EFCoreTestBase {
     await Assert.That(await _inTheConsumersOwnLaneAsync(pair)).IsEqualTo(0L)
       .Because($"every copy whose first hop names the origin goes back to the origin's lane\n{await _streamAsync(pair, stream)}\n{result.Report}");
     await Assert.That(await _consumerRewritesAsync(pair)).IsEqualTo(1L)
-      .Because($"the copies leave the consumer's sealed epochs together, in one rewrite\n{await _rewritesAsync(pair)}\n{await _streamAsync(pair, stream)}\n{result.Report}");
+      .Because($"the copies leave the consumer's sealed epochs together, in one rewrite\n{await _rewritesAsync(pair)}\n"
+               + $"{await TwoServiceHarness.DescribeTableAsync(pair.Harness.Consumer, "wh_digest_epoch_frontiers")}\n"
+               + $"positions: {await _textAsync(pair.Harness.Consumer, "SELECT string_agg(event_id::text || '@' || commit_sequence, ', ') FROM wh_event_store WHERE event_id = ANY(@s)", shippedBack)}\n"
+               + $"{await _streamAsync(pair, stream)}\n{result.Report}");
     var types = await TwoServiceHarness.CountAsync(pair.Harness.Consumer,
       "SELECT COALESCE(MAX(cardinality(rewritten_types)), 0) FROM wh_integrity_origin_rewrites WHERE scoped");
     await Assert.That(types).IsEqualTo(2L).Because($"the rewrite names the two types it moved\n{await _rewritesAsync(pair)}");
@@ -61,11 +64,11 @@ public class ConvergenceLaneSplitTests : EFCoreTestBase {
       + "\n  consumer:\n    " + await _textAsync(pair.Harness.Consumer, ROWS, stream);
   }
 
-  private static async Task<string> _textAsync(TwoServiceStore store, string sql, Guid stream) {
+  private static async Task<string> _textAsync(TwoServiceStore store, string sql, object arg) {
     await using var conn = await IntegrityServiceNode.OpenAsync(store);
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = sql;
-    cmd.Parameters.AddWithValue("s", stream);
+    cmd.Parameters.AddWithValue("s", arg);
     return (string)(await cmd.ExecuteScalarAsync())!;
   }
 

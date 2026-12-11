@@ -154,6 +154,10 @@ internal static class ConvergenceScenarios {
     var pair = await ConvergencePair.CreateAsync(name, connectionString, options, types, o => o.MaxAuditWindowSequences = (int)WIDTH);
     var h = pair.Harness;
     await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+    // The consumer numbers its own history one by one too, so the epochs its own lane seals sit where the scenario lays
+    // them out, within one cycle's closures.
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, "ALTER SEQUENCE wh_commit_seq CACHE 1");
+    Npgsql.NpgsqlConnection.ClearPool(new Npgsql.NpgsqlConnection(h.Consumer.ConnectionString));
 
     var fillers = TrackedGuid.New().Value;
     var delivered = new List<Guid>();

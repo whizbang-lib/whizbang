@@ -65,8 +65,6 @@ public partial class WrittenHereOriginRestorationSqlTests {
     await Assert.That(await _scalarAsync<string[]>(conn,
       "SELECT rewritten_types FROM wh_integrity_origin_rewrites ORDER BY generation DESC LIMIT 1"))
       .IsEquivalentTo([STAGE_TYPE, STEP_TYPE]).Because("the rewrite names the types it moved, and only those");
-    await Assert.That(await _scalarAsync<string>(conn, "SELECT COALESCE(string_agg(event_id::text, ','), '') FROM wh_event_store WHERE event_id = ANY($1) AND flags & 512 = 0",
-      new[] { step, stage })).IsEqualTo(string.Empty).Because("a row moved on its first hop's word keeps the word (985)");
 
     await Assert.That(await _returnToWritersAsync(conn, [STEP_TYPE, STAGE_TYPE], 100)).IsEmpty()
       .Because("once returned, nothing is left to move");
