@@ -6,6 +6,7 @@ using System.Text;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Messaging;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 
@@ -34,13 +35,15 @@ public class ConvergenceRewriteTests : EFCoreTestBase {
     var behind = new List<int>();
     var cycle = 100;
     for (var day = 1; day <= DAYS; day++) {
-      // Twice between two audits: a rewrite of the earliest history, and one of the middle.
-      await pair.Harness.RewriteOriginHistoryAsync(0);
-      await pair.Harness.RewriteOriginHistoryAsync(settled.Census.SealableHead / 2);
+      // Twice between two audits: a refold of the sealed epoch holding the earliest history, and of one in the middle, each
+      // finding the epoch's fold of the consumed type changed. #3024: each rewrite is one epoch, far less than one audit's
+      // reach, so the audit re-verifies the two epochs and nothing else.
+      await pair.Harness.RefoldOriginEpochAsync(0);
+      await pair.Harness.RefoldOriginEpochAsync(settled.Census.SealableHead / 2);
       _ = await ConvergenceRunner.CycleAsync(pair, ++cycle);
       var census = await ConvergenceCensus.TakeAsync(pair);
       timeline.AppendLine(CultureInfo.InvariantCulture,
-        $"day {day}: rewritten from 0 and {settled.Census.SealableHead / 2}; after the day's audit the seal is {census.Seal} of {census.SealableHead}");
+        $"day {day}: the epochs at 0 and {settled.Census.SealableHead / 2} rewritten; after the day's audit the seal is {census.Seal} of {census.SealableHead}");
       if (!census.Sealed) {
         behind.Add(day);
       }
@@ -49,8 +52,48 @@ public class ConvergenceRewriteTests : EFCoreTestBase {
     await Assert.That(behind.Count).IsEqualTo(0)
       .Because("between rewrites the consumer's seal must reach the origin's head again. It did not on day(s) "
                + string.Join(", ", behind) + ": one audit re-verifies at most MaxAuditWindowsPerAudit x MaxAuditWindowSequences "
-               + "positions, so a history longer than that never reaches the head while the origin rewrites from its start at "
+               + "positions, so a rewrite that makes it re-verify everything above the rewrite's lowest position, rather than the "
+               + "range the rewrite reached, never lets a history longer than that reach the head while the origin rewrites at "
                + "least once per audit interval\n" + timeline);
+  }
+
+  /// <summary>
+  /// #3046: the origin retires a type the consumer does not consume, through the engine's purge. The purge reaches the whole
+  /// history (a step every third position), so a rewrite recorded for every type lowers the consumer's seal to the first
+  /// step and leaves it re-verifying history of a type nothing of which changed.
+  /// </summary>
+  [Test]
+  public async Task RetiringATypeTheConsumerDoesNotConsume_LeavesItsSealWhereItWasAsync() {
+    await using var pair = await ConvergenceScenarios.OriginWithATypeTheConsumerDoesNotConsumeAsync(ConnectionString, DbContextOptions);
+    var settled = await ConvergenceRunner.RunAsync(pair);
+    await Assert.That(settled.Census.Sealed).IsTrue().Because($"precondition: the pair seals before the purge\n{settled.Report}");
+
+    await TwoServiceHarness.ExecuteAsync(pair.Harness.Origin, "SELECT * FROM wh_retire_event_types(@n, 500)",
+      ("n", new[] { RuleTypeName.Of(ConvergenceEmit.TypeOf<StepRecorded>()) }));
+    _ = await ConvergenceRunner.CycleAsync(pair, 101);
+    var census = await ConvergenceCensus.TakeAsync(pair);
+
+    await Assert.That(census.Seal).IsGreaterThanOrEqualTo(settled.Census.Seal)
+      .Because($"the purge changed only steps, which this consumer does not consume: its seal was {settled.Census.Seal} and is "
+               + $"{census.Seal} after the audit that learned of the purge");
+  }
+
+  /// <summary>#3046: as <see cref="RetiringATypeTheConsumerDoesNotConsume_LeavesItsSealWhereItWasAsync"/>, for the
+  /// reclassification of the type's history as ephemeral.</summary>
+  [Test]
+  public async Task ReclassifyingATypeTheConsumerDoesNotConsume_LeavesItsSealWhereItWasAsync() {
+    await using var pair = await ConvergenceScenarios.OriginWithATypeTheConsumerDoesNotConsumeAsync(ConnectionString, DbContextOptions);
+    var settled = await ConvergenceRunner.RunAsync(pair);
+    await Assert.That(settled.Census.Sealed).IsTrue().Because($"precondition: the pair seals before the reclassification\n{settled.Report}");
+
+    await TwoServiceHarness.ExecuteAsync(pair.Harness.Origin, "SELECT * FROM reclassify_events_ephemeral(@n)",
+      ("n", new[] { ConvergenceEmit.TypeOf<StepRecorded>() }));
+    _ = await ConvergenceRunner.CycleAsync(pair, 101);
+    var census = await ConvergenceCensus.TakeAsync(pair);
+
+    await Assert.That(census.Seal).IsGreaterThanOrEqualTo(settled.Census.Seal)
+      .Because("the reclassification changed only steps, which this consumer does not consume: its seal was "
+               + $"{settled.Census.Seal} and is {census.Seal} after the audit that learned of it");
   }
 
   [Test]
@@ -74,10 +117,10 @@ public class ConvergenceRewriteTests : EFCoreTestBase {
     }
 
     await Assert.That(recoveredAfter).IsGreaterThan(0).Because("the seal comes back once the origin stops rewriting\n" + timeline);
-    // Measured: the first audit after a rewrite learns of it and drops the seal, and re-verifies nothing; re-verification
-    // starts with the next audit. Whether that audit should also re-verify is the owner's to decide (reported on #3010).
-    await Assert.That(recoveredAfter).IsLessThanOrEqualTo(needed + 1)
+    // #3024 (owner's decision, 2026-12-10): the audit that learns of a rewrite starts re-verifying in the same cycle, so no
+    // audit is spent only learning of it.
+    await Assert.That(recoveredAfter).IsLessThanOrEqualTo(needed)
       .Because($"a history of {settled.Census.SealableHead} positions needs {needed} audit(s) of {perAudit} positions each, "
-               + $"after the audit that learns of the rewrite\n{timeline}");
+               + $"the first of them the audit that learns of the rewrite\n{timeline}");
   }
 }

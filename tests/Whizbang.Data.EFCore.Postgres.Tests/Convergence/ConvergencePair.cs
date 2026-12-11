@@ -117,7 +117,7 @@ internal sealed class ConvergencePair : IAsyncDisposable {
   public static async Task<ConvergencePair> CreateAsync(
       string name, string consumerConnectionString, DbContextOptions<WorkCoordinationDbContext> consumerOptions,
       IReadOnlyList<string> consumedTypes, Action<StreamIntegrityOptions>? configure = null, bool objectArchives = false,
-      IReadOnlyList<Type>? declaredEphemeral = null) {
+      IReadOnlyList<Type>? declaredEphemeral = null, bool consumerKeepsOnlyConsumed = false) {
     var clock = new ConvergenceClock(Start);
     var originClock = new ConvergenceSkewedClock(clock);
     var logs = new ConvergenceLogs();
@@ -131,6 +131,7 @@ internal sealed class ConvergencePair : IAsyncDisposable {
       loggerFactory: logs, engine: Engine(clock, originClock) with {
         ObjectArchives = objectArchives,
         Catalog = declaredEphemeral is { Count: > 0 } ephemeral ? new DeclaredCatalog(ephemeral) : null,
+        ConsumerKeepsOnlyConsumed = consumerKeepsOnlyConsumed,
       });
     return _watched(new ConvergencePair(name, harness, clock, originClock, consumedTypes, logs));
   }

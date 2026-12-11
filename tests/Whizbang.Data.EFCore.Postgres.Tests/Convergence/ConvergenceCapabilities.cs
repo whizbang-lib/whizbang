@@ -452,9 +452,11 @@ internal sealed class RollingDeploy : ConvergenceCapability {
 /// stream under each of two healthy tenants, each missing one event on the consumer, which the origin can redeliver. The
 /// healthy tenants must be repaired and the broken one reported; one tenant must not hold the others back. The seal is the
 /// origin's, not a tenant's, so the pair stops at the broken tenant's blocker: what is judged is the tenants. Without
-/// <c>healthy</c> only the broken tenant is written: the purged event alone.
+/// <c>healthy</c> only the broken tenant is written: the purged event alone. #3051: with <c>oneTenant</c> the broken stream
+/// and the healthy ones are all the first healthy tenant's, so a blocker low in a tenant's history holds back a repairable
+/// gap of the same tenant; <c>reaches</c> places the healthy streams that many audits' reach above the broken one.
 /// </summary>
-internal sealed class Tenants(bool healthy = true) : ConvergenceCapability {
+internal sealed class Tenants(bool healthy = true, bool oneTenant = false, int reaches = 1) : ConvergenceCapability {
   /// <summary>The healthy tenants.</summary>
   public static readonly string[] Healthy = ["tenant-a", "tenant-b"];
 
@@ -491,16 +493,16 @@ internal sealed class Tenants(bool healthy = true) : ConvergenceCapability {
     }
 
     BrokenStream = TrackedGuid.New().Value;
-    var broken = await h.EmitAsync([.. Enumerable.Range(0, 3).Select(k => entry(BrokenStream, n++, BROKEN))]);
+    var broken = await h.EmitAsync([.. Enumerable.Range(0, 3).Select(k => entry(BrokenStream, n++, oneTenant ? Healthy[0] : BROKEN))]);
     _brokenEvent = broken[1];
     _brokenPosition = await TwoServiceHarness.CountAsync(h.Origin, "SELECT commit_sequence FROM wh_event_store WHERE event_id = @e",
       ("e", _brokenEvent));
     delivered.AddRange([broken[0], broken[2]]);
-    await fillToAsync(await EraFixtures.OriginHeadAsync(h) + reach + width);
+    await fillToAsync(await EraFixtures.OriginHeadAsync(h) + (reach * reaches) + width);
     var missing = new List<Guid>();
     foreach (var tenant in healthy ? Healthy : []) {
       var stream = TrackedGuid.New().Value;
-      var ids = await h.EmitAsync([.. Enumerable.Range(0, 3).Select(k => entry(stream, n++, tenant))]);
+      var ids = await h.EmitAsync([.. Enumerable.Range(0, 3).Select(k => entry(stream, n++, oneTenant ? Healthy[0] : tenant))]);
       delivered.AddRange([ids[0], ids[2]]);
       missing.Add(ids[1]);
     }
@@ -511,13 +513,13 @@ internal sealed class Tenants(bool healthy = true) : ConvergenceCapability {
       "SELECT count(*) FROM wh_purge_streams(@s, false, @p, 0, 'stream-disposition', @r)",
       ("s", new[] { BrokenStream }), ("p", TrackedGuid.New().Value), ("r", EraFixtures.DISPOSITION_PURGE_REASON));
     Notes.Add($"tenants: {BROKEN} stream {BrokenStream} lost event {_brokenEvent} to the origin's purge; healthy tenants each miss one "
-              + $"event ({string.Join(", ", missing)}), more than {reach} positions above it");
+              + $"event ({string.Join(", ", missing)}), more than {reach * reaches} positions above it{(oneTenant ? ", all in one tenant" : "")}");
   }
 
   /// <inheritdoc />
   public override async Task<CapabilityFinding> JudgeAsync(ConvergencePair pair, PairCensus census) {
     var found = CapabilityFinding.None;
-    var held = census.Blockers.Concat(census.BelowSeal).Where(b => Healthy.Contains(b.Tenant)).ToList();
+    var held = census.Blockers.Concat(census.BelowSeal).Where(b => Healthy.Contains(b.Tenant) && b.StreamId != BrokenStream).ToList();
     var broken = census.Blockers.Concat(census.BelowSeal).Where(b => b.Tenant == BROKEN || b.StreamId == BrokenStream).ToList();
     Notes.Add($"tenants: healthy blockers {held.Count}, broken-tenant blockers {broken.Count} "
               + $"({string.Join(", ", broken.Select(b => b.Kind).Distinct())})");

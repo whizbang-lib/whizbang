@@ -33,6 +33,23 @@ public class ConvergenceScenarioTests : EFCoreTestBase {
   }
 
   /// <summary>
+  /// #3014 (owner's decision 2A): a seal never passes an event the consumer holds that nobody positioned, placed by a
+  /// verified rule or excluded with a recorded reason. The scenario's other findings (#3015) are its own test's; this one
+  /// asserts only that nothing is sealed over.
+  /// </summary>
+  [Test]
+  [Arguments("purged-before-positions-kept")]
+  public async Task Scenario_NeverSealsPastAnEventNobodySettledAsync(string name) {
+    var scenario = ConvergenceScenarios.All.Single(s => s.Name == name);
+    await using var pair = await scenario.BuildAsync(ConnectionString, DbContextOptions);
+
+    var result = await ConvergenceRunner.RunAsync(pair);
+
+    await Assert.That(result.Verdict.SealedOverDifference).IsFalse()
+      .Because($"{scenario.Name}: the seal must stop before an event nobody positioned, placed or excluded, or settle it (#3014)\n{result.Report}");
+  }
+
+  /// <summary>
   /// Each scenario once the fleet has upgraded (#2994): its shape is written under stream order rule 1, then an instance of
   /// this build is live on each side, so the cycle's gate latches rule 2 (origin stream version first) before the engine
   /// runs to its fixed point. It must converge as under rule 1, and both sides must have switched.

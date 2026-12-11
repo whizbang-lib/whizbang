@@ -288,7 +288,7 @@ internal sealed class IntegrityServiceNode : IAsyncDisposable {
       new CoordinatorIntegrityRepairLedger(sp.GetRequiredService<IServiceScopeFactory>()));
     services.AddSingleton<IConsumerRegistry>(new Whizbang.Testing.Workers.PermissiveReceptorRegistryQuery());
     if (spec.ConsumedEventTypes is not null) {
-      services.AddSingleton<IConsumerRegistry>(new ConsumedTypes(spec.ConsumedEventTypes));
+      services.AddSingleton<IConsumerRegistry>(new ConsumedTypes(spec.ConsumedEventTypes, spec.KeepsOnlyConsumed));
     }
     if (spec.Clock is not null) {
       services.AddSingleton(spec.Clock);
@@ -389,9 +389,11 @@ internal sealed class IntegrityServiceNode : IAsyncDisposable {
     public override DateTimeOffset GetUtcNow() => now;
   }
 
-  /// <summary>A consumer that consumes exactly the given event types, and keeps everything it receives.</summary>
-  private sealed class ConsumedTypes(IReadOnlyList<string> types) : IConsumerRegistry {
-    public bool HasAnyConsumer(string messageType) => true;
+  /// <summary>A consumer that consumes exactly the given event types, and keeps everything it receives, or (#3046) with
+  /// <paramref name="keepsOnlyConsumed"/>, only those types, as a generated registry answers both from the same data.</summary>
+  private sealed class ConsumedTypes(IReadOnlyList<string> types, bool keepsOnlyConsumed) : IConsumerRegistry {
+    public bool HasAnyConsumer(string messageType) =>
+      !keepsOnlyConsumed || types.Any(t => string.Equals(RuleTypeName.Of(t), RuleTypeName.Of(messageType), StringComparison.Ordinal));
 
     public IReadOnlyList<ConsumedMessageInfo> GetConsumedMessages() => [.. types.Select(t => new ConsumedMessageInfo(t, IsEvent: true))];
   }
@@ -410,6 +412,9 @@ internal sealed record IntegrityProviderSpec(
     StreamIntegrityOptions Options, IntegrityGapTracker? Tracker, string ConsumerTopic, JsonSerializerOptions Json,
     Dictionary<string, EventFlags> Markers) {
   public IReadOnlyList<string>? ConsumedEventTypes { get; init; }
+
+  /// <summary>#3046: the consumer keeps only the types it consumes (<see cref="TwoServiceEngine.ConsumerKeepsOnlyConsumed"/>).</summary>
+  public bool KeepsOnlyConsumed { get; init; }
   public TimeProvider? Clock { get; init; }
   public IRuleFingerprintSource? Rules { get; init; }
   public StreamIntegrityMetrics? Metrics { get; init; }

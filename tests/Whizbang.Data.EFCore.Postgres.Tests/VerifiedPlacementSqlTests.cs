@@ -39,7 +39,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>resilience/stream-integrity#an-event-purged-before-its-position-was-kept-is-placed-by-verification</docs>
 [Category("Integration")]
 [Category("Shard3")]
-public class VerifiedPlacementSqlTests : EFCoreTestBase {
+public partial class VerifiedPlacementSqlTests : EFCoreTestBase {
   private const string TYPE = "Saga.Contracts.SagaItemCompleted, Saga.Contracts";
   private const string TENANT = "tenant-a";
   private const int BOUND = 3;

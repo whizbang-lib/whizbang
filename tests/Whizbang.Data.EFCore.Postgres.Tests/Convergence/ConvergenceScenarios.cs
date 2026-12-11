@@ -39,7 +39,8 @@ internal static class ConvergenceScenarios {
   /// <summary>Every scenario, by name.</summary>
   public static IReadOnlyList<ConvergenceScenario> All { get; } = [
     new("purged-before-positions-kept", "#2967, #2979, #3014, #3015, #3016",
-      "the seal passes an event nobody can position (#3014), and the position walk re-reads the placed event every lap",
+      "the held event is escalated to an operator in more than one cycle before it is placed (#3015); since #3014 the seal "
+      + "no longer passes it unplaced",
       PurgedBeforePositionsKeptAsync),
     new("legacy-children-beside-an-excluded-duplicate", "#2962, #2991, #3015, #3016, #3035",
       "the position walk re-reads the placed children every lap (#3015, #3016)",
@@ -653,6 +654,36 @@ internal static class ConvergenceScenarios {
     var held = await EraFixtures.HoldChildrenUnderLegacyIdsAsync(h, command, composite, copies,
       ConvergenceEmit.OlderBuildOf<StepRecorded>(1, 65));
     return (pair, stream, [.. copies], held);
+  }
+
+  /// <summary>
+  /// #3046: an origin's history of two types, epoch width 10, filled to 132 like
+  /// <see cref="OriginWithHistoryLongerThanOneAuditAsync"/>: every third event a step, the rest entries, each type on streams of
+  /// its own. The consumer consumes the entries only, and is delivered them.
+  /// </summary>
+  public static async Task<ConvergencePair> OriginWithATypeTheConsumerDoesNotConsumeAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    string[] types = [ConvergenceEmit.TypeOf<EntryAppended>()];
+    // The consumer keeps only what it consumes, as a deployed one does: what it keeps is what it compares.
+    var pair = await ConvergencePair.CreateAsync("origin-rewriting-a-type-not-consumed", connectionString, options, types,
+      o => o.MaxAuditWindowSequences = (int)WIDTH, consumerKeepsOnlyConsumed: true);
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+    // Each type on streams of its own, so a reclassification converts the steps' streams whole.
+    Guid[] streams = [.. Enumerable.Range(0, 10).Select(_ => TrackedGuid.New().Value)];
+    Guid[] stepStreams = [.. Enumerable.Range(0, 4).Select(_ => TrackedGuid.New().Value)];
+    var emitted = new List<Guid>();
+    var entries = new List<Guid>();
+    await EraFixtures.FillToAsync(h, 132, n => n % 3 == 0
+      ? ConvergenceEmit.Of(stepStreams[n % stepStreams.Length], new StepRecorded(stepStreams[n % stepStreams.Length], n))
+      : ConvergenceEmit.Of(streams[n % streams.Length], new EntryAppended(streams[n % streams.Length], n)), emitted);
+    for (var n = 0; n < emitted.Count; n++) {
+      if (n % 3 != 0) {
+        entries.Add(emitted[n]);
+      }
+    }
+    _ = await h.DeliverInBatchesAsync(entries, withStreamVersion: true);
+    return pair;
   }
 
   /// <summary>

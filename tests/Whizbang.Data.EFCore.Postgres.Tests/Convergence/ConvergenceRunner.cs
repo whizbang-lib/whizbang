@@ -81,6 +81,21 @@ internal sealed record ConvergenceVerdict(
   /// <summary>Sealed to the origin's head, nothing sealed over, and liveness clean: what every scenario asserts (#3010).</summary>
   public static ConvergenceVerdict Converges { get; } = new(ConvergenceOutcome.Sealed, null, LivenessFinding.None, false);
 
+  /// <summary>
+  /// The verdict a census and a run's liveness findings make: sealed when the seal reached the origin's sealable head, the
+  /// first blocker of a stopped pair, and whether the seal is over a difference (#3014): a blocker below the seal, or, on
+  /// a sealed pair, a blocker the census could not position, which the seal may have passed. A blocker positioned at or
+  /// above the seal was not passed by it.
+  /// </summary>
+  public static ConvergenceVerdict Of(PairCensus census, LivenessFinding liveness) {
+    ArgumentNullException.ThrowIfNull(census);
+    return new ConvergenceVerdict(
+      census.Sealed ? ConvergenceOutcome.Sealed : ConvergenceOutcome.Stopped,
+      census.Sealed ? null : census.FirstBlocker,
+      liveness,
+      census.BelowSeal.Count > 0 || (census.Sealed && census.Blockers.Any(b => b.Position is null)));
+  }
+
 
   /// <inheritdoc />
   public override string ToString() =>
@@ -233,12 +248,7 @@ internal static class ConvergenceRunner {
     foreach (var capability in options.With) {
       found |= await capability.JudgeAsync(pair, census);
     }
-    var verdict = new ConvergenceVerdict(
-      census.Sealed ? ConvergenceOutcome.Sealed : ConvergenceOutcome.Stopped,
-      census.Sealed ? null : census.FirstBlocker,
-      liveness,
-      census.BelowSeal.Count > 0 || (census.Sealed && census.Blockers.Count > 0),
-      found);
+    var verdict = ConvergenceVerdict.Of(census, liveness) with { Capability = found };
     var fixedPoint = (liveness & LivenessFinding.NoFixedPoint) != 0 ? 0 : lastProgress + 1;
     var report = _report(pair, verdict, census, fixedPoint, log, churned, repeated,
       [.. duplicates, .. pastTheBound, .. escalations, .. remembered.Take(4), .. warned, .. options.With.SelectMany(c => c.Notes)]);
@@ -323,9 +333,13 @@ internal static class ConvergenceRunner {
       _items(r, census.BelowSeal);
     }
     if (census.Blockers.Count > 0) {
-      var heading = census.Sealed
-        ? $"SEALED PAST {census.Blockers.Count} event(s) nobody positioned, placed or excluded (#3014):"
-        : $"blocking ({census.Blockers.Count}), first: {census.FirstBlocker}";
+      var unpositioned = census.Blockers.Count(b => b.Position is null);
+      var heading = $"blocking ({census.Blockers.Count}), first: {census.FirstBlocker}";
+      if (census.Sealed) {
+        heading = unpositioned > 0
+          ? $"SEALED PAST {unpositioned} event(s) nobody positioned, placed or excluded (#3014); {census.Blockers.Count} blocker(s) in all:"
+          : $"sealed to the sealable head; {census.Blockers.Count} blocker(s) at or above the seal, in history no epoch has closed over yet:";
+      }
       r.AppendLine(heading);
       foreach (var group in census.Blockers.GroupBy(b => b.Kind)) {
         r.AppendLine(CultureInfo.InvariantCulture, $"  {group.Key}: {group.Count()}");

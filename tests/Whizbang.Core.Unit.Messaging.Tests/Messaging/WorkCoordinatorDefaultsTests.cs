@@ -1142,6 +1142,27 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task ArchivedHistoryInWindows_WithoutProviderSupport_IsNeitherCountedNorAskedForAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    await Assert.That(coordinator.CountsArchivedHistoryInWindows).IsFalse()
+      .Because("a store that cannot count its archived history never asks an origin to count its own (#3034)");
+    await Assert.That(await coordinator.ComputeStreamDigestsWindowedCountingArchivedAsync(null, 0, 10, null, 10, TimeSpan.Zero)).IsNull();
+    await Assert.That(await coordinator.ComputeStreamDigestsForChunkCountingArchivedAsync(Guid.Empty, [], 0, 10, TimeSpan.Zero)).IsNull();
+  }
+
+  [Test]
+  public async Task IntegrityPlaceHeldInWindowAsync_WithoutProviderSupport_PlacesNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var placed = await coordinator.IntegrityPlaceHeldInWindowAsync(
+      Guid.Empty, 0, 10, [new StreamDigest { EventType = "Contracts.T", StreamId = Guid.Empty, DigestLo = 1, DigestHi = 2, EventCount = 1 }], 3, TimeSpan.Zero);
+
+    await Assert.That(placed).IsEqualTo(0)
+      .Because("a store that cannot place leaves a window held events complete unsealed: the seal never passes them (#3014)");
+  }
+
+  [Test]
   public async Task IntegrityRecordMissingEventsAsync_WithoutProviderSupport_RecordsNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 
@@ -1329,6 +1350,38 @@ public class WorkCoordinatorDefaultsTests {
 
     await Assert.That(task.IsCompletedSuccessfully).IsTrue();
     await task;
+  }
+
+  [Test]
+  public async Task IntegrityKeepVerifiedRangeAsync_WithoutProviderSupport_KeepsNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    await Assert.That(async () => await coordinator.IntegrityKeepVerifiedRangeAsync(Guid.Empty, 1, 10, 20)).ThrowsNothing()
+      .Because("#3051: an engine without the seal store keeps nothing, and its walks ask from the seal as before");
+  }
+
+  [Test]
+  [Arguments(10L, 0L, 10L)]
+  [Arguments(10L, 30L, 30L)]
+  public async Task IntegrityWalkFromAsync_WithoutProviderSupport_GoesOnFromTheLaterOfTheWindowsEndAndTheSealAsync(
+      long from, long seal, long expected) {
+    IWorkCoordinator coordinator = new SealOnlyCoordinator(seal);
+
+    await Assert.That(await coordinator.IntegrityWalkFromAsync(Guid.Empty, from)).IsEqualTo(expected)
+      .Because("#3051: without the seal store's cursor and kept ranges, a walk goes on as it always did");
+  }
+
+  /// <summary>#3051: an engine that reads a seal and nothing else.</summary>
+  private sealed class SealOnlyCoordinator(long seal) : MinimalWorkCoordinator, IWorkCoordinator {
+    Task<long> IWorkCoordinator.GetIntegritySealAsync(Guid originServiceId, CancellationToken cancellationToken) =>
+      Task.FromResult(seal);
+  }
+
+  [Test]
+  public async Task IntegrityRecordWalkStoppedAsync_WithoutProviderSupport_RecordsNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    await Assert.That(async () => await coordinator.IntegrityRecordWalkStoppedAsync(Guid.Empty, 40)).ThrowsNothing();
   }
 
   [Test]

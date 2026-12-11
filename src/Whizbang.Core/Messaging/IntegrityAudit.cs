@@ -188,6 +188,18 @@ public sealed record RequestIntegrityManifest : ICommand, IControlPlaneMessage {
   public bool WholeStreams { get; init; }
 
   /// <summary>
+  /// #3034: on a windowed stream-level ask, asks the origin to count, in each stream's digest of the window, the history of
+  /// the stream it holds only in its archive: its own events archived to the archive table or, indexed by position, to an
+  /// object store. A whole-stream archive needs no consumer seal by default (<c>Sealing:CutWaitsForConsumers</c>), so a
+  /// consumer missing an event of an archived stream mismatches the window at type level, where sealed epochs keep what a
+  /// cut removed, and without it the drill-down finds no stream to repair. Set only by a consumer that counts its own
+  /// archived history the same way (<see cref="IWorkCoordinator.CountsArchivedHistoryInWindows"/>); an origin that
+  /// predates the field answers as before and does not echo it (<see cref="IntegrityManifest.CountsArchivedHistory"/>).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  public bool CountsArchivedHistory { get; init; }
+
+  /// <summary>
   /// #2813: on a type-level ask that continues a walk after a window the origin shortened to fit one chunk, how many
   /// positions the origin should fold first: twice the shortened window's width, so a type-rich origin folds about what
   /// it answers instead of its whole window cap before shortening again. The origin shortens further when even that does
@@ -439,6 +451,14 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   public bool Shortened { get; init; }
 
   /// <summary>
+  /// #3034: the echo of <see cref="RequestIntegrityManifest.CountsArchivedHistory"/>: this stream-level window counts the
+  /// origin's archived history of each stream it names. The asker then counts its own archived history of those streams
+  /// the same way; without the echo (an origin that predates it, or one that cannot) both sides count live history only.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  public bool CountsArchivedHistory { get; init; }
+
+  /// <summary>
   /// #2813: the echo of the ask's <see cref="RequestIntegrityManifest.AuditPositionsWalked"/>. Null when the ask carried
   /// none, and from an origin that predates the field; the walk then counts its windows instead.
   /// </summary>
@@ -591,6 +611,15 @@ public sealed record IntegrityHistoryRewrite(long SinceGeneration, long? Rewritt
   /// </summary>
   /// <docs>resilience/stream-integrity#a-rewrite-lowers-only-the-seals-of-the-types-it-touched</docs>
   public IntegrityRewriteScope? Scope { get; init; }
+
+  /// <summary>
+  /// #3024: on the consumer's side, the rewritten ranges it counts (of the types it compares, and of unknown types), which
+  /// the generation guard subtracts from what the consumer verified: the seal falls to the first position they reached
+  /// below it, and the verified history they did not reach is kept. Null when the origin's answer carried no ranges: the
+  /// guard then lowers the seal to <see cref="RewrittenFrom"/>, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-keeps-what-a-rewrite-did-not-reach</docs>
+  public IReadOnlyList<IntegrityRewriteRange>? Ranges { get; init; }
 }
 
 /// <summary>
@@ -608,7 +637,29 @@ public sealed record IntegrityRewriteScope {
 
   /// <summary>Per event type (the stored name, as digests carry it), the lowest position a rewrite of it touched.</summary>
   public List<IntegrityTypeRewrite> Types { get; init; } = [];
+
+  /// <summary>
+  /// #3024: the ranges of the origin's own lane the rewrites reached, merged per type, so a consumer re-verifies those
+  /// ranges for the types it consumes and keeps its verification of the history between and above them. A range whose
+  /// <see cref="IntegrityRewriteRange.EventType"/> is null may hold any type; one whose
+  /// <see cref="IntegrityRewriteRange.Until"/> is null has no end known. <see cref="UnscopedFrom"/> and
+  /// <see cref="Types"/> stay the lowest of them, for a consumer that predates this field. Null from an origin that
+  /// predates it: the consumer then lowers its seal to the floor, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-rewrite-re-verifies-only-the-ranges-it-reached</docs>
+  public List<IntegrityRewriteRange>? Ranges { get; init; }
 }
+
+/// <summary>
+/// #3024: a range of an origin's own lane a rewrite reached, <c>[From, Until)</c>, for one event type.
+/// </summary>
+/// <param name="EventType">The stored event type name, as the origin's digests carry it; null when the rewrite's types are
+/// not known, so the range counts for every consumer.</param>
+/// <param name="From">The first position the rewrite reached.</param>
+/// <param name="Until">The end of the range, exclusive; null when no end is known, so the range reaches the head.</param>
+/// <docs>resilience/stream-integrity#a-rewrite-re-verifies-only-the-ranges-it-reached</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginRewriteRangeSqlTests.cs</tests>
+public sealed record IntegrityRewriteRange(string? EventType, long From, long? Until);
 
 /// <summary>#2964: the lowest position of an origin's own lane a rewrite of one event type touched.</summary>
 /// <param name="EventType">The stored event type name, as the origin's digests carry it.</param>

@@ -3805,6 +3805,60 @@ public interface IWorkCoordinator {
     Task.FromResult<WindowedDigestResult?>(null);
 
   /// <summary>
+  /// #3034: whether this store counts its archived history in a stream-level window
+  /// (<see cref="ComputeStreamDigestsWindowedCountingArchivedAsync"/> as an origin,
+  /// <see cref="ComputeStreamDigestsForChunkCountingArchivedAsync"/> as a consumer). A consumer asks an origin to count its
+  /// archived history (<see cref="RequestIntegrityManifest.CountsArchivedHistory"/>) only when it counts its own. The
+  /// default is false: such a store asks and answers live history only, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  bool CountsArchivedHistoryInWindows => false;
+
+  /// <summary>
+  /// #3034: <see cref="ComputeStreamDigestsWindowedAsync"/> over this service's own lane, counting in each stream's digest
+  /// the stream's history held only in the archive: events archived to the archive table, and events archived to an object
+  /// store whose positions are indexed, where the index accounts for every event the stream's cut carried (so an event the
+  /// digests leave out is never counted). A stream with a superseding event in its archive is counted live only, as before.
+  /// Null when this engine cannot; the origin then answers live history only and does not echo the ask.
+  /// </summary>
+  /// <param name="eventTypes">Types to fold (null = all).</param>
+  /// <param name="sinceSequence">Inclusive window start.</param>
+  /// <param name="untilSequence">Exclusive window end; null = through the settled max.</param>
+  /// <param name="resumeAfterStreamId">Page start: only streams above this id (null = from the first).</param>
+  /// <param name="maxDigests">The asker's page bound: whole streams are paged, never split.</param>
+  /// <param name="settleWindow">Only events older than this count.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The page, or null when unsupported.</returns>
+  /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedHistoryStreamWindowSqlTests.cs</tests>
+  Task<WindowedDigestResult?> ComputeStreamDigestsWindowedCountingArchivedAsync(
+    IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, Guid? resumeAfterStreamId, int maxDigests,
+    TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    Task.FromResult<WindowedDigestResult?>(null);
+
+  /// <summary>
+  /// #3034: <see cref="ComputeStreamDigestsForChunkAsync"/> over the window <c>[sinceSequence, untilSequence)</c>,
+  /// counting the events this store holds from the origin in its archive table at their origin positions, as the origin
+  /// counts its archived history when it echoes <see cref="IntegrityManifest.CountsArchivedHistory"/>. A stream this store
+  /// archived to an object store (whose received events keep no position index) or whose archive holds a superseding event
+  /// cannot be folded by window, and is returned as <see cref="ArchivedChunkFold.Unfoldable"/>: neither side compares it.
+  /// Null when this engine cannot.
+  /// </summary>
+  /// <param name="originServiceId">The origin whose received lane is compared.</param>
+  /// <param name="streamIds">The manifest chunk's streams.</param>
+  /// <param name="sinceSequence">Inclusive window start on the origin's sequence.</param>
+  /// <param name="untilSequence">Exclusive window end.</param>
+  /// <param name="settleWindow">Only events older than this count.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The fold and the streams it cannot fold, or null when unsupported.</returns>
+  /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedHistoryStreamWindowSqlTests.cs</tests>
+  Task<ArchivedChunkFold?> ComputeStreamDigestsForChunkCountingArchivedAsync(
+    Guid originServiceId, IReadOnlyList<Guid> streamIds, long sinceSequence, long untilSequence, TimeSpan settleWindow,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<ArchivedChunkFold?>(null);
+
+  /// <summary>
   /// #2815: the origin's answer to a re-check that names its streams: the digests of exactly <paramref name="streamIds"/>
   /// on this service's own lane over the window <c>[sinceSequence, untilSequence)</c>, clamped at the settled head as
   /// <see cref="ComputeStreamDigestsWindowedAsync"/> clamps it, folded by the same rule, unpaged (the asker bounds the
@@ -3983,6 +4037,33 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<StreamDigest>>([]);
 
   /// <summary>
+  /// #3014: places, by verification, the events this store holds from <paramref name="originServiceId"/> without the
+  /// origin's commit sequence in the one epoch the window <c>[sinceSequence, untilSequence)</c> is, when that window's fold
+  /// here with them placed equals the origin's digest of each bucket in <paramref name="originBuckets"/> exactly. Only
+  /// events the origin answered unknown at least <paramref name="unknownAnswersBeforeResolution"/> times are placed: one
+  /// it can still position is left to the origin-position fill. All or nothing: a window that is not one epoch of this
+  /// store's lane for the origin, a bucket that does not verify, or a held event the origin may still position places
+  /// nothing. A seal never passes an event nobody positioned, placed or excluded, so a window that matches only with held
+  /// events seals only once they are placed. The default places nothing, and such a window stays unsealed.
+  /// </summary>
+  /// <param name="originServiceId">The origin the events were received from.</param>
+  /// <param name="sinceSequence">The window's inclusive start.</param>
+  /// <param name="untilSequence">The window's exclusive end.</param>
+  /// <param name="originBuckets">The origin's (tenant, type) digests of the window that the held events completed.</param>
+  /// <param name="unknownAnswersBeforeResolution">The unknown answers after which the origin can no longer position an
+  /// event (<see cref="OriginPositionFillOptions.UnknownAnswersBeforeResolution"/>).</param>
+  /// <param name="settleWindow">Only events older than this count, matching the windowed folds.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The events placed; 0 when nothing was.</returns>
+  /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Window.cs</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The window being placed in, the origin's digests that verify it, the unknown-answer bound and the settle horizon: a request object would become public API in Core and would have to be versioned alongside the method.")]
+  Task<int> IntegrityPlaceHeldInWindowAsync(
+    Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
+    int unknownAnswersBeforeResolution, TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
+
+  /// <summary>
   /// The consumer's verified watermark for an origin (#80-C): every sequence below it proved
   /// clean in a past complete-window audit, so steady-state audits start here instead of zero —
   /// what stops verified history from being re-shipped and re-verified forever. Default 0 =
@@ -4014,11 +4095,61 @@ public interface IWorkCoordinator {
   /// no resume cursor). Monotonic — a late or replayed advance can only move it forward. Default
   /// no-op for engines without the seal store.
   /// </summary>
+  /// <remarks>#3024: the seal then takes every range of verified history kept above it (by the generation guard, when a
+  /// rewrite reached below it) that it now reaches, so it can end past <c>through</c>.</remarks>
   /// <param name="originServiceId">The origin the seal is against.</param>
   /// <param name="through">The verified window's exclusive end — the next audit's start.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <docs>resilience/stream-integrity</docs>
   Task AdvanceIntegritySealAsync(Guid originServiceId, long through, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
+
+  /// <summary>
+  /// #3051: keeps a window that verified on its own above the seal, <c>[from, until)</c>, beside the seal, so the seal takes
+  /// it once it reaches it and no later walk asks for it again. Nothing is kept against a generation other than the one
+  /// recorded beside the seal; a window starting at or below the seal advances it instead. Default no-op: an engine without
+  /// the seal store keeps nothing, and its walks ask from the seal as before.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="generation">The origin generation the window was verified against (the answer's).</param>
+  /// <param name="from">The window's first position.</param>
+  /// <param name="until">The window's end, exclusive.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#an-audit-walks-past-a-window-it-cannot-seal</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityKeepVerifiedRangeAsync_WithoutProviderSupport_KeepsNothingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/AuditWalkPastStuckSealSqlTests.cs</tests>
+  Task IntegrityKeepVerifiedRangeAsync(
+      Guid originServiceId, long generation, long from, long until, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
+
+  /// <summary>
+  /// #3051: where an audit's walk goes on after a window ending at <paramref name="from"/>: from the seal when the window
+  /// sealed; past a window that did not seal, from where the last audit's walk stopped when that lies further up (so each
+  /// audit spends its budget on history the last one did not reach); in either case past every range kept beside the seal.
+  /// Default: the later of <paramref name="from"/> and the seal, as every walk went on before.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="from">The end of the window the walk compared.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The first position of the walk's next window.</returns>
+  /// <docs>resilience/stream-integrity#an-audit-walks-past-a-window-it-cannot-seal</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityWalkFromAsync_WithoutProviderSupport_GoesOnFromTheLaterOfTheWindowsEndAndTheSealAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/AuditWalkPastStuckSealSqlTests.cs</tests>
+  async Task<long> IntegrityWalkFromAsync(Guid originServiceId, long from, CancellationToken cancellationToken = default) =>
+    Math.Max(from, await GetIntegritySealAsync(originServiceId, cancellationToken).ConfigureAwait(false));
+
+  /// <summary>
+  /// #3051: records where an audit's walk stopped: <paramref name="resumeFrom"/>, the next window's start, when the walk
+  /// spent its budget (kept only above the seal); null when the walk reached the origin's settled head, so the next walk
+  /// past a window that does not seal starts over above the seal. Default no-op: nothing is recorded.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="resumeFrom">Where the next walk goes on, or null to start over.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#an-audit-walks-past-a-window-it-cannot-seal</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRecordWalkStoppedAsync_WithoutProviderSupport_RecordsNothingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/AuditWalkPastStuckSealSqlTests.cs</tests>
+  Task IntegrityRecordWalkStoppedAsync(Guid originServiceId, long? resumeFrom, CancellationToken cancellationToken = default) =>
     Task.CompletedTask;
 
   /// <summary>
@@ -4357,12 +4488,19 @@ public interface IWorkCoordinator {
   /// from a later generation, a generation that went back) the seal resets to zero as before (false). Default: the
   /// generation-only guard.
   /// </summary>
+  /// <remarks>
+  /// #3024: with <see cref="IntegrityHistoryRewrite.Ranges"/> set, the rewritten ranges are subtracted from what this
+  /// consumer verified instead: the seal falls to the first position they reached below it (false), and the verified
+  /// history above that point they did not reach is kept, for <see cref="AdvanceIntegritySealAsync"/> to take back. Without
+  /// ranges a floor is one range with no end, so nothing above it is kept.
+  /// </remarks>
   /// <param name="originServiceId">The origin whose generation the manifest carried.</param>
   /// <param name="generation">The carried generation.</param>
   /// <param name="rewrite">How far the origin's history was rewritten since a generation; null when it cannot say.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <docs>resilience/stream-integrity</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginRewriteFloorSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealKeptRangesSqlTests.cs</tests>
   Task<bool> EnsureIntegritySealGenerationAsync(
     Guid originServiceId, long generation, IntegrityHistoryRewrite? rewrite, CancellationToken cancellationToken = default) =>
     EnsureIntegritySealGenerationAsync(originServiceId, generation, cancellationToken);
@@ -5347,6 +5485,16 @@ public static class StreamTruncateStatus {
   /// </summary>
   public const string CRYPTO_SHRED_KEYS_LIVE = "crypto_shred_keys_live";
 }
+
+/// <summary>
+/// #3034: a consumer's fold of a stream-level window counting its archived history
+/// (<see cref="IWorkCoordinator.ComputeStreamDigestsForChunkCountingArchivedAsync"/>).
+/// </summary>
+/// <param name="Digests">The window's digest of each stream that has one, live and archived history together.</param>
+/// <param name="Unfoldable">The streams whose archived history cannot be folded by window here: neither side compares
+/// them.</param>
+/// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+public sealed record ArchivedChunkFold(IReadOnlyList<StreamDigest> Digests, IReadOnlyList<Guid> Unfoldable);
 
 /// <summary>
 /// An event read back from the A1 cold-storage archive (<c>wh_event_archive</c>) via

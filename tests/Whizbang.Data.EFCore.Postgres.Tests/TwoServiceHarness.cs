@@ -717,6 +717,33 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   public Task RewriteOriginHistoryAsync(long from) => ExecuteAsync(Origin,
     "DO $$ BEGIN PERFORM _wh_note_origin_rewrite(" + from.ToString(CultureInfo.InvariantCulture) + "); PERFORM _wh_bump_origin_generation(); END $$");
 
+  /// <summary>
+  /// #3024: the origin refolds the sealed epoch of its own lane that holds <paramref name="position"/> and finds the epoch's
+  /// stored fold changed, as a correction of events in it does: the engine's own refold (<c>_wh_fold_digest_epoch</c>) records
+  /// the rewrite of the epoch's types, and the generation is bumped. The stored fold is changed and refolded in one
+  /// transaction, so the history the consumer re-verifies is the history it verified before: only what the rewrite record
+  /// makes the consumer re-verify is measured.
+  /// </summary>
+  public Task RefoldOriginEpochAsync(long position) => ExecuteAsync(Origin, $$"""
+    DO $$
+    DECLARE
+      v_width BIGINT;
+      v_through BIGINT;
+      v_epoch BIGINT;
+    BEGIN
+      SELECT f.epoch_width, f.closed_through_epoch INTO v_width, v_through
+      FROM wh_digest_epoch_frontiers f WHERE f.origin_service_id = '00000000-0000-0000-0000-000000000000'::uuid;
+      v_epoch := {{position.ToString(CultureInfo.InvariantCulture)}} / v_width;
+      IF v_width IS NULL OR v_epoch > v_through THEN
+        RAISE EXCEPTION 'the epoch holding % is not sealed at the origin', v_epoch * v_width;
+      END IF;
+      UPDATE wh_digest_epochs SET digest_lo = digest_lo # 1
+      WHERE origin_service_id = '00000000-0000-0000-0000-000000000000'::uuid AND epoch_id = v_epoch;
+      PERFORM _wh_fold_digest_epoch('00000000-0000-0000-0000-000000000000'::uuid, v_epoch, v_width, NOW());
+      PERFORM _wh_bump_origin_generation();
+    END $$
+    """);
+
   /// <summary>The origin's pair guard (#2362).</summary>
   public IntegrityPairGuard OriginGuard => _originProvider!.GetRequiredService<IntegrityPairGuard>();
 
@@ -1054,6 +1081,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     IntegrityServiceNode.BuildProvider(new IntegrityProviderSpec(store, transport, dispatcher, serviceName, options, tracker, CONSUMER_TOPIC,
       _json, _markers) {
       ConsumedEventTypes = consumedEventTypes,
+      KeepsOnlyConsumed = _engine.ConsumerKeepsOnlyConsumed,
       Clock = clock,
       Rules = rules,
       Metrics = metrics,
@@ -1145,6 +1173,9 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
 /// <param name="OriginOwnedDomains">The domains the origin's routing owns, which its checkpoints announce.</param>
 /// <param name="Catalog">The message-type catalog both services' generators would register; null registers none.</param>
 /// <param name="WriterHops">Whether an emitted event's first hop names the service that wrote it, as every real envelope's does.</param>
+/// <param name="ConsumerKeepsOnlyConsumed">#3046: the consumer's receive boundary keeps only the types it consumes, as a
+/// generated consumer registry's does; otherwise it keeps everything it receives.</param>
 internal sealed record TwoServiceEngine(
     TimeProvider? OriginClock = null, bool Maintenance = false, bool DeferDeliveries = false, bool ObjectArchives = false,
-    IReadOnlyList<string>? OriginOwnedDomains = null, IMessageTypeCatalog? Catalog = null, bool WriterHops = false);
+    IReadOnlyList<string>? OriginOwnedDomains = null, IMessageTypeCatalog? Catalog = null, bool WriterHops = false,
+    bool ConsumerKeepsOnlyConsumed = false);

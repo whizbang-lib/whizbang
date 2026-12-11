@@ -908,6 +908,13 @@ public class CleanupIntegrityMatrixTests : EFCoreTestBase {
 
     // ----- the audit -----
 
+    /// <summary>A registry that keeps every type and consumes exactly the types the matrix audits.</summary>
+    private sealed class AuditedTypesConsumed : IConsumerRegistry {
+      public bool HasAnyConsumer(string messageType) => true;
+      public IReadOnlyList<ConsumedMessageInfo> GetConsumedMessages() =>
+        [.. _auditedTypes.Select(t => new ConsumedMessageInfo(t, IsEvent: true))];
+    }
+
     /// <summary>Every type the consumer's audit asks about.</summary>
     private static readonly string[] _auditedTypes = [DURABLE, SUPERSEDING, EPHEMERAL, LATER_EPHEMERAL, AT_MOST_ONCE, RETIRED,
       Whizbang.Core.SystemEvents.DigestExemptTypes.TypeNames[0] + ", Whizbang.Core"];
@@ -1316,7 +1323,10 @@ public class CleanupIntegrityMatrixTests : EFCoreTestBase {
       // redelivery reconciliation writes, so the compare sees them.
       services.AddSingleton<IIntegrityRepairLedger>(sp =>
         new CoordinatorIntegrityRepairLedger(sp.GetRequiredService<IServiceScopeFactory>()));
-      services.AddSingleton<IConsumerRegistry>(new Whizbang.Testing.Workers.PermissiveReceptorRegistryQuery());
+      // Everything is kept, and what this service consumes is what the matrix audits: the audit asks what a service
+      // consumes, so an ask the engine sends itself (a walk's next window, the re-verification after a rewrite, #3024) asks
+      // the same types the matrix's own ask does.
+      services.AddSingleton<IConsumerRegistry>(new AuditedTypesConsumed());
       // The shared discard policy, as the turnkey registration wires it, over this side's retired types (#2329): the receive
       // boundary and stream integrity's comparisons both ask it.
       services.AddSingleton<Whizbang.Core.Routing.IMessageDiscardPolicy>(new Whizbang.Core.Routing.MessageDiscardPolicy(
