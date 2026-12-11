@@ -428,7 +428,7 @@ public class CollectiveReplaySpecCacheTests {
   [Test]
   public async Task TheDefaultCapacity_Is4096Async() {
     await Assert.That(CollectiveApplyOptions.Default.ReplaySpecCacheCapacity).IsEqualTo(4096)
-      .Because("enough for one tenant's collectives of a model in all but the largest hosts, at a bounded few megabytes");
+      .Because("enough for a tenant with thousands of collectives for one model, at about 5.5 KB each: 22 MB at most per replay");
   }
 
   // ===== folds the cache does not serve =====

@@ -106,7 +106,8 @@ public sealed record CollectiveApplyOptions {
   /// </para>
   /// <para>
   /// The cache belongs to the scope's replay applier (one rebuild, or one drain group's rewinds), because a compiled spec
-  /// holds the handler instance that scope resolved.
+  /// holds the handler instance that scope resolved. A kept spec takes about 5.5 KB (4 KB on the interpreted path Native
+  /// AOT takes), so the default bounds one replay's cache at about 22 MB.
   /// </para>
   /// </remarks>
   /// <docs>fundamentals/messaging/collective-events#replay-compiles-each-collective-once</docs>
