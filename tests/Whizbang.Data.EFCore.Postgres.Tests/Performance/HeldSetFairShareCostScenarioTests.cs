@@ -45,8 +45,7 @@ public class HeldSetFairShareCostScenarioTests : EFCoreTestBase {
     await _seedAsync(conn, bothClasses);
     await _executeAsync(conn, "ANALYZE wh_inbox_state");
 
-    var shared = await _measureAsync(conn, bound, before1232: false);
-    var before = await _measureAsync(conn, bound, before1232: true);
+    var (shared, before) = await _measureAsync(conn, bound);
 
     Console.WriteLine($"#3007 acquisition at bound {bound}, {(bothClasses ? "both classes" : "fresh work only")}: 1121 {before.Blocks} blocks, {before.Milliseconds:F1} ms, "
       + $"{before.Rows} rows; 1232 {shared.Blocks} blocks, {shared.Milliseconds:F1} ms, {shared.Rows} rows "
@@ -58,36 +57,47 @@ public class HeldSetFairShareCostScenarioTests : EFCoreTestBase {
 
   private sealed record Measure(long Blocks, double Milliseconds, long Rows);
 
-  private static async Task<Measure> _measureAsync(NpgsqlConnection conn, int bound, bool before1232) {
-    var blocks = new List<long>();
-    var times = new List<double>();
-    long rows = 0;
+  /// <summary>
+  /// Medians of <see cref="RUNS"/> warm calls of each definition, taken alternately (1232, then 1121, each run) so a
+  /// machine whose load drifts during the measurement weighs on both alike.
+  /// </summary>
+  private static async Task<(Measure Shared, Measure Before)> _measureAsync(NpgsqlConnection conn, int bound) {
+    var reversal = await _reversalOf1232Async();
+    var shared = new List<(long Blocks, double Milliseconds, long Rows)>();
+    var before = new List<(long Blocks, double Milliseconds, long Rows)>();
     for (var run = 0; run < RUNS + 1; run++) {
-      await using var tx = await conn.BeginTransactionAsync();
-      if (before1232) {
-        await _executeAsync(conn, await _reversalOf1232Async(), tx);
+      var s = await _callAsync(conn, bound, reversal: null);
+      var b = await _callAsync(conn, bound, reversal);
+      if (run > 0) { // the first run warms the cache and the plans
+        shared.Add(s);
+        before.Add(b);
       }
-      await using var cmd = conn.CreateCommand();
-      cmd.Transaction = tx;
-      cmd.CommandText = $"""
-        EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
-        SELECT count(*) FROM claim_orphaned_inbox(
-          '{_claimer}', 0, 1, NOW() + INTERVAL '300 seconds', NOW(), 10000, NOW() - INTERVAL '10 minutes', {bound}, FALSE, 0, TRUE)
-        """;
-      var plan = JsonElement.Parse((string)(await cmd.ExecuteScalarAsync())!)[0];
-      await tx.RollbackAsync();
-      if (run == 0) {
-        continue; // the first run warms the cache and the plans
-      }
-      var top = plan.GetProperty("Plan");
-      var scan = top.GetProperty("Plans")[0];
-      blocks.Add(top.GetProperty("Shared Hit Blocks").GetInt64() + top.GetProperty("Shared Read Blocks").GetInt64());
-      times.Add(plan.GetProperty("Execution Time").GetDouble());
-      rows = (long)scan.GetProperty("Actual Rows").GetDouble();
     }
-    blocks.Sort();
-    times.Sort();
-    return new Measure(blocks[RUNS / 2], times[RUNS / 2], rows);
+    return (_median(shared), _median(before));
+  }
+
+  private static Measure _median(List<(long Blocks, double Milliseconds, long Rows)> runs) =>
+    new(runs.Select(r => r.Blocks).Order().ElementAt(RUNS / 2), runs.Select(r => r.Milliseconds).Order().ElementAt(RUNS / 2), runs[0].Rows);
+
+  /// <summary>One call in a transaction that is rolled back; with a reversal, under the definition it restores.</summary>
+  private static async Task<(long Blocks, double Milliseconds, long Rows)> _callAsync(NpgsqlConnection conn, int bound, string? reversal) {
+    await using var tx = await conn.BeginTransactionAsync();
+    if (reversal is not null) {
+      await _executeAsync(conn, reversal, tx);
+    }
+    await using var cmd = conn.CreateCommand();
+    cmd.Transaction = tx;
+    cmd.CommandText = $"""
+      EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+      SELECT count(*) FROM claim_orphaned_inbox(
+        '{_claimer}', 0, 1, NOW() + INTERVAL '300 seconds', NOW(), 10000, NOW() - INTERVAL '10 minutes', {bound}, FALSE, 0, TRUE)
+      """;
+    var plan = JsonElement.Parse((string)(await cmd.ExecuteScalarAsync())!)[0];
+    await tx.RollbackAsync();
+    var top = plan.GetProperty("Plan");
+    return (top.GetProperty("Shared Hit Blocks").GetInt64() + top.GetProperty("Shared Read Blocks").GetInt64(),
+      plan.GetProperty("Execution Time").GetDouble(),
+      (long)top.GetProperty("Plans")[0].GetProperty("Actual Rows").GetDouble());
   }
 
   private static async Task<string> _reversalOf1232Async() {
