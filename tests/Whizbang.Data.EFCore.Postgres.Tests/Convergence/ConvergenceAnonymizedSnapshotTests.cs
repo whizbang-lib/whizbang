@@ -52,8 +52,14 @@ public partial class ConvergenceAnonymizedSnapshotTests : EFCoreTestBase {
 
     await Assert.That(result.Verdict).IsEqualTo(raw.Verdict).Because($"raw:\n{raw.Report}\nanonymized:\n{result.Report}");
     await Assert.That(result.Census.Seal).IsEqualTo(raw.Census.Seal);
-    await Assert.That(anonymized.Harness.DispatchableRedeliveries.Count).IsGreaterThan(0)
-      .Because("precondition: the replay meets the shape the scenario reproduces, so the equal verdicts compare something");
+    // The scenario's shape: one event missing, a bulk threshold of one, so the origin redelivers the whole window, events
+    // the consumer already stores among them. Since #3007 the inbox drops those as the duplicates they are, so the shape is
+    // read from what was redelivered, not from dispatchable work.
+    await Assert.That(anonymized.Harness.Redelivered.Count).IsGreaterThan(1)
+      .Because("precondition: the replay meets the shape the scenario reproduces (a whole window redelivered over history "
+        + "the consumer stores), so the equal verdicts compare something");
+    await Assert.That(anonymized.Harness.DispatchableRedeliveries).IsEmpty()
+      .Because("#3007: history the consumer already stores never becomes dispatchable work, on a replayed pair too");
   }
 
   /// <summary>The blocked shapes, each with what its refusal must name.</summary>
