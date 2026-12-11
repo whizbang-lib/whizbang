@@ -267,26 +267,26 @@ internal static class ConvergenceCensus {
   /// </summary>
   private static async Task<string?> _knownByPlacementAsync(NpgsqlConnection origin, NpgsqlConnection consumer, Guid originId,
       Guid stream, List<(OriginEvent Origin, HeldEvent Legacy)> placed, List<OriginEvent> excludedCopies) {
-    var mine = await _storedAsync(consumer, originId, stream);
-    var theirs = await _storedAsync(origin, _ownLane, stream);
-    var swap = await _lanesAsync(consumer, """
+    var (mineLo, mineHi, mineCount) = await _storedAsync(consumer, originId, stream);
+    var (theirLo, theirHi, theirCount) = await _storedAsync(origin, _ownLane, stream);
+    var (swapLo, swapHi, _) = await _lanesAsync(consumer, """
       SELECT bit_xor(_wh_digest_lane(a, 0) # _wh_digest_lane(b, 0)), bit_xor(_wh_digest_lane(a, 1) # _wh_digest_lane(b, 1)), 0
       FROM unnest(@a, @b) AS t(a, b)
       """, ("a", placed.Select(p => p.Legacy.Id).ToArray()), ("b", placed.Select(p => p.Origin.Id).ToArray()));
-    var less = await _excludedLanesAsync(consumer, excludedCopies, null);
-    if ((mine.Lo ^ swap.Lo, mine.Hi ^ swap.Hi, mine.Count) != (theirs.Lo ^ less.Lo, theirs.Hi ^ less.Hi, theirs.Count - less.Count)) {
+    var (lessLo, lessHi, lessCount) = await _excludedLanesAsync(consumer, excludedCopies, null);
+    if ((mineLo ^ swapLo, mineHi ^ swapHi, mineCount) != (theirLo ^ lessLo, theirHi ^ lessHi, theirCount - lessCount)) {
       return "the stored stream digest differs from the origin's beyond its placed children";
     }
     foreach (var (tenant, type, lo, hi) in await _bucketsAsync(origin, stream)) {
-      var bucketLess = await _excludedLanesAsync(consumer, excludedCopies, type);
+      var (bucketLessLo, bucketLessHi, _) = await _excludedLanesAsync(consumer, excludedCopies, type);
       await using var cmd = consumer.CreateCommand();
       cmd.CommandText = "SELECT (wh_integrity_stored_digests_match(@o, ARRAY[@te], ARRAY[@ty], ARRAY[@s], ARRAY[@lo], ARRAY[@hi]))[1]";
       cmd.Parameters.AddWithValue("o", originId);
       cmd.Parameters.AddWithValue("te", tenant);
       cmd.Parameters.AddWithValue("ty", type);
       cmd.Parameters.AddWithValue("s", stream);
-      cmd.Parameters.AddWithValue("lo", lo ^ bucketLess.Lo);
-      cmd.Parameters.AddWithValue("hi", hi ^ bucketLess.Hi);
+      cmd.Parameters.AddWithValue("lo", lo ^ bucketLessLo);
+      cmd.Parameters.AddWithValue("hi", hi ^ bucketLessHi);
       if (await cmd.ExecuteScalarAsync() is not true) {
         return "the stored stream digest still folds the legacy ids, and the stored-digest heal does not name the difference known";
       }

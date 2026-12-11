@@ -77,7 +77,7 @@ public class PlacedChildStoredDigestSqlTests : EFCoreTestBase {
     await using var conn = await _openAsync();
     var s = await _streamAsync(conn);
 
-    await Assert.That(await _correctionAsync(conn, s.Origin, s.Stream, byStream: true)).IsEqualTo(default(Fold))
+    await Assert.That(await _correctionAsync(conn, s.Origin, s.Stream, byStream: true)).IsEqualTo(new Fold(0, 0, 0, 0, 0))
       .Because("nothing was placed with the origin's id, so nothing is corrected");
     await Assert.That(await _storedMatchesAsync(conn, s.Origin, s.Stream, await _foldOfAsync(conn, s.AsHeld))).IsTrue();
     await Assert.That(await _storedMatchesAsync(conn, s.Origin, s.Stream, await _foldOfAsync(conn, s.AsTheOriginHoldsIt))).IsFalse();
