@@ -47,7 +47,9 @@ public partial class HeartbeatMarkerGateGuardTests {
     new(HeartbeatRequest.READ_CONTRACT_LEVEL_KEY, 1, "#2773 read contracts",
       ["898_AReadModelsNameIsItsReadContract.sql"]),
     new(HeartbeatRequest.STREAM_ORDER_LEVEL_KEY, 1, "#2994 stream order rule 2",
-      ["1200_AStreamIsOrderedByTheRuleEveryInstanceHasReached.sql"]),
+      ["1200_AStreamIsOrderedByTheRuleEveryInstanceHasReached.sql",
+       "1207_AReleaseBeforeTheStreamOrderSwitchStandsDownOnceItOpens.sql",
+       "1207_AReleaseBeforeTheStreamOrderSwitchStandsDownOnceItOpens.down.sql"]),
   ];
 
   /// <summary>The marker shared before this rule; the features already on it stay, and no other joins them.</summary>
