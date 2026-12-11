@@ -1904,7 +1904,7 @@ public sealed partial class IntegrityManifestReceptor(
       message.OriginServiceId, requestId, message.StreamStarts, clock.GetUtcNow(), cancellationToken).ConfigureAwait(false);
     foreach (var start in settled) {
       if (start.Outcome is StreamStartOutcome.NotTruncated or StreamStartOutcome.Truncated) {
-        LogStreamStartSettled(logger, start.StreamId, message.OriginServiceName, start.TruncatedThrough.GetValueOrDefault());
+        LogStreamStartSettled(logger, start.StreamId, message.OriginServiceName, start.TruncatedThrough);
       } else {
         LogStreamStartUnsettled(logger, start.StreamId, message.OriginServiceName,
           start.Outcome == StreamStartOutcome.OriginLacksItToo
@@ -1916,7 +1916,7 @@ public sealed partial class IntegrityManifestReceptor(
 
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Integrity: the start of stream {StreamId} was settled by origin '{OriginServiceName}': truncated through version {TruncatedThrough} (0: not truncated, so repair resends what was lost)")]
-  private static partial void LogStreamStartSettled(ILogger logger, Guid streamId, string originServiceName, long truncatedThrough);
+  private static partial void LogStreamStartSettled(ILogger logger, Guid streamId, string originServiceName, long? truncatedThrough);
 
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "Integrity: the start of stream {StreamId} from origin '{OriginServiceName}' cannot be settled: {Reason}. A repair below its lowest held version is refused until an operator records the decision (whizbang streams settle-start)")]
