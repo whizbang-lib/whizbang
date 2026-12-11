@@ -75,7 +75,7 @@ internal static class ConvergenceScenarios {
     new("a-lost-event-repaired-just-past-the-deduplication-window", "#3044",
       "a repair of an event whose deduplication row has just been purged is a first observation again",
       (cs, o) => DeduplicationWithoutTheStoredEventAsync(cs, o, deduplicationDaysOld: DEDUPLICATION_RETENTION_DAYS + 1)),
-    new("the-consumers-copy-removed-later-then-repaired", "#3044 (a decision: a lost first event against a cut that recorded no floor)",
+    new("the-consumers-copy-removed-later-then-repaired", "#3044",
       "a stream that lost its first event, its deduplication row kept, reads as truncated, so its repair is refused",
       ConsumersCopyRemovedLaterAsync),
     new("a-lost-first-event-the-upgrade-left-unknown-is-settled-by-its-origin", "#3044",
