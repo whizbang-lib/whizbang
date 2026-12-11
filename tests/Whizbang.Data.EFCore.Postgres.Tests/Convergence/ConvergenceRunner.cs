@@ -229,8 +229,9 @@ internal static class ConvergenceRunner {
   /// <summary>
   /// One cycle's stream-level drill-downs and what named a stream in it (#3034, #3037). A drill-down is the audit's windowed
   /// stream-level ask that names no stream, the first page or a page after it: the consumer sends it only when a window's
-  /// type-level fold mismatched. What names a stream is a repair (a redelivery request), an origin-position ask, or a
-  /// whole-stream ask (a stream-level ask that lists its streams).
+  /// type-level fold mismatched. What names a stream is a repair (a redelivery request), an origin-position ask, a
+  /// whole-stream ask (a stream-level ask that lists its streams), or an origin's stream-level answer that names a stream it
+  /// cannot compare (#3054), which the consumer records.
   /// </summary>
   internal readonly record struct DrillDownTally(int DrillDowns, int Named) {
     /// <summary>The cycle's tally: the asks the consumer sent past <paramref name="since"/>.</summary>
@@ -240,7 +241,8 @@ internal static class ConvergenceRunner {
         manifests.Count(m => m.Windowed && !m.Recheck && (m.StreamIds is null || m.StreamIds.Count == 0)),
         manifests.Count(m => m.StreamIds is { Count: > 0 })
           + pair.Harness.RedeliveryRequests().Count - since.Redeliveries
-          + pair.Harness.PositionAsks().Count - since.Positions);
+          + pair.Harness.PositionAsks().Count - since.Positions
+          + pair.Harness.ManifestAnswers().Skip(since.Answers).Count(a => a.UncomparableStreamIds is { Count: > 0 }));
     }
 
     /// <summary>
@@ -251,10 +253,12 @@ internal static class ConvergenceRunner {
       !sealedToHead && tail.Any(c => c.DrillDowns > 0) && tail.All(c => c.Named == 0);
   }
 
-  /// <summary>How many asks of each kind the consumer had sent at one moment: a cycle's asks are those past it, kind by kind.</summary>
-  internal readonly record struct AskCounts(int Manifests, int Redeliveries, int Positions) {
+  /// <summary>How many asks of each kind the consumer had sent at one moment, and answers the origin had sent (#3054): a
+  /// cycle's asks are those past it, kind by kind.</summary>
+  internal readonly record struct AskCounts(int Manifests, int Redeliveries, int Positions, int Answers = 0) {
     public static AskCounts Of(ConvergencePair pair) =>
-      new(pair.Harness.ManifestAskRequests().Count, pair.Harness.RedeliveryRequests().Count, pair.Harness.PositionAsks().Count);
+      new(pair.Harness.ManifestAskRequests().Count, pair.Harness.RedeliveryRequests().Count, pair.Harness.PositionAsks().Count,
+        pair.Harness.ManifestAnswers().Count);
   }
 
   /// <summary>

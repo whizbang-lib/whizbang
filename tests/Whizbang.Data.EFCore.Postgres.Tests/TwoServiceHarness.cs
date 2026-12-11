@@ -802,6 +802,12 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     .Where(p => p.EnvelopeType?.Contains("RequestRedeliveryCommand", StringComparison.Ordinal) == true)
     .Select(p => _payload<RequestRedeliveryCommand>(p.Envelope))];
 
+  /// <summary>#3054: the integrity manifests (the answers) the origin has sent so far, in order.</summary>
+  public List<IntegrityManifest> ManifestAnswers() => [.. _originTransport.Published
+    .Where(p => p.EnvelopeType?.Contains("IntegrityManifest", StringComparison.Ordinal) == true
+      && !p.EnvelopeType.Contains("RequestIntegrityManifest", StringComparison.Ordinal))
+    .Select(p => _payload<IntegrityManifest>(p.Envelope))];
+
   /// <summary>The redelivery bundles the origin has sent so far (#2365).</summary>
   public List<RedeliveryComposite> RedeliveryBundles() => [.. _originTransport.Published
     .Where(p => p.EnvelopeType?.Contains("RedeliveryComposite", StringComparison.Ordinal) == true)
