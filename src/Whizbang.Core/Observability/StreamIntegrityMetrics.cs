@@ -111,6 +111,14 @@ public sealed class StreamIntegrityMetrics {
   public PassiveCounter<long> UnplacedBuckets { get; }
 
   /// <summary>
+  /// #3035: buckets a whole-history (table-level) comparison found differing from the origin only by composite children
+  /// placed by correspondence, whose stored digest still folds the ids they are held under. Known, explained by their
+  /// recorded placements: none is reported, repaired or kept open. Tagged by origin and level.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-stored-digest-differing-only-by-placed-children-is-known</docs>
+  public PassiveCounter<long> PlacementExplainedBuckets { get; }
+
+  /// <summary>
   /// #2115: ledger rows the idle re-check claimed and asked their owner to answer again. Tagged by origin.
   /// </summary>
   /// <docs>resilience/stream-integrity#idle-ledger-recheck</docs>
@@ -541,6 +549,9 @@ public sealed class StreamIntegrityMetrics {
     UnplacedBuckets = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.unplaced_buckets",
       description: "Windowed stream buckets left undecided because events are held without the origin's sequence; tagged by origin");
+    PlacementExplainedBuckets = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.placement_explained_buckets",
+      description: "Buckets whose stored digest differs from the origin's only by children placed by correspondence: known, not reported; tagged by origin and level");
     LedgerRowsRechecked = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.ledger_rows_rechecked",
       description: "Ledger rows the idle re-check asked their owner to answer again; tagged by origin");

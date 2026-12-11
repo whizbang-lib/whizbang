@@ -51,6 +51,7 @@ public class StreamIntegrityMetricsTests {
     await Assert.That(observed).Contains("whizbang.stream_integrity.manifest_chunks_sent");
     await Assert.That(observed).Contains("whizbang.stream_integrity.drill_downs_requested");
     await Assert.That(observed).Contains("whizbang.stream_integrity.unplaced_buckets");
+    await Assert.That(observed).Contains("whizbang.stream_integrity.placement_explained_buckets");
     await Assert.That(observed).Contains("whizbang.stream_integrity.stream_digest_drift_corrected");
     await Assert.That(observed).Contains("whizbang.stream_integrity.backfills_requested");
     await Assert.That(observed).Contains("whizbang.stream_integrity.digest_buckets_verified");
@@ -72,6 +73,7 @@ public class StreamIntegrityMetricsTests {
     await Assert.That(metrics.ManifestChunksSent).IsNotNull();
     await Assert.That(metrics.DrillDownsRequested).IsNotNull();
     await Assert.That(metrics.UnplacedBuckets).IsNotNull();
+    await Assert.That(metrics.PlacementExplainedBuckets).IsNotNull();
     await Assert.That(metrics.StreamDigestDriftCorrected).IsNotNull();
     await Assert.That(metrics.BackfillsRequested).IsNotNull();
     await Assert.That(metrics.DigestBucketsVerified).IsNotNull();
