@@ -5,6 +5,7 @@
     "keep": "Exported as stored: framework values (states, actions, outcomes, hashes, framework table names).",
     "type": "A type name: the type and assembly become an alias (the same alias on every database exported with the same salt); any version, culture and key suffix is kept, so version-free comparisons still hold.",
     "typeArray": "An array of type names, each scrubbed as type.",
+    "typeRanges": "A JSON array of rewritten ranges ({t, f, u}, #3024): each t, a type name, scrubbed as type; the positions kept.",
     "tenant": "A tenant value: an alias derived from the salt, equal values stay equal.",
     "tenantArray": "An array of tenant values, each scrubbed as tenant.",
     "scope": "A scope document: only the tenant ('t') is kept, scrubbed as tenant.",
@@ -95,7 +96,7 @@
     },
     { "name": "wh_integrity_ledger_tally", "order": "minute_start", "churnTable": true },
     { "name": "wh_integrity_origin_correction", "order": "singleton", "scrub": { "ownership_fingerprint": "keep" }, "churn": ["updated_at"] },
-    { "name": "wh_integrity_origin_rewrites", "order": "generation", "scrub": { "rewritten_types": "typeArray" } },
+    { "name": "wh_integrity_origin_rewrites", "order": "generation", "scrub": { "rewritten_types": "typeArray", "rewritten_ranges": "typeRanges" } },
     {
       "name": "wh_integrity_pair_halts", "order": "halt_id",
       "scrub": { "peer": "service", "differing_types": "typeArray", "local_fingerprint": "keep", "peer_fingerprint": "keep" }
