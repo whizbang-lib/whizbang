@@ -29,7 +29,10 @@ public static class EventFlagsDeriver {
     if (markerResolver is not null && ToClrTypeName(wireTypeName) is { } clrTypeName) {
       var resolved = markerResolver.Resolve(clrTypeName);
       if (resolved is not null) {
-        return resolved.Value;
+        // #3013: a type a keyed perspective routes stream-wide is kept whole, whatever its compile-time stamp says.
+        return Perspectives.KeyedReachCatalog.KeepsEveryEventNamed(clrTypeName)
+          ? resolved.Value & ~(EventFlags.Superseding | EventFlags.Ephemeral)
+          : resolved.Value;
       }
     }
     return FromPayload(payload, ephemeralModeResolver);
@@ -50,7 +53,9 @@ public static class EventFlagsDeriver {
     // WS-3 S4: [TerminalEvent], registered by the generated catalog, so no reflection is needed to read it.
     | (payload is not null && Lifecycle.TerminalEvents.IsTerminal(payload.GetType()) ? EventFlags.Terminal : EventFlags.None)
     // #1729: [Superseding], registered by the generated catalog the same way.
-    | (payload is not null && Lifecycle.SupersedingEvents.IsSuperseding(payload.GetType()) ? EventFlags.Superseding : EventFlags.None);
+    | (payload is not null && Lifecycle.SupersedingEvents.IsSuperseding(payload.GetType())
+      // #3013: a type a keyed perspective routes stream-wide is kept whole, so it is never stored superseding.
+      && !Perspectives.KeyedReachCatalog.KeepsEveryEvent(payload.GetType()) ? EventFlags.Superseding : EventFlags.None);
 
   /// <summary>
   /// Reduces an assembly-qualified wire type name ("Ns.Outer+Nested, Asm, Version=…") to the
