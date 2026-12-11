@@ -164,6 +164,22 @@ internal static class EraFixtures {
   }
 
   /// <summary>
+  /// The carried detail of a stream's cut has passed its resting period (#3037): its cut is dated past the
+  /// <c>CarriedDetail</c> rest (14 days by default; the database measures it on its own clock, which no injected clock
+  /// moves), and the engine's roll-off (<c>wh_roll_off_carried_detail</c>, which the maintenance cycle runs) clears it.
+  /// </summary>
+  public static async Task RollOffCarriedDetailAsync(TwoServiceStore store, Guid stream) {
+    await TwoServiceHarness.ExecuteAsync(store,
+      "UPDATE wh_stream_digests SET carried_at = NOW() - INTERVAL '15 days' WHERE stream_id = @s AND carried_at IS NOT NULL", ("s", stream));
+    await TwoServiceHarness.ExecuteAsync(store, "SELECT wh_roll_off_carried_detail(INTERVAL '14 days', 1000)");
+    var kept = await TwoServiceHarness.CountAsync(store,
+      "SELECT count(*) FROM wh_stream_digests WHERE stream_id = @s AND carried_lo IS NOT NULL AND carried_count <> 0", ("s", stream));
+    if (kept != 0) {
+      throw new InvalidOperationException($"the roll-off kept the carried detail of {kept} bucket(s) of {stream}");
+    }
+  }
+
+  /// <summary>
   /// Era "deduplication rows past retention" (#3007): the consumer's deduplication rows of the events were written longer
   /// ago than <c>dedup_retention_days</c>, and the engine's maintenance purged them, so a redelivery of any of them is a
   /// first observation again.
@@ -510,16 +526,43 @@ internal static class EraFixtures {
     TwoServiceHarness.ExecuteAsync(h.Consumer, "SELECT wh_classify_stream_starts()");
 
   /// <summary>
-  /// Era "archived before cuts carried their digest" (before migration 460): the consumer archives the stream through the
-  /// engine's archive store, and the carried lanes a cut keeps since 460 are emptied, as an archive before them left none.
+  /// Era "archived before cuts carried their digest" (before migration 460, #2363): the consumer archives the stream as an
+  /// archive before 460 did. That archive carried nothing: it removed the stream's digest buckets outright, recorded nothing
+  /// removed in any epoch, refolded the sealed epochs it covered over their surviving events and bumped the generation.
+  /// The current archive carries instead, so exactly what it carried is undone: the stream's buckets go, the removed rows of
+  /// its events are taken back out of their epochs, its carried keys and unplaced carried events go, the epochs it covered
+  /// are refolded and the generation bumped. Zeroing the carried columns alone (the fixture before #3037) left the
+  /// events in the bucket and in their epochs' removed rows, a shape no release wrote: a restore of it counted them twice.
   /// </summary>
   public static async Task ArchiveBeforeCutsCarriedTheirDigestAsync(TwoServiceHarness h, Guid stream) {
     await ArchiveOnConsumerAsync(h, stream);
-    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
-      UPDATE wh_stream_digests
-      SET carried_lo = 0, carried_hi = 0, carried_count = 0, carried_id_lo = 0, carried_id_hi = 0, carried_at = NULL
-      WHERE stream_id = @s
+    const string archived = """
+      SELECT COALESCE(a.origin_service_id, '00000000-0000-0000-0000-000000000000'::uuid) AS lane,
+             COALESCE(a.scope ->> 't', '') AS tenant, a.event_type AS ty, a.event_id,
+             CASE WHEN a.origin_service_id IS NULL THEN a.commit_sequence ELSE a.origin_commit_sequence END AS pos
+      FROM wh_event_archive a WHERE a.stream_id = @s
+      """;
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, $"""
+      UPDATE wh_digest_epoch_removed r
+      SET removed_lo = r.removed_lo # x.lo, removed_hi = r.removed_hi # x.hi, removed_count = r.removed_count - x.n
+      FROM (
+        SELECT e.lane, e.tenant, e.ty, e.pos / _wh_epoch_width(e.lane) AS epoch,
+               bit_xor(_wh_digest_lane(e.event_id, 0)) AS lo, bit_xor(_wh_digest_lane(e.event_id, 1)) AS hi, count(*)::int AS n
+        FROM ({archived}) e WHERE e.pos IS NOT NULL GROUP BY 1, 2, 3, 4
+      ) x
+      WHERE r.origin_service_id = x.lane AND r.scope_tenant = x.tenant AND r.event_type = x.ty AND r.epoch_id = x.epoch
       """, ("s", stream));
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      DELETE FROM wh_digest_epoch_removed WHERE removed_count <= 0 AND removed_lo = 0 AND removed_hi = 0;
+      DELETE FROM wh_stream_digests WHERE stream_id = @s;
+      DELETE FROM wh_carried_slots WHERE stream_id = @s;
+      DELETE FROM wh_unplaced_carried_events WHERE event_id IN (SELECT event_id FROM wh_event_archive WHERE stream_id = @s);
+      """, ("s", stream));
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, $"""
+      SELECT _wh_refold_epochs_covering(e.lane, min(e.pos), max(e.pos))
+      FROM ({archived}) e WHERE e.pos IS NOT NULL GROUP BY e.lane
+      """, ("s", stream));
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, "SELECT _wh_bump_origin_generation()");
   }
 
   /// <summary>

@@ -2298,6 +2298,178 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <remarks>One call to <c>wh_integrity_purged_streams</c> (migration 1258).</remarks>
+  public Task<IReadOnlyList<Guid>> IntegrityPurgedStreamsAsync(IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(streamIds);
+    if (streamIds.Count == 0) {
+      return Task.FromResult<IReadOnlyList<Guid>>([]);
+    }
+    return _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT stream_id FROM {BuildSchemaQualifiedName(schema, "wh_integrity_purged_streams")}(@p_streams)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_STREAMS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+        Value = streamIds.ToArray()
+      });
+      var purged = new List<Guid>();
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        purged.Add(reader.GetGuid(0));
+      }
+      return (IReadOnlyList<Guid>)purged;
+    }, cancellationToken);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>One call to <c>wh_integrity_mark_purged_streams_unhealable</c> (migration 1258). The returned keys speak the
+  /// caller's form, an absent tenant as null.</remarks>
+  public Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityMarkPurgedStreamsUnhealableAsync(
+      Guid originServiceId, IReadOnlyList<Guid> streamIds, DateTimeOffset now, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(streamIds);
+    if (streamIds.Count == 0) {
+      return Task.FromResult<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>([]);
+    }
+    return _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = "SELECT tenant_scope, event_type, stream_id " +
+        $"FROM {BuildSchemaQualifiedName(schema, "wh_integrity_mark_purged_streams_unhealable")}(@p_origin, @p_streams, @p_now)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_STREAMS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+        Value = streamIds.ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, now));
+      var marked = new List<IntegrityRepairLedger.DivergenceKey>();
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        var tenant = reader.GetString(0);
+        marked.Add(new IntegrityRepairLedger.DivergenceKey(
+          originServiceId, tenant.Length == 0 ? null : tenant, reader.GetString(1), reader.GetGuid(2)));
+      }
+      return (IReadOnlyList<IntegrityRepairLedger.DivergenceKey>)marked;
+    }, cancellationToken);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>One call to <c>wh_integrity_window_mismatch_is_recorded_loss</c> (migration 1258).</remarks>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The window's key (origin, tenant, type), its range, and the difference to account for (two lanes and a count).")]
+  public Task<bool> IntegrityWindowMismatchIsRecordedLossAsync(
+      Guid originServiceId, string? tenantScope, string eventType, long sinceSequence, long untilSequence,
+      long differenceLo, long differenceHi, long differenceCount, CancellationToken cancellationToken = default) =>
+    _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_window_mismatch_is_recorded_loss")}" +
+        "(@p_origin, @p_tenant, @p_type, @p_since, @p_until, @p_lo, @p_hi, @p_count)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenant", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)tenantScope ?? DBNull.Value });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_type", eventType));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", differenceLo));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", differenceHi));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_count", differenceCount));
+      return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+    }, cancellationToken);
+
+  /// <inheritdoc />
+  /// <remarks>One call to <c>wh_integrity_unplaceable_archived_streams</c> (migration 1278).</remarks>
+  public Task<IReadOnlyList<Guid>> IntegrityUnplaceableArchivedStreamsAsync(IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(streamIds);
+    if (streamIds.Count == 0) {
+      return Task.FromResult<IReadOnlyList<Guid>>([]);
+    }
+    return _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT stream_id FROM {BuildSchemaQualifiedName(schema, "wh_integrity_unplaceable_archived_streams")}(@p_streams)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_STREAMS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+        Value = streamIds.ToArray()
+      });
+      var named = new List<Guid>();
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        named.Add(reader.GetGuid(0));
+      }
+      return (IReadOnlyList<Guid>)named;
+    }, cancellationToken);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>One call to <c>wh_integrity_record_uncomparable_streams</c> (migration 1278). The returned keys speak the
+  /// caller's form, an absent tenant as null.</remarks>
+  public Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityRecordUncomparableStreamsAsync(
+      Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, IReadOnlyList<StreamDigest?> localDigests,
+      long windowSince, long windowUntil, DateTimeOffset now, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(originDigests);
+    ArgumentNullException.ThrowIfNull(localDigests);
+    if (originDigests.Count == 0) {
+      return Task.FromResult<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>([]);
+    }
+    return _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = "SELECT tenant_scope, event_type, stream_id " +
+        $"FROM {BuildSchemaQualifiedName(schema, "wh_integrity_record_uncomparable_streams")}" +
+        "(@p_origin, @p_tenants, @p_types, @p_streams, @p_origin_los, @p_origin_his, @p_local_los, @p_local_his, @p_since, @p_until, @p_now)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenants", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = originDigests.Select(d => d.TenantScope ?? "").ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_types", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = originDigests.Select(d => d.EventType).ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_STREAMS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+        Value = originDigests.Select(d => d.StreamId).ToArray()
+      });
+      cmd.Parameters.Add(_bigintArray("p_origin_los", originDigests.Select(d => d.DigestLo)));
+      cmd.Parameters.Add(_bigintArray("p_origin_his", originDigests.Select(d => d.DigestHi)));
+      cmd.Parameters.Add(_bigintArray("p_local_los", originDigests.Select((_, i) => _localAt(localDigests, i)?.DigestLo ?? 0L)));
+      cmd.Parameters.Add(_bigintArray("p_local_his", originDigests.Select((_, i) => _localAt(localDigests, i)?.DigestHi ?? 0L)));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, windowSince));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, windowUntil));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, now));
+      var recorded = new List<IntegrityRepairLedger.DivergenceKey>();
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        var tenant = reader.GetString(0);
+        recorded.Add(new IntegrityRepairLedger.DivergenceKey(
+          originServiceId, tenant.Length == 0 ? null : tenant, reader.GetString(1), reader.GetGuid(2)));
+      }
+      return (IReadOnlyList<IntegrityRepairLedger.DivergenceKey>)recorded;
+    }, cancellationToken);
+  }
+
+  /// <summary>#3054: the local digest paired with the origin digest at <paramref name="index"/>, or null past the list.</summary>
+  private static StreamDigest? _localAt(IReadOnlyList<StreamDigest?> localDigests, int index) =>
+    index < localDigests.Count ? localDigests[index] : null;
+
+  private static Npgsql.NpgsqlParameter _bigintArray(string name, IEnumerable<long> values) =>
+    new(name, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) { Value = values.ToArray() };
+
+  /// <inheritdoc />
+  /// <remarks>One call to <c>wh_integrity_window_mismatch_is_uncomparable</c> (migration 1278).</remarks>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The window's key (origin, tenant, type), its range, and the difference to explain (two lanes and a count).")]
+  public Task<bool> IntegrityWindowMismatchIsUncomparableAsync(
+      Guid originServiceId, string? tenantScope, string eventType, long sinceSequence, long untilSequence,
+      long differenceLo, long differenceHi, long differenceCount, CancellationToken cancellationToken = default) =>
+    _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_window_mismatch_is_uncomparable")}" +
+        "(@p_origin, @p_tenant, @p_type, @p_since, @p_until, @p_lo, @p_hi, @p_count)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_tenant", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)tenantScope ?? DBNull.Value });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_type", eventType));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", differenceLo));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", differenceHi));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_count", differenceCount));
+      return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+    }, cancellationToken);
+
+  /// <inheritdoc />
   /// <remarks>Null on any failure: a mark that cannot reach the ledger leaves repair on its terminal cadence, the
   /// harmless direction. The returned keys speak the caller's form, an absent tenant as null.</remarks>
   public Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>?> IntegrityMarkUnhealableBatchAsync(
@@ -4242,8 +4414,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <remarks>
   /// The chunk fold of <see cref="ComputeStreamDigestsForChunkAsync"/> over the window, plus the events of the origin this
   /// store holds in its archive table at their origin positions (read through <c>idx_event_archive_received_position</c>,
-  /// migration 1221). A chunk stream with an object-archive manifest row here, or with a superseding event in its archive
-  /// table, is returned unfoldable and contributes no digest.
+  /// migration 1221). A chunk stream with an object-archive manifest row here, with a superseding event in its archive
+  /// table, or with an archived event that has neither an origin nor a position (#3054), is returned unfoldable and
+  /// contributes no digest.
   /// </remarks>
   public Task<ArchivedChunkFold?> ComputeStreamDigestsForChunkCountingArchivedAsync(
     Guid originServiceId, IReadOnlyList<Guid> streamIds, long sinceSequence, long untilSequence, TimeSpan settleWindow,
@@ -4255,12 +4428,16 @@ public class EFCoreWorkCoordinator<TDbContext>(
         Value = streamIds.ToArray()
       });
       // The streams whose archived history cannot be folded by window here: archived to an object store (no position
-      // index for received events) or holding a superseding event (EventFlags.Superseding, 128) in the archive table.
+      // index for received events), holding a superseding event (EventFlags.Superseding, 128) in the archive table, or
+      // holding an archived event with neither an origin nor a position (#3054: a prefix truncate's archive before migration
+      // 1277, whose place no record holds), which would read as a deficit no repair can fill.
       cmd.CommandText = $"""
         SELECT s.id FROM unnest(@p_streams::uuid[]) AS s(id)
         WHERE EXISTS (SELECT 1 FROM {schema}.wh_archive_manifest m WHERE m.stream_id = s.id)
            OR EXISTS (SELECT 1 FROM {schema}.wh_event_archive x
                       WHERE x.stream_id = s.id AND x.origin_service_id = @p_origin AND COALESCE(x.flags, 0) & 128 <> 0)
+           OR EXISTS (SELECT 1 FROM {schema}.wh_event_archive x
+                      WHERE x.stream_id = s.id AND x.origin_service_id IS NULL AND x.commit_sequence IS NULL)
         """;
       var unfoldable = new List<Guid>();
       await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
@@ -4895,9 +5072,25 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <inheritdoc />
   /// <remarks>One call to <c>wh_compute_stream_digests_window_streams</c> (migration 924) after the same clamp at the
   /// settled head as <see cref="ComputeStreamDigestsWindowedAsync"/>.</remarks>
-  public async Task<WindowedDigestResult?> ComputeStreamDigestsWindowedForStreamsAsync(
+  public Task<WindowedDigestResult?> ComputeStreamDigestsWindowedForStreamsAsync(
     IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, IReadOnlyList<Guid> streamIds,
-    TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+    TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    _computeStreamDigestsWindowedForStreamsAsync("wh_compute_stream_digests_window_streams", withLane: true, eventTypes,
+      sinceSequence, untilSequence, streamIds, settleWindow, cancellationToken);
+
+  /// <inheritdoc />
+  /// <remarks>One call to <c>wh_compute_stream_digests_window_archived_streams</c> (migration 1259) after the same clamp at
+  /// the settled head as <see cref="ComputeStreamDigestsWindowedForStreamsAsync"/>.</remarks>
+  public Task<WindowedDigestResult?> ComputeStreamDigestsWindowedForStreamsCountingArchivedAsync(
+    IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, IReadOnlyList<Guid> streamIds,
+    TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    _computeStreamDigestsWindowedForStreamsAsync("wh_compute_stream_digests_window_archived_streams", withLane: false, eventTypes,
+      sinceSequence, untilSequence, streamIds, settleWindow, cancellationToken);
+
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The fold to call and whether it takes a lane, then the window being asked for: event types, the sequence range, the named streams and the settle horizon.")]
+  private async Task<WindowedDigestResult?> _computeStreamDigestsWindowedForStreamsAsync(
+    string function, bool withLane, IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence,
+    IReadOnlyList<Guid> streamIds, TimeSpan settleWindow, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(streamIds);
     var through = await _clampWindowEndAsync(null, untilSequence, settleWindow, cancellationToken).ConfigureAwait(false);
     if (through is null || through <= sinceSequence) {
@@ -4906,8 +5099,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     return await _withCoordinatorCommandAsync(async (cmd, schema) => {
 #pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
       cmd.CommandText = "SELECT tenant, event_type, stream_id, digest_lo, digest_hi, event_count, id_lo, id_hi " +
-        $"FROM {BuildSchemaQualifiedName(schema, "wh_compute_stream_digests_window_streams")}" +
-        "(@p_origin, @p_types, @p_since, @p_until, @p_streams, NOW(), @p_settle)";
+        $"FROM {BuildSchemaQualifiedName(schema, function)}" +
+        (withLane ? "(@p_origin, " : "(") + "@p_types, @p_since, @p_until, @p_streams, NOW(), @p_settle)";
 #pragma warning restore S2077
       AddDigestFilterParams(cmd, null, eventTypes);
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));

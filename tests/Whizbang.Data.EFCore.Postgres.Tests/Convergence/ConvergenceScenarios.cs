@@ -57,6 +57,26 @@ internal static class ConvergenceScenarios {
     new("stream-archived-before-its-history-arrived", "#2993, #3016",
       "the repair is refused by the archived stream, given up, re-armed and given up again (#2993)",
       StreamArchivedBeforeItsHistoryArrivedAsync),
+    new("stream-archived-after-its-carried-detail-rolled-off", "#2993, #3037",
+      "the restore folds the stream's events into its bucket a second time and leaves them in their epochs' removed part, "
+      + "so the type fold of the sealed epoch mismatches while every stream matches: the drill-down names no stream (#3037)",
+      StreamArchivedAfterItsCarriedDetailRolledOffAsync),
+    new("stream-the-origin-archived-to-objects-before-the-consumer-received-it", "#3034",
+      "the origin's stream-level window leaves out the history only its object store holds, so the drill-down names no stream (#3034)",
+      (cs, o) => StreamTheOriginArchivedToObjectsAsync(cs, o, rolledOff: false)),
+    new("stream-the-origin-archived-to-objects-after-its-carried-detail-rolled-off", "#3034, #3037",
+      "the origin counts an object-archived stream only when its indexed positions equal the carried count, which a roll-off "
+      + "clears, so its window leaves the stream out and the drill-down names no stream",
+      (cs, o) => StreamTheOriginArchivedToObjectsAsync(cs, o, rolledOff: true)),
+    new("stream-whose-prefix-the-consumer-truncated-with-its-archive", "#3054",
+      "the consumer's truncate archives the prefix without its origin or position, so nothing that reads its archive by origin "
+      + "finds the two events: the repair of them is refused below the cut, and the seal passes events the consumer holds "
+      + "nowhere an audit can count them",
+      (cs, o) => StreamWhosePrefixWasTruncatedWithItsArchiveAsync(cs, o, onOrigin: false)),
+    new("stream-whose-prefix-the-origin-truncated-with-its-archive", "#3054",
+      "the origin's truncate archives the prefix without its position, so its window leaves the prefix out: the consumer's "
+      + "copies read as unknown to the origin, the event it never received is never named, and the drill-down repeats",
+      (cs, o) => StreamWhosePrefixWasTruncatedWithItsArchiveAsync(cs, o, onOrigin: true)),
     new("seal-re-answer-older-than-the-deduplication-window", "#3007",
       "thousands of redelivered events the consumer already stored become dispatchable inbox work (#3007 a)",
       SealReAnswerAtVolumeAsync),
@@ -268,6 +288,62 @@ internal static class ConvergenceScenarios {
       string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
     var (pair, stream, _, _) = await _streamWithAGapAsync("stream-archived-before-its-history-arrived", connectionString, options);
     await EraFixtures.ArchiveOnConsumerAsync(pair.Harness, stream);
+    return pair;
+  }
+
+  /// <summary>
+  /// As <see cref="StreamArchivedBeforeItsHistoryArrivedAsync"/>, and the archive is older than the carried detail's resting
+  /// period: the maintenance cycle rolled the stream's carried detail off, so its bucket keeps its digest with the detail
+  /// cleared, and its epochs keep the removed part (#3037).
+  /// </summary>
+  public static async Task<ConvergencePair> StreamArchivedAfterItsCarriedDetailRolledOffAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    var (pair, stream, _, _) = await _streamWithAGapAsync("stream-archived-after-its-carried-detail-rolled-off", connectionString, options);
+    await EraFixtures.ArchiveOnConsumerAsync(pair.Harness, stream);
+    await EraFixtures.RollOffCarriedDetailAsync(pair.Harness.Consumer, stream);
+    return pair;
+  }
+
+  /// <summary>
+  /// A long-lived stream of the origin's that the consumer received all but one event of, which the origin then archives
+  /// whole to its object store, keeping each event's position in the store's index (800). With <paramref name="rolledOff"/>,
+  /// the archive is older than the carried detail's resting period, so the origin's roll-off has cleared the stream's
+  /// carried detail: the bucket keeps its digest, and still carries what the archive removed (#3037).
+  /// </summary>
+  public static async Task<ConvergencePair> StreamTheOriginArchivedToObjectsAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options, bool rolledOff) {
+    var name = rolledOff
+      ? "stream-the-origin-archived-to-objects-after-its-carried-detail-rolled-off"
+      : "stream-the-origin-archived-to-objects-before-the-consumer-received-it";
+    var (pair, stream, _, _) = await _streamWithAGapAsync(name, connectionString, options, objectArchives: true);
+    var status = await pair.Harness.ArchiveWholeStreamAsync(pair.Harness.Origin, stream);
+    if (status != Whizbang.Core.Archival.ArchiveStatus.ARCHIVED) {
+      throw new InvalidOperationException($"the origin did not archive {stream} to its objects: {status}");
+    }
+    if (rolledOff) {
+      await EraFixtures.RollOffCarriedDetailAsync(pair.Harness.Origin, stream);
+    }
+    return pair;
+  }
+
+  /// <summary>
+  /// #3054: the stream of <see cref="_streamWithAGapAsync"/>, whose first two versions one side then truncates with their
+  /// archive, through the engine's prefix truncate (<c>wh_truncate_stream_prefix</c> with archive, the path a truncate
+  /// takes with no archive store registered and a closed saga run's reclaim always takes). The consumer still lacks the
+  /// stream's third event, above the cut.
+  /// </summary>
+  public static async Task<ConvergencePair> StreamWhosePrefixWasTruncatedWithItsArchiveAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options, bool onOrigin) {
+    var name = onOrigin
+      ? "stream-whose-prefix-the-origin-truncated-with-its-archive"
+      : "stream-whose-prefix-the-consumer-truncated-with-its-archive";
+    var (pair, stream, _, _) = await _streamWithAGapAsync(name, connectionString, options);
+    var side = onOrigin ? pair.Harness.Origin : pair.Harness.Consumer;
+    var truncated = await TwoServiceHarness.CountAsync(side,
+      "SELECT count(*) FROM wh_truncate_stream_prefix(@s, 2, true) WHERE truncate_status = 'truncated'", ("s", stream));
+    if (truncated != 1) {
+      throw new InvalidOperationException($"the {(onOrigin ? "origin" : "consumer")} did not truncate {stream} with its archive");
+    }
     return pair;
   }
 
@@ -692,12 +768,12 @@ internal static class ConvergenceScenarios {
   /// </summary>
   private static async Task<(ConvergencePair Pair, Guid Stream, List<Guid> Delivered, Guid Missing)> _streamWithAGapAsync(
       string name, string connectionString, DbContextOptions<WorkCoordinationDbContext> options,
-      Action<Whizbang.Core.Messaging.StreamIntegrityOptions>? configure = null, bool deliverTheGap = false) {
+      Action<Whizbang.Core.Messaging.StreamIntegrityOptions>? configure = null, bool deliverTheGap = false, bool objectArchives = false) {
     string[] types = [ConvergenceEmit.TypeOf<EntryAppended>()];
     var pair = await ConvergencePair.CreateAsync(name, connectionString, options, types, o => {
       o.MaxAuditWindowSequences = (int)WIDTH;
       configure?.Invoke(o);
-    });
+    }, objectArchives);
     var h = pair.Harness;
     await EraFixtures.UseEpochWidthAsync(h, WIDTH);
     var fillers = TrackedGuid.New().Value;

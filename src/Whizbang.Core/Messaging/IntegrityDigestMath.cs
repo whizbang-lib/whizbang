@@ -161,6 +161,22 @@ public static class IntegrityDigestMath {
       };
   }
 
+  /// <summary>
+  /// #3052: what separates this service's fold of a bucket from the origin's: each hash lane XORed, and the origin's count
+  /// minus this service's. A side that holds nothing folds as zero.
+  /// </summary>
+  /// <param name="origin">The origin's fold.</param>
+  /// <param name="local">This service's fold, or null when it holds nothing there.</param>
+  /// <returns>The two lanes' difference and the count's.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-purged-is-a-recorded-loss</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityDigestMathBranchCoverageTests.cs:Difference_IsEachLaneXoredAndTheCountsDifference_ANothingHeldSideFoldingAsZeroAsync</tests>
+  public static (long Lo, long Hi, long Count) Difference(StreamDigest origin, StreamDigest? local) {
+    ArgumentNullException.ThrowIfNull(origin);
+    return local is null
+      ? (origin.DigestLo, origin.DigestHi, origin.EventCount)
+      : (origin.DigestLo ^ local.DigestLo, origin.DigestHi ^ local.DigestHi, (long)origin.EventCount - local.EventCount);
+  }
+
   /// <summary>XOR of two id lanes, null when either is unknown; a side that holds no events folds as zero.</summary>
   private static long? _xorLane(StreamDigest? placed, long? placedLane, long? sequencelessLane) =>
     (placed is null ? 0L : placedLane) ^ sequencelessLane;

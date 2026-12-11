@@ -71,6 +71,14 @@ internal enum LivenessFinding {
   /// <see cref="ConvergenceWarnings.Allowlist"/> names as repeating by design is exempt.
   /// </summary>
   WarnsWithoutProgress = 512,
+
+  /// <summary>
+  /// The type-level fold of a window mismatches and the stream-level drill-down names no stream (#3034, #3037): the pair
+  /// did not seal, and in the run's last cycles the consumer's audit drilled down to stream level while no repair, no
+  /// position ask and no whole-stream ask named anything. The two folds disagree with no stream to show for it, so nothing
+  /// more is asked and the seal never passes the window.
+  /// </summary>
+  DrillDownNamedNoStream = 1024,
 }
 
 /// <summary>The verdict a scenario asserts: how the pair ended, the first blocker, liveness findings, whether anything
@@ -144,7 +152,7 @@ internal static class ConvergenceRunner {
     var log = new List<string>();
     var liveness = LivenessFinding.None;
     var state = await PairState.ReadAsync(pair);
-    var cycles = new List<(int Cycle, bool Progressed, IReadOnlyList<string> Churn, List<string> Asks)>();
+    var cycles = new List<(int Cycle, bool Progressed, IReadOnlyList<string> Churn, List<string> Asks, DrillDownTally DrillDown)>();
     var quiet = 0;
     var lastProgress = 0;
     var duplicates = new List<string>();
@@ -182,7 +190,7 @@ internal static class ConvergenceRunner {
       log.Add($"cycle {cycle} ({pair.Clock.GetUtcNow():yyyy-MM-dd}): " +
               (progressed.Count == 0 ? "no progress" : "progress in " + string.Join(", ", progressed)) +
               (churn.Count == 0 ? "" : "; churn in " + string.Join(", ", churn)));
-      cycles.Add((cycle, progressed.Count > 0, churn, asks));
+      cycles.Add((cycle, progressed.Count > 0, churn, asks, DrillDownTally.Of(pair, sent)));
       await rememberedAsync(cycle);
       quiet = progressed.Count == 0 && churn.Count == 0 && cycle > options.Disturbed ? quiet + 1 : 0;
       lastProgress = progressed.Count > 0 ? cycle : lastProgress;
@@ -244,6 +252,14 @@ internal static class ConvergenceRunner {
     }
 
     var census = await ConvergenceCensus.TakeAsync(pair);
+    var drillDowns = tail.ConvertAll(c => c.DrillDown);
+    if (DrillDownTally.NamedNoStream(drillDowns, census.Sealed)) {
+      liveness |= LivenessFinding.DrillDownNamedNoStream;
+      escalations.Add(
+        "drill-down named no stream: the type fold mismatched and the consumer drilled down to stream level in cycles "
+        + $"{string.Join(", ", tail.Where(c => c.DrillDown.DrillDowns > 0).Select(c => c.Cycle))}, and nothing named a stream "
+        + "in the last cycles (#3034, #3037)");
+    }
     var found = CapabilityFinding.None;
     foreach (var capability in options.With) {
       found |= await capability.JudgeAsync(pair, census);
@@ -288,10 +304,39 @@ internal static class ConvergenceRunner {
     return await PairState.ReadAsync(pair);
   }
 
-  /// <summary>How many asks of each kind the consumer had sent at one moment: a cycle's asks are those past it, kind by kind.</summary>
-  private readonly record struct AskCounts(int Manifests, int Redeliveries, int Positions) {
+  /// <summary>
+  /// One cycle's stream-level drill-downs and what named a stream in it (#3034, #3037). A drill-down is the audit's windowed
+  /// stream-level ask that names no stream, the first page or a page after it: the consumer sends it only when a window's
+  /// type-level fold mismatched. What names a stream is a repair (a redelivery request), an origin-position ask, a
+  /// whole-stream ask (a stream-level ask that lists its streams), or an origin's stream-level answer that names a stream it
+  /// cannot compare (#3054), which the consumer records.
+  /// </summary>
+  internal readonly record struct DrillDownTally(int DrillDowns, int Named) {
+    /// <summary>The cycle's tally: the asks the consumer sent past <paramref name="since"/>.</summary>
+    public static DrillDownTally Of(ConvergencePair pair, AskCounts since) {
+      var manifests = pair.Harness.ManifestAskRequests().Skip(since.Manifests).Where(m => m.Level == Whizbang.Core.Messaging.ManifestLevel.Streams).ToList();
+      return new DrillDownTally(
+        manifests.Count(m => m.Windowed && !m.Recheck && (m.StreamIds is null || m.StreamIds.Count == 0)),
+        manifests.Count(m => m.StreamIds is { Count: > 0 })
+          + pair.Harness.RedeliveryRequests().Count - since.Redeliveries
+          + pair.Harness.PositionAsks().Count - since.Positions
+          + pair.Harness.ManifestAnswers().Skip(since.Answers).Count(a => a.UncomparableStreamIds is { Count: > 0 }));
+    }
+
+    /// <summary>
+    /// Whether a run ended on a drill-down that names no stream: the pair did not seal, the consumer drilled down in one of
+    /// the run's last cycles, and nothing named a stream in any of them.
+    /// </summary>
+    public static bool NamedNoStream(IReadOnlyList<DrillDownTally> tail, bool sealedToHead) =>
+      !sealedToHead && tail.Any(c => c.DrillDowns > 0) && tail.All(c => c.Named == 0);
+  }
+
+  /// <summary>How many asks of each kind the consumer had sent at one moment, and answers the origin had sent (#3054): a
+  /// cycle's asks are those past it, kind by kind.</summary>
+  internal readonly record struct AskCounts(int Manifests, int Redeliveries, int Positions, int Answers = 0) {
     public static AskCounts Of(ConvergencePair pair) =>
-      new(pair.Harness.ManifestAskRequests().Count, pair.Harness.RedeliveryRequests().Count, pair.Harness.PositionAsks().Count);
+      new(pair.Harness.ManifestAskRequests().Count, pair.Harness.RedeliveryRequests().Count, pair.Harness.PositionAsks().Count,
+        pair.Harness.ManifestAnswers().Count);
   }
 
   /// <summary>

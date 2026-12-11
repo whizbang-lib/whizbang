@@ -232,24 +232,48 @@ public sealed partial class RedeliveryRequestReceptor(
     var tally = new OrdinaryTally {
       Answer = serve.Pump.BeginAnswer(message.Topic, message.RequesterService, _answersWholeType(message), serve.OriginServiceId, message.StateOnly),
     };
+    var reached = new HashSet<Guid>();
     if (message.EventIds is { Count: > 0 } named) {
       // #2103: the requester named the one event each stream is missing. Ship exactly those; a named stream whose event
       // this store does not hold (the requester's id lanes named no event it wrote) is answered over the window instead.
-      var reached = await _shipSelectionAsync(message, serve, message.StreamIds, named, tally, cancellationToken)
-        .ConfigureAwait(false);
+      reached.UnionWith(await _shipSelectionAsync(message, serve, message.StreamIds, named, tally, cancellationToken)
+        .ConfigureAwait(false));
       var unreached = message.StreamIds?.Where(s => !reached.Contains(s)).ToList();
       if (unreached is { Count: > 0 }) {
-        _ = await _shipSelectionAsync(message, serve, unreached, null, tally, cancellationToken).ConfigureAwait(false);
+        reached.UnionWith(await _shipSelectionAsync(message, serve, unreached, null, tally, cancellationToken).ConfigureAwait(false));
       }
     } else {
-      _ = await _shipSelectionAsync(message, serve, message.StreamIds, null, tally, cancellationToken).ConfigureAwait(false);
+      reached.UnionWith(await _shipSelectionAsync(message, serve, message.StreamIds, null, tally, cancellationToken).ConfigureAwait(false));
     }
     // #2703: the answer always ends with a bundle, an empty one when it carried nothing, and names the requested types
-    // this origin does not serve, so the requester never waits on an answer that is not coming.
+    // this origin does not serve, so the requester never waits on an answer that is not coming. #3052: and the requested
+    // streams it reached none of that this origin purged, which no answer from it will ever bring.
+    var purged = await _purgedAsync(message, serve, reached, cancellationToken).ConfigureAwait(false);
     tally.Composites += await tally.Answer.CompleteWholeAsync(
-      new RedeliveryAnswerWindow(message.FromCommitSequence, message.ToCommitSequence), notServed, cancellationToken)
+      new RedeliveryAnswerWindow(message.FromCommitSequence, message.ToCommitSequence), notServed, purged, cancellationToken)
       .ConfigureAwait(false);
     return (tally.Shipped, tally.Composites);
+  }
+
+  /// <summary>
+  /// #3052: of the streams the request named that the answer reached none of, those this origin purged
+  /// (<see cref="IWorkCoordinator.IntegrityPurgedStreamsAsync"/>). Null when the request named no stream or the answer
+  /// reached them all. A read that fails is logged and names none: the requester then asks again, as before.
+  /// </summary>
+  private async Task<IReadOnlyList<Guid>?> _purgedAsync(
+      RequestRedeliveryCommand message, Serve serve, HashSet<Guid> reached, CancellationToken cancellationToken) {
+    List<Guid> unreached = [.. (message.StreamIds ?? []).Where(s => !reached.Contains(s)).Distinct()];
+    if (unreached.Count == 0) {
+      return null;
+    }
+    try {
+      return await serve.Coordinator.IntegrityPurgedStreamsAsync(unreached, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+      LogPurgedStreamsUnread(logger, unreached.Count, message.RequesterService, ex);
+      return null;
+    }
   }
 
   /// <summary>What an ordinary request has selected and shipped so far, across its selections.</summary>
@@ -643,6 +667,10 @@ public sealed partial class RedeliveryRequestReceptor(
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "Re-delivery answer to {RequesterService} left out {Count} archived event(s) in {Objects} archive object(s) that could not be read, each logged by the archive; they stay a deficit at the requester and are never sealed over (#2970)")]
   static partial void LogArchivedEventsUnreadable(ILogger logger, int count, string requesterService, int objects);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Re-delivery answer to {RequesterService} could not read which of the {Count} requested stream(s) it reached none of this origin purged; it names none, and the requester asks again (#3052)")]
+  static partial void LogPurgedStreamsUnread(ILogger logger, int count, string requesterService, Exception exception);
 
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "Backfill window from {RequesterService} names no event type; it is not answered")]

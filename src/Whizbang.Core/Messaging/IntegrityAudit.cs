@@ -443,6 +443,16 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   public IReadOnlyList<StreamCutFloor>? CutFloors { get; init; }
 
   /// <summary>
+  /// #3054: on a stream-level answer, the streams this chunk names whose archived history this origin cannot place in a
+  /// window (archive rows a prefix truncate wrote before it kept each event's place): no stream-level comparison of them
+  /// can be right. A consumer compares none of them, records each once as a stream no repair changes, and stops drilling
+  /// into it; the type-level window they sit in stays unsealed. Null from an origin that predates the field or has none: a
+  /// consumer then compares every stream, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
+  public IReadOnlyList<Guid>? UncomparableStreamIds { get; init; }
+
+  /// <summary>
   /// #2813: true when the origin answered less than its window cap because the answer would not fit one chunk, or it
   /// folded only the width the ask hinted (<see cref="RequestIntegrityManifest.WindowWidthHint"/>). The next window of the
   /// walk then hints twice this one's width. False otherwise, and from an origin that predates the field.

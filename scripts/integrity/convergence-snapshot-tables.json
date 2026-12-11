@@ -88,7 +88,7 @@
     },
     {
       "name": "wh_integrity_ledger", "order": "origin_service_id, tenant_scope, event_type, stream_id, window_from",
-      "scrub": { "tenant_scope": "tenant", "event_type": "type", "trace_parent": "null" },
+      "scrub": { "tenant_scope": "tenant", "event_type": "type", "trace_parent": "null", "lost_reason": "keep" },
       "churn": [
         "last_reported_at", "last_repair_at", "repair_attempts", "last_touched", "answer_pending_until", "answered_at", "rechecked_at",
         "trace_parent", "trace_request_id", "walk_after", "walk_request_id", "given_up_rearms", "counted_short_at"
@@ -113,6 +113,10 @@
       "name": "wh_stream_starts", "order": "stream_id", "churn": ["asked_at", "asked_request_id"],
       "scrub": { "unsettled_reason": "keep", "settled_by": "keep", "settled_reason": "redact" }
     },
+    {
+      "name": "wh_integrity_uncomparable_windows", "order": "origin_service_id, tenant_scope, event_type, window_from, window_until",
+      "scrub": { "tenant_scope": "tenant", "event_type": "type" }, "churn": ["recorded_at"]
+    },
     { "name": "wh_origin_position_unknown", "order": "event_id", "churn": ["recorded_at", "answers"] },
     { "name": "wh_origin_position_walk", "order": "origin_service_id", "churnTable": true },
     { "name": "wh_origin_version_walk", "order": "origin_service_id", "churnTable": true },
@@ -123,6 +127,7 @@
       "name": "wh_verified_placements", "order": "event_id",
       "scrub": { "scope_tenant": "tenant", "event_type": "type", "reason": "keep" }, "churn": ["verified_at", "request_id"]
     },
+    { "name": "wh_placed_child_origin_ids", "order": "event_id", "churn": ["recorded_at"] },
     {
       "name": "wh_verified_placement_asks", "order": "origin_service_id, scope_tenant, event_type, epoch_id",
       "scrub": { "scope_tenant": "tenant", "event_type": "type", "outcome": "keep", "outcome_reason": "keep" },

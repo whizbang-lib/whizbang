@@ -442,6 +442,11 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// the event store.</summary>
   private async Task<List<Guid>> _storeOnConsumerAsync(InboxMessage[] rows, Func<Task>? afterInbox = null) {
     if (rows.Length == 0) {
+      // #3052: a bundle that carries no event is still committed and reconciled, as the inbox worker commits an empty
+      // composite and reconciles it: an answer that names what it cannot bring (#2703, #3052) arrives that way.
+      if (afterInbox is not null) {
+        await afterInbox();
+      }
       return [];
     }
     _clock = _clock.AddMinutes(1);
@@ -1008,6 +1013,12 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   public List<RequestRedeliveryCommand> RedeliveryRequests() => [.. _consumerTransport.Published
     .Where(p => p.EnvelopeType?.Contains("RequestRedeliveryCommand", StringComparison.Ordinal) == true)
     .Select(p => _payload<RequestRedeliveryCommand>(p.Envelope))];
+
+  /// <summary>#3054: the integrity manifests (the answers) the origin has sent so far, in order.</summary>
+  public List<IntegrityManifest> ManifestAnswers() => [.. _originTransport.Published
+    .Where(p => p.EnvelopeType?.Contains("IntegrityManifest", StringComparison.Ordinal) == true
+      && !p.EnvelopeType.Contains("RequestIntegrityManifest", StringComparison.Ordinal))
+    .Select(p => _payload<IntegrityManifest>(p.Envelope))];
 
   /// <summary>The redelivery bundles the origin has sent so far (#2365).</summary>
   public List<RedeliveryComposite> RedeliveryBundles() => [.. _originTransport.Published

@@ -90,6 +90,15 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
     await cmd.ExecuteNonQueryAsync();
   }
 
+  private static async Task _executeAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = sql;
+    foreach (var (name, value) in parameters) {
+      cmd.Parameters.AddWithValue(name, value);
+    }
+    _ = await cmd.ExecuteScalarAsync();
+  }
+
   private static async Task<long> _laneAsync(NpgsqlConnection conn, params Guid[] events) {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = "SELECT COALESCE(bit_xor(_wh_digest_lane(e, 0)), 0) FROM unnest(@ids) AS e";
@@ -168,6 +177,72 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
       .IsEquivalentTo([(stream, await _laneAsync(conn, first.Id, second.Id), 2)]);
   }
 
+  /// <summary>
+  /// #3037: a roll-off clears the carried count, not what the cut carried. The bucket's stored digest without its live
+  /// events is what the cut removed (#2927), so an object archive whose index accounts for that is still counted.
+  /// </summary>
+  [Test]
+  public async Task Origin_AnObjectArchiveWhoseCarriedDetailRolledOff_IsStillCountedByItsIndexedPositionsAsync() {
+    await using var conn = await _openAsync();
+    var stream = TrackedGuid.New().Value;
+    var first = await _appendAsync(conn, stream);
+    var second = await _appendAsync(conn, stream);
+    await _archiveAsync(stream);
+    await _offloadAsync(conn, stream);
+    await _executeAsync(conn, "UPDATE wh_stream_digests SET carried_at = NOW() - INTERVAL '15 days' WHERE stream_id = @s", ("s", stream));
+    await _executeAsync(conn, "SELECT wh_roll_off_carried_detail(INTERVAL '14 days', 100)");
+
+    await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window_archived", first.Position, second.Position + 1))
+      .IsEquivalentTo([(stream, await _laneAsync(conn, first.Id, second.Id), 2)])
+      .Because("the rolled-off bucket still carries both events, and the index holds exactly those");
+  }
+
+  /// <summary>
+  /// #3052: a purge keeps the position of each event this service wrote that it removes (1175), and the stream's bucket
+  /// carries them. The window counts them there, so a consumer missing one is named a deficit, not left out.
+  /// </summary>
+  [Test]
+  public async Task Origin_AStreamPurgedWithItsPositionsKept_IsCountedInTheWindowAsync() {
+    await using var conn = await _openAsync();
+    var stream = TrackedGuid.New().Value;
+    var first = await _appendAsync(conn, stream);
+    var second = await _appendAsync(conn, stream);
+    await _executeAsync(conn, "SELECT count(*) FROM wh_purge_streams(@s, false, @p, 0, 'test', 'test')",
+      ("s", new[] { stream }), ("p", TrackedGuid.New().Value));
+
+    await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window", first.Position, second.Position + 1))
+      .IsEmpty().Because("precondition: the live fold no longer holds the purged stream");
+    await Assert.That(await _originWindowAsync(conn, "wh_compute_stream_digests_window_archived", first.Position, second.Position + 1))
+      .IsEquivalentTo([(stream, await _laneAsync(conn, first.Id, second.Id), 2)]);
+  }
+
+  /// <summary>
+  /// #3052: a named ask (a ledger re-check) that counts archived history is answered for its streams alone, each counted as
+  /// a drill-down page counts it: a purged stream at its kept positions, an archived one from its archive, a live one live.
+  /// </summary>
+  [Test]
+  public async Task Origin_ANamedAskCountingArchivedHistory_CountsTheNamedStreamsAloneAsync() {
+    await using var conn = await _openAsync();
+    var (purged, archived, live, other) = (TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var p1 = await _appendAsync(conn, purged);
+    var a1 = await _appendAsync(conn, archived);
+    var l1 = await _appendAsync(conn, live);
+    var o1 = await _appendAsync(conn, other);
+    await _executeAsync(conn, "SELECT count(*) FROM wh_purge_streams(@s, false, @p, 0, 'test', 'test')",
+      ("s", new[] { purged }), ("p", TrackedGuid.New().Value));
+    await _archiveAsync(archived);
+    await using var ctx = CreateDbContext();
+
+    var answer = await _coordinator(ctx).ComputeStreamDigestsWindowedForStreamsCountingArchivedAsync(
+      [TYPE], p1.Position, o1.Position + 1, [purged, archived, live], TimeSpan.Zero);
+
+    await Assert.That(answer!.Digests.Select(d => (d.StreamId, d.DigestLo, d.EventCount)))
+      .IsEquivalentTo([(purged, await _laneAsync(conn, p1.Id), 1), (archived, await _laneAsync(conn, a1.Id), 1),
+        (live, await _laneAsync(conn, l1.Id), 1)])
+      .Because("each named stream is counted, the one not named is not");
+    await Assert.That(answer.ComputedThrough).IsEqualTo(o1.Position + 1);
+  }
+
   [Test]
   public async Task Origin_AnObjectArchiveWhoseIndexHoldsAnEventTheCutDidNotCarry_IsNotCountedAsync() {
     await using var conn = await _openAsync();
@@ -206,6 +281,35 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
       (archived, await _laneAsync(conn, a1.Id, a2.Id), 2), (live, await _laneAsync(conn, l1.Id), 1)]);
     await Assert.That(fold.Unfoldable).IsEquivalentTo([objectArchived])
       .Because("a received event archived to an object store keeps no position index, so neither side compares its stream");
+  }
+
+  [Test]
+  public async Task Consumer_AStreamWhoseArchiveHoldsAnEventWithNeitherOriginNorPosition_IsNamedUnfoldableAsync() {
+    await using var conn = await _openAsync();
+    await using var ctx = CreateDbContext();
+    var origin = TrackedGuid.New().Value;
+    var placeless = TrackedGuid.New().Value;
+    var archived = TrackedGuid.New().Value;
+    var p1 = await _appendAsync(conn, placeless, origin, originPosition: 11);
+    _ = await _appendAsync(conn, placeless, origin, originPosition: 12);
+    await _archiveAsync(placeless);
+    // #3054: the first event as a prefix truncate's archive left it before migration 1277: nothing of its place.
+    await _executeAsync(conn, """
+      UPDATE wh_event_archive SET origin_service_id = NULL, origin_commit_sequence = NULL, commit_sequence = NULL, flags = NULL
+      WHERE event_id = @e
+      """, ("e", p1.Id));
+    var a1 = await _appendAsync(conn, archived, origin, originPosition: 13);
+    await _archiveAsync(archived);
+
+    var fold = await _coordinator(ctx).ComputeStreamDigestsForChunkCountingArchivedAsync(
+      origin, [placeless, archived], 10, 20, TimeSpan.Zero);
+
+    await Assert.That(fold).IsNotNull();
+    await Assert.That(fold!.Digests.Select(d => (d.StreamId, d.DigestLo, d.EventCount))).IsEquivalentTo([
+      (archived, await _laneAsync(conn, a1.Id), 1)]);
+    await Assert.That(fold.Unfoldable).IsEquivalentTo([placeless])
+      .Because("an archived event with neither an origin nor a position cannot be placed in a window, and it is held here, "
+        + "so counting the stream would read a deficit no repair can fill");
   }
 
   [Test]
