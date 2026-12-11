@@ -3404,8 +3404,13 @@ public partial class IntegrityManifestReceptorTests {
     public Task AdvanceIntegritySealAsync(Guid originServiceId, long through, CancellationToken cancellationToken = default) {
       SealAdvancedOrigin = originServiceId;
       SealAdvancedTo = through;
+      // #3024: a seal that took kept ranges on its advance ends past the window advanced through.
+      Seal = SealAfterAdvance ?? Seal;
       return Task.CompletedTask;
     }
+
+    /// <summary>#3024: the seal an advance ends at (the advance took the kept ranges it reached); null leaves it.</summary>
+    public long? SealAfterAdvance { get; set; }
 
     /// <summary>#2349: each compare outcome recorded, in order.</summary>
     public List<(Guid Origin, bool FullMatch)> CompareOutcomes { get; } = [];
