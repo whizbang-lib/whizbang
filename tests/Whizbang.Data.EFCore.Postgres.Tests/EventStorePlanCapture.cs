@@ -7,9 +7,9 @@ using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
-/// <summary>One executed scan of the event store: what it was, the index conditions that found its rows, and the rows
-/// it fetched (returned plus removed by its filter or a lossy recheck).</summary>
-internal sealed record EventStoreScan(string Node, string IndexConditions, long RowsFetched);
+/// <summary>One executed scan of the event store: what it was, the index conditions that found its rows, the rows it
+/// fetched (returned plus removed by its filter or a lossy recheck), and the start of the statement it ran in.</summary>
+internal sealed record EventStoreScan(string Node, string IndexConditions, long RowsFetched, string Statement = "");
 
 /// <summary>
 /// Captures the executed plan of every statement a piece of code runs, nested statements inside functions included,
@@ -54,7 +54,8 @@ internal sealed class EventStorePlanCapture {
     lock (_plans) {
       foreach (var plan in _plans) {
         using var document = JsonDocument.Parse(plan[plan.IndexOf('{', StringComparison.Ordinal)..]);
-        _collectScans(document.RootElement.GetProperty("Plan"), scans);
+        var statement = document.RootElement.TryGetProperty("Query Text", out var text) ? text.GetString() ?? "" : "";
+        _collectScans(document.RootElement.GetProperty("Plan"), scans, statement.Length > 160 ? statement[..160] : statement);
       }
     }
     return scans;
@@ -92,7 +93,7 @@ internal sealed class EventStorePlanCapture {
     await seed.ExecuteNonQueryAsync();
   }
 
-  private static void _collectScans(JsonElement node, List<EventStoreScan> scans) {
+  private static void _collectScans(JsonElement node, List<EventStoreScan> scans, string statement) {
     var loops = node.TryGetProperty("Actual Loops", out var l) ? l.GetDouble() : 0;
     if (loops > 0 && node.TryGetProperty("Relation Name", out var relation) && relation.GetString() == "wh_event_store") {
       var conditions = new List<string>();
@@ -102,11 +103,12 @@ internal sealed class EventStorePlanCapture {
       scans.Add(new EventStoreScan(
         $"{node.GetProperty("Node Type").GetString()} {(node.TryGetProperty("Index Name", out var i) ? i.GetString() : string.Empty)}",
         string.Join(" | ", conditions),
-        (long)fetched));
+        (long)fetched,
+        statement));
     }
     if (node.TryGetProperty("Plans", out var children)) {
       foreach (var child in children.EnumerateArray()) {
-        _collectScans(child, scans);
+        _collectScans(child, scans, statement);
       }
     }
   }

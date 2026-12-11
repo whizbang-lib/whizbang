@@ -107,7 +107,7 @@ public class TypeHistoryWalkSqlTests : EFCoreTestBase {
     var fetched = scans.Sum(s => s.RowsFetched);
     await Assert.That(fetched).IsLessThan(2_000L)
       .Because($"the walk reads the type's 50 events a few times over; it fetched {fetched} rows of a 40,050-event store: "
-        + string.Join("; ", scans.Where(s => s.RowsFetched > 100).Select(s => $"{s.Node} [{s.IndexConditions}] {s.RowsFetched}")));
+        + string.Join("; ", scans.Where(s => s.RowsFetched > 100).Select(s => $"{s.Node} [{s.IndexConditions}] {s.RowsFetched} in: {s.Statement}")));
   }
 
   [Test]
