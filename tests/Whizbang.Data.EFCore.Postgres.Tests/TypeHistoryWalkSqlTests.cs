@@ -120,7 +120,7 @@ public class TypeHistoryWalkSqlTests : EFCoreTestBase {
         (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, commit_sequence, flags, created_at, supersede_key)
       SELECT x.id, x.id, x.id, 'Probe', normalize_event_type('Contracts.OtherSuperseding, Contracts'), 1, nextval('wh_commit_seq'),
              128, NOW(), 'key-' || g
-      FROM generate_series(1, @rows) AS g, LATERAL (SELECT gen_random_uuid() AS id) x;
+      FROM generate_series(1, @rows) AS g, LATERAL (SELECT gen_random_uuid() AS id, g AS n) x;
       ANALYZE wh_event_store;
       """;
     seed.Parameters.AddWithValue(nameof(rows), rows);
