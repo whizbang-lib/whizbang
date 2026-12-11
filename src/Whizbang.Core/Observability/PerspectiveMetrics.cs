@@ -238,6 +238,20 @@ public sealed class PerspectiveMetrics {
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveReplayRunnerTests.cs:ALiveSnapshot_IsDeferred_WhenACollectiveOfTheRowIsInFlightBeforeTheReadAsync</tests>
   public PassiveCounter<long> SnapshotsDeferred { get; }
 
+  /// <summary>
+  /// Collective specs a rebuild or rewind folded into a row, by whether the replay compiled the spec for that fold or
+  /// reused the form it compiled for an earlier row (#3048). Tags: result (<c>compiled</c>, <c>reused</c>).
+  /// </summary>
+  /// <remarks>
+  /// A replay compiles each collective's predicate and setters once and reuses them for every row after the first, so
+  /// over a rebuild <c>reused</c> grows with the rows and <c>compiled</c> with the collectives. A <c>compiled</c> count
+  /// that keeps pace with <c>reused</c> says the replay's cache is smaller than the collectives one row folds
+  /// (<c>CollectiveReplaySpecCacheCapacity</c>), and each fold pays the compile again.
+  /// </remarks>
+  /// <docs>fundamentals/messaging/collective-events#replay-compiles-each-collective-once</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:AReplay_CompilesEachCollectiveOnce_AndReusesIt_ForEveryRowAfterTheFirstAsync</tests>
+  public PassiveCounter<long> CollectiveReplaySpecs { get; }
+
   /// <summary>Rewinds running right now (observable gauge).</summary>
   private long _rewindsInFlightValue;
 
@@ -351,6 +365,9 @@ public sealed class PerspectiveMetrics {
       description: "Cursors of perspectives no service runs that the maintenance cycle removed, with their queued rows and snapshots");
     SnapshotsDeferred = meter.CreatePassiveCounter<long>("whizbang.perspective.snapshots_deferred",
       description: "Due snapshots of a row with collectives not taken because a collective of the row was in flight");
+    CollectiveReplaySpecs = meter.CreatePassiveCounter<long>("whizbang.perspective.collective_replay.specs",
+      description: "Collective specs a replay folded into a row, by whether it compiled the spec or reused an earlier row's");
+    CollectiveReplaySpecs.Touch("result", ["compiled", "reused"]);
 
     // Pinned at the concurrency limit means rewinds are queueing behind it, which no counter shows.
     meter.CreateObservableGauge("whizbang.perspective.rewinds_in_flight",
