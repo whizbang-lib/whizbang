@@ -12,7 +12,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 /// drilled down to stream level in the run's last cycles while nothing named a stream in any of them. The type-level fold
 /// mismatched, the stream-level fold found nothing to name, and nothing more will be asked.
 /// </summary>
-/// <docs>resilience/integrity-convergence-harness#the-verdict</docs>
+/// <docs>resilience/integrity-convergence-harness#liveness-findings</docs>
 [Category("Unit")]
 [Category("Shard5")]
 public class ConvergenceDrillDownTests {

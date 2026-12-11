@@ -14,7 +14,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 /// mismatches the origin's for good, and the stream-level drill-down finds every stream equal, so it names none. The
 /// runner reports that finding by name, not only as a pair that did not converge.
 /// </summary>
-/// <docs>resilience/integrity-convergence-harness#the-verdict</docs>
+/// <docs>resilience/integrity-convergence-harness#liveness-findings</docs>
 [Category("Integration")]
 [Category("Shard5")]
 [NotInParallel("IntegrityManifestGates")]   // the manifest receptors' per-process gates are shared state
