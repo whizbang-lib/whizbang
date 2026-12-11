@@ -248,7 +248,7 @@ internal static class ConvergenceRunner {
     /// the run's last cycles, and nothing named a stream in any of them.
     /// </summary>
     public static bool NamedNoStream(IReadOnlyList<DrillDownTally> tail, bool sealedToHead) =>
-      !sealedToHead && tail.Any(c => c.DrillDowns > 0) && tail.Any(c => c.Named < 0);
+      !sealedToHead && tail.Any(c => c.DrillDowns > 0) && tail.All(c => c.Named == 0);
   }
 
   /// <summary>How many asks of each kind the consumer had sent at one moment: a cycle's asks are those past it, kind by kind.</summary>

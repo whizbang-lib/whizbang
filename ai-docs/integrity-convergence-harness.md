@@ -42,6 +42,10 @@ remaining blocker, so the next layer is found without a deploy.
   with an open epoch above it, as sealed over.
   **AskedPastTheBound** and **EscalatedMoreThanOnce** (#3015) and **DuplicateAskWithinACycle** (#3016) are liveness
   failures like the rest.
+- **A drill-down that names no stream is its own finding** (`DrillDownNamedNoStream`, #3037): a pair that did not seal,
+  whose consumer drilled down to stream level in the run's last cycles while no repair, position ask or whole-stream
+  ask named anything. The type fold and the stream folds disagree with nothing to show for it (the signature of #3034
+  and #3037); the census alone reads it as `Unexplained`. The rule is `ConvergenceRunner.DrillDownTally.NamedNoStream`.
 - **The cycle is the whole engine**: the workers, every era-settling maintenance step, archive restore and stream
   disposition on both sides, and the wire through the integrity delivery queue (`IntegrityDeliveryWorker.DrainOnceAsync`).
   A side can archive to an in-memory object store (`ConvergenceObjectStore`) through the real coordinator.
