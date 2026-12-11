@@ -270,7 +270,8 @@ internal sealed class LiveTraffic(LiveTrafficOptions options) : ConvergenceCapab
 
   /// <summary>
   /// Streams of the origin's history traffic may append to: written by the origin under a consumed type, live on the origin,
-  /// never purged there, and not archived on the consumer, in id order.
+  /// never purged there, holding no ephemeral event (the traffic appends Sourced entries), and not archived on the consumer,
+  /// in id order.
   /// </summary>
   private static async Task<List<Guid>> _existingStreamsAsync(ConvergencePair pair) {
     var archivedOnConsumer = new HashSet<Guid>();
@@ -290,6 +291,9 @@ internal sealed class LiveTraffic(LiveTrafficOptions options) : ConvergenceCapab
         WHERE e.origin_service_id IS NULL AND e.event_type = ANY(@types)
           AND NOT EXISTS (SELECT 1 FROM wh_stream_purge_markers m WHERE m.stream_id = e.stream_id)
           AND NOT EXISTS (SELECT 1 FROM wh_stream_lifecycle l WHERE l.stream_id = e.stream_id AND l.state <> 'Active')
+          -- A stream never holds ephemeral and Sourced events both (WHIZ133): an origin refuses the append, and a consumer
+          -- dead-letters a copy of one that reached it, so the traffic writes none.
+          AND NOT EXISTS (SELECT 1 FROM wh_event_store x WHERE x.stream_id = e.stream_id AND (COALESCE(x.flags, 0) & 8) <> 0)
         ORDER BY 1
         """;
       cmd.Parameters.AddWithValue("types", pair.ConsumedTypes.ToArray());
