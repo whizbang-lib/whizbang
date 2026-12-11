@@ -12,9 +12,10 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
 /// #2993: the inbox store's archive probe (is a repaired event already in the database archive?) is part of the repair
-/// branch for a stream archived here and nothing else. The inbox store is a hot path: an ordinary delivery, and a repair
-/// child of a live stream, read neither the archive nor (for an ordinary delivery) the stream lifecycle, exactly as before.
-/// When the probe runs, it is one primary-key lookup however large the archive is.
+/// branch for a stream archived here and nothing else. The inbox store is a hot path: an ordinary delivery reads neither the
+/// archive nor the stream lifecycle, exactly as before. Since 1261 (#3044) a repair child the event store lacks also reads
+/// the archive once by primary key, live stream or not, so an event a cut archived is never stored live again. When the
+/// probe runs, it is one primary-key lookup however large the archive is.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1190_ARepairIntoAnArchivedStreamWaitsForItsRestore.sql</code-under-test>
 /// <docs>resilience/stream-integrity#a-repair-into-an-archived-stream-waits-for-its-restore</docs>
@@ -39,10 +40,12 @@ public class RepairArchiveProbeSqlTests : EFCoreTestBase {
       .Because("an ordinary delivery never reaches the repair branch");
     await Assert.That(ordinary.GetValueOrDefault("wh_stream_lifecycle")).IsEqualTo(0L)
       .Because("nor the lifecycle probe the repair branch already had");
-    await Assert.That(repairOfALiveStream.GetValueOrDefault("wh_event_archive")).IsEqualTo(0L)
-      .Because("a repair child of a live stream fails the branch's lifecycle test before the archive probe");
-    await Assert.That(repairOfAnArchivedStream.GetValueOrDefault("wh_event_archive")).IsEqualTo(1L)
-      .Because("precondition: the measurement sees the probe, once, when the branch is taken");
+    await Assert.That(repairOfALiveStream.GetValueOrDefault("wh_event_archive")).IsEqualTo(1L)
+      .Because("since 1261 (#3044) a repair child the event store lacks is looked up in the archive once, by its primary key, "
+               + "so one a cut moved there is refused as held, not stored live again; a repair child of a live stream pays that probe");
+    await Assert.That(repairOfAnArchivedStream.GetValueOrDefault("wh_event_archive")).IsGreaterThanOrEqualTo(1L)
+      .Because("precondition: the measurement sees the probe when the branch is taken (1261's held-archived probe reads it "
+               + "first, then the archived-stream branch's own, so more than once)");
   }
 
   [Test]

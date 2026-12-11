@@ -93,7 +93,8 @@ public sealed class StreamIntegrityMetrics {
   public PassiveCounter<long> RebuildsRequested { get; }
 
   /// <summary>Manifest requests sent to origins by the audit worker. Tagged by origin, sweep and reason (#2349:
-  /// nothing_remembered, moved, bound_reached, every_cycle or sweep).</summary>
+  /// nothing_remembered, moved, bound_reached, every_cycle or sweep; #3044: stream_starts, an ask made for the stream start
+  /// questions it carries).</summary>
   public PassiveCounter<long> ManifestsRequested { get; }
 
   /// <summary>Manifest chunks answered as an origin. Tagged by level.</summary>

@@ -233,6 +233,22 @@ public sealed record RequestIntegrityManifest : ICommand, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
   public IReadOnlyList<Guid>? WrittenHereStreams { get; init; }
+
+  /// <summary>
+  /// #3044: the most <see cref="StreamStartQuestions"/> one ask carries; the rest are asked on later audits.
+  /// </summary>
+  public const int MAX_STREAM_START_QUESTIONS = 500;
+
+  /// <summary>
+  /// #3044: on a type-level audit ask, streams of this origin whose start the asker cannot settle alone: it holds them from
+  /// a version above 1, and no cut it recorded says why (a cut before cuts recorded their floor, 460, left none). The
+  /// origin answers where it holds each from, live or archived, and how far it cut each
+  /// (<see cref="IntegrityManifest.StreamStarts"/>), so the asker tells a lost start, which repair resends, from a cut.
+  /// Null or empty asks nothing; an origin that predates the field ignores it and answers nothing, and the starts stay
+  /// unknown and are reported.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-lost-first-event-is-told-from-a-cut</docs>
+  public IReadOnlyList<Guid>? StreamStartQuestions { get; init; }
 }
 
 /// <summary>
@@ -462,6 +478,14 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
   public IReadOnlyList<StreamDigest>? RequesterLaneDigests { get; init; }
+
+  /// <summary>
+  /// #3044: the answer to the ask's <see cref="RequestIntegrityManifest.StreamStartQuestions"/>, one entry per stream asked
+  /// about, on every chunk of the answer. Null when nothing was asked, and from an origin that predates the field: the asker
+  /// then leaves the starts unknown and reports them, never guessing.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-lost-first-event-is-told-from-a-cut</docs>
+  public IReadOnlyList<StreamStartAnswer>? StreamStarts { get; init; }
 
   /// <summary>
   /// #2943: with <see cref="RequesterLaneDigests"/>, the origin's own events in those buckets (stored or archived). The

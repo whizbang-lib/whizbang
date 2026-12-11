@@ -127,13 +127,26 @@ internal static class ConvergenceCensus {
       h.OriginId, requires: "wh_placed_child_origin_ids");
     var placementAsks = await _placementAsksAsync(consumer, h.OriginId);
 
-    var heldById = held.ToDictionary(e => e.Id);
     var writtenById = written.ToDictionary(e => e.Id);
+    // #3044: a prefix cut archives a received event without its origin and its origin position (wh_truncate_stream_prefix
+    // keeps neither, before 460 and since): the event the origin wrote is held all the same, in this side's archive, at
+    // the position its identity has at the origin. The whole-stream archive keeps both, and is matched by origin above.
+    var archivedWithoutOrigin = await _guidsAsync(consumer, "SELECT event_id FROM wh_event_archive WHERE origin_service_id IS NULL");
+    var heldIds = held.Select(e => e.Id).ToHashSet();
+    held.AddRange(written
+      .Where(o => archivedWithoutOrigin.Contains(o.Id) && !heldIds.Contains(o.Id))
+      .Select(o => new HeldEvent(o.Id, o.Stream, o.Type, o.Position, DateTimeOffset.MinValue)));
+    var heldById = held.ToDictionary(e => e.Id);
     var (legacyCopyOf, excludedCopyOf) = _legacyCopies(written, held, writtenById, excluded);
     var blockers = new List<CensusItem>();
     var placedUnderLegacyIds = new List<(OriginEvent Origin, HeldEvent Legacy)>();
 
     foreach (var o in written) {
+      // #3045: an event this side excluded from integrity is counted by neither rule, so neither whether it is held nor
+      // where decides anything (#2588): the fill never asks its position, and no fold compares it.
+      if (excluded.ContainsKey(o.Id)) {
+        continue;
+      }
       if (heldById.TryGetValue(o.Id, out var c)) {
         if (c.Position == o.Position) {
           continue;
@@ -143,8 +156,8 @@ internal static class ConvergenceCensus {
           _detail(o.Id, unknown, excluded, placed, $"held at {_pos(c.Position)}, origin wrote it at {o.Position} ({o.Where})")));
         continue;
       }
-      if (excluded.ContainsKey(o.Id) || excludedCopyOf.ContainsKey(o.Id)) {
-        // Excluded here, by its own id or, #3035, as the legacy child placed at its position.
+      if (excludedCopyOf.ContainsKey(o.Id)) {
+        // #3035: excluded here as the legacy child placed at its position (excluded by its own id is passed above).
         continue;
       }
       if (legacyCopyOf.TryGetValue(o.Id, out var legacy)) {
@@ -211,6 +224,41 @@ internal static class ConvergenceCensus {
     notes.AddRange(known);
     notes.AddRange(await _ledgerAsync(consumer, h.OriginId));
     return new PairCensus(seal, sealable, originHead, above, below, notes);
+  }
+
+  /// <summary>
+  /// #3044: the events the origin wrote, of the types the consumer consumes, that the consumer's deduplication remembers
+  /// while the consumer holds nothing of them: not stored, not archived, not in its inbox, not dead-lettered, not excluded.
+  /// Every redelivery and repair of such an event is a duplicate to a store that trusts deduplication, so the engine must
+  /// never leave one; the events a scenario damaged from outside the engine (<see cref="ConvergencePair.ExternalDamage"/>)
+  /// are left out.
+  /// </summary>
+  public static async Task<IReadOnlyList<Guid>> RememberedButNotHeldAsync(ConvergencePair pair) {
+    var h = pair.Harness;
+    var consumed = pair.ConsumedTypes.Select(VersionFree).ToHashSet(StringComparer.Ordinal);
+    await using var origin = await IntegrityServiceNode.OpenAsync(h.Origin);
+    await using var consumer = await IntegrityServiceNode.OpenAsync(h.Consumer);
+    var written = (await _originEventsAsync(origin)).Where(e => consumed.Contains(VersionFree(e.Type))).Select(e => e.Id).ToArray();
+    var found = new List<Guid>();
+    await using var cmd = consumer.CreateCommand();
+    cmd.CommandText = """
+      SELECT d.message_id FROM wh_message_deduplication d
+      WHERE d.message_id = ANY(@ids)
+        AND NOT EXISTS (SELECT 1 FROM wh_event_store e WHERE e.event_id = d.message_id)
+        AND NOT EXISTS (SELECT 1 FROM wh_event_archive a WHERE a.event_id = d.message_id)
+        AND NOT EXISTS (SELECT 1 FROM wh_inbox i WHERE i.message_id = d.message_id)
+        AND NOT EXISTS (SELECT 1 FROM wh_dead_letters dl WHERE dl.source_id = d.message_id)
+        AND NOT EXISTS (SELECT 1 FROM wh_integrity_exclusions x WHERE x.event_id = d.message_id)
+      ORDER BY d.message_id
+      """;
+    cmd.Parameters.AddWithValue("ids", written);
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      if (!pair.ExternalDamage.Contains(reader.GetGuid(0))) {
+        found.Add(reader.GetGuid(0));
+      }
+    }
+    return found;
   }
 
   /// <summary>A type name without its version, culture and key: the type and its assembly, as both sides compare it.</summary>

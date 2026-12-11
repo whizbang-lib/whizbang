@@ -4340,6 +4340,117 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <remarks>Runs <c>wh_integrity_claim_stream_start_questions</c> (migration 1263). Empty on any failure (logged): the ask
+  /// carries no question, and the starts are asked about on a later audit.</remarks>
+  public async Task<IReadOnlyList<Guid>> IntegrityClaimStreamStartQuestionsAsync(
+      Guid originServiceId, Guid requestId, DateTimeOffset now, TimeSpan reaskAfter, int limit,
+      CancellationToken cancellationToken = default) {
+    try {
+      return await _withCoordinatorCommandAsync<IReadOnlyList<Guid>>(async (cmd, schema) => {
+        cmd.CommandText = $"SELECT stream_id FROM {BuildSchemaQualifiedName(schema, "wh_integrity_claim_stream_start_questions")}(@p_origin, @p_request, @p_now, @p_reask, @p_limit)";
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_origin", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_request", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = requestId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_now", NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = now });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_reask", NpgsqlTypes.NpgsqlDbType.Interval) { Value = reaskAfter });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_limit", NpgsqlTypes.NpgsqlDbType.Integer) { Value = limit });
+        var streams = new List<Guid>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+          streams.Add(reader.GetGuid(0));
+        }
+        return streams;
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the ask carries no question.
+      _log.LogWarning(ex, "Integrity stream start questions could not be claimed for origin {OriginServiceId}; this ask carries none, and the open starts are asked about on a later audit.", originServiceId);
+#pragma warning restore CA1848
+      return [];
+    }
+  }
+
+  /// <inheritdoc />
+  /// <remarks>Runs <c>wh_integrity_stream_starts</c> (migration 1263). Empty on any failure (logged): the asker reads every
+  /// start it asked about as one this origin cannot answer, and never guesses.</remarks>
+  public async Task<IReadOnlyList<StreamStartAnswer>> IntegrityStreamStartsAsync(
+      IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(streamIds);
+    try {
+      return await _withCoordinatorCommandAsync<IReadOnlyList<StreamStartAnswer>>(async (cmd, schema) => {
+        cmd.CommandText = $"SELECT stream_id, held_from, cut_through FROM {BuildSchemaQualifiedName(schema, "wh_integrity_stream_starts")}(@p_streams)";
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_STREAMS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+          Value = streamIds.ToArray()
+        });
+        var answers = new List<StreamStartAnswer>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+          answers.Add(new StreamStartAnswer(reader.GetGuid(0),
+            await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(1),
+            await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(2)));
+        }
+        return answers;
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the answer carries no start.
+      _log.LogWarning(ex, "Integrity stream starts could not be read; this answer names none, and its asker leaves the starts it asked about open.");
+#pragma warning restore CA1848
+      return [];
+    }
+  }
+
+  /// <inheritdoc />
+  /// <remarks>Runs <c>wh_integrity_settle_stream_starts</c> (migration 1263). Empty on any failure (logged): the starts stay
+  /// open and are asked about again.</remarks>
+  public async Task<IReadOnlyList<StreamStartSettlement>> IntegritySettleStreamStartsAsync(
+      Guid originServiceId, Guid requestId, IReadOnlyList<StreamStartAnswer>? answers, DateTimeOffset now,
+      CancellationToken cancellationToken = default) {
+    try {
+      return await _withCoordinatorCommandAsync<IReadOnlyList<StreamStartSettlement>>(async (cmd, schema) => {
+        cmd.CommandText = $"SELECT stream_id, outcome, truncated_through FROM {BuildSchemaQualifiedName(schema, "wh_integrity_settle_stream_starts")}(@p_origin, @p_request, @p_streams, @p_held, @p_cut, @p_answered, @p_now)";
+        var given = answers ?? [];
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_origin", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_request", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = requestId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_STREAMS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+          Value = given.Select(a => a.StreamId).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_held", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = given.Select(a => a.HeldFrom).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_cut", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = given.Select(a => a.CutThrough).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_answered", NpgsqlTypes.NpgsqlDbType.Boolean) { Value = answers is not null });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_now", NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = now });
+        var settled = new List<StreamStartSettlement>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+          settled.Add(new StreamStartSettlement(reader.GetGuid(0), _streamStartOutcome(reader.GetString(1)),
+            await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(2)));
+        }
+        return settled;
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the starts stay open.
+      _log.LogWarning(ex, "Integrity stream start answers from origin {OriginServiceId} could not be recorded; the starts stay open and are asked about again.", originServiceId);
+#pragma warning restore CA1848
+      return [];
+    }
+  }
+
+  /// <summary>#3044: the outcome <c>wh_integrity_settle_stream_starts</c> names.</summary>
+  private static StreamStartOutcome _streamStartOutcome(string outcome) => outcome switch {
+    "not_truncated" => StreamStartOutcome.NotTruncated,
+    "truncated" => StreamStartOutcome.Truncated,
+    "origin_lacks_it_too" => StreamStartOutcome.OriginLacksItToo,
+    _ => StreamStartOutcome.OriginCannotAnswer,
+  };
+
+  /// <inheritdoc />
   public async Task<IntegrityEpochGrid?> GetIntegrityEpochGridAsync(CancellationToken cancellationToken = default) {
     try {
       return await _withCoordinatorCommandAsync<IntegrityEpochGrid?>(async (cmd, schema) => {

@@ -42,6 +42,16 @@ internal sealed class ConvergencePair : IAsyncDisposable {
   /// <summary>The cycle the runner is in; maintenance steps see it as their pass.</summary>
   public int Cycle { get; set; }
 
+  /// <summary>#3045: the CONFIRMED gap warnings logged for a window the consumer held completely (<see cref="ConvergenceGapAlarms"/>).</summary>
+  public List<string> FalseGapAlarms { get; } = [];
+
+  /// <summary>
+  /// #3044: events a scenario damaged on the consumer from outside the engine (a manual cleanup, a lost write), whose
+  /// deduplication rows outlive them by construction. Every other deduplication row of an event the consumer does not hold
+  /// is one the engine left (<see cref="ConvergenceCensus.RememberedButNotHeldAsync"/>).
+  /// </summary>
+  public HashSet<Guid> ExternalDamage { get; } = [];
+
   private readonly Dictionary<(string Side, Type Step), Whizbang.Core.Workers.IMaintenanceStep> _steps = [];
 
   /// <summary>One side's instance of a maintenance step, made once and kept for the pair's life, as a host keeps it.</summary>
@@ -102,7 +112,7 @@ internal sealed class ConvergencePair : IAsyncDisposable {
         ObjectArchives = objectArchives,
         Catalog = declaredEphemeral is { Count: > 0 } ephemeral ? new DeclaredCatalog(ephemeral) : null,
       });
-    return new ConvergencePair(name, harness, clock, consumedTypes, logs);
+    return _watched(new ConvergencePair(name, harness, clock, consumedTypes, logs));
   }
 
   /// <summary>
@@ -151,7 +161,13 @@ internal sealed class ConvergencePair : IAsyncDisposable {
         owned.AddRange(await _namespacesWrittenByAsync(origin));
       },
       engine: Engine(clock) with { OriginOwnedDomains = owned });
-    return new ConvergencePair(name, harness, clock, consumedTypes, logs);
+    return _watched(new ConvergencePair(name, harness, clock, consumedTypes, logs));
+  }
+
+  /// <summary>#3045: every pair's gap warnings are judged as they are logged.</summary>
+  private static ConvergencePair _watched(ConvergencePair pair) {
+    ConvergenceGapAlarms.Watch(pair);
+    return pair;
   }
 
   /// <inheritdoc />

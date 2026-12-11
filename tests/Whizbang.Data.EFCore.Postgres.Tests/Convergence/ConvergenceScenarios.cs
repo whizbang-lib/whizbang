@@ -30,6 +30,12 @@ internal sealed record ConvergenceScenario(
 internal static class ConvergenceScenarios {
   private const long WIDTH = 10;
 
+  /// <summary>The engine's default <c>dedup_retention_days</c>.</summary>
+  private const int DEDUPLICATION_RETENTION_DAYS = 30;
+
+  /// <summary>EventFlags.Ephemeral, as an ephemeral event is stored and carried.</summary>
+  private const int EPHEMERAL = 8;
+
   /// <summary>Every scenario, by name.</summary>
   public static IReadOnlyList<ConvergenceScenario> All { get; } = [
     new("purged-before-positions-kept", "#2967, #2979, #3014, #3015, #3016",
@@ -57,6 +63,49 @@ internal static class ConvergenceScenarios {
       "the redelivered history the consumer already stored becomes dispatchable inbox work (#3007 a); the small shape, "
       + "with the bulk threshold lowered to its one missing event",
       SealReAnswerOlderThanTheDeduplicationWindowAsync),
+    new("published-without-a-sequence-received-before-its-position", "#3045, #3016, #3029",
+      "once every held event is positioned, the position walk still rewrites its row every lap with nothing to ask "
+      + "(#3016, #3029: a walk with nothing to ask parks). Before #3045 the fill never asked an ephemeral event's position, "
+      + "so the seal passed four events held without one",
+      PublishedWithoutASequenceAsync),
+    new("eligibility-matrix", "#3045, #3016, #3029",
+      "the position walk rewrites its row every lap over the excluded events it never asks (#3016, #3029: a walk with "
+      + "nothing to ask parks). Before #3045 the seal passed the ephemeral events held without a position",
+      EligibilityMatrixAsync),
+    new("deduplication-remembers-an-event-the-store-never-held", "#3044",
+      "the engine's purge of a stuck inbox row keeps the deduplication row of an event it never stored",
+      (cs, o) => DeduplicationWithoutTheStoredEventAsync(cs, o, deduplicationDaysOld: null)),
+    new("a-lost-event-repaired-just-inside-the-deduplication-window", "#3044",
+      "a repair of an event deduplication remembers and the store never held is dropped as a duplicate",
+      (cs, o) => DeduplicationWithoutTheStoredEventAsync(cs, o, deduplicationDaysOld: DEDUPLICATION_RETENTION_DAYS - 1)),
+    new("a-lost-event-repaired-just-past-the-deduplication-window", "#3044",
+      "a repair of an event whose deduplication row has just been purged is a first observation again",
+      (cs, o) => DeduplicationWithoutTheStoredEventAsync(cs, o, deduplicationDaysOld: DEDUPLICATION_RETENTION_DAYS + 1)),
+    new("the-consumers-copy-removed-later-then-repaired", "#3044",
+      "a stream that lost its first event, its deduplication row kept, reads as truncated, so its repair is refused",
+      ConsumersCopyRemovedLaterAsync),
+    new("a-lost-first-event-the-upgrade-left-unknown-is-settled-by-its-origin", "#3044",
+      "the upgrade cannot classify a stream's start, and nothing asks the origin whether it still holds the lost first event",
+      (cs, o) => StreamStartAsync(cs, o, StreamStartShape.LostTheOriginHoldsIt)),
+    new("a-cut-that-recorded-no-floor-is-told-by-its-archive", "#3044",
+      "the upgrade cannot classify a stream's start from the archive its cut left",
+      (cs, o) => StreamStartAsync(cs, o, StreamStartShape.CutWithItsArchive)),
+    new("a-cut-that-recorded-no-floor-the-origin-made-too", "#3044",
+      "the upgrade cannot classify a stream's start, and nothing asks the origin, which cut the same prefix",
+      (cs, o) => StreamStartAsync(cs, o, StreamStartShape.CutTheOriginCutToo)),
+    new("a-cut-neither-side-recorded-is-reported-for-an-operator", "#3044",
+      "the upgrade cannot classify a stream's start, and nothing asks the origin, which lost the same prefix",
+      (cs, o) => StreamStartAsync(cs, o, StreamStartShape.NeitherSideRecordedIt)),
+    new("an-origin-that-predates-the-question-leaves-the-start-unknown", "#3044",
+      "the upgrade cannot classify a stream's start",
+      (cs, o) => StreamStartAsync(cs, o, StreamStartShape.TheOriginPredatesTheQuestion)),
+    new("archived-history-redelivered-past-the-deduplication-window", "#3044",
+      "a window's redelivery brings events the consumer archived, their deduplication rows past retention, and the "
+      + "inbox takes them as new work instead of as events it holds",
+      ArchivedHistoryRedeliveredPastTheDeduplicationWindowAsync),
+    new("consumer-restored-from-an-earlier-backup", "#3044",
+      "everything the origin wrote after the backup's point must be re-sent and accepted",
+      ConsumerRestoredFromAnEarlierBackupAsync),
   ];
 
   /// <summary>
@@ -204,6 +253,291 @@ internal static class ConvergenceScenarios {
   }
 
   /// <summary>
+  /// #3045: an origin publishes events before it stamps their positions, so they reach the consumer without one: ephemeral
+  /// presence pings (declared ephemeral on both sides, each on a stream of its own, as an ephemeral stream holds nothing
+  /// else) and durable entries alike. Each lands inside a window the origin's checkpoint counts; the consumer holds every
+  /// one of them, under the origin's id, without its position.
+  /// </summary>
+  public static async Task<ConvergencePair> PublishedWithoutASequenceAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    string[] types = [ConvergenceEmit.TypeOf<EntryAppended>(), ConvergenceEmit.TypeOf<PresenceNoted>()];
+    var pair = await ConvergencePair.CreateAsync("published-without-a-sequence-received-before-its-position", connectionString,
+      options, types, o => o.MaxAuditWindowSequences = (int)WIDTH, declaredEphemeral: [typeof(PresenceNoted)]);
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+
+    var fillers = TrackedGuid.New().Value;
+    var entries = TrackedGuid.New().Value;
+    Guid[] presence = [TrackedGuid.New().Value, TrackedGuid.New().Value];
+    var delivered = new List<Guid>();
+    var beforeTheirPositions = new List<Guid>();
+    TwoServiceEmit filler(int n) => ConvergenceEmit.Of(fillers, new EntryAppended(fillers, n));
+    TwoServiceEmit ping(Guid stream, int n) => ConvergenceEmit.Of(stream, new PresenceNoted(stream, n)) with { Flags = EPHEMERAL };
+
+    delivered.Add((await h.EmitAsync(filler(0)))[0]);
+    var b = ((await EraFixtures.OriginHeadAsync(h) / WIDTH) + 2) * WIDTH;
+    await EraFixtures.FillToAsync(h, b, filler, delivered);
+    beforeTheirPositions.Add(await EraFixtures.EmitAtAsync(h, ping(presence[0], 1), b + 1));
+    beforeTheirPositions.Add(await EraFixtures.EmitAtAsync(h, ping(presence[1], 1), b + 2));
+    beforeTheirPositions.Add(await EraFixtures.EmitAtAsync(h, ping(presence[0], 2), b + 3));
+    beforeTheirPositions.Add(await EraFixtures.EmitAtAsync(h, ConvergenceEmit.Of(entries, new EntryAppended(entries, 1)), b + 4));
+    await EraFixtures.FillToAsync(h, b + 12, filler, delivered);
+    beforeTheirPositions.Add(await EraFixtures.EmitAtAsync(h, ping(presence[1], 2), b + 13));
+    beforeTheirPositions.Add(await EraFixtures.EmitAtAsync(h, ConvergenceEmit.Of(entries, new EntryAppended(entries, 2)), b + 14));
+    await EraFixtures.FillToAsync(h, b + 22, filler, delivered);
+
+    _ = await h.DeliverAsync(delivered, withStreamVersion: true);
+    _ = await EraFixtures.DeliverWithoutOriginPositionAsync(h, beforeTheirPositions);
+    return pair;
+  }
+
+  /// <summary>
+  /// #3045: the eligibility matrix. Every eligibility class the harness can write (a durable event, the control; an
+  /// ephemeral event; an event the consumer excluded from integrity; a superseding key's older copy beside its newer one;
+  /// an event of a type the consumer does not consume; an event the consumer wrote itself on a stream of its own) in every
+  /// state it can be in (held at the origin's position; held without it; on a stream the consumer archived; on a stream
+  /// the origin purged, its positions kept), each on a stream of its own, interleaved over several epochs of the origin.
+  /// Every count (the origin's checkpoint, the consumer's recount, the windowed folds, the stored digests, the sealed
+  /// epochs, the census) must agree, and no window may be reported short.
+  /// </summary>
+  public static async Task<ConvergencePair> EligibilityMatrixAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    string[] types = [ConvergenceEmit.TypeOf<EntryAppended>(), ConvergenceEmit.TypeOf<PresenceNoted>()];
+    var pair = await ConvergencePair.CreateAsync("eligibility-matrix", connectionString, options, types,
+      o => o.MaxAuditWindowSequences = (int)WIDTH, declaredEphemeral: [typeof(PresenceNoted)]);
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+    var positioned = new List<Guid>();
+    var unpositioned = new List<Guid>();
+    var excluded = new List<Guid>();
+    var archivedStreams = new List<Guid>();
+    var purgedStreams = new List<Guid>();
+    TwoServiceEmit entry(Guid stream, int n) => ConvergenceEmit.Of(stream, new EntryAppended(stream, n));
+    TwoServiceEmit ping(Guid stream, int n) => ConvergenceEmit.Of(stream, new PresenceNoted(stream, n)) with { Flags = EPHEMERAL };
+    TwoServiceEmit keyed(Guid stream, int n) => entry(stream, n) with { Flags = TwoServiceHarness.FLAG_SUPERSEDING, Key = "slot" };
+
+    async Task cellAsync(Func<Guid, int, TwoServiceEmit> make, string state, bool exclude = false) {
+      var stream = TrackedGuid.New().Value;
+      for (var n = 1; n <= 2; n++) {
+        var id = (await h.EmitAsync(make(stream, n)))[0];
+        (state == "unpositioned" ? unpositioned : positioned).Add(id);
+        if (exclude && n == 2) {
+          excluded.Add(id);
+        }
+      }
+      if (state == "archived") {
+        archivedStreams.Add(stream);
+      } else if (state == "purged") {
+        purgedStreams.Add(stream);
+      }
+    }
+
+    foreach (var state in new[] { "positioned", "unpositioned", "archived", "purged" }) {
+      await cellAsync(entry, state);
+      await cellAsync(ping, state);
+      await cellAsync(keyed, state);
+      await cellAsync(entry, state, exclude: true);
+      // A type the consumer does not consume: the origin counts it, and no comparison of this pair reads it.
+      _ = await h.EmitAsync(ConvergenceEmit.Of(TrackedGuid.New().Value, new ItemStarted(TrackedGuid.New().Value, 1)));
+    }
+    var fillers = TrackedGuid.New().Value;
+    var head = await EraFixtures.OriginHeadAsync(h);
+    await EraFixtures.FillToAsync(h, (((head / WIDTH) + 2) * WIDTH) + 2, n => entry(fillers, n), positioned);
+
+    _ = await h.DeliverAsync(positioned, withStreamVersion: true);
+    _ = await EraFixtures.DeliverWithoutOriginPositionAsync(h, unpositioned);
+    // The consumer's own events, on a stream of its own: a lane no comparison with the origin reads.
+    var own = TrackedGuid.New().Value;
+    _ = await h.EmitOnConsumerAsync(entry(own, 1), entry(own, 2));
+    await EraFixtures.ExcludeByOperatorAsync(h, excluded);
+    foreach (var stream in archivedStreams) {
+      await EraFixtures.ArchiveOnConsumerAsync(h, stream);
+    }
+    await TwoServiceHarness.ExecuteAsync(h.Origin,
+      "SELECT count(*) FROM wh_purge_streams(@s, false, @p, 0, 'stream-disposition', @r)",
+      ("s", purgedStreams.ToArray()), ("p", TrackedGuid.New().Value), ("r", EraFixtures.DISPOSITION_PURGE_REASON));
+    return pair;
+  }
+
+  /// <summary>
+  /// #3044: an origin's stream of one event reaches the consumer's inbox, its deduplication row commits with the inbox
+  /// row, and the event is never stored. Without <paramref name="deduplicationDaysOld"/>, the row waits unclaimed past
+  /// <c>stuck_inbox_retention_days</c> and the engine's maintenance purges it, as a deployed consumer's did: the consumer
+  /// then holds nothing of the event or its stream but what deduplication remembers. With it, the inbox row is lost from
+  /// outside the engine and the deduplication row is that many days old when the engine first meets the pair, inside or
+  /// past <c>dedup_retention_days</c>.
+  /// </summary>
+  public static async Task<ConvergencePair> DeduplicationWithoutTheStoredEventAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options, int? deduplicationDaysOld) {
+    var name = deduplicationDaysOld switch {
+      null => "deduplication-remembers-an-event-the-store-never-held",
+      < DEDUPLICATION_RETENTION_DAYS => "a-lost-event-repaired-just-inside-the-deduplication-window",
+      _ => "a-lost-event-repaired-just-past-the-deduplication-window",
+    };
+    var (pair, lost) = await _oneEventStreamAsync(name, connectionString, options);
+    if (deduplicationDaysOld is null) {
+      await EraFixtures.PurgeAsStuckInboxRowsAsync(pair.Harness, [lost]);
+      return pair;
+    }
+    await EraFixtures.LoseFromTheInboxAsync(pair, [lost]);
+    if (deduplicationDaysOld is < DEDUPLICATION_RETENTION_DAYS and int inside) {
+      await EraFixtures.AgeDeduplicationWithinRetentionAsync(pair.Harness, [lost], inside);
+    } else {
+      await EraFixtures.AgeDeduplicationPastRetentionAsync(pair.Harness, [lost]);
+    }
+    return pair;
+  }
+
+  /// <summary>
+  /// #3044: the consumer stored a stream of three events, and its copy of the first was removed later by a path that kept
+  /// the deduplication row (a manual cleanup, a lost write, an event store restored apart from its deduplication).
+  /// </summary>
+  public static async Task<ConvergencePair> ConsumersCopyRemovedLaterAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    var (pair, stream, delivered, _) = await _streamWithAGapAsync("the-consumers-copy-removed-later-then-repaired",
+      connectionString, options, deliverTheGap: true);
+    Guid? first = null;
+    foreach (var id in delivered) {
+      if (await TwoServiceHarness.CountAsync(pair.Harness.Origin,
+            "SELECT count(*) FROM wh_event_store WHERE event_id = @e AND stream_id = @s AND version = 1", ("e", id), ("s", stream)) == 1) {
+        first = id;
+      }
+    }
+    await EraFixtures.RemoveConsumersCopiesKeepingDeduplicationAsync(pair, [first!.Value]);
+    return pair;
+  }
+
+  /// <summary>
+  /// #3044: the consumer holds a stream of five events from version 3 on and no recorded cut says why, as a store a release
+  /// before 460 cut, or one that lost its first events, holds it; the upgrade's one-time classification has run over it.
+  /// <list type="bullet">
+  /// <item><see cref="StreamStartShape.LostTheOriginHoldsIt"/>: the consumer lost its copies of versions 1 and 2 (their
+  /// deduplication rows kept); the origin holds them. Unknown at the upgrade; the origin's answer says lost, and repair
+  /// resends them.</item>
+  /// <item><see cref="StreamStartShape.CutWithItsArchive"/>: the consumer cut them and kept the cut's archive: truncated at
+  /// the upgrade, from local evidence.</item>
+  /// <item><see cref="StreamStartShape.CutTheOriginCutToo"/>: the consumer cut them and nothing here says so; the origin
+  /// cut them too, recording its floor. Unknown at the upgrade; the origin's answer settles it truncated.</item>
+  /// <item><see cref="StreamStartShape.NeitherSideRecordedIt"/>: both sides cut them and neither recorded it: unknown,
+  /// reported once, and left for an operator.</item>
+  /// <item><see cref="StreamStartShape.TheOriginPredatesTheQuestion"/>: as the origin-cut shape, the origin on a release that
+  /// cannot answer: unknown and reported.</item>
+  /// </list>
+  /// </summary>
+  public static async Task<ConvergencePair> StreamStartAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options, StreamStartShape shape) {
+    var name = shape switch {
+      StreamStartShape.LostTheOriginHoldsIt => "a-lost-first-event-the-upgrade-left-unknown-is-settled-by-its-origin",
+      StreamStartShape.CutWithItsArchive => "a-cut-that-recorded-no-floor-is-told-by-its-archive",
+      StreamStartShape.CutTheOriginCutToo => "a-cut-that-recorded-no-floor-the-origin-made-too",
+      StreamStartShape.NeitherSideRecordedIt => "a-cut-neither-side-recorded-is-reported-for-an-operator",
+      _ => "an-origin-that-predates-the-question-leaves-the-start-unknown",
+    };
+    var (pair, stream, delivered, _) = await _streamWithAGapAsync(name, connectionString, options, deliverTheGap: true);
+    var h = pair.Harness;
+    switch (shape) {
+      case StreamStartShape.LostTheOriginHoldsIt:
+        var prefix = new List<Guid>();
+        foreach (var id in delivered) {
+          if (await TwoServiceHarness.CountAsync(h.Origin,
+                "SELECT count(*) FROM wh_event_store WHERE event_id = @e AND stream_id = @s AND version <= 2", ("e", id), ("s", stream)) == 1) {
+            prefix.Add(id);
+          }
+        }
+        await EraFixtures.RemoveConsumersCopiesKeepingDeduplicationAsync(pair, prefix);
+        break;
+      case StreamStartShape.CutWithItsArchive:
+        await EraFixtures.CutWithoutAFloorAsync(h.Consumer, stream, 2, keepArchive: true);
+        break;
+      case StreamStartShape.CutTheOriginCutToo or StreamStartShape.TheOriginPredatesTheQuestion:
+        await EraFixtures.CutWithoutAFloorAsync(h.Consumer, stream, 2, keepArchive: false);
+        await _truncateOnOriginAsync(h, stream, 2);
+        h.OriginPredatesStreamStarts = shape == StreamStartShape.TheOriginPredatesTheQuestion;
+        break;
+      default:
+        await EraFixtures.CutWithoutAFloorAsync(h.Consumer, stream, 2, keepArchive: false);
+        await EraFixtures.CutWithoutAFloorAsync(h.Origin, stream, 2, keepArchive: false);
+        break;
+    }
+    await EraFixtures.ClassifyStreamStartsAsTheUpgradeDoesAsync(h);
+    return pair;
+  }
+
+  /// <summary>The origin cuts a prefix of the stream through the engine's truncate, which records its floor.</summary>
+  private static async Task _truncateOnOriginAsync(TwoServiceHarness h, Guid stream, long through) {
+    if (await TwoServiceHarness.CountAsync(h.Origin,
+          "SELECT count(*) FROM wh_truncate_stream_prefix(@s, @t, false) WHERE truncate_status = 'truncated'", ("s", stream), ("t", through)) != 1) {
+      throw new InvalidOperationException($"the origin did not cut {stream} through {through}");
+    }
+  }
+
+  /// <summary>
+  /// #3044: the consumer archived a stream it held whole, and the deduplication rows of everything it holds are past
+  /// retention. Another stream of the same type misses one event, past a bulk threshold lowered to it, so the origin
+  /// redelivers the whole window, the archived stream's events with it: events the consumer holds, in its archive.
+  /// </summary>
+  public static async Task<ConvergencePair> ArchivedHistoryRedeliveredPastTheDeduplicationWindowAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    var (pair, _, delivered, _) = await _streamWithAGapAsync("archived-history-redelivered-past-the-deduplication-window",
+      connectionString, options, o => o.BulkBackfillThresholdEvents = 1);
+    var h = pair.Harness;
+    var archived = TrackedGuid.New().Value;
+    var head = await EraFixtures.OriginHeadAsync(h);
+    var ids = new List<Guid>();
+    for (var n = 1; n <= 3; n++) {
+      ids.Add(await EraFixtures.EmitAtAsync(h, ConvergenceEmit.Of(archived, new EntryAppended(archived, n)), head + n));
+    }
+    _ = await h.DeliverAsync(ids, withStreamVersion: true);
+    await EraFixtures.ArchiveOnConsumerAsync(h, archived);
+    await EraFixtures.AgeDeduplicationPastRetentionAsync(h, [.. delivered, .. ids]);
+    return pair;
+  }
+
+  /// <summary>
+  /// #3044: the consumer's store was restored from a backup taken partway through the origin's history: it holds, and
+  /// deduplication remembers, only what it had received by then, while the origin carried on and wrote the rest, which
+  /// it had already delivered once (to the store the backup replaced).
+  /// </summary>
+  public static async Task<ConvergencePair> ConsumerRestoredFromAnEarlierBackupAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    string[] types = [ConvergenceEmit.TypeOf<EntryAppended>()];
+    var pair = await ConvergencePair.CreateAsync("consumer-restored-from-an-earlier-backup", connectionString, options, types,
+      o => o.MaxAuditWindowSequences = (int)WIDTH);
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+    Guid[] streams = [.. Enumerable.Range(0, 4).Select(_ => TrackedGuid.New().Value)];
+    var emitted = new List<Guid>();
+    await EraFixtures.FillToAsync(h, 42, n => ConvergenceEmit.Of(streams[n % streams.Length], new EntryAppended(streams[n % streams.Length], n)),
+      emitted);
+    var backupPoint = emitted.Count / 2;
+    _ = await h.DeliverAsync(emitted.Take(backupPoint).ToList(), withStreamVersion: true);
+    return pair;
+  }
+
+  /// <summary>
+  /// An origin's history of one entry type, epoch width 10: fillers, one stream holding a single event at B+5, fillers to
+  /// B+12. Every event but the single one is delivered with its position and stream version. Returns the single event.
+  /// </summary>
+  private static async Task<(ConvergencePair Pair, Guid Single)> _oneEventStreamAsync(
+      string name, string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    string[] types = [ConvergenceEmit.TypeOf<EntryAppended>()];
+    var pair = await ConvergencePair.CreateAsync(name, connectionString, options, types, o => o.MaxAuditWindowSequences = (int)WIDTH);
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+    var fillers = TrackedGuid.New().Value;
+    var single = TrackedGuid.New().Value;
+    var delivered = new List<Guid>();
+    TwoServiceEmit filler(int n) => ConvergenceEmit.Of(fillers, new EntryAppended(fillers, n));
+    delivered.Add((await h.EmitAsync(filler(0)))[0]);
+    var b = ((await EraFixtures.OriginHeadAsync(h) / WIDTH) + 2) * WIDTH;
+    await EraFixtures.FillToAsync(h, b + 4, filler, delivered);
+    var id = await EraFixtures.EmitAtAsync(h, ConvergenceEmit.Of(single, new EntryAppended(single, 1)), b + 5);
+    await EraFixtures.FillToAsync(h, b + 12, filler, delivered);
+    _ = await h.DeliverAsync(delivered, withStreamVersion: true);
+    return (pair, id);
+  }
+
+  /// <summary>
   /// An origin whose history is longer than one audit re-verifies: 130 positions of entries across ten streams, epoch width
   /// and audit window 10, so an audit (at most <c>MaxAuditWindowsPerAudit</c> windows, 5 by default) re-verifies 50
   /// positions, as a deployed audit re-verifies 2,500,000 at the defaults. The consumer holds all of it.
@@ -262,7 +596,7 @@ internal static class ConvergenceScenarios {
   /// </summary>
   private static async Task<(ConvergencePair Pair, Guid Stream, List<Guid> Delivered, Guid Missing)> _streamWithAGapAsync(
       string name, string connectionString, DbContextOptions<WorkCoordinationDbContext> options,
-      Action<Whizbang.Core.Messaging.StreamIntegrityOptions>? configure = null) {
+      Action<Whizbang.Core.Messaging.StreamIntegrityOptions>? configure = null, bool deliverTheGap = false) {
     string[] types = [ConvergenceEmit.TypeOf<EntryAppended>()];
     var pair = await ConvergencePair.CreateAsync(name, connectionString, options, types, o => {
       o.MaxAuditWindowSequences = (int)WIDTH;
@@ -280,7 +614,7 @@ internal static class ConvergenceScenarios {
     var missing = Guid.Empty;
     for (var n = 1; n <= 5; n++) {
       var id = await EraFixtures.EmitAtAsync(h, ConvergenceEmit.Of(stream, new EntryAppended(stream, n)), b + n);
-      if (n == 3) {
+      if (n == 3 && !deliverTheGap) {
         missing = id;
       } else {
         delivered.Add(id);
@@ -290,4 +624,22 @@ internal static class ConvergenceScenarios {
     _ = await h.DeliverAsync(delivered, withStreamVersion: true);
     return (pair, stream, delivered, missing);
   }
+}
+
+/// <summary>#3044: the shapes of a stream whose start no recorded cut explains (<see cref="ConvergenceScenarios.StreamStartAsync"/>).</summary>
+internal enum StreamStartShape {
+  /// <summary>The consumer lost its first events; the origin holds them.</summary>
+  LostTheOriginHoldsIt,
+
+  /// <summary>The consumer cut them and kept the cut's archive.</summary>
+  CutWithItsArchive,
+
+  /// <summary>The consumer cut them, recording nothing; the origin cut them too, recording its floor.</summary>
+  CutTheOriginCutToo,
+
+  /// <summary>Both sides cut them and neither recorded it.</summary>
+  NeitherSideRecordedIt,
+
+  /// <summary>As <see cref="CutTheOriginCutToo"/>, with the origin on a release that cannot answer the question.</summary>
+  TheOriginPredatesTheQuestion,
 }

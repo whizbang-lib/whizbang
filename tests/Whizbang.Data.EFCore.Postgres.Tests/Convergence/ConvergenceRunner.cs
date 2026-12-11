@@ -49,6 +49,21 @@ internal enum LivenessFinding {
 
   /// <summary>The same escalation to an operator was raised in more than one cycle (#3015): an event escalates once.</summary>
   EscalatedMoreThanOnce = 64,
+
+  /// <summary>
+  /// A CONFIRMED integrity gap was warned about for a window the consumer held completely (#3045): every event the origin
+  /// wrote in it, of the warned type and tenant, was held under the origin's id, archived or excluded when the warning was
+  /// logged. Judged by <see cref="ConvergenceGapAlarms"/> from the stores' rows, never from the engine's counts.
+  /// </summary>
+  FalseGapAlarm = 128,
+
+  /// <summary>
+  /// The consumer's deduplication remembered an event the origin wrote that the consumer did not hold in any form (not
+  /// stored, archived, in its inbox, dead-lettered or excluded), in the state the run began in or after any cycle (#3044):
+  /// a deduplication row the engine committed without its event, or kept after removing it. Every redelivery and repair
+  /// of such an event is a duplicate to a store that trusts deduplication.
+  /// </summary>
+  RememberedButNotHeld = 256,
 }
 
 /// <summary>The verdict a scenario asserts: how the pair ended, the first blocker, liveness findings, and whether anything
@@ -103,6 +118,13 @@ internal static class ConvergenceRunner {
     // where it was, and only a state never seen counts as moving forward.
     var seen = new HashSet<string>(StringComparer.Ordinal) { state.ProgressKey };
     var askedIn = new Dictionary<Guid, List<int>>();
+    var remembered = new List<string>();
+    async Task rememberedAsync(int cycle) {
+      foreach (var id in await ConvergenceCensus.RememberedButNotHeldAsync(pair)) {
+        remembered.Add($"{id} remembered by deduplication and not held {(cycle == 0 ? "when the run began" : $"after cycle {cycle}")}");
+      }
+    }
+    await rememberedAsync(0);
     for (var cycle = 1; cycle <= options.MaxCycles && quiet < options.QuietCycles; cycle++) {
       var sent = AskCounts.Of(pair);
       var next = await _cycleAsync(pair, cycle, options);
@@ -124,6 +146,7 @@ internal static class ConvergenceRunner {
               (progressed.Count == 0 ? "no progress" : "progress in " + string.Join(", ", progressed)) +
               (churn.Count == 0 ? "" : "; churn in " + string.Join(", ", churn)));
       cycles.Add((cycle, progressed.Count > 0, churn, asks));
+      await rememberedAsync(cycle);
       quiet = progressed.Count == 0 && churn.Count == 0 ? quiet + 1 : 0;
       lastProgress = progressed.Count > 0 ? cycle : lastProgress;
       state = next;
@@ -170,6 +193,12 @@ internal static class ConvergenceRunner {
     if (escalations.Count > 0) {
       liveness |= LivenessFinding.EscalatedMoreThanOnce;
     }
+    if (pair.FalseGapAlarms.Count > 0) {
+      liveness |= LivenessFinding.FalseGapAlarm;
+    }
+    if (remembered.Count > 0) {
+      liveness |= LivenessFinding.RememberedButNotHeld;
+    }
 
     var census = await ConvergenceCensus.TakeAsync(pair);
     var verdict = new ConvergenceVerdict(
@@ -178,7 +207,8 @@ internal static class ConvergenceRunner {
       liveness,
       census.BelowSeal.Count > 0 || (census.Sealed && census.Blockers.Count > 0));
     var fixedPoint = (liveness & LivenessFinding.NoFixedPoint) != 0 ? 0 : lastProgress + 1;
-    var report = _report(pair, verdict, census, fixedPoint, log, churned, repeated, [.. duplicates, .. pastTheBound, .. escalations]);
+    var report = _report(pair, verdict, census, fixedPoint, log, churned, repeated,
+      [.. duplicates, .. pastTheBound, .. escalations, .. remembered.Take(4)]);
     return new ConvergenceResult(pair.Name, verdict, census, fixedPoint, log, report);
   }
 
@@ -265,6 +295,9 @@ internal static class ConvergenceRunner {
     if (pair.Harness.DispatchableRedeliveries.Count > 0) {
       r.AppendLine(CultureInfo.InvariantCulture,
         $"integrity traffic became handler work: {pair.Harness.DispatchableRedeliveries.Count} redelivered event(s) already stored were queued as dispatchable inbox rows");
+    }
+    foreach (var alarm in pair.FalseGapAlarms.Take(8)) {
+      r.AppendLine(CultureInfo.InvariantCulture, $"false gap alarm: {alarm}");
     }
     foreach (var note in census.Notes) {
       r.AppendLine(CultureInfo.InvariantCulture, $"note: {note}");

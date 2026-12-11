@@ -264,6 +264,8 @@ public static class OperationalTableRegistry {
     _state("wh_stream_purge_audit",
       "evidence of deliberate destruction, kept by default (#2360); stream_purge_audit_retention_days can still set a period"),
     _state("wh_stream_purge_markers", "purged streams and perspectives; cleared on resurrect"),
+    _state("wh_stream_starts",
+      "streams an upgrade found held from above version 1 with no recorded cut, and the decision taken for each; grows only with an operator's decisions (#3044)"),
     _state("wh_stream_type_policies", "configuration: replaced each tick"),
     _state("wh_subject_erasure_cursor", "one row: the last erasure feed sequence this service cascaded (#2980)"),
     _state("wh_subject_erasure_tombstones",
