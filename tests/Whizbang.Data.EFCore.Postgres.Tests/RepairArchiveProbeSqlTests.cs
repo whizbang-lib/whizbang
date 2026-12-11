@@ -43,8 +43,9 @@ public class RepairArchiveProbeSqlTests : EFCoreTestBase {
     await Assert.That(repairOfALiveStream.GetValueOrDefault("wh_event_archive")).IsEqualTo(1L)
       .Because("since 1261 (#3044) a repair child the event store lacks is looked up in the archive once, by its primary key, "
                + "so one a cut moved there is refused as held, not stored live again; a repair child of a live stream pays that probe");
-    await Assert.That(repairOfAnArchivedStream.GetValueOrDefault("wh_event_archive")).IsEqualTo(1L)
-      .Because("precondition: the measurement sees the probe, once, when the branch is taken");
+    await Assert.That(repairOfAnArchivedStream.GetValueOrDefault("wh_event_archive")).IsGreaterThanOrEqualTo(1L)
+      .Because("precondition: the measurement sees the probe when the branch is taken (1261's held-archived probe reads it "
+               + "first, then the archived-stream branch's own, so more than once)");
   }
 
   [Test]
