@@ -898,4 +898,20 @@ public sealed class OriginPositionStore {
     }
     return counts;
   }
+
+  /// <summary>
+  /// #3008 (F1): how many perspective cursors wait for a rewind, counted up to <paramref name="ceiling"/>: one bounded read
+  /// of the flagged cursors' partial index (<c>idx_perspective_cursors_rewind_required</c>), never the cursor table.
+  /// </summary>
+  /// <param name="ceiling">The most rows counted; at least 1.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The flagged cursors, at most <paramref name="ceiling"/>.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Step_ACatchingUpCycle_KeepsToTheBaseBudget_WhileTheRewindsItCausedWaitAsync</tests>
+  public async Task<long> PendingRewindsAsync(int ceiling, CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT count(*) FROM (SELECT 1 FROM {_prefix}wh_perspective_cursors WHERE (status & 32) = 32 LIMIT @ceiling) flagged", connection);
+    command.Parameters.AddWithValue(nameof(ceiling), ceiling);
+    return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
 }

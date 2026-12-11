@@ -377,7 +377,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     return new OriginPositionFillCycle(0, 0, status);
   }
 
-  [LoggerMessage(EventId = 8, Level = LogLevel.Information,
+  [LoggerMessage(EventId = 10, Level = LogLevel.Information,
     Message = "Origin-position fill keeps to its base budget of {Budget} request(s) instead of catching up with {CatchUpBudget}: " +
               "at least {PendingRewinds} perspective rewind(s) its fills flagged still wait for the perspective drain " +
               "(Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxPendingRewinds, #3008)")]
