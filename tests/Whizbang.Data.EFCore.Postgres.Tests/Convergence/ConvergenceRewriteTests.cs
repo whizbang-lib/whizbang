@@ -96,6 +96,40 @@ public class ConvergenceRewriteTests : EFCoreTestBase {
                + $"{settled.Census.Seal} and is {census.Seal} after the audit that learned of it");
   }
 
+  /// <summary>
+  /// #3046: the origin restores a stream of the type the consumer does not consume, one archived before cuts carried
+  /// their digest, while the consumer is sealed high on the type it consumes. The restore folds the stream's events back
+  /// in and rewrote the part above the origin's sealed epochs as a range of unknown types, so the consumer's seal fell to
+  /// the stream's first event above them, though nothing it verified changed.
+  /// </summary>
+  [Test]
+  public async Task RestoringAnArchivedStreamOfATypeTheConsumerDoesNotConsume_LeavesItsSealWhereItWasAsync() {
+    await using var pair = await ConvergenceScenarios.OriginWithATypeTheConsumerDoesNotConsumeAsync(ConnectionString, DbContextOptions);
+    var settled = await ConvergenceRunner.RunAsync(pair);
+    await Assert.That(settled.Census.Sealed).IsTrue().Because($"precondition: the pair seals before the archive\n{settled.Report}");
+    // The stream holding the latest step, its events stamped with their positions, archived and audited past.
+    var stream = await TwoServiceHarness.ArchiveAsAnEarlierReleaseDidAsync(pair.Harness.Origin, ConvergenceEmit.TypeOf<StepRecorded>());
+    _ = await ConvergenceRunner.CycleAsync(pair, 101);
+    var archived = await ConvergenceCensus.TakeAsync(pair);
+    await Assert.That(archived.Sealed).IsTrue().Because("precondition: the pair is sealed again before the restore");
+
+    await TwoServiceHarness.ExecuteAsync(pair.Harness.Origin, "SELECT * FROM wh_restore_archived_stream(@s)", ("s", stream));
+    await Assert.That(await TwoServiceHarness.CountAsync(pair.Harness.Origin,
+        "SELECT COUNT(*) FROM wh_event_store WHERE stream_id = @s AND commit_sequence IS NOT NULL", ("s", stream))).IsGreaterThan(0L)
+      .Because("precondition: the restore put the stream back at its positions");
+    _ = await ConvergenceRunner.CycleAsync(pair, 102);
+    var census = await ConvergenceCensus.TakeAsync(pair);
+
+    // The audit re-verifies from a lowered seal in the same cycle (#3024), so a lowering over a short range is gone by the
+    // census; the guard's own account (event 61, the seal fell for a rewrite) says whether it lowered at all.
+    var lowered = pair.Logs.Entries.Where(e => e.Cycle == 102 && e.EventId == 61).Select(e => e.Message).ToList();
+    await Assert.That(lowered).IsEmpty()
+      .Because("the restore changed only steps, which this consumer does not consume, so its guard must not lower its seal ("
+               + $"{archived.Seal}, the origin sealed through {archived.SealableHead}): " + string.Join(" | ", lowered));
+    await Assert.That(census.Seal).IsGreaterThanOrEqualTo(archived.Seal)
+      .Because($"its seal was {archived.Seal} and is {census.Seal} after the audit that learned of the restore");
+  }
+
   [Test]
   public async Task OnceTheOriginStopsRewriting_TheSealReturnsToTheHead_InTheAuditsItsHistoryNeedsAsync() {
     await using var pair = await ConvergenceScenarios.OriginWithHistoryLongerThanOneAuditAsync(ConnectionString, DbContextOptions);

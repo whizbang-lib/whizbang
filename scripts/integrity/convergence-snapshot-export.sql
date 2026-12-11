@@ -122,6 +122,14 @@ expressions AS (
                || 'THEN ''Scrubbed.T'' || substr(md5(%SALT% || ''|t|'' || x), 1, 16) '
                || 'ELSE ''Scrubbed.T'' || substr(md5(%SALT% || ''|t|'' || split_part(x, '','', 1) || '','' || btrim(split_part(x, '','', 2))), 1, 16) '
                || '|| '', Scrubbed'' || COALESCE(substring(x from ''^[^,]*,[^,]*(,.*)$''), '''') END FROM unnest(@) AS u(x)) END'
+             WHEN 'typeRanges' THEN
+               'CASE WHEN @ IS NULL OR jsonb_typeof(@) <> ''array'' THEN @ ELSE (SELECT COALESCE(jsonb_agg(CASE '
+               || 'WHEN x ->> ''t'' IS NULL THEN x WHEN position('','' in (x ->> ''t'')) = 0 '
+               || 'THEN jsonb_set(x, ''{t}'', to_jsonb(''Scrubbed.T'' || substr(md5(%SALT% || ''|t|'' || (x ->> ''t'')), 1, 16))) '
+               || 'ELSE jsonb_set(x, ''{t}'', to_jsonb(''Scrubbed.T'' || substr(md5(%SALT% || ''|t|'' || split_part((x ->> ''t''), '','', 1) '
+               || '|| '','' || btrim(split_part((x ->> ''t''), '','', 2))), 1, 16) || '', Scrubbed'' '
+               || '|| COALESCE(substring((x ->> ''t'') from ''^[^,]*,[^,]*(,.*)$''), ''''))) END ORDER BY o), ''[]''::jsonb) '
+               || 'FROM jsonb_array_elements(@) WITH ORDINALITY AS u(x, o)) END'
              WHEN 'tenant' THEN
                'CASE WHEN @ IS NULL THEN NULL WHEN @ = '''' THEN '''' ELSE ''t-'' || substr(md5(%SALT% || ''|n|'' || @), 1, 16) END'
              WHEN 'tenantArray' THEN
