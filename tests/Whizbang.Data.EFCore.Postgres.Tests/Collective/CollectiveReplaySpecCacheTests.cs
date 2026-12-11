@@ -46,7 +46,15 @@ public class CollectiveReplaySpecCacheTests {
     public int Total { get; set; }
     public List<string>? Tags { get; set; }
     public List<Line>? Lines { get; set; }
+    public bool Flag { get; set; }
+    public Priority Level { get; set; }
+    public DateTimeOffset At { get; set; }
+    public decimal Price { get; set; }
+    public int? Maybe { get; set; }
+    public MessageId Ref { get; set; }
   }
+
+  internal enum Priority { Low, High }
 
   internal sealed class Board {
     public string Title { get; set; } = string.Empty;
@@ -65,6 +73,18 @@ public class CollectiveReplaySpecCacheTests {
 
   internal sealed record Renamed(string Name) : IEvent;
 
+  /// <summary>A collective whose setters write only immutable values (#3055).</summary>
+  internal sealed record Stamp(
+      string Status, string Name, int Delta, bool Flag, Guid Customer, Priority Level, DateTimeOffset At, decimal Price,
+      int? Maybe, MessageId Ref) : ICollectiveEvent {
+    public CollectiveScope Scope { get; init; } = new TenantCollectiveScope(TENANT);
+  }
+
+  /// <summary>A collective whose setters write one immutable value and one list (#3055).</summary>
+  internal sealed record Retag(string Name, List<string> Tags) : ICollectiveEvent {
+    public CollectiveScope Scope { get; init; } = new TenantCollectiveScope(TENANT);
+  }
+
   private sealed record TicketSpec(
       Expression<Action<ICollectiveSetters<Ticket>>> Setters,
       Expression<Func<PerspectiveRow<Ticket>, bool>>? Where = null) : ICollectiveSpec<Ticket>;
@@ -75,8 +95,12 @@ public class CollectiveReplaySpecCacheTests {
   internal sealed class TicketHandler {
     private int _relabels;
     private int _renames;
+    private int _stamps;
+    private int _retags;
     public int Relabels => _relabels;
     public int Renames => _renames;
+    public int Stamps => _stamps;
+    public int Retags => _retags;
 
     public ICollectiveSpec<Ticket> Apply(Relabel e) {
       Interlocked.Increment(ref _relabels);
@@ -93,6 +117,28 @@ public class CollectiveReplaySpecCacheTests {
       Interlocked.Increment(ref _renames);
       return new TicketSpec(s => s.SetProperty(t => t.Name, e.Name));
     }
+
+    public ICollectiveSpec<Ticket> Apply(Stamp e) {
+      Interlocked.Increment(ref _stamps);
+      return new TicketSpec(
+        s => s.SetProperty(t => t.Name, e.Name)
+          .SetProperty(t => t.Counter, -e.Delta)
+          .SetProperty(t => t.Total, t => t.Total + 10)
+          .SetProperty(t => t.Flag, e.Flag)
+          .SetProperty(t => t.CustomerId, e.Customer)
+          .SetProperty(t => t.Level, e.Level)
+          .SetProperty(t => t.At, e.At)
+          .SetProperty(t => t.Price, e.Price)
+          .SetProperty(t => t.Maybe, e.Maybe)
+          .SetProperty(t => t.Ref, e.Ref)
+          .UpsertElement(t => t.Tags, tag => tag, "stamped-" + e.Name),
+        r => r.Data.Status == e.Status);
+    }
+
+    public ICollectiveSpec<Ticket> Apply(Retag e) {
+      Interlocked.Increment(ref _retags);
+      return new TicketSpec(s => s.SetProperty(t => t.Name, e.Name).SetProperty(t => t.Tags, e.Tags));
+    }
   }
 
   internal sealed class BoardHandler {
@@ -100,14 +146,18 @@ public class CollectiveReplaySpecCacheTests {
     public ICollectiveSpec<Board> Apply(Relabel e) => new BoardSpec(s => s.SetProperty(b => b.Title, "board " + e.Name));
   }
 
-  /// <summary>A handler that builds a differently shaped spec on every other call, as no pure handler would.</summary>
+  /// <summary>
+  /// A handler that builds a differently shaped spec on every other call, as no pure handler would. It sets a list, so
+  /// each row in the cohort asks it for its own spec (#3055).
+  /// </summary>
   internal sealed class ShiftingHandler {
     private int _calls;
 
     public ICollectiveSpec<Ticket> Apply(RenameAll e) =>
       Interlocked.Increment(ref _calls) % 2 == 1
-        ? new TicketSpec(s => s.SetProperty(t => t.Name, e.Name))
-        : new TicketSpec(s => s.SetProperty(t => t.Name, e.Name).SetProperty(t => t.Counter, 7));
+        ? new TicketSpec(s => s.SetProperty(t => t.Name, e.Name).SetProperty(t => t.Tags, new List<string> { e.Name }))
+        : new TicketSpec(s => s.SetProperty(t => t.Name, e.Name).SetProperty(t => t.Tags, new List<string> { e.Name })
+          .SetProperty(t => t.Counter, 7));
   }
 
   internal sealed class RenameProjection {
@@ -129,6 +179,16 @@ public class CollectiveReplaySpecCacheTests {
     typeof(Ticket), typeof(RenameAll), typeof(TicketHandler), nameof(TicketHandler.Apply),
     CollectiveScopeHandling.Framework, CollectiveSpecKind.Linq,
     static (h, e, _) => ((TicketHandler)h).Apply((RenameAll)e));
+
+  private static readonly CollectiveApplyEntry _stampTickets = new(
+    typeof(Ticket), typeof(Stamp), typeof(TicketHandler), nameof(TicketHandler.Apply),
+    CollectiveScopeHandling.Framework, CollectiveSpecKind.Linq,
+    static (h, e, _) => ((TicketHandler)h).Apply((Stamp)e));
+
+  private static readonly CollectiveApplyEntry _retagTickets = new(
+    typeof(Ticket), typeof(Retag), typeof(TicketHandler), nameof(TicketHandler.Apply),
+    CollectiveScopeHandling.Framework, CollectiveSpecKind.Linq,
+    static (h, e, _) => ((TicketHandler)h).Apply((Retag)e));
 
   private static readonly CollectiveApplyEntry _relabelBoards = new(
     typeof(Board), typeof(Relabel), typeof(BoardHandler), nameof(BoardHandler.Apply),
@@ -265,11 +325,21 @@ public class CollectiveReplaySpecCacheTests {
     public FreshReadStore Store { get; }
     public CollectiveReplayApplier Applier { get; }
 
-    /// <summary>How many folds compiled their collective's spec, and how many reused an earlier row's.</summary>
+    /// <summary>
+    /// How many folds compiled their collective's spec, and how many reused an earlier row's, building their own values.
+    /// </summary>
     public (long Compiled, long Reused) Specs {
       get {
         _listener.RecordObservableInstruments();
         return (_specs.GetValueOrDefault("compiled"), _specs.GetValueOrDefault("reused"));
+      }
+    }
+
+    /// <summary>How many folds reused an earlier row's spec with its values: immutable ones, which no row rebuilds (#3055).</summary>
+    public long Shared {
+      get {
+        _listener.RecordObservableInstruments();
+        return _specs.GetValueOrDefault("shared");
       }
     }
 
@@ -306,6 +376,32 @@ public class CollectiveReplaySpecCacheTests {
   private static (Guid Id, long Sequence, Func<IEvent> Make) _renameAll(long sequence, string name) =>
     (_nextId(), sequence, () => new RenameAll(name));
 
+  private static readonly Guid _customer = Guid.Parse("01930000-0000-7000-8000-0000000c0ffe");
+  private static readonly MessageId _ref = MessageId.From(Guid.Parse("01930000-0000-7000-8000-0000000000ef"));
+
+  private static (Guid Id, long Sequence, Func<IEvent> Make) _stamp(long sequence, string status, string name) =>
+    (_nextId(), sequence, () => new Stamp(
+      status, name, 4, true, _customer, Priority.High, DateTimeOffset.UnixEpoch.AddDays(3), 12.5m, null, _ref));
+
+  private static (Guid Id, long Sequence, Func<IEvent> Make) _retag(long sequence, string name) =>
+    (_nextId(), sequence, () => new Retag(name, ["tag-" + name]));
+
+  // Everything a fold can change on a ticket, to compare a cached replay's rows with a replay that caches nothing.
+  private static string _folded(Ticket t) =>
+    string.Join('|', t.Status, t.Name, t.Counter, t.Total, t.Flag, t.CustomerId, t.Level, t.At, t.Price, t.Maybe, t.Ref,
+      string.Join(',', t.Tags ?? []), string.Join(',', t.Lines ?? []));
+
+  // Folds the same rows through a replay that keeps nothing, so every row builds and compiles its own spec, as before #3048.
+  private static async Task<List<string>> _foldedWithoutCacheAsync(
+      CollectiveApplyEntry entry, (Guid Id, long Sequence, Func<IEvent> Make) collective, IEnumerable<Func<Ticket>> rows) {
+    using var replay = new Replay([entry], [collective], new CollectiveApplyOptions { ReplaySpecCacheCapacity = 0 });
+    var folded = new List<string>();
+    foreach (var row in rows) {
+      folded.Add(_folded(await replay.RowAsync(row())));
+    }
+    return folded;
+  }
+
   // ===== the compile happens once per collective, not once per row =====
 
   [Test]
@@ -317,8 +413,10 @@ public class CollectiveReplaySpecCacheTests {
       rows.Add(await replay.RowAsync(new Ticket { Status = "Open" }));
     }
 
-    await Assert.That(replay.Specs).IsEqualTo((2L, 4L))
+    await Assert.That(replay.Specs).IsEqualTo((2L, 2L))
       .Because("each of the two collectives is compiled for the first row and reused for the two rows after it");
+    await Assert.That(replay.Shared).IsEqualTo(2L)
+      .Because("the rename sets only a string, so its two later rows reuse its values too (#3055); the relabel sets a list");
     foreach (var row in rows) {
       await Assert.That((row.Name, row.Counter, row.Total)).IsEqualTo(("renamed", -3, 10))
         .Because("a reused spec folds each row exactly as a freshly compiled one would");
@@ -358,8 +456,10 @@ public class CollectiveReplaySpecCacheTests {
       .Because("each collective keeps its own predicate and values, though both are the same handler's");
     await Assert.That((board.Title, boardAgain.Title)).IsEqualTo(("board for-closed", "board for-closed"))
       .Because("the board's apply of the same events is compiled for the board, not taken from the ticket's");
-    await Assert.That(replay.Specs).IsEqualTo((4L, 8L))
+    await Assert.That(replay.Specs).IsEqualTo((4L, 6L))
       .Because("two collectives by two models is four compiled specs, each reused on its model's later rows");
+    await Assert.That(replay.Shared).IsEqualTo(2L)
+      .Because("the board's apply sets only a string, so the second board reuses its values (#3055)");
   }
 
   // ===== what a reused spec must not share between rows =====
@@ -373,6 +473,8 @@ public class CollectiveReplaySpecCacheTests {
     var third = await replay.RowAsync(new Ticket());
 
     await Assert.That(replay.Specs).IsEqualTo((1L, 2L));
+    await Assert.That(replay.Shared).IsEqualTo(0L).Because("the relabel sets a list and a record, so nothing is shared (#3055)");
+    await Assert.That(replay.Tickets.Relabels).IsEqualTo(3).Because("each row in the cohort builds its own spec");
     await Assert.That(second.Tags).IsNotSameReferenceAs(first.Tags)
       .Because("a value the event carries is read from each row's own event, so mutating one row's list leaves the next");
     await Assert.That(third.Tags).IsNotSameReferenceAs(second.Tags);
@@ -388,8 +490,52 @@ public class CollectiveReplaySpecCacheTests {
     var second = await replay.RowAsync(new Ticket());
 
     await Assert.That((first.Name, first.Counter)).IsEqualTo(("renamed", 0));
+    await Assert.That(replay.Shared).IsEqualTo(0L).Because("the handler sets a list, so each row asks it for its own spec");
     await Assert.That((second.Name, second.Counter)).IsEqualTo(("renamed", 7))
       .Because("setters whose shape differs from the compiled ones are applied as the row's own spec builds them");
+  }
+
+  // ===== what a reused spec may share between rows (#3055) =====
+
+  [Test]
+  public async Task ACollectiveSettingOnlyImmutableValues_IsBuiltOnce_AndItsValuesFoldEveryRowAsync() {
+    var collective = _stamp(10, "Open", "stamped");
+    using var replay = new Replay([_stampTickets], [collective]);
+    Func<Ticket>[] rows = [() => new Ticket { Status = "Open" }, () => new Ticket { Status = "Closed", Name = "kept" },
+      () => new Ticket { Status = "Open", Total = 5 }, () => new Ticket { Status = "Open", Tags = ["own"] }];
+
+    var folded = new List<string>();
+    foreach (var row in rows) {
+      folded.Add(_folded(await replay.RowAsync(row())));
+    }
+
+    await Assert.That(replay.Tickets.Stamps).IsEqualTo(1)
+      .Because("every value the stamp sets is immutable, so the rows after the first fold the values of the spec built once");
+    await Assert.That((replay.Specs, replay.Shared)).IsEqualTo(((1L, 0L), 3L))
+      .Because("the first row compiles it; the three after it, in the cohort or not, reuse it with its values");
+    await Assert.That(folded).IsEquivalentTo(await _foldedWithoutCacheAsync(_stampTickets, collective, rows))
+      .Because("sharing immutable values folds every row exactly as each row building its own spec does");
+    await Assert.That(folded[2]).Contains("|15|").Because("a computed setter still reads each row's own state");
+  }
+
+  [Test]
+  public async Task ACollectiveMixingAnImmutableAndAMutableValue_StillGivesEachRowItsOwnCopyAsync() {
+    var collective = _retag(10, "mixed");
+    using var replay = new Replay([_retagTickets], [collective]);
+    Func<Ticket>[] rows = [() => new Ticket(), () => new Ticket(), () => new Ticket()];
+
+    var tickets = new List<Ticket>();
+    foreach (var row in rows) {
+      tickets.Add(await replay.RowAsync(row()));
+    }
+
+    await Assert.That(replay.Tickets.Retags).IsEqualTo(3)
+      .Because("one mutable value is enough to keep isolation: each row in the cohort builds its own spec");
+    await Assert.That((replay.Specs, replay.Shared)).IsEqualTo(((1L, 2L), 0L));
+    await Assert.That(tickets[1].Tags).IsNotSameReferenceAs(tickets[0].Tags);
+    await Assert.That(tickets[2].Tags).IsNotSameReferenceAs(tickets[1].Tags);
+    await Assert.That(tickets.Select(_folded)).IsEquivalentTo(await _foldedWithoutCacheAsync(_retagTickets, collective, rows))
+      .Because("the rows fold as they do with no cache at all");
   }
 
   // ===== the bound =====
@@ -407,8 +553,9 @@ public class CollectiveReplaySpecCacheTests {
       row = replay.Applier.ApplyInMemory(typeof(Ticket), row, Guid.CreateVersion7(), collective);
     }
 
-    await Assert.That(replay.Specs).IsEqualTo((4L, 2L))
+    await Assert.That(replay.Specs).IsEqualTo((4L, 0L))
       .Because("a, b compile; a is reused; c evicts b, the least recently used; a is reused; b compiles again");
+    await Assert.That(replay.Shared).IsEqualTo(2L).Because("both reuses of a take its values too: it sets only a string (#3055)");
     await Assert.That(((Ticket)row).Name).IsEqualTo("b");
   }
 
@@ -454,8 +601,8 @@ public class CollectiveReplaySpecCacheTests {
       await Assert.That((await replay.RowAsync(new Ticket { Status = "Closed" })).Name).IsEqualTo("a");
     }
 
-    await Assert.That(replay.Tickets.Renames).IsEqualTo(3)
-      .Because("every row is in this cohort, so each folds its own event's values; with no metrics registered nothing is counted");
+    await Assert.That(replay.Tickets.Renames).IsEqualTo(1)
+      .Because("the rename sets only a string, so every row folds the values of the spec built once (#3055); nothing is counted");
     var direct = (Ticket)replay.Applier.ApplyInMemory(typeof(Ticket), new Ticket(), Guid.CreateVersion7(), new RenameAll("direct"));
     await Assert.That(direct.Name).IsEqualTo("direct").Because("an event the replay did not read folds uncounted too");
   }
@@ -480,6 +627,8 @@ public class CollectiveReplaySpecCacheTests {
     }
 
     await Assert.That(names).IsEquivalentTo(["from the customer", "from the customer", "from the customer"]);
-    await Assert.That(replay.Specs).IsEqualTo((1L, 2L)).Because("one foreign event folded into three rows compiles once");
+    await Assert.That(replay.Specs).IsEqualTo((1L, 0L)).Because("one foreign event folded into three rows compiles once");
+    await Assert.That(replay.Shared).IsEqualTo(2L).Because("the fan-out sets only a string, so the later rows reuse its values (#3055)");
+    await Assert.That(replay.Projection.Calls).IsEqualTo(1).Because("so the projection builds its spec once");
   }
 }
