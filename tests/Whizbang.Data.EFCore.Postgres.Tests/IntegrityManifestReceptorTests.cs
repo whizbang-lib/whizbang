@@ -4238,7 +4238,7 @@ public partial class IntegrityManifestReceptorTests {
 
     await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
 
-    var (placementSince, placementUntil, placementBuckets, placementBound) = coordinator.HeldPlacements.Single();
+    var (placementSince, placementUntil, placementBuckets, _) = coordinator.HeldPlacements.Single();
     await Assert.That((placementSince, placementUntil)).IsEqualTo((100L, 300L));
     await Assert.That(placementBuckets.Select(b => (b.EventType, b.DigestLo, b.EventCount)))
       .IsEquivalentTo([("Contracts.TypeX", 0x7L, 3)]).Because("the origin's digest of each bucket the held events completed");
