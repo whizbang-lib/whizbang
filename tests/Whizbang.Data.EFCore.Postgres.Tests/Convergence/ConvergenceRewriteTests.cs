@@ -34,13 +34,15 @@ public class ConvergenceRewriteTests : EFCoreTestBase {
     var behind = new List<int>();
     var cycle = 100;
     for (var day = 1; day <= DAYS; day++) {
-      // Twice between two audits: a rewrite of the earliest history, and one of the middle.
-      await pair.Harness.RewriteOriginHistoryAsync(0);
-      await pair.Harness.RewriteOriginHistoryAsync(settled.Census.SealableHead / 2);
+      // Twice between two audits: a refold of the sealed epoch holding the earliest history, and of one in the middle, each
+      // finding the epoch's fold of the consumed type changed. #3024: each rewrite is one epoch, far less than one audit's
+      // reach, so the audit re-verifies the two epochs and nothing else.
+      await pair.Harness.RefoldOriginEpochAsync(0);
+      await pair.Harness.RefoldOriginEpochAsync(settled.Census.SealableHead / 2);
       _ = await ConvergenceRunner.CycleAsync(pair, ++cycle);
       var census = await ConvergenceCensus.TakeAsync(pair);
       timeline.AppendLine(CultureInfo.InvariantCulture,
-        $"day {day}: rewritten from 0 and {settled.Census.SealableHead / 2}; after the day's audit the seal is {census.Seal} of {census.SealableHead}");
+        $"day {day}: the epochs at 0 and {settled.Census.SealableHead / 2} rewritten; after the day's audit the seal is {census.Seal} of {census.SealableHead}");
       if (!census.Sealed) {
         behind.Add(day);
       }
@@ -49,7 +51,8 @@ public class ConvergenceRewriteTests : EFCoreTestBase {
     await Assert.That(behind.Count).IsEqualTo(0)
       .Because("between rewrites the consumer's seal must reach the origin's head again. It did not on day(s) "
                + string.Join(", ", behind) + ": one audit re-verifies at most MaxAuditWindowsPerAudit x MaxAuditWindowSequences "
-               + "positions, so a history longer than that never reaches the head while the origin rewrites from its start at "
+               + "positions, so a rewrite that makes it re-verify everything above the rewrite's lowest position, rather than the "
+               + "range the rewrite reached, never lets a history longer than that reach the head while the origin rewrites at "
                + "least once per audit interval\n" + timeline);
   }
 
