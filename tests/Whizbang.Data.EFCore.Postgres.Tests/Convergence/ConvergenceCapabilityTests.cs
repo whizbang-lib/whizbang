@@ -241,6 +241,21 @@ public class ConvergenceCapabilityTests : EFCoreTestBase {
   }
 
   /// <summary>
+  /// The broken tenant alone: an event the origin wrote and kept the position of, which the consumer never received, and
+  /// whose stream the origin then purged, so nobody can redeliver it. The pair must stop at it, never seal over it, record
+  /// it where an operator sees it, and not ask for it again every cycle.
+  /// </summary>
+  [Test]
+  public async Task AnEventTheOriginPurgedBeforeTheConsumerReceivedIt_IsRecorded_AndNotAskedForEveryCycleAsync() {
+    await using var pair = await ConvergenceScenarios.OriginWithHistoryLongerThanOneAuditAsync(ConnectionString, DbContextOptions);
+    var purged = new Tenants(healthy: false);
+
+    var result = await ConvergenceRunner.RunAsync(pair, new ConvergenceRunOptions(Capabilities: [purged]));
+
+    await Assert.That(purged.Accepts(result.Verdict)).IsTrue().Because($"{result.Verdict}\n{result.Report}");
+  }
+
+  /// <summary>
   /// #2994 with migration 1207 (option A on the convergence round): once the stream order switch opens, an instance of the
   /// release before it starting up is refused by the startup gate, which names the switch; started once with
   /// Whizbang:Startup:Platform:AllowLossyRollback=true it reverses 1207 to 1200 and the switch with it, serves on rule 1, and

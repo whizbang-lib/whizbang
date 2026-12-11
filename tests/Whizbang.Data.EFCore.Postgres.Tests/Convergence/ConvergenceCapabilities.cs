@@ -451,9 +451,10 @@ internal sealed class RollingDeploy : ConvergenceCapability {
 /// one can redeliver it; past the audit's reach from there (more than <c>MaxAuditWindowsPerAudit</c> windows), it writes a
 /// stream under each of two healthy tenants, each missing one event on the consumer, which the origin can redeliver. The
 /// healthy tenants must be repaired and the broken one reported; one tenant must not hold the others back. The seal is the
-/// origin's, not a tenant's, so the pair stops at the broken tenant's blocker: what is judged is the tenants.
+/// origin's, not a tenant's, so the pair stops at the broken tenant's blocker: what is judged is the tenants. Without
+/// <c>healthy</c> only the broken tenant is written: the purged event alone.
 /// </summary>
-internal sealed class Tenants : ConvergenceCapability {
+internal sealed class Tenants(bool healthy = true) : ConvergenceCapability {
   /// <summary>The healthy tenants.</summary>
   public static readonly string[] Healthy = ["tenant-a", "tenant-b"];
 
@@ -497,7 +498,7 @@ internal sealed class Tenants : ConvergenceCapability {
     delivered.AddRange([broken[0], broken[2]]);
     await fillToAsync(await EraFixtures.OriginHeadAsync(h) + reach + width);
     var missing = new List<Guid>();
-    foreach (var tenant in Healthy) {
+    foreach (var tenant in healthy ? Healthy : []) {
       var stream = TrackedGuid.New().Value;
       var ids = await h.EmitAsync([.. Enumerable.Range(0, 3).Select(k => entry(stream, n++, tenant))]);
       delivered.AddRange([ids[0], ids[2]]);
@@ -516,13 +517,13 @@ internal sealed class Tenants : ConvergenceCapability {
   /// <inheritdoc />
   public override async Task<CapabilityFinding> JudgeAsync(ConvergencePair pair, PairCensus census) {
     var found = CapabilityFinding.None;
-    var healthy = census.Blockers.Concat(census.BelowSeal).Where(b => Healthy.Contains(b.Tenant)).ToList();
+    var held = census.Blockers.Concat(census.BelowSeal).Where(b => Healthy.Contains(b.Tenant)).ToList();
     var broken = census.Blockers.Concat(census.BelowSeal).Where(b => b.Tenant == BROKEN || b.StreamId == BrokenStream).ToList();
-    Notes.Add($"tenants: healthy blockers {healthy.Count}, broken-tenant blockers {broken.Count} "
+    Notes.Add($"tenants: healthy blockers {held.Count}, broken-tenant blockers {broken.Count} "
               + $"({string.Join(", ", broken.Select(b => b.Kind).Distinct())})");
-    if (healthy.Count > 0) {
+    if (held.Count > 0) {
       found |= CapabilityFinding.HealthyTenantBlocked;
-      Notes.AddRange(healthy.Take(4).Select(b => $"  healthy tenant {b.Tenant} still blocked: {b.Kind} event {b.EventId} at {b.Position}: {b.Detail}"));
+      Notes.AddRange(held.Take(4).Select(b => $"  healthy tenant {b.Tenant} still blocked: {b.Kind} event {b.EventId} at {b.Position}: {b.Detail}"));
     }
     if (broken.Count > 0 && !await _reportedAsync(pair)) {
       found |= CapabilityFinding.BrokenTenantNotReported;
