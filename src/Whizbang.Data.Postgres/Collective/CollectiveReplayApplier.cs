@@ -68,6 +68,7 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
   private readonly PerspectiveMetrics? _metrics;
   private static readonly KeyValuePair<string, object?> _compiledTag = new("result", "compiled");
   private static readonly KeyValuePair<string, object?> _reusedTag = new("result", "reused");
+  private static readonly KeyValuePair<string, object?> _sharedTag = new("result", "shared");
 
   /// <summary>Creates a replay applier that finds collective streams through the hot event store only.</summary>
   /// <param name="entries">The host's collective apply handlers, every assembly's (<c>GetCollectiveApplyEntries</c>).</param>
@@ -627,7 +628,8 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
   /// Folds one apply of a collective into one row (#3048). An executor that compiles takes the collective's spec compiled
   /// for an earlier row of this replay when it has one, and compiles it for the rows after this one when it has not; the
   /// spec is built from this row's event only when the row is in the cohort, for this row's own values. An event this
-  /// replay did not read has no id to keep it under, and a host that keeps none compiles every fold, as before.
+  /// replay did not read has no id to keep it under, and a host that keeps none compiles every fold, as before. A spec
+  /// whose every value is immutable is not built again at all: its rows fold the values it was compiled from (#3055).
   /// </summary>
   /// <param name="executor">The model's in-memory executor.</param>
   /// <param name="apply">The apply's place among the replay's applies: the entries, then the fan-outs.</param>
@@ -638,6 +640,7 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
   /// <returns>The row, folded.</returns>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:AReplay_CompilesEachCollectiveOnce_AndReusesIt_ForEveryRowAfterTheFirstAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:ACollectiveTheReplayDidNotRead_IsFoldedAndCompiledEachTimeAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:ACollectiveSettingOnlyImmutableValues_IsBuiltOnce_AndItsValuesFoldEveryRowAsync</tests>
   private object _fold(
       ICollectiveInMemoryExecutor executor, int apply, IEvent collectiveEvent, Func<object> build, object model, Guid streamId) {
     if (executor is not ICompilingCollectiveInMemoryExecutor compiling) {
@@ -652,8 +655,10 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
       built = build();
       return compiling.Compile(built);
     }, out var reused);
-    _metrics?.CollectiveReplaySpecs.Add(1, reused ? _reusedTag : _compiledTag);
-    // The row that compiled it folds the spec it compiled from; a later row builds its own, from its own event.
+    var reuse = compiled.SharesValues ? _sharedTag : _reusedTag;
+    _metrics?.CollectiveReplaySpecs.Add(1, reused ? reuse : _compiledTag);
+    // The row that compiled it folds the spec it compiled from; a later row builds its own, from its own event, unless
+    // the spec's values are immutable, when it folds those (#3055) and never calls this.
     return compiled.ApplyToRow(() => built ?? build(), model, streamId);
   }
 

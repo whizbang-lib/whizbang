@@ -82,34 +82,60 @@ public static class CollectiveInMemoryEvaluator<TModel> where TModel : class {
   /// 657 microseconds per (row, collective).
   /// </summary>
   /// <remarks>
+  /// <para>
   /// The setters are compiled with the values they read from the event lifted out: each row hands its own spec, built
   /// from its own copy of the event, and the compiled setters run with that spec's values. So rows never share a value
   /// the event carries (a list, an element), which a later apply of one row could change under another. A selector, and
   /// a computed setter's expression, is kept from the first spec: it reads the row, and the event's values only through
   /// its own closure, which names the same event.
+  /// </para>
+  /// <para>
+  /// A spec whose every value is immutable (<see cref="CollectiveSetterValues.AreImmutable{TModel}"/>) has nothing a row
+  /// could change under another, so its values are taken from the first spec and every row in the cohort folds them: the
+  /// handler is not asked to build the spec again (#3055), which is most of what a row in the cohort costs.
+  /// </para>
   /// </remarks>
   /// <param name="spec">The spec a <c>[CollectiveApplyFor]</c> handler or a fan-out built for the collective.</param>
   /// <returns>The compiled spec.</returns>
   /// <docs>fundamentals/messaging/collective-events#replay-compiles-each-collective-once</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:EachRow_GetsItsOwnCopyOfTheEventsValues_NeverOneSharedThroughTheCacheAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:ACollectiveSettingOnlyImmutableValues_IsBuiltOnce_AndItsValuesFoldEveryRowAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:ACollectiveMixingAnImmutableAndAMutableValue_StillGivesEachRowItsOwnCopyAsync</tests>
   internal static CompiledSpec Compile(ICollectiveSpec<TModel> spec) => new(spec);
 
-  /// <summary>A spec compiled once, folded into each row with that row's own values (#3048).</summary>
+  /// <summary>
+  /// A spec compiled once, folded into each row with that row's own values (#3048), or, when every value it sets is
+  /// immutable, with the values of the spec it was compiled from (#3055).
+  /// </summary>
   internal sealed class CompiledSpec : ICompiledCollectiveApply {
     private readonly Func<PerspectiveRow<TModel>, bool>? _where;
+    // The first spec's setters and the values they read, when every value is immutable: every row folds these.
+    private readonly (Expression<Action<ICollectiveSetters<TModel>>> Setters, object?[] Values)? _shared;
     // Compiled at the first row in the cohort; two rows racing to it compile the same setters, and either is kept.
     private CompiledSetters? _setters;
 
     internal CompiledSpec(ICollectiveSpec<TModel> spec) {
       ArgumentNullException.ThrowIfNull(spec);
       _where = spec.Where?.Compile();
+      if (CollectiveSetterValues.AreImmutable(spec.Setters)) {
+        var constants = new Constants(null);
+        constants.Visit(spec.Setters.Body);
+        _shared = (spec.Setters, [.. constants.Values]);
+      }
     }
+
+    /// <inheritdoc/>
+    public bool SharesValues => _shared is not null;
 
     /// <inheritdoc/>
     public object ApplyToRow(Func<object> spec, object currentModel, Guid streamId) {
       var model = (TModel)currentModel;
       if (_where is not null && !_where(_row(streamId, model))) {
         return model;
+      }
+      if (_shared is { } shared) {
+        _setters ??= new CompiledSetters(shared.Setters);
+        return _setters.Write(shared.Values, model);
       }
       var setters = ((ICollectiveSpec<TModel>)spec()).Setters;
       _setters ??= new CompiledSetters(setters);
@@ -138,12 +164,19 @@ public static class CollectiveInMemoryEvaluator<TModel> where TModel : class {
     public TModel Write(Expression<Action<ICollectiveSetters<TModel>>> setters, TModel current) {
       var constants = new Constants(null);
       constants.Visit(setters.Body);
-      var writes = new InMemorySetters(current);
       if (constants.Types.SequenceEqual(_shape)) {
-        _apply(writes, [.. constants.Values]);
-      } else {
-        setters.Compile().Invoke(writes);
+        return Write([.. constants.Values], current);
       }
+      var writes = new InMemorySetters(current);
+      setters.Compile().Invoke(writes);
+      writes.Flush();
+      return current;
+    }
+
+    // Runs the compiled setters with values read, in visit order, from a spec of this shape.
+    public TModel Write(object?[] values, TModel current) {
+      var writes = new InMemorySetters(current);
+      _apply(writes, values);
       writes.Flush();
       return current;
     }
