@@ -41,7 +41,7 @@ internal static class UnsequencedCountedOutsideDigests {
     var prefix = database.Schema is null ? string.Empty : "\"" + database.Schema.Replace("\"", "\"\"", StringComparison.Ordinal) + "\".";
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
 #pragma warning disable S2077 // only the schema prefix is formatted in, quoted as an identifier; every value is bound
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT {prefix}wh_unsequenced_received_counted_outside_digests($1, $2, $3, $4)", connection);
 #pragma warning restore S2077
     command.Parameters.AddWithValue(originServiceId);

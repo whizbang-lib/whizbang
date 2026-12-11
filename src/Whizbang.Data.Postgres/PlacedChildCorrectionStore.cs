@@ -44,7 +44,7 @@ public sealed class PlacedChildCorrectionStore {
       Guid originServiceId, IReadOnlyList<string>? eventTypes, IReadOnlyList<Guid>? streamIds, bool byStream,
       CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"""
+    await using var command = new WhizbangNpgsqlCommand($"""
       SELECT tenant_scope, event_type, stream_id, digest_lo, digest_hi, id_lo, id_hi
       FROM {_prefix}wh_placed_child_stored_corrections($1, $2, $3, $4)
       """, connection);

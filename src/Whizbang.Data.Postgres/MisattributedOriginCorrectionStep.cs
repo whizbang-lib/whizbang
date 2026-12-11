@@ -161,7 +161,7 @@ public sealed partial class MisattributedOriginCorrectionStep : IHeavyMaintenanc
   /// </summary>
   private async Task<long> _returnToWritersAsync(PostgresArchiveConnection database, Walk walk, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using (var mark = new NpgsqlCommand($"SELECT setting_value FROM {walk.Prefix}wh_settings WHERE setting_key = $1", connection)) {
+    await using (var mark = new WhizbangNpgsqlCommand($"SELECT setting_value FROM {walk.Prefix}wh_settings WHERE setting_key = $1", connection)) {
       mark.Parameters.AddWithValue(RETURNED_TO_WRITERS_KEY);
       if (await mark.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string == walk.Fingerprint) {
         return 0;
@@ -171,7 +171,7 @@ public sealed partial class MisattributedOriginCorrectionStep : IHeavyMaintenanc
     string[] targets = [.. types.Where(t => MisattributedOrigin.TrueOwner(t, Guid.Empty, walk.Ownership, walk.OwnedDomains) is not null)];
     long returned = 0;
     if (targets.Length > 0) {
-      await using var move = new NpgsqlCommand(
+      await using var move = new WhizbangNpgsqlCommand(
         $"SELECT event_type, writer_service_id, returned_count FROM {walk.Prefix}wh_integrity_return_to_writers($1, $2)", connection);
       move.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = targets });
       move.Parameters.AddWithValue(walk.BatchSize);
@@ -184,7 +184,7 @@ public sealed partial class MisattributedOriginCorrectionStep : IHeavyMaintenanc
       }
     }
     if (returned < walk.BatchSize) {
-      await using var done = new NpgsqlCommand($"""
+      await using var done = new WhizbangNpgsqlCommand($"""
         INSERT INTO {walk.Prefix}wh_settings (setting_key, setting_value, value_type, description)
         VALUES ($1, $2, 'string', 'the ownership map under which the return of other services'' events from the local lane completed (#3047)')
         ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value
@@ -269,13 +269,13 @@ public sealed partial class MisattributedOriginCorrectionStep : IHeavyMaintenanc
   /// </summary>
   private static async Task<List<string>> _localLaneTypesAsync(NpgsqlConnection connection, string prefix, CancellationToken cancellationToken) {
     long? tailFrom;
-    await using (var frontier = new NpgsqlCommand(
+    await using (var frontier = new WhizbangNpgsqlCommand(
       $"SELECT (f.closed_through_epoch + 1) * f.epoch_width FROM {prefix}wh_digest_epoch_frontiers f WHERE f.origin_service_id = $1",
       connection)) {
       frontier.Parameters.AddWithValue(Guid.Empty);
       tailFrom = await frontier.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as long?;
     }
-    await using var local = new NpgsqlCommand(tailFrom is null
+    await using var local = new WhizbangNpgsqlCommand(tailFrom is null
       ? $"SELECT DISTINCT s.event_type::text FROM {prefix}wh_stream_digests s WHERE s.origin_service_id = $1"
       : $"""
         SELECT d.event_type::text FROM {prefix}wh_digest_epochs d WHERE d.origin_service_id = $1

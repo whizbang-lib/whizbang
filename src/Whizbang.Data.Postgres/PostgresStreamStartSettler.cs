@@ -51,7 +51,7 @@ public static class PostgresStreamStartSettler {
     ArgumentNullException.ThrowIfNull(connection);
     ArgumentException.ThrowIfNullOrWhiteSpace(reason);
     ArgumentOutOfRangeException.ThrowIfNegative(truncatedThrough);
-    await using var settle = new NpgsqlCommand(
+    await using var settle = new WhizbangNpgsqlCommand(
       $"SELECT {_prefix(schema)}wh_settle_stream_start($1, $2, 'operator', $3, NOW())", connection);
     settle.Parameters.Add(new NpgsqlParameter { Value = streamId, NpgsqlDbType = NpgsqlDbType.Uuid });
     settle.Parameters.Add(new NpgsqlParameter { Value = truncatedThrough, NpgsqlDbType = NpgsqlDbType.Bigint });
@@ -70,7 +70,7 @@ public static class PostgresStreamStartSettler {
   public static async Task<IReadOnlyList<UnsettledStreamStart>> ListUnsettledAsync(
       NpgsqlConnection connection, string? schema, int limit, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(connection);
-    await using var list = new NpgsqlCommand(
+    await using var list = new WhizbangNpgsqlCommand(
       $"SELECT stream_id, origin_service_id, lowest_version, marked_at, asked_at, unsettled_reason, reported_at FROM {_prefix(schema)}wh_unsettled_stream_starts($1)",
       connection);
     list.Parameters.Add(new NpgsqlParameter { Value = limit, NpgsqlDbType = NpgsqlDbType.Integer });
