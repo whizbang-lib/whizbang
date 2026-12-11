@@ -132,6 +132,8 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     var metrics = services.GetService<StreamIntegrityMetrics>();
     var unfilled = await store.UnfilledAsync(cancellationToken).ConfigureAwait(false);
     metrics?.UpdateUnfilledOriginPositions(unfilled);
+    // #3015: the operator's view of what was escalated to them and is still unsettled; read only when it is published.
+    metrics?.UpdateOriginPositionsAwaitingOperator(await store.AwaitingOperatorAsync(cancellationToken).ConfigureAwait(false));
 
     var tracker = services.GetService<IntegrityGapTracker>();
     var transport = services.GetService<ITransport>();
@@ -177,6 +179,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
         LogAsked(_logger, ask.EventIds.Count, origin, ask.OriginServiceId, ask.LapEnded);
       }
     }
+    _reportRepeats(sources, metrics);
     var versionsRequested = await _askStreamVersionsAsync(wire, options, metrics, cancellationToken).ConfigureAwait(false);
     return _ended(walk, status) with { StreamVersionsRequested = versionsRequested };
   }
@@ -249,6 +252,15 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     return origin.Name;
   }
 
+  // #3016: what a cycle dropped as a repeat of an ask it had already sent, counted and logged once per cycle.
+  private void _reportRepeats(AskSources sources, StreamIntegrityMetrics? metrics) {
+    if (sources.Repeats == 0) {
+      return;
+    }
+    metrics?.DuplicateRequestsDropped.Add(sources.Repeats, new KeyValuePair<string, object?>("kind", "origin_positions"));
+    LogRepeatsDropped(_logger, sources.Repeats);
+  }
+
   // What the cycle's batches took and passed (#2862).
   private sealed class WalkTally {
     public int Batches { get; private set; }
@@ -280,14 +292,30 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
   /// <summary>
   /// The batches one cycle asks for, in order: the pending exclusions first (#2588), then the copies counted at an
   /// inherited place their origin has not confirmed (#2865, whose answer carries the place), then the held rows the walk
-  /// reaches. A source that answers nothing is not asked again in the cycle.
+  /// reaches. A source that answers nothing is not asked again in the cycle. #3016: a batch naming the same events of the
+  /// same origin as one the cycle already took (a walk whose lap pause passed inside the cycle starts over before the
+  /// origin's answer to its first ask has arrived) comes back empty, so it is not sent, and is counted.
   /// </summary>
   private sealed class AskSources(
       IntegrityExclusionStore exclusions, OriginPositionStore store, OriginPositionFillOptions options, TimeProvider clock) {
     private bool _exclusionsCaughtUp;
     private bool _placesCaughtUp;
+    private readonly HashSet<string> _taken = new(StringComparer.Ordinal);
+
+    /// <summary>The batches this cycle dropped as repeats of one it had already taken.</summary>
+    public int Repeats { get; private set; }
 
     public async Task<OriginPositionAsk?> NextAsync(CancellationToken cancellationToken) {
+      var ask = await _nextAsync(cancellationToken).ConfigureAwait(false);
+      if (ask is null || ask.EventIds.Count == 0
+          || _taken.Add(ask.OriginServiceId.ToString("N") + ":" + string.Join(",", ask.EventIds.Select(id => id.ToString("N")).Order(StringComparer.Ordinal)))) {
+        return ask;
+      }
+      Repeats++;
+      return ask with { EventIds = [] };
+    }
+
+    private async Task<OriginPositionAsk?> _nextAsync(CancellationToken cancellationToken) {
       if (!_exclusionsCaughtUp) {
         var exclusion = await exclusions.AskAsync(options.BatchSize, options.LapPause, clock.GetUtcNow(), cancellationToken)
           .ConfigureAwait(false);
@@ -304,9 +332,10 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
         }
         _placesCaughtUp = true;
       }
-      // #2862: a batch reads past the held rows it does not ask about, up to MaxRowsReadPerBatch.
+      // #2862: a batch reads past the held rows it does not ask about, up to MaxRowsReadPerBatch. #3015: an event its origin
+      // keeps answering unknown is asked on a backoff from the resolution bound on.
       return await store.AskAsync(options.BatchSize, options.MaxRowsReadPerBatch, options.LapPause, options.UnknownRecheckAfter,
-          clock.GetUtcNow(), cancellationToken)
+          options.UnknownAnswersBeforeResolution, options.UnknownRecheckBackoffFactor, clock.GetUtcNow(), cancellationToken)
         .ConfigureAwait(false);
     }
   }
@@ -362,13 +391,19 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
 
   [LoggerMessage(EventId = 5, Level = LogLevel.Information,
     Message = "Origin position fill {Status}: asked about {Requested} received event(s) in {Batches} batch(es); passed " +
-              "{PassedUnknown} already answered unknown (asked again after the recheck interval) and {PassedIneligible} " +
+              "{PassedUnknown} already answered unknown (asked again after the recheck interval, which grows past the " +
+              "resolution bound) and {PassedIneligible} " +
               "that no integrity comparison reads (never asked) (#2862)")]
   static partial void LogCycle(ILogger logger, string status, long requested, int batches, int passedUnknown, int passedIneligible);
 
   [LoggerMessage(EventId = 6, Level = LogLevel.Debug,
     Message = "Origin position fill {Status}: nothing to fill (#2862)")]
   static partial void LogNothingToFill(ILogger logger, string status);
+
+  [LoggerMessage(EventId = 9, Level = LogLevel.Information,
+    Message = "Origin position fill dropped {Repeats} batch(es) that named the same events of the same origin as an ask " +
+              "already sent this cycle: one request per origin, events and kind per cycle (#3016)")]
+  static partial void LogRepeatsDropped(ILogger logger, int repeats);
 
   [LoggerMessage(EventId = 7, Level = LogLevel.Warning,
     Message = "{Count} composite prefix(es) of events origin '{OriginServiceName}' ({OriginServiceId}) answered unknown hold " +

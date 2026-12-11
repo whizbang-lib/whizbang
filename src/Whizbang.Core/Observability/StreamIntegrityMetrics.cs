@@ -357,6 +357,20 @@ public sealed class StreamIntegrityMetrics {
   public PassiveCounter<long> OriginPositionsUnfilled { get; }
 
   /// <summary>
+  /// #3015: received events escalated to an operator, tagged by <c>origin</c>: answered unknown the resolution bound's number
+  /// of times with no origin copy in their stream. Each event counts once.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  public PassiveCounter<long> OriginPositionsEscalated { get; }
+
+  /// <summary>
+  /// #3016: integrity requests dropped before they were sent because the same request (same origin, same events, same
+  /// kind) had already been sent in the same cycle, tagged by <c>kind</c>.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#one-request-per-cycle</docs>
+  public PassiveCounter<long> DuplicateRequestsDropped { get; }
+
+  /// <summary>
   /// #2979: received events placed in an epoch by verification, their origin having purged them before it kept positions,
   /// tagged by <c>origin</c>.
   /// </summary>
@@ -674,6 +688,16 @@ public sealed class StreamIntegrityMetrics {
     OriginPositionsUnfilled = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_positions_not_filled",
       description: "Position answers that filled nothing; tagged by origin and answer (not_yet_stamped | unknown)");
+    DuplicateRequestsDropped = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.duplicate_requests_dropped",
+      description: "Integrity requests dropped before they were sent, as repeats of one sent in the same cycle; tagged by kind");
+    OriginPositionsEscalated = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_positions_escalated",
+      description: "Received events escalated to an operator, their origin having answered them unknown the resolution bound's number of times; tagged by origin");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.origin_positions_awaiting_operator",
+      () => _perOrigin(_awaitingOperator),
+      description: "Received events escalated to an operator and still unsettled (held without a position, not placed), per origin");
     EventsPlacedByVerification = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.events_placed",
       description: "Received events placed in an epoch by verification, purged by their origin before it kept positions; tagged by origin");
@@ -979,6 +1003,7 @@ public sealed class StreamIntegrityMetrics {
   private long _unauditedSeals;
 
   private volatile IReadOnlyList<(Guid OriginServiceId, long Unfilled)> _unfilledPositions = [];
+  private volatile IReadOnlyList<(Guid OriginServiceId, long Awaiting)> _awaitingOperator = [];
 
   private volatile IReadOnlyList<(Guid OriginServiceId, long Excluded, long Pending)> _exclusions = [];
 
@@ -1011,6 +1036,25 @@ public sealed class StreamIntegrityMetrics {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Step_AsksEachOriginInBoundedBatches_CountsAndLogsEachAsync</tests>
   public void UpdateUnfilledOriginPositions(IReadOnlyList<(Guid OriginServiceId, long Unfilled)>? unfilled) =>
     _unfilledPositions = unfilled ?? [];
+
+  /// <summary>
+  /// #3015: publishes, per origin, the received events escalated to an operator and still unsettled, read each maintenance
+  /// cycle by the position fill.
+  /// </summary>
+  /// <param name="awaiting">The count per origin; null resets to none.</param>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownBackoff.cs:Step_PublishesTheEventsAwaitingAnOperator_PerOriginAsync</tests>
+  public void UpdateOriginPositionsAwaitingOperator(IReadOnlyList<(Guid OriginServiceId, long Awaiting)>? awaiting) =>
+    _awaitingOperator = awaiting ?? [];
+
+  private static Measurement<long>[] _perOrigin(IReadOnlyList<(Guid OriginServiceId, long Count)> counts) {
+    var measurements = new Measurement<long>[counts.Count];
+    for (var i = 0; i < counts.Count; i++) {
+      measurements[i] = new Measurement<long>(counts[i].Count,
+        new KeyValuePair<string, object?>(ORIGIN_SERVICE_ID_TAG, counts[i].OriginServiceId.ToString()));
+    }
+    return measurements;
+  }
 
   /// <summary>
   /// Publishes how many seals this service holds for origins it does not audit (#2544): no checkpoint from the origin was

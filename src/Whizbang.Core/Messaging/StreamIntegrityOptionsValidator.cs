@@ -106,6 +106,13 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it is how long an unknown answer stands before the event is asked again, and an empty wait re-asks it every lap (#2701)");
     _atLeastOne(failures, "OriginPositionFill:UnknownAnswersBeforeResolution", options.OriginPositionFill.UnknownAnswersBeforeResolution,
       "it is how many unknown answers resolve an event, and a bound below one would resolve an event no origin was asked about (#2818)");
+    if (!(options.OriginPositionFill.UnknownRecheckBackoffFactor > 1.0) || double.IsInfinity(options.OriginPositionFill.UnknownRecheckBackoffFactor)) {
+      failures.Add(
+        "Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckBackoffFactor must be a finite number greater than 1 " +
+        $"(was {options.OriginPositionFill.UnknownRecheckBackoffFactor.ToString(System.Globalization.CultureInfo.InvariantCulture)}); " +
+        "it is how fast the wait grows between asks about an event its origin keeps answering unknown, and a factor of 1 or " +
+        "less asks it again every recheck interval without end (#3015).");
+    }
     _atLeastOne(failures, "OriginPositionFill:CatchUpBacklog", options.OriginPositionFill.CatchUpBacklog,
       "it is the backlog of one origin at which a cycle catches up, and a mark below one catches up on every cycle (#2817)");
     _atLeastOne(failures, "OriginPositionFill:CatchUpMaxBatchesPerCycle", options.OriginPositionFill.CatchUpMaxBatchesPerCycle,

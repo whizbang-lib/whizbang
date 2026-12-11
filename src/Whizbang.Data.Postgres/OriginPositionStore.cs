@@ -83,7 +83,14 @@ public sealed record OriginPositionFillResult(int Filled, int UnknownRecorded, i
 /// <param name="EventId">The event.</param>
 /// <param name="Excluded">True when it was excluded by rule; false when it waits for an operator.</param>
 /// <docs>resilience/stream-integrity#an-event-the-origin-never-stored-is-resolved</docs>
-public sealed record OriginPositionUnknownResolution(Guid EventId, bool Excluded);
+public sealed record OriginPositionUnknownResolution(Guid EventId, bool Excluded) {
+  /// <summary>
+  /// #3015: true when this answer escalated the event to an operator: the first answer at or past the bound that leaves it
+  /// for one. A later answer reports it unresolved again without escalating it, so an event is escalated once.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  public bool Escalated { get; init; }
+}
 
 /// <summary>A rewind the fill asked for and skipped, because nothing at or after its trigger can be read (#2591).</summary>
 /// <param name="StreamId">The stream.</param>
@@ -183,17 +190,43 @@ public sealed class OriginPositionStore {
   /// <returns>The batch, with what it passed, or null when no origin is due.</returns>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EligibleOnly.cs</tests>
+  public Task<OriginPositionAsk?> AskAsync(int batchSize, int maxRead, TimeSpan lapPause, TimeSpan? unknownRecheckAfter,
+      DateTimeOffset now, CancellationToken cancellationToken) =>
+    AskAsync(batchSize, maxRead, lapPause, unknownRecheckAfter, unknownBound: null, backoffFactor: null, now, cancellationToken);
+
+  /// <summary>
+  /// #3015: takes the next batch to ask one origin for (see
+  /// <see cref="AskAsync(int, int, TimeSpan, TimeSpan?, DateTimeOffset, CancellationToken)"/>), and backs off an event its
+  /// origin keeps answering unknown: once it has been answered unknown <paramref name="unknownBound"/> times or more, it
+  /// waits <paramref name="unknownRecheckAfter"/> × <paramref name="backoffFactor"/>^(answers − bound + 1) since it was last
+  /// asked, instead of <paramref name="unknownRecheckAfter"/>.
+  /// </summary>
+  /// <param name="batchSize">The most events the batch asks about.</param>
+  /// <param name="maxRead">The most held rows the batch reads; never fewer than <paramref name="batchSize"/>.</param>
+  /// <param name="lapPause">The pause before a walk that reached the end starts over.</param>
+  /// <param name="unknownRecheckAfter">How long an unknown answer stands before it is asked again; null never asks again.</param>
+  /// <param name="unknownBound">The unknown answers from which the wait grows; null keeps it at the recheck interval.</param>
+  /// <param name="backoffFactor">How much the wait grows with each unknown answer from the bound on; null keeps it.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The batch, with what it passed, or null when no origin is due.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownBackoff.cs:Ask_PastTheBound_WaitsTheRecheckTimesTheFactorToThePowerOfTheAnswersPastIt_AndWithoutTheBoundAsBeforeAsync</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "One call of wh_origin_position_ask: each value is one of its arguments, plus the cancellation.")]
   public async Task<OriginPositionAsk?> AskAsync(int batchSize, int maxRead, TimeSpan lapPause, TimeSpan? unknownRecheckAfter,
-      DateTimeOffset now, CancellationToken cancellationToken) {
+      int? unknownBound, double? backoffFactor, DateTimeOffset now, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new NpgsqlCommand(
-      $"SELECT origin_service_id, event_ids, lap_ended, passed_unknown, passed_ineligible FROM {_prefix}wh_origin_position_ask($1, $2, $3, $4, $5)",
+      $"SELECT origin_service_id, event_ids, lap_ended, passed_unknown, passed_ineligible FROM {_prefix}wh_origin_position_ask($1, $2, $3, $4, $5, $6, $7)",
       connection);
     command.Parameters.AddWithValue(batchSize);
     command.Parameters.AddWithValue(lapPause);
     command.Parameters.AddWithValue(now);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = (object?)unknownRecheckAfter ?? DBNull.Value });
     command.Parameters.AddWithValue(maxRead);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = (object?)unknownBound ?? DBNull.Value });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Double, Value = (object?)backoffFactor ?? DBNull.Value });
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       return null;
@@ -329,7 +362,7 @@ public sealed class OriginPositionStore {
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
     var resolved = new List<OriginPositionUnknownResolution>();
     await using (var command = new NpgsqlCommand(
-      $"SELECT event_id, excluded FROM {_prefix}wh_origin_position_resolve_unknown($1, $2, $3, $4, $5)", connection, transaction)) {
+      $"SELECT event_id, excluded, escalated FROM {_prefix}wh_origin_position_resolve_unknown($1, $2, $3, $4, $5)", connection, transaction)) {
       command.Parameters.AddWithValue(originServiceId);
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = unknown.ToArray() });
       command.Parameters.AddWithValue(answersBeforeResolution);
@@ -337,7 +370,7 @@ public sealed class OriginPositionStore {
       command.Parameters.AddWithValue(now);
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-        resolved.Add(new OriginPositionUnknownResolution(reader.GetGuid(0), reader.GetBoolean(1)));
+        resolved.Add(new OriginPositionUnknownResolution(reader.GetGuid(0), reader.GetBoolean(1)) { Escalated = reader.GetBoolean(2) });
       }
     }
     await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -832,6 +865,25 @@ public sealed class OriginPositionStore {
     types is null
       ? []
       : [.. events.Where(e => Array.IndexOf(types, e.Type) >= 0).Select(e => e.Event)];
+
+  /// <summary>
+  /// #3015: per origin, the events escalated to an operator that are still unsettled: held without a position and not placed
+  /// by verification (<c>wh_origin_positions_awaiting_operator</c>).
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The count per origin; origins with none are left out.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownBackoff.cs:AwaitingOperator_CountsTheEscalatedEventsStillUnsettled_PerOriginAsync</tests>
+  public async Task<IReadOnlyList<(Guid OriginServiceId, long Awaiting)>> AwaitingOperatorAsync(CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new NpgsqlCommand($"SELECT origin_service_id, awaiting FROM {_prefix}wh_origin_positions_awaiting_operator()", connection);
+    var counts = new List<(Guid, long)>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      counts.Add((reader.GetGuid(0), reader.GetInt64(1)));
+    }
+    return counts;
+  }
 
   /// <summary>Per origin, the eligible received events still held without a position (<c>wh_origin_positions_unfilled</c>).</summary>
   /// <param name="cancellationToken">Cancellation.</param>
