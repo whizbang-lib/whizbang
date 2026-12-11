@@ -3,19 +3,17 @@
 
 -- Migration: 1302_ALocalRowNoteReadsEachKeyThroughItsIndex.sql
 -- Date: 2026-12-11
--- Description: The note of a local lane change (#3046) reads each changed row by its primary key, and the rows sharing its
---              superseding key through the superseding group index by stream, group and key, never the whole index.
+-- Description: The note of a local lane change (#3046) reads the rows sharing a superseding key with a changed row through
+--              the superseding group index, by stream, group and key, instead of the whole index once per row.
 --
---              _wh_note_local_rows_rewritten (1254) read the changed rows by a filter over their ids, and joined them to the
---              event store on stream, group and key.
---              Planned generically (as a function's statements are, and the history walk runs them), either could read the
---              whole of idx_event_store_superseding_group, the small partial index, instead: every superseding event of
---              the store, for each call a walk batch or a redelivery reconcile made. TypeHistoryWalkSqlTests measures the walk at 2,520
+--              _wh_note_local_rows_rewritten (1254) joined the changed rows to the event store on stream, group and key.
+--              Planned generically (as a function's statements are, and the history walk runs them), the join read the
+--              whole of idx_event_store_superseding_group once per changed row: every superseding event of the store, for
+--              each row a walk batch or a redelivery reconcile stamped. TypeHistoryWalkSqlTests measures the walk at 2,520
 --              rows fetched where it read under 2,000 before 1254.
 --
---                _wh_note_local_rows_rewritten   last word 1254, copied whole; each changed row is read by its primary key,
---                                 and the rows sharing its key by a lateral probe of the superseding group index on its
---                                 leading columns, with the partial index's predicate stated.
+--                _wh_note_local_rows_rewritten   last word 1254, copied whole; the rows sharing a key are read by a lateral
+--                                 probe of the index on its leading columns, with the partial index's predicate stated.
 --
 --              Cost: one index probe per changed row with a superseding key, as 1254 intended; nothing else changes.
 --
@@ -58,16 +56,9 @@ BEGIN
   v_sealed_end := CASE WHEN v_width IS NULL THEN 0 ELSE (GREATEST(v_through, -1) + 1) * v_width END;
 
   WITH given AS (
-    -- 1302 (#3046): each given row by its primary key. Read as one filter over the ids, a generic plan could take the
-    -- small partial superseding index whole instead, and read every superseding event of the store per call.
     SELECT es.stream_id, es.supersede_key, COALESCE(es.supersede_group, es.event_type) AS grp
-    FROM unnest(p_event_ids) AS ids(event_id)
-    CROSS JOIN LATERAL (
-      SELECT x.stream_id, x.supersede_key, x.supersede_group, x.event_type
-      FROM __SCHEMA__.wh_event_store x
-      WHERE x.event_id = ids.event_id
-    ) es
-    WHERE es.supersede_key IS NOT NULL
+    FROM __SCHEMA__.wh_event_store es
+    WHERE es.event_id = ANY(p_event_ids) AND es.supersede_key IS NOT NULL
   ),
   lane_rows AS (
     SELECT es.commit_sequence, es.supersede_slot_at, es.event_type, es.supersede_slot_type
