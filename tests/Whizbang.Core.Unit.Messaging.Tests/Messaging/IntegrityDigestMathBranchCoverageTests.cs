@@ -76,4 +76,15 @@ public class IntegrityDigestMathBranchCoverageTests {
     await Assert.That(IntegrityDigestMath.IsInsideSettle(_inside(), _inside(), TimeSpan.FromMinutes(-5))).IsFalse()
       .Because("a negative window is no window, not a floor moved into the future");
   }
+
+  [Test]
+  public async Task Difference_IsEachLaneXoredAndTheCountsDifference_ANothingHeldSideFoldingAsZeroAsync() {
+    var origin = new StreamDigest { EventType = "T", StreamId = Guid.Empty, DigestLo = 12, DigestHi = 10, EventCount = 5 };
+    var local = new StreamDigest { EventType = "T", StreamId = Guid.Empty, DigestLo = 5, DigestHi = 3, EventCount = 3 };
+
+    await Assert.That(IntegrityDigestMath.Difference(origin, local)).IsEqualTo((12L ^ 5, 10L ^ 3, 2L));
+    await Assert.That(IntegrityDigestMath.Difference(origin, null)).IsEqualTo((12L, 10L, 5L))
+      .Because("a side that holds nothing folds as zero");
+    await Assert.That(() => IntegrityDigestMath.Difference(null!, local)).Throws<ArgumentNullException>();
+  }
 }

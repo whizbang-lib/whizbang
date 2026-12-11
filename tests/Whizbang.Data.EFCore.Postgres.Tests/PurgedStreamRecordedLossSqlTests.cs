@@ -128,4 +128,33 @@ public class PurgedStreamRecordedLossSqlTests : EFCoreTestBase {
     await Assert.That(await c.IntegrityWindowMismatchIsRecordedLossAsync(origin, null, TYPE, 130, 140, 0, 0, 0)).IsFalse()
       .Because("nothing to account for is not a recorded loss");
   }
+
+  [Test]
+  public async Task ClaimLedgerRecheck_ARowMarkedAsAFinalLoss_IsNeitherRecheckedNorReArmed_UntilTheMarkIsLiftedAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var (lost, givenUp) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    await _rowAsync(conn, origin, TYPE, lost, 130, 140, 5, 6, 0, 0, 1, unhealable: false);
+    await _rowAsync(conn, origin, TYPE, givenUp, 130, 140, 5, 6, 0, 0, 1, unhealable: true);
+    await using var ctx = CreateDbContext();
+    var c = _coordinator(ctx);
+    var now = DateTimeOffset.UtcNow;
+    _ = await c.IntegrityMarkPurgedStreamsUnhealableAsync(origin, [lost], now.AddDays(-30));
+    // Both rows were last touched, reported and re-checked long ago: any lane would take them, and a re-arm is due.
+    await _executeAsync(conn, """
+      UPDATE wh_integrity_ledger SET last_reported_at = @old, rechecked_at = @old, unhealable_at = @old, first_seen_at = @old
+      WHERE origin_service_id = @o
+      """, ("old", now.AddDays(-30)), ("o", origin));
+    var rearm = new IntegrityGivenUpRearm(8, TimeSpan.FromMinutes(60), TimeSpan.FromMinutes(1440));
+
+    var claimed = await c.IntegrityClaimLedgerRecheckAsync([origin], now.AddHours(-2), now.AddMinutes(-10), now, 50, rearm);
+
+    await Assert.That(claimed.Select(r => r.StreamId)).IsEquivalentTo([givenUp])
+      .Because("a row given up on for another reason is re-checked and re-armed; a loss the origin declared final is not (#3015)");
+
+    // A changed digest lifts the mark (249): the row is then judged as any other.
+    await _executeAsync(conn, "UPDATE wh_integrity_ledger SET unhealable_at = NULL WHERE stream_id = @s", ("s", lost));
+    var after = await c.IntegrityClaimLedgerRecheckAsync([origin], now.AddHours(-2), now.AddMinutes(-10), now, 50, rearm);
+    await Assert.That(after.Select(r => r.StreamId)).Contains(lost);
+  }
 }

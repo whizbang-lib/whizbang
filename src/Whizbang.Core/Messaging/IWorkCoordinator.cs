@@ -3894,6 +3894,26 @@ public interface IWorkCoordinator {
     Task.FromResult<WindowedDigestResult?>(null);
 
   /// <summary>
+  /// #3052: <see cref="ComputeStreamDigestsWindowedForStreamsAsync"/> counting the named streams' archived history as
+  /// <see cref="ComputeStreamDigestsWindowedCountingArchivedAsync"/> counts it (the archive table, an object store's
+  /// position index, and the positions a purge kept), for an asker that names its streams (a ledger re-check) and asks for
+  /// archived history. Null when this engine cannot; the origin then answers live history only and does not echo the ask.
+  /// </summary>
+  /// <param name="eventTypes">The types asked for; null = all.</param>
+  /// <param name="sinceSequence">Inclusive window start.</param>
+  /// <param name="untilSequence">Exclusive window end; null = through the settled head.</param>
+  /// <param name="streamIds">The streams named.</param>
+  /// <param name="settleWindow">Only events older than this count.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The named streams' digests, or null when unsupported.</returns>
+  /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedHistoryStreamWindowSqlTests.cs:Origin_ANamedAskCountingArchivedHistory_CountsTheNamedStreamsAloneAsync</tests>
+  Task<WindowedDigestResult?> ComputeStreamDigestsWindowedForStreamsCountingArchivedAsync(
+    IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, IReadOnlyList<Guid> streamIds,
+    TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    Task.FromResult<WindowedDigestResult?>(null);
+
+  /// <summary>
   /// #3034: <see cref="ComputeStreamDigestsForChunkAsync"/> over the window <c>[sinceSequence, untilSequence)</c>,
   /// counting the events this store holds from the origin in its archive table at their origin positions, as the origin
   /// counts its archived history when it echoes <see cref="IntegrityManifest.CountsArchivedHistory"/>. A stream this store

@@ -177,6 +177,8 @@ public static partial class RedeliveryReconciler {
     }
     // #2703: the origin named requested types it does not serve; no answer from it will ever bring them.
     await _forgetNotServedAsync(composite, origin, services, logger, cancellationToken).ConfigureAwait(false);
+    // #3052: the origin named requested streams it purged; no answer from it will ever bring their missing events.
+    await _markPurgedAsync(composite, origin, services, logger, now, cancellationToken).ConfigureAwait(false);
     if (children.Count == 0) {
       return RedeliveryReconciliation.None;
     }
@@ -252,6 +254,37 @@ public static partial class RedeliveryReconciler {
       throw;
     } catch (Exception ex) {
       LogForgetNotServedFailed(logger, origin, named, ex);
+    }
+  }
+
+  /// <summary>
+  /// #3052: marks this service's deficit rows of the streams the origin said it purged, under that origin only, as ones
+  /// repair cannot change (<see cref="IWorkCoordinator.IntegrityMarkPurgedStreamsUnhealableAsync"/>), and reports each
+  /// row it marked once, naming the stream. A marked row is not asked for again. A failure is logged and leaves repair
+  /// asking on its own schedule.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-purged-is-a-recorded-loss</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryReconcilerPurgedTests.cs</tests>
+  private static async Task _markPurgedAsync(
+      IIdentityPreservingComposite composite, Guid origin, IServiceProvider services, ILogger logger, DateTimeOffset now,
+      CancellationToken cancellationToken) {
+    if (composite is not RedeliveryComposite { PurgedStreamIds: { Count: > 0 } purged }
+        || services.GetService<IWorkCoordinator>() is not { } coordinator) {
+      return;
+    }
+    try {
+      var marked = await coordinator.IntegrityMarkPurgedStreamsUnhealableAsync(origin, purged, now, cancellationToken)
+        .ConfigureAwait(false);
+      foreach (var key in marked) {
+        LogRepairCannotRestorePurged(logger, key.EventType, key.TenantScope, key.StreamId, origin);
+      }
+      if (marked.Count > 0) {
+        services.GetService<StreamIntegrityMetrics>()?.RecordBucketsMarkedUnhealable(marked.Count);
+      }
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+      LogMarkPurgedFailed(logger, origin, string.Join(", ", purged), ex);
     }
   }
 
@@ -622,6 +655,17 @@ public static partial class RedeliveryReconciler {
       ? null
       : name;
   }
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Repair cannot restore {EventType} (tenant {TenantScope}) on stream {StreamId} from origin {OriginServiceId}: "
+            + "the origin purged the stream before this service received all of it, so no answer will bring the missing "
+            + "events. The bucket stops being requested and is reported again only if either side's digest changes (#3052)")]
+  private static partial void LogRepairCannotRestorePurged(ILogger logger, string eventType, string? tenantScope, Guid streamId, Guid originServiceId);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Recording the repair-ledger rows under origin {OriginServiceId} of the stream(s) it answered it purged "
+            + "({StreamIds}) failed; repair keeps asking on its own schedule (#3052)")]
+  private static partial void LogMarkPurgedFailed(ILogger logger, Guid originServiceId, string streamIds, Exception exception);
 
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Forgot {Forgotten} repair-ledger row(s) under origin {OriginServiceId} of type(s) it answered it does not "

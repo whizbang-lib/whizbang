@@ -216,6 +216,33 @@ public class ArchivedHistoryStreamWindowSqlTests : EFCoreTestBase {
       .IsEquivalentTo([(stream, await _laneAsync(conn, first.Id, second.Id), 2)]);
   }
 
+  /// <summary>
+  /// #3052: a named ask (a ledger re-check) that counts archived history is answered for its streams alone, each counted as
+  /// a drill-down page counts it: a purged stream at its kept positions, an archived one from its archive, a live one live.
+  /// </summary>
+  [Test]
+  public async Task Origin_ANamedAskCountingArchivedHistory_CountsTheNamedStreamsAloneAsync() {
+    await using var conn = await _openAsync();
+    var (purged, archived, live, other) = (TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var p1 = await _appendAsync(conn, purged);
+    var a1 = await _appendAsync(conn, archived);
+    var l1 = await _appendAsync(conn, live);
+    var o1 = await _appendAsync(conn, other);
+    await _executeAsync(conn, "SELECT count(*) FROM wh_purge_streams(@s, false, @p, 0, 'test', 'test')",
+      ("s", new[] { purged }), ("p", TrackedGuid.New().Value));
+    await _archiveAsync(archived);
+    await using var ctx = CreateDbContext();
+
+    var answer = await _coordinator(ctx).ComputeStreamDigestsWindowedForStreamsCountingArchivedAsync(
+      [TYPE], p1.Position, o1.Position + 1, [purged, archived, live], TimeSpan.Zero);
+
+    await Assert.That(answer!.Digests.Select(d => (d.StreamId, d.DigestLo, d.EventCount)))
+      .IsEquivalentTo([(purged, await _laneAsync(conn, p1.Id), 1), (archived, await _laneAsync(conn, a1.Id), 1),
+        (live, await _laneAsync(conn, l1.Id), 1)])
+      .Because("each named stream is counted, the one not named is not");
+    await Assert.That(answer.ComputedThrough).IsEqualTo(o1.Position + 1);
+  }
+
   [Test]
   public async Task Origin_AnObjectArchiveWhoseIndexHoldsAnEventTheCutDidNotCarry_IsNotCountedAsync() {
     await using var conn = await _openAsync();

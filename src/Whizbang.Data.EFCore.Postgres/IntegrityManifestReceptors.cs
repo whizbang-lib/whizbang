@@ -245,10 +245,18 @@ public sealed partial class IntegrityManifestRequestReceptor(
         until = aligned;
       }
       // #2815: a stream-level ask that names its streams is answered for those alone, in one page, when this engine can.
-      var byStream = message.Level == ManifestLevel.Streams && message.StreamIds is { Count: > 0 } named
-        ? await coordinator.ComputeStreamDigestsWindowedForStreamsAsync(
-            eventTypes, message.SinceSequence, until, named, settle, cancellationToken).ConfigureAwait(false)
-        : null;
+      // #3052: and counts their archived history (the archives and what a purge kept), when the asker asked and this engine
+      // can, as a drill-down page does: a re-check of a row on such a stream otherwise reads it as holding nothing.
+      WindowedDigestResult? byStream = null;
+      if (message.Level == ManifestLevel.Streams && message.StreamIds is { Count: > 0 } named) {
+        byStream = message.CountsArchivedHistory
+          ? await coordinator.ComputeStreamDigestsWindowedForStreamsCountingArchivedAsync(
+              eventTypes, message.SinceSequence, until, named, settle, cancellationToken).ConfigureAwait(false)
+          : null;
+        countedArchive = byStream is not null;
+        byStream ??= await coordinator.ComputeStreamDigestsWindowedForStreamsAsync(
+          eventTypes, message.SinceSequence, until, named, settle, cancellationToken).ConfigureAwait(false);
+      }
       answeredStreams = byStream is null ? null : message.StreamIds;
       // #3034: a stream-level page counts this service's archived history too, when the asker asked and this engine can.
       var withArchive = byStream is null && message.Level == ManifestLevel.Streams && message.CountsArchivedHistory
@@ -256,7 +264,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
             eventTypes, message.SinceSequence, until, message.ResumeAfterStreamId,
             message.MaxDigests ?? options.MaxDigestsPerManifest, settle, cancellationToken).ConfigureAwait(false)
         : null;
-      countedArchive = withArchive is not null;
+      countedArchive |= withArchive is not null;
       var windowed = byStream ?? withArchive ?? (message.Level == ManifestLevel.Types
         ? await coordinator.ComputeTypeDigestsWindowedAsync(
             null, eventTypes, since, until, settle,
@@ -1974,6 +1982,8 @@ public sealed partial class IntegrityManifestReceptor(
     var completedByHeld = new List<StreamDigest>();
     var undecided = false;
     var bulkCandidates = new List<(StreamDigest Origin, StreamDigest? Mine, long Deficit)>();
+    // #3052: each mismatched bucket with what this service holds of it, to ask whether the difference is a recorded loss.
+    var mismatchedBuckets = new List<(StreamDigest Origin, StreamDigest? Mine)>();
     foreach (var origin in message.Digests) {
       var bucket = (origin.TenantScope, origin.EventType, origin.StreamId);
       localByBucket.TryGetValue(bucket, out var placed);
@@ -1998,6 +2008,7 @@ public sealed partial class IntegrityManifestReceptor(
       if (!mismatched.Contains(origin.EventType)) {
         mismatched.Add(origin.EventType);
       }
+      mismatchedBuckets.Add((origin, mine));
       // Bulk-deficit escalation candidates (WINDOWED roll-ups only — an unwindowed count spans
       // all history and a range-unbounded backfill is the re-ship-everything storm this whole
       // subsystem exists to avoid). Only a DEFICIT escalates, same taxonomy as the stream level.
@@ -2079,6 +2090,20 @@ public sealed partial class IntegrityManifestReceptor(
       await _narrowTowardTheFirstUnprovenAsync(services, coordinator, options, message, null, cancellationToken).ConfigureAwait(false);
       if (message.NarrowingUntil is not null) {
         return true;   // #2865: the window this part narrows already drilled down and repaired; the part asks for nothing again.
+      }
+      // #3052: a type whose difference here is exactly what this service recorded as lost (streams the origin purged before
+      // they arrived) is not drilled down again: every stream it would name is recorded already. The window stays unsealed.
+      var lossSince = message.SinceSequence.GetValueOrDefault();
+      var lossUntil = message.ComputedThrough.GetValueOrDefault();
+      var recorded = await _recordedLossesAsync(coordinator, message.OriginServiceId, lossSince, lossUntil, mismatchedBuckets, cancellationToken)
+        .ConfigureAwait(false);
+      _ = mismatched.RemoveAll(recorded.Contains);
+      _ = bulkCandidates.RemoveAll(c => recorded.Contains(c.Origin.EventType));
+      if (recorded.Count > 0) {
+        LogMismatchIsRecordedLoss(logger, message.OriginServiceName, recorded, lossSince, lossUntil);
+      }
+      if (mismatched.Count == 0) {
+        return true;
       }
     }
 
@@ -2238,6 +2263,35 @@ public sealed partial class IntegrityManifestReceptor(
     LogDrillDown(logger, drillDown.Count, mismatched.Count, message.OriginServiceName);
     return true;
   }
+
+  /// <summary>
+  /// #3052: the mismatched types of a windowed comparison whose difference, in every (tenant) bucket of the type, is
+  /// exactly what this service recorded as lost in the window <c>[since, until)</c>
+  /// (<see cref="IWorkCoordinator.IntegrityWindowMismatchIsRecordedLossAsync"/>).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-purged-is-a-recorded-loss</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergencePurgedBeforeReceiptTests.cs:AnEventTheOriginPurgedBeforeTheConsumerReceivedIt_IsRecorded_AndNotAskedForEveryCycleAsync</tests>
+  private static async Task<HashSet<string>> _recordedLossesAsync(
+      IWorkCoordinator coordinator, Guid originServiceId, long since, long until,
+      List<(StreamDigest Origin, StreamDigest? Mine)> buckets, CancellationToken cancellationToken) {
+    var recorded = new HashSet<string>(StringComparer.Ordinal);
+    foreach (var type in buckets.GroupBy(b => b.Origin.EventType, StringComparer.Ordinal)) {
+      var all = true;
+      foreach (var (origin, mine) in type) {
+        var (lo, hi, count) = IntegrityDigestMath.Difference(origin, mine);
+        all &= await coordinator.IntegrityWindowMismatchIsRecordedLossAsync(
+          originServiceId, origin.TenantScope, origin.EventType, since, until, lo, hi, count, cancellationToken).ConfigureAwait(false);
+      }
+      if (all) {
+        recorded.Add(type.Key);
+      }
+    }
+    return recorded;
+  }
+
+  [LoggerMessage(Level = LogLevel.Debug,
+    Message = "Integrity audit vs origin '{OriginServiceName}': the mismatch of {EventTypes} in [{Since}, {Until}) is what this service recorded as lost (streams the origin purged before they arrived); not drilled down again, and the window stays unsealed (#3052)")]
+  private static partial void LogMismatchIsRecordedLoss(ILogger logger, string originServiceName, IEnumerable<string> eventTypes, long since, long until);
 
   /// <summary>
   /// #2702: forgets the per-stream rows a complete re-check answer shows absent on both sides: of the types the re-check

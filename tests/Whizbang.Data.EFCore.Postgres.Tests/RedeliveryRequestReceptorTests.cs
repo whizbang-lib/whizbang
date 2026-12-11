@@ -481,7 +481,18 @@ public partial class RedeliveryRequestReceptorTests {
     /// <summary>Filter by the request's streams, as the real selection does (off for the tests that predate it).</summary>
     public bool HonorStreams { get; set; }
     public Guid LocalServiceId { get; } = TrackedGuid.New().Value;
+    /// <summary>#3052: the streams this origin purged, and each ask of them.</summary>
+    public IReadOnlyList<Guid> Purged { get; set; } = [];
+    public Exception? PurgedFailure { get; set; }
+    public List<Guid[]> PurgedAsks { get; } = [];
     private int _selectCalls;
+
+    public Task<IReadOnlyList<Guid>> IntegrityPurgedStreamsAsync(IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) {
+      PurgedAsks.Add([.. streamIds]);
+      return PurgedFailure is not null
+        ? Task.FromException<IReadOnlyList<Guid>>(PurgedFailure)
+        : Task.FromResult<IReadOnlyList<Guid>>([.. Purged.Where(streamIds.Contains)]);
+    }
 
     public async Task<IReadOnlyList<RedeliveryEvent>> SelectRedeliveryEventsAsync(RedeliveryRequest request, CancellationToken cancellationToken = default) {
       lock (Requests) {

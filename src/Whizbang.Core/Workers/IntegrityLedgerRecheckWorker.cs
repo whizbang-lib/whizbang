@@ -204,6 +204,9 @@ public sealed partial class IntegrityLedgerRecheckWorker(
           MaxDigests = windowed ? _options.MaxDigestsPerManifest : null,
           // #2815: the rows' streams, so the origin answers them alone, in one page, however wide the type.
           StreamIds = _streamsOf(windowed, group),
+          // #3052: counting their archived history, as the drill-down that recorded the rows counted it, when this store
+          // counts its own the same way.
+          CountsArchivedHistory = windowed && coordinator.CountsArchivedHistoryInWindows,
           Recheck = true,
           RequesterServiceId = requesterServiceId,
           WrittenHereCandidates = candidates,
