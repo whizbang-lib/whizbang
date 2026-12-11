@@ -3412,6 +3412,15 @@ public partial class IntegrityManifestReceptorTests {
     /// <summary>#3024: the seal an advance ends at (the advance took the kept ranges it reached); null leaves it.</summary>
     public long? SealAfterAdvance { get; set; }
 
+    /// <summary>#3051: each position the per-stream ledger rows were healed through, in order.</summary>
+    public List<long> HealedStreamRowsThrough { get; } = [];
+
+    public Task<IReadOnlyList<double>?> IntegrityHealStreamRowsThroughAsync(
+        Guid originServiceId, long through, CancellationToken cancellationToken = default) {
+      HealedStreamRowsThrough.Add(through);
+      return Task.FromResult<IReadOnlyList<double>?>([]);
+    }
+
     /// <summary>#3051: each window kept beside the seal, in order.</summary>
     public List<(long Generation, long From, long Until)> KeptRanges { get; } = [];
 

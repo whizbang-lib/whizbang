@@ -61,6 +61,23 @@ public partial class IntegrityManifestReceptorTests {
     await Assert.That(coordinator.KeptRanges).IsEmpty();
   }
 
+  /// <summary>
+  /// #3051: an advance that reaches a kept range takes it, so the seal ends past the window advanced through. Every
+  /// per-stream ledger row below where the seal ended is proven closed by that advance, the kept ranges' too, so they heal
+  /// now, not on the next advance.
+  /// </summary>
+  [Test]
+  public async Task ManifestReceptor_AnAdvanceThatTakesKeptRanges_HealsTheRowsBelowWhereTheSealEndedAsync() {
+    var (coordinator, _, receptor) = _consumer(seal: 100, local: [_typeDigest("Contracts.TypeX", 41, 42, 5)]);
+    coordinator.SealAfterAdvance = 5_000;   // [100, 1100) matched, and the seal took the range kept above it
+
+    await receptor.HandleAsync(_cappedAnswer(coordinator, [_typeDigest("Contracts.TypeX", 41, 42, 5)]));
+
+    await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(1_100L);
+    await Assert.That(coordinator.HealedStreamRowsThrough).IsEquivalentTo([5_000L])
+      .Because("the rows inside the kept range the seal took are below the seal now, and proven closed");
+  }
+
   [Test]
   public async Task ManifestReceptor_AWalkPastAStuckWindow_GoesOnWhereTheStoreSaysAsync() {
     var (coordinator, transport, receptor) = _consumer(seal: 100, local: [_typeDigest("Contracts.TypeX", 99, 98, 5)]);
