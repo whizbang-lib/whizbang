@@ -11,5 +11,7 @@ SELECT __SCHEMA__.drop_all_overloads('wh_integrity_keep_verified');
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_walk_from');
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_walk_stopped');
 
+-- RECLAIM: not required: wh_integrity_seals holds one row per origin this service audits.
 ALTER TABLE __SCHEMA__.wh_integrity_seals DROP COLUMN IF EXISTS walk_resume_from;
+-- RECLAIM: not required: wh_integrity_seals holds one row per origin this service audits.
 ALTER TABLE __SCHEMA__.wh_integrity_seals DROP COLUMN IF EXISTS walk_resume_generation;
