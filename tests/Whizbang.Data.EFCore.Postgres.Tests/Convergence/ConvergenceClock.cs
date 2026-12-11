@@ -35,6 +35,12 @@ internal sealed class ConvergenceLogs : ILoggerFactory, ILoggerProvider {
   /// <summary>The cycle the next lines belong to; the runner sets it.</summary>
   public int Cycle { get; set; }
 
+  /// <summary>
+  /// #3045: called with each captured line and the values its message template named, as the line is logged, so a line can
+  /// be judged against the stores as they are at that moment (a gap warning against what the consumer holds then).
+  /// </summary>
+  public Action<ConvergenceLogEntry, IReadOnlyList<KeyValuePair<string, object?>>>? OnLogged { get; set; }
+
   /// <summary>Every captured line, in order.</summary>
   public IReadOnlyList<ConvergenceLogEntry> Entries {
     get {
@@ -77,7 +83,9 @@ internal sealed class ConvergenceLogs : ILoggerFactory, ILoggerProvider {
       if (exception is not null) {
         message += " | " + exception.GetType().Name + ": " + exception.Message;
       }
-      owner._add(new ConvergenceLogEntry(owner.Cycle, category, logLevel, eventId.Id, message));
+      var entry = new ConvergenceLogEntry(owner.Cycle, category, logLevel, eventId.Id, message);
+      owner._add(entry);
+      owner.OnLogged?.Invoke(entry, state as IReadOnlyList<KeyValuePair<string, object?>> ?? []);
     }
   }
 }

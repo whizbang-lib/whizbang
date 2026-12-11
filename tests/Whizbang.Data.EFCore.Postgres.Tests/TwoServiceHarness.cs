@@ -315,6 +315,20 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   }
 
   /// <summary>
+  /// #3044: emitted events reach the consumer's inbox through its store (the deduplication row and the inbox row, in one
+  /// transaction, as every arrival) and no claim takes them: they wait in the inbox, unleased, unstored.
+  /// </summary>
+  public async Task DeliverToTheInboxWithoutClaimingAsync(IReadOnlyList<Guid> ids, bool withSequence = true, bool withStreamVersion = true) {
+    _clock = _clock.AddMinutes(1);
+    await using var ctx = new WorkCoordinationDbContext(Consumer.Options);
+    var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, _json);
+    await coordinator.StoreInboxMessagesAsync([.. ids.Select(id => {
+      var (e, seq, version) = _emitted[id];
+      return _inboxRow(id, e, withSequence ? seq : 0, restoreIfMissing: false, withStreamVersion ? version : null);
+    })], partitionCount: 100);
+  }
+
+  /// <summary>
   /// #2962: delivers an emitted event to the consumer under another id, as a receiver that derived its own id for a
   /// composite's child before #2266 holds the origin's event. <paramref name="withSequence"/> false delivers it without the
   /// origin's commit sequence, as such a child was held. Returns the ids stored.
@@ -387,7 +401,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
 
   /// <summary>
   /// Of <paramref name="ids"/>, the inbox rows the store took as dispatchable work (unprocessed) for an event its event
-  /// store already holds, in id order.
+  /// store or its archive already holds, in id order.
   /// </summary>
   private static async Task<List<Guid>> _dispatchableAlreadyStoredAsync(NpgsqlConnection conn, Guid[] ids) {
     await using var cmd = conn.CreateCommand();
@@ -397,7 +411,9 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       JOIN wh_inbox i ON i.message_id = s.message_id
       WHERE s.message_id = ANY(@ids)
         AND s.processed_at IS NULL
-        AND EXISTS (SELECT 1 FROM wh_event_store e WHERE e.event_id = s.message_id)
+        -- #3044: an event the consumer archived is held as surely as one it stores.
+        AND (EXISTS (SELECT 1 FROM wh_event_store e WHERE e.event_id = s.message_id)
+             OR EXISTS (SELECT 1 FROM wh_event_archive a WHERE a.event_id = s.message_id))
       ORDER BY s.message_id
       """;
     cmd.Parameters.AddWithValue(nameof(ids), ids);

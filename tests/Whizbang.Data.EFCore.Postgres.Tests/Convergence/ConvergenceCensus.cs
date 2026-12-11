@@ -131,6 +131,11 @@ internal static class ConvergenceCensus {
     var blockers = new List<CensusItem>();
 
     foreach (var o in written) {
+      // #3045: an event this side excluded from integrity is counted by neither rule, so neither whether it is held nor
+      // where decides anything (#2588): the fill never asks its position, and no fold compares it.
+      if (excluded.ContainsKey(o.Id)) {
+        continue;
+      }
       if (heldById.TryGetValue(o.Id, out var c)) {
         if (c.Position == o.Position) {
           continue;
@@ -138,9 +143,6 @@ internal static class ConvergenceCensus {
         var kind = c.Position is null ? BlockerKind.HeldWithoutPosition : BlockerKind.PositionMismatch;
         blockers.Add(new CensusItem(kind, o.Id, o.Stream, o.Type, o.Position,
           _detail(o.Id, unknown, excluded, placed, $"held at {_pos(c.Position)}, origin wrote it at {o.Position} ({o.Where})")));
-        continue;
-      }
-      if (excluded.ContainsKey(o.Id)) {
         continue;
       }
       if (legacyCopyOf.TryGetValue(o.Id, out var legacy)) {
@@ -186,6 +188,41 @@ internal static class ConvergenceCensus {
     };
     notes.AddRange(await _ledgerAsync(consumer, h.OriginId));
     return new PairCensus(seal, sealable, originHead, above, below, notes);
+  }
+
+  /// <summary>
+  /// #3044: the events the origin wrote, of the types the consumer consumes, that the consumer's deduplication remembers
+  /// while the consumer holds nothing of them: not stored, not archived, not in its inbox, not dead-lettered, not excluded.
+  /// Every redelivery and repair of such an event is a duplicate to a store that trusts deduplication, so the engine must
+  /// never leave one; the events a scenario damaged from outside the engine (<see cref="ConvergencePair.ExternalDamage"/>)
+  /// are left out.
+  /// </summary>
+  public static async Task<IReadOnlyList<Guid>> RememberedButNotHeldAsync(ConvergencePair pair) {
+    var h = pair.Harness;
+    var consumed = pair.ConsumedTypes.Select(VersionFree).ToHashSet(StringComparer.Ordinal);
+    await using var origin = await IntegrityServiceNode.OpenAsync(h.Origin);
+    await using var consumer = await IntegrityServiceNode.OpenAsync(h.Consumer);
+    var written = (await _originEventsAsync(origin)).Where(e => consumed.Contains(VersionFree(e.Type))).Select(e => e.Id).ToArray();
+    var found = new List<Guid>();
+    await using var cmd = consumer.CreateCommand();
+    cmd.CommandText = """
+      SELECT d.message_id FROM wh_message_deduplication d
+      WHERE d.message_id = ANY(@ids)
+        AND NOT EXISTS (SELECT 1 FROM wh_event_store e WHERE e.event_id = d.message_id)
+        AND NOT EXISTS (SELECT 1 FROM wh_event_archive a WHERE a.event_id = d.message_id)
+        AND NOT EXISTS (SELECT 1 FROM wh_inbox i WHERE i.message_id = d.message_id)
+        AND NOT EXISTS (SELECT 1 FROM wh_dead_letters dl WHERE dl.source_id = d.message_id)
+        AND NOT EXISTS (SELECT 1 FROM wh_integrity_exclusions x WHERE x.event_id = d.message_id)
+      ORDER BY d.message_id
+      """;
+    cmd.Parameters.AddWithValue("ids", written);
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      if (!pair.ExternalDamage.Contains(reader.GetGuid(0))) {
+        found.Add(reader.GetGuid(0));
+      }
+    }
+    return found;
   }
 
   /// <summary>A type name without its version, culture and key: the type and its assembly, as both sides compare it.</summary>

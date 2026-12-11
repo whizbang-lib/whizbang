@@ -118,6 +118,15 @@ internal static class EraFixtures {
   }
 
   /// <summary>
+  /// #3045: an operator excludes events the consumer holds from integrity, through the engine's exclusion
+  /// (<c>wh_integrity_exclude</c>), naming why.
+  /// </summary>
+  public static Task ExcludeByOperatorAsync(TwoServiceHarness h, IReadOnlyList<Guid> events) =>
+    TwoServiceHarness.ExecuteAsync(h.Consumer,
+      "SELECT count(*) FROM wh_integrity_exclude(@ids, 'excluded by an operator for the eligibility matrix', 'operator', NULL, @service, NOW())",
+      ("ids", events.ToArray()), ("service", TwoServiceHarness.CONSUMER_NAME));
+
+  /// <summary>
   /// Era "streams archived before their history arrived" (#2993): the consumer archives a stream through the engine's
   /// archive store while it still lacks some of the origin's events of it.
   /// </summary>
@@ -146,6 +155,94 @@ internal static class EraFixtures {
       "SELECT count(*) FROM wh_message_deduplication WHERE message_id = ANY(@ids)", ("ids", events.ToArray()));
     if (left != 0) {
       throw new InvalidOperationException($"the engine's maintenance kept {left} deduplication row(s) past their retention");
+    }
+  }
+
+  /// <summary>
+  /// #3044: the events wait in the consumer's inbox, unclaimed, longer than <c>stuck_inbox_retention_days</c>, and the
+  /// engine's maintenance purges them as stuck inbox rows: the arrivals' deduplication rows were committed with the inbox
+  /// rows, and the events were never stored.
+  /// </summary>
+  public static async Task PurgeAsStuckInboxRowsAsync(TwoServiceHarness h, IReadOnlyList<Guid> events) {
+    await h.DeliverToTheInboxWithoutClaimingAsync(events);
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      UPDATE wh_inbox_state SET received_at = NOW() - make_interval(days => COALESCE(
+            (SELECT setting_value::int FROM wh_settings WHERE setting_key = 'stuck_inbox_retention_days'), 7) + 1),
+          instance_id = NULL, lease_expiry = NULL
+      WHERE message_id = ANY(@ids)
+      """, ("ids", events.ToArray()));
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, "SELECT count(*) FROM perform_maintenance()");
+    var left = await TwoServiceHarness.CountAsync(h.Consumer, "SELECT count(*) FROM wh_inbox WHERE message_id = ANY(@ids)",
+      ("ids", events.ToArray()));
+    if (left != 0) {
+      throw new InvalidOperationException($"the engine's maintenance kept {left} stuck inbox row(s) past their retention");
+    }
+  }
+
+  /// <summary>
+  /// #3044: the events reach the consumer's inbox and the inbox rows are lost from outside the engine before any claim
+  /// stores them (a lost write): the deduplication rows outlive them. Recorded as damage
+  /// (<see cref="ConvergencePair.ExternalDamage"/>).
+  /// </summary>
+  public static async Task LoseFromTheInboxAsync(ConvergencePair pair, IReadOnlyList<Guid> events) {
+    await pair.Harness.DeliverToTheInboxWithoutClaimingAsync(events);
+    await TwoServiceHarness.ExecuteAsync(pair.Harness.Consumer, """
+      DELETE FROM wh_inbox_state WHERE message_id = ANY(@ids);
+      DELETE FROM wh_inbox WHERE message_id = ANY(@ids);
+      """, ("ids", events.ToArray()));
+    pair.ExternalDamage.UnionWith(events);
+  }
+
+  /// <summary>
+  /// #3044: the consumer's deduplication rows of the events are <paramref name="daysOld"/> days old, and the engine's
+  /// maintenance has run over them: rows younger than <c>dedup_retention_days</c> stay, as the check here requires.
+  /// </summary>
+  public static async Task AgeDeduplicationWithinRetentionAsync(TwoServiceHarness h, IReadOnlyList<Guid> events, int daysOld) {
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      UPDATE wh_message_deduplication SET first_seen_at = NOW() - make_interval(days => @d) WHERE message_id = ANY(@ids)
+      """, ("ids", events.ToArray()), ("d", daysOld));
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, "SELECT count(*) FROM perform_maintenance()");
+    var left = await TwoServiceHarness.CountAsync(h.Consumer,
+      "SELECT count(*) FROM wh_message_deduplication WHERE message_id = ANY(@ids)", ("ids", events.ToArray()));
+    if (left != events.Count) {
+      throw new InvalidOperationException($"the engine's maintenance purged {events.Count - left} deduplication row(s) inside their retention");
+    }
+  }
+
+  /// <summary>
+  /// #3044: the consumer's stored copies of the events are removed and their deduplication rows kept, as a manual cleanup,
+  /// a lost write or an event store restored apart from its deduplication leaves them; the streams' buckets are refolded
+  /// from what the store still holds, as the fold over the remaining rows reads them. Recorded as damage
+  /// (<see cref="ConvergencePair.ExternalDamage"/>).
+  /// </summary>
+  public static async Task RemoveConsumersCopiesKeepingDeduplicationAsync(ConvergencePair pair, IReadOnlyList<Guid> events) {
+    var h = pair.Harness;
+    pair.ExternalDamage.UnionWith(events);
+    var streams = new List<Guid>();
+    await using (var conn = await IntegrityServiceNode.OpenAsync(h.Consumer)) {
+      await using var cmd = conn.CreateCommand();
+      cmd.CommandText = "SELECT DISTINCT stream_id FROM wh_event_store WHERE event_id = ANY(@e)";
+      cmd.Parameters.AddWithValue("e", events.ToArray());
+      await using var reader = await cmd.ExecuteReaderAsync();
+      while (await reader.ReadAsync()) {
+        streams.Add(reader.GetGuid(0));
+      }
+    }
+    if (streams.Count == 0) {
+      throw new InvalidOperationException("the consumer holds none of the events to remove");
+    }
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, "DELETE FROM wh_event_store WHERE event_id = ANY(@e)", ("e", events.ToArray()));
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      DELETE FROM wh_stream_digests WHERE stream_id = ANY(@s);
+      SELECT _wh_fold_stream_digests(
+        array_agg(COALESCE(s.origin_service_id, '00000000-0000-0000-0000-000000000000'::uuid)),
+        array_agg(COALESCE(s.scope ->> 't', '')), array_agg(s.event_type), array_agg(s.stream_id), array_agg(s.event_id), 'fold', NOW())
+      FROM wh_event_store s WHERE s.stream_id = ANY(@s);
+      """, ("s", streams.ToArray()));
+    var kept = await TwoServiceHarness.CountAsync(h.Consumer,
+      "SELECT count(*) FROM wh_message_deduplication WHERE message_id = ANY(@e)", ("e", events.ToArray()));
+    if (kept != events.Count) {
+      throw new InvalidOperationException($"removing the copies took {events.Count - kept} deduplication row(s) with them");
     }
   }
 
