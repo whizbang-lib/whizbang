@@ -81,8 +81,7 @@ public class LegacyChildPlacementE2ETests : EFCoreTestBase {
   /// #2991 (b): the remaining children are placed under the legacy ids they are held under, and the origin folds its own
   /// copies' ids at those positions. The fill records the origin's id beside each position, so the receiver's windowed type
   /// fold equals the origin's, over the epochs both sides sealed before the fill (refolded at its commit) and the open
-  /// window alike, and the windowed audit's seal passes the children. The stored per-stream digest still holds the legacy
-  /// ids: the table-level manifest still reports the stream (the known limit).
+  /// window alike, and the windowed audit's seal passes the children.
   /// </summary>
   [Test]
   public async Task TheNullGapShape_WithAnExcludedDuplicateChild_FoldsTheOriginsIds_AndTheSealPassesThemAsync() {
@@ -122,11 +121,64 @@ public class LegacyChildPlacementE2ETests : EFCoreTestBase {
 
     await Assert.That(await h.SealAsync()).IsGreaterThan(last)
       .Because("the windows holding the placed children agree, so the seal passes them");
+  }
 
-    var reports = h.Tally().Reports;
+  /// <summary>
+  /// #3035: the null-gap shape placed child by child, each with the origin's id recorded. The stored per-stream digest still
+  /// folds the legacy ids the children are held under, and is never rewritten. The table-level manifests an older peer asks
+  /// for read it, at the type level and the stream level alike: each names the difference as known, explained by the
+  /// recorded placements. Nothing is reported, no ledger row is opened, no stream is drilled down into, and nothing asks
+  /// repair for it.
+  /// </summary>
+  [Test]
+  public async Task TheNullGapShape_Placed_TheTableLevelManifestsNameTheStreamKnown_AndNothingIsReportedAsync() {
+    await using var h = await TwoServiceHarness.CreateAsync(ConnectionString, DbContextOptions, [], [DURABLE]);
+    var (copies, held) = await _heldUnderTheirPre2266IdsAsync(h);
+    _ = await h.RunConsumerPositionFillAsync();
+    await _assertPlacedAsync(h, copies, held);
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer,
+        "SELECT count(*) FROM wh_placed_child_origin_ids WHERE event_id = ANY(@ids)", ("ids", held)))
+      .IsEqualTo((long)held.Length).Because("precondition: each child was placed with the origin's id recorded");
+
+    await _assertTheTableLevelManifestsNameTheStreamKnownAsync(h, copies, held);
+  }
+
+  private static async Task _assertTheTableLevelManifestsNameTheStreamKnownAsync(TwoServiceHarness h, Guid[] copies, Guid[] held) {
+    var stream = await _streamOfAsync(h.Consumer, held[1]);
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer, """
+        SELECT count(*) FROM wh_stream_digests d
+        WHERE d.origin_service_id = @o AND d.stream_id = @s
+          AND (d.digest_lo, d.digest_hi) = (SELECT bit_xor(_wh_digest_lane(e.event_id, 0)), bit_xor(_wh_digest_lane(e.event_id, 1))
+                                            FROM wh_event_store e WHERE e.event_id = ANY(@held))
+        """, ("o", h.OriginId), ("s", stream), ("held", held)))
+      .IsEqualTo(1L).Because("precondition: the stored digest still folds each child under the legacy id it is held under");
+    var before = h.Tally();
+    var asks = h.ManifestAskRequests().Count;
+
     await h.AuditAsync(TwoServiceAudit.TypesTable, DURABLE);
-    await Assert.That(h.Tally().Reports).IsGreaterThan(reports)
-      .Because("the known limit: the table-level manifest reads the stored per-stream digest, which holds the legacy ids");
+    await h.AuditAsync(TwoServiceAudit.Streams, DURABLE);
+
+    var after = h.Tally();
+    await Assert.That(after.Reports).IsEqualTo(before.Reports)
+      .Because("a stored digest that differs only by the placed children is a known difference, not a divergence");
+    await Assert.That(after.RepairRequests).IsEqualTo(before.RepairRequests).Because("nothing asks repair for it");
+    await Assert.That(h.ManifestAskRequests().Count).IsEqualTo(asks)
+      .Because("the type-level answer names it known, so no stream is drilled down into");
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer,
+        "SELECT count(*) FROM wh_integrity_ledger WHERE origin_service_id = @o AND stream_id = ANY(@s)",
+        ("o", h.OriginId), ("s", new[] { stream, Guid.Empty })))
+      .IsEqualTo(0L).Because("and no ledger row is kept open for the stream or its type");
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Origin, "SELECT count(*) FROM wh_event_store WHERE event_id = ANY(@ids)", ("ids", copies)))
+      .IsEqualTo((long)copies.Length).Because("precondition: the origin still holds every copy it answered with");
+  }
+
+  private static async Task<Guid> _streamOfAsync(TwoServiceStore store, Guid eventId) {
+    await using var conn = new Npgsql.NpgsqlConnection(store.ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT stream_id FROM wh_event_store WHERE event_id = @id";
+    cmd.Parameters.AddWithValue("id", eventId);
+    return (Guid)(await cmd.ExecuteScalarAsync())!;
   }
 
   private static async Task<string> _typeWindowAsync(TwoServiceStore store, Guid? lane, long until) {

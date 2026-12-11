@@ -118,6 +118,39 @@ internal static class EraFixtures {
   }
 
   /// <summary>
+  /// #3035: the consumer's legacy children are placed at their origin's copies by the engine's own fill, before a scenario
+  /// changes them further: each was answered unknown three times long ago, so the next fill carries them in the held set of
+  /// their prefix and the origin's answer places each and names its own id, which the fill records. Throws when the fill
+  /// did not record every child.
+  /// </summary>
+  public static async Task PlaceLegacyChildrenAsync(TwoServiceHarness h, IReadOnlyList<Guid> held) {
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      INSERT INTO wh_origin_position_unknown (event_id, origin_service_id, recorded_at, answers)
+      SELECT id, @origin, TIMESTAMPTZ '2000-01-01', 3 FROM unnest(@ids) AS id
+      ON CONFLICT (event_id) DO UPDATE SET recorded_at = EXCLUDED.recorded_at, answers = EXCLUDED.answers
+      """, ("ids", held.ToArray()), ("origin", h.OriginId));
+    _ = await h.RunConsumerPositionFillAsync();
+    var recorded = await TwoServiceHarness.CountAsync(h.Consumer,
+      "SELECT count(*) FROM wh_placed_child_origin_ids WHERE event_id = ANY(@ids)", ("ids", held.ToArray()));
+    if (recorded != held.Count) {
+      throw new InvalidOperationException($"the fill recorded {recorded} of {held.Count} legacy children placed with their origin's id");
+    }
+  }
+
+  /// <summary>
+  /// An operator excludes received events from integrity through the engine's exclusion (<c>wh_integrity_exclude</c>), as
+  /// a selection or a request does, with an operator's reason and author.
+  /// </summary>
+  public static async Task ExcludeByOperatorAsync(TwoServiceHarness h, IReadOnlyList<Guid> events) {
+    var marked = await TwoServiceHarness.CountAsync(h.Consumer,
+      "SELECT count(*) FROM wh_integrity_exclude(@ids, 'excluded by an operator', 'operator', NULL, @service, NOW()) WHERE outcome = 'marked'",
+      ("ids", events.ToArray()), ("service", TwoServiceHarness.CONSUMER_NAME));
+    if (marked != events.Count) {
+      throw new InvalidOperationException($"the operator's exclusion marked {marked} of {events.Count} event(s)");
+    }
+  }
+
+  /// <summary>
   /// Era "streams archived before their history arrived" (#2993): the consumer archives a stream through the engine's
   /// archive store while it still lacks some of the origin's events of it.
   /// </summary>

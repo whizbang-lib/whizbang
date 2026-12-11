@@ -186,16 +186,16 @@ public class PlacedChildOriginIdSqlTests : EFCoreTestBase {
     await Assert.That(await _streamWindowAsync(conn, s.Origin, s.Stream)).IsEqualTo(expected);
   }
 
-  // ── the known limit ────────────────────────────────────────────────
+  // ── the stored digest ──────────────────────────────────────────────
 
   /// <summary>
   /// The stored per-stream digest (<c>wh_stream_digests</c>) is kept by the event store's own fold under the id each event is
-  /// held under, and the record does not change it. The paths that read it (the table-level manifest an older peer asks for,
-  /// and the #2722 stored-digest heal of a stream archived here) still see the legacy ids: they report the stream, and
-  /// never seal over it. Only the windowed folds agree with the origin.
+  /// held under, and the record never changes it: it differs from the origin's stored digest of the stream by exactly the
+  /// placed children. The paths that read it name that difference as known, explained by the placements (#3035,
+  /// PlacedChildStoredDigestSqlTests).
   /// </summary>
   [Test]
-  public async Task TheStoredStreamDigest_StillHoldsTheLegacyIds_SoItsPathsReportTheStreamAsync() {
+  public async Task TheStoredStreamDigest_StillHoldsTheLegacyIds_AndIsNeverRewrittenAsync() {
     await using var conn = await _openAsync();
     var s = await _streamAsync(conn);
 
@@ -205,7 +205,7 @@ public class PlacedChildOriginIdSqlTests : EFCoreTestBase {
     await Assert.That(stored).IsEqualTo((await _foldOfAsync(conn, s.AsHeld)).Type)
       .Because("the stored digest folds each event under the id it is held under");
     await Assert.That(stored).IsNotEqualTo((await _foldOfAsync(conn, s.AsTheOriginHoldsIt)).Type)
-      .Because("so it differs from the origin's stored digest of the stream, which every path reading it reports");
+      .Because("so it differs from the origin's stored digest of the stream by the placed children");
   }
 
   // ── the history ────────────────────────────────────────────────────

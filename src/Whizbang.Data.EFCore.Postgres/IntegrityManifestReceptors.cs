@@ -1085,6 +1085,8 @@ public sealed partial class IntegrityManifestReceptor(
     var heldUndecided = new List<StreamDigest>();
     var matchedBuckets = new List<StreamDigest>();
     var divergent = new List<(StreamDigest Origin, StreamDigest? Mine, bool IsDeficit, string Reason)>();
+    // #3035: a whole-history answer compares this service's stored digests, which fold each placed child under its legacy id.
+    var placements = await IntegrityPlacementExplanation.ForAsync(services, message, localByBucket, cancellationToken).ConfigureAwait(false);
     foreach (var origin in message.Digests) {
       var bucket = (origin.TenantScope, origin.EventType, origin.StreamId);
       localByBucket.TryGetValue(bucket, out var placed);
@@ -1092,7 +1094,7 @@ public sealed partial class IntegrityManifestReceptor(
       var placement = IntegrityDigestMath.PlaceHeld(origin, placed, sequenceless);
       var mine = placement.Held;
       var key = new IntegrityRepairLedger.DivergenceKey(message.OriginServiceId, origin.TenantScope, origin.EventType, origin.StreamId);
-      if (placement.Verdict == HeldWindowVerdict.Matches) {
+      if (placement.Verdict == HeldWindowVerdict.Matches || placements.Explains(origin, mine)) {
         // provably complete — a later divergence is a fresh incident.
         healedKeys.Add(key);
         matchedBuckets.Add(origin);
@@ -1140,6 +1142,7 @@ public sealed partial class IntegrityManifestReceptor(
       divergent.Add((origin, mine, isDeficit, reason));
     }
 
+    placements.Record(services, logger, message);
     if (message.ComputedThrough is null && !message.Recomputed) {
       // #2979: a table-level compare matched the origin's stored bucket with this service's: a bucket holding events the
       // origin answered unknown is proven, for verified placement.
@@ -1939,12 +1942,14 @@ public sealed partial class IntegrityManifestReceptor(
     var matched = new List<StreamDigest>();
     var undecided = false;
     var bulkCandidates = new List<(StreamDigest Origin, StreamDigest? Mine, long Deficit)>();
+    // #3035: a whole-history answer compares this service's stored digests, which fold each placed child under its legacy id.
+    var placements = await IntegrityPlacementExplanation.ForAsync(services, message, localByBucket, cancellationToken).ConfigureAwait(false);
     foreach (var origin in message.Digests) {
       var bucket = (origin.TenantScope, origin.EventType, origin.StreamId);
       localByBucket.TryGetValue(bucket, out var placed);
       heldByBucket.TryGetValue(bucket, out var sequenceless);
       var placement = IntegrityDigestMath.PlaceHeld(origin, placed, sequenceless);
-      if (placement.Verdict == HeldWindowVerdict.Matches) {
+      if (placement.Verdict == HeldWindowVerdict.Matches || placements.Explains(origin, placement.Held)) {
         matched.Add(origin);
         continue;
       }
@@ -1968,6 +1973,7 @@ public sealed partial class IntegrityManifestReceptor(
         bulkCandidates.Add((origin, mine, deficit));
       }
     }
+    placements.Record(services, logger, message);
     await _healProvenTypeLanesAsync(services, coordinator, message, matched, cancellationToken).ConfigureAwait(false);
     if (message.Recheck) {
       // #2723: a re-check of type lanes repair gave up on is a compare over the type's whole history: the heal above is all
