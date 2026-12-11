@@ -387,6 +387,44 @@ internal static class EraFixtures {
     TwoServiceHarness.ExecuteAsync(h.Consumer, "UPDATE wh_stream_digests SET id_lo = NULL, id_hi = NULL WHERE stream_id = @s", ("s", stream));
 
   /// <summary>
+  /// #3044, era "a cut that recorded no floor" (before migration 460): <paramref name="side"/> cuts the stream's prefix
+  /// through <paramref name="through"/> with the engine's truncate, and the floor (460) and first-event time (358) the cut
+  /// keeps today are taken away, as a cut before them left neither. With <paramref name="keepArchive"/> the cut archives
+  /// what it removes and the archive stays, local evidence of the cut; without it the carried lanes are emptied too, so
+  /// nothing on that side says the stream was cut. The bucket's digest still describes the whole stream either way, as a
+  /// side that compares equal holds it.
+  /// </summary>
+  public static async Task CutWithoutAFloorAsync(TwoServiceStore side, Guid stream, long through, bool keepArchive) {
+    await using (var conn = await IntegrityServiceNode.OpenAsync(side)) {
+      await using var cmd = conn.CreateCommand();
+      cmd.CommandText = "SELECT truncate_status FROM wh_truncate_stream_prefix(@s, @t, @a)";
+      cmd.Parameters.AddWithValue("s", stream);
+      cmd.Parameters.AddWithValue("t", through);
+      cmd.Parameters.AddWithValue("a", keepArchive);
+      var status = (string?)await cmd.ExecuteScalarAsync();
+      if (status != "truncated") {
+        throw new InvalidOperationException($"the cut of {stream} through {through} did not run: {status}");
+      }
+    }
+    await TwoServiceHarness.ExecuteAsync(side,
+      "UPDATE wh_stream_lifecycle SET truncated_through_version = NULL, first_event_at = NULL WHERE stream_id = @s", ("s", stream));
+    if (!keepArchive) {
+      await TwoServiceHarness.ExecuteAsync(side, """
+        UPDATE wh_stream_digests
+        SET carried_lo = 0, carried_hi = 0, carried_count = 0, carried_id_lo = 0, carried_id_hi = 0, carried_at = NULL
+        WHERE stream_id = @s
+        """, ("s", stream));
+    }
+  }
+
+  /// <summary>
+  /// #3044: the consumer is upgraded past the release that classifies the streams whose start no cut recorded: the one-time
+  /// classification the upgrade runs (<c>wh_classify_stream_starts</c>) runs over the consumer's store as it now stands.
+  /// </summary>
+  public static Task ClassifyStreamStartsAsTheUpgradeDoesAsync(TwoServiceHarness h) =>
+    TwoServiceHarness.ExecuteAsync(h.Consumer, "SELECT wh_classify_stream_starts()");
+
+  /// <summary>
   /// Era "archived before cuts carried their digest" (before migration 460): the consumer archives the stream through the
   /// engine's archive store, and the carried lanes a cut keeps since 460 are emptied, as an archive before them left none.
   /// </summary>

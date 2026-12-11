@@ -3903,6 +3903,63 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<StreamCutFloor>>([]);
 
   /// <summary>
+  /// #3044: claims up to <paramref name="limit"/> streams of <paramref name="originServiceId"/> whose start this service
+  /// could not settle alone (held from above version 1, no recorded cut) and that are due an ask (never asked, or asked
+  /// <paramref name="reaskAfter"/> before <paramref name="now"/>), stamping them with <paramref name="requestId"/>, the
+  /// audit ask that carries the question. Empty when this engine keeps no start records, or on failure: nothing is asked.
+  /// </summary>
+  /// <param name="originServiceId">The origin the audit asks.</param>
+  /// <param name="requestId">The ask's id, which its answer echoes.</param>
+  /// <param name="now">The audit's clock.</param>
+  /// <param name="reaskAfter">How long an open start waits between asks.</param>
+  /// <param name="limit">The most streams one ask names.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The streams to ask about.</returns>
+  /// <docs>resilience/stream-integrity#a-lost-first-event-is-told-from-a-cut</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceStreamStartTests.cs:ALostFirstEvent_TheOriginHolds_IsSettledNotTruncated_AndRepairedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:StreamStartMethods_WithoutProviderSupport_AskAnswerAndSettleNothingAsync</tests>
+  Task<IReadOnlyList<Guid>> IntegrityClaimStreamStartQuestionsAsync(
+    Guid originServiceId, Guid requestId, DateTimeOffset now, TimeSpan reaskAfter, int limit,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<Guid>>([]);
+
+  /// <summary>
+  /// #3044: the origin's side of a stream start question: for each of <paramref name="streamIds"/>, the lowest version this
+  /// service holds, live or archived, and the floor of a cut it recorded. Empty when this engine cannot tell, or on failure:
+  /// the asker then reads every start it asked about as one its origin cannot answer, and never guesses.
+  /// </summary>
+  /// <param name="streamIds">The streams asked about.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>One answer per stream asked about.</returns>
+  /// <docs>resilience/stream-integrity#a-lost-first-event-is-told-from-a-cut</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceStreamStartTests.cs:ACutTheOriginMadeToo_IsSettledByTheOriginsFloorAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:StreamStartMethods_WithoutProviderSupport_AskAnswerAndSettleNothingAsync</tests>
+  Task<IReadOnlyList<StreamStartAnswer>> IntegrityStreamStartsAsync(
+    IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<StreamStartAnswer>>([]);
+
+  /// <summary>
+  /// #3044: records an origin's answer to the stream start questions the ask <paramref name="requestId"/> carried: a start
+  /// the origin holds from version 1 is settled not truncated (repair resends what was lost), one it cut too is settled
+  /// truncated at its floor, and one it can settle neither way stays open. <paramref name="answers"/> null is an answer
+  /// from an origin that predates the question: every start asked stays open. Returns what was settled, and each start
+  /// left open the first time it is (to report it once). Empty when this engine keeps no start records, or on failure.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="requestId">The ask the answer echoes.</param>
+  /// <param name="answers">The answer's <see cref="IntegrityManifest.StreamStarts"/>.</param>
+  /// <param name="now">The receiving clock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The starts settled, and those newly left open.</returns>
+  /// <docs>resilience/stream-integrity#a-lost-first-event-is-told-from-a-cut</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceStreamStartTests.cs:ACutNeitherSideRecorded_IsReportedOnce_AndSettledByTheOperatorAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:StreamStartMethods_WithoutProviderSupport_AskAnswerAndSettleNothingAsync</tests>
+  Task<IReadOnlyList<StreamStartSettlement>> IntegritySettleStreamStartsAsync(
+    Guid originServiceId, Guid requestId, IReadOnlyList<StreamStartAnswer>? answers, DateTimeOffset now,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<StreamStartSettlement>>([]);
+
+  /// <summary>
   /// #2102: the digests of the events this store holds from <paramref name="originServiceId"/> WITHOUT the origin's
   /// commit sequence (re-attributed history, whose origin is recorded and whose sequence is not). A fold over an
   /// origin-sequence window leaves these events out, so a windowed comparison places them with

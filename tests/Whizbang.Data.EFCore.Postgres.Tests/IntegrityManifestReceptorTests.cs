@@ -3499,6 +3499,27 @@ public partial class IntegrityManifestReceptorTests {
       return Task.FromResult(CutFloors);
     }
 
+    /// <summary>#3044: this origin's answers about stream starts, and each ask for them.</summary>
+    public IReadOnlyList<StreamStartAnswer> StreamStartAnswers { get; set; } = [];
+    public List<IReadOnlyList<Guid>> StreamStartAsks { get; } = [];
+
+    public Task<IReadOnlyList<StreamStartAnswer>> IntegrityStreamStartsAsync(
+        IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) {
+      StreamStartAsks.Add(streamIds);
+      return Task.FromResult(StreamStartAnswers);
+    }
+
+    /// <summary>#3044: what the asker settles from an answer, and each answer it was handed.</summary>
+    public IReadOnlyList<StreamStartSettlement> StreamStartSettlements { get; set; } = [];
+    public List<(Guid Origin, Guid Request, IReadOnlyList<StreamStartAnswer>? Answers)> StreamStartSettles { get; } = [];
+
+    public Task<IReadOnlyList<StreamStartSettlement>> IntegritySettleStreamStartsAsync(
+        Guid originServiceId, Guid requestId, IReadOnlyList<StreamStartAnswer>? answers, DateTimeOffset now,
+        CancellationToken cancellationToken = default) {
+      StreamStartSettles.Add((originServiceId, requestId, answers));
+      return Task.FromResult(StreamStartSettlements);
+    }
+
     /// <summary>#2927: the cut prefix this service folds, and each fold asked for (null: unsupported).</summary>
     public IntegrityCutPrefix? CutPrefix { get; set; }
     public List<(Guid Origin, IReadOnlyList<StreamCutFloor> Floors, long? Since, long? Until)> CutPrefixAsks { get; } = [];

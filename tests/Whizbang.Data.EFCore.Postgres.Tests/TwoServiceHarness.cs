@@ -632,6 +632,12 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// </summary>
   public bool OriginPredatesNegotiation { get; set; }
 
+  /// <summary>
+  /// #3044: the origin runs a release before stream start questions: its answers carry no
+  /// <see cref="IntegrityManifest.StreamStarts"/>, whatever the ask asked.
+  /// </summary>
+  public bool OriginPredatesStreamStarts { get; set; }
+
   /// <summary>#2615: the consumer runs a release before negotiation, as <see cref="OriginPredatesNegotiation"/>.</summary>
   public bool ConsumerPredatesNegotiation { get; set; }
 
@@ -692,6 +698,9 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
           await _toConsumer<BackfillWindowAnswer>(_consumerWindowAnswerReceptor).HandleAsync(_payload<BackfillWindowAnswer>(envelope));
         } else if (envelopeType?.Contains("IntegrityManifest", StringComparison.Ordinal) == true) {
           var manifest = _payload<IntegrityManifest>(envelope);
+          if (OriginPredatesStreamStarts) {
+            manifest = manifest with { StreamStarts = null };
+          }
           await _toConsumer<IntegrityManifest>(_consumerManifestReceptor).HandleAsync(OriginPredatesRuleFingerprint
             ? manifest with { RuleFingerprint = null }
             : manifest with { RuleFingerprint = _wire(manifest.RuleFingerprint) });

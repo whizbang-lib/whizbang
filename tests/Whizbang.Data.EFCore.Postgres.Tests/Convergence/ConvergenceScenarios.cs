@@ -78,6 +78,21 @@ internal static class ConvergenceScenarios {
     new("the-consumers-copy-removed-later-then-repaired", "#3044 (a decision: a lost first event against a cut that recorded no floor)",
       "a stream that lost its first event, its deduplication row kept, reads as truncated, so its repair is refused",
       ConsumersCopyRemovedLaterAsync),
+    new("a-lost-first-event-the-upgrade-left-unknown-is-settled-by-its-origin", "#3044",
+      "the upgrade cannot classify a stream's start, and nothing asks the origin whether it still holds the lost first event",
+      (cs, o) => StreamStartAsync(cs, o, StreamStartShape.LostTheOriginHoldsIt)),
+    new("a-cut-that-recorded-no-floor-is-told-by-its-archive", "#3044",
+      "the upgrade cannot classify a stream's start from the archive its cut left",
+      (cs, o) => StreamStartAsync(cs, o, StreamStartShape.CutWithItsArchive)),
+    new("a-cut-that-recorded-no-floor-the-origin-made-too", "#3044",
+      "the upgrade cannot classify a stream's start, and nothing asks the origin, which cut the same prefix",
+      (cs, o) => StreamStartAsync(cs, o, StreamStartShape.CutTheOriginCutToo)),
+    new("a-cut-neither-side-recorded-is-reported-for-an-operator", "#3044",
+      "the upgrade cannot classify a stream's start, and nothing asks the origin, which lost the same prefix",
+      (cs, o) => StreamStartAsync(cs, o, StreamStartShape.NeitherSideRecordedIt)),
+    new("an-origin-that-predates-the-question-leaves-the-start-unknown", "#3044",
+      "the upgrade cannot classify a stream's start",
+      (cs, o) => StreamStartAsync(cs, o, StreamStartShape.TheOriginPredatesTheQuestion)),
     new("archived-history-redelivered-past-the-deduplication-window", "#3044",
       "a window's redelivery brings events the consumer archived, their deduplication rows past retention, and the "
       + "inbox takes them as new work instead of as events it holds",
@@ -381,6 +396,70 @@ internal static class ConvergenceScenarios {
   }
 
   /// <summary>
+  /// #3044: the consumer holds a stream of five events from version 3 on and no recorded cut says why, as a store a release
+  /// before 460 cut, or one that lost its first events, holds it; the upgrade's one-time classification has run over it.
+  /// <list type="bullet">
+  /// <item><see cref="StreamStartShape.LostTheOriginHoldsIt"/>: the consumer lost its copies of versions 1 and 2 (their
+  /// deduplication rows kept); the origin holds them. Unknown at the upgrade; the origin's answer says lost, and repair
+  /// resends them.</item>
+  /// <item><see cref="StreamStartShape.CutWithItsArchive"/>: the consumer cut them and kept the cut's archive: truncated at
+  /// the upgrade, from local evidence.</item>
+  /// <item><see cref="StreamStartShape.CutTheOriginCutToo"/>: the consumer cut them and nothing here says so; the origin
+  /// cut them too, recording its floor. Unknown at the upgrade; the origin's answer settles it truncated.</item>
+  /// <item><see cref="StreamStartShape.NeitherSideRecordedIt"/>: both sides cut them and neither recorded it: unknown,
+  /// reported once, and left for an operator.</item>
+  /// <item><see cref="StreamStartShape.TheOriginPredatesTheQuestion"/>: as the origin-cut shape, the origin on a release that
+  /// cannot answer: unknown and reported.</item>
+  /// </list>
+  /// </summary>
+  public static async Task<ConvergencePair> StreamStartAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options, StreamStartShape shape) {
+    var name = shape switch {
+      StreamStartShape.LostTheOriginHoldsIt => "a-lost-first-event-the-upgrade-left-unknown-is-settled-by-its-origin",
+      StreamStartShape.CutWithItsArchive => "a-cut-that-recorded-no-floor-is-told-by-its-archive",
+      StreamStartShape.CutTheOriginCutToo => "a-cut-that-recorded-no-floor-the-origin-made-too",
+      StreamStartShape.NeitherSideRecordedIt => "a-cut-neither-side-recorded-is-reported-for-an-operator",
+      _ => "an-origin-that-predates-the-question-leaves-the-start-unknown",
+    };
+    var (pair, stream, delivered, _) = await _streamWithAGapAsync(name, connectionString, options, deliverTheGap: true);
+    var h = pair.Harness;
+    switch (shape) {
+      case StreamStartShape.LostTheOriginHoldsIt:
+        var prefix = new List<Guid>();
+        foreach (var id in delivered) {
+          if (await TwoServiceHarness.CountAsync(h.Origin,
+                "SELECT count(*) FROM wh_event_store WHERE event_id = @e AND stream_id = @s AND version <= 2", ("e", id), ("s", stream)) == 1) {
+            prefix.Add(id);
+          }
+        }
+        await EraFixtures.RemoveConsumersCopiesKeepingDeduplicationAsync(pair, prefix);
+        break;
+      case StreamStartShape.CutWithItsArchive:
+        await EraFixtures.CutWithoutAFloorAsync(h.Consumer, stream, 2, keepArchive: true);
+        break;
+      case StreamStartShape.CutTheOriginCutToo or StreamStartShape.TheOriginPredatesTheQuestion:
+        await EraFixtures.CutWithoutAFloorAsync(h.Consumer, stream, 2, keepArchive: false);
+        await _truncateOnOriginAsync(h, stream, 2);
+        h.OriginPredatesStreamStarts = shape == StreamStartShape.TheOriginPredatesTheQuestion;
+        break;
+      default:
+        await EraFixtures.CutWithoutAFloorAsync(h.Consumer, stream, 2, keepArchive: false);
+        await EraFixtures.CutWithoutAFloorAsync(h.Origin, stream, 2, keepArchive: false);
+        break;
+    }
+    await EraFixtures.ClassifyStreamStartsAsTheUpgradeDoesAsync(h);
+    return pair;
+  }
+
+  /// <summary>The origin cuts a prefix of the stream through the engine's truncate, which records its floor.</summary>
+  private static async Task _truncateOnOriginAsync(TwoServiceHarness h, Guid stream, long through) {
+    if (await TwoServiceHarness.CountAsync(h.Origin,
+          "SELECT count(*) FROM wh_truncate_stream_prefix(@s, @t, false) WHERE truncate_status = 'truncated'", ("s", stream), ("t", through)) != 1) {
+      throw new InvalidOperationException($"the origin did not cut {stream} through {through}");
+    }
+  }
+
+  /// <summary>
   /// #3044: the consumer archived a stream it held whole, and the deduplication rows of everything it holds are past
   /// retention. Another stream of the same type misses one event, past a bulk threshold lowered to it, so the origin
   /// redelivers the whole window, the archived stream's events with it: events the consumer holds, in its archive.
@@ -500,4 +579,22 @@ internal static class ConvergenceScenarios {
     _ = await h.DeliverAsync(delivered, withStreamVersion: true);
     return (pair, stream, delivered, missing);
   }
+}
+
+/// <summary>#3044: the shapes of a stream whose start no recorded cut explains (<see cref="ConvergenceScenarios.StreamStartAsync"/>).</summary>
+internal enum StreamStartShape {
+  /// <summary>The consumer lost its first events; the origin holds them.</summary>
+  LostTheOriginHoldsIt,
+
+  /// <summary>The consumer cut them and kept the cut's archive.</summary>
+  CutWithItsArchive,
+
+  /// <summary>The consumer cut them, recording nothing; the origin cut them too, recording its floor.</summary>
+  CutTheOriginCutToo,
+
+  /// <summary>Both sides cut them and neither recorded it.</summary>
+  NeitherSideRecordedIt,
+
+  /// <summary>As <see cref="CutTheOriginCutToo"/>, with the origin on a release that cannot answer the question.</summary>
+  TheOriginPredatesTheQuestion,
 }

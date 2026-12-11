@@ -559,6 +559,17 @@ public partial class IntegrityAuditWorkerBranchCoverageTests {
     public Task<bool> TryClaimIntegrityAuditCycleAsync(TimeSpan claimWindow, CancellationToken cancellationToken = default) =>
       Task.FromResult(true);
 
+    /// <summary>#3044: the open stream starts the store hands the audit for each origin, and each claim made.</summary>
+    public IReadOnlyList<Guid> StartQuestions { get; init; } = [];
+    public List<(Guid Origin, Guid Request, DateTimeOffset Now, TimeSpan ReaskAfter, int Limit)> StartClaims { get; } = [];
+
+    public Task<IReadOnlyList<Guid>> IntegrityClaimStreamStartQuestionsAsync(
+        Guid originServiceId, Guid requestId, DateTimeOffset now, TimeSpan reaskAfter, int limit,
+        CancellationToken cancellationToken = default) {
+      StartClaims.Add((originServiceId, requestId, now, reaskAfter, limit));
+      return Task.FromResult(StartQuestions);
+    }
+
     /// <summary>#2349: what the store decides for every origin, and each decision asked for.</summary>
     public IntegrityAskDecision AskDecision { get; init; } = IntegrityAskDecision.NothingRemembered;
     public List<(Guid Origin, DateTimeOffset Now, TimeSpan MaxSkip)> AskDecisions { get; } = [];

@@ -153,6 +153,11 @@ public class RedeliveredMissingEventRestoreSqlTests : EFCoreTestBase {
     await _registerInstanceAsync(conn, instance);
     // Versions 1 and 2 were truncated; the survivor above the truncation point is all the stream holds.
     _ = await _storeEventAsync(conn, stream, version: 3, origin, originSequence: 3);
+    // #3044: the cut recorded its floor, as every cut since 460 does; without one, the missing start was lost, not cut.
+    _ = await _scalarAsync<int>(conn, """
+      INSERT INTO wh_stream_lifecycle (stream_id, stream_type, first_appended_at, last_appended_bucket, last_version, truncated_through_version)
+      VALUES ($1, 'Upstream', NOW(), date_trunc('hour', NOW()), 3, 2) RETURNING 1
+      """, stream);
     var truncated = TrackedGuid.New().Value;
     await _rememberAsync(conn, truncated);
 
