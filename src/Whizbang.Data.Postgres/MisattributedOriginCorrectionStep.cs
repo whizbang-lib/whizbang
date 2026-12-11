@@ -21,7 +21,15 @@ namespace Whizbang.Data.Postgres;
 /// <c>skipped (...)</c>.</param>
 /// <docs>resilience/stream-integrity#an-origin-that-does-not-own-the-type</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MisattributedOriginCorrectionSqlTests.cs:Step_CorrectsInBoundedBatches_AndResumesFromItsCursorAsync</tests>
-public readonly record struct MisattributedOriginCorrectionResult(int Batches, long Corrected, string Status);
+public readonly record struct MisattributedOriginCorrectionResult(int Batches, long Corrected, string Status) {
+  /// <summary>
+  /// #3047: stored events of this service's own lane that the cycle returned to the known service their first hop names,
+  /// events an earlier release's lane return took for this service's own.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#another-services-events-leave-the-local-lane-together</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MisattributedOriginCorrectionSqlTests.cs:Step_ReturnsAnotherServicesEventsFromTheLocalLane_OncePerOwnershipMapAsync</tests>
+  public long ReturnedToWriters { get; init; }
+}
 
 /// <summary>
 /// The maintenance step that re-attributes stored events recorded under an origin that does not own their type (#2116).
@@ -49,6 +57,15 @@ public readonly record struct MisattributedOriginCorrectionResult(int Batches, l
 /// ownership map rewalks from the start, so history reaches an owner learned later. A store with no known owner costs
 /// one read of the claims table per cycle. <see cref="StreamIntegrityOptions.ReattributionEnabled"/> set to
 /// <see langword="false"/> turns it off together with the re-attribution of pre-origin history.
+/// </para>
+/// <para>
+/// #3047: each cycle then returns, once per ownership map, the events of this service's own lane that another service
+/// wrote: for the local-lane types another service owns, every row whose first hop names a known service other than this
+/// one goes to that service's lane, in one transaction (<c>wh_integrity_return_to_writers</c>, migration 1276), at most
+/// <see cref="StreamIntegrityOptions.ReattributionBatchSize"/> rows, so the history leaves together in one rewrite. An
+/// earlier release's lane return took such events for this service's own; the re-attribution walk had passed them and
+/// would revisit them only window by window. The map's fingerprint is kept in <c>wh_settings</c> once a pass moves fewer
+/// rows than its bound, and the pass does nothing again until the map changes.
 /// </para>
 /// </remarks>
 /// <docs>resilience/stream-integrity#an-origin-that-does-not-own-the-type</docs>
@@ -120,15 +137,63 @@ public sealed partial class MisattributedOriginCorrectionStep : IHeavyMaintenanc
       services.GetService<StreamIntegrityMetrics>());
     var batches = 0;
     long corrected = 0;
+    var walked = BUDGET;
     while (batches < options.MaxReattributionBatchesPerPass) {
       var (status, count) = await _batchAsync(database, walk, cancellationToken).ConfigureAwait(false);
       if (status != BUDGET) {
-        return new MisattributedOriginCorrectionResult(batches, corrected, status);
+        walked = status;
+        break;
       }
       batches++;
       corrected += count;
     }
-    return new MisattributedOriginCorrectionResult(batches, corrected, BUDGET);
+    var returned = await _returnToWritersAsync(database, walk, cancellationToken).ConfigureAwait(false);
+    return new MisattributedOriginCorrectionResult(batches, corrected, walked) { ReturnedToWriters = returned };
+  }
+
+  /// <summary>#3047: the wh_settings key under which the ownership map's fingerprint is kept once the return is done.</summary>
+  internal const string RETURNED_TO_WRITERS_KEY = "integrity_returned_to_writers_fingerprint";
+
+  /// <summary>
+  /// #3047: once per ownership map, the local-lane rows of the types another service owns whose first hop names a known
+  /// service other than this one go to that service's lane, together (<see cref="_localLaneTypesAsync"/> for the types; the
+  /// owner of each comes from the same rule the walk uses).
+  /// </summary>
+  private async Task<long> _returnToWritersAsync(PostgresArchiveConnection database, Walk walk, CancellationToken cancellationToken) {
+    await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
+    await using (var mark = new NpgsqlCommand($"SELECT setting_value FROM {walk.Prefix}wh_settings WHERE setting_key = $1", connection)) {
+      mark.Parameters.AddWithValue(RETURNED_TO_WRITERS_KEY);
+      if (await mark.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string == walk.Fingerprint) {
+        return 0;
+      }
+    }
+    var types = await _localLaneTypesAsync(connection, walk.Prefix, cancellationToken).ConfigureAwait(false);
+    string[] targets = [.. types.Where(t => MisattributedOrigin.TrueOwner(t, Guid.Empty, walk.Ownership, walk.OwnedDomains) is not null)];
+    long returned = 0;
+    if (targets.Length > 0) {
+      await using var move = new NpgsqlCommand(
+        $"SELECT event_type, writer_service_id, returned_count FROM {walk.Prefix}wh_integrity_return_to_writers($1, $2)", connection);
+      move.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = targets });
+      move.Parameters.AddWithValue(walk.BatchSize);
+      await using var reader = await move.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        var count = reader.GetInt32(2);
+        returned += count;
+        walk.Metrics?.MisattributedOriginsCorrected.Add(count);
+        LogReturnedToWriter(_logger, count, reader.GetString(0), reader.GetGuid(1));
+      }
+    }
+    if (returned < walk.BatchSize) {
+      await using var done = new NpgsqlCommand($"""
+        INSERT INTO {walk.Prefix}wh_settings (setting_key, setting_value, value_type, description)
+        VALUES ($1, $2, 'string', 'the ownership map under which the return of other services'' events from the local lane completed (#3047)')
+        ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value
+        """, connection);
+      done.Parameters.AddWithValue(RETURNED_TO_WRITERS_KEY);
+      done.Parameters.AddWithValue(walk.Fingerprint);
+      _ = await done.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+    return returned;
   }
 
   private sealed record Walk(
@@ -197,6 +262,38 @@ public sealed partial class MisattributedOriginCorrectionStep : IHeavyMaintenanc
     return (BUDGET, corrected);
   }
 
+  /// <summary>
+  /// #3047: the local lane's event types: those of its closed epochs and of its rows above them, the bound read first so the
+  /// rows above it are one range of <c>idx_event_store_commit_sequence</c>; before any local epoch closed, those of its
+  /// stream buckets.
+  /// </summary>
+  private static async Task<List<string>> _localLaneTypesAsync(NpgsqlConnection connection, string prefix, CancellationToken cancellationToken) {
+    long? tailFrom;
+    await using (var frontier = new NpgsqlCommand(
+      $"SELECT (f.closed_through_epoch + 1) * f.epoch_width FROM {prefix}wh_digest_epoch_frontiers f WHERE f.origin_service_id = $1",
+      connection)) {
+      frontier.Parameters.AddWithValue(Guid.Empty);
+      tailFrom = await frontier.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as long?;
+    }
+    await using var local = new NpgsqlCommand(tailFrom is null
+      ? $"SELECT DISTINCT s.event_type::text FROM {prefix}wh_stream_digests s WHERE s.origin_service_id = $1"
+      : $"""
+        SELECT d.event_type::text FROM {prefix}wh_digest_epochs d WHERE d.origin_service_id = $1
+        UNION
+        SELECT es.event_type::text FROM {prefix}wh_event_store es WHERE es.commit_sequence >= $2 AND es.origin_service_id IS NULL
+        """, connection);
+    local.Parameters.AddWithValue(Guid.Empty);
+    if (tailFrom is long from) {
+      local.Parameters.AddWithValue(from);
+    }
+    var types = new List<string>();
+    await using var reader = await local.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      types.Add(reader.GetString(0));
+    }
+    return types;
+  }
+
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
     Justification = "A generated structured log message: each value is its own searchable property (count, type, wrong origin, owner, batch range).")]
   [LoggerMessage(EventId = 1, Level = LogLevel.Warning,
@@ -204,6 +301,11 @@ public sealed partial class MisattributedOriginCorrectionStep : IHeavyMaintenanc
               "their first hop names or else the type's owner (commit sequences {After} to {Through}); their origin sequence is " +
               "cleared until that origin fills it (#2116, #2867)")]
   static partial void LogCorrected(ILogger logger, int count, string eventType, Guid fromOrigin, Guid owner, long after, long through);
+
+  [LoggerMessage(EventId = 3, Level = LogLevel.Warning,
+    Message = "Returned {Count} stored event(s) of type {EventType} from this service's own lane to {Writer}, the known service " +
+              "their first hop names; an earlier release's lane return had taken them for this service's own (#3047)")]
+  static partial void LogReturnedToWriter(ILogger logger, int count, string eventType, Guid writer);
 
   [LoggerMessage(EventId = 2, Level = LogLevel.Debug, Message = "Misattributed-origin correction {Status}")]
   static partial void LogSkipped(ILogger logger, string status);

@@ -337,6 +337,66 @@ internal static class EraFixtures {
   }
 
   /// <summary>
+  /// #3047, the deployed lane split: the consumer holds copies of the origin's events under ids the origin never wrote as its
+  /// own (a composite's children under their legacy ids), each copy's first hop naming the origin that wrote it and caused
+  /// by <paramref name="composite"/>, as the deployed copies' routes record. An earlier consumer release then answered a
+  /// repair with every event it held of the stream, all named as its own, so the origin stores these copies under the
+  /// consumer's lane: it emits them under the same ids and records them as received from the consumer, each copy's first
+  /// hop naming the consumer that sent it.
+  /// </summary>
+  public static async Task ShipCopiesBackToTheOriginAsync(
+      TwoServiceHarness h, Guid composite, IReadOnlyList<(Guid Id, TwoServiceEmit Emit)> copies) {
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      UPDATE wh_event_body SET metadata = jsonb_build_object('Hops', jsonb_build_array(
+        jsonb_build_object('ca', @composite::text, 'si', jsonb_build_object('sn', @writer::text))))
+      WHERE event_id = ANY(@ids)
+      """, ("ids", copies.Select(c => c.Id).ToArray()), ("composite", composite), ("writer", TwoServiceHarness.ORIGIN_NAME));
+    foreach (var (id, emit) in copies) {
+      _ = await h.EmitAsync(emit with { Id = id });
+      await h.RecordAsReceivedOnTheOriginAsync(id, h.ConsumerId);
+    }
+    // The copy the origin received carried the consumer's hop first, as the shipped-back copies' routes record.
+    await TwoServiceHarness.ExecuteAsync(h.Origin, """
+      UPDATE wh_event_body SET metadata = jsonb_build_object('Hops', jsonb_build_array(
+        jsonb_build_object('ca', @composite::text, 'si', jsonb_build_object('sn', @sender::text))))
+      WHERE event_id = ANY(@ids)
+      """, ("ids", copies.Select(c => c.Id).ToArray()), ("composite", composite), ("sender", TwoServiceHarness.CONSUMER_NAME));
+  }
+
+  /// <summary>
+  /// #3047: an earlier release's lane return (#2657, #2943) took <paramref name="events"/>, copies of the origin's events
+  /// the origin holds under the consumer's lane, for the consumer's own and moved them into the consumer's local lane, with
+  /// no origin and no origin position, refolded by lane.
+  /// </summary>
+  public static async Task ReturnToTheConsumersOwnLaneAsAnEarlierReleaseDidAsync(TwoServiceHarness h, IReadOnlyList<Guid> events) {
+    await TwoServiceHarness.ExecuteAsync(h.Consumer,
+      "UPDATE wh_event_store SET origin_service_id = NULL, origin_commit_sequence = NULL WHERE event_id = ANY(@e)",
+      ("e", events.ToArray()));
+    await _refoldStreamsOfAsync(h.Consumer, events);
+  }
+
+  /// <summary>
+  /// #3047: the consumer writes history of its own (<paramref name="make"/>) until its store's head passes
+  /// <paramref name="head"/>, so its own lane closes and seals epochs over what it received before.
+  /// </summary>
+  public static async Task FillConsumerToAsync(TwoServiceHarness h, long head, Func<int, TwoServiceEmit> make) {
+    var step = 0;
+    while (await TwoServiceHarness.CountAsync(h.Consumer, "SELECT COALESCE(MAX(commit_sequence), 0) FROM wh_event_store") < head) {
+      _ = await h.EmitOnConsumerAsync(make(step++));
+    }
+  }
+
+  /// <summary>
+  /// #3047: the consumer's own-lane rows whose first hop names the origin, the service that wrote them: events another
+  /// service wrote, held as this service's own.
+  /// </summary>
+  public const string ORIGIN_WRITTEN_IN_THE_CONSUMERS_LANE = """
+    SELECT count(*) FROM wh_event_store e JOIN wh_event_body b ON b.event_id = e.event_id
+    WHERE e.origin_service_id IS NULL
+      AND _wh_first_hop_service(e.event_id, b.metadata) = lower(btrim(@writer))
+    """;
+
+  /// <summary>
   /// Era "misattributed origin" (#2116): the consumer holds received events of a type under <paramref name="wrongOrigin"/>,
   /// a service that does not own the type, beside the rest of the type under its real origin. Their stream buckets are
   /// refolded by lane, as a store that recorded them so folded them.

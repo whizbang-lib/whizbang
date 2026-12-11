@@ -25,6 +25,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// </remarks>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1036_AnArchivedStreamsLaneSplitIsReturnedByItsBucket.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/IntegrityManifestReceptors.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1275_AnEventAnotherServiceWroteStaysInItsLane.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard4")]
 [NotInParallel("IntegrityManifestGates")]   // the manifest receptors' per-process gates are shared state
@@ -130,6 +131,42 @@ public class TwoServiceLaneSplitRealShapeTests : EFCoreTestBase {
     await Assert.That(await _rowsAsync(h, stream)).IsEqualTo(1L).Because($"the real surplus stays recorded; ledger: {ledger}");
   }
 
+  /// <summary>
+  /// #3047: the split the other way round. The consumer holds copies of the origin's events under ids the origin never wrote
+  /// as its own, each copy's first hop naming the origin, and an earlier release of the consumer shipped them back, so the
+  /// origin holds them under the consumer's lane, their first hop naming the consumer that sent them. Both proofs (the
+  /// origin naming them as received from here, and its bucket under this lane) said they were the consumer's own; their
+  /// first hop says the origin wrote them, so they stay under the origin.
+  /// </summary>
+  [Test]
+  public async Task CopiesOfTheOriginsEvents_ItHoldsUnderTheConsumersLane_StayUnderTheOriginAsync() {
+    await using var h = await _harnessAsync();
+    var stream = (Guid)TrackedGuid.New();
+    var ids = await h.EmitAsync([.. Enumerable.Range(0, 4).Select(_ => new TwoServiceEmit(stream, TYPE, 0, null, PAYLOAD))]);
+    await h.DeliverAsync(ids);
+    Guid[] copies = [TrackedGuid.New().Value, TrackedGuid.New().Value];
+    for (var k = 0; k < copies.Length; k++) {
+      _ = await h.DeliverUnderAsync(ids[k], copies[k]);
+      _ = await h.EmitAsync(new TwoServiceEmit(stream, TYPE, 0, null, PAYLOAD, copies[k]));
+      await h.RecordAsReceivedOnTheOriginAsync(copies[k], h.ConsumerId);
+    }
+    await _firstHopAsync(h.Consumer, copies, TwoServiceHarness.ORIGIN_NAME);
+    await _firstHopAsync(h.Origin, copies, TwoServiceHarness.CONSUMER_NAME);
+    await h.CheckpointAsync();
+    await _surplusRowAsync(h, stream, -copies.Length);
+
+    await h.RunConsumerRecheckAsync();
+    await h.RunConsumerRecheckAsync();
+
+    var ledger = await TwoServiceHarness.DescribeTableAsync(h.Consumer, "wh_integrity_ledger");
+    await Assert.That(await _heldAsOwnAsync(h, copies)).IsEqualTo(0L)
+      .Because("their first hop names the origin, which wrote them; the origin holding copies under this lane proves only "
+               + $"that an earlier release shipped them back; ledger: {ledger}");
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer,
+      "SELECT COUNT(*) FROM wh_event_store WHERE event_id = ANY(@ids) AND origin_service_id = @o", ("ids", copies), ("o", h.OriginId)))
+      .IsEqualTo((long)copies.Length).Because("the copies stay under the origin, beside the events they copy");
+  }
+
   // ===== the real shape =====
 
   private Task<TwoServiceHarness> _harnessAsync() =>
@@ -177,6 +214,13 @@ public class TwoServiceLaneSplitRealShapeTests : EFCoreTestBase {
       """, ("s", stream), ("o", h.OriginId), ("deficit", deficit));
     await Assert.That(await _rowsAsync(h, stream)).IsEqualTo(1L).Because("precondition: the surplus row is open");
   }
+
+  /// <summary>Each event's stored first hop names <paramref name="service"/>.</summary>
+  private static Task _firstHopAsync(TwoServiceStore store, Guid[] ids, string service) =>
+    TwoServiceHarness.ExecuteAsync(store, """
+      UPDATE wh_event_body SET metadata = jsonb_build_object('Hops', jsonb_build_array(jsonb_build_object('si', jsonb_build_object('sn', @s::text))))
+      WHERE event_id = ANY(@ids)
+      """, ("ids", ids), ("s", service));
 
   private static Task<long> _heldAsOwnAsync(TwoServiceHarness h, Guid[] ids) =>
     TwoServiceHarness.CountAsync(h.Consumer, "SELECT COUNT(*) FROM wh_event_store WHERE event_id = ANY(@ids) AND origin_service_id IS NULL",
