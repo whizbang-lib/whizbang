@@ -1780,60 +1780,6 @@ public partial class IntegrityManifestReceptorTests {
     await Assert.That(reports[0].AutoRepairRequested).IsFalse();
   }
 
-  /// <summary>
-  /// #3010 (the capability matrix's legacy composite-child shapes beside an earlier release): a window's stream that holds as
-  /// many events as the origin's under other identities is a difference no redelivery changes. The windowed compare records
-  /// it once, as a stream that cannot be compared (the ledger row #3054 keeps), so the window's mismatch is learned and not
-  /// drilled into every audit, and the seal's narrowing stops below it; the first sighting still alarms. A deficit beside it
-  /// is not recorded so: it repairs as before.
-  /// </summary>
-  [Test]
-  public async Task ManifestReceptor_AWindowedEqualCountDifferentFold_IsRecordedOnceAsADifferenceNoRepairChanges_AndStillAlarmsAsync() {
-    var coordinator = new AuditCoordinator();
-    var identity = TrackedGuid.New().Value;
-    var deficit = TrackedGuid.New().Value;
-    coordinator.WindowedStreamResult = new WindowedDigestResult {
-      Digests = [_digest(identity, 99, 98, 2)],   // as many events as the origin, other identities; nothing of the deficit
-      ComputedThrough = 300,
-    };
-    var transport = new CaptureTransport();
-    var dispatcher = new CaptureDispatcher();
-    var sp = _provider(coordinator, transport, new StreamIntegrityOptions { PublishReportEvents = true }, dispatcher,
-      tracker: new IntegrityGapTracker());
-    var receptor = new IntegrityManifestReceptor(
-      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
-    var manifest = _manifest(coordinator, [_digest(identity, 11, 21, 2), _digest(deficit, 31, 41, 1)]) with {
-      SinceSequence = 100,
-      ComputedThrough = 300,
-      ChunkCount = 1,
-    };
-
-    await receptor.HandleAsync(manifest);
-    await receptor.HandleAsync(manifest);
-
-    await Assert.That(coordinator.RecordedUncomparable.Select(r => (r.Key.StreamId, r.Since, r.Until)))
-      .IsEquivalentTo([(identity, 100L, 300L)])
-      .Because("recorded once, in the window that named it; the deficit beside it is repaired, not recorded");
-    await Assert.That(dispatcher.Published.OfType<IntegrityDivergenceDetected>().Count(r => r.AuditedStreamId == identity))
-      .IsGreaterThanOrEqualTo(1).Because("the first sighting still alarms: the stream needs eyes");
-  }
-
-  /// <summary>A whole-history compare has no window to learn, so an equal-count difference there is alarmed as before.</summary>
-  [Test]
-  public async Task ManifestReceptor_AWholeHistoryEqualCountDifferentFold_IsNotRecordedAsync() {
-    var coordinator = new AuditCoordinator();
-    var stream = TrackedGuid.New().Value;
-    coordinator.ReceivedDigests = [_digest(stream, 99, 98, 2)];
-    var sp = _provider(coordinator, new CaptureTransport(), new StreamIntegrityOptions(), new CaptureDispatcher(),
-      tracker: new IntegrityGapTracker());
-    var receptor = new IntegrityManifestReceptor(
-      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
-
-    await receptor.HandleAsync(_manifest(coordinator, [_digest(stream, 11, 21, 2)]));
-
-    await Assert.That(coordinator.RecordedUncomparable).IsEmpty();
-  }
-
   [Test]
   public async Task ManifestReceptor_LocalExtra_AlarmsButNeverRequestsRepairAsync() {
     // The consumer holds MORE than the origin claims. Redelivery only ever adds — it cannot
@@ -3465,23 +3411,6 @@ public partial class IntegrityManifestReceptorTests {
 
     /// <summary>#3024: the seal an advance ends at (the advance took the kept ranges it reached); null leaves it.</summary>
     public long? SealAfterAdvance { get; set; }
-
-    /// <summary>#3010: each stream recorded once as a difference no repair changes, with the window it was recorded in.</summary>
-    public List<(IntegrityRepairLedger.DivergenceKey Key, long Since, long Until)> RecordedUncomparable { get; } = [];
-
-    public Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityRecordUncomparableStreamsAsync(
-        Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, IReadOnlyList<StreamDigest?> localDigests,
-        long windowSince, long windowUntil, DateTimeOffset now, CancellationToken cancellationToken = default) {
-      var marked = new List<IntegrityRepairLedger.DivergenceKey>();
-      foreach (var d in originDigests) {
-        var key = new IntegrityRepairLedger.DivergenceKey(originServiceId, d.TenantScope, d.EventType, d.StreamId);
-        if (!RecordedUncomparable.Exists(r => r.Key == key)) {
-          RecordedUncomparable.Add((key, windowSince, windowUntil));
-          marked.Add(key);
-        }
-      }
-      return Task.FromResult<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>(marked);
-    }
 
     /// <summary>#3051: each position the per-stream ledger rows were healed through, in order.</summary>
     public List<long> HealedStreamRowsThrough { get; } = [];
