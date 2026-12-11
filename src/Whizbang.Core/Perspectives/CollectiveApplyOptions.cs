@@ -91,6 +91,30 @@ public sealed record CollectiveApplyOptions {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveDispatcherEFCoreIntegrationTests.cs:DispatchAsync_WhileAnotherBatchHoldsTheLock_RenewsTheLeaseAndThenAppliesAsync</tests>
   public int LockWaitRenewals { get; init; } = 5;
 
+  /// <summary>
+  /// How many collectives' compiled specs one replay keeps for the rows after the first (#3048). Default 4096; zero keeps
+  /// none, so every fold compiles its collective's predicate and setters again, as before the cache.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// A rebuild or rewind folds each collective into every row it replays, and compiling a spec's expressions costs far
+  /// more than running them. The replay compiles each collective once and keeps it, least recently used out, so a
+  /// rebuild across many tenants holds no more than this many. A row folds its tenant's collectives in the same order on
+  /// every row, so a tenant with more collectives for one model than this capacity evicts each before its next use and
+  /// gains nothing: <c>whizbang.perspective.collective_replay.specs</c> shows it, its <c>compiled</c> count keeping pace
+  /// with <c>reused</c>.
+  /// </para>
+  /// <para>
+  /// The cache belongs to the scope's replay applier (one rebuild, or one drain group's rewinds), because a compiled spec
+  /// holds the handler instance that scope resolved. A kept spec takes about 5.5 KB (4 KB on the interpreted path Native
+  /// AOT takes), so the default bounds one replay's cache at about 22 MB.
+  /// </para>
+  /// </remarks>
+  /// <docs>fundamentals/messaging/collective-events#replay-compiles-each-collective-once</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:TheCache_KeepsTheMostRecentlyUsed_UpToItsCapacityAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:ACapacityOfZero_CompilesEveryFoldAsync</tests>
+  public int ReplaySpecCacheCapacity { get; init; } = 4096;
+
   /// <summary>The framework default policy.</summary>
   public static CollectiveApplyOptions Default { get; } = new();
 

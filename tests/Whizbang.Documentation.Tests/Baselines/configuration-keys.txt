@@ -329,6 +329,7 @@ Whizbang:Perspectives:StreamLock:LockTimeout
 Whizbang:Postgres:*:BackoffMultiplier
 Whizbang:Postgres:*:CollectiveApplyBatchSize
 Whizbang:Postgres:*:CollectiveApplyStatementTimeoutSeconds
+Whizbang:Postgres:*:CollectiveReplaySpecCacheCapacity
 Whizbang:Postgres:*:CommandTimeoutSeconds
 Whizbang:Postgres:*:InitialRetryAttempts
 Whizbang:Postgres:*:InitialRetryDelay
@@ -339,6 +340,7 @@ Whizbang:Postgres:*:TransactionPooler
 Whizbang:Postgres:BackoffMultiplier
 Whizbang:Postgres:CollectiveApplyBatchSize
 Whizbang:Postgres:CollectiveApplyStatementTimeoutSeconds
+Whizbang:Postgres:CollectiveReplaySpecCacheCapacity
 Whizbang:Postgres:CommandTimeoutSeconds
 Whizbang:Postgres:InitialRetryAttempts
 Whizbang:Postgres:InitialRetryDelay

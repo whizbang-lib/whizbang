@@ -77,6 +77,7 @@ internal sealed class PostgresOptionsPostConfigure(
     ConfigurationValueBinder.BindInt(section, nameof(PostgresOptions.MaxInFlightCommands), v => options.MaxInFlightCommands = v);
     ConfigurationValueBinder.BindInt(section, nameof(PostgresOptions.CollectiveApplyBatchSize), v => options.CollectiveApplyBatchSize = v);
     ConfigurationValueBinder.BindInt(section, nameof(PostgresOptions.CollectiveApplyStatementTimeoutSeconds), v => options.CollectiveApplyStatementTimeoutSeconds = v);
+    ConfigurationValueBinder.BindInt(section, nameof(PostgresOptions.CollectiveReplaySpecCacheCapacity), v => options.CollectiveReplaySpecCacheCapacity = v);
   }
 }
 

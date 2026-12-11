@@ -75,6 +75,133 @@ public static class CollectiveInMemoryEvaluator<TModel> where TModel : class {
     return current;
   }
 
+  /// <summary>
+  /// Compiles <paramref name="spec"/> once, for every row a replay folds its collective into (#3048): the predicate now,
+  /// and the setters at the first row in the cohort. Compiling costs far more than running, and a replay folds each
+  /// collective into every row it replays, so <see cref="Matches"/> and <see cref="Apply"/> compiling per row cost about
+  /// 657 microseconds per (row, collective).
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// The setters are compiled with the values they read from the event lifted out: each row hands its own spec, built
+  /// from its own copy of the event, and the compiled setters run with that spec's values. So rows never share a value
+  /// the event carries (a list, an element), which a later apply of one row could change under another. A selector, and
+  /// a computed setter's expression, is kept from the first spec: it reads the row, and the event's values only through
+  /// its own closure, which names the same event.
+  /// </para>
+  /// <para>
+  /// A spec whose every value is immutable (<see cref="CollectiveSetterValues.AreImmutable{TModel}"/>) has nothing a row
+  /// could change under another, so its values are taken from the first spec and every row in the cohort folds them: the
+  /// handler is not asked to build the spec again (#3055), which is most of what a row in the cohort costs.
+  /// </para>
+  /// </remarks>
+  /// <param name="spec">The spec a <c>[CollectiveApplyFor]</c> handler or a fan-out built for the collective.</param>
+  /// <returns>The compiled spec.</returns>
+  /// <docs>fundamentals/messaging/collective-events#replay-compiles-each-collective-once</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:EachRow_GetsItsOwnCopyOfTheEventsValues_NeverOneSharedThroughTheCacheAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:ACollectiveSettingOnlyImmutableValues_IsBuiltOnce_AndItsValuesFoldEveryRowAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:ACollectiveMixingAnImmutableAndAMutableValue_StillGivesEachRowItsOwnCopyAsync</tests>
+  internal static CompiledSpec Compile(ICollectiveSpec<TModel> spec) => new(spec);
+
+  /// <summary>
+  /// A spec compiled once, folded into each row with that row's own values (#3048), or, when every value it sets is
+  /// immutable, with the values of the spec it was compiled from (#3055).
+  /// </summary>
+  internal sealed class CompiledSpec : ICompiledCollectiveApply {
+    private readonly Func<PerspectiveRow<TModel>, bool>? _where;
+    // The first spec's setters and the values they read, when every value is immutable: every row folds these.
+    private readonly (Expression<Action<ICollectiveSetters<TModel>>> Setters, object?[] Values)? _shared;
+    // Compiled at the first row in the cohort; two rows racing to it compile the same setters, and either is kept.
+    private CompiledSetters? _setters;
+
+    internal CompiledSpec(ICollectiveSpec<TModel> spec) {
+      ArgumentNullException.ThrowIfNull(spec);
+      _where = spec.Where?.Compile();
+      if (CollectiveSetterValues.AreImmutable(spec.Setters)) {
+        var constants = new Constants(null);
+        constants.Visit(spec.Setters.Body);
+        _shared = (spec.Setters, [.. constants.Values]);
+      }
+    }
+
+    /// <inheritdoc/>
+    public bool SharesValues => _shared is not null;
+
+    /// <inheritdoc/>
+    public object ApplyToRow(Func<object> spec, object currentModel, Guid streamId) {
+      var model = (TModel)currentModel;
+      if (_where is not null && !_where(_row(streamId, model))) {
+        return model;
+      }
+      if (_shared is { } shared) {
+        _setters ??= new CompiledSetters(shared.Setters);
+        return _setters.Write(shared.Values, model);
+      }
+      var setters = ((ICollectiveSpec<TModel>)spec()).Setters;
+      _setters ??= new CompiledSetters(setters);
+      return _setters.Write(setters, model);
+    }
+  }
+
+  /// <summary>
+  /// A spec's setters compiled with every constant outside a quoted lambda read from an array instead, so one compiled
+  /// delegate runs any spec of the same shape with that spec's own values.
+  /// </summary>
+  private sealed class CompiledSetters {
+    private readonly Action<ICollectiveSetters<TModel>, object?[]> _apply;
+    private readonly List<Type> _shape;
+
+    public CompiledSetters(Expression<Action<ICollectiveSetters<TModel>>> setters) {
+      var values = Expression.Parameter(typeof(object?[]), "values");
+      var lifted = new Constants(values);
+      var body = lifted.Visit(setters.Body);
+      _apply = Expression.Lambda<Action<ICollectiveSetters<TModel>, object?[]>>(body, setters.Parameters[0], values).Compile();
+      _shape = lifted.Types;
+    }
+
+    // A spec of another shape (a handler that built a different one for the same event, which no pure handler does) is
+    // applied as it is, compiled for this row alone.
+    public TModel Write(Expression<Action<ICollectiveSetters<TModel>>> setters, TModel current) {
+      var constants = new Constants(null);
+      constants.Visit(setters.Body);
+      if (constants.Types.SequenceEqual(_shape)) {
+        return Write([.. constants.Values], current);
+      }
+      var writes = new InMemorySetters(current);
+      setters.Compile().Invoke(writes);
+      writes.Flush();
+      return current;
+    }
+
+    // Runs the compiled setters with values read, in visit order, from a spec of this shape.
+    public TModel Write(object?[] values, TModel current) {
+      var writes = new InMemorySetters(current);
+      _apply(writes, values);
+      writes.Flush();
+      return current;
+    }
+  }
+
+  /// <summary>
+  /// Reads the constants of a setters body in visit order, outside quoted lambdas (a selector or a computed setter, which
+  /// the compiled setters keep as they are), and, given an array, replaces each with a read of its slot.
+  /// </summary>
+  private sealed class Constants(ParameterExpression? values) : ExpressionVisitor {
+    public List<Type> Types { get; } = [];
+    public List<object?> Values { get; } = [];
+
+    protected override Expression VisitConstant(ConstantExpression node) {
+      Types.Add(node.Type);
+      Values.Add(node.Value);
+      return values is null
+        ? node
+        : Expression.Convert(Expression.ArrayIndex(values, Expression.Constant(Types.Count - 1)), node.Type);
+    }
+
+    protected override Expression VisitUnary(UnaryExpression node) =>
+      node.NodeType == ExpressionType.Quote ? node : base.VisitUnary(node);
+  }
+
   // Each fan-out key selector compiled once; weak, so a selector no entry holds any more takes its delegate with it.
   private static readonly ConditionalWeakTable<LambdaExpression, Func<TModel, object?>> _keyReaders = [];
 
@@ -130,7 +257,7 @@ public static class CollectiveInMemoryEvaluator<TModel> where TModel : class {
         throw new NotSupportedException(
           $"CollectiveInMemoryEvaluator<{TypeNameFormatter.ForLog(typeof(TModel))}> sets a key inside a jsonb column only to a value, not a computed expression, as the live apply does.");
       }
-      var value = computed.Compile().Invoke(original);
+      var value = _compiled(computed).Invoke(original);
       _writes.Add((_property(selector), null, value));
       return this;
     }
@@ -147,14 +274,14 @@ public static class CollectiveInMemoryEvaluator<TModel> where TModel : class {
         throw new NotSupportedException(
           $"CollectiveInMemoryEvaluator<{TypeNameFormatter.ForLog(typeof(TModel))}> can upsert into {property.Name} only when a List<{TypeNameFormatter.ForLog(typeof(TElement))}> can be assigned to it.");
       }
-      var keyOf = key.Compile();
+      var keyOf = _compiled(key);
       var target = keyOf(element);
       // Start from this spec's own earlier write to the property, if any, so upserts on one list compose in
       // call order as they do in SQL; otherwise from the pre-apply state.
       var pending = _writes.FindLastIndex(w => w.Property == property && w.Key is null);
       var list = new List<TElement>(pending >= 0
         ? (IEnumerable<TElement>?)_writes[pending].Value ?? []
-        : collection.Compile().Invoke(original) ?? []);
+        : _compiled(collection).Invoke(original) ?? []);
       var index = list.FindIndex(e => EqualityComparer<TKey>.Default.Equals(keyOf(e), target));
       if (index >= 0) {
         list[index] = element;
@@ -184,6 +311,13 @@ public static class CollectiveInMemoryEvaluator<TModel> where TModel : class {
         }
       }
     }
+
+    // A selector or computed expression compiled once per instance: the compiled setters of a replay (#3048) hand every
+    // row the same quoted lambdas. Weak, so an expression no spec holds any more takes its delegate with it.
+    private static readonly ConditionalWeakTable<LambdaExpression, Delegate> _delegates = [];
+
+    private static TDelegate _compiled<TDelegate>(Expression<TDelegate> lambda) where TDelegate : Delegate =>
+      (TDelegate)_delegates.GetValue(lambda, static l => l.Compile());
 
     private static PropertyInfo _property<TProp>(Expression<Func<TModel, TProp>> selector) {
       var body = selector.Body;

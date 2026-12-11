@@ -59,6 +59,17 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
   // an event the replay is done with takes its reach with it.
   private readonly ConditionalWeakTable<IEvent, CollectiveApplyReach> _reaches = [];
 
+  // The id of each collective a replay merged in, by the event instance it folds (#3048): the key its compiled spec is
+  // kept under, since a store hands each row its own copy of the event. Weak, as the reaches are.
+  private readonly ConditionalWeakTable<IEvent, StrongBox<Guid>> _eventIds = [];
+
+  // Each collective's compiled spec, for the rows after the first (#3048); null when the host keeps none.
+  private readonly CollectiveReplaySpecCache? _specs;
+  private readonly PerspectiveMetrics? _metrics;
+  private static readonly KeyValuePair<string, object?> _compiledTag = new("result", "compiled");
+  private static readonly KeyValuePair<string, object?> _reusedTag = new("result", "reused");
+  private static readonly KeyValuePair<string, object?> _sharedTag = new("result", "shared");
+
   /// <summary>Creates a replay applier that finds collective streams through the hot event store only.</summary>
   /// <param name="entries">The host's collective apply handlers, every assembly's (<c>GetCollectiveApplyEntries</c>).</param>
   /// <param name="services">For resolving handler instances by <see cref="CollectiveApplyEntry.HandlerType"/>.</param>
@@ -185,6 +196,10 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
     // the ledger records a stream's type as its first event's, which can be another model's collective. A registered
     // collective's type is a concrete type a generated registration names with typeof, so it always has a full name.
     _collectiveStreamTypes = [.. entries.Select(e => TypeNameFormatter.FormatClrTypeName(e.EventType)).Distinct(StringComparer.Ordinal)];
+    // #3048: the scope's replay keeps each collective's compiled spec, up to the host's capacity.
+    var capacity = (services.GetService<CollectiveApplyOptions>() ?? CollectiveApplyOptions.Default).ReplaySpecCacheCapacity;
+    _specs = capacity > 0 ? new CollectiveReplaySpecCache(capacity) : null;
+    _metrics = services.GetService<PerspectiveMetrics>();
   }
 
   /// <inheritdoc/>
@@ -293,6 +308,7 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
       byStream.Add(collectives);
     }
 
+    _rememberIds(allCollectives);
     await _readReachAsync(allCollectives, cancellationToken).ConfigureAwait(false);
     // Collectives of different streams share no stream position: the merge below places each by its commit sequence, and
     // one without a commit sequence by its id (#2449), the replay's one fallback for an unstamped event (#2551). This
@@ -316,6 +332,13 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
       if (reaches.TryGetValue(collective.MessageId.Value, out var reach)) {
         _reaches.AddOrUpdate(collective.Payload, reach);
       }
+    }
+  }
+
+  /// <summary>Keeps the id of each collective the replay merged in with the event it folds (#3048).</summary>
+  private void _rememberIds(List<MessageEnvelope<IEvent>> collectives) {
+    foreach (var collective in collectives) {
+      _eventIds.AddOrUpdate(collective.Payload, new StrongBox<Guid>(collective.MessageId.Value));
     }
   }
 
@@ -396,6 +419,7 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
     // #2994: by the stream order rule in force for this service's store.
     var rule = await StreamOrderRules.InForceAsync(_services, cancellationToken).ConfigureAwait(false);
     var fanOuts = ReplayEventOrder.Order(read, rule).Select(e => _asFanOut(e, keyStreamId, tenantId)).ToList();
+    _rememberIds(fanOuts);
     await _readReachAsync(fanOuts, cancellationToken).ConfigureAwait(false);
     return _mergeIntoStreamOrder(remaining, fanOuts);
   }
@@ -590,16 +614,54 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
 
     // Every [CollectiveApplyFor] entry for this (event, model) runs — mirrors the live dispatcher, which fans
     // out to all matching entries (e.g. two applies on one model).
-    foreach (var entry in _entries) {
+    for (var apply = 0; apply < _entries.Count; apply++) {
+      var entry = _entries[apply];
       if (entry.ModelType != modelType || entry.EventType != eventType
           || reach?.Reaches(entry.EntryKey, streamId) == false) {
         continue;
       }
       var handler = _services.GetRequiredService(entry.HandlerType);
-      var spec = entry.Invoker(handler, evt, NoReplayQuery.Instance);
-      model = executor.ApplyToRow(spec, model, streamId);
+      model = _fold(executor, apply, collectiveEvent, () => entry.Invoker(handler, evt, NoReplayQuery.Instance), model, streamId);
     }
     return model;
+  }
+
+  /// <summary>
+  /// Folds one apply of a collective into one row (#3048). An executor that compiles takes the collective's spec compiled
+  /// for an earlier row of this replay when it has one, and compiles it for the rows after this one when it has not; the
+  /// spec is built from this row's event only when the row is in the cohort, for this row's own values. An event this
+  /// replay did not read has no id to keep it under, and a host that keeps none compiles every fold, as before. A spec
+  /// whose every value is immutable is not built again at all: its rows fold the values it was compiled from (#3055).
+  /// </summary>
+  /// <param name="executor">The model's in-memory executor.</param>
+  /// <param name="apply">The apply's place among the replay's applies: the entries, then the fan-outs.</param>
+  /// <param name="collectiveEvent">The event the replay folds.</param>
+  /// <param name="build">Builds the apply's spec from this row's event.</param>
+  /// <param name="model">The row.</param>
+  /// <param name="streamId">The row's id.</param>
+  /// <returns>The row, folded.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:AReplay_CompilesEachCollectiveOnce_AndReusesIt_ForEveryRowAfterTheFirstAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:ACollectiveTheReplayDidNotRead_IsFoldedAndCompiledEachTimeAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:ACollectiveSettingOnlyImmutableValues_IsBuiltOnce_AndItsValuesFoldEveryRowAsync</tests>
+  private object _fold(
+      ICollectiveInMemoryExecutor executor, int apply, IEvent collectiveEvent, Func<object> build, object model, Guid streamId) {
+    if (executor is not ICompilingCollectiveInMemoryExecutor compiling) {
+      return executor.ApplyToRow(build(), model, streamId);
+    }
+    if (_specs is null || !_eventIds.TryGetValue(collectiveEvent, out var eventId)) {
+      _metrics?.CollectiveReplaySpecs.Add(1, _compiledTag);
+      return executor.ApplyToRow(build(), model, streamId);
+    }
+    object? built = null;
+    var compiled = _specs.GetOrAdd(apply, eventId.Value, () => {
+      built = build();
+      return compiling.Compile(built);
+    }, out var reused);
+    var reuse = compiled.SharesValues ? _sharedTag : _reusedTag;
+    _metrics?.CollectiveReplaySpecs.Add(1, reused ? reuse : _compiledTag);
+    // The row that compiled it folds the spec it compiled from; a later row builds its own, from its own event, unless
+    // the spec's values are immutable, when it folds those (#3055) and never calls this.
+    return compiled.ApplyToRow(() => built ?? build(), model, streamId);
   }
 
   /// <summary>
@@ -613,7 +675,8 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
     _reaches.TryGetValue(fanOut, out var reach);
     var model = currentModel;
     ICollectiveInMemoryExecutor? executor = null;
-    foreach (var entry in _fanOuts) {
+    for (var index = 0; index < _fanOuts.Count; index++) {
+      var entry = _fanOuts[index];
       if (entry.ModelType != modelType || entry.EventType != eventType || reach?.Reaches(entry.EntryKey, rowId) == false) {
         continue;
       }
@@ -621,8 +684,9 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
       if (executor.FanOutKeyOf(entry, model) != stream) {
         continue;
       }
-      var spec = entry.Invoker(_services.GetRequiredService(entry.PerspectiveType), fanOut.Event);
-      model = executor.ApplyToRow(spec, model, rowId);
+      var perspective = _services.GetRequiredService(entry.PerspectiveType);
+      // A fan-out's place follows the entries', so it never shares a compiled spec with a collective entry (#3048).
+      model = _fold(executor, _entries.Count + index, fanOut, () => entry.Invoker(perspective, fanOut.Event), model, rowId);
     }
     return model;
   }

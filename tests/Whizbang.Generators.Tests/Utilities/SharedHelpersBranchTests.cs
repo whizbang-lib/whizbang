@@ -106,6 +106,8 @@ public class SharedHelpersBranchTests {
   [Arguments(6, "double precision")]
   [Arguments(7, "boolean")]
   [Arguments(8, "uuid")]
+  [Arguments(9, "uuid")]
+  [Arguments(10, "character(1)")]
   [Arguments(99, null)]
   public async Task StoreType_MapsEachCast_AndNothingElseAsync(int cast, string? expected) {
     await Assert.That(JsonIndexSql.StoreType((JsonIndexCast)cast)).IsEqualTo(expected);

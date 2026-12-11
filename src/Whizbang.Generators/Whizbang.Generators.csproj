@@ -43,7 +43,9 @@
   <!-- CodeFixes DLL is picked up from its sibling bin/ output if already built (see note below). -->
   <Target Name="PackAnalyzerDll">
     <PropertyGroup>
-      <_CodeFixesDll>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\Whizbang.Generators.CodeFixes\bin\$(Configuration)\netstandard2.0\Whizbang.Generators.CodeFixes.dll'))</_CodeFixesDll>
+      <!-- The baseline Roslyn build (#2989) packs the code fixes' baseline build, from its own folder under bin/. -->
+      <_CodeFixesBuild Condition="'$(WhizbangRoslynBaseline)' == 'true'">RoslynBaseline\</_CodeFixesBuild>
+      <_CodeFixesDll>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\Whizbang.Generators.CodeFixes\bin\$(_CodeFixesBuild)$(Configuration)\netstandard2.0\Whizbang.Generators.CodeFixes.dll'))</_CodeFixesDll>
     </PropertyGroup>
     <ItemGroup>
       <TfmSpecificPackageFile Include="$(TargetPath)" PackagePath="analyzers/dotnet/cs/" />

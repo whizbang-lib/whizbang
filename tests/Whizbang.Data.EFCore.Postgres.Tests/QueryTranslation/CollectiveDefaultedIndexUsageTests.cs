@@ -55,6 +55,7 @@ public class CollectiveDefaultedIndexUsageTests {
     public long Ordinal { get; init; } = 5;
     public int? Score { get; init; }
     public long Big { get; init; }
+    public char Grade { get; init; } = 'D';
   }
 
   /// <summary>A sibling perspective whose indexed member declares a default, for a correlated cohort.</summary>
@@ -80,6 +81,7 @@ public class CollectiveDefaultedIndexUsageTests {
     // The models are this class's own, so the registrations are never removed and no other test reads them.
     PerspectiveMemberDefaultRegistry.Register(typeof(DefaultedDocument), nameof(DefaultedDocument.Status), "Draft");
     PerspectiveMemberDefaultRegistry.Register(typeof(DefaultedDocument), nameof(DefaultedDocument.Ordinal), 5L);
+    PerspectiveMemberDefaultRegistry.Register(typeof(DefaultedDocument), nameof(DefaultedDocument.Grade), 'D');
     PerspectiveMemberDefaultRegistry.Register(typeof(SiblingDocument), nameof(SiblingDocument.Ordinal), 5L);
   }
 
@@ -117,13 +119,13 @@ public class CollectiveDefaultedIndexUsageTests {
       INSERT INTO {{TABLE}} (id, data, scope)
       SELECT gen_random_uuid(),
              jsonb_build_object('Label', 'bulk-' || g, 'Status', 'bulk-' || g, 'Ordinal', g + 100, 'Score', g,
-                                'Big', -g),
+                                'Big', -g, 'Grade', chr(97 + g % 20)),
              '{}'::jsonb
       FROM generate_series(1, {{ROWS}}) g;
       INSERT INTO {{TABLE}} (id, data, scope) VALUES
         (gen_random_uuid(), '{"Label": "absent", "Big": 5}', '{}'),
-        (gen_random_uuid(), '{"Label": "draft", "Status": "Draft", "Ordinal": 5, "Big": 150}', '{}'),
-        (gen_random_uuid(), '{"Label": "other", "Status": "Other", "Ordinal": 1, "Big": -1}', '{}');
+        (gen_random_uuid(), '{"Label": "draft", "Status": "Draft", "Ordinal": 5, "Big": 150, "Grade": "D"}', '{}'),
+        (gen_random_uuid(), '{"Label": "other", "Status": "Other", "Ordinal": 1, "Big": -1, "Grade": "O"}', '{}');
       INSERT INTO {{SIBLING_TABLE}} (id, data, scope)
       SELECT gen_random_uuid(), jsonb_build_object('Ordinal', g + 100), '{}'::jsonb FROM generate_series(1, {{ROWS}}) g;
       INSERT INTO {{SIBLING_TABLE}} (id, data, scope) VALUES (gen_random_uuid(), '{}', '{}');
@@ -188,6 +190,7 @@ public class CollectiveDefaultedIndexUsageTests {
   private static string _statusIndex => _indexFor<DefaultedDocument>("Status", TABLE, PREFIX);
   private static string _ordinalIndex => _indexFor<DefaultedDocument>("Ordinal", TABLE, PREFIX);
   private static string _scoreIndex => _indexFor<DefaultedDocument>("Score", TABLE, PREFIX);
+  private static string _gradeIndex => _indexFor<DefaultedDocument>("Grade", TABLE, PREFIX);
 
   private static async Task _assertAnsweredByAsync(string plan, string sql, string index) {
     await Assert.That(plan).Contains(index, StringComparison.Ordinal).Because($"{sql}\n{plan}");
@@ -198,6 +201,7 @@ public class CollectiveDefaultedIndexUsageTests {
   private static (Expression<Func<PerspectiveRow<DefaultedDocument>, bool>> Filter, string[] Rows, string Index) _case(string name) {
     var drafts = new List<string> { "Draft", "Nowhere" };
     var others = new List<string> { "Other" };
+    var grades = new List<char> { 'D', 'X' };
     return name switch {
       "equality, the default" => (r => r.Data.Status == "Draft", ["absent", "draft"], _statusIndex),
       "equality, not the default" => (r => r.Data.Status == "Other", ["other"], _statusIndex),
@@ -206,6 +210,9 @@ public class CollectiveDefaultedIndexUsageTests {
       "ordering the default satisfies" => (r => r.Data.Ordinal <= 5, ["absent", "draft", "other"], _ordinalIndex),
       "ordering the default does not satisfy" => (r => r.Data.Ordinal < 3, ["other"], _ordinalIndex),
       "value on the left" => (r => 3 > r.Data.Ordinal, ["other"], _ordinalIndex),
+      "char equality, the default" => (r => r.Data.Grade == 'D', ["absent", "draft"], _gradeIndex),
+      "char equality, not the default" => (r => r.Data.Grade == 'O', ["other"], _gradeIndex),
+      "char contains, with the default" => (r => grades.Contains(r.Data.Grade), ["absent", "draft"], _gradeIndex),
       _ => (r => (r.Data.Score ?? 9999) > 1998, ["bulk-1999", "bulk-2000", "absent", "draft", "other"], _scoreIndex),
     };
   }
@@ -218,6 +225,9 @@ public class CollectiveDefaultedIndexUsageTests {
   [Arguments("ordering the default satisfies")]
   [Arguments("ordering the default does not satisfy")]
   [Arguments("value on the left")]
+  [Arguments("char equality, the default")]
+  [Arguments("char equality, not the default")]
+  [Arguments("char contains, with the default")]
   [Arguments("an explicit coalesce")]
   public async Task AFilterOnADefaultedMember_FindsTheAbsentKeysExactly_ThroughTheIndexAsync(string name) {
     var (filter, rows, index) = _case(name);
@@ -226,6 +236,25 @@ public class CollectiveDefaultedIndexUsageTests {
 
     await Assert.That(found).IsEquivalentTo(rows).Because($"{name}: {sql}");
     await _assertAnsweredByAsync(plan, sql, index);
+  }
+
+  /// <summary>
+  /// A negated equality on a defaulted char reads an absent key as the default, through COALESCE of two characters, and
+  /// so leaves the absent row out exactly when the default matches (#2986).
+  /// </summary>
+  [Test]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Sonar", "S1940:Boolean checks should not be inverted", Justification = "The negated equality is the case under test.")]
+  public async Task ANegatedEqualityOnADefaultedChar_ReadsTheAbsentKeyAsTheDefaultAsync() {
+#pragma warning disable RCS1068 // the negation of an equality is the shape under test
+    var (notDefault, sql, _) = await _collectiveAsync(r => !(r.Data.Grade == 'D'));
+    var (notOther, otherSql, _) = await _collectiveAsync(r => !(r.Data.Grade == 'O'));
+#pragma warning restore RCS1068
+
+    await Assert.That(notDefault.Count).IsEqualTo(ROWS + 1).Because(sql);
+    await Assert.That(notDefault).Contains("other").Because(sql);
+    await Assert.That(notDefault).DoesNotContain("absent").Because($"an absent key reads as 'D': {sql}");
+    await Assert.That(notOther.Count).IsEqualTo(ROWS + 2).Because(otherSql);
+    await Assert.That(notOther).Contains("absent").Because($"an absent key reads as 'D', not 'O': {otherSql}");
   }
 
   [Test]

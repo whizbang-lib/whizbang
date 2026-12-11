@@ -9,6 +9,9 @@
     <IsPackable>false</IsPackable>
     <OutputType>Exe</OutputType>
     <SonarQubeExclude>true</SonarQubeExclude>
+    <!-- Drives the generators in process: the net10.0 build a release adds tests their baseline Roslyn build under the
+         baseline Roslyn, and the net11.0 build tests the latest (#2989, Directory.Build.targets). -->
+    <WhizbangRoslynFollowsFramework>true</WhizbangRoslynFollowsFramework>
   </PropertyGroup>
 
   <ItemGroup>

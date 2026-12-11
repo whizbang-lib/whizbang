@@ -192,6 +192,7 @@ Whizbang:Perspectives:StreamLock:KeepAliveInterval=00:00:10
 Whizbang:Perspectives:StreamLock:LockTimeout=00:00:30
 Whizbang:Postgres:BackoffMultiplier=2
 Whizbang:Postgres:CollectiveApplyBatchSize=1000
+Whizbang:Postgres:CollectiveReplaySpecCacheCapacity=4096
 Whizbang:Postgres:CommandTimeoutSeconds=120
 Whizbang:Postgres:InitialRetryAttempts=5
 Whizbang:Postgres:InitialRetryDelay=00:00:01

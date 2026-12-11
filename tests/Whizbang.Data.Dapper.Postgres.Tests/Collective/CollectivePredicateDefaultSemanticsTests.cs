@@ -89,14 +89,14 @@ public class CollectivePredicateDefaultSemanticsTests {
   }
 
   [Test]
-  public async Task Compile_InequalityOnAMemberWithNoDeclaredDefault_LeavesTheComparisonBareAsync() {
+  public async Task Compile_InequalityOnAMemberWithNoDeclaredDefault_KeepsItsNullRowsAsync() {
     var result = _compile(r => r.Data.Note != "x");
 
     await Assert.That(result.SqlFragment)
-      .IsEqualTo("data->>'Note' <> @where_note")
-      .Because("A member with no declared default has nothing an absent key could read as, and a nullable member's "
-        + "null is a value the author can already test for. Coalescing here would change a predicate that is "
-        + "correct today, so the fix stays scoped to members that declare one.");
+      .IsEqualTo("(data->>'Note' <> @where_note OR data->>'Note' IS NULL)")
+      .Because("A member with no declared default reads an absent key as null on both paths, and C#'s null != \"x\" "
+        + "is true, so the replay keeps the row; a bare <> is NULL for it and dropped it (#3000). Nothing is "
+        + "coalesced: there is no default to read the null as.");
   }
 
   // ── Testing for null: an absent key and an explicit JSON null are the same thing ──────────
@@ -153,16 +153,17 @@ public class CollectivePredicateDefaultSemanticsTests {
   }
 
   [Test]
-  public async Task Compile_AMembershipTestOverTheRowIdIncludingNull_BindsTheNullAsync() {
+  public async Task Compile_AMembershipTestOverTheRowIdIncludingNull_NeverBindsTheNullAsync() {
     var id = Guid.Parse("0199ffff-0000-7000-8000-00000000cafe");
     Guid?[] candidates = [null, id];
     var result = _compile(r => candidates.Contains(r.Id));
 
-    await Assert.That(result.SqlFragment).Contains("IN (")
-      .Because("A null inside an IN list over the row id is the one route that still binds null against a uuid "
-        + "column — the equality path now answers null with IS NULL and never binds it.");
-    await Assert.That(result.Parameters.Values.Any(v => v is null)).IsTrue()
-      .Because("The null element has to reach the parameter list as a real null, not as the text \"null\".");
+    await Assert.That(result.SqlFragment).IsEqualTo("(id IN (@where_id_0) OR id IS NULL)")
+      .Because("IN never matches a NULL, so a listed null is a null test beside the list rather than a bound value "
+        + "(#2998); the row id is never null, so it adds nothing here.");
+    await Assert.That(result.Parameters.Values.Any(v => v is null)).IsFalse()
+      .Because("No null reaches the parameter list, so nothing binds null against a uuid column.");
+    await Assert.That(result.Parameters["where_id_0"]).IsEqualTo(id);
   }
 
   // ── Ordering comparisons answer the same way equality does ───────────────────────────────

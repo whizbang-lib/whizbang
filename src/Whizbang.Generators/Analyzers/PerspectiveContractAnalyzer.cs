@@ -6,6 +6,7 @@ using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Whizbang.Generators.Shared.Models;
 using Whizbang.Generators.Shared.Utilities;
 using Whizbang.Generators.Utilities;
 
@@ -111,7 +112,10 @@ public class PerspectiveContractAnalyzer : DiagnosticAnalyzer {
 
   private static void _analyzeType(SymbolAnalysisContext context) {
     var perspective = (INamedTypeSymbol)context.Symbol;
-    if (perspective.TypeKind != TypeKind.Class || !PerspectiveDiscoveryHelper.IsPerspectiveClass(perspective)) {
+    // #3013: a keyed perspective routes its events with IRouteOne and IRouteMany, which the keyed runner dispatches and
+    // the keyed runner generator checks (WHIZ194); this contract is the one the ordinary runner dispatches by.
+    if (perspective.TypeKind != TypeKind.Class || !PerspectiveDiscoveryHelper.IsPerspectiveClass(perspective)
+        || KeyedModelDiscovery.KeyedModelsOf(perspective).Count > 0) {
       return;
     }
 

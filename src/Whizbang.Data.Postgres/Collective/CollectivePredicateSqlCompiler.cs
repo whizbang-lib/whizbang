@@ -62,8 +62,11 @@ public sealed record ReferencedJsonPath(string Table, string ColumnExpression);
 /// <c>[Indexed]</c> index is built over, for an equality, a <c>Contains</c>, an ordering and a null test alike, so the
 /// index answers each (#2823): <c>((data -&gt;&gt; 'X')::integer)</c> for an int, <c>::uuid</c> for a Guid,
 /// <c>::boolean</c> for a bool, <c>::bigint</c> for a temporal, and so on; the value binds as the scalar the document
-/// stores. A string, and a type no index is built for, is compared as text; a <c>char</c> binds as the one-character
-/// string it is stored as, not as the code point C# compares it by (#2954).
+/// stores. A string, and a type no index is built for, is compared as text. A <c>char</c> is read as
+/// <c>((data -&gt;&gt; 'X')::character(1))</c>, the cast Entity Framework compares it through, so one index answers both
+/// (#2986), and binds as the one-character string it is stored as, not as the code point C# compares it by (#2954), cast
+/// to <c>character(1)</c> in the SQL: bound as text, PostgreSQL would compare the two as text and the index would go
+/// unused.
 /// </para>
 /// <para>
 /// <strong>Ordering.</strong> A jsonb member is compared as a number, because <c>-&gt;&gt;</c> is text and text orders
@@ -93,6 +96,14 @@ public sealed record ReferencedJsonPath(string Table, string ColumnExpression);
 /// becomes <c>("score" &lt; @p OR "score" IS NULL)</c>.
 /// </para>
 /// <para>
+/// <strong>A null in a <c>Contains</c> list.</strong> <c>IN</c> never matches a NULL, so a listed null is never bound into
+/// it: for a member that can read as null it becomes <c>(&lt;read&gt; IN (…) OR &lt;read&gt; IS NULL)</c>, or
+/// <c>&lt;read&gt; IS NULL</c> alone, which the member's index answers; a member with a declared default never reads as
+/// null, so the null matches nothing there. Under <c>!</c> a membership that can be NULL is made false before it is
+/// negated, <c>NOT (COALESCE(&lt;membership&gt;, FALSE))</c>, so <c>!wanted.Contains(x)</c> selects a row whose member is
+/// null or unlisted exactly as the replay does (#2998).
+/// </para>
+/// <para>
 /// <strong>Unsupported (throws <see cref="NotSupportedException"/>):</strong> disjunctions, arbitrary
 /// top-level/system columns (e.g. <c>row.Version</c>), nested <c>EXISTS</c>, ordering over the row id or over a
 /// member that is neither numeric nor temporal, or comparisons not rooted at a known row parameter.
@@ -104,6 +115,10 @@ public sealed record ReferencedJsonPath(string Table, string ColumnExpression);
 [SuppressMessage("AOT", "IL3050:RequiresDynamicCode", Justification = "Compiles captured-value sub-expressions; values come from compile-time selector metadata, not runtime type scanning.")]
 [SuppressMessage("Design", "CA1000:Do not declare static members on generic types", Justification = "Matches the established Whizbang.Data.Postgres pattern of generic-over-TModel static compilers.")]
 public static class CollectivePredicateSqlCompiler<TModel> where TModel : class {
+  // The store type a char is read as: the cast Entity Framework compares a char through (#2986).
+  private const string CHAR_STORE_TYPE = "character(1)";
+  private const string COALESCE_OPEN = "COALESCE(";
+
   /// <summary>Compiled <c>WHERE</c> fragment + the named parameters it binds + the jsonb column paths it
   /// filters on (§7 — btree expression-index candidates).</summary>
   public sealed record CompiledWhereClause(
@@ -216,9 +231,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
       // Guid member and the row id all read as uuids (#2823), so a Guid member, which converts implicitly from an id,
       // meets a strong id or the row id as a uuid, and Postgres never sees `uuid = text` (42883). A side that reads an
       // absent key as its declared default answers for that key too (#2953).
-      var leftElse = _bindAbsentAs(correlatedLeft, prefix, parameters);
-      var rightElse = _bindAbsentAs(correlatedRight, prefix, parameters);
-      sql.Append(_correlate(correlatedLeft.Sql, leftElse, op, correlatedRight.Sql, rightElse, ctx.Negated));
+      sql.Append(_correlateEquality(correlatedLeft, op, correlatedRight, ctx.Negated, prefix, parameters));
       return;
     }
     if (left is { } leftColumn) {
@@ -254,7 +267,48 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
 
     var paramName = _uniqueName(parameters, $"{prefix}_{column.PropName.ToLowerInvariant()}");
     parameters[paramName] = _bind(value, column);
-    sql.Append(columnSql).Append(' ').Append(op).Append(" @").Append(paramName);
+    var comparison = columnSql + " " + op + " " + _placeholder(column, paramName);
+    if (_canReadNull(column)) {
+      // C# compares a null by value and SQL as unknown (#3000). null != v is true, so the null rows are added beside
+      // the inequality; under a NOT, x = v is made false for a null before it is negated. A plain x = v outside a NOT
+      // is exact as it stands and is the form an index answers, so it is left alone.
+      if (op == "<>") {
+        comparison = _orAbsent(comparison, column.Sql);
+      } else if (ctx.Negated) {
+        comparison = COALESCE_OPEN + comparison + ", FALSE)";
+      }
+    }
+    sql.Append(comparison);
+  }
+
+  // Whether a column can read as SQL NULL where the replay holds null: a member with no declared default (a document
+  // key that is absent or JSON null, a physical column), but never the row id, and never a member that reads an absent
+  // key as its declared default.
+  private static bool _canReadNull(in ResolvedColumn column) => column.AbsentAs is null && column.Kind != ColumnKind.Uuid;
+
+  /// <summary>
+  /// An equality or inequality between two columns, null-safe where C# and SQL part ways about a null (#3000): C# holds
+  /// <c>null == null</c> true and <c>null != v</c> true, SQL holds both unknown. Two columns that cannot read as NULL
+  /// compare as they always have (<see cref="_correlate"/>), as does a positive equality outside a NOT with only one
+  /// side that can: a null there is false in both languages. Both sides able to read as NULL add
+  /// <c>(a IS NULL AND b IS NULL)</c> to a positive equality, which keeps <c>a = b</c> for an index; an inequality, and
+  /// an equality under a NOT, become <c>IS DISTINCT FROM</c> and <c>IS NOT DISTINCT FROM</c>, which are two-valued.
+  /// </summary>
+  private static string _correlateEquality(
+      in ResolvedColumn left, string op, in ResolvedColumn right, bool negated, string prefix,
+      Dictionary<string, object?> parameters) {
+    var leftElse = _bindAbsentAs(left, prefix, parameters);
+    var rightElse = _bindAbsentAs(right, prefix, parameters);
+    var leftNull = _canReadNull(left);
+    var rightNull = _canReadNull(right);
+    if ((!leftNull && !rightNull) || (op == "=" && !negated && !(leftNull && rightNull))) {
+      return _correlate(left.Sql, leftElse, op, right.Sql, rightElse, negated);
+    }
+    if (op == "=" && !negated) {
+      return "(" + left.Sql + " = " + right.Sql + " OR (" + left.Sql + " IS NULL AND " + right.Sql + " IS NULL))";
+    }
+    var distinct = op == "=" ? " IS NOT DISTINCT FROM " : " IS DISTINCT FROM ";
+    return _coalesce(left.Sql, leftElse) + distinct + _coalesce(right.Sql, rightElse);
   }
 
   /// <summary>
@@ -275,7 +329,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     var paramName = _uniqueName(parameters, $"{prefix}_{column.PropName.ToLowerInvariant()}");
     var bound = _bind(value, column);
     parameters[paramName] = bound;
-    var comparison = column.Sql + " " + op + " @" + paramName;
+    var comparison = column.Sql + " " + op + " " + _placeholder(column, paramName);
     sql.Append(_holds(op, _compareKnown(_bind(absent, column)!, bound))
       ? _orAbsent(comparison, column.Sql)
       : comparison);
@@ -309,7 +363,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
 
   // COALESCE(<read>, <placeholder>), or the read alone when there is no placeholder.
   private static string _coalesce(string read, string? placeholder) =>
-    placeholder is null ? read : "COALESCE(" + read + ", " + placeholder + ")";
+    placeholder is null ? read : COALESCE_OPEN + read + ", " + placeholder + ")";
 
   // Binds the value a column reads an absent key as, for a comparison that needs it in the SQL, and returns its
   // placeholder; null when the column reads an absent key as null.
@@ -319,8 +373,18 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     }
     var paramName = _uniqueName(parameters, $"{prefix}_{column.PropName.ToLowerInvariant()}_else");
     parameters[paramName] = _bind(absent, column);
-    return "@" + paramName;
+    return _placeholder(column, paramName);
   }
+
+  // A bound value's placeholder, cast to the column's type where the bound text would otherwise turn the comparison into
+  // one of text: a char read as character(1) compared with a text parameter is compared as text, and its index, built
+  // over the character(1) cast, goes unused (#2986). Every other bound value already arrives as the column's type.
+  private static string _placeholder(in ResolvedColumn column, string paramName) =>
+    column is { Kind: ColumnKind.JsonTyped, MemberType: var member } && _isChar(member!)
+      ? "@" + paramName + "::" + CHAR_STORE_TYPE
+      : "@" + paramName;
+
+  private static bool _isChar(Type type) => (Nullable.GetUnderlyingType(type) ?? type) == typeof(char);
 
   /// <summary>
   /// How a known value compares with a bound one, as PostgreSQL compares them: numbers on the wider of their two types
@@ -379,7 +443,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
 
     // Under a NOT a null comparison must be false before it is negated: C#'s !(null < 5) is true, SQL's NOT (NULL)
     // is NULL and drops the row. Outside a NOT the plain form keeps the comparison usable by an index.
-    sql.Append(ctx.Negated ? "COALESCE(" + comparison + ", FALSE)" : comparison);
+    sql.Append(ctx.Negated ? COALESCE_OPEN + comparison + ", FALSE)" : comparison);
   }
 
   /// <summary>
@@ -610,8 +674,9 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     },
     // An id binds as its Guid; a Guid compared with an id (which converts to one implicitly) binds as itself.
     { Kind: ColumnKind.StrongId } => value is IWhizbangId id ? id.ToGuid() : value,
+    // A char binds as its text whether it is read through its cast or not; the placeholder carries the cast.
+    { MemberType: var member } when _isChar(member!) => _toCharText(value),
     { Kind: ColumnKind.JsonTyped } => _toStoredScalar(value),
-    { MemberType: var member } when (Nullable.GetUnderlyingType(member!) ?? member) == typeof(char) => _toCharText(value),
     _ => _toJsonbText(value),
   };
 
@@ -642,7 +707,8 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     _ => value.ToString(),
   };
 
-  // <values>.Contains(row.Data.X) → row.data->>'X' IN (@p0, @p1, …).
+  // <values>.Contains(row.Data.X) → row.data->>'X' IN (@p0, @p1, …), with OR row.data->>'X' IS NULL when the list holds a
+  // null and the member can read as null (#2998).
   [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Contains arrives in three shapes (the two-argument and three-argument static forms and the instance form) and only the three-argument form with a null comparer is translatable. The shapes are the overload set.")]
   private static void _compileContains(
       MethodCallExpression mc, Ctx ctx, string prefix, StringBuilder sql, Dictionary<string, object?> parameters,
@@ -690,20 +756,35 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     var expand = !ctx.Negated && item.AbsentAs is not null;
     var known = expand ? _bind(item.AbsentAs, item)! : null;
     var absentListed = false;
+    var nullListed = false;
     var names = new List<string>();
-    var i = 0;
     foreach (var v in values) {
-      var name = _uniqueName(parameters, $"{prefix}_{item.PropName.ToLowerInvariant()}_{i}");
       var bound = _bind(v, item);
+      // IN never matches a NULL, so a listed null is never bound into it: it is a null test beside the list (#2998).
+      if (bound is null) {
+        nullListed = true;
+        continue;
+      }
+      var name = _uniqueName(parameters, $"{prefix}_{item.PropName.ToLowerInvariant()}_{names.Count}");
       parameters[name] = bound;
       absentListed |= known is not null && _holds("=", _compareKnown(known, bound));
-      names.Add("@" + name);
-      i++;
+      names.Add(_placeholder(item, name));
     }
 
+    // A member that reads a NULL as null matches a listed null; one with a declared default never reads as null.
+    var nullable = item.AbsentAs is null;
     var read = expand ? item.Sql : _withDeclaredDefault(item, prefix, parameters);
+    if (names.Count == 0 && nullListed && nullable) {
+      sql.Append(item.Sql).Append(" IS NULL");
+      return;
+    }
     var membership = read + " IN (" + (names.Count == 0 ? "NULL" : string.Join(", ", names)) + ")";
-    sql.Append(absentListed ? _orAbsent(membership, item.Sql) : membership);
+    if (absentListed || (nullListed && nullable)) {
+      membership = _orAbsent(membership, item.Sql);
+    }
+    // Under a NOT, membership that can be NULL (a NULL read, or IN (NULL)) is made false before it is negated: C#'s
+    // !wanted.Contains(x) is true for a value it does not list, SQL's NOT (NULL) is NULL and drops the row (#2998).
+    sql.Append(ctx.Negated && (nullable || names.Count == 0) ? COALESCE_OPEN + membership + ", FALSE)" : membership);
   }
 
   // q.Of<TOther>().Any(s => s.Id == r.Id && …) → EXISTS (SELECT 1 FROM <TOther table> s WHERE …).
@@ -745,7 +826,11 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     }
 
     const char alias = 's';
+    // EXISTS is two-valued whatever its predicate yields: a row whose predicate is NULL is a row it does not count,
+    // exactly as Any counts a false one. So a NOT around the EXISTS does not reach inside it, and the inner predicate
+    // keeps the forms its indexes answer (#3000).
     var innerCtx = ctx with {
+      Negated = false,
       OuterQualifier = ctx.OuterTableName + ".",
       InnerParam = lambda.Parameters[0],
       InnerAlias = alias.ToString(),
@@ -835,8 +920,8 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
   /// The PostgreSQL type a member's stored value is compared as, or null for a member compared as text: the cast an
   /// <c>[Indexed]</c> member's index is built over, type for type (<c>JsonIndexDiscovery.CastFor</c>). A number is read
   /// as the integer or floating type of its width, an enumeration as its underlying number's, a Guid as a uuid, a bool
-  /// as a boolean, and a temporal as the bigint microsecond count it is stored as. A string, and a type no index can be
-  /// built for (an unsigned long, say), stays text. <c>CollectiveJsonIndexUsageTests</c> fails when the two drift.
+  /// as a boolean, a char as <c>character(1)</c>, and a temporal as the bigint microsecond count it is stored as. A
+  /// string, and a type no index can be built for (an unsigned long, say), stays text. <c>CollectiveJsonIndexUsageTests</c> fails when the two drift.
   /// </summary>
   private static string? _storeTypeOf(Type memberType) {
     var type = Nullable.GetUnderlyingType(memberType) ?? memberType;
@@ -851,6 +936,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     }
     return Type.GetTypeCode(type) switch {
       TypeCode.Boolean => "boolean",
+      TypeCode.Char => CHAR_STORE_TYPE,
       TypeCode.Byte or TypeCode.SByte or TypeCode.Int16 => "smallint",
       TypeCode.Int32 or TypeCode.UInt16 => "integer",
       TypeCode.Int64 or TypeCode.UInt32 => "bigint",

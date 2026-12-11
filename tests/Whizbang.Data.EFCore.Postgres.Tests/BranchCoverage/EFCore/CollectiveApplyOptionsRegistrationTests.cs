@@ -31,6 +31,7 @@ public class CollectiveApplyOptionsRegistrationTests {
     configured.AddSingleton(Options.Create(new PostgresOptions {
       CollectiveApplyBatchSize = 7,
       CollectiveApplyStatementTimeoutSeconds = 9,
+      CollectiveReplaySpecCacheCapacity = 11,
     }));
     configured.AddCollectiveEventsEFCore<PolicyContext>();
     await using var configuredProvider = configured.BuildServiceProvider();
@@ -41,6 +42,7 @@ public class CollectiveApplyOptionsRegistrationTests {
     await Assert.That(fallback).IsSameReferenceAs(CollectiveApplyOptions.Default);
     await Assert.That(custom.BatchSize).IsEqualTo(7);
     await Assert.That(custom.StatementTimeoutSeconds).IsEqualTo(9);
+    await Assert.That(custom.ReplaySpecCacheCapacity).IsEqualTo(11);
   }
 
   /// <summary>A DbContext type argument; it is never constructed here.</summary>

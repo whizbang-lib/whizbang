@@ -136,7 +136,7 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
       ? PgIdentifier.Quote(table)
       : PgIdentifier.Quote(schema) + "." + PgIdentifier.Quote(table);
 
-    var (setList, setParameters) = _compileSetList(assignments);
+    var (setList, setParameters) = CompileSetList(assignments);
 
     // Compile the predicate straight to SQL (no SELECT-id seq scan). The bare table name qualifies the outer
     // row inside any correlated EXISTS; the sibling table resolves via ICollectiveSiblingTableSource on the
@@ -253,7 +253,7 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
   /// keyed array in a jsonb column, through the same upsert expression. A comparison over a physical field reads the
   /// column null-safely, and when no document path changes <c>data</c> is not assigned at all.
   /// </summary>
-  private static (string SetList, List<KeyValuePair<string, object>> Parameters) _compileSetList(
+  internal static (string SetList, List<KeyValuePair<string, object>> Parameters) CompileSetList(
       List<CollectiveSettersRewriter.CollectiveSetterAssignment> assignments) {
     var setExpr = new StringBuilder("data");
     var documentWrites = 0;

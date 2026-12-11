@@ -15,6 +15,22 @@
     <WhizbangReleaseTargetFrameworks>net10.0;net11.0</WhizbangReleaseTargetFrameworks>
     <TargetFrameworks Condition="'$(WhizbangReleaseBuild)' == 'true' or '$(MSBuildIsRestoring)' == 'true'">$(WhizbangReleaseTargetFrameworks)</TargetFrameworks>
     <TargetFrameworks Condition="'$(TargetFrameworks)' == ''">$(WhizbangDevelopmentTargetFramework)</TargetFrameworks>
+    <!-- The framework whose SDK compiler the baseline Roslyn build serves (#2989, Directory.Packages.props). -->
+    <WhizbangRoslynBaselineTargetFramework>net10.0</WhizbangRoslynBaselineTargetFramework>
+  </PropertyGroup>
+
+  <!-- The baseline Roslyn build of an analyzer or generator (#2989): <name>.RoslynBaseline.csproj, beside <name>.csproj,
+       imports that project and builds the same source against the baseline Roslyn (Directory.Packages.props). It is the
+       same assembly, so its outputs, intermediates and lock file are kept apart from the project's own; the lock file
+       keeps the name packages.lock.json, so the lock file tooling handles it like any other. Set here because the SDK
+       derives its paths from these before the project file is read. Directory.Build.targets does the rest. -->
+  <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.RoslynBaseline'))">
+    <WhizbangRoslynBaseline>true</WhizbangRoslynBaseline>
+    <AssemblyName>$(MSBuildProjectName.Replace('.RoslynBaseline', ''))</AssemblyName>
+    <BaseOutputPath>bin/RoslynBaseline/</BaseOutputPath>
+    <BaseIntermediateOutputPath>obj/RoslynBaseline/</BaseIntermediateOutputPath>
+    <NuGetLockFilePath>RoslynBaseline/packages.lock.json</NuGetLockFilePath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <PropertyGroup>
