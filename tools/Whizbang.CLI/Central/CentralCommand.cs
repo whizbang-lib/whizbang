@@ -73,6 +73,7 @@ internal static class CentralCommand {
         "keygen" => await _keygenAsync(args, output, writePrivateKey, cancellationToken),
         "enroll" => await _enrollAsync(args, output, createHandler, readFile, cancellationToken),
         "revoke" => await _revokeAsync(args, output, createHandler, cancellationToken),
+        "migrate-keys" => throw new NotImplementedException(),
         _ => throw new ArgumentException($"Unknown central subcommand: {args[0]}"),
       };
     } catch (Exception ex) when (ex is ArgumentException or HttpRequestException or IOException or InvalidOperationException) {

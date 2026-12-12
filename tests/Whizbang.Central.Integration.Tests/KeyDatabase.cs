@@ -37,6 +37,20 @@ internal sealed class KeyDatabase : IAsyncDisposable {
     return (long)(await command.ExecuteScalarAsync())!;
   }
 
+  internal async Task<T> ScalarAsync<T>(string sql) {
+    await using var connection = new NpgsqlConnection(ConnectionString);
+    await connection.OpenAsync();
+    await using var command = new NpgsqlCommand(sql, connection);
+    return (T)(await command.ExecuteScalarAsync())!;
+  }
+
+  internal async Task ExecuteAsync(string sql) {
+    await using var connection = new NpgsqlConnection(ConnectionString);
+    await connection.OpenAsync();
+    await using var command = new NpgsqlCommand(sql, connection);
+    await command.ExecuteNonQueryAsync();
+  }
+
   public async ValueTask DisposeAsync() {
     NpgsqlConnection.ClearAllPools();
     await PerTestDatabaseFactory.DropAsync(Database.Name);

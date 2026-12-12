@@ -346,6 +346,34 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     return await _readRefsAsync(command, cancellationToken).ConfigureAwait(false);
   }
 
+  /// <summary>
+  /// How many keys are wrapped under the current key encryption key and how many under another (#3065): a backend
+  /// migration's dry run. Changes nothing.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The counts.</returns>
+  /// <docs>fundamentals/security/central-service#backend-migration</docs>
+  /// <tests>tests/Whizbang.Central.Integration.Tests/CentralKeyMigrationTests.cs</tests>
+  public ValueTask<SubjectKeyRewrapStatus> GetRewrapStatusAsync(CancellationToken cancellationToken = default) =>
+    throw new NotImplementedException(_table);
+
+  /// <summary>
+  /// Re-wraps at most <paramref name="max"/> keys that are under another key encryption key under the current one (#3065),
+  /// in subject key order after <paramref name="after"/>, then the index keys once the subject keys are done. A key keeps
+  /// its id, version, material and age, so no data protected by it changes. A key destroyed meanwhile is skipped, and a key
+  /// created meanwhile is already under the current key encryption key. Stopping between batches loses nothing: a key's
+  /// wrap is its own progress, so a pass started again re-wraps only what is left.
+  /// </summary>
+  /// <param name="max">The most keys to re-wrap.</param>
+  /// <param name="after">The last subject key the previous batch read; <see langword="null"/> to start a pass.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>How many keys were re-wrapped, and where the next batch starts.</returns>
+  /// <exception cref="System.Security.Cryptography.CryptographicException">A key no configured key encryption key unwraps.</exception>
+  /// <docs>fundamentals/security/central-service#backend-migration</docs>
+  /// <tests>tests/Whizbang.Central.Integration.Tests/CentralKeyMigrationTests.cs</tests>
+  public ValueTask<SubjectKeyRewrapBatch> RewrapAsync(int max, SubjectKeyRef? after = null, CancellationToken cancellationToken = default) =>
+    throw new NotImplementedException(_table);
+
   /// <inheritdoc />
   public async ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) {
     await using var command = _dataSource.CreateWhizbangCommand($"SELECT sequence FROM {_erasureHeadTable} WHERE id");

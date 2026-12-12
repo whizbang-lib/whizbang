@@ -130,6 +130,21 @@ public static class CentralEndpoints {
     return group;
   }
 
+  /// <summary>
+  /// Maps the operator's backend migration under <paramref name="pattern"/> (default <c>/whizbang/central/key-migration</c>,
+  /// #3065): <c>GET</c> is the dry run (the backend keys are wrapped under, the backends still read, and how many keys are
+  /// not yet under it), and <c>POST</c> re-wraps one bounded batch (body <c>{"max":1000,"after":{...}}</c>, the
+  /// <c>next</c> of the previous answer) and answers the same report. <c>whizbang central migrate-keys</c> calls them until
+  /// nothing is left. They rewrite every key's wrap, so map them behind the authorization the application chooses
+  /// (<c>.RequireAuthorization(...)</c> on the returned group), as the enrollment endpoints are.
+  /// </summary>
+  /// <param name="endpoints">The route builder.</param>
+  /// <param name="pattern">The routes' prefix.</param>
+  /// <returns>The routes' group, for authorization.</returns>
+  /// <exception cref="InvalidOperationException">The central service is not registered (<c>AddWhizbangCentral</c>).</exception>
+  public static RouteGroupBuilder MapWhizbangCentralKeyMigration(this IEndpointRouteBuilder endpoints, string pattern = CentralRoutes.KEY_MIGRATION) =>
+    throw new NotImplementedException();
+
   private static async Task _tokenAsync(HttpContext http) {
     var server = _server(http);
     await server.Directory.EnsureReadyAsync(http.RequestAborted).ConfigureAwait(false);

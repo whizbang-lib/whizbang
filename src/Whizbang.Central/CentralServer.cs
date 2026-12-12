@@ -63,4 +63,6 @@ internal sealed record DestroyRecordWire(
 [JsonSourceGenerationOptions(WriteIndented = false, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
   DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(List<DestroyRecordWire>))]
+[JsonSerializable(typeof(KeyMigrationRequest))]
+[JsonSerializable(typeof(KeyMigrationReport))]
 internal sealed partial class CentralServerJsonContext : JsonSerializerContext;
