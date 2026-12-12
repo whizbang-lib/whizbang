@@ -135,6 +135,9 @@ public sealed class AgeBlindSubjectKeyStoreContractTests : SubjectKeyStoreContra
 
   protected override DateTimeOffset Now => _store.Inner.Now;
 
+  // #3089: written before versions, it keeps one version of each key.
+  protected override bool KeepsKeyVersions => false;
+
   protected override Task<ISubjectKeyStore> CreateStoreAsync() => Task.FromResult<ISubjectKeyStore>(_store);
 
   protected override Task AdvanceAsync(TimeSpan by) {
