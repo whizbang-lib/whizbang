@@ -240,6 +240,11 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
     _ = await _store().RestoreAsync(stream);
     var recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx);
     await Assert.That(await recovery.RecoverAsync(newest)).IsTrue();
+    // The re-entered outbox row is published, which settles the newest copy Recovered (241).
+    await _executeAsync(conn,
+      "SELECT complete_outbox_published(ARRAY(SELECT source_id FROM wh_dead_letters WHERE dead_letter_id = @id))",
+      ("id", newest));
+    await Assert.That(await _deadLetterStateAsync(conn, newest)).IsEqualTo("3|0").Because("the newest copy recovered");
 
     await Assert.That(await _hotVersionsAsync(conn, stream)).IsEquivalentTo([1L, 2L]).Because("the newest copy's append landed");
     await Assert.That(await _deadLetterStateAsync(conn, older)).IsEqualTo("3|0")
@@ -261,6 +266,11 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
     _ = await _store().RestoreAsync(stream);
     var recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx);
     await Assert.That(await recovery.RecoverAsync(newest)).IsTrue();
+    // The re-entered outbox row is published, which settles the newest copy Recovered (241).
+    await _executeAsync(conn,
+      "SELECT complete_outbox_published(ARRAY(SELECT source_id FROM wh_dead_letters WHERE dead_letter_id = @id))",
+      ("id", newest));
+    await Assert.That(await _deadLetterStateAsync(conn, newest)).IsEqualTo("3|0").Because("the newest copy recovered");
 
     await Assert.That(await _deadLetterStateAsync(conn, older)).IsEqualTo("2|2")
       .Because("nothing automatic overrides an operator's hold (#2860)");
@@ -398,7 +408,6 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
   /// </summary>
   [Test]
   public async Task OnlyAWaitingAppendHeldByABudgetSpentBeforeItsRestore_IsDueAgain_OnceAsync() {
-    await using var ctx = CreateDbContext();
     await using var conn = await _openAsync();
     var triedSince = await _restoredAndHeldAsync(conn);
     await _executeAsync(conn, "UPDATE wh_dead_letters SET last_recovery_at = NOW() + INTERVAL '1 minute' WHERE dead_letter_id = @id",
@@ -438,11 +447,11 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
     await Assert.That(await _deadLetterStateAsync(conn, older)).IsEqualTo("2|0")
       .Because("an older copy of the same append stays held, so an append is never replayed twice");
 
-    // Tried and held again by the worker after the revival: the next cycle leaves it held.
-    var recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx);
-    await Assert.That(await recovery.RecoverAsync(revived)).IsTrue();
+    // Tried and held again by the worker after the revival (its replay refused, so its event was not stored): the next
+    // cycle leaves it held. A replay that stored the event would settle it instead (#3082).
     await _executeAsync(conn, """
-      UPDATE wh_dead_letters SET recovered_at = NULL, recovery_status = 2, next_recovery_at = NULL, recovery_attempts = 3
+      UPDATE wh_dead_letters SET recovered_at = NULL, recovery_status = 2, next_recovery_at = NULL, recovery_attempts = 3,
+                                 last_recovery_at = NOW() + INTERVAL '1 minute'
       WHERE dead_letter_id = @id
       """, ("id", revived));
     await _runRestoreStepAsync();
