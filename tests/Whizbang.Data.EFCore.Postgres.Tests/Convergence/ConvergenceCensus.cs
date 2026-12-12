@@ -179,7 +179,7 @@ internal static class ConvergenceCensus {
     var known = new List<string>();
     foreach (var stream in placedUnderLegacyIds.GroupBy(p => p.Origin.Stream)) {
       var excludedThere = excludedCopyOf.Where(e => e.Value.Stream == stream.Key).Select(e => writtenById[e.Key]).ToList();
-      var verdict = await _knownByPlacementAsync(origin, consumer, h.OriginId, stream.Key, [.. stream], excludedThere);
+      var verdict = await _knownByPlacementAsync(origin, consumer, h.OriginId, stream.Key, [.. stream], excludedThere, consumed);
       if (verdict is null) {
         known.Add($"known, explained by placement (#3035): stream {stream.Key} holds {stream.Count()} placed child(ren) under "
           + "legacy ids; its stored digest differs from the origin's by exactly them, and the stored-digest heal says so");
@@ -319,12 +319,13 @@ internal static class ConvergenceCensus {
   /// so. The census folds it itself: the consumer's stored digest of the stream with each placed child's legacy id turned
   /// into the origin's, against the origin's stored digest of it less the copies the consumer excluded, lanes and count.
   /// Then the engine's stored-digest heal (<c>wh_integrity_stored_digests_match</c>) is asked of each of the origin's buckets
-  /// of the stream, as its own exclusions leave them. Null when both agree; otherwise what differs.
+  /// of the stream, as its own exclusions leave them. Null when both agree; otherwise what differs. Only the types the
+  /// consumer consumes are compared (round 11): a consumer of one child type of a composite holds no bucket of the others.
   /// </summary>
   private static async Task<string?> _knownByPlacementAsync(NpgsqlConnection origin, NpgsqlConnection consumer, Guid originId,
-      Guid stream, List<(OriginEvent Origin, HeldEvent Legacy)> placed, List<OriginEvent> excludedCopies) {
-    var (mineLo, mineHi, mineCount) = await _storedAsync(consumer, originId, stream);
-    var (theirLo, theirHi, theirCount) = await _storedAsync(origin, _ownLane, stream);
+      Guid stream, List<(OriginEvent Origin, HeldEvent Legacy)> placed, List<OriginEvent> excludedCopies, HashSet<string> consumed) {
+    var (mineLo, mineHi, mineCount) = await _storedAsync(consumer, originId, stream, consumed);
+    var (theirLo, theirHi, theirCount) = await _storedAsync(origin, _ownLane, stream, consumed);
     var (swapLo, swapHi, _) = await _lanesAsync(consumer, """
       SELECT bit_xor(_wh_digest_lane(a, 0) # _wh_digest_lane(b, 0)), bit_xor(_wh_digest_lane(a, 1) # _wh_digest_lane(b, 1)), 0
       FROM unnest(@a, @b) AS t(a, b)
@@ -333,7 +334,7 @@ internal static class ConvergenceCensus {
     if ((mineLo ^ swapLo, mineHi ^ swapHi, mineCount) != (theirLo ^ lessLo, theirHi ^ lessHi, theirCount - lessCount)) {
       return "the stored stream digest differs from the origin's beyond its placed children";
     }
-    foreach (var (tenant, type, lo, hi) in await _bucketsAsync(origin, stream)) {
+    foreach (var (tenant, type, lo, hi) in (await _bucketsAsync(origin, stream)).Where(b => consumed.Contains(VersionFree(b.Type)))) {
       var (bucketLessLo, bucketLessHi, _) = await _excludedLanesAsync(consumer, excludedCopies, type);
       await using var cmd = consumer.CreateCommand();
       cmd.CommandText = "SELECT (wh_integrity_stored_digests_match(@o, ARRAY[@te], ARRAY[@ty], ARRAY[@s], ARRAY[@lo], ARRAY[@hi]))[1]";
@@ -350,11 +351,22 @@ internal static class ConvergenceCensus {
     return null;
   }
 
-  private static Task<(long Lo, long Hi, long Count)> _storedAsync(NpgsqlConnection conn, Guid lane, Guid stream) =>
-    _lanesAsync(conn, """
-      SELECT COALESCE(bit_xor(digest_lo), 0), COALESCE(bit_xor(digest_hi), 0), COALESCE(sum(event_count), 0)
-      FROM wh_stream_digests WHERE origin_service_id = @o AND stream_id = @s
-      """, ("o", lane), ("s", stream));
+  // A stream's stored digest on one lane, folded over the buckets of the consumed types only.
+  private static async Task<(long Lo, long Hi, long Count)> _storedAsync(NpgsqlConnection conn, Guid lane, Guid stream,
+      HashSet<string> consumed) {
+    var (lo, hi, count) = (0L, 0L, 0L);
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT event_type, digest_lo, digest_hi, event_count FROM wh_stream_digests WHERE origin_service_id = @o AND stream_id = @s";
+    cmd.Parameters.AddWithValue("o", lane);
+    cmd.Parameters.AddWithValue("s", stream);
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      if (consumed.Contains(VersionFree(reader.GetString(0)))) {
+        (lo, hi, count) = (lo ^ reader.GetInt64(1), hi ^ reader.GetInt64(2), count + Convert.ToInt64(reader.GetValue(3), System.Globalization.CultureInfo.InvariantCulture));
+      }
+    }
+    return (lo, hi, count);
+  }
 
   private static Task<(long Lo, long Hi, long Count)> _excludedLanesAsync(NpgsqlConnection conn, List<OriginEvent> excludedCopies, string? type) =>
     _lanesAsync(conn, "SELECT COALESCE(bit_xor(_wh_digest_lane(i, 0)), 0), COALESCE(bit_xor(_wh_digest_lane(i, 1)), 0), count(*) FROM unnest(@ids) AS i",
