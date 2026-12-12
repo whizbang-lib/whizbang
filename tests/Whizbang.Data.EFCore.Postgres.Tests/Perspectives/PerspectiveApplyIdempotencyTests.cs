@@ -607,8 +607,10 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
         [_polymorphic(ahead, new ActionTestSoftDeletedEvent { StreamId = streamId, DeletedAt = deletedAt }, 200L)], CancellationToken.None);
     }
     await using (var check = CreateDbContext()) {
-      var meta = await new EFCorePostgresPerspectiveStore<ActionTestModel>(check, "wh_per_action_test__store").GetMetadataByStreamIdAsync(streamId);
-      await Assert.That(meta!.CommitSequence).IsEqualTo(200L).Because("precondition: the row's position is past the late event");
+      // The event at 200 soft-deletes (#3063): the stream's record is a deleted one, positioned at that event.
+      IPerspectiveStore<ActionTestModel> store = new EFCorePostgresPerspectiveStore<ActionTestModel>(check, "wh_per_action_test__store");
+      var deleted = await store.ReadLatestDeletedLifeAsync(streamId);
+      await Assert.That(deleted!.Read.Metadata!.CommitSequence).IsEqualTo(200L).Because("precondition: the row's position is past the late event");
     }
 
     // Now the event committed in between arrives.
@@ -624,6 +626,7 @@ public class PerspectiveApplyIdempotencyTests : EFCoreTestBase {
       .Because("the event committed at 150 was never folded; dropping it as already applied leaves the row wrong for good");
     await Assert.That(row.Data.DeletedAt.HasValue).IsTrue()
       .Because("the re-fold keeps what the row already had from the event at 200");
+    await Assert.That(row.IsDeleted).IsTrue().Because("the event at 200 still deletes the record after the re-fold (#3063)");
   }
 
   /// <summary>Records every log line the runner writes, so a test can tell whether it took the rewind path.</summary>
