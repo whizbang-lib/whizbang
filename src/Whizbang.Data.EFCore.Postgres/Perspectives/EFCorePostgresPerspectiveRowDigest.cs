@@ -29,6 +29,12 @@ namespace Whizbang.Data.EFCore.Postgres.Perspectives;
 /// which is the question a cursor already answers. Excluding it makes a moved digest mean the row's content moved.
 /// </para>
 /// <para>
+/// <strong>Every record of the stream (#3063).</strong> A stream's records are its lives: the live record and its
+/// deleted ones. Each line carries its <c>deleted_id</c> and <c>deleted_at</c>, read from the row as JSON so a table
+/// without the columns digests as before, and a record moved to a deleted life with its content unchanged reads as a
+/// change.
+/// </para>
+/// <para>
 /// Ordered so the digest does not depend on the order rows come back in, and computed in one statement so it does
 /// not depend on reading them into memory either. The connection is opened once for both the table lookup and the
 /// digest: EF's <c>OpenConnectionAsync</c> is reference counted, so this nests safely inside a caller that already
@@ -124,7 +130,9 @@ public sealed class EFCorePostgresPerspectiveRowDigest(
         """
         SELECT md5(string_agg(line, E'\n' ORDER BY line))
           FROM (SELECT r.id::text || '|' || coalesce(r.version::text, '')
-                       || '|' || coalesce(r.data::text, '') AS line
+                       || '|' || coalesce(r.data::text, '')
+                       || '|' || coalesce(to_jsonb(r) ->> 'deleted_id', '')
+                       || '|' || coalesce(to_jsonb(r) ->> 'deleted_at', '') AS line
                   FROM {0} r
                  WHERE r.id = ANY(@ids)) rows
         """,
