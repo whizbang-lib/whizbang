@@ -1178,7 +1178,7 @@ jobs:
       contents: read
       packages: read   # the CI image mirror (reusable workflow needs it)
     # The three Postgres-tagged projects run sequentially inside one job (shared containers),
-    # and EFCore alone is ~87% of it — so EFCore is sliced by shard category (efcore-6 to efcore-13 are the convergence
+    # and EFCore alone is ~87% of it, so EFCore is sliced by shard category (efcore-6 to efcore-13 are the convergence
     # matrix, one capability each, and efcore-14 and 15 the rest of the convergence harness, #3010: its runs hold the
     # manifest receptors' per-process gates, so they run one at a time in a process) while
     # Dapper and Soak ride their own runners, as do the protected-event drain project (#2918) and the central service's
