@@ -72,9 +72,10 @@ public partial class PlacedChildOriginIdReadGuardTests {
                                                        && !latest[f].Contains(EPOCH_HELPER + "(", StringComparison.Ordinal))];
 
     await Assert.That(namesTheTable).IsEquivalentTo(
-        [HELPER, EPOCH_HELPER, STORED_HELPER, "wh_integrity_exclusion_adjustment", "wh_record_placed_child_origin_ids"])
-      .Because("the helpers are the record's readers, the exclusion adjustment reads one mark's child by its key, and the "
-        + "fill's record function is its one writer");
+        [HELPER, EPOCH_HELPER, STORED_HELPER, "wh_integrity_exclusion_adjustment", "wh_placed_child_reask_ask",
+          "wh_record_placed_child_origin_ids"])
+      .Because("the helpers are the record's readers, the exclusion adjustment reads one mark's child by its key, the "
+        + "re-ask reads only whether a child's id is recorded (#3010), and the fill's record function is its one writer");
     await Assert.That(missing).IsEmpty()
       .Because("each windowed fold hashing an event id reads the correction, or it folds a placed child under its legacy id: "
         + string.Join(", ", missing));
