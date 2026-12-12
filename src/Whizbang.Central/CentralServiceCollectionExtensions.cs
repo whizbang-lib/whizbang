@@ -111,7 +111,7 @@ public static class CentralServiceCollectionExtensions {
     services.TryAddSingleton(static sp => new CentralErasureNotifier(
       sp.GetService<ITransport>, sp.GetRequiredService<ISubjectKeyStore>(), sp.GetService<IServiceInstanceProvider>(),
       sp.GetService<TimeProvider>() ?? TimeProvider.System, sp.GetRequiredService<SubjectDataProtectionMetrics>(),
-      sp.GetService<ILogger<CentralErasureNotifier>>()));
+      sp.GetRequiredService<ILogger<CentralErasureNotifier>>()));
     services.TryAddSingleton<ISubjectErasureAnnouncer>(static sp => sp.GetRequiredService<CentralErasureNotifier>());
     SubjectErasureNoticeWorker.Register(services);
     services.TryAddSingleton(static sp => new CentralServer {

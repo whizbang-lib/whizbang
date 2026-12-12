@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Whizbang.Core.DataProtection;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Transports;
@@ -29,13 +28,13 @@ internal sealed partial class CentralErasureNotifier : ISubjectErasureAnnouncer 
   private readonly ILogger _logger;
 
   internal CentralErasureNotifier(Func<ITransport?> transport, ISubjectKeyStore store, IServiceInstanceProvider? instance,
-      TimeProvider time, SubjectDataProtectionMetrics metrics, ILogger<CentralErasureNotifier>? logger) {
+      TimeProvider time, SubjectDataProtectionMetrics metrics, ILogger<CentralErasureNotifier> logger) {
     _transport = transport;
     _store = store;
     _instance = instance;
     _time = time;
     _metrics = metrics;
-    _logger = logger ?? NullLogger<CentralErasureNotifier>.Instance;
+    _logger = logger;
   }
 
   /// <inheritdoc />

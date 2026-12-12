@@ -5,7 +5,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Whizbang.Core;
 using Whizbang.Core.DataProtection;
 using Whizbang.Core.Observability;
@@ -24,7 +23,8 @@ namespace Whizbang.Central.Client;
 /// <remarks>
 /// One subscription per service (<see cref="SubjectErasureTopic.SubscribeDestination"/>), like the operating-mode control
 /// topic: the instance that receives a notification pulls and cascades, and rings its service's other instances over the
-/// signal bus as every cascade does. With no transport registered, nothing subscribes and the follower polls, as before;
+/// signal bus as every cascade does. It obeys the instance's run permit: a paused, standing-down or stopping instance
+/// receives nothing (#2045). With no transport registered, nothing subscribes and the follower polls, as before;
 /// a subscription the broker refuses (one that belongs to another environment) is logged and the follower polls.
 /// </remarks>
 internal sealed partial class SubjectErasureNoticeWorker : BackgroundService {
@@ -35,16 +35,24 @@ internal sealed partial class SubjectErasureNoticeWorker : BackgroundService {
   private readonly string _service;
   private readonly SubjectDataProtectionMetrics _metrics;
   private readonly ILogger _logger;
+  private readonly SemaphoreSlim _gate = new(1, 1);
+  private readonly IDisposable _obedience;
   private ISubscription? _subscription;
 
   internal SubjectErasureNoticeWorker(Func<ITransport?> transport, SubjectErasureFollower follower, string service,
-      SubjectDataProtectionMetrics metrics, ILogger<SubjectErasureNoticeWorker>? logger) {
+      SubjectDataProtectionMetrics metrics, Core.RunControl.WhizbangRunPermit runPermit, ILogger<SubjectErasureNoticeWorker> logger) {
+    RunPermit = runPermit;
     _transport = transport;
     _follower = follower;
     _service = service;
     _metrics = metrics;
-    _logger = logger ?? NullLogger<SubjectErasureNoticeWorker>.Instance;
+    _logger = logger;
+    // #2045: a paused, standing-down or stopping instance receives nothing; its follower still polls when it resumes.
+    _obedience = RunPermit.Obey((_, ct) => ApplyAsync(ct));
   }
+
+  /// <summary>The instance's run permit, which pauses the subscription while it is closed (#2045).</summary>
+  internal Core.RunControl.WhizbangRunPermit RunPermit { get; }
 
   private readonly TaskCompletionSource _subscribed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -63,13 +71,18 @@ internal sealed partial class SubjectErasureNoticeWorker : BackgroundService {
       LogNoTransport(_logger, _service);
       return;
     }
+    await _gate.WaitAsync(stoppingToken).ConfigureAwait(false);
     try {
       _subscription = await transport.SubscribeBatchAsync(
         HandleAsync, SubjectErasureTopic.SubscribeDestination(_service), _batch, stoppingToken).ConfigureAwait(false);
     } catch (Exception ex) when (ex is not OperationCanceledException) {
       LogNotSubscribed(_logger, ex, _service);
       return;
+    } finally {
+      _gate.Release();
     }
+    // The permit may have closed while it subscribed: the subscription receives only while it is open.
+    await ApplyAsync(stoppingToken).ConfigureAwait(false);
     LogSubscribed(_logger, _service);
     _subscribed.TrySetResult();
   }
@@ -92,9 +105,30 @@ internal sealed partial class SubjectErasureNoticeWorker : BackgroundService {
     return Task.CompletedTask;
   }
 
+  /// <summary>Pauses the subscription while the run permit is closed, and resumes it once it reopens.</summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes once the subscription matches the permit.</returns>
+  internal async Task ApplyAsync(CancellationToken cancellationToken) {
+    await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+    try {
+      if (_subscription is not { } subscription) {
+        return;
+      }
+      if (RunPermit.IsRunning) {
+        await subscription.ResumeAsync().ConfigureAwait(false);
+      } else {
+        await subscription.PauseAsync().ConfigureAwait(false);
+      }
+    } finally {
+      _gate.Release();
+    }
+  }
+
   /// <inheritdoc />
   public override void Dispose() {
+    _obedience.Dispose();
     _subscription?.Dispose();
+    _gate.Dispose();
     base.Dispose();
   }
 
@@ -103,12 +137,16 @@ internal sealed partial class SubjectErasureNoticeWorker : BackgroundService {
   /// transport is registered, whenever that registration happens, and does nothing otherwise.
   /// </summary>
   internal static void Register(IServiceCollection services) {
+    // Logging is the framework's, TryAdd-based: a host's own logging is untouched, and the worker always has a logger.
+    services.AddLogging();
     services.TryAddSingleton(static sp => new SubjectErasureNoticeWorker(
       sp.GetService<ITransport>,
       sp.GetRequiredService<SubjectErasureFollower>(),
       sp.GetService<IServiceInstanceProvider>()?.ServiceName ?? "unnamed",
       sp.GetRequiredService<SubjectDataProtectionMetrics>(),
-      sp.GetService<ILogger<SubjectErasureNoticeWorker>>()));
+      // #2045: the instance's one run permit, when the host runs the worker pipeline (which registers it).
+      sp.GetService<Core.RunControl.WhizbangRunPermit>() ?? new Core.RunControl.WhizbangRunPermit(),
+      sp.GetRequiredService<ILogger<SubjectErasureNoticeWorker>>()));
     Core.Startup.WhizbangWorkerServiceCollectionExtensions.AddWhizbangWorker(
       services, Core.Startup.StartupStage.Coordinate, static sp => sp.GetRequiredService<SubjectErasureNoticeWorker>());
   }
