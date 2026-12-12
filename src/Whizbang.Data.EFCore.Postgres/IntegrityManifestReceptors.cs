@@ -2152,8 +2152,10 @@ public sealed partial class IntegrityManifestReceptor(
           // #2927: what this service holds there counts without the cut prefix it left out, so a window wholly inside
           // history the origin cut is quiet on both sides.
           && (message.Digests.Count > 0 || !localByBucket.Values.Any(d => originReports(d.EventType)));
-      if (verifiedWhole && message.ComputedThrough is long through
+      if (verifiedWhole
           && (message.SinceSequence ?? 0) <= await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false)) {
+        // A verified whole window is a windowed one, so the origin said where it computed through.
+        var through = message.ComputedThrough.GetValueOrDefault();
         await coordinator.AdvanceIntegritySealAsync(message.OriginServiceId, through, cancellationToken)
           .ConfigureAwait(false);
         LogSealAdvanced(logger, message.OriginServiceName, through);
