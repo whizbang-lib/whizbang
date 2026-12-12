@@ -121,6 +121,8 @@
     { "name": "wh_origin_position_walk", "order": "origin_service_id", "churnTable": true },
     { "name": "wh_origin_version_walk", "order": "origin_service_id", "churnTable": true },
     { "name": "wh_placed_child_origin_ids", "order": "event_id", "scrub": { "scope_tenant": "tenant", "event_type": "type" }, "churn": ["recorded_at"] },
+    { "name": "wh_placed_child_reasks", "order": "event_id", "churn": ["asks", "next_ask_at"] },
+    { "name": "wh_origin_answers_ids", "order": "origin_service_id", "churn": ["recorded_at"] },
     { "name": "wh_place_checks", "order": "event_id", "churn": ["asked_at"] },
     { "name": "wh_legacy_child_id_boundary", "order": "singleton" },
     {
