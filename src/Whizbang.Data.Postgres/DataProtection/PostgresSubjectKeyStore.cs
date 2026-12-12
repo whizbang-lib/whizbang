@@ -44,11 +44,9 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       throw new InvalidOperationException(
         $"The subject key database has no connection string: set {SubjectKeyDatabaseOptions.SECTION}:ConnectionString.");
     }
-    _wrapper = options.KeyWrapper ?? (string.IsNullOrWhiteSpace(options.KeyEncryptionKey?.Reveal())
-      ? throw new InvalidOperationException(
-        $"The subject key database has no key encryption key: set {SubjectKeyDatabaseOptions.SECTION}:KeyEncryptionKey (32 "
-        + "bytes in base64, from a secret store) or a KeyWrapper. Keys are never stored unwrapped.")
-      : new LocalAesKeyWrapper(options.KeyEncryptionKeyId, Convert.FromBase64String(options.KeyEncryptionKey.Reveal())));
+    _wrapper = options.CreateKeyWrapper() ?? throw new InvalidOperationException(
+      $"The subject key database has no key encryption key: set {SubjectKeyDatabaseOptions.SECTION}:KeyEncryptionKey (32 "
+      + "bytes in base64, from a secret store) or a KeyWrapper. Keys are never stored unwrapped.");
     Schema = options.Schema;
     _table = $"{SqlText.Identifier(options.Schema)}.wh_subjects";
     _indexTable = $"{SqlText.Identifier(options.Schema)}.wh_index_keys";
@@ -412,11 +410,73 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)identity.PepperId ?? DBNull.Value });
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-    return new SubjectKeyRewrapStatus(_wrapper.KeyId, reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3)) {
+    var status = new SubjectKeyRewrapStatus(_wrapper.KeyId, reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3)) {
       PepperId = identity.PepperId,
       Erasures = reader.GetInt64(4),
       ErasuresRemaining = reader.GetInt64(5),
     };
+    await reader.DisposeAsync().ConfigureAwait(false);
+    var byKek = new Dictionary<string, long>(StringComparer.Ordinal);
+    foreach (var (kekId, keys) in await _keysByKeyEncryptionKeyAsync(cancellationToken).ConfigureAwait(false)) {
+      byKek[kekId] = keys;
+    }
+    return status with { ByKeyEncryptionKey = byKek };
+  }
+
+  /// <summary>
+  /// Refuses a key database holding keys under a key encryption key no configured one unwraps (#3089): one that was retired
+  /// before the re-wrap moved every key off it. One key under each key encryption key other than the current one is
+  /// unwrapped as a probe; changes nothing.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when every key encryption key in use is configured.</returns>
+  /// <exception cref="SubjectKeyEncryptionKeyRetiredException">A key encryption key in use is not configured.</exception>
+  /// <docs>fundamentals/security/subject-data-protection#rotating-the-key-encryption-key</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/PostgresKeyEncryptionKeyRotationTests.cs</tests>
+  public async Task VerifyKeyEncryptionKeysAsync(CancellationToken cancellationToken = default) {
+    var identity = await IdentityAsync(cancellationToken).ConfigureAwait(false);
+    foreach (var (kekId, keys) in await _keysByKeyEncryptionKeyAsync(cancellationToken).ConfigureAwait(false)) {
+      if (kekId == _wrapper.KeyId) {
+        continue;
+      }
+      try {
+        await _probeAsync(kekId, identity, cancellationToken).ConfigureAwait(false);
+      } catch (System.Security.Cryptography.CryptographicException unwrapFailed) {
+        throw new SubjectKeyEncryptionKeyRetiredException(kekId, keys, unwrapFailed);
+      }
+    }
+  }
+
+  // Each key encryption key keys are under, and how many: subject keys and index keys.
+  private async Task<List<(string KekId, long Keys)>> _keysByKeyEncryptionKeyAsync(CancellationToken cancellationToken) {
+    await using var command = _dataSource.CreateWhizbangCommand(
+      $"SELECT kek_id, count(*) FROM (SELECT kek_id FROM {_table} UNION ALL SELECT kek_id FROM {_indexTable}) k GROUP BY kek_id ORDER BY kek_id");
+    List<(string KekId, long Keys)> found = [];
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      found.Add((reader.GetString(0), reader.GetInt64(1)));
+    }
+    return found;
+  }
+
+  // Unwraps one key under <paramref name="kekId"/>: a subject key when one is under it, else an index key.
+  private async Task _probeAsync(string kekId, SubjectIdentity identity, CancellationToken cancellationToken) {
+    await using (var command = _dataSource.CreateWhizbangCommand(
+      $"SELECT subject_id, data_class, purpose, dek_id, key_version, wrapped_key, kek_id, sealed_subject FROM {_table} WHERE kek_id = $1 LIMIT 1")) {
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = kekId });
+      if ((await _readKeysAsync(command, identity, cancellationToken).ConfigureAwait(false)).Count > 0) {
+        return;
+      }
+    }
+    await using var index = _dataSource.CreateWhizbangCommand(
+      $"SELECT data_class, purpose, dek_id, key_version, wrapped_key FROM {_indexTable} WHERE kek_id = $1 LIMIT 1");
+    index.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = kekId });
+    await using var reader = await index.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+    var purpose = reader.GetString(1);
+    await _wrapper.UnwrapAsync((byte[])reader[4], kekId,
+      _indexAssociatedData(new ProtectedIndexSlice(reader.GetString(0), purpose.Length == 0 ? null : purpose), reader.GetGuid(2), reader.GetInt32(3)),
+      cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -604,12 +664,6 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     return erasures;
   }
 
-  /// <summary>RED stub (#3089).</summary>
-  /// <param name="cancellationToken">Cancellation token.</param>
-  /// <returns>A task.</returns>
-  public async Task VerifyKeyEncryptionKeysAsync(CancellationToken cancellationToken = default) =>
-    await GetErasureSequenceAsync(cancellationToken).ConfigureAwait(false);
-
   /// <inheritdoc />
   public ValueTask DisposeAsync() => _dataSource.DisposeAsync();
 
@@ -755,7 +809,9 @@ public sealed class SubjectKeyEncryptionKeyRetiredException : InvalidOperationEx
   /// <param name="keys">How many keys are wrapped under it.</param>
   /// <param name="innerException">Why the probe failed.</param>
   public SubjectKeyEncryptionKeyRetiredException(string keyEncryptionKeyId, long keys, Exception? innerException)
-    : base(string.Empty, innerException) {
+    : base($"{keys} key(s) in the subject key database are wrapped under the key encryption key '{keyEncryptionKeyId}', which is not "
+      + $"configured, so they cannot be read. Configure it again under {SubjectKeyDatabaseOptions.SECTION}:RetiredKeyEncryptionKeys, run "
+      + "the re-wrap until its status shows no key under it, and only then retire it.", innerException) {
     KeyEncryptionKeyId = keyEncryptionKeyId;
     Keys = keys;
   }

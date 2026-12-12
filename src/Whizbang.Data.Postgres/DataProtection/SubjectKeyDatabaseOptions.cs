@@ -92,6 +92,28 @@ public sealed class SubjectKeyDatabaseOptions {
 
   /// <summary>Where the pepper comes from when not from <see cref="SubjectPepper"/>: a vault or a secret service, set in code.</summary>
   public ISubjectPepperSource? PepperSource { get; set; }
+
+  /// <summary>
+  /// The wrapper keys are wrapped and read under (#3089): <see cref="KeyWrapper"/> when set; otherwise
+  /// <see cref="KeyEncryptionKey"/>, with every one of <see cref="RetiredKeyEncryptionKeys"/> still read; or
+  /// <see langword="null"/> when no key encryption key is configured.
+  /// </summary>
+  /// <exception cref="InvalidOperationException">A retired key encryption key has no key.</exception>
+  internal IMessageBodyKeyWrapper? CreateKeyWrapper() {
+    if (KeyWrapper is not null || string.IsNullOrWhiteSpace(KeyEncryptionKey?.Reveal())) {
+      return KeyWrapper;
+    }
+    var current = Convert.FromBase64String(KeyEncryptionKey.Reveal());
+    if (RetiredKeyEncryptionKeys.Count == 0) {
+      return new LocalAesKeyWrapper(KeyEncryptionKeyId, current);
+    }
+    return new RotatingAesKeyWrapper(new AesKeyEncryptionKey(KeyEncryptionKeyId, current), RetiredKeyEncryptionKeys.Select(static retired =>
+      new AesKeyEncryptionKey(retired.Id, Convert.FromBase64String(string.IsNullOrWhiteSpace(retired.Key?.Reveal())
+        ? throw new InvalidOperationException(
+          $"The retired key encryption key '{retired.Id}' ({SECTION}:RetiredKeyEncryptionKeys) has no key: keep it configured with its "
+          + "32 bytes in base64 until the re-wrap reports no key under it.")
+        : retired.Key.Reveal()))).ToList());
+  }
 }
 
 /// <summary>A pepper rows may still be hashed under, kept readable until a rotation's migration completes (#3065).</summary>

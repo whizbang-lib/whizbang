@@ -35,6 +35,10 @@ public static class SubjectKeyDatabaseServiceCollectionExtensions {
         options.PseudonymizeSubjects = bool.TryParse(section["PseudonymizeSubjects"], out var pseudonymize) && pseudonymize;
         options.SubjectPepper = section["SubjectPepper"] ?? options.SubjectPepper;
         options.SubjectPepperId = section["SubjectPepperId"] ?? options.SubjectPepperId;
+        // #3089: key encryption keys a rotation retired, read until the re-wrap has moved every key off them.
+        foreach (var retired in section.GetSection("RetiredKeyEncryptionKeys").GetChildren()) {
+          options.RetiredKeyEncryptionKeys.Add(new RetiredKeyEncryptionKey { Id = retired["Id"] ?? string.Empty, Key = retired["Key"] });
+        }
         foreach (var retired in section.GetSection("RetiredSubjectPeppers").GetChildren()) {
           options.RetiredSubjectPeppers.Add(new RetiredSubjectPepper { Id = retired["Id"] ?? string.Empty, Pepper = retired["Pepper"] });
         }
