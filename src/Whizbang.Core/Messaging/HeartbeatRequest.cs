@@ -155,6 +155,20 @@ public sealed record HeartbeatRequest(
   public const int STREAM_ORDER_LEVEL = 1;
 
   /// <summary>
+  /// The key in the registry row's metadata that says this instance keeps perspective record lives (#3063): it reads
+  /// live records by <c>(id, deleted_id)</c> and never updates a deleted record as live. A release before it writes none,
+  /// which the perspective lives gate reads as "an earlier release is live".
+  /// </summary>
+  /// <docs>operations/infrastructure/migrations#perspective-record-lives</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:PerspectiveLivesLevel_IsOne_TheLevelThatKeepsPerspectiveLivesAsync</tests>
+  public const string PERSPECTIVE_LIVES_LEVEL_KEY = "perspective_lives_level";
+
+  /// <summary>The perspective lives level this build supports: 1 keeps a stream's records by <c>(id, deleted_id)</c> (#3063).</summary>
+  /// <docs>operations/infrastructure/migrations#perspective-record-lives</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:PerspectiveLivesLevel_IsOne_TheLevelThatKeepsPerspectiveLivesAsync</tests>
+  public const int PERSPECTIVE_LIVES_LEVEL = 1;
+
+  /// <summary>
   /// The metadata key of the largest shared vector field state number this instance has read (#2631,
   /// <see cref="Whizbang.Core.Perspectives.SharedVectorFields.ObservedSequence"/>, which the driver passes to
   /// <see cref="MetadataJson(long)"/> for the store it beats in): a field turned off has its read view

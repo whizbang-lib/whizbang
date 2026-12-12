@@ -465,4 +465,33 @@ public interface IPerspectiveStore<TModel> where TModel : class {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCorePostgresPerspectiveStoreTests.cs:PurgeByPartitionKeyAsync_WithStringPartitionKey_RemovesRecordAsync</tests>
   Task PurgeByPartitionKeyAsync<TPartitionKey>(TPartitionKey partitionKey, CancellationToken cancellationToken = default)
     where TPartitionKey : notnull;
+
+  /// <summary>
+  /// The stream's most recent soft-deleted record (#3063), read when the stream has no live record, so a batch knows it
+  /// continues a deleted stream rather than starting a new one. Null when the stream has no deleted record.
+  /// </summary>
+  /// <remarks>The default is for a store that keeps no deleted records.</remarks>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The most recent deleted record, or null.</returns>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/SoftDeleteRunnerTests.cs:LaterBatch_AfterDelete_IsSkipped_AndCountedAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteStoreSqlTests.cs:ReadLatestDeletedLife_ReadsTheMostRecentlyDeletedRecordAsync</tests>
+  Task<PerspectiveStoredLife<TModel>?> ReadLatestDeletedLifeAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+    Task.FromResult<PerspectiveStoredLife<TModel>?>(null);
+
+  /// <summary>
+  /// Removes deleted records of the stream (#3063): those whose <c>deleted_id</c> is in <paramref name="deletedIds"/>,
+  /// or every one when it is null. A replay removes the lives its events reproduce before it writes them again; a purge
+  /// inside a batch that resurrects removes them all.
+  /// </summary>
+  /// <remarks>The default is for a store that keeps no deleted records.</remarks>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="deletedIds">The deleting events whose records go, or null for every deleted record.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when they are removed.</returns>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteStoreSqlTests.cs:RemoveDeletedLives_RemovesTheNamedLives_OrEveryOne_AndNeverTheLiveRecordAsync</tests>
+  Task RemoveDeletedLivesAsync(Guid streamId, IReadOnlyCollection<Guid>? deletedIds, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
 }

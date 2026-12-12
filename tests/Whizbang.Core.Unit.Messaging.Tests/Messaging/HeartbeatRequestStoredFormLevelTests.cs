@@ -171,4 +171,15 @@ public class HeartbeatRequestStoredFormLevelTests {
     await Assert.That(json.RootElement.EnumerateObject().Count(p => p.Name == HeartbeatRequest.STREAM_ORDER_LEVEL_KEY)).IsEqualTo(1)
       .Because("a caller cannot set or leave out the marker");
   }
+
+  [Test]
+  public async Task PerspectiveLivesLevel_IsOne_TheLevelThatKeepsPerspectiveLivesAsync() {
+    using var given = JsonDocument.Parse("""{"perspective_lives_level":0}""");
+    using var json = JsonDocument.Parse(new HeartbeatRequest(_instance, "svc", "host", 1, Metadata: given.RootElement).MetadataJson());
+
+    await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY).GetInt32()).IsEqualTo(1)
+      .Because("the perspective lives gate opens only once every live instance says level 1 or higher under this key (#3063)");
+    await Assert.That(json.RootElement.EnumerateObject().Count(p => p.Name == HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY)).IsEqualTo(1)
+      .Because("a caller cannot set or leave out the marker");
+  }
 }

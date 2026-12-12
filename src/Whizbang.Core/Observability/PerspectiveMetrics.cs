@@ -69,6 +69,22 @@ public sealed class PerspectiveMetrics {
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PurgeStaysPurgedTests.cs:LaterBatch_AfterPurge_IsSkipped_AndNoRowIsRecreatedAsync</tests>
   public PassiveCounter<long> PurgedEventsSkipped { get; }
 
+  /// <summary>
+  /// Events skipped because their stream's record was soft-deleted and no Apply undeleted it or started a new life
+  /// (#3063), by perspective.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/SoftDeleteRunnerTests.cs:LaterBatch_AfterDelete_IsSkipped_AndCountedAsync</tests>
+  public PassiveCounter<long> DeletedEventsSkipped { get; }
+
+  /// <summary>
+  /// Undeletes refused because the stream already had a live record (#3063), by perspective: a reported conflict that
+  /// changes nothing.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/SoftDeleteRunnerTests.cs:Undelete_OnALiveStream_IsAReportedConflict_AndChangesNothingAsync</tests>
+  public PassiveCounter<long> UndeleteConflicts { get; }
+
   // Batch composition
 
   /// <summary>Work items claimed per batch.</summary>
@@ -343,6 +359,8 @@ public sealed class PerspectiveMetrics {
     EmptyBatches = meter.CreatePassiveCounter<long>("whizbang.perspective.empty_batches", description: "Polling cycles with no work");
     ReadFailures = meter.CreatePassiveCounter<long>("whizbang.perspective.read_failures", description: "Rows a perspective could not read, by perspective and reason");
     PurgedEventsSkipped = meter.CreatePassiveCounter<long>("whizbang.perspective.purged_events_skipped", description: "Events skipped because their stream was purged, by perspective");
+    DeletedEventsSkipped = meter.CreatePassiveCounter<long>("whizbang.perspective.deleted_events_skipped", description: "Events skipped because their stream's record was soft-deleted, by perspective");
+    UndeleteConflicts = meter.CreatePassiveCounter<long>("whizbang.perspective.undelete_conflicts", description: "Undeletes refused because the stream already had a live record, by perspective");
 
     BatchWorkItems = meter.CreateHistogram<int>("whizbang.perspective.batch.work_items", description: "Work items claimed per batch");
     BatchEventCount = meter.CreateHistogram<int>("whizbang.perspective.batch.event_count", description: "Events loaded per batch");

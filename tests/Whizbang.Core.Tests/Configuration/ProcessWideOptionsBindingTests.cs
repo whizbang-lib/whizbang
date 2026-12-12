@@ -310,6 +310,23 @@ public sealed class ProcessWideOptionsBindingTests {
   }
 
   [Test]
+  public async Task PerspectiveSoftDeleteOptions_EveryKeyBinds_AndUnconfiguredKeepsDeletedRecordsWithTheStreamAsync() {
+    await using var unconfigured = _workers(new());
+    await using var provider = _workers(new() {
+      ["Whizbang:Perspectives:SoftDelete:DeletedLives"] = "ArchiveSeparately",
+      ["Whizbang:Perspectives:SoftDelete:ArchiveDeletedLivesAfter"] = "7.00:00:00",
+    });
+
+    var defaults = unconfigured.GetRequiredService<IOptions<PerspectiveSoftDeleteOptions>>().Value;
+    var options = provider.GetRequiredService<IOptions<PerspectiveSoftDeleteOptions>>().Value;
+
+    await Assert.That(defaults.DeletedLives).IsEqualTo(DeletedLivesRetention.KeepUntilStreamArchived);
+    await Assert.That(defaults.ArchiveDeletedLivesAfter).IsEqualTo(TimeSpan.FromDays(30));
+    await Assert.That(options.DeletedLives).IsEqualTo(DeletedLivesRetention.ArchiveSeparately);
+    await Assert.That(options.ArchiveDeletedLivesAfter).IsEqualTo(TimeSpan.FromDays(7));
+  }
+
+  [Test]
   public async Task PerspectiveRebuildOptions_EveryKeyBindsAsync() {
     await using var provider = _workers(new() {
       ["Whizbang:Perspectives:Rebuild:StreamReadBatchSize"] = "250",

@@ -1,0 +1,722 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using Whizbang.Core.Dispatch;
+using Whizbang.Core.Lenses;
+using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
+using Whizbang.Core.Perspectives;
+using Whizbang.Core.Tests.Observability;
+using Whizbang.Core.ValueObjects;
+
+namespace Whizbang.Core.Tests.Perspectives;
+
+/// <summary>Creates the record.</summary>
+public sealed record LivesCreated : IEvent {
+  [StreamId]
+  public Guid StreamId { get; init; }
+  public string Name { get; init; } = string.Empty;
+}
+
+/// <summary>Renames the record and counts the change, written as create-or-update.</summary>
+public sealed record LivesRenamed : IEvent {
+  [StreamId]
+  public Guid StreamId { get; init; }
+  public string Name { get; init; } = string.Empty;
+}
+
+/// <summary>Soft-deletes the record, keeping the current model.</summary>
+public sealed record LivesDeleted : IEvent {
+  [StreamId]
+  public Guid StreamId { get; init; }
+}
+
+/// <summary>Soft-deletes the record with a final model of its own.</summary>
+public sealed record LivesDeletedAs : IEvent {
+  [StreamId]
+  public Guid StreamId { get; init; }
+  public string Name { get; init; } = string.Empty;
+}
+
+/// <summary>Undeletes the most recent deleted record, continuing from its state.</summary>
+public sealed record LivesRestored : IEvent {
+  [StreamId]
+  public Guid StreamId { get; init; }
+}
+
+/// <summary>Undeletes the most recent deleted record with a model of its own.</summary>
+public sealed record LivesRestoredAs : IEvent {
+  [StreamId]
+  public Guid StreamId { get; init; }
+  public string Name { get; init; } = string.Empty;
+}
+
+/// <summary>Starts a new life with the returned model.</summary>
+public sealed record LivesReopened : IEvent {
+  [StreamId]
+  public Guid StreamId { get; init; }
+  public string Name { get; init; } = string.Empty;
+}
+
+/// <summary>Starts a new life with no model of its own.</summary>
+public sealed record LivesReopenedBare : IEvent {
+  [StreamId]
+  public Guid StreamId { get; init; }
+}
+
+/// <summary>Purges every record of the stream.</summary>
+public sealed record LivesPurged : IEvent {
+  [StreamId]
+  public Guid StreamId { get; init; }
+}
+
+/// <summary>Throws in Apply.</summary>
+public sealed record LivesBroken : IEvent {
+  [StreamId]
+  public Guid StreamId { get; init; }
+}
+
+public sealed class LivesModel {
+  [StreamId]
+  public Guid Id { get; set; }
+  public string Name { get; set; } = string.Empty;
+  public int Changes { get; set; }
+}
+
+/// <summary>A perspective whose events delete, undelete, start new lives and purge.</summary>
+public sealed class LivesPerspective :
+    IPerspectiveFor<LivesModel, LivesCreated>,
+    IPerspectiveFor<LivesModel, LivesRenamed>,
+    IPerspectiveFor<LivesModel, LivesBroken>,
+    IPerspectiveWithActionsFor<LivesModel, LivesDeleted>,
+    IPerspectiveWithActionsFor<LivesModel, LivesDeletedAs>,
+    IPerspectiveWithActionsFor<LivesModel, LivesRestored>,
+    IPerspectiveWithActionsFor<LivesModel, LivesRestoredAs>,
+    IPerspectiveWithActionsFor<LivesModel, LivesReopened>,
+    IPerspectiveWithActionsFor<LivesModel, LivesReopenedBare>,
+    IPerspectiveWithActionsFor<LivesModel, LivesPurged> {
+  public LivesModel Apply(LivesModel currentData, LivesCreated @event) =>
+    new() { Id = @event.StreamId, Name = @event.Name, Changes = 1 };
+
+  public LivesModel Apply(LivesModel currentData, LivesRenamed @event) =>
+    new() { Id = @event.StreamId, Name = @event.Name, Changes = currentData.Changes + 1 };
+
+  public LivesModel Apply(LivesModel currentData, LivesBroken @event) =>
+    throw new InvalidOperationException("this event cannot be applied");
+
+  public ApplyResult<LivesModel> Apply(LivesModel currentData, LivesDeleted @event) => ModelAction.Delete;
+
+  public ApplyResult<LivesModel> Apply(LivesModel currentData, LivesDeletedAs @event) =>
+    (new LivesModel { Id = @event.StreamId, Name = @event.Name, Changes = currentData.Changes + 1 }, ModelAction.Delete);
+
+  public ApplyResult<LivesModel> Apply(LivesModel currentData, LivesRestored @event) => ApplyResult<LivesModel>.Undelete();
+
+  public ApplyResult<LivesModel> Apply(LivesModel currentData, LivesRestoredAs @event) =>
+    ApplyResult<LivesModel>.Undelete(new LivesModel { Id = @event.StreamId, Name = @event.Name, Changes = currentData.Changes + 1 });
+
+  public ApplyResult<LivesModel> Apply(LivesModel currentData, LivesReopened @event) =>
+    ApplyResult<LivesModel>.Resurrect(new LivesModel { Id = @event.StreamId, Name = @event.Name, Changes = 100 });
+
+  public ApplyResult<LivesModel> Apply(LivesModel currentData, LivesReopenedBare @event) => ModelAction.Resurrect;
+
+  public ApplyResult<LivesModel> Apply(LivesModel currentData, LivesPurged @event) => ModelAction.Purge;
+}
+
+/// <summary>
+/// Framework-owned soft delete (#3063) over the real generated runner: a delete moves the live record aside as a deleted
+/// record keyed by the deleting event, later events are skipped and counted, an undelete restores the most recent deleted
+/// record and keeps folding from it, a resurrect starts a new life beside the deleted ones, and a purge removes every
+/// life. Live drain, rewind and rebuild produce the same records.
+/// </summary>
+/// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
+public class SoftDeleteRunnerTests {
+  private const string PERSPECTIVE_NAME = nameof(LivesPerspective);
+
+  [Test]
+  public async Task Delete_MovesTheLiveRecordAside_KeyedByTheDeletingEvent_AndDatedAtItsTimeAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+    var created = _envelope(new LivesCreated { StreamId = streamId, Name = "order" });
+    var deleted = _envelope(new LivesDeleted { StreamId = streamId });
+
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [created, deleted], CancellationToken.None);
+
+    await Assert.That(await harness.Rows.GetByStreamIdAsync(streamId)).IsNull()
+      .Because("a deleted stream has no live record");
+    var record = harness.Rows.Deleted(streamId).Single();
+    await Assert.That(record.DeletedId).IsEqualTo(deleted.MessageId.Value);
+    await Assert.That(record.DeletedAt).IsEqualTo(new DateTimeOffset(_timeOf(deleted), TimeSpan.Zero))
+      .Because("deleted_at is the deleting event's business time, so a rebuild reproduces it");
+    await Assert.That(record.Model.Name).IsEqualTo("order")
+      .Because("a Delete with no model keeps the current model as the deleted record's final state");
+  }
+
+  [Test]
+  public async Task Delete_WithAModel_KeepsThatModelAsTheDeletedRecordsFinalStateAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [
+      _envelope(new LivesCreated { StreamId = streamId, Name = "order" }),
+      _envelope(new LivesDeletedAs { StreamId = streamId, Name = "canceled" }),
+    ], CancellationToken.None);
+
+    var record = harness.Rows.Deleted(streamId).Single();
+    await Assert.That(record.Model.Name).IsEqualTo("canceled");
+    await Assert.That(record.Model.Changes).IsEqualTo(2);
+  }
+
+  [Test]
+  public async Task LaterBatch_AfterDelete_IsSkipped_AndCountedAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+    var deleted = _envelope(new LivesDeleted { StreamId = streamId });
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [
+      _envelope(new LivesCreated { StreamId = streamId, Name = "order" }), deleted,
+    ], CancellationToken.None);
+
+    var renamed = _envelope(new LivesRenamed { StreamId = streamId, Name = "late" });
+    var completion = await harness.Runner.RunWithEventsAsync(
+      streamId, PERSPECTIVE_NAME, deleted.MessageId.Value, [renamed], CancellationToken.None);
+
+    await Assert.That(await harness.Rows.GetByStreamIdAsync(streamId)).IsNull()
+      .Because("an event after a delete does not silently create a new record");
+    await Assert.That(harness.Rows.Deleted(streamId).Single().Model.Name).IsEqualTo("order")
+      .Because("the deleted record is not changed by a skipped event");
+    await Assert.That(completion.Status).IsEqualTo(PerspectiveProcessingStatus.Completed);
+    await Assert.That(completion.LastEventId).IsEqualTo(renamed.MessageId.Value)
+      .Because("the skipped event is done, so the cursor moves past it");
+    await Assert.That(harness.Count("whizbang.perspective.deleted_events_skipped")).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task SameBatch_DeleteThenFollowUp_SkipsTheFollowUpAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [
+      _envelope(new LivesCreated { StreamId = streamId, Name = "order" }),
+      _envelope(new LivesDeleted { StreamId = streamId }),
+      _envelope(new LivesRenamed { StreamId = streamId, Name = "late" }),
+    ], CancellationToken.None);
+
+    await Assert.That(await harness.Rows.GetByStreamIdAsync(streamId)).IsNull();
+    await Assert.That(harness.Rows.Deleted(streamId).Single().Model.Name).IsEqualTo("order");
+    await Assert.That(harness.Count("whizbang.perspective.deleted_events_skipped")).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task FailingApply_OnADeletedStream_IsSkipped_NotAnErrorAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+    var deleted = _envelope(new LivesDeleted { StreamId = streamId });
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [
+      _envelope(new LivesCreated { StreamId = streamId, Name = "order" }), deleted,
+    ], CancellationToken.None);
+    var broken = _envelope(new LivesBroken { StreamId = streamId });
+
+    var completion = await harness.Runner.RunWithEventsAsync(
+      streamId, PERSPECTIVE_NAME, deleted.MessageId.Value, [broken], CancellationToken.None);
+
+    await Assert.That(completion.Status).IsEqualTo(PerspectiveProcessingStatus.Completed);
+    await Assert.That(completion.LastEventId).IsEqualTo(broken.MessageId.Value);
+    await Assert.That(harness.Count("whizbang.perspective.deleted_events_skipped")).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task Resurrect_AfterDelete_StartsANewLife_BesideTheDeletedRecordAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+    var deleted = _envelope(new LivesDeleted { StreamId = streamId });
+
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [
+      _envelope(new LivesCreated { StreamId = streamId, Name = "first" }),
+      deleted,
+      _envelope(new LivesRenamed { StreamId = streamId, Name = "skipped" }),
+      _envelope(new LivesReopened { StreamId = streamId, Name = "second" }),
+      _envelope(new LivesRenamed { StreamId = streamId, Name = "second-renamed" }),
+    ], CancellationToken.None);
+
+    var live = await harness.Rows.GetByStreamIdAsync(streamId);
+    await Assert.That(live!.Name).IsEqualTo("second-renamed");
+    await Assert.That(live.Changes).IsEqualTo(101)
+      .Because("the new life folds from the model the Resurrect returned, not from the deleted record");
+    var record = harness.Rows.Deleted(streamId).Single();
+    await Assert.That(record.DeletedId).IsEqualTo(deleted.MessageId.Value);
+    await Assert.That(record.Model.Name).IsEqualTo("first").Because("the deleted record is kept beside the new life");
+    await Assert.That(harness.Count("whizbang.perspective.deleted_events_skipped")).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task Resurrect_WithNoModel_AfterDelete_StartsTheNewLifeFromAnEmptyModelAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [
+      _envelope(new LivesCreated { StreamId = streamId, Name = "first" }),
+      _envelope(new LivesDeleted { StreamId = streamId }),
+      _envelope(new LivesReopenedBare { StreamId = streamId }),
+      _envelope(new LivesRenamed { StreamId = streamId, Name = "fresh" }),
+    ], CancellationToken.None);
+
+    var live = await harness.Rows.GetByStreamIdAsync(streamId);
+    await Assert.That(live!.Name).IsEqualTo("fresh");
+    await Assert.That(live.Changes).IsEqualTo(1)
+      .Because("a new life with no model of its own starts from an empty model, not from the deleted record");
+    await Assert.That(harness.Rows.Deleted(streamId).Single().Model.Name).IsEqualTo("first");
+  }
+
+  [Test]
+  public async Task Resurrect_OnALiveStream_IsAnOrdinaryUpdateAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [
+      _envelope(new LivesCreated { StreamId = streamId, Name = "first" }),
+      _envelope(new LivesReopened { StreamId = streamId, Name = "again" }),
+    ], CancellationToken.None);
+
+    await Assert.That((await harness.Rows.GetByStreamIdAsync(streamId))!.Name).IsEqualTo("again");
+    await Assert.That(harness.Rows.Deleted(streamId)).IsEmpty();
+  }
+
+  [Test]
+  public async Task Undelete_RestoresTheDeletedRecord_AndKeepsFoldingFromItAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+    var deleted = _envelope(new LivesDeleted { StreamId = streamId });
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [
+      _envelope(new LivesCreated { StreamId = streamId, Name = "order" }), deleted,
+    ], CancellationToken.None);
+
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, deleted.MessageId.Value, [
+      _envelope(new LivesRenamed { StreamId = streamId, Name = "skipped" }),
+      _envelope(new LivesRestored { StreamId = streamId }),
+      _envelope(new LivesRenamed { StreamId = streamId, Name = "restored" }),
+    ], CancellationToken.None);
+
+    var live = await harness.Rows.GetByStreamIdAsync(streamId);
+    await Assert.That(live!.Name).IsEqualTo("restored");
+    await Assert.That(live.Changes).IsEqualTo(2)
+      .Because("folding continues from the deleted record's state; the event before the undelete was skipped");
+    await Assert.That(harness.Rows.Deleted(streamId)).IsEmpty()
+      .Because("the undelete moves the deleted record back, so no deleted record remains");
+  }
+
+  [Test]
+  public async Task Undelete_WithAModel_RestoresThatModelAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [
+      _envelope(new LivesCreated { StreamId = streamId, Name = "order" }),
+      _envelope(new LivesDeleted { StreamId = streamId }),
+      _envelope(new LivesRestoredAs { StreamId = streamId, Name = "reinstated" }),
+    ], CancellationToken.None);
+
+    var live = await harness.Rows.GetByStreamIdAsync(streamId);
+    await Assert.That(live!.Name).IsEqualTo("reinstated");
+    await Assert.That(live.Changes).IsEqualTo(2).Because("the Apply saw the deleted record's state as current");
+    await Assert.That(harness.Rows.Deleted(streamId)).IsEmpty();
+  }
+
+  [Test]
+  public async Task Undelete_OnALiveStream_IsAReportedConflict_AndChangesNothingAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+
+    var completion = await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [
+      _envelope(new LivesCreated { StreamId = streamId, Name = "order" }),
+      _envelope(new LivesRestoredAs { StreamId = streamId, Name = "ignored" }),
+      _envelope(new LivesRenamed { StreamId = streamId, Name = "renamed" }),
+    ], CancellationToken.None);
+
+    var live = await harness.Rows.GetByStreamIdAsync(streamId);
+    await Assert.That(live!.Name).IsEqualTo("renamed");
+    await Assert.That(live.Changes).IsEqualTo(2).Because("the refused undelete changed nothing");
+    await Assert.That(completion.Status).IsEqualTo(PerspectiveProcessingStatus.Completed);
+    await Assert.That(harness.Count("whizbang.perspective.undelete_conflicts")).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task Undelete_WhileANewLifeIsLive_IsAReportedConflict_AndKeepsTheDeletedRecordAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [
+      _envelope(new LivesCreated { StreamId = streamId, Name = "first" }),
+      _envelope(new LivesDeleted { StreamId = streamId }),
+      _envelope(new LivesReopened { StreamId = streamId, Name = "second" }),
+      _envelope(new LivesRestored { StreamId = streamId }),
+    ], CancellationToken.None);
+
+    await Assert.That((await harness.Rows.GetByStreamIdAsync(streamId))!.Name).IsEqualTo("second");
+    await Assert.That(harness.Rows.Deleted(streamId).Single().Model.Name).IsEqualTo("first");
+    await Assert.That(harness.Count("whizbang.perspective.undelete_conflicts")).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task DeleteThenUndelete_InOneBatch_LeavesOneLiveRecordAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [
+      _envelope(new LivesCreated { StreamId = streamId, Name = "order" }),
+      _envelope(new LivesDeleted { StreamId = streamId }),
+      _envelope(new LivesRestored { StreamId = streamId }),
+    ], CancellationToken.None);
+
+    await Assert.That((await harness.Rows.GetByStreamIdAsync(streamId))!.Name).IsEqualTo("order");
+    await Assert.That(harness.Rows.Deleted(streamId)).IsEmpty();
+  }
+
+  [Test]
+  public async Task SeveralLives_EachDeleteKeepsItsRecord_AndUndeleteRestoresTheMostRecentAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+    var first = _envelope(new LivesDeleted { StreamId = streamId });
+    var second = _envelope(new LivesDeleted { StreamId = streamId });
+    var history = new[] {
+      _envelope(new LivesCreated { StreamId = streamId, Name = "a" }),
+      first,
+      _envelope(new LivesReopened { StreamId = streamId, Name = "b" }),
+      second,
+      _envelope(new LivesReopened { StreamId = streamId, Name = "c" }),
+    };
+    // One batch per event: every life boundary crosses a batch boundary.
+    Guid? cursor = null;
+    foreach (var envelope in history) {
+      cursor = (await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, cursor, [envelope], CancellationToken.None)).LastEventId;
+    }
+
+    await Assert.That((await harness.Rows.GetByStreamIdAsync(streamId))!.Name).IsEqualTo("c");
+    var deleted = harness.Rows.Deleted(streamId);
+    await Assert.That(deleted.Select(r => (r.DeletedId, r.Model.Name)).ToList())
+      .IsEquivalentTo(new List<(Guid, string)> { (first.MessageId.Value, "a"), (second.MessageId.Value, "b") });
+  }
+
+  [Test]
+  public async Task Undelete_AfterSeveralLives_RestoresTheMostRecentlyDeletedAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+    var first = _envelope(new LivesDeleted { StreamId = streamId });
+    var second = _envelope(new LivesDeleted { StreamId = streamId });
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [
+      _envelope(new LivesCreated { StreamId = streamId, Name = "a" }),
+      first,
+      _envelope(new LivesReopened { StreamId = streamId, Name = "b" }),
+      second,
+    ], CancellationToken.None);
+
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, second.MessageId.Value,
+      [_envelope(new LivesRestored { StreamId = streamId })], CancellationToken.None);
+
+    await Assert.That((await harness.Rows.GetByStreamIdAsync(streamId))!.Name).IsEqualTo("b");
+    await Assert.That(harness.Rows.Deleted(streamId).Single().DeletedId).IsEqualTo(first.MessageId.Value);
+  }
+
+  [Test]
+  public async Task Delete_WithNoModel_OnANewStream_WritesNothingAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null,
+      [_envelope(new LivesDeleted { StreamId = streamId })], CancellationToken.None);
+
+    await Assert.That(await harness.Rows.GetByStreamIdAsync(streamId)).IsNull();
+    await Assert.That(harness.Rows.Deleted(streamId)).IsEmpty()
+      .Because("no Apply produced a model, so no record is stored, deleted or live (#1677)");
+  }
+
+  [Test]
+  public async Task Purge_AfterSeveralLives_RemovesEveryLifeAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [
+      _envelope(new LivesCreated { StreamId = streamId, Name = "a" }),
+      _envelope(new LivesDeleted { StreamId = streamId }),
+      _envelope(new LivesReopened { StreamId = streamId, Name = "b" }),
+    ], CancellationToken.None);
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null,
+      [_envelope(new LivesPurged { StreamId = streamId })], CancellationToken.None);
+
+    await Assert.That(await harness.Rows.GetByStreamIdAsync(streamId)).IsNull();
+    await Assert.That(harness.Rows.Deleted(streamId)).IsEmpty().Because("a purge removes every life of the stream");
+  }
+
+  [Test]
+  public async Task PurgeThenResurrect_InOneBatch_LeavesOnlyTheNewLiveRecordAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [
+      _envelope(new LivesCreated { StreamId = streamId, Name = "a" }),
+      _envelope(new LivesDeleted { StreamId = streamId }),
+      _envelope(new LivesReopened { StreamId = streamId, Name = "b" }),
+    ], CancellationToken.None);
+
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [
+      _envelope(new LivesPurged { StreamId = streamId }),
+      _envelope(new LivesReopened { StreamId = streamId, Name = "c" }),
+    ], CancellationToken.None);
+
+    await Assert.That((await harness.Rows.GetByStreamIdAsync(streamId))!.Name).IsEqualTo("c");
+    await Assert.That(harness.Rows.Deleted(streamId)).IsEmpty()
+      .Because("the purge removed every earlier life before the resurrect started the stream over");
+  }
+
+  [Test]
+  public async Task Rebuild_ReproducesTheRecordsLiveProducedAsync() {
+    var streamId = Guid.CreateVersion7();
+    var live = new Harness();
+    var rebuilt = new Harness(live.Events);
+    var history = new[] {
+      _envelope(new LivesCreated { StreamId = streamId, Name = "a" }),
+      _envelope(new LivesRenamed { StreamId = streamId, Name = "a2" }),
+      _envelope(new LivesDeleted { StreamId = streamId }),
+      _envelope(new LivesRenamed { StreamId = streamId, Name = "skipped" }),
+      _envelope(new LivesRestored { StreamId = streamId }),
+      _envelope(new LivesDeletedAs { StreamId = streamId, Name = "a-final" }),
+      _envelope(new LivesReopened { StreamId = streamId, Name = "b" }),
+      _envelope(new LivesDeleted { StreamId = streamId }),
+      _envelope(new LivesReopenedBare { StreamId = streamId }),
+      _envelope(new LivesRenamed { StreamId = streamId, Name = "c" }),
+    };
+    Guid? cursor = null;
+    foreach (var envelope in history) {
+      await live.Events.AppendAsync(streamId, envelope);
+      cursor = (await live.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, cursor, [envelope], CancellationToken.None)).LastEventId;
+    }
+
+    await rebuilt.Runner.RunRebuildAsync(streamId, PERSPECTIVE_NAME, CancellationToken.None);
+
+    await Assert.That(rebuilt.Rows.Snapshot(streamId)).IsEquivalentTo(live.Rows.Snapshot(streamId))
+      .Because("a rebuild splits the stream into lives at each Delete and Resurrect, and produces the records live did");
+  }
+
+  [Test]
+  public async Task Rebuild_OverStaleLives_ReplacesThemWithTheLivesTheHistoryProducesAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+    var created = _envelope(new LivesCreated { StreamId = streamId, Name = "a" });
+    var deleted = _envelope(new LivesDeleted { StreamId = streamId });
+    await harness.Events.AppendAsync(streamId, created);
+    await harness.Events.AppendAsync(streamId, deleted);
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [created, deleted], CancellationToken.None);
+    // A stale record no event of the history produces, and a live record the history no longer leaves.
+    harness.Rows.Put(streamId, deleted.MessageId.Value, new LivesModel { Id = streamId, Name = "stale" }, DateTimeOffset.UnixEpoch);
+    harness.Rows.Put(streamId, null, new LivesModel { Id = streamId, Name = "stale-live" }, null);
+
+    await harness.Runner.RunRebuildAsync(streamId, PERSPECTIVE_NAME, CancellationToken.None);
+
+    await Assert.That(await harness.Rows.GetByStreamIdAsync(streamId)).IsNull();
+    var record = harness.Rows.Deleted(streamId).Single();
+    await Assert.That(record.Model.Name).IsEqualTo("a");
+    await Assert.That(record.DeletedAt).IsEqualTo(new DateTimeOffset(_timeOf(deleted), TimeSpan.Zero));
+  }
+
+  [Test]
+  public async Task Rewind_ReproducesTheLivesItsEventsCloseAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+    var created = _envelope(new LivesCreated { StreamId = streamId, Name = "a" });
+    var deleted = _envelope(new LivesDeleted { StreamId = streamId });
+    var reopened = _envelope(new LivesReopened { StreamId = streamId, Name = "b" });
+    foreach (var envelope in new[] { created, deleted, reopened }) {
+      await harness.Events.AppendAsync(streamId, envelope);
+    }
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [created, deleted, reopened], CancellationToken.None);
+    var before = harness.Rows.Snapshot(streamId);
+
+    await harness.Runner.RewindAndRunAsync(streamId, PERSPECTIVE_NAME, created.MessageId.Value, CancellationToken.None);
+
+    await Assert.That(harness.Rows.Snapshot(streamId)).IsEquivalentTo(before);
+  }
+
+  [Test]
+  public async Task StreamFold_OfADeletedStream_SeesNoModel_UntilAnUndeleteAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+    var created = _envelope(new LivesCreated { StreamId = streamId, Name = "order" });
+    var deleted = _envelope(new LivesDeleted { StreamId = streamId });
+    await harness.Events.AppendAsync(streamId, created);
+    await harness.Events.AppendAsync(streamId, deleted);
+    var fold = (IPerspectiveStreamFold<LivesModel>)harness.Runner;
+
+    var whileDeleted = await fold.FoldAsync(streamId, [], CancellationToken.None);
+    var restored = await fold.FoldAsync(streamId, [
+      new PendingStreamEvent(Guid.CreateVersion7(), new LivesRestored { StreamId = streamId }),
+    ], CancellationToken.None);
+
+    await Assert.That(whileDeleted).IsNull().Because("a deleted stream has no live model to read");
+    await Assert.That(restored!.Name).IsEqualTo("order");
+  }
+
+  // -------------------------------------------------------------------------------------------
+
+  private sealed class Harness {
+    public InMemoryEventStore Events { get; }
+    public LivesRowStore Rows { get; } = new();
+    public IPerspectiveRunner Runner { get; }
+    public MetricAssertionHelper Metrics { get; }
+
+    public Harness(InMemoryEventStore? events = null) {
+      Events = events ?? new InMemoryEventStore();
+      var services = new ServiceCollection();
+      services.AddLogging();
+      services.AddSingleton<LivesPerspective>();
+      var meterFactory = new TestMeterFactory();
+      services.AddSingleton(new PerspectiveMetrics(new WhizbangMetrics(meterFactory)));
+      Metrics = new MetricAssertionHelper(meterFactory.CreatedMeters[0]);
+      var provider = services.BuildServiceProvider();
+      // The real generated runner, resolved by name: naming a generated type in source does not
+      // compile in a workspace that loads without running the generators (the formatting gate).
+      var runnerType = typeof(SoftDeleteRunnerTests).Assembly
+        .GetType("Whizbang.Core.Unit.Perspectives.Tests.Generated.LivesPerspectiveRunner", throwOnError: true)!;
+      var logger = Activator.CreateInstance(typeof(NullLogger<>).MakeGenericType(runnerType))!;
+      var ctor = runnerType.GetConstructors().Single();
+      var args = new object?[ctor.GetParameters().Length];
+      args[0] = provider;
+      args[1] = logger;
+      args[2] = Events;
+      args[3] = Rows;
+      args[4] = provider.GetRequiredService<IServiceScopeFactory>();
+      Runner = (IPerspectiveRunner)ctor.Invoke(args);
+    }
+
+    /// <summary>The perspective's tagged count of the named counter.</summary>
+    public double Count(string name) =>
+      Metrics.GetByName(name)
+        .Where(m => m.Tags.TryGetValue("perspective_name", out var tag) && tag == PERSPECTIVE_NAME)
+        .Sum(m => m.Value);
+  }
+
+  private static long _clock = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+  private static DateTime _timeOf(MessageEnvelope<IEvent> envelope) => envelope.Hops[^1].Timestamp.UtcDateTime;
+
+  /// <summary>
+  /// An envelope whose id sorts after every earlier one, dated by its own id's millisecond, so the runner's id order is
+  /// the order the test wrote the events in and every event has a distinct business time.
+  /// </summary>
+  private static MessageEnvelope<IEvent> _envelope(IEvent payload) {
+    var at = DateTimeOffset.FromUnixTimeMilliseconds(Interlocked.Increment(ref _clock));
+    return new() {
+      MessageId = MessageId.From(Guid.CreateVersion7(at)),
+      Payload = payload,
+      Hops = [
+        new MessageHop {
+          Type = HopType.Current,
+          ServiceInstance = ServiceInstanceInfo.Unknown,
+          Timestamp = at,
+        }
+      ],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+    };
+  }
+}
+
+/// <summary>One stored record of a stream, as the lives-aware test store holds it.</summary>
+public sealed record LivesStoredRecord(Guid? DeletedId, DateTimeOffset? DeletedAt, LivesModel Model);
+
+/// <summary>
+/// An in-memory store that keeps a stream's lives the way the database drivers do (#3063): records keyed by the stream
+/// and <c>deleted_id</c>, the live one under the sentinel, every write landing on the life <see cref="PerspectiveRowLife"/>
+/// names for it.
+/// </summary>
+public sealed class LivesRowStore : IPerspectiveStore<LivesModel> {
+  private readonly Dictionary<(Guid StreamId, Guid Key), (LivesModel Model, DateTimeOffset? DeletedAt, PerspectiveMetadata? Metadata)> _rows = [];
+
+  /// <summary>The stream's deleted records, oldest deletion first.</summary>
+  public IReadOnlyList<LivesStoredRecord> Deleted(Guid streamId) =>
+    _rows.Where(r => r.Key.StreamId == streamId && r.Key.Key != PerspectiveLives.LiveKey)
+      .OrderBy(r => r.Value.DeletedAt).ThenBy(r => r.Key.Key)
+      .Select(r => new LivesStoredRecord(r.Key.Key, r.Value.DeletedAt, r.Value.Model))
+      .ToList();
+
+  /// <summary>Every record of the stream as comparable text: key, deleted_at and the model's fields.</summary>
+  public IReadOnlyList<string> Snapshot(Guid streamId) =>
+    _rows.Where(r => r.Key.StreamId == streamId)
+      .OrderBy(r => r.Key.Key)
+      .Select(r => $"{r.Key.Key}|{r.Value.DeletedAt:O}|{r.Value.Model.Name}|{r.Value.Model.Changes}")
+      .ToList();
+
+  /// <summary>Stores a record directly, as an earlier write left it.</summary>
+  public void Put(Guid streamId, Guid? deletedId, LivesModel model, DateTimeOffset? deletedAt) =>
+    _rows[(streamId, PerspectiveLives.ToKey(deletedId))] = (model, deletedAt, null);
+
+  public Task<LivesModel?> GetByStreamIdAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+    Task.FromResult(_rows.TryGetValue((streamId, PerspectiveLives.LiveKey), out var row) ? row.Model : null);
+
+  public Task<PerspectiveMetadata?> GetMetadataByStreamIdAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+    Task.FromResult(_rows.TryGetValue((streamId, PerspectiveLives.LiveKey), out var row) ? row.Metadata : null);
+
+  public Task<PerspectiveStoredLife<LivesModel>?> ReadLatestDeletedLifeAsync(Guid streamId, CancellationToken cancellationToken = default) {
+    var latest = _rows.Where(r => r.Key.StreamId == streamId && r.Key.Key != PerspectiveLives.LiveKey)
+      .OrderByDescending(r => r.Value.DeletedAt).ThenByDescending(r => r.Key.Key)
+      .Select(r => (KeyValuePair<(Guid, Guid), (LivesModel, DateTimeOffset?, PerspectiveMetadata?)>?)r)
+      .FirstOrDefault();
+    return Task.FromResult(latest is { } found
+      ? new PerspectiveStoredLife<LivesModel>(
+          found.Key.Item2, found.Value.Item2!.Value, found.Value.Item1,
+          new PerspectiveApplyRead(PerspectiveRowVersion.Unchecked, found.Value.Item3, Scope: null))
+      : null);
+  }
+
+  public Task RemoveDeletedLivesAsync(Guid streamId, IReadOnlyCollection<Guid>? deletedIds, CancellationToken cancellationToken = default) {
+    foreach (var key in _rows.Keys.Where(k => k.StreamId == streamId && k.Key != PerspectiveLives.LiveKey
+        && deletedIds?.Contains(k.Key) != false).ToList()) {
+      _rows.Remove(key);
+    }
+    return Task.CompletedTask;
+  }
+
+  public Task UpsertAsync(Guid streamId, LivesModel model, CancellationToken cancellationToken = default) =>
+    _write(streamId, model, metadata: null);
+
+  public Task UpsertAsync(
+      Guid streamId, LivesModel model, PerspectiveScope scope, bool forceUpdateScope,
+      PerspectiveMetadata metadata, CancellationToken cancellationToken = default) =>
+    _write(streamId, model, metadata);
+
+  public Task UpsertAsync(
+      Guid streamId, LivesModel model, PerspectiveScope scope, bool forceUpdateScope,
+      PerspectiveMetadata metadata, PerspectiveRowVersion expectedVersion, CancellationToken cancellationToken = default) =>
+    _write(streamId, model, metadata);
+
+  private Task _write(Guid streamId, LivesModel model, PerspectiveMetadata? metadata) {
+    var life = PerspectiveRowLife.For(streamId);
+    if (life is { FromKey: { } from }) {
+      _rows.Remove((streamId, from));
+    }
+    var key = life?.ToKey ?? PerspectiveLives.LiveKey;
+    _rows[(streamId, key)] = (model, life?.DeletedAt, metadata);
+    return Task.CompletedTask;
+  }
+
+  public Task UpsertWithPhysicalFieldsAsync(Guid streamId, LivesModel model, IDictionary<string, object?> physicalFieldValues, PerspectiveScope? scope = null, CancellationToken cancellationToken = default) =>
+    UpsertAsync(streamId, model, cancellationToken);
+
+  public Task<LivesModel?> GetByPartitionKeyAsync<TPartitionKey>(TPartitionKey partitionKey, CancellationToken cancellationToken = default) where TPartitionKey : notnull =>
+    Task.FromResult<LivesModel?>(null);
+
+  public Task UpsertByPartitionKeyAsync<TPartitionKey>(TPartitionKey partitionKey, LivesModel model, CancellationToken cancellationToken = default) where TPartitionKey : notnull =>
+    Task.CompletedTask;
+
+  public Task FlushAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+  public Task PurgeAsync(Guid streamId, CancellationToken cancellationToken = default) {
+    foreach (var key in _rows.Keys.Where(k => k.StreamId == streamId).ToList()) {
+      _rows.Remove(key);
+    }
+    return Task.CompletedTask;
+  }
+
+  public Task PurgeByPartitionKeyAsync<TPartitionKey>(TPartitionKey partitionKey, CancellationToken cancellationToken = default) where TPartitionKey : notnull =>
+    Task.CompletedTask;
+}
