@@ -41,7 +41,7 @@ public sealed class PostgresPendingSubjectErasureCatalog(
 
   private async ValueTask<IReadOnlyList<PendingSubjectErasure>> _readAsync(string filter, NpgsqlParameter value, CancellationToken cancellationToken) {
     await using var connection = await _open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"""
+    await using var command = new WhizbangNpgsqlCommand($"""
       SELECT schedule_id, event_data::text, next_fire_at
       FROM {_prefix}wh_schedules
       WHERE status = {STATUS_ACTIVE} AND event_type = $1 AND {filter}

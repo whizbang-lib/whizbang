@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Down migration for 1178_AFiredOccurrenceCarriesAReadableEnvelope.sql (#3018): restores 214's _wh_spawn_occurrence, whose
+-- Down migration for 1307_AFiredOccurrenceCarriesAReadableEnvelope.sql (#3018): restores 214's _wh_spawn_occurrence, whose
 -- occurrence envelope the outbox drain reads as having no payload, so a fired occurrence reaches no receptor again.
 -- Objects: _wh_spawn_occurrence
 -- Constants: the double-underscore tokens in this file (for example __ENVELOPE_FIELD_MESSAGE_ID__) are substituted from

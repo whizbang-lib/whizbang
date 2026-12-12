@@ -10,7 +10,7 @@ namespace Whizbang.Data.Postgres.DataProtection;
 /// <summary>
 /// The erasure cascade's work in a service's own Postgres database (#2980), shared by both drivers: the stream locator over
 /// the event store's subject index, the ledger (the cursor into the key store's erasure feed, the claim and the audit
-/// tombstones, migration 1176, each naming why its erasure ran, migration 1177), and the row-level steps on perspective
+/// tombstones, migration 1176, each naming why its erasure ran, migration 1306), and the row-level steps on perspective
 /// tables and snapshots.
 /// </summary>
 /// <remarks>
@@ -242,7 +242,7 @@ public sealed class PostgresSubjectErasureStore(
         tombstone.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = outcome.SnapshotsRedacted });
         tombstone.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = erasure.ErasedAt.UtcDateTime });
         tombstone.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = cascadedAt.UtcDateTime });
-        // #3009 (migration 1177): why the erasure ran, as the feed recorded it.
+        // #3009 (migration 1306): why the erasure ran, as the feed recorded it.
         tombstone.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = SubjectErasureOrigins.NameOf(selector.Origin) });
         await tombstone.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       }

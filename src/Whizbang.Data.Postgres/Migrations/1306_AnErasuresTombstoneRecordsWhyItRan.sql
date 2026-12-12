@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 1177_AnErasuresTombstoneRecordsWhyItRan.sql
+-- Migration: 1306_AnErasuresTombstoneRecordsWhyItRan.sql
 -- Date: 2026-12-09
 -- Description: A service's audit tombstone of an erasure records why the erasure ran (#3009).
 --
@@ -27,4 +27,4 @@
 ALTER TABLE __SCHEMA__.wh_subject_erasure_tombstones ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'on_demand';
 
 COMMENT ON COLUMN __SCHEMA__.wh_subject_erasure_tombstones.origin IS
-  '1177 (#3009): why the erasure ran, as the key store''s erasure feed recorded it: on_demand, scheduled or retention. A label, never personal data; on_demand for a row written before origins were recorded.';
+  '1306 (#3009): why the erasure ran, as the key store''s erasure feed recorded it: on_demand, scheduled or retention. A label, never personal data; on_demand for a row written before origins were recorded.';

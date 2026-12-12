@@ -67,7 +67,7 @@ projections, broker copies, WAL, replicas and backups.
 - **Projection documents:** `PerspectiveDocumentSerialization` (Persistence profile); split-mode hydration
   `SplitModeChangeTrackerHydrator`.
 - **Placeholder:** `Disposition.CryptoShred`, refused everywhere (`StreamPrefixTruncator.cs:288`).
-- Next migration: 1179 (after S4). Diagnostics: next free ids from `diagnostic-ids.txt`.
+- Next migration: the next free number on develop (S4 took 1306 and 1307). Diagnostics: next free ids from `diagnostic-ids.txt`.
 
 ## Alignment with the event body locator plan (`plans/event-body-locator.md`)
 
@@ -251,7 +251,7 @@ meters (requests by level, keys destroyed, streams rebuilt, redactions, cache hi
   `ISubjectEraser.EraseManyAsync`, as an erasure asked for directly does. Why it ran (`SubjectErasureOrigin`: on demand,
   scheduled, retention) is a member of `SubjectKeySelector`, not a parameter: the selector is what every key store
   provider already records with a destroy and serves in its feed, so the origin reaches every service's tombstone
-  (migration 1177) and the meters through the path the erasure takes, with no signature of `ISubjectKeyStore` changed.
+  (migration 1306) and the meters through the path the erasure takes, with no signature of `ISubjectKeyStore` changed.
   An erasure's level (subject, class, purpose, selector) is read from the selector's shape, so it needs no channel at
   all.
 - **A scheduled erasure is a keyed one-shot schedule, and nothing is stored beside it.** One pending erasure per target
@@ -284,12 +284,12 @@ meters (requests by level, keys destroyed, streams rebuilt, redactions, cache hi
   carries the bound and the origin, on routes of their own (`/keys/aged/...`) so a central service that predates them
   answers "not found" rather than drop the bound.
 - **Scheduled erasure depends on occurrence delivery (#3018), fixed in the same change.** A fired occurrence reached no
-  receptor in a hosted service: its envelope was written under keys no worker reads (migration 1178), and the outbox
+  receptor in a hosted service: its envelope was written under keys no worker reads (migration 1307), and the outbox
   drain passed over destination-less rows. The drain now receives an occurrence at `PreOutboxInline` (the stage the
   schedule receptors already registered at), asks the pre-fire hook first, applies the schedule's run-as principal, and
   leaves a failed occurrence uncompleted (bounded by the outbox attempt limit). The follower's first poll waits for the
   key database's tables.
-- Next migration after S4: 1179.
+- S4 took migrations 1306 and 1307.
 
 ### S4 status
 Shipped on `feat/3009-scheduled-erasure`.

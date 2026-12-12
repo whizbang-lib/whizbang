@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 1178_AFiredOccurrenceCarriesAReadableEnvelope.sql
+-- Migration: 1307_AFiredOccurrenceCarriesAReadableEnvelope.sql
 -- Date: 2026-12-09
 -- Description: An occurrence the temporal engine fires carries its payload where the workers read it (#3018, #3009).
 --
@@ -60,7 +60,7 @@ BEGIN
   v_message := jsonb_build_array(jsonb_build_object(
     __ENVELOPE_FIELD_MESSAGE_ID__, p_occurrence_id,
     'MessageType', p_event_type,
-    -- 1178: the envelope in the form the message envelope is stored in and every worker reads: the payload under
+    -- 1307: the envelope in the form the message envelope is stored in and every worker reads: the payload under
     -- 'p' (what _emit_event_store_chain extracts into wh_event_store.event_data), the message id under 'id' and the
     -- (empty) hop list under 'h'. It was written as 'Payload' and 'hops', which the outbox drain reads as an envelope
     -- with no payload, so the occurrence reached no receptor.
@@ -95,5 +95,5 @@ $$;
 COMMENT ON FUNCTION __SCHEMA__._wh_spawn_occurrence IS
   'Emits one schedule occurrence through the normal outbox/event-store chain and logs a wh_schedule_runs '
   'row. Shared by the scheduled fire (status 0) and trigger-now (status 3 TriggeredEarly). 214: an '
-  'at-most-once occurrence carries EventFlags.AtMostOnce (32) in its flags. 1178: its envelope is written in the stored '
+  'at-most-once occurrence carries EventFlags.AtMostOnce (32) in its flags. 1307: its envelope is written in the stored '
   'envelope form (p, id, h), which the outbox drain reads.';
