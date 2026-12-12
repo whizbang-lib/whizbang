@@ -50,6 +50,24 @@ public static class CentralServiceCollectionExtensions {
     // logging is untouched and a bare service collection still logs.
     services.AddLogging();
     services.AddWhizbangSubjectKeyDatabase(keyDatabase);
+    // #3065: the key encryption key comes from the configured key backends (the key database's own, a registered vault),
+    // so the key database is built over the central service's choice of it, as are its signing keys.
+    services.TryAddSingleton<ICentralVaultKeyCatalog>(static sp => new PostgresCentralVaultKeys(
+      sp.GetRequiredService<SubjectKeyDatabaseOptions>(), sp.GetService<TimeProvider>() ?? TimeProvider.System));
+    services.TryAddSingleton(static sp => {
+      var vault = sp.GetService<ICentralKeyVault>();
+      return new CentralKeyProtection(sp.GetRequiredService<SubjectKeyDatabaseOptions>(), sp.GetRequiredService<WhizbangCentralOptions>(),
+        vault, vault is null ? null : sp.GetRequiredService<ICentralVaultKeyCatalog>(), sp.GetService<TimeProvider>() ?? TimeProvider.System);
+    });
+    services.Replace(ServiceDescriptor.Singleton(static sp => {
+      var options = sp.GetRequiredService<SubjectKeyDatabaseOptions>();
+      return new PostgresSubjectKeyStore(new SubjectKeyDatabaseOptions {
+        ConnectionString = options.ConnectionString,
+        Schema = options.Schema,
+        KeyEncryptionKeyId = options.KeyEncryptionKeyId,
+        KeyWrapper = sp.GetRequiredService<CentralKeyProtection>().Wrapper,
+      }, sp.GetService<TimeProvider>());
+    }));
     services.AddSingleton(sp => {
       var options = WhizbangCentralOptions.Read(sp.GetService<IConfiguration>());
       configure?.Invoke(options);
@@ -62,7 +80,7 @@ public static class CentralServiceCollectionExtensions {
     services.TryAddSingleton<ICentralDirectory>(static sp => sp.GetRequiredService<PostgresCentralDirectory>());
     services.TryAddSingleton<ICentralEnrollment>(static sp => sp.GetRequiredService<ICentralDirectory>());
     services.TryAddSingleton(static sp => new CentralSigningKeys(
-      sp.GetRequiredService<ICentralDirectory>(), KeyWrapperOf(sp.GetRequiredService<SubjectKeyDatabaseOptions>()),
+      sp.GetRequiredService<ICentralDirectory>(), sp.GetRequiredService<CentralKeyProtection>().Wrapper,
       sp.GetRequiredService<WhizbangCentralOptions>(), sp.GetService<TimeProvider>() ?? TimeProvider.System));
     services.TryAddSingleton(static sp => new CentralTrustedIssuers(
       sp.GetRequiredService<WhizbangCentralOptions>(), sp.GetRequiredService<IHttpClientFactory>(), sp.GetService<TimeProvider>() ?? TimeProvider.System));
@@ -88,11 +106,7 @@ public static class CentralServiceCollectionExtensions {
     return services;
   }
 
-  /// <summary>The key database's key encryption key, which wraps the signing keys as it wraps every data key.</summary>
+  /// <summary>The key database's own key encryption key, with no vault registered: what wraps every key and the signing keys.</summary>
   internal static IMessageBodyKeyWrapper KeyWrapperOf(SubjectKeyDatabaseOptions options) =>
-    options.KeyWrapper ?? (string.IsNullOrWhiteSpace(options.KeyEncryptionKey?.Reveal())
-      ? throw new InvalidOperationException(
-        $"The central service has no key encryption key: set {SubjectKeyDatabaseOptions.SECTION}:KeyEncryptionKey (32 bytes in "
-        + "base64, from a secret store) or a KeyWrapper. Its signing keys are never stored unwrapped.")
-      : new LocalAesKeyWrapper(options.KeyEncryptionKeyId, Convert.FromBase64String(options.KeyEncryptionKey.Reveal())));
+    new CentralKeyProtection(options, new WhizbangCentralOptions(), vault: null, catalog: null, TimeProvider.System).Wrapper;
 }

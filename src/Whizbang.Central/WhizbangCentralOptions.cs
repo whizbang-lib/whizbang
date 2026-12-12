@@ -72,6 +72,8 @@ public sealed class WhizbangCentralOptions {
     options.AccessTokenLifetime = _time(section["AccessTokenLifetime"]) ?? options.AccessTokenLifetime;
     options.SigningKeyRotation = _time(section["SigningKeyRotation"]) ?? options.SigningKeyRotation;
     options.ClockSkew = _time(section["ClockSkew"]) ?? options.ClockSkew;
+    options.KeyBackend = section["KeyBackend"] is { Length: > 0 } backend ? backend : null;
+    options.VaultKeyLifetime = _time(section["VaultKeyLifetime"]) ?? options.VaultKeyLifetime;
     foreach (var issuer in section.GetSection("TrustedIssuers").GetChildren()) {
       options.TrustedIssuers.Add(new CentralTrustedIssuer {
         Issuer = issuer["Issuer"] ?? string.Empty,
