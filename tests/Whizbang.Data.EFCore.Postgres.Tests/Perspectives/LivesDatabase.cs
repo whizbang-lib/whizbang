@@ -66,7 +66,7 @@ public sealed class LivesDatabase : IAsyncDisposable {
     await using (var context = lives.Context()) {
       await context.EnsureWhizbangDatabaseInitializedAsync();
     }
-    // A database no instance has registered in starts with the gate open (migration 1306); a test of the rolling deploy
+    // A database no instance has registered in starts with the gate open (migration 1350); a test of the rolling deploy
     // closes it, as an upgraded database whose earlier release is still live has it.
     if (!openLivesGate) {
       await lives.ExecuteAsync("DELETE FROM wh_settings WHERE setting_key = 'perspective_lives'");

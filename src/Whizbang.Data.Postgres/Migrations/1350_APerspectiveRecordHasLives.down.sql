@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Down migration for 1306_APerspectiveRecordHasLives.sql (#3063): drops the perspective lives gate, its latch and the two
+-- Down migration for 1350_APerspectiveRecordHasLives.sql (#3063): drops the perspective lives gate, its latch and the two
 -- tables. A perspective table already swapped to (id, deleted_id) keeps its key; an earlier release cannot write it.
 -- Objects: wh_perspective_life_keys, wh_soft_delete_backfills, _wh_perspective_lives_in_force, wh_open_perspective_lives_gate,
 --          _wh_dispose_archived_stream_rows, _wh_restore_archived_stream_rows

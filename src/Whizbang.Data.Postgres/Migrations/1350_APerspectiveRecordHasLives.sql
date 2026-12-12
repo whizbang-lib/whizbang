@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 1306_APerspectiveRecordHasLives.sql
+-- Migration: 1350_APerspectiveRecordHasLives.sql
 -- Date: 2026-12-12
 -- Description: A perspective record has lives (#3063): soft delete is the framework's. A stream's records are keyed by the
 --              stream and deleted_id, the id of the event whose Apply deleted the record; the live record holds
@@ -71,9 +71,9 @@ COMMENT ON TABLE __SCHEMA__.wh_soft_delete_backfills IS
 -- of them is live. Re-running this file never latches a database that has instances.
 INSERT INTO __SCHEMA__.wh_settings (setting_key, setting_value, value_type, description, updated_at, updated_by)
 SELECT 'perspective_lives', '1', 'integer',
-       'Migration 1306 (#3063): the database had no registered instance when it was migrated, so no earlier release can '
+       'Migration 1350 (#3063): the database had no registered instance when it was migrated, so no earlier release can '
        'be live in it. One-way.',
-       NOW(), '1306_APerspectiveRecordHasLives'
+       NOW(), '1350_APerspectiveRecordHasLives'
 WHERE NOT EXISTS (SELECT 1 FROM __SCHEMA__.wh_service_instances)
 ON CONFLICT (setting_key) DO NOTHING;
 
@@ -128,7 +128,7 @@ BEGIN
   WITH latched AS (
     INSERT INTO __SCHEMA__.wh_settings (setting_key, setting_value, value_type, description, updated_at, updated_by)
     VALUES ('perspective_lives', '1', 'integer',
-            'Migration 1306 (#3063): every live instance kept perspective lives when this was written, so a record can '
+            'Migration 1350 (#3063): every live instance kept perspective lives when this was written, so a record can '
             'move between lives and a perspective table''s primary key can be swapped to (id, deleted_id). One-way.',
             NOW(), 'wh_open_perspective_lives_gate')
     ON CONFLICT (setting_key) DO UPDATE SET setting_value = '1', updated_at = NOW(), updated_by = EXCLUDED.updated_by
@@ -205,7 +205,7 @@ BEGIN
     CONTINUE WHEN to_regclass(format('%I.%I', v_schema, v_table.table_name)) IS NULL;
 
     IF v_table.policy = 'Archive' THEN
-      -- 1306 (#3063): a stream's records are its lives (the live record and its deleted ones). One record is archived as
+      -- 1350 (#3063): a stream's records are its lives (the live record and its deleted ones). One record is archived as
       -- the object it always was; several as an array of them, which the restore reads either way.
       EXECUTE format(
         'WITH moved AS (
@@ -281,7 +281,7 @@ BEGIN
     RETURNING ar.table_name, ar.row_data
   LOOP
     CONTINUE WHEN to_regclass(format('%I.%I', v_schema, v_row.table_name)) IS NULL;
-    -- 1306 (#3063): an array holds a stream's lives, each put back as it was.
+    -- 1350 (#3063): an array holds a stream's lives, each put back as it was.
     EXECUTE format(
       'INSERT INTO %I.%I SELECT (jsonb_populate_record(NULL::%I.%I, r.value)).* '
       'FROM jsonb_array_elements(CASE WHEN jsonb_typeof($1) = ''array'' THEN $1 ELSE jsonb_build_array($1) END) AS r(value) '

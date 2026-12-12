@@ -133,7 +133,7 @@ public class PerspectiveLifeKeyMigrationTests {
     await using var db = await LivesDatabase.CreateAsync("lives_fresh");
 
     await Assert.That(await db.ScalarAsync<string>("SELECT setting_value FROM wh_settings WHERE setting_key = 'perspective_lives'"))
-      .IsEqualTo("1").Because("no earlier release can be live in a database this release creates (migration 1306)");
+      .IsEqualTo("1").Because("no earlier release can be live in a database this release creates (migration 1350)");
   }
 
   [Test]
