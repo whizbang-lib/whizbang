@@ -131,7 +131,8 @@ public class CentralKeyMigrationTests {
     await Assert.That(erasures[0].Removed).IsEquivalentTo([refs[0]]);
     await Assert.That(erasures[1].Removed).IsEquivalentTo([refs[3]]);
     await Assert.That(rest.Remaining).IsEqualTo(0L);
-    await Assert.That(rest.Total).IsEqualTo(3L).Because("two subject keys and the signing key the client's token needed");
+    await Assert.That(rest.Total).IsEqualTo(7L)
+      .Because("two subject keys, the signing key the client's token needed, and the two erasures and their audit records");
     await Assert.That(held.Keys).IsEquivalentTo([refs[1], refs[2]]).Because("an erased key is in neither backend");
     await Assert.That(await database.CountAsync("wh_subjects")).IsEqualTo(2L);
   }

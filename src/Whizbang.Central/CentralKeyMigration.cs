@@ -36,6 +36,8 @@ internal sealed class CentralKeyMigration(PostgresSubjectKeyStore keys, Postgres
     // The pass reached the end of the keys: the signing keys, one per rotation period, go with it.
     if (batch.Next is null) {
       migrated += await directory.RewrapSigningKeysAsync(protection.Wrapper, cancellationToken).ConfigureAwait(false);
+      // #3065: and the destroy audit's records, into the form the key database stores subject ids in now.
+      migrated += await directory.RestoreAuditAsync(max, cancellationToken).ConfigureAwait(false);
     }
     return await _reportAsync(migrated, batch.Next, dryRun: false, cancellationToken).ConfigureAwait(false);
   }
@@ -43,8 +45,10 @@ internal sealed class CentralKeyMigration(PostgresSubjectKeyStore keys, Postgres
   private async ValueTask<KeyMigrationReport> _reportAsync(long migrated, SubjectKeyRef? next, bool dryRun, CancellationToken cancellationToken) {
     var status = await keys.GetRewrapStatusAsync(cancellationToken).ConfigureAwait(false);
     var (signing, signingRemaining) = await directory.SigningKeyWrapsAsync(status.KeyEncryptionKeyId, cancellationToken).ConfigureAwait(false);
+    var (audit, auditRemaining) = await directory.AuditFormsAsync(status.PepperId, cancellationToken).ConfigureAwait(false);
     return new KeyMigrationReport(protection.Backend, protection.Sources, status.KeyEncryptionKeyId,
-      status.Keys + status.IndexKeys + signing, status.KeysRemaining + status.IndexKeysRemaining + signingRemaining, migrated,
+      status.Keys + status.IndexKeys + signing + status.Erasures + audit,
+      status.KeysRemaining + status.IndexKeysRemaining + signingRemaining + status.ErasuresRemaining + auditRemaining, migrated,
       next is { } last ? KeyRefWire.From(last) : null, dryRun);
   }
 }

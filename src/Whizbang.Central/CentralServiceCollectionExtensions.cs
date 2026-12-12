@@ -61,12 +61,21 @@ public static class CentralServiceCollectionExtensions {
     });
     services.Replace(ServiceDescriptor.Singleton(static sp => {
       var options = sp.GetRequiredService<SubjectKeyDatabaseOptions>();
-      return new PostgresSubjectKeyStore(new SubjectKeyDatabaseOptions {
+      var protection = sp.GetRequiredService<CentralKeyProtection>();
+      var built = new SubjectKeyDatabaseOptions {
         ConnectionString = options.ConnectionString,
         Schema = options.Schema,
         KeyEncryptionKeyId = options.KeyEncryptionKeyId,
-        KeyWrapper = sp.GetRequiredService<CentralKeyProtection>().Wrapper,
-      }, sp.GetService<TimeProvider>());
+        KeyWrapper = protection.Wrapper,
+        PseudonymizeSubjects = options.PseudonymizeSubjects,
+        SubjectPepper = options.SubjectPepper,
+        SubjectPepperId = options.SubjectPepperId,
+        PepperSource = options.PepperSource ?? protection.PepperSource,
+      };
+      foreach (var retired in options.RetiredSubjectPeppers) {
+        built.RetiredSubjectPeppers.Add(retired);
+      }
+      return new PostgresSubjectKeyStore(built, sp.GetService<TimeProvider>());
     }));
     services.AddSingleton(sp => {
       var options = WhizbangCentralOptions.Read(sp.GetService<IConfiguration>());

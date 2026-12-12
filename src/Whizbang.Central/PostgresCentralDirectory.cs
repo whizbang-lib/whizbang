@@ -78,6 +78,9 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
           requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
           removed JSONB NULL,
           completed_at TIMESTAMPTZ NULL);
+        -- #3065: a record's subject ids are sealed while the key database pseudonymizes them, under the pepper it names.
+        ALTER TABLE {_schema}.wh_central_destroy_audit ADD COLUMN IF NOT EXISTS selector_sealed BYTEA[] NULL;
+        ALTER TABLE {_schema}.wh_central_destroy_audit ADD COLUMN IF NOT EXISTS pepper_id TEXT NULL;
         """);
       await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       _ready = true;
@@ -149,12 +152,13 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
     // destroy's own transaction, so a record whose completion was lost still reads what it removed, and when.
     await using var command = _dataSource.CreateCommand($"""
       SELECT a.id, a.caller, a.identity, a.selector::text, a.requested_at, a.removed::text, a.completed_at,
-        e.sequence, e.removed_subjects, e.removed_classes, e.removed_purposes, e.erased_at
+        e.sequence, e.removed_subjects, e.removed_classes, e.removed_purposes, e.erased_at, a.selector_sealed, e.removed_sealed
       FROM {_schema}.wh_central_destroy_audit a
       LEFT JOIN {_schema}.wh_subject_erasures e ON e.requested_by = 'central-audit:' || a.id
       ORDER BY a.id DESC LIMIT $1
       """);
     command.Parameters.Add(new NpgsqlParameter { Value = limit });
+    var identity = await _keys.IdentityAsync(cancellationToken).ConfigureAwait(false);
     List<CentralDestroyRecord> records = [];
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
@@ -163,18 +167,37 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
       IReadOnlyList<SubjectKeyRef>? removed = null;
       DateTimeOffset? completedAt = null;
       if (sequence is not null) {
-        removed = _refs((Guid[])reader[8], (string[])reader[9], (string[])reader[10]);
+        removed = _refs(PostgresSubjectKeyStore.RevealAll(identity, (Guid[])reader[8], reader.IsDBNull(13) ? null : (byte[]?[])reader[13]),
+          (string[])reader[9], (string[])reader[10]);
         completedAt = reader.GetFieldValue<DateTimeOffset>(11);
       }
       if (!reader.IsDBNull(5)) {
         removed = [.. JsonSerializer.Deserialize(reader.GetString(5), CentralJsonContext.Default.RefsResponse)!.Refs.Select(static r => r.ToRef())];
         completedAt = reader.GetFieldValue<DateTimeOffset>(6);
       }
-      records.Add(new CentralDestroyRecord(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
+      records.Add(new CentralDestroyRecord(reader.GetInt64(0), reader.GetString(1), reader.GetString(2),
+        _revealSelector(identity, reader.GetString(3), reader.IsDBNull(12) ? null : (byte[]?[])reader[12]),
         reader.GetFieldValue<DateTimeOffset>(4), removed, completedAt) { ErasureSequence = sequence });
     }
     return records;
   }
+
+  // A record's selector as it was asked (#3065): its sealed subject ids put back.
+  private static string _revealSelector(SubjectIdentity identity, string selector, byte[]?[]? sealedSubjects) {
+    if (sealedSubjects is null) {
+      return selector;
+    }
+    var wire = JsonSerializer.Deserialize(selector, CentralJsonContext.Default.SelectorWire)! with {
+      Subjects = [.. sealedSubjects.Select(s => identity.Reveal(Guid.Empty, s))],
+    };
+    return JsonSerializer.Serialize(wire, CentralJsonContext.Default.SelectorWire);
+  }
+
+  // A selector as a record keeps it: its subject ids sealed beside it while they are pseudonymized, else in it.
+  private static (string Selector, byte[]?[]? Sealed) _sealSelector(SubjectIdentity identity, SelectorWire selector) =>
+    identity.PepperId is null || selector.Subjects is null
+      ? (JsonSerializer.Serialize(selector, CentralJsonContext.Default.SelectorWire), null)
+      : (JsonSerializer.Serialize(selector with { Subjects = null }, CentralJsonContext.Default.SelectorWire), [.. selector.Subjects.Select(identity.Seal)]);
 
   private static List<SubjectKeyRef> _refs(Guid[] subjects, string[] classes, string[] purposes) =>
     [.. subjects.Select((subject, i) => new SubjectKeyRef(subject, classes[i], purposes[i]))];
@@ -283,25 +306,82 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
     return rewrapped;
   }
 
-  public async ValueTask<long> BeginDestroyAsync(CentralCaller caller, SubjectKeySelector selector, CancellationToken cancellationToken) {
+  /// <summary>How many destroy audit records there are, and how many keep subject ids in another form than <paramref name="pepperId"/> (#3065).</summary>
+  internal async ValueTask<(long Total, long Remaining)> AuditFormsAsync(string? pepperId, CancellationToken cancellationToken) {
     await using var command = _dataSource.CreateCommand(
-      $"INSERT INTO {_schema}.wh_central_destroy_audit (caller, identity, selector, requested_at) VALUES ($1, $2, $3, $4) RETURNING id");
+      $"SELECT count(*), count(*) FILTER (WHERE pepper_id IS DISTINCT FROM $1) FROM {_schema}.wh_central_destroy_audit");
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)pepperId ?? DBNull.Value });
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+    return (reader.GetInt64(0), reader.GetInt64(1));
+  }
+
+  /// <summary>
+  /// Rewrites at most <paramref name="max"/> destroy audit records whose subject ids are in another form than the key
+  /// database's now (#3065): the selector's ids sealed or as themselves, and the removed ids left to the erasure the destroy
+  /// appended, which holds them in the same form. Returns how many it rewrote.
+  /// </summary>
+  internal async ValueTask<int> RestoreAuditAsync(int max, CancellationToken cancellationToken) {
+    var identity = await _keys.IdentityAsync(cancellationToken).ConfigureAwait(false);
+    List<(long Id, string Selector, bool KeepRemoved)> records = [];
+    await using (var command = _dataSource.CreateCommand($"""
+      SELECT id, selector::text, selector_sealed, removed IS NULL OR removed->'refs' = '[]'::jsonb
+      FROM {_schema}.wh_central_destroy_audit WHERE pepper_id IS DISTINCT FROM $1 ORDER BY id LIMIT $2
+      """)) {
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)identity.PepperId ?? DBNull.Value });
+      command.Parameters.Add(new NpgsqlParameter { Value = max });
+      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        records.Add((reader.GetInt64(0), _revealSelector(identity, reader.GetString(1), reader.IsDBNull(2) ? null : (byte[]?[])reader[2]),
+          reader.GetBoolean(3)));
+      }
+    }
+    foreach (var (id, selector, keepRemoved) in records) {
+      var (selectorJson, sealedSubjects) = _sealSelector(identity, JsonSerializer.Deserialize(selector, CentralJsonContext.Default.SelectorWire)!);
+      await using var update = _dataSource.CreateCommand($"""
+        UPDATE {_schema}.wh_central_destroy_audit
+        SET selector = $2, selector_sealed = $3, pepper_id = $4, removed = CASE WHEN $5 THEN removed END
+        WHERE id = $1
+        """);
+      update.Parameters.Add(new NpgsqlParameter { Value = id });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = selectorJson });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = (object?)sealedSubjects ?? DBNull.Value });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)identity.PepperId ?? DBNull.Value });
+      // A record's own removed ids give way to the erasure's, which the conversion keeps in the current form; one that
+      // removed nothing keeps its empty set.
+      update.Parameters.Add(new NpgsqlParameter { Value = keepRemoved });
+      await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+    return records.Count;
+  }
+
+  public async ValueTask<long> BeginDestroyAsync(CentralCaller caller, SubjectKeySelector selector, CancellationToken cancellationToken) {
+    var identity = await _keys.IdentityAsync(cancellationToken).ConfigureAwait(false);
+    var (selectorJson, sealedSubjects) = _sealSelector(identity, SelectorWire.From(selector));
+    await using var command = _dataSource.CreateCommand($"""
+      INSERT INTO {_schema}.wh_central_destroy_audit (caller, identity, selector, requested_at, selector_sealed, pepper_id)
+      VALUES ($1, $2, $3, $4, $5, $6) RETURNING id
+      """);
     _add(command, caller.Service, caller.Identity);
-    command.Parameters.Add(new NpgsqlParameter {
-      NpgsqlDbType = NpgsqlDbType.Jsonb,
-      Value = JsonSerializer.Serialize(SelectorWire.From(selector), CentralJsonContext.Default.SelectorWire),
-    });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = selectorJson });
     command.Parameters.Add(new NpgsqlParameter { Value = _timeProvider.GetUtcNow() });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = (object?)sealedSubjects ?? DBNull.Value });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)identity.PepperId ?? DBNull.Value });
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
   public async ValueTask CompleteDestroyAsync(long id, IReadOnlyList<SubjectKeyRef> removed, CancellationToken cancellationToken) {
+    // #3065: while subject ids are pseudonymized a record keeps no removed ids of its own: the erasure its destroy appended
+    // holds them sealed, and reading the record reads them from there. A destroy that removed nothing records that.
+    var identity = await _keys.IdentityAsync(cancellationToken).ConfigureAwait(false);
     await using var command = _dataSource.CreateCommand(
       $"UPDATE {_schema}.wh_central_destroy_audit SET removed = $2, completed_at = $3 WHERE id = $1");
     command.Parameters.Add(new NpgsqlParameter { Value = id });
     command.Parameters.Add(new NpgsqlParameter {
       NpgsqlDbType = NpgsqlDbType.Jsonb,
-      Value = JsonSerializer.Serialize(new RefsResponse([.. removed.Select(KeyRefWire.From)]), CentralJsonContext.Default.RefsResponse),
+      Value = identity.PepperId is not null && removed.Count > 0
+        ? DBNull.Value
+        : JsonSerializer.Serialize(new RefsResponse([.. removed.Select(KeyRefWire.From)]), CentralJsonContext.Default.RefsResponse),
     });
     command.Parameters.Add(new NpgsqlParameter { Value = _timeProvider.GetUtcNow() });
     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);

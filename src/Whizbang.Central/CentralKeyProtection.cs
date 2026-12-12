@@ -27,6 +27,11 @@ internal sealed class CentralKeyProtection {
     if (local is not null) {
       configured[WhizbangCentralOptions.KEY_DATABASE_BACKEND] = local;
     }
+    // #3065: a vault holds the subject pepper when subject ids are pseudonymized and none is configured.
+    if (vault is not null && keyDatabase.PseudonymizeSubjects && keyDatabase.PepperSource is null
+        && string.IsNullOrWhiteSpace(keyDatabase.SubjectPepper?.Reveal())) {
+      PepperSource = new VaultSubjectPepperSource(vault, catalog!, options.VaultKeyLifetime, timeProvider);
+    }
     Backend = options.KeyBackend ?? vault?.Name ?? WhizbangCentralOptions.KEY_DATABASE_BACKEND;
     if (!configured.TryGetValue(Backend, out var target)) {
       if (Backend == WhizbangCentralOptions.KEY_DATABASE_BACKEND) {
@@ -46,6 +51,9 @@ internal sealed class CentralKeyProtection {
 
   /// <summary>The backend new keys are wrapped under.</summary>
   internal string Backend { get; }
+
+  /// <summary>The vault's subject pepper, when it holds it (#3065); otherwise the key database's own settings give it, or none.</summary>
+  internal ISubjectPepperSource? PepperSource { get; }
 
   /// <summary>The other configured backends, still read.</summary>
   internal IReadOnlyList<string> Sources { get; }
@@ -72,12 +80,11 @@ internal interface ICentralVaultKeyCatalog {
 /// </summary>
 internal sealed class VaultKeyWrapper(ICentralKeyVault vault, ICentralVaultKeyCatalog catalog, TimeSpan lifetime, TimeProvider timeProvider)
     : IMessageBodyKeyWrapper, IDisposable {
-  private const int KEY_BYTES = 32;
-  private readonly SemaphoreSlim _gate = new(1, 1);
-  private (LocalAesKeyWrapper Key, DateTimeOffset Until)? _unwrapped;
+  private readonly VaultHeldKey _held = new(vault, catalog, $"vault:{vault.Name}:{vault.KeyName}", lifetime, timeProvider);
+  private (byte[] Material, LocalAesKeyWrapper Key)? _local;
 
   /// <summary>One key encryption key per vault key: <c>vault:{vault}:{key}</c>, the id every key it wraps records.</summary>
-  public string KeyId { get; } = $"vault:{vault.Name}:{vault.KeyName}";
+  public string KeyId => _held.Id;
 
   /// <inheritdoc />
   public string WrapAlgorithm => LocalAesKeyWrapper.WRAP_ALGORITHM;
@@ -99,23 +106,49 @@ internal sealed class VaultKeyWrapper(ICentralKeyVault vault, ICentralVaultKeyCa
       .ConfigureAwait(false);
   }
 
-  public void Dispose() => _gate.Dispose();
+  public void Dispose() => _held.Dispose();
 
-  // The key the vault wrapped, unwrapped: made and stored on first use, read and unwrapped by the vault once per lifetime.
+  // The wrapper over the key the vault holds, made again when the vault has been asked again.
   private async ValueTask<LocalAesKeyWrapper> _keyAsync(CancellationToken cancellationToken) {
+    var material = await _held.GetAsync(cancellationToken).ConfigureAwait(false);
+    if (_local is { } local && ReferenceEquals(local.Material, material)) {
+      return local.Key;
+    }
+    var key = new LocalAesKeyWrapper(KeyId, material);
+    _local = (material, key);
+    return key;
+  }
+}
+
+/// <summary>
+/// A secret a vault holds for the central service (#3065): 32 random bytes made on first use, wrapped by the vault key and
+/// stored wrapped in the key database under <see cref="Id"/>, unwrapped by the vault once per instance and lifetime. Another
+/// instance that made one at the same moment keeps the first one stored.
+/// </summary>
+internal sealed class VaultHeldKey(ICentralKeyVault vault, ICentralVaultKeyCatalog catalog, string id, TimeSpan lifetime, TimeProvider timeProvider)
+    : IDisposable {
+  private const int KEY_BYTES = 32;
+  private readonly SemaphoreSlim _gate = new(1, 1);
+  private (byte[] Material, DateTimeOffset Until)? _held;
+
+  /// <summary>Where the wrapped secret is stored, and what names it.</summary>
+  internal string Id => id;
+
+  /// <summary>The secret: the one held until its lifetime runs out, then the vault is asked again.</summary>
+  internal async ValueTask<byte[]> GetAsync(CancellationToken cancellationToken) {
     await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
     try {
       var now = timeProvider.GetUtcNow();
-      if (_unwrapped is { } current && now < current.Until) {
-        return current.Key;
+      if (_held is { } current && now < current.Until) {
+        return current.Material;
       }
-      var stored = await catalog.FindAsync(KeyId, cancellationToken).ConfigureAwait(false);
+      var stored = await catalog.FindAsync(id, cancellationToken).ConfigureAwait(false);
       byte[]? material = null;
       if (stored is null) {
         var made = RandomNumberGenerator.GetBytes(KEY_BYTES);
         var wrapped = await vault.WrapKeyAsync(made, cancellationToken).ConfigureAwait(false);
-        stored = await catalog.AddIfAbsentAsync(KeyId, wrapped, cancellationToken).ConfigureAwait(false);
-        // Another instance may have stored its key first: then that one is the key, and this one is discarded.
+        stored = await catalog.AddIfAbsentAsync(id, wrapped, cancellationToken).ConfigureAwait(false);
+        // Another instance may have stored its secret first: then that one is the secret, and this one is discarded.
         if (stored.WrappedKey.AsSpan().SequenceEqual(wrapped.WrappedKey)) {
           material = made;
         } else {
@@ -123,14 +156,14 @@ internal sealed class VaultKeyWrapper(ICentralKeyVault vault, ICentralVaultKeyCa
         }
       }
       material ??= (await vault.UnwrapKeyAsync(stored, cancellationToken).ConfigureAwait(false)).ToArray();
-      var key = new LocalAesKeyWrapper(KeyId, material);
-      CryptographicOperations.ZeroMemory(material);
-      _unwrapped = (key, now + lifetime);
-      return key;
+      _held = (material, now + lifetime);
+      return material;
     } finally {
       _gate.Release();
     }
   }
+
+  public void Dispose() => _gate.Dispose();
 }
 
 /// <summary>Wraps under a target key encryption key; unwraps under it first, then under the source (#3065).</summary>
@@ -162,12 +195,17 @@ internal sealed class FallbackKeyWrapper(IMessageBodyKeyWrapper target, IMessage
 /// </summary>
 internal sealed class VaultSubjectPepperSource(ICentralKeyVault vault, ICentralVaultKeyCatalog catalog, TimeSpan lifetime, TimeProvider timeProvider)
     : ISubjectPepperSource, IDisposable {
-  public string CurrentId => throw new NotImplementedException($"{vault}{catalog}{lifetime}{timeProvider}");
+  private readonly VaultHeldKey _held = new(vault, catalog, $"vault-pepper:{vault.Name}:{vault.KeyName}", lifetime, timeProvider);
 
-  public IReadOnlyList<string> Ids => throw new NotImplementedException();
+  /// <summary><c>vault-pepper:{vault}:{key}</c>: one pepper per vault key, recorded with every identity hashed under it.</summary>
+  public string CurrentId => _held.Id;
 
-  public ValueTask<ReadOnlyMemory<byte>> GetAsync(string pepperId, CancellationToken cancellationToken) => throw new NotImplementedException();
+  public IReadOnlyList<string> Ids => [_held.Id];
 
-  public void Dispose() {
-  }
+  public async ValueTask<ReadOnlyMemory<byte>> GetAsync(string pepperId, CancellationToken cancellationToken) =>
+    string.Equals(pepperId, CurrentId, StringComparison.Ordinal)
+      ? await _held.GetAsync(cancellationToken).ConfigureAwait(false)
+      : throw new CryptographicException($"The vault holds the subject pepper '{CurrentId}', not '{pepperId}'.");
+
+  public void Dispose() => _held.Dispose();
 }
