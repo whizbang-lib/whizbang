@@ -228,6 +228,7 @@ internal sealed partial class AddressedDeliveryHandshake : IAddressedDeliveryFle
   private readonly AddressedDeliveryMetrics _metrics;
   private readonly ILogger _logger;
   private readonly string _self;
+  private readonly int _integrityLevel;
   private readonly SemaphoreSlim _refreshGate = new(1, 1);
   private readonly ConcurrentDictionary<string, DateTimeOffset> _redoneAt = new(StringComparer.Ordinal);
   private readonly ConcurrentDictionary<Guid, Retirement> _retirements = new();
@@ -241,7 +242,7 @@ internal sealed partial class AddressedDeliveryHandshake : IAddressedDeliveryFle
   public AddressedDeliveryHandshake(
       ConsumerDirectory directory, IConsumerDirectoryStore store, IAddressedDeliverySender sender, IServiceInstanceProvider instance,
       Func<KeepSet> keepSet, ISignalBus signals, IOptions<AddressedDeliveryOptions> options, TimeProvider time,
-      AddressedDeliveryMetrics metrics, ILogger<AddressedDeliveryHandshake> logger) {
+      AddressedDeliveryMetrics metrics, ILogger<AddressedDeliveryHandshake> logger, IntegrityCapabilityAnnouncement? integrity = null) {
     _directory = directory ?? throw new ArgumentNullException(nameof(directory));
     _store = store ?? throw new ArgumentNullException(nameof(store));
     _sender = sender ?? throw new ArgumentNullException(nameof(sender));
@@ -253,6 +254,8 @@ internal sealed partial class AddressedDeliveryHandshake : IAddressedDeliveryFle
     _metrics = metrics ?? throw new ArgumentNullException(nameof(metrics));
     _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     _self = CommandInboxNaming.NormalizeServiceName(instance.ServiceName);
+    // #3067: what this service's driver can answer, announced in its hello and its replies.
+    _integrityLevel = IntegrityCapability.Negotiate(integrity?.Level ?? IntegrityCapability.NONE);
     _reloads = signals.Subscribe<ConsumerDirectoryChangedSignal>(_ => new ValueTask(_reloadAsync()));
     _confirmations = signals.Subscribe<AddressedRetirementConfirmedSignal>(signal => {
       _confirm(signal.RetirementId, signal.Service);
@@ -463,6 +466,7 @@ internal sealed partial class AddressedDeliveryHandshake : IAddressedDeliveryFle
   private Guid _stream => AddressedDeliveryControlTopic.StreamFor(_instance.ServiceName);
 
   private async Task _onHelloAsync(AddressedDeliveryHello hello, int level, CancellationToken cancellationToken) {
+    await _store.RecordIntegrityLevelAsync(hello.Sender, IntegrityCapability.Negotiate(hello.IntegrityLevel), cancellationToken).ConfigureAwait(false);
     var held = await _store.NoteHeardAsync(hello.Sender, ConsumerDirectoryKinds.CONSUMED, hello.KeepSetHash, level, cancellationToken).ConfigureAwait(false);
     if (held != HeldHashComparison.Unknown) {
       await _changedAsync(cancellationToken).ConfigureAwait(false);
@@ -482,6 +486,8 @@ internal sealed partial class AddressedDeliveryHandshake : IAddressedDeliveryFle
   }
 
   private async Task _onHereAsync(AddressedDeliveryHere here, int level, CancellationToken cancellationToken) {
+    // #3067: a reply carries the sender's capability too, so a service that restarted learns it from the replies to its hello.
+    await _store.RecordIntegrityLevelAsync(here.Sender, IntegrityCapability.Negotiate(here.IntegrityLevel), cancellationToken).ConfigureAwait(false);
     if (here.KeepSet is { } set) {
       await _recordAsync(here.Sender, set, level, cancellationToken).ConfigureAwait(false);
     } else {
@@ -583,8 +589,8 @@ internal sealed partial class AddressedDeliveryHandshake : IAddressedDeliveryFle
 
   private async Task _sendAsync(IAddressedDeliveryMessage message, CancellationToken cancellationToken) {
     var stamped = message switch {
-      AddressedDeliveryHello m => (IAddressedDeliveryMessage)(m with { ProtocolMin = AddressedDeliveryProtocol.MIN, ProtocolMax = AddressedDeliveryProtocol.MAX }),
-      AddressedDeliveryHere m => m with { ProtocolMin = AddressedDeliveryProtocol.MIN, ProtocolMax = AddressedDeliveryProtocol.MAX },
+      AddressedDeliveryHello m => (IAddressedDeliveryMessage)(m with { ProtocolMin = AddressedDeliveryProtocol.MIN, ProtocolMax = AddressedDeliveryProtocol.MAX, IntegrityLevel = _integrityLevel }),
+      AddressedDeliveryHere m => m with { ProtocolMin = AddressedDeliveryProtocol.MIN, ProtocolMax = AddressedDeliveryProtocol.MAX, IntegrityLevel = _integrityLevel },
       AddressedDeliveryKeepSet m => m with { ProtocolMin = AddressedDeliveryProtocol.MIN, ProtocolMax = AddressedDeliveryProtocol.MAX },
       AddressedDeliveryRetired m => m with { ProtocolMin = AddressedDeliveryProtocol.MIN, ProtocolMax = AddressedDeliveryProtocol.MAX },
       _ => ((AddressedDeliveryRetirementApplied)message) with { ProtocolMin = AddressedDeliveryProtocol.MIN, ProtocolMax = AddressedDeliveryProtocol.MAX },

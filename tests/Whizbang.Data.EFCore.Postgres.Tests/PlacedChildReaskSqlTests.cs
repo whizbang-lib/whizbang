@@ -525,6 +525,45 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
       .IsEqualTo(1L).Because("an answer without ids resolves nothing");
   }
 
+  /// <summary>
+  /// The handshake records an announcement through the service's directory store, in its own database: a consumer that
+  /// restarts reads it at once and keeps asking, without waiting for the origin's next hello. A later reply without the
+  /// capability (an older copy) records none: a stream recorded after it is not read for children to ask, while a child
+  /// already asked keeps its bounded asks.
+  /// </summary>
+  [Test]
+  public async Task Ask_AnAnnouncementRecordedByTheDirectoryStore_SurvivesARestartAsync() {
+    await using var conn = await _openAsync();
+    var (origin, stream, later) = (TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var children = _children(2);
+    await _heldAsync(conn, children[0], stream, origin, 21, 1);
+    await _heldAsync(conn, children[1], stream, origin, 22, 2);
+    await _identityRowAsync(conn, origin, stream);
+    await _execAsync(conn, """
+      INSERT INTO wh_integrity_known_origins (origin_service_id, origin_service_name, request_topic, last_checkpoint_at)
+      VALUES (@o, 'Origin Svc', 'origin.requests', NOW())
+      """, ("o", origin));
+    Whizbang.Data.Postgres.Addressing.PgConsumerDirectoryStore directory() => new(
+      Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Notifications.WhizbangNotificationOptions()),
+      new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
+      new Whizbang.Data.Postgres.Notifications.DriverConnectionStringFallback(ConnectionString));
+
+    await directory().RecordIntegrityLevelAsync("Origin Svc", Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS,
+      CancellationToken.None);
+    // A restart: a new store and a new fill, over the same database.
+    var afterRestart = await _store().AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0, CancellationToken.None);
+    await directory().RecordIntegrityLevelAsync("ORIGIN SVC", Whizbang.Core.Addressing.IntegrityCapability.NONE, CancellationToken.None);
+    var laterChild = _children(1)[0];
+    await _heldAsync(conn, laterChild, later, origin, 31, 1);
+    await _identityRowAsync(conn, origin, later);
+    var afterOlderReply = await _store().AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0.AddDays(1), CancellationToken.None);
+
+    await Assert.That(afterRestart!.EventIds).IsEquivalentTo(children)
+      .Because("the announcement is kept in the database, under the name as the handshake normalizes it");
+    await Assert.That(afterOlderReply!.EventIds).IsEquivalentTo(children)
+      .Because("the latest heard wins: the later stream is not read, while the children already asked keep their bounded asks");
+  }
+
   private sealed record PlanNode(string Type, string? Relation, string? Index, long RowsRead);
 
   // Every statement the call runs, nested ones included, as auto_explain reports it (ANALYZE, so rows are actual).

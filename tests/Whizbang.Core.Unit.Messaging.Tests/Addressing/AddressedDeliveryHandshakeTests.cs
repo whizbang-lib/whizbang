@@ -499,6 +499,8 @@ public class AddressedDeliveryHandshakeTests {
       FailLoads ? throw new InvalidOperationException("the database is unavailable") : inner.LoadAsync(cancellationToken);
 
     public Task<bool> RetireAsync(string serviceName, CancellationToken cancellationToken) => inner.RetireAsync(serviceName, cancellationToken);
+    public Task RecordIntegrityLevelAsync(string serviceName, int level, CancellationToken cancellationToken) =>
+      inner.RecordIntegrityLevelAsync(serviceName, level, cancellationToken);
   }
 
   /// <summary>Counts warnings.</summary>
@@ -556,7 +558,7 @@ public class AddressedDeliveryHandshakeTests {
     await orders.Handshake.AnnounceAsync(to: null, CancellationToken.None);
 
     await Assert.That(orders.Wire.Of<AddressedDeliveryHello>().Single().IntegrityLevel).IsEqualTo(IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS);
-    await Assert.That(billing.Wire.Of<AddressedDeliveryHere>().First().IntegrityLevel).IsEqualTo(IntegrityCapability.NONE)
+    await Assert.That(billing.Wire.Of<AddressedDeliveryHere>()[0].IntegrityLevel).IsEqualTo(IntegrityCapability.NONE)
       .Because("a service whose driver registered no capability announces none");
   }
 
@@ -571,11 +573,17 @@ public class AddressedDeliveryHandshakeTests {
     var stream = AddressedDeliveryControlTopic.StreamFor("Origin");
 
     await consumer.Handshake.HandleAsync(new AddressedDeliveryHello {
-      StreamId = stream, Sender = "Origin", KeepSetHash = "h1", IntegrityLevel = IntegrityCapability.MAX + 4,
+      StreamId = stream,
+      Sender = "Origin",
+      KeepSetHash = "h1",
+      IntegrityLevel = IntegrityCapability.MAX + 4,
     }, CancellationToken.None);
     var clamped = consumer.Store.IntegrityLevelOf("Origin");
     await consumer.Handshake.HandleAsync(new AddressedDeliveryHere {
-      StreamId = stream, Sender = "Origin", Recipient = "Consumer", KeepSetHash = "h1",
+      StreamId = stream,
+      Sender = "Origin",
+      Recipient = "Consumer",
+      KeepSetHash = "h1",
     }, CancellationToken.None);
     var older = consumer.Store.IntegrityLevelOf("origin");
 

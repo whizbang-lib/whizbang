@@ -113,7 +113,8 @@ internal static class IntegrityEntryPoints {
       "deletes archive objects past their retention; needs an object store"),
 
     // ── not integrity ──
-    ["AddressedDeliveryWorker"] = EntryPointClass.NotIntegrity(WORK),
+    // #3067: its hello announces this service's integrity capability, which opens the placed-child re-ask of its consumers.
+    ["AddressedDeliveryWorker"] = EntryPointClass.Cycle(IntegrityMechanism.PositionFill),
     ["BacklogAgeWorker"] = EntryPointClass.NotIntegrity("measures backlog age for metrics"),
     ["ClaimWorker"] = EntryPointClass.NotIntegrity(WORK),
     ["CoalesceShipWorker"] = EntryPointClass.NotIntegrity(WORK),

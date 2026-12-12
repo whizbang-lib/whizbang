@@ -249,6 +249,8 @@ public static class OperationalTableRegistry {
     _state("wh_sequences", "sequence names"),
     _state("wh_service_config", "one row"),
     _state("wh_service_instances", "live instances"),
+    _state("wh_service_integrity_capabilities",
+      "services heard in the addressed-delivery handshake: one row each, the integrity capability it last announced (#3067, 1309)"),
     _state("wh_service_keep_sets", "one row per service whose keep set this database builds: its generation and fingerprint (#2847)"),
     _state("wh_settings", "configuration: settings"),
     _state("wh_shared_vector_fields", "configuration: one row per [VectorField(Shared = true)] field and its stored-form state; a field turned off loses its row once its objects are dropped (#2629, #2631)"),

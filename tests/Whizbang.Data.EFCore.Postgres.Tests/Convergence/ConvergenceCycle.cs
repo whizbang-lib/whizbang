@@ -34,6 +34,10 @@ internal static class ConvergenceCycle {
     // The stream order rule every later step decides positions by (#2994): latched once every live instance of a side
     // orders an origin's events by their origin stream version; a pair with no such instance stays on rule 1.
     .. _onBothSides("stream order gate", IntegrityMechanism.Folds, typeof(StreamOrderGateStep), StreamOrderGateStep.FromServices),
+    // #3067: the origin's addressed-delivery hello at its start, which announces its integrity capability; said again by
+    // the harness when the origin restarts. No periodic traffic: it runs in the first cycle only.
+    new("origin: addressed-delivery hello", IntegrityMechanism.PositionFill, typeof(Whizbang.Core.Addressing.AddressedDeliveryWorker),
+      p => p.Cycle == 1 ? p.Harness.SayOriginHelloAsync() : Task.CompletedTask),
     new("origin: close digest epochs", IntegrityMechanism.Folds, typeof(MaintenanceWorker),
       async p => _ = await p.Harness.CloseDigestEpochsAsync(p.Harness.Origin)),
     new("origin: checkpoint", IntegrityMechanism.Checkpoint, typeof(IntegrityCheckpointWorker),

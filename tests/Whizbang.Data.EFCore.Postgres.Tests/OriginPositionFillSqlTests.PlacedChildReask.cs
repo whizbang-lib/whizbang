@@ -108,7 +108,7 @@ public partial class OriginPositionFillSqlTests {
     var transport = new IntegrityWireTransport();
     await using var services = _services(new StreamIntegrityOptions(), transport, _tracker(origin), metrics: null);
 
-    var run = async () => await new OriginPositionFillStep(NullLogger.Instance).RunAsync(new MaintenanceRunContext {
+    Task run() => new OriginPositionFillStep(NullLogger.Instance).RunAsync(new MaintenanceRunContext {
       Services = services,
       Trigger = MaintenanceRunTrigger.Interval,
       Admission = MaintenanceRunAdmission.Settled,
@@ -137,7 +137,7 @@ public partial class OriginPositionFillSqlTests {
     var metrics = new StreamIntegrityMetrics(new WhizbangMetrics(meterFactory: meters.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
     await using var services = _services(new StreamIntegrityOptions(), transport, _tracker(origin), metrics, clock: new StoppingClock());
 
-    var fill = async () => await new OriginPositionFillStep(NullLogger.Instance).FillAsync(services, CancellationToken.None);
+    Task<OriginPositionFillCycle> fill() => new OriginPositionFillStep(NullLogger.Instance).FillAsync(services, CancellationToken.None);
 
     await Assert.That(fill).Throws<OperationCanceledException>().Because("shutdown propagates out of the cycle");
     listener.RecordObservableInstruments();

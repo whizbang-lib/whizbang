@@ -239,7 +239,27 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     _originProvider = _buildOrigin!();
     _originCheckpointWorker = null;
     _makeOriginReceptors();
+    // #3067: a restarted origin says hello again when its instance takes the maintainer role.
+    await SayOriginHelloAsync();
   }
+
+  /// <summary>
+  /// #3067: the origin's addressed-delivery hello, said when it starts and when an instance of it takes the maintainer role,
+  /// as the consumer's handshake records it: the integrity capability the origin's release announces, written through the
+  /// consumer's directory store (<see cref="Whizbang.Data.Postgres.Addressing.PgConsumerDirectoryStore"/>), as the
+  /// handshake writes it. A release before the round announces none. The handshake itself, and its wire, are the addressed
+  /// delivery's tests'; the harness runs no broker topic for it.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task.</returns>
+  public Task SayOriginHelloAsync(CancellationToken cancellationToken = default) =>
+    new Whizbang.Data.Postgres.Addressing.PgConsumerDirectoryStore(
+        Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Notifications.WhizbangNotificationOptions()),
+        new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
+        new Whizbang.Data.Postgres.Notifications.DriverConnectionStringFallback(Consumer.ConnectionString))
+      .RecordIntegrityLevelAsync(ORIGIN_NAME, OriginRelease == TwoServiceRelease.BeforeTheRound
+        ? Whizbang.Core.Addressing.IntegrityCapability.NONE
+        : Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS, cancellationToken);
 
   /// <summary>How many times each side has restarted (#3010).</summary>
   public (int Origin, int Consumer) Restarts { get; private set; }
