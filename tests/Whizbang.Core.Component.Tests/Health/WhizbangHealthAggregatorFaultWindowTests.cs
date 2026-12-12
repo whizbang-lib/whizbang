@@ -312,6 +312,39 @@ public class WhizbangHealthAggregatorFaultWindowTests {
   }
 
   [Test]
+  public async Task AProbeThatJoinsAnAbandonedReport_AsksAgain_OnceThatReportStopsAsync() {
+    // #3088: the first report sits on a stalled dependency and stops, observing its canceled token, only once the
+    // dependency answers again. A probe that joined it in the meantime got back the first probe's deadline failure and
+    // read Degraded, although the dependency had already recovered and this probe's own deadline was nowhere near.
+    var clock = new FakeTimeProvider();
+    var stalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var source = new ScriptedSource("event-store") {
+      Behavior = async cancellationToken => {
+        await stalled.Task.ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        return new ComponentHealth(ComponentState.Operational, "stale");
+      }
+    };
+    var aggregator = _aggregator(clock, source);
+
+    var slow = await _timedOutAsync(aggregator, clock, HealthProbe.Readiness);
+    await source.CallStartedAsync(1);
+    source.Behavior = _ => Task.FromResult(new ComponentHealth(ComponentState.Operational, "recovered"));
+    // EvaluateAsync joins the first report before it returns, and that report is still waiting on the stall.
+    var after = aggregator.EvaluateAsync(HealthProbe.Readiness, CancellationToken.None).AsTask();
+    stalled.SetResult();
+    var result = await after;
+
+    await Assert.That(slow.Components.Single().State).IsEqualTo(ComponentState.Degraded);
+    await Assert.That(result.Status).IsEqualTo(HealthStatus.Healthy)
+      .Because("the joined report stopped because the first probe gave up on it, which says nothing about the "
+        + "dependency now; this probe still had time, so it asks for itself: " + result.Components.Single().Detail);
+    await Assert.That(result.Components.Single().Detail).IsEqualTo("recovered");
+    await Assert.That(source.Calls).IsEqualTo(2)
+      .Because("the second report starts only once the abandoned one has stopped, so one report is in flight at a time");
+  }
+
+  [Test]
   public async Task AnUnansweredSourceWithNoEarlierAnswer_NamesNoLastAnswerAsync() {
     var clock = new FakeTimeProvider();
     var source = new ScriptedSource("event-store") { Behavior = ScriptedSource.Deaf() };
