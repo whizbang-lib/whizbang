@@ -27,6 +27,8 @@ internal sealed class AzureKeyVaultCentralKeyVault(Uri keyId, TokenCredential cr
 
   public string KeyName { get; } = keyId.AbsoluteUri.TrimEnd('/');
 
+  public ValueTask<string> GetCurrentKeyVersionAsync(CancellationToken cancellationToken) => ValueTask.FromResult(KeyName);
+
   public async ValueTask<CentralVaultWrappedKey> WrapKeyAsync(ReadOnlyMemory<byte> key, CancellationToken cancellationToken) {
     // Wrapped under an exact version, recorded with the key, so a rotation in the vault never orphans it: a key named
     // without one is read first for its current version (once per instance and lifetime, like the wrap itself).

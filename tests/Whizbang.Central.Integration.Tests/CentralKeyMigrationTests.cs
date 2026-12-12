@@ -269,6 +269,10 @@ internal sealed class MigrationHost : IAsyncDisposable {
   internal async Task<MigrationReport> StatusAsync() =>
     (await Http.GetFromJsonAsync<MigrationReport>(CentralRoutes.KEY_MIGRATION, _json))!;
 
+  /// <summary>The dry run as the endpoint answers it, every member included (#3089).</summary>
+  internal async Task<JsonElement> StatusJsonAsync() =>
+    await Http.GetFromJsonAsync<JsonElement>(CentralRoutes.KEY_MIGRATION, _json);
+
   internal async Task<MigrationReport> MigrateAsync(int max, JsonElement? after) {
     using var response = await Http.PostAsJsonAsync(CentralRoutes.KEY_MIGRATION, new { max, after }, _json);
     response.EnsureSuccessStatusCode();

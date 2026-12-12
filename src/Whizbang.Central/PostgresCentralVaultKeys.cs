@@ -61,5 +61,11 @@ internal sealed class PostgresCentralVaultKeys : ICentralVaultKeyCatalog, IAsync
     return new CentralVaultWrappedKey(reader.GetString(0), (byte[])reader[1]);
   }
 
+  public ValueTask<IReadOnlyList<(string KeyId, CentralVaultWrappedKey Key)>> ListAsync(CancellationToken cancellationToken) =>
+    throw new NotSupportedException(_table);
+
+  public ValueTask<bool> ReplaceAsync(string keyId, CentralVaultWrappedKey expected, CentralVaultWrappedKey replacement, CancellationToken cancellationToken) =>
+    throw new NotSupportedException(_table);
+
   public ValueTask DisposeAsync() => _dataSource.DisposeAsync();
 }

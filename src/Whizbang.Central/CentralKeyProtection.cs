@@ -70,6 +70,12 @@ internal interface ICentralVaultKeyCatalog {
 
   /// <summary>Stores <paramref name="key"/> as <paramref name="keyId"/> unless one is stored already; returns the one stored.</summary>
   ValueTask<CentralVaultWrappedKey> AddIfAbsentAsync(string keyId, CentralVaultWrappedKey key, CancellationToken cancellationToken);
+
+  /// <summary>Every vault-wrapped key stored (#3089): few, one per vault key and purpose.</summary>
+  ValueTask<IReadOnlyList<(string KeyId, CentralVaultWrappedKey Key)>> ListAsync(CancellationToken cancellationToken);
+
+  /// <summary>Replaces the key stored as <paramref name="keyId"/> when it is still <paramref name="expected"/> (#3089).</summary>
+  ValueTask<bool> ReplaceAsync(string keyId, CentralVaultWrappedKey expected, CentralVaultWrappedKey replacement, CancellationToken cancellationToken);
 }
 
 /// <summary>
