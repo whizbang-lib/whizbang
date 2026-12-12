@@ -12,87 +12,26 @@ using Whizbang.Data.EFCore.Postgres.Tests.Generated;
 namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 
 /// <summary>
-/// Every era and every scenario, run with each capability of the harness on (#3010): live traffic, an older release on
-/// either side, a rolling deploy, several tenants with one broken, skewed clocks, restarts during audits, and messages lost
-/// in flight. A run must reach what its capability accepts (<see cref="ConvergenceCapability.Accepts"/>): convergence, or for
-/// an older peer or a broken tenant a stop at a named blocker, never a seal over a difference and never a loop. A shape the
-/// engine cannot settle is red until it can, as it is without the capability; the report says which part is the
-/// capability's.
+/// Each capability of the convergence harness (#3010) does what it says on a pair that converges without it, and the
+/// matrix runs every capability by a slice of its own (<see cref="ConvergenceMatrixSlice"/>), each a class on a shard of
+/// its own.
 /// </summary>
 /// <docs>resilience/integrity-convergence-harness#capabilities</docs>
 [Category("Integration")]
-[Category("Shard5")]
+[Category("Shard14")]
 [NotInParallel("IntegrityManifestGates")]   // the manifest receptors' per-process gates are shared state
 public class ConvergenceCapabilityTests : EFCoreTestBase {
-  /// <summary>The scenario the tenants capability does not run on, and why.</summary>
-  private const string VOLUME_SCENARIO = "seal-re-answer-older-than-the-deduplication-window";
-
-  /// <summary>Every shape the matrix runs: <c>era:&lt;era&gt;</c> or <c>scenario:&lt;name&gt;</c>.</summary>
-  public static IEnumerable<Func<string>> Shapes() =>
-    IntegrityEras.All.Where(d => d.Fixture is not null).Select(d => "era:" + d.Era)
-      .Concat(ConvergenceScenarios.All.Select(s => "scenario:" + s.Name))
-      .Select(shape => (Func<string>)(() => shape));
-
-  /// <summary>
-  /// Every shape but the volume scenario: the tenants capability places its healthy tenants past the audit's reach, five
-  /// audit windows above the broken one, which at that scenario's window of 4,000 is 20,000 events more, a shape the small
-  /// ones already cover.
-  /// </summary>
-  public static IEnumerable<Func<string>> ShapesBelowVolume() =>
-    Shapes().Where(s => s() != "scenario:" + VOLUME_SCENARIO);
-
-  // One test per capability, so each runs as its own slice of the matrix.
-
-  [Test]
-  [MethodDataSource(nameof(Shapes))]
-  public Task EachShape_WithLiveTraffic_ReachesWhatItAcceptsAsync(string shape) => _runAsync(shape, "live-traffic");
-
-  [Test]
-  [MethodDataSource(nameof(Shapes))]
-  public Task EachShape_WithAnEarlierOrigin_ReachesWhatItAcceptsAsync(string shape) => _runAsync(shape, "earlier-origin");
-
-  [Test]
-  [MethodDataSource(nameof(Shapes))]
-  public Task EachShape_WithAnEarlierConsumer_ReachesWhatItAcceptsAsync(string shape) => _runAsync(shape, "earlier-consumer");
-
-  [Test]
-  [MethodDataSource(nameof(Shapes))]
-  public Task EachShape_WithARollingDeploy_ReachesWhatItAcceptsAsync(string shape) => _runAsync(shape, "rolling-deploy");
-
-  [Test]
-  [MethodDataSource(nameof(ShapesBelowVolume))]
-  public Task EachShape_WithTenants_ReachesWhatItAcceptsAsync(string shape) => _runAsync(shape, "tenants");
-
-  [Test]
-  [MethodDataSource(nameof(Shapes))]
-  public Task EachShape_WithClockSkew_ReachesWhatItAcceptsAsync(string shape) => _runAsync(shape, "clock-skew");
-
-  [Test]
-  [MethodDataSource(nameof(Shapes))]
-  public Task EachShape_WithRestarts_ReachesWhatItAcceptsAsync(string shape) => _runAsync(shape, "restarts");
-
-  [Test]
-  [MethodDataSource(nameof(Shapes))]
-  public Task EachShape_WithMessagesLostInFlight_ReachesWhatItAcceptsAsync(string shape) => _runAsync(shape, "lost-in-flight");
-
   [Test]
   public async Task TheMatrix_RunsEveryCapability_ByATestOfItsOwnAsync() {
-    var methods = typeof(ConvergenceCapabilityTests).GetMethods().Count(m => m.Name.StartsWith("EachShape_With", StringComparison.Ordinal));
+    var slices = typeof(ConvergenceMatrixSlice).Assembly.GetTypes()
+      .Where(t => t.IsSubclassOf(typeof(ConvergenceMatrixSlice)) && !t.IsAbstract)
+      .SelectMany(t => t.GetMethods().Where(m => m.DeclaringType == t && m.Name.StartsWith("EachShape_With", StringComparison.Ordinal)))
+      .ToList();
 
-    await Assert.That(methods).IsEqualTo(ConvergenceCapabilities.All.Count)
+    await Assert.That(slices.Count).IsEqualTo(ConvergenceCapabilities.All.Count)
       .Because("every capability in ConvergenceCapabilities.All has its own test over the shapes");
-  }
-
-  private async Task _runAsync(string shape, string capability) {
-    await using var pair = await _shapeAsync(shape);
-    var with = ConvergenceCapabilities.Make(capability);
-
-    var result = await ConvergenceRunner.RunAsync(pair, new ConvergenceRunOptions(Capabilities: [with]));
-    // What the capability did, printed for a passing run too: a disturbance that never fired proves nothing.
-    Console.WriteLine($"{capability} on {shape}: {result.Verdict}; {string.Join(" | ", with.Notes)}");
-
-    await Assert.That(with.Accepts(result.Verdict)).IsTrue()
-      .Because($"{shape} with {capability} must reach {with.Expectation}; it reached {result.Verdict}\n{result.Report}");
+    await Assert.That(slices.Select(m => m.DeclaringType).Distinct().Count()).IsEqualTo(slices.Count)
+      .Because("each slice of the matrix is a class of its own, so it can run on a shard of its own");
   }
 
   // ----- each capability does what it says, on a pair that converges without it -----
@@ -336,12 +275,6 @@ public class ConvergenceCapabilityTests : EFCoreTestBase {
     await Assert.That(again.Verdict).IsEqualTo(ConvergenceVerdict.Converges).Because(again.Report);
   }
 
-  private async Task<ConvergencePair> _shapeAsync(string shape) {
-    var (kind, name) = (shape[..shape.IndexOf(':')], shape[(shape.IndexOf(':') + 1)..]);
-    return kind == "era"
-      ? await IntegrityEraFixtureTests.EraShapeAsync(Enum.Parse<IntegrityEra>(name), ConnectionString, DbContextOptions)
-      : await ConvergenceScenarios.All.Single(s => s.Name == name).BuildAsync(ConnectionString, DbContextOptions);
-  }
 
   /// <summary>
   /// The era runs' base pair with no era written over it: the consumer misses one event the origin can redeliver, so a run

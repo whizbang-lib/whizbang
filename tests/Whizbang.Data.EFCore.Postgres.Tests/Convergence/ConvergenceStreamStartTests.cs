@@ -15,7 +15,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 /// </summary>
 /// <docs>resilience/stream-integrity#a-lost-first-event-is-told-from-a-cut</docs>
 [Category("Integration")]
-[Category("Shard5")]
+[Category("Shard15")]
 [NotInParallel("IntegrityManifestGates")]   // the manifest receptors' per-process gates are shared state
 public class ConvergenceStreamStartTests : EFCoreTestBase {
   private const string CANNOT_BE_SETTLED = "cannot be settled";

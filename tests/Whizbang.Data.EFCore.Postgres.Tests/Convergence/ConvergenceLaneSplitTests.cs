@@ -19,7 +19,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 /// </summary>
 /// <docs>resilience/stream-integrity#another-services-events-leave-the-local-lane-together</docs>
 [Category("Integration")]
-[Category("Shard5")]
+[Category("Shard15")]
 [NotInParallel("IntegrityManifestGates")]   // the manifest receptors' per-process gates are shared state
 public class ConvergenceLaneSplitTests : EFCoreTestBase {
   /// <summary>

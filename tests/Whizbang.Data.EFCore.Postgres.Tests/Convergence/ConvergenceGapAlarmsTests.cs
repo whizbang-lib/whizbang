@@ -14,7 +14,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 /// </summary>
 /// <docs>resilience/integrity-convergence-harness#liveness</docs>
 [Category("Integration")]
-[Category("Shard5")]
+[Category("Shard15")]
 public class ConvergenceGapAlarmsTests : EFCoreTestBase {
   private static readonly string _category = typeof(IntegrityCheckpointReceptor).FullName!;
 

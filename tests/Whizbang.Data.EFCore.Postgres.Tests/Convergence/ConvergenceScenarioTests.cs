@@ -14,7 +14,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 /// </summary>
 /// <docs>resilience/integrity-convergence-harness</docs>
 [Category("Integration")]
-[Category("Shard5")]
+[Category("Shard14")]
 [NotInParallel("IntegrityManifestGates")]   // the manifest receptors' per-process gates are shared state
 public class ConvergenceScenarioTests : EFCoreTestBase {
   /// <summary>The scenarios, by name.</summary>

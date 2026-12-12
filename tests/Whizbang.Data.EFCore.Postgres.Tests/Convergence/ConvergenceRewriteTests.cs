@@ -20,7 +20,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 /// </summary>
 /// <docs>resilience/integrity-convergence-harness#an-origin-that-rewrites-its-history</docs>
 [Category("Integration")]
-[Category("Shard5")]
+[Category("Shard15")]
 [NotInParallel("IntegrityManifestGates")]   // the manifest receptors' per-process gates are shared state
 public class ConvergenceRewriteTests : EFCoreTestBase {
   private const int DAYS = 6;

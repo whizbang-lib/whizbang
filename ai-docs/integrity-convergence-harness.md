@@ -14,7 +14,7 @@ remaining blocker, so the next layer is found without a deploy.
 
 ## Where it lives
 
-`tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/` (Integration, Shard5; it runs in the merge queue, not in PR CI).
+`tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/` (Integration; the matrix runs one capability per shard, Shard6 to Shard13, and the rest of the harness on Shard14 and Shard15, because its runs hold per-process gates and run one at a time in a process; it runs in the merge queue, not in PR CI).
 
 | File | What it is |
 |---|---|
