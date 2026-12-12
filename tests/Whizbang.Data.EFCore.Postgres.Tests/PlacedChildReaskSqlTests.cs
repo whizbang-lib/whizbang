@@ -437,6 +437,94 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
       .Because("each held event of an identity stream is read a bounded number of times, never the origin's whole lane");
   }
 
+  // ── round 11, #3067: an origin announces that it names its children's ids, in its addressed-delivery hello ───────
+
+  // The origin as this service knows it from its checkpoints, and what its hello announced (the handshake records it).
+  private static async Task _announcedAsync(NpgsqlConnection conn, Guid origin, string knownAs, string announcedAs, int level) {
+    await _execAsync(conn, """
+      INSERT INTO wh_integrity_known_origins (origin_service_id, origin_service_name, request_topic, last_checkpoint_at)
+      VALUES (@o, @n, 'origin.requests', NOW()) ON CONFLICT (origin_service_id) DO NOTHING
+      """, ("o", origin), ("n", knownAs));
+    await _execAsync(conn, "SELECT wh_record_service_integrity_level(@n, @l, NOW())", ("n", announcedAs), ("l", level));
+  }
+
+  /// <summary>
+  /// Under stream order rule 1 a consumer whose held events are all positioned never asks its origin anything, so no
+  /// answer ever says the origin names ids. The origin's hello announces it instead (startup and maintainer assignment), and
+  /// its children are asked without waiting for an answer. The name is matched as the handshake normalizes it.
+  /// </summary>
+  [Test]
+  public async Task Ask_AnOriginWhoseHelloAnnouncedItNamesIds_IsAsked_BeforeAnyAnswerAsync() {
+    await using var conn = await _openAsync();
+    var (origin, stream) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var children = _children(2);
+    await _heldAsync(conn, children[0], stream, origin, 21, 1);
+    await _heldAsync(conn, children[1], stream, origin, 22, 2);
+    await _identityRowAsync(conn, origin, stream);
+    await _announcedAsync(conn, origin, knownAs: " Origin-Svc ", announcedAs: "origin-svc", level: 1);
+
+    var asked = await _store().AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0, CancellationToken.None);
+
+    await Assert.That(asked).IsNotNull().Because("the origin's hello announced that it names its children's ids");
+    await Assert.That(asked!.EventIds).IsEquivalentTo(children);
+  }
+
+  /// <summary>An older origin says hello without the capability (level 0), or says no hello at all: never asked.</summary>
+  [Test]
+  public async Task Ask_AnOriginThatAnnouncedNothing_IsNeverAskedAsync() {
+    await using var conn = await _openAsync();
+    var (older, silent) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    foreach (var origin in new[] { older, silent }) {
+      var stream = TrackedGuid.New().Value;
+      await _heldAsync(conn, _children(1)[0], stream, origin, 21, 1);
+      await _identityRowAsync(conn, origin, stream);
+    }
+    await _announcedAsync(conn, older, knownAs: "older-svc", announcedAs: "older-svc", level: 0);
+    await _execAsync(conn, """
+      INSERT INTO wh_integrity_known_origins (origin_service_id, origin_service_name, request_topic, last_checkpoint_at)
+      VALUES (@o, 'silent-svc', 'silent.requests', NOW())
+      """, ("o", silent));
+
+    var asked = await _store().AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0, CancellationToken.None);
+
+    await Assert.That(asked).IsNull().Because("an origin that did not announce the capability names no ids, so it is never asked");
+  }
+
+  /// <summary>
+  /// A rolling deploy: a new copy of the origin announced the capability, while an old copy answers the asks without the
+  /// children's ids. The per-child bound keeps it finite: each child is asked at most three times, then never again, and
+  /// its stream stays recorded as an identity difference.
+  /// </summary>
+  [Test]
+  public async Task Ask_ANewCopyAnnounces_WhileAnOldCopyAnswersWithoutIds_EachChildIsAskedAtMostThreeTimesAsync() {
+    await using var conn = await _openAsync();
+    var (origin, stream) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var children = _children(2);
+    await _heldAsync(conn, children[0], stream, origin, 21, 1);
+    await _heldAsync(conn, children[1], stream, origin, 22, 2);
+    await _identityRowAsync(conn, origin, stream);
+    await _announcedAsync(conn, origin, knownAs: "origin-svc", announcedAs: "origin-svc", level: 1);
+    var store = _store();
+
+    var asks = 0;
+    for (var day = 0; day < 40; day++) {
+      var ask = await store.AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0.AddDays(day), CancellationToken.None);
+      if (ask is null) {
+        continue;
+      }
+      asks++;
+      // The old copy answers as an earlier release does: positions, no origin ids, no stream versions.
+      _ = await store.FillAsync(new OriginPositionsAnswer {
+        OriginServiceId = origin,
+        Positions = [new OriginPosition(children[0], 21), new OriginPosition(children[1], 22)],
+      }, _t0.AddDays(day), CancellationToken.None);
+    }
+
+    await Assert.That(asks).IsEqualTo(3).Because("each child is asked at most three times, however long the old copy answers");
+    await Assert.That(await _countAsync(conn, "SELECT count(*) FROM wh_integrity_ledger WHERE stream_id = @s", ("s", stream)))
+      .IsEqualTo(1L).Because("an answer without ids resolves nothing");
+  }
+
   private sealed record PlanNode(string Type, string? Relation, string? Index, long RowsRead);
 
   // Every statement the call runs, nested ones included, as auto_explain reports it (ANALYZE, so rows are actual).
