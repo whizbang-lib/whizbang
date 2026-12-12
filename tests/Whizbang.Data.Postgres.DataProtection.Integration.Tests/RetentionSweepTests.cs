@@ -60,11 +60,11 @@ public class RetentionSweepTests {
     await service.Follower.PollAsync(cancellationToken);
 
     SubjectKeyRef[] expected = [new(oldOne, DataClass.PersonalData), new(oldTwo, DataClass.PersonalData)];
-    await Assert.That(preview.Keys).IsEquivalentTo(expected);
+    await Assert.That(preview.AllKeys()).IsEquivalentTo(expected);
     await Assert.That(feedAfterPreview).IsEqualTo(0L).Because("a dry run erases nothing");
-    await Assert.That(effect.Keys).IsEquivalentTo(preview.Keys).Because("the dry run equals the effect");
+    await Assert.That(effect.AllKeys()).IsEquivalentTo(preview.AllKeys()).Because("the dry run equals the effect");
     await Assert.That(effect.Policies.Single().Erasures).IsEqualTo(2).Because("one key per bulk erasure, as configured");
-    await Assert.That(again.Keys).IsEmpty();
+    await Assert.That(again.AllKeys()).IsEmpty();
     var feed = await service.Services.GetRequiredService<ISubjectKeyStore>().ReadErasuresAsync(0, 10, cancellationToken);
     await Assert.That(feed.Count).IsEqualTo(2);
     foreach (var erasure in feed) {
@@ -109,8 +109,8 @@ public class RetentionSweepTests {
     var swept = await one.Services.GetRequiredService<ISubjectRetentionSweeper>().SweepAsync(cancellationToken: cancellationToken);
 
     await Assert.That(refused.HeldElsewhere).IsTrue().Because("the lock is in the service's database, so it holds across instances");
-    await Assert.That(refused.Keys).IsEmpty();
+    await Assert.That(refused.AllKeys()).IsEmpty();
     await Assert.That(swept.HeldElsewhere).IsFalse();
-    await Assert.That(swept.Keys).IsEquivalentTo([key]);
+    await Assert.That(swept.AllKeys()).IsEquivalentTo([key]);
   }
 }

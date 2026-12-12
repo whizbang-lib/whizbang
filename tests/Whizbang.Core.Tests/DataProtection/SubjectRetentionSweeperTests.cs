@@ -75,8 +75,8 @@ public class SubjectRetentionSweeperTests {
     await Assert.That(effect.DryRun).IsFalse();
     await Assert.That(heldAfterPreview).IsEqualTo(4);
     await Assert.That(destroysAfterPreview).IsEqualTo(0).Because("a dry run asks what is held and destroys nothing");
-    await Assert.That(preview.Keys).IsEquivalentTo([oldPersonal, oldMarketing]);
-    await Assert.That(effect.Keys).IsEquivalentTo(preview.Keys).Because("the dry run equals the effect");
+    await Assert.That(preview.AllKeys()).IsEquivalentTo([oldPersonal, oldMarketing]);
+    await Assert.That(effect.AllKeys()).IsEquivalentTo(preview.AllKeys()).Because("the dry run equals the effect");
     await Assert.That(effect.Policies.Select(p => p.Policy)).IsEquivalentTo([_personal, _marketing]);
     await Assert.That(effect.Policies.Single(p => p.Policy == _personal).CreatedBefore).IsEqualTo(harness.Kit.Time.GetUtcNow() - _thirtyDays);
     await Assert.That(effect.Policies.Single(p => p.Policy == _personal).Erasures).IsEqualTo(1);
@@ -99,7 +99,7 @@ public class SubjectRetentionSweeperTests {
     var effect = await harness.Sweeper.SweepAsync();
 
     var destroys = harness.Store.Destroyed.ConvertAll(d => d.Selector);
-    await Assert.That(effect.Keys).IsEquivalentTo(keys);
+    await Assert.That(effect.AllKeys()).IsEquivalentTo(keys);
     await Assert.That(effect.Policies.Single().Erasures).IsEqualTo(3);
     await Assert.That(destroys.Select(s => s.Subjects!.Count)).IsEquivalentTo([2, 2, 1]);
     await Assert.That(destroys.SelectMany(s => s.Subjects!)).IsEquivalentTo(keys.Select(k => k.Subject));
@@ -128,9 +128,9 @@ public class SubjectRetentionSweeperTests {
     harness.Advance(TimeSpan.FromDays(29));
     var afterANewWrite = await harness.Sweeper.SweepAsync();
 
-    await Assert.That(atThePeriod.Keys).IsEmpty().Because("a key is erased once it is older than the period, not when it reaches it");
-    await Assert.That(pastThePeriod.Keys).IsEquivalentTo([key]);
-    await Assert.That(afterANewWrite.Keys).IsEmpty().Because("a write after the erasure made a new key, whose age starts then");
+    await Assert.That(atThePeriod.AllKeys()).IsEmpty().Because("a key is erased once it is older than the period, not when it reaches it");
+    await Assert.That(pastThePeriod.AllKeys()).IsEquivalentTo([key]);
+    await Assert.That(afterANewWrite.AllKeys()).IsEmpty().Because("a write after the erasure made a new key, whose age starts then");
     await Assert.That(harness.Store.Held).IsEquivalentTo([key]);
   }
 
@@ -149,8 +149,8 @@ public class SubjectRetentionSweeperTests {
     defaultHarness.Advance(TimeSpan.FromDays(40));
     var defaultSweep = await defaultHarness.Sweeper.SweepAsync();
 
-    await Assert.That(marketingSweep.Keys).IsEquivalentTo([marketingKey]);
-    await Assert.That(defaultSweep.Keys).IsEquivalentTo([defaultKey]);
+    await Assert.That(marketingSweep.AllKeys()).IsEquivalentTo([marketingKey]);
+    await Assert.That(defaultSweep.AllKeys()).IsEquivalentTo([defaultKey]);
   }
 
   [Test]
@@ -162,18 +162,18 @@ public class SubjectRetentionSweeperTests {
       var preview = await harness.Sweeper.SweepAsync(dryRun: true);
 
       await Assert.That(refused.HeldElsewhere).IsTrue();
-      await Assert.That(refused.Keys).IsEmpty();
+      await Assert.That(refused.AllKeys()).IsEmpty();
       await Assert.That(refused.Policies).IsEmpty();
       await Assert.That(preview.HeldElsewhere).IsFalse().Because("a dry run changes nothing, so it takes no lock");
-      await Assert.That(preview.Keys).IsEquivalentTo([key]);
+      await Assert.That(preview.AllKeys()).IsEquivalentTo([key]);
     }
 
     var afterRelease = await harness.Sweeper.SweepAsync();
     var again = await harness.Sweeper.SweepAsync();
 
-    await Assert.That(afterRelease.Keys).IsEquivalentTo([key]);
+    await Assert.That(afterRelease.AllKeys()).IsEquivalentTo([key]);
     await Assert.That(again.HeldElsewhere).IsFalse().Because("a finished sweep releases the lock");
-    await Assert.That(again.Keys).IsEmpty();
+    await Assert.That(again.AllKeys()).IsEmpty();
   }
 
   [Test]
@@ -193,7 +193,7 @@ public class SubjectRetentionSweeperTests {
     var effect = await harness.Sweeper.SweepAsync();
 
     await Assert.That(effect.LockLost).IsTrue();
-    await Assert.That(effect.Keys.Count).IsEqualTo(1).Because("the batch in flight finishes; no further batch or policy starts");
+    await Assert.That(effect.AllKeys().Count).IsEqualTo(1).Because("the batch in flight finishes; no further batch or policy starts");
     await Assert.That(effect.Policies.Count).IsEqualTo(1);
     await Assert.That(harness.Store.Held.Count).IsEqualTo(2);
   }
@@ -211,7 +211,7 @@ public class SubjectRetentionSweeperTests {
     var next = await harness.Sweeper.SweepAsync();
 
     await Assert.That(next.HeldElsewhere).IsFalse();
-    await Assert.That(next.Keys).IsEquivalentTo([key]);
+    await Assert.That(next.AllKeys()).IsEquivalentTo([key]);
   }
 
   [Test]
@@ -222,7 +222,7 @@ public class SubjectRetentionSweeperTests {
     var effect = await harness.Sweeper.SweepAsync();
 
     await Assert.That(effect.Policies).IsEmpty();
-    await Assert.That(effect.Keys).IsEmpty();
+    await Assert.That(effect.AllKeys()).IsEmpty();
     await Assert.That(harness.Kit.Sink.Events).IsEmpty();
     await Assert.That(harness.Store.Described).IsEmpty();
   }
@@ -302,7 +302,7 @@ public class SubjectRetentionSweeperTests {
 
     var effect = await sweeper.SweepAsync();
 
-    await Assert.That(effect.Keys).IsEquivalentTo([key]).Because("a key created in 1970 is older than any period today");
+    await Assert.That(effect.AllKeys()).IsEquivalentTo([key]).Because("a key created in 1970 is older than any period today");
   }
 
   private static IConfiguration _configuration(params (string Key, string? Value)[] values) =>

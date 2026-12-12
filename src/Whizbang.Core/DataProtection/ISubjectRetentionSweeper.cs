@@ -43,8 +43,9 @@ public sealed record SubjectRetentionSweepResult(bool DryRun, IReadOnlyList<Subj
   /// <summary>The sweep lost its lock part way and stopped before its next batch; the next sweep takes up the rest.</summary>
   public bool LockLost { get; init; }
 
-  /// <summary>Every key erased, or that would be, across the policies.</summary>
-  public IReadOnlyList<SubjectKeyRef> Keys => [.. Policies.SelectMany(static p => p.Keys)];
+  /// <summary>Every key erased, or that would be, across the policies, as a new list on each call.</summary>
+  /// <returns>The keys of every policy, in policy order.</returns>
+  public IReadOnlyList<SubjectKeyRef> AllKeys() => [.. Policies.SelectMany(static p => p.Keys)];
 }
 
 /// <summary>What a retention sweep did for one policy (#3009).</summary>

@@ -51,7 +51,7 @@ public sealed partial class SubjectRetentionSweeper(
     }
     await using (session.ConfigureAwait(false)) {
       var result = await _sweepAsync(session, cancellationToken).ConfigureAwait(false);
-      var keys = result.Keys.Count;
+      var keys = result.AllKeys().Count;
       var erasures = result.Policies.Sum(static p => p.Erasures);
       LogSwept(_logger, keys, erasures, result.LockLost);
       return result;

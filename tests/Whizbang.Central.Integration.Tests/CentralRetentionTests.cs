@@ -59,9 +59,9 @@ public class CentralRetentionTests {
     var effect = await sweeper.SweepAsync();
     var progress = await privacy.GetRequiredService<SubjectErasureFollower>().PollAsync();
 
-    await Assert.That(preview.Keys).IsEquivalentTo([older]);
+    await Assert.That(preview.AllKeys()).IsEquivalentTo([older]);
     await Assert.That(heldAfterPreview).IsEqualTo(3L);
-    await Assert.That(effect.Keys).IsEquivalentTo([older]).Because("the dry run equals the effect, through the central service too");
+    await Assert.That(effect.AllKeys()).IsEquivalentTo([older]).Because("the dry run equals the effect, through the central service too");
     await Assert.That((await keys.GetManyAsync([older, olderOtherPurpose, younger])).Keys).IsEquivalentTo([olderOtherPurpose, younger])
       .Because("a younger key of the same class and purpose stays, and so does a purpose the policy does not name");
     var entry = (await keys.ReadErasuresAsync(0, 10)).Single();

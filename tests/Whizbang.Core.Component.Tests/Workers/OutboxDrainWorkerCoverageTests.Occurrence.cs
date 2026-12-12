@@ -138,7 +138,7 @@ public partial class OutboxDrainWorkerCoverageTests {
     var sentOccurrenceInBulk = (Guid)TrackedGuid.New();
     var ordinarySingle = (Guid)TrackedGuid.New();
     var sentOccurrenceSingle = (Guid)TrackedGuid.New();
-    OutboxBatchRow sentOccurrence(Guid id) => _row(id, (Guid)TrackedGuid.New()) with { Metadata = _occurrenceMetadata() };
+    static OutboxBatchRow sentOccurrence(Guid id) => _row(id, (Guid)TrackedGuid.New()) with { Metadata = _occurrenceMetadata() };
 
     await bulkWorker.PublishBulkAsync([_row(ordinaryInBulk, (Guid)TrackedGuid.New()), sentOccurrence(sentOccurrenceInBulk)], CancellationToken.None);
     var publishedOrdinary = await singleWorker.PublishOneAsync(_row(ordinarySingle, (Guid)TrackedGuid.New()), CancellationToken.None);
