@@ -2398,7 +2398,7 @@ public sealed partial class IntegrityManifestReceptor(
     List<StreamDigest> theirs = [.. message.Digests.Where(d => uncomparable.Contains(d.StreamId))];
     var recorded = await coordinator.IntegrityRecordUncomparableStreamsAsync(message.OriginServiceId, theirs,
       [.. theirs.Select(d => localByBucket.GetValueOrDefault((d.TenantScope, d.EventType, d.StreamId)))],
-      message.SinceSequence.GetValueOrDefault(), message.ComputedThrough.GetValueOrDefault(long.MaxValue), DateTimeOffset.UtcNow,
+      message.SinceSequence.GetValueOrDefault(), message.ComputedThrough ?? long.MaxValue, DateTimeOffset.UtcNow,
       cancellationToken).ConfigureAwait(false);
     foreach (var key in recorded) {
       LogStreamCannotBeCompared(logger, key.EventType, key.TenantScope, key.StreamId, message.OriginServiceName);
@@ -2695,7 +2695,7 @@ public sealed partial class IntegrityManifestReceptor(
       return;
     }
     var window = Math.Max(1, message.WindowNumber);
-    var width = Math.Max(0, through - message.SinceSequence.GetValueOrDefault(through));
+    var width = Math.Max(0, through - (message.SinceSequence ?? through));
     long? walked = message.AuditPositionsWalked is long before ? before + width : null;
     var spent = walked is long positions
       ? positions >= (long)options.MaxAuditWindowsPerAudit * options.MaxAuditWindowSequences

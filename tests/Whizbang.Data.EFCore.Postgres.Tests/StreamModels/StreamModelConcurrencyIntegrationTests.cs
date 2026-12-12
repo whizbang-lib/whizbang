@@ -187,6 +187,7 @@ public class StreamModelConcurrencyIntegrationTests : EFCoreTestBase {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: NullDeadLetterStore.Instance,
       generationProvider: new DefaultGenerationProvider(),
+      claimOptions: Options.Create(new ClaimWorkerOptions()),
       leaseRegistry: new LeaseRegistry()));
 
   /// <summary>Starts and stops the worker around a test.</summary>

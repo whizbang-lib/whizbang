@@ -47,7 +47,8 @@ internal sealed class InboxDispatchUnitHarness {
       LeaseHandleOptions? leaseHandleOptions = null,
       FakeTimeProvider? time = null,
       ILifecycleMessageDeserializer? deserializer = null,
-      DeadLetterLoggingOptions? deadLetterLogging = null) {
+      DeadLetterLoggingOptions? deadLetterLogging = null,
+      bool withoutClaimOptions = false) {
     Time = time ?? new FakeTimeProvider(Start);
     Inbox = inbox ?? new FakeInboxChannelWriter();
     var instance = new FakeInstanceProvider();
@@ -73,6 +74,7 @@ internal sealed class InboxDispatchUnitHarness {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: deadLetters ?? DeadLetters,
       generationProvider: new DefaultGenerationProvider(),
+      claimOptions: withoutClaimOptions ? null! : Options.Create(new ClaimWorkerOptions()),
       leaseRegistry: leaseRegistry,
       timeProvider: Time,
       deserializeCache: cache,

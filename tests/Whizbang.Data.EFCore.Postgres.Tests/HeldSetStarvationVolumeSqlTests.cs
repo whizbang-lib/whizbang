@@ -85,7 +85,7 @@ public class HeldSetStarvationVolumeSqlTests : EFCoreTestBase {
         await _arriveAsync(conn, freshArrived, FRESH_PER_CYCLE);
         freshArrived += FRESH_PER_CYCLE;
       }
-      var freshPending = freshArrived - freshDone > 0;
+      var freshPending = freshArrived > freshDone;
       // Leases taken thirty cycles ago lapse: the rows leave their slots or are skipped when taken, and the claim may
       // take them again.
       var lapsed = leasedAt.Values.Where(e => cycle - e.Cycle >= LEASE_CYCLES).ToArray();

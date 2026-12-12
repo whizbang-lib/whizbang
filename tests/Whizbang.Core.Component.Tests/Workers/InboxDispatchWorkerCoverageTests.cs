@@ -290,6 +290,7 @@ public class InboxDispatchWorkerCoverageTests {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: NullDeadLetterStore.Instance,
       generationProvider: new DefaultGenerationProvider(),
+      claimOptions: Options.Create(new ClaimWorkerOptions()),
       timeProvider: fakeTime);
 
     using var cts = new CancellationTokenSource();
@@ -363,7 +364,8 @@ public class InboxDispatchWorkerCoverageTests {
       discardPolicy: new MessageDiscardPolicy(new PermissiveReceptorRegistryQuery(), NullLogger<MessageDiscardPolicy>.Instance, new System.Diagnostics.Metrics.Meter("test"), Options.Create(new RoutingOptions()), new EventMarkerResolver(NullMessageTypeCatalog.Instance), global::Microsoft.Extensions.Options.Options.Create(new global::Whizbang.Core.Messaging.RetiredEventTypesOptions()), global::Whizbang.Core.NullMessageTypeCatalog.Instance),
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: store,
-      generationProvider: new FakeGenerationProvider());
+      generationProvider: new FakeGenerationProvider(),
+      claimOptions: Options.Create(new ClaimWorkerOptions()));
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
@@ -431,7 +433,8 @@ public class InboxDispatchWorkerCoverageTests {
       discardPolicy: new MessageDiscardPolicy(new PermissiveReceptorRegistryQuery(), NullLogger<MessageDiscardPolicy>.Instance, new System.Diagnostics.Metrics.Meter("test"), Options.Create(new RoutingOptions()), new EventMarkerResolver(NullMessageTypeCatalog.Instance), global::Microsoft.Extensions.Options.Options.Create(new global::Whizbang.Core.Messaging.RetiredEventTypesOptions()), global::Whizbang.Core.NullMessageTypeCatalog.Instance),
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: store,
-      generationProvider: new FakeGenerationProvider());
+      generationProvider: new FakeGenerationProvider(),
+      claimOptions: Options.Create(new ClaimWorkerOptions()));
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
@@ -486,7 +489,8 @@ public class InboxDispatchWorkerCoverageTests {
       discardPolicy: new MessageDiscardPolicy(new PermissiveReceptorRegistryQuery(), NullLogger<MessageDiscardPolicy>.Instance, new System.Diagnostics.Metrics.Meter("test"), Options.Create(new RoutingOptions()), new EventMarkerResolver(NullMessageTypeCatalog.Instance), global::Microsoft.Extensions.Options.Options.Create(new global::Whizbang.Core.Messaging.RetiredEventTypesOptions()), global::Whizbang.Core.NullMessageTypeCatalog.Instance),
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: NullDeadLetterStore.Instance,
-      generationProvider: new DefaultGenerationProvider());
+      generationProvider: new DefaultGenerationProvider(),
+      claimOptions: Options.Create(new ClaimWorkerOptions()));
     // No receptorRegistry / runtimeReceptorRegistry supplied -> HasReceptors is never true for
     // either Pre/PostInboxInline, so the gate must close before touching the invoker at all.
 
@@ -534,7 +538,8 @@ public class InboxDispatchWorkerCoverageTests {
       discardPolicy: new MessageDiscardPolicy(new PermissiveReceptorRegistryQuery(), NullLogger<MessageDiscardPolicy>.Instance, new System.Diagnostics.Metrics.Meter("test"), Options.Create(new RoutingOptions()), new EventMarkerResolver(NullMessageTypeCatalog.Instance), global::Microsoft.Extensions.Options.Options.Create(new global::Whizbang.Core.Messaging.RetiredEventTypesOptions()), global::Whizbang.Core.NullMessageTypeCatalog.Instance),
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: NullDeadLetterStore.Instance,
-      generationProvider: new DefaultGenerationProvider());
+      generationProvider: new DefaultGenerationProvider(),
+      claimOptions: Options.Create(new ClaimWorkerOptions()));
 
     var work = _makeWork();
     await worker.ProcessOneInnerAsync(work, CancellationToken.None);
@@ -571,7 +576,8 @@ public class InboxDispatchWorkerCoverageTests {
       discardPolicy: new MessageDiscardPolicy(new PermissiveReceptorRegistryQuery(), NullLogger<MessageDiscardPolicy>.Instance, new System.Diagnostics.Metrics.Meter("test"), Options.Create(new RoutingOptions()), new EventMarkerResolver(NullMessageTypeCatalog.Instance), global::Microsoft.Extensions.Options.Options.Create(new global::Whizbang.Core.Messaging.RetiredEventTypesOptions()), global::Whizbang.Core.NullMessageTypeCatalog.Instance),
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: NullDeadLetterStore.Instance,
-      generationProvider: new DefaultGenerationProvider());
+      generationProvider: new DefaultGenerationProvider(),
+      claimOptions: Options.Create(new ClaimWorkerOptions()));
     return (worker, invoker);
   }
 
@@ -676,7 +682,8 @@ public class InboxDispatchWorkerCoverageTests {
       discardPolicy: new MessageDiscardPolicy(new PermissiveReceptorRegistryQuery(), NullLogger<MessageDiscardPolicy>.Instance, new System.Diagnostics.Metrics.Meter("test"), Options.Create(new RoutingOptions()), new EventMarkerResolver(NullMessageTypeCatalog.Instance), global::Microsoft.Extensions.Options.Options.Create(new global::Whizbang.Core.Messaging.RetiredEventTypesOptions()), global::Whizbang.Core.NullMessageTypeCatalog.Instance),
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: NullDeadLetterStore.Instance,
-      generationProvider: new DefaultGenerationProvider());
+      generationProvider: new DefaultGenerationProvider(),
+      claimOptions: Options.Create(new ClaimWorkerOptions()));
 
     var work = _makeWork(messageType: "Some.Different.Event, Test");
     await worker.ProcessOneInnerAsync(work, CancellationToken.None);
@@ -731,7 +738,8 @@ public class InboxDispatchWorkerCoverageTests {
       discardPolicy: new MessageDiscardPolicy(new PermissiveReceptorRegistryQuery(), NullLogger<MessageDiscardPolicy>.Instance, new System.Diagnostics.Metrics.Meter("test"), Options.Create(new RoutingOptions()), new EventMarkerResolver(NullMessageTypeCatalog.Instance), global::Microsoft.Extensions.Options.Options.Create(new global::Whizbang.Core.Messaging.RetiredEventTypesOptions()), global::Whizbang.Core.NullMessageTypeCatalog.Instance),
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: NullDeadLetterStore.Instance,
-      generationProvider: new DefaultGenerationProvider());
+      generationProvider: new DefaultGenerationProvider(),
+      claimOptions: Options.Create(new ClaimWorkerOptions()));
 
     await worker.StartAsync(cts.Token);
     await started.Task.WaitAsync(testToken);
@@ -866,7 +874,8 @@ public class InboxDispatchWorkerCoverageTests {
         new EventMarkerResolver(NullMessageTypeCatalog.Instance), global::Microsoft.Extensions.Options.Options.Create(new global::Whizbang.Core.Messaging.RetiredEventTypesOptions()), global::Whizbang.Core.NullMessageTypeCatalog.Instance),
       runtimeReceptorRegistry: runtimeRegistry,
       deadLetterStore: NullDeadLetterStore.Instance,
-      generationProvider: new DefaultGenerationProvider());
+      generationProvider: new DefaultGenerationProvider(),
+      claimOptions: Options.Create(new ClaimWorkerOptions()));
   }
 
   /// <summary>A discard policy that records every type it is asked about and discards none.</summary>

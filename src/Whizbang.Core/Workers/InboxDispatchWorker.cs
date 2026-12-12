@@ -127,6 +127,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     IReceptorRegistry runtimeReceptorRegistry,
     IDeadLetterStore deadLetterStore,
     IGenerationProvider generationProvider,
+    IOptions<ClaimWorkerOptions> claimOptions,
     LeaseRegistry? leaseRegistry = null,
     TimeProvider? timeProvider = null,
     InboxDeserializeCache? deserializeCache = null,
@@ -135,8 +136,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     Whizbang.Core.Messaging.WorkCoordinatorGate? gate = null,
     WorkCompletionMeter? completionMeter = null,
     Whizbang.Core.Observability.CompositeMetrics? compositeMetrics = null,
-    DeadLetterLoggingOptions? deadLetterLogging = null,
-    IOptions<ClaimWorkerOptions>? claimOptions = null) {
+    DeadLetterLoggingOptions? deadLetterLogging = null) {
     _deadLetterLevel = DeadLetterLog.LevelFrom(deadLetterLogging);
     _integrityOptions = ArgumentGuard.NotNull(integrityOptions).Value;
     ArgumentNullException.ThrowIfNull(scopeFactory);
@@ -173,7 +173,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     // A row with no stream shares the empty stream's order, as it shared one queue before.
     _dispatchQueue = new FairShareDispatchQueue<InboxWork>(
       ClampPartitionCount(_options.MaxConcurrentDispatch, _gate?.MaxConcurrent),
-      claimOptions?.Value.MinimumWorkShare ?? ClaimWorkerOptions.DEFAULT_MINIMUM_WORK_SHARE,
+      ArgumentGuard.NotNull(claimOptions).Value.MinimumWorkShare,
       work => work.StreamId.GetValueOrDefault(),
       work => work.Attempts > 1);
   }

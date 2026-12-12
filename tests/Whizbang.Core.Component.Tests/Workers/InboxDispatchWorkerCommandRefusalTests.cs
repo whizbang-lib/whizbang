@@ -182,7 +182,8 @@ public class InboxDispatchWorkerCommandRefusalTests {
         Options.Create(new RetiredEventTypesOptions()), NullMessageTypeCatalog.Instance),
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: NullDeadLetterStore.Instance,
-      generationProvider: new DefaultGenerationProvider());
+      generationProvider: new DefaultGenerationProvider(),
+      claimOptions: Options.Create(new ClaimWorkerOptions()));
 
   private static (InboxWork Work, MessageEnvelope<JsonElement> Envelope) _work() {
     var messageId = (Guid)TrackedGuid.New();

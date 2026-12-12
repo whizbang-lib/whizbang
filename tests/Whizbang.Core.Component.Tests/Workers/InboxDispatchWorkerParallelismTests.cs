@@ -202,7 +202,7 @@ public class InboxDispatchWorkerParallelismTests {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: NullDeadLetterStore.Instance,
       generationProvider: new DefaultGenerationProvider(),
-      claimOptions: claimOptions is null ? null : Options.Create(claimOptions));
+      claimOptions: Options.Create(claimOptions ?? new ClaimWorkerOptions()));
 
     return new WorkerHarness(worker, sp, inbox, handlerCommit, invoker, failure);
   }

@@ -257,6 +257,7 @@ public class InboxDispatchWorkerBranchCoverageTests {
         runtimeReceptorRegistry: RuntimeRegistry,
         deadLetterStore: DeadLetterStore,
         generationProvider: new FakeGenerationProvider(),
+        claimOptions: Options.Create(new ClaimWorkerOptions()),
         dlqMetrics: DlqMetrics,
         inboxMetrics: InboxMetrics,
         completionMeter: CompletionMeter,
