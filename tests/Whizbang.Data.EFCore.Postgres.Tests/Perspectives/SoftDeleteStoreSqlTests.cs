@@ -127,6 +127,47 @@ public class SoftDeleteStoreSqlTests {
     await Assert.That(await db.LivesAsync(LivesDatabase.ORDER_TABLE, stream)).IsEmpty();
   }
 
+  [Test]
+  public async Task ArchivingAStream_TakesEveryLife_AndARestoreBringsThemAllBackAsync() {
+    await using var db = await LivesDatabase.CreateAsync("lives_archive");
+    var stream = Guid.CreateVersion7();
+    var single = Guid.CreateVersion7();
+    var deleting = Guid.CreateVersion7();
+    await _insertAsync(db, stream, deleting, DateTimeOffset.UnixEpoch, "deleted");
+    await _insertAsync(db, stream, _live, null, "live");
+    await _insertAsync(db, single, _live, null, "alone");
+    await db.ExecuteAsync("""
+      SELECT * FROM reconcile_perspective_registry(
+        jsonb_build_array(jsonb_build_object('ClrTypeName', 'LivesOrder', 'TableName', @t::text, 'SchemaJson', jsonb_build_object(),
+          'SchemaHash', 'h', 'ServiceName', 'svc', 'PerspectiveName', @p::text)), 'svc')
+      """, ("t", LivesDatabase.ORDER_TABLE), ("p", LivesDatabase.ORDERS));
+    await db.ExecuteAsync("""
+      INSERT INTO wh_settings (setting_key, setting_value, value_type, description, updated_at, updated_by)
+      VALUES ('archived_stream_rows', @v, 'string', 'test', NOW(), 'test')
+      ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value
+      """, ("v", LivesDatabase.ORDERS + "=Archive"));
+    var before = await db.LivesAsync(LivesDatabase.ORDER_TABLE, stream);
+    var singleBefore = await db.LivesAsync(LivesDatabase.ORDER_TABLE, single);
+
+    var disposed = await db.ScalarAsync<int>("SELECT _wh_dispose_archived_stream_rows(@s)", ("s", stream));
+    _ = await db.ScalarAsync<int>("SELECT _wh_dispose_archived_stream_rows(@s)", ("s", single));
+    var parked = await db.ScalarAsync<string>(
+      "SELECT jsonb_typeof(row_data) FROM wh_event_archive_rows WHERE stream_id = @s", ("s", stream));
+    var parkedSingle = await db.ScalarAsync<string>(
+      "SELECT jsonb_typeof(row_data) FROM wh_event_archive_rows WHERE stream_id = @s", ("s", single));
+    var whileArchived = await db.LivesAsync(LivesDatabase.ORDER_TABLE, stream);
+    var restored = await db.ScalarAsync<int>("SELECT _wh_restore_archived_stream_rows(@s)", ("s", stream));
+    _ = await db.ScalarAsync<int>("SELECT _wh_restore_archived_stream_rows(@s)", ("s", single));
+
+    await Assert.That(disposed).IsEqualTo(2).Because("the stream's live record and its deleted one leave with the stream");
+    await Assert.That(whileArchived).IsEmpty();
+    await Assert.That(parked).IsEqualTo("array").Because("several lives are archived together");
+    await Assert.That(parkedSingle).IsEqualTo("object").Because("one record is archived as the object an earlier release reads");
+    await Assert.That(restored).IsEqualTo(2);
+    await Assert.That(await db.LivesAsync(LivesDatabase.ORDER_TABLE, stream)).IsEquivalentTo(before);
+    await Assert.That(await db.LivesAsync(LivesDatabase.ORDER_TABLE, single)).IsEquivalentTo(singleBefore);
+  }
+
   // A record written straight into the store table, as an earlier write left it.
   internal static Task _insertAsync(LivesDatabase db, Guid stream, Guid deletedId, DateTimeOffset? deletedAt, string name) =>
     db.ExecuteAsync($"""
