@@ -227,7 +227,8 @@ internal sealed class MigrationHost : IAsyncDisposable {
 
   internal HttpClient Http => _app.GetTestServer().CreateClient();
 
-  internal static async Task<MigrationHost> StartAsync(KeyDatabase database, FakeTimeProvider clock, bool localKey, ICentralKeyVault? vault) {
+  internal static async Task<MigrationHost> StartAsync(KeyDatabase database, FakeTimeProvider clock, bool localKey, ICentralKeyVault? vault,
+      Action<Whizbang.Data.Postgres.DataProtection.SubjectKeyDatabaseOptions>? keyDatabase = null) {
     var builder = WebApplication.CreateSlimBuilder();
     builder.WebHost.UseTestServer();
     builder.Services.AddSingleton<TimeProvider>(clock);
@@ -237,6 +238,7 @@ internal sealed class MigrationHost : IAsyncDisposable {
     builder.Services.AddWhizbangCentral(keyDatabase: options => {
       options.ConnectionString = database.ConnectionString;
       options.KeyEncryptionKey = localKey ? database.KeyEncryptionKey : null;
+      keyDatabase?.Invoke(options);
     });
     var app = builder.Build();
     app.MapWhizbangCentral();
@@ -256,7 +258,7 @@ internal sealed class MigrationHost : IAsyncDisposable {
   }
 
   /// <summary>Enrolls <paramref name="service"/> and builds its services, which have made one call (so hold a token).</summary>
-  internal async Task<ServiceProvider> EnrollAsync(string service, IReadOnlyCollection<string>? grants = null) {
+  internal async Task<ServiceProvider> EnrollAsync(string service, IReadOnlyCollection<string>? grants = null, Action<IServiceCollection>? more = null) {
     using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
     var credential = await _app.Services.GetRequiredService<ICentralEnrollment>().EnrollAsync(service, key.ExportSubjectPublicKeyInfoPem(), grants);
     var services = new ServiceCollection();
@@ -268,6 +270,7 @@ internal sealed class MigrationHost : IAsyncDisposable {
       ["Whizbang:Central:Client:Timeout"] = "00:00:05",
     }).Build());
     services.AddSingleton<TimeProvider>(_clock);
+    more?.Invoke(services);
     services.AddWhizbangCentralClient();
     services.AddHttpClient(CentralRoutes.HTTP_CLIENT).ConfigurePrimaryHttpMessageHandler(() => _app.GetTestServer().CreateHandler());
     var provider = services.BuildServiceProvider();

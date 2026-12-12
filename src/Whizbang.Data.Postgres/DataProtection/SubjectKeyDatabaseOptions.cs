@@ -45,4 +45,50 @@ public sealed class SubjectKeyDatabaseOptions {
   /// <see cref="KeyEncryptionKey"/>.
   /// </summary>
   public IMessageBodyKeyWrapper? KeyWrapper { get; set; }
+
+  /// <summary>
+  /// Whether the key database stores a keyed hash of each subject id instead of the id
+  /// (<c>Whizbang:DataProtection:KeyDatabase:PseudonymizeSubjects</c>, default <see langword="false"/>, #3065). On, a row's
+  /// identity is <c>HMAC-SHA256(pepper, subject)</c> and the subject id is kept only sealed under a key derived from the
+  /// pepper, in the keys, the erasure feed and the central service's destroy audit, so a copy of the key database alone
+  /// does not say whose keys it holds. Data classes and purposes stay readable. The pepper comes from
+  /// <see cref="SubjectPepper"/>, <see cref="PepperSource"/>, or, behind the central service, its vault. Turning it on for a
+  /// database that already holds keys converts them with the backend migration.
+  /// </summary>
+  public bool PseudonymizeSubjects { get; set; }
+
+  /// <summary>
+  /// The pepper subject ids are hashed and sealed with, as at least 32 bytes in base64
+  /// (<c>Whizbang:DataProtection:KeyDatabase:SubjectPepper</c>), from a secret store, never from source and never in the key
+  /// database. Read beside the key database's own key encryption key; a configured pepper wins over a vault's.
+  /// </summary>
+  public SensitiveString? SubjectPepper { get; set; }
+
+  /// <summary>
+  /// The id recorded with every identity hashed under <see cref="SubjectPepper"/>
+  /// (<c>Whizbang:DataProtection:KeyDatabase:SubjectPepperId</c>, default <c>subject-pepper-1</c>). A new id with a new
+  /// pepper, the old one kept in <see cref="RetiredSubjectPeppers"/>, is a pepper rotation.
+  /// </summary>
+  public string SubjectPepperId { get; set; } = "subject-pepper-1";
+
+  /// <summary>
+  /// Peppers no longer current that rows may still be hashed under
+  /// (<c>Whizbang:DataProtection:KeyDatabase:RetiredSubjectPeppers:{n}:Id</c> and <c>:Pepper</c>): read until the
+  /// migration has re-hashed every row under the current one.
+  /// </summary>
+  public IList<RetiredSubjectPepper> RetiredSubjectPeppers { get; } = [];
+
+  /// <summary>Where the pepper comes from when not from <see cref="SubjectPepper"/>: a vault or a secret service, set in code.</summary>
+  public ISubjectPepperSource? PepperSource { get; set; }
+}
+
+/// <summary>A pepper rows may still be hashed under, kept readable until a rotation's migration completes (#3065).</summary>
+/// <docs>fundamentals/security/subject-data-protection#pseudonymized-subject-ids</docs>
+/// <tests>tests/Whizbang.Central.Tests/SubjectIdentityTests.cs</tests>
+public sealed class RetiredSubjectPepper {
+  /// <summary>The pepper's id, as rows record it.</summary>
+  public string Id { get; set; } = string.Empty;
+
+  /// <summary>The pepper, at least 32 bytes in base64.</summary>
+  public SensitiveString? Pepper { get; set; }
 }

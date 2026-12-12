@@ -154,3 +154,20 @@ internal sealed class FallbackKeyWrapper(IMessageBodyKeyWrapper target, IMessage
     return await source.UnwrapAsync(wrappedDataKey, keyId, associatedData, cancellationToken).ConfigureAwait(false);
   }
 }
+
+/// <summary>
+/// The key database's subject pepper held by a vault (#3065): 32 random bytes made once, wrapped by the vault key and
+/// stored wrapped in <c>wh_central_vault_keys</c>, unwrapped once per instance and lifetime, like the key that wraps the
+/// data keys. A copy of the key database holds it wrapped only.
+/// </summary>
+internal sealed class VaultSubjectPepperSource(ICentralKeyVault vault, ICentralVaultKeyCatalog catalog, TimeSpan lifetime, TimeProvider timeProvider)
+    : ISubjectPepperSource, IDisposable {
+  public string CurrentId => throw new NotImplementedException($"{vault}{catalog}{lifetime}{timeProvider}");
+
+  public IReadOnlyList<string> Ids => throw new NotImplementedException();
+
+  public ValueTask<ReadOnlyMemory<byte>> GetAsync(string pepperId, CancellationToken cancellationToken) => throw new NotImplementedException();
+
+  public void Dispose() {
+  }
+}

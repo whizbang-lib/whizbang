@@ -62,6 +62,9 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/PostgresSubjectKeyStoreErasureFeedTests.cs</tests>
   public bool SupportsCreatedBefore => true;
 
+  /// <summary>Where the subject pepper comes from; <see langword="null"/> when none is configured (#3065).</summary>
+  internal ISubjectPepperSource? PepperSource { get; }
+
   /// <summary>The schema <c>wh_subjects</c> lives in.</summary>
   public string Schema { get; }
 

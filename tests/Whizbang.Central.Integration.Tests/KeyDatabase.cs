@@ -51,6 +51,39 @@ internal sealed class KeyDatabase : IAsyncDisposable {
     await command.ExecuteNonQueryAsync();
   }
 
+  /// <summary>
+  /// Every place a subject id appears in the key database, in any form (#3065): each row of every table, read as text, is
+  /// searched for each id hyphenated, without hyphens, and as the bytes .NET writes for it (bytea reads as hex). Answers
+  /// "table: form" for each hit.
+  /// </summary>
+  internal async Task<List<string>> FindSubjectsAsync(IEnumerable<Guid> subjects) {
+    List<(string Form, string Text)> forms = [];
+    foreach (var subject in subjects) {
+      forms.Add(("uuid", subject.ToString("D")));
+      forms.Add(("hex", subject.ToString("N")));
+      forms.Add(("bytes", Convert.ToHexString(subject.ToByteArray()).ToLowerInvariant()));
+    }
+    List<string> tables = [];
+    await using var connection = new NpgsqlConnection(ConnectionString);
+    await connection.OpenAsync();
+    await using (var list = new NpgsqlCommand("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'", connection)) {
+      await using var reader = await list.ExecuteReaderAsync();
+      while (await reader.ReadAsync()) {
+        tables.Add(reader.GetString(0));
+      }
+    }
+    List<string> found = [];
+    foreach (var table in tables) {
+      await using var rows = new NpgsqlCommand($"SELECT lower(t::text) FROM public.\"{table}\" t", connection);
+      await using var reader = await rows.ExecuteReaderAsync();
+      while (await reader.ReadAsync()) {
+        var text = reader.GetString(0);
+        found.AddRange(forms.Where(f => text.Contains(f.Text, StringComparison.Ordinal)).Select(f => $"{table}: {f.Form}"));
+      }
+    }
+    return [.. found.Distinct()];
+  }
+
   public async ValueTask DisposeAsync() {
     NpgsqlConnection.ClearAllPools();
     await PerTestDatabaseFactory.DropAsync(Database.Name);
