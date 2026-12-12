@@ -99,8 +99,10 @@ public sealed class DeadLetterCanaryCampaignTests {
     public Task<bool> AbandonCampaignAsync(string fingerprint, string generation, CancellationToken ct = default) {
       lock (AbandonCalls) { AbandonCalls.Add((fingerprint, generation)); }
       Unresolved?.RemoveAll(c => c.Fingerprint == fingerprint && c.Generation == generation);
-      return Task.FromResult(true);
+      return Task.FromResult(AbandonReturns);
     }
+    // False is another worker having closed the campaign first.
+    public bool AbandonReturns { get; set; } = true;
     public Task MarkPermanentlyFailedAsync(Guid deadLetterId, CancellationToken ct = default) => Task.CompletedTask;
     public Task MarkDiscardedAsync(Guid deadLetterId, string note, CancellationToken ct = default) => Task.CompletedTask;
     public Task ScheduleNextAttemptAsync(Guid deadLetterId, DateTimeOffset nextAt, CancellationToken ct = default) => Task.CompletedTask;
@@ -548,7 +550,7 @@ public sealed class DeadLetterCanaryCampaignTests {
     };
     svc.Verdicts["fp-passed"] = new Queue<CanaryVerdict>([new(CanaryVerdictKind.Pass, 3, 0, 0)]);
     svc.Verdicts["fp-stuck"] = new Queue<CanaryVerdict>([new(CanaryVerdictKind.Pending, 0, 0, 3)]);
-    var (worker, _, _, bell) = _build(_opts(RetryHeldOnStartupMode.Off), svc);
+    var (worker, _, logs, bell) = _build(_opts(RetryHeldOnStartupMode.Off), svc);
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
     await svc.FetchSignal(1).WaitAsync(_timeout);
@@ -564,6 +566,25 @@ public sealed class DeadLetterCanaryCampaignTests {
       .Because("its probes recovered, so the cohort is released though the generation that started it is gone");
     await Assert.That(svc.AbandonCalls).IsEquivalentTo([("fp-stuck", "build/1.0.0")])
       .Because("nothing of its generation is left to conclude it, so it is closed and retention can take it");
+    await Assert.That(logs.GetSnapshot().Any(r => r.Message.Contains("closed as abandoned", StringComparison.Ordinal)
+      && r.Message.Contains("fp-stuck", StringComparison.Ordinal))).IsTrue();
+  }
+
+  [Test]
+  public async Task ACampaignAnotherWorkerClosedFirst_IsNotReportedAbandonedHereAsync() {
+    var svc = new CampaignFake { Unresolved = [new("fp-stuck", "build/1.0.0", [])], AbandonReturns = false };
+    var (worker, _, logs, bell) = _build(_opts(RetryHeldOnStartupMode.Off), svc);
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await svc.FetchSignal(1).WaitAsync(_timeout);
+    bell.Ring();
+    await svc.FetchSignal(2).WaitAsync(_timeout);
+    await cts.CancelAsync();
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(svc.AbandonCalls.Count).IsEqualTo(1);
+    await Assert.That(logs.GetSnapshot().Any(r => r.Message.Contains("closed as abandoned", StringComparison.Ordinal))).IsFalse()
+      .Because("the worker that closed it says so; this one changed nothing");
   }
 
   [Test]

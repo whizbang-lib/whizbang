@@ -154,6 +154,33 @@ public interface IDeadLetterRecoveryService {
   /// </summary>
   Task<int> CountWaveRequarantinesAsync(string fingerprint, string generation, CancellationToken ct = default);
 
+  /// <summary>
+  /// Every canary campaign with no verdict yet, whichever generation started it, with its probe dead-letter ids (#3080).
+  /// The recovery worker reads it once per scan: each probe gets its one attempt whatever its reason's rule allows, and
+  /// each campaign is evaluated by its own generation, so a deploy no longer orphans one. Returns null from a store that
+  /// cannot list them, which keeps the worker on the campaigns it started itself.
+  /// </summary>
+  /// <param name="ct">Cancels the read.</param>
+  /// <returns>The unresolved campaigns, oldest first; null when the store cannot list them.</returns>
+  /// <docs>operations/dead-letter-queue/canary-recovery</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DlqCanaryCampaignSqlTests.cs:UnresolvedCampaigns_AreListedWithTheirGenerationAndProbes_AndAResolvedOneIsNotAsync</tests>
+  Task<IReadOnlyList<CanaryCampaign>?> ListUnresolvedCampaignsAsync(CancellationToken ct = default) =>
+    Task.FromResult<IReadOnlyList<CanaryCampaign>?>(null);
+
+  /// <summary>
+  /// Closes a Pending campaign as <see cref="CanaryVerdictKind.Abandoned"/> (#3080): one of a generation no longer
+  /// running, which nothing is left to conclude. It spends no generation budget and is not a Pass; a cohort keeps at most
+  /// one abandoned campaign, and the retention removes it once the cohort is gone.
+  /// </summary>
+  /// <param name="fingerprint">The campaign's cohort.</param>
+  /// <param name="generation">The generation that started it.</param>
+  /// <param name="ct">Cancels the write.</param>
+  /// <returns>Whether the campaign was Pending and is now abandoned; false from a store that cannot close one.</returns>
+  /// <docs>operations/dead-letter-queue/canary-recovery</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DlqCanaryCampaignSqlTests.cs:AbandoningACampaign_ClosesIt_AndKeepsOneAbandonedCampaignPerCohortAsync</tests>
+  Task<bool> AbandonCampaignAsync(string fingerprint, string generation, CancellationToken ct = default) =>
+    Task.FromResult(false);
+
   // -------------------- Stack backfill surface (P2) --------------------
   // The relational stack layer normalizes in C# (one implementation — see
   // Whizbang.Core.DeadLetters.StackNormalizer) and persists here.
@@ -203,7 +230,17 @@ public enum CanaryVerdictKind {
   /// <summary>Probes split — some message types recover, some do not. The cohort stays
   /// held for operator review; the split is reported rather than auto-released.</summary>
   Mixed = 3,
+  /// <summary>Closed unresolved: its generation is no longer running and nothing is left to conclude it (#3080). It
+  /// spends no generation budget and is not a Pass, so the cohort is neither condemned nor released by it.</summary>
+  Abandoned = 4,
 }
+
+/// <summary>An unresolved canary campaign: its cohort, the generation that started it, and its probe rows (#3080).</summary>
+/// <param name="Fingerprint">The cohort's error fingerprint.</param>
+/// <param name="Generation">The build generation that started the campaign.</param>
+/// <param name="ProbeIds">The dead letters the campaign probes.</param>
+/// <docs>operations/dead-letter-queue/canary-recovery</docs>
+public sealed record CanaryCampaign(string Fingerprint, string Generation, IReadOnlyList<Guid> ProbeIds);
 
 /// <summary>A campaign verdict with its probe arithmetic.</summary>
 /// <docs>operations/dead-letter-queue/canary-recovery</docs>

@@ -170,6 +170,28 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
   }
 
   /// <inheritdoc />
+  public async Task<IReadOnlyList<CanaryCampaign>?> ListUnresolvedCampaignsAsync(CancellationToken ct = default) {
+    using var __ = await _acquireAsync(ct).ConfigureAwait(false);
+    await using var call = await _callAsync(
+      $"SELECT fingerprint, generation, probe_ids FROM {_fn("wh_unresolved_canary_campaigns")}()", ct).ConfigureAwait(false);
+    var results = new List<CanaryCampaign>();
+    await using var reader = await call.Command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+    while (await reader.ReadAsync(ct).ConfigureAwait(false)) {
+      results.Add(new CanaryCampaign(reader.GetString(0), reader.GetString(1), reader.GetFieldValue<Guid[]>(2)));
+    }
+    return results;
+  }
+
+  /// <inheritdoc />
+  public async Task<bool> AbandonCampaignAsync(string fingerprint, string generation, CancellationToken ct = default) {
+    using var __ = await _acquireAsync(ct).ConfigureAwait(false);
+    await using var call = await _callAsync($"SELECT {_fn("wh_abandon_canary_campaign")}(@fp, @gen)", ct).ConfigureAwait(false);
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("fp", NpgsqlTypes.NpgsqlDbType.Varchar) { Value = fingerprint });
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("gen", NpgsqlTypes.NpgsqlDbType.Text) { Value = generation });
+    return (bool)(await call.Command.ExecuteScalarAsync(ct).ConfigureAwait(false))!;
+  }
+
+  /// <inheritdoc />
   public async Task<IReadOnlyList<UnstackedDeadLetter>> FetchUnstackedAsync(int maxCount, CancellationToken ct = default) {
     using var __ = await _acquireAsync(ct).ConfigureAwait(false);
     await using var call = await _callAsync($"SELECT dead_letter_id, error_text FROM {_fn("fetch_unstacked_dead_letters")}(@max)", ct).ConfigureAwait(false);
