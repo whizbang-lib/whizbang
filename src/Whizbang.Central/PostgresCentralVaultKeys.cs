@@ -61,11 +61,28 @@ internal sealed class PostgresCentralVaultKeys : ICentralVaultKeyCatalog, IAsync
     return new CentralVaultWrappedKey(reader.GetString(0), (byte[])reader[1]);
   }
 
-  public ValueTask<IReadOnlyList<(string KeyId, CentralVaultWrappedKey Key)>> ListAsync(CancellationToken cancellationToken) =>
-    throw new NotSupportedException(_table);
+  public async ValueTask<IReadOnlyList<(string KeyId, CentralVaultWrappedKey Key)>> ListAsync(CancellationToken cancellationToken) {
+    // Made sure of as a first read is: a vault that has wrapped nothing yet has an empty table.
+    await FindAsync(string.Empty, cancellationToken).ConfigureAwait(false);
+    await using var command = _dataSource.CreateCommand($"SELECT key_id, key_version, wrapped_key FROM {_table} ORDER BY key_id");
+    List<(string KeyId, CentralVaultWrappedKey Key)> keys = [];
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      keys.Add((reader.GetString(0), new CentralVaultWrappedKey(reader.GetString(1), (byte[])reader[2])));
+    }
+    return keys;
+  }
 
-  public ValueTask<bool> ReplaceAsync(string keyId, CentralVaultWrappedKey expected, CentralVaultWrappedKey replacement, CancellationToken cancellationToken) =>
-    throw new NotSupportedException(_table);
+  public async ValueTask<bool> ReplaceAsync(string keyId, CentralVaultWrappedKey expected, CentralVaultWrappedKey replacement, CancellationToken cancellationToken) {
+    // Only the wrap that was read: another instance's re-wrap meanwhile wins, and this one changes nothing.
+    await using var command = _dataSource.CreateCommand(
+      $"UPDATE {_table} SET key_version = $3, wrapped_key = $4 WHERE key_id = $1 AND wrapped_key = $2");
+    command.Parameters.Add(new NpgsqlParameter { Value = keyId });
+    command.Parameters.Add(new NpgsqlParameter { Value = expected.WrappedKey });
+    command.Parameters.Add(new NpgsqlParameter { Value = replacement.KeyVersion });
+    command.Parameters.Add(new NpgsqlParameter { Value = replacement.WrappedKey });
+    return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
+  }
 
   public ValueTask DisposeAsync() => _dataSource.DisposeAsync();
 }

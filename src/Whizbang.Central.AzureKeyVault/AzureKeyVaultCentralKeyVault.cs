@@ -27,17 +27,20 @@ internal sealed class AzureKeyVaultCentralKeyVault(Uri keyId, TokenCredential cr
 
   public string KeyName { get; } = keyId.AbsoluteUri.TrimEnd('/');
 
-  public ValueTask<string> GetCurrentKeyVersionAsync(CancellationToken cancellationToken) => ValueTask.FromResult(KeyName);
+  public async ValueTask<string> GetCurrentKeyVersionAsync(CancellationToken cancellationToken) {
+    // A key named without a version is read for its current one; a key named with one stays on it.
+    var identifier = new KeyVaultKeyIdentifier(keyId);
+    return string.IsNullOrEmpty(identifier.Version)
+      ? (await new KeyClient(identifier.VaultUri, credential, keyClientOptions).GetKeyAsync(identifier.Name, cancellationToken: cancellationToken)
+        .ConfigureAwait(false)).Value.Id.AbsoluteUri
+      : identifier.SourceId.AbsoluteUri;
+  }
 
   public async ValueTask<CentralVaultWrappedKey> WrapKeyAsync(ReadOnlyMemory<byte> key, CancellationToken cancellationToken) {
     // Wrapped under an exact version, recorded with the key, so a rotation in the vault never orphans it: a key named
     // without one is read first for its current version (once per instance and lifetime, like the wrap itself).
-    var identifier = new KeyVaultKeyIdentifier(keyId);
-    var version = string.IsNullOrEmpty(identifier.Version)
-      ? (await new KeyClient(identifier.VaultUri, credential, keyClientOptions).GetKeyAsync(identifier.Name, cancellationToken: cancellationToken)
-        .ConfigureAwait(false)).Value.Id
-      : identifier.SourceId;
-    var result = await _client(version.AbsoluteUri).WrapKeyAsync(KeyWrapAlgorithm.RsaOaep256, key.ToArray(), cancellationToken).ConfigureAwait(false);
+    var version = await GetCurrentKeyVersionAsync(cancellationToken).ConfigureAwait(false);
+    var result = await _client(version).WrapKeyAsync(KeyWrapAlgorithm.RsaOaep256, key.ToArray(), cancellationToken).ConfigureAwait(false);
     return new CentralVaultWrappedKey(result.KeyId, result.EncryptedKey);
   }
 
