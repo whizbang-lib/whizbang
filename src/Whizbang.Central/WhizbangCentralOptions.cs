@@ -34,6 +34,25 @@ public sealed class WhizbangCentralOptions {
   /// <summary>The clock difference tolerated between services (<c>Whizbang:Central:ClockSkew</c>, default one minute).</summary>
   public TimeSpan ClockSkew { get; set; } = TimeSpan.FromMinutes(1);
 
+  /// <summary>The name of the key backend that keeps its key encryption key in the key database's own configuration: <c>key-database</c>.</summary>
+  public const string KEY_DATABASE_BACKEND = "key-database";
+
+  /// <summary>
+  /// The key backend new keys are wrapped under (<c>Whizbang:Central:KeyBackend</c>, #3065): <see cref="KEY_DATABASE_BACKEND"/>
+  /// (the key encryption key configured as <c>Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey</c>) or a vault's name
+  /// (<see cref="ICentralKeyVault.Name"/>, for example <c>azure-key-vault</c>). Unset, it is the registered vault, or the key
+  /// database when none is registered. Every other configured backend stays readable, so a backend migration's source keeps
+  /// serving the keys not yet re-wrapped; reads try this backend first, then the others.
+  /// </summary>
+  public string? KeyBackend { get; set; }
+
+  /// <summary>
+  /// How long an instance keeps the key a vault unwrapped for it before asking the vault again
+  /// (<c>Whizbang:Central:VaultKeyLifetime</c>, default one hour, #3065): the longest a disabled or revoked vault key goes
+  /// on being used. Data keys are wrapped under that key in process, so the vault is asked once per lifetime, never per key.
+  /// </summary>
+  public TimeSpan VaultKeyLifetime { get; set; } = TimeSpan.FromHours(1);
+
   /// <summary>
   /// The external issuers whose tokens a service may exchange (<c>Whizbang:Central:TrustedIssuers:{n}:...</c>): a cloud
   /// identity such as Entra workload identity. Each identity must still be mapped to an enrolled service; an unmapped one
