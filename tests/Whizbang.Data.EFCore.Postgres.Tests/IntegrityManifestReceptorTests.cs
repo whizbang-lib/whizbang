@@ -3417,22 +3417,25 @@ public partial class IntegrityManifestReceptorTests {
     public int IdentityDifferenceCalls { get; private set; }
     private readonly Dictionary<IntegrityRepairLedger.DivergenceKey, (long, long, long, long)> _identitySeen = [];
 
-    public Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityRecordSettledIdentityDifferencesAsync(
+    public Task<IReadOnlyList<SettledIdentityDifference>> IntegrityRecordSettledIdentityDifferencesAsync(
         Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, IReadOnlyList<StreamDigest?> localDigests,
         long windowSince, long windowUntil, DateTimeOffset now, CancellationToken cancellationToken = default) {
       IdentityDifferenceCalls++;
-      var marked = new List<IntegrityRepairLedger.DivergenceKey>();
+      var settled = new List<SettledIdentityDifference>();
       for (var i = 0; i < originDigests.Count; i++) {
         var d = originDigests[i];
         var key = new IntegrityRepairLedger.DivergenceKey(originServiceId, d.TenantScope, d.EventType, d.StreamId);
         var digests = (d.DigestLo, d.DigestHi, localDigests[i]?.DigestLo ?? 0, localDigests[i]?.DigestHi ?? 0);
-        if (_identitySeen.TryGetValue(key, out var seen) && seen == digests && !IdentityDifferencesRecorded.Contains(key)) {
-          IdentityDifferencesRecorded.Add(key);
-          marked.Add(key);
+        if (_identitySeen.TryGetValue(key, out var seen) && seen == digests) {
+          var recordedNow = !IdentityDifferencesRecorded.Contains(key);
+          if (recordedNow) {
+            IdentityDifferencesRecorded.Add(key);
+          }
+          settled.Add(new SettledIdentityDifference(key, recordedNow));
         }
         _identitySeen[key] = digests;
       }
-      return Task.FromResult<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>(marked);
+      return Task.FromResult<IReadOnlyList<SettledIdentityDifference>>(settled);
     }
 
     /// <summary>#3051: each position the per-stream ledger rows were healed through, in order.</summary>

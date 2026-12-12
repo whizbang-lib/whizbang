@@ -2430,10 +2430,13 @@ public sealed partial class IntegrityManifestReceptor(
     if (recorded.Count == 0) {
       return divergent;
     }
-    foreach (var key in recorded) {
-      LogIdentityDifferenceRecorded(logger, key.EventType, key.TenantScope, key.StreamId, message.OriginServiceName);
+    foreach (var settled in recorded) {
+      // Warned about once, when recorded; left out of every report after.
+      if (settled.RecordedNow) {
+        LogIdentityDifferenceRecorded(logger, settled.Key.EventType, settled.Key.TenantScope, settled.Key.StreamId, message.OriginServiceName);
+      }
     }
-    var keys = recorded.Select(k => (k.TenantScope ?? "", k.EventType, k.StreamId)).ToHashSet();
+    var keys = recorded.Select(k => (k.Key.TenantScope ?? "", k.Key.EventType, k.Key.StreamId)).ToHashSet();
     return divergent.FindAll(d => !keys.Contains((d.Origin.TenantScope ?? "", d.Origin.EventType, d.Origin.StreamId)));
   }
 

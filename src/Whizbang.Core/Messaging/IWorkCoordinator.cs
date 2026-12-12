@@ -3917,7 +3917,8 @@ public interface IWorkCoordinator {
   /// <see cref="IntegrityRecordUncomparableStreamsAsync"/>): a difference no redelivery changes and nothing else changed
   /// either, recorded as a stream that cannot be compared, so its window is not drilled into every audit. A difference seen
   /// once, or one whose digests moved since, is not recorded: the engine may still be resolving it. Returns the rows this
-  /// call recorded. The default records none.
+  /// call recorded, and those an earlier call recorded with the same digests (so each is left out of every report, and
+  /// warned about once). The default records none.
   /// </summary>
   /// <param name="originServiceId">The origin that answered.</param>
   /// <param name="originDigests">The answer's digests of the equal-count, different-fold buckets.</param>
@@ -3926,14 +3927,14 @@ public interface IWorkCoordinator {
   /// <param name="windowUntil">The answer's window end (exclusive).</param>
   /// <param name="now">The record's instant.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <returns>The rows recorded.</returns>
+  /// <returns>The rows recorded now or before, each saying which.</returns>
   /// <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SettledIdentityDifferenceSqlTests.cs</tests>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:SettledIdentityDifferences_WithoutProviderSupport_RecordNothingAsync</tests>
-  Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityRecordSettledIdentityDifferencesAsync(
+  Task<IReadOnlyList<SettledIdentityDifference>> IntegrityRecordSettledIdentityDifferencesAsync(
     Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, IReadOnlyList<StreamDigest?> localDigests,
     long windowSince, long windowUntil, DateTimeOffset now, CancellationToken cancellationToken = default) =>
-    Task.FromResult<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>([]);
+    Task.FromResult<IReadOnlyList<SettledIdentityDifference>>([]);
 
   /// <summary>
   /// #3054: whether a window's type-level mismatch is the difference the streams the origin cannot compare were learned to

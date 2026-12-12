@@ -180,7 +180,8 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
       }
     }
     _reportRepeats(sources, metrics);
-    var versionsRequested = await _askStreamVersionsAsync(wire, options, metrics, cancellationToken).ConfigureAwait(false);
+    var versionsRequested = await _askStreamVersionsAsync(wire, options, sources.PlacementReasked, metrics, cancellationToken)
+      .ConfigureAwait(false);
     return _ended(walk, status) with { StreamVersionsRequested = versionsRequested };
   }
 
@@ -190,14 +191,22 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
   /// never starves them and they never spend the positions' budget. The store asks nothing while stream order rule 1 is in
   /// force; the cycle stops at the first origin with nothing left to ask, and the next cycle starts with the next origin.
   /// </summary>
-  private async Task<long> _askStreamVersionsAsync(
-      Wire wire, OriginPositionFillOptions options, StreamIntegrityMetrics? metrics, CancellationToken cancellationToken) {
+  private async Task<long> _askStreamVersionsAsync(Wire wire, OriginPositionFillOptions options, HashSet<Guid> reasked,
+      StreamIntegrityMetrics? metrics, CancellationToken cancellationToken) {
     long requested = 0;
     for (var batch = 0; batch < options.StreamVersionBatchesPerCycle; batch++) {
       var ask = await wire.Store.AskVersionsAsync(options.BatchSize, options.MaxRowsReadPerBatch, wire.Clock.GetUtcNow(), cancellationToken)
         .ConfigureAwait(false);
       if (ask is null) {
         break;
+      }
+      // #3010: a placed child this cycle already asked again carries its version on that answer; an origin that answers
+      // without one has it asked again later (OriginPositionsAnswerReceptor), so it is not asked twice in one cycle.
+      if (reasked.Count > 0) {
+        ask = ask with { EventIds = [.. ask.EventIds.Where(id => !reasked.Contains(id))] };
+        if (ask.EventIds.Count == 0) {
+          continue;
+        }
       }
       if (await _sendAsync(wire, ask, cancellationToken).ConfigureAwait(false) is { } origin) {
         requested += ask.EventIds.Count;
@@ -224,7 +233,10 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
       return null;
     }
     // #2962: and, for the asked events it answered unknown before, all that is held from it under their composites.
-    var held = await wire.Store.HeldUnderAskedPrefixesAsync(ask.OriginServiceId, ask.EventIds, cancellationToken).ConfigureAwait(false);
+    // #3010: a re-ask of children held already placed sends the held set of the asked ids' own prefixes.
+    var held = ask.PlacementReask
+      ? await wire.Store.HeldUnderPrefixesOfAsync(ask.OriginServiceId, ask.EventIds, cancellationToken).ConfigureAwait(false)
+      : await wire.Store.HeldUnderAskedPrefixesAsync(ask.OriginServiceId, ask.EventIds, cancellationToken).ConfigureAwait(false);
     if (held.PrefixesLeftOut > 0) {
       LogHeldPrefixesLeftOut(_logger, held.PrefixesLeftOut, origin.Name, ask.OriginServiceId, OriginPositionStore.MAX_HELD_PER_PREFIX);
     }
@@ -291,8 +303,8 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
 
   /// <summary>
   /// The batches one cycle asks for, in order: the pending exclusions first (#2588), then the copies counted at an
-  /// inherited place their origin has not confirmed (#2865, whose answer carries the place), then the held rows the walk
-  /// reaches. A source that answers nothing is not asked again in the cycle. #3016: a batch naming the same events of the
+  /// inherited place their origin has not confirmed (#2865, whose answer carries the place), then the children placed
+  /// under their legacy ids without the origin's id (#3010), then the held rows the walk reaches. A source that answers nothing is not asked again in the cycle. #3016: a batch naming the same events of the
   /// same origin as one the cycle already took (a walk whose lap pause passed inside the cycle starts over before the
   /// origin's answer to its first ask has arrived) comes back empty, so it is not sent, and is counted.
   /// </summary>
@@ -300,10 +312,14 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
       IntegrityExclusionStore exclusions, OriginPositionStore store, OriginPositionFillOptions options, TimeProvider clock) {
     private bool _exclusionsCaughtUp;
     private bool _placesCaughtUp;
+    private bool _placedChildrenCaughtUp;
     private readonly HashSet<string> _taken = new(StringComparer.Ordinal);
 
     /// <summary>The batches this cycle dropped as repeats of one it had already taken.</summary>
     public int Repeats { get; private set; }
+
+    /// <summary>#3010: the placed children this cycle asked again, which its stream-version asks leave out.</summary>
+    public HashSet<Guid> PlacementReasked { get; } = [];
 
     public async Task<OriginPositionAsk?> NextAsync(CancellationToken cancellationToken) {
       var ask = await _nextAsync(cancellationToken).ConfigureAwait(false);
@@ -331,6 +347,17 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
           return places;
         }
         _placesCaughtUp = true;
+      }
+      if (!_placedChildrenCaughtUp) {
+        // #3010: children placed under their legacy ids without the origin's id, in a stream recorded as a settled
+        // identity difference, asked for the id again, at most three times.
+        var placed = await store.AskPlacedChildrenAsync(options.BatchSize, options.UnknownRecheckAfter,
+            clock.GetUtcNow(), cancellationToken).ConfigureAwait(false);
+        if (placed is not null) {
+          PlacementReasked.UnionWith(placed.EventIds);
+          return placed;
+        }
+        _placedChildrenCaughtUp = true;
       }
       // #2862: a batch reads past the held rows it does not ask about, up to MaxRowsReadPerBatch. #3015: an event its origin
       // keeps answering unknown is asked on a backoff from the resolution bound on.

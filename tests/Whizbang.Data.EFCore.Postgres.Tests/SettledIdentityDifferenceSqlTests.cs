@@ -73,11 +73,15 @@ public class SettledIdentityDifferenceSqlTests : EFCoreTestBase {
     var first = await coordinator.IntegrityRecordSettledIdentityDifferencesAsync(origin, theirs, mine, 20, 30, now);
     var again = await coordinator.IntegrityRecordSettledIdentityDifferencesAsync(origin, theirs, mine, 20, 30, now.AddDays(1));
 
-    await Assert.That(first.Select(k => k.StreamId)).IsEquivalentTo([same])
+    await Assert.That(first.Select(d => (d.Key.StreamId, d.RecordedNow))).IsEquivalentTo([(same, true)])
       .Because("only the row an earlier audit reported with these same digests, and no deficit, is settled");
-    await Assert.That(again).IsEmpty().Because("recorded once");
-    await Assert.That(await _rowAsync(same)).IsEqualTo("uncomparable|t|20|30");
+    await Assert.That(again.Select(d => (d.Key.StreamId, d.RecordedNow))).IsEquivalentTo([(same, false)])
+      .Because("recorded once; seen the same way again it is named as recorded before, so it is left out of the report again");
+    await Assert.That(await _rowAsync(same)).IsEqualTo("identity|t|20|30");
     await Assert.That(await _rowAsync(moved)).IsEqualTo("f").Because("its digests moved: the engine may still be resolving it");
+    var movedSince = await coordinator.IntegrityRecordSettledIdentityDifferencesAsync(origin, [_digest(same, 1, 2)], [_digest(same, 7, 4)], 20, 30,
+      now.AddDays(2));
+    await Assert.That(movedSince).IsEmpty().Because("a recorded stream whose local digest moved since is not one recorded before");
     await Assert.That(await coordinator.IntegrityRecordSettledIdentityDifferencesAsync(origin, [], [], 20, 30, now)).IsEmpty();
   }
 }

@@ -2401,31 +2401,34 @@ public class EFCoreWorkCoordinator<TDbContext>(
   public Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityRecordUncomparableStreamsAsync(
       Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, IReadOnlyList<StreamDigest?> localDigests,
       long windowSince, long windowUntil, DateTimeOffset now, CancellationToken cancellationToken = default) =>
-    _recordStreamLossesAsync("wh_integrity_record_uncomparable_streams", originServiceId, originDigests, localDigests,
-      windowSince, windowUntil, now, cancellationToken);
+    _recordStreamLossesAsync("wh_integrity_record_uncomparable_streams", "TRUE", (key, _) => key, originServiceId, originDigests,
+      localDigests, windowSince, windowUntil, now, cancellationToken);
 
   /// <inheritdoc />
   /// <remarks>One call of <c>wh_integrity_record_settled_identity_differences</c> (migration 1304).</remarks>
-  public Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityRecordSettledIdentityDifferencesAsync(
+  public Task<IReadOnlyList<SettledIdentityDifference>> IntegrityRecordSettledIdentityDifferencesAsync(
       Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, IReadOnlyList<StreamDigest?> localDigests,
       long windowSince, long windowUntil, DateTimeOffset now, CancellationToken cancellationToken = default) =>
-    _recordStreamLossesAsync("wh_integrity_record_settled_identity_differences", originServiceId, originDigests, localDigests,
+    _recordStreamLossesAsync("wh_integrity_record_settled_identity_differences", "recorded_now",
+      (key, recordedNow) => new SettledIdentityDifference(key, recordedNow), originServiceId, originDigests, localDigests,
       windowSince, windowUntil, now, cancellationToken);
 
-  // The two stream-level loss records (1278, 1304) take the same arguments and return the rows they marked.
+  // The two stream-level loss records (1278, 1304) take the same arguments and return the rows they marked; 1304 also says
+  // whether it marked each now.
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
-    Justification = "One call of a record function: each value is one of its arguments, plus the function and the cancellation.")]
-  private Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> _recordStreamLossesAsync(
-      string function, Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, IReadOnlyList<StreamDigest?> localDigests,
+    Justification = "One call of a record function: each value is one of its arguments, plus the function, its row and the cancellation.")]
+  private Task<IReadOnlyList<T>> _recordStreamLossesAsync<T>(
+      string function, string recordedNow, Func<IntegrityRepairLedger.DivergenceKey, bool, T> row, Guid originServiceId,
+      IReadOnlyList<StreamDigest> originDigests, IReadOnlyList<StreamDigest?> localDigests,
       long windowSince, long windowUntil, DateTimeOffset now, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(originDigests);
     ArgumentNullException.ThrowIfNull(localDigests);
     if (originDigests.Count == 0) {
-      return Task.FromResult<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>([]);
+      return Task.FromResult<IReadOnlyList<T>>([]);
     }
     return _withCoordinatorCommandAsync(async (cmd, schema) => {
 #pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
-      cmd.CommandText = "SELECT tenant_scope, event_type, stream_id " +
+      cmd.CommandText = $"SELECT tenant_scope, event_type, stream_id, {recordedNow} " +
         $"FROM {BuildSchemaQualifiedName(schema, function)}" +
         "(@p_origin, @p_tenants, @p_types, @p_streams, @p_origin_los, @p_origin_his, @p_local_los, @p_local_his, @p_since, @p_until, @p_now)";
 #pragma warning restore S2077
@@ -2446,14 +2449,14 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, windowSince));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, windowUntil));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, now));
-      var recorded = new List<IntegrityRepairLedger.DivergenceKey>();
+      var recorded = new List<T>();
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
         var tenant = reader.GetString(0);
-        recorded.Add(new IntegrityRepairLedger.DivergenceKey(
-          originServiceId, tenant.Length == 0 ? null : tenant, reader.GetString(1), reader.GetGuid(2)));
+        recorded.Add(row(new IntegrityRepairLedger.DivergenceKey(
+          originServiceId, tenant.Length == 0 ? null : tenant, reader.GetString(1), reader.GetGuid(2)), reader.GetBoolean(3)));
       }
-      return (IReadOnlyList<IntegrityRepairLedger.DivergenceKey>)recorded;
+      return (IReadOnlyList<T>)recorded;
     }, cancellationToken);
   }
 

@@ -27,6 +27,14 @@ public sealed record OriginPositionAsk(Guid OriginServiceId, IReadOnlyList<Guid>
   /// </summary>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   public int PassedIneligible { get; init; }
+
+  /// <summary>
+  /// #3010: a re-ask of children this service holds already placed under their legacy ids, without the origin's id
+  /// (<see cref="OriginPositionStore.AskPlacedChildrenAsync"/>): sent with the held set of the asked ids' own prefixes
+  /// (<see cref="OriginPositionStore.HeldUnderPrefixesOfAsync"/>), so the origin answers each by correspondence with its id.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  public bool PlacementReask { get; init; }
 }
 
 /// <summary>#2962: what a position ask carries of the composite prefixes of its events the origin answered unknown before.</summary>
@@ -262,6 +270,35 @@ public sealed class OriginPositionStore {
       return null;
     }
     return new OriginPositionAsk(reader.GetGuid(0), reader.GetFieldValue<Guid[]>(1), LapEnded: false);
+  }
+
+  /// <summary>
+  /// #3010: takes the next batch of one origin's held events (an origin that answered as this release does, with stream
+  /// versions), in streams recorded as a settled identity difference, that
+  /// share their composite prefix with another held event and have no origin id recorded (<c>wh_placed_child_reask_ask</c>):
+  /// children placed under their legacy ids while a release that kept no origin id ran on either side. Each is asked at
+  /// most three times, the wait doubling from <paramref name="recheckAfter"/>.
+  /// </summary>
+  /// <param name="batchSize">The most events the batch names.</param>
+  /// <param name="recheckAfter">The wait after the first ask; it doubles after each.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The batch, marked as a placement re-ask, or null when none is due.</returns>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs</tests>
+  public async Task<OriginPositionAsk?> AskPlacedChildrenAsync(int batchSize, TimeSpan recheckAfter, DateTimeOffset now,
+      CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT origin_service_id, event_ids FROM {_prefix}wh_placed_child_reask_ask($1, $2, $3)", connection);
+    command.Parameters.AddWithValue(batchSize);
+    command.Parameters.AddWithValue(recheckAfter);
+    command.Parameters.AddWithValue(now);
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      return null;
+    }
+    return new OriginPositionAsk(reader.GetGuid(0), reader.GetFieldValue<Guid[]>(1), LapEnded: false) { PlacementReask = true };
   }
 
   /// <summary>
@@ -653,12 +690,31 @@ public sealed class OriginPositionStore {
   /// <returns>The held events, and how many prefixes were left out at the bound.</returns>
   /// <docs>resilience/stream-integrity#composite-children-derived-before-2266</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Step_SendsEveryEventHeldFromTheOriginUnderThePrefixOfEachUnknownAnswer_AndLeavesOutAPrefixAtTheBoundAsync</tests>
-  public async Task<OriginPositionHeldSet> HeldUnderAskedPrefixesAsync(Guid originServiceId, IReadOnlyList<Guid> eventIds,
+  public Task<OriginPositionHeldSet> HeldUnderAskedPrefixesAsync(Guid originServiceId, IReadOnlyList<Guid> eventIds,
+      CancellationToken cancellationToken) =>
+    _heldSetAsync("wh_legacy_held_children", originServiceId, eventIds, cancellationToken);
+
+  /// <summary>
+  /// #3010: what this service holds from <paramref name="originServiceId"/> under the composite prefixes of the asked ids
+  /// themselves (<c>wh_placed_child_held_set</c>), for a re-ask of children it holds already placed
+  /// (<see cref="OriginPositionAsk.PlacementReask"/>); bounded per prefix as <see cref="HeldUnderAskedPrefixesAsync"/> is.
+  /// </summary>
+  /// <param name="originServiceId">The origin asked.</param>
+  /// <param name="eventIds">The asked events.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The held events, and how many prefixes were left out as too large.</returns>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs</tests>
+  public Task<OriginPositionHeldSet> HeldUnderPrefixesOfAsync(Guid originServiceId, IReadOnlyList<Guid> eventIds,
+      CancellationToken cancellationToken) =>
+    _heldSetAsync("wh_placed_child_held_set", originServiceId, eventIds, cancellationToken);
+
+  private async Task<OriginPositionHeldSet> _heldSetAsync(string function, Guid originServiceId, IReadOnlyList<Guid> eventIds,
       CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(eventIds);
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT event_ids, event_types, truncated FROM {_prefix}wh_legacy_held_children($1, $2, $3)", connection);
+      $"SELECT event_ids, event_types, truncated FROM {_prefix}{function}($1, $2, $3)", connection);
     command.Parameters.AddWithValue(originServiceId);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = eventIds.ToArray() });
     command.Parameters.AddWithValue(MAX_HELD_PER_PREFIX);
@@ -776,6 +832,18 @@ public sealed class OriginPositionStore {
         reader.GetInt32(2), skipped.Count, skipped.FirstOrDefault());
     }
     await _recordOriginIdsAsync(connection, transaction, answer, fills, now, cancellationToken).ConfigureAwait(false);
+    if (answer.AnswersStreamVersions) {
+      // #3010: an origin that answers as this release does names its ids, so its placed children can be asked for them.
+      // Each placed child it answered, placed or not, is not asked again.
+      await using var answersIds = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_record_origin_answers_ids($1, $2, $3)", connection, transaction);
+      answersIds.Parameters.AddWithValue(answer.OriginServiceId);
+      answersIds.Parameters.AddWithValue(now);
+      answersIds.Parameters.Add(new NpgsqlParameter {
+        NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+        Value = answer.Positions.Select(p => p.EventId).Concat(answer.Unknown).ToArray(),
+      });
+      _ = await answersIds.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+    }
     result = result with { StreamVersionsFilled = await _fillStreamVersionsAsync(connection, transaction, answer, cancellationToken).ConfigureAwait(false) };
     await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     return result;
@@ -808,6 +876,12 @@ public sealed class OriginPositionStore {
     record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = eventIds.Select(id => fills[id]).ToArray() });
     record.Parameters.AddWithValue(now);
     _ = await record.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+    // #3010: a stream recorded as a settled identity difference is compared again once its children's ids are recorded.
+    await using var release = new WhizbangNpgsqlCommand(
+      $"SELECT {_prefix}wh_integrity_release_identity_rows($1, $2)", connection, transaction);
+    release.Parameters.AddWithValue(answer.OriginServiceId);
+    release.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = eventIds });
+    _ = await release.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>

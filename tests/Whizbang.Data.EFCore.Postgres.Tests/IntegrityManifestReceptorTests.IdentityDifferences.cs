@@ -23,9 +23,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 public partial class IntegrityManifestReceptorTests {
   private (AuditCoordinator Coordinator, CaptureDispatcher Dispatcher, IntegrityManifestReceptor Receptor) _identityConsumer(
       Guid identity, long localLo) {
-    var coordinator = new AuditCoordinator {
-      WindowedStreamResult = new WindowedDigestResult { Digests = [_digest(identity, localLo, 98, 2)], ComputedThrough = 300 },
-    };
+    // A windowed stream-level answer is compared with this store's fold of the chunk's streams over the same window.
+    var coordinator = new AuditCoordinator { ReceivedDigests = [_digest(identity, localLo, 98, 2)] };
     var dispatcher = new CaptureDispatcher();
     var sp = _provider(coordinator, new CaptureTransport(), new StreamIntegrityOptions { PublishReportEvents = true, DivergenceReportCooldownMinutes = 0 },
       dispatcher, tracker: new IntegrityGapTracker());
@@ -62,7 +61,7 @@ public partial class IntegrityManifestReceptorTests {
     var (coordinator, _, receptor) = _identityConsumer(identity, 99);
 
     await receptor.HandleAsync(_windowedStreams(coordinator, _digest(identity, 11, 21, 2)));
-    coordinator.WindowedStreamResult = new WindowedDigestResult { Digests = [_digest(identity, 77, 98, 2)], ComputedThrough = 300 };
+    coordinator.ReceivedDigests = [_digest(identity, 77, 98, 2)];
     await receptor.HandleAsync(_windowedStreams(coordinator, _digest(identity, 11, 21, 2)));
 
     await Assert.That(coordinator.IdentityDifferencesRecorded).IsEmpty()
