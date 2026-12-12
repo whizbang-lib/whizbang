@@ -31,25 +31,32 @@ public partial class OriginPositionFillSqlTests {
   private const string EXEMPT_TYPE = "Whizbang.Core.SystemEvents.EventAudited, Whizbang.Core";
   private const int AT_MOST_ONCE = 32;
 
+  /// <summary>
+  /// #3045: the fill asks every event the checkpoint counts, an ephemeral one too: the origin's checkpoint counts it, so
+  /// held without its position it read short in every recount until something positioned it. An exempt type and an event
+  /// delivered at most once enter no count, and are passed unasked. Named Ask_AsksOnlyEventsADigestCounts_AndPassesTheRestUnaskedAsync
+  /// until #3045 (the fill then asked by the digest rule); migrations 976 and 1177, whose text is fixed, link the function's
+  /// earlier definitions to it by that name (baselined in .github/scripts/tests-tag-link-baseline.txt).
+  /// </summary>
   [Test]
-  public async Task Ask_AsksOnlyEventsADigestCounts_AndPassesTheRestUnaskedAsync() {
+  public async Task Ask_AsksEveryEventTheCheckpointCounts_EphemeralOnesToo_AndPassesTheRestUnaskedAsync() {
     await using var conn = await _openAsync();
     var origin = TrackedGuid.New().Value;
     var first = await _seedAsync(conn, origin, null, minutesAgo: 60);
     _ = await _seedAsync(conn, origin, null, minutesAgo: 59, type: EXEMPT_TYPE);
-    _ = await _seedAsync(conn, origin, null, minutesAgo: 58, flags: EPHEMERAL);
+    var ephemeral = await _seedAsync(conn, origin, null, minutesAgo: 58, flags: EPHEMERAL);
     _ = await _seedAsync(conn, origin, null, minutesAgo: 57, flags: AT_MOST_ONCE);
     var last = await _seedAsync(conn, origin, null, minutesAgo: 56);
 
     var ask = await _store().AskAsync(10, 10, TimeSpan.FromMinutes(30), null, _t0, CancellationToken.None);
     var older = await _store().AskAsync(10, TimeSpan.FromMinutes(30), _t0.AddHours(1), CancellationToken.None);
 
-    await Assert.That(ask!.EventIds).IsEquivalentTo([first, last], TUnit.Assertions.Enums.CollectionOrdering.Matching)
-      .Because("an exempt type, an ephemeral event and one delivered at most once never enter a comparison: no origin is asked about them");
-    await Assert.That(ask.PassedIneligible).IsEqualTo(3);
+    await Assert.That(ask!.EventIds).IsEquivalentTo([first, ephemeral, last], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the checkpoint counts an ephemeral event, so the fill positions it; an exempt type and an event delivered at most once enter no count");
+    await Assert.That(ask.PassedIneligible).IsEqualTo(2);
     await Assert.That(ask.PassedUnknown).IsEqualTo(0);
     await Assert.That(ask.LapEnded).IsTrue();
-    await Assert.That(older!.EventIds).IsEquivalentTo([first, last], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+    await Assert.That(older!.EventIds).IsEquivalentTo([first, ephemeral, last], TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("the form an instance of the previous release calls asks the same events");
   }
 

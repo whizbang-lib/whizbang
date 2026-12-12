@@ -35,11 +35,11 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// and 24 and held events between them, with fillers that close epochs 0 to 2. The held events were answered unknown
 /// three times (the resolution bound), except where a test says otherwise.
 /// </remarks>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1176_AnEventPurgedBeforeItsPositionWasKeptIsPlacedByVerification.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1177_AnEventPurgedBeforeItsPositionWasKeptIsPlacedByVerification.sql</code-under-test>
 /// <docs>resilience/stream-integrity#an-event-purged-before-its-position-was-kept-is-placed-by-verification</docs>
 [Category("Integration")]
 [Category("Shard3")]
-public class VerifiedPlacementSqlTests : EFCoreTestBase {
+public partial class VerifiedPlacementSqlTests : EFCoreTestBase {
   private const string TYPE = "Saga.Contracts.SagaItemCompleted, Saga.Contracts";
   private const string TENANT = "tenant-a";
   private const int BOUND = 3;

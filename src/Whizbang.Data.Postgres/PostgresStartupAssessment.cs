@@ -322,7 +322,7 @@ internal static class PostgresStartupAssessment {
     bool Reversals, bool StoredFormHashes, bool TemporalFormHashes);
 
   internal static async Task<Probe> ProbeAsync(NpgsqlConnection connection, string prefix, CancellationToken cancellationToken) {
-    await using var probe = connection.CreateCommand();
+    await using var probe = connection.CreateWhizbangCommand();
     probe.CommandText = """
       SELECT to_regclass($1) IS NOT NULL,
              to_regclass($2) IS NOT NULL,
@@ -376,7 +376,7 @@ internal static class PostgresStartupAssessment {
     // #2122: how each change is reversed (386); nothing recorded is irreversible.
     var reversal = probe.Reversals ? "m.reversal" : "NULL::text";
     var script = probe.Reversals && withScripts ? "m.down_sql" : "NULL::text";
-    await using var command = connection.CreateCommand();
+    await using var command = connection.CreateWhizbangCommand();
 #pragma warning disable S2077 // the prefix is quoted by PgIdentifier; the fragments are this method's own literals
     command.CommandText = $"""
       SELECT m.file_name AS name, {kind} AS application, v.library_version, {application} AS application_version,
@@ -437,7 +437,7 @@ internal static class PostgresStartupAssessment {
 
   private static async Task<IReadOnlyList<VersionSighting>> _readOnlineAsync(
       NpgsqlConnection connection, string prefix, CancellationToken cancellationToken) {
-    await using var command = connection.CreateCommand();
+    await using var command = connection.CreateWhizbangCommand();
 #pragma warning disable S2077 // the prefix is quoted by PgIdentifier; nothing user-supplied is spliced
     // #2022: online is live by the one liveness rule, not evicted, and serving.
     command.CommandText = $"""

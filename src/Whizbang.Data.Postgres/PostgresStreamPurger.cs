@@ -108,7 +108,7 @@ public sealed partial class PostgresStreamPurger(
   private static async Task<bool> _claimAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, string prefix, Guid purgeId, int index,
       CancellationToken cancellationToken) {
-    await using var claim = new NpgsqlCommand(
+    await using var claim = new WhizbangNpgsqlCommand(
       $"INSERT INTO {prefix}wh_unique_emission_claims (claim_key, claimed_by_event_id) VALUES ($1, $2) ON CONFLICT (claim_key) DO NOTHING",
       connection, transaction);
     claim.Parameters.AddWithValue(ClaimKey(purgeId, index));
@@ -120,7 +120,7 @@ public sealed partial class PostgresStreamPurger(
   private static async Task<Dictionary<string, long>> _purgeAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, string prefix, StreamPurgeRequest request, int index,
       IReadOnlyList<Guid> ids, CancellationToken cancellationToken) {
-    await using var purge = new NpgsqlCommand(
+    await using var purge = new WhizbangNpgsqlCommand(
       $"SELECT purged_table, purged_rows FROM {prefix}wh_purge_streams($1, $2, $3, $4, $5, $6)",
       connection, transaction);
     purge.Parameters.Add(new NpgsqlParameter { Value = ids.ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });

@@ -694,6 +694,28 @@ more than the ranking it replaced; reading the table's one page without its inde
 `PartitionAssignmentClaimCostScenarioTests` gates it: the assigned claim costs no more than the
 self-ranked one, at 20 and at 400 registered instances.
 
+## Finding 9: a drain batch waited on its slowest pair, and a catch-up flooded it with rewinds (#3008)
+
+After a bulk import a consumer's perspective backlog looped: thousands of rows with attempts 5 to 9 and failures 0, each
+re-claim reading its streams whole. The batches were slow, not stuck, and four mechanisms compounded:
+
+- **The origin-position fill's catch-up created the work.** Each fill that reorders a stream flags a full-replay rewind
+  for every perspective on it; at the catch-up pace a large unpositioned history flagged about 40,000 in a few hours. The
+  fill runs on the idle-gated integrity drain, but its rewinds land on the perspective drain, which was not throttled
+  against it. **Rule:** a producer of perspective work budgets itself against the backlog it creates
+  (`OriginPositionFill:CatchUpMaxPendingRewinds`, one bounded read of `idx_perspective_cursors_rewind_required`).
+- **A lap ran its rewinds inline**, so the batch's apply, and every pair's lease and affinity gate, waited for the
+  slowest replay. **Rule:** nothing slow runs while a batch holds other pairs; rewinds run after the batch.
+- **A pair held its gate and its completions until its batch ended**, and completions were handed over only at the
+  consumer's next batch, so finished rows outlived their lease. **Rule:** a pair releases its gate and hands its
+  completions over as it ends.
+- **A re-take of the instance's own lapsed row charged an attempt**, and a lease-expiry failure named `Guid.Empty`,
+  which matched no row. **Rule:** a lapse is the holder's, not the row's (migration 1231); a failure names the rows it
+  is about (their work ids).
+
+The `held its affinity gate for N s in phase report` warning named the wrong pair: a pair in `report` had finished and
+was waiting on its batch. Read it as "this batch's slowest pair is elsewhere".
+
 ## Sequence integrity: the hold adds no read to the drain (#2542)
 
 Migration 558 lets the outbox hold an event until the commit-order stamper has given it a commit

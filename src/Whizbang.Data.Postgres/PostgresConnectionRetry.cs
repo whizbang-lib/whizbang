@@ -280,7 +280,7 @@ public sealed partial class PostgresConnectionRetry {
       WHERE table_schema = current_schema()
         AND table_name IN ('wh_inbox', 'wh_outbox', 'wh_event_store')";
 
-    await using var tableCommand = new NpgsqlCommand(checkTablesSql, connection);
+    await using var tableCommand = new WhizbangNpgsqlCommand(checkTablesSql, connection);
     var tableCount = Convert.ToInt32(await tableCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
 
     if (tableCount < 3) {
@@ -297,7 +297,7 @@ public sealed partial class PostgresConnectionRetry {
         AND routine_name = 'claim_work'
         AND routine_type = 'FUNCTION'";
 
-    await using var functionCommand = new NpgsqlCommand(checkFunctionsSql, connection);
+    await using var functionCommand = new WhizbangNpgsqlCommand(checkFunctionsSql, connection);
     var functionCount = Convert.ToInt32(await functionCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
 
     return functionCount >= 1;

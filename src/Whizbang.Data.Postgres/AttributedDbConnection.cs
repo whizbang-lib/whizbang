@@ -15,13 +15,16 @@ namespace Whizbang.Data.Postgres;
 /// </summary>
 /// <remarks>
 /// Npgsql's connection is sealed and its command creation is not virtual, so the only place to reach the commands
-/// Dapper creates is the connection Dapper is handed. Everything else forwards to the connection. Disposing this
-/// disposes nothing: the connection belongs to whoever acquired it.
+/// Dapper creates is the connection Dapper is handed. Everything else forwards to the connection. Each command is a
+/// <see cref="WhizbangNpgsqlCommand"/>, so a statement Dapper sends on a pooled session another client left read-only is
+/// healed (#3019). Disposing this disposes nothing unless it owns the connection (a connection the Dapper driver's
+/// factory opened for its caller); otherwise the connection belongs to whoever acquired it.
 /// </remarks>
 /// <param name="inner">The open connection the commands run on.</param>
+/// <param name="ownsInner">Whether disposing this disposes the connection.</param>
 /// <docs>operations/observability/database-attribution</docs>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperCommandAttributionTests.cs</tests>
-internal sealed class AttributedDbConnection(NpgsqlConnection inner) : DbConnection {
+internal sealed class AttributedDbConnection(NpgsqlConnection inner, bool ownsInner = false) : DbConnection {
   /// <summary>The connection the commands run on.</summary>
   internal NpgsqlConnection Inner { get; } = inner;
 
@@ -61,4 +64,12 @@ internal sealed class AttributedDbConnection(NpgsqlConnection inner) : DbConnect
 
   /// <inheritdoc />
   protected override DbCommand CreateDbCommand() => Inner.CreateWhizbangCommand();
+
+  /// <inheritdoc />
+  protected override void Dispose(bool disposing) {
+    if (ownsInner) {
+      Inner.Dispose();
+    }
+    base.Dispose(disposing);
+  }
 }

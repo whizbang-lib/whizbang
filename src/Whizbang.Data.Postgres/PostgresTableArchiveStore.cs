@@ -55,7 +55,7 @@ public sealed partial class PostgresTableArchiveStore(
   public async Task<ArchiveWriteResult> WriteAsync(ArchiveBatch batch, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(batch);
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT archive_status, events_archived, last_version, origin_generation FROM {_prefix}wh_archive_stream($1, $2, $3)",
       connection);
     command.Parameters.AddWithValue(batch.StreamId);
@@ -80,7 +80,7 @@ public sealed partial class PostgresTableArchiveStore(
   public async IAsyncEnumerable<ArchivedEvent> ReadAsync(
       Guid streamId, long fromVersion = 0, [EnumeratorCancellation] CancellationToken cancellationToken = default) {
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT event_id, stream_id, version, event_type, event_data::text, metadata::text, scope::text, " +
       "aggregate_id, aggregate_type, created_at, flags, commit_sequence, origin_service_id, origin_commit_sequence, " +
       "origin_stream_version " +
@@ -116,7 +116,7 @@ public sealed partial class PostgresTableArchiveStore(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchiveStoreSqlTests.cs:Restore_PutsTheStreamBackExactly_CursorsDigestsAndPositionsIncludedAsync</tests>
   public async Task<ArchiveRestoreResult> RestoreAsync(Guid streamId, CancellationToken cancellationToken = default) {
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT restore_status, events_restored, origin_generation FROM {_prefix}wh_restore_archived_stream($1)", connection);
     command.Parameters.AddWithValue(streamId);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -135,7 +135,7 @@ public sealed partial class PostgresTableArchiveStore(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchiveStoreSqlTests.cs:Delete_RemovesTheArchivedCopy_TheTombstoneStillBlocksReuseAsync</tests>
   public async Task<long> DeleteAsync(Guid streamId, CancellationToken cancellationToken = default) {
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_delete_stream_archive($1)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_delete_stream_archive($1)", connection);
     command.Parameters.AddWithValue(streamId);
     var deleted = (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     LogDelete(_logger, streamId, deleted);

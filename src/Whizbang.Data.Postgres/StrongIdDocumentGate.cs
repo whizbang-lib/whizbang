@@ -196,7 +196,7 @@ public static class StrongIdDocumentGate {
   private static async Task<StrongIdDocumentGateAnswer> _askAsync(
       NpgsqlConnection connection, string schema, CancellationToken cancellationToken) {
     var quoted = PgIdentifier.Quote(schema);
-    await using (var exists = new NpgsqlCommand(
+    await using (var exists = new WhizbangNpgsqlCommand(
         "SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL "
         + "AND to_regprocedure($3) IS NOT NULL AND to_regprocedure($4) IS NOT NULL AND to_regprocedure($5) IS NOT NULL",
         connection)) {
@@ -211,7 +211,7 @@ public static class StrongIdDocumentGate {
     }
 
     string status;
-    await using (var command = new NpgsqlCommand($"SELECT {quoted}.wh_strong_id_document_gate()", connection)) {
+    await using (var command = new WhizbangNpgsqlCommand($"SELECT {quoted}.wh_strong_id_document_gate()", connection)) {
       status = (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     }
     var state = StateOf(status);
@@ -221,7 +221,7 @@ public static class StrongIdDocumentGate {
 
     // Open: an instance below strong-id document level 1 now is one of an earlier release that joined after the switch.
     var unreadable = new List<StrongIdUnreadableInstance>();
-    await using (var command = new NpgsqlCommand(
+    await using (var command = new WhizbangNpgsqlCommand(
         $"SELECT instance_id, service_name, host_name, strong_id_document_level FROM {quoted}.wh_strong_id_document_unreadable_instances()",
         connection))
     await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {

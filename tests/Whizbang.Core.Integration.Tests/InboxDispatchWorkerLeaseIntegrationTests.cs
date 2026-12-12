@@ -217,6 +217,7 @@ public class InboxDispatchWorkerLeaseIntegrationTests {
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,
         deadLetterStore: NullDeadLetterStore.Instance,
         generationProvider: new DefaultGenerationProvider(),
+        claimOptions: Options.Create(new ClaimWorkerOptions()),
         leaseRegistry: registry,
         timeProvider: fakeTime);
 

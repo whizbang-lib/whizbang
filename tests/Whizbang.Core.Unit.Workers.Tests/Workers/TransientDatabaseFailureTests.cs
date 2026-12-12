@@ -25,6 +25,7 @@ public class TransientDatabaseFailureTests {
   [Arguments("08001", TransientDatabaseFailure.CONNECTION_LOST)]
   [Arguments("57P01", TransientDatabaseFailure.CONNECTION_LOST)]
   [Arguments("53300", TransientDatabaseFailure.INSUFFICIENT_RESOURCES)]
+  [Arguments("25006", TransientDatabaseFailure.READ_ONLY_SESSION)]
   public async Task ASqlStateThatPasses_ClassifiesByItsReasonAsync(string sqlState, string reason) {
     var found = TransientDatabaseFailure.TryClassify(FakeDbException.WithSqlState(sqlState), out var failure);
 

@@ -163,7 +163,7 @@ public sealed partial class PgInstanceLifecycleMonitor(
     await using var conn = await plan.OpenAsync(ct);
     // #2027: the one liveness rule decides who is dead (the window each instance declares, or a direct instance's held
     // alive-lock); this detector keeps no threshold of its own. The threshold only paces the next scan.
-    await using var cmd = new NpgsqlCommand(@"
+    await using var cmd = new WhizbangNpgsqlCommand(@"
       SELECT instance_id,
              EXTRACT(EPOCH FROM (NOW() - last_heartbeat_at))::double precision AS age_seconds,
              wh_instance_is_live(instance_id) AS alive

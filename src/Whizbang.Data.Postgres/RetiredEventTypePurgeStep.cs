@@ -138,7 +138,7 @@ public sealed partial class RetiredEventTypePurgeStep : IMaintenanceStep {
       return [];
     }
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT retired_name FROM {prefix}wh_retired_event_type_names($1) WHERE stored_name IS NULL", connection);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = unreported });
     var unknown = new List<string>();
@@ -159,7 +159,7 @@ public sealed partial class RetiredEventTypePurgeStep : IMaintenanceStep {
   private static async Task<(long Events, int Streams, int Waiting, string Status)> _batchAsync(
       PostgresArchiveConnection database, string prefix, string[] names, int batchStreams, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT events_retired, streams_retired, streams_waiting, status FROM {prefix}wh_retire_event_types($1, $2)", connection);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = names });
     command.Parameters.AddWithValue(batchStreams);

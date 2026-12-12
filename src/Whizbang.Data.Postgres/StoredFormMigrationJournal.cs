@@ -75,10 +75,10 @@ public static class StoredFormMigrationJournal {
 
     var journal = $"{SqlText.Identifier(schema)}.{StoredFormMigrationSql.JOURNAL}";
     var recorded = new List<StoredFormMigrationStatus>();
-    await using (var exists = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", connection)) {
+    await using (var exists = new WhizbangNpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", connection)) {
       exists.Parameters.AddWithValue(journal);
       if (await exists.ExecuteScalarAsync(cancellationToken) is true) {
-        await using var command = new NpgsqlCommand(
+        await using var command = new WhizbangNpgsqlCommand(
           $"SELECT name, table_name, kind, declared_at, first_applied_at, last_applied_at, rows_converted, settled_at FROM {journal} ORDER BY table_name, name",
           connection);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

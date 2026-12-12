@@ -186,7 +186,7 @@ public static class PostgresCapabilityProbe {
   /// <summary>Runs the probe's query on an open connection: one row per catalog entry, by name. Throws on failure.</summary>
   internal static async Task<Dictionary<string, PostgresExtensionProbeRow>> ReadAsync(
       NpgsqlConnection connection, IReadOnlyList<PostgresExtensionInfo> catalog, CancellationToken cancellationToken) {
-    await using var command = connection.CreateCommand();
+    await using var command = connection.CreateWhizbangCommand();
     command.CommandText = SQL;
     command.Parameters.Add(new NpgsqlParameter<string[]>("names", [.. catalog.Select(e => e.Name)]));
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);

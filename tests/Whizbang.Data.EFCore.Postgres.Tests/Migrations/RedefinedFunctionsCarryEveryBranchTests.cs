@@ -83,6 +83,16 @@ public class RedefinedFunctionsCarryEveryBranchTests {
   private static readonly Dictionary<string, string> _movedBodies = new(StringComparer.Ordinal) {
     // 1142 (#2958): the inbox chain's body, which the drain's store pass also calls, filtered to its streams.
     ["_emit_event_store_chain_for_inbox"] = "_wh_emit_received_events",
+    // 1250 (#3024): the rewrite notes are ranges; 408's and 1172's notes call the range note, whose arity is new.
+    ["_wh_note_origin_rewrite"] = "_wh_note_origin_rewrite_range",
+    ["_wh_note_origin_rewrite_types"] = "_wh_note_origin_rewrite_range",
+    // 1250 (#3046): the range refold with the types the caller changed, under a name of its own (no overload).
+    ["_wh_refold_epochs_covering"] = "_wh_refold_epochs_covering_types",
+    // 1251 (#3024): the floor guard is the ranges guard with one range from the floor.
+    ["wh_integrity_seal_guard"] = "wh_integrity_seal_guard_ranges",
+    // 1203 (#2994): the re-sequence apply, which takes the rule its caller planned by; the wrapper is the call of an
+    // earlier release, which plans by rule 1.
+    ["wh_resequence_stream"] = "wh_resequence_stream_by_rule",
   };
 
   private static IReadOnlyList<LostRedefinitionChange> _lost(params (string Name, string Sql)[] migrations) =>

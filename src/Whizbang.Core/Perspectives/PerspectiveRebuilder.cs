@@ -324,6 +324,8 @@ public sealed partial class PerspectiveRebuilder(
         ArchivedExtents = sp.GetService<Archival.IArchivedStreamExtents>(),
         StreamReadBatchSize = Math.Max(1, (sp.GetOptionsValue<PerspectiveRebuildOptions>() ?? new PerspectiveRebuildOptions()).StreamReadBatchSize),
         StateSource = sp.GetService<IPerspectiveStateSource>(),
+        // #2994: the rule the run's own reads order a stream by, asked once.
+        StreamOrder = await StreamOrderRules.InForceAsync(sp, ct),
       };
 
       // When the caller didn't supply an explicit list, narrow to streams that actually contain
@@ -1031,7 +1033,7 @@ public sealed partial class PerspectiveRebuilder(
     return run.StateSource.BeginBatch([.. read
       .Where(stream => stream.Value.Count > 0)
       .Select(stream => new PerspectiveStateRequest(
-        stream.Key, run.PerspectiveName, ReplayEventOrder.Order(stream.Value)[0].MessageId.Value, KnownNew: false,
+        stream.Key, run.PerspectiveName, ReplayEventOrder.Order(stream.Value, run.StreamOrder)[0].MessageId.Value, KnownNew: false,
         [.. stream.Value.Select(e => e.MessageId.Value)]))]);
   }
 
@@ -1244,6 +1246,8 @@ public sealed partial class PerspectiveRebuilder(
     public int StreamReadBatchSize { get; init; } = 1;
     /// <summary>Plans the reads beside a batch's events (#2513); null in a host with none, and each stream reads its own.</summary>
     public IPerspectiveStateSource? StateSource { get; init; }
+    /// <summary>The stream order rule in force when the run started (#2994).</summary>
+    public StreamOrderRule StreamOrder { get; init; } = StreamOrderRule.VersionFirst;
     /// <summary>What the rebuild may read of the archive (#1931).</summary>
     public RebuildArchivedData ArchivedData { get; init; }
     /// <summary>What the ledger says each stream has archived; null in a host with no archive.</summary>

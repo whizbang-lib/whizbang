@@ -54,6 +54,27 @@ public partial class LegacyCompositeChildPositionSqlTests {
     }
   }
 
+  /// <summary>
+  /// #2991: a child placed by exact correspondence is answered with its copy's own id, so the asker can fold it under the
+  /// id the origin folds at that position. An event the origin holds under the asked id itself is answered without one.
+  /// </summary>
+  [Test]
+  public async Task PositionsOf_AChildPlacedByCorrespondence_IsAnsweredWithItsCopysOwnId_AndADirectAnswerWithNoneAsync() {
+    await using var conn = await _openAsync();
+    var (composite, copies) = await _originWroteAsync(conn, STORED, STORED, STORED);
+    Guid[] held = [_legacy(composite, 0, _olderContract), _legacy(composite, 2, _olderContract), _legacy(composite, 3, _olderContract)];
+
+    var answer = await new OriginPositionStore(_connection()).PositionsOfAsync([.. held, copies[0]], new Catalog(typeof(string)),
+      [_versioned], [.. held.Select(h => new HeldEvent(h, STORED))], archive: null, CancellationToken.None);
+
+    for (var k = 0; k < 3; k++) {
+      await Assert.That(answer.Single(l => l.EventId == held[k]).OriginEventId).IsEqualTo(copies[k])
+        .Because($"the receiver's child {k} is the origin's copy {k}, which the origin folds under its own id");
+    }
+    await Assert.That(answer.Single(l => l.EventId == copies[0]).OriginEventId).IsNull()
+      .Because("an event asked for by the origin's own id needs no other id");
+  }
+
   [Test]
   public async Task PositionsOf_AReceiverMissingAChild_LeavesThePrefixUnknownAsync() {
     await using var conn = await _openAsync();
@@ -133,8 +154,12 @@ public partial class LegacyCompositeChildPositionSqlTests {
 
     var answer = await _positionsAsync(held, [.. held.Select(h => new HeldEvent(h, STORED))]);
 
-    await Assert.That(answer.Single(l => l.EventId == held[0])).IsEqualTo(new OriginPositionLookup(held[0], "archived", 4242, "tenant-a", STORED, stream));
-    await Assert.That(answer.Single(l => l.EventId == held[1])).IsEqualTo(new OriginPositionLookup(held[1], "unstamped", null, null, STORED, stream))
+    await Assert.That(answer.Single(l => l.EventId == held[0])).IsEqualTo(new OriginPositionLookup(held[0], "archived", 4242, "tenant-a", STORED, stream) {
+      OriginEventId = _originCopy(composite, 0),
+    });
+    await Assert.That(answer.Single(l => l.EventId == held[1])).IsEqualTo(new OriginPositionLookup(held[1], "unstamped", null, null, STORED, stream) {
+      OriginEventId = _originCopy(composite, 1),
+    })
       .Because("the origin holds the child but has not stamped it yet: the asker asks again next lap");
   }
 
@@ -266,6 +291,50 @@ public partial class LegacyCompositeChildPositionSqlTests {
     await Assert.That(held.Single(h => h != mine).Truncated).IsTrue().Because("a range at its bound says so, and is not sent");
   }
 
+  /// <summary>
+  /// #2991: an event this service excluded from integrity (an operator's exclusion, or a duplicate child excluded by rule,
+  /// #2818) is not one the origin is asked to place; sent, it made the held count differ from the origin's copies and left the
+  /// whole prefix unknown. It is left out of the held set from the store and the archive table alike, and still counts
+  /// towards the read's bound, which the origin's read of its own copies counts the same way.
+  /// </summary>
+  [Test]
+  public async Task Held_LeaveOutAnEventExcludedFromIntegrity_ButStillCountItTowardsTheBoundAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var composite = TrackedGuid.New().Value;
+    var crowded = TrackedGuid.New().Value;
+    var stream = TrackedGuid.New().Value;
+    var asked = await _writeAsync(conn, _legacy(composite, 0, _olderContract), composite, stream, 1, origin: origin, stamped: false);
+    var sibling = await _writeAsync(conn, _legacy(composite, 2, _olderContract), composite, stream, 2, origin: origin);
+    var excluded = await _writeAsync(conn, _legacy(composite, 3, _olderContract), composite, stream, 3, origin: origin, stamped: false);
+    await _execAsync(conn, "UPDATE wh_event_store SET flags = COALESCE(flags, 0) | 256 WHERE event_id = @id", ("id", excluded));
+    var archivedExcluded = CompositeChildIdentity.ForChild(composite, 5, "archived");
+    await _execAsync(conn, """
+      INSERT INTO wh_event_archive (event_id, stream_id, event_type, event_data, metadata, scope, version, created_at, commit_sequence, origin_service_id, flags)
+      VALUES (@id, @stream, @type, '{}'::jsonb, '{}'::jsonb, NULL, 5, NOW() - INTERVAL '1 hour', 5, @origin, 256)
+      """, ("id", archivedExcluded), ("stream", stream), ("type", INT), ("origin", origin));
+    var crowdedAsked = Guid.Empty;
+    for (var i = 0; i < OriginPositionStore.MAX_HELD_PER_PREFIX; i++) {
+      var id = await _writeAsync(conn, _legacy(crowded, i, _olderContract), crowded, stream, 10 + i, origin: origin, stamped: false);
+      crowdedAsked = i == 0 ? id : crowdedAsked;
+      if (i == 1) {
+        await _execAsync(conn, "UPDATE wh_event_store SET flags = 256 WHERE event_id = @id", ("id", id));
+      }
+    }
+    await _execAsync(conn, """
+      INSERT INTO wh_origin_position_unknown (event_id, origin_service_id, answers) VALUES (@a, @o, 3), (@c, @o, 1)
+      """, ("a", asked), ("c", crowdedAsked), ("o", origin));
+
+    var held = await _heldAsync(conn, origin, asked, crowdedAsked);
+
+    var mine = held.Single(h => h.EventIds.Contains(asked));
+    await Assert.That(mine.EventIds).IsEquivalentTo([asked, sibling])
+      .Because("an event excluded from integrity is nothing the origin has to place, in the store or the archive");
+    await Assert.That(mine.Truncated).IsFalse();
+    await Assert.That(held.Single(h => h != mine).Truncated).IsTrue()
+      .Because("the bound counts every event under the prefix, excluded or not, as the origin's read of its copies does");
+  }
+
   [Test]
   public async Task TheRequestReceptor_PlacesTheNullGapShape_WithTheHeldSetTheAskerSentAsync() {
     await using var conn = await _openAsync();
@@ -295,6 +364,45 @@ public partial class LegacyCompositeChildPositionSqlTests {
     await Assert.That(answer.Unknown).IsEmpty();
     await Assert.That(answer.Positions.Single().EventId).IsEqualTo(held[1]);
     await Assert.That(answer.Positions.Single().CommitSequence).IsEqualTo(await _sequenceAsync(conn, copies[1]));
+    await Assert.That(answer.Positions.Single().OriginEventId).IsEqualTo(copies[1])
+      .Because("#2991: the copy's own id travels with the position, through the framework's generated JSON context");
+  }
+
+  /// <summary>
+  /// #2991, both mixed-version directions of the optional field, on the real type through the framework's generated JSON
+  /// context: an answer from an origin that predates it reads with no origin id, and an answer carrying it reads on a
+  /// receiver that does not know it (an unknown member is ignored), with everything else as sent.
+  /// </summary>
+  [Test]
+  public async Task OriginPosition_TheOriginsId_IsOptional_InBothMixedVersionDirectionsAsync() {
+    var json = JsonContextRegistry.CreateCombinedOptions();
+    var info = json.GetTypeInfo(typeof(OriginPositionsAnswer));
+    var copy = TrackedGuid.New().Value;
+    var asked = TrackedGuid.New().Value;
+    var withId = new OriginPositionsAnswer {
+      OriginServiceId = TrackedGuid.New().Value,
+      Positions = [new OriginPosition(asked, 42) { OriginEventId = copy }],
+      NotYetStamped = [],
+      Unknown = [],
+    };
+    var withoutId = withId with { Positions = [new OriginPosition(asked, 42)] };
+
+    var fromAnOlderOrigin = (OriginPositionsAnswer)JsonSerializer.Deserialize(JsonSerializer.Serialize(withoutId, info), info)!;
+    var node = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(withId, info))!.AsObject();
+    var position = node.Single(m => string.Equals(m.Key, nameof(OriginPositionsAnswer.Positions), StringComparison.OrdinalIgnoreCase))
+      .Value!.AsArray()[0]!.AsObject();
+    var originIdName = position.Single(m => string.Equals(m.Key, nameof(OriginPosition.OriginEventId), StringComparison.OrdinalIgnoreCase)).Key;
+    var carried = position[originIdName]!.DeepClone();
+    position.Remove(originIdName);
+    position["aFieldThisReceiverDoesNotKnow"] = carried;
+    var onAnOlderReceiver = (OriginPositionsAnswer)JsonSerializer.Deserialize(node.ToJsonString(), info)!;
+    var roundTrip = (OriginPositionsAnswer)JsonSerializer.Deserialize(JsonSerializer.Serialize(withId, info), info)!;
+
+    await Assert.That(fromAnOlderOrigin.Positions.Single().OriginEventId).IsNull();
+    await Assert.That(fromAnOlderOrigin.Positions.Single().CommitSequence).IsEqualTo(42L);
+    await Assert.That(onAnOlderReceiver.Positions.Single().CommitSequence).IsEqualTo(42L)
+      .Because("a member the receiver does not know is ignored, not refused");
+    await Assert.That(roundTrip.Positions.Single().OriginEventId).IsEqualTo(copy);
   }
 
   // ── fixture ───────────────────────────────────────────────────────────

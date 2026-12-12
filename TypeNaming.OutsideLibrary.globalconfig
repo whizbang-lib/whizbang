@@ -15,3 +15,6 @@ dotnet_diagnostic.WHIZ610.severity = none
 # registered wherever it waits when it loses, which for a worker's stopping token is the life of the process. A
 # test's waits end with the test, so tests, tools, samples and benchmarks are outside it.
 dotnet_diagnostic.WHIZ612.severity = none
+# WHIZ614 (#3019) guards the Postgres drivers: every statement they send runs as the framework's command. Tests, tools,
+# samples and benchmarks hand Dapper their own connections.
+dotnet_diagnostic.WHIZ614.severity = none

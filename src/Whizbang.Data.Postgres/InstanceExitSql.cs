@@ -33,7 +33,7 @@ public static class InstanceExitSql {
     ArgumentNullException.ThrowIfNull(connection);
     ArgumentNullException.ThrowIfNull(exitRecord);
 #pragma warning disable S2077 // The name is schema-qualified by the caller through PgIdentifier; every value is bound.
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT * FROM {qualifiedFunctionName}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
       connection);
 #pragma warning restore S2077

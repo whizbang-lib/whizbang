@@ -23,7 +23,7 @@ internal static class PerspectiveRebuildHoldSql {
   public static async Task<IReadOnlyDictionary<Guid, long>> TakeAsync(
       HoldTarget target, string perspectiveName,
       IReadOnlyList<Guid> streamIds, Guid holder, TimeSpan holdFor, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT out_stream_id, out_generation FROM {target.Prefix}wh_take_rebuild_holds(@p, @s, @h, @t)", target.Connection, target.Transaction);
     command.Parameters.Add(new NpgsqlParameter("p", NpgsqlDbType.Text) { Value = perspectiveName });
     command.Parameters.Add(new NpgsqlParameter("s", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = streamIds.ToArray() });
@@ -48,7 +48,7 @@ internal static class PerspectiveRebuildHoldSql {
     if (written.Length == 0) {
       return [];
     }
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT out_stream_id FROM {target.Prefix}wh_complete_held_rebuilt_cursors(@s, @p, @e, @st, @g, @h)", target.Connection, target.Transaction);
     command.Parameters.Add(new NpgsqlParameter("s", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = written.Select(static c => c.StreamId).ToArray() });
     command.Parameters.Add(new NpgsqlParameter("p", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = written.Select(static c => c.PerspectiveName).ToArray() });
@@ -68,7 +68,7 @@ internal static class PerspectiveRebuildHoldSql {
   public static async Task ReleaseAsync(
       HoldTarget target, string perspectiveName,
       IReadOnlyList<Guid> streamIds, Guid holder, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand($"SELECT {target.Prefix}wh_release_rebuild_holds(@p, @s, @h)", target.Connection, target.Transaction);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {target.Prefix}wh_release_rebuild_holds(@p, @s, @h)", target.Connection, target.Transaction);
     command.Parameters.Add(new NpgsqlParameter("p", NpgsqlDbType.Text) { Value = perspectiveName });
     command.Parameters.Add(new NpgsqlParameter("s", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = streamIds.ToArray() });
     command.Parameters.Add(new NpgsqlParameter("h", NpgsqlDbType.Uuid) { Value = holder });

@@ -154,7 +154,7 @@ public sealed partial class ReplayOrderCatchUpStep : IMaintenanceStep {
     var mode = _modeName(pass.Options.Mode);
     bool completed;
     long total, walkedBefore;
-    await using (var begin = new NpgsqlCommand(
+    await using (var begin = new WhizbangNpgsqlCommand(
       $"SELECT completed, cursors_total, cursors_walked FROM {pass.Prefix}wh_replay_order_catch_up_begin($1)", connection, transaction)) {
       begin.Parameters.AddWithValue(mode);
       await using var reader = await begin.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -175,6 +175,8 @@ public sealed partial class ReplayOrderCatchUpStep : IMaintenanceStep {
       return COMPLETED;
     }
     var events = await _eventsAsync(connection, transaction, pass, cursors, cancellationToken).ConfigureAwait(false);
+    // #2994: the replay order is the stream order rule in force's.
+    var rule = await StreamOrderGate.RuleAsync(connection, transaction, pass.Prefix, cancellationToken).ConfigureAwait(false);
     var room = pass.Declares ? Math.Max(0, pass.Options.MaxRewindsPerPass) - pass.Declared : int.MaxValue;
     var (walked, outOfOrder) = (0, 0);
     var byPerspective = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -183,7 +185,7 @@ public sealed partial class ReplayOrderCatchUpStep : IMaintenanceStep {
     string? status = null;
     for (var i = 0; i < cursors.Count; i++) {
       var cursor = cursors[i];
-      var trigger = events.TryGetValue(i + 1, out var applied) ? ReplayOrderCatchUp.FirstOutOfPlace(applied) : null;
+      var trigger = events.TryGetValue(i + 1, out var applied) ? ReplayOrderCatchUp.FirstOutOfPlace(applied, rule) : null;
       if (trigger is Guid t) {
         if (rewinds.Count >= room) {
           status = REWIND_CAP;
@@ -199,7 +201,7 @@ public sealed partial class ReplayOrderCatchUpStep : IMaintenanceStep {
       last = cursor;
     }
     if (rewinds.Count > 0) {
-      await using var declare = new NpgsqlCommand(
+      await using var declare = new WhizbangNpgsqlCommand(
         $"SELECT {pass.Prefix}_wh_rewind_perspectives_from($1, $2, $3, now())", connection, transaction);
       declare.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = rewinds.Select(r => r.Stream).ToArray() });
       declare.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = rewinds.Select(r => r.Perspective).ToArray() });
@@ -222,7 +224,7 @@ public sealed partial class ReplayOrderCatchUpStep : IMaintenanceStep {
 
   private static async Task<List<Cursor>> _cursorsAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, Pass pass, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT stream_id, perspective_name, through_version FROM {pass.Prefix}wh_replay_order_catch_up_cursors($1)", connection, transaction);
     command.Parameters.AddWithValue(Math.Max(1, pass.Options.BatchCursors));
     var cursors = new List<Cursor>();
@@ -237,7 +239,7 @@ public sealed partial class ReplayOrderCatchUpStep : IMaintenanceStep {
   // no position to read up to and is passed as version 0, so it reads none.
   private static async Task<Dictionary<int, List<ReplayOrderCatchUp.StoredEvent>>> _eventsAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, Pass pass, List<Cursor> cursors, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT cursor_ordinal, event_id, origin_service_id, origin_commit_sequence, origin_stream_version FROM {pass.Prefix}wh_replay_order_catch_up_events($1, $2, $3)",
       connection, transaction);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = cursors.Select(c => c.StreamId).ToArray() });
@@ -265,7 +267,7 @@ public sealed partial class ReplayOrderCatchUpStep : IMaintenanceStep {
   private static async Task _advanceAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, Pass pass, Advance advance, CancellationToken cancellationToken) {
     var (last, walked, outOfOrder, declared, byPerspective, completed) = advance;
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT {pass.Prefix}wh_replay_order_catch_up_advance($1, $2, $3, $4, $5, $6::jsonb, $7)", connection, transaction);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)last?.StreamId ?? DBNull.Value });
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)last?.Perspective ?? DBNull.Value });
@@ -291,7 +293,7 @@ public sealed partial class ReplayOrderCatchUpStep : IMaintenanceStep {
 
   private static async Task<(long, long, long, string)> _totalsAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, Pass pass, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT cursors_walked, out_of_order, declared, by_perspective::text FROM {pass.Prefix}wh_replay_order_catch_up WHERE singleton",
       connection, transaction);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);

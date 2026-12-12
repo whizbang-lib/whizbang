@@ -54,7 +54,7 @@ public sealed class IntegrityExclusionStore {
       Guid originServiceId, IReadOnlyList<string>? eventTypes, IReadOnlyList<Guid>? streamIds, long? since, long? until,
       bool byStream, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"""
+    await using var command = new WhizbangNpgsqlCommand($"""
       SELECT tenant_scope, event_type, stream_id, digest_lo, digest_hi, id_lo, id_hi, event_count, pending_count
       FROM {_prefix}wh_integrity_exclusion_adjustment($1, $2, $3, $4, $5, $6)
       """, connection);
@@ -90,7 +90,7 @@ public sealed class IntegrityExclusionStore {
   /// <returns>The origin and the events, or null when nothing is due.</returns>
   public async Task<OriginPositionAsk?> AskAsync(int batchSize, TimeSpan lapPause, DateTimeOffset now, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT origin_service_id, event_ids FROM {_prefix}wh_integrity_exclusion_ask($1, $2, $3)", connection);
     command.Parameters.AddWithValue(batchSize);
     command.Parameters.AddWithValue(lapPause);
@@ -116,7 +116,7 @@ public sealed class IntegrityExclusionStore {
   public async Task<IReadOnlySet<Guid>> SettleAsync(OriginPositionsAnswer answer, DateTimeOffset now, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(answer);
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT {_prefix}wh_integrity_exclusion_settle($1, $2, $3, $4, $5, $6, $7, $8)", connection);
     command.Parameters.AddWithValue(answer.OriginServiceId);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = answer.Positions.Select(p => p.EventId).ToArray() });

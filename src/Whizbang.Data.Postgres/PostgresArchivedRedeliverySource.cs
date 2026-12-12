@@ -67,7 +67,7 @@ public sealed partial class PostgresArchivedRedeliverySource(
     }
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     var positions = new List<ArchivedRedeliveryPosition>();
-    await using (var command = new NpgsqlCommand(_selectSql(path.Value), connection)) {
+    await using (var command = new WhizbangNpgsqlCommand(_selectSql(path.Value), connection)) {
       AddFilters(command, request);
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
@@ -201,7 +201,7 @@ public sealed partial class PostgresArchivedRedeliverySource(
     if (objects is null || request.StreamIds is not { Count: > 0 } streams) {
       return [];
     }
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT DISTINCT m.stream_id FROM {_prefix}wh_archive_manifest m WHERE m.stream_id = ANY($1) AND NOT m.positions_indexed",
       connection);
     command.Parameters.AddWithValue(streams.ToArray());
@@ -222,7 +222,7 @@ public sealed partial class PostgresArchivedRedeliverySource(
   /// </summary>
   private async Task _readRowsAsync(
       NpgsqlConnection connection, Guid[] eventIds, string authoredBy, Read read, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand($"""
+    await using var command = new WhizbangNpgsqlCommand($"""
       SELECT a.event_id, a.stream_id, a.version::bigint, a.commit_sequence, a.event_type::text,
              {_prefix}wh_event_body_wire_form(a.event_type, a.event_data)::text, a.metadata::text, a.scope::text,
              COALESCE(a.flags, 0), a.derivation_fingerprint
@@ -332,7 +332,7 @@ public sealed partial class PostgresArchivedRedeliverySource(
   /// </summary>
   private async Task _wireFormAsync(
       NpgsqlConnection connection, List<ArchiveChunkLine> lines, string authoredBy, Read read, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand($"""
+    await using var command = new WhizbangNpgsqlCommand($"""
       SELECT u.n, {_prefix}wh_event_body_wire_form(u.t, u.d::jsonb)::text
       FROM unnest(@p_types::text[], @p_data::text[], @p_metadata::text[]) WITH ORDINALITY AS u(t, d, m, n)
       WHERE {RedeliverySql.WrittenBy("NULL", "u.m::jsonb", "@p_authored::text")}

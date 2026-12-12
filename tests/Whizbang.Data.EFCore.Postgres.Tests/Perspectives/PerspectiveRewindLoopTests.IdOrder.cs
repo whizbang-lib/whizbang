@@ -262,7 +262,8 @@ public partial class PerspectiveRewindLoopTests {
     var inProducerOrder = producerOrderRow ?? _fold(started: 3, startedFirst: true);
     var inVersionOrder = otherOrderRow ?? _fold(started: 3, startedFirst: false);
 
-    await Assert.That(rewindsWhenSettled).IsEqualTo(1).Because("one rewind settles the stream");
+    await Assert.That(rewindsWhenSettled).IsEqualTo(1).Because("one rewind settles the stream; the worker logged:\n"
+      + string.Join("\n", workerLog.All.TakeLast(40)) + "\nthe runners logged:\n" + pipeline.RunnerRewinds.Warnings);
     await Assert.That(pipeline.RunnerRewinds.Count).IsEqualTo(rewindsWhenSettled).Because("nothing rewinds it again");
     await Assert.That(reclaims).IsEqualTo(0).Because("a settled stream is not claimed again");
     await Assert.That(cursorEvent).IsEqualTo(specimen.Version4).Because("the cursor ends on the stream's last version");

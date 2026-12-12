@@ -227,6 +227,7 @@ public class RecoveredBrokerDeadLetterDispatchIntegrationTests : EFCoreTestBase 
       runtimeReceptorRegistry: runtimeRegistry,
       deadLetterStore: NullDeadLetterStore.Instance,
       generationProvider: new DefaultGenerationProvider(),
+      claimOptions: Options.Create(new ClaimWorkerOptions()),
       leaseRegistry: new LeaseRegistry());
 
     using var cts = new CancellationTokenSource();

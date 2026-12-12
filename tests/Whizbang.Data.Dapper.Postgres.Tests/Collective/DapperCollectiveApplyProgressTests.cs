@@ -45,13 +45,13 @@ public class DapperCollectiveApplyProgressTests : PostgresTestBase {
     var options = _batchesOfTwo with { LockWaitSeconds = 1, LockWaitRenewals = 0 };
     var lockKey = CollectiveApplyLockKey.Compute(TABLE, new TenantCollectiveScope(TENANT).ScopeIdentity);
     using var holder = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
-    await using var holdTx = await ((Npgsql.NpgsqlConnection)holder).BeginTransactionAsync(cancellationToken);
+    await using var holdTx = await holder.AsNpgsql().BeginTransactionAsync(cancellationToken);
 
     // After the first batch commits, another apply takes the lock this one needs for its second batch.
     await Assert.That(async () => await _executor(options).ApplyAsync(
         _archiveEntry(), new ArchivePerspective(), _event(), new TenantCollectiveScopeResolver(), ConnectionFactory, eventId,
         onBatchApplied: async ct => {
-          await using var hold = ((Npgsql.NpgsqlConnection)holder).CreateCommand();
+          await using var hold = holder.AsNpgsql().CreateCommand();
           hold.Transaction = holdTx;
           hold.CommandText = "SELECT pg_advisory_xact_lock(@k)";
           hold.Parameters.AddWithValue("k", lockKey);

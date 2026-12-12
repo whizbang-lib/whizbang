@@ -1287,7 +1287,7 @@ public partial class DapperWorkCoordinator(
       },
       commandTimeout: CoordinatorCommandTimeout.SECONDS);
     // #2631: what this instance reads of the shared vector fields' states, which the next beat reports.
-    await using (var states = connection.CreateCommand()) {
+    await using (var states = connection.CreateWhizbangCommand()) {
       states.CommandTimeout = CoordinatorCommandTimeout.SECONDS;
       await Whizbang.Data.Postgres.SharedVectorFieldStates.RefreshAsync(states, prefix, store, _logger, cancellationToken).ConfigureAwait(false);
     }
@@ -1735,7 +1735,7 @@ public partial class DapperWorkCoordinator(
           prefix + "claim_work(@Id, @Svc, @Host, @Pid, @Max, @Part, @Lease, @Fresh, @Rows, @Steal, @Persp, "
           + "p_assignment_epoch => @AssignmentEpoch, p_assignment_revision => @AssignmentRevision, p_alive_lock_held => @AliveLockHeld, "
           + "p_lifecycle_phase => @LifecyclePhase, p_acquire_inbox => @AcquireInbox, p_derivation_scheme => @DerivationScheme, "
-          + "p_drain_stores => @DrainStores)",
+          + "p_drain_stores => @DrainStores, p_minimum_share => @MinimumWorkShare)",
           "@Id", "@Part", epochColumn: "PartitionEpoch", partitionColumn: "TenurePartition"),
         new {
           Id = request.InstanceId,
@@ -1763,6 +1763,8 @@ public partial class DapperWorkCoordinator(
           DerivationScheme = Whizbang.Data.Postgres.InboxDerivationSchemeSql.CurrentScheme,
           // 1120 (#2958, D5): whether the caller's drain stores what it fetches; the claim then runs no store pass.
           request.DrainStores,
+          // 1232 (#3007): the share of the inbox acquisition's bound fresh and re-taken rows are each guaranteed.
+          request.MinimumWorkShare,
         },
         commandTimeout: CoordinatorCommandTimeout.SECONDS);
     } finally {

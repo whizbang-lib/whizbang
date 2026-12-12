@@ -260,6 +260,16 @@ public sealed class RedeliveryComposite
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryReconcilerNotServedTests.cs:NotServedEventTypes_RoundTripsOnTheWire_AndIsAbsentFromAnOlderOriginsBundleAsync</tests>
   public List<string>? NotServedEventTypes { get; init; }
 
+  /// <summary>
+  /// The requested streams this origin purged (#3052): streams the request named whose events the answer carried none of,
+  /// and of which the origin keeps a purge record, so no answer from it will ever bring them. Named on the answer's last
+  /// bundle only. The receiver marks its repair-ledger deficit rows of these streams under this origin as ones repair cannot
+  /// change, reported once. Null when the answer names none, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-purged-is-a-recorded-loss</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryReconcilerPurgedTests.cs:PurgedStreamIds_RoundTripsOnTheWire_AndIsAbsentFromAnOlderOriginsBundleAsync</tests>
+  public List<Guid>? PurgedStreamIds { get; init; }
+
   IReadOnlyList<Guid> IIdentityPreservingComposite.InnerEventIds => InnerEventIds;
 
   Guid IIdentityPreservingComposite.OriginServiceId => OriginServiceId;

@@ -436,6 +436,13 @@ public static class PostgresDriverExtensions {
         // #2323: the trim gate, ahead of the history conversion, so the cycle that opens it starts trimming history.
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, MetadataTrimGateStep>(
           MetadataTrimGateStep.FromServices));
+        // TURNKEY: #2994: the stream order gate latches rule 2 (an origin's events ordered by their origin stream
+        // version) once every live instance has reached it, under the maintainer duty, and every replay of this service
+        // reads the rule in force from its store.
+        // <docs>fundamentals/event-store/origin-version-order#the-rule-version</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, StreamOrderGateStep>(
+          StreamOrderGateStep.FromServices));
+        selector.Services.TryAddSingleton<global::Whizbang.Core.Perspectives.IStreamOrderRuleSource>(PostgresStreamOrderRuleSource.FromServices);
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, MetadataHistoryConversionStep>(
           MetadataHistoryConversionStep.FromServices));
         // TURNKEY: #2625: the packing gate writes this service's event vector paths and opens packed vectors in stored
@@ -785,7 +792,7 @@ public static class PostgresDriverExtensions {
 
   internal static async ValueTask<bool> PingEventStoreAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken) {
     await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-    await using var command = connection.CreateCommand();
+    await using var command = connection.CreateWhizbangCommand();
     command.CommandText = "SELECT 1";
     await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
     return true;

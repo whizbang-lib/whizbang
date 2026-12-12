@@ -188,7 +188,7 @@ public static class SchemaCommandBoundary {
       }
 
       await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-      await using (var command = new NpgsqlCommand(segment, connection, transaction) {
+      await using (var command = new WhizbangNpgsqlCommand(segment, connection, transaction) {
         CommandTimeout = commandTimeoutSeconds,
       }) {
         await command.ExecuteNonQueryAsync(cancellationToken);

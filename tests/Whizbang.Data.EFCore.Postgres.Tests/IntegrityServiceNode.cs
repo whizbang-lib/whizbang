@@ -288,7 +288,7 @@ internal sealed class IntegrityServiceNode : IAsyncDisposable {
       new CoordinatorIntegrityRepairLedger(sp.GetRequiredService<IServiceScopeFactory>()));
     services.AddSingleton<IConsumerRegistry>(new Whizbang.Testing.Workers.PermissiveReceptorRegistryQuery());
     if (spec.ConsumedEventTypes is not null) {
-      services.AddSingleton<IConsumerRegistry>(new ConsumedTypes(spec.ConsumedEventTypes));
+      services.AddSingleton<IConsumerRegistry>(new ConsumedTypes(spec.ConsumedEventTypes, spec.KeepsOnlyConsumed));
     }
     if (spec.Clock is not null) {
       services.AddSingleton(spec.Clock);
@@ -301,7 +301,51 @@ internal sealed class IntegrityServiceNode : IAsyncDisposable {
     var consumerOptions = new TransportConsumerOptions();
     consumerOptions.Destinations.Add(new TransportDestination(spec.ConsumerTopic));
     services.AddSingleton(consumerOptions);
+    if (spec.Maintenance) {
+      _addMaintenance(services, store, spec.ArchiveObjects);
+    }
+    if (spec.DeferDeliveries) {
+      services.AddSingleton<IntegrityDeliveryRegistry>();
+    }
+    if (spec.Catalog is { } catalog) {
+      // #3010: the message-type catalog a host's generator registers, and the opt-in that settles ephemeral history the
+      // catalog declares (a host that declares a type ephemeral after storing it turns it on).
+      services.AddSingleton(catalog);
+      services.AddSingleton(Options.Create(new Whizbang.Core.Configuration.EphemeralOptions { ReconcileHistoricalOnStartup = true }));
+    }
+    if (spec.OwnedDomains is { Count: > 0 } owned) {
+      // #3010: the domains this service owns, as its routing declares them: its checkpoint announces them, and every
+      // service that hears it knows who authors those types.
+      services.AddSingleton(Options.Create(new Whizbang.Core.Routing.RoutingOptions().OwnDomains([.. owned])));
+    }
     return services.BuildServiceProvider();
+  }
+
+  /// <summary>
+  /// #3010: what the maintenance steps of the convergence cycle reach, as the turnkey registration gives them: the archive
+  /// store, the purger and the disposition ledger, the received-stream re-sequencer, the lifecycle and maintenance options,
+  /// and the store's context.
+  /// </summary>
+  private static void _addMaintenance(ServiceCollection services, TwoServiceStore store, Whizbang.Core.Archival.IArchiveObjectStore? objects) {
+    async ValueTask<NpgsqlConnection> open(CancellationToken ct) {
+      var connection = new NpgsqlConnection(store.ConnectionString);
+      await connection.OpenAsync(ct);
+      return connection;
+    }
+    if (objects is null) {
+      services.AddSingleton<Whizbang.Core.Archival.IArchiveStore>(new PostgresTableArchiveStore(open));
+    } else {
+      // An object archive: the engine's coordinator over the side's own object store, on the side's clock.
+      services.AddSingleton<Whizbang.Core.Archival.IArchiveStore>(sp => new PostgresObjectArchiveStore(
+        sp.GetRequiredService<PostgresArchiveConnection>(), objects, timeProvider: sp.GetService<TimeProvider>()));
+    }
+    services.AddSingleton<IStreamPurger>(new PostgresStreamPurger(open));
+    services.AddSingleton<Whizbang.Core.Lifecycle.IStreamDispositionLedger>(sp =>
+      new PostgresStreamDispositionLedger(sp.GetRequiredService<PostgresArchiveConnection>()));
+    services.AddSingleton<IReceivedStreamResequencer>(new PostgresReceivedStreamResequencer(open));
+    services.AddSingleton(Options.Create(new Whizbang.Core.Archival.StreamLifecycleOptions()));
+    services.AddSingleton(Options.Create(new MaintenanceWorkerOptions()));
+    services.AddScoped(_ => new WorkCoordinationDbContext(store.Options));
   }
 
   public static async Task<NpgsqlConnection> OpenAsync(TwoServiceStore store) {
@@ -345,9 +389,11 @@ internal sealed class IntegrityServiceNode : IAsyncDisposable {
     public override DateTimeOffset GetUtcNow() => now;
   }
 
-  /// <summary>A consumer that consumes exactly the given event types, and keeps everything it receives.</summary>
-  private sealed class ConsumedTypes(IReadOnlyList<string> types) : IConsumerRegistry {
-    public bool HasAnyConsumer(string messageType) => true;
+  /// <summary>A consumer that consumes exactly the given event types, and keeps everything it receives, or (#3046) with
+  /// <paramref name="keepsOnlyConsumed"/>, only those types, as a generated registry answers both from the same data.</summary>
+  private sealed class ConsumedTypes(IReadOnlyList<string> types, bool keepsOnlyConsumed) : IConsumerRegistry {
+    public bool HasAnyConsumer(string messageType) =>
+      !keepsOnlyConsumed || types.Any(t => string.Equals(RuleTypeName.Of(t), RuleTypeName.Of(messageType), StringComparison.Ordinal));
 
     public IReadOnlyList<ConsumedMessageInfo> GetConsumedMessages() => [.. types.Select(t => new ConsumedMessageInfo(t, IsEvent: true))];
   }
@@ -366,10 +412,28 @@ internal sealed record IntegrityProviderSpec(
     StreamIntegrityOptions Options, IntegrityGapTracker? Tracker, string ConsumerTopic, JsonSerializerOptions Json,
     Dictionary<string, EventFlags> Markers) {
   public IReadOnlyList<string>? ConsumedEventTypes { get; init; }
+
+  /// <summary>#3046: the consumer keeps only the types it consumes (<see cref="TwoServiceEngine.ConsumerKeepsOnlyConsumed"/>).</summary>
+  public bool KeepsOnlyConsumed { get; init; }
   public TimeProvider? Clock { get; init; }
   public IRuleFingerprintSource? Rules { get; init; }
   public StreamIntegrityMetrics? Metrics { get; init; }
   public RedeliveryPumpOptions? Pump { get; init; }
+
+  /// <summary>#3010: register what the convergence cycle's maintenance steps reach.</summary>
+  public bool Maintenance { get; init; }
+
+  /// <summary>#3010: register the integrity delivery registry, so integrity messages are recorded and drained.</summary>
+  public bool DeferDeliveries { get; init; }
+
+  /// <summary>#3010: the message-type catalog the service's generator would register; null registers none.</summary>
+  public IMessageTypeCatalog? Catalog { get; init; }
+
+  /// <summary>#3010: the domains this service owns (its routing's owned namespaces); null or empty owns none.</summary>
+  public IReadOnlyList<string>? OwnedDomains { get; init; }
+
+  /// <summary>#3010: archive to this object store through the engine's object archive coordinator; null archives to the table.</summary>
+  public Whizbang.Core.Archival.IArchiveObjectStore? ArchiveObjects { get; init; }
 }
 
 /// <summary>How a node of a mesh is configured.</summary>

@@ -113,7 +113,7 @@ public sealed partial class MetadataDistillationStep : IMaintenanceStep {
 
   private async Task<MetadataDistillationResult> _distillOnceAsync(PostgresArchiveConnection database, string prefix, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT staged_consumed, routes_added, routes_updated, traces_written, status FROM {prefix}wh_distill_event_metadata($1)", connection);
     command.Parameters.AddWithValue(_batchSize);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);

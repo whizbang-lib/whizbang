@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Down migration for 1176_AnEventPurgedBeforeItsPositionWasKeptIsPlacedByVerification.sql (#2979): restores each
+-- Down migration for 1177_AnEventPurgedBeforeItsPositionWasKeptIsPlacedByVerification.sql (shipped as 1176_) (#2979): restores each
 -- redefined function's last word (662, 976, 1090), drops the triggers and helpers, and drops the placement tables. Lossy:
 -- the placements are lost, and the events they settled wait again. The held totals are rebuilt from the rows afterwards,
 -- so they count those events again.

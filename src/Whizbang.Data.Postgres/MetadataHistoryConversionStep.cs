@@ -169,14 +169,14 @@ public sealed partial class MetadataHistoryConversionStep : IMaintenanceStep {
 
   private static async Task<long> _remainingAsync(PostgresArchiveConnection database, string prefix, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT remaining FROM {prefix}wh_metadata_history_remaining($1)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT remaining FROM {prefix}wh_metadata_history_remaining($1)", connection);
     command.Parameters.AddWithValue(REMAINING_CAP);
     return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is long remaining ? remaining : 0;
   }
 
   private async Task<MetadataHistoryConversionResult> _convertOnceAsync(PostgresArchiveConnection database, string prefix, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT rows_scanned, rows_affected, rows_kept_full, routes_added, routes_updated, traces_written, status " +
       $"FROM {prefix}wh_convert_event_metadata_history($1)", connection);
     command.Parameters.AddWithValue(_batchSize);

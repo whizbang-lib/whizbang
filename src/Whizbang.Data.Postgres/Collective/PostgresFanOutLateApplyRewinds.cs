@@ -39,7 +39,7 @@ public sealed class PostgresFanOutLateApplyRewinds(PostgresArchiveConnection dat
     ArgumentNullException.ThrowIfNull(fanOut);
     ArgumentNullException.ThrowIfNull(tenantId);
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT " + PgIdentifier.Qualify(_database.Schema, "wh_rewind_fan_out_rows_applied_late")
       + "(@table, @key, @perspective, @stream, @tenant, @event, @now, @types)", connection);
     command.Parameters.AddWithValue("table", fanOut.TableName);

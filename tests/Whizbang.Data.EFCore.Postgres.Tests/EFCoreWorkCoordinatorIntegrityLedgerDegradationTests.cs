@@ -394,6 +394,40 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
   }
 
   [Test]
+  public async Task StreamStarts_WithTheirFunctionsUnavailable_AskAnswerAndSettleNothing_LoudlyAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_claim_stream_start_questions");
+    await _dropFunctionAsync("wh_integrity_stream_starts");
+    await _dropFunctionAsync("wh_integrity_settle_stream_starts");
+    var coordinator = (IWorkCoordinator)_build(ctx);
+
+    var asked = await coordinator.IntegrityClaimStreamStartQuestionsAsync(_originId, Guid.NewGuid(), DateTimeOffset.UnixEpoch, TimeSpan.FromDays(7), 500);
+    var answered = await coordinator.IntegrityStreamStartsAsync([Guid.NewGuid()]);
+    var settled = await coordinator.IntegritySettleStreamStartsAsync(_originId, Guid.NewGuid(), [new StreamStartAnswer(Guid.NewGuid(), 1, null)], DateTimeOffset.UnixEpoch);
+
+    await Assert.That(asked).IsEmpty().Because("an ask that cannot claim its questions carries none; they are asked on a later audit");
+    await Assert.That(answered).IsEmpty().Because("an answer that cannot read its starts names none, and its asker never guesses");
+    await Assert.That(settled).IsEmpty().Because("the starts stay open and are asked about again");
+    await Assert.That(_log.MessagesFor(LogLevel.Warning).Count(m => m.Contains("stream start", StringComparison.OrdinalIgnoreCase)))
+      .IsEqualTo(3).Because("each of the three failures is logged, never silent");
+  }
+
+  [Test]
+  public async Task StreamStarts_WhenTheHostStops_PropagateTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+    var coordinator = (IWorkCoordinator)_build(ctx);
+
+    await Assert.That(async () => await coordinator.IntegrityClaimStreamStartQuestionsAsync(
+      _originId, Guid.NewGuid(), DateTimeOffset.UnixEpoch, TimeSpan.FromDays(7), 500, stopping.Token)).Throws<OperationCanceledException>();
+    await Assert.That(async () => await coordinator.IntegrityStreamStartsAsync([Guid.NewGuid()], stopping.Token))
+      .Throws<OperationCanceledException>();
+    await Assert.That(async () => await coordinator.IntegritySettleStreamStartsAsync(
+      _originId, Guid.NewGuid(), null, DateTimeOffset.UnixEpoch, stopping.Token)).Throws<OperationCanceledException>();
+  }
+
+  [Test]
   public async Task IntegrityUncarriedCutFloors_WhenTheHostStops_PropagatesTheCancellationAsync() {
     await using var ctx = CreateDbContext();
     using var stopping = new CancellationTokenSource();

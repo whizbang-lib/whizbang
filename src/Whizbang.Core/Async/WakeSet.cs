@@ -50,7 +50,10 @@ public sealed class WakeSet : IValueTaskSource<Wake>, IDisposable {
   private readonly TimeProvider _time;
   private readonly CancellationTokenSource _stop;
   private readonly CancellationTokenRegistration _stopped;
-  private readonly List<WakeSource> _sources = [];
+  // Replaced, never changed, under the gate: the sources are read without it, from callbacks on other threads (a source
+  // completing, the stop) and from the owner's pass, while the owner may add one between waits. A read takes the array
+  // as it stood; a source added after joins the next pass.
+  private WakeSource[] _sources = [];
   private readonly Action _onSourceReady;
   private ITimer? _timer;
   private ManualResetValueTaskSourceCore<Wake> _core;
@@ -222,7 +225,7 @@ public sealed class WakeSet : IValueTaskSource<Wake>, IDisposable {
     _stop.Cancel();
     _stopped.Dispose();
     _timer?.Dispose();
-    foreach (var source in _sources) {
+    foreach (var source in Volatile.Read(ref _sources)) {
       source.OnDisposed();
     }
     _stop.Dispose();
@@ -245,11 +248,11 @@ public sealed class WakeSet : IValueTaskSource<Wake>, IDisposable {
       if (_parked) {
         throw new InvalidOperationException("Sources are added between waits, not while one is pending.");
       }
-      if (_sources.Count == MAX_SOURCES) {
+      if (_sources.Length == MAX_SOURCES) {
         throw new InvalidOperationException($"A wake set holds at most {MAX_SOURCES} sources.");
       }
-      source.Bit = 1UL << _sources.Count;
-      _sources.Add(source);
+      source.Bit = 1UL << _sources.Length;
+      Volatile.Write(ref _sources, [.. _sources, source]);
     }
     return source;
   }
@@ -268,14 +271,14 @@ public sealed class WakeSet : IValueTaskSource<Wake>, IDisposable {
 
   private void _armSources() {
     var token = _stop.Token;
-    foreach (var source in _sources) {
+    foreach (var source in Volatile.Read(ref _sources)) {
       source.Arm(_onSourceReady, token);
     }
   }
 
   private ulong _readySources() {
     var ready = 0UL;
-    foreach (var source in _sources) {
+    foreach (var source in Volatile.Read(ref _sources)) {
       if (source.IsReady) {
         ready |= source.Bit;
       }
@@ -355,7 +358,7 @@ public sealed class WakeSet : IValueTaskSource<Wake>, IDisposable {
 
   /// <summary>A wake the loop is about to act on: signals are consumed first, so one raised from here wakes the next pass.</summary>
   private Wake _woken(WakeReason reason, ulong ready) {
-    foreach (var source in _sources) {
+    foreach (var source in Volatile.Read(ref _sources)) {
       source.OnWoken();
     }
     return new Wake(reason, ready);

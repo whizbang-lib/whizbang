@@ -155,7 +155,7 @@ public abstract partial class PgWorkAvailablePollSourceBase<TSignal> : BasePollS
       return false;   // no connection available — nothing to detect; NOTIFY path will drive us when the DB comes back
     }
     await using var conn = await plan.OpenAsync(cancellationToken);
-    await using var cmd = new NpgsqlCommand(DetectSql, conn);
+    await using var cmd = new WhizbangNpgsqlCommand(DetectSql, conn);
     cmd.Parameters.AddWithValue("instance_id", _instanceProvider.InstanceId);
     var result = await cmd.ExecuteScalarAsync(cancellationToken);
     DatabaseAvailability?.ReportSuccess();

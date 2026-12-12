@@ -68,7 +68,7 @@ public static partial class SchemaRollback {
     await using var connection = request.ConnectionFactory();
     await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-    await using (var take = new NpgsqlCommand("SELECT pg_advisory_xact_lock($1)", connection, transaction)) {
+    await using (var take = new WhizbangNpgsqlCommand("SELECT pg_advisory_xact_lock($1)", connection, transaction)) {
       take.Parameters.AddWithValue(request.LockId);
       await take.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -122,12 +122,12 @@ public static partial class SchemaRollback {
     try {
       if (!string.IsNullOrWhiteSpace(step.DownSql)) {
 #pragma warning disable S2077 // the script is the one the newer version stored in the ledger when it applied the change
-        await using var reverse = new NpgsqlCommand(step.DownSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+        await using var reverse = new WhizbangNpgsqlCommand(step.DownSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
 #pragma warning restore S2077
         await reverse.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       }
 #pragma warning disable S2077 // the prefix is quoted by PgIdentifier; the name is bound
-      await using var forget = new NpgsqlCommand($"DELETE FROM {prefix}wh_schema_migrations WHERE file_name = $1", connection, transaction);
+      await using var forget = new WhizbangNpgsqlCommand($"DELETE FROM {prefix}wh_schema_migrations WHERE file_name = $1", connection, transaction);
 #pragma warning restore S2077
       forget.Parameters.AddWithValue(step.Change.Name);
       await forget.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);

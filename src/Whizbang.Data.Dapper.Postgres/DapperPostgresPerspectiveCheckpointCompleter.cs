@@ -4,6 +4,7 @@
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using Whizbang.Core.Messaging;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.Dapper.Postgres;
 
@@ -62,7 +63,7 @@ public sealed partial class DapperPostgresPerspectiveCheckpointCompleter(
       if (written.Count > 0) {
         const string sql =
           "SELECT wh_complete_rebuilt_cursors(@p_stream_ids, @p_perspective_names, @p_last_event_ids, @p_statuses)";
-        await using var cmd = new NpgsqlCommand(sql, connection, transaction);
+        await using var cmd = new WhizbangNpgsqlCommand(sql, connection, transaction);
         cmd.Parameters.AddWithValue("p_stream_ids", written.ConvertAll(c => c.StreamId).ToArray());
         cmd.Parameters.AddWithValue("p_perspective_names", written.ConvertAll(c => c.PerspectiveName).ToArray());
         cmd.Parameters.AddWithValue("p_last_event_ids", written.ConvertAll(c => c.LastEventId).ToArray());

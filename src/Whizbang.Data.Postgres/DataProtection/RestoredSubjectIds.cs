@@ -25,7 +25,7 @@ internal static class RestoredSubjectIds {
     List<Type> protectedEvents = [.. ProtectedTypes.Types().Where(static t => !ProtectedTypes.IsDocument(t))];
     var lookup = EventTypeMatchingHelper.BuildTypeLookup(protectedEvents);
     List<(Guid EventId, Guid[] Subjects)> named = [];
-    await using (var read = new NpgsqlCommand($"""
+    await using (var read = new WhizbangNpgsqlCommand($"""
         SELECT es.event_id, es.event_type, eb.event_data::text
         FROM {prefix}wh_event_store es JOIN {prefix}wh_event_body eb ON eb.event_id = es.event_id
         WHERE es.stream_id = $1 AND es.subject_ids IS NULL
@@ -43,7 +43,7 @@ internal static class RestoredSubjectIds {
       }
     }
     foreach (var (eventId, subjects) in named) {
-      await using var write = new NpgsqlCommand(
+      await using var write = new WhizbangNpgsqlCommand(
         $"UPDATE {prefix}wh_event_store SET subject_ids = $2 WHERE event_id = $1", connection, transaction);
       write.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = eventId });
       write.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = subjects });

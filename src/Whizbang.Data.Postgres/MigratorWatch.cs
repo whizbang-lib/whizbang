@@ -48,7 +48,7 @@ public static class MigratorWatch {
 
     var target = string.IsNullOrEmpty(schema) ? "public" : schema.Replace("\"", string.Empty, StringComparison.Ordinal);
     var quoted = "\"" + target.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
-    await using (var exists = new NpgsqlCommand(
+    await using (var exists = new WhizbangNpgsqlCommand(
         "SELECT count(DISTINCT p.proname) = 2 FROM pg_catalog.pg_proc p "
         + "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
         + "WHERE n.nspname = $1 AND p.proname IN ('_role_lapse_reason', '_role_held_outside_assignment')", connection)) {
@@ -58,7 +58,7 @@ public static class MigratorWatch {
       }
     }
 
-    await using var held = new NpgsqlCommand(
+    await using var held = new WhizbangNpgsqlCommand(
       $"SELECT EXISTS (SELECT 1 FROM {quoted}.wh_role_assignments r "
       + $"WHERE r.role = $1 AND r.holder_instance_id IS NOT NULL AND {quoted}._role_lapse_reason(r) IS NULL) "
       + $"OR {quoted}._role_held_outside_assignment($1, NULL)", connection);

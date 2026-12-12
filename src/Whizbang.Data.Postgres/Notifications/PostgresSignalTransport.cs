@@ -177,7 +177,7 @@ public sealed partial class PostgresSignalTransport(
     // routing IS the delivery for the fast path; the durable log's role for streams is
     // "if any tail is behind, deliver again." Broadcasting is the safe fallback.)
     Guid? persistedTarget = target.Kind == SignalTargetKind.Instance ? target.InstanceId : null;
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "INSERT INTO wh_signals (wire_name, target_instance_id) VALUES (@wire_name, @target_instance_id)", conn);
     cmd.Parameters.AddWithValue("wire_name", wireName);
     cmd.Parameters.Add(new NpgsqlParameter("target_instance_id", NpgsqlTypes.NpgsqlDbType.Uuid) {
@@ -188,7 +188,7 @@ public sealed partial class PostgresSignalTransport(
 
   private static async Task _publishBoundAsync(
       NpgsqlConnection conn, string channel, string payload, string? durableWireName, CancellationToken ct) {
-    await using var cmd = new NpgsqlCommand("SELECT wh_publish_signal(@channel, @payload, @wire_name)", conn);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT wh_publish_signal(@channel, @payload, @wire_name)", conn);
     cmd.Parameters.AddWithValue(nameof(channel), channel);
     cmd.Parameters.AddWithValue(nameof(payload), payload);
     cmd.Parameters.Add(new NpgsqlParameter("wire_name", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)durableWireName ?? DBNull.Value });
@@ -196,14 +196,14 @@ public sealed partial class PostgresSignalTransport(
   }
 
   private static async Task _publishBroadcastAsync(NpgsqlConnection conn, string wireName, CancellationToken ct) {
-    await using var cmd = new NpgsqlCommand("SELECT pg_notify(@channel, @payload)", conn);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT pg_notify(@channel, @payload)", conn);
     cmd.Parameters.AddWithValue("channel", BROADCAST_CHANNEL);
     cmd.Parameters.AddWithValue("payload", wireName);
     _ = await cmd.ExecuteScalarAsync(ct);
   }
 
   private static async Task _publishInstanceAsync(NpgsqlConnection conn, string wireName, Guid instanceId, CancellationToken ct) {
-    await using var cmd = new NpgsqlCommand("SELECT pg_notify(@channel, @payload)", conn);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT pg_notify(@channel, @payload)", conn);
     cmd.Parameters.AddWithValue("channel", $"wh_work_i_{instanceId:D}");
     cmd.Parameters.AddWithValue("payload", wireName);
     _ = await cmd.ExecuteScalarAsync(ct);
@@ -217,7 +217,7 @@ public sealed partial class PostgresSignalTransport(
     // separate arguments (migration 141, issue #702). A signal's key is its wire name, which is
     // also what the wire carries; the two-argument form is the doorbell form and accepts only the
     // doorbell vocabulary.
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT notify_instance_owners_with_payload(@kind, @payload, @stream_ids)", conn);
     cmd.Parameters.AddWithValue("kind", wireName);
     cmd.Parameters.AddWithValue("payload", wireName);
@@ -387,7 +387,7 @@ public sealed partial class PostgresSignalTransport(
 
   private static async Task _notifyAsync(
       NpgsqlConnection connection, NpgsqlTransaction? transaction, string channel, string payload, CancellationToken cancellationToken) {
-    await using var cmd = new NpgsqlCommand("SELECT pg_notify(@channel, @payload)", connection, transaction);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT pg_notify(@channel, @payload)", connection, transaction);
     cmd.Parameters.AddWithValue(nameof(channel), channel);
     cmd.Parameters.AddWithValue(nameof(payload), payload);
     _ = await cmd.ExecuteScalarAsync(cancellationToken);

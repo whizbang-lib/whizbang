@@ -35,7 +35,7 @@ public static class StartupHeartbeatSql {
     ArgumentNullException.ThrowIfNull(connection);
     ArgumentNullException.ThrowIfNull(request);
 #pragma warning disable S2077 // The name is schema-qualified by the caller through PgIdentifier; every value is bound.
-    await using var command = new NpgsqlCommand($"SELECT {qualifiedFunctionName}($1, $2, $3)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {qualifiedFunctionName}($1, $2, $3)", connection);
 #pragma warning restore S2077
     command.CommandTimeout = CoordinatorCommandTimeout.SECONDS;
     command.Parameters.AddWithValue(request.InstanceId);

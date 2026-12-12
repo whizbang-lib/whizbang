@@ -151,7 +151,8 @@ public class RollbackGateTests : EFCoreTestBase {
     await _execAsync("ALTER TABLE wh_schema_migrations DISABLE TRIGGER wh_schema_migrations_applied_by", ct);
     // A content this build does not define (#2553): a change it defines identically is current, whoever applied it.
     await _execAsync(
-      "UPDATE wh_schema_migrations SET version_id = @v, status = 2, applied_version_id = NULL, content_hash = 'applied-by-a-newer-version' WHERE file_name = @f",
+      // Last applied before the record (359), so before reversals were recorded (386) too: it cannot be reversed.
+      "UPDATE wh_schema_migrations SET version_id = @v, status = 2, applied_version_id = NULL, content_hash = 'applied-by-a-newer-version', reversal = NULL, down_sql = NULL WHERE file_name = @f",
       ct, ("v", newer), ("f", file));
     await _execAsync("ALTER TABLE wh_schema_migrations ENABLE TRIGGER wh_schema_migrations_applied_by", ct);
 
@@ -253,7 +254,8 @@ public class RollbackGateTests : EFCoreTestBase {
     await _execAsync("DROP TRIGGER IF EXISTS wh_schema_migrations_applied_by ON wh_schema_migrations", ct);
     await _restampAsync(await _versionAsync("1000.0.0", "unknown", ct), ct);
     // One change this build does not define (#2553): the rest it defines identically, and they are current.
-    await _execAsync("UPDATE wh_schema_migrations SET content_hash = 'applied-by-a-newer-version' WHERE file_name = @f",
+    // A ledger older than 359 is older than the reversal record (386) too: the change cannot be reversed.
+    await _execAsync("UPDATE wh_schema_migrations SET content_hash = 'applied-by-a-newer-version', reversal = NULL, down_sql = NULL WHERE file_name = @f",
       ct, ("f", await _lastWhizbangMigrationAsync(ct)));
 
     var assessment = await _assessor(library, null).AssessAsync(ct);
@@ -448,6 +450,24 @@ public class RollbackGateTests : EFCoreTestBase {
 
     await Assert.That(verdict.Verdict).IsEqualTo(StartupVerdict.StandDown).Because("the newer version online rule still wins");
     await Assert.That(verdict.Rollback).IsNull();
+  }
+
+  /// <summary>
+  /// The EF Core pass records how each library migration it applies is reversed, as the migration's header declares. The
+  /// generator emits each migration's text with its lines indented, so a header read only at the start of a line was
+  /// never found and every migration counted as irreversible on this driver.
+  /// </summary>
+  [Test]
+  [Timeout(60000)]
+  public async Task ThePass_RecordsHowEachLibraryMigrationIsReversed_AsItsHeaderDeclaresAsync(CancellationToken ct) {
+    var recorded = await _scalarAsync<string>("""
+      SELECT string_agg(left(file_name, 4) || '=' || coalesce(reversal, 'none'), ',' ORDER BY file_name)
+      FROM wh_schema_migrations WHERE file_name ~ '^(1200|1204|386)_'
+      """, ct);
+    var reverse = await _scalarAsync<string>("SELECT coalesce(down_sql, '') FROM wh_schema_migrations WHERE file_name LIKE '1200\\_%'", ct);
+
+    await Assert.That(recorded).IsEqualTo("1200=reversible,1204=lossy,386_=irreversible");
+    await Assert.That(reverse).Contains("wh_open_stream_order_gate").Because("a reversible migration carries its reverse script");
   }
 
   [Test]

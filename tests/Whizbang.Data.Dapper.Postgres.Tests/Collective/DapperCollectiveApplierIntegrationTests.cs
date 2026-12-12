@@ -213,8 +213,8 @@ public class DapperCollectiveApplierIntegrationTests : PostgresTestBase {
     // Hold the exact lock this apply will ask for, on a separate connection, for the whole test.
     var lockKey = CollectiveApplyLockKey.Compute(TABLE, new TenantCollectiveScope("t-A").ScopeIdentity);
     using var holder = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
-    await using var holdTx = await ((Npgsql.NpgsqlConnection)holder).BeginTransactionAsync(cancellationToken);
-    await using (var hold = ((Npgsql.NpgsqlConnection)holder).CreateCommand()) {
+    await using var holdTx = await holder.AsNpgsql().BeginTransactionAsync(cancellationToken);
+    await using (var hold = holder.AsNpgsql().CreateCommand()) {
       hold.Transaction = holdTx;
       hold.CommandText = "SELECT pg_advisory_xact_lock(@k)";
       hold.Parameters.AddWithValue("k", lockKey);
@@ -251,8 +251,8 @@ public class DapperCollectiveApplierIntegrationTests : PostgresTestBase {
     await _seedAsync(job, "t-A", "Active");
     var lockKey = CollectiveApplyLockKey.Compute(TABLE, new TenantCollectiveScope("t-A").ScopeIdentity);
     using var holder = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
-    var holdTx = await ((Npgsql.NpgsqlConnection)holder).BeginTransactionAsync(cancellationToken);
-    await using (var hold = ((Npgsql.NpgsqlConnection)holder).CreateCommand()) {
+    var holdTx = await holder.AsNpgsql().BeginTransactionAsync(cancellationToken);
+    await using (var hold = holder.AsNpgsql().CreateCommand()) {
       hold.Transaction = holdTx;
       hold.CommandText = "SELECT pg_advisory_xact_lock(@k)";
       hold.Parameters.AddWithValue("k", lockKey);
@@ -289,8 +289,8 @@ public class DapperCollectiveApplierIntegrationTests : PostgresTestBase {
     await _seedAsync(job, "t-A", "Active");
     var lockKey = CollectiveApplyLockKey.Compute(TABLE, new TenantCollectiveScope("t-A").ScopeIdentity);
     using var holder = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
-    await using var holdTx = await ((Npgsql.NpgsqlConnection)holder).BeginTransactionAsync(cancellationToken);
-    await using (var hold = ((Npgsql.NpgsqlConnection)holder).CreateCommand()) {
+    await using var holdTx = await holder.AsNpgsql().BeginTransactionAsync(cancellationToken);
+    await using (var hold = holder.AsNpgsql().CreateCommand()) {
       hold.Transaction = holdTx;
       hold.CommandText = "SELECT pg_advisory_xact_lock(@k)";
       hold.Parameters.AddWithValue("k", lockKey);

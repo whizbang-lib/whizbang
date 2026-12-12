@@ -32,18 +32,24 @@ public class OriginPositionFillOptionsTests {
       .Because("an unknown answer is asked once more a day later, so an origin that learns the position later still fills it (#2701)");
     await Assert.That(fill.UnknownAnswersBeforeResolution).IsEqualTo(3)
       .Because("an event answered unknown three times is resolved, so its window can decide (#2818)");
+    await Assert.That(fill.UnknownRecheckBackoffFactor).IsEqualTo(2.0)
+      .Because("past the bound the wait between asks doubles with each unknown answer, never a daily re-ask (#3015)");
     await Assert.That(fill.CatchUpBacklog).IsEqualTo(10_000L)
       .Because("twenty batches of one origin still waiting is a backlog the base budget drains too slowly (#2817)");
     await Assert.That(fill.CatchUpMaxBatchesPerCycle).IsEqualTo(400)
       .Because("a catching-up cycle sends what drains the backlog within the target, at most this many requests (#2862)");
     await Assert.That(fill.CatchUpTarget).IsEqualTo(TimeSpan.FromHours(2))
       .Because("a large backlog drains in hours, not days (#2862)");
+    await Assert.That(fill.CatchUpMaxPendingRewinds).IsEqualTo(1_000)
+      .Because("a cycle catches up only while fewer than a thousand perspective rewinds wait for the drain (#3008)");
     await Assert.That(fill.MaxRowsReadPerBatch).IsEqualTo(2_000)
       .Because("a batch reads past held rows it does not ask about, four times its size at most (#2862)");
     await Assert.That(fill.PlaceVerified).IsTrue()
       .Because("events an origin purged before it kept positions settle by verified placement without an operator (#2979)");
     await Assert.That(fill.MaxPlacementAsksPerCycle).IsEqualTo(10)
       .Because("a cycle sends at most ten proof or verification asks (#2979)");
+    await Assert.That(fill.StreamVersionBatchesPerCycle).IsEqualTo(10)
+      .Because("the requests for origin stream versions have a budget of their own, the size of the positions' (#2994)");
   }
 
   [Test]
@@ -55,12 +61,15 @@ public class OriginPositionFillOptionsTests {
       ["Whizbang:StreamIntegrity:OriginPositionFill:LapPause"] = "00:05:00",
       ["Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckAfter"] = "02:00:00",
       ["Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforeResolution"] = "5",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckBackoffFactor"] = "3.5",
       ["Whizbang:StreamIntegrity:OriginPositionFill:CatchUpBacklog"] = "250",
       ["Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxBatchesPerCycle"] = "7",
       ["Whizbang:StreamIntegrity:OriginPositionFill:CatchUpTarget"] = "06:00:00",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxPendingRewinds"] = "25",
       ["Whizbang:StreamIntegrity:OriginPositionFill:MaxRowsReadPerBatch"] = "900",
       ["Whizbang:StreamIntegrity:OriginPositionFill:PlaceVerified"] = "false",
       ["Whizbang:StreamIntegrity:OriginPositionFill:MaxPlacementAsksPerCycle"] = "4",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:StreamVersionBatchesPerCycle"] = "4",
     }).Build();
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -76,12 +85,15 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(fill.LapPause).IsEqualTo(TimeSpan.FromMinutes(5));
     await Assert.That(fill.UnknownRecheckAfter).IsEqualTo(TimeSpan.FromHours(2));
     await Assert.That(fill.UnknownAnswersBeforeResolution).IsEqualTo(5);
+    await Assert.That(fill.UnknownRecheckBackoffFactor).IsEqualTo(3.5);
     await Assert.That(fill.CatchUpBacklog).IsEqualTo(250L);
     await Assert.That(fill.CatchUpMaxBatchesPerCycle).IsEqualTo(7);
     await Assert.That(fill.CatchUpTarget).IsEqualTo(TimeSpan.FromHours(6));
+    await Assert.That(fill.CatchUpMaxPendingRewinds).IsEqualTo(25);
     await Assert.That(fill.MaxRowsReadPerBatch).IsEqualTo(900);
     await Assert.That(fill.PlaceVerified).IsFalse();
     await Assert.That(fill.MaxPlacementAsksPerCycle).IsEqualTo(4);
+    await Assert.That(fill.StreamVersionBatchesPerCycle).IsEqualTo(4);
   }
 
   [Test]
@@ -90,7 +102,7 @@ public class OriginPositionFillOptionsTests {
       OriginPositionFill = {
         BatchSize = 0, MaxBatchesPerCycle = 0, LapPause = TimeSpan.Zero, UnknownRecheckAfter = TimeSpan.Zero,
         UnknownAnswersBeforeResolution = 0, CatchUpBacklog = 0, CatchUpMaxBatchesPerCycle = 0,
-        CatchUpTarget = TimeSpan.Zero, MaxRowsReadPerBatch = 0, MaxPlacementAsksPerCycle = 0,
+        CatchUpTarget = TimeSpan.Zero, MaxRowsReadPerBatch = 0, MaxPlacementAsksPerCycle = 0, CatchUpMaxPendingRewinds = 0,
       },
     };
 
@@ -105,8 +117,33 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:CatchUpBacklog");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxBatchesPerCycle");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:CatchUpTarget");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxPendingRewinds");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:MaxRowsReadPerBatch");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:MaxPlacementAsksPerCycle");
+  }
+
+  [Test]
+  [Arguments(1.0)]
+  [Arguments(0.5)]
+  [Arguments(double.NaN)]
+  [Arguments(double.PositiveInfinity)]
+  public async Task OriginPositionFill_ABackoffFactorThatDoesNotGrowTheWait_FailsNamingTheKeyAsync(double factor) {
+    var options = new StreamIntegrityOptions { OriginPositionFill = { UnknownRecheckBackoffFactor = factor } };
+
+    var result = new StreamIntegrityOptionsValidator().Validate(null, options);
+
+    await Assert.That(result.Failed).IsTrue();
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckBackoffFactor")
+      .And.Contains("#3015");
+  }
+
+  [Test]
+  public async Task OriginPositionFill_AFiniteBackoffFactorAboveOne_PassesAsync() {
+    var options = new StreamIntegrityOptions { OriginPositionFill = { UnknownRecheckBackoffFactor = 1.5 } };
+
+    var result = new StreamIntegrityOptionsValidator().Validate(null, options);
+
+    await Assert.That(result.Succeeded).IsTrue();
   }
 
   [Test]

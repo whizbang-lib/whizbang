@@ -45,7 +45,7 @@ public sealed partial class PostgresStreamFinalizer(
     ArgumentException.ThrowIfNullOrWhiteSpace(reason);
 
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT finalize_status, stream_sealed_at, stream_sealed_reason FROM {_prefix}wh_finalize_stream($1, $2, $3)",
       connection);
     command.Parameters.AddWithValue(streamId);

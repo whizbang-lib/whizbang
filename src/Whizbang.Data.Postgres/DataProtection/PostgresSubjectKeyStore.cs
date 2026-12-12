@@ -67,7 +67,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>A task that completes when the table exists.</returns>
   public async Task EnsureSchemaAsync(CancellationToken cancellationToken = default) {
-    await using var command = _dataSource.CreateCommand($"""
+    await using var command = _dataSource.CreateWhizbangCommand($"""
       CREATE SCHEMA IF NOT EXISTS {SqlText.Identifier(Schema)};
       CREATE TABLE IF NOT EXISTS {_table} (
         subject_id UUID NOT NULL,
@@ -138,7 +138,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
 
   // The server and database a connection reaches: its address and port, the server's start time and the database name.
   private static async Task<string> _identityAsync(NpgsqlConnection connection, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT current_database() || '@' || COALESCE(host(inet_server_addr()), 'local') || ':' || "
       + "COALESCE(inet_server_port(), 0)::text || ' started ' || pg_postmaster_start_time()::text", connection);
     return (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
@@ -153,7 +153,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     if (missing.Count == 0) {
       return found;
     }
-    await using (var command = _dataSource.CreateCommand($"""
+    await using (var command = _dataSource.CreateWhizbangCommand($"""
       INSERT INTO {_table} (subject_id, data_class, purpose, dek_id, key_version, wrapped_key, kek_id, wrap_algorithm)
       SELECT * FROM unnest($1::uuid[], $2::text[], $3::text[], $4::uuid[], $5::integer[], $6::bytea[], $7::text[], $8::text[])
       ON CONFLICT (subject_id, data_class, purpose) DO NOTHING
@@ -189,7 +189,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       IReadOnlyCollection<ProtectedIndexSlice> slices, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(slices);
     List<ProtectedIndexSlice> wanted = [.. slices.Distinct()];
-    await using (var command = _dataSource.CreateCommand($"""
+    await using (var command = _dataSource.CreateWhizbangCommand($"""
       INSERT INTO {_indexTable} (data_class, purpose, dek_id, key_version, wrapped_key, kek_id, wrap_algorithm)
       SELECT * FROM unnest($1::text[], $2::text[], $3::uuid[], $4::integer[], $5::bytea[], $6::text[], $7::text[])
       ON CONFLICT (data_class, purpose) DO NOTHING
@@ -212,7 +212,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     }
     // Read back what is stored: a concurrent writer's keys, and keys created before, win.
     List<(ProtectedIndexSlice Slice, Guid DekId, int Version, byte[] Wrapped, string KekId)> rows = [];
-    await using (var command = _dataSource.CreateCommand($"""
+    await using (var command = _dataSource.CreateWhizbangCommand($"""
       SELECT t.data_class, t.purpose, t.dek_id, t.key_version, t.wrapped_key, t.kek_id
       FROM {_indexTable} t
       JOIN unnest($1::text[], $2::text[]) AS r(data_class, purpose) ON t.data_class = r.data_class AND t.purpose = r.purpose
@@ -242,7 +242,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     if (refs.Count == 0) {
       return new Dictionary<SubjectKeyRef, SubjectKey>();
     }
-    await using var command = _dataSource.CreateCommand($"""
+    await using var command = _dataSource.CreateWhizbangCommand($"""
       SELECT t.subject_id, t.data_class, t.purpose, t.dek_id, t.key_version, t.wrapped_key, t.kek_id
       FROM {_table} t
       JOIN unnest($1::uuid[], $2::text[], $3::text[]) AS r(subject_id, data_class, purpose)
@@ -256,7 +256,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
   public async ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetManyAsync(
       SubjectKeySelector selector, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(selector);
-    await using var command = _dataSource.CreateCommand(
+    await using var command = _dataSource.CreateWhizbangCommand(
       $"SELECT subject_id, data_class, purpose, dek_id, key_version, wrapped_key, kek_id FROM {_table} WHERE {SELECTOR_FILTER}");
     _addSelector(command, selector);
     return await _readKeysAsync(command, cancellationToken).ConfigureAwait(false);
@@ -265,7 +265,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
   /// <inheritdoc />
   public async ValueTask<IReadOnlyList<SubjectKeyRef>> DescribeAsync(SubjectKeySelector selector, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(selector);
-    await using var command = _dataSource.CreateCommand($"SELECT subject_id, data_class, purpose FROM {_table} WHERE {SELECTOR_FILTER}");
+    await using var command = _dataSource.CreateWhizbangCommand($"SELECT subject_id, data_class, purpose FROM {_table} WHERE {SELECTOR_FILTER}");
     _addSelector(command, selector);
     return await _readRefsAsync(command, cancellationToken).ConfigureAwait(false);
   }
@@ -299,7 +299,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     // One statement, so one transaction: the keys go and the feed entry is appended together or not at all. The head row
     // is locked by the update until commit, so concurrent destroys take the next number in commit order, with no gap and
     // no number a follower can read before an earlier one commits. A destroy that removed nothing touches neither.
-    await using var command = _dataSource.CreateCommand($"""
+    await using var command = _dataSource.CreateWhizbangCommand($"""
       WITH removed AS (
         DELETE FROM {_table} WHERE {SELECTOR_FILTER} RETURNING subject_id, data_class, purpose),
       head AS (
@@ -322,14 +322,14 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
 
   /// <inheritdoc />
   public async ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) {
-    await using var command = _dataSource.CreateCommand($"SELECT sequence FROM {_erasureHeadTable} WHERE id");
+    await using var command = _dataSource.CreateWhizbangCommand($"SELECT sequence FROM {_erasureHeadTable} WHERE id");
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
   /// <inheritdoc />
   public async ValueTask<IReadOnlyList<SubjectErasure>> ReadErasuresAsync(long afterSequence, int max, CancellationToken cancellationToken = default) {
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(max);
-    await using var command = _dataSource.CreateCommand($"""
+    await using var command = _dataSource.CreateWhizbangCommand($"""
       SELECT sequence, selector_subjects, selector_classes, selector_purposes, removed_subjects, removed_classes,
         removed_purposes, erased_at
       FROM {_erasureTable} WHERE sequence > $1 ORDER BY sequence LIMIT $2
@@ -363,7 +363,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     "($1::uuid[] IS NULL OR subject_id = ANY($1)) AND ($2::text[] IS NULL OR data_class = ANY($2)) "
     + "AND ($3::text[] IS NULL OR purpose = ANY($3))";
 
-  private static void _addSelector(NpgsqlCommand command, SubjectKeySelector selector) {
+  private static void _addSelector(WhizbangNpgsqlCommand command, SubjectKeySelector selector) {
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = selector.Subjects?.ToArray() ?? (object)DBNull.Value });
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = selector.Classes?.ToArray() ?? (object)DBNull.Value });
     command.Parameters.Add(new NpgsqlParameter {
@@ -372,13 +372,13 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     });
   }
 
-  private static void _addRefs(NpgsqlCommand command, List<SubjectKeyRef> refs) {
+  private static void _addRefs(WhizbangNpgsqlCommand command, List<SubjectKeyRef> refs) {
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = refs.Select(static r => r.Subject).ToArray() });
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = refs.Select(static r => r.DataClass).ToArray() });
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = refs.Select(static r => r.Purpose ?? string.Empty).ToArray() });
   }
 
-  private async Task<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> _readKeysAsync(NpgsqlCommand command, CancellationToken cancellationToken) {
+  private async Task<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> _readKeysAsync(WhizbangNpgsqlCommand command, CancellationToken cancellationToken) {
     List<(SubjectKeyRef Reference, Guid DekId, int Version, byte[] Wrapped, string KekId)> rows = [];
     await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
@@ -394,7 +394,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     return keys;
   }
 
-  private static async Task<IReadOnlyList<SubjectKeyRef>> _readRefsAsync(NpgsqlCommand command, CancellationToken cancellationToken) {
+  private static async Task<IReadOnlyList<SubjectKeyRef>> _readRefsAsync(WhizbangNpgsqlCommand command, CancellationToken cancellationToken) {
     List<SubjectKeyRef> refs = [];
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {

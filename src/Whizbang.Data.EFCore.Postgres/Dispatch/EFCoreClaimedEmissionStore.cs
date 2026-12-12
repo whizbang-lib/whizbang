@@ -156,11 +156,11 @@ public sealed class EFCoreClaimedEmissionStore(DbContext dbContext) : IClaimedEm
   }
 
   /// <summary>A command on the ambient context's connection, opened if it is not yet.</summary>
-  private async Task<NpgsqlCommand> _commandAsync(CancellationToken cancellationToken) {
+  private async Task<WhizbangNpgsqlCommand> _commandAsync(CancellationToken cancellationToken) {
     var conn = (NpgsqlConnection)_dbContext.Database.GetDbConnection();
     if (conn.State != System.Data.ConnectionState.Open) {
       await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
     }
-    return conn.CreateCommand();
+    return conn.CreateWhizbangCommand();
   }
 }

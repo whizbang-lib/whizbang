@@ -117,7 +117,7 @@ public sealed partial class SealPinReportStep : IMaintenanceStep {
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     var pins = new List<SealPin>();
     await using (var connection = await database.Open(cancellationToken).ConfigureAwait(false)) {
-      await using var command = new NpgsqlCommand(
+      await using var command = new WhizbangNpgsqlCommand(
         "SELECT pin_origin_service_id, pin_origin_service_name, pin_sealed_through, pin_tenant_scope, pin_event_type, " +
         "pin_window_from, pin_window_until, pin_state, pinning_buckets, held_streams, held_capped " +
         $"FROM {prefix}wh_integrity_seal_pins($1, $2)", connection);

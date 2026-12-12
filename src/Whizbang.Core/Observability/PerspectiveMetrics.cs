@@ -176,6 +176,17 @@ public sealed class PerspectiveMetrics {
   /// <docs>fundamentals/perspectives/rewind#replay-order-catch-up</docs>
   public PassiveCounter<long> ReplayOrderCatchUpDeclared { get; }
 
+  /// <summary>
+  /// Received streams the scheduled re-sequence found out of their origins' order (#2994). Tags: mode (<c>declare</c>,
+  /// which stored them, or <c>dry_run</c>, which only counted).
+  /// </summary>
+  /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
+  public PassiveCounter<long> ReceivedStreamResequenceOutOfOrder { get; }
+
+  /// <summary>Perspective rewinds the scheduled received-stream re-sequence declared (#2994).</summary>
+  /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
+  public PassiveCounter<long> ReceivedStreamResequenceDeclared { get; }
+
   private long _replayOrderCatchUpRemainingValue;
 
   // Transitional (#2810): remove before 1.0, with the replay-order catch-up.
@@ -357,6 +368,10 @@ public sealed class PerspectiveMetrics {
       description: "Cursors the replay-order catch-up found applied in an order other than the replay order");
     ReplayOrderCatchUpDeclared = meter.CreatePassiveCounter<long>("whizbang.perspective.replay_order_catch_up.declared",
       description: "Rewinds the replay-order catch-up declared");
+    ReceivedStreamResequenceOutOfOrder = meter.CreatePassiveCounter<long>("whizbang.perspective.received_stream_resequence.out_of_order",
+      description: "Received streams the scheduled re-sequence found out of their origins' order; tagged by mode (declare | dry_run)");
+    ReceivedStreamResequenceDeclared = meter.CreatePassiveCounter<long>("whizbang.perspective.received_stream_resequence.declared",
+      description: "Perspective rewinds the scheduled received-stream re-sequence declared");
     meter.CreateObservableGauge("whizbang.perspective.replay_order_catch_up.remaining",
       observeValue: () => Interlocked.Read(ref _replayOrderCatchUpRemainingValue),
       description: "Cursors the replay-order catch-up's walk has still to read");

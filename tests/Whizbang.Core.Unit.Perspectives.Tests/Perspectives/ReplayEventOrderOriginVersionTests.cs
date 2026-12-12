@@ -45,7 +45,7 @@ public class ReplayEventOrderOriginVersionTests {
     var ordered = ReplayEventOrder.Order([
       _event(1, local: 1, version: 3),
       _event(3, local: 2, version: 1),
-      _event(2, local: 3, version: 2)]);
+      _event(2, local: 3, version: 2)], StreamOrderRule.SequenceFirst);
 
     await _assertOrderAsync(ordered, 3, 2, 1);
   }
@@ -57,7 +57,7 @@ public class ReplayEventOrderOriginVersionTests {
     var ordered = ReplayEventOrder.Order([
       _event(9, local: 1, version: 2),
       _event(2, local: 2, sequence: 12, version: 3),
-      _event(1, local: 3, sequence: 10, version: 1)]);
+      _event(1, local: 3, sequence: 10, version: 1)], StreamOrderRule.SequenceFirst);
 
     await _assertOrderAsync(ordered, 1, 9, 2);
   }
@@ -69,7 +69,7 @@ public class ReplayEventOrderOriginVersionTests {
       _event(1, local: 1, sequence: 40, version: 4),
       _event(2, local: 2, version: 3),
       _event(3, local: 3, sequence: 20, version: 2),
-      _event(4, local: 4, version: 1)]);
+      _event(4, local: 4, version: 1)], StreamOrderRule.SequenceFirst);
 
     await _assertOrderAsync(ordered, 4, 3, 2, 1);
   }
@@ -82,7 +82,7 @@ public class ReplayEventOrderOriginVersionTests {
       _event(5, local: 1),
       _event(2, local: 2, sequence: 9),
       _event(4, local: 3, sequence: 3),
-      _event(1, local: 4)]);
+      _event(1, local: 4)], StreamOrderRule.SequenceFirst);
 
     await _assertOrderAsync(ordered, 1, 4, 2, 5);
   }
@@ -95,7 +95,7 @@ public class ReplayEventOrderOriginVersionTests {
       _event(7, local: 1, version: 5),
       _event(3, local: 2, sequence: 1),
       _event(8, local: 3, sequence: 2),
-      _event(6, local: 4, sequence: 3, version: 6)]);
+      _event(6, local: 4, sequence: 3, version: 6)], StreamOrderRule.SequenceFirst);
 
     // 7 against 3: id 7 > 3, not before it; against 8: 7 < 8, before it.
     await _assertOrderAsync(ordered, 3, 7, 8, 6);
@@ -109,7 +109,7 @@ public class ReplayEventOrderOriginVersionTests {
       _event(9, local: 1, version: 7),
       _event(8, local: 2, version: 8),
       _event(2, local: 3),
-      _event(1, local: 4, sequence: 1, version: 6)]);
+      _event(1, local: 4, sequence: 1, version: 6)], StreamOrderRule.SequenceFirst);
 
     await _assertOrderAsync(ordered, 1, 2, 9, 8);
   }
@@ -121,7 +121,7 @@ public class ReplayEventOrderOriginVersionTests {
       _event(1, local: 1, version: 2),
       _event(2, local: 2, version: 9, origin: _otherOrigin),
       _event(3, local: 3, version: 1),
-      _event(4, local: 4, version: 8, origin: _otherOrigin)]);
+      _event(4, local: 4, version: 8, origin: _otherOrigin)], StreamOrderRule.SequenceFirst);
 
     await _assertOrderAsync(ordered, 3, 4, 1, 2);
   }
@@ -132,7 +132,7 @@ public class ReplayEventOrderOriginVersionTests {
     // With version 0 read as a version, 2 would precede 1 (0 < 5); read as none, the ids place it after 1.
     var ordered = ReplayEventOrder.Order([
       _event(2, local: 1, version: 0),
-      _event(1, local: 2, sequence: 4, version: 5)]);
+      _event(1, local: 2, sequence: 4, version: 5)], StreamOrderRule.SequenceFirst);
 
     await _assertOrderAsync(ordered, 1, 2);
   }
@@ -161,7 +161,7 @@ public class ReplayEventOrderOriginVersionTests {
       var arrival = batch.OrderBy(_ => rng.Next()).Select((e, slot) => _withLocal(e, slot + 1)).ToList();
 
       var expected = _ruleAsWritten(arrival);
-      var ordered = ReplayEventOrder.Order(arrival);
+      var ordered = ReplayEventOrder.Order(arrival, StreamOrderRule.SequenceFirst);
 
       await Assert.That(ordered.Select(e => e.MessageId.Value).ToArray())
         .IsEquivalentTo(expected.Select(e => e.MessageId.Value).ToArray(), TUnit.Assertions.Enums.CollectionOrdering.Matching)

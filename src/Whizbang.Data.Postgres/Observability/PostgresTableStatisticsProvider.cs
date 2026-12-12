@@ -267,7 +267,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
   /// <remarks><c>current_database()</c> on a connection the provider opens: the database every other reading reads.</remarks>
   public async Task<string?> GetDatabaseNameAsync(CancellationToken ct = default) {
     await using var connection = await _openConnectionAsync(ct).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand("SELECT current_database()", connection);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT current_database()", connection);
     return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) as string;
   }
 
@@ -276,7 +276,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
     var results = new Dictionary<string, TableStorageStatistics>(StringComparer.Ordinal);
 
     await using var connection = await _openConnectionAsync(ct).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(STORAGE_SQL, connection);
+    await using var cmd = new WhizbangNpgsqlCommand(STORAGE_SQL, connection);
     _addSchema(cmd);
     cmd.Parameters.AddWithValue("cap", _maxTrackedTables);
     cmd.Parameters.AddWithValue("other", TableStatisticsOptions.OTHER_TABLES);
@@ -308,14 +308,14 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
     var results = new Dictionary<string, double>(StringComparer.Ordinal);
     var history = _schema is null ? HISTORY_TABLE : $"{PgIdentifier.Quote(_schema)}.{HISTORY_TABLE}";
     await using var connection = await _openConnectionAsync(ct).ConfigureAwait(false);
-    await using (var exists = new NpgsqlCommand("SELECT to_regclass(@q) IS NOT NULL", connection)) {
+    await using (var exists = new WhizbangNpgsqlCommand("SELECT to_regclass(@q) IS NOT NULL", connection)) {
       exists.Parameters.AddWithValue("q", history);
       if (!(bool)(await exists.ExecuteScalarAsync(ct).ConfigureAwait(false))!) {
         return results;
       }
     }
 #pragma warning disable S2077 // the table is the framework's own, in the schema the provider was given, quoted
-    await using var cmd = new NpgsqlCommand($"""
+    await using var cmd = new WhizbangNpgsqlCommand($"""
       SELECT DISTINCT ON (h.table_name) h.table_name, h.bloat_after::float8
       FROM {history} h
       WHERE h.bloat_after IS NOT NULL
@@ -337,7 +337,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
     var results = new Dictionary<string, UnusedIndex>(StringComparer.Ordinal);
 
     await using var connection = await _openConnectionAsync(ct).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(UNUSED_INDEXES_SQL, connection);
+    await using var cmd = new WhizbangNpgsqlCommand(UNUSED_INDEXES_SQL, connection);
     _addSchema(cmd);
     cmd.Parameters.AddWithValue("cap", _maxTrackedTables);
     cmd.Parameters.AddWithValue("other", TableStatisticsOptions.OTHER_TABLES);
@@ -427,7 +427,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
     var perType = new Dictionary<string, PartSums>(StringComparer.Ordinal);
     // One statement, three samples: each table is sampled on its own at its own share, so each part is extrapolated
     // from its own table. The second column says which table a row came from.
-    await using var cmd = new NpgsqlCommand($"""
+    await using var cmd = new WhizbangNpgsqlCommand($"""
       SELECT es.event_type, {BODY_SOURCE},
              count(*)::bigint,
              COALESCE(sum(pg_catalog.pg_column_size(b.event_data)), 0)::bigint,
@@ -495,7 +495,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
 
     var tasks = new Dictionary<string, PendingRows>(StringComparer.Ordinal);
     var walks = new Dictionary<string, long>(StringComparer.Ordinal);
-    await using var cmd = new NpgsqlCommand($"""
+    await using var cmd = new WhizbangNpgsqlCommand($"""
       SELECT TRUE, p.task_name, p.pending, p.capped FROM {quotedSchema}.wh_pending_reclamation(@cap) p
       UNION ALL
       SELECT FALSE, w.event_type, w.remaining, FALSE FROM {quotedSchema}.wh_ephemeral_history_walk_remaining() w
@@ -585,7 +585,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
 
   /// <summary>The connection's current schema, quoted, where the provider was given none.</summary>
   private static async Task<string> _currentSchemaAsync(NpgsqlConnection connection, CancellationToken ct) {
-    await using var cmd = new NpgsqlCommand("SELECT pg_catalog.quote_ident(current_schema())", connection);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT pg_catalog.quote_ident(current_schema())", connection);
     return (string)(await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false))!;
   }
 
@@ -616,7 +616,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
     // absent series (#683: only hold TRANSITIONS were counted, so a standing five-figure
     // held population was invisible while the services that happened to be transitioning
     // were the only ones charted). Recovered rows are receipts, not depth.
-    await using var cmd = new NpgsqlCommand($"""
+    await using var cmd = new WhizbangNpgsqlCommand($"""
       SELECT 'inbox' as queue_name, COUNT(*) as depth FROM {inboxTable} WHERE processed_at IS NULL
       UNION ALL
       SELECT 'outbox', COUNT(*) FROM {outboxTable} WHERE processed_at IS NULL
@@ -646,7 +646,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
     var statistics = new Dictionary<string, TableScanStatistics>(StringComparer.Ordinal);
 
     await using var connection = await _openConnectionAsync(ct);
-    await using var cmd = new NpgsqlCommand("""
+    await using var cmd = new WhizbangNpgsqlCommand("""
       SELECT relname,
              COALESCE(seq_scan, 0) AS seq_scans,
              COALESCE(seq_tup_read, 0) AS seq_rows,
@@ -728,7 +728,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
     }
 
     await using var connection = await _openConnectionAsync(ct);
-    await using var cmd = new NpgsqlCommand("""
+    await using var cmd = new WhizbangNpgsqlCommand("""
       SELECT query, calls, mean_exec_time
       FROM pg_stat_statements
       WHERE query ILIKE '%wh\_per\_%' AND query LIKE '%->%'

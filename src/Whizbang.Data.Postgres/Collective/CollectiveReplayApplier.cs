@@ -416,7 +416,9 @@ public sealed class CollectiveReplayApplier : ICollectiveReplayApplier {
     }
     // The foreign stream's own replay order (#1627, #1629): a received stream stored out of its producer's order folds in
     // the order a replay of that stream would.
-    var fanOuts = ReplayEventOrder.Order(read).Select(e => _asFanOut(e, keyStreamId, tenantId)).ToList();
+    // #2994: by the stream order rule in force for this service's store.
+    var rule = await StreamOrderRules.InForceAsync(_services, cancellationToken).ConfigureAwait(false);
+    var fanOuts = ReplayEventOrder.Order(read, rule).Select(e => _asFanOut(e, keyStreamId, tenantId)).ToList();
     _rememberIds(fanOuts);
     await _readReachAsync(fanOuts, cancellationToken).ConfigureAwait(false);
     return _mergeIntoStreamOrder(remaining, fanOuts);

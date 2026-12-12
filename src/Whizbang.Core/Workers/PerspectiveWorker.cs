@@ -309,7 +309,7 @@ public partial class PerspectiveWorker(
   /// same instance retrieved from
   /// <see cref="ConcurrentDictionary{TKey,TValue}.GetOrAdd(TKey,Func{TKey,TValue})"/>.
   /// </summary>
-  private sealed class StreamAffinityGateEntry(long createdUtcTicks) : IDisposable {
+  internal sealed class StreamAffinityGateEntry(long createdUtcTicks) : IDisposable {
     public readonly SemaphoreSlim Semaphore = new(1, 1);
     /// <summary>Worker-clock UTC ticks of the last acquire or release.</summary>
     public long LastActivityTicks = createdUtcTicks;
@@ -1922,6 +1922,20 @@ public partial class PerspectiveWorker(
   /// </summary>
   private async Task<(int CompletionCount, int FailureCount)> _flushPendingCompletionsToChannelsAsync(
     CancellationToken ct) {
+    // #3008 (F3): a drain pair hands its completions over as it ends, beside the consumers' batch flushes; one flush at a
+    // time, so two never take the same pending entries and send them twice.
+    await _completionFlushGate.WaitAsync(ct).ConfigureAwait(false);
+    try {
+      return await _flushPendingCompletionsToChannelsUnderGateAsync(ct).ConfigureAwait(false);
+    } finally {
+      _completionFlushGate.Release();
+    }
+  }
+
+  private readonly SemaphoreSlim _completionFlushGate = new(1, 1);
+
+  private async Task<(int CompletionCount, int FailureCount)> _flushPendingCompletionsToChannelsUnderGateAsync(
+    CancellationToken ct) {
     var pendingCompletions = _completionStrategy.GetPendingCompletions();
     var pendingFailures = _completionStrategy.GetPendingFailures();
 
@@ -3410,7 +3424,27 @@ public partial class PerspectiveWorker(
   }
 
   /// <summary>
-  /// Enqueues one PerspectiveEventCompletion per (EventId, EventWorkId) raw row, then fires
+  /// The work rows a drain pair completes for the events it handled: its own perspective's rows, and a row that names no
+  /// perspective. A lap's pairs are formed from every perspective that applies its events and run in parallel, so a pair
+  /// that completed every row of an event completed another perspective's row too: a flagged rewind's trigger row was
+  /// completed by a pair that applied the event live, before the rewind ran, and a row whose own pair then failed was
+  /// completed with nothing applied.
+  /// </summary>
+  /// <param name="perspectiveName">The pair's perspective.</param>
+  /// <param name="handledEvents">The events the pair applied, or completed with nothing applied.</param>
+  /// <param name="rawByEventId">The batch's fetched rows, by event.</param>
+  /// <returns>The rows' work ids.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveWorkerDrainCompletionWorkIdsTests.cs</tests>
+  internal static List<Guid> DrainCompletionWorkIds(
+      string perspectiveName, List<MessageEnvelope<IEvent>> handledEvents, ILookup<Guid, StreamEventData> rawByEventId) {
+    return [.. handledEvents
+      .SelectMany(envelope => rawByEventId[envelope.MessageId.Value])
+      .Where(raw => raw.PerspectiveName is null || string.Equals(raw.PerspectiveName, perspectiveName, StringComparison.Ordinal))
+      .Select(raw => raw.EventWorkId)];
+  }
+
+  /// <summary>
+  /// Enqueues one PerspectiveEventCompletion per raw row of the pair's perspective (<see cref="DrainCompletionWorkIds"/>), then fires
   /// OnPerspectiveEventProcessed when the stream produced any events. Splitting this off keeps
   /// the ordering of the original monolith's two "if Completed" blocks around ReportCompletion.
   /// </summary>
@@ -3419,12 +3453,10 @@ public partial class PerspectiveWorker(
       string perspectiveName,
       List<MessageEnvelope<IEvent>> filteredEvents,
       ILookup<Guid, StreamEventData> rawByEventId) {
-    foreach (var envelope in filteredEvents) {
-      foreach (var rawEvent in rawByEventId[envelope.MessageId.Value]) {
-        _pendingEventCompletions.Enqueue(new PerspectiveEventCompletion {
-          EventWorkId = rawEvent.EventWorkId
-        });
-      }
+    foreach (var workId in DrainCompletionWorkIds(perspectiveName, filteredEvents, rawByEventId)) {
+      _pendingEventCompletions.Enqueue(new PerspectiveEventCompletion {
+        EventWorkId = workId
+      });
     }
 
     if (filteredEvents.Count > 0) {

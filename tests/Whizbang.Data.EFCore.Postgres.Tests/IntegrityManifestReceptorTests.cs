@@ -3404,6 +3404,69 @@ public partial class IntegrityManifestReceptorTests {
     public Task AdvanceIntegritySealAsync(Guid originServiceId, long through, CancellationToken cancellationToken = default) {
       SealAdvancedOrigin = originServiceId;
       SealAdvancedTo = through;
+      // #3024: a seal that took kept ranges on its advance ends past the window advanced through.
+      Seal = SealAfterAdvance ?? Seal;
+      return Task.CompletedTask;
+    }
+
+    /// <summary>#3024: the seal an advance ends at (the advance took the kept ranges it reached); null leaves it.</summary>
+    public long? SealAfterAdvance { get; set; }
+
+    /// <summary>#3010: the equal-count buckets each call was given, and those recorded (seen before with the same digests).</summary>
+    public List<IntegrityRepairLedger.DivergenceKey> IdentityDifferencesRecorded { get; } = [];
+    public int IdentityDifferenceCalls { get; private set; }
+    private readonly Dictionary<IntegrityRepairLedger.DivergenceKey, (long, long, long, long)> _identitySeen = [];
+
+    public Task<IReadOnlyList<SettledIdentityDifference>> IntegrityRecordSettledIdentityDifferencesAsync(
+        Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, IReadOnlyList<StreamDigest?> localDigests,
+        long windowSince, long windowUntil, DateTimeOffset now, CancellationToken cancellationToken = default) {
+      IdentityDifferenceCalls++;
+      var settled = new List<SettledIdentityDifference>();
+      for (var i = 0; i < originDigests.Count; i++) {
+        var d = originDigests[i];
+        var key = new IntegrityRepairLedger.DivergenceKey(originServiceId, d.TenantScope, d.EventType, d.StreamId);
+        var digests = (d.DigestLo, d.DigestHi, localDigests[i]?.DigestLo ?? 0, localDigests[i]?.DigestHi ?? 0);
+        if (_identitySeen.TryGetValue(key, out var seen) && seen == digests) {
+          var recordedNow = !IdentityDifferencesRecorded.Contains(key);
+          if (recordedNow) {
+            IdentityDifferencesRecorded.Add(key);
+          }
+          settled.Add(new SettledIdentityDifference(key, recordedNow));
+        }
+        _identitySeen[key] = digests;
+      }
+      return Task.FromResult<IReadOnlyList<SettledIdentityDifference>>(settled);
+    }
+
+    /// <summary>#3051: each position the per-stream ledger rows were healed through, in order.</summary>
+    public List<long> HealedStreamRowsThrough { get; } = [];
+
+    public Task<IReadOnlyList<double>?> IntegrityHealStreamRowsThroughAsync(
+        Guid originServiceId, long through, CancellationToken cancellationToken = default) {
+      HealedStreamRowsThrough.Add(through);
+      return Task.FromResult<IReadOnlyList<double>?>([]);
+    }
+
+    /// <summary>#3051: each window kept beside the seal, in order.</summary>
+    public List<(long Generation, long From, long Until)> KeptRanges { get; } = [];
+
+    public Task IntegrityKeepVerifiedRangeAsync(
+        Guid originServiceId, long generation, long from, long until, CancellationToken cancellationToken = default) {
+      KeptRanges.Add((generation, from, until));
+      return Task.CompletedTask;
+    }
+
+    /// <summary>#3051: where the store says a walk goes on; null: the later of the window's end and the seal.</summary>
+    public long? WalkFrom { get; set; }
+
+    public Task<long> IntegrityWalkFromAsync(Guid originServiceId, long from, CancellationToken cancellationToken = default) =>
+      Task.FromResult(WalkFrom ?? Math.Max(from, Seal));
+
+    /// <summary>#3051: each place a walk was recorded stopping (null: it reached the head), in order.</summary>
+    public List<long?> WalkStops { get; } = [];
+
+    public Task IntegrityRecordWalkStoppedAsync(Guid originServiceId, long? resumeFrom, CancellationToken cancellationToken = default) {
+      WalkStops.Add(resumeFrom);
       return Task.CompletedTask;
     }
 
@@ -3497,6 +3560,27 @@ public partial class IntegrityManifestReceptorTests {
         IReadOnlyList<Guid>? streamIds, int limit, CancellationToken cancellationToken = default) {
       CutFloorAsks.Add(streamIds);
       return Task.FromResult(CutFloors);
+    }
+
+    /// <summary>#3044: this origin's answers about stream starts, and each ask for them.</summary>
+    public IReadOnlyList<StreamStartAnswer> StreamStartAnswers { get; set; } = [];
+    public List<IReadOnlyList<Guid>> StreamStartAsks { get; } = [];
+
+    public Task<IReadOnlyList<StreamStartAnswer>> IntegrityStreamStartsAsync(
+        IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) {
+      StreamStartAsks.Add(streamIds);
+      return Task.FromResult(StreamStartAnswers);
+    }
+
+    /// <summary>#3044: what the asker settles from an answer, and each answer it was handed.</summary>
+    public IReadOnlyList<StreamStartSettlement> StreamStartSettlements { get; set; } = [];
+    public List<(Guid Origin, Guid Request, IReadOnlyList<StreamStartAnswer>? Answers)> StreamStartSettles { get; } = [];
+
+    public Task<IReadOnlyList<StreamStartSettlement>> IntegritySettleStreamStartsAsync(
+        Guid originServiceId, Guid requestId, IReadOnlyList<StreamStartAnswer>? answers, DateTimeOffset now,
+        CancellationToken cancellationToken = default) {
+      StreamStartSettles.Add((originServiceId, requestId, answers));
+      return Task.FromResult(StreamStartSettlements);
     }
 
     /// <summary>#2927: the cut prefix this service folds, and each fold asked for (null: unsupported).</summary>
@@ -3718,6 +3802,38 @@ public partial class IntegrityManifestReceptorTests {
         CancellationToken cancellationToken = default) {
       MissingRecorded.Add((keys, missingEventIds));
       return Task.CompletedTask;
+    }
+
+    /// <summary>#3034: whether this double counts archived history in windows, and the folds that do.</summary>
+    public bool CountsArchivedHistoryInWindows { get; set; }
+    public WindowedDigestResult? WindowedArchivedResult { get; set; }
+    public int WindowedArchivedCalls;
+    public ArchivedChunkFold? ArchivedChunkFold { get; set; }
+    public List<(long Since, long Until)> ArchivedChunkCalls { get; } = [];
+
+    public Task<WindowedDigestResult?> ComputeStreamDigestsWindowedCountingArchivedAsync(
+        IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, Guid? resumeAfterStreamId, int maxDigests,
+        TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+      WindowedArchivedCalls++;
+      return Task.FromResult(WindowedArchivedResult);
+    }
+
+    public Task<ArchivedChunkFold?> ComputeStreamDigestsForChunkCountingArchivedAsync(
+        Guid originServiceId, IReadOnlyList<Guid> streamIds, long sinceSequence, long untilSequence, TimeSpan settleWindow,
+        CancellationToken cancellationToken = default) {
+      ArchivedChunkCalls.Add((sinceSequence, untilSequence));
+      return Task.FromResult(ArchivedChunkFold);
+    }
+
+    /// <summary>#3014: how many held events a window placement places; 0 places nothing.</summary>
+    public int HeldPlacedInWindow { get; set; }
+    public List<(long Since, long Until, IReadOnlyList<StreamDigest> Buckets, int Bound)> HeldPlacements { get; } = [];
+
+    public Task<int> IntegrityPlaceHeldInWindowAsync(
+        Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
+        int unknownAnswersBeforeResolution, TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+      HeldPlacements.Add((sinceSequence, untilSequence, originBuckets, unknownAnswersBeforeResolution));
+      return Task.FromResult(HeldPlacedInWindow);
     }
 
     /// <summary>#2102: the folds of events held from the origin without an origin sequence.</summary>
@@ -4136,9 +4252,33 @@ public partial class IntegrityManifestReceptorTests {
   }
 
   [Test]
-  public async Task WindowedType_HeldEventsCompletingTheWindow_AdvanceTheSealAsync() {
+  public async Task WindowedType_HeldEventsCompletingTheWindow_ArePlacedInIt_AndTheSealAdvancesAsync() {
     var (coordinator, transport, _, receptor) = _heldFixture();
     coordinator.Seal = 100;   // #2107: the audit asked from the seal; a window above it is never sealed
+    coordinator.WindowedTypeResult = new WindowedDigestResult {
+      Digests = [_typeDigest("Contracts.TypeX", 0x1, 0x1, 1)],
+      ComputedThrough = 300,
+    };
+    coordinator.UnsequencedDigests = [_typeDigest("Contracts.TypeX", 0x6, 0x6, 2)];
+    coordinator.HeldPlacedInWindow = 2;
+
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
+
+    var (placementSince, placementUntil, placementBuckets, _) = coordinator.HeldPlacements.Single();
+    await Assert.That((placementSince, placementUntil)).IsEqualTo((100L, 300L));
+    await Assert.That(placementBuckets.Select(b => (b.EventType, b.DigestLo, b.EventCount)))
+      .IsEquivalentTo([("Contracts.TypeX", 0x7L, 3)]).Because("the origin's digest of each bucket the held events completed");
+    await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(300L)
+      .Because("the held events completing the window are placed in it by verification, so the window is verified (#3014)");
+    await Assert.That(transport.Published).IsEmpty().Because("nothing to drill into");
+    await Assert.That(coordinator.UnsequencedAsks.Single().Streams).IsNull()
+      .Because("the type-level compare folds the held events per (tenant, type)");
+  }
+
+  [Test]
+  public async Task WindowedType_HeldEventsCompletingTheWindow_ThatNothingPlaces_LeaveTheWindowUnsealedAsync() {
+    var (coordinator, _, _, receptor) = _heldFixture();
+    coordinator.Seal = 100;
     coordinator.WindowedTypeResult = new WindowedDigestResult {
       Digests = [_typeDigest("Contracts.TypeX", 0x1, 0x1, 1)],
       ComputedThrough = 300,
@@ -4147,11 +4287,26 @@ public partial class IntegrityManifestReceptorTests {
 
     await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
 
-    await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(300L)
-      .Because("every event of the window is held, so the window is verified");
-    await Assert.That(transport.Published).IsEmpty().Because("nothing to drill into");
-    await Assert.That(coordinator.UnsequencedAsks.Single().Streams).IsNull()
-      .Because("the type-level compare folds the held events per (tenant, type)");
+    await Assert.That(coordinator.HeldPlacements.Count).IsEqualTo(1);
+    await Assert.That(coordinator.SealAdvancedTo).IsNull()
+      .Because("a seal never passes an event nobody positioned, placed or excluded (#3014, owner's decision 2A): the held "
+        + "events may complete the window, but until they are placed in it the window is undecided");
+  }
+
+  [Test]
+  public async Task WindowedType_AWindowThePlacedFoldMatches_PlacesNothingAsync() {
+    var (coordinator, _, _, receptor) = _heldFixture();
+    coordinator.Seal = 100;
+    coordinator.WindowedTypeResult = new WindowedDigestResult {
+      Digests = [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)],
+      ComputedThrough = 300,
+    };
+    coordinator.UnsequencedDigests = [_typeDigest("Contracts.TypeX", 0x6, 0x6, 2)];
+
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
+
+    await Assert.That(coordinator.HeldPlacements).IsEmpty().Because("the held events are not part of a window that matches without them");
+    await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(300L);
   }
 
   [Test]

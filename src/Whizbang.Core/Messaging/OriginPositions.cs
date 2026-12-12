@@ -83,12 +83,29 @@ public sealed record OriginPosition(Guid EventId, long CommitSequence) {
   public Guid? StreamId { get; init; }
 
   /// <summary>
+  /// #2994: the version the origin appended the event at in its stream, for an event it wrote and still holds. The asker
+  /// stores it as the event's origin stream version where it holds none, so received history from before events carried
+  /// their version is ordered by it. Null from an older origin, and for an event the origin keeps only as a position.
+  /// </summary>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  public long? StreamVersion { get; init; }
+
+  /// <summary>
   /// #2865: for a superseding event, the place the origin counts its key at in its own lane (its first copy's place, or
   /// the place a cut carried it at). An asker whose copy counts the key at another place moves it there. Null for any
   /// other event, and from an origin that predates the field.
   /// </summary>
   /// <docs>fundamentals/events/superseding-events#each-lane-counts-its-own-copy</docs>
   public long? SlotPlace { get; init; }
+
+  /// <summary>
+  /// #2991: for a composite child the origin placed by exact correspondence with one of its own copies (an asked id it never
+  /// wrote, derived before #2266), the copy's own id: the id the origin folds at this position. The asker records it and
+  /// folds the child under it, so its window folds equal the origin's. Null for an event the origin holds under the asked
+  /// id, and from an origin that predates the field; a receiver that predates it ignores it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  public Guid? OriginEventId { get; init; }
 }
 
 /// <summary>
@@ -119,6 +136,14 @@ public sealed record OriginPositionsAnswer : ICommand, IControlPlaneMessage {
 
   /// <summary>The asked events the origin cannot place: never written there, or gone without a sequence.</summary>
   public IReadOnlyList<Guid> Unknown { get; init; } = [];
+
+  /// <summary>
+  /// #2994: true from an origin whose release answers each position with the stream version it appended the event at
+  /// (<see cref="OriginPosition.StreamVersion"/>). An origin of an earlier release sends none and leaves this false; the
+  /// asker then asks that origin's history for its versions again later, so either service can be upgraded first.
+  /// </summary>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  public bool AnswersStreamVersions { get; init; }
 }
 
 /// <summary>
@@ -165,6 +190,18 @@ public sealed class OriginPositionFillOptions {
   public int UnknownAnswersBeforeResolution { get; set; } = 3;
 
   /// <summary>
+  /// How fast the wait before asking again grows once an event has been answered unknown
+  /// <see cref="UnknownAnswersBeforeResolution"/> times (<c>...:OriginPositionFill:UnknownRecheckBackoffFactor</c>,
+  /// default 2, #3015). An event answered unknown n times, n at or past the bound, is asked again
+  /// <see cref="UnknownRecheckAfter"/> × factor^(n − bound + 1) after it was last asked: with the defaults, two days after
+  /// the third unknown answer, then four, eight, sixteen. Asks over a run of N days then number about log2(N), never one a
+  /// day, yet an origin that comes to know the event (a newer build, an archive it finished indexing) is still asked in
+  /// time. The answer that reaches the bound escalates the event to an operator, once. Greater than 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  public double UnknownRecheckBackoffFactor { get; set; } = 2.0;
+
+  /// <summary>
   /// The backlog of one origin at which a cycle catches up (<c>...:OriginPositionFill:CatchUpBacklog</c>, default 10,000,
   /// #2817): when any origin still holds at least this many received events without a position, the cycle sends up to
   /// <see cref="CatchUpMaxBatchesPerCycle"/> requests instead of <see cref="MaxBatchesPerCycle"/>. At least 1.
@@ -197,6 +234,19 @@ public sealed class OriginPositionFillOptions {
   public TimeSpan CatchUpTarget { get; set; } = TimeSpan.FromHours(2);
 
   /// <summary>
+  /// The perspective rewinds that may wait before a catching-up cycle keeps to the base budget
+  /// (<c>...:OriginPositionFill:CatchUpMaxPendingRewinds</c>, default 1,000, #3008). A fill that reorders a stream flags a
+  /// full-replay rewind for every perspective on it, and those rewinds land on the perspective drain, which is not
+  /// throttled against the fill: at the catch-up pace a large unpositioned history flagged tens of thousands of them in a
+  /// few hours, and the drain fell behind. While at least this many cursors wait for their rewind, a cycle sends
+  /// <see cref="MaxBatchesPerCycle"/> requests instead of the catch-up budget, and catches up again once the drain has
+  /// worked them down. Read only by a catching-up cycle, as one bounded read of the flagged cursors' index. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#catching-up-a-large-backlog</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Step_ACatchingUpCycle_KeepsToTheBaseBudget_WhileTheRewindsItCausedWaitAsync</tests>
+  public int CatchUpMaxPendingRewinds { get; set; } = 1_000;
+
+  /// <summary>
   /// The most held rows one request's batch reads (<c>...:OriginPositionFill:MaxRowsReadPerBatch</c>, default 2,000, #2862).
   /// A batch asks only about events an integrity digest counts and not answered unknown within
   /// <see cref="UnknownRecheckAfter"/>; it reads past the other rows, up to this many, so they never spend a request. Never
@@ -225,6 +275,17 @@ public sealed class OriginPositionFillOptions {
   /// <docs>resilience/stream-integrity#an-event-purged-before-its-position-was-kept-is-placed-by-verification</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BoundsBelowTheirFloor_FailNamingTheKeyAsync</tests>
   public int MaxPlacementAsksPerCycle { get; set; } = 10;
+
+  /// <summary>
+  /// The requests one maintenance cycle sends for the origin stream versions of received events stored without one
+  /// (<c>...:OriginPositionFill:StreamVersionBatchesPerCycle</c>, default 10, #2994). They have a budget of their own, so
+  /// a backlog of missing positions never starves them and they never spend its requests. Each request names up to
+  /// <see cref="BatchSize"/> events and reads up to <see cref="MaxRowsReadPerBatch"/> rows. Nothing is asked while stream
+  /// order rule 1 is in force. Zero or less asks for none.
+  /// </summary>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:Step_AsksForStreamVersions_WithinItsOwnBudget_AndTheAnswerFillsThemAsync</tests>
+  public int StreamVersionBatchesPerCycle { get; set; } = 10;
 }
 
 /// <summary>

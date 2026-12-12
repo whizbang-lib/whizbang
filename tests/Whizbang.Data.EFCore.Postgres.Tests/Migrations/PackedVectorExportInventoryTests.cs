@@ -58,6 +58,8 @@ public partial class PackedVectorExportInventoryTests {
     ["wh_vector_archive_unpack_batch"] = (Use.Write, "#2627: the unpack writes archived bodies back as JSON numbers, in place"),
     ["fetch_events_by_ids"] = (Use.InProcess, "the perspective worker's read: deserialized through the generated readers"),
     ["get_stream_events_in_stream_order"] = (Use.InProcess, "the perspective drain: deserialized through the generated readers"),
+    // #2993: a repair child of a stream archived here is parked for the stream's restore unless the database archive holds it.
+    ["store_inbox_messages"] = (Use.InProcess, "probes wh_event_archive for a repaired event's id (SELECT 1); reads no body"),
     ["get_stream_events_with_cursor_generation"] = (Use.InProcess,
       "#2788: the perspective drain's fetch with each row's cursor generation: deserialized through the generated readers"),
     ["get_stream_events_with_origin_order"] = (Use.InProcess,
@@ -78,9 +80,11 @@ public partial class PackedVectorExportInventoryTests {
 
   /// <summary>Every driver source whose SQL names a stored-body table, with how many times, and why its form is right.</summary>
   private static readonly Dictionary<string, (int Count, Use Use, string Reason)> _sources = new(StringComparer.Ordinal) {
-    ["src/Whizbang.Data.EFCore.Postgres/EFCoreWorkCoordinator.cs"] = (3, Use.Export,
+    ["src/Whizbang.Data.EFCore.Postgres/EFCoreWorkCoordinator.cs"] = (6, Use.Export,
       "the redelivery selection sends bodies to a peer (integrity repair) and to the audit rebuild, both onto the "
-      + "transport, so it reads the wire form; its other read is the orphaned-lifecycle probe, which reads no body"),
+      + "transport, so it reads the wire form; its other reads are the orphaned-lifecycle probe, (#3034) the window "
+      + "fold that counts archived history and (#3054) its probe for archived rows without a place, which read ids, "
+      + "flags and positions, never a body"),
     ["src/Whizbang.Data.Dapper.Postgres/DapperPostgresEventStore.cs"] = (5, Use.InProcess,
       "the Dapper event store's reads and writes: typed through the generated readers, and its append writes through wh_append_event"),
     ["src/Whizbang.Data.EFCore.Postgres/Configuration/WhizbangModelBuilderExtensions.cs"] = (1, Use.InProcess,

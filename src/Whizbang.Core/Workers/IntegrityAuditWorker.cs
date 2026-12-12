@@ -480,7 +480,16 @@ public sealed partial class IntegrityAuditWorker(
       // old, so what no remembered value tracks (an origin event that settles after the match) is still found. The
       // full-history compare re-verifies below the seal, which an unchanged open window says nothing about.
       var reason = sweep ? "sweep" : "every_cycle";
-      if (!sweep && maxSkip > TimeSpan.Zero) {
+      // #3044: the streams of this origin whose start this service cannot settle alone, due an ask, ride on it, stamped
+      // with its id so its answer is read against them. An origin due them is asked even when nothing else moved.
+      Guid requestId = TrackedGuid.New();
+      var askLink = Observability.IntegrityTracing.LinkFrom(cycleSpan, requestId);
+      var startQuestions = await coordinator.IntegrityClaimStreamStartQuestionsAsync(originId, requestId,
+        auditClock.GetUtcNow(), STREAM_START_REASK_AFTER, RequestIntegrityManifest.MAX_STREAM_START_QUESTIONS, cancellationToken)
+        .ConfigureAwait(false);
+      if (!sweep && startQuestions.Count > 0) {
+        reason = STREAM_STARTS_ASK_REASON;
+      } else if (!sweep && maxSkip > TimeSpan.Zero) {
         var decision = await coordinator.IntegrityDecideOriginAskAsync(originId, auditClock.GetUtcNow(), maxSkip, cancellationToken)
           .ConfigureAwait(false);
         if (decision == IntegrityAskDecision.Skip) {
@@ -505,7 +514,6 @@ public sealed partial class IntegrityAuditWorker(
       // #2262: the generation recorded beside the seal, so the origin answers how far its history was rewritten since and
       // a new generation lowers the seal only that far. A sweep's answer passes the same guard, so it names it too.
       var knownGeneration = await coordinator.GetIntegritySealGenerationAsync(originId, cancellationToken).ConfigureAwait(false);
-      var askLink = Observability.IntegrityTracing.LinkFrom(cycleSpan, TrackedGuid.New());
       var envelope = new MessageEnvelope<RequestIntegrityManifest> {
         Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
         MessageId = new MessageId(TrackedGuid.New()),
@@ -529,6 +537,8 @@ public sealed partial class IntegrityAuditWorker(
           RuleFingerprint = pairGuard.StampFor(originName, IntegrityPairSide.Consumer, consumed),
           // #2365: the ask's id and the cycle's trace link, echoed by the origin's answer.
           RequestId = askLink.RequestId,
+          // #3044: the open stream starts the origin is asked about; null asks nothing.
+          StreamStartQuestions = startQuestions.Count > 0 ? startQuestions : null,
           TraceParent = askLink.TraceParent,
         },
         Hops = [
@@ -564,6 +574,16 @@ public sealed partial class IntegrityAuditWorker(
   }
 
   /// <summary>The <c>reason</c> tag of an ask the store decided (#2349).</summary>
+  /// <summary>
+  /// #3044: how long a stream start that is still open waits between two asks of its origin: an answer that settles it
+  /// closes it at once, and one that cannot (an origin that predates the question, or holds nothing either) is asked again
+  /// a week later, so an origin upgraded since is heard.
+  /// </summary>
+  internal static readonly TimeSpan STREAM_START_REASK_AFTER = TimeSpan.FromDays(7);
+
+  /// <summary>#3044: the ask reason of an ask made for the stream start questions it carries.</summary>
+  internal const string STREAM_STARTS_ASK_REASON = "stream_starts";
+
   private static string _askReason(IntegrityAskDecision decision) => decision switch {
     IntegrityAskDecision.Moved => "moved",
     IntegrityAskDecision.BoundReached => "bound_reached",

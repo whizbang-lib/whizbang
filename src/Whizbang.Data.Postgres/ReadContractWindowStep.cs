@@ -61,7 +61,7 @@ public sealed partial class ReadContractWindowStep : IMaintenanceStep {
     var database = PostgresArchiveConnection.For(services);
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {prefix}wh_close_read_contract_window()", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {prefix}wh_close_read_contract_window()", connection);
     var status = (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     if (status == CLOSED_NOW) {
       LogClosed(_logger);

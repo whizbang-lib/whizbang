@@ -105,8 +105,9 @@ public partial class OriginPositionFillSqlTests {
     await store.ResolveRepeatedUnknownAsync(origin, [phantom], 3, "consumer-svc", _t0, CancellationToken.None);
     var third = await store.ResolveRepeatedUnknownAsync(origin, [phantom], 3, "consumer-svc", _t0, CancellationToken.None);
 
-    await Assert.That(third).IsEquivalentTo([new OriginPositionUnknownResolution(phantom, Excluded: false)])
-      .Because("only the origin's own copy in the same stream proves the event a phantom; anything else is the operator's call");
+    await Assert.That(third).IsEquivalentTo([new OriginPositionUnknownResolution(phantom, Excluded: false) { Escalated = true }])
+      .Because("only the origin's own copy in the same stream proves the event a phantom; anything else is the operator's call, " +
+               "and the answer that leaves it to them escalates it (#3015)");
     await Assert.That(await _flagsAsync(conn, phantom) & EXCLUDED_FLAG).IsEqualTo(0);
   }
 
@@ -122,10 +123,11 @@ public partial class OriginPositionFillSqlTests {
     await store.ResolveRepeatedUnknownAsync(origin, [answered, ofAnotherOrigin], 2, "consumer-svc", _t0, CancellationToken.None);
     var again = await store.ResolveRepeatedUnknownAsync(origin, [notAnswered], 2, "consumer-svc", _t0, CancellationToken.None);
 
-    await Assert.That(again).IsEquivalentTo([new OriginPositionUnknownResolution(notAnswered, Excluded: false)]);
+    await Assert.That(again).IsEquivalentTo([new OriginPositionUnknownResolution(notAnswered, Excluded: false) { Escalated = true }]);
     var first = await store.ResolveRepeatedUnknownAsync(origin, [answered], 1, "consumer-svc", _t0, CancellationToken.None);
     await Assert.That(first).IsEquivalentTo([new OriginPositionUnknownResolution(answered, Excluded: false)])
-      .Because("the other origin's event was not counted under this origin, and only the named events are resolved");
+      .Because("the other origin's event was not counted under this origin, and only the named events are resolved; this one " +
+               "was escalated by the first answer that reached its bound, so a later answer does not escalate it again (#3015)");
   }
 
   [Test]

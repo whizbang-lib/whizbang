@@ -13,6 +13,11 @@
      INotificationDataSource, which is now the reserved signal lane; the parameter keeps its name and position. Source
      compatible for a caller that passed null or nothing; a caller that passed a NotificationDataSource passes a
      ConnectionLaneDataSource. -->
+<!-- #3019 (2026-12-10, pre-1.0 break under the owner's standing rule): every statement the drivers send is a
+     WhizbangNpgsqlCommand, which heals a pooled session another client left read-only. CreateWhizbangCommand and
+     CreateCoordinatorCommand return it, and StreamsWithPendingMessagesSql.ExecuteAsync takes it, since a reader read
+     through a variable typed NpgsqlCommand skips the heal (Npgsql's reader methods are not virtual). Source compatible
+     for a caller that holds the result as var or NpgsqlCommand. Upgrade note in changelog.d/3019.md. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
@@ -416,6 +421,48 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Data.Postgres.Notifications.PgRoleElector.get_HeldRoles</Target>
+    <Left>lib/net11.0/Whizbang.Data.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Postgres.WhizbangCommand.CreateCoordinatorCommand(Npgsql.NpgsqlConnection)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Postgres.WhizbangCommand.CreateCoordinatorCommand(Npgsql.NpgsqlConnection)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(Npgsql.NpgsqlConnection)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(Npgsql.NpgsqlConnection)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Postgres.StreamsWithPendingMessagesSql.ExecuteAsync(Npgsql.NpgsqlCommand,System.String,System.Collections.Generic.IReadOnlyList{System.Guid},System.Collections.Generic.IReadOnlyList{System.String},System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Postgres.StreamsWithPendingMessagesSql.ExecuteAsync(Npgsql.NpgsqlCommand,System.String,System.Collections.Generic.IReadOnlyList{System.Guid},System.Collections.Generic.IReadOnlyList{System.String},System.Threading.CancellationToken)</Target>
     <Left>lib/net11.0/Whizbang.Data.Postgres.dll</Left>
     <Right>lib/net11.0/Whizbang.Data.Postgres.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

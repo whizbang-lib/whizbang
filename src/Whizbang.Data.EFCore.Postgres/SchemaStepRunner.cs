@@ -316,7 +316,7 @@ public sealed class SchemaStepRunner {
   }
 
   private async Task<bool> _tryLockAsync(NpgsqlConnection connection, DbTransaction transaction, CancellationToken ct) {
-    await using var command = connection.CreateCommand();
+    await using var command = connection.CreateWhizbangCommand();
     command.Transaction = (NpgsqlTransaction)transaction;
     command.CommandText = "SELECT pg_try_advisory_xact_lock($1)";
     command.Parameters.Add(new NpgsqlParameter { Value = _lockId });

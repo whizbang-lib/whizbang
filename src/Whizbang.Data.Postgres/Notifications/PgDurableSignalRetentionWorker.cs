@@ -115,7 +115,7 @@ public sealed partial class PgDurableSignalRetentionWorker(
     var deleted = 0;
     int batch;
     do {
-      await using var cmd = new NpgsqlCommand($@"
+      await using var cmd = new WhizbangNpgsqlCommand($@"
         DELETE FROM {relation}
         WHERE id IN (
           SELECT s.id FROM {relation} s
@@ -138,7 +138,7 @@ public sealed partial class PgDurableSignalRetentionWorker(
   }
 
   private static async Task<string?> _sweepRelationAsync(NpgsqlConnection conn, CancellationToken cancellationToken) {
-    await using var cmd = new NpgsqlCommand("SELECT wh_partition_sweep_relation('wh_signals')", conn);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT wh_partition_sweep_relation('wh_signals')", conn);
     return await cmd.ExecuteScalarAsync(cancellationToken) as string;
   }
 

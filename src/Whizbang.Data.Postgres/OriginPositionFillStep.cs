@@ -33,6 +33,13 @@ public readonly record struct OriginPositionFillCycle(int Batches, long Requeste
   /// <summary>#2862: held events the cycle's batches passed without asking, because no integrity digest counts them.</summary>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   public int PassedIneligible { get; init; }
+
+  /// <summary>
+  /// #2994: received events the cycle named in requests for their origin stream version. Zero while stream order rule 1
+  /// is in force, and once every origin's history has been asked.
+  /// </summary>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  public long StreamVersionsRequested { get; init; }
 }
 
 /// <summary>
@@ -125,6 +132,8 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     var metrics = services.GetService<StreamIntegrityMetrics>();
     var unfilled = await store.UnfilledAsync(cancellationToken).ConfigureAwait(false);
     metrics?.UpdateUnfilledOriginPositions(unfilled);
+    // #3015: the operator's view of what was escalated to them and is still unsettled; read only when it is published.
+    metrics?.UpdateOriginPositionsAwaitingOperator(await store.AwaitingOperatorAsync(cancellationToken).ConfigureAwait(false));
 
     var tracker = services.GetService<IntegrityGapTracker>();
     var transport = services.GetService<ITransport>();
@@ -146,54 +155,122 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     // #2868: the asker's own rendering of the asked events' types rides each ask, for an origin on another build.
     var catalog = services.GetService<IMessageTypeCatalog>();
 
-    var budget = _budget(options, unfilled, interval);
+    var budget = await _heldForRewindsAsync(store, options, _budget(options, unfilled, interval), cancellationToken).ConfigureAwait(false);
     var walk = new WalkTally();
     // #2588: the pending exclusions are asked first, through the same exchange: until its origin says where it holds an
     // excluded event, the event's buckets are undecided. Then the held rows the walk reaches.
     var exclusions = new IntegrityExclusionStore(PostgresArchiveConnection.For(services));
     var sources = new AskSources(exclusions, store, options, clock);
+    var wire = new Wire(store, transport, serializer, instanceProvider, clock, catalog, integrity, requester, topic, origins);
+    var status = BUDGET;
     while (walk.Batches < budget) {
       var ask = await sources.NextAsync(cancellationToken).ConfigureAwait(false);
       if (ask is null) {
-        return _ended(walk, CAUGHT_UP);
+        status = CAUGHT_UP;
+        break;
       }
       walk.Count(ask);
       if (ask.EventIds.Count == 0) {
         continue;
       }
-      if (!origins.TryGetValue(ask.OriginServiceId, out var origin)) {
-        LogNotAudited(_logger, ask.EventIds.Count, ask.OriginServiceId);
-        continue;
+      if (await _sendAsync(wire, ask, cancellationToken).ConfigureAwait(false) is { } origin) {
+        walk.Requested += ask.EventIds.Count;
+        metrics?.OriginPositionsRequested.Add(ask.EventIds.Count, new KeyValuePair<string, object?>("origin", origin));
+        LogAsked(_logger, ask.EventIds.Count, origin, ask.OriginServiceId, ask.LapEnded);
       }
-      // #2962: and, for the asked events it answered unknown before, all that is held from it under their composites.
-      var held = await store.HeldUnderAskedPrefixesAsync(ask.OriginServiceId, ask.EventIds, cancellationToken).ConfigureAwait(false);
-      if (held.PrefixesLeftOut > 0) {
-        LogHeldPrefixesLeftOut(_logger, held.PrefixesLeftOut, origin.Name, ask.OriginServiceId, OriginPositionStore.MAX_HELD_PER_PREFIX);
-      }
-      var envelope = new MessageEnvelope<RequestOriginPositions> {
-        Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-        MessageId = new MessageId(TrackedGuid.New()),
-        Payload = new RequestOriginPositions {
-          RequesterService = requester,
-          Topic = topic,
-          EventIds = ask.EventIds,
-          RequestId = TrackedGuid.New(),
-          TypeRenderings = catalog is null ? null : await store.TypeRenderingsAsync(ask.EventIds, catalog, cancellationToken).ConfigureAwait(false),
-          HeldUnderAskedPrefixes = held.Held,
-        },
-        Hops = [ControlPlaneHop.Create(typeof(RequestOriginPositions), instanceProvider, clock.GetUtcNow())],
-        DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-        Target = origin.Name,
-      };
-      var serialized = serializer.SerializeEnvelope(envelope);
-      await transport.PublishAsync(serialized.JsonEnvelope,
-        IntegrityControlDestination.For(origin.Topic, ask.OriginServiceId, typeof(RequestOriginPositions), integrity),
-        serialized.EnvelopeType, cancellationToken: cancellationToken).ConfigureAwait(false);
-      walk.Requested += ask.EventIds.Count;
-      metrics?.OriginPositionsRequested.Add(ask.EventIds.Count, new KeyValuePair<string, object?>("origin", origin.Name));
-      LogAsked(_logger, ask.EventIds.Count, origin.Name, ask.OriginServiceId, ask.LapEnded);
     }
-    return _ended(walk, BUDGET);
+    _reportRepeats(sources, metrics);
+    var versionsRequested = await _askStreamVersionsAsync(wire, options, sources.PlacementReasked, metrics, cancellationToken)
+      .ConfigureAwait(false);
+    return _ended(walk, status) with { StreamVersionsRequested = versionsRequested };
+  }
+
+  /// <summary>
+  /// #2994: asks origins for the stream versions of received events that hold a commit sequence and none, in batches of
+  /// their own budget (<see cref="OriginPositionFillOptions.StreamVersionBatchesPerCycle"/>), so a backlog of positions
+  /// never starves them and they never spend the positions' budget. The store asks nothing while stream order rule 1 is in
+  /// force; the cycle stops at the first origin with nothing left to ask, and the next cycle starts with the next origin.
+  /// </summary>
+  private async Task<long> _askStreamVersionsAsync(Wire wire, OriginPositionFillOptions options, HashSet<Guid> reasked,
+      StreamIntegrityMetrics? metrics, CancellationToken cancellationToken) {
+    long requested = 0;
+    for (var batch = 0; batch < options.StreamVersionBatchesPerCycle; batch++) {
+      var ask = await wire.Store.AskVersionsAsync(options.BatchSize, options.MaxRowsReadPerBatch, wire.Clock.GetUtcNow(), cancellationToken)
+        .ConfigureAwait(false);
+      if (ask is null) {
+        break;
+      }
+      // #3010: a placed child this cycle already asked again carries its version on that answer; an origin that answers
+      // without one has it asked again later (OriginPositionsAnswerReceptor), so it is not asked twice in one cycle.
+      if (reasked.Count > 0) {
+        ask = ask with { EventIds = [.. ask.EventIds.Where(id => !reasked.Contains(id))] };
+        if (ask.EventIds.Count == 0) {
+          continue;
+        }
+      }
+      if (await _sendAsync(wire, ask, cancellationToken).ConfigureAwait(false) is { } origin) {
+        requested += ask.EventIds.Count;
+        metrics?.OriginStreamVersionsRequested.Add(ask.EventIds.Count, new KeyValuePair<string, object?>("origin", origin));
+        LogAskedVersions(_logger, ask.EventIds.Count, origin, ask.OriginServiceId);
+      }
+    }
+    return requested;
+  }
+
+  // What one cycle sends its requests with.
+  private sealed record Wire(
+    OriginPositionStore Store, ITransport Transport, IEnvelopeSerializer Serializer, IServiceInstanceProvider? InstanceProvider,
+    TimeProvider Clock, IMessageTypeCatalog? Catalog, StreamIntegrityOptions Integrity, string Requester, string Topic,
+    Dictionary<Guid, (string Name, string Topic)> Origins);
+
+  /// <summary>
+  /// Sends one batch to its origin as a <see cref="RequestOriginPositions"/>. Returns the origin's name, or null when this
+  /// service does not audit the origin, which is logged and not sent.
+  /// </summary>
+  private async Task<string?> _sendAsync(Wire wire, OriginPositionAsk ask, CancellationToken cancellationToken) {
+    if (!wire.Origins.TryGetValue(ask.OriginServiceId, out var origin)) {
+      LogNotAudited(_logger, ask.EventIds.Count, ask.OriginServiceId);
+      return null;
+    }
+    // #2962: and, for the asked events it answered unknown before, all that is held from it under their composites.
+    // #3010: a re-ask of children held already placed sends the held set of the asked ids' own prefixes.
+    var held = ask.PlacementReask
+      ? await wire.Store.HeldUnderPrefixesOfAsync(ask.OriginServiceId, ask.EventIds, cancellationToken).ConfigureAwait(false)
+      : await wire.Store.HeldUnderAskedPrefixesAsync(ask.OriginServiceId, ask.EventIds, cancellationToken).ConfigureAwait(false);
+    if (held.PrefixesLeftOut > 0) {
+      LogHeldPrefixesLeftOut(_logger, held.PrefixesLeftOut, origin.Name, ask.OriginServiceId, OriginPositionStore.MAX_HELD_PER_PREFIX);
+    }
+    var envelope = new MessageEnvelope<RequestOriginPositions> {
+      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
+      MessageId = new MessageId(TrackedGuid.New()),
+      Payload = new RequestOriginPositions {
+        RequesterService = wire.Requester,
+        Topic = wire.Topic,
+        EventIds = ask.EventIds,
+        RequestId = TrackedGuid.New(),
+        TypeRenderings = wire.Catalog is null
+          ? null
+          : await wire.Store.TypeRenderingsAsync(ask.EventIds, wire.Catalog, cancellationToken).ConfigureAwait(false),
+        HeldUnderAskedPrefixes = held.Held,
+      },
+      Hops = [ControlPlaneHop.Create(typeof(RequestOriginPositions), wire.InstanceProvider, wire.Clock.GetUtcNow())],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
+      Target = origin.Name,
+    };
+    var serialized = wire.Serializer.SerializeEnvelope(envelope);
+    await wire.Transport.PublishAsync(serialized.JsonEnvelope,
+      IntegrityControlDestination.For(origin.Topic, ask.OriginServiceId, typeof(RequestOriginPositions), wire.Integrity),
+      serialized.EnvelopeType, cancellationToken: cancellationToken).ConfigureAwait(false);
+    return origin.Name;
+  }
+
+  // #3016: what a cycle dropped as a repeat of an ask it had already sent, counted and logged once per cycle.
+  private void _reportRepeats(AskSources sources, StreamIntegrityMetrics? metrics) {
+    if (sources.Repeats == 0) {
+      return;
+    }
+    metrics?.DuplicateRequestsDropped.Add(sources.Repeats, new KeyValuePair<string, object?>("kind", "origin_positions"));
+    LogRepeatsDropped(_logger, sources.Repeats);
   }
 
   // What the cycle's batches took and passed (#2862).
@@ -226,15 +303,35 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
 
   /// <summary>
   /// The batches one cycle asks for, in order: the pending exclusions first (#2588), then the copies counted at an
-  /// inherited place their origin has not confirmed (#2865, whose answer carries the place), then the held rows the walk
-  /// reaches. A source that answers nothing is not asked again in the cycle.
+  /// inherited place their origin has not confirmed (#2865, whose answer carries the place), then the children placed
+  /// under their legacy ids without the origin's id (#3010), then the held rows the walk reaches. A source that answers nothing is not asked again in the cycle. #3016: a batch naming the same events of the
+  /// same origin as one the cycle already took (a walk whose lap pause passed inside the cycle starts over before the
+  /// origin's answer to its first ask has arrived) comes back empty, so it is not sent, and is counted.
   /// </summary>
   private sealed class AskSources(
       IntegrityExclusionStore exclusions, OriginPositionStore store, OriginPositionFillOptions options, TimeProvider clock) {
     private bool _exclusionsCaughtUp;
     private bool _placesCaughtUp;
+    private bool _placedChildrenCaughtUp;
+    private readonly HashSet<string> _taken = new(StringComparer.Ordinal);
+
+    /// <summary>The batches this cycle dropped as repeats of one it had already taken.</summary>
+    public int Repeats { get; private set; }
+
+    /// <summary>#3010: the placed children this cycle asked again, which its stream-version asks leave out.</summary>
+    public HashSet<Guid> PlacementReasked { get; } = [];
 
     public async Task<OriginPositionAsk?> NextAsync(CancellationToken cancellationToken) {
+      var ask = await _nextAsync(cancellationToken).ConfigureAwait(false);
+      if (ask is null || ask.EventIds.Count == 0
+          || _taken.Add(ask.OriginServiceId.ToString("N") + ":" + string.Join(",", ask.EventIds.Select(id => id.ToString("N")).Order(StringComparer.Ordinal)))) {
+        return ask;
+      }
+      Repeats++;
+      return ask with { EventIds = [] };
+    }
+
+    private async Task<OriginPositionAsk?> _nextAsync(CancellationToken cancellationToken) {
       if (!_exclusionsCaughtUp) {
         var exclusion = await exclusions.AskAsync(options.BatchSize, options.LapPause, clock.GetUtcNow(), cancellationToken)
           .ConfigureAwait(false);
@@ -251,11 +348,38 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
         }
         _placesCaughtUp = true;
       }
-      // #2862: a batch reads past the held rows it does not ask about, up to MaxRowsReadPerBatch.
+      if (!_placedChildrenCaughtUp) {
+        // #3010: children placed under their legacy ids without the origin's id, in a stream recorded as a settled
+        // identity difference, asked for the id again, at most three times.
+        var placed = await store.AskPlacedChildrenAsync(options.BatchSize, options.UnknownRecheckAfter,
+            clock.GetUtcNow(), cancellationToken).ConfigureAwait(false);
+        if (placed is not null) {
+          PlacementReasked.UnionWith(placed.EventIds);
+          return placed;
+        }
+        _placedChildrenCaughtUp = true;
+      }
+      // #2862: a batch reads past the held rows it does not ask about, up to MaxRowsReadPerBatch. #3015: an event its origin
+      // keeps answering unknown is asked on a backoff from the resolution bound on.
       return await store.AskAsync(options.BatchSize, options.MaxRowsReadPerBatch, options.LapPause, options.UnknownRecheckAfter,
-          clock.GetUtcNow(), cancellationToken)
+          options.UnknownAnswersBeforeResolution, options.UnknownRecheckBackoffFactor, clock.GetUtcNow(), cancellationToken)
         .ConfigureAwait(false);
     }
+  }
+
+  // #3008 (F1): the rewinds the catch-up's fills flag land on the perspective drain; while too many wait, the cycle keeps
+  // to the base budget. Read only when catching up.
+  private async Task<int> _heldForRewindsAsync(
+      OriginPositionStore store, OriginPositionFillOptions options, int budget, CancellationToken cancellationToken) {
+    if (budget <= options.MaxBatchesPerCycle) {
+      return budget;
+    }
+    var pendingRewinds = await store.PendingRewindsAsync(options.CatchUpMaxPendingRewinds, cancellationToken).ConfigureAwait(false);
+    if (pendingRewinds < options.CatchUpMaxPendingRewinds) {
+      return budget;
+    }
+    LogCatchUpHeldForRewinds(_logger, options.MaxBatchesPerCycle, budget, pendingRewinds);
+    return options.MaxBatchesPerCycle;
   }
 
   // #2817: the base budget, or a catch-up budget once one origin's backlog reaches the mark. #2862: the catch-up budget is
@@ -280,6 +404,12 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     return new OriginPositionFillCycle(0, 0, status);
   }
 
+  [LoggerMessage(EventId = 10, Level = LogLevel.Information,
+    Message = "Origin-position fill keeps to its base budget of {Budget} request(s) instead of catching up with {CatchUpBudget}: " +
+              "at least {PendingRewinds} perspective rewind(s) its fills flagged still wait for the perspective drain " +
+              "(Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxPendingRewinds, #3008)")]
+  private static partial void LogCatchUpHeldForRewinds(ILogger logger, int budget, int catchUpBudget, long pendingRewinds);
+
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,
     Message = "Asked origin '{OriginServiceName}' ({OriginServiceId}) for the commit sequences of {Count} received event(s) " +
               "stored without one; lap ended: {LapEnded} (#2544)")]
@@ -289,6 +419,11 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     Message = "{Count} received event(s) from origin {OriginServiceId} are stored without its commit sequence, but this " +
               "service does not audit that origin (no checkpoint with a request address), so they are not asked for (#2544)")]
   static partial void LogNotAudited(ILogger logger, int count, Guid originServiceId);
+
+  [LoggerMessage(EventId = 8, Level = LogLevel.Information,
+    Message = "Asked origin '{OriginServiceName}' ({OriginServiceId}) for the stream versions of {Count} received event(s) " +
+              "stored without one (#2994)")]
+  static partial void LogAskedVersions(ILogger logger, int count, string originServiceName, Guid originServiceId);
 
   [LoggerMessage(EventId = 3, Level = LogLevel.Debug, Message = "Origin position fill {Status}")]
   static partial void LogSkipped(ILogger logger, string status);
@@ -304,13 +439,19 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
 
   [LoggerMessage(EventId = 5, Level = LogLevel.Information,
     Message = "Origin position fill {Status}: asked about {Requested} received event(s) in {Batches} batch(es); passed " +
-              "{PassedUnknown} already answered unknown (asked again after the recheck interval) and {PassedIneligible} " +
+              "{PassedUnknown} already answered unknown (asked again after the recheck interval, which grows past the " +
+              "resolution bound) and {PassedIneligible} " +
               "that no integrity comparison reads (never asked) (#2862)")]
   static partial void LogCycle(ILogger logger, string status, long requested, int batches, int passedUnknown, int passedIneligible);
 
   [LoggerMessage(EventId = 6, Level = LogLevel.Debug,
     Message = "Origin position fill {Status}: nothing to fill (#2862)")]
   static partial void LogNothingToFill(ILogger logger, string status);
+
+  [LoggerMessage(EventId = 9, Level = LogLevel.Information,
+    Message = "Origin position fill dropped {Repeats} batch(es) that named the same events of the same origin as an ask " +
+              "already sent this cycle: one request per origin, events and kind per cycle (#3016)")]
+  static partial void LogRepeatsDropped(ILogger logger, int repeats);
 
   [LoggerMessage(EventId = 7, Level = LogLevel.Warning,
     Message = "{Count} composite prefix(es) of events origin '{OriginServiceName}' ({OriginServiceId}) answered unknown hold " +

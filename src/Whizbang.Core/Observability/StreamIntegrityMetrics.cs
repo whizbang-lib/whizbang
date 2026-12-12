@@ -93,7 +93,8 @@ public sealed class StreamIntegrityMetrics {
   public PassiveCounter<long> RebuildsRequested { get; }
 
   /// <summary>Manifest requests sent to origins by the audit worker. Tagged by origin, sweep and reason (#2349:
-  /// nothing_remembered, moved, bound_reached, every_cycle or sweep).</summary>
+  /// nothing_remembered, moved, bound_reached, every_cycle or sweep; #3044: stream_starts, an ask made for the stream start
+  /// questions it carries).</summary>
   public PassiveCounter<long> ManifestsRequested { get; }
 
   /// <summary>Manifest chunks answered as an origin. Tagged by level.</summary>
@@ -109,6 +110,14 @@ public sealed class StreamIntegrityMetrics {
   /// </summary>
   /// <docs>resilience/stream-integrity#events-held-without-an-origin-sequence</docs>
   public PassiveCounter<long> UnplacedBuckets { get; }
+
+  /// <summary>
+  /// #3035: buckets a whole-history (table-level) comparison found differing from the origin only by composite children
+  /// placed by correspondence, whose stored digest still folds the ids they are held under. Known, explained by their
+  /// recorded placements: none is reported, repaired or kept open. Tagged by origin and level.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-stored-digest-differing-only-by-placed-children-is-known</docs>
+  public PassiveCounter<long> PlacementExplainedBuckets { get; }
 
   /// <summary>
   /// #2115: ledger rows the idle re-check claimed and asked their owner to answer again. Tagged by origin.
@@ -343,10 +352,32 @@ public sealed class StreamIntegrityMetrics {
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   public PassiveCounter<long> OriginPositionsFilled { get; }
 
+  /// <summary>#2994: received events named in a request for their origin stream version, tagged by <c>origin</c>.</summary>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  public PassiveCounter<long> OriginStreamVersionsRequested { get; }
+
+  /// <summary>#2994: received events given the origin stream version an origin's answer carried, tagged by <c>origin</c>.</summary>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  public PassiveCounter<long> OriginStreamVersionsFilled { get; }
+
   /// <summary>#2544: position answers that did not fill, tagged by <c>origin</c> and <c>answer</c>: <c>not_yet_stamped</c>
   /// (asked again on the next lap) or <c>unknown</c> (never asked again).</summary>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   public PassiveCounter<long> OriginPositionsUnfilled { get; }
+
+  /// <summary>
+  /// #3015: received events escalated to an operator, tagged by <c>origin</c>: answered unknown the resolution bound's number
+  /// of times with no origin copy in their stream. Each event counts once.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  public PassiveCounter<long> OriginPositionsEscalated { get; }
+
+  /// <summary>
+  /// #3016: integrity requests dropped before they were sent because the same request (same origin, same events, same
+  /// kind) had already been sent in the same cycle, tagged by <c>kind</c>.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#one-request-per-cycle</docs>
+  public PassiveCounter<long> DuplicateRequestsDropped { get; }
 
   /// <summary>
   /// #2979: received events placed in an epoch by verification, their origin having purged them before it kept positions,
@@ -533,6 +564,9 @@ public sealed class StreamIntegrityMetrics {
     UnplacedBuckets = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.unplaced_buckets",
       description: "Windowed stream buckets left undecided because events are held without the origin's sequence; tagged by origin");
+    PlacementExplainedBuckets = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.placement_explained_buckets",
+      description: "Buckets whose stored digest differs from the origin's only by children placed by correspondence: known, not reported; tagged by origin and level");
     LedgerRowsRechecked = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.ledger_rows_rechecked",
       description: "Ledger rows the idle re-check asked their owner to answer again; tagged by origin");
@@ -657,9 +691,25 @@ public sealed class StreamIntegrityMetrics {
     OriginPositionsFilled = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_positions_filled",
       description: "Received events whose missing origin position an origin's answer filled; tagged by origin");
+    OriginStreamVersionsRequested = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_stream_versions_requested",
+      description: "Received events named in requests for their origin stream version; tagged by origin");
+    OriginStreamVersionsFilled = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_stream_versions_filled",
+      description: "Received events given the origin stream version an origin's answer carried; tagged by origin");
     OriginPositionsUnfilled = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_positions_not_filled",
       description: "Position answers that filled nothing; tagged by origin and answer (not_yet_stamped | unknown)");
+    DuplicateRequestsDropped = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.duplicate_requests_dropped",
+      description: "Integrity requests dropped before they were sent, as repeats of one sent in the same cycle; tagged by kind");
+    OriginPositionsEscalated = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_positions_escalated",
+      description: "Received events escalated to an operator, their origin having answered them unknown the resolution bound's number of times; tagged by origin");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.origin_positions_awaiting_operator",
+      () => _perOrigin(_awaitingOperator),
+      description: "Received events escalated to an operator and still unsettled (held without a position, not placed), per origin");
     EventsPlacedByVerification = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.events_placed",
       description: "Received events placed in an epoch by verification, purged by their origin before it kept positions; tagged by origin");
@@ -965,6 +1015,7 @@ public sealed class StreamIntegrityMetrics {
   private long _unauditedSeals;
 
   private volatile IReadOnlyList<(Guid OriginServiceId, long Unfilled)> _unfilledPositions = [];
+  private volatile IReadOnlyList<(Guid OriginServiceId, long Awaiting)> _awaitingOperator = [];
 
   private volatile IReadOnlyList<(Guid OriginServiceId, long Excluded, long Pending)> _exclusions = [];
 
@@ -997,6 +1048,25 @@ public sealed class StreamIntegrityMetrics {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Step_AsksEachOriginInBoundedBatches_CountsAndLogsEachAsync</tests>
   public void UpdateUnfilledOriginPositions(IReadOnlyList<(Guid OriginServiceId, long Unfilled)>? unfilled) =>
     _unfilledPositions = unfilled ?? [];
+
+  /// <summary>
+  /// #3015: publishes, per origin, the received events escalated to an operator and still unsettled, read each maintenance
+  /// cycle by the position fill.
+  /// </summary>
+  /// <param name="awaiting">The count per origin; null resets to none.</param>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownBackoff.cs:Step_PublishesTheEventsAwaitingAnOperator_PerOriginAsync</tests>
+  public void UpdateOriginPositionsAwaitingOperator(IReadOnlyList<(Guid OriginServiceId, long Awaiting)>? awaiting) =>
+    _awaitingOperator = awaiting ?? [];
+
+  private static Measurement<long>[] _perOrigin(IReadOnlyList<(Guid OriginServiceId, long Count)> counts) {
+    var measurements = new Measurement<long>[counts.Count];
+    for (var i = 0; i < counts.Count; i++) {
+      measurements[i] = new Measurement<long>(counts[i].Count,
+        new KeyValuePair<string, object?>(ORIGIN_SERVICE_ID_TAG, counts[i].OriginServiceId.ToString()));
+    }
+    return measurements;
+  }
 
   /// <summary>
   /// Publishes how many seals this service holds for origins it does not audit (#2544): no checkpoint from the origin was

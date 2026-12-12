@@ -106,6 +106,22 @@ public sealed partial class IntegrityDeliveryWorker(
     }
   }
 
+  /// <summary>
+  /// One drain pass, as the worker's loop runs it: on the maintainer, under the idle gate, up to the pass's budget. Returns
+  /// how many deliveries the pass ended (handled, failed for a retry, or dropped at their bound); 0 when there was nothing
+  /// to drain or the pass did not run, so a caller that runs passes until one returns 0 has emptied the queue. For hosts and
+  /// harnesses that drive integrity work themselves, as <see cref="RepairDrainWorker.DrainOnceAsync"/> and
+  /// <see cref="IntegrityLedgerRecheckWorker.RecheckOnceAsync"/> do for theirs.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The deliveries the pass ended.</returns>
+  /// <docs>resilience/stream-integrity#integrity-work-runs-on-the-maintainer</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/IntegrityDeliveryWorkerTests.cs:DrainOnce_RunsOnePass_AndSaysHowManyDeliveriesItHandled_ProcessedFailedOrDroppedAsync</tests>
+  public async Task<int> DrainOnceAsync(CancellationToken cancellationToken) {
+    var pass = await RunPassAsync(cancellationToken).ConfigureAwait(false);
+    return pass.Processed + pass.Failed + pass.Dropped;
+  }
+
   /// <summary>One drain pass. Internal so tests drive passes directly on a fake clock.</summary>
   internal async Task<Pass> RunPassAsync(CancellationToken cancellationToken) {
     // #2910: on the maintainer, the drain runs on the reserved light slot, so a heavy step never delays it; each

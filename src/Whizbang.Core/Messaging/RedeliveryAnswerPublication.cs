@@ -78,11 +78,11 @@ public sealed class RedeliveryAnswerPublication {
     }
     var published = 0;
     if (_held is { } held) {
-      await _publishAsync(held.Plan, held.Window, bundleCount: null, notServed: null, cancellationToken).ConfigureAwait(false);
+      await _publishAsync(held.Plan, held.Window, bundleCount: null, notServed: null, purged: null, cancellationToken).ConfigureAwait(false);
       published++;
     }
     for (var i = 0; i < plans.Count - 1; i++) {
-      await _publishAsync(plans[i], answeredWindow, bundleCount: null, notServed: null, cancellationToken).ConfigureAwait(false);
+      await _publishAsync(plans[i], answeredWindow, bundleCount: null, notServed: null, purged: null, cancellationToken).ConfigureAwait(false);
       published++;
     }
     _held = (plans[plans.Count - 1], answeredWindow);
@@ -103,7 +103,7 @@ public sealed class RedeliveryAnswerPublication {
     _held = null;
     _ended = true;
     // #2340: the last bundle's place plus one is the number of bundles the answer has.
-    await _publishAsync(held.Plan, held.Window, bundleCount: _nextIndex + 1, notServed: null, cancellationToken).ConfigureAwait(false);
+    await _publishAsync(held.Plan, held.Window, bundleCount: _nextIndex + 1, notServed: null, purged: null, cancellationToken).ConfigureAwait(false);
     return 1;
   }
 
@@ -119,35 +119,53 @@ public sealed class RedeliveryAnswerPublication {
   /// <returns>The number of bundles this call published: 1, or 0 when the answer had already ended.</returns>
   /// <docs>resilience/stream-integrity#an-origin-answers-every-request</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryPumpWindowTests.NotServed.cs</tests>
-  public async Task<int> CompleteWholeAsync(
+  public Task<int> CompleteWholeAsync(
       RedeliveryAnswerWindow requestedWindow, IReadOnlyList<string>? notServedEventTypes,
+      CancellationToken cancellationToken = default) =>
+    CompleteWholeAsync(requestedWindow, notServedEventTypes, purgedStreamIds: null, cancellationToken);
+
+  /// <summary>
+  /// As <see cref="CompleteWholeAsync(RedeliveryAnswerWindow, IReadOnlyList{string}, CancellationToken)"/>, and the last
+  /// bundle also names <paramref name="purgedStreamIds"/> (#3052): the requested streams this origin purged, whose events
+  /// the answer carried none of, so the requester records them as lost instead of asking again.
+  /// </summary>
+  /// <param name="requestedWindow">The window the request asked for, which an empty answer covers.</param>
+  /// <param name="notServedEventTypes">The requested types this origin does not serve; null or empty names none.</param>
+  /// <param name="purgedStreamIds">The requested streams this origin purged; null or empty names none.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The number of bundles this call published: 1, or 0 when the answer had already ended.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-purged-is-a-recorded-loss</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryPumpWindowTests.NotServed.cs</tests>
+  public async Task<int> CompleteWholeAsync(
+      RedeliveryAnswerWindow requestedWindow, IReadOnlyList<string>? notServedEventTypes, IReadOnlyList<Guid>? purgedStreamIds,
       CancellationToken cancellationToken = default) {
     if (_ended) {
       return 0;
     }
     _ended = true;
     List<string>? notServed = notServedEventTypes is { Count: > 0 } named ? [.. named] : null;
+    List<Guid>? purged = purgedStreamIds is { Count: > 0 } streams ? [.. streams] : null;
     if (_held is { } held) {
       _held = null;
-      await _publishAsync(held.Plan, held.Window, bundleCount: _nextIndex + 1, notServed, cancellationToken).ConfigureAwait(false);
+      await _publishAsync(held.Plan, held.Window, bundleCount: _nextIndex + 1, notServed, purged, cancellationToken).ConfigureAwait(false);
       return 1;
     }
     var part = new RedeliveryAnswerPart(_answerId, _nextIndex, _nextIndex + 1, AnswersWholeType);
     _nextIndex++;
-    await _pump.PublishEmptyAnswerAsync(_topic, _target, _originServiceId, requestedWindow, part, notServed, _stateOnly,
+    await _pump.PublishEmptyAnswerAsync(_topic, _target, _originServiceId, requestedWindow, part, notServed, purged, _stateOnly,
       cancellationToken).ConfigureAwait(false);
     return 1;
   }
 
   /// <summary>
-  /// Publishes one bundle of the answer with its place in it (#2340): the next index, and on the last bundle the count
-  /// and the types not served (#2703).
+  /// Publishes one bundle of the answer with its place in it (#2340): the next index, and on the last bundle the count,
+  /// the types not served (#2703) and the streams purged (#3052).
   /// </summary>
   private Task _publishAsync(
       CompositeEnvelopePlan<RedeliveryEvent> plan, RedeliveryAnswerWindow window, int? bundleCount, List<string>? notServed,
-      CancellationToken cancellationToken) {
+      List<Guid>? purged, CancellationToken cancellationToken) {
     var part = new RedeliveryAnswerPart(_answerId, _nextIndex++, bundleCount, AnswersWholeType);
-    return _pump.PublishBundleAsync(plan, _pump.AnswerBundle(plan, _originServiceId, window, part, notServed), _topic, _target,
+    return _pump.PublishBundleAsync(plan, _pump.AnswerBundle(plan, _originServiceId, window, part, notServed, purged), _topic, _target,
       _stateOnly, cancellationToken);
   }
 }

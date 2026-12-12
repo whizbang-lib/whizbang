@@ -4,6 +4,7 @@
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using Whizbang.Core.Observability;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres;
 
@@ -52,7 +53,7 @@ public sealed partial class PostgresAdvisoryLedger(
       // Schema-qualified from the schema this service owns, the same way the statistics provider
       // qualifies its catalog reads: a co-located service must consult ITS ledger, not whichever
       // one the search path happens to reach first.
-      await using var cmd = new NpgsqlCommand(
+      await using var cmd = new WhizbangNpgsqlCommand(
         $"SELECT {schema}.wh_advisory_try_begin_report(@key, @signature, @now, @cooldown)",
         connection);
 

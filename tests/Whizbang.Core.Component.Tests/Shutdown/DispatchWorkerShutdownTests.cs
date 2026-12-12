@@ -90,7 +90,8 @@ public class DispatchWorkerShutdownTests {
       new EventMarkerResolver(NullMessageTypeCatalog.Instance), global::Microsoft.Extensions.Options.Options.Create(new global::Whizbang.Core.Messaging.RetiredEventTypesOptions()), global::Whizbang.Core.NullMessageTypeCatalog.Instance),
     runtimeReceptorRegistry: NullReceptorRegistry.Instance,
     deadLetterStore: NullDeadLetterStore.Instance,
-    generationProvider: new DefaultGenerationProvider());
+    generationProvider: new DefaultGenerationProvider(),
+    claimOptions: Options.Create(new ClaimWorkerOptions()));
 
   private static async Task<(IHost Host, InboxDispatchWorker Worker)> _startInboxAsync(HeldWork held, LifecycleStage heldStage,
       IReceptorRegistryQuery registry) {

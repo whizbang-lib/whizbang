@@ -197,6 +197,7 @@ public class InboxDispatchWorkerBoundaryIntegrationTests : EFCoreTestBase {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: NullDeadLetterStore.Instance,
       generationProvider: new DefaultGenerationProvider(),
+      claimOptions: Options.Create(new ClaimWorkerOptions()),
       leaseRegistry: new LeaseRegistry());
 
     using var cts = new CancellationTokenSource();
@@ -304,6 +305,7 @@ public class InboxDispatchWorkerBoundaryIntegrationTests : EFCoreTestBase {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: NullDeadLetterStore.Instance,
       generationProvider: new DefaultGenerationProvider(),
+      claimOptions: Options.Create(new ClaimWorkerOptions()),
       leaseRegistry: new LeaseRegistry());
 
     using var cts = new CancellationTokenSource();
@@ -412,6 +414,7 @@ public class InboxDispatchWorkerBoundaryIntegrationTests : EFCoreTestBase {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: NullDeadLetterStore.Instance,
       generationProvider: new DefaultGenerationProvider(),
+      claimOptions: Options.Create(new ClaimWorkerOptions()),
       leaseRegistry: new LeaseRegistry());
 
     using var cts = new CancellationTokenSource();

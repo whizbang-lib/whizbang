@@ -26,7 +26,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// The origin and the consumer seal epochs 10 positions wide, and each audit window covers one epoch, so an event held
 /// without a position in one epoch cannot complete the window of another, as in a long history.
 /// </remarks>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1176_AnEventPurgedBeforeItsPositionWasKeptIsPlacedByVerification.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1177_AnEventPurgedBeforeItsPositionWasKeptIsPlacedByVerification.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/VerifiedPlacementStep.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/VerifiedPlacementSettlement.cs</code-under-test>
 /// <docs>resilience/stream-integrity#an-event-purged-before-its-position-was-kept-is-placed-by-verification</docs>

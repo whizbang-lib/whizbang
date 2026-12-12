@@ -131,7 +131,7 @@ public sealed partial class WrittenHereOriginRestorationStep : IMaintenanceStep 
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
     long after, through;
-    await using (var window = new NpgsqlCommand(
+    await using (var window = new WhizbangNpgsqlCommand(
       $"SELECT after_commit_sequence, through_commit_sequence FROM {walk.Prefix}wh_written_here_restoration_window($1, $2)",
       connection, transaction)) {
       window.Parameters.AddWithValue(walk.ServiceName);
@@ -144,7 +144,7 @@ public sealed partial class WrittenHereOriginRestorationStep : IMaintenanceStep 
       await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
       return null;
     }
-    await using var restore = new NpgsqlCommand(
+    await using var restore = new WhizbangNpgsqlCommand(
       $"SELECT from_origin, restored_reactions, restored_returns, ambiguous_count FROM {walk.Prefix}wh_restore_written_here_origins($1, $2, $3)",
       connection, transaction);
     restore.Parameters.AddWithValue(after);

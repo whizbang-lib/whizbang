@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
@@ -33,8 +34,40 @@ internal enum TwoServiceAudit {
   Streams,
 }
 
-/// <summary>An event the origin emits: its stream, type, flags, superseding key and payload (JSON).</summary>
-internal readonly record struct TwoServiceEmit(Guid Stream, string Type, int Flags, string? Key, string Payload, Guid? Id = null);
+/// <summary>An event the origin emits: its stream, type, flags, superseding key and payload (JSON), optionally its own id and
+/// the tenant it is written under (its scope's <c>t</c>; null writes it tenantless).</summary>
+internal readonly record struct TwoServiceEmit(Guid Stream, string Type, int Flags, string? Key, string Payload, Guid? Id = null,
+    string? Tenant = null);
+
+/// <summary>Which way a message on the wire between the two services travels.</summary>
+internal enum TwoServiceWireDirection {
+  /// <summary>From the consumer to the origin.</summary>
+  ToOrigin,
+
+  /// <summary>From the origin to the consumer.</summary>
+  ToConsumer,
+}
+
+/// <summary>
+/// #3010: one message the wire is about to hand to the other service: its direction and its kind (the message type's simple
+/// name). A <see cref="TwoServiceHarness.Interceptor"/> sees it first.
+/// </summary>
+internal readonly record struct TwoServiceWireHop(TwoServiceWireDirection Direction, string Kind);
+
+/// <summary>
+/// #3010: the release a side's instances run, as the wire and the store see it. <see cref="Current"/> is this build.
+/// <see cref="BeforeTheRound"/> is the release before the integrity convergence round (develop at the round's merge base):
+/// derived from the round's diff of the wire messages, the heartbeat and the engine's steps, it answers origin positions
+/// without their stream version or the origin's id of a placed child (#2994, #2991), ignores both when it receives them,
+/// writes no stream order marker in its heartbeat, and runs no stream order gate (#2994).
+/// </summary>
+internal enum TwoServiceRelease {
+  /// <summary>This build.</summary>
+  Current,
+
+  /// <summary>The release before the integrity convergence round.</summary>
+  BeforeTheRound,
+}
 
 /// <summary>One side's store.</summary>
 internal sealed record TwoServiceStore(string Name, string ConnectionString, DbContextOptions<WorkCoordinationDbContext> Options);
@@ -63,6 +96,13 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   private readonly IntegrityWireTransport _originTransport = new();
   private readonly IntegrityWireTransport _consumerTransport = new();
   private readonly IntegrityWireDispatcher _consumerDispatcher = new();
+  private readonly IntegrityWireDispatcher _originDispatcher = new();
+  private int _processedOriginEvents;
+  private IntegrityCheckpointReceptor _consumerCheckpointReceptor = null!;
+  // #3010: the consumer's audit worker lives as long as its process, as a host's does: it counts its cycles, and the opt-in
+  // checks come due on every Nth of them. A restart starts a new one.
+  private (StreamIntegrityOptions Options, IntegrityAuditWorker Worker)? _consumerAuditWorker;
+  private IntegrityCheckpointWorker? _originCheckpointWorker;
   private readonly List<Guid> _restored = [];
   private readonly List<Guid> _redelivered = [];
   private readonly Dictionary<Guid, (TwoServiceEmit Emit, long Seq, long Version)> _emitted = [];
@@ -82,10 +122,22 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   private DateTimeOffset _clock = _t0;
   private TimeProvider? _consumerClock;
   private Func<ServiceProvider>? _buildConsumer;
+  private Func<ServiceProvider>? _buildOrigin;
+  private ILoggerFactory _loggers = NullLoggerFactory.Instance;
+  private TwoServiceEngine _engine = new();
+  private readonly Dictionary<object, object> _originDeferring = new(ReferenceEqualityComparer.Instance);
+  private readonly Dictionary<object, object> _consumerDeferring = new(ReferenceEqualityComparer.Instance);
+  private readonly List<Guid> _dispatchableRedeliveries = [];
+  private bool _originBuilt;
+  private bool _consumerBuilt;
+  private readonly Dictionary<string, Convergence.ConvergenceObjectStore> _objectStores = new(StringComparer.Ordinal);
 
   private TwoServiceHarness(Dictionary<string, EventFlags> markers) => _markers = markers;
 
   public TwoServiceStore Origin { get; private set; } = null!;
+
+  /// <summary>The integrity options both sides run with.</summary>
+  public StreamIntegrityOptions Options { get; private set; } = null!;
   public TwoServiceStore Consumer { get; private set; } = null!;
   public Guid OriginId { get; private set; }
 
@@ -101,17 +153,24 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// <param name="consumerClock">The clock the consumer's audit worker runs on; null leaves the system clock.</param>
   /// <param name="originRules">The origin's eligibility rules (#2362); null knows no type, so it compares versions only.</param>
   /// <param name="consumerRules">The consumer's eligibility rules; null knows no type.</param>
+  /// <param name="loggerFactory">#3010: what the receptors, workers and steps log to; null logs nothing.</param>
+  /// <param name="loadStores">#3010: fills the two stores (origin, consumer) before the services are built over them, as a
+  /// convergence snapshot is loaded; null leaves them as migrated.</param>
+  /// <param name="engine">#3010: how much of the engine both services run; null runs the receptors and workers only.</param>
   public static async Task<TwoServiceHarness> CreateAsync(
       string consumerConnectionString, DbContextOptions<WorkCoordinationDbContext> consumerOptions,
       Dictionary<string, EventFlags> markers, IReadOnlyList<string>? consumedEventTypes = null, TimeProvider? consumerClock = null,
       IRuleFingerprintSource? originRules = null, IRuleFingerprintSource? consumerRules = null, bool repairDrainEnabled = false,
       StreamIntegrityMetrics? consumerMetrics = null, Action<StreamIntegrityOptions>? configure = null,
-      int? originMaxEventsPerRequest = null) {
+      int? originMaxEventsPerRequest = null, ILoggerFactory? loggerFactory = null,
+      Func<TwoServiceStore, TwoServiceStore, Task>? loadStores = null, TwoServiceEngine? engine = null) {
     var originDbName = (await EFCoreSchemaTemplate.CreateDatabaseAsync("origin")).Name;
     var h = new TwoServiceHarness(markers) {
       Consumer = new TwoServiceStore("consumer", consumerConnectionString, consumerOptions),
       _originDbName = originDbName,
       _consumerClock = consumerClock,
+      _loggers = loggerFactory ?? NullLoggerFactory.Instance,
+      _engine = engine ?? new TwoServiceEngine(),
     };
     var cs = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
       Database = originDbName,
@@ -120,6 +179,10 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     }.ConnectionString;
     (h._originDataSource, var originOptions) = EFCoreTestBase.CreateContextOptions(cs);
     h.Origin = new TwoServiceStore("origin", cs, originOptions);
+    // #3010: a snapshot is loaded before the services read who they are, so they are the services the snapshot holds.
+    if (loadStores is not null) {
+      await loadStores(h.Origin, h.Consumer);
+    }
     h.OriginId = await h._localServiceIdAsync(h.Origin);
     h.ConsumerId = await h._localServiceIdAsync(h.Consumer);
 
@@ -137,39 +200,81 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       RepairDrainRatePerSecond = 1000,
     };
     configure?.Invoke(both);
-    h._originProvider = h._buildProvider(h.Origin, h._originTransport, new IntegrityWireDispatcher(), ORIGIN_NAME, both, tracker: null,
-      rules: originRules, pump: originMaxEventsPerRequest is int cap ? new RedeliveryPumpOptions { MaxEventsPerRequest = cap } : null);
+    h.Options = both;
+    h._buildOrigin = () => h._buildProvider(h.Origin, h._originTransport, h._originDispatcher, ORIGIN_NAME, both, tracker: null,
+      clock: h._engine.OriginClock, rules: originRules,
+      pump: originMaxEventsPerRequest is int cap ? new RedeliveryPumpOptions { MaxEventsPerRequest = cap } : null,
+      ownedDomains: h._engine.OriginOwnedDomains);
+    h._originProvider = h._buildOrigin();
     var tracker = new IntegrityGapTracker();
     tracker.RecordCheckpoint(h.OriginId, ORIGIN_NAME, DateTimeOffset.UnixEpoch, ORIGIN_REQUEST_TOPIC);
     h._buildConsumer = () => h._buildProvider(h.Consumer, h._consumerTransport, h._consumerDispatcher, CONSUMER_NAME, both, tracker,
       consumedEventTypes, consumerClock, consumerRules, consumerMetrics);
     h._consumerProvider = h._buildConsumer();
-    h._originRequestReceptor = new IntegrityManifestRequestReceptor(
-      h._originProvider.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
-    h._originRedeliveryReceptor = new RedeliveryRequestReceptor(
-      h._originProvider.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
-    h._consumerManifestReceptor = new IntegrityManifestReceptor(
-      h._consumerProvider.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
-    h._originPositionsReceptor = new RequestOriginPositionsReceptor(
-      h._originProvider.GetRequiredService<IServiceScopeFactory>(), NullLogger<RequestOriginPositionsReceptor>.Instance);
-    h._consumerPositionsReceptor = new OriginPositionsAnswerReceptor(
-      h._consumerProvider.GetRequiredService<IServiceScopeFactory>(), NullLogger<OriginPositionsAnswerReceptor>.Instance);
-    h._consumerWindowAnswerReceptor = new BackfillWindowAnswerReceptor(
-      h._consumerProvider.GetRequiredService<IServiceScopeFactory>(), NullLogger<BackfillWindowAnswerReceptor>.Instance);
+    h._makeOriginReceptors();
+    h._makeConsumerReceptors();
     return h;
   }
 
   /// <summary>
   /// #2377: the consumer restarts. Its services, and with them its pair guard, are built again over the same store, so
-  /// whatever the guard knew in memory is gone and only what the store kept carries over.
+  /// whatever the guard knew in memory is gone and only what the store kept carries over. #3010: every receptor, the audit
+  /// worker and the delivery registry are new too, as a new process has them; deliveries the old process recorded and did
+  /// not handle are handled by the new one.
   /// </summary>
   public async Task RestartConsumerAsync() {
     await _consumerProvider!.DisposeAsync();
     _consumerProvider = _buildConsumer!();
-    _consumerManifestReceptor = new IntegrityManifestReceptor(
-      _consumerProvider.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
-    _consumerWindowAnswerReceptor = new BackfillWindowAnswerReceptor(
-      _consumerProvider.GetRequiredService<IServiceScopeFactory>(), NullLogger<BackfillWindowAnswerReceptor>.Instance);
+    _consumerAuditWorker = null;
+    _makeConsumerReceptors();
+  }
+
+  /// <summary>
+  /// #3010: the origin restarts (or is redeployed with the same build): its services are built again over the same store, so
+  /// its receptors' and checkpoint worker's memory is gone and only what its store kept carries over. Deliveries the old
+  /// process recorded and did not handle are handled by the new one.
+  /// </summary>
+  public async Task RestartOriginAsync() {
+    await _originProvider!.DisposeAsync();
+    _originProvider = _buildOrigin!();
+    _originCheckpointWorker = null;
+    _makeOriginReceptors();
+  }
+
+  /// <summary>How many times each side has restarted (#3010).</summary>
+  public (int Origin, int Consumer) Restarts { get; private set; }
+
+  private void _makeOriginReceptors() {
+    var scopes = _originProvider!.GetRequiredService<IServiceScopeFactory>();
+    _originRequestReceptor = new IntegrityManifestRequestReceptor(scopes, _loggers.CreateLogger<IntegrityManifestRequestReceptor>());
+    _originRedeliveryReceptor = new RedeliveryRequestReceptor(scopes, _loggers.CreateLogger<RedeliveryRequestReceptor>());
+    _originPositionsReceptor = new RequestOriginPositionsReceptor(scopes, _loggers.CreateLogger<RequestOriginPositionsReceptor>());
+    _originDeferring.Clear();
+    if (_engine.DeferDeliveries) {
+      // A host registers every integrity receptor at startup, so a delivery an earlier process recorded finds its handler.
+      _ = _toOrigin<RequestIntegrityManifest>(_originRequestReceptor);
+      _ = _toOrigin<RequestRedeliveryCommand>(_originRedeliveryReceptor);
+      _ = _toOrigin<RequestOriginPositions>(_originPositionsReceptor);
+    }
+    Restarts = Restarts with { Origin = Restarts.Origin + (_originBuilt ? 1 : 0) };
+    _originBuilt = true;
+  }
+
+  private void _makeConsumerReceptors() {
+    var scopes = _consumerProvider!.GetRequiredService<IServiceScopeFactory>();
+    _consumerManifestReceptor = new IntegrityManifestReceptor(scopes, _loggers.CreateLogger<IntegrityManifestReceptor>());
+    _consumerPositionsReceptor = new OriginPositionsAnswerReceptor(scopes, _loggers.CreateLogger<OriginPositionsAnswerReceptor>());
+    _consumerWindowAnswerReceptor = new BackfillWindowAnswerReceptor(scopes, _loggers.CreateLogger<BackfillWindowAnswerReceptor>());
+    _consumerCheckpointReceptor = new IntegrityCheckpointReceptor(scopes, _loggers.CreateLogger<IntegrityCheckpointReceptor>());
+    _consumerDeferring.Clear();
+    if (_engine.DeferDeliveries) {
+      _ = _toConsumer<IntegrityManifest>(_consumerManifestReceptor);
+      _ = _toConsumer<OriginPositionsAnswer>(_consumerPositionsReceptor);
+      _ = _toConsumer<BackfillWindowAnswer>(_consumerWindowAnswerReceptor);
+      _ = _toConsumer<IntegrityCheckpoint>(_consumerCheckpointReceptor);
+    }
+    Restarts = Restarts with { Consumer = Restarts.Consumer + (_consumerBuilt ? 1 : 0) };
+    _consumerBuilt = true;
   }
 
   public async ValueTask DisposeAsync() {
@@ -217,18 +322,24 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     _clock = _clock.AddMinutes(1);
     await using var conn = await _openAsync(store);
     var instanceId = (Guid)TrackedGuid.New();
+    var name = store == Origin ? ORIGIN_NAME : CONSUMER_NAME;
+    object writer = _engine.WriterHops ? name : DBNull.Value;
     for (var i = 0; i < events.Length; i++) {
       await _executeAsync(conn, """
         INSERT INTO wh_outbox
           (message_id, destination, message_type, envelope_type, event_data, metadata, scope,
            status, attempts, instance_id, lease_expiry, partition_number, stream_id, is_event, flags, created_at)
         VALUES
-          (@id, 'two-service-topic', @type, 'env', jsonb_build_object('p', @payload::jsonb),
-           CASE WHEN @key::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('sk', @key::text) END, NULL,
+          (@id, 'two-service-topic', @type, 'env',
+           jsonb_build_object('p', @payload::jsonb) || CASE WHEN @writer::text IS NULL THEN '{}'::jsonb
+             ELSE jsonb_build_object('h', jsonb_build_array(jsonb_build_object('si', jsonb_build_object('sn', @writer::text)))) END,
+           CASE WHEN @key::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('sk', @key::text) END,
+           CASE WHEN @tenant::text IS NULL THEN NULL ELSE jsonb_build_object('t', @tenant::text) END,
            1, 0, @inst, @lease, 0, @sid, true, @flags, @now)
         """,
         ("id", ids[i]), ("type", events[i].Type), ("payload", events[i].Payload), ("key", (object?)events[i].Key ?? DBNull.Value),
-        ("inst", instanceId), ("lease", _clock.AddMinutes(5)), ("sid", events[i].Stream), ("flags", events[i].Flags), ("now", _clock));
+        ("inst", instanceId), ("lease", _clock.AddMinutes(5)), ("sid", events[i].Stream), ("flags", events[i].Flags), ("now", _clock),
+        ("writer", writer), ("tenant", (object?)events[i].Tenant ?? DBNull.Value));
     }
     await using (var emit = conn.CreateCommand()) {
       emit.CommandText = "SELECT _emit_event_store_chain(@ids, @inst, @lease, @now, 10000)";
@@ -255,6 +366,37 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
         [_inboxRow(id, e, withSequence ? seq : 0, restoreIfMissing: false, withStreamVersion ? version : null)]));
     }
     return stored;
+  }
+
+  /// <summary>
+  /// #3010: delivers emitted events to the consumer as <see cref="DeliverAsync"/> does, in batches of
+  /// <paramref name="batch"/> through one inbox store and one claim pass each, as a busy consumer receives them. Returns the
+  /// ids stored.
+  /// </summary>
+  public async Task<List<Guid>> DeliverInBatchesAsync(IReadOnlyList<Guid> ids, bool withSequence = true, bool withStreamVersion = false,
+      int batch = 500) {
+    var stored = new List<Guid>();
+    foreach (var chunk in ids.Chunk(Math.Max(1, batch))) {
+      stored.AddRange(await _storeOnConsumerAsync([.. chunk.Select(id => {
+        var (e, seq, version) = _emitted[id];
+        return _inboxRow(id, e, withSequence ? seq : 0, restoreIfMissing: false, withStreamVersion ? version : null);
+      })]));
+    }
+    return stored;
+  }
+
+  /// <summary>
+  /// #3044: emitted events reach the consumer's inbox through its store (the deduplication row and the inbox row, in one
+  /// transaction, as every arrival) and no claim takes them: they wait in the inbox, unleased, unstored.
+  /// </summary>
+  public async Task DeliverToTheInboxWithoutClaimingAsync(IReadOnlyList<Guid> ids, bool withSequence = true, bool withStreamVersion = true) {
+    _clock = _clock.AddMinutes(1);
+    await using var ctx = new WorkCoordinationDbContext(Consumer.Options);
+    var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, _json);
+    await coordinator.StoreInboxMessagesAsync([.. ids.Select(id => {
+      var (e, seq, version) = _emitted[id];
+      return _inboxRow(id, e, withSequence ? seq : 0, restoreIfMissing: false, withStreamVersion ? version : null);
+    })], partitionCount: 100);
   }
 
   /// <summary>
@@ -287,6 +429,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       StreamId = e.Stream,
       IsEvent = true,
       Flags = (EventFlags)e.Flags,
+      Scope = e.Tenant is null ? null : new Whizbang.Core.Lenses.PerspectiveScope { TenantId = e.Tenant },
       Metadata = new EnvelopeMetadata { MessageId = envelope.MessageId, Hops = [], SupersedingKey = e.Key },
       SourceServiceId = OriginId,
       SourceCommitSequence = seq,
@@ -299,6 +442,11 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// the event store.</summary>
   private async Task<List<Guid>> _storeOnConsumerAsync(InboxMessage[] rows, Func<Task>? afterInbox = null) {
     if (rows.Length == 0) {
+      // #3052: a bundle that carries no event is still committed and reconciled, as the inbox worker commits an empty
+      // composite and reconciles it: an answer that names what it cannot bring (#2703, #3052) arrives that way.
+      if (afterInbox is not null) {
+        await afterInbox();
+      }
       return [];
     }
     _clock = _clock.AddMinutes(1);
@@ -310,6 +458,9 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     }
     await using var conn = await _openAsync(Consumer);
     Guid[] ids = [.. rows.Select(r => r.MessageId)];
+    if (afterInbox is not null) {
+      _dispatchableRedeliveries.AddRange(await _dispatchableAlreadyStoredAsync(conn, ids));
+    }
     var before = await _idsPresentAsync(conn, ids);
     var instanceId = (Guid)TrackedGuid.New();
     await _executeAsync(conn,
@@ -323,6 +474,32 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     await _executeAsync(conn, "SELECT stamp_pending_commit_sequences(1000)");
     var after = await _idsPresentAsync(conn, ids);
     return [.. after.Except(before)];
+  }
+
+  /// <summary>
+  /// Of <paramref name="ids"/>, the inbox rows the store took as dispatchable work (unprocessed) for an event its event
+  /// store or its archive already holds, in id order.
+  /// </summary>
+  private static async Task<List<Guid>> _dispatchableAlreadyStoredAsync(NpgsqlConnection conn, Guid[] ids) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = """
+      SELECT s.message_id
+      FROM wh_inbox_state s
+      JOIN wh_inbox i ON i.message_id = s.message_id
+      WHERE s.message_id = ANY(@ids)
+        AND s.processed_at IS NULL
+        -- #3044: an event the consumer archived is held as surely as one it stores.
+        AND (EXISTS (SELECT 1 FROM wh_event_store e WHERE e.event_id = s.message_id)
+             OR EXISTS (SELECT 1 FROM wh_event_archive a WHERE a.event_id = s.message_id))
+      ORDER BY s.message_id
+      """;
+    cmd.Parameters.AddWithValue(nameof(ids), ids);
+    var found = new List<Guid>();
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      found.Add(reader.GetGuid(0));
+    }
+    return found;
   }
 
   private static Task<HashSet<Guid>> _idsPresentAsync(NpgsqlConnection conn, Guid[] ids) => IntegrityServiceNode.IdsPresentAsync(conn, ids);
@@ -366,9 +543,12 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// </summary>
   public async Task RunConsumerAuditAsync(StreamIntegrityOptions options) {
     await ExecuteAsync(Consumer, "DELETE FROM wh_settings WHERE setting_key = 'integrity_audit_last_run'");
-    var worker = new IntegrityAuditWorker(
-      _consumerProvider!.GetRequiredService<IServiceScopeFactory>(), Options.Create(options), NullLogger<IntegrityAuditWorker>.Instance);
-    await worker.RunAuditOnceAsync(CancellationToken.None);
+    if (_consumerAuditWorker is not { } kept || !ReferenceEquals(kept.Options, options)) {
+      kept = (options, new IntegrityAuditWorker(
+        _consumerProvider!.GetRequiredService<IServiceScopeFactory>(), Microsoft.Extensions.Options.Options.Create(options), _loggers.CreateLogger<IntegrityAuditWorker>()));
+      _consumerAuditWorker = kept;
+    }
+    await kept.Worker.RunAuditOnceAsync(CancellationToken.None);
     await _pumpUntilQuietAsync();
   }
 
@@ -377,8 +557,11 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// asks the origin for the positions of the events it holds without one, and the origin's answer fills them.
   /// </summary>
   public async Task<OriginPositionFillCycle> RunConsumerPositionFillAsync() {
-    await using var scope = _consumerProvider!.CreateAsyncScope();
-    var cycle = await new OriginPositionFillStep(NullLogger.Instance).FillAsync(scope.ServiceProvider, CancellationToken.None);
+    OriginPositionFillCycle cycle;
+    // #3010: the scope ends before the pump, so a restart on the wire never disposes the services under an open scope.
+    await using (var scope = _consumerProvider!.CreateAsyncScope()) {
+      cycle = await new OriginPositionFillStep(_loggers.CreateLogger<OriginPositionFillStep>()).FillAsync(scope.ServiceProvider, CancellationToken.None);
+    }
     await _pumpUntilQuietAsync();
     return cycle;
   }
@@ -389,8 +572,10 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// answers record the proofs and settle the placements.
   /// </summary>
   public async Task<VerifiedPlacementCycle> RunConsumerVerifiedPlacementAsync() {
-    await using var scope = _consumerProvider!.CreateAsyncScope();
-    var cycle = await new VerifiedPlacementStep(NullLogger.Instance).PlaceAsync(scope.ServiceProvider, CancellationToken.None);
+    VerifiedPlacementCycle cycle;
+    await using (var scope = _consumerProvider!.CreateAsyncScope()) {
+      cycle = await new VerifiedPlacementStep(_loggers.CreateLogger<VerifiedPlacementStep>()).PlaceAsync(scope.ServiceProvider, CancellationToken.None);
+    }
     await _pumpUntilQuietAsync();
     return cycle;
   }
@@ -403,7 +588,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   public async Task RunConsumerDrainAsync(DateTimeOffset? at = null) {
     var worker = new RepairDrainWorker(
       _consumerProvider!.GetRequiredService<IServiceScopeFactory>(),
-      _consumerProvider!.GetRequiredService<IOptions<StreamIntegrityOptions>>(), NullLogger<RepairDrainWorker>.Instance,
+      _consumerProvider!.GetRequiredService<IOptions<StreamIntegrityOptions>>(), _loggers.CreateLogger<RepairDrainWorker>(),
       at is DateTimeOffset now ? new IntegrityServiceNode.FixedClock(now) : null);
     await worker.DrainOnceAsync(CancellationToken.None);
     await _pumpUntilQuietAsync();
@@ -413,14 +598,84 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// #2657: one tick of the consumer's idle ledger re-check, pumped until both sides are quiet. It runs at an instant far
   /// past every report, so every ledger row is stale enough to be re-checked.
   /// </summary>
-  public async Task RunConsumerRecheckAsync() {
+  public Task RunConsumerRecheckAsync() => RunConsumerRecheckAsync(new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero));
+
+  /// <summary>
+  /// #3010: one tick of the consumer's idle ledger re-check at <paramref name="at"/>, pumped until both sides are quiet, so a
+  /// run on an advancing clock re-checks exactly the rows that are due then.
+  /// </summary>
+  public async Task RunConsumerRecheckAsync(DateTimeOffset at) {
     var worker = new IntegrityLedgerRecheckWorker(
       _consumerProvider!.GetRequiredService<IServiceScopeFactory>(),
-      _consumerProvider!.GetRequiredService<IOptions<StreamIntegrityOptions>>(), NullLogger<IntegrityLedgerRecheckWorker>.Instance,
-      new IntegrityServiceNode.FixedClock(new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+      _consumerProvider!.GetRequiredService<IOptions<StreamIntegrityOptions>>(), _loggers.CreateLogger<IntegrityLedgerRecheckWorker>(),
+      new IntegrityServiceNode.FixedClock(at));
     await worker.RecheckOnceAsync(CancellationToken.None);
     await _pumpUntilQuietAsync();
   }
+
+  /// <summary>
+  /// #3010: one maintenance cycle of the consumer's integrity exclusion step (#2588), pumped until both sides are quiet: the
+  /// queued exclusion requests are applied and the exclusions that wait on their origin are asked.
+  /// </summary>
+  public async Task<IntegrityExclusionCycle> RunConsumerExclusionStepAsync() {
+    IntegrityExclusionCycle cycle;
+    await using (var scope = _consumerProvider!.CreateAsyncScope()) {
+      cycle = await new IntegrityExclusionStep(_loggers.CreateLogger<IntegrityExclusionStep>())
+        .ApplyAsync(scope.ServiceProvider, CancellationToken.None);
+    }
+    await _pumpUntilQuietAsync();
+    return cycle;
+  }
+
+  /// <summary>
+  /// #3010: the maintenance cycle's digest-epoch closure on one store (<c>MaintenanceWorker</c>, migration 092), through the
+  /// store's coordinator with the configured cap and no settle window. Returns the epochs closed.
+  /// </summary>
+  public async Task<int> CloseDigestEpochsAsync(TwoServiceStore store) {
+    await using var ctx = new WorkCoordinationDbContext(store.Options);
+    return await new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, _json)
+      .CloseDigestEpochsAsync(0, Options.Sealing.MaxClosuresPerCycle, CancellationToken.None);
+  }
+
+  /// <summary>
+  /// #2994: records, through the store's coordinator, the heartbeat of an instance of this build, whose metadata says it
+  /// orders an origin's events by their origin stream version: the store then counts one live instance that has reached
+  /// stream order rule 2. Returns whether the heartbeat was accepted.
+  /// </summary>
+  public Task<bool> RecordThisBuildsHeartbeatAsync(TwoServiceStore store) =>
+    RecordHeartbeatAsync(store, (Guid)TrackedGuid.New(), TwoServiceRelease.Current);
+
+  /// <summary>
+  /// #3010: one heartbeat of the instance <paramref name="instanceId"/> on <paramref name="store"/>, as the release it runs
+  /// writes it. This build's heartbeat goes through the store's coordinator with every marker this build writes; a release
+  /// before the round writes the same metadata without the stream order marker (#2994), through the same registry
+  /// function, so the gate counts it as an instance that orders by commit sequence. Returns whether it was accepted.
+  /// </summary>
+  public async Task<bool> RecordHeartbeatAsync(TwoServiceStore store, Guid instanceId, TwoServiceRelease release) {
+    var request = new HeartbeatRequest(instanceId, store.Name, "convergence-host", 1);
+    if (release == TwoServiceRelease.Current) {
+      await using var ctx = new WorkCoordinationDbContext(store.Options);
+      return await new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, _json).RecordHeartbeatAsync(request);
+    }
+    return await CountAsync(store,
+      "SELECT CASE WHEN record_heartbeat(@id, @svc, 'convergence-host-before-the-round', 1, @meta::jsonb - @marker) THEN 1 ELSE 0 END",
+      ("id", instanceId), ("svc", store.Name), ("meta", request.MetadataJson()),
+      ("marker", HeartbeatRequest.STREAM_ORDER_LEVEL_KEY)) == 1;
+  }
+
+  /// <summary>
+  /// #3010: the instance stops: its last heartbeat is moved a day back, so the one liveness rule no longer calls it live, as
+  /// an instance that stopped beating is judged once its window passes.
+  /// </summary>
+  public static Task StopInstanceAsync(TwoServiceStore store, Guid instanceId) => ExecuteAsync(store,
+    "UPDATE wh_service_instances SET last_heartbeat_at = now() - INTERVAL '1 day' WHERE instance_id = @id", ("id", instanceId));
+
+  /// <summary>
+  /// #3007: the redelivered events the consumer already stored that its inbox nevertheless took as new, dispatchable work
+  /// (not settled at receipt), in arrival order. A state-only row counts: perspectives still apply it. Integrity traffic
+  /// must never become handler work.
+  /// </summary>
+  public IReadOnlyList<Guid> DispatchableRedeliveries => _dispatchableRedeliveries;
 
   /// <summary>
   /// #2657: the origin holds one of its stored events as received from <paramref name="from"/>, not as its own: the
@@ -458,8 +713,40 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// The origin rewrites history a consumer verified (#2365): the rewrite is noted from position 0 and the generation
   /// bumped, as a reclassification or a refold does.
   /// </summary>
-  public Task RewriteOriginHistoryAsync() => ExecuteAsync(Origin, """
-    DO $$ BEGIN PERFORM _wh_note_origin_rewrite(0); PERFORM _wh_bump_origin_generation(); END $$
+  public Task RewriteOriginHistoryAsync() => RewriteOriginHistoryAsync(0);
+
+  /// <summary>
+  /// #3010: the origin rewrites its history from <paramref name="from"/> on, through the engine's rewrite note and generation
+  /// bump (migration 408), as a refold or a reclassification of history at that position does.
+  /// </summary>
+  public Task RewriteOriginHistoryAsync(long from) => ExecuteAsync(Origin,
+    "DO $$ BEGIN PERFORM _wh_note_origin_rewrite(" + from.ToString(CultureInfo.InvariantCulture) + "); PERFORM _wh_bump_origin_generation(); END $$");
+
+  /// <summary>
+  /// #3024: the origin refolds the sealed epoch of its own lane that holds <paramref name="position"/> and finds the epoch's
+  /// stored fold changed, as a correction of events in it does: the engine's own refold (<c>_wh_fold_digest_epoch</c>) records
+  /// the rewrite of the epoch's types, and the generation is bumped. The stored fold is changed and refolded in one
+  /// transaction, so the history the consumer re-verifies is the history it verified before: only what the rewrite record
+  /// makes the consumer re-verify is measured.
+  /// </summary>
+  public Task RefoldOriginEpochAsync(long position) => ExecuteAsync(Origin, $$"""
+    DO $$
+    DECLARE
+      v_width BIGINT;
+      v_through BIGINT;
+      v_epoch BIGINT;
+    BEGIN
+      SELECT f.epoch_width, f.closed_through_epoch INTO v_width, v_through
+      FROM wh_digest_epoch_frontiers f WHERE f.origin_service_id = '00000000-0000-0000-0000-000000000000'::uuid;
+      v_epoch := {{position.ToString(CultureInfo.InvariantCulture)}} / v_width;
+      IF v_width IS NULL OR v_epoch > v_through THEN
+        RAISE EXCEPTION 'the epoch holding % is not sealed at the origin', v_epoch * v_width;
+      END IF;
+      UPDATE wh_digest_epochs SET digest_lo = digest_lo # 1
+      WHERE origin_service_id = '00000000-0000-0000-0000-000000000000'::uuid AND epoch_id = v_epoch;
+      PERFORM _wh_fold_digest_epoch('00000000-0000-0000-0000-000000000000'::uuid, v_epoch, v_width, NOW());
+      PERFORM _wh_bump_origin_generation();
+    END $$
     """);
 
   /// <summary>The origin's pair guard (#2362).</summary>
@@ -477,6 +764,12 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// forms, and compares only the version a message is stamped under, so the messages of the pair carry neither.
   /// </summary>
   public bool OriginPredatesNegotiation { get; set; }
+
+  /// <summary>
+  /// #3044: the origin runs a release before stream start questions: its answers carry no
+  /// <see cref="IntegrityManifest.StreamStarts"/>, whatever the ask asked.
+  /// </summary>
+  public bool OriginPredatesStreamStarts { get; set; }
 
   /// <summary>#2615: the consumer runs a release before negotiation, as <see cref="OriginPredatesNegotiation"/>.</summary>
   public bool ConsumerPredatesNegotiation { get; set; }
@@ -513,23 +806,82 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     await _pumpUntilQuietAsync();
   }
 
+  /// <summary>
+  /// #3010: sees every message before the wire hands it to the other service, and may restart either side first (a process
+  /// that goes down with the message in flight on a durable bus receives it once it is back). Returning false loses the
+  /// message, as a transport that does not keep it would; null hands everything over.
+  /// </summary>
+  public Func<TwoServiceWireHop, Task<bool>>? Interceptor { get; set; }
+
+  /// <summary>#3010: the release the origin's instances run; <see cref="TwoServiceRelease.Current"/> unless a run says otherwise.</summary>
+  public TwoServiceRelease OriginRelease { get; set; }
+
+  /// <summary>#3010: the release the consumer's instances run.</summary>
+  public TwoServiceRelease ConsumerRelease { get; set; }
+
+  /// <summary>#3010: the messages the wire lost (an <see cref="Interceptor"/> returned false), by kind, in order.</summary>
+  public IReadOnlyList<TwoServiceWireHop> Lost => _lost;
+
+  private readonly List<TwoServiceWireHop> _lost = [];
+
+  /// <summary>Hands one message over, unless the interceptor loses it; the receptor is read after the interceptor ran.</summary>
+  private async Task _handOverAsync(TwoServiceWireDirection direction, string kind, Func<Task> deliver) {
+    var hop = new TwoServiceWireHop(direction, kind);
+    if (Interceptor is { } intercept && !await intercept(hop)) {
+      _lost.Add(hop);
+      return;
+    }
+    await deliver();
+  }
+
+  /// <summary>
+  /// #3010: an origin positions answer as the release on each side writes and reads it: a release before the round answers
+  /// no stream version and no origin id for a placed child, and ignores both when it receives them (#2994, #2991).
+  /// </summary>
+  private OriginPositionsAnswer _asReleased(OriginPositionsAnswer answer) =>
+    OriginRelease == TwoServiceRelease.Current && ConsumerRelease == TwoServiceRelease.Current
+      ? answer
+      : answer with {
+        AnswersStreamVersions = false,
+        Positions = [.. answer.Positions.Select(p => p with { StreamVersion = null, OriginEventId = null })],
+      };
+
   private async Task _pumpUntilQuietAsync() {
     for (var guard = 0; guard < 200; guard++) {
       var progressed = false;
+      while (_processedOriginEvents < _originDispatcher.Published.Count) {
+        // #3010: what the origin published through its dispatcher: a checkpoint falls back to it when no event topic
+        // carries it.
+        var published = _originDispatcher.Published[_processedOriginEvents++];
+        progressed = true;
+        if (published is IntegrityCheckpoint checkpoint) {
+          await _handOverAsync(TwoServiceWireDirection.ToConsumer, nameof(IntegrityCheckpoint),
+            async () => await _toConsumer<IntegrityCheckpoint>(_consumerCheckpointReceptor).HandleAsync(checkpoint));
+        }
+      }
       while (_processedOrigin < _originTransport.Published.Count) {
         var (envelope, _, envelopeType) = _originTransport.Published[_processedOrigin++];
         progressed = true;
-        if (envelopeType?.Contains("RedeliveryComposite", StringComparison.Ordinal) == true) {
-          await _applyBundleAsync(envelope);
+        if (envelopeType?.Contains(nameof(IntegrityCheckpoint), StringComparison.Ordinal) == true) {
+          await _handOverAsync(TwoServiceWireDirection.ToConsumer, nameof(IntegrityCheckpoint),
+            async () => await _toConsumer<IntegrityCheckpoint>(_consumerCheckpointReceptor).HandleAsync(_payload<IntegrityCheckpoint>(envelope)));
+        } else if (envelopeType?.Contains("RedeliveryComposite", StringComparison.Ordinal) == true) {
+          await _handOverAsync(TwoServiceWireDirection.ToConsumer, "RedeliveryComposite", () => _applyBundleAsync(envelope));
         } else if (envelopeType?.Contains(nameof(OriginPositionsAnswer), StringComparison.Ordinal) == true) {
-          await _consumerPositionsReceptor.HandleAsync(_payload<OriginPositionsAnswer>(envelope));
+          await _handOverAsync(TwoServiceWireDirection.ToConsumer, nameof(OriginPositionsAnswer),
+            async () => await _toConsumer<OriginPositionsAnswer>(_consumerPositionsReceptor).HandleAsync(_asReleased(_payload<OriginPositionsAnswer>(envelope))));
         } else if (envelopeType?.Contains(nameof(BackfillWindowAnswer), StringComparison.Ordinal) == true) {
-          await _consumerWindowAnswerReceptor.HandleAsync(_payload<BackfillWindowAnswer>(envelope));
+          await _handOverAsync(TwoServiceWireDirection.ToConsumer, nameof(BackfillWindowAnswer),
+            async () => await _toConsumer<BackfillWindowAnswer>(_consumerWindowAnswerReceptor).HandleAsync(_payload<BackfillWindowAnswer>(envelope)));
         } else if (envelopeType?.Contains("IntegrityManifest", StringComparison.Ordinal) == true) {
           var manifest = _payload<IntegrityManifest>(envelope);
-          await _consumerManifestReceptor.HandleAsync(OriginPredatesRuleFingerprint
-            ? manifest with { RuleFingerprint = null }
-            : manifest with { RuleFingerprint = _wire(manifest.RuleFingerprint) });
+          if (OriginPredatesStreamStarts) {
+            manifest = manifest with { StreamStarts = null };
+          }
+          await _handOverAsync(TwoServiceWireDirection.ToConsumer, nameof(IntegrityManifest),
+            async () => await _toConsumer<IntegrityManifest>(_consumerManifestReceptor).HandleAsync(OriginPredatesRuleFingerprint
+              ? manifest with { RuleFingerprint = null }
+              : manifest with { RuleFingerprint = _wire(manifest.RuleFingerprint) }));
         }
       }
       while (_processedConsumer < _consumerTransport.Published.Count) {
@@ -537,19 +889,82 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
         progressed = true;
         if (envelopeType?.Contains("RequestIntegrityManifest", StringComparison.Ordinal) == true) {
           var request = _payload<RequestIntegrityManifest>(envelope);
-          await _originRequestReceptor.HandleAsync(request with { RuleFingerprint = _wire(request.RuleFingerprint) });
+          await _handOverAsync(TwoServiceWireDirection.ToOrigin, nameof(RequestIntegrityManifest),
+            async () => await _toOrigin<RequestIntegrityManifest>(_originRequestReceptor)
+              .HandleAsync(request with { RuleFingerprint = _wire(request.RuleFingerprint) }));
         } else if (envelopeType?.Contains("RequestRedeliveryCommand", StringComparison.Ordinal) == true) {
           var command = _payload<RequestRedeliveryCommand>(envelope);
-          await _originRedeliveryReceptor.HandleAsync(command with { RuleFingerprint = _wire(command.RuleFingerprint) });
+          await _handOverAsync(TwoServiceWireDirection.ToOrigin, nameof(RequestRedeliveryCommand),
+            async () => await _toOrigin<RequestRedeliveryCommand>(_originRedeliveryReceptor)
+              .HandleAsync(command with { RuleFingerprint = _wire(command.RuleFingerprint) }));
         } else if (envelopeType?.Contains(nameof(RequestOriginPositions), StringComparison.Ordinal) == true) {
-          await _originPositionsReceptor.HandleAsync(_payload<RequestOriginPositions>(envelope));
+          await _handOverAsync(TwoServiceWireDirection.ToOrigin, nameof(RequestOriginPositions),
+            async () => await _toOrigin<RequestOriginPositions>(_originPositionsReceptor).HandleAsync(_payload<RequestOriginPositions>(envelope)));
         }
+      }
+      // #3010: with the delivery queue on, what the wire delivered was recorded; each side's drain handles it.
+      if (_engine.DeferDeliveries) {
+        progressed |= await _drainDeliveriesAsync(_originProvider!) > 0;
+        progressed |= await _drainDeliveriesAsync(_consumerProvider!) > 0;
       }
       if (!progressed) {
         return;
       }
     }
     throw new InvalidOperationException("the wire did not quiesce: the protocol is not converging");
+  }
+
+  /// <summary>
+  /// #3010: the receptor a message to the origin is handed to: the receptor itself, or, with the delivery queue on, the
+  /// deferring receptor the integrity registration wraps it in, which records the delivery for the drain.
+  /// </summary>
+  private IReceptor<T> _toOrigin<T>(IReceptor<T> receptor) where T : IMessage =>
+    _engine.DeferDeliveries ? _deferred<T>(_originDeferring, receptor, _originProvider!) : receptor;
+
+  private IReceptor<T> _toConsumer<T>(IReceptor<T> receptor) where T : IMessage =>
+    _engine.DeferDeliveries ? _deferred<T>(_consumerDeferring, receptor, _consumerProvider!) : receptor;
+
+  private static IReceptor<T> _deferred<T>(Dictionary<object, object> wrapped, IReceptor<T> receptor, ServiceProvider provider)
+      where T : IMessage {
+    if (!wrapped.TryGetValue(receptor, out var deferring)) {
+      var captured = new CapturedReceptors();
+      captured.RegisterIntegrityReceptor(receptor, provider, provider.GetRequiredService<IServiceScopeFactory>());
+      deferring = captured.Only<T>();
+      wrapped[receptor] = deferring;
+    }
+    return (IReceptor<T>)deferring;
+  }
+
+  /// <summary>#3010: drain passes of one side's integrity delivery queue until a pass handles nothing; the deliveries handled.</summary>
+  private async Task<int> _drainDeliveriesAsync(ServiceProvider provider) {
+    var worker = new IntegrityDeliveryWorker(provider.GetRequiredService<IServiceScopeFactory>(),
+      Microsoft.Extensions.Options.Options.Create(Options), provider.GetRequiredService<IntegrityDeliveryRegistry>(),
+      _loggers.CreateLogger<IntegrityDeliveryWorker>(), provider.GetService<TimeProvider>());
+    var handled = 0;
+    for (var pass = await worker.DrainOnceAsync(CancellationToken.None); pass > 0; pass = await worker.DrainOnceAsync(CancellationToken.None)) {
+      handled += pass;
+    }
+    return handled;
+  }
+
+  /// <summary>The receptor registry the integrity registration wraps a receptor into; it keeps what it was handed.</summary>
+  private sealed class CapturedReceptors : IReceptorRegistry {
+    private readonly Dictionary<Type, object> _byMessage = [];
+
+    public IReceptor<T> Only<T>() where T : IMessage => (IReceptor<T>)_byMessage[typeof(T)];
+
+    public IReadOnlyList<ReceptorInfo> GetReceptorsFor(Type messageType, LifecycleStage stage) => [];
+
+    public void Register<TMessage>(IReceptor<TMessage> receptor, LifecycleStage stage) where TMessage : IMessage =>
+      _byMessage[typeof(TMessage)] = receptor;
+
+    public void Register<TMessage, TResponse>(IReceptor<TMessage, TResponse> receptor, LifecycleStage stage) where TMessage : IMessage {
+      // Integrity receptors answer nothing.
+    }
+
+    public bool Unregister<TMessage>(IReceptor<TMessage> receptor, LifecycleStage stage) where TMessage : IMessage => false;
+
+    public bool Unregister<TMessage, TResponse>(IReceptor<TMessage, TResponse> receptor, LifecycleStage stage) where TMessage : IMessage => false;
   }
 
   /// <summary>A redelivery bundle reaches the consumer: expanded by the real composite fan-out, stored by the inbox.</summary>
@@ -566,7 +981,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     var children = result.Children.Where(c => c.SourceServiceId == bundle.OriginServiceId).ToList();
     _restored.AddRange(await _storeOnConsumerAsync([.. result.Children], async () =>
       _ = await RedeliveryReconciler.ReconcileAsync(bundle, children, scope.ServiceProvider,
-        NullLogger.Instance, _clock, RedeliveryReconciler.OriginServiceNameOf(envelope))));
+        _loggers.CreateLogger(nameof(RedeliveryReconciler)), _clock, RedeliveryReconciler.OriginServiceNameOf(envelope))));
   }
 
   private T _payload<T>(IMessageEnvelope envelope) =>
@@ -589,10 +1004,21 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     .Where(p => p.EnvelopeType?.Contains("RequestIntegrityManifest", StringComparison.Ordinal) == true)
     .Select(p => _payload<RequestIntegrityManifest>(p.Envelope))];
 
+  /// <summary>#3010: the origin-position asks the consumer has sent so far, in order.</summary>
+  public List<RequestOriginPositions> PositionAsks() => [.. _consumerTransport.Published
+    .Where(p => p.EnvelopeType?.Contains(nameof(RequestOriginPositions), StringComparison.Ordinal) == true)
+    .Select(p => _payload<RequestOriginPositions>(p.Envelope))];
+
   /// <summary>The redelivery requests the consumer has sent so far (#2365).</summary>
   public List<RequestRedeliveryCommand> RedeliveryRequests() => [.. _consumerTransport.Published
     .Where(p => p.EnvelopeType?.Contains("RequestRedeliveryCommand", StringComparison.Ordinal) == true)
     .Select(p => _payload<RequestRedeliveryCommand>(p.Envelope))];
+
+  /// <summary>#3054: the integrity manifests (the answers) the origin has sent so far, in order.</summary>
+  public List<IntegrityManifest> ManifestAnswers() => [.. _originTransport.Published
+    .Where(p => p.EnvelopeType?.Contains("IntegrityManifest", StringComparison.Ordinal) == true
+      && !p.EnvelopeType.Contains("RequestIntegrityManifest", StringComparison.Ordinal))
+    .Select(p => _payload<IntegrityManifest>(p.Envelope))];
 
   /// <summary>The redelivery bundles the origin has sent so far (#2365).</summary>
   public List<RedeliveryComposite> RedeliveryBundles() => [.. _originTransport.Published
@@ -662,15 +1088,138 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       TwoServiceStore store, IntegrityWireTransport transport, IntegrityWireDispatcher dispatcher, string serviceName,
       StreamIntegrityOptions options, IntegrityGapTracker? tracker,
       IReadOnlyList<string>? consumedEventTypes = null, TimeProvider? clock = null, IRuleFingerprintSource? rules = null,
-      StreamIntegrityMetrics? metrics = null, RedeliveryPumpOptions? pump = null) =>
+      StreamIntegrityMetrics? metrics = null, RedeliveryPumpOptions? pump = null, IReadOnlyList<string>? ownedDomains = null) =>
     IntegrityServiceNode.BuildProvider(new IntegrityProviderSpec(store, transport, dispatcher, serviceName, options, tracker, CONSUMER_TOPIC,
       _json, _markers) {
       ConsumedEventTypes = consumedEventTypes,
+      KeepsOnlyConsumed = _engine.ConsumerKeepsOnlyConsumed,
       Clock = clock,
       Rules = rules,
       Metrics = metrics,
       Pump = pump,
+      Maintenance = _engine.Maintenance,
+      DeferDeliveries = _engine.DeferDeliveries,
+      ArchiveObjects = _engine.ObjectArchives ? _objectStoreOf(serviceName, clock) : null,
+      OwnedDomains = ownedDomains,
+      Catalog = _engine.Catalog,
     });
+
+  /// <summary>
+  /// #3010: one side's object store, made once for the harness's life: it is storage outside the service, so a restart
+  /// finds the objects the earlier process wrote.
+  /// </summary>
+  private Convergence.ConvergenceObjectStore _objectStoreOf(string serviceName, TimeProvider? clock) {
+    if (!_objectStores.TryGetValue(serviceName, out var store)) {
+      store = new Convergence.ConvergenceObjectStore(clock ?? TimeProvider.System, serviceName); // review-checks:allow the side's own clock: with none injected its services read the system clock, as a host's do, and the store stamps with the clock they read
+      _objectStores[serviceName] = store;
+    }
+    return store;
+  }
+
+  /// <summary>
+  /// #3010: one pass of the origin's own checkpoint worker, as a host runs it: it advances the origin's checkpoint window and
+  /// publishes the checkpoint, with the domains the origin owns, which the wire hands to the consumer's checkpoint receptor.
+  /// The worker is kept for the harness's life, as a host keeps it (it remembers when it last sent a heartbeat).
+  /// </summary>
+  public async Task RunOriginCheckpointAsync() {
+    _originCheckpointWorker ??= new IntegrityCheckpointWorker(_originProvider!.GetRequiredService<IServiceScopeFactory>(),
+      Microsoft.Extensions.Options.Options.Create(Options), _loggers.CreateLogger<IntegrityCheckpointWorker>(),
+      _originProvider!.GetService<TimeProvider>());
+    await _originCheckpointWorker.RunCheckpointOnceAsync(CancellationToken.None);
+    await _pumpUntilQuietAsync();
+  }
+
+  /// <summary>
+  /// #3010: one maintenance step of one side, through its own entry point (<see cref="IMaintenanceStep.RunAsync"/>), with
+  /// the side's services in scope, then pumped until both sides are quiet.
+  /// </summary>
+  public async Task RunMaintenanceStepAsync(TwoServiceStore side, Func<IServiceProvider, IMaintenanceStep> make, long pass) {
+    var provider = ReferenceEquals(side, Origin) ? _originProvider! : _consumerProvider!;
+    await using (var scope = provider.CreateAsyncScope()) {
+      var clock = scope.ServiceProvider.GetService<TimeProvider>() ?? TimeProvider.System; // review-checks:allow the side's own clock: with none injected the step's services read the system clock, as a host's do
+      await make(scope.ServiceProvider).RunAsync(new MaintenanceRunContext {
+        Services = scope.ServiceProvider,
+        Trigger = MaintenanceRunTrigger.Interval,
+        Admission = MaintenanceRunAdmission.Settled,
+        StartedAt = clock.GetUtcNow(),
+        Pass = pass,
+      });
+    }
+    await _pumpUntilQuietAsync();
+  }
+
+  /// <summary>
+  /// #3010: archives a whole stream on one side through the archive store that side's services hold (the table, or the
+  /// object archive coordinator over its object store). Requires the maintenance services.
+  /// </summary>
+  public async Task<string> ArchiveWholeStreamAsync(TwoServiceStore side, Guid stream) {
+    var provider = ReferenceEquals(side, Origin) ? _originProvider! : _consumerProvider!;
+    var result = await provider.GetRequiredService<Whizbang.Core.Archival.IArchiveStore>()
+      .WriteAsync(Whizbang.Core.Archival.ArchiveBatch.WholeStream(stream));
+    return result.Status;
+  }
+
+  /// <summary>
+  /// #3046: archives, on one side, the stream holding that side's latest event of <paramref name="eventType"/> as a release
+  /// before cuts carried their digest (460) did: the events and their bodies move to the archive and the stream's buckets
+  /// go, carrying nothing, and the sealed epochs they sat in are refolded without them and the generation moves. Written
+  /// by hand, since today's archive carries its digest and refuses a stream above the sealed end.
+  /// </summary>
+  /// <returns>The stream archived.</returns>
+  public static async Task<Guid> ArchiveAsAnEarlierReleaseDidAsync(TwoServiceStore side, string eventType) {
+    await using var conn = await _openAsync(side);
+    Guid stream;
+    await using (var pick = conn.CreateCommand()) {
+      pick.CommandText = """
+        SELECT es.stream_id FROM wh_event_store es
+        WHERE es.event_type = @t AND es.origin_service_id IS NULL
+        ORDER BY es.commit_sequence DESC LIMIT 1
+        """;
+      pick.Parameters.AddWithValue("t", eventType);
+      stream = (Guid)(await pick.ExecuteScalarAsync())!;
+    }
+    await using var tx = await conn.BeginTransactionAsync();
+    await _executeAsync(conn, """
+      DO $archive$
+      DECLARE
+        v_stream UUID := '{{STREAM}}'::uuid;
+        v_min BIGINT;
+        v_max BIGINT;
+        v_width BIGINT;
+      BEGIN
+        SELECT MIN(es.commit_sequence), MAX(es.commit_sequence) INTO v_min, v_max
+        FROM wh_event_store es WHERE es.stream_id = v_stream AND es.origin_service_id IS NULL;
+        INSERT INTO wh_event_archive
+          (event_id, stream_id, aggregate_id, aggregate_type, event_type, event_data, metadata, scope, version, created_at,
+           flags, commit_sequence, origin_service_id, origin_commit_sequence, insert_order, origin_stream_version)
+        SELECT es.event_id, es.stream_id, es.aggregate_id, es.aggregate_type, es.event_type, eb.event_data, eb.metadata, es.scope,
+               es.version, es.created_at, es.flags, es.commit_sequence, es.origin_service_id, es.origin_commit_sequence,
+               es.insert_order, es.origin_stream_version
+        FROM wh_event_store es LEFT JOIN wh_event_body eb ON eb.event_id = es.event_id
+        WHERE es.stream_id = v_stream;
+        INSERT INTO wh_event_archive_cursors (stream_id, perspective_name, cursor_row)
+        SELECT c.stream_id, c.perspective_name, to_jsonb(c) FROM wh_perspective_cursors c WHERE c.stream_id = v_stream;
+        DELETE FROM wh_perspective_cursors c WHERE c.stream_id = v_stream;
+        DELETE FROM wh_perspective_events pe WHERE pe.stream_id = v_stream;
+        DELETE FROM wh_event_body eb USING wh_event_store es WHERE eb.event_id = es.event_id AND es.stream_id = v_stream;
+        DELETE FROM wh_stream_digests d WHERE d.stream_id = v_stream;
+        DELETE FROM wh_event_store es WHERE es.stream_id = v_stream;
+        UPDATE wh_stream_lifecycle l SET state = 'Archived', approx_bytes = 0 WHERE l.stream_id = v_stream;
+        SELECT f.epoch_width INTO v_width
+        FROM wh_digest_epoch_frontiers f WHERE f.origin_service_id = '00000000-0000-0000-0000-000000000000'::uuid;
+        IF v_width IS NOT NULL AND v_min IS NOT NULL
+           AND refold_digest_epochs('00000000-0000-0000-0000-000000000000'::uuid, v_min / v_width, v_max / v_width) > 0 THEN
+          PERFORM _wh_bump_origin_generation();
+        END IF;
+      END
+      $archive$
+      """.Replace("{{STREAM}}", stream.ToString(), StringComparison.Ordinal));
+    await tx.CommitAsync();
+    return stream;
+  }
+
+  /// <summary>#3010: the logger factory the harness's engine pieces log to.</summary>
+  public ILoggerFactory Loggers => _loggers;
 
   private static Task<NpgsqlConnection> _openAsync(TwoServiceStore store) => IntegrityServiceNode.OpenAsync(store);
 
@@ -680,3 +1229,23 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   private static Task<long> _scalarAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) =>
     IntegrityServiceNode.ScalarAsync(conn, sql, parameters);
 }
+
+/// <summary>
+/// #3010: how much of the engine a <see cref="TwoServiceHarness"/> runs beyond its receptors and workers.
+/// </summary>
+/// <param name="OriginClock">The clock the origin's services read; null leaves the system clock.</param>
+/// <param name="Maintenance">Register what the maintenance steps reach (archive store, purger, disposition ledger,
+/// re-sequencer), so <see cref="TwoServiceHarness.RunMaintenanceStepAsync"/> runs them against real services.</param>
+/// <param name="DeferDeliveries">Route the wire through the integrity delivery queue: each message is recorded by the
+/// receptor's deferring wrapper and handled by the side's delivery drain, as a deployed service handles it.</param>
+/// <param name="ObjectArchives">Archive each side to an object store of its own through the engine's object archive
+/// coordinator, instead of the archive table.</param>
+/// <param name="OriginOwnedDomains">The domains the origin's routing owns, which its checkpoints announce.</param>
+/// <param name="Catalog">The message-type catalog both services' generators would register; null registers none.</param>
+/// <param name="WriterHops">Whether an emitted event's first hop names the service that wrote it, as every real envelope's does.</param>
+/// <param name="ConsumerKeepsOnlyConsumed">#3046: the consumer's receive boundary keeps only the types it consumes, as a
+/// generated consumer registry's does; otherwise it keeps everything it receives.</param>
+internal sealed record TwoServiceEngine(
+    TimeProvider? OriginClock = null, bool Maintenance = false, bool DeferDeliveries = false, bool ObjectArchives = false,
+    IReadOnlyList<string>? OriginOwnedDomains = null, IMessageTypeCatalog? Catalog = null, bool WriterHops = false,
+    bool ConsumerKeepsOnlyConsumed = false);

@@ -144,7 +144,7 @@ public sealed partial class PostgresIntegrityExclusions : IIntegrityExclusions {
   /// <inheritdoc />
   public async Task<IntegrityExclusionSummary> SummarizeAsync(Guid? originServiceId = null, CancellationToken cancellationToken = default) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT origin_service_id, excluded_count, pending_count, unknown_count, last_marked_at, open_requests FROM {_prefix}wh_integrity_exclusion_summary($1)",
       connection);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)originServiceId ?? DBNull.Value });
@@ -158,7 +158,7 @@ public sealed partial class PostgresIntegrityExclusions : IIntegrityExclusions {
       }
     }
     if (origins.Count == 0) {
-      await using var count = new NpgsqlCommand(
+      await using var count = new WhizbangNpgsqlCommand(
         $"SELECT count(*) FROM {_prefix}wh_integrity_exclusion_requests WHERE status = 'Pending'", connection);
       open = (long)(await count.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     }
@@ -239,7 +239,7 @@ public sealed partial class PostgresIntegrityExclusions : IIntegrityExclusions {
   private async Task<IReadOnlyList<IntegrityExclusionOutcome>> _applyAsync(string sql, object[] arguments, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(sql, connection, transaction);
+    await using var command = new WhizbangNpgsqlCommand(sql, connection, transaction);
     foreach (var argument in arguments) {
       command.Parameters.Add(argument as NpgsqlParameter ?? new NpgsqlParameter { Value = argument });
     }
@@ -257,7 +257,7 @@ public sealed partial class PostgresIntegrityExclusions : IIntegrityExclusions {
 
   private async Task<IntegrityExclusionResult> _dryRunAsync(IReadOnlyList<Guid>? ids, string? selection, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT origin_service_id, outcome, event_count, capped FROM {_prefix}wh_integrity_exclusion_dry_run($1, $2::jsonb, $3, $4, $5)",
       connection);
     command.Parameters.Add(_uuids(ids));
@@ -279,7 +279,7 @@ public sealed partial class PostgresIntegrityExclusions : IIntegrityExclusions {
       string requestedBy, CancellationToken cancellationToken) {
     var id = TrackedGuid.New().Value;
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"""
+    await using var command = new WhizbangNpgsqlCommand($"""
       INSERT INTO {_prefix}wh_integrity_exclusion_requests
         (request_id, action, event_ids, selection, of_selection_id, reason, requested_by, requested_at)
       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8)
@@ -299,7 +299,7 @@ public sealed partial class PostgresIntegrityExclusions : IIntegrityExclusions {
 
   private async Task<Guid?> _localServiceIdAsync(CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT service_id FROM {_prefix}wh_service_config LIMIT 1", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT service_id FROM {_prefix}wh_service_config LIMIT 1", connection);
     return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as Guid?;
   }
 

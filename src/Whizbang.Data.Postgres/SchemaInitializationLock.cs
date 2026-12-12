@@ -48,13 +48,13 @@ internal sealed class SchemaInitializationLock : IAsyncDisposable {
     try {
       await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
       var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-      await using (var attempt = new NpgsqlCommand("SELECT pg_try_advisory_xact_lock(@key)", connection, transaction)) {
+      await using (var attempt = new WhizbangNpgsqlCommand("SELECT pg_try_advisory_xact_lock(@key)", connection, transaction)) {
         attempt.Parameters.AddWithValue("key", key);
         if (await attempt.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true) {
           foreach (var observer in observers) {
             await observer.OnSchemaLockContendedAsync(schema, cancellationToken).ConfigureAwait(false);
           }
-          await using var wait = new NpgsqlCommand("SELECT pg_advisory_xact_lock(@key)", connection, transaction) {
+          await using var wait = new WhizbangNpgsqlCommand("SELECT pg_advisory_xact_lock(@key)", connection, transaction) {
             CommandTimeout = 0,
           };
           wait.Parameters.AddWithValue("key", key);

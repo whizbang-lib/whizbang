@@ -105,7 +105,7 @@ public class DapperEventOriginReadTests : PostgresTestBase {
     await foreach (var e in store.ReadPolymorphicAsync(stream, null, [typeof(DapperMixedStreamProbeNoted)])) {
       read.Add(e);
     }
-    var replayed = ReplayEventOrder.Order(read).Select(e => e.MessageId.Value).ToArray();
+    var replayed = ReplayEventOrder.Order(read, StreamOrderRule.SequenceFirst).Select(e => e.MessageId.Value).ToArray();
 
     Guid[] originOrder = [ids[2], ids[0], ids[1]];
     await Assert.That(replayed).IsEquivalentTo(originOrder, TUnit.Assertions.Enums.CollectionOrdering.Matching)

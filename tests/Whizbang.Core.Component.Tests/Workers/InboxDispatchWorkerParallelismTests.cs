@@ -91,6 +91,11 @@ public class InboxDispatchWorkerParallelismTests {
   private sealed class TrackingReceptorInvoker : IReceptorInvoker {
     public readonly ConcurrentBag<(Guid MessageId, LifecycleStage Stage, DateTime At, bool IsStart)> Events = [];
     public readonly ConcurrentDictionary<Guid, TaskCompletionSource> ReleaseGates = new();
+    private readonly ConcurrentDictionary<Guid, TaskCompletionSource> _started = new();
+
+    /// <summary>Completes when the message's PreInboxInline stage starts: the signal its dispatch began.</summary>
+    public Task Started(Guid messageId) =>
+      _started.GetOrAdd(messageId, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
 
     public bool HasStarted(Guid messageId) => Events.Any(e => e.MessageId == messageId && e.IsStart);
     public DateTime? StartedAt(Guid messageId, LifecycleStage stage) =>
@@ -110,6 +115,9 @@ public class InboxDispatchWorkerParallelismTests {
       }
       var messageId = (Guid)envelope.MessageId;
       Events.Add((messageId, stage, DateTime.UtcNow, IsStart: true));
+      if (stage == LifecycleStage.PreInboxInline) {
+        _ = _started.GetOrAdd(messageId, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+      }
       // Only the FIRST stage (PreInboxInline) waits on the gate — that's enough to drive
       // FIFO/interleaving assertions. Later stages run free so the dispatch can complete.
       if (stage == LifecycleStage.PreInboxInline && ReleaseGates.TryGetValue(messageId, out var gate)) {
@@ -127,7 +135,7 @@ public class InboxDispatchWorkerParallelismTests {
     public object DeserializeFromJsonElement(JsonElement jsonElement, string messageTypeName) { Interlocked.Increment(ref CallCount); return jsonElement; }
   }
 
-  private static InboxWork _makeWork(Guid streamId, Guid messageId) {
+  private static InboxWork _makeWork(Guid streamId, Guid messageId, int attempts = 0) {
     return new InboxWork {
       MessageId = messageId,
       Envelope = new MessageEnvelope<JsonElement> {
@@ -139,7 +147,7 @@ public class InboxDispatchWorkerParallelismTests {
       MessageType = "Slice14.Test.Event, Test",
       StreamId = streamId,
       PartitionNumber = 1,
-      Attempts = 0,
+      Attempts = attempts,
       Status = MessageProcessingStatus.Stored,
       Flags = WorkBatchOptions.None,
     };
@@ -163,7 +171,7 @@ public class InboxDispatchWorkerParallelismTests {
     }
   }
 
-  private static WorkerHarness _buildWorker(int maxConcurrent) {
+  private static WorkerHarness _buildWorker(int maxConcurrent, ClaimWorkerOptions? claimOptions = null) {
     var instance = new FakeInstanceProvider();
     var inbox = new FakeInboxChannelWriter();
     var handlerCommit = new FakeHandlerCommitChannel();
@@ -193,7 +201,8 @@ public class InboxDispatchWorkerParallelismTests {
       discardPolicy: new MessageDiscardPolicy(new PermissiveReceptorRegistryQuery(), NullLogger<MessageDiscardPolicy>.Instance, new System.Diagnostics.Metrics.Meter("test"), Options.Create(new RoutingOptions()), new EventMarkerResolver(NullMessageTypeCatalog.Instance), global::Microsoft.Extensions.Options.Options.Create(new global::Whizbang.Core.Messaging.RetiredEventTypesOptions()), global::Whizbang.Core.NullMessageTypeCatalog.Instance),
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: NullDeadLetterStore.Instance,
-      generationProvider: new DefaultGenerationProvider());
+      generationProvider: new DefaultGenerationProvider(),
+      claimOptions: Options.Create(claimOptions ?? new ClaimWorkerOptions()));
 
     return new WorkerHarness(worker, sp, inbox, handlerCommit, invoker, failure);
   }
@@ -295,6 +304,90 @@ public class InboxDispatchWorkerParallelismTests {
     }
     await Assert.That(harness.HandlerCommit.All.Count).IsEqualTo(2);
     await cts.CancelAsync();
+  }
+
+  // ---------- #3007: fresh and re-taken work share the consumers ----------
+
+  [Test]
+  [Timeout(30000)]
+  public async Task AFreshRow_IsNotHeldBehindASlowReTakenRowThatSharedItsQueueAsync(CancellationToken cancellationToken) {
+    // Before, a row waited behind whatever sat at the head of the queue its stream hashed to. Here the two streams hash to
+    // the same one of the eight, the re-taken row (attempt 2: its lease lapsed once) is at its head and never finishes, and
+    // the fresh row (attempt 1) must still run.
+    await using var harness = _buildWorker(maxConcurrent: 8);
+    var heldStream = _streamIdInPartition(3, 8);
+    var freshStream = _streamIdInPartition(3, 8);
+    var held = (Guid)TrackedGuid.New();
+    var fresh = (Guid)TrackedGuid.New();
+    var heldGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    harness.Invoker.ReleaseGates[held] = heldGate;
+
+    using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+    await harness.Worker.StartAsync(cts.Token);
+    await harness.Inbox.WriteAsync(_makeWork(heldStream, held, attempts: 2), cts.Token);
+    await harness.Invoker.Started(held).WaitAsync(cts.Token);
+    await harness.Inbox.WriteAsync(_makeWork(freshStream, fresh, attempts: 1), cts.Token);
+
+    await harness.Invoker.Started(fresh).WaitAsync(cts.Token);
+
+    await Assert.That(harness.Invoker.EndedAt(held, LifecycleStage.PreInboxInline)).IsNull()
+      .Because("the fresh row ran while the re-taken row ahead of it was still running");
+    heldGate.SetResult();
+    await cts.CancelAsync();
+  }
+
+  [Test]
+  [Timeout(30000)]
+  public async Task ReTakenWork_LeavesTheReservedConsumerToFreshWorkAsync(CancellationToken cancellationToken) {
+    // Two consumers, one reserved for fresh work (a quarter of two, rounded up). The first re-taken row takes the other and
+    // never finishes; the second re-taken row may not take the reserved one, so the fresh row behind it runs.
+    await using var harness = _buildWorker(maxConcurrent: 2);
+    var held1 = (Guid)TrackedGuid.New();
+    var held2 = (Guid)TrackedGuid.New();
+    var fresh = (Guid)TrackedGuid.New();
+    var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    harness.Invoker.ReleaseGates[held1] = gate;
+    harness.Invoker.ReleaseGates[held2] = gate;
+
+    using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+    await harness.Worker.StartAsync(cts.Token);
+    await harness.Inbox.WriteAsync(_makeWork((Guid)TrackedGuid.New(), held1, attempts: 2), cts.Token);
+    await harness.Invoker.Started(held1).WaitAsync(cts.Token);
+    await harness.Inbox.WriteAsync(_makeWork((Guid)TrackedGuid.New(), held2, attempts: 3), cts.Token);
+    await harness.Inbox.WriteAsync(_makeWork((Guid)TrackedGuid.New(), fresh, attempts: 1), cts.Token);
+
+    await harness.Invoker.Started(fresh).WaitAsync(cts.Token);
+
+    await Assert.That(harness.Invoker.HasStarted(held2)).IsFalse()
+      .Because("re-taken work holds every consumer but the one reserved for fresh work, and the first never finished");
+    gate.SetResult();
+    await cts.CancelAsync();
+  }
+
+  [Test]
+  public async Task TheReservedConsumers_FollowTheConfiguredMinimumWorkShareAsync() {
+    await using var byDefault = _buildWorker(maxConcurrent: 4);
+    await using var configured = _buildWorker(maxConcurrent: 4, new ClaimWorkerOptions { MinimumWorkShare = 0.5 });
+
+    await Assert.That(byDefault.Worker.ReservedDispatchSlots).IsEqualTo(1).Because("a quarter of four");
+    await Assert.That(configured.Worker.ReservedDispatchSlots).IsEqualTo(2).Because("half of four");
+  }
+
+  [Test]
+  [Timeout(30000)]
+  public async Task AnEndedInput_IsDispatchedWhole_ThenTheConsumersStopAsync(CancellationToken cancellationToken) {
+    await using var harness = _buildWorker(maxConcurrent: 4);
+    var stream = (Guid)TrackedGuid.New();
+    await harness.Inbox.WriteAsync(_makeWork(stream, (Guid)TrackedGuid.New()), cancellationToken);
+    await harness.Inbox.WriteAsync(_makeWork(stream, (Guid)TrackedGuid.New()), cancellationToken);
+    await harness.Inbox.WriteAsync(_makeWork((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New(), attempts: 2), cancellationToken);
+    harness.Inbox.Complete();
+
+    await harness.Worker.StartAsync(cancellationToken);
+    await harness.Worker.ExecuteTask!.WaitAsync(cancellationToken);
+
+    await Assert.That(harness.HandlerCommit.All.Count).IsEqualTo(3)
+      .Because("every row queued before the input ended is dispatched before the consumers stop");
   }
 
   [Test]

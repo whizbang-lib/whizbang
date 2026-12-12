@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using System.Data.Common;
-using System.Diagnostics.CodeAnalysis;
 using Npgsql;
 using Whizbang.Core.Observability;
 
@@ -11,7 +10,8 @@ namespace Whizbang.Data.Postgres;
 /// <summary>
 /// The one place the framework's raw database commands are created, so each is attributed to the mechanism that ran
 /// it: the command text leads with <c>/* whizbang:&lt;mechanism&gt; */</c>, and the statement is counted, timed and
-/// its rows recorded on <see cref="DbStatementMetrics"/>.
+/// its rows recorded on <see cref="DbStatementMetrics"/>. Each is a <see cref="WhizbangNpgsqlCommand"/>, so a statement
+/// that meets a pooled session another client left read-only is healed too (#3019).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -31,19 +31,32 @@ namespace Whizbang.Data.Postgres;
 public static class WhizbangCommand {
   /// <summary>Creates an attributed command on <paramref name="connection"/>.</summary>
   /// <param name="connection">The connection the command runs on.</param>
-  /// <returns>The command.</returns>
-  public static NpgsqlCommand CreateWhizbangCommand(this NpgsqlConnection connection) {
+  /// <returns>The command, which a caller reads through as its own type so a reader reaches the heal.</returns>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ReadOnlySessionRouteSqlTests.cs:AFactoryCommand_ReadThroughItsOwnType_IsHealedAsync</tests>
+  public static WhizbangNpgsqlCommand CreateWhizbangCommand(this NpgsqlConnection connection) {
     ArgumentNullException.ThrowIfNull(connection);
-    return new AttributedNpgsqlCommand(connection);
+    return new WhizbangNpgsqlCommand(connection, attributed: true, dataSource: null);
   }
 
   /// <summary>Creates an attributed command on a connection held as its base type, always an Npgsql one.</summary>
   /// <param name="connection">The connection the command runs on.</param>
   /// <returns>The command.</returns>
-  public static DbCommand CreateWhizbangCommand(this DbConnection connection) =>
-    connection is AttributedDbConnection attributed
-      ? attributed.CreateCommand()
-      : ((NpgsqlConnection)connection).CreateWhizbangCommand();
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReadOnlySession/ReadOnlySessionEntityFrameworkTests.cs:ACommandCreatedOnTheContextsConnection_IsHealedAsync</tests>
+  public static DbCommand CreateWhizbangCommand(this DbConnection connection) => NpgsqlOf(connection).CreateWhizbangCommand();
+
+
+  /// <summary>
+  /// Creates an attributed command that opens a connection from <paramref name="dataSource"/> as it first runs and closes
+  /// it when the command is disposed: the framework's counterpart of Npgsql's <c>NpgsqlDataSource.CreateCommand</c>.
+  /// </summary>
+  /// <param name="dataSource">The data source the command's connection comes from.</param>
+  /// <param name="commandText">The statement text.</param>
+  /// <returns>The command, which owns its connection.</returns>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ReadOnlySessionRouteSqlTests.cs:ADataSourceCommand_WritesOnAPoisonedSessionAsync</tests>
+  public static WhizbangNpgsqlCommand CreateWhizbangCommand(this NpgsqlDataSource dataSource, string? commandText = null) {
+    ArgumentNullException.ThrowIfNull(dataSource);
+    return new WhizbangNpgsqlCommand(null, attributed: true, dataSource) { CommandText = commandText };
+  }
 
   /// <summary>
   /// Creates an attributed command on <paramref name="connection"/> with the coordinator's command budget
@@ -51,8 +64,14 @@ public static class WhizbangCommand {
   /// </summary>
   /// <param name="connection">The connection the command runs on.</param>
   /// <returns>The command.</returns>
-  public static NpgsqlCommand CreateCoordinatorCommand(this NpgsqlConnection connection) =>
+  public static WhizbangNpgsqlCommand CreateCoordinatorCommand(this NpgsqlConnection connection) =>
     CoordinatorCommandTimeout.Apply(connection.CreateWhizbangCommand());
+
+  /// <summary>The Npgsql connection a framework connection held as its base type is, or wraps.</summary>
+  /// <param name="connection">The connection, always an Npgsql one or the framework's wrapper of one.</param>
+  /// <returns>The Npgsql connection.</returns>
+  internal static NpgsqlConnection NpgsqlOf(DbConnection connection) =>
+    connection is AttributedDbConnection attributed ? attributed.Inner : (NpgsqlConnection)connection;
 
   /// <summary>
   /// Prepends <paramref name="mechanism"/>'s comment to <paramref name="sql"/>, unless the text already leads with a
@@ -66,52 +85,4 @@ public static class WhizbangCommand {
 
   /// <summary>How every framework comment begins.</summary>
   internal const string COMMENT_LEAD = "/* whizbang:";
-
-  /// <summary>
-  /// The attributed command. The text is annotated as it is set (the setter is virtual, so every caller reaches it
-  /// whatever type it holds the command as), and the statement is recorded when the command is disposed, which is
-  /// the one point every execution path (reader, scalar, non-query) passes: the rows are the driver's per-statement
-  /// row counts by then, and the duration runs from the text being set.
-  /// </summary>
-  private sealed class AttributedNpgsqlCommand(NpgsqlConnection connection) : NpgsqlCommand(null, connection) {
-    private DbMechanism _mechanism = DbMechanism.Untagged;
-    private long _startedAt;
-    private bool _pending;
-
-    [AllowNull]
-    public override string CommandText {
-      get => base.CommandText;
-      set {
-        // A command given new text after it ran is a second statement: the first is recorded first.
-        _recordIfExecuted();
-        var mechanism = DbMechanismScope.Current;
-        _mechanism = mechanism ?? DbMechanism.Untagged;
-        base.CommandText = mechanism is null || value is null ? value : Annotate(value, mechanism);
-        _startedAt = TimeProvider.System.GetTimestamp();
-        _pending = true;
-      }
-    }
-
-    protected override void Dispose(bool disposing) {
-      _recordIfExecuted();
-      base.Dispose(disposing);
-    }
-
-    private void _recordIfExecuted() {
-      // The driver fills Statements when it executes the text; a command never executed has none and records nothing.
-      // Pending makes each text count once, however often the command is disposed.
-#pragma warning disable CS0618 // Statements carries the per-statement row counts this records; the batch API is not what the caller used
-      var statements = Statements;
-#pragma warning restore CS0618
-      if (!_pending || statements.Count == 0) {
-        return;
-      }
-      _pending = false;
-      long rows = 0;
-      foreach (var statement in statements) {
-        rows += (long)statement.Rows;
-      }
-      DbStatementMetrics.Record(_mechanism, TimeProvider.System.GetElapsedTime(_startedAt), rows);
-    }
-  }
 }

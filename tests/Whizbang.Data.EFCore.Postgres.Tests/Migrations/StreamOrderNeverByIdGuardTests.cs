@@ -63,6 +63,8 @@ public partial class StreamOrderNeverByIdGuardTests {
     "get_stream_events", "get_stream_events_in_stream_order", "wh_collective_sink_queue",
     "fetch_events_by_ids", "fetch_pending_perspective_events", "claim_and_fetch_pending_perspective_events",
     "complete_perspective_cursor_work", "wh_received_stream_order_window", "wh_resequence_stream",
+    // 1203 (#2994): the apply itself; wh_resequence_stream is the call of an earlier release into it.
+    "wh_resequence_stream_by_rule",
     // 578 (#2551): whether stored perspective work is behind its cursor is stream order too.
     "store_perspective_events",
     // 923 (#2800): the claim walks a stream's queued work in its order and holds an event behind an earlier one.
@@ -78,6 +80,9 @@ public partial class StreamOrderNeverByIdGuardTests {
     ("_wh_emit_received_events", "p.message_id > k.message_id",
       "the replay's rule for an event that carries no origin position (#2379), after its origin stream version (#2800): "
       + "it goes before the first of its origin's positioned events it precedes, by id only when either carries no version"),
+    ("_wh_emit_received_events", "p.message_id > r.message_id",
+      "1201 (#2994): stream order rule 2 places an event without an origin version before the first versioned event it "
+      + "precedes: by the commit sequences when both carry one, by id only otherwise (ReplayEventOrder)"),
     ("_wh_emit_received_events", "o.event_id > se.event_id",
       "the same fallback for the straggler: when neither a commit sequence nor an origin version orders the two (#2788, "
       + "#2800), the replay places the event by id among all of its origin's events"),

@@ -33,7 +33,7 @@ internal static class LapsedLeaseSweep {
       CancellationToken cancellationToken) {
     using var doorbells = DoorbellRinger.Watch(connection);
     int released;
-    await using (var command = new NpgsqlCommand($"SELECT {functionName}($1)", connection)) {
+    await using (var command = new WhizbangNpgsqlCommand($"SELECT {functionName}($1)", connection)) {
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = grace });
       released = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
     }

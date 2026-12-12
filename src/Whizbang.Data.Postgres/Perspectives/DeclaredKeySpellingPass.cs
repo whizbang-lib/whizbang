@@ -526,7 +526,7 @@ public static class DeclaredKeySpellingPass {
       return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private NpgsqlCommand _command(string sql) =>
+    private WhizbangNpgsqlCommand _command(string sql) =>
       new(sql, connection) { CommandTimeout = run.CommandTimeoutSeconds };
   }
 

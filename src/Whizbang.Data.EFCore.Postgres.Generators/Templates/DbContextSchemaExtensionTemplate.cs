@@ -198,7 +198,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
       try {
         await using var schemaConnection = segmentConnectionFactory();
         await schemaConnection.OpenAsync(cancellationToken);
-        await using var createSchema = new Npgsql.NpgsqlCommand(
+        await using var createSchema = new Whizbang.Data.Postgres.WhizbangNpgsqlCommand(
           @"CREATE SCHEMA IF NOT EXISTS __QUOTED_SCHEMA__", schemaConnection);
         await createSchema.ExecuteNonQueryAsync(cancellationToken);
       } catch (Npgsql.PostgresException ex) when (ex.SqlState == "42P06") {
@@ -558,7 +558,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
                   : await Whizbang.Data.Postgres.Schema.ManagedSchemaReconciler.TablesMissingDeclaredObjectsAsync(
                     connection, "__SCHEMA__", GetManagedSchemaObjects(), cancellationToken);
                 if (tablesMissingObjects.Count > 0) {
-                  await using (var forget = new Npgsql.NpgsqlCommand(
+                  await using (var forget = new Whizbang.Data.Postgres.WhizbangNpgsqlCommand(
                     @"DELETE FROM __QUOTED_SCHEMA__.wh_schema_migrations WHERE file_name = ANY(@keys)", connection)) {
                     forget.Parameters.AddWithValue("keys", tablesMissingObjects.Select(t => "perspective:" + global::Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(t)).ToArray());
                     await forget.ExecuteNonQueryAsync(cancellationToken);
@@ -853,7 +853,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
   private static async Task<global::System.Collections.Generic.HashSet<string>> _getDuplicateFrameworkOverloadNamesAsync(
       Npgsql.NpgsqlConnection connection, CancellationToken ct) {
     var duplicates = new global::System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
-    await using (var cmd = connection.CreateCommand()) {
+    await using (var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection)) {
       cmd.CommandText = @"
         SELECT p.proname FROM pg_proc p
         JOIN pg_namespace n ON p.pronamespace = n.oid
@@ -976,7 +976,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
       string migrationName,
       global::System.Threading.CancellationToken cancellationToken) {
     var connection = dbContext.Database.GetDbConnection();
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = sql;
     cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     if (dbContext.Database.CurrentTransaction is not null) {
@@ -1266,7 +1266,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
     }
 
     var deployed = new global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.IReadOnlyList<string>>(StringComparer.Ordinal);
-    await using (var cmd = connection.CreateCommand()) {
+    await using (var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection)) {
       cmd.CommandText = @"
         SELECT p.proname, p.prosrc FROM pg_proc p
         JOIN pg_namespace n ON p.pronamespace = n.oid
@@ -1299,7 +1299,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
   /// </summary>
   private static async Task<global::System.Collections.Generic.List<(string FileName, string Hash, string Owner, string? AppliedBy, short Status)>> _bulkGetHashesAsync(
       Npgsql.NpgsqlConnection connection, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     // The joined library_version is what lets the applier tell an upgrade from a downgrade —
     // the content hash alone only says "different", never which side is newer.
     cmd.CommandText = @"
@@ -1902,7 +1902,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   private static async Task _recordFailureAsync(
       Npgsql.NpgsqlConnection connection, string fileName, string hash, int versionId, int executionOrder, string owner,
       Exception failure, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"
       INSERT INTO __QUOTED_SCHEMA__.wh_schema_migrations AS m (file_name, content_hash, version_id, status, status_description, execution_order, owner)
       VALUES (@name, @pending, @versionId, -1, @desc, @execOrder, @owner)
@@ -1996,7 +1996,9 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
       return untracked;
     }
 
-    // Before any hash is read: rows an earlier release recorded over the raw text move onto normalized hashes.
+    // Before any hash is read: rows an earlier release recorded over the raw text move onto normalized hashes, and rows
+    // of a renumbered migration move onto its new name (#3010), so neither is applied again.
+    await Whizbang.Data.Postgres.MigrationFileRenames.ApplyAsync(connection, "__SCHEMA__", logger, ct);
     await _rewriteLegacyMigrationHashesAsync(connection, logger, ct);
 
     var rows = await _bulkGetHashesAsync(connection, ct);
@@ -2184,7 +2186,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   /// <summary>Marks a file whose hash is current to run again, by replacing its hash with the pending one.</summary>
   private static async Task _markPendingAsync(
       Npgsql.NpgsqlConnection connection, string fileName, int versionId, string reason, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"
       UPDATE __QUOTED_SCHEMA__.wh_schema_migrations
       SET content_hash = @pending, status = 0, status_description = @desc, version_id = @versionId, updated_at = NOW()
@@ -2231,7 +2233,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   }
 
   private static async Task<bool> _isStepDoneAsync(Npgsql.NpgsqlConnection connection, string step, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"SELECT status FROM __QUOTED_SCHEMA__.wh_schema_migrations WHERE file_name = @name";
     cmd.Parameters.AddWithValue("name", _stepKey(step));
     cmd.CommandTimeout = 30;
@@ -2246,7 +2248,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
 
   /// <summary>A failed step's row, after its transaction rolled back: still owed, now with the error.</summary>
   private static async Task _recordStepFailureAsync(Npgsql.NpgsqlConnection connection, string step, Exception failure, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"
       UPDATE __QUOTED_SCHEMA__.wh_schema_migrations
       SET status = -1, status_description = @desc, updated_at = NOW()
@@ -2279,7 +2281,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   private static async Task<bool> _ensureTrackingTablesAsync(Npgsql.NpgsqlConnection connection, ILogger? logger, CancellationToken ct) {
     var tracked = true;
     await _underSavepointAsync(connection, "whizbang_tracking", async () => {
-      await using var createCmd = connection.CreateCommand();
+      await using var createCmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
       // The owner column is added only when missing: ADD COLUMN IF NOT EXISTS takes an exclusive lock on the table
       // even when the column is there.
       createCmd.CommandText = @"
@@ -2338,7 +2340,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   }
 
   private static async Task _executeOnConnectionAsync(Npgsql.NpgsqlConnection connection, string sql, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = sql;
     await cmd.ExecuteNonQueryAsync(ct);
   }
@@ -2382,7 +2384,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   }
 
   private static async Task<int> _upsertVersionAsync(Npgsql.NpgsqlConnection connection, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"
       INSERT INTO __QUOTED_SCHEMA__.wh_schema_versions (library_version, application_version, notes)
       VALUES (@version, @appVersion, @notes)
@@ -2399,7 +2401,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   }
 
   private static async Task<string?> _getExistingHashAsync(Npgsql.NpgsqlConnection connection, string fileName, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"SELECT content_hash FROM __QUOTED_SCHEMA__.wh_schema_migrations WHERE file_name = @name";
     cmd.Parameters.AddWithValue("name", fileName);
     cmd.CommandTimeout = 30;
@@ -2412,7 +2414,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   /// predates version tracking. Read only to decide whether this build may apply over it.
   /// </summary>
   private static async Task<string?> _getExistingVersionAsync(Npgsql.NpgsqlConnection connection, string fileName, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"
       SELECT v.library_version
       FROM __QUOTED_SCHEMA__.wh_schema_migrations m
@@ -2425,7 +2427,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   }
 
   private static async Task _updateMigrationStatusAsync(Npgsql.NpgsqlConnection connection, string fileName, int versionId, int status, string desc, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"
       UPDATE __QUOTED_SCHEMA__.wh_schema_migrations
       SET status = @status, status_description = @desc, version_id = @versionId, updated_at = NOW()
@@ -2441,7 +2443,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   private static async Task _upsertMigrationAsync(
       Npgsql.NpgsqlConnection connection, string fileName, string hash, int versionId,
       int status, string desc, int executionOrder, string owner, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"
       INSERT INTO __QUOTED_SCHEMA__.wh_schema_migrations (file_name, content_hash, version_id, status, status_description, execution_order, owner)
       VALUES (@name, @hash, @versionId, @status, @desc, @execOrder, @owner)
@@ -2583,7 +2585,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
     Npgsql.NpgsqlConnection connection,
     ILogger? logger,
     CancellationToken cancellationToken) {
-    await using var command = connection.CreateCommand();
+    await using var command = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     command.CommandText = @"SELECT __QUOTED_SCHEMA__.wh_close_read_contract_window()";
     var status = (string?)await command.ExecuteScalarAsync(cancellationToken);
     logger?.LogDebug("Read contract window: {Status}", status);
@@ -2598,7 +2600,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
       return;
     }
 
-    await using var command = connection.CreateCommand();
+    await using var command = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     command.CommandText = @"
       SELECT o_action, o_clr_type_name, o_old_table_name, o_new_table_name
       FROM __QUOTED_SCHEMA__.wh_follow_perspective_table_renames(@p_perspectives::JSONB, @p_service_name)";
@@ -2660,7 +2662,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
         )";
 
       // Parse and log results
-      using var command = dbContext.Database.GetDbConnection().CreateCommand();
+      using var command = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(dbContext.Database.GetDbConnection());
       command.CommandText = sql;
 
       var perspectivesParam = command.CreateParameter();
@@ -2775,7 +2777,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
         await connection.OpenAsync(cancellationToken);
       }
 
-      using var command = connection.CreateCommand();
+      using var command = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
       command.CommandText = sql;
       var entriesParam = command.CreateParameter();
       entriesParam.ParameterName = "@p_entries";

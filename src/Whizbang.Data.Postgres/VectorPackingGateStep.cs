@@ -81,13 +81,13 @@ public sealed partial class VectorPackingGateStep : IMaintenanceStep {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
 
     if (services.GetService<IServiceInstanceProvider>()?.ServiceName is { Length: > 0 } serviceName) {
-      await using var register = new NpgsqlCommand($"SELECT {prefix}wh_register_event_vector_paths($1, $2::jsonb)", connection);
+      await using var register = new WhizbangNpgsqlCommand($"SELECT {prefix}wh_register_event_vector_paths($1, $2::jsonb)", connection);
       register.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = serviceName });
       register.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = PathsJson() });
       _ = await register.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    await using var command = new NpgsqlCommand($"SELECT {prefix}wh_open_vector_packing_gate($1)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {prefix}wh_open_vector_packing_gate($1)", connection);
     command.Parameters.Add(new NpgsqlParameter {
       NpgsqlDbType = NpgsqlDbType.Text,
       Value = (object?)services.GetService<ILibraryVersionProvider>()?.LibraryVersion ?? DBNull.Value,

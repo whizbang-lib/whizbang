@@ -66,6 +66,7 @@ internal static class InboxDeliveryHarness {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: NullDeadLetterStore.Instance,
       generationProvider: new DefaultGenerationProvider(),
+      claimOptions: Options.Create(new ClaimWorkerOptions()),
       leaseRegistry: new LeaseRegistry());
 
     // The worker's poll loop has no ambient context: what the receiver knows comes off the envelope

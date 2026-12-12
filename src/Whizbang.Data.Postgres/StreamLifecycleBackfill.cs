@@ -99,7 +99,7 @@ public static partial class StreamLifecycleBackfill {
       NpgsqlConnection connection, string sql, int batchSize, int maxRounds, CancellationToken cancellationToken) {
     long visited = 0;
     for (var round = 0; round < maxRounds; round++) {
-      await using var command = new NpgsqlCommand(sql, connection);
+      await using var command = new WhizbangNpgsqlCommand(sql, connection);
       command.Parameters.AddWithValue(batchSize);
       var result = Convert.ToInt32(
         await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);

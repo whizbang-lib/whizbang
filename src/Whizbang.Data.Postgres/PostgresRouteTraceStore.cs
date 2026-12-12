@@ -74,7 +74,7 @@ public sealed class PostgresRouteTraceStore : IRouteStore, ITraceStore {
   private async Task<List<RouteInfo>> _routesAsync(string where, object argument, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
 #pragma warning disable S2077 // the filter is one of three constants in this class; the value is a parameter
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT r.route_id, r.event_type, r.hops::text, r.occurrences, r.first_seen, r.last_seen, r.duration_count, " +
       $"r.duration_sum_ms, r.duration_min_ms, r.duration_max_ms, r.duration_buckets FROM {_prefix}wh_routes r " +
       $"WHERE {where} ORDER BY r.occurrences DESC, r.route_id", connection);
@@ -129,7 +129,7 @@ public sealed class PostgresRouteTraceStore : IRouteStore, ITraceStore {
   /// <inheritdoc />
   public async Task<Guid?> GetRouteIdAsync(MessageId messageId, CancellationToken ct = default) {
     await using var connection = await _database.Open(ct).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT route_id FROM {_prefix}wh_trace_metadata($1)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT route_id FROM {_prefix}wh_trace_metadata($1)", connection);
     command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Uuid, new[] { messageId.Value });
     var value = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
     return value is Guid routeId ? routeId : null;
@@ -205,7 +205,7 @@ public sealed class PostgresRouteTraceStore : IRouteStore, ITraceStore {
   private async Task<Guid[]> _idsAsync(string sqlFormat, object[] arguments, CancellationToken ct) {
     await using var connection = await _database.Open(ct).ConfigureAwait(false);
 #pragma warning disable S2077 // the statements are constants in this class; only the schema identifier is formatted in
-    await using var command = new NpgsqlCommand(string.Format(System.Globalization.CultureInfo.InvariantCulture, sqlFormat, _prefix), connection);
+    await using var command = new WhizbangNpgsqlCommand(string.Format(System.Globalization.CultureInfo.InvariantCulture, sqlFormat, _prefix), connection);
 #pragma warning restore S2077
     foreach (var argument in arguments) {
       command.Parameters.AddWithValue(argument);
@@ -223,7 +223,7 @@ public sealed class PostgresRouteTraceStore : IRouteStore, ITraceStore {
       return [];
     }
     await using var connection = await _database.Open(ct).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT event_id, metadata::text, event_data::text FROM {_prefix}wh_trace_metadata($1)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT event_id, metadata::text, event_data::text FROM {_prefix}wh_trace_metadata($1)", connection);
     command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Uuid, ids);
     var envelopes = new List<IMessageEnvelope>();
     await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);

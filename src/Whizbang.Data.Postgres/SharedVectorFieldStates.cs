@@ -42,19 +42,19 @@ public static partial class SharedVectorFieldStates {
     var store = SharedVectorFields.Store(connection.Database, schema);
     try {
       SharedVectorFields.Declare(DeclaredShared(payloads));
-      await using (var present = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", connection) { CommandTimeout = commandTimeoutSeconds }) {
+      await using (var present = new WhizbangNpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", connection) { CommandTimeout = commandTimeoutSeconds }) {
         present.Parameters.AddWithValue(PgIdentifier.Qualify(schema, "wh_shared_vector_fields"));
         var exists = (bool)(await present.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
         if (!exists) {
           return;
         }
       }
-      await using (var unshare = new NpgsqlCommand(
+      await using (var unshare = new WhizbangNpgsqlCommand(
         $"SELECT {PgIdentifier.Qualify(schema, "wh_unshare_undeclared_vector_fields")}()", connection) { CommandTimeout = commandTimeoutSeconds }) {
         await unshare.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
       }
       if (StoredFormApplier.Current is { } applier) {
-        await using var record = new NpgsqlCommand(
+        await using var record = new WhizbangNpgsqlCommand(
           $"SELECT {PgIdentifier.Qualify(schema, "wh_record_shared_vector_conversions")}($1, $2)", connection) {
           CommandTimeout = commandTimeoutSeconds,
         };
@@ -62,7 +62,7 @@ public static partial class SharedVectorFieldStates {
         record.Parameters.AddWithValue(applier.ApplicationVersion);
         await record.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
       }
-      await using var read = new NpgsqlCommand(Select(PgIdentifier.QualifyPrefix(schema)), connection) { CommandTimeout = commandTimeoutSeconds };
+      await using var read = new WhizbangNpgsqlCommand(Select(PgIdentifier.QualifyPrefix(schema)), connection) { CommandTimeout = commandTimeoutSeconds };
       Apply(store, (string?)await read.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
     } catch (Exception ex) when (ex is not OperationCanceledException) {
       LogReadFailed(logger, ex, store);

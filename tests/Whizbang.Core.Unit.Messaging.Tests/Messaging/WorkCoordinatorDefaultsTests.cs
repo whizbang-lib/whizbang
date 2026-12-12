@@ -1142,6 +1142,39 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task ArchivedHistoryInWindows_WithoutProviderSupport_IsNeitherCountedNorAskedForAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    await Assert.That(coordinator.CountsArchivedHistoryInWindows).IsFalse()
+      .Because("a store that cannot count its archived history never asks an origin to count its own (#3034)");
+    await Assert.That(await coordinator.ComputeStreamDigestsWindowedCountingArchivedAsync(null, 0, 10, null, 10, TimeSpan.Zero)).IsNull();
+    await Assert.That(await coordinator.ComputeStreamDigestsForChunkCountingArchivedAsync(Guid.Empty, [], 0, 10, TimeSpan.Zero)).IsNull();
+    await Assert.That(await coordinator.ComputeStreamDigestsWindowedForStreamsCountingArchivedAsync(null, 0, 10, [Guid.Empty], TimeSpan.Zero))
+      .IsNull().Because("a named ask of archived history is answered from live history alone, without echoing the ask");
+  }
+
+  [Test]
+  public async Task IntegrityMarkPurgedStreamsUnhealableAsync_WithoutProviderSupport_MarksNoneAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var marked = await coordinator.IntegrityMarkPurgedStreamsUnhealableAsync(Guid.Empty, [Guid.Empty], DateTimeOffset.UnixEpoch);
+
+    await Assert.That(marked).IsEmpty()
+      .Because("an engine without a durable ledger records no loss, so nothing is reported and repair keeps asking (#3052)");
+  }
+
+  [Test]
+  public async Task IntegrityPlaceHeldInWindowAsync_WithoutProviderSupport_PlacesNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var placed = await coordinator.IntegrityPlaceHeldInWindowAsync(
+      Guid.Empty, 0, 10, [new StreamDigest { EventType = "Contracts.T", StreamId = Guid.Empty, DigestLo = 1, DigestHi = 2, EventCount = 1 }], 3, TimeSpan.Zero);
+
+    await Assert.That(placed).IsEqualTo(0)
+      .Because("a store that cannot place leaves a window held events complete unsealed: the seal never passes them (#3014)");
+  }
+
+  [Test]
   public async Task IntegrityRecordMissingEventsAsync_WithoutProviderSupport_RecordsNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 
@@ -1243,6 +1276,41 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task StreamStartMethods_WithoutProviderSupport_AskAnswerAndSettleNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var asked = await coordinator.IntegrityClaimStreamStartQuestionsAsync(Guid.NewGuid(), Guid.NewGuid(), DateTimeOffset.UnixEpoch, TimeSpan.FromDays(7), 500);
+    var answered = await coordinator.IntegrityStreamStartsAsync([Guid.NewGuid()]);
+    var settled = await coordinator.IntegritySettleStreamStartsAsync(Guid.NewGuid(), Guid.NewGuid(), null, DateTimeOffset.UnixEpoch);
+
+    await Assert.That(asked).IsEmpty().Because("an engine that keeps no start records has no question to ask");
+    await Assert.That(answered).IsEmpty().Because("an engine that cannot tell answers nothing, and its asker never guesses");
+    await Assert.That(settled).IsEmpty();
+  }
+
+  [Test]
+  public async Task SettledIdentityDifferences_WithoutProviderSupport_RecordNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var recorded = await coordinator.IntegrityRecordSettledIdentityDifferencesAsync(Guid.Empty, [], [], 0, 10, DateTimeOffset.UnixEpoch);
+
+    await Assert.That(recorded).IsEmpty().Because("an engine without a durable ledger records nothing, and drills as before");
+  }
+
+  [Test]
+  public async Task UncomparableStreams_WithoutProviderSupport_NameRecordAndExplainNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var named = await coordinator.IntegrityUnplaceableArchivedStreamsAsync([Guid.Empty]);
+    var recorded = await coordinator.IntegrityRecordUncomparableStreamsAsync(Guid.Empty, [], [], 0, 10, DateTimeOffset.UnixEpoch);
+    var explained = await coordinator.IntegrityWindowMismatchIsUncomparableAsync(Guid.Empty, null, "T", 0, 10, 1, 1, 1);
+
+    await Assert.That(named).IsEmpty().Because("an engine whose archive keeps every event's place names no stream it cannot compare");
+    await Assert.That(recorded).IsEmpty().Because("an engine without a durable ledger records nothing");
+    await Assert.That(explained).IsFalse().Because("an engine that records nothing explains no mismatch, so the window is drilled as before");
+  }
+
+  [Test]
   public async Task IntegrityRequesterLaneDigestsAsync_WithoutProviderSupport_NamesNoneAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 
@@ -1316,6 +1384,38 @@ public class WorkCoordinatorDefaultsTests {
 
     await Assert.That(task.IsCompletedSuccessfully).IsTrue();
     await task;
+  }
+
+  [Test]
+  public async Task IntegrityKeepVerifiedRangeAsync_WithoutProviderSupport_KeepsNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    await Assert.That(async () => await coordinator.IntegrityKeepVerifiedRangeAsync(Guid.Empty, 1, 10, 20)).ThrowsNothing()
+      .Because("#3051: an engine without the seal store keeps nothing, and its walks ask from the seal as before");
+  }
+
+  [Test]
+  [Arguments(10L, 0L, 10L)]
+  [Arguments(10L, 30L, 30L)]
+  public async Task IntegrityWalkFromAsync_WithoutProviderSupport_GoesOnFromTheLaterOfTheWindowsEndAndTheSealAsync(
+      long from, long seal, long expected) {
+    IWorkCoordinator coordinator = new SealOnlyCoordinator(seal);
+
+    await Assert.That(await coordinator.IntegrityWalkFromAsync(Guid.Empty, from)).IsEqualTo(expected)
+      .Because("#3051: without the seal store's cursor and kept ranges, a walk goes on as it always did");
+  }
+
+  /// <summary>#3051: an engine that reads a seal and nothing else.</summary>
+  private sealed class SealOnlyCoordinator(long seal) : MinimalWorkCoordinator, IWorkCoordinator {
+    Task<long> IWorkCoordinator.GetIntegritySealAsync(Guid originServiceId, CancellationToken cancellationToken) =>
+      Task.FromResult(seal);
+  }
+
+  [Test]
+  public async Task IntegrityRecordWalkStoppedAsync_WithoutProviderSupport_RecordsNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    await Assert.That(async () => await coordinator.IntegrityRecordWalkStoppedAsync(Guid.Empty, 40)).ThrowsNothing();
   }
 
   [Test]

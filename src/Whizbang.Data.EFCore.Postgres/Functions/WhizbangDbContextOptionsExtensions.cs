@@ -110,6 +110,12 @@ public static class WhizbangDbContextOptionsExtensions {
       coreOptionsBuilder.AddInterceptors(WhizbangCommandAttributionInterceptor.Instance);
     }
 
+    // #3019: every command the context runs is the framework's, so a statement that meets a pooled session another client
+    // left read-only is healed. Added once, as above.
+    if (interceptors?.Contains(WhizbangCommandCreationInterceptor.Instance) != true) {
+      coreOptionsBuilder.AddInterceptors(WhizbangCommandCreationInterceptor.Instance);
+    }
+
     // #2518: a strongly-typed id in a document follows the gate of its schema as the server names the database, which a
     // pooler's alias or a connection string of the coordinator's own does not change. Added once, as above.
     if (interceptors?.Contains(ServerDatabaseNameInterceptor.Instance) != true) {

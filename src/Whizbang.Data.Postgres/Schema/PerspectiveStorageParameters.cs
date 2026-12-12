@@ -244,7 +244,7 @@ public static partial class PerspectiveStorageParameters {
   private static async Task<Dictionary<string, (List<string> Options, bool HasPages)>> _readHeldAsync(
       NpgsqlConnection connection, string schema, IReadOnlyList<TableStorageDeclaration> declarations,
       CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand("""
+    await using var command = new WhizbangNpgsqlCommand("""
       SELECT c.relname, coalesce(c.reloptions, ARRAY[]::text[]),
              coalesce(array(SELECT 'toast.' || o FROM unnest(t.reloptions) o), ARRAY[]::text[]),
              pg_relation_size(c.oid) > 0
@@ -264,7 +264,7 @@ public static partial class PerspectiveStorageParameters {
   }
 
   private static async Task<string?> _readSettingAsync(NpgsqlConnection connection, string quotedSchema, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT setting_value FROM {quotedSchema}.wh_settings WHERE setting_key = @key", connection);
     command.Parameters.AddWithValue("key", MANUAL_TABLES_SETTING);
     return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
@@ -286,13 +286,13 @@ public static partial class PerspectiveStorageParameters {
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
     try {
       foreach (var sql in statements) {
-        await using var command = new NpgsqlCommand(sql, connection, transaction);
+        await using var command = new WhizbangNpgsqlCommand(sql, connection, transaction);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       }
       if (queuesRewrite) {
         // The request names the bare table, as the rewriter lists the tables it measures, and says what the fillfactor
         // was and is, so a decrease is honored with one rewrite whatever the table's bloat (#2300).
-        await using var request = new NpgsqlCommand(
+        await using var request = new WhizbangNpgsqlCommand(
           $"SELECT {quotedSchema}.wh_request_fillfactor_rewrite(@table, @from::integer, @to::integer)", connection, transaction);
         request.Parameters.AddWithValue("table", change.Table);
         request.Parameters.AddWithValue("from", _fillFactor(held.FirstOrDefault(h => h.StartsWith(FILLFACTOR + "=", StringComparison.Ordinal))));

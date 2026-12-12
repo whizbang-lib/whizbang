@@ -328,6 +328,74 @@ public class MisattributedOriginCorrectionSqlTests : EFCoreTestBase {
     await Assert.That((await _originOfAsync(conn, row)).Origin).IsEqualTo(_orders);
   }
 
+  // ── #3047: another service's events in the local lane ─────────────────
+
+  [Test]
+  public async Task Step_ReturnsAnotherServicesEventsFromTheLocalLane_OncePerOwnershipMapAsync() {
+    await using var conn = await _openAsync();
+    await _claimAsync(conn, "app.contracts.orders", _orders, "orders-svc");
+    var stream = TrackedGuid.New().Value;
+    var first = await _storeWrittenByAsync(conn, stream, 1, "orders-svc");
+    var second = await _storeWrittenByAsync(conn, stream, 2, "orders-svc");
+    var mine = await _storeWrittenByAsync(conn, stream, 3, "this-svc");
+    var logger = new ListLogger();
+    var measured = new List<long>();
+    using var listener = _listen(measured);
+    var services = _services(new StreamIntegrityOptions { ReattributionBatchSize = 1 });
+    var step = new MisattributedOriginCorrectionStep(logger);
+
+    var cycle1 = await step.CorrectAsync(services, CancellationToken.None);
+    var cycle2 = await step.CorrectAsync(services, CancellationToken.None);
+    var cycle3 = await step.CorrectAsync(services, CancellationToken.None);
+
+    await Assert.That((cycle1.ReturnedToWriters, cycle2.ReturnedToWriters, cycle3.ReturnedToWriters)).IsEqualTo((1L, 1L, 0L))
+      .Because("each cycle returns at most its bound, lowest position first, until nothing is left");
+    await Assert.That((await _originOfAsync(conn, first)).Origin).IsEqualTo(_orders).Because("its first hop names orders, which wrote it");
+    await Assert.That((await _originOfAsync(conn, second)).Origin).IsEqualTo(_orders);
+    await Assert.That((await _originOfAsync(conn, mine)).Origin).IsNull().Because("its first hop names no known service");
+    await Assert.That(await _scalarAsync<string>(conn, "SELECT setting_value FROM wh_settings WHERE setting_key = $1",
+      MisattributedOriginCorrectionStep.RETURNED_TO_WRITERS_KEY)).IsNotNull().Because("a pass short of its bound finished the map");
+
+    // Once done, the pass does nothing for the same map, even for a row that would qualify; a changed map runs it again.
+    var late = await _storeWrittenByAsync(conn, stream, 4, "orders-svc");
+    var same = await step.CorrectAsync(services, CancellationToken.None);
+    await Assert.That(same.ReturnedToWriters).IsEqualTo(0L);
+    await Assert.That((await _originOfAsync(conn, late)).Origin).IsNull();
+    await _claimAsync(conn, "app.contracts.relay", _relay, "relay-svc");
+    var changed = await step.CorrectAsync(services, CancellationToken.None);
+    await Assert.That(changed.ReturnedToWriters).IsEqualTo(1L);
+    await Assert.That((await _originOfAsync(conn, late)).Origin).IsEqualTo(_orders);
+
+    await Assert.That(logger.Entries.Count(e => e.Level == LogLevel.Warning && e.Message.Contains(ORDERS_TYPE, StringComparison.Ordinal)
+      && e.Message.Contains(_orders.ToString(), StringComparison.Ordinal) && e.Message.Contains("#3047", StringComparison.Ordinal)))
+      .IsEqualTo(3).Because("every return is named at Warning: the type and the service that wrote it");
+    listener.RecordObservableInstruments();
+    await Assert.That(measured).IsEquivalentTo([3L]).Because("and counted with the corrections");
+  }
+
+  [Test]
+  public async Task Step_WithOnlyTheDatabaseRegistered_ReturnsAnotherServicesEventsAsync() {
+    await using var conn = await _openAsync();
+    await _claimAsync(conn, "app.contracts.orders", _orders, "orders-svc");
+    var row = await _storeWrittenByAsync(conn, TrackedGuid.New().Value, 1, "orders-svc");
+    var bare = new ServiceCollection().AddSingleton(_connection(schema: null)).BuildServiceProvider();
+
+    var result = await new MisattributedOriginCorrectionStep(NullLogger.Instance).CorrectAsync(bare, CancellationToken.None);
+
+    await Assert.That(result.ReturnedToWriters).IsEqualTo(1L);
+    await Assert.That((await _originOfAsync(conn, row)).Origin).IsEqualTo(_orders);
+  }
+
+  /// <summary>#3047: a row of this service's own lane whose stored first hop names <paramref name="writer"/>.</summary>
+  private static async Task<Guid> _storeWrittenByAsync(NpgsqlConnection conn, Guid stream, int version, string writer) {
+    var id = await _storeAsync(conn, stream, version, ORDERS_TYPE, origin: null, originSequence: null);
+    await _executeAsync(conn, """
+      INSERT INTO wh_event_body (event_id, event_data, metadata)
+      VALUES (@id, '{}'::jsonb, jsonb_build_object('Hops', jsonb_build_array(jsonb_build_object('si', jsonb_build_object('sn', @writer::text)))))
+      """, ("id", id), ("writer", writer));
+    return id;
+  }
+
   [Test]
   public async Task FromServices_AndItsArguments_AreCheckedAsync() {
     await Assert.That(MisattributedOriginCorrectionStep.FromServices(new ServiceCollection().AddLogging().BuildServiceProvider())).IsNotNull();

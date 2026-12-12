@@ -649,7 +649,7 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
       openedHere = true;
     }
     try {
-      await using var cmd = connection.CreateCommand();
+      await using var cmd = connection.CreateWhizbangCommand();
       cmd.CommandText = sql;
       // Honor an ambient EF transaction so the atomic upsert participates in it.
       var currentTx = context.Database.CurrentTransaction;

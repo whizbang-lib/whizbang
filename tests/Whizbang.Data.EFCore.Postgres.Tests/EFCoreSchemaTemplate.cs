@@ -77,8 +77,11 @@ internal static partial class EFCoreSchemaTemplate {
   /// <summary>How much of the fingerprint the name carries: 128 bits, inside the 63-byte identifier limit.</summary>
   internal const int NAME_HASH_LENGTH = 32;
 
-  /// <summary>Bumped when how a template is built changes in a way its inputs do not show.</summary>
-  private const string FORMAT_VERSION = "1";
+  /// <summary>
+  /// Bumped when how a template is built changes in a way its inputs do not show. 2: the pass records each library
+  /// migration's reversal (an indented header is read), which a template built before it lacks.
+  /// </summary>
+  private const string FORMAT_VERSION = "2";
 
   /// <summary>The scratch database a template is migrated in before it takes its name.</summary>
   private const string BUILD_PREFIX = "eftmplbuild";

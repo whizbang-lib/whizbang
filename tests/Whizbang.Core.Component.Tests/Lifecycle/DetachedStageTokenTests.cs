@@ -218,7 +218,8 @@ public partial class DetachedStageTokenTests {
       new EventMarkerResolver(NullMessageTypeCatalog.Instance), Options.Create(new RetiredEventTypesOptions()), NullMessageTypeCatalog.Instance),
     runtimeReceptorRegistry: NullReceptorRegistry.Instance,
     deadLetterStore: NullDeadLetterStore.Instance,
-    generationProvider: new DefaultGenerationProvider());
+    generationProvider: new DefaultGenerationProvider(),
+    claimOptions: Options.Create(new ClaimWorkerOptions()));
 
   [Test]
   public async Task Inbox_ADispatchWithoutAStoppingToken_RunsADetachedStageThatStartsAfterTheDispatchReturnedAsync(CancellationToken cancellationToken) {

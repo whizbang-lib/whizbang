@@ -106,12 +106,21 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it is how long an unknown answer stands before the event is asked again, and an empty wait re-asks it every lap (#2701)");
     _atLeastOne(failures, "OriginPositionFill:UnknownAnswersBeforeResolution", options.OriginPositionFill.UnknownAnswersBeforeResolution,
       "it is how many unknown answers resolve an event, and a bound below one would resolve an event no origin was asked about (#2818)");
+    if (!(options.OriginPositionFill.UnknownRecheckBackoffFactor > 1.0) || double.IsInfinity(options.OriginPositionFill.UnknownRecheckBackoffFactor)) {
+      failures.Add(
+        "Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckBackoffFactor must be a finite number greater than 1 " +
+        $"(was {options.OriginPositionFill.UnknownRecheckBackoffFactor.ToString(System.Globalization.CultureInfo.InvariantCulture)}); " +
+        "it is how fast the wait grows between asks about an event its origin keeps answering unknown, and a factor of 1 or " +
+        "less asks it again every recheck interval without end (#3015).");
+    }
     _atLeastOne(failures, "OriginPositionFill:CatchUpBacklog", options.OriginPositionFill.CatchUpBacklog,
       "it is the backlog of one origin at which a cycle catches up, and a mark below one catches up on every cycle (#2817)");
     _atLeastOne(failures, "OriginPositionFill:CatchUpMaxBatchesPerCycle", options.OriginPositionFill.CatchUpMaxBatchesPerCycle,
       "it bounds the position requests one catching-up cycle sends, and a bound below one sends none (#2817)");
     _positive(failures, "OriginPositionFill:CatchUpTarget", options.OriginPositionFill.CatchUpTarget,
       "it is the time a catching-up backlog is sized to drain in, and an empty target cannot size a cycle (#2862)");
+    _atLeastOne(failures, "OriginPositionFill:CatchUpMaxPendingRewinds", options.OriginPositionFill.CatchUpMaxPendingRewinds,
+      "it is how many perspective rewinds may wait before a catching-up cycle keeps to the base budget, and a ceiling below one never catches up (#3008)");
     _atLeastOne(failures, "OriginPositionFill:MaxRowsReadPerBatch", options.OriginPositionFill.MaxRowsReadPerBatch,
       "it bounds the held rows one position request's batch reads, and a bound below one reads none (#2862)");
     _atLeastOne(failures, "OriginPositionFill:MaxPlacementAsksPerCycle", options.OriginPositionFill.MaxPlacementAsksPerCycle,

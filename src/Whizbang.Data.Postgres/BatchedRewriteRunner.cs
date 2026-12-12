@@ -225,7 +225,7 @@ public static class BatchedRewriteRunner {
       Batch batch, (string Name, string Sql) rewrite, TimeSpan left, CancellationToken cancellationToken) {
     var connection = batch.Connection;
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-    await using (var take = new NpgsqlCommand("SELECT pg_try_advisory_xact_lock($1)", connection, transaction)) {
+    await using (var take = new WhizbangNpgsqlCommand("SELECT pg_try_advisory_xact_lock($1)", connection, transaction)) {
       take.Parameters.AddWithValue(batch.Request.LockId);
       if (!BooleanScalar.Read(await take.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), "batched rewrite lock")) {
         return (Step.LockHeldElsewhere, []);
@@ -235,25 +235,25 @@ public static class BatchedRewriteRunner {
     var bounded = left < TimeSpan.FromSeconds(batch.Request.CommandTimeoutSeconds);
     try {
       if (bounded) {
-        await using var bound = new NpgsqlCommand("SELECT set_config('statement_timeout', $1, true)", connection, transaction);
+        await using var bound = new WhizbangNpgsqlCommand("SELECT set_config('statement_timeout', $1, true)", connection, transaction);
         bound.Parameters.AddWithValue(Math.Max(1L, (long)left.TotalMilliseconds).ToString(System.Globalization.CultureInfo.InvariantCulture));
         await bound.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       }
       await StoredFormApplier.StampAsync(connection, transaction, batch.Applier, cancellationToken).ConfigureAwait(false);
       // #2553: what this statement applies, recorded beside who applied it, so the rollback gate judges the journal row
       // by its content rather than by its name.
-      await using (var content = new NpgsqlCommand($"SELECT set_config('{StoredFormApplier.CONTENT_SETTING}', $1, true)", connection, transaction)) {
+      await using (var content = new WhizbangNpgsqlCommand($"SELECT set_config('{StoredFormApplier.CONTENT_SETTING}', $1, true)", connection, transaction)) {
         content.Parameters.AddWithValue(StoredFormApplier.ContentHash(rewrite.Sql));
         await content.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       }
-      await using (var run = new NpgsqlCommand(rewrite.Sql, connection, transaction) {
+      await using (var run = new WhizbangNpgsqlCommand(rewrite.Sql, connection, transaction) {
         CommandTimeout = batch.Request.CommandTimeoutSeconds,
       }) {
         await run.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       }
 
       bool settled;
-      await using (var state = new NpgsqlCommand(
+      await using (var state = new WhizbangNpgsqlCommand(
           $"SELECT coalesce((SELECT settled_at IS NOT NULL FROM {batch.Journal} WHERE name = $1), true)", connection, transaction)) {
         state.Parameters.AddWithValue(rewrite.Name);
         settled = BooleanScalar.Read(await state.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), "batched rewrite state");
@@ -279,10 +279,10 @@ public static class BatchedRewriteRunner {
   /// <summary>The rewrites whose journal row is not settled, in the order given; all of them when there is no journal.</summary>
   private static async Task<List<(string Name, string Sql)>> _unsettledAsync(Batch batch, CancellationToken cancellationToken) {
     var settled = new HashSet<string>(StringComparer.Ordinal);
-    await using (var exists = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", batch.Connection)) {
+    await using (var exists = new WhizbangNpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", batch.Connection)) {
       exists.Parameters.AddWithValue(batch.Journal);
       if (await exists.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true) {
-        await using var command = new NpgsqlCommand(
+        await using var command = new WhizbangNpgsqlCommand(
           $"SELECT name FROM {batch.Journal} WHERE name = ANY($1) AND settled_at IS NOT NULL", batch.Connection);
         command.Parameters.AddWithValue(batch.Request.Rewrites.Select(r => r.Name).ToArray());
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
