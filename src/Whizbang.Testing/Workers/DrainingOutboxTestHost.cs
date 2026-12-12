@@ -27,7 +27,8 @@ internal static class DrainingOutboxTestHost {
   internal static InMemoryWireTransport AddDrainingInMemoryOutbox(this IServiceCollection services) {
     ArgumentNullException.ThrowIfNull(services);
     var transport = new InMemoryWireTransport(JsonContextRegistry.CreateCombinedOptions());
-    services.AddSingleton<ITransport>(transport);
+    // Through the guarded registration, as a transport package registers its transport.
+    Whizbang.Core.OperatingMode.TransportRegistration.AddWhizbangTransport(services, _ => transport);
     services.AddSingleton<ITransportReadinessCheck>(new DefaultTransportReadinessCheck());
     services.AddSingleton<IMessagePublishStrategy>(sp => new TransportPublishStrategy(
       sp.GetRequiredService<ITransport>(), sp.GetRequiredService<ITransportReadinessCheck>(), sp.GetRequiredService<ILoggerFactory>()));

@@ -51,8 +51,13 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   private readonly IServiceInstanceProvider _instanceProvider;
   private readonly IOutboxDrainChannel _drainChannel;
   private readonly IOutboxCompletionChannel _completionChannel;
-  // #3018: the pre-fire hook's gate, asked about each schedule occurrence before anything of it runs.
-  private readonly IOccurrencePublishGate _occurrenceGate;
+  // #3018: the pre-fire hook's gate, asked about each schedule occurrence before anything of it runs. Resolved from
+  // the host's services when the first occurrence arrives (every host registers one; the default proceeds), so the
+  // worker's constructor is unchanged.
+  private IOccurrencePublishGate? _occurrenceGate;
+
+  /// <summary>The gate a test hands the worker in place of the host's.</summary>
+  internal IOccurrencePublishGate? OccurrenceGate { get; init; }
   private readonly IFailureChannel _failureChannel;
   private readonly IMessagePublishStrategy _publishStrategy;
   private readonly OutboxDrainWorkerOptions _options;
@@ -213,9 +218,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     Whizbang.Core.Observability.GovernorMetrics? governorMetrics = null,
     DeadLetterLoggingOptions? deadLetterLogging = null,
     TimeProvider? timeProvider = null,
-    DatabaseFailureEscalationOptions? databaseFailureEscalation = null,
-    IOccurrencePublishGate? occurrenceGate = null) {
-    _occurrenceGate = occurrenceGate ?? new NoOpOccurrencePublishGate();
+    DatabaseFailureEscalationOptions? databaseFailureEscalation = null) {
     _deadLetterLevel = DeadLetterLog.LevelFrom(deadLetterLogging);
     ArgumentNullException.ThrowIfNull(scopeFactory);
     _scopeFactory = scopeFactory;
@@ -1289,6 +1292,11 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   private async ValueTask<OccurrencePublishDecision> _gateOccurrenceAsync(OutboxWork work, OutboxBatchRow row, CancellationToken ct) {
     if (!OutboxLifecycleReach.IsOccurrence(work)) {
       return OccurrencePublishDecision.Proceed;
+    }
+    if (_occurrenceGate is null) {
+      await using var services = _scopeFactory.CreateAsyncScope();
+      // A host built with AddWhizbang registers one; services put together by hand may not, and then nothing gates.
+      _occurrenceGate = OccurrenceGate ?? services.ServiceProvider.GetService<IOccurrencePublishGate>() ?? new NoOpOccurrencePublishGate();
     }
     var decision = await _occurrenceGate.EvaluateAsync(work, ct);
     if (decision is OccurrencePublishDecision.Drop) {

@@ -7,10 +7,9 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
-using Whizbang.Core.Tests.Helpers;
-using Whizbang.Testing.Workers;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
+using Whizbang.Testing.Workers;
 
 namespace Whizbang.Core.Tests.Workers;
 
@@ -219,8 +218,9 @@ public partial class OutboxDrainWorkerCoverageTests {
       deadLetterStore: NullDeadLetterStore.Instance,
       generationProvider: new DefaultGenerationProvider(),
       governor: OutboxDrainWorker.CreateDefaultGovernor(new OutboxDrainWorkerOptions { Enabled = true, MaxPerStream = 100 }),
-      leaseRenewalOptions: Microsoft.Extensions.Options.Options.Create(new LeaseRenewalWorkerOptions()),
-      occurrenceGate: gate);
+      leaseRenewalOptions: Microsoft.Extensions.Options.Options.Create(new LeaseRenewalWorkerOptions())) {
+      OccurrenceGate = gate,
+    };
 
   [Test]
   [Arguments(OccurrencePublishDecision.Drop, true)]
@@ -282,6 +282,12 @@ public partial class OutboxDrainWorkerCoverageTests {
     OccurrenceRunAs.Apply(ordinary, null);
     var unreadableScope = _work((Guid)TrackedGuid.New(), destination: null) with { MetadataJson = withPrincipal.MetadataJson };
     OccurrenceRunAs.Apply(unreadableScope, "not json");
+    var noScope = _work((Guid)TrackedGuid.New(), destination: null) with { MetadataJson = withPrincipal.MetadataJson };
+    OccurrenceRunAs.Apply(noScope, null);
+    var scopeIsNoObject = _work((Guid)TrackedGuid.New(), destination: null) with { MetadataJson = withPrincipal.MetadataJson };
+    OccurrenceRunAs.Apply(scopeIsNoObject, """["tenant-7"]""");
+    var tenantIsNoText = _work((Guid)TrackedGuid.New(), destination: null) with { MetadataJson = withPrincipal.MetadataJson };
+    OccurrenceRunAs.Apply(tenantIsNoText, """{"TenantId": 7}""");
 
     var scope = withPrincipal.Envelope.GetCurrentScope()!.Scope;
     await Assert.That(scope.UserId).IsEqualTo(principal.ToString()).Because("the occurrence runs as the principal its schedule names");
@@ -291,6 +297,30 @@ public partial class OutboxDrainWorkerCoverageTests {
     await Assert.That(ordinary.Envelope.Hops).IsEmpty();
     await Assert.That(unreadableScope.Envelope.GetCurrentScope()!.Scope.UserId).IsEqualTo(principal.ToString());
     await Assert.That(unreadableScope.Envelope.GetCurrentScope()!.Scope.TenantId).IsNull();
+    foreach (var tenantless in new[] { noScope, scopeIsNoObject, tenantIsNoText }) {
+      await Assert.That(tenantless.Envelope.GetCurrentScope()!.Scope.UserId).IsEqualTo(principal.ToString())
+        .Because("a schedule with no tenant in its scope still runs as its principal");
+      await Assert.That(tenantless.Envelope.GetCurrentScope()!.Scope.TenantId).IsNull();
+    }
+  }
+
+  [Test]
+  public async Task WithNoGateRegistered_OrTheHostsOwn_AnOccurrenceProceedsAsync() {
+    var completion = new CompletionChannel();
+    // Services put together by hand, with no gate; and a host's services, whose default gate proceeds.
+    await using var bare = new ServiceCollection().BuildServiceProvider();
+    await using var hosted = _servicesWith(new CapturingReceptorInvoker());
+    var onBare = _buildDirectCallWorker(new FailureChannel(), completion, new PublishStrategy(), deserializer: new PassthroughDeserializer(), sp: bare);
+    var onHosted = _buildDirectCallWorker(new FailureChannel(), completion, new PublishStrategy(), deserializer: new PassthroughDeserializer(), sp: hosted);
+    var first = (Guid)TrackedGuid.New();
+    var second = (Guid)TrackedGuid.New();
+
+    var publishedBare = await onBare.PublishOneAsync(_occurrenceRow(first, (Guid)TrackedGuid.New()), CancellationToken.None);
+    var publishedHosted = await onHosted.PublishOneAsync(_occurrenceRow(second, (Guid)TrackedGuid.New()), CancellationToken.None);
+    await onHosted.PublishOneAsync(_occurrenceRow((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New()), CancellationToken.None);
+
+    await Assert.That(publishedBare && publishedHosted).IsTrue();
+    await Assert.That(completion.AllIds.Count).IsEqualTo(3).Because("the gate is resolved once and every occurrence proceeds");
   }
 
   /// <summary>A gate that answers each occurrence it is asked about with the next scripted decision.</summary>

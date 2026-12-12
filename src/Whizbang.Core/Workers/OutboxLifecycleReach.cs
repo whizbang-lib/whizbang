@@ -15,7 +15,7 @@ namespace Whizbang.Core.Workers;
 /// erasure, scheduled prefix truncate, the scheduled integrity checks) register at.
 /// </summary>
 /// <docs>fundamentals/temporal/temporal-engine#how-an-occurrence-reaches-its-receptor</docs>
-/// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerOccurrenceTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.Occurrence.cs</tests>
 internal static class OutboxLifecycleReach {
   private const string SCHEDULE_ID_KEY = "\"scheduleId\"";
 
