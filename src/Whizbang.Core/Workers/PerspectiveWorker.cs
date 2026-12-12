@@ -3424,7 +3424,11 @@ public partial class PerspectiveWorker(
   }
 
   /// <summary>
-  /// The work rows a drain pair completes for the events it handled.
+  /// The work rows a drain pair completes for the events it handled: its own perspective's rows, and a row that names no
+  /// perspective. A lap's pairs are formed from every perspective that applies its events and run in parallel, so a pair
+  /// that completed every row of an event completed another perspective's row too: a flagged rewind's trigger row was
+  /// completed by a pair that applied the event live, before the rewind ran, and a row whose own pair then failed was
+  /// completed with nothing applied.
   /// </summary>
   /// <param name="perspectiveName">The pair's perspective.</param>
   /// <param name="handledEvents">The events the pair applied, or completed with nothing applied.</param>
@@ -3433,18 +3437,14 @@ public partial class PerspectiveWorker(
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveWorkerDrainCompletionWorkIdsTests.cs</tests>
   internal static List<Guid> DrainCompletionWorkIds(
       string perspectiveName, List<MessageEnvelope<IEvent>> handledEvents, ILookup<Guid, StreamEventData> rawByEventId) {
-    _ = perspectiveName;
-    var workIds = new List<Guid>();
-    foreach (var envelope in handledEvents) {
-      foreach (var rawEvent in rawByEventId[envelope.MessageId.Value]) {
-        workIds.Add(rawEvent.EventWorkId);
-      }
-    }
-    return workIds;
+    return [.. handledEvents
+      .SelectMany(envelope => rawByEventId[envelope.MessageId.Value])
+      .Where(raw => raw.PerspectiveName is null || string.Equals(raw.PerspectiveName, perspectiveName, StringComparison.Ordinal))
+      .Select(raw => raw.EventWorkId)];
   }
 
   /// <summary>
-  /// Enqueues one PerspectiveEventCompletion per (EventId, EventWorkId) raw row, then fires
+  /// Enqueues one PerspectiveEventCompletion per raw row of the pair's perspective (<see cref="DrainCompletionWorkIds"/>), then fires
   /// OnPerspectiveEventProcessed when the stream produced any events. Splitting this off keeps
   /// the ordering of the original monolith's two "if Completed" blocks around ReportCompletion.
   /// </summary>
