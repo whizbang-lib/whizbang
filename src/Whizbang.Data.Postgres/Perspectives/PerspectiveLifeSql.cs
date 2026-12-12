@@ -83,9 +83,9 @@ public static class PerspectiveLifeSql {
 
   /// <summary>
   /// Checks that a write may move a record between lives before it is made, and throws
-  /// <see cref="PerspectiveLivesKeyPendingException"/> otherwise: the table must keep lives, every live instance must keep
-  /// them (an earlier release would update a deleted record as if it were live), and a write that inserts a record must
-  /// find the table keyed by <c>(id, deleted_id)</c> unless the stream has no other record.
+  /// <see cref="PerspectiveLivesKeyPendingException"/> otherwise: every live instance must keep lives (an earlier release
+  /// would update a deleted record as if it were live). A table with no life columns keeps none, and is answered with
+  /// <see cref="PerspectiveLifeKeyShape.NoLives"/>: the caller writes the live record as before.
   /// </summary>
   /// <param name="connection">An open connection.</param>
   /// <param name="transaction">The caller's transaction, or null.</param>
@@ -97,8 +97,12 @@ public static class PerspectiveLifeSql {
       NpgsqlConnection connection, NpgsqlTransaction? transaction, string table, Guid streamId, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(connection);
     var shape = await PerspectiveLifeKeys.ShapeAsync(connection, transaction, table, cancellationToken).ConfigureAwait(false);
-    if (shape == PerspectiveLifeKeyShape.NoLives
-        || !await PerspectiveLifeKeys.GateOpenAsync(
+    if (shape == PerspectiveLifeKeyShape.NoLives) {
+      // A table with no life columns keeps no lives: the write is the live record's, as before lives (a store that keeps
+      // no deleted records). Holding it would wedge the stream on a table no step gives the columns to.
+      return shape;
+    }
+    if (!await PerspectiveLifeKeys.GateOpenAsync(
           connection, transaction, PerspectiveLifeKeys.SettingsTableBeside(table), cancellationToken).ConfigureAwait(false)) {
       throw new PerspectiveLivesKeyPendingException(table, streamId);
     }

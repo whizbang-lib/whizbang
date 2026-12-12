@@ -629,6 +629,10 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
     var shape = life is null
       ? await Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeys.ShapeAsync(npgsql, transaction, qualifiedTable, cancellationToken)
       : await Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.RequireLivesAsync(npgsql, transaction, qualifiedTable, write.StreamId, cancellationToken);
+    if (shape == Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyShape.NoLives) {
+      // A table with no life columns keeps no lives: the write is the live record's, as before lives.
+      life = null;
+    }
     var live = Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeys.LivePredicate(shape, qualifiedTable + ".");
     var conflictTarget = Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeys.ConflictTarget(shape);
     var lifeColumns = life is null ? "" : ", deleted_id, deleted_at";

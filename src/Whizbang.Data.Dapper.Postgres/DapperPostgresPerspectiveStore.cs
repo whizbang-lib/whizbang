@@ -434,7 +434,9 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
       return (null, await PerspectiveLifeKeys.ShapeAsync(conn, null, _table, cancellationToken), "", "");
     }
     var shape = await PerspectiveLifeSql.RequireLivesAsync(conn, null, _table, id, cancellationToken);
-    return (life, shape, ", deleted_id, deleted_at", ", @p_lifeto, @p_lifeat");
+    return shape == PerspectiveLifeKeyShape.NoLives
+      ? (null, shape, "", "")
+      : (life, shape, ", deleted_id, deleted_at", ", @p_lifeto, @p_lifeat");
   }
 
   /// <summary>
