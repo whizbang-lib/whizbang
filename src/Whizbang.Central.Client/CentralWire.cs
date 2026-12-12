@@ -22,12 +22,26 @@ internal sealed record KeyRefsRequest(IReadOnlyList<KeyRefWire> Refs);
 /// <summary>A get: by references, or by a selector (never both).</summary>
 internal sealed record GetRequest(IReadOnlyList<KeyRefWire>? Refs, SelectorWire? Selector);
 
-/// <summary>A selector on the wire; a <see langword="null"/> axis matches every value.</summary>
-internal sealed record SelectorWire(IReadOnlyList<Guid>? Subjects, IReadOnlyList<string>? Classes, IReadOnlyList<string?>? Purposes) {
+/// <summary>
+/// A selector on the wire; a <see langword="null"/> axis matches every value. <paramref name="CreatedBefore"/> (#3009)
+/// narrows it to keys created before a time, and <paramref name="Origin"/> names why an erasure runs (left out for one
+/// asked for directly). A request that carries <paramref name="CreatedBefore"/> is sent on the aged routes
+/// (<see cref="CentralRoutes.DESTROY_AGED"/> and its siblings), which only a central service that applies it serves.
+/// </summary>
+internal sealed record SelectorWire(
+    IReadOnlyList<Guid>? Subjects, IReadOnlyList<string>? Classes, IReadOnlyList<string?>? Purposes,
+    DateTimeOffset? CreatedBefore = null, string? Origin = null) {
   internal static SelectorWire From(SubjectKeySelector selector) =>
-    new(selector.Subjects?.ToList(), selector.Classes?.ToList(), selector.Purposes?.ToList());
+    new(selector.Subjects?.ToList(), selector.Classes?.ToList(), selector.Purposes?.ToList(), selector.CreatedBefore,
+      selector.Origin == SubjectErasureOrigin.OnDemand ? null : SubjectErasureOrigins.NameOf(selector.Origin));
 
-  internal SubjectKeySelector ToSelector() => new() { Subjects = Subjects, Classes = Classes, Purposes = Purposes };
+  internal SubjectKeySelector ToSelector() => new() {
+    Subjects = Subjects,
+    Classes = Classes,
+    Purposes = Purposes,
+    CreatedBefore = CreatedBefore,
+    Origin = SubjectErasureOrigins.Parse(Origin),
+  };
 }
 
 /// <summary>A get, describe or destroy by selector.</summary>

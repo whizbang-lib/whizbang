@@ -77,6 +77,17 @@ public static class CentralEndpoints {
     group.MapPost(CentralRoutes.DESTROY, _keys(OPERATION_DESTROY, [CentralGrants.KEYS_DESTROY],
       static http => _readAsync(http, CentralJsonContext.Default.SelectorRequest), CentralJsonContext.Default.RefsResponse,
       _destroyAsync, static (r, head) => r with { ErasureSequence = head }, static r => !r.DryRun));
+    // #3009: the same three operations for a selector that carries an age bound, on routes of their own (see
+    // CentralRoutes): the key database applies the bound, and a central service without these routes refuses the call.
+    group.MapPost(CentralRoutes.GET_AGED, _keys(OPERATION_GET, [CentralGrants.KEYS_READ],
+      static http => _readAsync(http, CentralJsonContext.Default.GetRequest), CentralJsonContext.Default.KeysResponse,
+      _getAsync, static (r, head) => r with { ErasureSequence = head }));
+    group.MapPost(CentralRoutes.DESCRIBE_AGED, _keys(OPERATION_DESCRIBE, [CentralGrants.KEYS_DESCRIBE],
+      static http => _readAsync(http, CentralJsonContext.Default.SelectorRequest), CentralJsonContext.Default.RefsResponse,
+      _describeAsync, static (r, head) => r with { ErasureSequence = head }));
+    group.MapPost(CentralRoutes.DESTROY_AGED, _keys(OPERATION_DESTROY, [CentralGrants.KEYS_DESTROY],
+      static http => _readAsync(http, CentralJsonContext.Default.SelectorRequest), CentralJsonContext.Default.RefsResponse,
+      _destroyAsync, static (r, head) => r with { ErasureSequence = head }, static r => !r.DryRun));
     group.MapPost(CentralRoutes.INDEX_KEYS, _keys(OPERATION_INDEX_KEYS, [CentralGrants.KEYS_READ],
       static http => _readAsync(http, CentralJsonContext.Default.IndexKeysRequest), CentralJsonContext.Default.IndexKeysResponse,
       _indexKeysAsync, static (r, head) => r with { ErasureSequence = head }));

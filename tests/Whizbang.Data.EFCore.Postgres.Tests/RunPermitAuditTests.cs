@@ -104,7 +104,7 @@ public sealed class RunPermitAuditTests {
     "UnobservedExceptionDiagnosticsWarmUp", "PerspectiveRowRetentionConfigurator", "ArchivedStreamRowsConfigurator",
     "CapabilityVerdictEnforcer", "MultiStreamCommandReceptorRegistrar", "IntegrityCheckpointReceptorRegistrar",
     "IntegrityManifestReceptorRegistrar", "OriginPositionReceptorRegistrar", "RebuildCommandReceptorRegistrar",
-    "RedeliveryRequestReceptorRegistrar", "ScheduledPrefixTruncateReceptorRegistrar", "ScheduledIntegritySweepReceptorRegistrar", "SagaWatchdogTickRouterRegistrar", "SagaAbandonDeclarationCheck",
+    "RedeliveryRequestReceptorRegistrar", "ScheduledPrefixTruncateReceptorRegistrar", "ScheduledSubjectErasureReceptorRegistrar", "ScheduledIntegritySweepReceptorRegistrar", "SagaWatchdogTickRouterRegistrar", "SagaAbandonDeclarationCheck",
     "DefaultBackupTickRegistrar", "IdleActivityTouchHookBinder", "IntegritySweepScheduler",
     // Registers the offloaded-body key re-wrap receptor (#2792) and returns; the command it handles reaches it through
     // the inbox pipeline or a local dispatch, so it holds no work of its own for a stand-down, pause or stop to reach.

@@ -67,7 +67,7 @@ projections, broker copies, WAL, replicas and backups.
 - **Projection documents:** `PerspectiveDocumentSerialization` (Persistence profile); split-mode hydration
   `SplitModeChangeTrackerHydrator`.
 - **Placeholder:** `Disposition.CryptoShred`, refused everywhere (`StreamPrefixTruncator.cs:288`).
-- Next migration: 1177 (after S3). Diagnostics: next free ids from `diagnostic-ids.txt`.
+- Next migration: the next free number on develop (S4 took 1306 and 1307). Diagnostics: next free ids from `diagnostic-ids.txt`.
 
 ## Alignment with the event body locator plan (`plans/event-body-locator.md`)
 
@@ -240,11 +240,59 @@ across two services sharing a key store.
 - Next migration after S3: 1177.
 
 ### S3 status
-Shipped on `feat/2980-erasure-cascade`.
+Shipped in #2984 (#2980).
 
 ### S4. Scheduled, bulk and retention erasure; telemetry
 Per-(subject, class, purpose) schedules on the temporal engine, retention sweeps as bulk selector erasures, OTel
 meters (requests by level, keys destroyed, streams rebuilt, redactions, cache hit/miss).
+
+**S4 decisions (#3009, 2026-12-09):**
+- **One erase path, and the origin travels on the selector.** A scheduled erasure and a retention batch call
+  `ISubjectEraser.EraseManyAsync`, as an erasure asked for directly does. Why it ran (`SubjectErasureOrigin`: on demand,
+  scheduled, retention) is a member of `SubjectKeySelector`, not a parameter: the selector is what every key store
+  provider already records with a destroy and serves in its feed, so the origin reaches every service's tombstone
+  (migration 1306) and the meters through the path the erasure takes, with no signature of `ISubjectKeyStore` changed.
+  An erasure's level (subject, class, purpose, selector) is read from the selector's shape, so it needs no channel at
+  all.
+- **A scheduled erasure is a keyed one-shot schedule, and nothing is stored beside it.** One pending erasure per target
+  (subject, class, purpose): the schedule's key and id are derived from the target, so scheduling it again moves it.
+  Pending erasures are listed from `wh_schedules` itself, so a listed erasure is exactly one the engine will fire.
+  Reschedule is the engine's update (refused once the schedule has fired); cancel is its cancel. The occurrence is a
+  command on a control stream of its own, handled by a receptor in the shared Postgres assembly (a receptor cannot live
+  in Core), registered by both drivers.
+- **A key's age is its creation.** A retention policy is (data class, purpose, period); a key is erased once it was
+  created longer ago than the period. Creation is the only age true of everything the erasure removes; data written after
+  the erasure gets a new key and a new period. The key database dates `created_at` on the store's clock (as it dates an
+  erasure), and the bound is a new selector member, `CreatedBefore`, which the store applies and which is never an axis:
+  a selector with only an age is still open and refused. No member was added to `ISubjectKeyStore`.
+- **A policy covers exactly its purpose.** No purpose means the class's default key, as in `SubjectKeyRef`, not every
+  purpose of the class. One policy per (class, purpose).
+- **The sweep: bounded, previewed, one instance per service.** Each policy's keys are listed with `DescribeAsync` and
+  erased in batches of `BatchSize` subjects, each batch a selector naming class, purpose, subjects and the age bound. The
+  dry run asks the same question and takes no lock. The sweep holds a named session lock (#1390) in the service's
+  database; an instance that finds it held erases nothing. The lock is per service database, not per key store: two
+  services that both configure a policy for the same keys each ask, and the second finds the keys gone (a destroy is
+  idempotent). A lock per key store would need a lock in the key store, which no provider has.
+- **Meters are observable and need no change to the follower.** The cascade is counted by a decorator around whichever
+  `ISubjectErasureCascade` is registered, when a cascade completes; the lag is read from the follower's `Polled` signal;
+  cache hits and misses and blocking key fetches are read from counts the cache and the leases keep.
+- **An age bound fails closed.** A provider applies `CreatedBefore` only when it says so
+  (`ISubjectKeyStore.SupportsCreatedBefore`, the interface's last member, default `false`); the registered store refuses
+  an age-bound selector for any other provider before the provider is asked, and the sweeper asks the same before it
+  reads or locks. Chosen over a conformance test alone because forgetting then produces a refusal, not a dropped bound;
+  the contract test (`SubjectKeyStoreContractTests`) holds a provider that claims support to it. The central wire
+  carries the bound and the origin, on routes of their own (`/keys/aged/...`) so a central service that predates them
+  answers "not found" rather than drop the bound.
+- **Scheduled erasure depends on occurrence delivery (#3018), fixed in the same change.** A fired occurrence reached no
+  receptor in a hosted service: its envelope was written under keys no worker reads (migration 1307), and the outbox
+  drain passed over destination-less rows. The drain now receives an occurrence at `PreOutboxInline` (the stage the
+  schedule receptors already registered at), asks the pre-fire hook first, applies the schedule's run-as principal, and
+  leaves a failed occurrence uncompleted (bounded by the outbox attempt limit). The follower's first poll waits for the
+  key database's tables.
+- S4 took migrations 1306 and 1307.
+
+### S4 status
+Shipped on `feat/3009-scheduled-erasure`.
 
 ### S5. Central-service key backends (companion packages) and backend migration
 Backends behind the central service: Azure Key Vault first, then HashiCorp Vault and AWS KMS. Re-wrap

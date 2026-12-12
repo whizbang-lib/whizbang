@@ -51,6 +51,13 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   private readonly IServiceInstanceProvider _instanceProvider;
   private readonly IOutboxDrainChannel _drainChannel;
   private readonly IOutboxCompletionChannel _completionChannel;
+  // #3018: the pre-fire hook's gate, asked about each schedule occurrence before anything of it runs. Resolved from
+  // the host's services when the first occurrence arrives (every host registers one; the default proceeds), so the
+  // worker's constructor is unchanged.
+  private IOccurrencePublishGate? _occurrenceGate;
+
+  /// <summary>The gate a test hands the worker in place of the host's.</summary>
+  internal IOccurrencePublishGate? OccurrenceGate { get; init; }
   private readonly IFailureChannel _failureChannel;
   private readonly IMessagePublishStrategy _publishStrategy;
   private readonly OutboxDrainWorkerOptions _options;
@@ -881,12 +888,16 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
           continue;
         }
 
+        if (await _gateOccurrenceAsync(work, row, ct) is not OccurrencePublishDecision.Proceed) {
+          continue;
+        }
+
         var scope = _scopeFactory.CreateAsyncScope();
         lifecycleScopes.Add(scope);
         var typedEnvelope = _tryResolveTypedEnvelope(work);
         LogTypedEnvelopeResolved(_logger, row.MessageId, typedEnvelope is not null, work.Destination ?? "<null>");
         IReceptorInvoker? receptorInvoker = null;
-        if (typedEnvelope is not null && !string.IsNullOrEmpty(work.Destination)) {
+        if (typedEnvelope is not null && OutboxLifecycleReach.Reaches(work)) {
           LogSecurityContextStart(_logger, row.MessageId);
           if (!await _trySecurityContextOrEnqueueTimeoutAsync(work, row, scope.ServiceProvider, ct)) {
             LogSecurityContextTimedOutSkipRow(_logger, row.MessageId);
@@ -897,11 +908,16 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         }
 
         LogPreOutboxLifecycleStart(_logger, row.MessageId);
-        await InvokeOutboxLifecycleStageAsync(
+        var delivered = await InvokeOutboxLifecycleStageAsync(
           work, typedEnvelope, receptorInvoker,
           LifecycleStage.PreOutboxDetached, LifecycleStage.PreOutboxInline,
           "PreOutbox", ct);
         LogPreOutboxLifecycleEnd(_logger, row.MessageId);
+        if (!delivered && OutboxLifecycleReach.IsLocalOccurrence(work)) {
+          // #3009: this is the occurrence's only delivery, and it failed (the failure is already reported): the row is
+          // not completed, so it is tried again.
+          continue;
+        }
 
         works.Add(work);
         rowsByMessageId[work.MessageId] = row;
@@ -1029,6 +1045,11 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       return false;
     }
     LogPublishOneEntered(_logger, row.MessageId, work.Destination ?? "<null>");
+    var gate = await _gateOccurrenceAsync(work, row, ct);
+    if (gate is not OccurrencePublishDecision.Proceed) {
+      // A dropped occurrence is done. A deferred one stays for its new time, and the rows behind it on its stream wait.
+      return gate is OccurrencePublishDecision.Drop;
+    }
 
     // Lifecycle scope: shared across PreOutbox + PostOutbox so the security context is
     // established once and the typed envelope (payload-deserialized) is reused. Skipped
@@ -1037,17 +1058,22 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     await using var scope = _scopeFactory.CreateAsyncScope();
     var typedEnvelope = _tryResolveTypedEnvelope(work);
     IReceptorInvoker? receptorInvoker = null;
-    if (typedEnvelope is not null && !string.IsNullOrEmpty(work.Destination)) {
+    if (typedEnvelope is not null && OutboxLifecycleReach.Reaches(work)) {
       if (!await _trySecurityContextOrEnqueueTimeoutAsync(work, row, scope.ServiceProvider, ct)) {
         return false;
       }
       receptorInvoker = scope.ServiceProvider.GetService<IReceptorInvoker>();
     }
 
-    await InvokeOutboxLifecycleStageAsync(
+    var delivered = await InvokeOutboxLifecycleStageAsync(
       work, typedEnvelope, receptorInvoker,
       LifecycleStage.PreOutboxDetached, LifecycleStage.PreOutboxInline,
       "PreOutbox", ct);
+    if (!delivered && OutboxLifecycleReach.IsLocalOccurrence(work)) {
+      // #3009: this is the occurrence's only delivery, and it failed (the failure is already reported): the row is not
+      // completed, so it is tried again.
+      return false;
+    }
 
     MessagePublishResult result;
     // Singular-path Slice 4: same hardening pattern as the bulk path. WaitAsync(TimeSpan, ct)
@@ -1258,12 +1284,36 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   }
 
   /// <summary>
+  /// What becomes of a row before anything of it runs (#3018). A schedule occurrence is put to the pre-fire hook's gate
+  /// (<see cref="IScheduleFireHook"/>): dropped, it is completed without being delivered; deferred, the gate has already
+  /// rescheduled it and it is left alone; otherwise it proceeds under the principal its schedule names
+  /// (<see cref="OccurrenceRunAs"/>). Every other row proceeds untouched, and its metadata is not parsed.
+  /// </summary>
+  private async ValueTask<OccurrencePublishDecision> _gateOccurrenceAsync(OutboxWork work, OutboxBatchRow row, CancellationToken ct) {
+    if (!OutboxLifecycleReach.IsOccurrence(work)) {
+      return OccurrencePublishDecision.Proceed;
+    }
+    if (_occurrenceGate is null) {
+      await using var services = _scopeFactory.CreateAsyncScope();
+      // A host built with AddWhizbang registers one; services put together by hand may not, and then nothing gates.
+      _occurrenceGate = OccurrenceGate ?? services.ServiceProvider.GetService<IOccurrencePublishGate>() ?? new NoOpOccurrencePublishGate();
+    }
+    var decision = await _occurrenceGate.EvaluateAsync(work, ct);
+    if (decision is OccurrencePublishDecision.Drop) {
+      await _completionChannel.EnqueueAsync(work.MessageId, ct);
+    } else if (decision is OccurrencePublishDecision.Proceed) {
+      OccurrenceRunAs.Apply(work, row.Scope);
+    }
+    return decision;
+  }
+
+  /// <summary>
   /// Fire a Pre/PostOutbox lifecycle stage pair (Detached fire-and-forget + Inline awaited).
   /// Mirrors <see cref="InboxDispatchWorker.InvokeInboxLifecycleStageAsync"/>. Wrapped in
   /// try/catch so a misbehaving receptor cannot block publish or completion.
   /// </summary>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Lifecycle invocation handles the detached-vs-inline branch matrix + receptor resolution + envelope reuse fallback inline so the receptor-isolation try/catch stays at one site.")]
-  internal async Task InvokeOutboxLifecycleStageAsync(
+  internal async Task<bool> InvokeOutboxLifecycleStageAsync(
       OutboxWork work,
       IMessageEnvelope? typedEnvelope,
       IReceptorInvoker? receptorInvoker,
@@ -1272,11 +1322,12 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       string stageName,
       CancellationToken ct) {
     if (typedEnvelope is null || receptorInvoker is null) {
-      return;
+      return true;
     }
-    // Skip for event-store-only messages (no transport publish).
-    if (string.IsNullOrEmpty(work.Destination)) {
-      return;
+    // Skip for event-store-only messages (no transport publish); an occurrence the temporal engine fired is received
+    // here instead (#3009, OutboxLifecycleReach).
+    if (!OutboxLifecycleReach.Reaches(work)) {
+      return true;
     }
 
     var runtimeMessageType = typedEnvelope.Payload?.GetType();
@@ -1287,7 +1338,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       || _receptorRegistry.HasReceptors(inlineStage, work.MessageType)
       || RuntimeHasReceptors(runtimeMessageType, inlineStage);
     if (!hasDetached && !hasInline) {
-      return;
+      return true;
     }
 
     try {
@@ -1357,7 +1408,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         Error = $"Lifecycle stage {stageName} failed: {ex}",
         Reason = MessageFailureReason.Unknown,
       }, ct);
+      return false;
     }
+    return true;
   }
 
   /// <summary>

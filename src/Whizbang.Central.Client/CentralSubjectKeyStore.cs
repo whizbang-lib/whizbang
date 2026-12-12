@@ -99,7 +99,7 @@ public sealed class CentralSubjectKeyStore : ISubjectKeyStore {
       SubjectKeySelector selector, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(selector);
     selector.ThrowIfOpen();
-    var response = await _callAsync(CentralRoutes.GET, new SelectorRequest(SelectorWire.From(selector)),
+    var response = await _callAsync(_route(selector, CentralRoutes.GET, CentralRoutes.GET_AGED), new SelectorRequest(SelectorWire.From(selector)),
       CentralJsonContext.Default.SelectorRequest, CentralJsonContext.Default.KeysResponse, cancellationToken).ConfigureAwait(false);
     return _keys(response);
   }
@@ -107,7 +107,7 @@ public sealed class CentralSubjectKeyStore : ISubjectKeyStore {
   /// <inheritdoc />
   public async ValueTask<IReadOnlyList<SubjectKeyRef>> DescribeAsync(SubjectKeySelector selector, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(selector);
-    var response = await _callAsync(CentralRoutes.DESCRIBE, new SelectorRequest(SelectorWire.From(selector)),
+    var response = await _callAsync(_route(selector, CentralRoutes.DESCRIBE, CentralRoutes.DESCRIBE_AGED), new SelectorRequest(SelectorWire.From(selector)),
       CentralJsonContext.Default.SelectorRequest, CentralJsonContext.Default.RefsResponse, cancellationToken).ConfigureAwait(false);
     return [.. response.Refs.Select(static r => r.ToRef())];
   }
@@ -117,7 +117,7 @@ public sealed class CentralSubjectKeyStore : ISubjectKeyStore {
       SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(selector);
     selector.ThrowIfOpen();
-    var response = await _callAsync(CentralRoutes.DESTROY, new SelectorRequest(SelectorWire.From(selector), dryRun),
+    var response = await _callAsync(_route(selector, CentralRoutes.DESTROY, CentralRoutes.DESTROY_AGED), new SelectorRequest(SelectorWire.From(selector), dryRun),
       CentralJsonContext.Default.SelectorRequest, CentralJsonContext.Default.RefsResponse, cancellationToken).ConfigureAwait(false);
     return [.. response.Refs.Select(static r => r.ToRef())];
   }
@@ -132,6 +132,19 @@ public sealed class CentralSubjectKeyStore : ISubjectKeyStore {
     return response.Keys.ToDictionary(
       static k => new ProtectedIndexSlice(k.Slice.Class, k.Slice.Purpose), static k => new SubjectKey(k.DekId, k.Version, k.Material));
   }
+
+  /// <inheritdoc />
+  /// <remarks>
+  /// The bound travels with the selector and the central service applies it in its key database (#3009). A selector that
+  /// carries one is sent on a route only a central service that applies it serves, so an earlier one refuses the call
+  /// rather than drop the bound.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Central.Client.Tests/CentralSubjectKeyStoreTests.cs:ASelectorsAgeBoundAndOrigin_TravelWithIt_OnRoutesOnlyAServiceThatAppliesTheBoundServesAsync</tests>
+  /// <tests>tests/Whizbang.Central.Integration.Tests/CentralRetentionTests.cs</tests>
+  public bool SupportsCreatedBefore => true;
+
+  // The route of a selector operation: the aged one when the selector carries an age bound.
+  private static string _route(SubjectKeySelector selector, string plain, string aged) => selector.CreatedBefore is null ? plain : aged;
 
   private static KeyRefsRequest _refs(IReadOnlyCollection<SubjectKeyRef> refs) => new([.. refs.Distinct().Select(KeyRefWire.From)]);
 

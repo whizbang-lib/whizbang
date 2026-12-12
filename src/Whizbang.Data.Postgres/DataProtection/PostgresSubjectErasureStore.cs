@@ -10,7 +10,8 @@ namespace Whizbang.Data.Postgres.DataProtection;
 /// <summary>
 /// The erasure cascade's work in a service's own Postgres database (#2980), shared by both drivers: the stream locator over
 /// the event store's subject index, the ledger (the cursor into the key store's erasure feed, the claim and the audit
-/// tombstones, migration 1176), and the row-level steps on perspective tables and snapshots.
+/// tombstones, migration 1176, each naming why its erasure ran, migration 1306), and the row-level steps on perspective
+/// tables and snapshots.
 /// </summary>
 /// <remarks>
 /// The claim is a row lock on the cursor (<c>FOR UPDATE SKIP LOCKED</c>) held by an open transaction: exactly one
@@ -218,8 +219,9 @@ public sealed class PostgresSubjectErasureStore(
       await using (var tombstone = new WhizbangNpgsqlCommand($"""
         INSERT INTO {prefix}wh_subject_erasure_tombstones
           (sequence, selector_subject_count, selector_classes, selector_purposes, keys_removed, subjects_removed,
-           streams_located, streams_rebuilt, rows_purged, rows_redacted, hashes_cleared, snapshots_redacted, erased_at, cascaded_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+           streams_located, streams_rebuilt, rows_purged, rows_redacted, hashes_cleared, snapshots_redacted, erased_at, cascaded_at,
+           origin)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         ON CONFLICT (sequence) DO NOTHING
         """, connection, transaction)) {
         var selector = erasure.Selector;
@@ -240,6 +242,8 @@ public sealed class PostgresSubjectErasureStore(
         tombstone.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = outcome.SnapshotsRedacted });
         tombstone.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = erasure.ErasedAt.UtcDateTime });
         tombstone.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = cascadedAt.UtcDateTime });
+        // #3009 (migration 1306): why the erasure ran, as the feed recorded it.
+        tombstone.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = SubjectErasureOrigins.NameOf(selector.Origin) });
         await tombstone.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       }
       await using (var advance = new WhizbangNpgsqlCommand(

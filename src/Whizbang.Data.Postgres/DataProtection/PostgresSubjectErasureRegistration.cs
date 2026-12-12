@@ -10,8 +10,9 @@ namespace Whizbang.Data.Postgres.DataProtection;
 /// <summary>
 /// Registers the erasure cascade's work in the service's own database (#2980) over the driver's
 /// <see cref="PostgresArchiveConnection"/>: the stream locator, the ledger and the row steps, one
-/// <see cref="PostgresSubjectErasureStore"/>. Both drivers call it, so a service that registers a key store cascades
-/// erasures with nothing more to register.
+/// <see cref="PostgresSubjectErasureStore"/>; and what scheduled erasure needs of the database (#3009): the catalog of
+/// pending erasures and the receptor a fired one reaches. Both drivers call it, so a service that registers a key store
+/// cascades and schedules erasures with nothing more to register.
 /// </summary>
 /// <docs>fundamentals/security/subject-data-protection#the-erasure-cascade</docs>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStreamPurgeTests.cs:AddWhizbangPostgres_RegistersPurgeMarkersAndStreamPurger_BothOverloadsAsync</tests>
@@ -30,6 +31,13 @@ internal static class PostgresSubjectErasureRegistration {
     services.TryAddSingleton<ISubjectStreamLocator>(static sp => sp.GetRequiredService<PostgresSubjectErasureStore>());
     services.TryAddSingleton<ISubjectErasureLedger>(static sp => sp.GetRequiredService<PostgresSubjectErasureStore>());
     services.TryAddSingleton<ISubjectErasureRows>(static sp => sp.GetRequiredService<PostgresSubjectErasureStore>());
+    // #3009: scheduled erasure. The pending ones are read back from the temporal engine's schedules, and a fired
+    // occurrence reaches the receptor that erases through the service's eraser.
+    services.TryAddSingleton<IPendingSubjectErasureCatalog>(static sp => {
+      var connection = sp.GetRequiredService<PostgresArchiveConnection>();
+      return new PostgresPendingSubjectErasureCatalog(connection.Open, connection.Schema);
+    });
+    ScheduledSubjectErasureReceptorRegistrar.Register(services);
     // The read models record their subjects in their own rows, so the cascade finds a row keyed by any stream.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Startup.IStartupStep, PerspectiveSubjectIdsStartupStep>(
       sp => new PerspectiveSubjectIdsStartupStep(() => {

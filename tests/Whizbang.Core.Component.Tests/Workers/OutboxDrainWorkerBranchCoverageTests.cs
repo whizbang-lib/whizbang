@@ -173,6 +173,36 @@ public class OutboxDrainWorkerBranchCoverageTests {
       .Because("with no attempt limit configured no row is ever dead-lettered, however many attempts it has");
   }
 
+  /// <summary>
+  /// #3018: a fired schedule occurrence whose receptor keeps failing is not retried forever. Each failure is reported and
+  /// charges an attempt, and once the row is past the outbox attempt limit the drain moves it to dead letters before it
+  /// is handed to a receptor again, as it does any outbox row.
+  /// </summary>
+  [Test]
+  public async Task AScheduleOccurrencePastTheAttemptLimit_IsDeadLettered_AndIsHandedToNoReceptorAgainAsync() {
+    var streamId = (Guid)TrackedGuid.New();
+    var msgId = (Guid)TrackedGuid.New();
+    var coord = new BranchWorkCoordinator();
+    coord.RowsByStream[streamId] = [_row(msgId, streamId, attempts: 11) with {
+      Destination = null,
+      Metadata = $$"""{"scheduleId": "{{(Guid)TrackedGuid.New()}}", "occurrence": 1}""",
+    }];
+    await using var sp = _sp(coord);
+    var drain = new BranchDrainChannel();
+    var completion = new BranchCompletionChannel();
+    var publish = new BranchPublishStrategy();
+    var failure = new BranchFailureChannel();
+    var dlqStore = new CapturingDeadLetterStore();
+    var worker = _worker(sp, drain, completion, failure,
+      new OutboxDrainWorkerOptions { Enabled = true, MaxOutboxAttempts = 10 }, publish, deadLetterStore: dlqStore);
+
+    await _drainOnceAsync(worker, drain, streamId);
+
+    await Assert.That(dlqStore.Moved).IsEquivalentTo([msgId]);
+    await Assert.That(publish.Published).IsEmpty();
+    await Assert.That(completion.AllIds).DoesNotContain(msgId);
+  }
+
   [Test]
   public async Task AttemptsOverLimit_DeadLetterMoveCompletesAsynchronously_RowIsMovedAndNotPublishedAsync() {
     // Every other store fake answers synchronously, so the drain never resumes from inside the move's

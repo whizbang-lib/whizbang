@@ -115,12 +115,15 @@ public sealed partial class ScheduleOccurrencePublishGate(IServiceScopeFactory s
       var root = doc.RootElement;
       if (root.ValueKind != JsonValueKind.Object
           || !root.TryGetProperty("scheduleId", out var sid)
+          || sid.ValueKind != JsonValueKind.String
           || !sid.TryGetGuid(out var scheduleId)) {
         return false;
       }
 
       var occurrenceNumber = root.TryGetProperty("occurrence", out var occ) && occ.TryGetInt64(out var n) ? n : 0L;
-      var authority = root.TryGetProperty("authorityPrincipalId", out var ap) && ap.TryGetGuid(out var a)
+      // A schedule stored with no authority carries a JSON null here, which is no principal (and not a string to read).
+      var authority = root.TryGetProperty("authorityPrincipalId", out var ap) && ap.ValueKind == JsonValueKind.String
+        && ap.TryGetGuid(out var a)
         ? a : Guid.Empty;
       var claims = root.TryGetProperty("authorityClaims", out var ac) && ac.ValueKind is not JsonValueKind.Null
         ? ac.GetRawText() : null;

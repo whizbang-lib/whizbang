@@ -73,6 +73,7 @@ public static class WhizbangMeters {
     DbStatementMetrics.METER_NAME,
     SequenceHoldMetrics.METER_NAME,
     Whizbang.Core.Temporal.TemporalMetrics.METER_NAME,
+    Whizbang.Core.DataProtection.SubjectDataProtectionMetrics.METER_NAME,
     Whizbang.Core.OperatingMode.OperatingStateEngine.METER_NAME,
     Whizbang.Core.Locks.LockMetrics.METER_NAME,
     // Optional-package meters, as literals (see remarks). Each package's tests lock its

@@ -1,0 +1,214 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Diagnostics.Metrics;
+
+namespace Whizbang.Core.DataProtection;
+
+/// <summary>
+/// Subject data protection's instruments (#3009), on the <see cref="METER_NAME"/> meter: erasure requests by level and
+/// origin, keys destroyed, what each service's erasure cascade cleared, how far the service is behind the key store's
+/// erasure feed, whether its cascade is stalled, key cache hits and misses, and synchronous key fetches that had to wait.
+/// Every series exists at zero from construction, so a dashboard can tell "none yet" from "not reporting".
+/// </summary>
+/// <docs>operations/observability/metrics#subject-data-protection</docs>
+/// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectDataProtectionMetricsTests.cs</tests>
+public sealed class SubjectDataProtectionMetrics {
+#pragma warning disable CA1707 // Repo style: public const fields are ALL_CAPS_SNAKE per editorconfig.
+  /// <summary>The meter's name.</summary>
+  public const string METER_NAME = "Whizbang.DataProtection";
+
+  /// <summary>The tag naming how wide an erasure was: <c>subject</c>, <c>class</c>, <c>purpose</c> or <c>selector</c>.</summary>
+  public const string LEVEL_TAG = "level";
+
+  /// <summary>The tag naming why an erasure ran: <c>on_demand</c>, <c>scheduled</c> or <c>retention</c>.</summary>
+  public const string ORIGIN_TAG = "origin";
+
+  /// <summary>Erasures requested (dry runs excluded), by level and origin.</summary>
+  public const string ERASURE_REQUESTS = "whizbang.data_protection.erasure.requests";
+
+  /// <summary>Subject keys destroyed, by origin.</summary>
+  public const string KEYS_DESTROYED = "whizbang.data_protection.erasure.keys_destroyed";
+
+  /// <summary>Perspective streams this service's cascade rebuilt redacted.</summary>
+  public const string STREAMS_REBUILT = "whizbang.data_protection.cascade.streams_rebuilt";
+
+  /// <summary>Perspective rows this service's cascade redacted in place.</summary>
+  public const string ROWS_REDACTED = "whizbang.data_protection.cascade.rows_redacted";
+
+  /// <summary>Ephemeral perspective rows this service's cascade purged.</summary>
+  public const string ROWS_PURGED = "whizbang.data_protection.cascade.rows_purged";
+
+  /// <summary>Perspective snapshots this service's cascade redacted.</summary>
+  public const string SNAPSHOTS_REDACTED = "whizbang.data_protection.cascade.snapshots_redacted";
+
+  /// <summary>Perspective rows whose keyed hashes this service's cascade cleared.</summary>
+  public const string HASHES_CLEARED = "whizbang.data_protection.cascade.hashes_cleared";
+
+  /// <summary>Erasures in the feed this service has not cascaded yet, as of its last completed poll.</summary>
+  public const string CASCADE_LAG = "whizbang.data_protection.cascade.lag";
+
+  /// <summary>Seconds since the key store committed the erasure whose cascade is failing; zero when none is.</summary>
+  public const string CASCADE_LAG_AGE = "whizbang.data_protection.cascade.lag.age";
+
+  /// <summary>1 while an erasure's cascade is failing in this instance, 0 otherwise.</summary>
+  public const string CASCADE_STALLED = "whizbang.data_protection.cascade.stalled";
+
+  /// <summary>Keys an acquire found resident in this instance's key cache.</summary>
+  public const string KEY_CACHE_HITS = "whizbang.data_protection.key_cache.hits";
+
+  /// <summary>Keys an acquire had to ask the key store for.</summary>
+  public const string KEY_CACHE_MISSES = "whizbang.data_protection.key_cache.misses";
+
+  /// <summary>Synchronous document reads or writes that had to wait for the key store.</summary>
+  public const string KEY_FETCH_WAITS = "whizbang.data_protection.key_fetch.waits";
+#pragma warning restore CA1707
+
+  private static readonly SubjectErasureLevel[] _levels = Enum.GetValues<SubjectErasureLevel>();
+  private static readonly SubjectErasureOrigin[] _origins = Enum.GetValues<SubjectErasureOrigin>();
+  private readonly long[] _requests = new long[_levels.Length * _origins.Length];
+  private readonly long[] _keys = new long[_origins.Length];
+  private readonly TimeProvider _time;
+  private long _rebuilt;
+  private long _redacted;
+  private long _purged;
+  private long _snapshots;
+  private long _hashes;
+  private long _lag;
+  private long _stalledSinceTicks = NOT_STALLED;
+  private Func<(long Hits, long Misses)> _keyCache = static () => (0, 0);
+  private Func<long> _keyFetchWaits = static () => 0;
+
+  private const long NOT_STALLED = -1;
+
+  /// <summary>Creates the instruments.</summary>
+  /// <param name="meterFactory">The meter factory.</param>
+  /// <param name="timeProvider">The clock a stalled cascade's age is read on; the system clock when <see langword="null"/>.</param>
+  public SubjectDataProtectionMetrics(IMeterFactory meterFactory, TimeProvider? timeProvider = null) {
+    ArgumentNullException.ThrowIfNull(meterFactory);
+    _time = timeProvider ?? TimeProvider.System;
+    Meter = meterFactory.Create(METER_NAME);
+    _ = Meter.CreateObservableCounter(ERASURE_REQUESTS, _observeRequests, unit: "{request}",
+      description: "Erasures requested (dry runs excluded), tagged by level (subject, class, purpose, selector) and origin (on_demand, scheduled, retention)");
+    _ = Meter.CreateObservableCounter(KEYS_DESTROYED, _observeKeys, unit: "{key}",
+      description: "Subject keys destroyed, tagged by origin");
+    _ = Meter.CreateObservableCounter(STREAMS_REBUILT, () => Interlocked.Read(ref _rebuilt), unit: "{stream}",
+      description: "Perspective streams this service's erasure cascade rebuilt redacted");
+    _ = Meter.CreateObservableCounter(ROWS_REDACTED, () => Interlocked.Read(ref _redacted), unit: "{row}",
+      description: "Perspective rows this service's erasure cascade redacted in place");
+    _ = Meter.CreateObservableCounter(ROWS_PURGED, () => Interlocked.Read(ref _purged), unit: "{row}",
+      description: "Ephemeral perspective rows this service's erasure cascade purged");
+    _ = Meter.CreateObservableCounter(SNAPSHOTS_REDACTED, () => Interlocked.Read(ref _snapshots), unit: "{snapshot}",
+      description: "Perspective snapshots this service's erasure cascade redacted");
+    _ = Meter.CreateObservableCounter(HASHES_CLEARED, () => Interlocked.Read(ref _hashes), unit: "{row}",
+      description: "Perspective rows whose keyed hashes this service's erasure cascade cleared");
+    _ = Meter.CreateObservableGauge(CASCADE_LAG, () => CascadeLag, unit: "{erasure}",
+      description: "Erasures in the key store's feed this service has not cascaded, as of its last completed poll");
+    _ = Meter.CreateObservableGauge(CASCADE_LAG_AGE, _observeStalledAge, unit: "s",
+      description: "Seconds since the key store committed the erasure whose cascade is failing here; zero when none is");
+    _ = Meter.CreateObservableGauge(CASCADE_STALLED, () => Interlocked.Read(ref _stalledSinceTicks) == NOT_STALLED ? 0 : 1,
+      description: "1 while an erasure's cascade is failing in this instance, 0 otherwise");
+    _ = Meter.CreateObservableCounter(KEY_CACHE_HITS, () => _keyCache().Hits, unit: "{key}",
+      description: "Keys an acquire found resident in this instance's subject key cache");
+    _ = Meter.CreateObservableCounter(KEY_CACHE_MISSES, () => _keyCache().Misses, unit: "{key}",
+      description: "Keys an acquire had to ask the subject key store for");
+    _ = Meter.CreateObservableCounter(KEY_FETCH_WAITS, () => _keyFetchWaits(), unit: "{wait}",
+      description: "Synchronous document reads or writes that had to wait for the subject key store");
+  }
+
+  /// <summary>The meter the instruments are on.</summary>
+  public Meter Meter { get; }
+
+  /// <summary>The erasures in the feed the service had not cascaded at its last completed poll.</summary>
+  public long CascadeLag => Interlocked.Read(ref _lag);
+
+  /// <summary>The <see cref="LEVEL_TAG"/> value of <paramref name="level"/>.</summary>
+  /// <param name="level">The level.</param>
+  /// <returns>The tag value.</returns>
+  public static string LevelTag(SubjectErasureLevel level) => level switch {
+    SubjectErasureLevel.Subject => "subject",
+    SubjectErasureLevel.Class => "class",
+    SubjectErasureLevel.Purpose => "purpose",
+    _ => "selector",
+  };
+
+  /// <summary>Counts one erasure (never a dry run) and the keys it destroyed.</summary>
+  /// <param name="level">How wide it was.</param>
+  /// <param name="origin">Why it ran.</param>
+  /// <param name="keysDestroyed">The keys it destroyed.</param>
+  public void CountErasure(SubjectErasureLevel level, SubjectErasureOrigin origin, int keysDestroyed) {
+    Interlocked.Increment(ref _requests[_slot(level, origin)]);
+    Interlocked.Add(ref _keys[(int)origin], keysDestroyed);
+  }
+
+  /// <summary>Erasures counted at <paramref name="level"/> and <paramref name="origin"/> so far.</summary>
+  /// <param name="level">The level.</param>
+  /// <param name="origin">The origin.</param>
+  /// <returns>The count.</returns>
+  public long ErasureRequests(SubjectErasureLevel level, SubjectErasureOrigin origin) => Interlocked.Read(ref _requests[_slot(level, origin)]);
+
+  /// <summary>Keys destroyed by erasures of <paramref name="origin"/> so far.</summary>
+  /// <param name="origin">The origin.</param>
+  /// <returns>The count.</returns>
+  public long KeysDestroyed(SubjectErasureOrigin origin) => Interlocked.Read(ref _keys[(int)origin]);
+
+  /// <summary>Counts what one completed cascade cleared.</summary>
+  /// <param name="outcome">What the cascade did.</param>
+  public void CountCascade(SubjectErasureOutcome outcome) {
+    ArgumentNullException.ThrowIfNull(outcome);
+    Interlocked.Add(ref _rebuilt, outcome.StreamsRebuilt);
+    Interlocked.Add(ref _redacted, outcome.RowsRedacted);
+    Interlocked.Add(ref _purged, outcome.RowsPurged);
+    Interlocked.Add(ref _snapshots, outcome.SnapshotsRedacted);
+    Interlocked.Add(ref _hashes, outcome.HashesCleared);
+  }
+
+  /// <summary>
+  /// Records where a completed poll left the service: the feed's head less the service's cursor, or less what this
+  /// instance has evicted through when the service keeps no ledger.
+  /// </summary>
+  /// <param name="progress">The poll's progress.</param>
+  public void RecordPoll(SubjectErasureFollowerProgress progress) {
+    ArgumentNullException.ThrowIfNull(progress);
+    Interlocked.Exchange(ref _lag, Math.Max(0, progress.Head - (progress.Cursor ?? progress.EvictedThrough)));
+  }
+
+  /// <summary>
+  /// Records that the cascade of an erasure committed at <paramref name="erasedAt"/> failed, or, with
+  /// <see langword="null"/>, that a cascade completed.
+  /// </summary>
+  /// <param name="erasedAt">When the key store committed the erasure whose cascade failed, or <see langword="null"/>.</param>
+  public void RecordStalled(DateTimeOffset? erasedAt) =>
+    Interlocked.Exchange(ref _stalledSinceTicks, erasedAt is { } at ? at.UtcTicks : NOT_STALLED);
+
+  /// <summary>Reads the key cache's hits and misses from <paramref name="read"/>.</summary>
+  /// <param name="read">The cache's counts.</param>
+  public void ObserveKeyCache(Func<(long Hits, long Misses)> read) => _keyCache = read ?? throw new ArgumentNullException(nameof(read));
+
+  /// <summary>Reads the synchronous key fetches that had to wait from <paramref name="read"/>.</summary>
+  /// <param name="read">The count.</param>
+  public void ObserveKeyFetchWaits(Func<long> read) => _keyFetchWaits = read ?? throw new ArgumentNullException(nameof(read));
+
+  private static int _slot(SubjectErasureLevel level, SubjectErasureOrigin origin) => ((int)level * _origins.Length) + (int)origin;
+
+  private double _observeStalledAge() {
+    var since = Interlocked.Read(ref _stalledSinceTicks);
+    return since == NOT_STALLED ? 0 : Math.Max(0, (_time.GetUtcNow().UtcTicks - since) / (double)TimeSpan.TicksPerSecond);
+  }
+
+  private IEnumerable<Measurement<long>> _observeRequests() {
+    foreach (var level in _levels) {
+      foreach (var origin in _origins) {
+        yield return new Measurement<long>(ErasureRequests(level, origin),
+          new KeyValuePair<string, object?>(LEVEL_TAG, LevelTag(level)),
+          new KeyValuePair<string, object?>(ORIGIN_TAG, SubjectErasureOrigins.NameOf(origin)));
+      }
+    }
+  }
+
+  private IEnumerable<Measurement<long>> _observeKeys() {
+    foreach (var origin in _origins) {
+      yield return new Measurement<long>(KeysDestroyed(origin), new KeyValuePair<string, object?>(ORIGIN_TAG, SubjectErasureOrigins.NameOf(origin)));
+    }
+  }
+}
