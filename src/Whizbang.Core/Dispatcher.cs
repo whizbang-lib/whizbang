@@ -5179,6 +5179,8 @@ public abstract partial class Dispatcher(
       // Add hop with metadata and scope
       var hopMetadata = _createHopMetadata(eventData, eventType, sourceEnvelope);
       _addOutboxHop(jsonEnvelope, destination, hopMetadata, sourceEnvelope, eventType);
+      // #3078: an event only its publisher acts on is addressed to this service, so other services store it settled.
+      _addressToPublisher(jsonEnvelope, eventType);
 
       // Build and queue the outbox message
       // The stream its first hop names, or its message id: the rule the typed outbox path and every receiver use. The
@@ -6615,6 +6617,28 @@ public abstract partial class Dispatcher(
   private static string _hopTopic(string? destination) => destination ?? "(event-store)";
 
   /// <summary>
+  /// Addresses an event only its publisher acts on (<see cref="ISelfAddressedEvent"/>) to this service (#3078), unless the
+  /// envelope already names a target or this service cannot name itself: a target it cannot name would make every
+  /// receiver, itself included, store the event settled.
+  /// </summary>
+  /// <docs>fundamentals/messaging/directed-messages#self-addressed-events</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/SelfAddressedEventComponentTests.cs:ASelfAddressedEvent_IsWrittenAddressedToThePublishingServiceAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/SelfAddressedEventComponentTests.cs:AnOrdinaryEvent_StaysABroadcastAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/SelfAddressedEventComponentTests.cs:ASelfAddressedEvent_OfAServiceThatDoesNotKnowItsName_StaysABroadcastAsync</tests>
+  private void _addressToPublisher<TMessage>(MessageEnvelope<TMessage> envelope, Type? payloadType) {
+    if (envelope.Target is null && payloadType is not null && typeof(ISelfAddressedEvent).IsAssignableFrom(payloadType)
+        && _ownServiceName is { } serviceName) {
+      envelope.Target = serviceName;
+    }
+  }
+
+  // This service's name for addressing, or null when it cannot name itself (#3078).
+  private string? _ownServiceName => _instanceProvider.ServiceName is { Length: > 0 } name
+      && !string.Equals(name, ServiceInstanceInfo.Unknown.ServiceName, StringComparison.Ordinal)
+    ? name
+    : null;
+
+  /// <summary>
   /// Creates an OutboxMessage for work coordinator pattern.
   /// Extracts stream_id from aggregate ID or falls back to message ID.
   /// Type information is preserved in the MessageEnvelope&lt;TMessage&gt; instance itself.
@@ -6641,6 +6665,9 @@ public abstract partial class Dispatcher(
     // QueuedAt is the time the message is written to the outbox (#1557): stamped on the copy this row
     // stores and sends, from the injected clock. A message with no QueuedAt property is returned as is.
     envelope.Payload = (TMessage)AutoPopulatePopulatorRegistry.PopulateQueued(envelope.Payload!, _timeProvider.GetUtcNow());
+
+    // #3078: an event only its publisher acts on is addressed to this service, so other services store it settled.
+    _addressToPublisher(envelope, payloadType);
 
     // The stream its first hop names, or its message id: read the way every receiver reads it, so a consumer stores
     // the message on the stream this producer stores it on (#1798).

@@ -142,14 +142,9 @@ public static class SagaServiceCollectionExtensions {
 
     // Every saga started through BaseSagaService arms a completion watchdog tick and an abandon deadline. A saga
     // declared with [Saga] gets generated receivers for them; a hand-written one relies on these routers, which route
-    // each by saga name to the services registered with AddSagaService.
+    // each by saga name to the services registered with AddSagaService. What the routers receive is declared consumed
+    // by AddSagaService, not here: a service that runs no saga does not subscribe to the shared saga topic (#3078).
     services.AddHostedService<SagaWatchdogTickRouterRegistrar>();
-    // The routers are registered at startup, so the compile-time subscription discovery that finds generated
-    // receptors cannot see them. Declare what they receive as consumed so the transport subscribes to its topic as it
-    // would for a generated receiver; a host that also has one subscribes once.
-    services.AddRuntimeEventSubscription<SagaCompletionWatchdogTickEvent>();
-    services.AddRuntimeEventSubscription<SagaAbandonDeadlineEvent>();
-    services.AddRuntimeEventSubscription<SagaReclaimDueEvent>();
     // A cancel sent by another service reaches this one only if its inbox subscribes to the command (#2694).
     services.AddRuntimeCommandSubscription<CancelSagaCommand>();
     // Every registered saga service must have an abandon timeframe; the host refuses to start naming any that has none.
@@ -213,6 +208,8 @@ public static class SagaServiceCollectionExtensions {
   /// <tests>tests/Whizbang.Sagas.Component.Tests/SagaAbandonDeclarationTests.cs:AddSagaService_DeclaredTimeframe_IsTheHostsAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/HandWrittenSagaRunStreamTests.cs:AddSagaService_RegistersTheRunStreamOfTheServicesInitiatedEvent_WithTheSagasClosedClaimAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/HandWrittenSagaRunStreamTests.cs:TheHostsLifecycleOptions_ResolvedAfterAddSagaService_MakeEverySharedRunStreamARunStreamAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Component.Tests/Services/SagaWatchdogTickRoutingTests.cs:AddSagaService_DeclaresTheTickAsConsumed_OnceHoweverOftenItIsCalledAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Component.Tests/Services/SagaFrameworkEventRoutingTests.cs:AServiceWithNoSaga_SubscribesToNoSagaFrameworkEventAsync</tests>
   // DynamicallyAccessedMembers keeps TService's public constructors through trimming so the container
   // can build it under native AOT — the same annotation AddScoped<TService> itself declares.
   public static IServiceCollection AddSagaService<
@@ -227,6 +224,12 @@ public static class SagaServiceCollectionExtensions {
     services.AddScoped<TService>();
     services.AddScoped<ISagaWatchdogParticipant>(sp => sp.GetRequiredService<TService>());
     services.AddSingleton(new SagaAbandonDeclaration(sagaName, abandonAfter));
+    // The routers are registered at startup, so the compile-time subscription discovery that finds generated receptors
+    // cannot see them. Declare what they receive as consumed so the transport subscribes to its topic as it would for a
+    // generated receiver; a host that also has one subscribes once. Only a host that runs a saga declares them (#3078).
+    services.AddRuntimeEventSubscription<SagaCompletionWatchdogTickEvent>();
+    services.AddRuntimeEventSubscription<SagaAbandonDeadlineEvent>();
+    services.AddRuntimeEventSubscription<SagaReclaimDueEvent>();
     // The stream each run opens is a run stream (#2772), as a [Saga]'s is: registered now, before the host builds, so the
     // lifecycle options the host resolves make it AutoRestore and wait for the run's closed claim.
     TService.RegisterRunStream(sagaName);
