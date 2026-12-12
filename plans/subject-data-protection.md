@@ -306,13 +306,20 @@ seam. Decisions (details in `plans/central-service.md`, C3 status):
 - **Two-level wrap:** the vault wraps one key per vault key (`wh_central_vault_keys`), unwrapped once per instance and
   `VaultKeyLifetime`; data keys are wrapped under it in process. The drain's batched reads cost no vault call.
 - **Migration re-wraps in place:** a key keeps its id, version, material and age; reads try the target, then the source.
+- **Pseudonymized subject ids (owner, folded into #3065), off by default:** the key database stores the first 128 bits of
+  `HMAC-SHA256(pepper, subject)` in the existing `subject_id` column (every lookup keeps its index) and the id sealed
+  beside it (AES-256-GCM, key derived from the pepper, random nonce; the value names its pepper). The feed keeps removed
+  and selector ids sealed; the central audit keeps its selector sealed and reads removed ids from the feed. The pepper is
+  configuration, code (`ISubjectPepperSource`), or the central service's vault (wrapped by the vault key, held in
+  `wh_central_vault_keys`, unwrapped once per lifetime). Conversion and pepper rotation are the backend migration; a key's
+  wrap binds the subject id, not its stored form, so nothing is re-wrapped for it. The subject id stays plain in event
+  scope: this compartmentalizes the key database, it does not hide subjects from the event store.
 
 ### S6. Key rotation
 KEK rotation (re-wrap), DEK lazy versioning, eager re-encrypt for a compromised DEK via the erasure locator.
 
 ## Open questions (GitHub issues labeled `question` when they block a slice)
 
-- Subject id pseudonymization in the key store (HMAC pepper, proposal section) stays an opt-in provider toggle.
-  Confirm it is not wanted in S1.
+- Subject id pseudonymization in the key store: built in S5 (#3065) as an opt-in key database setting.
 - Hashed indexes reveal equality between rows that share a value within a (class, purpose). Acceptable for the
   opted-in fields; documented.

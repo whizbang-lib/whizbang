@@ -237,6 +237,13 @@ Decisions made while building C3:
   the vault is reached with the host's `TokenCredential`, and a missing key id or credential fails at startup.
 - **Tests:** a Key Vault emulator (Lowkey Vault) in a container in `Whizbang.Central.Integration.Tests`, which runs the
   key store contract over the Key Vault backend; an in-process vault for unit tests.
+- **Pseudonymized subject ids (folded into #3065):** a key database setting, so it applies directly and behind the
+  central service. Behind it with a vault and no configured pepper, the vault holds the pepper: 32 random bytes wrapped
+  by the vault key in `wh_central_vault_keys` (id `vault-pepper:{vault}:{key}`), unwrapped once per instance and
+  `VaultKeyLifetime` (the same `VaultHeldKey` as the key that wraps data keys). Chosen over a Key Vault secret (no
+  secrets permission or package, the same revocation as the KEK) and over a pepper derived from the data-key wrapping key
+  (a backend migration would then force a re-hash). The destroy audit keeps its selector's ids sealed and reads removed
+  ids from the erasure its destroy appended; the migration converts audit records too. A configured pepper wins.
 
 Data-protection S1 depends on C1.
 

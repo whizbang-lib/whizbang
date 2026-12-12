@@ -96,7 +96,7 @@ public class SubjectPseudonymizationTests {
   }
 
   [Test]
-  public async Task TurningItOn_ConvertsTheKeysFeedAndAudit_InResumableBatches_ReadingAndErasingEitherFormMeanwhile_AndARotationIsTheSameMigrationAsync() {
+  public async Task TurningItOn_ConvertsTheKeysFeedAndAudit_InResumableBatches_ReadingAndErasingEitherFormMeanwhile_AndRotatingOrTurningItOffIsTheSameMigrationAsync() {
     await using var database = await KeyDatabase.CreateAsync();
     var clock = _clock();
     var first = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
@@ -155,6 +155,23 @@ public class SubjectPseudonymizationTests {
     });
     var afterRotation = await secondOnly.Keys.GetManyAsync(refs.Skip(4).Take(6).ToList());
     var feedAfterRotation = await secondOnly.Keys.ReadErasuresAsync(0, 10);
+    var foundAfterRotation = await database.FindSubjectsAsync([.. subjects, created.Subject]);
+
+    // Turned off: the pepper stays configured until the same migration has stored every row as itself again.
+    await using var turningOff = await MigrationHost.StartAsync(database, clock, localKey: true, vault: null, o => {
+      o.SubjectPepper = second;
+      o.SubjectPepperId = "p2";
+    });
+    List<MigrationReport> restored = [];
+    after = null;
+    do {
+      restored.Add(await turningOff.MigrateAsync(100, after));
+      after = restored[^1].Next;
+    } while (restored[^1].Remaining > 0 && restored.Count < 20);
+    await using var plainAgain = await MigrationHost.StartAsync(database, clock, localKey: true, vault: null);
+    var afterTurningOff = await plainAgain.Keys.GetManyAsync(refs.Skip(4).Take(6).ToList());
+    var feedAfterTurningOff = await plainAgain.Keys.ReadErasuresAsync(0, 10);
+    var auditAfterTurningOff = await plainAgain.Services.GetRequiredService<ICentralEnrollment>().ReadDestroyAuditAsync();
 
     await Assert.That(status.Remaining).IsEqualTo(12L).Because("ten keys, the erasure and its audit record hold subject ids");
     await Assert.That(batch.Migrated).IsEqualTo(4L);
@@ -173,7 +190,14 @@ public class SubjectPseudonymizationTests {
     await Assert.That(afterRotation.Count).IsEqualTo(6).Because("with only the new pepper, every key is still found");
     await Assert.That(afterRotation.All(k => k.Value.Material.Span.SequenceEqual(before[k.Key].Material.Span))).IsTrue();
     await Assert.That(feedAfterRotation.Count).IsEqualTo(3);
-    await Assert.That(await database.FindSubjectsAsync([.. subjects, created.Subject])).IsEmpty();
+    await Assert.That(foundAfterRotation).IsEmpty();
+    await Assert.That(restored[^1].Remaining).IsEqualTo(0L);
+    await Assert.That(afterTurningOff.Count).IsEqualTo(6).Because("with no pepper at all, every key is found as itself");
+    await Assert.That(feedAfterTurningOff.Select(static e => e.Removed.Select(static r => r.Subject).Distinct().Single()))
+      .IsEquivalentTo([subjects[0], subjects[1], subjects[5]]);
+    await Assert.That(auditAfterTurningOff.Select(static r => r.Selector).Count(s => s.Contains(subjects[1].ToString("D"), StringComparison.Ordinal)))
+      .IsEqualTo(1).Because("the audit's selectors are plain again");
+    await Assert.That(await database.FindSubjectsAsync([subjects[2]])).IsNotEmpty().Because("turned off, ids are stored as themselves");
   }
 
   [Test]

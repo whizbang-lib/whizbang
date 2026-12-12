@@ -167,7 +167,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
       IReadOnlyList<SubjectKeyRef>? removed = null;
       DateTimeOffset? completedAt = null;
       if (sequence is not null) {
-        removed = _refs(PostgresSubjectKeyStore.RevealAll(identity, (Guid[])reader[8], reader.IsDBNull(13) ? null : (byte[]?[])reader[13]),
+        removed = _refs(PostgresSubjectKeyStore.RevealAll(identity, (Guid[])reader[8], PostgresSubjectKeyStore.OrNull<byte[]?[]>(reader, 13)),
           (string[])reader[9], (string[])reader[10]);
         completedAt = reader.GetFieldValue<DateTimeOffset>(11);
       }
@@ -176,7 +176,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
         completedAt = reader.GetFieldValue<DateTimeOffset>(6);
       }
       records.Add(new CentralDestroyRecord(reader.GetInt64(0), reader.GetString(1), reader.GetString(2),
-        _revealSelector(identity, reader.GetString(3), reader.IsDBNull(12) ? null : (byte[]?[])reader[12]),
+        _revealSelector(identity, reader.GetString(3), PostgresSubjectKeyStore.OrNull<byte[]?[]>(reader, 12)),
         reader.GetFieldValue<DateTimeOffset>(4), removed, completedAt) { ErasureSequence = sequence });
     }
     return records;
@@ -332,7 +332,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
       command.Parameters.Add(new NpgsqlParameter { Value = max });
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-        records.Add((reader.GetInt64(0), _revealSelector(identity, reader.GetString(1), reader.IsDBNull(2) ? null : (byte[]?[])reader[2]),
+        records.Add((reader.GetInt64(0), _revealSelector(identity, reader.GetString(1), PostgresSubjectKeyStore.OrNull<byte[]?[]>(reader, 2)),
           reader.GetBoolean(3)));
       }
     }

@@ -66,6 +66,9 @@ public class SubjectIdentityTests {
     await Assert.That(after.Candidates(subject)).IsEquivalentTo([subject, after.Store(subject), before.Store(subject)]);
     await Assert.That(after.Reveal(before.Store(subject), before.Seal(subject))).IsEqualTo(subject);
     await Assert.That(async () => await source.GetAsync("p0", CancellationToken.None)).Throws<CryptographicException>();
+    var withoutRetired = await SubjectIdentity.LoadAsync(_source(_pepper(), "p2"), pseudonymize: true, CancellationToken.None);
+    await Assert.That(() => withoutRetired.Reveal(before.Store(subject), before.Seal(subject))).Throws<CryptographicException>()
+      .Because("a row hashed under a pepper no longer configured cannot be read");
   }
 
   [Test]

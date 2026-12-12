@@ -175,7 +175,12 @@ Whizbang:DataProtection:KeyCache:Ttl
 Whizbang:DataProtection:KeyDatabase:ConnectionString
 Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey
 Whizbang:DataProtection:KeyDatabase:KeyEncryptionKeyId
+Whizbang:DataProtection:KeyDatabase:PseudonymizeSubjects
+Whizbang:DataProtection:KeyDatabase:RetiredSubjectPeppers:*:Id
+Whizbang:DataProtection:KeyDatabase:RetiredSubjectPeppers:*:Pepper
 Whizbang:DataProtection:KeyDatabase:Schema
+Whizbang:DataProtection:KeyDatabase:SubjectPepper
+Whizbang:DataProtection:KeyDatabase:SubjectPepperId
 Whizbang:DataProtection:KeyFetchTimeout
 Whizbang:DataProtection:Retention:BatchSize
 Whizbang:DataProtection:Retention:Policies:*:DataClass

@@ -509,8 +509,8 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
         entries.Add((reader.GetInt64(0),
-          _selectorSubjects(identity, _orNull<Guid[]>(reader, 1), _orNull<byte[]?[]>(reader, 2)),
-          RevealAll(identity, (Guid[])reader[3], _orNull<byte[]?[]>(reader, 4))));
+          _selectorSubjects(identity, OrNull<Guid[]>(reader, 1), OrNull<byte[]?[]>(reader, 2)),
+          RevealAll(identity, (Guid[])reader[3], OrNull<byte[]?[]>(reader, 4))));
       }
     }
     foreach (var (sequence, selector, removed) in entries) {
@@ -585,7 +585,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     var identity = await IdentityAsync(cancellationToken).ConfigureAwait(false);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      var subjects = RevealAll(identity, (Guid[])reader[4], _orNull<byte[]?[]>(reader, 11));
+      var subjects = RevealAll(identity, (Guid[])reader[4], OrNull<byte[]?[]>(reader, 11));
       var classes = (string[])reader[5];
       var purposes = (string[])reader[6];
       var removed = new SubjectKeyRef[subjects.Length];
@@ -593,8 +593,8 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
         removed[i] = new SubjectKeyRef(subjects[i], classes[i], purposes[i]);
       }
       var selector = new SubjectKeySelector {
-        Subjects = _selectorSubjects(identity, _orNull<Guid[]>(reader, 1), _orNull<byte[]?[]>(reader, 10)),
-        Classes = _orNull<string[]>(reader, 2),
+        Subjects = _selectorSubjects(identity, OrNull<Guid[]>(reader, 1), OrNull<byte[]?[]>(reader, 10)),
+        Classes = OrNull<string[]>(reader, 2),
         Purposes = reader.IsDBNull(3) ? null : [.. ((string[])reader[3]).Select(static p => p.Length == 0 ? null : p)],
         CreatedBefore = reader.IsDBNull(8) ? null : reader.GetFieldValue<DateTimeOffset>(8),
         Origin = SubjectErasureOrigins.Parse(reader.GetString(9)),
@@ -682,10 +682,10 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
 
   // The row's subject: its sealed id revealed when it has one (#3065), else its identity.
   private static SubjectKeyRef _reference(NpgsqlDataReader reader, SubjectIdentity identity, int sealedColumn) =>
-    new(identity.Reveal(reader.GetGuid(0), _orNull<byte[]>(reader, sealedColumn)), reader.GetString(1), reader.GetString(2));
+    new(identity.Reveal(reader.GetGuid(0), OrNull<byte[]>(reader, sealedColumn)), reader.GetString(1), reader.GetString(2));
 
-  // A column's value, or null for SQL NULL.
-  private static T? _orNull<T>(NpgsqlDataReader reader, int column) where T : class => reader.IsDBNull(column) ? null : (T)reader[column];
+  // A column's value, or null for SQL NULL. Shared with the central service's destroy audit.
+  internal static T? OrNull<T>(NpgsqlDataReader reader, int column) where T : class => reader.IsDBNull(column) ? null : (T)reader[column];
 
   private static byte[] _associatedData(SubjectKeyRef reference, SubjectKey key) => _associatedData(reference, key.DekId, key.Version);
 

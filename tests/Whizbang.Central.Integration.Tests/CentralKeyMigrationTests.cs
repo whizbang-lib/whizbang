@@ -194,6 +194,23 @@ public class CentralKeyMigrationTests {
     await Assert.That(() => app.MapWhizbangCentralKeyMigration()).Throws<InvalidOperationException>();
   }
 
+  [Test]
+  public async Task TheMigrationEndpoints_AreExemptFromTheDatabaseAvailabilityGate_WhenTheHostHasOneAsync() {
+    var exemptions = new Whizbang.Hosting.AspNet.WhizbangAvailabilityExemptions();
+    var builder = WebApplication.CreateSlimBuilder();
+    builder.WebHost.UseTestServer();
+    builder.Services.AddSingleton(exemptions);
+    builder.Services.AddWhizbangCentral(keyDatabase: static o => {
+      o.ConnectionString = "Host=central-test-unused";
+      o.KeyEncryptionKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+    });
+    await using var app = builder.Build();
+
+    app.MapWhizbangCentralKeyMigration("/operators/key-migration");
+
+    await Assert.That(exemptions.IsExempt(new Microsoft.AspNetCore.Http.PathString("/operators/key-migration"))).IsTrue();
+  }
+
   private static FakeTimeProvider _clock() =>
     new(DateTimeOffset.Parse("2031-06-01T12:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
 

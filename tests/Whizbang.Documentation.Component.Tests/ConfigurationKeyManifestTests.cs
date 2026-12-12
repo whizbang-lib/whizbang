@@ -300,6 +300,12 @@ public class ConfigurationKeyManifestTests {
     "Whizbang:Offloads:AzureBlob:*:ConnectionString",
     "Whizbang:Storage:AzureBlob:Archive:ConnectionString",
     "Whizbang:Storage:AzureBlob:Offloads:ConnectionString",
+    // #3065: the key database's settings are built by its registration's factory, not bound as options, so the harness
+    // cannot read them back: its connection string, its key encryption key, and the subject peppers.
+    "Whizbang:DataProtection:KeyDatabase:ConnectionString",
+    "Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey",
+    "Whizbang:DataProtection:KeyDatabase:SubjectPepper",
+    "Whizbang:DataProtection:KeyDatabase:RetiredSubjectPeppers:*:Pepper",
   ];
 
   private const string SENTINEL = "sentinel:";
