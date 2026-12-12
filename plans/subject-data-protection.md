@@ -298,6 +298,15 @@ Shipped on `feat/3009-scheduled-erasure`.
 Backends behind the central service: Azure Key Vault first, then HashiCorp Vault and AWS KMS. Re-wrap
 migration between backends (key count bounded, data untouched, dual-read cutover); services see no change.
 
+### S5 status (#3065, `feat/3065-key-vault-backend`)
+Azure Key Vault and backend migration built; HashiCorp Vault and AWS KMS stay later companion packages behind the same
+seam. Decisions (details in `plans/central-service.md`, C3 status):
+- **The vault holds the key encryption key, not each key.** The key database keeps the catalog, the wrapped keys, the
+  erasure feed and the destroy audit for every backend, so a destroy is still one statement and the feed stays gap-free.
+- **Two-level wrap:** the vault wraps one key per vault key (`wh_central_vault_keys`), unwrapped once per instance and
+  `VaultKeyLifetime`; data keys are wrapped under it in process. The drain's batched reads cost no vault call.
+- **Migration re-wraps in place:** a key keeps its id, version, material and age; reads try the target, then the source.
+
 ### S6. Key rotation
 KEK rotation (re-wrap), DEK lazy versioning, eager re-encrypt for a compromised DEK via the erasure locator.
 

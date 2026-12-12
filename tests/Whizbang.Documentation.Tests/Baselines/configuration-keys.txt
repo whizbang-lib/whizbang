@@ -77,6 +77,7 @@ Whizbang:Capabilities:*:AutoProvision
 Whizbang:Capabilities:AutoProvision
 Whizbang:Capabilities:ProbeOnStartup
 Whizbang:Central:AccessTokenLifetime
+Whizbang:Central:AzureKeyVault:KeyId
 Whizbang:Central:Client:Address
 Whizbang:Central:Client:Audience
 Whizbang:Central:Client:CredentialId
@@ -86,12 +87,14 @@ Whizbang:Central:Client:Timeout
 Whizbang:Central:Client:TokenScope
 Whizbang:Central:ClockSkew
 Whizbang:Central:Issuer
+Whizbang:Central:KeyBackend
 Whizbang:Central:SigningKeyRotation
 Whizbang:Central:TrustedIssuers:*:Audience
 Whizbang:Central:TrustedIssuers:*:Issuer
 Whizbang:Central:TrustedIssuers:*:Jwks
 Whizbang:Central:TrustedIssuers:*:JwksUri
 Whizbang:Central:TrustedIssuers:*:SubjectClaim
+Whizbang:Central:VaultKeyLifetime
 Whizbang:CircuitBreakers:*:CooldownBackoffMultiplier
 Whizbang:CircuitBreakers:*:FailureThreshold
 Whizbang:CircuitBreakers:*:InitialCooldownSeconds

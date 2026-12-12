@@ -131,6 +131,8 @@ public class ConfigurationKeyManifestTests {
     // #2852: the central service, as a host that holds the role registers it (its client is composed apart below: one
     // service never registers both).
     Whizbang.Central.CentralServiceCollectionExtensions.AddWhizbangCentral(services);
+    // #3065: the central service's Azure Key Vault backend, as a host that keeps its key encryption key there registers it.
+    Whizbang.Central.AzureKeyVault.AzureKeyVaultCentralServiceCollectionExtensions.AddWhizbangCentralAzureKeyVault(services);
 
     await using var provider = services.BuildServiceProvider();
     foreach (var optionsType in _configuredOptionsTypes(services)) {

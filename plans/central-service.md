@@ -200,6 +200,44 @@ Decisions made while building C1:
 - **C2.** Broker push for erasure notifications.
 - **C3 (with data-protection S5).** Azure Key Vault backend.
 
+### C3 status (2026-12-12, `feat/3065-key-vault-backend`, #3065)
+
+Built: the backend seam (`ICentralKeyBackend`, the key database its one implementation), the vault seam companion
+packages implement (`ICentralKeyVault`), `Whizbang.Central.AzureKeyVault`, and backend migration
+(`MapWhizbangCentralKeyMigration`, `whizbang central migrate-keys`).
+
+Decisions made while building C3:
+- **Where the feed and audit live: the key database, for every backend.** The key catalog, the wrapped keys, the erasure
+  feed and the destroy audit stay in the key database; a vault holds only the key encryption key. A destroy deletes the
+  key's row, appends the erasure naming its audit record and advances the head in one statement, with no vault call, so
+  the feed stays gap-free whatever the backend. Locked by
+  `AzureKeyVaultCentralTests.TheVaultHoldsOnlyTheKeyEncryptionKey_ADestroyNeverReachesIt_AndTheFeedAndAuditStayInTheKeyDatabaseAsync`.
+- **KEK in Key Vault, wrapped keys in the key database (not a Key Vault object per key).** Reasons: Key Vault has no
+  batched get, so a per-key object puts one HTTPS call per key on the drain and caps bulk reads at the vault's throttle;
+  a deleted Key Vault object stays recoverable through soft delete for 7 to 90 days and, with purge protection on,
+  cannot be purged early, so an erased key would stay recoverable that long; a vault delete cannot share the feed's
+  transaction; and Key Vault bills per operation.
+- **Two-level wrap.** The vault (RSA-OAEP-256) wraps one AES-256 key per vault key, stored in `wh_central_vault_keys`
+  (created on first use, like the other central tables); data keys and signing keys are wrapped under it in process
+  with AES-GCM, bound to their row as before. An instance unwraps it once and keeps it for
+  `Whizbang:Central:VaultKeyLifetime` (default one hour), the bound on how long a disabled vault key goes on being used.
+  Trade-off recorded: that key is in the central service's memory for its lifetime, as every data key it serves is.
+- **A destroyed key** is a deleted row; it survives in the key database's WAL and backups, wrapped, until they age out.
+  Recovering it needs such a backup and unwrap rights on the KEK. Soft delete and purge protection apply to the KEK only
+  (purge protection recommended: losing the KEK loses every key).
+- **Choosing the backend:** `Whizbang:Central:KeyBackend` (`key-database` or a vault's name; unset, the registered vault).
+  Every other configured backend stays readable, read after the chosen one: that is the cutover's dual read.
+- **Migration re-wraps in place**, in primary-key order with a cursor, bounded batches (default 1000, at most 10000),
+  each one update that skips a row destroyed or re-wrapped meanwhile. A wrap is its own progress, so a stopped migration
+  resumes; a destroy removes the key's one row (gone from both backends, one erasure); a key created meanwhile is under
+  the target already. Index keys and the central signing keys move too. A key no configured backend unwraps stops the
+  batch (409), never skipped. Operator endpoints mapped apart (`MapWhizbangCentralKeyMigration`), behind the
+  application's authorization like enrollment.
+- **Registration:** `AddWhizbangCentralAzureKeyVault()` registers the vault in either order with `AddWhizbangCentral()`;
+  the vault is reached with the host's `TokenCredential`, and a missing key id or credential fails at startup.
+- **Tests:** a Key Vault emulator (Lowkey Vault) in a container in `Whizbang.Central.Integration.Tests`, which runs the
+  key store contract over the Key Vault backend; an in-process vault for unit tests.
+
 Data-protection S1 depends on C1.
 
 ## Questions for review

@@ -277,6 +277,14 @@
           "SoftwareExtravaganza.Whizbang.Hosting.AspNet": "[0.100.0-local.111, )"
         }
       },
+      "SoftwareExtravaganza.Whizbang.Central.AzureKeyVault": {
+        "type": "Project",
+        "dependencies": {
+          "Azure.Core": "[1.60.0, )",
+          "Azure.Security.KeyVault.Keys": "[4.10.0, )",
+          "SoftwareExtravaganza.Whizbang.Central": "[0.100.0-local.111, )"
+        }
+      },
       "SoftwareExtravaganza.Whizbang.Central.Client": {
         "type": "Project",
         "dependencies": {
@@ -334,6 +342,15 @@
           "Microsoft.Identity.Client.Extensions.Msal": "4.92.0",
           "System.ClientModel": "1.17.0",
           "System.Memory.Data": "10.0.10"
+        }
+      },
+      "Azure.Security.KeyVault.Keys": {
+        "type": "CentralTransitive",
+        "requested": "[4.10.0, )",
+        "resolved": "4.10.0",
+        "contentHash": "R5iW7mH0EXdl3wqLQ7qglFQXl5JPGmmYXxDxKFT/TraCw6yRhlt5/G3NCc0Wb98P2P3lRZEI8lqF3BY0m9RkNA==",
+        "dependencies": {
+          "Azure.Core": "1.54.0"
         }
       },
       "Bogus": {
@@ -640,6 +657,14 @@
           "SoftwareExtravaganza.Whizbang.Hosting.AspNet": "[0.100.0-local.111, )"
         }
       },
+      "SoftwareExtravaganza.Whizbang.Central.AzureKeyVault": {
+        "type": "Project",
+        "dependencies": {
+          "Azure.Core": "[1.60.0, )",
+          "Azure.Security.KeyVault.Keys": "[4.10.0, )",
+          "SoftwareExtravaganza.Whizbang.Central": "[0.100.0-local.111, )"
+        }
+      },
       "SoftwareExtravaganza.Whizbang.Central.Client": {
         "type": "Project",
         "dependencies": {
@@ -697,6 +722,15 @@
           "Microsoft.Identity.Client.Extensions.Msal": "4.92.0",
           "System.ClientModel": "1.17.0",
           "System.Memory.Data": "10.0.10"
+        }
+      },
+      "Azure.Security.KeyVault.Keys": {
+        "type": "CentralTransitive",
+        "requested": "[4.10.0, )",
+        "resolved": "4.10.0",
+        "contentHash": "R5iW7mH0EXdl3wqLQ7qglFQXl5JPGmmYXxDxKFT/TraCw6yRhlt5/G3NCc0Wb98P2P3lRZEI8lqF3BY0m9RkNA==",
+        "dependencies": {
+          "Azure.Core": "1.54.0"
         }
       },
       "Bogus": {

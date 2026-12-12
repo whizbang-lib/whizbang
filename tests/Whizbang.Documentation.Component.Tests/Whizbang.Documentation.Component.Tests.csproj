@@ -23,6 +23,7 @@
     <ProjectReference Include="../../src/Whizbang.Sagas/Whizbang.Sagas.csproj" />
     <ProjectReference Include="../../src/Whizbang.Storage.AzureBlob/Whizbang.Storage.AzureBlob.csproj" />
     <ProjectReference Include="../../src/Whizbang.Central/Whizbang.Central.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Central.AzureKeyVault/Whizbang.Central.AzureKeyVault.csproj" />
     <ProjectReference Include="../../src/Whizbang.Central.Client/Whizbang.Central.Client.csproj" />
   </ItemGroup>
   <ItemGroup>
