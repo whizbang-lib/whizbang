@@ -286,6 +286,20 @@ public sealed class OriginPositionFillOptions {
   /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:Step_AsksForStreamVersions_WithinItsOwnBudget_AndTheAnswerFillsThemAsync</tests>
   public int StreamVersionBatchesPerCycle { get; set; } = 10;
+
+  /// <summary>
+  /// The most held events one placed-child re-ask reads to find the composite children to ask their origin's ids for again
+  /// (<c>...:OriginPositionFill:PlacedChildReaskMaxRowsRead</c>, default 2,000, #3067). The re-ask reads the streams recorded
+  /// as a settled identity difference through the stream index, and the next ask goes on where this one stopped, so a large
+  /// identity backlog is read across asks and never in one statement. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs:Ask_ReadsAtMostItsBoundOfHeldEventsPerCall_AndGoesOnWhereItStoppedAsync</tests>
+  public int PlacedChildReaskMaxRowsRead { get; set; } = DEFAULT_PLACED_CHILD_REASK_MAX_ROWS_READ;
+
+  /// <summary>The default of <see cref="PlacedChildReaskMaxRowsRead"/>.</summary>
+  public const int DEFAULT_PLACED_CHILD_REASK_MAX_ROWS_READ = 2_000;
 }
 
 /// <summary>

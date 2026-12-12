@@ -273,11 +273,11 @@ public sealed class OriginPositionStore {
   }
 
   /// <summary>
-  /// #3010: takes the next batch of one origin's held events (an origin that answered as this release does, with stream
-  /// versions), in streams recorded as a settled identity difference, that
-  /// share their composite prefix with another held event and have no origin id recorded (<c>wh_placed_child_reask_ask</c>):
-  /// children placed under their legacy ids while a release that kept no origin id ran on either side. Each is asked at
-  /// most three times, the wait doubling from <paramref name="recheckAfter"/>.
+  /// #3067: takes the next batch of one origin's composite children (an origin that answered as this release does, with
+  /// stream versions) held placed under their legacy ids with no origin id recorded, in streams recorded as a settled
+  /// identity difference (<c>wh_placed_child_reask_ask</c>): children placed while a release that kept no origin id ran on
+  /// either side. Each is asked at most three times, the wait doubling from <paramref name="recheckAfter"/>. Reads at most
+  /// <see cref="OriginPositionFillOptions.DEFAULT_PLACED_CHILD_REASK_MAX_ROWS_READ"/> held events.
   /// </summary>
   /// <param name="batchSize">The most events the batch names.</param>
   /// <param name="recheckAfter">The wait after the first ask; it doubles after each.</param>
@@ -286,14 +286,34 @@ public sealed class OriginPositionStore {
   /// <returns>The batch, marked as a placement re-ask, or null when none is due.</returns>
   /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs</tests>
-  public async Task<OriginPositionAsk?> AskPlacedChildrenAsync(int batchSize, TimeSpan recheckAfter, DateTimeOffset now,
+  public Task<OriginPositionAsk?> AskPlacedChildrenAsync(int batchSize, TimeSpan recheckAfter, DateTimeOffset now,
+      CancellationToken cancellationToken) =>
+    AskPlacedChildrenAsync(batchSize, OriginPositionFillOptions.DEFAULT_PLACED_CHILD_REASK_MAX_ROWS_READ, recheckAfter, now,
+      cancellationToken);
+
+  /// <summary>
+  /// #3067: as <see cref="AskPlacedChildrenAsync(int, TimeSpan, DateTimeOffset, CancellationToken)"/>, reading at most
+  /// <paramref name="maxRead"/> held events of the identity streams to find the children (1308): a composite child is one
+  /// a composite's fan-out stamped (<see cref="EventFlags.NoRebroadcast"/>), read through the stream index, and the next
+  /// ask goes on where this one stopped.
+  /// </summary>
+  /// <param name="batchSize">The most events the batch names.</param>
+  /// <param name="maxRead">The most held events the ask reads (<see cref="OriginPositionFillOptions.PlacedChildReaskMaxRowsRead"/>).</param>
+  /// <param name="recheckAfter">The wait after the first ask; it doubles after each.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The batch, marked as a placement re-ask, or null when none is due.</returns>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PlacedChildReask.cs:Step_AsksThePlacedChildrenOfAnIdentityStream_WithTheHeldSetOfTheirOwnPrefix_AndOnceAsync</tests>
+  public async Task<OriginPositionAsk?> AskPlacedChildrenAsync(int batchSize, int maxRead, TimeSpan recheckAfter, DateTimeOffset now,
       CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT origin_service_id, event_ids FROM {_prefix}wh_placed_child_reask_ask($1, $2, $3)", connection);
+      $"SELECT origin_service_id, event_ids FROM {_prefix}wh_placed_child_reask_ask($1, $2, $3, p_max_read => $4)", connection);
     command.Parameters.AddWithValue(batchSize);
     command.Parameters.AddWithValue(recheckAfter);
     command.Parameters.AddWithValue(now);
+    command.Parameters.AddWithValue(maxRead);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       return null;

@@ -554,11 +554,48 @@ public sealed partial class MaintenanceWorker(
   private async Task _isolatedAsync(string taskName, Func<Task> run) {
     try {
       await run().ConfigureAwait(false);
+      _ran(taskName);
     } catch (OperationCanceledException) {
       // Shutdown, as every step of the cycle treats it: it ends the cycle instead of being logged and passed over.
       throw;
     } catch (Exception ex) {
       LogMaintenanceTaskFailed(_logger, taskName, ex);
+      _failed(taskName);
+    }
+  }
+
+  // Round 11 (#3068): the cycles in a row each task or step has failed, by name. A name leaves once it runs again, so the
+  // map holds only what is failing now.
+  private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _failedInARow = new(StringComparer.Ordinal);
+
+  /// <summary>
+  /// Round 11 (#3068): a task or step that failed is counted by name, and the failure that makes
+  /// <see cref="MaintenanceWorkerOptions.FailedCyclesBeforeError"/> in a row is reported once, as an error. A step that
+  /// fails every cycle was only a warning per cycle: the origin-position fill timed out cycle after cycle and stopped the
+  /// walks it runs, and nothing but a log search showed it.
+  /// </summary>
+  /// <docs>operations/infrastructure/maintenance#a-task-that-keeps-failing-is-reported</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AStepFailingCycleAfterCycle_IsCountedEachCycle_AndReportedOnceAtTheConfiguredRunAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:ABuiltInTaskFailingCycleAfterCycle_IsReportedByItsNameAsync</tests>
+  private void _failed(string name) {
+    var run = _failedInARow.AddOrUpdate(name, 1, static (_, n) => n + 1);
+    metrics?.RecordTaskFailed(name, run);
+    if (run == Math.Max(1, _options.FailedCyclesBeforeError)) {
+      LogMaintenanceTaskFailingRepeatedly(_logger, name, run);
+    }
+  }
+
+  /// <summary>
+  /// Round 11 (#3068): a task or step that ran ends its run of failures; one whose run had been reported says it recovered.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AStepThatRecovers_ReportsItsRecovery_AndAFreshRunCountsFromOneAsync</tests>
+  private void _ran(string name) {
+    if (!_failedInARow.TryRemove(name, out var run)) {
+      return;
+    }
+    metrics?.RecordTaskRan(name);
+    if (run >= Math.Max(1, _options.FailedCyclesBeforeError)) {
+      LogMaintenanceTaskRecovered(_logger, name, run);
     }
   }
 
@@ -740,36 +777,40 @@ public sealed partial class MaintenanceWorker(
     var context = pass with { StepCount = steps.Count };
     foreach (var step in steps) {
       try {
-        await _runStepAsync(step, context).ConfigureAwait(false);
+        if (await _runStepAsync(step, context).ConfigureAwait(false)) {
+          _ran(step.Name);
+        }
       } catch (OperationCanceledException) {
         throw;
       } catch (Exception ex) {
         LogMaintenanceStepFailed(_logger, step.Name, ex);
+        _failed(step.Name);
       }
     }
   }
 
   /// <summary>
   /// Runs one step; a heavy step (#2913) only inside a server-wide admission, released when it returns or throws, and
-  /// not at all for this pass when the admission defers it.
+  /// not at all for this pass when the admission defers it. Says whether the step ran: one put off neither ran nor failed.
   /// </summary>
-  private async Task _runStepAsync(IMaintenanceStep step, MaintenanceRunContext context) {
+  private async Task<bool> _runStepAsync(IMaintenanceStep step, MaintenanceRunContext context) {
     if (step is not IHeavyMaintenanceStep heavy) {
       await step.RunAsync(context).ConfigureAwait(false);
-      return;
+      return true;
     }
     if (context.Pass < _firstHeavyPass(context.Services)) {
       LogHeavyStepPutOffAfterStart(_logger, step.Name, context.Pass);
-      return;
+      return false;
     }
     var (admitted, lease) = await _admitAsync(context.Services, heavy.HeavyWorkKind, context.CancellationToken).ConfigureAwait(false);
     if (!admitted) {
       LogHeavyWorkDeferred(_logger, step.Name, heavy.HeavyWorkKind);
-      return;
+      return false;
     }
     await using (lease) {
       await step.RunAsync(context).ConfigureAwait(false);
     }
+    return true;
   }
 
   /// <summary>
@@ -1985,6 +2026,16 @@ public sealed partial class MaintenanceWorker(
   private static partial void LogPassStarted(
     ILogger logger, long pass, MaintenanceRunTrigger trigger, MaintenanceRunAdmission admission, MaintenanceRunRole role);
 
+  [LoggerMessage(EventId = 85, Level = LogLevel.Error,
+    Message = "Maintenance task '{TaskName}' has failed {Cycles} cycles in a row, so its work has not been done since; it is " +
+              "tried again every cycle and each failure is a warning with its exception. whizbang.maintenance.consecutive_failures " +
+              "carries the run (Whizbang:Workers:Maintenance:FailedCyclesBeforeError)")]
+  private static partial void LogMaintenanceTaskFailingRepeatedly(ILogger logger, string taskName, int cycles);
+
+  [LoggerMessage(EventId = 86, Level = LogLevel.Information,
+    Message = "Maintenance task '{TaskName}' ran again after failing {Cycles} cycles in a row: recovered")]
+  private static partial void LogMaintenanceTaskRecovered(ILogger logger, string taskName, int cycles);
+
   [LoggerMessage(EventId = 59, Level = LogLevel.Warning,
     Message = "Maintenance step {StepName} failed; the remaining steps still ran and it retries next cycle")]
   private static partial void LogMaintenanceStepFailed(ILogger logger, string stepName, Exception exception);
@@ -2209,6 +2260,17 @@ public sealed class MaintenanceWorkerOptions {
   /// <docs>fundamentals/workers/maintenance-steps#the-first-pass-after-a-start</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/MaintenanceWorkerLifecycleTests.cs:ExecuteAsync_TheFirstPass_WaitsADrawnShareOfTheInterval_BeforeItRunsAsync</tests>
   public double FirstPassJitter { get; set; } = 0.5;
+
+  /// <summary>
+  /// The cycles in a row a maintenance task or step may fail before the failure is reported as an error
+  /// (<c>Whizbang:Workers:Maintenance:FailedCyclesBeforeError</c>, default 3, #3068). Every failure is a warning with its
+  /// exception and is counted (<c>whizbang.maintenance.task_failures</c>); the run is a gauge
+  /// (<c>whizbang.maintenance.consecutive_failures</c>). The failure that makes this many in a row is logged once as an
+  /// error, and the task's next run after it logs that it recovered. At least 1.
+  /// </summary>
+  /// <docs>operations/infrastructure/maintenance#a-task-that-keeps-failing-is-reported</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AStepThatRecovers_ReportsItsRecovery_AndAFreshRunCountsFromOneAsync</tests>
+  public int FailedCyclesBeforeError { get; set; } = 3;
 
   /// <summary>
   /// v0.657 slice 5: structural stuck-row sentinel killswitch. When <c>true</c>

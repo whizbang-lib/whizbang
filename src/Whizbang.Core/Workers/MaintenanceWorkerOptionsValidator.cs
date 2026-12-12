@@ -35,6 +35,10 @@ public sealed class MaintenanceWorkerOptionsValidator : IValidateOptions<Mainten
     if (!(options.FirstPassJitter >= 0 && options.FirstPassJitter <= 1)) {
       failures.Add($"Whizbang:Workers:Maintenance:FirstPassJitter must be from 0 to 1 (a share of IntervalMinutes); it is {options.FirstPassJitter}.");
     }
+    // Round 11 (#3068): a run of failures is reported at this many in a row; fewer than one would report nothing ever.
+    if (options.FailedCyclesBeforeError < 1) {
+      failures.Add($"Whizbang:Workers:Maintenance:FailedCyclesBeforeError must be at least 1 (the cycles in a row a task may fail before it is reported as an error); it is {options.FailedCyclesBeforeError}.");
+    }
     return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
   }
 }

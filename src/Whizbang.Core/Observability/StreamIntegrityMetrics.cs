@@ -380,6 +380,21 @@ public sealed class StreamIntegrityMetrics {
   public PassiveCounter<long> DuplicateRequestsDropped { get; }
 
   /// <summary>
+  /// Round 11 (#3068): ask sources of the origin-position fill that failed in a cycle, tagged by <c>source</c>
+  /// (<see cref="OriginPositionFillSources"/>). A failed source costs that source the cycle: the fill's other sources and
+  /// its stream-version asks still run, and the step reports the failure to the maintenance cycle, which counts a step that
+  /// keeps failing (<c>whizbang.maintenance.task_failures</c>).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PlacedChildReask.cs:Step_APlacedChildAskThatFails_StillSendsTheWalksAndTheVersionAsks_AndCountsTheFailureAsync</tests>
+  public PassiveCounter<long> OriginPositionFillSourceFailures { get; }
+
+  /// <summary>The ask sources of the origin-position fill, in the order a cycle asks them: the values of
+  /// <see cref="OriginPositionFillSourceFailures"/>' <c>source</c> tag.</summary>
+  public static IReadOnlyList<string> OriginPositionFillSources { get; } =
+    ["exclusions", "places", "placed-children", "walk", "stream-versions"];
+
+  /// <summary>
   /// #2979: received events placed in an epoch by verification, their origin having purged them before it kept positions,
   /// tagged by <c>origin</c>.
   /// </summary>
@@ -703,6 +718,10 @@ public sealed class StreamIntegrityMetrics {
     DuplicateRequestsDropped = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.duplicate_requests_dropped",
       description: "Integrity requests dropped before they were sent, as repeats of one sent in the same cycle; tagged by kind");
+    OriginPositionFillSourceFailures = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_position_fill_source_failures",
+      description: "Ask sources of the origin-position fill that failed in a cycle (the others still ran); tagged by source");
+    OriginPositionFillSourceFailures.Touch("source", OriginPositionFillSources);
     OriginPositionsEscalated = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_positions_escalated",
       description: "Received events escalated to an operator, their origin having answered them unknown the resolution bound's number of times; tagged by origin");

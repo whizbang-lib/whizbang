@@ -219,6 +219,8 @@ public static class OperationalTableRegistry {
     _state("wh_place_checks", "received copies at an inherited place whose place was asked of their origin; forgotten when the copy is gone (#2865)"),
     _state("wh_placed_child_origin_ids",
       "received composite children placed by correspondence: one row each, the origin's id of each (#2991); bounded by the children derived before #2266"),
+    _state("wh_placed_child_reask_streams",
+      "streams recorded as a settled identity difference: one row each, how far the placed-child re-ask has read it (#3067, 1308); bounded by the streams holding children derived before #2266"),
     _state("wh_placed_child_reasks",
       "received composite children placed without the origin's id, asked for it again: one row each, removed once the id is recorded or the event is gone (#3010); bounded by the children derived before #2266"),
     _state("wh_published_partition_assignment", "one row"),
