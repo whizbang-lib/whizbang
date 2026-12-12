@@ -174,8 +174,10 @@ public class DapperClaimedEmissionStoreTests : PostgresTestBase {
       """, []);
     var refusing = new NpgsqlConnectionStringBuilder(ConnectionString) {
       Options = "-c search_path=refuses_lookup,pg_catalog",
+      // Npgsql's default Timeout, which every other test connects under: it bounds establishing a connection too, so a
+      // shorter one fails the test whenever the server is slow to accept one. A connection the first call kept would
+      // still fail the second call, after that Timeout.
       MaxPoolSize = 1,
-      Timeout = 5,
     }.ConnectionString;
     var store = new DapperClaimedEmissionStore(refusing);
 
