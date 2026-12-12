@@ -1623,7 +1623,9 @@ jobs:
     # or an action; the few tests that drive a POSIX shell skip themselves on Windows.
     if: ${{ !cancelled() }}
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.attempt == github.run_attempt && needs.pick-runner.outputs.any-os || '"ubuntu-latest"') }}
-    timeout-minutes: 10
+    # 20, not 10: the suite (about 2,400 tests) takes 8 to 10 minutes on a hosted runner, and a 10-minute limit
+    # cancelled runs whose tests had all passed (four on 2026-12-12).
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
