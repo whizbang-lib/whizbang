@@ -3424,6 +3424,26 @@ public partial class PerspectiveWorker(
   }
 
   /// <summary>
+  /// The work rows a drain pair completes for the events it handled.
+  /// </summary>
+  /// <param name="perspectiveName">The pair's perspective.</param>
+  /// <param name="handledEvents">The events the pair applied, or completed with nothing applied.</param>
+  /// <param name="rawByEventId">The batch's fetched rows, by event.</param>
+  /// <returns>The rows' work ids.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveWorkerDrainCompletionWorkIdsTests.cs</tests>
+  internal static List<Guid> DrainCompletionWorkIds(
+      string perspectiveName, List<MessageEnvelope<IEvent>> handledEvents, ILookup<Guid, StreamEventData> rawByEventId) {
+    _ = perspectiveName;
+    var workIds = new List<Guid>();
+    foreach (var envelope in handledEvents) {
+      foreach (var rawEvent in rawByEventId[envelope.MessageId.Value]) {
+        workIds.Add(rawEvent.EventWorkId);
+      }
+    }
+    return workIds;
+  }
+
+  /// <summary>
   /// Enqueues one PerspectiveEventCompletion per (EventId, EventWorkId) raw row, then fires
   /// OnPerspectiveEventProcessed when the stream produced any events. Splitting this off keeps
   /// the ordering of the original monolith's two "if Completed" blocks around ReportCompletion.
@@ -3433,12 +3453,10 @@ public partial class PerspectiveWorker(
       string perspectiveName,
       List<MessageEnvelope<IEvent>> filteredEvents,
       ILookup<Guid, StreamEventData> rawByEventId) {
-    foreach (var envelope in filteredEvents) {
-      foreach (var rawEvent in rawByEventId[envelope.MessageId.Value]) {
-        _pendingEventCompletions.Enqueue(new PerspectiveEventCompletion {
-          EventWorkId = rawEvent.EventWorkId
-        });
-      }
+    foreach (var workId in DrainCompletionWorkIds(perspectiveName, filteredEvents, rawByEventId)) {
+      _pendingEventCompletions.Enqueue(new PerspectiveEventCompletion {
+        EventWorkId = workId
+      });
     }
 
     if (filteredEvents.Count > 0) {
