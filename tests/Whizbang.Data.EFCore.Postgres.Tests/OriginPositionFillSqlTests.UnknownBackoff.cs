@@ -199,6 +199,44 @@ public partial class OriginPositionFillSqlTests {
   }
 
   [Test]
+  public async Task AnswerReceptor_AnOriginThatSendsNoName_IsCountedUnderItsIdAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var (lonely, _) = await _phantomAsync(conn, origin);
+    await using var meters = new ServiceCollection().AddMetrics().BuildServiceProvider();
+    var factory = meters.GetRequiredService<IMeterFactory>();
+    var counted = new List<(long Value, object? Origin)>();
+    using var listener = new MeterListener {
+      InstrumentPublished = (instrument, l) => {
+        if (instrument.Meter.Scope == factory && instrument.Name == "whizbang.stream_integrity.origin_positions_escalated") {
+          l.EnableMeasurementEvents(instrument);
+        }
+      },
+    };
+    listener.SetMeasurementEventCallback<long>((_, value, tags, _) => {
+      object? named = null;
+      foreach (var tag in tags) {
+        named = tag.Key == "origin" ? tag.Value : named;
+      }
+      if (value > 0) {
+        counted.Add((value, named));
+      }
+    });
+    listener.Start();
+    var metrics = new StreamIntegrityMetrics(new WhizbangMetrics(meterFactory: factory));
+    await using var services = _services(new StreamIntegrityOptions(), null, null, metrics);
+    var receptor = new OriginPositionsAnswerReceptor(services.GetRequiredService<IServiceScopeFactory>(), new AnswerLogger());
+
+    for (var i = 0; i < 3; i++) {
+      await receptor.HandleAsync(new OriginPositionsAnswer { OriginServiceId = origin, Unknown = [lonely] });
+    }
+    listener.RecordObservableInstruments();
+
+    await Assert.That(counted).IsEquivalentTo([(1L, (object?)origin.ToString())])
+      .Because("an origin that sends no name is told apart by its id, so its escalation is counted under that, once");
+  }
+
+  [Test]
   public async Task AnswerReceptor_WithoutMetrics_StillEscalatesOnceAsync() {
     await using var conn = await _openAsync();
     var origin = TrackedGuid.New().Value;

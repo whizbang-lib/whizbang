@@ -141,6 +141,55 @@ public class IntegrityPlacementExplanationTests : EFCoreTestBase {
       .Because("a bucket this service holds nothing of differs, and no placement explains it");
   }
 
+  /// <summary>
+  /// The store on its own: reached through the connection's search path (no schema), it reads every type when none is
+  /// named and every stream when none is, and keeps each bucket's tenant, reading the empty tenant as none.
+  /// </summary>
+  [Test]
+  public async Task StoredCorrections_WithoutASchemaOrANamedType_ReadsEveryTypesBuckets_UnderTheirTenantsAsync() {
+    await using var conn = await PlacedChildSql.OpenAsync(ConnectionString);
+    var origin = TrackedGuid.New().Value;
+    const string OTHER = "Whizbang.Tests.OtherPlacedChildEvent, Whizbang.Tests";
+    // Children whose events this store no longer holds (as after a cut): the record alone names their bucket.
+    var (plain, tenanted, other) = (TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value);
+    foreach (var (child, tenant, type) in new[] { (plain, "", TYPE), (tenanted, "tenant-a", TYPE), (other, "", OTHER) }) {
+      await using var cmd = conn.CreateCommand();
+      cmd.CommandText = """
+        INSERT INTO wh_placed_child_origin_ids
+          (event_id, origin_service_id, origin_event_id, origin_commit_sequence, recorded_at, scope_tenant, event_type, stream_id)
+        VALUES (@e, @o, @oe, 7, NOW(), @t, @ty, @s)
+        """;
+      cmd.Parameters.AddWithValue("e", child);
+      cmd.Parameters.AddWithValue("o", origin);
+      cmd.Parameters.AddWithValue("oe", TrackedGuid.New().Value);
+      cmd.Parameters.AddWithValue("t", tenant);
+      cmd.Parameters.AddWithValue("ty", type);
+      cmd.Parameters.AddWithValue("s", _stream);
+      _ = await cmd.ExecuteNonQueryAsync();
+    }
+    var store = new PlacedChildCorrectionStore(new PostgresArchiveConnection(async ct => {
+      var connection = new NpgsqlConnection(ConnectionString);
+      await connection.OpenAsync(ct);
+      return connection;
+    }, null));
+
+    var rows = await store.StoredCorrectionsAsync(origin, null, null, byStream: true, CancellationToken.None);
+    var named = await store.StoredCorrectionsAsync(origin, [OTHER], null, byStream: true, CancellationToken.None);
+
+    await Assert.That(rows.Select(r => (r.TenantScope, r.EventType, r.StreamId)))
+      .IsEquivalentTo([((string?)null, TYPE, _stream), ("tenant-a", TYPE, _stream), (null, OTHER, _stream)])
+      .Because("no named type reads every type's buckets, each under its own tenant, the empty tenant as none");
+    await Assert.That(rows.All(r => r.EventCount == 0)).IsTrue().Because("a correction never changes the count");
+    var expected = await _foldAsync(conn, _stream,
+      "SELECT bit_xor(_wh_digest_lane(p.event_id, 0) # _wh_digest_lane(p.origin_event_id, 0)), "
+      + "bit_xor(_wh_digest_lane(p.event_id, 1) # _wh_digest_lane(p.origin_event_id, 1)), 0 "
+      + "FROM wh_placed_child_origin_ids p WHERE p.event_id = ANY(@ids)", null, [tenanted]);
+    var tenantRow = rows.Single(r => r.TenantScope == "tenant-a");
+    await Assert.That((tenantRow.DigestLo, tenantRow.DigestHi)).IsEqualTo((expected.DigestLo, expected.DigestHi))
+      .Because("the correction reads the child under its origin's id in place of its own");
+    await Assert.That(named.Select(r => r.EventType)).IsEquivalentTo([OTHER]).Because("a named type reads its buckets alone");
+  }
+
   // ── plumbing ───────────────────────────────────────────────────────
 
   private sealed record Placed(StreamDigest StoredStream, StreamDigest OriginStream, StreamDigest StoredType, StreamDigest OriginType);
