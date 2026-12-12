@@ -198,6 +198,10 @@ internal static class IntegrityEntryPoints {
     ["TypeDefinitionReconcilerHostedService"] = EntryPointClass.NotIntegrity(STORAGE),
     ["SubjectErasureFollower"] = EntryPointClass.NotIntegrity(
       "follows the key store's erasure feed and drops cached keys; ids, positions and digests are untouched"),
+    ["SubjectRetentionWorker"] = EntryPointClass.NotIntegrity(
+      "erases the subject keys a retention policy has aged out, through the key store; ids, positions and digests are untouched"),
+    ["ScheduledSubjectErasureReceptor"] = EntryPointClass.NotIntegrity(
+      "erases a subject's keys when its scheduled erasure fires, through the key store; ids, positions and digests are untouched"),
     ["PgCommitOrderStamperWorker"] = EntryPointClass.NotIntegrity(
       "the write path's stamper: it gives every event the position all mechanisms read; the harness stamps through the same "
       + "function at every write, so positions exist before any mechanism runs"),
@@ -221,6 +225,7 @@ internal static class IntegrityEntryPoints {
     ["RegistrationCollisionStartupValidator"] = EntryPointClass.NotIntegrity(HOST),
     ["RegistrationValidationStartup"] = EntryPointClass.NotIntegrity(HOST),
     ["ScheduledPrefixTruncateReceptorRegistrar"] = EntryPointClass.NotIntegrity(HOST),
+    ["ScheduledSubjectErasureReceptorRegistrar"] = EntryPointClass.NotIntegrity(HOST),
     ["ServiceAssemblyScopeStartupReporter"] = EntryPointClass.NotIntegrity(HOST),
     ["SignalBusHostedService"] = EntryPointClass.NotIntegrity(HOST),
     ["StartupReadyService"] = EntryPointClass.NotIntegrity(HOST),
