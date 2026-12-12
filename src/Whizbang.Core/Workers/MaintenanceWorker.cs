@@ -2130,6 +2130,19 @@ public sealed class MaintenanceWorkerOptions {
   public long? TableRewriteMinRows { get; set; }
 
   /// <summary>
+  /// The size, in bytes of heap, TOAST and indexes together, at which a table with fewer rows than
+  /// <see cref="TableRewriteMinRows"/> is measured for rewrite anyway (<c>Whizbang:Workers:Maintenance:TableRewriteMinBytes</c>,
+  /// written to <c>wh_settings.table_rewrite_min_bytes</c>). Unset (the default), 64 MiB. A table of few rows that keeps
+  /// the out-of-line space of values it no longer holds, such as a dead-letter store whose large envelopes were purged,
+  /// otherwise never reached the row floor, and nothing returned its space (#3085). When set it must be zero or greater.
+  /// Written on every start, as <see cref="TableRewriteBloatThreshold"/> is.
+  /// </summary>
+  /// <docs>operations/infrastructure/storage-maintenance#rewrite-thresholds</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TableRewriteSettingsTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TableRewriteDetectionSqlTests.cs</tests>
+  public long? TableRewriteMinBytes { get; set; }
+
+  /// <summary>
   /// How far past the ratio its last rewrite left it a table must regrow before it is offered again
   /// (<c>Whizbang:Workers:Maintenance:TableRewriteRegrowthFactor</c>, written to
   /// <c>wh_settings.table_rewrite_regrowth_factor</c>). Unset (the default), 1.5. When set it must be finite and
