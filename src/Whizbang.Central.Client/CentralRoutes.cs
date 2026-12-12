@@ -23,6 +23,7 @@ internal static class CentralRoutes {
   internal const string ERASURE_SEQUENCE = KEYS + "/erasures/sequence";
   internal const string ERASURES = KEYS + "/erasures";
   internal const string ENROLLMENT = ROOT + "/enrollment";
+  internal const string KEY_MIGRATION = ROOT + "/key-migration";
 
   /// <summary>The name of the HTTP client the central-service client sends through.</summary>
   internal const string HTTP_CLIENT = "Whizbang.Central";

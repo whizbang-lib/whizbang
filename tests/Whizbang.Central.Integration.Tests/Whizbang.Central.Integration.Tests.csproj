@@ -32,12 +32,15 @@
   <ItemGroup>
     <!-- A service's recorded ledger and cascade, shared with the component tests rather than copied. -->
     <Compile Include="../Whizbang.Central.Component.Tests/ErasureFakes.cs" Link="ErasureFakes.cs" />
+    <!-- A vault in process, shared with the unit tests (#3065). -->
+    <Compile Include="../Whizbang.Central.Tests/FakeVault.cs" Link="FakeVault.cs" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../../src/Whizbang.Core/Whizbang.Core.csproj" />
     <ProjectReference Include="../../src/Whizbang.Central.Client/Whizbang.Central.Client.csproj" />
     <ProjectReference Include="../../src/Whizbang.Central/Whizbang.Central.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Central.AzureKeyVault/Whizbang.Central.AzureKeyVault.csproj" />
     <ProjectReference Include="../../src/Whizbang.Data.Postgres/Whizbang.Data.Postgres.csproj" />
     <ProjectReference Include="../../src/Whizbang.Testing/Whizbang.Testing.csproj" />
   </ItemGroup>

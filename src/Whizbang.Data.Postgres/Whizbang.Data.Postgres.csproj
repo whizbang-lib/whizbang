@@ -59,6 +59,10 @@
     <InternalsVisibleTo Include="Whizbang.Data.Postgres.Tests" />
     <InternalsVisibleTo Include="Whizbang.Data.EFCore.Postgres" />
     <InternalsVisibleTo Include="Whizbang.Data.Dapper.Postgres" />
+    <!-- #3065: the central service seals the subject ids in its destroy audit with the key database's subject identity. -->
+    <InternalsVisibleTo Include="Whizbang.Central" />
+    <InternalsVisibleTo Include="Whizbang.Central.Tests" />
+    <InternalsVisibleTo Include="Whizbang.Central.Integration.Tests" />
     <InternalsVisibleTo Include="Whizbang.Data.EFCore.Postgres.Tests" />
     <InternalsVisibleTo Include="Whizbang.Data.Dapper.Postgres.Tests" />
     <InternalsVisibleTo Include="Whizbang.Storage.AzureBlob.Integration.Tests" />

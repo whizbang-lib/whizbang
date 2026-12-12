@@ -55,12 +55,31 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     _erasureTable = $"{SqlText.Identifier(options.Schema)}.wh_subject_erasures";
     _erasureHeadTable = $"{SqlText.Identifier(options.Schema)}.wh_subject_erasure_head";
     _dataSource = NpgsqlDataSource.Create(options.ConnectionString.Reveal());
+    // #3065: the pepper is never in the key database; without one, subject ids are stored as themselves.
+    _pseudonymize = options.PseudonymizeSubjects;
+    PepperSource = options.PepperSource
+      ?? (string.IsNullOrWhiteSpace(options.SubjectPepper?.Reveal()) ? null : new ConfiguredSubjectPepperSource(options));
+    if (_pseudonymize && PepperSource is null) {
+      throw new InvalidOperationException(
+        $"The subject key database pseudonymizes subject ids ({SubjectKeyDatabaseOptions.SECTION}:PseudonymizeSubjects) but has no pepper: "
+        + $"set {SubjectKeyDatabaseOptions.SECTION}:SubjectPepper (at least 32 bytes in base64, from a secret store, never the key database), "
+        + "or a PepperSource.");
+    }
   }
+
+  private readonly bool _pseudonymize;
 
   /// <inheritdoc />
   /// <remarks>Applied in SQL against <c>wh_subjects.created_at</c>, which the store dates on its own clock.</remarks>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/PostgresSubjectKeyStoreErasureFeedTests.cs</tests>
   public bool SupportsCreatedBefore => true;
+
+  /// <summary>Where the subject pepper comes from; <see langword="null"/> when none is configured (#3065).</summary>
+  internal ISubjectPepperSource? PepperSource { get; }
+
+  /// <summary>How subject ids are stored now: as themselves, or hashed under the current pepper with every pepper readable.</summary>
+  internal ValueTask<SubjectIdentity> IdentityAsync(CancellationToken cancellationToken) =>
+    PepperSource is null ? ValueTask.FromResult(SubjectIdentity.Plain) : SubjectIdentity.LoadAsync(PepperSource, _pseudonymize, cancellationToken);
 
   /// <summary>The schema <c>wh_subjects</c> lives in.</summary>
   public string Schema { get; }
@@ -117,6 +136,13 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       INSERT INTO {_erasureHeadTable} (id, sequence) VALUES (true, 0) ON CONFLICT (id) DO NOTHING;
       ALTER TABLE {_erasureTable} ADD COLUMN IF NOT EXISTS selector_created_before TIMESTAMPTZ;
       ALTER TABLE {_erasureTable} ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT '{SubjectErasureOrigins.ON_DEMAND}';
+      -- #3065: a pseudonymized row keeps its subject id sealed under the pepper it was hashed with; the feed keeps the
+      -- sealed ids of what it removed and of its selector. NULL everywhere when subject ids are stored as themselves.
+      ALTER TABLE {_table} ADD COLUMN IF NOT EXISTS sealed_subject BYTEA NULL;
+      ALTER TABLE {_table} ADD COLUMN IF NOT EXISTS pepper_id TEXT NULL;
+      ALTER TABLE {_erasureTable} ADD COLUMN IF NOT EXISTS selector_sealed BYTEA[] NULL;
+      ALTER TABLE {_erasureTable} ADD COLUMN IF NOT EXISTS removed_sealed BYTEA[] NULL;
+      ALTER TABLE {_erasureTable} ADD COLUMN IF NOT EXISTS pepper_id TEXT NULL;
       """);
     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     _schemaEnsured.TrySetResult();
@@ -174,9 +200,13 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     if (missing.Count == 0) {
       return found;
     }
+    var identity = await IdentityAsync(cancellationToken).ConfigureAwait(false);
     await using (var command = _dataSource.CreateWhizbangCommand($"""
-      INSERT INTO {_table} (subject_id, data_class, purpose, dek_id, key_version, wrapped_key, kek_id, wrap_algorithm, created_at)
-      SELECT k.*, $9 FROM unnest($1::uuid[], $2::text[], $3::text[], $4::uuid[], $5::integer[], $6::bytea[], $7::text[], $8::text[]) AS k
+      INSERT INTO {_table} (subject_id, data_class, purpose, dek_id, key_version, wrapped_key, kek_id, wrap_algorithm, created_at,
+        sealed_subject, pepper_id)
+      SELECT k.s, k.c, k.p, k.d, k.v, k.w, k.kek, k.alg, $9, k.sealed, $11
+      FROM unnest($1::uuid[], $2::text[], $3::text[], $4::uuid[], $5::integer[], $6::bytea[], $7::text[], $8::text[], $10::bytea[])
+        AS k(s, c, p, d, v, w, kek, alg, sealed)
       ON CONFLICT (subject_id, data_class, purpose) DO NOTHING
       """)) {
       var keys = new SubjectKey[missing.Count];
@@ -186,7 +216,8 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
         wrapped[i] = (await _wrapper.WrapAsync(keys[i].Material, _associatedData(missing[i], keys[i]), cancellationToken)
           .ConfigureAwait(false)).ToArray();
       }
-      _addRefs(command, missing);
+      // #3065: each new row under the identity pseudonymization gives it, its subject id sealed beside it.
+      _addRefs(command, [.. missing.Select(r => new SubjectKeyRef(identity.Store(r.Subject), r.DataClass, r.Purpose))]);
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = keys.Select(static k => k.DekId).ToArray() });
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = keys.Select(static k => k.Version).ToArray() });
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = wrapped });
@@ -195,6 +226,8 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       // #3009: a key's age runs from its creation, dated on the store's clock like an erasure, so a retention sweep and a
       // test measure it on the clock they are given.
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = _time.GetUtcNow().UtcDateTime });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = missing.Select(r => identity.Seal(r.Subject)).ToArray() });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)identity.PepperId ?? DBNull.Value });
       await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
     // Read back what is stored: a concurrent writer may have created some of the keys first, and its keys win.
@@ -266,32 +299,36 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     if (refs.Count == 0) {
       return new Dictionary<SubjectKeyRef, SubjectKey>();
     }
+    var identity = await IdentityAsync(cancellationToken).ConfigureAwait(false);
     await using var command = _dataSource.CreateWhizbangCommand($"""
-      SELECT t.subject_id, t.data_class, t.purpose, t.dek_id, t.key_version, t.wrapped_key, t.kek_id
+      SELECT t.subject_id, t.data_class, t.purpose, t.dek_id, t.key_version, t.wrapped_key, t.kek_id, t.sealed_subject
       FROM {_table} t
       JOIN unnest($1::uuid[], $2::text[], $3::text[]) AS r(subject_id, data_class, purpose)
         ON t.subject_id = r.subject_id AND t.data_class = r.data_class AND t.purpose = r.purpose
       """);
-    _addRefs(command, [.. refs.Distinct()]);
-    return await _readKeysAsync(command, cancellationToken).ConfigureAwait(false);
+    // #3065: every form a row of each subject may be stored in: itself, and its hash under each pepper.
+    _addRefs(command, [.. refs.Distinct().SelectMany(r => identity.Candidates(r.Subject).Select(c => new SubjectKeyRef(c, r.DataClass, r.Purpose)))]);
+    return await _readKeysAsync(command, identity, cancellationToken).ConfigureAwait(false);
   }
 
   /// <inheritdoc />
   public async ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetManyAsync(
       SubjectKeySelector selector, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(selector);
+    var identity = await IdentityAsync(cancellationToken).ConfigureAwait(false);
     await using var command = _dataSource.CreateWhizbangCommand(
-      $"SELECT subject_id, data_class, purpose, dek_id, key_version, wrapped_key, kek_id FROM {_table} WHERE {SELECTOR_FILTER}");
-    _addSelector(command, selector);
-    return await _readKeysAsync(command, cancellationToken).ConfigureAwait(false);
+      $"SELECT subject_id, data_class, purpose, dek_id, key_version, wrapped_key, kek_id, sealed_subject FROM {_table} WHERE {SELECTOR_FILTER}");
+    _addSelector(command, selector, identity);
+    return await _readKeysAsync(command, identity, cancellationToken).ConfigureAwait(false);
   }
 
   /// <inheritdoc />
   public async ValueTask<IReadOnlyList<SubjectKeyRef>> DescribeAsync(SubjectKeySelector selector, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(selector);
-    await using var command = _dataSource.CreateWhizbangCommand($"SELECT subject_id, data_class, purpose FROM {_table} WHERE {SELECTOR_FILTER}");
-    _addSelector(command, selector);
-    return await _readRefsAsync(command, cancellationToken).ConfigureAwait(false);
+    var identity = await IdentityAsync(cancellationToken).ConfigureAwait(false);
+    await using var command = _dataSource.CreateWhizbangCommand($"SELECT subject_id, data_class, purpose, sealed_subject FROM {_table} WHERE {SELECTOR_FILTER}");
+    _addSelector(command, selector, identity);
+    return await _readRefsAsync(command, identity, cancellationToken).ConfigureAwait(false);
   }
 
   /// <inheritdoc />
@@ -323,27 +360,209 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     // One statement, so one transaction: the keys go and the feed entry is appended together or not at all. The head row
     // is locked by the update until commit, so concurrent destroys take the next number in commit order, with no gap and
     // no number a follower can read before an earlier one commits. A destroy that removed nothing touches neither.
+    var identity = await IdentityAsync(cancellationToken).ConfigureAwait(false);
+    // #3065: the feed keeps each removed row's identity as stored and its sealed subject id, and the selector's subject ids
+    // sealed, never in plain text while subject ids are pseudonymized. An entry records the pepper its ids are sealed under,
+    // or '' when the rows it removed were in mixed forms (a conversion in progress), so the migration converts it.
     await using var command = _dataSource.CreateWhizbangCommand($"""
       WITH removed AS (
-        DELETE FROM {_table} WHERE {SELECTOR_FILTER} RETURNING subject_id, data_class, purpose),
+        DELETE FROM {_table} WHERE {SELECTOR_FILTER} RETURNING subject_id, data_class, purpose, sealed_subject, pepper_id),
       head AS (
         UPDATE {_erasureHeadTable} SET sequence = sequence + 1 WHERE id AND EXISTS (SELECT 1 FROM removed) RETURNING sequence),
       appended AS (
         INSERT INTO {_erasureTable}
           (sequence, selector_subjects, selector_classes, selector_purposes, removed_subjects, removed_classes, removed_purposes,
-           erased_at, requested_by, selector_created_before, origin)
-        SELECT head.sequence, $1, $2, $3, array_agg(r.subject_id), array_agg(r.data_class), array_agg(r.purpose), $5, $6, $4, $7
+           erased_at, requested_by, selector_created_before, origin, selector_sealed, removed_sealed, pepper_id)
+        SELECT head.sequence, $8, $2, $3, array_agg(r.subject_id), array_agg(r.data_class), array_agg(r.purpose), $5, $6, $4, $7,
+          $9, array_agg(r.sealed_subject),
+          CASE WHEN bool_and(r.pepper_id IS NOT DISTINCT FROM $10) THEN $10 ELSE '' END
         FROM head CROSS JOIN removed r GROUP BY head.sequence
         RETURNING sequence)
-      SELECT subject_id, data_class, purpose FROM removed
+      SELECT subject_id, data_class, purpose, sealed_subject FROM removed
       """);
-    _addSelector(command, selector);
+    _addSelector(command, selector, identity);
     // Dated on the store's clock, so a feed's times are the deployment's and a test can drive them.
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = _time.GetUtcNow().UtcDateTime });
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)requestedBy ?? DBNull.Value });
     // #3009: why the erasure ran, so every service's tombstone and meters name it.
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = SubjectErasureOrigins.NameOf(selector.Origin) });
-    return await _readRefsAsync(command, cancellationToken).ConfigureAwait(false);
+    var (subjects, sealedSubjects) = _sealSelector(selector, identity);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = (object?)subjects ?? DBNull.Value });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = (object?)sealedSubjects ?? DBNull.Value });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)identity.PepperId ?? DBNull.Value });
+    return await _readRefsAsync(command, identity, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// How many keys are wrapped under the current key encryption key and how many under another (#3065): a backend
+  /// migration's dry run. Changes nothing.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The counts.</returns>
+  /// <docs>fundamentals/security/central-service#backend-migration</docs>
+  /// <tests>tests/Whizbang.Central.Integration.Tests/CentralKeyMigrationTests.cs</tests>
+  public async ValueTask<SubjectKeyRewrapStatus> GetRewrapStatusAsync(CancellationToken cancellationToken = default) {
+    var identity = await IdentityAsync(cancellationToken).ConfigureAwait(false);
+    await using var command = _dataSource.CreateWhizbangCommand($"""
+      SELECT (SELECT count(*) FROM {_table}), (SELECT count(*) FROM {_table} WHERE kek_id <> $1 OR pepper_id IS DISTINCT FROM $2),
+        (SELECT count(*) FROM {_indexTable}), (SELECT count(*) FROM {_indexTable} WHERE kek_id <> $1),
+        (SELECT count(*) FROM {_erasureTable}), (SELECT count(*) FROM {_erasureTable} WHERE pepper_id IS DISTINCT FROM $2)
+      """);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = _wrapper.KeyId });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)identity.PepperId ?? DBNull.Value });
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+    return new SubjectKeyRewrapStatus(_wrapper.KeyId, reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3)) {
+      PepperId = identity.PepperId,
+      Erasures = reader.GetInt64(4),
+      ErasuresRemaining = reader.GetInt64(5),
+    };
+  }
+
+  /// <summary>
+  /// Re-wraps at most <paramref name="max"/> keys that are under another key encryption key under the current one, and
+  /// re-stores each whose subject id is in another form than the current one (#3065: pseudonymized under the current pepper,
+  /// or as itself), in stored order after <paramref name="after"/>; once the keys are done, the index keys, then the erasure
+  /// feed's entries. A key keeps
+  /// its id, version, material and age, so no data protected by it changes. A key destroyed meanwhile is skipped, and a key
+  /// created meanwhile is already under the current key encryption key. Stopping between batches loses nothing: a key's
+  /// wrap is its own progress, so a pass started again re-wraps only what is left.
+  /// </summary>
+  /// <param name="max">The most keys to re-wrap.</param>
+  /// <param name="after">The last subject key the previous batch read; <see langword="null"/> to start a pass.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>How many keys were re-wrapped, and where the next batch starts.</returns>
+  /// <exception cref="System.Security.Cryptography.CryptographicException">A key no configured key encryption key unwraps.</exception>
+  /// <docs>fundamentals/security/central-service#backend-migration</docs>
+  /// <tests>tests/Whizbang.Central.Integration.Tests/CentralKeyMigrationTests.cs</tests>
+  public async ValueTask<SubjectKeyRewrapBatch> RewrapAsync(int max, SubjectKeyRef? after = null, CancellationToken cancellationToken = default) {
+    ArgumentOutOfRangeException.ThrowIfNegativeOrZero(max);
+    var identity = await IdentityAsync(cancellationToken).ConfigureAwait(false);
+    // In stored order after the cursor, so each batch reads on from where the last stopped, through the primary key.
+    List<(SubjectKeyRef Stored, Guid Subject, Guid DekId, int Version, byte[] Wrapped, string KekId)> rows = [];
+    await using (var command = _dataSource.CreateWhizbangCommand($"""
+      SELECT subject_id, data_class, purpose, dek_id, key_version, wrapped_key, kek_id, sealed_subject FROM {_table}
+      WHERE (kek_id <> $1 OR pepper_id IS DISTINCT FROM $6) AND ($2::uuid IS NULL OR (subject_id, data_class, purpose) > ($2, $3, $4))
+      ORDER BY subject_id, data_class, purpose LIMIT $5
+      """)) {
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = _wrapper.KeyId });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = after?.Subject ?? (object)DBNull.Value });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = after?.DataClass ?? string.Empty });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = after?.Purpose ?? string.Empty });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = max });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)identity.PepperId ?? DBNull.Value });
+      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        var stored = new SubjectKeyRef(reader.GetGuid(0), reader.GetString(1), reader.GetString(2));
+        rows.Add((stored, _reference(reader, identity, 7).Subject, reader.GetGuid(3), reader.GetInt32(4), (byte[])reader[5], reader.GetString(6)));
+      }
+    }
+    var rewrapped = 0;
+    if (rows.Count > 0) {
+      var rewraps = new byte[rows.Count][];
+      for (var i = 0; i < rows.Count; i++) {
+        var (stored, subject, dekId, version, wrapped, kekId) = rows[i];
+        // A key's wrap binds its subject id, never the form it is stored in, so a re-hash leaves the wrap as it is.
+        var associatedData = _associatedData(new SubjectKeyRef(subject, stored.DataClass, stored.Purpose), dekId, version);
+        var material = await _wrapper.UnwrapAsync(wrapped, kekId, associatedData, cancellationToken).ConfigureAwait(false);
+        rewraps[i] = (await _wrapper.WrapAsync(material, associatedData, cancellationToken).ConfigureAwait(false)).ToArray();
+      }
+      // Only a row still holding the key, wrap and form that were read: one destroyed meanwhile is gone, and the update skips it.
+      await using var update = _dataSource.CreateWhizbangCommand($"""
+        UPDATE {_table} t SET subject_id = r.restored, sealed_subject = r.resealed, pepper_id = $11, wrapped_key = r.wrapped_key,
+          kek_id = $7, wrap_algorithm = $8
+        FROM unnest($1::uuid[], $2::text[], $3::text[], $4::uuid[], $5::text[], $6::bytea[], $9::uuid[], $10::bytea[])
+          AS r(subject_id, data_class, purpose, dek_id, kek_id, wrapped_key, restored, resealed)
+        WHERE t.subject_id = r.subject_id AND t.data_class = r.data_class AND t.purpose = r.purpose AND t.dek_id = r.dek_id AND t.kek_id = r.kek_id
+        """);
+      _addRefs(update, [.. rows.Select(static r => r.Stored)]);
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = rows.Select(static r => r.DekId).ToArray() });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = rows.Select(static r => r.KekId).ToArray() });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = rewraps });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = _wrapper.KeyId });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = _wrapper.WrapAlgorithm });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = rows.Select(r => identity.Store(r.Subject)).ToArray() });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = rows.Select(r => identity.Seal(r.Subject)).ToArray() });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)identity.PepperId ?? DBNull.Value });
+      rewrapped = await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+    if (rows.Count == max) {
+      return new SubjectKeyRewrapBatch(rewrapped, rows[^1].Stored);
+    }
+    // The pass reached the end of the keys: the index keys, few, then the feed's entries go in what is left of the batch.
+    var left = max - rows.Count;
+    var indexKeys = await _rewrapIndexKeysAsync(left, cancellationToken).ConfigureAwait(false);
+    var erasures = await _restoreErasuresAsync(identity, left - indexKeys, cancellationToken).ConfigureAwait(false);
+    return new SubjectKeyRewrapBatch(rewrapped + indexKeys + erasures, null);
+  }
+
+  // Each feed entry not in the current form, rewritten in it (#3065): its removed ids stored and sealed as rows are, its
+  // selector's ids sealed or as themselves. What it says is unchanged; followers read the same erasure.
+  private async ValueTask<int> _restoreErasuresAsync(SubjectIdentity identity, int max, CancellationToken cancellationToken) {
+    List<(long Sequence, Guid[]? Selector, Guid[] Removed)> entries = [];
+    await using (var command = _dataSource.CreateWhizbangCommand($"""
+      SELECT sequence, selector_subjects, selector_sealed, removed_subjects, removed_sealed FROM {_erasureTable}
+      WHERE pepper_id IS DISTINCT FROM $1 ORDER BY sequence LIMIT $2
+      """)) {
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)identity.PepperId ?? DBNull.Value });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = max });
+      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        entries.Add((reader.GetInt64(0),
+          _selectorSubjects(identity, OrNull<Guid[]>(reader, 1), OrNull<byte[]?[]>(reader, 2)),
+          RevealAll(identity, (Guid[])reader[3], OrNull<byte[]?[]>(reader, 4))));
+      }
+    }
+    foreach (var (sequence, selector, removed) in entries) {
+      var (subjects, sealedSubjects) = _sealSelector(new SubjectKeySelector { Subjects = selector }, identity);
+      await using var update = _dataSource.CreateWhizbangCommand($"""
+        UPDATE {_erasureTable} SET selector_subjects = $2, selector_sealed = $3, removed_subjects = $4, removed_sealed = $5, pepper_id = $6
+        WHERE sequence = $1
+        """);
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = sequence });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = (object?)subjects ?? DBNull.Value });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = (object?)sealedSubjects ?? DBNull.Value });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = removed.Select(identity.Store).ToArray() });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = removed.Select(identity.Seal).ToArray() });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)identity.PepperId ?? DBNull.Value });
+      await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+    return entries.Count;
+  }
+
+  private async ValueTask<int> _rewrapIndexKeysAsync(int max, CancellationToken cancellationToken) {
+    List<(ProtectedIndexSlice Slice, Guid DekId, int Version, byte[] Wrapped, string KekId)> rows = [];
+    await using (var command = _dataSource.CreateWhizbangCommand($"""
+      SELECT data_class, purpose, dek_id, key_version, wrapped_key, kek_id FROM {_indexTable} WHERE kek_id <> $1
+      ORDER BY data_class, purpose LIMIT $2
+      """)) {
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = _wrapper.KeyId });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = max });
+      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        var purpose = reader.GetString(1);
+        rows.Add((new ProtectedIndexSlice(reader.GetString(0), purpose.Length == 0 ? null : purpose),
+          reader.GetGuid(2), reader.GetInt32(3), (byte[])reader[4], reader.GetString(5)));
+      }
+    }
+    var rewrapped = 0;
+    foreach (var (slice, dekId, version, wrapped, kekId) in rows) {
+      var associatedData = _indexAssociatedData(slice, dekId, version);
+      var material = await _wrapper.UnwrapAsync(wrapped, kekId, associatedData, cancellationToken).ConfigureAwait(false);
+      await using var update = _dataSource.CreateWhizbangCommand($"""
+        UPDATE {_indexTable} SET wrapped_key = $1, kek_id = $2, wrap_algorithm = $3
+        WHERE data_class = $4 AND purpose = $5 AND dek_id = $6 AND kek_id = $7
+        """);
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = (await _wrapper.WrapAsync(material, associatedData, cancellationToken).ConfigureAwait(false)).ToArray() });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = _wrapper.KeyId });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = _wrapper.WrapAlgorithm });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = slice.DataClass });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = slice.Purpose ?? string.Empty });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = dekId });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = kekId });
+      rewrapped += await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+    return rewrapped;
   }
 
   /// <inheritdoc />
@@ -357,15 +576,16 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(max);
     await using var command = _dataSource.CreateWhizbangCommand($"""
       SELECT sequence, selector_subjects, selector_classes, selector_purposes, removed_subjects, removed_classes,
-        removed_purposes, erased_at, selector_created_before, origin
+        removed_purposes, erased_at, selector_created_before, origin, selector_sealed, removed_sealed
       FROM {_erasureTable} WHERE sequence > $1 ORDER BY sequence LIMIT $2
       """);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = afterSequence });
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = max });
     List<SubjectErasure> erasures = [];
+    var identity = await IdentityAsync(cancellationToken).ConfigureAwait(false);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      var subjects = (Guid[])reader[4];
+      var subjects = RevealAll(identity, (Guid[])reader[4], OrNull<byte[]?[]>(reader, 11));
       var classes = (string[])reader[5];
       var purposes = (string[])reader[6];
       var removed = new SubjectKeyRef[subjects.Length];
@@ -373,8 +593,8 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
         removed[i] = new SubjectKeyRef(subjects[i], classes[i], purposes[i]);
       }
       var selector = new SubjectKeySelector {
-        Subjects = reader.IsDBNull(1) ? null : (Guid[])reader[1],
-        Classes = reader.IsDBNull(2) ? null : (string[])reader[2],
+        Subjects = _selectorSubjects(identity, OrNull<Guid[]>(reader, 1), OrNull<byte[]?[]>(reader, 10)),
+        Classes = OrNull<string[]>(reader, 2),
         Purposes = reader.IsDBNull(3) ? null : [.. ((string[])reader[3]).Select(static p => p.Length == 0 ? null : p)],
         CreatedBefore = reader.IsDBNull(8) ? null : reader.GetFieldValue<DateTimeOffset>(8),
         Origin = SubjectErasureOrigins.Parse(reader.GetString(9)),
@@ -391,8 +611,30 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     "($1::uuid[] IS NULL OR subject_id = ANY($1)) AND ($2::text[] IS NULL OR data_class = ANY($2)) "
     + "AND ($3::text[] IS NULL OR purpose = ANY($3)) AND ($4::timestamptz IS NULL OR created_at < $4)";
 
-  private static void _addSelector(WhizbangNpgsqlCommand command, SubjectKeySelector selector) {
-    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = selector.Subjects?.ToArray() ?? (object)DBNull.Value });
+  /// <summary>
+  /// The subject ids <paramref name="stored"/> stand for (#3065): each sealed id revealed, each identity with none taken as
+  /// itself. Shared with the central service's destroy audit, which reads the feed's entries.
+  /// </summary>
+  internal static Guid[] RevealAll(SubjectIdentity identity, Guid[] stored, byte[]?[]? sealedSubjects) =>
+    [.. stored.Select((subject, i) => identity.Reveal(subject, sealedSubjects?[i]))];
+
+  // A selector's subject ids as the feed keeps them: sealed while ids are pseudonymized, else as themselves.
+  private static (Guid[]? Subjects, byte[]?[]? Sealed) _sealSelector(SubjectKeySelector selector, SubjectIdentity identity) {
+    if (selector.Subjects is not { } subjects) {
+      return (null, null);
+    }
+    return identity.PepperId is null ? ([.. subjects], null) : (null, [.. subjects.Select(identity.Seal)]);
+  }
+
+  private static Guid[]? _selectorSubjects(SubjectIdentity identity, Guid[]? subjects, byte[]?[]? sealedSubjects) =>
+    sealedSubjects is null ? subjects : [.. sealedSubjects.Select(s => identity.Reveal(Guid.Empty, s))];
+
+  private static void _addSelector(WhizbangNpgsqlCommand command, SubjectKeySelector selector, SubjectIdentity identity) {
+    // #3065: a subject matches its rows in either form, so a destroy reaches a row whether or not it is converted yet.
+    command.Parameters.Add(new NpgsqlParameter {
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+      Value = selector.Subjects?.SelectMany(identity.Candidates).ToArray() ?? (object)DBNull.Value,
+    });
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = selector.Classes?.ToArray() ?? (object)DBNull.Value });
     command.Parameters.Add(new NpgsqlParameter {
       NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
@@ -411,11 +653,12 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = refs.Select(static r => r.Purpose ?? string.Empty).ToArray() });
   }
 
-  private async Task<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> _readKeysAsync(WhizbangNpgsqlCommand command, CancellationToken cancellationToken) {
+  private async Task<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> _readKeysAsync(WhizbangNpgsqlCommand command, SubjectIdentity identity,
+      CancellationToken cancellationToken) {
     List<(SubjectKeyRef Reference, Guid DekId, int Version, byte[] Wrapped, string KekId)> rows = [];
     await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-        rows.Add((_reference(reader), reader.GetGuid(3), reader.GetInt32(4), (byte[])reader[5], reader.GetString(6)));
+        rows.Add((_reference(reader, identity, 7), reader.GetGuid(3), reader.GetInt32(4), (byte[])reader[5], reader.GetString(6)));
       }
     }
     var keys = new Dictionary<SubjectKeyRef, SubjectKey>(rows.Count);
@@ -427,16 +670,22 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     return keys;
   }
 
-  private static async Task<IReadOnlyList<SubjectKeyRef>> _readRefsAsync(WhizbangNpgsqlCommand command, CancellationToken cancellationToken) {
+  private static async Task<IReadOnlyList<SubjectKeyRef>> _readRefsAsync(WhizbangNpgsqlCommand command, SubjectIdentity identity,
+      CancellationToken cancellationToken) {
     List<SubjectKeyRef> refs = [];
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      refs.Add(_reference(reader));
+      refs.Add(_reference(reader, identity, 3));
     }
     return refs;
   }
 
-  private static SubjectKeyRef _reference(NpgsqlDataReader reader) => new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2));
+  // The row's subject: its sealed id revealed when it has one (#3065), else its identity.
+  private static SubjectKeyRef _reference(NpgsqlDataReader reader, SubjectIdentity identity, int sealedColumn) =>
+    new(identity.Reveal(reader.GetGuid(0), OrNull<byte[]>(reader, sealedColumn)), reader.GetString(1), reader.GetString(2));
+
+  // A column's value, or null for SQL NULL. Shared with the central service's destroy audit.
+  internal static T? OrNull<T>(NpgsqlDataReader reader, int column) where T : class => reader.IsDBNull(column) ? null : (T)reader[column];
 
   private static byte[] _associatedData(SubjectKeyRef reference, SubjectKey key) => _associatedData(reference, key.DekId, key.Version);
 

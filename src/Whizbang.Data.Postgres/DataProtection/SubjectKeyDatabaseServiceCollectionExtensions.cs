@@ -31,6 +31,13 @@ public static class SubjectKeyDatabaseServiceCollectionExtensions {
         options.Schema = section["Schema"] ?? options.Schema;
         options.KeyEncryptionKey = section["KeyEncryptionKey"] ?? options.KeyEncryptionKey;
         options.KeyEncryptionKeyId = section["KeyEncryptionKeyId"] ?? options.KeyEncryptionKeyId;
+        // #3065: pseudonymized subject ids, and the pepper (a secret: never logged, never in the key database).
+        options.PseudonymizeSubjects = bool.TryParse(section["PseudonymizeSubjects"], out var pseudonymize) && pseudonymize;
+        options.SubjectPepper = section["SubjectPepper"] ?? options.SubjectPepper;
+        options.SubjectPepperId = section["SubjectPepperId"] ?? options.SubjectPepperId;
+        foreach (var retired in section.GetSection("RetiredSubjectPeppers").GetChildren()) {
+          options.RetiredSubjectPeppers.Add(new RetiredSubjectPepper { Id = retired["Id"] ?? string.Empty, Pepper = retired["Pepper"] });
+        }
       }
       configure?.Invoke(options);
       return options;

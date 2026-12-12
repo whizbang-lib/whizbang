@@ -131,6 +131,8 @@ public class ConfigurationKeyManifestTests {
     // #2852: the central service, as a host that holds the role registers it (its client is composed apart below: one
     // service never registers both).
     Whizbang.Central.CentralServiceCollectionExtensions.AddWhizbangCentral(services);
+    // #3065: the central service's Azure Key Vault backend, as a host that keeps its key encryption key there registers it.
+    Whizbang.Central.AzureKeyVault.AzureKeyVaultCentralServiceCollectionExtensions.AddWhizbangCentralAzureKeyVault(services);
 
     await using var provider = services.BuildServiceProvider();
     foreach (var optionsType in _configuredOptionsTypes(services)) {
@@ -298,6 +300,12 @@ public class ConfigurationKeyManifestTests {
     "Whizbang:Offloads:AzureBlob:*:ConnectionString",
     "Whizbang:Storage:AzureBlob:Archive:ConnectionString",
     "Whizbang:Storage:AzureBlob:Offloads:ConnectionString",
+    // #3065: the key database's settings are built by its registration's factory, not bound as options, so the harness
+    // cannot read them back: its connection string, its key encryption key, and the subject peppers.
+    "Whizbang:DataProtection:KeyDatabase:ConnectionString",
+    "Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey",
+    "Whizbang:DataProtection:KeyDatabase:SubjectPepper",
+    "Whizbang:DataProtection:KeyDatabase:RetiredSubjectPeppers:*:Pepper",
   ];
 
   private const string SENTINEL = "sentinel:";
