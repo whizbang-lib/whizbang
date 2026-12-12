@@ -153,7 +153,7 @@ public class PerspectiveRunnerSplitSnapshotTests {
     const string RUN_DUE = "varsnapshotDue=_snapshotStoreisnotnull&&_snapshotOptions?.Value.Enabled==true"
       + "&&!pendingPurge&&updatedModelisnotnull&&hasWrittenUpdate&&lastSuccessfulEventId.HasValue"
       + "&&_eventsSinceSnapshot(state.StreamId)+eventsProcessed>=_snapshotCadence(_snapshotOptions.Value).Threshold"
-      + "&&!collectiveInFlight;";
+      + "&&!collectiveInFlight&&!endsDeleted;";
     await Assert.That(runner).Contains(RUN_DUE);
     await Assert.That(runner.IndexOf(RUN_DUE, StringComparison.Ordinal))
       .IsLessThan(runner.IndexOf("awaitSaveModelAndCheckpointAsync(", StringComparison.Ordinal));

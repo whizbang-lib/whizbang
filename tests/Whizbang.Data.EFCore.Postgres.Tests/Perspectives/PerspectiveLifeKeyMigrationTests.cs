@@ -29,7 +29,6 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 /// <docs>operations/infrastructure/migrations#perspective-record-lives</docs>
 [Category("Integration")]
 [Category("Shard3")]
-[NotInParallel("perspective-lives-gate")]
 public class PerspectiveLifeKeyMigrationTests {
   private const string EARLIER_TABLE = "wh_per_earlier_order__store";
 
@@ -127,6 +126,14 @@ public class PerspectiveLifeKeyMigrationTests {
 
     await Assert.That(stage).IsEqualTo(PerspectiveLifeKeyStage.Swapped);
     await Assert.That(await _primaryKeyAsync(db, LivesDatabase.ORDER_TABLE)).IsEqualTo("id,deleted_id");
+  }
+
+  [Test]
+  public async Task ADatabaseNoInstanceHasRegisteredIn_StartsWithTheLivesGateOpenAsync() {
+    await using var db = await LivesDatabase.CreateAsync("lives_fresh");
+
+    await Assert.That(await db.ScalarAsync<string>("SELECT setting_value FROM wh_settings WHERE setting_key = 'perspective_lives'"))
+      .IsEqualTo("1").Because("no earlier release can be live in a database this release creates (migration 1306)");
   }
 
   [Test]

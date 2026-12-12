@@ -54,15 +54,15 @@ public sealed class UndeclaredLivesPerspective : IPerspectiveFor<UndeclaredLives
 public class SoftDeleteRetentionTests {
   [Test]
   public async Task AModelWithNoAttribute_TakesTheConsumersDefault_OrTheBuiltInOneAsync() {
-    var builtIn = PerspectiveSoftDeleteRetention.Resolve(typeof(UndeclaredLivesModel), new PerspectiveSoftDeleteOptions());
-    var consumer = PerspectiveSoftDeleteRetention.Resolve(typeof(UndeclaredLivesModel), new PerspectiveSoftDeleteOptions {
+    var (builtIn, _) = PerspectiveSoftDeleteRetention.Resolve(typeof(UndeclaredLivesModel), new PerspectiveSoftDeleteOptions());
+    var (consumer, consumerAfter) = PerspectiveSoftDeleteRetention.Resolve(typeof(UndeclaredLivesModel), new PerspectiveSoftDeleteOptions {
       DeletedLives = DeletedLivesRetention.ArchiveSeparately,
       ArchiveDeletedLivesAfter = TimeSpan.FromDays(3),
     });
 
-    await Assert.That(builtIn.Retention).IsEqualTo(DeletedLivesRetention.KeepUntilStreamArchived);
-    await Assert.That(consumer.Retention).IsEqualTo(DeletedLivesRetention.ArchiveSeparately);
-    await Assert.That(consumer.ArchiveAfter).IsEqualTo(TimeSpan.FromDays(3));
+    await Assert.That(builtIn).IsEqualTo(DeletedLivesRetention.KeepUntilStreamArchived);
+    await Assert.That(consumer).IsEqualTo(DeletedLivesRetention.ArchiveSeparately);
+    await Assert.That(consumerAfter).IsEqualTo(TimeSpan.FromDays(3));
   }
 
   [Test]
@@ -72,13 +72,13 @@ public class SoftDeleteRetentionTests {
       ArchiveDeletedLivesAfter = TimeSpan.FromDays(3),
     };
 
-    var declared = PerspectiveSoftDeleteRetention.Resolve(typeof(RetainedLivesModel), consumer);
-    var declaredRetentionOnly = PerspectiveSoftDeleteRetention.Resolve(typeof(RetainedLivesDefaultTimeModel), consumer);
+    var (declared, declaredAfter) = PerspectiveSoftDeleteRetention.Resolve(typeof(RetainedLivesModel), consumer);
+    var (retentionOnly, retentionOnlyAfter) = PerspectiveSoftDeleteRetention.Resolve(typeof(RetainedLivesDefaultTimeModel), consumer);
 
-    await Assert.That(declared.Retention).IsEqualTo(DeletedLivesRetention.ArchiveSeparately);
-    await Assert.That(declared.ArchiveAfter).IsEqualTo(TimeSpan.FromDays(7));
-    await Assert.That(declaredRetentionOnly.Retention).IsEqualTo(DeletedLivesRetention.ArchiveSeparately);
-    await Assert.That(declaredRetentionOnly.ArchiveAfter).IsEqualTo(TimeSpan.FromDays(3))
+    await Assert.That(declared).IsEqualTo(DeletedLivesRetention.ArchiveSeparately);
+    await Assert.That(declaredAfter).IsEqualTo(TimeSpan.FromDays(7));
+    await Assert.That(retentionOnly).IsEqualTo(DeletedLivesRetention.ArchiveSeparately);
+    await Assert.That(retentionOnlyAfter).IsEqualTo(TimeSpan.FromDays(3))
       .Because("an attribute that names no time takes the consumer's");
   }
 }

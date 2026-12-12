@@ -633,18 +633,16 @@ public sealed class LivesRowStore : IPerspectiveStore<LivesModel> {
   private readonly Dictionary<(Guid StreamId, Guid Key), (LivesModel Model, DateTimeOffset? DeletedAt, PerspectiveMetadata? Metadata)> _rows = [];
 
   /// <summary>The stream's deleted records, oldest deletion first.</summary>
-  public IReadOnlyList<LivesStoredRecord> Deleted(Guid streamId) =>
-    _rows.Where(r => r.Key.StreamId == streamId && r.Key.Key != PerspectiveLives.LiveKey)
+  public IReadOnlyList<LivesStoredRecord> Deleted(Guid streamId) => [
+    .. _rows.Where(r => r.Key.StreamId == streamId && r.Key.Key != PerspectiveLives.LiveKey)
       .OrderBy(r => r.Value.DeletedAt).ThenBy(r => r.Key.Key)
-      .Select(r => new LivesStoredRecord(r.Key.Key, r.Value.DeletedAt, r.Value.Model))
-      .ToList();
+      .Select(r => new LivesStoredRecord(r.Key.Key, r.Value.DeletedAt, r.Value.Model))];
 
   /// <summary>Every record of the stream as comparable text: key, deleted_at and the model's fields.</summary>
-  public IReadOnlyList<string> Snapshot(Guid streamId) =>
-    _rows.Where(r => r.Key.StreamId == streamId)
+  public IReadOnlyList<string> Snapshot(Guid streamId) => [
+    .. _rows.Where(r => r.Key.StreamId == streamId)
       .OrderBy(r => r.Key.Key)
-      .Select(r => $"{r.Key.Key}|{r.Value.DeletedAt:O}|{r.Value.Model.Name}|{r.Value.Model.Changes}")
-      .ToList();
+      .Select(r => $"{r.Key.Key}|{r.Value.DeletedAt:O}|{r.Value.Model.Name}|{r.Value.Model.Changes}")];
 
   /// <summary>Stores a record directly, as an earlier write left it.</summary>
   public void Put(Guid streamId, Guid? deletedId, LivesModel model, DateTimeOffset? deletedAt) =>

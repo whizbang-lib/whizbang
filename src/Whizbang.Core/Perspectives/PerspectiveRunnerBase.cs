@@ -2222,29 +2222,43 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     if (state.PurgedInBatch) {
       await _perspectiveStore.RemoveDeletedLivesAsync(streamId, deletedIds: null, cancellationToken);
     }
+    var perspectiveName = state.PerspectiveName;
     if (state.Lives is not { } lives) {
       // A purge the batch resurrected from, and no life moved since: the live record is written as ever.
-      return await SaveModelAndCheckpointAsync(
-          streamId, state.PerspectiveName, state.UpdatedModel!, state.HasWrittenUpdate, _checkpointOf(state),
-          new RowWriteTarget(state.ModelLoadedFromDb, state.ProcessedEvents, state.ScopeWrite, state.RowVersion),
-          cancellationToken);
+      return await _writeLifeAsync(state, streamId, perspectiveName, null, cancellationToken);
     }
     foreach (var write in lives.Writes(state.ProcessedEvents)) {
-      var model = write.IsLive ? state.UpdatedModel! : write.Model!;
-      var checkpoint = write.IsLive ? _checkpointOf(state) : _checkpointAt(write.Closing!);
-      var target = new RowWriteTarget(
-          write.Life.FromKey is not null,
-          write.Folded,
-          state.ScopeWrite,
-          write.Life.FromKey is null ? global::Whizbang.Core.Perspectives.PerspectiveRowVersion.Absent : state.RowVersion);
-      var movesLife = write.Life.FromKey != write.Life.ToKey;
-      using var life = movesLife
-          ? global::Whizbang.Core.Perspectives.PerspectiveRowLife.Begin(streamId, write.Life)
-          : null;
-      await SaveModelAndCheckpointAsync(
-          streamId, state.PerspectiveName, model, producedByApply: true, checkpoint, target, cancellationToken);
+      await _writeLifeAsync(state, streamId, perspectiveName, write, cancellationToken);
     }
     return true;
+  }
+
+  /// <summary>
+  /// One record write of <see cref="_writeLivesAsync"/>: the live record with the fold's model and position, or a
+  /// record the batch deleted with the model it was deleted with, at its deleting event; on its own life when it moves.
+  /// Null <paramref name="write"/> is the live record staying live.
+  /// </summary>
+  private async Task<bool> _writeLifeAsync(
+      ApplyState state, Guid streamId, string perspectiveName,
+      global::Whizbang.Core.Perspectives.PerspectiveLifeRecordWrite<TModel>? write, CancellationToken cancellationToken) {
+    var isLive = write?.IsLive != false;
+    var updatedModel = isLive ? state.UpdatedModel! : write!.Model!;
+    var producedByApply = !isLive || state.HasWrittenUpdate;
+    var modelLoadedFromDb = write is null ? state.ModelLoadedFromDb : write.Life.FromKey is not null;
+    var processedEvents = write is null ? state.ProcessedEvents : write.Folded;
+    var version = write is { Life.FromKey: null } ? global::Whizbang.Core.Perspectives.PerspectiveRowVersion.Absent : state.RowVersion;
+    using var life = write is { } moving && moving.Life.FromKey != moving.Life.ToKey
+        ? global::Whizbang.Core.Perspectives.PerspectiveRowLife.Begin(streamId, moving.Life)
+        : null;
+    return await SaveModelAndCheckpointAsync(
+        streamId, perspectiveName, updatedModel, producedByApply,
+        isLive ? _checkpointOf(state) : _checkpointAt(write!.Closing!),
+        new RowWriteTarget(
+              modelLoadedFromDb,
+              processedEvents,
+              state.ScopeWrite,
+              version),
+        cancellationToken);
   }
 
   /// <summary>The position a record deleted by <paramref name="closing"/> is written at: that event's (#3063).</summary>
@@ -4171,11 +4185,14 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         result = await _saveReplayRowAsync(outcome, cancellationToken);
         continue;
       }
+      var (perspectiveName, updatedModel, producedByApply) = (outcome.PerspectiveName, write.Model!, true);
+      var (modelLoadedFromDb, processedEvents) = (write.Life.FromKey is not null, write.Folded);
       await SaveModelAndCheckpointAsync(
-          streamId, outcome.PerspectiveName, write.Model!, producedByApply: true, _checkpointAt(write.Closing!),
+          streamId, perspectiveName, updatedModel, producedByApply,
+          _checkpointAt(write.Closing!),
           new RowWriteTarget(
-              write.Life.FromKey is not null,
-              write.Folded,
+              modelLoadedFromDb,
+              processedEvents,
               new global::Whizbang.Core.Lenses.ScopeWrite(
                   global::Whizbang.Core.Lenses.ScopeInheritance.Resolve(
                       outcome.LastScope, rowScope: null, rowExists: false, _traits.InheritScopeOnCreate, _traits.InheritScopeAlways, scopeEventScope: null).Scope,

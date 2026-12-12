@@ -55,7 +55,7 @@ public sealed class LivesDatabase : IAsyncDisposable {
   /// <summary>The events every runner reads.</summary>
   public InMemoryEventStore Events { get; } = new();
 
-  /// <summary>Creates the database and initializes the context's schema; opens the lives gate unless told not to.</summary>
+  /// <summary>Creates the database and initializes the context's schema; the lives gate is open unless told otherwise.</summary>
   /// <param name="label">A label for the database's name.</param>
   /// <param name="openLivesGate">Whether every live instance is taken to support lives, as once a rolling deploy is over.</param>
   /// <returns>The database.</returns>
@@ -66,12 +66,10 @@ public sealed class LivesDatabase : IAsyncDisposable {
     await using (var context = lives.Context()) {
       await context.EnsureWhizbangDatabaseInitializedAsync();
     }
-    if (openLivesGate) {
-      await lives.ExecuteAsync("""
-        INSERT INTO wh_settings (setting_key, setting_value, value_type, description, updated_at, updated_by)
-        VALUES ('perspective_lives', '1', 'integer', 'test: every live instance keeps perspective lives', NOW(), 'test')
-        ON CONFLICT (setting_key) DO UPDATE SET setting_value = '1'
-        """);
+    // A database no instance has registered in starts with the gate open (migration 1306); a test of the rolling deploy
+    // closes it, as an upgraded database whose earlier release is still live has it.
+    if (!openLivesGate) {
+      await lives.ExecuteAsync("DELETE FROM wh_settings WHERE setting_key = 'perspective_lives'");
     }
     return lives;
   }

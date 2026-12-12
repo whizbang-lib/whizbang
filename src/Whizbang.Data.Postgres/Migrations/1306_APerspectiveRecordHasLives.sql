@@ -22,6 +22,7 @@
 --                                 earlier release would update a deleted record as if it were live, and no table's
 --                                 primary key is swapped, because an earlier release's upsert names ON CONFLICT (id)
 --                _wh_perspective_lives_in_force   the latch, one primary-key probe of wh_settings
+--                the fresh database   a database no instance has registered in yet starts with the gate open
 --                _wh_dispose_archived_stream_rows, _wh_restore_archived_stream_rows   last word 299, copied whole: a
 --                                 stream archived whole takes every life of its records (they are kept until the stream is
 --                                 archived), one record stored as the object it always was and several as an array of
@@ -64,6 +65,17 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_soft_delete_backfills (
 COMMENT ON TABLE __SCHEMA__.wh_soft_delete_backfills IS
   'Issue #3063: the perspective tables whose model''s [SoftDeleteMarker] was backfilled once: every live record whose '
   'marker said deleted moved aside as a deleted record. A table listed here is never backfilled again.';
+
+-- A database no instance has registered in yet is one this release creates: no earlier release can be live in it, so
+-- its gate starts open. A database an earlier release ran has its instances' rows, and the gate step opens it once none
+-- of them is live. Re-running this file never latches a database that has instances.
+INSERT INTO __SCHEMA__.wh_settings (setting_key, setting_value, value_type, description, updated_at, updated_by)
+SELECT 'perspective_lives', '1', 'integer',
+       'Migration 1306 (#3063): the database had no registered instance when it was migrated, so no earlier release can '
+       'be live in it. One-way.',
+       NOW(), '1306_APerspectiveRecordHasLives'
+WHERE NOT EXISTS (SELECT 1 FROM __SCHEMA__.wh_service_instances)
+ON CONFLICT (setting_key) DO NOTHING;
 
 SELECT __SCHEMA__.drop_all_overloads('_wh_perspective_lives_in_force');
 SELECT __SCHEMA__.drop_all_overloads('wh_open_perspective_lives_gate');

@@ -133,10 +133,12 @@ public class KeyedPerspectiveSchemaGenerationTests {
   }
 
   [Test]
-  public async Task Schema_AnOrdinaryModel_KeepsItsStreamAsThePrimaryKeyAsync() {
+  public async Task Schema_AnOrdinaryModel_IsKeyedByItsStreamAndItsRecordsLifeAsync() {
     var schema = (await _schemaAsync()).Replace("\r\n", "\n");
 
-    await Assert.That(schema).Contains("wh_per_plain__store (\n  id UUID NOT NULL PRIMARY KEY,");
+    await Assert.That(schema).Contains(
+      "wh_per_plain__store (\n  id UUID NOT NULL,\n  deleted_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',\n  deleted_at TIMESTAMPTZ,");
+    await Assert.That(schema).Contains("  PRIMARY KEY (id, deleted_id)\n);").Because("#3063: a stream's records are keyed by their life");
   }
 
   [Test]
@@ -178,6 +180,7 @@ public class KeyedPerspectiveSchemaGenerationTests {
     await Assert.That(cell).Contains("entity.Property<global::System.Guid>(\"level_id\")");
     await Assert.That(cell).Contains("entity.HasKey(\"Id\", \"level_id\", \"criterion_id\");");
     await Assert.That(cell).DoesNotContain("entity.HasKey(e => e.Id);");
-    await Assert.That(config).Contains("entity.HasKey(e => e.Id);").Because("the ordinary model keeps its key");
+    await Assert.That(config).Contains("entity.HasKey(\"Id\", \"_deletedId\");")
+      .Because("the ordinary model is keyed by its stream and its record's life (#3063)");
   }
 }

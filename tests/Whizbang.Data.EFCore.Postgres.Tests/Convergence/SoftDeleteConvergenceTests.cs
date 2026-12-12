@@ -29,7 +29,6 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
 [Category("Integration")]
 [Category("Shard15")]
-[NotInParallel("perspective-lives-gate")]
 public class SoftDeleteConvergenceTests {
   private static readonly Guid _live = PerspectiveLives.LiveKey;
 
@@ -163,7 +162,7 @@ public class SoftDeleteConvergenceTests {
     };
 
     // One event per batch: every life boundary is also a batch boundary.
-    await _liveAsync(db, order, history.Select(e => new[] { e }).ToArray());
+    await _liveAsync(db, order, [.. history.Select(e => new[] { e })]);
     var verdict = await ReadModelVerdict.OfOrdersAsync(db, order, history);
 
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
