@@ -165,7 +165,8 @@ public class ThreadAllocationMeterTests {
       .Throws<InvalidOperationException>()
       .WithMessageContaining("never settles");
     await Assert.That(calls).IsEqualTo(ThreadAllocationMeter.MAX_WARM_PASSES * TIMES);
-    await Assert.That(meter.Events.Contains("count")).IsFalse();
+    await Assert.That(meter.Events.Count(e => e == "count")).IsEqualTo(1)
+      .Because("only the meter's own first read, made before anything is counted");
   }
 
   // Another test running at the same time can run its own code on the measuring thread (a listener's callback for a
@@ -220,9 +221,9 @@ public class ThreadAllocationMeterTests {
       }
     }, 2, meter.Runtime);
 
-    string[] order = ["call", "call", "collect", "count", "call", "call", "count"];
+    string[] order = ["count", "call", "call", "collect", "count", "call", "call", "count"];
     await Assert.That(meter.Events).IsEquivalentTo(order)
-      .Because("a warm pass, the collection, then the counted calls between two readings of the meter");
+      .Because("the meter's first read, a warm pass, the collection, then the counted calls between two readings of the meter");
     await Assert.That(allocated).IsEqualTo(64L).Because("the first call after the collection rebuilt what it emptied");
   }
 
@@ -297,7 +298,7 @@ public class ThreadAllocationMeterTests {
 
     _ = ThreadAllocationMeter.ExtraAfterCollectionBy(() => meter.Events.Add("call"), meter.Runtime);
 
-    string[] order = ["call", "hold", "call", "count", "call", "count", "release", "collect", "count", "call", "count"];
+    string[] order = ["count", "call", "hold", "call", "count", "call", "count", "release", "collect", "count", "call", "count"];
     await Assert.That(meter.Events).IsEquivalentTo(order);
   }
 
@@ -327,7 +328,8 @@ public class ThreadAllocationMeterTests {
     await Assert.That(() => ThreadAllocationMeter.ExtraAfterCollectionBy(() => meter.Events.Add("call"), meter.Runtime))
       .Throws<InvalidOperationException>()
       .WithMessageContaining("would not hold collections off");
-    await Assert.That(meter.Events.Contains("count")).IsFalse();
+    await Assert.That(meter.Events.Count(e => e == "count")).IsEqualTo(1)
+      .Because("only the meter's own first read, made before anything is counted");
   }
 
   [Test]
