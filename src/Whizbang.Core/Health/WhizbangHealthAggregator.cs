@@ -165,11 +165,19 @@ public sealed class WhizbangHealthAggregator {
   /// later probe starts no second one: it waits, within its own deadline, for the running one, so a source that ignores
   /// cancellation has at most one report in flight.
   /// </para>
+  /// <para>
+  /// A joined report can stop only because the probe that started it gave up on it: its query observed the canceled
+  /// token, which happens only once the query runs again, typically when the dependency recovers. That outcome is the
+  /// earlier probe's deadline, not this probe's answer, so the joining probe asks again, within its own deadline, once the
+  /// abandoned report has finished (#3088). Reporting it read Degraded on a probe made after the dependency recovered.
+  /// </para>
   /// </remarks>
   /// <tests>tests/Whizbang.Core.Component.Tests/Health/HealthProbeMustAlwaysAnswerTests.cs:NoSourceRunsOnTheProbesOwnStackAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Health/HealthProbeMustAlwaysAnswerTests.cs:ASourceThatBlocksBeforeItReturnsIsTimedOutAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:TheSourceIsCanceledAtTheDeadlineAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:OneReportInFlight_ALaterProbeStartsNoSecondOneAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Health/WhizbangHealthAggregatorFaultWindowTests.cs:AProbeThatJoinsAnAbandonedReport_AsksAgain_OnceThatReportStopsAsync</tests>
+  /// <tests>tests/Whizbang.Hosting.AspNet.Component.Tests/SharedDependencySlowdownTests.cs:ABriefSlowdown_LeavesEveryInstanceReady_AndRecoveryIsHealthyAsync</tests>
   private async Task<ComponentHealth> _reportBoundedAsync(int index, CancellationToken cancellationToken) {
     var source = _sources[index];
     var state = _states[index];
@@ -177,15 +185,15 @@ public sealed class WhizbangHealthAggregator {
     var deadline = new CancellationTokenSource(_options.SourceTimeout, _timeProvider);
     try {
       var deadlineToken = deadline.Token;
-      var (report, joined) = state.JoinOrStart(() => _startReport(source, state, deadlineToken), _timeProvider);
+      RunningReport report;
+      bool joined;
       ReportOutcome? outcome;
-      try {
-        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadlineToken);
-        outcome = await report.Outcome.WaitAsync(wait.Token).ConfigureAwait(false);
-      } catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
-        // The report never throws, so this is the deadline passing before it answered.
-        outcome = null;
-      }
+      do {
+        (report, joined) = state.JoinOrStart(() => _startReport(source, state, deadlineToken), _timeProvider);
+        outcome = await _outcomeWithinAsync(report, deadlineToken, cancellationToken).ConfigureAwait(false);
+        // A joined report that stopped because the probe that started it gave up says nothing about the dependency now,
+        // only that an earlier deadline passed. That report has finished, so asking again keeps one report in flight.
+      } while (joined && outcome is { Abandoned: true });
       var health = state.Settle(report, joined, outcome, _timeProvider.GetUtcNow(), _options);
       return _cap(health, source.WorstState);
     } finally {
@@ -193,6 +201,18 @@ public sealed class WhizbangHealthAggregator {
       // finished, or the deadline has already canceled it, this does nothing.
       await deadline.CancelAsync().ConfigureAwait(false);
       deadline.Dispose();
+    }
+  }
+
+  /// <summary>The report's outcome, or <see langword="null"/> when this probe's deadline passes first.</summary>
+  private static async Task<ReportOutcome?> _outcomeWithinAsync(
+      RunningReport report, CancellationToken deadline, CancellationToken cancellationToken) {
+    try {
+      using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline);
+      return await report.Outcome.WaitAsync(wait.Token).ConfigureAwait(false);
+    } catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
+      // The report never throws, so this is the deadline passing before it answered.
+      return null;
     }
   }
 
@@ -206,7 +226,7 @@ public sealed class WhizbangHealthAggregator {
           health, Failed: health.State == ComponentState.Faulted && health.IsObservation, Answered: true);
       } catch (OperationCanceledException) when (deadline.IsCancellationRequested) {
         // Stopped because its deadline passed: it did not answer in time, nobody else canceled it.
-        outcome = ReportOutcome.Failure(_didNotAnswer(_options));
+        outcome = ReportOutcome.Failure(_didNotAnswer(_options)) with { Abandoned = true };
       } catch (OperationCanceledException) {
         outcome = ReportOutcome.Failure("health source was canceled");
       } catch (Exception ex) {
@@ -235,6 +255,12 @@ public sealed class WhizbangHealthAggregator {
   /// <param name="Failed">Whether it observed a failure, which the fault window holds.</param>
   /// <param name="Answered">Whether the source returned an answer, rather than throwing or being canceled.</param>
   private sealed record ReportOutcome(ComponentHealth Health, bool Failed, bool Answered) {
+    /// <summary>
+    /// Whether the report stopped because the probe that started it stopped waiting (its deadline passed, or its caller
+    /// gave up), which is a fact about that probe and not about the dependency.
+    /// </summary>
+    public bool Abandoned { get; init; }
+
     public static ReportOutcome Failure(string detail)
       => new(new ComponentHealth(ComponentState.Faulted, detail), Failed: true, Answered: false);
   }
