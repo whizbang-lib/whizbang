@@ -163,41 +163,41 @@ public static class CentralEndpoints {
   }
 
   private static async ValueTask<(KeysResponse, int)> _getOrCreateAsync(CentralServer server, CentralCaller caller, KeyRefsRequest request, CancellationToken cancellationToken) {
-    var keys = await server.Store.GetOrCreateManyAsync([.. request.Refs.Select(static r => r.ToRef())], cancellationToken).ConfigureAwait(false);
+    var keys = await server.Backend.GetOrCreateManyAsync([.. request.Refs.Select(static r => r.ToRef())], cancellationToken).ConfigureAwait(false);
     return (_keysResponse(keys), keys.Count);
   }
 
   private static async ValueTask<(KeysResponse, int)> _getAsync(CentralServer server, CentralCaller caller, GetRequest request, CancellationToken cancellationToken) {
     IReadOnlyDictionary<SubjectKeyRef, SubjectKey> keys = request switch {
-      { Refs: { } refs, Selector: null } => await server.Store.GetManyAsync([.. refs.Select(static r => r.ToRef())], cancellationToken).ConfigureAwait(false),
-      { Refs: null, Selector: { } selector } => await server.Store.GetManyAsync(_closed(selector), cancellationToken).ConfigureAwait(false),
+      { Refs: { } refs, Selector: null } => await server.Backend.GetManyAsync([.. refs.Select(static r => r.ToRef())], cancellationToken).ConfigureAwait(false),
+      { Refs: null, Selector: { } selector } => await server.Backend.GetManyAsync(_closed(selector), cancellationToken).ConfigureAwait(false),
       _ => throw new ArgumentException("A get names either refs or a selector."),
     };
     return (_keysResponse(keys), keys.Count);
   }
 
   private static async ValueTask<(RefsResponse, int)> _describeAsync(CentralServer server, CentralCaller caller, SelectorRequest request, CancellationToken cancellationToken) {
-    var refs = await server.Store.DescribeAsync(request.Selector.ToSelector(), cancellationToken).ConfigureAwait(false);
+    var refs = await server.Backend.DescribeAsync(request.Selector.ToSelector(), cancellationToken).ConfigureAwait(false);
     return (new RefsResponse([.. refs.Select(KeyRefWire.From)]), refs.Count);
   }
 
   private static async ValueTask<(RefsResponse, int)> _destroyAsync(CentralServer server, CentralCaller caller, SelectorRequest request, CancellationToken cancellationToken) {
     var selector = _closed(request.Selector);
     if (request.DryRun) {
-      var preview = await server.Store.DestroyManyAsync(selector, dryRun: true, cancellationToken).ConfigureAwait(false);
+      var preview = await server.Backend.PreviewDestroyAsync(selector, cancellationToken).ConfigureAwait(false);
       return (new RefsResponse([.. preview.Select(KeyRefWire.From)]), 0);
     }
     var audit = await server.Directory.BeginDestroyAsync(caller, selector, cancellationToken).ConfigureAwait(false);
     // The destroy names its audit record in the erasure it appends, in the destroy's own transaction, so the record and
     // the feed cannot disagree: a record whose completion below is lost still reads its removed keys from the feed.
-    var removed = await server.Destroyer.DestroyAsync(selector, audit, cancellationToken).ConfigureAwait(false);
+    var removed = await server.Backend.DestroyAsync(selector, audit, cancellationToken).ConfigureAwait(false);
     await server.Directory.CompleteDestroyAsync(audit, removed, cancellationToken).ConfigureAwait(false);
     CentralLog.Destroyed(server.Logger, removed.Count, caller.Service, caller.Identity, audit);
     return (new RefsResponse([.. removed.Select(KeyRefWire.From)]), removed.Count);
   }
 
   private static async ValueTask<(ErasuresResponse, int)> _erasuresAsync(CentralServer server, CentralCaller caller, FeedQuery query, CancellationToken cancellationToken) {
-    var erasures = await server.Store.ReadErasuresAsync(query.After, query.Max, cancellationToken).ConfigureAwait(false);
+    var erasures = await server.Backend.ReadErasuresAsync(query.After, query.Max, cancellationToken).ConfigureAwait(false);
     return (new ErasuresResponse([.. erasures.Select(ErasureWire.From)], 0), erasures.Sum(static e => e.Removed.Count));
   }
 
@@ -217,7 +217,7 @@ public static class CentralEndpoints {
   }
 
   private static async ValueTask<(IndexKeysResponse, int)> _indexKeysAsync(CentralServer server, CentralCaller caller, IndexKeysRequest request, CancellationToken cancellationToken) {
-    var keys = await server.Store.GetOrCreateIndexKeysAsync(
+    var keys = await server.Backend.GetOrCreateIndexKeysAsync(
       [.. request.Slices.Select(static s => new ProtectedIndexSlice(s.Class, s.Purpose))], cancellationToken).ConfigureAwait(false);
     return (new IndexKeysResponse([.. keys.Select(static k =>
       new IndexKeyWire(new IndexSliceWire(k.Key.DataClass, k.Key.Purpose), k.Value.DekId, k.Value.Version, k.Value.Material.ToArray()))]), keys.Count);
@@ -272,7 +272,7 @@ public static class CentralEndpoints {
       }
       try {
         var (response, keys) = await handle(server, caller, request, http.RequestAborted).ConfigureAwait(false);
-        var head = await server.Store.GetErasureSequenceAsync(http.RequestAborted).ConfigureAwait(false);
+        var head = await server.Backend.GetErasureSequenceAsync(http.RequestAborted).ConfigureAwait(false);
         server.Metrics.Request(caller.Service, operation, OK, keys);
         await _writeAsync(http, StatusCodes.Status200OK, withHead(response, head), responseInfo).ConfigureAwait(false);
       } catch (ArgumentException ex) {

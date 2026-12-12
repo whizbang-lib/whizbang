@@ -71,6 +71,8 @@ public static class CentralServiceCollectionExtensions {
       sp.GetRequiredService<WhizbangCentralOptions>(), sp.GetService<TimeProvider>() ?? TimeProvider.System));
     services.TryAddSingleton<ICentralKeyDestroyer>(static sp => new PostgresCentralKeyDestroyer(
       sp.GetRequiredService<PostgresSubjectKeyStore>(), sp.GetRequiredService<ISubjectKeyCache>()));
+    services.TryAddSingleton<ICentralKeyBackend>(static sp => new KeyStoreCentralBackend(
+      sp.GetRequiredService<ISubjectKeyStore>(), sp.GetRequiredService<ICentralKeyDestroyer>()));
     services.TryAddSingleton(static sp => new CentralMetrics(sp.GetService<System.Diagnostics.Metrics.IMeterFactory>()));
     services.TryAddSingleton(static sp => new CentralServer {
       Directory = sp.GetRequiredService<ICentralDirectory>(),
@@ -78,6 +80,7 @@ public static class CentralServiceCollectionExtensions {
       SigningKeys = sp.GetRequiredService<CentralSigningKeys>(),
       Store = sp.GetRequiredService<ISubjectKeyStore>(),
       Destroyer = sp.GetRequiredService<ICentralKeyDestroyer>(),
+      Backend = sp.GetRequiredService<ICentralKeyBackend>(),
       Metrics = sp.GetRequiredService<CentralMetrics>(),
       OperatingState = sp.GetRequiredService<IOperatingState>(),
       Logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("Whizbang.Central"),

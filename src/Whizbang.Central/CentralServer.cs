@@ -24,6 +24,9 @@ internal sealed class CentralServer {
   /// <summary>The audited destroy, which appends to the erasure feed in the same transaction.</summary>
   internal required ICentralKeyDestroyer Destroyer { get; init; }
 
+  /// <summary>Everything the endpoints do with keys (#3065), over <see cref="Store"/> and <see cref="Destroyer"/>.</summary>
+  internal required ICentralKeyBackend Backend { get; init; }
+
   internal required CentralMetrics Metrics { get; init; }
 
   /// <summary>
