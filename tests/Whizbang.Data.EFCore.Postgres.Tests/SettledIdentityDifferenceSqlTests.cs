@@ -62,8 +62,9 @@ public class SettledIdentityDifferenceSqlTests : EFCoreTestBase {
     await using var ctx = CreateDbContext();
     var coordinator = _coordinator(ctx);
     var origin = TrackedGuid.New().Value;
+    // A fixed instant after the earlier audits' reports (2000-01-01): the record compares only with those.
     var (same, moved, deficit, fresh, now) = (TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value,
-      TrackedGuid.New().Value, DateTimeOffset.UtcNow);
+      TrackedGuid.New().Value, new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
     await _reportedAsync(origin, same, 1, 3, deficit: false, "2000-01-01");
     await _reportedAsync(origin, moved, 1, 3, deficit: false, "2000-01-01");
     await _reportedAsync(origin, deficit, 1, 3, deficit: true, "2000-01-01");

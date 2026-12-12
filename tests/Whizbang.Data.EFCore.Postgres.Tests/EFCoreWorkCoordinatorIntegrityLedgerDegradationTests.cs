@@ -401,9 +401,9 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
     await _dropFunctionAsync("wh_integrity_settle_stream_starts");
     var coordinator = (IWorkCoordinator)_build(ctx);
 
-    var asked = await coordinator.IntegrityClaimStreamStartQuestionsAsync(_originId, Guid.NewGuid(), DateTimeOffset.UtcNow, TimeSpan.FromDays(7), 500);
+    var asked = await coordinator.IntegrityClaimStreamStartQuestionsAsync(_originId, Guid.NewGuid(), DateTimeOffset.UnixEpoch, TimeSpan.FromDays(7), 500);
     var answered = await coordinator.IntegrityStreamStartsAsync([Guid.NewGuid()]);
-    var settled = await coordinator.IntegritySettleStreamStartsAsync(_originId, Guid.NewGuid(), [new StreamStartAnswer(Guid.NewGuid(), 1, null)], DateTimeOffset.UtcNow);
+    var settled = await coordinator.IntegritySettleStreamStartsAsync(_originId, Guid.NewGuid(), [new StreamStartAnswer(Guid.NewGuid(), 1, null)], DateTimeOffset.UnixEpoch);
 
     await Assert.That(asked).IsEmpty().Because("an ask that cannot claim its questions carries none; they are asked on a later audit");
     await Assert.That(answered).IsEmpty().Because("an answer that cannot read its starts names none, and its asker never guesses");
@@ -420,11 +420,11 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
     var coordinator = (IWorkCoordinator)_build(ctx);
 
     await Assert.That(async () => await coordinator.IntegrityClaimStreamStartQuestionsAsync(
-      _originId, Guid.NewGuid(), DateTimeOffset.UtcNow, TimeSpan.FromDays(7), 500, stopping.Token)).Throws<OperationCanceledException>();
+      _originId, Guid.NewGuid(), DateTimeOffset.UnixEpoch, TimeSpan.FromDays(7), 500, stopping.Token)).Throws<OperationCanceledException>();
     await Assert.That(async () => await coordinator.IntegrityStreamStartsAsync([Guid.NewGuid()], stopping.Token))
       .Throws<OperationCanceledException>();
     await Assert.That(async () => await coordinator.IntegritySettleStreamStartsAsync(
-      _originId, Guid.NewGuid(), null, DateTimeOffset.UtcNow, stopping.Token)).Throws<OperationCanceledException>();
+      _originId, Guid.NewGuid(), null, DateTimeOffset.UnixEpoch, stopping.Token)).Throws<OperationCanceledException>();
   }
 
   [Test]

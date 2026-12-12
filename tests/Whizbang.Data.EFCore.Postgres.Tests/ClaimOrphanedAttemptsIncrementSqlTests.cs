@@ -336,7 +336,7 @@ public class ClaimOrphanedAttemptsIncrementSqlTests : EFCoreTestBase {
     var eventId = (Guid)TrackedGuid.New();
     await _registerInstanceAsync(conn, meId);
     await _insertPerspectiveEventAsync(conn, workId, streamId, "Projection.Test", eventId,
-      instanceId: meId, leaseExpiry: DateTimeOffset.UtcNow.AddSeconds(-10), attempts: 1);
+      instanceId: meId, leaseExpiry: (await DatabaseClock.NowAsync(conn)).AddSeconds(-10), attempts: 1);
 
     await _callClaimOrphanedPerspectiveEventsAsync(conn, meId);
 

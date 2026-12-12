@@ -1267,9 +1267,9 @@ public class WorkCoordinatorDefaultsTests {
   public async Task StreamStartMethods_WithoutProviderSupport_AskAnswerAndSettleNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 
-    var asked = await coordinator.IntegrityClaimStreamStartQuestionsAsync(Guid.NewGuid(), Guid.NewGuid(), DateTimeOffset.UtcNow, TimeSpan.FromDays(7), 500);
+    var asked = await coordinator.IntegrityClaimStreamStartQuestionsAsync(Guid.NewGuid(), Guid.NewGuid(), DateTimeOffset.UnixEpoch, TimeSpan.FromDays(7), 500);
     var answered = await coordinator.IntegrityStreamStartsAsync([Guid.NewGuid()]);
-    var settled = await coordinator.IntegritySettleStreamStartsAsync(Guid.NewGuid(), Guid.NewGuid(), null, DateTimeOffset.UtcNow);
+    var settled = await coordinator.IntegritySettleStreamStartsAsync(Guid.NewGuid(), Guid.NewGuid(), null, DateTimeOffset.UnixEpoch);
 
     await Assert.That(asked).IsEmpty().Because("an engine that keeps no start records has no question to ask");
     await Assert.That(answered).IsEmpty().Because("an engine that cannot tell answers nothing, and its asker never guesses");

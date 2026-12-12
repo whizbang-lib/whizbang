@@ -352,8 +352,8 @@ public class StreamStartSettlementSqlTests : EFCoreTestBase {
   [Test]
   public async Task Questions_ClaimTheOriginsUnsettledStartsDueAnAsk_AndStampThemWithTheRequestAsync() {
     var (origin, other) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
-    var now = DateTimeOffset.UtcNow;
     await using var conn = await _openAsync();
+    var now = await DatabaseClock.NowAsync(conn);
     var (due, recent, settled, othersStream) = (TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value);
     await _unknownAsync(conn, due, origin, 2);
     await _unknownAsync(conn, recent, origin, 2);
@@ -377,8 +377,8 @@ public class StreamStartSettlementSqlTests : EFCoreTestBase {
   public async Task SettleAnswers_RecordsEachOriginAnswer_AndReportsWhatNoneCanSettleOnceAsync() {
     var origin = TrackedGuid.New().Value;
     var request = TrackedGuid.New().Value;
-    var now = DateTimeOffset.UtcNow;
     await using var conn = await _openAsync();
+    var now = await DatabaseClock.NowAsync(conn);
     var (held, cut, lacks, unasked) = (TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value);
     foreach (var s in new[] { held, cut, lacks }) {
       _ = await _storeEventAsync(conn, s, 3, origin);
@@ -410,8 +410,10 @@ public class StreamStartSettlementSqlTests : EFCoreTestBase {
     var stream = TrackedGuid.New().Value;
     await _unknownAsync(conn, stream, origin, 3, request);
 
-    var first = await _settleAnswersAsync(conn, origin, request, [], [], [], answered: false, DateTimeOffset.UtcNow);
-    var second = await _settleAnswersAsync(conn, origin, request, [], [], [], answered: false, DateTimeOffset.UtcNow);
+    var now = await DatabaseClock.NowAsync(conn);
+
+    var first = await _settleAnswersAsync(conn, origin, request, [], [], [], answered: false, now);
+    var second = await _settleAnswersAsync(conn, origin, request, [], [], [], answered: false, now);
 
     await Assert.That(first).IsEquivalentTo([(stream, "origin_cannot_answer", (long?)null)]);
     await Assert.That(second).IsEmpty();

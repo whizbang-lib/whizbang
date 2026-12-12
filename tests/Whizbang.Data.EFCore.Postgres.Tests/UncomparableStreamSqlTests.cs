@@ -104,11 +104,12 @@ public class UncomparableStreamSqlTests : EFCoreTestBase {
     // The held stream was a deficit row of an earlier comparison, with a window part.
     await _openDeficitAsync(conn, origin, held, 0, 10);
     StreamDigest[] theirs = [_digest(held, null, 1, 2), _digest(notHeld, "tenant-a", 3, 4), _digest(unpaired, null, 5, 6)];
+    var now = await DatabaseClock.NowAsync(conn);
 
     var first = await coordinator.IntegrityRecordUncomparableStreamsAsync(
-      origin, theirs, [_digest(held, null, 9, 10), null], 20, 30, DateTimeOffset.UtcNow);
+      origin, theirs, [_digest(held, null, 9, 10), null], 20, 30, now);
     var second = await coordinator.IntegrityRecordUncomparableStreamsAsync(
-      origin, theirs, [_digest(held, null, 9, 10), null], 20, 30, DateTimeOffset.UtcNow);
+      origin, theirs, [_digest(held, null, 9, 10), null], 20, 30, now);
 
     await Assert.That(first.Select(k => (k.TenantScope, k.StreamId))).IsEquivalentTo([((string?)null, held), ("tenant-a", notHeld), (null, unpaired)])
       .Because("each stream the origin cannot compare is recorded, an absent tenant as null");
@@ -123,7 +124,7 @@ public class UncomparableStreamSqlTests : EFCoreTestBase {
         + "f|tenant-a|3|0|0|f|20|30|t|t|uncomparable|t")
       .Because("a recorded stream is never a deficit, keeps no window part, and is a loss no repair changes; the earlier "
         + "deficit row of the held stream becomes one");
-    await Assert.That(await coordinator.IntegrityRecordUncomparableStreamsAsync(origin, [], [], 20, 30, DateTimeOffset.UtcNow)).IsEmpty();
+    await Assert.That(await coordinator.IntegrityRecordUncomparableStreamsAsync(origin, [], [], 20, 30, now)).IsEmpty();
   }
 
   [Test]
@@ -138,7 +139,8 @@ public class UncomparableStreamSqlTests : EFCoreTestBase {
 
     await Assert.That(await explainsAsync(1, 2, 1)).IsFalse().Because("no stream of the window was recorded as one the origin cannot compare");
 
-    _ = await coordinator.IntegrityRecordUncomparableStreamsAsync(origin, [_digest(uncomparable, null, 1, 2)], [null], 20, 30, DateTimeOffset.UtcNow);
+    _ = await coordinator.IntegrityRecordUncomparableStreamsAsync(origin, [_digest(uncomparable, null, 1, 2)], [null], 20, 30,
+      await DatabaseClock.NowAsync(conn));
     await _openDeficitAsync(conn, origin, other, 20, 30);
     await Assert.That(await explainsAsync(1, 2, 1)).IsFalse().Because("another stream of the window is still open: its drill-down is not done");
     await _executeAsync(conn, "DELETE FROM wh_integrity_ledger WHERE stream_id = @s", ("s", other));

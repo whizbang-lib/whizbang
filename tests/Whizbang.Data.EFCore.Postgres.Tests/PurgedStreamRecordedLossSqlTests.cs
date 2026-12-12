@@ -88,7 +88,7 @@ public class PurgedStreamRecordedLossSqlTests : EFCoreTestBase {
     await _rowAsync(conn, origin, TYPE, kept, 130, 140, 5, 6, 0, 0, 1, unhealable: false);
     await _rowAsync(conn, other, TYPE, purged, 130, 140, 5, 6, 0, 0, 1, unhealable: false);
     await using var ctx = CreateDbContext();
-    var now = DateTimeOffset.UtcNow;
+    var now = await DatabaseClock.NowAsync(conn);
 
     var marked = await _coordinator(ctx).IntegrityMarkPurgedStreamsUnhealableAsync(origin, [purged], now);
     var again = await _coordinator(ctx).IntegrityMarkPurgedStreamsUnhealableAsync(origin, [purged], now);
@@ -138,7 +138,7 @@ public class PurgedStreamRecordedLossSqlTests : EFCoreTestBase {
     await _rowAsync(conn, origin, TYPE, givenUp, 130, 140, 5, 6, 0, 0, 1, unhealable: true);
     await using var ctx = CreateDbContext();
     var c = _coordinator(ctx);
-    var now = DateTimeOffset.UtcNow;
+    var now = await DatabaseClock.NowAsync(conn);
     _ = await c.IntegrityMarkPurgedStreamsUnhealableAsync(origin, [lost], now.AddDays(-30));
     // Both rows were last touched, reported and re-checked long ago: any lane would take them, and a re-arm is due.
     await _executeAsync(conn, """

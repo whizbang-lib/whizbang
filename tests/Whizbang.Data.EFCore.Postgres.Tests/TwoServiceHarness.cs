@@ -1110,7 +1110,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// </summary>
   private Convergence.ConvergenceObjectStore _objectStoreOf(string serviceName, TimeProvider? clock) {
     if (!_objectStores.TryGetValue(serviceName, out var store)) {
-      store = new Convergence.ConvergenceObjectStore(clock ?? TimeProvider.System, serviceName);
+      store = new Convergence.ConvergenceObjectStore(clock ?? TimeProvider.System, serviceName); // review-checks:allow the side's own clock: with none injected its services read the system clock, as a host's do, and the store stamps with the clock they read
       _objectStores[serviceName] = store;
     }
     return store;
@@ -1136,7 +1136,7 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   public async Task RunMaintenanceStepAsync(TwoServiceStore side, Func<IServiceProvider, IMaintenanceStep> make, long pass) {
     var provider = ReferenceEquals(side, Origin) ? _originProvider! : _consumerProvider!;
     await using (var scope = provider.CreateAsyncScope()) {
-      var clock = scope.ServiceProvider.GetService<TimeProvider>() ?? TimeProvider.System;
+      var clock = scope.ServiceProvider.GetService<TimeProvider>() ?? TimeProvider.System; // review-checks:allow the side's own clock: with none injected the step's services read the system clock, as a host's do
       await make(scope.ServiceProvider).RunAsync(new MaintenanceRunContext {
         Services = scope.ServiceProvider,
         Trigger = MaintenanceRunTrigger.Interval,
