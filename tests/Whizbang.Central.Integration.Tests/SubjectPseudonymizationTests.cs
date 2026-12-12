@@ -119,7 +119,7 @@ public class SubjectPseudonymizationTests {
     var keys = service.GetRequiredService<ISubjectKeyStore>();
     var status = await converting.StatusAsync();
     var batch = await converting.MigrateAsync(4, null);
-    var mixed = await keys.GetManyAsync(refs.Skip(2).ToList());
+    var mixed = await keys.GetManyAsync([.. refs.Skip(2)]);
     var erasedConverted = await keys.DestroyAllAsync(subjects[1]);
     var erasedPlain = await keys.DestroyAllAsync(subjects[5]);
     var created = new SubjectKeyRef(Guid.CreateVersion7(), PERSONAL);
@@ -153,7 +153,7 @@ public class SubjectPseudonymizationTests {
       o.SubjectPepper = second;
       o.SubjectPepperId = "p2";
     });
-    var afterRotation = await secondOnly.Keys.GetManyAsync(refs.Skip(4).Take(6).ToList());
+    var afterRotation = await secondOnly.Keys.GetManyAsync([.. refs.Skip(4).Take(6)]);
     var feedAfterRotation = await secondOnly.Keys.ReadErasuresAsync(0, 10);
     var foundAfterRotation = await database.FindSubjectsAsync([.. subjects, created.Subject]);
 
@@ -169,7 +169,7 @@ public class SubjectPseudonymizationTests {
       after = restored[^1].Next;
     } while (restored[^1].Remaining > 0 && restored.Count < 20);
     await using var plainAgain = await MigrationHost.StartAsync(database, clock, localKey: true, vault: null);
-    var afterTurningOff = await plainAgain.Keys.GetManyAsync(refs.Skip(4).Take(6).ToList());
+    var afterTurningOff = await plainAgain.Keys.GetManyAsync([.. refs.Skip(4).Take(6)]);
     var feedAfterTurningOff = await plainAgain.Keys.ReadErasuresAsync(0, 10);
     var auditAfterTurningOff = await plainAgain.Services.GetRequiredService<ICentralEnrollment>().ReadDestroyAuditAsync();
 
