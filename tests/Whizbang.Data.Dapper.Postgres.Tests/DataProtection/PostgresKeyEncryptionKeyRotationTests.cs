@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Security.Cryptography;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -151,6 +152,56 @@ public class PostgresKeyEncryptionKeyRotationTests {
 
     await Assert.That(refused!.KeyEncryptionKeyId).IsEqualTo("kek-1");
     await Assert.That(refused.Keys).IsEqualTo(1L);
+  }
+
+  /// <summary>
+  /// #3089: as the registration builds it, the store counts what each re-wrap batch moves on the service's meters, and
+  /// measures when the oldest key still held was wrapped, at startup and with each status, on the store's clock.
+  /// </summary>
+  [Test]
+  public async Task TheReWrap_IsCounted_AndTheOldestWrapInUse_IsMeasuredAtStartupAndWithTheStatusAsync() {
+    var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero));
+    var created = clock.GetUtcNow();
+    await using (var first = _underFirst()) {
+      await first.EnsureSchemaAsync();
+    }
+    await using var provider = _provider(clock, rotated: false);
+    var keys = provider.GetRequiredService<PostgresSubjectKeyStore>();
+    await keys.GetOrCreateManyAsync([new SubjectKeyRef(Guid.CreateVersion7(), DataClass.PersonalData)]);
+    await keys.GetOrCreateIndexKeysAsync([new ProtectedIndexSlice(DataClass.PersonalData, null)]);
+    var metrics = provider.GetRequiredService<SubjectDataProtectionMetrics>();
+    var emptyAtStart = metrics.OldestWrapAt;
+    clock.Advance(TimeSpan.FromDays(10));
+
+    await using var rotatedProvider = _provider(clock, rotated: true);
+    var rotating = rotatedProvider.GetRequiredService<PostgresSubjectKeyStore>();
+    var rotatingMetrics = rotatedProvider.GetRequiredService<SubjectDataProtectionMetrics>();
+    await new SubjectKeyDatabaseStartupStep(rotating, null).ExecuteAsync(CancellationToken.None);
+    var atStartup = rotatingMetrics.OldestWrapAt;
+    clock.Advance(TimeSpan.FromDays(1));
+    var batch = await rotating.RewrapAsync(100);
+    await rotating.GetRewrapStatusAsync();
+
+    await Assert.That(emptyAtStart).IsNull().Because("nothing was measured yet");
+    await Assert.That(atStartup).IsEqualTo(created).Because("the oldest key was wrapped when it was created, ten days before");
+    await Assert.That(batch.Rewrapped).IsEqualTo(2);
+    await Assert.That(rotatingMetrics.KeysRewrapped).IsEqualTo(2L).Because("a subject key and an index key moved");
+    await Assert.That(rotatingMetrics.OldestWrapAt).IsEqualTo(clock.GetUtcNow()).Because("every key was wrapped again just now");
+  }
+
+  // The store as the registration builds it, with the service's meters, under the first key or the rotated pair.
+  private ServiceProvider _provider(TimeProvider clock, bool rotated) {
+    var services = new ServiceCollection();
+    services.AddSingleton(clock);
+    services.AddWhizbangSubjectKeyDatabase(options => {
+      options.ConnectionString = _keyConnectionString;
+      options.KeyEncryptionKey = rotated ? _second : _first;
+      options.KeyEncryptionKeyId = rotated ? "kek-2" : "kek-1";
+      if (rotated) {
+        options.RetiredKeyEncryptionKeys.Add(new RetiredKeyEncryptionKey { Id = "kek-1", Key = _first });
+      }
+    });
+    return services.BuildServiceProvider();
   }
 
   [Test]
