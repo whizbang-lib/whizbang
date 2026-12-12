@@ -35,8 +35,8 @@ public partial class OriginPositionFillSqlTests {
   /// #3045: the fill asks every event the checkpoint counts, an ephemeral one too: the origin's checkpoint counts it, so
   /// held without its position it read short in every recount until something positioned it. An exempt type and an event
   /// delivered at most once enter no count, and are passed unasked. Named Ask_AsksOnlyEventsADigestCounts_AndPassesTheRestUnaskedAsync
-  /// until #3045 (the fill then asked by the digest rule); migrations 976 and 1176 link the function's earlier definitions to
-  /// it by that name.
+  /// until #3045 (the fill then asked by the digest rule); migrations 976 and 1177, whose text is fixed, link the function's
+  /// earlier definitions to it by that name (baselined in .github/scripts/tests-tag-link-baseline.txt).
   /// </summary>
   [Test]
   public async Task Ask_AsksEveryEventTheCheckpointCounts_EphemeralOnesToo_AndPassesTheRestUnaskedAsync() {
