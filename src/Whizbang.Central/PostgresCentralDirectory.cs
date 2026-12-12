@@ -6,6 +6,7 @@ using Npgsql;
 using NpgsqlTypes;
 using Whizbang.Central.Client;
 using Whizbang.Core.DataProtection;
+using Whizbang.Core.Offloads;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Data.Postgres.DataProtection;
 
@@ -239,6 +240,47 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
       """);
     _add(command, key.KeyId, key.WrappedPrivateKey, key.KekId, key.PublicKey, key.CreatedAt, dueBefore);
     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>How many signing keys there are, and how many are wrapped under another key than <paramref name="kekId"/> (#3065).</summary>
+  internal async ValueTask<(long Total, long Remaining)> SigningKeyWrapsAsync(string kekId, CancellationToken cancellationToken) {
+    await using var command = _dataSource.CreateCommand(
+      $"SELECT count(*), count(*) FILTER (WHERE kek_id <> $1) FROM {_schema}.wh_central_signing_keys");
+    _add(command, kekId);
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+    return (reader.GetInt64(0), reader.GetInt64(1));
+  }
+
+  /// <summary>
+  /// Re-wraps every signing key that is under another key encryption key under <paramref name="wrapper"/>'s (#3065), as a
+  /// backend migration does every key; returns how many it re-wrapped. They are few: one per rotation period.
+  /// </summary>
+  internal async ValueTask<int> RewrapSigningKeysAsync(IMessageBodyKeyWrapper wrapper, CancellationToken cancellationToken) {
+    List<(string KeyId, byte[] Wrapped, string KekId)> keys = [];
+    await using (var command = _dataSource.CreateCommand(
+      $"SELECT key_id, wrapped_private_key, kek_id FROM {_schema}.wh_central_signing_keys WHERE kek_id <> $1 ORDER BY key_id")) {
+      _add(command, wrapper.KeyId);
+      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        keys.Add((reader.GetString(0), (byte[])reader[1], reader.GetString(2)));
+      }
+    }
+    var rewrapped = 0;
+    foreach (var (keyId, wrapped, kekId) in keys) {
+      var associatedData = CentralSigningKeys.AssociatedData(keyId);
+      var privateKey = (await wrapper.UnwrapAsync(wrapped, kekId, associatedData, cancellationToken).ConfigureAwait(false)).ToArray();
+      try {
+        var rewrap = await wrapper.WrapAsync(privateKey, associatedData, cancellationToken).ConfigureAwait(false);
+        await using var update = _dataSource.CreateCommand(
+          $"UPDATE {_schema}.wh_central_signing_keys SET wrapped_private_key = $1, kek_id = $2 WHERE key_id = $3 AND kek_id = $4");
+        _add(update, rewrap.ToArray(), wrapper.KeyId, keyId, kekId);
+        rewrapped += await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      } finally {
+        System.Security.Cryptography.CryptographicOperations.ZeroMemory(privateKey);
+      }
+    }
+    return rewrapped;
   }
 
   public async ValueTask<long> BeginDestroyAsync(CentralCaller caller, SubjectKeySelector selector, CancellationToken cancellationToken) {

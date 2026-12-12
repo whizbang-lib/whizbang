@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Azure.Security.KeyVault.Keys;
+using Azure.Security.KeyVault.Keys.Cryptography;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
@@ -34,7 +36,6 @@ public class AzureKeyVaultCentralTests {
     var key = await LowkeyVault.CreateKeyAsync();
     var clock = new FakeTimeProvider(DateTimeOffset.Parse("2031-06-01T12:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
     var refs = Enumerable.Range(0, 20).Select(static _ => new SubjectKeyRef(Guid.CreateVersion7(), DATA_CLASS)).ToList();
-    var keysBefore = await LowkeyVault.KeyNamesAsync();
     IReadOnlyDictionary<SubjectKeyRef, SubjectKey> created;
     IReadOnlyList<SubjectKeyRef> destroyed;
     int callsBeforeDestroy, callsAfterDestroy;
@@ -65,22 +66,44 @@ public class AzureKeyVaultCentralTests {
     await Assert.That(destroyed).IsEquivalentTo([refs[0]]);
     await Assert.That(feed.Single().Removed).IsEquivalentTo([refs[0]]);
     await Assert.That(audit.ErasureSequence).IsEqualTo(feed.Single().Sequence).Because("the audit record and the feed are written together");
-    await Assert.That(await LowkeyVault.KeyNamesAsync()).IsEquivalentTo(keysBefore).Because("no subject key is a vault object");
+    // Other tests share the emulator and add keys of their own (central-...); the central service adds none.
+    await Assert.That((await LowkeyVault.KeyNamesAsync()).All(static n => n.StartsWith("central-", StringComparison.Ordinal))).IsTrue()
+      .Because("no subject key is a vault object");
     await Assert.That(await database.CountAsync("wh_central_vault_keys")).IsEqualTo(1L);
     await Assert.That(callsElsewhere).IsEqualTo(1).Because("another instance unwraps the stored key once");
     await Assert.That(elsewhere.Count).IsEqualTo(19);
     await Assert.That(elsewhere.All(k => k.Value.Material.Span.SequenceEqual(created[k.Key].Material.Span))).IsTrue();
   }
 
-  internal static async Task<(MigrationHost Host, CountingVault Vault)> StartAsync(KeyDatabase database, FakeTimeProvider clock, Uri key) {
+  [Test]
+  public async Task AKeyNamedWithOrWithoutAVersion_WrapsUnderAnExactVersion_ThatUnwrapsItAsync() {
+    var key = await LowkeyVault.CreateKeyAsync();
+    var versionless = _vault(key);
+    var material = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+
+    var wrapped = await versionless.WrapKeyAsync(material, CancellationToken.None);
+    var pinned = _vault(new Uri(wrapped.KeyVersion));
+    var wrappedPinned = await pinned.WrapKeyAsync(material, CancellationToken.None);
+
+    await Assert.That(wrapped.KeyVersion).StartsWith(key.AbsoluteUri + "/").Because("the exact version is recorded with the key it wraps");
+    await Assert.That(wrappedPinned.KeyVersion).IsEqualTo(wrapped.KeyVersion);
+    await Assert.That((await versionless.UnwrapKeyAsync(wrappedPinned, CancellationToken.None)).ToArray()).IsEquivalentTo(material);
+    await Assert.That((await pinned.UnwrapKeyAsync(wrapped, CancellationToken.None)).ToArray()).IsEquivalentTo(material);
+  }
+
+  private static ICentralKeyVault _vault(Uri key) {
     var services = new ServiceCollection();
     services.AddSingleton(LowkeyVault.Credential);
     services.AddWhizbangCentralAzureKeyVault(options => {
       options.KeyId = key;
-      options.ClientOptions = LowkeyVault.CryptographyOptions();
+      options.CryptographyClientOptions = LowkeyVault.Options(new CryptographyClientOptions { DisableChallengeResourceVerification = true });
+      options.KeyClientOptions = LowkeyVault.Options(new KeyClientOptions { DisableChallengeResourceVerification = true });
     });
-    await using var provider = services.BuildServiceProvider();
-    var vault = new CountingVault(provider.GetRequiredService<ICentralKeyVault>());
+    return services.BuildServiceProvider().GetRequiredService<ICentralKeyVault>();
+  }
+
+  internal static async Task<(MigrationHost Host, CountingVault Vault)> StartAsync(KeyDatabase database, FakeTimeProvider clock, Uri key) {
+    var vault = new CountingVault(_vault(key));
     return (await MigrationHost.StartAsync(database, clock, localKey: false, vault), vault);
   }
 }

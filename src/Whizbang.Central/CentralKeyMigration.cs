@@ -23,12 +23,30 @@ internal sealed class CentralKeyMigration(PostgresSubjectKeyStore keys, Postgres
   internal const int MAX_BATCH = 10_000;
 
   /// <summary>The dry run: what is left to re-wrap, changing nothing.</summary>
-  internal ValueTask<KeyMigrationReport> StatusAsync(CancellationToken cancellationToken) =>
-    throw new NotImplementedException($"{keys}{directory}{protection}");
+  internal async ValueTask<KeyMigrationReport> StatusAsync(CancellationToken cancellationToken) {
+    await directory.EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+    return await _reportAsync(0, null, dryRun: true, cancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>Re-wraps one batch of at most <paramref name="max"/> keys, starting after <paramref name="after"/>.</summary>
-  internal ValueTask<KeyMigrationReport> MigrateAsync(int max, SubjectKeyRef? after, CancellationToken cancellationToken) =>
-    throw new NotImplementedException($"{keys}");
+  internal async ValueTask<KeyMigrationReport> MigrateAsync(int max, SubjectKeyRef? after, CancellationToken cancellationToken) {
+    await directory.EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+    var batch = await keys.RewrapAsync(max, after, cancellationToken).ConfigureAwait(false);
+    long migrated = batch.Rewrapped;
+    // The pass reached the end of the keys: the signing keys, one per rotation period, go with it.
+    if (batch.Next is null) {
+      migrated += await directory.RewrapSigningKeysAsync(protection.Wrapper, cancellationToken).ConfigureAwait(false);
+    }
+    return await _reportAsync(migrated, batch.Next, dryRun: false, cancellationToken).ConfigureAwait(false);
+  }
+
+  private async ValueTask<KeyMigrationReport> _reportAsync(long migrated, SubjectKeyRef? next, bool dryRun, CancellationToken cancellationToken) {
+    var status = await keys.GetRewrapStatusAsync(cancellationToken).ConfigureAwait(false);
+    var (signing, signingRemaining) = await directory.SigningKeyWrapsAsync(status.KeyEncryptionKeyId, cancellationToken).ConfigureAwait(false);
+    return new KeyMigrationReport(protection.Backend, protection.Sources, status.KeyEncryptionKeyId,
+      status.Keys + status.IndexKeys + signing, status.KeysRemaining + status.IndexKeysRemaining + signingRemaining, migrated,
+      next is { } last ? KeyRefWire.From(last) : null, dryRun);
+  }
 }
 
 /// <summary>A migration batch's request: how many keys at most, and the subject key the previous batch stopped at.</summary>

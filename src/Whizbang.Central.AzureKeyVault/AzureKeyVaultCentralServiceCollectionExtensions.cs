@@ -1,7 +1,12 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Azure.Core;
+using Azure.Security.KeyVault.Keys;
+using Azure.Security.KeyVault.Keys.Cryptography;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Whizbang.Central.AzureKeyVault;
 
@@ -22,6 +27,23 @@ public static class AzureKeyVaultCentralServiceCollectionExtensions {
   /// <param name="configure">Sets the options in code; wins over configuration.</param>
   /// <returns>The service collection.</returns>
   public static IServiceCollection AddWhizbangCentralAzureKeyVault(this IServiceCollection services, Action<AzureKeyVaultCentralOptions>? configure = null) {
-    throw new NotImplementedException($"{services}{configure}");
+    ArgumentNullException.ThrowIfNull(services);
+    services.TryAddSingleton(sp => {
+      var options = AzureKeyVaultCentralOptions.Read(sp.GetService<IConfiguration>());
+      configure?.Invoke(options);
+      return options;
+    });
+    services.TryAddSingleton<ICentralKeyVault>(static sp => {
+      var options = sp.GetRequiredService<AzureKeyVaultCentralOptions>();
+      var keyId = options.KeyId ?? throw new InvalidOperationException(
+        $"The central service's Azure Key Vault backend has no key: set {AzureKeyVaultCentralOptions.SECTION}:KeyId to the Key Vault "
+        + "key that wraps its key encryption key (for example https://contoso.vault.azure.net/keys/whizbang-central).");
+      var credential = sp.GetService<TokenCredential>() ?? throw new InvalidOperationException(
+        "The central service's Azure Key Vault backend reaches the vault with the Azure.Core.TokenCredential in the service "
+        + "collection, and none is registered: register one (a managed or workload identity, for example).");
+      return new AzureKeyVaultCentralKeyVault(keyId, credential, options.KeyClientOptions ?? new KeyClientOptions(),
+        options.CryptographyClientOptions ?? new CryptographyClientOptions());
+    });
+    return services;
   }
 }

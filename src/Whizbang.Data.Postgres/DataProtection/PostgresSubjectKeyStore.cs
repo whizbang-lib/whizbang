@@ -354,8 +354,16 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
   /// <returns>The counts.</returns>
   /// <docs>fundamentals/security/central-service#backend-migration</docs>
   /// <tests>tests/Whizbang.Central.Integration.Tests/CentralKeyMigrationTests.cs</tests>
-  public ValueTask<SubjectKeyRewrapStatus> GetRewrapStatusAsync(CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException(_table);
+  public async ValueTask<SubjectKeyRewrapStatus> GetRewrapStatusAsync(CancellationToken cancellationToken = default) {
+    await using var command = _dataSource.CreateWhizbangCommand($"""
+      SELECT (SELECT count(*) FROM {_table}), (SELECT count(*) FROM {_table} WHERE kek_id <> $1),
+        (SELECT count(*) FROM {_indexTable}), (SELECT count(*) FROM {_indexTable} WHERE kek_id <> $1)
+      """);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = _wrapper.KeyId });
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+    return new SubjectKeyRewrapStatus(_wrapper.KeyId, reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3));
+  }
 
   /// <summary>
   /// Re-wraps at most <paramref name="max"/> keys that are under another key encryption key under the current one (#3065),
@@ -371,8 +379,89 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
   /// <exception cref="System.Security.Cryptography.CryptographicException">A key no configured key encryption key unwraps.</exception>
   /// <docs>fundamentals/security/central-service#backend-migration</docs>
   /// <tests>tests/Whizbang.Central.Integration.Tests/CentralKeyMigrationTests.cs</tests>
-  public ValueTask<SubjectKeyRewrapBatch> RewrapAsync(int max, SubjectKeyRef? after = null, CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException(_table);
+  public async ValueTask<SubjectKeyRewrapBatch> RewrapAsync(int max, SubjectKeyRef? after = null, CancellationToken cancellationToken = default) {
+    ArgumentOutOfRangeException.ThrowIfNegativeOrZero(max);
+    // In primary key order after the cursor, so each batch reads on from where the last stopped, through the index.
+    List<(SubjectKeyRef Reference, Guid DekId, int Version, byte[] Wrapped, string KekId)> rows = [];
+    await using (var command = _dataSource.CreateWhizbangCommand($"""
+      SELECT subject_id, data_class, purpose, dek_id, key_version, wrapped_key, kek_id FROM {_table}
+      WHERE kek_id <> $1 AND ($2::uuid IS NULL OR (subject_id, data_class, purpose) > ($2, $3, $4))
+      ORDER BY subject_id, data_class, purpose LIMIT $5
+      """)) {
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = _wrapper.KeyId });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = after?.Subject ?? (object)DBNull.Value });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = after?.DataClass ?? string.Empty });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = after?.Purpose ?? string.Empty });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = max });
+      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        rows.Add((_reference(reader), reader.GetGuid(3), reader.GetInt32(4), (byte[])reader[5], reader.GetString(6)));
+      }
+    }
+    var rewrapped = 0;
+    if (rows.Count > 0) {
+      var rewraps = new byte[rows.Count][];
+      for (var i = 0; i < rows.Count; i++) {
+        var (reference, dekId, version, wrapped, kekId) = rows[i];
+        var associatedData = _associatedData(reference, dekId, version);
+        var material = await _wrapper.UnwrapAsync(wrapped, kekId, associatedData, cancellationToken).ConfigureAwait(false);
+        rewraps[i] = (await _wrapper.WrapAsync(material, associatedData, cancellationToken).ConfigureAwait(false)).ToArray();
+      }
+      // Only a row still holding the key and wrap that was read: one destroyed meanwhile is gone, and the update skips it.
+      await using var update = _dataSource.CreateWhizbangCommand($"""
+        UPDATE {_table} t SET wrapped_key = r.wrapped_key, kek_id = $7, wrap_algorithm = $8
+        FROM unnest($1::uuid[], $2::text[], $3::text[], $4::uuid[], $5::text[], $6::bytea[]) AS r(subject_id, data_class, purpose, dek_id, kek_id, wrapped_key)
+        WHERE t.subject_id = r.subject_id AND t.data_class = r.data_class AND t.purpose = r.purpose AND t.dek_id = r.dek_id AND t.kek_id = r.kek_id
+        """);
+      _addRefs(update, [.. rows.Select(static r => r.Reference)]);
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = rows.Select(static r => r.DekId).ToArray() });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = rows.Select(static r => r.KekId).ToArray() });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = rewraps });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = _wrapper.KeyId });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = _wrapper.WrapAlgorithm });
+      rewrapped = await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+    if (rows.Count == max) {
+      return new SubjectKeyRewrapBatch(rewrapped, rows[^1].Reference);
+    }
+    // The pass reached the end of the subject keys: the index keys, few, go in what is left of the batch.
+    return new SubjectKeyRewrapBatch(rewrapped + await _rewrapIndexKeysAsync(max - rows.Count, cancellationToken).ConfigureAwait(false), null);
+  }
+
+  private async ValueTask<int> _rewrapIndexKeysAsync(int max, CancellationToken cancellationToken) {
+    List<(ProtectedIndexSlice Slice, Guid DekId, int Version, byte[] Wrapped, string KekId)> rows = [];
+    await using (var command = _dataSource.CreateWhizbangCommand($"""
+      SELECT data_class, purpose, dek_id, key_version, wrapped_key, kek_id FROM {_indexTable} WHERE kek_id <> $1
+      ORDER BY data_class, purpose LIMIT $2
+      """)) {
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = _wrapper.KeyId });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = max });
+      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        var purpose = reader.GetString(1);
+        rows.Add((new ProtectedIndexSlice(reader.GetString(0), purpose.Length == 0 ? null : purpose),
+          reader.GetGuid(2), reader.GetInt32(3), (byte[])reader[4], reader.GetString(5)));
+      }
+    }
+    var rewrapped = 0;
+    foreach (var (slice, dekId, version, wrapped, kekId) in rows) {
+      var associatedData = _indexAssociatedData(slice, dekId, version);
+      var material = await _wrapper.UnwrapAsync(wrapped, kekId, associatedData, cancellationToken).ConfigureAwait(false);
+      await using var update = _dataSource.CreateWhizbangCommand($"""
+        UPDATE {_indexTable} SET wrapped_key = $1, kek_id = $2, wrap_algorithm = $3
+        WHERE data_class = $4 AND purpose = $5 AND dek_id = $6 AND kek_id = $7
+        """);
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = (await _wrapper.WrapAsync(material, associatedData, cancellationToken).ConfigureAwait(false)).ToArray() });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = _wrapper.KeyId });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = _wrapper.WrapAlgorithm });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = slice.DataClass });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = slice.Purpose ?? string.Empty });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = dekId });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = kekId });
+      rewrapped += await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+    return rewrapped;
+  }
 
   /// <inheritdoc />
   public async ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) {

@@ -4,7 +4,6 @@
 using Azure.Core;
 using Azure.Core.Pipeline;
 using Azure.Security.KeyVault.Keys;
-using Azure.Security.KeyVault.Keys.Cryptography;
 using DotNet.Testcontainers.Builders;
 using Whizbang.Testing.Containers;
 
@@ -39,7 +38,13 @@ internal static class LowkeyVault {
     var vault = await _startAsync();
     var keys = new KeyClient(vault, Credential, Options(new KeyClientOptions { DisableChallengeResourceVerification = true }));
     var name = "central-" + Guid.NewGuid().ToString("N");
-    await keys.CreateRsaKeyAsync(new CreateRsaKeyOptions(name) { KeySize = 2048 });
+    // Wrap and unwrap are what the central service uses; the emulator also checks encrypt and decrypt for them.
+    var options = new CreateRsaKeyOptions(name) { KeySize = 2048 };
+    options.KeyOperations.Add(KeyOperation.WrapKey);
+    options.KeyOperations.Add(KeyOperation.UnwrapKey);
+    options.KeyOperations.Add(KeyOperation.Encrypt);
+    options.KeyOperations.Add(KeyOperation.Decrypt);
+    await keys.CreateRsaKeyAsync(options);
     return new Uri(vault, "keys/" + name);
   }
 
@@ -52,10 +57,6 @@ internal static class LowkeyVault {
     }
     return names;
   }
-
-  /// <summary>The Key Vault client options the central service's backend reaches the emulator with.</summary>
-  internal static CryptographyClientOptions CryptographyOptions() =>
-    Options(new CryptographyClientOptions { DisableChallengeResourceVerification = true });
 
   private static async Task<Uri> _startAsync() {
     await _gate.WaitAsync();

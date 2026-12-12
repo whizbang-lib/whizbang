@@ -43,6 +43,7 @@ public static class CentralEndpoints {
   private const string TOKEN_REFUSED = "token_refused";
   private const string ISSUER_UNAVAILABLE = "issuer_unavailable";
   private const string REFUSED = "refused";
+  private const string UNREADABLE_KEY = "unreadable_key";
   private const string ISSUED = "issued";
   private const string OK = "ok";
 
@@ -142,8 +143,17 @@ public static class CentralEndpoints {
   /// <param name="pattern">The routes' prefix.</param>
   /// <returns>The routes' group, for authorization.</returns>
   /// <exception cref="InvalidOperationException">The central service is not registered (<c>AddWhizbangCentral</c>).</exception>
-  public static RouteGroupBuilder MapWhizbangCentralKeyMigration(this IEndpointRouteBuilder endpoints, string pattern = CentralRoutes.KEY_MIGRATION) =>
-    throw new NotImplementedException();
+  public static RouteGroupBuilder MapWhizbangCentralKeyMigration(this IEndpointRouteBuilder endpoints, string pattern = CentralRoutes.KEY_MIGRATION) {
+    ArgumentNullException.ThrowIfNull(endpoints);
+    ArgumentException.ThrowIfNullOrEmpty(pattern);
+    _ = endpoints.ServiceProvider.GetService<CentralServer>()
+      ?? throw new InvalidOperationException("MapWhizbangCentralKeyMigration needs the central service: call AddWhizbangCentral() first.");
+    endpoints.ServiceProvider.GetService<WhizbangAvailabilityExemptions>()?.Add(pattern);
+    var group = endpoints.MapGroup(pattern);
+    group.MapGet(string.Empty, _migrationStatusAsync);
+    group.MapPost(string.Empty, _migrateAsync);
+    return group;
+  }
 
   private static async Task _tokenAsync(HttpContext http) {
     var server = _server(http);
@@ -352,6 +362,34 @@ public static class CentralEndpoints {
       listed.Add(DestroyRecordWire.From(record));
     }
     await _writeAsync(http, StatusCodes.Status200OK, listed, CentralServerJsonContext.Default.ListDestroyRecordWire).ConfigureAwait(false);
+  }
+
+  private static async Task _migrationStatusAsync(HttpContext http) {
+    var report = await http.RequestServices.GetRequiredService<CentralKeyMigration>().StatusAsync(http.RequestAborted).ConfigureAwait(false);
+    await _writeAsync(http, StatusCodes.Status200OK, report, CentralServerJsonContext.Default.KeyMigrationReport).ConfigureAwait(false);
+  }
+
+  private static async Task _migrateAsync(HttpContext http) {
+    var request = await _readAsync(http, CentralServerJsonContext.Default.KeyMigrationRequest).ConfigureAwait(false);
+    if (request is null) {
+      return;
+    }
+    var max = request.Max ?? CentralKeyMigration.DEFAULT_BATCH;
+    if (max <= 0) {
+      await _errorAsync(http, StatusCodes.Status400BadRequest, BAD_REQUEST, "Name a batch of one key or more (max).").ConfigureAwait(false);
+      return;
+    }
+    var server = _server(http);
+    try {
+      var report = await http.RequestServices.GetRequiredService<CentralKeyMigration>()
+        .MigrateAsync(Math.Min(max, CentralKeyMigration.MAX_BATCH), request.After?.ToRef(), http.RequestAborted).ConfigureAwait(false);
+      CentralLog.KeysRewrapped(server.Logger, report.Migrated, report.KeyEncryptionKeyId, report.Remaining);
+      await _writeAsync(http, StatusCodes.Status200OK, report, CentralServerJsonContext.Default.KeyMigrationReport).ConfigureAwait(false);
+    } catch (System.Security.Cryptography.CryptographicException ex) {
+      CentralLog.KeyUnreadable(server.Logger, ex);
+      await _errorAsync(http, StatusCodes.Status409Conflict, UNREADABLE_KEY, $"A key could not be unwrapped by any configured key backend: {ex.Message} "
+        + "Configure the backend that wrapped it (it stays readable beside the one keys are wrapped under) and run the migration again.").ConfigureAwait(false);
+    }
   }
 
   private static CentralServer _server(HttpContext http) => http.RequestServices.GetRequiredService<CentralServer>();

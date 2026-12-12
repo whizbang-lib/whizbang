@@ -1,7 +1,9 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Concurrent;
 using Azure.Core;
+using Azure.Security.KeyVault.Keys;
 using Azure.Security.KeyVault.Keys.Cryptography;
 
 namespace Whizbang.Central.AzureKeyVault;
@@ -14,17 +16,37 @@ namespace Whizbang.Central.AzureKeyVault;
 /// a vault object: a destroy deletes the key's row in the key database, never anything in the vault, so soft delete and
 /// purge protection apply to the key encryption key alone (keep purge protection on: losing it loses every key).
 /// </summary>
-internal sealed class AzureKeyVaultCentralKeyVault(Uri keyId, TokenCredential credential, CryptographyClientOptions clientOptions) : ICentralKeyVault {
+internal sealed class AzureKeyVaultCentralKeyVault(Uri keyId, TokenCredential credential, KeyClientOptions keyClientOptions,
+    CryptographyClientOptions clientOptions) : ICentralKeyVault {
   /// <summary>This backend's name, as <c>Whizbang:Central:KeyBackend</c> names it.</summary>
   internal const string NAME = "azure-key-vault";
 
-  public string Name => throw new NotImplementedException($"{keyId}{credential}{clientOptions}");
+  private readonly ConcurrentDictionary<string, CryptographyClient> _clients = new(StringComparer.Ordinal);
 
-  public string KeyName => throw new NotImplementedException();
+  public string Name => NAME;
 
-  public ValueTask<CentralVaultWrappedKey> WrapKeyAsync(ReadOnlyMemory<byte> key, CancellationToken cancellationToken) =>
-    throw new NotImplementedException();
+  public string KeyName { get; } = keyId.AbsoluteUri.TrimEnd('/');
 
-  public ValueTask<ReadOnlyMemory<byte>> UnwrapKeyAsync(CentralVaultWrappedKey wrapped, CancellationToken cancellationToken) =>
-    throw new NotImplementedException();
+  public async ValueTask<CentralVaultWrappedKey> WrapKeyAsync(ReadOnlyMemory<byte> key, CancellationToken cancellationToken) {
+    // Wrapped under an exact version, recorded with the key, so a rotation in the vault never orphans it: a key named
+    // without one is read first for its current version (once per instance and lifetime, like the wrap itself).
+    var identifier = new KeyVaultKeyIdentifier(keyId);
+    var version = string.IsNullOrEmpty(identifier.Version)
+      ? (await new KeyClient(identifier.VaultUri, credential, keyClientOptions).GetKeyAsync(identifier.Name, cancellationToken: cancellationToken)
+        .ConfigureAwait(false)).Value.Id
+      : identifier.SourceId;
+    var result = await _client(version.AbsoluteUri).WrapKeyAsync(KeyWrapAlgorithm.RsaOaep256, key.ToArray(), cancellationToken).ConfigureAwait(false);
+    return new CentralVaultWrappedKey(result.KeyId, result.EncryptedKey);
+  }
+
+  public async ValueTask<ReadOnlyMemory<byte>> UnwrapKeyAsync(CentralVaultWrappedKey wrapped, CancellationToken cancellationToken) {
+    // The exact version that wrapped it: a key rotated in the vault since still unwraps what its earlier version wrapped.
+    var result = await _client(wrapped.KeyVersion).UnwrapKeyAsync(KeyWrapAlgorithm.RsaOaep256, wrapped.WrappedKey, cancellationToken)
+      .ConfigureAwait(false);
+    return result.Key;
+  }
+
+  private CryptographyClient _client(string key) =>
+    _clients.GetOrAdd(key, static (id, state) => new CryptographyClient(new Uri(id, UriKind.Absolute), state.credential, state.clientOptions),
+      (credential, clientOptions));
 }
