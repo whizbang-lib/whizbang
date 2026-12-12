@@ -202,21 +202,37 @@ public class CentralErasureNoticeTests {
     var follower = orders.GetRequiredService<SubjectErasureFollower>();
     var worker = orders.GetRequiredService<SubjectErasureNoticeWorker>();
     var firstPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var subscribed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     follower.Polled += _ => firstPoll.TrySetResult();
-    worker.Subscribed += () => subscribed.TrySetResult();
+    // A poll that fails is retried only at the poll interval, which never passes here: it fails the test at once instead.
+    var pollFailed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    follower.PollFailed += ex => pollFailed.TrySetException(ex);
     await follower.StartAsync(CancellationToken.None);
     await worker.StartAsync(CancellationToken.None);
-    await firstPoll.Task;
-    await subscribed.Task;
+    try {
+      await _idleServicePhasesAsync(central, broker, clock, orders, eraser, erasures, follower, worker, other, firstPoll.Task, pollFailed.Task);
+    } finally {
+      // Stopped whatever happened, so a failed assertion is reported rather than left behind running workers.
+      await follower.StopAsync(CancellationToken.None);
+      await worker.StopAsync(CancellationToken.None);
+    }
+  }
+
+  private static async Task _idleServicePhasesAsync(CentralHost central, Broker broker, FakeTimeProvider clock, IServiceProvider orders,
+      IServiceProvider eraser, ServiceErasures erasures, SubjectErasureFollower follower, SubjectErasureNoticeWorker worker,
+      SubjectKeyRef other, Task firstPoll, Task pollFailed) {
+    await firstPoll;
+    await worker.WhenSubscribed;
 
     await eraser.GetRequiredService<ISubjectKeyStore>().DestroyAllAsync(_subject);
-    var cascaded = await erasures.CascadedAsync(1);
+    var cascading = erasures.CascadedAsync(1);
+    await await Task.WhenAny(cascading, pollFailed);
+    var cascaded = await cascading;
 
     await Assert.That(cascaded.Removed).IsEquivalentTo([_personal]);
     await Assert.That(clock.GetUtcNow()).IsEqualTo(new FakeTimeProvider().GetUtcNow()).Because("no poll interval passed");
-    await Assert.That(broker.Subscriptions.Single(d => d.Address == SubjectErasureTopic.NAME).Metadata!["SubscriberName"].GetString())
-      .IsEqualTo("orders");
+    // The central service's own instances subscribe too, under their own service's subscription.
+    await Assert.That(broker.Subscriptions.Where(d => d.Address == SubjectErasureTopic.NAME).Select(d => d.Metadata!["SubscriberName"].GetString()))
+      .Contains("orders");
     await Assert.That(orders.GetRequiredService<SubjectDataProtectionMetrics>().NoticesReceived).IsEqualTo(1L);
 
     // A repeated notice, an older one, and one for a sequence the feed does not have: none erases anything. The last wakes
@@ -232,18 +248,20 @@ public class CentralErasureNoticeTests {
         }
       }
     };
+    // Only the notice for 9 rings the follower, so the first poll after these are published is the one it caused.
+    var armed = false;
     follower.Polled += progress => {
-      if (progress.Head == 1 && allThree.Task.IsCompleted) {
+      if (Volatile.Read(ref armed)) {
         polledAfter.TrySetResult(progress);
       }
     };
+    Volatile.Write(ref armed, true);
     await broker.PublishNoticeAsync(1);
     await broker.PublishNoticeAsync(0);
     await broker.PublishNoticeAsync(9);
     await allThree.Task;
+    await await Task.WhenAny(polledAfter.Task, pollFailed);
     var progress = await polledAfter.Task;
-    await follower.StopAsync(CancellationToken.None);
-    await worker.StopAsync(CancellationToken.None);
 
     await Assert.That(received).IsEquivalentTo(
       [(new SubjectErasureNotice(1), false), (new SubjectErasureNotice(0), false), (new SubjectErasureNotice(9), true)],
@@ -271,13 +289,17 @@ public class CentralErasureNoticeTests {
     await worker.ExecuteTask!;
     var message = new TransportMessage(
       SubjectErasureTopic.Envelope(new SubjectErasureNotice(3), null, DateTimeOffset.UnixEpoch), "Some.Other.Type, Elsewhere");
-    await worker.HandleAsync([message], CancellationToken.None);
+    // A body with no envelope type at all is named by its payload's own type.
+    var untyped = new TransportMessage(
+      SubjectErasureTopic.Envelope(new SubjectErasureNotice(4), null, DateTimeOffset.UnixEpoch), null);
+    await worker.HandleAsync([message, untyped], CancellationToken.None);
 
     var records = logs.GetSnapshot().Where(r => r.Category == typeof(SubjectErasureNoticeWorker).FullName).ToList();
     await Assert.That(worker.ExecuteTask!.IsCompletedSuccessfully).IsTrue();
-    await Assert.That(records.Select(r => r.Level)).IsEquivalentTo([LogLevel.Warning, LogLevel.Warning]);
+    await Assert.That(records.Select(r => r.Level)).IsEquivalentTo([LogLevel.Warning, LogLevel.Warning, LogLevel.Warning]);
     await Assert.That(records[0].Exception).IsTypeOf<CapabilityHeldException>();
     await Assert.That(records[1].Message).Contains("Some.Other.Type");
+    await Assert.That(records[2].Message).Contains("JsonElement");
     await Assert.That(received).IsEqualTo(0);
     await Assert.That(orders.GetRequiredService<SubjectDataProtectionMetrics>().NoticesReceived).IsEqualTo(0L);
     await Assert.That(broker.Subscriptions).IsEmpty();
@@ -289,22 +311,13 @@ public class CentralErasureNoticeTests {
     await using var central = await CentralHost.StartAsync(services => services.AddWhizbangTransport(_ => broker));
     var (orders, _) = await central.EnrollServiceAsync("orders", more: services => services.AddWhizbangTransport(_ => broker));
     var serviceWorker = orders.GetRequiredService<SubjectErasureNoticeWorker>();
+    // The central service's own worker is a hosted service of its app, started with it.
     var centralWorker = central.App.Services.GetRequiredService<SubjectErasureNoticeWorker>();
-    var subscriptions = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var count = 0;
-    void onSubscribed() {
-      if (Interlocked.Increment(ref count) == 2) {
-        subscriptions.TrySetResult();
-      }
-    }
-    serviceWorker.Subscribed += onSubscribed;
-    centralWorker.Subscribed += onSubscribed;
 
     await serviceWorker.StartAsync(CancellationToken.None);
-    await centralWorker.StartAsync(CancellationToken.None);
-    await subscriptions.Task;
+    await serviceWorker.WhenSubscribed;
+    await centralWorker.WhenSubscribed;
     await serviceWorker.StopAsync(CancellationToken.None);
-    await centralWorker.StopAsync(CancellationToken.None);
 
     var names = broker.Subscriptions.Where(d => d.Address == SubjectErasureTopic.NAME)
       .Select(d => d.Metadata!["SubscriberName"].GetString()!).ToList();

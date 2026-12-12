@@ -46,8 +46,10 @@ internal sealed partial class SubjectErasureNoticeWorker : BackgroundService {
     _logger = logger ?? NullLogger<SubjectErasureNoticeWorker>.Instance;
   }
 
-  /// <summary>Raised once the subscription is open: the signal a test waits on.</summary>
-  internal event Action? Subscribed;
+  private readonly TaskCompletionSource _subscribed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+  /// <summary>Completes once the subscription is open: the signal a test waits on.</summary>
+  internal Task WhenSubscribed => _subscribed.Task;
 
   /// <summary>Raised after each notification is handled, with whether it woke the follower.</summary>
   internal event Action<SubjectErasureNotice, bool>? Received;
@@ -66,7 +68,7 @@ internal sealed partial class SubjectErasureNoticeWorker : BackgroundService {
       return;
     }
     LogSubscribed(_logger, _service);
-    Subscribed?.Invoke();
+    _subscribed.TrySetResult();
   }
 
   /// <summary>Hands each notification's sequence to the follower; anything else on the topic is logged and dropped.</summary>
@@ -80,7 +82,9 @@ internal sealed partial class SubjectErasureNoticeWorker : BackgroundService {
         continue;
       }
       _metrics.CountNoticeReceived();
-      Received?.Invoke(notice, _follower.SequenceSeen(notice.Sequence));
+      // Woken first, on its own line: an argument of a null-conditional call is never evaluated when nothing listens.
+      var woke = _follower.SequenceSeen(notice.Sequence);
+      Received?.Invoke(notice, woke);
     }
     return Task.CompletedTask;
   }

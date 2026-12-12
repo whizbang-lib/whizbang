@@ -7,8 +7,10 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Whizbang.Central.Client;
 using Whizbang.Core.DataProtection;
+using Whizbang.Core.Observability;
 using Whizbang.Core.Offloads;
 using Whizbang.Core.OperatingMode;
+using Whizbang.Core.Transports;
 using Whizbang.Data.Postgres.DataProtection;
 
 namespace Whizbang.Central;
@@ -22,8 +24,9 @@ public static class CentralServiceCollectionExtensions {
   /// <c>Whizbang:Central</c>, then applies <paramref name="configure"/>; keeps keys in the separate key database
   /// (<c>AddWhizbangSubjectKeyDatabase</c>, configured from <c>Whizbang:DataProtection:KeyDatabase</c> and
   /// <paramref name="keyDatabase"/>), which is also this service's own <see cref="ISubjectKeyStore"/>, in process; and
-  /// registers the token issuer, the enrollment directory (<see cref="ICentralEnrollment"/>) and the metrics. Map the
-  /// endpoints with <c>MapWhizbangCentral()</c>.
+  /// registers the token issuer, the enrollment directory (<see cref="ICentralEnrollment"/>) and the metrics. With a
+  /// transport registered, every destroy that commits is announced on the broker (#3066), and the role's instances receive
+  /// the announcements like any service. Map the endpoints with <c>MapWhizbangCentral()</c>.
   /// </summary>
   /// <remarks>
   /// It composes into a dedicated host or into an application service, which then holds the role beside its own work. A
@@ -103,6 +106,14 @@ public static class CentralServiceCollectionExtensions {
     services.TryAddSingleton<ICentralKeyBackend>(static sp => new KeyStoreCentralBackend(
       sp.GetRequiredService<ISubjectKeyStore>(), sp.GetRequiredService<ICentralKeyDestroyer>()));
     services.TryAddSingleton(static sp => new CentralMetrics(sp.GetService<System.Diagnostics.Metrics.IMeterFactory>()));
+    // #3066: after a destroy commits, the feed's new head goes out on the broker when a transport is registered; the
+    // service's own eraser announces through it too, and the role's instances receive the notices like any service.
+    services.TryAddSingleton(static sp => new CentralErasureNotifier(
+      sp.GetService<ITransport>, sp.GetRequiredService<ISubjectKeyStore>(), sp.GetService<IServiceInstanceProvider>(),
+      sp.GetService<TimeProvider>() ?? TimeProvider.System, sp.GetRequiredService<SubjectDataProtectionMetrics>(),
+      sp.GetService<ILogger<CentralErasureNotifier>>()));
+    services.TryAddSingleton<ISubjectErasureAnnouncer>(static sp => sp.GetRequiredService<CentralErasureNotifier>());
+    SubjectErasureNoticeWorker.Register(services);
     services.TryAddSingleton(static sp => new CentralServer {
       Directory = sp.GetRequiredService<ICentralDirectory>(),
       Tokens = sp.GetRequiredService<CentralTokenService>(),
@@ -111,6 +122,7 @@ public static class CentralServiceCollectionExtensions {
       Destroyer = sp.GetRequiredService<ICentralKeyDestroyer>(),
       Backend = sp.GetRequiredService<ICentralKeyBackend>(),
       Metrics = sp.GetRequiredService<CentralMetrics>(),
+      Notifier = sp.GetRequiredService<CentralErasureNotifier>(),
       OperatingState = sp.GetRequiredService<IOperatingState>(),
       Logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("Whizbang.Central"),
     });
