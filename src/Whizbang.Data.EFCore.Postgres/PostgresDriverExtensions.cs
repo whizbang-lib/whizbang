@@ -534,6 +534,8 @@ public static class PostgresDriverExtensions {
         // <docs>messaging/addressed-delivery#the-integrity-capability</docs>
         selector.Services.TryAddSingleton(new global::Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement(
           global::Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS));
+        // TURNKEY (#3070): the origins the fill named for never announcing it, so each is named once per process.
+        selector.Services.TryAddSingleton<UnannouncedOriginWarnings>();
         // TURNKEY: the maintenance step that settles, by verification, the received events an origin purged before it kept
         // positions (#2979): it proves their streams, asks the origin's digest of each epoch they belong to, and places them
         // only when the epoch verifies. Idle-gated and under the maintainer turn.

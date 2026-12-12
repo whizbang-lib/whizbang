@@ -127,6 +127,8 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it bounds the verified-placement asks one maintenance cycle sends, and a bound below one sends none (#2979)");
     _atLeastOne(failures, "OriginPositionFill:PlacedChildReaskMaxRowsRead", options.OriginPositionFill.PlacedChildReaskMaxRowsRead,
       "it bounds the held events one placed-child re-ask reads, and a bound below one reads none, so no child is asked again (#3067)");
+    _positive(failures, "OriginPositionFill:UnannouncedOriginWarnAfter", options.OriginPositionFill.UnannouncedOriginWarnAfter,
+      "it is how long an origin that never announced it names ids may hold unresolved rows before it is named, and an empty age names it at once (#3070)");
     _atLeastOne(failures, "ArchivedPositionIndex:BatchSize", options.ArchivedPositionIndex.BatchSize,
       "it bounds the archived objects one maintenance cycle reads back, and a bound below one reads none, so their positions are never recorded (#2708)");
     _positive(failures, "ArchivedPositionIndex:MaxCycleDuration", options.ArchivedPositionIndex.MaxCycleDuration,

@@ -298,6 +298,18 @@ public sealed class OriginPositionFillOptions {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs:Ask_ReadsAtMostItsBoundOfHeldEventsPerCall_AndGoesOnWhereItStoppedAsync</tests>
   public int PlacedChildReaskMaxRowsRead { get; set; } = DEFAULT_PLACED_CHILD_REASK_MAX_ROWS_READ;
 
+  /// <summary>
+  /// How long an origin that never announced that it names its composite children's ids may hold unresolved identity rows
+  /// before it is named to an operator (<c>...:OriginPositionFill:UnannouncedOriginWarnAfter</c>, default 7 days, #3070).
+  /// Such an origin (an earlier release) is never asked for the ids, so its rows stay unresolved and hold its seal; nothing
+  /// times them out. Once its oldest such row is this old, the fill logs one warning naming the origin and its row count, so
+  /// an operator upgrades it. Must be positive.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PlacedChildReask.cs:Step_CountsUnresolvedRowsByOrigin_AndWarnsOnceAboutAnOriginThatNeverAnnounced_PastTheAgeAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
+  public TimeSpan UnannouncedOriginWarnAfter { get; set; } = TimeSpan.FromDays(7);
+
   /// <summary>The default of <see cref="PlacedChildReaskMaxRowsRead"/>.</summary>
   public const int DEFAULT_PLACED_CHILD_REASK_MAX_ROWS_READ = 2_000;
 }

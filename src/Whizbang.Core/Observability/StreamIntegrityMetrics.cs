@@ -729,6 +729,11 @@ public sealed class StreamIntegrityMetrics {
       "whizbang.stream_integrity.origin_positions_awaiting_operator",
       () => _perOrigin(_awaitingOperator),
       description: "Received events escalated to an operator and still unsettled (held without a position, not placed), per origin");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.identity_unresolved_buckets",
+      _observeIdentityUnresolved,
+      description: "Ledger rows of composite children held under legacy ids whose origin ids are not resolved yet (#3070), per origin "
+                   + "and announced (true when the origin names ids on request, false when it never announced it, so it is never asked)");
     EventsPlacedByVerification = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.events_placed",
       description: "Received events placed in an epoch by verification, purged by their origin before it kept positions; tagged by origin");
@@ -1077,6 +1082,23 @@ public sealed class StreamIntegrityMetrics {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownBackoff.cs:Step_PublishesTheEventsAwaitingAnOperator_PerOriginAsync</tests>
   public void UpdateOriginPositionsAwaitingOperator(IReadOnlyList<(Guid OriginServiceId, long Awaiting)>? awaiting) =>
     _awaitingOperator = awaiting ?? [];
+
+  private volatile IReadOnlyList<IdentityUnresolvedReading> _identityUnresolved = [];
+
+  /// <summary>
+  /// #3070: publishes, per origin, the unresolved identity rows this service holds (composite children placed under their
+  /// legacy ids whose origin ids the re-ask has not resolved yet), read each maintenance cycle by the position fill.
+  /// </summary>
+  /// <param name="readings">One per origin holding such rows.</param>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PlacedChildReask.cs:Step_CountsUnresolvedRowsByOrigin_AndWarnsOnceAboutAnOriginThatNeverAnnounced_PastTheAgeAsync</tests>
+  public void UpdateIdentityUnresolved(IReadOnlyList<IdentityUnresolvedReading> readings) =>
+    _identityUnresolved = readings;
+
+  private IEnumerable<Measurement<long>> _observeIdentityUnresolved() =>
+    _identityUnresolved.Select(r => new Measurement<long>(r.Buckets,
+      new KeyValuePair<string, object?>(ORIGIN_SERVICE_ID_TAG, r.OriginServiceId.ToString()),
+      new KeyValuePair<string, object?>("announced", r.NamesIds ? "true" : "false")));
 
   private static Measurement<long>[] _perOrigin(IReadOnlyList<(Guid OriginServiceId, long Count)> counts) {
     var measurements = new Measurement<long>[counts.Count];
@@ -1547,3 +1569,17 @@ public sealed record IntegritySealReading {
 /// <docs>resilience/stream-integrity#integrity-instruments</docs>
 public sealed record LaneSeal(
   Guid OriginServiceId, long SealedThrough, double AgeSeconds, long? OpenWindowEvents = null, bool OpenWindowCapped = false);
+
+/// <summary>
+/// #3070: one origin's unresolved identity rows: composite children a consumer placed under their legacy ids whose origin
+/// ids the placed-child re-ask has not resolved yet.
+/// </summary>
+/// <param name="OriginServiceId">The origin.</param>
+/// <param name="OriginServiceName">Its name, from its checkpoints; its id when none was recorded.</param>
+/// <param name="NamesIds">Whether it names its children's ids on request (it announced so, or answered as such a release
+/// does); when false it is never asked, and its rows hold its seal until it is upgraded.</param>
+/// <param name="Buckets">The unresolved ledger rows.</param>
+/// <param name="OldestLostAt">When the oldest of them was recorded.</param>
+/// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+public readonly record struct IdentityUnresolvedReading(
+  Guid OriginServiceId, string OriginServiceName, bool NamesIds, long Buckets, DateTimeOffset OldestLostAt);

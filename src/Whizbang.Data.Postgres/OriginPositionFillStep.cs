@@ -85,6 +85,9 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
 
   private readonly ILogger _logger;
 
+  // #3070: the origins named in this step's life, when the host registered no UnannouncedOriginWarnings to share.
+  private readonly UnannouncedOriginWarnings _warned = new();
+
   /// <summary>Creates the step.</summary>
   /// <param name="logger">Logs each batch.</param>
   public OriginPositionFillStep(ILogger logger) {
@@ -153,6 +156,11 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     metrics?.UpdateUnfilledOriginPositions(unfilled);
     // #3015: the operator's view of what was escalated to them and is still unsettled; read only when it is published.
     metrics?.UpdateOriginPositionsAwaitingOperator(await store.AwaitingOperatorAsync(cancellationToken).ConfigureAwait(false));
+    // #3070: the unresolved identity rows per origin, and an origin that never announced it names ids, named once.
+    var unresolved = await store.IdentityUnresolvedAsync(cancellationToken).ConfigureAwait(false);
+    metrics?.UpdateIdentityUnresolved(unresolved);
+    _nameUnannouncedOrigins(unresolved, options.UnannouncedOriginWarnAfter,
+      (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow(), services.GetService<UnannouncedOriginWarnings>() ?? _warned);
 
     var tracker = services.GetService<IntegrityGapTracker>();
     var transport = services.GetService<ITransport>();
@@ -286,6 +294,20 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
       IntegrityControlDestination.For(origin.Topic, ask.OriginServiceId, typeof(RequestOriginPositions), wire.Integrity),
       serialized.EnvelopeType, cancellationToken: cancellationToken).ConfigureAwait(false);
     return origin.Name;
+  }
+
+  /// <summary>
+  /// #3070: an origin that never announced that it names its composite children's ids is never asked, so its unresolved
+  /// identity rows hold its seal for good. Once its oldest is <paramref name="after"/> old, it is named in one warning with
+  /// its row count, once, so an operator upgrades it. Nothing times the rows out: the seal never passes unverified data.
+  /// </summary>
+  private void _nameUnannouncedOrigins(IReadOnlyList<IdentityUnresolvedReading> unresolved, TimeSpan after, DateTimeOffset now,
+      UnannouncedOriginWarnings warned) {
+    foreach (var reading in unresolved) {
+      if (!reading.NamesIds && now - reading.OldestLostAt >= after && warned.First(reading.OriginServiceId)) {
+        LogUnannouncedOrigin(_logger, reading.OriginServiceName, reading.OriginServiceId, reading.Buckets, after);
+      }
+    }
   }
 
   // #3016: what a cycle dropped as a repeat of an ask it had already sent, counted and logged once per cycle.
@@ -516,6 +538,13 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     Message = "Origin position fill dropped {Repeats} batch(es) that named the same events of the same origin as an ask " +
               "already sent this cycle: one request per origin, events and kind per cycle (#3016)")]
   static partial void LogRepeatsDropped(ILogger logger, int repeats);
+
+  [LoggerMessage(EventId = 12, Level = LogLevel.Warning,
+    Message = "Origin '{OriginServiceName}' ({OriginServiceId}) never announced that it names its composite children's ids, " +
+              "so it is never asked for them: {Buckets} unresolved identity row(s) of its have held its seal here for longer " +
+              "than {After}. Upgrade that origin to a release that announces it in its addressed-delivery hello; nothing times " +
+              "these rows out (#3070)")]
+  static partial void LogUnannouncedOrigin(ILogger logger, string originServiceName, Guid originServiceId, long buckets, TimeSpan after);
 
   [LoggerMessage(EventId = 11, Level = LogLevel.Warning,
     Message = "Origin position fill: its {Source} ask failed, so this cycle asks nothing more of it; the other sources and " +

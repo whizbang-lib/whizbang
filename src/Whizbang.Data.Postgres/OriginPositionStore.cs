@@ -5,6 +5,7 @@ using Npgsql;
 using NpgsqlTypes;
 using Whizbang.Core;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
 
 namespace Whizbang.Data.Postgres;
@@ -977,6 +978,28 @@ public sealed class OriginPositionStore {
       counts.Add((reader.GetGuid(0), reader.GetInt64(1)));
     }
     return counts;
+  }
+
+  /// <summary>
+  /// #3070: per origin, the unresolved identity rows (<c>wh_integrity_identity_unresolved_by_origin</c>): composite children
+  /// placed under their legacy ids whose origin ids the re-ask has not resolved yet, and whether the origin names ids.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>One reading per origin holding such rows.</returns>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PlacedChildReask.cs:Step_CountsUnresolvedRowsByOrigin_AndWarnsOnceAboutAnOriginThatNeverAnnounced_PastTheAgeAsync</tests>
+  public async Task<IReadOnlyList<IdentityUnresolvedReading>> IdentityUnresolvedAsync(CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT origin_service_id, origin_service_name, names_ids, buckets, oldest_lost_at FROM {_prefix}wh_integrity_identity_unresolved_by_origin()",
+      connection);
+    var readings = new List<IdentityUnresolvedReading>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      readings.Add(new IdentityUnresolvedReading(reader.GetGuid(0), reader.GetString(1), reader.GetBoolean(2),
+        reader.GetInt64(3), reader.GetFieldValue<DateTimeOffset>(4)));
+    }
+    return readings;
   }
 
   /// <summary>Per origin, the eligible received events still held without a position (<c>wh_origin_positions_unfilled</c>).</summary>
