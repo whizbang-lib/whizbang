@@ -21,6 +21,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 public class DapperSoftDeleteStoreTests : PostgresTestBase {
   private const string TABLE_NAME = "wh_per_dapper_lives__store";
   private const string LEGACY_TABLE = "wh_per_dapper_lives_legacy__store";
+  private const string UNIQUE_TABLE = "wh_per_dapper_lives_unique__store";
   private static readonly Guid _live = PerspectiveLives.LiveKey;
   private JsonSerializerOptions _jsonOptions = null!;
 
@@ -154,6 +155,26 @@ public class DapperSoftDeleteStoreTests : PostgresTestBase {
 
     await Assert.That(answer).IsEquivalentTo([deleted]);
     await Assert.That(await store.DeletedAmongAsync([])).IsEmpty();
+  }
+
+  [Test]
+  public async Task AUniqueValue_IsHeldByTheLiveRecordOnly_NotByADeletedOneAsync() {
+    // #3063: the index the Dapper schema builds for [PhysicalField(Unique = true)] on a table that keeps lives.
+    await _executeAsync($"""
+      CREATE TABLE {UNIQUE_TABLE} (
+        id UUID NOT NULL, deleted_id UUID NOT NULL DEFAULT '{_live}', deleted_at TIMESTAMPTZ, sku TEXT,
+        PRIMARY KEY (id, deleted_id));
+      CREATE UNIQUE INDEX IF NOT EXISTS ix_{UNIQUE_TABLE}_sku_live ON {UNIQUE_TABLE}(sku) WHERE deleted_id = '{_live}';
+      """);
+    var deleted = Guid.CreateVersion7();
+    await _executeAsync($"INSERT INTO {UNIQUE_TABLE} (id, deleted_id, deleted_at, sku) VALUES ('{deleted}', '{Guid.CreateVersion7()}', now(), 'A-1')");
+
+    await _executeAsync($"INSERT INTO {UNIQUE_TABLE} (id, sku) VALUES ('{Guid.CreateVersion7()}', 'A-1')");
+    var second = await Assert.ThrowsAsync<PostgresException>(() =>
+      _executeAsync($"INSERT INTO {UNIQUE_TABLE} (id, sku) VALUES ('{Guid.CreateVersion7()}', 'A-1')"));
+
+    await Assert.That(second!.SqlState).IsEqualTo(PostgresErrorCodes.UniqueViolation)
+      .Because("two live records still cannot share the value; only a deleted record stops holding it");
   }
 
   private async Task<long> _countAsync(string table, Guid stream) {

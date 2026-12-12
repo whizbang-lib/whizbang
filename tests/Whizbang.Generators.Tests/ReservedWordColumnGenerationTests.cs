@@ -218,7 +218,14 @@ public class ReservedWordColumnGenerationTests {
     var sql = _dapperSchema();
 
     await Assert.That(sql).Contains("CREATE INDEX IF NOT EXISTS ix_wh_per_keyword_order ON wh_per_keyword__store(\"\"order\"\");");
-    await Assert.That(sql).Contains("CREATE UNIQUE INDEX IF NOT EXISTS ix_wh_per_keyword_user ON wh_per_keyword__store(\"\"user\"\");");
+    // #3063: one live record per value; a deleted record keeps its value without holding it. The full unique index an
+    // earlier release built is dropped once the partial one stands beside it.
+    await Assert.That(sql).Contains(
+      "CREATE UNIQUE INDEX IF NOT EXISTS ix_wh_per_keyword_user_live ON wh_per_keyword__store(\"\"user\"\") WHERE deleted_id = '00000000-0000-0000-0000-000000000000';");
+    await Assert.That(sql).Contains("DROP INDEX IF EXISTS ix_wh_per_keyword_user;");
+    await Assert.That(sql.IndexOf("DROP INDEX IF EXISTS ix_wh_per_keyword_user;", StringComparison.Ordinal))
+      .IsGreaterThan(sql.IndexOf("ix_wh_per_keyword_user_live", StringComparison.Ordinal))
+      .Because("the value stays unique among live records throughout: the partial index exists before the full one goes");
   }
 
   [Test]
