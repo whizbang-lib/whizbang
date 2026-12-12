@@ -27,7 +27,7 @@ namespace Whizbang.Data.Postgres.DataProtection;
   Justification = "Only identifiers are formatted in: the schema prefix, quoted, and perspective table names read from the generated registry and checked as bare identifiers. Every value is a bound parameter.")]
 public sealed class PostgresSubjectErasureStore(
     Func<CancellationToken, ValueTask<NpgsqlConnection>> openConnection, string? schema = null, TimeProvider? timeProvider = null)
-  : ISubjectStreamLocator, ISubjectErasureLedger, ISubjectErasureRows {
+  : ISubjectErasureLedger, ISubjectErasureRows, ISubjectKeyReencryptionStore {
   private readonly Func<CancellationToken, ValueTask<NpgsqlConnection>> _open =
     openConnection ?? throw new ArgumentNullException(nameof(openConnection));
   private readonly string _prefix = schema is null ? string.Empty : SqlText.Identifier(schema) + ".";
@@ -170,6 +170,30 @@ public sealed class PostgresSubjectErasureStore(
     }
     return changed.Count;
   }
+
+  // RED-STUB-BEGIN
+  /// <inheritdoc />
+  public ValueTask<IReadOnlyList<SealedDocument>> ReadEventsAsync(IReadOnlyCollection<Guid> subjects, CancellationToken cancellationToken = default) =>
+    throw new NotSupportedException("RED");
+
+  /// <inheritdoc />
+  public ValueTask<IReadOnlyList<SealedDocument>> ReadRowsAsync(
+      string table, IReadOnlyCollection<Guid> streams, IReadOnlyCollection<Guid> subjects, CancellationToken cancellationToken = default) =>
+    throw new NotSupportedException("RED");
+
+  /// <inheritdoc />
+  public ValueTask<IReadOnlyList<SealedDocument>> ReadSnapshotsAsync(
+      string perspectiveName, IReadOnlyCollection<Guid> streams, CancellationToken cancellationToken = default) =>
+    throw new NotSupportedException("RED");
+
+  /// <inheritdoc />
+  public ValueTask<bool> ReplaceAsync(SealedDocument document, string json, CancellationToken cancellationToken = default) =>
+    throw new NotSupportedException("RED");
+
+  /// <inheritdoc />
+  public ValueTask RecordAsync(SubjectKeyReencryptionRecord record, CancellationToken cancellationToken = default) =>
+    throw new NotSupportedException("RED");
+  // RED-STUB-END
 
   private string _table(string table) => _prefix + PgIdentifier.RequireBare(table, nameof(table));
 

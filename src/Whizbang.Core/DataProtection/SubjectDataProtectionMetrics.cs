@@ -71,6 +71,21 @@ public sealed class SubjectDataProtectionMetrics {
 
   /// <summary>Erasure notifications this service received from the broker, each of which only wakes its follower.</summary>
   public const string NOTICES_RECEIVED = "whizbang.data_protection.erasure.notices_received";
+
+  /// <summary>Keys re-wrapped under the current key encryption key by a rotation or a backend migration (#3089).</summary>
+  public const string KEYS_REWRAPPED = "whizbang.data_protection.keys.rewrapped";
+
+  /// <summary>New data-key versions a rotation made (#3089).</summary>
+  public const string KEY_VERSIONS_CREATED = "whizbang.data_protection.keys.versions_created";
+
+  /// <summary>Documents a re-encryption sealed again under the current key versions, tagged by kind (#3089).</summary>
+  public const string DOCUMENTS_REENCRYPTED = "whizbang.data_protection.reencryption.documents";
+
+  /// <summary>The age of the oldest key encryption key wrap in use (#3089).</summary>
+  public const string KEK_OLDEST_AGE = "whizbang.data_protection.kek.oldest_age";
+
+  /// <summary>The tag naming where a re-encrypted document is stored: event, row or snapshot.</summary>
+  public const string KIND_TAG = "kind";
 #pragma warning restore CA1707
 
   private static readonly SubjectErasureLevel[] _levels = Enum.GetValues<SubjectErasureLevel>();
@@ -90,6 +105,10 @@ public sealed class SubjectDataProtectionMetrics {
   private long _stalledSinceTicks = NOT_STALLED;
   private Func<(long Hits, long Misses)> _keyCache = static () => (0, 0);
   private Func<long> _keyFetchWaits = static () => 0;
+  private long _rewrapped;
+  private long _versionsCreated;
+  private readonly long[] _reencrypted = new long[Enum.GetValues<SealedDocumentKind>().Length];
+  private long _oldestWrapTicks = NOT_STALLED;
 
   private const long NOT_STALLED = -1;
 
@@ -132,7 +151,52 @@ public sealed class SubjectDataProtectionMetrics {
       description: "Erasure notifications the central service could not publish; the feed and polling still reach every service");
     _ = Meter.CreateObservableCounter(NOTICES_RECEIVED, () => NoticesReceived, unit: "{notice}",
       description: "Erasure notifications this service received, each of which only wakes its erasure follower");
+    _ = Meter.CreateObservableCounter(KEYS_REWRAPPED, () => KeysRewrapped, unit: "{key}",
+      description: "Keys re-wrapped under the current key encryption key by a key encryption key rotation or a backend migration");
+    _ = Meter.CreateObservableCounter(KEY_VERSIONS_CREATED, () => VersionsCreated, unit: "{version}",
+      description: "New data-key versions made by rotating subject keys");
+    _ = Meter.CreateObservableCounter(DOCUMENTS_REENCRYPTED, _observeReencrypted, unit: "{document}",
+      description: "Events, read model rows and snapshots a re-encryption sealed again under the current key versions, tagged by kind");
+    _ = Meter.CreateObservableGauge(KEK_OLDEST_AGE, _observeOldestWrapAge, unit: "s",
+      description: "Seconds since the oldest key still in the key store was wrapped: how long its key encryption key has been in use; zero until measured");
   }
+
+  /// <summary>Keys re-wrapped so far (#3089).</summary>
+  public long KeysRewrapped => Interlocked.Read(ref _rewrapped);
+
+  /// <summary>Data-key versions made so far (#3089).</summary>
+  public long VersionsCreated => Interlocked.Read(ref _versionsCreated);
+
+  /// <summary>Documents of <paramref name="kind"/> re-encrypted so far (#3089).</summary>
+  /// <param name="kind">Where the documents are stored.</param>
+  /// <returns>The count.</returns>
+  public long Reencrypted(SealedDocumentKind kind) => Interlocked.Read(ref _reencrypted[(int)kind]);
+
+  /// <summary>Counts keys re-wrapped (#3089).</summary>
+  /// <param name="keys">How many.</param>
+  public void CountRewrapped(long keys) => Interlocked.Add(ref _rewrapped, keys);
+
+  /// <summary>Counts data-key versions a rotation made (#3089).</summary>
+  /// <param name="versions">How many.</param>
+  public void CountVersionsCreated(long versions) => Interlocked.Add(ref _versionsCreated, versions);
+
+  /// <summary>Counts documents a re-encryption sealed again (#3089).</summary>
+  /// <param name="kind">Where they are stored.</param>
+  /// <param name="documents">How many.</param>
+  public void CountReencrypted(SealedDocumentKind kind, long documents) => Interlocked.Add(ref _reencrypted[(int)kind], documents);
+
+  /// <summary>
+  /// Records when the oldest key still in the key store was wrapped (#3089), or, with <see langword="null"/>, that it holds
+  /// none. The key store measures it when it starts and with each re-wrap status.
+  /// </summary>
+  /// <param name="wrappedAt">When the oldest wrap was made, or <see langword="null"/>.</param>
+  public void RecordOldestWrap(DateTimeOffset? wrappedAt) =>
+    Interlocked.Exchange(ref _oldestWrapTicks, wrappedAt is { } at ? at.UtcTicks : NOT_STALLED);
+
+  /// <summary>When the oldest key still in the key store was wrapped, as last measured; <see langword="null"/> when unknown (#3089).</summary>
+  public DateTimeOffset? OldestWrapAt => Interlocked.Read(ref _oldestWrapTicks) is var ticks && ticks != NOT_STALLED
+    ? new DateTimeOffset(ticks, TimeSpan.Zero)
+    : null;
 
   /// <summary>The meter the instruments are on.</summary>
   public Meter Meter { get; }
@@ -226,6 +290,21 @@ public sealed class SubjectDataProtectionMetrics {
   public void CountNoticeReceived() => Interlocked.Increment(ref _noticesReceived);
 
   private static int _slot(SubjectErasureLevel level, SubjectErasureOrigin origin) => ((int)level * _origins.Length) + (int)origin;
+
+  private double _observeOldestWrapAge() {
+    var since = Interlocked.Read(ref _oldestWrapTicks);
+    return since == NOT_STALLED ? 0 : Math.Max(0, (_time.GetUtcNow().UtcTicks - since) / (double)TimeSpan.TicksPerSecond);
+  }
+
+  private IEnumerable<Measurement<long>> _observeReencrypted() {
+    foreach (var kind in Enum.GetValues<SealedDocumentKind>()) {
+      yield return new Measurement<long>(Reencrypted(kind), new KeyValuePair<string, object?>(KIND_TAG, kind switch {
+        SealedDocumentKind.Event => "event",
+        SealedDocumentKind.Row => "row",
+        _ => "snapshot",
+      }));
+    }
+  }
 
   private double _observeStalledAge() {
     var since = Interlocked.Read(ref _stalledSinceTicks);

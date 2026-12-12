@@ -49,6 +49,7 @@ public static class DataProtectionServiceCollectionExtensions {
       return leases;
     }));
     _addErasure(services);
+    _addRotation(services);
     _addScheduling(services);
     _addRetention(services);
     return services;
@@ -89,6 +90,16 @@ public static class DataProtectionServiceCollectionExtensions {
     services.TryAddSingleton(sp => new SubjectDataProtectionMetrics(
       sp.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>(), sp.GetService<TimeProvider>()));
   }
+
+  // #3089: key rotation and eager re-encryption, over the storage driver's documents when one is registered.
+  private static void _addRotation(IServiceCollection services) =>
+    services.TryAddSingleton<ISubjectKeyRotator>(sp => new SubjectKeyRotator(
+      sp.GetRequiredService<ISubjectKeyStore>(), sp.GetRequiredService<IFieldCipher>(),
+      sp.GetRequiredService<IOptions<SubjectKeyCacheOptions>>().Value.MaxAge,
+      sp.GetService<ISubjectKeyReencryptionStore>(), sp.GetRequiredService<IServiceScopeFactory>(),
+      sp.GetRequiredService<SubjectDataProtectionMetrics>(), sp.GetService<TimeProvider>()) {
+      Logger = sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectKeyRotator>>() ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<SubjectKeyRotator>.Instance,
+    });
 
   // #3009: scheduled erasure, over the temporal engine a storage driver registers. Without one the scheduler says so.
   private static void _addScheduling(IServiceCollection services) =>
