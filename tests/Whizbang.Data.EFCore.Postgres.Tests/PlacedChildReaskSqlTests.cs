@@ -82,7 +82,8 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
   private static Task _answersIdsAsync(NpgsqlConnection conn, Guid origin) =>
     _execAsync(conn, "SELECT wh_record_origin_answers_ids(@o, NOW(), ARRAY[]::uuid[])", ("o", origin));
 
-  private static Task _identityRowAsync(NpgsqlConnection conn, Guid origin, Guid stream, string reason = "identity") =>
+  // #3070: a settled identity difference is recorded unresolved; the re-ask resolves it, or records it lost.
+  private static Task _identityRowAsync(NpgsqlConnection conn, Guid origin, Guid stream, string reason = "identity_unresolved") =>
     _execAsync(conn, """
       INSERT INTO wh_integrity_ledger (origin_service_id, tenant_scope, event_type, stream_id, origin_lo, origin_hi, local_lo, local_hi,
         last_reported_at, repair_attempts, last_touched, first_seen_at, is_deficit, deficit_events, given_up_rearms,
@@ -562,6 +563,77 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
       .Because("the announcement is kept in the database, under the name as the handshake normalizes it");
     await Assert.That(afterOlderReply!.EventIds).IsEquivalentTo(children)
       .Because("the latest heard wins: the later stream is not read, while the children already asked keep their bounded asks");
+  }
+
+  // ── #3070: identity unresolved, bounded ─────────────────────────────────────────────────────────────────────
+
+  private static Task<long> _reasonCountAsync(NpgsqlConnection conn, Guid stream, string reason) =>
+    _countAsync(conn, "SELECT count(*) FROM wh_integrity_ledger WHERE stream_id = @s AND lost_reason = @r", ("s", stream), ("r", reason));
+
+  /// <summary>
+  /// An unresolved row becomes a recorded loss with its reason once each of its children was asked the bounded number of
+  /// times and the last ask's answer had its wait, without the origin naming an id: not before, and never asked again.
+  /// </summary>
+  [Test]
+  public async Task Ask_AnUnresolvedRow_BecomesARecordedLoss_OnceItsChildrenWereAskedTheBoundedTimes_AndTheLastAnswerHadItsWaitAsync() {
+    await using var conn = await _openAsync();
+    var (origin, stream) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var children = _children(2);
+    await _heldAsync(conn, children[0], stream, origin, 21, 1);
+    await _heldAsync(conn, children[1], stream, origin, 22, 2);
+    await _identityRowAsync(conn, origin, stream);
+    await _announcedAsync(conn, origin, knownAs: "origin-svc", announcedAs: "origin-svc", level: 1);
+    var store = _store();
+    var day = TimeSpan.FromDays(1);
+
+    // Asked on days 0, 1 and 3 (the wait doubling); the third ask's answer may come until day 7.
+    foreach (var d in new[] { 0, 1, 3 }) {
+      _ = await store.AskPlacedChildrenAsync(10, day, _t0.AddDays(d), CancellationToken.None);
+    }
+    var beforeTheLastWait = await store.AskPlacedChildrenAsync(10, day, _t0.AddDays(6), CancellationToken.None);
+    var stillUnresolved = await _reasonCountAsync(conn, stream, "identity_unresolved");
+    var afterIt = await store.AskPlacedChildrenAsync(10, day, _t0.AddDays(7), CancellationToken.None);
+
+    await Assert.That(beforeTheLastWait).IsNull();
+    await Assert.That(stillUnresolved).IsEqualTo(1L).Because("the third ask's answer may still come: it is not a loss yet");
+    await Assert.That(afterIt).IsNull().Because("asked the bounded number of times, it is never asked again");
+    await Assert.That(await _reasonCountAsync(conn, stream, "identity")).IsEqualTo(1L)
+      .Because("the bounded asks are spent without an id: a recorded loss, with its reason");
+  }
+
+  /// <summary>
+  /// An origin that never announced that it names ids (an older release) is never asked, so nothing is spent: its rows stay
+  /// unresolved, holding the seal, however long, and are never timed out into losses.
+  /// </summary>
+  [Test]
+  public async Task Ask_AnOriginThatNeverAnnounces_KeepsItsRowsUnresolved_WithNoTimeoutAsync() {
+    await using var conn = await _openAsync();
+    var (origin, stream) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    await _heldAsync(conn, _children(1)[0], stream, origin, 21, 1);
+    await _identityRowAsync(conn, origin, stream);
+    var store = _store();
+
+    foreach (var d in new[] { 0, 30, 400 }) {
+      _ = await store.AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0.AddDays(d), CancellationToken.None);
+    }
+
+    await Assert.That(await _reasonCountAsync(conn, stream, "identity_unresolved")).IsEqualTo(1L)
+      .Because("the seal never passes unverified data: no timeout turns it into a loss");
+  }
+
+  /// <summary>A stream with no composite child to ask is spent at once: nothing can resolve it, so it is a recorded loss.</summary>
+  [Test]
+  public async Task Ask_AnUnresolvedStreamWithNoChildToAsk_IsARecordedLossOnceItWasReadAsync() {
+    await using var conn = await _openAsync();
+    var (origin, stream) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    await _heldAsync(conn, TrackedGuid.New().Value, stream, origin, 21, 1, flags: 0);
+    await _identityRowAsync(conn, origin, stream);
+    await _announcedAsync(conn, origin, knownAs: "origin-svc", announcedAs: "origin-svc", level: 1);
+
+    var asked = await _store().AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0, CancellationToken.None);
+
+    await Assert.That(asked).IsNull();
+    await Assert.That(await _reasonCountAsync(conn, stream, "identity")).IsEqualTo(1L);
   }
 
   private sealed record PlanNode(string Type, string? Relation, string? Index, long RowsRead);

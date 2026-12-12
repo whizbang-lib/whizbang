@@ -52,6 +52,8 @@ public class OriginPositionFillOptionsTests {
       .Because("the requests for origin stream versions have a budget of their own, the size of the positions' (#2994)");
     await Assert.That(fill.PlacedChildReaskMaxRowsRead).IsEqualTo(2_000)
       .Because("one placed-child re-ask reads at most as many held events as a position batch does, whatever the identity backlog");
+    await Assert.That(fill.UnannouncedOriginWarnAfter).IsEqualTo(TimeSpan.FromDays(7))
+      .Because("#3070: an origin that never announced it names ids is named to an operator after a week of unresolved rows");
   }
 
   [Test]
@@ -73,6 +75,7 @@ public class OriginPositionFillOptionsTests {
       ["Whizbang:StreamIntegrity:OriginPositionFill:MaxPlacementAsksPerCycle"] = "4",
       ["Whizbang:StreamIntegrity:OriginPositionFill:StreamVersionBatchesPerCycle"] = "4",
       ["Whizbang:StreamIntegrity:OriginPositionFill:PlacedChildReaskMaxRowsRead"] = "300",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:UnannouncedOriginWarnAfter"] = "2.00:00:00",
     }).Build();
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -98,6 +101,7 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(fill.MaxPlacementAsksPerCycle).IsEqualTo(4);
     await Assert.That(fill.StreamVersionBatchesPerCycle).IsEqualTo(4);
     await Assert.That(fill.PlacedChildReaskMaxRowsRead).IsEqualTo(300);
+    await Assert.That(fill.UnannouncedOriginWarnAfter).IsEqualTo(TimeSpan.FromDays(2));
   }
 
   [Test]
@@ -107,7 +111,7 @@ public class OriginPositionFillOptionsTests {
         BatchSize = 0, MaxBatchesPerCycle = 0, LapPause = TimeSpan.Zero, UnknownRecheckAfter = TimeSpan.Zero,
         UnknownAnswersBeforeResolution = 0, CatchUpBacklog = 0, CatchUpMaxBatchesPerCycle = 0,
         CatchUpTarget = TimeSpan.Zero, MaxRowsReadPerBatch = 0, MaxPlacementAsksPerCycle = 0, CatchUpMaxPendingRewinds = 0,
-        PlacedChildReaskMaxRowsRead = 0,
+        PlacedChildReaskMaxRowsRead = 0, UnannouncedOriginWarnAfter = TimeSpan.Zero,
       },
     };
 
@@ -126,6 +130,7 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:MaxRowsReadPerBatch");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:MaxPlacementAsksPerCycle");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:PlacedChildReaskMaxRowsRead");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:UnannouncedOriginWarnAfter");
   }
 
   [Test]
