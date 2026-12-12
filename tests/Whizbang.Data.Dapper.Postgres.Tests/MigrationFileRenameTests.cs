@@ -134,6 +134,33 @@ public class MigrationFileRenameTests {
     await Assert.That(async () => await MigrationFileRenames.ApplyAsync(connection, "public", null!, null)).Throws<ArgumentNullException>();
   }
 
+  /// <summary>
+  /// A rename given without the extension is carried over as given: no name is shortened, so a row whose name only
+  /// looks like the given one cut short is left alone.
+  /// </summary>
+  [Test]
+  public async Task ARename_GivenWithoutTheExtension_MovesThatRowAlone_AsGivenAsync() {
+    const string OLD_BARE = "100_old_probe_name";
+    const string NEW_BARE = "100_new_probe_name";
+    await _initAsync(new Provider("1.0.0-rename", _bootstrap(), new("100_table", TABLE_SQL)));
+    await using var connection = new NpgsqlConnection(_connectionString);
+    await connection.OpenAsync();
+    foreach (var name in new[] { OLD_BARE, OLD_BARE[..^".sql".Length] }) {
+      await connection.ExecuteAsync(
+        "INSERT INTO wh_schema_migrations (file_name, content_hash, version_id, status) SELECT @o, content_hash, version_id, status FROM wh_schema_migrations WHERE file_name = '100_table'",
+        new { o = name });
+    }
+
+    var moved = await MigrationFileRenames.ApplyAsync(connection, "public",
+      new Dictionary<string, string>(StringComparer.Ordinal) { [OLD_BARE] = NEW_BARE }, null);
+
+    await Assert.That(moved).IsEqualTo(1).Because("the one pair, given without the extension, is renamed once");
+    await Assert.That(await _scalarAsync<long>("SELECT count(*) FROM wh_schema_migrations WHERE file_name = @n", new { n = NEW_BARE }))
+      .IsEqualTo(1L);
+    await Assert.That(await _scalarAsync<long>("SELECT count(*) FROM wh_schema_migrations WHERE file_name = @n", new { n = OLD_BARE[..^".sql".Length] }))
+      .IsEqualTo(1L).Because("the given name does not end in \".sql\", so nothing is cut from it and this row is not the rename's");
+  }
+
   /// <summary>The Dapper initializer records a shipped file without its extension; that form is carried over too.</summary>
   [Test]
   public async Task AMigrationAppliedUnderItsOldBareName_IsCarriedOverToItsNewBareNameAsync() {
