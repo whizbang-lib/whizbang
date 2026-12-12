@@ -596,7 +596,7 @@ public class SoftDeleteRunnerTests {
         .Sum(m => m.Value);
   }
 
-  private static long _clock = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+  private static long _clock = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
 
   private static DateTime _timeOf(MessageEnvelope<IEvent> envelope) => envelope.Hops[^1].Timestamp.UtcDateTime;
 

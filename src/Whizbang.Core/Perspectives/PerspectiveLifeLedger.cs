@@ -26,7 +26,6 @@ namespace Whizbang.Core.Perspectives;
 /// <typeparam name="TModel">The read model.</typeparam>
 /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/SoftDeleteRunnerTests.cs</tests>
-/// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveLifeLedgerTests.cs</tests>
 internal sealed class PerspectiveLifeLedger<TModel> where TModel : class {
   private readonly List<Record> _records = [];
   private Record _current;
