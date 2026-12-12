@@ -528,4 +528,82 @@ public class DlqCanaryCampaignSqlTests : EFCoreTestBase {
       .Because("recovered_at keeps its original settle time");
   }
 
+  // ==== #3080: every unresolved campaign is listed, and an orphaned one can be closed ====
+
+  private static async Task _seedCampaignAsync(NpgsqlConnection conn, string fp, string gen, int verdict, Guid[] probes) {
+    await using var ins = conn.CreateCommand();
+    ins.CommandText = @"
+      INSERT INTO wh_dlq_probe_campaigns (fingerprint, generation, probe_ids, verdict, verdict_at)
+      VALUES (@fp, @gen, @probes, @v, CASE WHEN @v = 0 THEN NULL ELSE NOW() END)";
+    ins.Parameters.AddWithValue(nameof(fp), fp);
+    ins.Parameters.AddWithValue(nameof(gen), gen);
+    ins.Parameters.AddWithValue(nameof(probes), probes);
+    ins.Parameters.AddWithValue("v", verdict);
+    await ins.ExecuteNonQueryAsync();
+  }
+
+  private static async Task<List<(string Gen, int Verdict)>> _campaignsAsync(NpgsqlConnection conn, string fp) {
+    await using var q = conn.CreateCommand();
+    q.CommandText = "SELECT generation, verdict FROM wh_dlq_probe_campaigns WHERE fingerprint = @fp ORDER BY generation";
+    q.Parameters.AddWithValue(nameof(fp), fp);
+    var rows = new List<(string, int)>();
+    await using var r = await q.ExecuteReaderAsync();
+    while (await r.ReadAsync()) {
+      rows.Add((r.GetString(0), r.GetInt32(1)));
+    }
+    return rows;
+  }
+
+  [Test]
+  public async Task UnresolvedCampaigns_AreListedWithTheirGenerationAndProbes_AndAResolvedOneIsNotAsync() {
+    await using var ctx = CreateDbContext();
+    var conn = (NpgsqlConnection)ctx.Database.GetDbConnection();
+    if (conn.State != System.Data.ConnectionState.Open) { await conn.OpenAsync(); }
+    var fp = Guid.NewGuid().ToString("N")[..16];
+    var probe = await _seedHeldAsync(conn, fp, "T.A");
+    await _seedCampaignAsync(conn, fp, "gen/old", 0, [probe]);
+    await _seedCampaignAsync(conn, fp, "gen/passed", 1, []);
+
+    var unresolved = await _svc(ctx).ListUnresolvedCampaignsAsync();
+
+    var mine = unresolved!.Where(c => c.Fingerprint == fp).ToList();
+    await Assert.That(mine.Count).IsEqualTo(1).Because("only a campaign with no verdict is unresolved");
+    await Assert.That(mine[0].Generation).IsEqualTo("gen/old")
+      .Because("the generation that started it is listed, so a worker of any generation can evaluate it as its own");
+    await Assert.That(mine[0].ProbeIds).IsEquivalentTo([probe]);
+  }
+
+  [Test]
+  public async Task AbandoningACampaign_ClosesIt_AndKeepsOneAbandonedCampaignPerCohortAsync() {
+    await using var ctx = CreateDbContext();
+    var conn = (NpgsqlConnection)ctx.Database.GetDbConnection();
+    if (conn.State != System.Data.ConnectionState.Open) { await conn.OpenAsync(); }
+    var fp = Guid.NewGuid().ToString("N")[..16];
+    await _seedCampaignAsync(conn, fp, "gen/1", 0, []);
+    await _seedCampaignAsync(conn, fp, "gen/2", 0, []);
+    await _seedCampaignAsync(conn, fp, "gen/3", 2, []);
+    var svc = _svc(ctx);
+
+    await Assert.That(await svc.AbandonCampaignAsync(fp, "gen/1")).IsTrue();
+    await Assert.That(await svc.AbandonCampaignAsync(fp, "gen/2")).IsTrue();
+
+    await Assert.That(await _campaignsAsync(conn, fp)).IsEquivalentTo([("gen/2", 4), ("gen/3", 2)])
+      .Because("a cohort held across deploys keeps one abandoned campaign, and a failed one stays as budget evidence");
+    await Assert.That((await svc.ListUnresolvedCampaignsAsync())!.Any(c => c.Fingerprint == fp)).IsFalse();
+    await Assert.That(await svc.BeginCanaryProbesAsync(fp, "gen/4", 5, generationBudget: 2)).IsNotEqualTo(-1)
+      .Because("an abandoned campaign spends no generation budget: only a failed one does");
+  }
+
+  [Test]
+  public async Task AbandoningAResolvedCampaign_ChangesNothingAsync() {
+    await using var ctx = CreateDbContext();
+    var conn = (NpgsqlConnection)ctx.Database.GetDbConnection();
+    if (conn.State != System.Data.ConnectionState.Open) { await conn.OpenAsync(); }
+    var fp = Guid.NewGuid().ToString("N")[..16];
+    await _seedCampaignAsync(conn, fp, "gen/1", 1, []);
+
+    await Assert.That(await _svc(ctx).AbandonCampaignAsync(fp, "gen/1")).IsFalse();
+    await Assert.That(await _campaignsAsync(conn, fp)).IsEquivalentTo([("gen/1", 1)]);
+  }
+
 }
