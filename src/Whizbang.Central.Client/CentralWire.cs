@@ -64,6 +64,32 @@ internal sealed record KeysResponse(IReadOnlyList<KeyWire> Keys, long ErasureSeq
 /// <summary>References found, or destroyed, and the feed's head.</summary>
 internal sealed record RefsResponse(IReadOnlyList<KeyRefWire> Refs, long ErasureSequence = 0) : IErasureSequenced;
 
+/// <summary>One version of a key: what a retirement names (#3089).</summary>
+internal sealed record KeyVersionWire(KeyRefWire Ref, int Version) {
+  internal static KeyVersionWire From(SubjectKeyVersion version) => new(KeyRefWire.From(version.Key), version.Version);
+
+  internal SubjectKeyVersion ToVersion() => new(Ref.ToRef(), Version);
+}
+
+/// <summary>One version of a key, unwrapped, and when it became current (#3089).</summary>
+internal sealed record VersionedKeyWire(Guid DekId, int Version, byte[] Material, DateTimeOffset? CreatedAt) {
+  internal static VersionedKeyWire From(SubjectKey key) => new(key.DekId, key.Version, key.Material.ToArray(), key.CreatedAt);
+
+  internal SubjectKey ToKey() => new(DekId, Version, Material) { CreatedAt = CreatedAt };
+}
+
+/// <summary>Every version of one key, oldest first (#3089).</summary>
+internal sealed record KeyVersionsWire(KeyRefWire Ref, IReadOnlyList<VersionedKeyWire> Versions);
+
+/// <summary>Every version of the keys asked for, and the feed's head (#3089).</summary>
+internal sealed record KeyVersionsResponse(IReadOnlyList<KeyVersionsWire> Keys, long ErasureSequence = 0) : IErasureSequenced;
+
+/// <summary>The versions to retire, or preview (#3089).</summary>
+internal sealed record RetireVersionsRequest(IReadOnlyList<KeyVersionWire> Versions, bool DryRun = false);
+
+/// <summary>The versions retired, or that would be, and the feed's head (#3089).</summary>
+internal sealed record VersionsResponse(IReadOnlyList<KeyVersionWire> Versions, long ErasureSequence = 0) : IErasureSequenced;
+
 /// <summary>One (class, purpose) an index key belongs to.</summary>
 internal sealed record IndexSliceWire(string Class, string? Purpose);
 
@@ -145,4 +171,7 @@ internal sealed record JwkWire(
 [JsonSerializable(typeof(JwksResponse))]
 [JsonSerializable(typeof(ErasureSequenceResponse))]
 [JsonSerializable(typeof(ErasuresResponse))]
+[JsonSerializable(typeof(KeyVersionsResponse))]
+[JsonSerializable(typeof(RetireVersionsRequest))]
+[JsonSerializable(typeof(VersionsResponse))]
 internal sealed partial class CentralJsonContext : JsonSerializerContext;

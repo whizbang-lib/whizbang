@@ -147,5 +147,6 @@ public abstract class SubjectKeyStoreContractTests {
     await Assert.That(retired.Single()).IsEqualTo(preview.Single());
     await Assert.That(afterRetire.Single().Version).IsEqualTo(2);
     await Assert.That(afterErasure.Count).IsEqualTo(0).Because("an erasure destroys every version");
+    await Assert.That((await store.GetKeyVersionsAsync([])).Count).IsEqualTo(0);
   }
 }

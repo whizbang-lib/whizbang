@@ -143,6 +143,43 @@ public sealed class CentralSubjectKeyStore : ISubjectKeyStore {
   /// <tests>tests/Whizbang.Central.Integration.Tests/CentralRetentionTests.cs</tests>
   public bool SupportsCreatedBefore => true;
 
+  /// <inheritdoc />
+  /// <remarks>Needs <c>keys:read</c>, as a read does (#3089).</remarks>
+  /// <tests>tests/Whizbang.Central.Integration.Tests/CentralRetentionTests.cs</tests>
+  public async ValueTask<IReadOnlyDictionary<SubjectKeyRef, IReadOnlyList<SubjectKey>>> GetKeyVersionsAsync(
+      IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(refs);
+    if (refs.Count == 0) {
+      return new Dictionary<SubjectKeyRef, IReadOnlyList<SubjectKey>>();
+    }
+    var response = await _callAsync(CentralRoutes.VERSIONS, _refs(refs), CentralJsonContext.Default.KeyRefsRequest,
+      CentralJsonContext.Default.KeyVersionsResponse, cancellationToken).ConfigureAwait(false);
+    return response.Keys.ToDictionary(static k => k.Ref.ToRef(), static k => (IReadOnlyList<SubjectKey>)[.. k.Versions.Select(static v => v.ToKey())]);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>Needs <c>keys:destroy</c>: a rotation is part of answering a suspected compromise (#3089).</remarks>
+  /// <tests>tests/Whizbang.Central.Integration.Tests/CentralRetentionTests.cs</tests>
+  public async ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> RotateManyAsync(
+      IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(refs);
+    var response = await _callAsync(CentralRoutes.ROTATE, _refs(refs), CentralJsonContext.Default.KeyRefsRequest,
+      CentralJsonContext.Default.KeysResponse, cancellationToken).ConfigureAwait(false);
+    return _keys(response);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>Needs <c>keys:destroy</c>: a retired version is destroyed (#3089).</remarks>
+  /// <tests>tests/Whizbang.Central.Integration.Tests/CentralRetentionTests.cs</tests>
+  public async ValueTask<IReadOnlyList<SubjectKeyVersion>> RetireVersionsAsync(
+      IReadOnlyCollection<SubjectKeyVersion> versions, bool dryRun = false, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(versions);
+    var response = await _callAsync(CentralRoutes.RETIRE_VERSIONS,
+      new RetireVersionsRequest([.. versions.Distinct().Select(KeyVersionWire.From)], dryRun), CentralJsonContext.Default.RetireVersionsRequest,
+      CentralJsonContext.Default.VersionsResponse, cancellationToken).ConfigureAwait(false);
+    return [.. response.Versions.Select(static v => v.ToVersion())];
+  }
+
   // The route of a selector operation: the aged one when the selector carries an age bound.
   private static string _route(SubjectKeySelector selector, string plain, string aged) => selector.CreatedBefore is null ? plain : aged;
 

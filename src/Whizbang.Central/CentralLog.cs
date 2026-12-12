@@ -24,4 +24,10 @@ internal static partial class CentralLog {
 
   [LoggerMessage(Level = LogLevel.Information, Message = "Central service destroyed {Count} keys for {Caller} ({Identity}), audit record {Audit}")]
   internal static partial void Destroyed(ILogger logger, int count, string caller, string identity, long audit);
+
+  [LoggerMessage(Level = LogLevel.Information, Message = "Central service rotated {Count} keys for {Caller} ({Identity})")]
+  internal static partial void Rotated(ILogger logger, int count, string caller, string identity);
+
+  [LoggerMessage(Level = LogLevel.Information, Message = "Central service retired {Count} key versions for {Caller} ({Identity})")]
+  internal static partial void VersionsRetired(ILogger logger, int count, string caller, string identity);
 }

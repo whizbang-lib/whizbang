@@ -31,6 +31,9 @@ public static class CentralEndpoints {
   private const string OPERATION_INDEX_KEYS = "index-keys";
   private const string OPERATION_ERASURE_SEQUENCE = "erasure-sequence";
   private const string OPERATION_ERASURES = "erasures";
+  private const string OPERATION_VERSIONS = "versions";
+  private const string OPERATION_ROTATE = "rotate";
+  private const string OPERATION_RETIRE_VERSIONS = "retire-versions";
 
   /// <summary>The most erasures one feed read returns, whatever is asked.</summary>
   internal const int MAX_ERASURES_PER_READ = 1000;
@@ -99,6 +102,17 @@ public static class CentralEndpoints {
       static (_, _, _, _) => ValueTask.FromResult((new ErasureSequenceResponse(0), 0)), static (r, head) => r with { ErasureSequence = head }));
     group.MapGet(CentralRoutes.ERASURES, _keys(OPERATION_ERASURES, [CentralGrants.KEYS_READ],
       _readFeedQueryAsync, CentralJsonContext.Default.ErasuresResponse, _erasuresAsync, static (r, head) => r with { ErasureSequence = head }));
+    // #3089: key versions. Reading every version is a read; rotating and retiring answer a suspected compromise and are
+    // writes, so they need keys:destroy and follow the operating mode's rule for writes.
+    group.MapPost(CentralRoutes.VERSIONS, _keys(OPERATION_VERSIONS, [CentralGrants.KEYS_READ],
+      static http => _readAsync(http, CentralJsonContext.Default.KeyRefsRequest), CentralJsonContext.Default.KeyVersionsResponse,
+      _versionsAsync, static (r, head) => r with { ErasureSequence = head }));
+    group.MapPost(CentralRoutes.ROTATE, _keys(OPERATION_ROTATE, [CentralGrants.KEYS_DESTROY],
+      static http => _readAsync(http, CentralJsonContext.Default.KeyRefsRequest), CentralJsonContext.Default.KeysResponse,
+      _rotateAsync, static (r, head) => r with { ErasureSequence = head }, static _ => true));
+    group.MapPost(CentralRoutes.RETIRE_VERSIONS, _keys(OPERATION_RETIRE_VERSIONS, [CentralGrants.KEYS_DESTROY],
+      static http => _readAsync(http, CentralJsonContext.Default.RetireVersionsRequest), CentralJsonContext.Default.VersionsResponse,
+      _retireVersionsAsync, static (r, head) => r with { ErasureSequence = head }, static r => !r.DryRun));
     return group;
   }
 
@@ -223,6 +237,30 @@ public static class CentralEndpoints {
       await server.Notifier.AnnounceAsync(CancellationToken.None).ConfigureAwait(false);
     }
     return (new RefsResponse([.. removed.Select(KeyRefWire.From)]), removed.Count);
+  }
+
+  private static async ValueTask<(KeyVersionsResponse, int)> _versionsAsync(CentralServer server, CentralCaller caller, KeyRefsRequest request,
+      CancellationToken cancellationToken) {
+    var keys = await server.Backend.GetKeyVersionsAsync([.. request.Refs.Select(static r => r.ToRef())], cancellationToken).ConfigureAwait(false);
+    return (new KeyVersionsResponse([.. keys.Select(static k => new KeyVersionsWire(KeyRefWire.From(k.Key), [.. k.Value.Select(VersionedKeyWire.From)]))]),
+      keys.Sum(static k => k.Value.Count));
+  }
+
+  private static async ValueTask<(KeysResponse, int)> _rotateAsync(CentralServer server, CentralCaller caller, KeyRefsRequest request,
+      CancellationToken cancellationToken) {
+    var rotated = await server.Backend.RotateManyAsync([.. request.Refs.Select(static r => r.ToRef())], cancellationToken).ConfigureAwait(false);
+    CentralLog.Rotated(server.Logger, rotated.Count, caller.Service, caller.Identity);
+    return (_keysResponse(rotated), rotated.Count);
+  }
+
+  private static async ValueTask<(VersionsResponse, int)> _retireVersionsAsync(CentralServer server, CentralCaller caller, RetireVersionsRequest request,
+      CancellationToken cancellationToken) {
+    var retired = await server.Backend.RetireVersionsAsync([.. request.Versions.Select(static v => v.ToVersion())], request.DryRun, cancellationToken)
+      .ConfigureAwait(false);
+    if (!request.DryRun) {
+      CentralLog.VersionsRetired(server.Logger, retired.Count, caller.Service, caller.Identity);
+    }
+    return (new VersionsResponse([.. retired.Select(KeyVersionWire.From)]), retired.Count);
   }
 
   private static async ValueTask<(ErasuresResponse, int)> _erasuresAsync(CentralServer server, CentralCaller caller, FeedQuery query, CancellationToken cancellationToken) {
