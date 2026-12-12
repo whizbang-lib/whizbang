@@ -101,4 +101,38 @@ public class SubjectKeyDatabaseRegistrationTests {
     await Assert.That(new SubjectKeyDatabaseRefusedException().Message).IsNotNull();
     await Assert.That(new SubjectKeyDatabaseRefusedException("same", cause).InnerException).IsSameReferenceAs(cause);
   }
+
+  /// <summary>
+  /// #3018: the key database tells the erasure follower to wait for its tables, so the follower's first poll does not ask
+  /// a store whose startup step has not run yet.
+  /// </summary>
+  [Test]
+  public async Task TheRegistration_MakesTheFollowersFirstPollWaitForTheStoresTablesAsync() {
+    var services = new ServiceCollection();
+    services.AddWhizbangSubjectKeyDatabase(options => {
+      options.ConnectionString = "Host=keys.invalid;Database=keys";
+      options.KeyEncryptionKey = Convert.ToBase64String(new byte[32]);
+    });
+    await using var provider = services.BuildServiceProvider();
+
+    var follower = provider.GetRequiredService<SubjectErasureFollower>();
+    using var stop = new CancellationTokenSource();
+    var waiting = follower.BeforeFirstPoll!(stop.Token);
+    var waitingBeforeTheTablesExist = waiting.IsCompleted;
+    await stop.CancelAsync();
+
+    await Assert.That(provider.GetServices<SubjectErasureFollowerPrerequisite>().Count()).IsEqualTo(1);
+    await Assert.That(waitingBeforeTheTablesExist).IsFalse().Because("the tables are created by the startup step, which has not run");
+    await Assert.That(async () => await waiting).Throws<OperationCanceledException>();
+  }
+
+  [Test]
+  public async Task AProviderWithNothingToPrepare_LeavesTheFollowersFirstPollUnheldAsync() {
+    var services = new ServiceCollection();
+    services.AddWhizbangSubjectKeyStore(_ => new FakeSubjectKeyStore());
+    await using var provider = services.BuildServiceProvider();
+
+    await Assert.That(provider.GetRequiredService<SubjectErasureFollower>().BeforeFirstPoll).IsNull();
+  }
 }
+

@@ -65,6 +65,17 @@ public sealed partial class SubjectErasureFollower(
   /// </summary>
   public RunControl.WhizbangRunPermit RunPermit { get; } = new();
 
+  /// <summary>
+  /// Awaited once, before the hosted worker's first poll (#3018): a key store that prepares itself at startup (the key
+  /// database creates its tables in a startup step) is not asked for the feed before it is ready, so a starting service
+  /// does not log a failed poll, or report a degraded erasure component, for a store that was only not there yet. The
+  /// registration sets it from the <see cref="SubjectErasureFollowerPrerequisite"/>s the provider registered; with none
+  /// the first poll runs at once. <see cref="PollAsync"/> called directly never waits.
+  /// </summary>
+  /// <docs>fundamentals/security/subject-data-protection#the-erasure-cascade</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/DataProtection/SubjectErasureFollowerLoopTests.cs:TheFirstPoll_WaitsForTheKeyStoreToBeReady_AndStoppingMeanwhileEndsTheWorkerAsync</tests>
+  public Func<CancellationToken, Task>? BeforeFirstPoll { get; init; }
+
   /// <summary>The last feed sequence whose keys this instance has dropped from its cache; -1 before the first poll.</summary>
   public long EvictedThrough => Interlocked.Read(ref _evictedThrough);
 
@@ -138,6 +149,13 @@ public sealed partial class SubjectErasureFollower(
   /// <inheritdoc />
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
     using var subscription = _signals?.Subscribe<SubjectErasedSignal>(_onErased);
+    if (BeforeFirstPoll is { } storeReady) {
+      try {
+        await storeReady(stoppingToken).ConfigureAwait(false);
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
+        return;
+      }
+    }
     using var wakes = new Async.WakeSet(_time, stoppingToken);
     wakes.Add(_ring);
     while (true) {
@@ -263,3 +281,13 @@ public sealed record SubjectErasureFollowerProgress(long Head, long EvictedThrou
 /// <docs>fundamentals/security/subject-data-protection#a-stalled-cascade</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectErasureFollowerTests.cs</tests>
 public sealed record SubjectErasureFollowerFault(long? StalledAt, string Reason, DateTimeOffset Since);
+
+/// <summary>
+/// Something a key store provider needs done before the erasure follower's first poll (#3018): the key database
+/// registers one that completes once its startup step has created its tables. The follower's hosted worker awaits every
+/// registered prerequisite before it first asks the store for the feed.
+/// </summary>
+/// <param name="WhenReady">Completes when the provider's store can be asked for the feed.</param>
+/// <docs>fundamentals/security/subject-data-protection#the-erasure-cascade</docs>
+/// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyDatabaseRegistrationTests.cs</tests>
+public sealed record SubjectErasureFollowerPrerequisite(Func<CancellationToken, Task> WhenReady);

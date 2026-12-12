@@ -8,6 +8,20 @@ namespace Whizbang.Core.Tests.DataProtection;
 /// <summary>An in-memory <see cref="ISubjectKeyStore"/> that counts its calls, for the cache and pipeline tests.</summary>
 internal sealed class FakeSubjectKeyStore : ISubjectKeyStore {
   private readonly Dictionary<SubjectKeyRef, SubjectKey> _keys = [];
+  private readonly Dictionary<SubjectKeyRef, DateTimeOffset> _createdAt = [];
+
+  /// <summary>The time each new key is created at: what a selector's age bound compares with.</summary>
+  public DateTimeOffset Now { get; set; } = new(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+
+  /// <summary>Every selector a describe was asked with.</summary>
+  public List<SubjectKeySelector> Described { get; } = [];
+
+  // A selector's axes, and its age bound, which only the store can judge.
+  private bool _matches(SubjectKeySelector selector, SubjectKeyRef key) =>
+    selector.Matches(key) && (selector.CreatedBefore is not { } before || _createdAt[key] < before);
+
+  /// <summary>Applies a selector's age bound (#3009).</summary>
+  public bool SupportsCreatedBefore => true;
 
   public int GetManyCalls { get; private set; }
   public int GetOrCreateManyCalls { get; private set; }
@@ -43,6 +57,7 @@ internal sealed class FakeSubjectKeyStore : ISubjectKeyStore {
       if (!_keys.TryGetValue(key, out var held)) {
         held = SubjectKey.CreateRandom();
         _keys[key] = held;
+        _createdAt[key] = Now;
       }
       result[key] = held;
     }
@@ -65,16 +80,18 @@ internal sealed class FakeSubjectKeyStore : ISubjectKeyStore {
   public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetManyAsync(
       SubjectKeySelector selector, CancellationToken cancellationToken = default) =>
     ValueTask.FromResult<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>>(
-      _keys.Where(pair => selector.Matches(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value));
+      _keys.Where(pair => _matches(selector, pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value));
 
-  public ValueTask<IReadOnlyList<SubjectKeyRef>> DescribeAsync(SubjectKeySelector selector, CancellationToken cancellationToken = default) =>
-    ValueTask.FromResult<IReadOnlyList<SubjectKeyRef>>([.. _keys.Keys.Where(selector.Matches)]);
+  public ValueTask<IReadOnlyList<SubjectKeyRef>> DescribeAsync(SubjectKeySelector selector, CancellationToken cancellationToken = default) {
+    Described.Add(selector);
+    return ValueTask.FromResult<IReadOnlyList<SubjectKeyRef>>([.. _keys.Keys.Where(key => _matches(selector, key))]);
+  }
 
   public ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyManyAsync(
       SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default) {
     selector.ThrowIfOpen();
     Destroyed.Add((selector, dryRun));
-    List<SubjectKeyRef> matched = [.. _keys.Keys.Where(selector.Matches)];
+    List<SubjectKeyRef> matched = [.. _keys.Keys.Where(key => _matches(selector, key))];
     if (!dryRun) {
       foreach (var key in matched) {
         _keys.Remove(key);

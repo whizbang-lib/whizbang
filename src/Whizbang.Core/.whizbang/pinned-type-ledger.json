@@ -123,6 +123,13 @@
       "formerNames": []
     },
     {
+      "pinnedId": "0d6f46b4-c57d-4107-b54a-3725d91b3295",
+      "clrTypeName": "Whizbang.Core.DataProtection.ScheduledSubjectErasure",
+      "kind": "command",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
       "pinnedId": "ee969fd8-45c3-48cf-ae1e-44ff5987efce",
       "clrTypeName": "Whizbang.Core.Events.System.MigrationBatchCompleted",
       "kind": "event",

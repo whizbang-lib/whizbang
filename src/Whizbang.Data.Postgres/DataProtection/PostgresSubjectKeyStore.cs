@@ -57,12 +57,19 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     _dataSource = NpgsqlDataSource.Create(options.ConnectionString.Reveal());
   }
 
+  /// <inheritdoc />
+  /// <remarks>Applied in SQL against <c>wh_subjects.created_at</c>, which the store dates on its own clock.</remarks>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/PostgresSubjectKeyStoreErasureFeedTests.cs</tests>
+  public bool SupportsCreatedBefore => true;
+
   /// <summary>The schema <c>wh_subjects</c> lives in.</summary>
   public string Schema { get; }
 
   /// <summary>
   /// Creates <c>wh_subjects</c>, <c>wh_index_keys</c> (one key per class and purpose for hashed lookups, #2918), and the
-  /// erasure feed (<c>wh_subject_erasures</c> and its head, #2980), when they do not exist. Idempotent.
+  /// erasure feed (<c>wh_subject_erasures</c> and its head, #2980), when they do not exist, and adds to a feed an earlier
+  /// release created the columns that record an erasure's origin and age bound (#3009), whose earlier entries read as on
+  /// demand. Idempotent.
   /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>A task that completes when the table exists.</returns>
@@ -81,6 +88,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         PRIMARY KEY (subject_id, data_class, purpose));
       CREATE INDEX IF NOT EXISTS wh_subjects_class_purpose ON {_table} (data_class, purpose);
+      CREATE INDEX IF NOT EXISTS wh_subjects_class_purpose_created ON {_table} (data_class, purpose, created_at);
       CREATE TABLE IF NOT EXISTS {_indexTable} (
         data_class TEXT NOT NULL,
         purpose TEXT NOT NULL DEFAULT '',
@@ -107,9 +115,22 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
         id BOOLEAN PRIMARY KEY DEFAULT true CHECK (id),
         sequence BIGINT NOT NULL);
       INSERT INTO {_erasureHeadTable} (id, sequence) VALUES (true, 0) ON CONFLICT (id) DO NOTHING;
+      ALTER TABLE {_erasureTable} ADD COLUMN IF NOT EXISTS selector_created_before TIMESTAMPTZ;
+      ALTER TABLE {_erasureTable} ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT '{SubjectErasureOrigins.ON_DEMAND}';
       """);
     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    _schemaEnsured.TrySetResult();
   }
+
+  // #3018: completes once the tables exist, so the erasure follower's first poll does not ask for a feed that is not
+  // there yet (the key database's startup step creates them, after refusing the service's own database).
+  private readonly TaskCompletionSource _schemaEnsured = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+  /// <summary>Completes once <see cref="EnsureSchemaAsync"/> has created the store's tables.</summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the tables exist.</returns>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/PostgresSubjectKeyStoreErasureFeedTests.cs:TheStore_SaysWhenItsTablesExistAsync</tests>
+  public Task WhenSchemaEnsuredAsync(CancellationToken cancellationToken = default) => _schemaEnsured.Task.WaitAsync(cancellationToken);
 
   /// <summary>
   /// Refuses a key database that is the service's own: same server (address, port and start time) and same database name.
@@ -154,8 +175,8 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       return found;
     }
     await using (var command = _dataSource.CreateWhizbangCommand($"""
-      INSERT INTO {_table} (subject_id, data_class, purpose, dek_id, key_version, wrapped_key, kek_id, wrap_algorithm)
-      SELECT * FROM unnest($1::uuid[], $2::text[], $3::text[], $4::uuid[], $5::integer[], $6::bytea[], $7::text[], $8::text[])
+      INSERT INTO {_table} (subject_id, data_class, purpose, dek_id, key_version, wrapped_key, kek_id, wrap_algorithm, created_at)
+      SELECT k.*, $9 FROM unnest($1::uuid[], $2::text[], $3::text[], $4::uuid[], $5::integer[], $6::bytea[], $7::text[], $8::text[]) AS k
       ON CONFLICT (subject_id, data_class, purpose) DO NOTHING
       """)) {
       var keys = new SubjectKey[missing.Count];
@@ -171,6 +192,9 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = wrapped });
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = Enumerable.Repeat(_wrapper.KeyId, missing.Count).ToArray() });
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = Enumerable.Repeat(_wrapper.WrapAlgorithm, missing.Count).ToArray() });
+      // #3009: a key's age runs from its creation, dated on the store's clock like an erasure, so a retention sweep and a
+      // test measure it on the clock they are given.
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = _time.GetUtcNow().UtcDateTime });
       await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
     // Read back what is stored: a concurrent writer may have created some of the keys first, and its keys win.
@@ -307,8 +331,8 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       appended AS (
         INSERT INTO {_erasureTable}
           (sequence, selector_subjects, selector_classes, selector_purposes, removed_subjects, removed_classes, removed_purposes,
-           erased_at, requested_by)
-        SELECT head.sequence, $1, $2, $3, array_agg(r.subject_id), array_agg(r.data_class), array_agg(r.purpose), $4, $5
+           erased_at, requested_by, selector_created_before, origin)
+        SELECT head.sequence, $1, $2, $3, array_agg(r.subject_id), array_agg(r.data_class), array_agg(r.purpose), $5, $6, $4, $7
         FROM head CROSS JOIN removed r GROUP BY head.sequence
         RETURNING sequence)
       SELECT subject_id, data_class, purpose FROM removed
@@ -317,6 +341,8 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     // Dated on the store's clock, so a feed's times are the deployment's and a test can drive them.
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = _time.GetUtcNow().UtcDateTime });
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)requestedBy ?? DBNull.Value });
+    // #3009: why the erasure ran, so every service's tombstone and meters name it.
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = SubjectErasureOrigins.NameOf(selector.Origin) });
     return await _readRefsAsync(command, cancellationToken).ConfigureAwait(false);
   }
 
@@ -331,7 +357,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(max);
     await using var command = _dataSource.CreateWhizbangCommand($"""
       SELECT sequence, selector_subjects, selector_classes, selector_purposes, removed_subjects, removed_classes,
-        removed_purposes, erased_at
+        removed_purposes, erased_at, selector_created_before, origin
       FROM {_erasureTable} WHERE sequence > $1 ORDER BY sequence LIMIT $2
       """);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = afterSequence });
@@ -350,6 +376,8 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
         Subjects = reader.IsDBNull(1) ? null : (Guid[])reader[1],
         Classes = reader.IsDBNull(2) ? null : (string[])reader[2],
         Purposes = reader.IsDBNull(3) ? null : [.. ((string[])reader[3]).Select(static p => p.Length == 0 ? null : p)],
+        CreatedBefore = reader.IsDBNull(8) ? null : reader.GetFieldValue<DateTimeOffset>(8),
+        Origin = SubjectErasureOrigins.Parse(reader.GetString(9)),
       };
       erasures.Add(new SubjectErasure(reader.GetInt64(0), selector, removed, reader.GetFieldValue<DateTimeOffset>(7)));
     }
@@ -361,7 +389,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
 
   private const string SELECTOR_FILTER =
     "($1::uuid[] IS NULL OR subject_id = ANY($1)) AND ($2::text[] IS NULL OR data_class = ANY($2)) "
-    + "AND ($3::text[] IS NULL OR purpose = ANY($3))";
+    + "AND ($3::text[] IS NULL OR purpose = ANY($3)) AND ($4::timestamptz IS NULL OR created_at < $4)";
 
   private static void _addSelector(WhizbangNpgsqlCommand command, SubjectKeySelector selector) {
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = selector.Subjects?.ToArray() ?? (object)DBNull.Value });
@@ -369,6 +397,11 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     command.Parameters.Add(new NpgsqlParameter {
       NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
       Value = selector.Purposes?.Select(static p => p ?? string.Empty).ToArray() ?? (object)DBNull.Value,
+    });
+    // #3009: the age bound of a retention sweep; only the store knows when a key was created.
+    command.Parameters.Add(new NpgsqlParameter {
+      NpgsqlDbType = NpgsqlDbType.TimestampTz,
+      Value = selector.CreatedBefore?.UtcDateTime ?? (object)DBNull.Value,
     });
   }
 

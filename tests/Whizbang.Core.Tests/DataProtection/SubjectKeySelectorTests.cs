@@ -90,4 +90,58 @@ public class SubjectKeySelectorTests {
     await Assert.That(selector.Matches(_aliceDefault)).IsTrue();
     await Assert.That(selector.Matches(_aliceMarketing)).IsFalse();
   }
+
+
+  [Test]
+  public async Task ASelector_IsOnDemand_UntilItNamesAnotherOriginAsync() {
+    var scheduled = SubjectKeySelector.ForSubject(_alice) with { Origin = SubjectErasureOrigin.Scheduled };
+
+    await Assert.That(SubjectKeySelector.ForSubject(_alice).Origin).IsEqualTo(SubjectErasureOrigin.OnDemand);
+    await Assert.That(scheduled.Origin).IsEqualTo(SubjectErasureOrigin.Scheduled);
+    await Assert.That(scheduled.Matches(_aliceDefault)).IsTrue().Because("the origin says why, never which keys");
+  }
+
+  [Test]
+  public async Task CreatedBefore_NarrowsButIsNeverAnAxis_SoAloneItIsStillOpenAsync() {
+    var byAgeAlone = new SubjectKeySelector { CreatedBefore = DateTimeOffset.UnixEpoch };
+    var byClassAndAge = new SubjectKeySelector { Classes = [DataClass.PersonalData], CreatedBefore = DateTimeOffset.UnixEpoch };
+
+    await Assert.That(byAgeAlone.IsOpen).IsTrue().Because("an age alone would match every subject's keys");
+    await Assert.That(() => byAgeAlone.ThrowIfOpen()).Throws<ArgumentException>();
+    await Assert.That(byClassAndAge.IsOpen).IsFalse();
+  }
+
+  [Test]
+  public async Task TheLevel_IsReadFromTheSelectorsShapeAsync() {
+    var twoSubjects = new SubjectKeySelector { Subjects = [_alice, _bob] };
+    var oneSubjectTwoClasses = new SubjectKeySelector { Subjects = [_alice], Classes = [DataClass.PersonalData, DataClass.Financial] };
+    var oneSubjectPurposeOnly = new SubjectKeySelector { Subjects = [_alice], Purposes = ["Marketing"] };
+    var oneSubjectTwoPurposes = new SubjectKeySelector { Subjects = [_alice], Classes = [DataClass.PersonalData], Purposes = ["Marketing", null] };
+    var aged = SubjectKeySelector.ForSubject(_alice) with { CreatedBefore = DateTimeOffset.UnixEpoch };
+
+    await Assert.That(SubjectKeySelector.ForSubject(_alice).Level).IsEqualTo(SubjectErasureLevel.Subject);
+    await Assert.That(SubjectKeySelector.ForClass(_alice, DataClass.PersonalData).Level).IsEqualTo(SubjectErasureLevel.Class);
+    await Assert.That(SubjectKeySelector.ForPurpose(_alice, DataClass.PersonalData, "Marketing").Level).IsEqualTo(SubjectErasureLevel.Purpose);
+    await Assert.That(new SubjectKeySelector { Classes = [DataClass.Financial] }.Level).IsEqualTo(SubjectErasureLevel.Selector);
+    await Assert.That(twoSubjects.Level).IsEqualTo(SubjectErasureLevel.Selector);
+    await Assert.That(oneSubjectTwoClasses.Level).IsEqualTo(SubjectErasureLevel.Selector);
+    await Assert.That(oneSubjectPurposeOnly.Level).IsEqualTo(SubjectErasureLevel.Selector);
+    await Assert.That(oneSubjectTwoPurposes.Level).IsEqualTo(SubjectErasureLevel.Selector);
+    await Assert.That(aged.Level).IsEqualTo(SubjectErasureLevel.Selector).Because("an age bound makes it a bulk selection");
+  }
+
+  [Test]
+  [Arguments(SubjectErasureOrigin.OnDemand, "on_demand")]
+  [Arguments(SubjectErasureOrigin.Scheduled, "scheduled")]
+  [Arguments(SubjectErasureOrigin.Retention, "retention")]
+  public async Task AnOrigin_HasOneStoredName_ThatReadsBackAsync(SubjectErasureOrigin origin, string name) {
+    await Assert.That(SubjectErasureOrigins.NameOf(origin)).IsEqualTo(name);
+    await Assert.That(SubjectErasureOrigins.Parse(name)).IsEqualTo(origin);
+  }
+
+  [Test]
+  public async Task AnOriginNameThisReleaseDoesNotKnow_ReadsAsOnDemandAsync() {
+    await Assert.That(SubjectErasureOrigins.Parse("from-a-later-release")).IsEqualTo(SubjectErasureOrigin.OnDemand);
+    await Assert.That(SubjectErasureOrigins.Parse(null)).IsEqualTo(SubjectErasureOrigin.OnDemand);
+  }
 }

@@ -13,6 +13,12 @@ internal static class CentralRoutes {
   internal const string GET = KEYS + "/get";
   internal const string DESCRIBE = KEYS + "/describe";
   internal const string DESTROY = KEYS + "/destroy";
+
+  // #3009: the selector routes for a selector that carries an age bound. Routes of their own, so a central service
+  // that predates the bound answers "not found" instead of reading the request on a plain route and dropping the bound.
+  internal const string GET_AGED = KEYS + "/aged/get";
+  internal const string DESCRIBE_AGED = KEYS + "/aged/describe";
+  internal const string DESTROY_AGED = KEYS + "/aged/destroy";
   internal const string INDEX_KEYS = KEYS + "/index-keys";
   internal const string ERASURE_SEQUENCE = KEYS + "/erasures/sequence";
   internal const string ERASURES = KEYS + "/erasures";

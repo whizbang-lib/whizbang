@@ -80,6 +80,9 @@ public class ConfigurationKeyManifestTests {
       [$"Whizbang:Archive:AzureBlob:Replicas:{ConfigurationKeyRecorder.PLACEHOLDER}:ContainerName"] = "manifest-replica",
       // #2852: a trusted external issuer of the central service: the list index is the consumer's.
       [$"Whizbang:Central:TrustedIssuers:{ConfigurationKeyRecorder.PLACEHOLDER}:Issuer"] = "https://manifest.example",
+      // A retention policy (#3009): the list index is the consumer's, so it records as '*'.
+      [$"Whizbang:DataProtection:Retention:Policies:{ConfigurationKeyRecorder.PLACEHOLDER}:DataClass"] = "PersonalData",
+      [$"Whizbang:DataProtection:Retention:Policies:{ConfigurationKeyRecorder.PLACEHOLDER}:Period"] = "30.00:00:00",
     };
     foreach (var (key, value) in values ?? new Dictionary<string, string>()) {
       seeds[key] = value;
@@ -182,6 +185,9 @@ public class ConfigurationKeyManifestTests {
     // #2980: the erasure feed follower's options are read from configuration by a factory registered as IOptions<>.
     _tryResolve(() => provider.GetService<IOptions<Whizbang.Core.DataProtection.SubjectErasureFollowerOptions>>()?.Value,
       "SubjectErasureFollowerOptions");
+    // #3009: the retention sweep's options and policies are read from configuration by a factory registered as IOptions<>.
+    _tryResolve(() => provider.GetService<IOptions<Whizbang.Core.DataProtection.SubjectRetentionOptions>>()?.Value,
+      "SubjectRetentionOptions");
 
     // #2852: the central-service client, composed as a service that calls the central service registers it.
     var client = new ServiceCollection().AddSingleton<IConfiguration>(configuration);

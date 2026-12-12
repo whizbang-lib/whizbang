@@ -20,6 +20,19 @@ public sealed class SubjectKeyCache(ISubjectKeyStore store, IOptions<SubjectKeyC
   private readonly Lock _gate = new();
   private readonly Dictionary<SubjectKeyRef, Entry> _entries = [];
 
+  private long _hits;
+  private long _misses;
+
+  /// <summary>How many keys an acquire found resident so far (#3009).</summary>
+  /// <docs>operations/observability/metrics#subject-data-protection</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectDataProtectionMetricsTests.cs</tests>
+  public long Hits => Interlocked.Read(ref _hits);
+
+  /// <summary>How many keys an acquire had to ask the key store for so far (#3009).</summary>
+  /// <docs>operations/observability/metrics#subject-data-protection</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectDataProtectionMetricsTests.cs</tests>
+  public long Misses => Interlocked.Read(ref _misses);
+
   /// <summary>How many keys are resident.</summary>
   public int Count {
     get {
@@ -58,8 +71,10 @@ public sealed class SubjectKeyCache(ISubjectKeyStore store, IOptions<SubjectKeyC
       foreach (var key in refs) {
         if (_entries.TryGetValue(key, out var entry)) {
           _hold(held, key, entry);
+          Interlocked.Increment(ref _hits);
         } else {
           missing.Add(key);
+          Interlocked.Increment(ref _misses);
         }
       }
     }
