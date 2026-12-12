@@ -1149,6 +1149,18 @@ public class WorkCoordinatorDefaultsTests {
       .Because("a store that cannot count its archived history never asks an origin to count its own (#3034)");
     await Assert.That(await coordinator.ComputeStreamDigestsWindowedCountingArchivedAsync(null, 0, 10, null, 10, TimeSpan.Zero)).IsNull();
     await Assert.That(await coordinator.ComputeStreamDigestsForChunkCountingArchivedAsync(Guid.Empty, [], 0, 10, TimeSpan.Zero)).IsNull();
+    await Assert.That(await coordinator.ComputeStreamDigestsWindowedForStreamsCountingArchivedAsync(null, 0, 10, [Guid.Empty], TimeSpan.Zero))
+      .IsNull().Because("a named ask of archived history is answered from live history alone, without echoing the ask");
+  }
+
+  [Test]
+  public async Task IntegrityMarkPurgedStreamsUnhealableAsync_WithoutProviderSupport_MarksNoneAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var marked = await coordinator.IntegrityMarkPurgedStreamsUnhealableAsync(Guid.Empty, [Guid.Empty], DateTimeOffset.UnixEpoch);
+
+    await Assert.That(marked).IsEmpty()
+      .Because("an engine without a durable ledger records no loss, so nothing is reported and repair keeps asking (#3052)");
   }
 
   [Test]

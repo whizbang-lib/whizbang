@@ -126,6 +126,41 @@ public class HeartbeatRequestStoredFormLevelTests {
     await Assert.That(json.RootElement.EnumerateObject().Count(p => p.Name == HeartbeatRequest.READ_CONTRACT_LEVEL_KEY)).IsEqualTo(1);
   }
 
+  /// <summary>
+  /// Every marker a caller sets is replaced by this build's, and only the markers are: a caller's key that differs from a
+  /// marker by one character, at the marker's own length, is the caller's and kept as given.
+  /// </summary>
+  [Test]
+  public async Task MetadataJson_ReplacesEveryMarkerTheCallerSets_AndKeepsAKeyOfAMarkersLengthThatIsNotOneAsync() {
+    string[] markers = [HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY,
+      HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY,
+      HeartbeatRequest.STRONG_ID_DOCUMENT_FORM_KEY, HeartbeatRequest.READ_CONTRACT_LEVEL_KEY, HeartbeatRequest.STREAM_ORDER_LEVEL_KEY];
+    var lookalikes = markers.Select(m => "x" + m[1..]).ToArray();
+    var given = new System.Text.Json.Nodes.JsonObject();
+    foreach (var marker in markers) {
+      given[marker] = -1;
+    }
+    foreach (var lookalike in lookalikes) {
+      given[lookalike] = "caller";
+    }
+    var request = new HeartbeatRequest(_instance, "svc", "host", 1, JsonElement.Parse(given.ToJsonString()));
+
+    using var json = JsonDocument.Parse(request.MetadataJson(7, writesUuidStrings: false));
+
+    foreach (var lookalike in lookalikes) {
+      await Assert.That(json.RootElement.GetProperty(lookalike).GetString()).IsEqualTo("caller")
+        .Because($"{lookalike} is not a marker: only an exact marker name is the build's to write");
+    }
+    await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY).GetInt64()).IsEqualTo(7L)
+      .Because("the number the driver passes replaces the caller's");
+    await Assert.That(json.RootElement.TryGetProperty(HeartbeatRequest.STRONG_ID_DOCUMENT_FORM_KEY, out _)).IsFalse()
+      .Because("a caller cannot claim the form; this process does not write it");
+    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(markers.Length - 1 + lookalikes.Length)
+      .Because("each marker this build writes appears once, and none of the caller's values for them survives");
+    await Assert.That(json.RootElement.EnumerateObject().Where(p => markers.Contains(p.Name)).Select(p => p.Value.GetInt64()))
+      .DoesNotContain(-1L);
+  }
+
   [Test]
   public async Task StreamOrderLevel_IsOne_TheLevelThatOrdersByOriginStreamVersionAsync() {
     using var given = JsonDocument.Parse("""{"stream_order_level":0}""");

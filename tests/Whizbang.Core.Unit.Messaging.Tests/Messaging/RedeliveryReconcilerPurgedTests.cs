@@ -83,6 +83,28 @@ public class RedeliveryReconcilerPurgedTests {
   }
 
   [Test]
+  public async Task Reconcile_RowsMarked_AreCountedAsUnhealable_WhereMetricsAreRegisteredAsync() {
+    var origin = TrackedGuid.New().Value;
+    var (first, second) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var coordinator = new MarkingCoordinator();
+    coordinator.Marks.Add(new IntegrityRepairLedger.DivergenceKey(origin, null, TYPE, first));
+    coordinator.Marks.Add(new IntegrityRepairLedger.DivergenceKey(origin, "tenant-a", TYPE, second));
+    await using var meters = new ServiceCollection().AddMetrics().BuildServiceProvider();
+    var metrics = new Whizbang.Core.Observability.StreamIntegrityMetrics(new Whizbang.Core.Observability.WhizbangMetrics(
+      meterFactory: meters.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
+    var services = new ServiceCollection();
+    services.AddScoped<IWorkCoordinator>(_ => coordinator);
+    services.AddSingleton(metrics);
+    await using var provider = services.BuildServiceProvider();
+
+    _ = await RedeliveryReconciler.ReconcileAsync(_answer(origin, [first, second]), [], provider, new CapturingLogger(), _now);
+
+    await Assert.That(Whizbang.Core.Tests.Observability.ProbeMeterReader.ReadTotal(
+        metrics.RepairsUnhealable.Meter, "whizbang.stream_integrity.repairs_unhealable")).IsEqualTo(2L)
+      .Because("each row the origin's purge marked is a bucket repair cannot change, counted once");
+  }
+
+  [Test]
   public async Task Reconcile_AnAnswerNamingAPurgedStreamWhoseRowsAreAlreadyMarked_ReportsNothingAsync() {
     var coordinator = new MarkingCoordinator();
     await using var services = _services(coordinator);
