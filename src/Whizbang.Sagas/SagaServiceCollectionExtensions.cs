@@ -50,7 +50,7 @@ public static class SagaServiceCollectionExtensions {
   /// <returns>The same service collection.</returns>
   /// <docs>fundamentals/sagas/completion-orchestration#hand-written-sagas</docs>
   /// <tests>tests/Whizbang.Sagas.Component.Tests/Services/SagaWatchdogTickRoutingTests.cs:AddWhizbangSagas_RegistersTheRouterRegistrarAsync</tests>
-  /// <tests>tests/Whizbang.Sagas.Component.Tests/Services/SagaWatchdogTickRoutingTests.cs:AddWhizbangSagas_DeclaresTheTickAsConsumed_OnceHoweverOftenItIsCalledAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Component.Tests/Services/SagaFrameworkEventRoutingTests.cs:AServiceWithNoSaga_SubscribesToNoSagaFrameworkEventAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/SagaItemStreamIdDeriverTests.cs:TwoContainers_EachResolveADeriverForTheirOwnNamespaceAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/SagaItemStreamsFirstRegistrationWinsTests.cs:ALaterRegistrationWithADifferentNamespace_WarnsNamingBothAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/SagaRegistrationDefaultsTests.cs:AddWhizbangSagas_BeforeAndAfterTheSagaRegistration_OneOptionsInstanceWithEveryCustomizationAsync</tests>
