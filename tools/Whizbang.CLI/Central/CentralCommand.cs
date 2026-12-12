@@ -164,8 +164,8 @@ internal static class CentralCommand {
     if (args.Contains("--dry-run")) {
       using var status = await _reportAsync(await client.GetAsync(path, cancellationToken), cancellationToken);
       var root = status.RootElement;
-      await output.WriteLineAsync($"{root.GetProperty("remaining").GetInt64()} of {root.GetProperty("total").GetInt64()} keys are not yet wrapped under "
-        + $"{root.GetProperty("backend").GetString()} ({root.GetProperty("keyEncryptionKeyId").GetString()}); still read: {_sources(root)}. Nothing was changed.".AsMemory(),
+      await output.WriteLineAsync(($"{root.GetProperty("remaining").GetInt64()} of {root.GetProperty("total").GetInt64()} keys are not yet wrapped under "
+        + $"{root.GetProperty("backend").GetString()} ({root.GetProperty("keyEncryptionKeyId").GetString()}); still read: {_sources(root)}. Nothing was changed.").AsMemory(),
         cancellationToken);
       return EXIT_OK;
     }
@@ -187,8 +187,8 @@ internal static class CentralCommand {
       await output.WriteLineAsync($"Re-wrapped {root.GetProperty("migrated").GetInt64()} keys: {remaining} of {root.GetProperty("total").GetInt64()} left.".AsMemory(),
         cancellationToken);
       if (remaining == 0) {
-        await output.WriteLineAsync($"Every key is wrapped under {root.GetProperty("backend").GetString()}. Still read: {_sources(root)}; remove a source's "
-          + "configuration once nothing needs it.".AsMemory(), cancellationToken);
+        await output.WriteLineAsync(($"Every key is wrapped under {root.GetProperty("backend").GetString()}. Still read: {_sources(root)}; remove a source's "
+          + "configuration once nothing needs it.").AsMemory(), cancellationToken);
         return EXIT_OK;
       }
       if (root.TryGetProperty("next", out var next)) {
