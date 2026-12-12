@@ -132,6 +132,21 @@ public class KeyedPerspectiveSchemaGenerationTests {
     await Assert.That(configuration).Contains(".HasConversion<global::System.Int32>();");
   }
 
+  /// <summary>
+  /// #3063: a keyed model keeps no lives. Its rows are many per stream, each addressed by the stream and its row key, and
+  /// a delete is per row: lives for keyed rows would key every row by its life too, which is a design of its own
+  /// (fundamentals/perspectives/keyed-perspectives#deleted-rows). Until then its table has no life columns.
+  /// </summary>
+  [Test]
+  public async Task Schema_AKeyedModel_KeepsNoLives_ItsTableHasNoLifeColumnsAsync() {
+    var schema = (await _schemaAsync()).Replace("\r\n", "\n");
+
+    var start = schema.IndexOf("wh_per_level_cell__store (", StringComparison.Ordinal);
+    var table = schema[start..schema.IndexOf(");", start, StringComparison.Ordinal)];
+    await Assert.That(table).DoesNotContain("deleted_id");
+    await Assert.That(table).DoesNotContain("deleted_at");
+  }
+
   [Test]
   public async Task Schema_AnOrdinaryModel_IsKeyedByItsStreamAndItsRecordsLifeAsync() {
     var schema = (await _schemaAsync()).Replace("\r\n", "\n");
