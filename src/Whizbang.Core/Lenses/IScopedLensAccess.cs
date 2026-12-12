@@ -42,7 +42,7 @@ public interface IScopedLensAccess<TModel> where TModel : class {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteLensTests.cs:GetByIdAsync_WithADeletedId_ReadsThatLifeAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Lenses/SoftDeleteLensDefaultsTests.cs:AStoreWithoutDeletedRecords_ReadsNoDeletedLifeAsync</tests>
   Task<TModel?> GetByIdAsync(Guid id, Guid deletedId, CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException();
+    Task.FromResult<TModel?>(null);
 
   /// <summary>
   /// The same access with soft-deleted records included beside the live ones (#3063). <see cref="Query"/> and
@@ -54,7 +54,7 @@ public interface IScopedLensAccess<TModel> where TModel : class {
   /// <docs>fundamentals/perspectives/perspectives-with-actions#reading-deleted-records</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteLensTests.cs:IncludeDeleted_ReadsLiveAndDeletedRecordsAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Lenses/SoftDeleteLensDefaultsTests.cs:AStoreWithoutDeletedRecords_IncludeDeleted_IsTheSameAccessAsync</tests>
-  IScopedLensAccess<TModel> IncludeDeleted() => throw new NotImplementedException();
+  IScopedLensAccess<TModel> IncludeDeleted() => this;
 
   /// <summary>The same access reading only soft-deleted records (#3063).</summary>
   /// <remarks>The default implementation is for a store that keeps no deleted records: it reads nothing.</remarks>
@@ -62,14 +62,15 @@ public interface IScopedLensAccess<TModel> where TModel : class {
   /// <docs>fundamentals/perspectives/perspectives-with-actions#reading-deleted-records</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteLensTests.cs:OnlyDeleted_ReadsDeletedRecordsOnlyAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Lenses/SoftDeleteLensDefaultsTests.cs:AStoreWithoutDeletedRecords_OnlyDeleted_ReadsNothingAsync</tests>
-  IScopedLensAccess<TModel> OnlyDeleted() => NoDeletedRecords<TModel>.Instance;
+  IScopedLensAccess<TModel> OnlyDeleted() => new NoDeletedRecords<TModel>(this);
 }
 
-/// <summary>The access a store with no deleted records gives for <see cref="IScopedLensAccess{TModel}.OnlyDeleted"/>.</summary>
-internal sealed class NoDeletedRecords<TModel> : IScopedLensAccess<TModel> where TModel : class {
-  public static readonly NoDeletedRecords<TModel> Instance = new();
+/// <summary>
+/// The access a store with no deleted records gives for <see cref="IScopedLensAccess{TModel}.OnlyDeleted"/>: the source
+/// access's query, which reads nothing.
+/// </summary>
+internal sealed class NoDeletedRecords<TModel>(IScopedLensAccess<TModel> source) : IScopedLensAccess<TModel> where TModel : class {
+  public IQueryable<PerspectiveRow<TModel>> Query => source.Query.Where(static _ => false);
 
-  public IQueryable<PerspectiveRow<TModel>> Query => throw new NotImplementedException();
-
-  public Task<TModel?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+  public Task<TModel?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) => Task.FromResult<TModel?>(null);
 }

@@ -123,6 +123,13 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     /// its snapshot is serialized before the write (issue #983).
     /// </summary>
     public bool SnapshotsBeforeWrite { get; init; }
+
+    /// <summary>
+    /// True when the stream can have a deleted record and no live one (#3063): an Apply can return an action, or the model
+    /// declares a pre-upgrade deletion marker. Only then does a batch whose stream has no live record ask for its most
+    /// recent deleted record, so a perspective that never deletes pays nothing.
+    /// </summary>
+    public bool KeepsLives { get; init; }
   }
 
   /// <inheritdoc/>
@@ -883,6 +890,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     Purge,
     /// <summary>Write the folded model.</summary>
     Upsert,
+    /// <summary>Write the records a delete, an undelete or a new life moved (#3063), each on its own life.</summary>
+    Lives,
   }
 
   /// <summary>
@@ -928,6 +937,12 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     public string? PurgeEventType;
     public bool Resurrected;
     public int PurgedEventsSkipped;
+    // #3063: the records a delete, an undelete or a new life moves, null while the batch moves none; the events skipped
+    // on a deleted stream, the undeletes refused on a live one, and whether a purge in the batch removed every life.
+    public global::Whizbang.Core.Perspectives.PerspectiveLifeLedger<TModel>? Lives;
+    public int DeletedEventsSkipped;
+    public int UndeleteConflicts;
+    public bool PurgedInBatch;
     public PerspectiveScope? LastScope;
     public PerspectiveScope? ScopeEventScope;
     public JsonDocument? ModelAtLastEvent;
@@ -1093,14 +1108,20 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
 
     // Purge stays purged (issue #1027): true when the row is missing BECAUSE it was purged.
     var startedPurged = false;
+    // #3063: the stream's most recent deleted record when it has no live one: the batch continues a deleted stream.
+    global::Whizbang.Core.Perspectives.PerspectiveStoredLife<TModel>? startedDeleted = null;
 
     // Create new model if none exists (null from DB)
     if (currentModel == null) {
-      (var missingDecided, startedPurged) = await _readMissingRowAsync(request, cancellationToken);
+      (var missingDecided, startedPurged, startedDeleted) = await _readMissingOrDeletedRowAsync(request, rebuilding, cancellationToken);
       if (missingDecided is { } decided) {
         return decided;
       }
-      currentModel = CreateEmptyModel(streamId);
+      if (startedDeleted is not null) {
+        applyRead = startedDeleted.Read;
+        loaded = new RowLoad(applyRead, null, startedDeleted.Read.Metadata);
+      }
+      currentModel = startedDeleted?.Model ?? CreateEmptyModel(streamId);
     }
 
     // Idempotency guard: skip events already applied to this row.
@@ -1164,7 +1185,44 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       // When false at save time, updatedModel is only the scaffolded default and must not be written.
       HasWrittenUpdate = modelLoadedFromDb,
       PendingPurge = startedPurged,  // True while the stream is purged: the row is (to be) removed
+      Lives = startedDeleted is { } deleted
+        ? global::Whizbang.Core.Perspectives.PerspectiveLifeLedger<TModel>.Deleted(deleted.DeletedId, deleted.DeletedAt, deleted.Model)
+        : null,
     };
+  }
+
+  /// <summary>
+  /// What a batch does when its stream has no live record: continue its most recent deleted record (#3063), handed to
+  /// the per-pair path when preparing, or else what a missing row decides (<see cref="_readMissingRowAsync"/>).
+  /// </summary>
+  private async ValueTask<(BatchRead? Decided, bool StartedPurged, global::Whizbang.Core.Perspectives.PerspectiveStoredLife<TModel>? Deleted)> _readMissingOrDeletedRowAsync(
+      BatchRequest request, bool rebuilding, CancellationToken cancellationToken) {
+    var deleted = rebuilding
+      ? null
+      : await _readDeletedLifeAsync(request.StreamId, request.PerspectiveName, request.Events, request.BatchState, cancellationToken);
+    if (deleted is not null) {
+      return request.Preparing
+        ? (global::Whizbang.Core.Perspectives.PerspectivePerPairReason.DeletedStream, false, null)
+        : (null, false, deleted);
+    }
+    var (decided, startedPurged) = await _readMissingRowAsync(request, cancellationToken);
+    return (decided, startedPurged, null);
+  }
+
+  /// <summary>
+  /// The most recent deleted record of a stream with no live record (#3063), for a perspective that can delete; null
+  /// otherwise, and for a stream the batch knows is new, so a perspective that never deletes and a new stream pay nothing.
+  /// </summary>
+  private async Task<global::Whizbang.Core.Perspectives.PerspectiveStoredLife<TModel>?> _readDeletedLifeAsync(
+      Guid streamId,
+      string perspectiveName,
+      IReadOnlyList<MessageEnvelope<IEvent>> events,
+      global::Whizbang.Core.Perspectives.IPerspectiveBatchState? batchState,
+      CancellationToken cancellationToken) {
+    if (!_traits.KeepsLives || events.Count == 0 || batchState?.IsKnownNew(streamId, perspectiveName) == true) {
+      return null;
+    }
+    return await _perspectiveStore.ReadLatestDeletedLifeAsync(streamId, cancellationToken);
   }
 
   /// <summary>
@@ -1780,6 +1838,11 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       _foldOntoPurged(state, envelope);
       return;
     }
+    // #3063: a deleted stream skips an event unless its Apply undeletes or starts a new life.
+    if (state.Lives is { IsDeleted: true } deletedLives) {
+      _foldOntoDeleted(state, deletedLives, envelope);
+      return;
+    }
 
     // Apply event to model using perspective's pure Apply method
     if (!_tryApplyLive(state, envelope, eventTypeName, out var appliedModel, out var action)) {
@@ -1791,6 +1854,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
 
     // Handle action from Apply result
     _takeApplyAction(state, envelope, appliedModel, action);
+    if (action == global::Whizbang.Core.Perspectives.ModelAction.Undelete) {
+      _refuseUndeleteOfALiveStream(state, envelope);
+    }
 
     // IScopeEvent handling: if the event carries a scope change, apply it
     if (@event is global::Whizbang.Core.IScopeEvent scopeEvent) {
@@ -1843,6 +1909,57 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     }
     state.ProcessedEvents.Add(envelope);
     state.EventsProcessed++;
+  }
+
+  /// <summary>
+  /// An event of a soft-deleted stream (#3063): skipped and counted, unless its Apply returns Undelete, which makes the
+  /// deleted record live again and keeps folding from it, or Resurrect, which starts a new life beside it. The Apply sees
+  /// the deleted record's model; one that throws is a skip, as on a purged stream. The checkpoint advances either way.
+  /// </summary>
+  private void _foldOntoDeleted(
+      ApplyState state, global::Whizbang.Core.Perspectives.PerspectiveLifeLedger<TModel> lives, MessageEnvelope<IEvent> envelope) {
+    var @event = envelope.Payload;
+    var deletedModel = lives.DeletedModel!;
+    var (applied, action) = _tryApplyOnDeleted(state.Perspective, state.StreamId, deletedModel, envelope);
+    var processedAt = state.ProcessedEvents.Count;
+    state.ProcessedEvents.Add(envelope);
+    state.LastSuccessfulEventId = envelope.MessageId.Value;
+    state.LastSuccessfulEventAt = _eventTime(envelope);
+    state.EventsProcessed++;
+    switch (action) {
+      case global::Whizbang.Core.Perspectives.ModelAction.Undelete:
+        lives.Undelete();
+        state.UpdatedModel = applied ?? deletedModel;
+        break;
+      case global::Whizbang.Core.Perspectives.ModelAction.Resurrect:
+        lives.NewLife(processedAt);
+        state.UpdatedModel = applied ?? CreateEmptyModel(state.StreamId);
+        break;
+      default:
+        state.DeletedEventsSkipped++;
+        return;
+    }
+    state.HasWrittenUpdate = true;
+    state.LastSuccessfulEventType = PerspectiveRunnerTypeNames.Recorded(@event.GetType());
+  }
+
+  /// <summary>
+  /// Applies an event to a deleted stream's record (#3063). An Apply that throws there is a skip, not a failure: the
+  /// record it would have changed is deleted, so the event reads as one that neither undeletes nor starts a new life.
+  /// </summary>
+  private (TModel? Model, global::Whizbang.Core.Perspectives.ModelAction Action) _tryApplyOnDeleted(
+      TPerspective perspective, Guid streamId, TModel deletedModel, MessageEnvelope<IEvent> envelope) {
+    try {
+      return _applyEvent(perspective, deletedModel, envelope.Payload, envelope.IsFirstInLocalStream);
+    } catch (Exception applyEx) when (applyEx is not OperationCanceledException) {
+      _logger.LogDebug(
+          applyEx,
+          "Apply of {EventType} threw on soft-deleted stream {StreamId}; the event is skipped",
+          global::Whizbang.Core.TypeNameFormatter.SimpleName(envelope.Payload.GetType()),
+          streamId
+      );
+      return (null, global::Whizbang.Core.Perspectives.ModelAction.None);
+    }
   }
 
   /// <summary>
@@ -1901,6 +2018,20 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     }
   }
 
+  /// <summary>
+  /// An Undelete on a live stream (#3063): a reported conflict that changes nothing. Logged and counted, and the event is
+  /// processed, so the cursor moves past it.
+  /// </summary>
+  private void _refuseUndeleteOfALiveStream(ApplyState state, MessageEnvelope<IEvent> envelope) {
+    state.UndeleteConflicts++;
+    _logger.LogWarning(
+        "Undelete of {PerspectiveName} stream {StreamId} by event {EventId} refused: the stream has a live record, so nothing changed",
+        state.PerspectiveName,
+        state.StreamId,
+        envelope.MessageId.Value
+    );
+  }
+
   /// <summary>What the live fold does with the model and the action an Apply returned.</summary>
   private static void _takeApplyAction(
       ApplyState state,
@@ -1909,15 +2040,24 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       global::Whizbang.Core.Perspectives.ModelAction action) {
     switch (action) {
       case global::Whizbang.Core.Perspectives.ModelAction.Delete:
-        // Soft delete: Model should have DeletedAt set by perspective or caller
-        // For now, keep the model (it may have been modified by perspective)
+        // #3063: the live record moves aside as a deleted record, keyed by this event and dated at its time, holding the
+        // returned model or the current one. A delete with no model on a stream with no record deletes nothing: there is
+        // nothing to keep, and storing the scaffolded default would make a record no event made (#1677).
+        if (appliedModel is null && !state.HasWrittenUpdate) {
+          break;
+        }
         state.UpdatedModel = appliedModel ?? state.UpdatedModel;
-        // A soft delete with no model produces nothing: on a stream with no row it would store the
-        // scaffolded default (#1677). With a model, or on a row already produced, it writes as before.
-        state.HasWrittenUpdate |= appliedModel != null;
+        state.HasWrittenUpdate = true;
+        (state.Lives ??= global::Whizbang.Core.Perspectives.PerspectiveLifeLedger<TModel>.Live(state.ModelLoadedFromDb))
+          .Delete(envelope, new DateTimeOffset(_eventTime(envelope), TimeSpan.Zero), state.UpdatedModel!, [.. state.ProcessedEvents, envelope]);
+        break;
+      case global::Whizbang.Core.Perspectives.ModelAction.Undelete:
+        // A live stream has nothing to undelete: a reported conflict, and nothing changes (_refuseUndeleteOfALiveStream).
         break;
       case global::Whizbang.Core.Perspectives.ModelAction.Purge:
-        // Hard delete: Mark for purge, skip upsert
+        // Hard delete: Mark for purge, skip upsert. A purge removes every life, so the records this batch moved go too.
+        state.PurgedInBatch = true;
+        state.Lives = null;
         state.PendingPurge = true;
         state.PurgeEventId = envelope.MessageId.Value;  // The event whose Apply purged in this batch
         state.PurgeEventType = PerspectiveRunnerTypeNames.Recorded(envelope.Payload.GetType());  // Reported on the completion (#1151)
@@ -1968,6 +2108,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     var lastSuccessfulEventId = state.LastSuccessfulEventId;
     var collectiveInFlight = state.CollectiveInFlight;
     var modelAtLastEvent = state.ModelAtLastEvent;
+    // #3063: a batch that moved a record between lives writes each record on its own life; one that ends deleted has no
+    // live record to snapshot. A purge in the batch that a resurrect undid removes the deleted records first.
+    var (movesLives, endsDeleted) = _livesOf(state);
 
     // Slice 29 instrumentation: capture SaveModelAndCheckpoint + Flush wall time. A
     // production run measured a much lower than expected events/sec drain despite high
@@ -1979,12 +2122,12 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     var snapshotDue = _snapshotStore is not null && _snapshotOptions?.Value.Enabled == true
         && !pendingPurge && updatedModel is not null && hasWrittenUpdate && lastSuccessfulEventId.HasValue
         && _eventsSinceSnapshot(state.StreamId) + eventsProcessed >= _snapshotCadence(_snapshotOptions.Value).Threshold
-        && !collectiveInFlight;
+        && !collectiveInFlight && !endsDeleted;
     state.SnapshotDue = snapshotDue;
     if (pendingPurge) {
       // A stream that began this batch purged and stayed so has no row to remove.
       state.RowWrite = state.PurgeEventId.HasValue ? RowWriteKind.Purge : RowWriteKind.None;
-    } else if (updatedModel != null && hasWrittenUpdate) {
+    } else if (updatedModel != null && _writesTheModel(hasWrittenUpdate, movesLives, endsDeleted)) {
       state.CheckpointCommitSequence = _recordedCommitSequence(
           await _commitSequenceOfAsync(lastSuccessfulEventId!.Value, state.BatchState, cancellationToken),
           state.ProcessedEvents,
@@ -2002,11 +2145,21 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       // The model's [InheritScope] decides the scope: OnCreate and Always fields on a new row, the Always
       // fields merged into the row's stored scope on an existing one (#1425).
       state.ScopeWrite = _resolveScopeWrite(state.LastScope, state.ApplyRead, state.ModelLoadedFromDb, state.ScopeEventScope);
-      state.RowWrite = RowWriteKind.Upsert;
+      state.RowWrite = movesLives ? RowWriteKind.Lives : RowWriteKind.Upsert;
     } else {
       state.RowWrite = RowWriteKind.None;
     }
   }
+
+  /// <summary>
+  /// Whether a folded batch writes its model: an Apply produced one, or the batch deleted its record, which keeps the
+  /// model it was deleted with (#3063).
+  /// </summary>
+  private (bool MovesLives, bool EndsDeleted) _livesOf(ApplyState state) =>
+      (state.Lives is { Changed: true } || (state.PurgedInBatch && _traits.KeepsLives), state.Lives is { IsDeleted: true });
+
+  private static bool _writesTheModel(bool hasWrittenUpdate, bool movesLives, bool endsDeleted) =>
+      hasWrittenUpdate || (movesLives && endsDeleted);
 
   /// <summary>Makes the row write <see cref="_beginRowWriteAsync"/> decided, one row at a time: the per-pair write.</summary>
   /// <returns>Whether the row was written or purged.</returns>
@@ -2028,6 +2181,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     if (state.RowWrite == RowWriteKind.None) {
       return false;
     }
+    if (state.RowWrite == RowWriteKind.Lives) {
+      return await _writeLivesAsync(state, cancellationToken);
+    }
     var updatedModel = state.UpdatedModel!;
     var hasWrittenUpdate = state.HasWrittenUpdate;
     var modelLoadedFromDb = state.ModelLoadedFromDb;
@@ -2048,6 +2204,77 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
               target,
               cancellationToken
           );
+  }
+
+  /// <summary>
+  /// The per-pair write of a batch that moved records between lives (#3063): a rebuild first removes the deleted records
+  /// its events reproduce, a purge the batch resurrected from removes every deleted record, then each record is written
+  /// on its own life, the one that held the live key first. The live record is written with the fold's model and
+  /// position; a record the batch deleted with the model it was deleted with, at its deleting event.
+  /// </summary>
+  /// <returns>True: every record was written, or a refused write threw.</returns>
+  private async Task<bool> _writeLivesAsync(ApplyState state, CancellationToken cancellationToken) {
+    var streamId = state.StreamId;
+    if (state.Rebuilding) {
+      await _perspectiveStore.RemoveDeletedLivesAsync(
+          streamId, [.. state.ProcessedEvents.Select(static e => e.MessageId.Value)], cancellationToken);
+    }
+    if (state.PurgedInBatch) {
+      await _perspectiveStore.RemoveDeletedLivesAsync(streamId, deletedIds: null, cancellationToken);
+    }
+    if (state.Lives is not { } lives) {
+      // A purge the batch resurrected from, and no life moved since: the live record is written as ever.
+      return await SaveModelAndCheckpointAsync(
+          streamId, state.PerspectiveName, state.UpdatedModel!, state.HasWrittenUpdate, _checkpointOf(state),
+          new RowWriteTarget(state.ModelLoadedFromDb, state.ProcessedEvents, state.ScopeWrite, state.RowVersion),
+          cancellationToken);
+    }
+    foreach (var write in lives.Writes(state.ProcessedEvents)) {
+      var model = write.IsLive ? state.UpdatedModel! : write.Model!;
+      var checkpoint = write.IsLive ? _checkpointOf(state) : _checkpointAt(write.Closing!);
+      var target = new RowWriteTarget(
+          write.Life.FromKey is not null,
+          write.Folded,
+          state.ScopeWrite,
+          write.Life.FromKey is null ? global::Whizbang.Core.Perspectives.PerspectiveRowVersion.Absent : state.RowVersion);
+      var movesLife = write.Life.FromKey != write.Life.ToKey;
+      using var life = movesLife
+          ? global::Whizbang.Core.Perspectives.PerspectiveRowLife.Begin(streamId, write.Life)
+          : null;
+      await SaveModelAndCheckpointAsync(
+          streamId, state.PerspectiveName, model, producedByApply: true, checkpoint, target, cancellationToken);
+    }
+    return true;
+  }
+
+  /// <summary>The position a record deleted by <paramref name="closing"/> is written at: that event's (#3063).</summary>
+  private static RowCheckpoint _checkpointAt(MessageEnvelope<IEvent> closing) =>
+      new(
+          closing.MessageId.Value,
+          PerspectiveRunnerTypeNames.Recorded(closing.Payload.GetType()),
+          closing.LocalCommitSequence,
+          _eventTime(closing));
+
+  /// <summary>
+  /// Logs and counts what a deleted stream did (#3063): the events it skipped
+  /// (whizbang.perspective.deleted_events_skipped) and the undeletes a live stream refused
+  /// (whizbang.perspective.undelete_conflicts).
+  /// </summary>
+  private void _reportLives(string perspectiveName, Guid streamId, int skipped, int conflicts) {
+    var metrics = skipped + conflicts == 0 ? null : _serviceProvider.GetService<PerspectiveMetrics>();
+    var tag = new KeyValuePair<string, object?>("perspective_name", perspectiveName);
+    if (skipped > 0) {
+      _logger.LogInformation(
+          "Skipped {SkippedCount} event(s) for {PerspectiveName} stream {StreamId}: its record was soft-deleted and no Apply undeleted it or started a new life",
+          skipped,
+          perspectiveName,
+          streamId
+      );
+      metrics?.DeletedEventsSkipped.Add(skipped, tag);
+    }
+    if (conflicts > 0) {
+      metrics?.UndeleteConflicts.Add(conflicts, tag);
+    }
   }
 
   /// <summary>
@@ -2094,6 +2321,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         return rewound;
       }
       _reportPurgedEventsSkipped(perspectiveName, streamId, state.PurgedEventsSkipped);
+      _reportLives(perspectiveName, streamId, state.DeletedEventsSkipped, state.UndeleteConflicts);
 
       // CRITICAL: Explicitly flush all changes to ensure data is committed and queryable
       // PostgresUpsertStrategy.UpsertPerspectiveRowAsync() calls SaveChangesAsync() internally,
@@ -2159,7 +2387,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       JsonDocument? snapshotBeforeWrite,
       JsonDocument? modelAtLastEvent,
       CancellationToken cancellationToken) {
-    if (state.RowWrite != RowWriteKind.Upsert) {
+    if (state.RowWrite is not (RowWriteKind.Upsert or RowWriteKind.Lives)) {
       // No event produced a model, so there was nothing to write (#2252); a purge reports nothing.
       return (null, state.PendingPurge
           ? global::Whizbang.Core.Perspectives.PerspectiveRowUnchangedReason.Unreported
@@ -2224,7 +2452,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// </summary>
   private bool _liveSnapshotMayFollow(ApplyState state) =>
       _snapshotStore is not null && _snapshotOptions?.Value.Enabled == true
-      && !state.PendingPurge && state.UpdatedModel is not null && state.HasWrittenUpdate && state.LastSuccessfulEventId.HasValue;
+      && !state.PendingPurge && state.UpdatedModel is not null && state.HasWrittenUpdate && state.LastSuccessfulEventId.HasValue
+      && state.Lives is not { IsDeleted: true };
 
   /// <summary>
   /// Counts the batch toward its stream's snapshot cadence and, when a snapshot is due, takes it (#1002, #1963,
@@ -3341,6 +3570,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         ProducedByApply = initialModel is not null,
         PendingPurge = startedPurged,
         StartedPurged = startedPurged,
+        Replayed = _traits.KeepsLives ? [] : null,
       },
       Perspective = perspective,
       From = from,
@@ -3594,8 +3824,14 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
 
     // A purged stream stays purged: skip the event unless its Apply returns Resurrect. The frontier still
     // moves past a skipped event, so the cursor never re-flags it as a straggler.
+    outcome.Replayed?.Add(envelope);
     if (outcome.PendingPurge) {
       _foldReplayOntoPurged(run, envelope);
+      return null;
+    }
+    // #3063: a deleted stream skips an event unless its Apply undeletes or starts a new life, as the live fold does.
+    if (outcome.Lives is { IsDeleted: true } deletedLives) {
+      _foldReplayOntoDeleted(run, deletedLives, envelope);
       return null;
     }
 
@@ -3604,6 +3840,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       return null;
     }
     _takeReplayAction(outcome, envelope, appliedModel, action);
+    if (action == global::Whizbang.Core.Perspectives.ModelAction.Undelete) {
+      outcome.UndeleteConflicts++;
+    }
 
     outcome.LastSuccessfulEventId = envelope.MessageId.Value;
     outcome.LastSuccessfulEventAt = _eventTime(envelope);
@@ -3637,6 +3876,38 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       }
     }
     outcome.EventsProcessed++;
+  }
+
+  /// <summary>
+  /// An event of a replay whose stream is soft-deleted (#3063): skipped and counted, unless its Apply undeletes the
+  /// record or starts a new life, exactly as the live fold decides (<see cref="_foldOntoDeleted"/>). The checkpoint and
+  /// the frontier move past it either way.
+  /// </summary>
+  private void _foldReplayOntoDeleted(
+      ReplayRun run, global::Whizbang.Core.Perspectives.PerspectiveLifeLedger<TModel> lives, MessageEnvelope<IEvent> envelope) {
+    var outcome = run.Outcome;
+    var deletedModel = lives.DeletedModel!;
+    var (applied, action) = _tryApplyOnDeleted(run.Perspective, outcome.StreamId, deletedModel, envelope);
+    outcome.LastSuccessfulEventId = envelope.MessageId.Value;
+    outcome.LastSuccessfulEventAt = _eventTime(envelope);
+    outcome.EventsProcessed++;
+    _advanceReplayPosition(outcome, envelope);
+    _ = run.FoldedPrefix.Folded(envelope);
+    switch (action) {
+      case global::Whizbang.Core.Perspectives.ModelAction.Undelete:
+        lives.Undelete();
+        outcome.UpdatedModel = applied ?? deletedModel;
+        break;
+      case global::Whizbang.Core.Perspectives.ModelAction.Resurrect:
+        lives.NewLife(outcome.Replayed!.Count - 1);
+        outcome.UpdatedModel = applied ?? CreateEmptyModel(outcome.StreamId);
+        break;
+      default:
+        outcome.DeletedEventsSkipped++;
+        return;
+    }
+    outcome.ProducedByApply = true;
+    outcome.LastSuccessfulEventType = PerspectiveRunnerTypeNames.Recorded(envelope.Payload.GetType());
   }
 
   /// <summary>
@@ -3703,10 +3974,19 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       global::Whizbang.Core.Perspectives.ModelAction action) {
     switch (action) {
       case global::Whizbang.Core.Perspectives.ModelAction.Delete:
+        // #3063: as the live fold does (_takeApplyAction): the live record moves aside, keyed by this event.
+        if (appliedModel is null && !outcome.ProducedByApply) {
+          break;
+        }
         outcome.UpdatedModel = appliedModel ?? outcome.UpdatedModel;
-        outcome.ProducedByApply |= appliedModel != null;
+        outcome.ProducedByApply = true;
+        (outcome.Lives ??= global::Whizbang.Core.Perspectives.PerspectiveLifeLedger<TModel>.Live(
+            outcome.RowVersion.State != global::Whizbang.Core.Perspectives.PerspectiveRowVersionState.Absent))
+          .Delete(envelope, new DateTimeOffset(_eventTime(envelope), TimeSpan.Zero), outcome.UpdatedModel!, outcome.Replayed ?? [envelope]);
         break;
       case global::Whizbang.Core.Perspectives.ModelAction.Purge:
+        outcome.PurgedInReplay = true;
+        outcome.Lives = null;
         outcome.PendingPurge = true;
         outcome.PurgeEventId = envelope.MessageId.Value;
         outcome.UpdatedModel = null;
@@ -3727,7 +4007,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   private static bool _intermediateSnapshotDue(ReplayRun run) {
     var outcome = run.Outcome;
     if (run.RewindSnapshotInterval <= 0
-        || outcome.PendingPurge || outcome.UpdatedModel is null || !outcome.ProducedByApply || !run.HeldThrough.Settled) {
+        || outcome.PendingPurge || outcome.UpdatedModel is null || !outcome.ProducedByApply || !run.HeldThrough.Settled
+        || outcome.Lives is { IsDeleted: true }) {
       return false;
     }
     run.EventsSinceIntermediateSnapshot++;
@@ -3792,6 +4073,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     if (eventsProcessed > 0) {
       (rowChanged, unchangedReason, var writtenSnapshot) = await _writeReplayRowAsync(outcome, cancellationToken);
       _reportPurgedEventsSkipped(perspectiveName, streamId, outcome.PurgedEventsSkipped);
+      _reportLives(perspectiveName, streamId, outcome.DeletedEventsSkipped, outcome.UndeleteConflicts);
 
       await _perspectiveStore.FlushAsync(cancellationToken);
 
@@ -3849,11 +4131,59 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       await _perspectiveStore.PurgeAsync(streamId, cancellationToken);
       return (true, global::Whizbang.Core.Perspectives.PerspectiveRowUnchangedReason.Unreported, null);
     }
+    // #3063: the deleted records this replay's events reproduce are removed before they are written again (a record a
+    // changed history no longer deletes goes with them), and a purge the replay resurrected from removes them all.
+    if (outcome.Replayed is { Count: > 0 } replayed) {
+      await _perspectiveStore.RemoveDeletedLivesAsync(
+          streamId, [.. replayed.Select(static e => e.MessageId.Value)], cancellationToken);
+    }
+    if (outcome.PurgedInReplay) {
+      await _perspectiveStore.RemoveDeletedLivesAsync(streamId, deletedIds: null, cancellationToken);
+    }
+    if (outcome.Lives is { Changed: true } lives) {
+      return await _saveReplayLivesAsync(outcome, lives, cancellationToken);
+    }
     if (outcome.UpdatedModel == null || !outcome.ProducedByApply) {
       // No event produced a model, so there was nothing to write (#2252).
       return (false, global::Whizbang.Core.Perspectives.PerspectiveRowUnchangedReason.NoModel, null);
     }
     return await _saveReplayRowAsync(outcome, cancellationToken);
+  }
+
+  /// <summary>
+  /// The write of a replay that moved records between lives (#3063): each record on its own life, the one that held the
+  /// live key first. A record the replay deleted is written with the model it was deleted with, at its deleting event;
+  /// the live record, when the replay ends live, as any replay writes its row (<see cref="_saveReplayRowAsync"/>).
+  /// </summary>
+  private async ValueTask<(bool RowChanged, global::Whizbang.Core.Perspectives.PerspectiveRowUnchangedReason Reason, JsonDocument? SnapshotBeforeWrite)> _saveReplayLivesAsync(
+      ReplayOutcome outcome, global::Whizbang.Core.Perspectives.PerspectiveLifeLedger<TModel> lives, CancellationToken cancellationToken) {
+    var streamId = outcome.StreamId;
+    (bool RowChanged, global::Whizbang.Core.Perspectives.PerspectiveRowUnchangedReason Reason, JsonDocument? SnapshotBeforeWrite) result =
+      (true, global::Whizbang.Core.Perspectives.PerspectiveRowUnchangedReason.Unreported, null);
+    var readVersion = outcome.RowVersion;
+    foreach (var write in lives.Writes(outcome.Replayed ?? [])) {
+      using var life = write.Life.FromKey != write.Life.ToKey
+          ? global::Whizbang.Core.Perspectives.PerspectiveRowLife.Begin(streamId, write.Life)
+          : null;
+      var version = write.Life.FromKey is null ? global::Whizbang.Core.Perspectives.PerspectiveRowVersion.Absent : readVersion;
+      if (write.IsLive) {
+        outcome.RowVersion = version;
+        result = await _saveReplayRowAsync(outcome, cancellationToken);
+        continue;
+      }
+      await SaveModelAndCheckpointAsync(
+          streamId, outcome.PerspectiveName, write.Model!, producedByApply: true, _checkpointAt(write.Closing!),
+          new RowWriteTarget(
+              write.Life.FromKey is not null,
+              write.Folded,
+              new global::Whizbang.Core.Lenses.ScopeWrite(
+                  global::Whizbang.Core.Lenses.ScopeInheritance.Resolve(
+                      outcome.LastScope, rowScope: null, rowExists: false, _traits.InheritScopeOnCreate, _traits.InheritScopeAlways, scopeEventScope: null).Scope,
+                  ForceUpdate: false),
+              version),
+          cancellationToken);
+    }
+    return result;
   }
 
   /// <summary>
@@ -3939,7 +4269,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     var lastSuccessfulEventId = outcome.LastSuccessfulEventId;
     if (_snapshotStore is not null && _snapshotOptions?.Value.Enabled == true
         && !outcome.PendingPurge && updatedModel is not null && outcome.ProducedByApply && lastSuccessfulEventId.HasValue
-        && outcome.CollectivesSettled
+        && outcome.CollectivesSettled && outcome.Lives is not { IsDeleted: true }
         && !await _cadenceSnapshotSlotTakenAsync(streamId, perspectiveName, cancellationToken)) {
       // #2379: taken at the event with the highest version the replay read, so the snapshot's version names the events
       // it holds (the floor's and every one read above it). The last event folded can sit lower in a stream the replay
@@ -4101,6 +4431,14 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     // The first of the stream's own events the replay read (#2152, #2154): a row the replay inserts is dated at it, or at
     // the stream's recorded start when it does not begin the stream and the stream's first event is gone.
     public MessageEnvelope<IEvent>? FirstStreamEvent { get; set; }
+    // #3063: the records the replay moves between lives, null while it moves none; the stream's own events it read, kept
+    // for a perspective that keeps lives (the deleted records they reproduce are removed before they are written again);
+    // the events skipped on a deleted stream, the undeletes refused, and whether a purge removed every life.
+    public global::Whizbang.Core.Perspectives.PerspectiveLifeLedger<TModel>? Lives { get; set; }
+    public List<MessageEnvelope<IEvent>>? Replayed { get; set; }
+    public int DeletedEventsSkipped { get; set; }
+    public int UndeleteConflicts { get; set; }
+    public bool PurgedInReplay { get; set; }
   }
 
   /// <summary>Where a replay starts: the snapshot's event, its archive mark and its collectives mark (#1963).</summary>

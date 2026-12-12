@@ -17,11 +17,11 @@ namespace Whizbang.Core.Perspectives;
 public readonly record struct PerspectiveLifeWrite(Guid? FromKey, Guid ToKey, DateTimeOffset? DeletedAt) {
   /// <summary>Whether the write inserts a new record rather than changing one.</summary>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRowLifeTests.cs:ALifeWrite_SaysWhetherItInserts_AndWhetherItLeavesTheRecordDeletedAsync</tests>
-  public bool Inserts => throw new NotImplementedException(ToKey.ToString());
+  public bool Inserts => FromKey is null;
 
   /// <summary>Whether the record is deleted once the write lands.</summary>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRowLifeTests.cs:ALifeWrite_SaysWhetherItInserts_AndWhetherItLeavesTheRecordDeletedAsync</tests>
-  public bool LeavesDeleted => throw new NotImplementedException(ToKey.ToString());
+  public bool LeavesDeleted => ToKey != PerspectiveLives.LiveKey;
 }
 
 /// <summary>
@@ -32,11 +32,14 @@ public readonly record struct PerspectiveLifeWrite(Guid? FromKey, Guid ToKey, Da
 /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRowLifeTests.cs</tests>
 public static class PerspectiveRowLife {
+  private static readonly AsyncLocal<(Guid RowId, PerspectiveLifeWrite Write)?> _current = new();
+
   /// <summary>The life this flow's write of <paramref name="rowId"/> lands on, or null for the live record staying live.</summary>
   /// <param name="rowId">The stream whose record is written.</param>
   /// <returns>The life write, or null.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRowLifeTests.cs:Begin_AppliesToThatRowOnly_UntilTheHandleIsDisposedAsync</tests>
-  public static PerspectiveLifeWrite? For(Guid rowId) => throw new NotImplementedException();
+  public static PerspectiveLifeWrite? For(Guid rowId) =>
+    _current.Value is { } current && current.RowId == rowId ? current.Write : null;
 
   /// <summary>
   /// Lands this flow's writes of <paramref name="rowId"/> on <paramref name="write"/> until the handle is disposed.
@@ -47,7 +50,15 @@ public static class PerspectiveRowLife {
   /// <param name="write">The life the write lands on.</param>
   /// <returns>A handle that restores the life this flow carried before.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRowLifeTests.cs:Begin_Nested_RestoresTheOuterLifeOnDisposeAsync</tests>
-  public static IDisposable Begin(Guid rowId, PerspectiveLifeWrite write) => throw new NotImplementedException();
+  public static IDisposable Begin(Guid rowId, PerspectiveLifeWrite write) {
+    var outer = _current.Value;
+    _current.Value = (rowId, write);
+    return new Handle(outer);
+  }
+
+  private sealed class Handle((Guid RowId, PerspectiveLifeWrite Write)? outer) : IDisposable {
+    public void Dispose() => _current.Value = outer;
+  }
 }
 
 /// <summary>

@@ -204,6 +204,7 @@ public sealed record HeartbeatRequest(
   /// <see cref="STRONG_ID_DOCUMENT_LEVEL_KEY"/> set to <see cref="STRONG_ID_DOCUMENT_LEVEL"/> (#2518),
   /// <see cref="READ_CONTRACT_LEVEL_KEY"/> set to <see cref="READ_CONTRACT_LEVEL"/> (#2773),
   /// <see cref="STREAM_ORDER_LEVEL_KEY"/> set to <see cref="STREAM_ORDER_LEVEL"/> (#2994),
+  /// <see cref="PERSPECTIVE_LIVES_LEVEL_KEY"/> set to <see cref="PERSPECTIVE_LIVES_LEVEL"/> (#3063),
   /// <see cref="SHARED_VECTOR_FIELDS_OBSERVED_KEY"/> set to <paramref name="sharedVectorFieldsObserved"/> (#2631), and
   /// <see cref="STRONG_ID_DOCUMENT_FORM_KEY"/> when <paramref name="writesUuidStrings"/> (#2518): a driver whose store
   /// writes a strongly-typed id as its UUID string whatever the gate says (the Dapper driver) passes true. Every driver writes
@@ -225,7 +226,7 @@ public sealed record HeartbeatRequest(
         foreach (var property in given.EnumerateObject()
                    .Where(p => p.Name is not (STORED_FORM_LEVEL_KEY or PARTITION_OWNERSHIP_LEVEL_KEY
                      or STRONG_ID_DOCUMENT_LEVEL_KEY or SHARED_VECTOR_FIELDS_OBSERVED_KEY or STRONG_ID_DOCUMENT_FORM_KEY
-                     or READ_CONTRACT_LEVEL_KEY or STREAM_ORDER_LEVEL_KEY))) {
+                     or READ_CONTRACT_LEVEL_KEY or STREAM_ORDER_LEVEL_KEY or PERSPECTIVE_LIVES_LEVEL_KEY))) {
           property.WriteTo(writer);
         }
       }
@@ -234,6 +235,7 @@ public sealed record HeartbeatRequest(
       writer.WriteNumber(STRONG_ID_DOCUMENT_LEVEL_KEY, STRONG_ID_DOCUMENT_LEVEL);
       writer.WriteNumber(READ_CONTRACT_LEVEL_KEY, READ_CONTRACT_LEVEL);
       writer.WriteNumber(STREAM_ORDER_LEVEL_KEY, STREAM_ORDER_LEVEL);
+      writer.WriteNumber(PERSPECTIVE_LIVES_LEVEL_KEY, PERSPECTIVE_LIVES_LEVEL);
       writer.WriteNumber(SHARED_VECTOR_FIELDS_OBSERVED_KEY, sharedVectorFieldsObserved);
       if (writesUuidStrings) {
         writer.WriteString(STRONG_ID_DOCUMENT_FORM_KEY, STRONG_ID_DOCUMENT_FORM_UUID_STRING);

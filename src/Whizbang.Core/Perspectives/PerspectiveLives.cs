@@ -28,6 +28,12 @@ public static class PerspectiveLives {
   /// <summary>The key column that holds a record's life.</summary>
   public const string KEY_COLUMN = "deleted_id";
 
+  /// <summary>
+  /// The <c>PerspectiveRow</c> member the generated configuration maps as the <c>deleted_id</c> key column: a field, so
+  /// the sentinel never surfaces on the public row.
+  /// </summary>
+  public const string KEY_MEMBER = "_deletedId";
+
   /// <summary>The column that holds when a deleted record was deleted; null on the live record.</summary>
   public const string DELETED_AT_COLUMN = "deleted_at";
 
@@ -35,11 +41,11 @@ public static class PerspectiveLives {
   /// <param name="key">The stored <c>deleted_id</c>.</param>
   /// <returns>The record's <c>DeletedId</c>.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveLivesTests.cs:ToDeletedId_AndToKey_RoundTrip_AndTheSentinelIsNeverADeletedIdAsync</tests>
-  public static Guid? ToDeletedId(Guid key) => throw new NotImplementedException();
+  public static Guid? ToDeletedId(Guid key) => key == LiveKey ? null : key;
 
   /// <summary>The stored form of a record's <c>DeletedId</c>: the sentinel for the live record.</summary>
   /// <param name="deletedId">The deleting event's id, or null for the live record.</param>
   /// <returns>The <c>deleted_id</c> to store.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveLivesTests.cs:ToDeletedId_AndToKey_RoundTrip_AndTheSentinelIsNeverADeletedIdAsync</tests>
-  public static Guid ToKey(Guid? deletedId) => throw new NotImplementedException();
+  public static Guid ToKey(Guid? deletedId) => deletedId ?? LiveKey;
 }

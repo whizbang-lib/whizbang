@@ -63,19 +63,29 @@ public sealed class DeletedLivesAttribute(DeletedLivesRetention retention) : Att
 /// <docs>fundamentals/perspectives/perspectives-with-actions#retention-of-deleted-records</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/SoftDeleteRetentionTests.cs</tests>
 public static class PerspectiveSoftDeleteRetention {
+  private static readonly global::System.Collections.Concurrent.ConcurrentDictionary<Type, (DeletedLivesRetention Retention, int ArchiveAfterDays)> _declared = new();
+
   /// <summary>Records a perspective's declared retention for its model. Called by generated code.</summary>
   /// <param name="modelType">The perspective's model.</param>
   /// <param name="retention">The declared retention.</param>
   /// <param name="archiveAfterDays">The declared days, or a negative value to take the consumer's.</param>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/SoftDeleteRetentionTests.cs:APerspectivesAttribute_OutranksTheConsumersDefault_FieldByFieldAsync</tests>
-  public static void Register(Type modelType, DeletedLivesRetention retention, int archiveAfterDays) =>
-    throw new NotImplementedException();
+  public static void Register(Type modelType, DeletedLivesRetention retention, int archiveAfterDays) {
+    ArgumentNullException.ThrowIfNull(modelType);
+    _declared[modelType] = (retention, archiveAfterDays);
+  }
 
   /// <summary>The retention <paramref name="modelType"/> is kept under, and how long its deleted records stay.</summary>
   /// <param name="modelType">The model.</param>
   /// <param name="options">The consumer's defaults.</param>
   /// <returns>The retention and the time a deleted record stays in the table before it is archived on its own.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/SoftDeleteRetentionTests.cs:AModelWithNoAttribute_TakesTheConsumersDefault_OrTheBuiltInOneAsync</tests>
-  public static (DeletedLivesRetention Retention, TimeSpan ArchiveAfter) Resolve(Type modelType, PerspectiveSoftDeleteOptions options) =>
-    throw new NotImplementedException();
+  public static (DeletedLivesRetention Retention, TimeSpan ArchiveAfter) Resolve(Type modelType, PerspectiveSoftDeleteOptions options) {
+    ArgumentNullException.ThrowIfNull(modelType);
+    ArgumentNullException.ThrowIfNull(options);
+    if (!_declared.TryGetValue(modelType, out var declared)) {
+      return (options.DeletedLives, options.ArchiveDeletedLivesAfter);
+    }
+    return (declared.Retention, declared.ArchiveAfterDays < 0 ? options.ArchiveDeletedLivesAfter : TimeSpan.FromDays(declared.ArchiveAfterDays));
+  }
 }
