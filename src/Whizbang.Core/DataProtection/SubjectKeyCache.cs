@@ -62,6 +62,20 @@ public sealed class SubjectKeyCache(ISubjectKeyStore store, IOptions<SubjectKeyC
     }
   }
 
+  /// <summary>RED stub (#3089).</summary>
+  /// <param name="versions">The versions.</param>
+  public void RevokeVersions(IReadOnlyCollection<SubjectKeyVersion> versions) {
+    ArgumentNullException.ThrowIfNull(versions);
+    Revoke([]);
+  }
+
+  /// <summary>RED stub (#3089).</summary>
+  /// <param name="refs">The keys.</param>
+  public void Forget(IReadOnlyCollection<SubjectKeyRef> refs) {
+    ArgumentNullException.ThrowIfNull(refs);
+    Revoke([]);
+  }
+
   private async ValueTask<IKeyLease> _acquireAsync(IReadOnlyCollection<SubjectKeyRef> refs, bool create, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(refs);
     var held = new Dictionary<SubjectKeyRef, Entry>();

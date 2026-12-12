@@ -34,9 +34,30 @@ public interface ISubjectKeyCache {
   /// <returns>The lease; dispose it when the unit of work ends.</returns>
   ValueTask<IKeyLease> AcquireOrCreateAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default);
 
-  /// <summary>Drops the keys at once, whatever holds them: the local half of an erasure.</summary>
+  /// <summary>Drops the keys at once, every version of each, whatever holds them: the local half of an erasure.</summary>
   /// <param name="refs">The keys destroyed.</param>
   void Revoke(IReadOnlyCollection<SubjectKeyRef> refs);
+
+  /// <summary>
+  /// Drops the named versions at once, whatever holds them, and leaves every other version of their keys (#3089): what
+  /// retiring a version does in this process. A lease looking one up afterwards finds nothing.
+  /// </summary>
+  /// <param name="versions">The versions retired.</param>
+  /// <docs>fundamentals/security/subject-data-protection#the-key-cache</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyCacheTests.cs</tests>
+  void RevokeVersions(IReadOnlyCollection<SubjectKeyVersion> versions) =>
+    Revoke([.. (versions ?? throw new ArgumentNullException(nameof(versions))).Select(static v => v.Key).Distinct()]);
+
+  /// <summary>
+  /// Stops serving the keys from the cache without revoking them (#3089): every lease that holds them keeps them, and the
+  /// next acquire fetches them again, so a rotation made in this process is used by the next write at once.
+  /// </summary>
+  /// <param name="refs">The keys rotated.</param>
+  /// <docs>fundamentals/security/subject-data-protection#the-key-cache</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyCacheTests.cs</tests>
+  void Forget(IReadOnlyCollection<SubjectKeyRef> refs) {
+    ArgumentNullException.ThrowIfNull(refs);
+  }
 }
 
 /// <summary>
@@ -53,6 +74,17 @@ public interface IKeyLease : IAsyncDisposable, IDisposable {
   /// <param name="dekId">The key id.</param>
   /// <returns>The key, or <see langword="null"/>.</returns>
   SubjectKey? FindByDekId(Guid dekId);
+
+  /// <summary>
+  /// The held version <paramref name="version"/> of the key whose id is <paramref name="dekId"/>, or <see langword="null"/>
+  /// (#3089): how a read finds the exact key a sealed value's envelope pins, current or earlier.
+  /// </summary>
+  /// <param name="dekId">The key id.</param>
+  /// <param name="version">The version the envelope pins.</param>
+  /// <returns>The key, or <see langword="null"/> when it is not held, was revoked or retired.</returns>
+  /// <docs>fundamentals/security/subject-data-protection#data-key-versions</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyCacheTests.cs</tests>
+  SubjectKey? FindKey(Guid dekId, int version) => FindByDekId(dekId) is { } key && key.Version == version ? key : null;
 }
 
 /// <summary>Settings of the subject key cache, bound from <c>Whizbang:DataProtection:KeyCache</c>.</summary>
@@ -68,4 +100,14 @@ public sealed class SubjectKeyCacheOptions {
   /// mechanism.
   /// </summary>
   public TimeSpan Ttl { get; set; } = TimeSpan.FromMinutes(5);
+
+  /// <summary>
+  /// How long a key is served from the cache, however often it is used, before the next acquire fetches it again
+  /// (<c>Whizbang:DataProtection:KeyCache:MaxAge</c>, default 15 minutes, #3089). It bounds how long a key rotated by
+  /// another process goes on sealing new values here; an eager re-encryption waits this long after a rotation before it
+  /// retires the earlier version. A lease keeps the keys it was given.
+  /// </summary>
+  /// <docs>fundamentals/security/subject-data-protection#configuration</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyCacheTests.cs</tests>
+  public TimeSpan MaxAge { get; set; } = TimeSpan.FromMinutes(15);
 }
