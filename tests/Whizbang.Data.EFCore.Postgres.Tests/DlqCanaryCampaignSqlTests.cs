@@ -606,4 +606,35 @@ public class DlqCanaryCampaignSqlTests : EFCoreTestBase {
     await Assert.That(await _campaignsAsync(conn, fp)).IsEquivalentTo([("gen/1", 1)]);
   }
 
+  // ==== #3077: an operator settles a held cohort without hand-written SQL ====
+
+  [Test]
+  public async Task GiveUpHeldCohort_SettlesOnlyItsHeldRows_WithTheNoteAsync() {
+    await using var ctx = CreateDbContext();
+    var conn = (NpgsqlConnection)ctx.Database.GetDbConnection();
+    if (conn.State != System.Data.ConnectionState.Open) { await conn.OpenAsync(); }
+    var fp = Guid.NewGuid().ToString("N")[..16];
+    var other = Guid.NewGuid().ToString("N")[..16];
+    var held = await _seedHeldAsync(conn, fp, "T.A");
+    var heldToo = await _seedHeldAsync(conn, fp, "T.B");
+    var pending = await _seedHeldAsync(conn, fp, "T.A", status: 0);
+    var otherCohort = await _seedHeldAsync(conn, other, "T.A");
+
+    var settled = await _svc(ctx).GiveUpHeldCohortAsync(fp, "stranded saga triggers");
+
+    await Assert.That(settled).IsEqualTo(2);
+    await Assert.That((await _rowAsync(conn, held)).Status).IsEqualTo(PERMANENT);
+    await Assert.That((await _rowAsync(conn, heldToo)).Status).IsEqualTo(PERMANENT);
+    await Assert.That((await _rowAsync(conn, pending)).Status).IsEqualTo(0)
+      .Because("a row recovery is still working on is not the operator's held decision");
+    await Assert.That((await _rowAsync(conn, otherCohort)).Status).IsEqualTo(HELD);
+    await using var q = conn.CreateCommand();
+    q.CommandText = "SELECT operator_disposition, operator_notes FROM wh_dead_letters WHERE dead_letter_id = @id";
+    q.Parameters.AddWithValue("id", held);
+    await using var r = await q.ExecuteReaderAsync();
+    await r.ReadAsync();
+    await Assert.That(r.GetInt32(0)).IsEqualTo(3).Because("recorded as the operator's MarkPermanentlyFailed disposition");
+    await Assert.That(r.GetString(1)).Contains("stranded saga triggers");
+  }
+
 }
