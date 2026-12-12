@@ -83,6 +83,10 @@ public sealed class EFCoreDeadLetterRecoveryService<TDbContext>(
     _recovery.GetPassedCampaignFingerprintsAsync(generation, ct);
 
   /// <inheritdoc />
+  public Task<int> GiveUpHeldCohortAsync(string fingerprint, string note, CancellationToken ct = default) =>
+    _recovery.GiveUpHeldCohortAsync(fingerprint, note, ct);
+
+  /// <inheritdoc />
   public Task<IReadOnlyList<CanaryCampaign>?> ListUnresolvedCampaignsAsync(CancellationToken ct = default) =>
     _recovery.ListUnresolvedCampaignsAsync(ct);
 

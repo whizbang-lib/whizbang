@@ -186,6 +186,17 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
       ? Task.FromResult<ClosedRunScan?>(null)
       : _reclaimer.ScanClosedRunsAsync(after, window, _closingEventType, cancellationToken);
 
+  /// <inheritdoc />
+  /// <remarks>Asks the driver's reclaimer about the trigger and the closing event in the forms the stores hold them.</remarks>
+  /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:ReleaseDeadLetteredReclaimsAsync_AsksTheReclaimerForTheTriggerAndClosingTypes_OrReturnsNullWithoutOneAsync</tests>
+  public Task<IReadOnlyList<UnarmedClosedRun>?> ReleaseDeadLetteredReclaimsAsync(
+      IReadOnlyCollection<string> sagaNames, int limit, int maxRearms, CancellationToken cancellationToken) =>
+    _reclaimer is null
+      ? Task.FromResult<IReadOnlyList<UnarmedClosedRun>?>(null)
+      : _reclaimer.ReleaseDeadLetteredReclaimsAsync(_reclaimTriggerType, sagaNames, _closingEventType, limit, maxRearms, cancellationToken);
+
+  private static readonly string _reclaimTriggerType = TypeNameFormatter.Format(typeof(SagaReclaimDueEvent));
+
 
   /// <inheritdoc />
   public async Task<ClosedRunReclaimResult?> ReclaimClosedRunAsync(ClosedRunReclaimRequest request, CancellationToken cancellationToken) =>

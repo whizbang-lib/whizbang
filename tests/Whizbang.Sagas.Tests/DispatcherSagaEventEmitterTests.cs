@@ -240,9 +240,41 @@ public class DispatcherSagaEventEmitterTests {
       .Because("a reclaimer written before the scan existed cannot tell");
   }
 
+  [Test]
+  public async Task ReleaseDeadLetteredReclaimsAsync_AsksTheReclaimerForTheTriggerAndClosingTypes_OrReturnsNullWithoutOneAsync() {
+    var reclaimer = new ScanningReclaimer();
+    ISagaEventEmitter emitter = new DispatcherSagaEventEmitter(new RecordingDispatcher(), new Claims(), reclaimer);
+
+    var released = await emitter.ReleaseDeadLetteredReclaimsAsync(["SagaA"], 10, 3, CancellationToken.None);
+
+    await Assert.That(released).IsSameReferenceAs(reclaimer.Released);
+    var call = reclaimer.Releases.Single();
+    await Assert.That(call.TriggerType).IsEqualTo(Whizbang.Core.TypeNameFormatter.Format(typeof(SagaReclaimDueEvent)));
+    await Assert.That(call.ClosingEventType).IsEqualTo(Whizbang.Core.TypeNameFormatter.Format(typeof(SagaClosedEvent)));
+    await Assert.That(call.SagaNames).IsEquivalentTo(["SagaA"]);
+    await Assert.That(call.Limit).IsEqualTo(10);
+    await Assert.That(call.MaxRearms).IsEqualTo(3);
+    await Assert.That(await ((ISagaEventEmitter)new DispatcherSagaEventEmitter(new RecordingDispatcher(), new Claims(), reclaimer: null))
+      .ReleaseDeadLetteredReclaimsAsync(["SagaA"], 10, 3, CancellationToken.None)).IsNull();
+    await Assert.That(await ((ISagaEventEmitter)new OnceOnlyEmitter()).ReleaseDeadLetteredReclaimsAsync(["SagaA"], 10, 3, CancellationToken.None)).IsNull()
+      .Because("an emitter written before the release existed cannot tell");
+    await Assert.That(await ((Whizbang.Core.Messaging.IClosedRunReclaimer)new RecordingReclaimer())
+      .ReleaseDeadLetteredReclaimsAsync("t", ["SagaA"], "c", 10, 3, CancellationToken.None)).IsNull()
+      .Because("a reclaimer written before the release existed cannot tell");
+  }
+
   private sealed class ScanningReclaimer : Whizbang.Core.Messaging.IClosedRunReclaimer {
     public List<(string? After, int Window, string ClosingEventType)> Scans { get; } = [];
     public Whizbang.Core.Messaging.ClosedRunScan Answer { get; } = new([], null);
+    public List<(string TriggerType, IReadOnlyCollection<string> SagaNames, string ClosingEventType, int Limit, int MaxRearms)> Releases { get; } = [];
+    public IReadOnlyList<Whizbang.Core.Messaging.UnarmedClosedRun> Released { get; } = [];
+
+    public Task<IReadOnlyList<Whizbang.Core.Messaging.UnarmedClosedRun>?> ReleaseDeadLetteredReclaimsAsync(
+        string triggerType, IReadOnlyCollection<string> sagaNames, string closingEventType, int limit, int maxRearms,
+        CancellationToken cancellationToken = default) {
+      Releases.Add((triggerType, sagaNames, closingEventType, limit, maxRearms));
+      return Task.FromResult<IReadOnlyList<Whizbang.Core.Messaging.UnarmedClosedRun>?>(Released);
+    }
 
     public Task<Whizbang.Core.Messaging.ClosedRunReclaimResult> ReclaimAsync(
         Whizbang.Core.Messaging.ClosedRunReclaimRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();

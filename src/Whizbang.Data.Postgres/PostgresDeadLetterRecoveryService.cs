@@ -170,6 +170,15 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
   }
 
   /// <inheritdoc />
+  public async Task<int> GiveUpHeldCohortAsync(string fingerprint, string note, CancellationToken ct = default) {
+    using var __ = await _acquireAsync(ct).ConfigureAwait(false);
+    await using var call = await _callAsync($"SELECT {_fn("wh_give_up_held_dead_letter_cohort")}(@fp, @note)", ct).ConfigureAwait(false);
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("fp", NpgsqlTypes.NpgsqlDbType.Varchar) { Value = fingerprint });
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter(nameof(note), NpgsqlTypes.NpgsqlDbType.Text) { Value = note });
+    return Convert.ToInt32(await call.Command.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
+  }
+
+  /// <inheritdoc />
   public async Task<IReadOnlyList<CanaryCampaign>?> ListUnresolvedCampaignsAsync(CancellationToken ct = default) {
     using var __ = await _acquireAsync(ct).ConfigureAwait(false);
     await using var call = await _callAsync(

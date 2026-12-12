@@ -133,6 +133,19 @@ public interface IDeadLetterRecoveryService {
   Task<int> ReleaseHeldCohortAsync(string fingerprint, TimeSpan stagger, CancellationToken ct = default);
 
   /// <summary>
+  /// Settles every held dead letter of a cohort as permanently failed, with <paramref name="note"/>, as an operator's
+  /// decision (#3077): the supported way to give up a cohort that will never be retried, such as a stranded saga's
+  /// triggers stored with no security context, without hand-written SQL. Rows recovery is still working on are left alone.
+  /// </summary>
+  /// <param name="fingerprint">The cohort's error fingerprint.</param>
+  /// <param name="note">Why, appended to each row's operator notes.</param>
+  /// <param name="ct">Cancels the write.</param>
+  /// <returns>How many rows were settled; 0 from a store that cannot do it.</returns>
+  /// <docs>operations/dead-letter-queue/operator-api</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DlqCanaryCampaignSqlTests.cs:GiveUpHeldCohort_SettlesOnlyItsHeldRows_WithTheNoteAsync</tests>
+  Task<int> GiveUpHeldCohortAsync(string fingerprint, string note, CancellationToken ct = default) => Task.FromResult(0);
+
+  /// <summary>
   /// Fingerprints whose canary campaign reached a terminal <see cref="CanaryVerdictKind.Pass"/>
   /// for <paramref name="generation"/>. A Pass is standing evidence about the build, not a
   /// one-shot release trigger: the recovery worker consults this before quarantining an

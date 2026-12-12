@@ -210,4 +210,21 @@ public interface ISagaEventEmitter {
   /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:ScanClosedRunsAsync_AsksTheReclaimerForTheClosingEventsType_OrReturnsNullWithoutOneAsync</tests>
   Task<ClosedRunScan?> ScanClosedRunsAsync(string? after, int window, CancellationToken cancellationToken)
     => Task.FromResult<ClosedRunScan?>(null);
+
+  /// <summary>
+  /// Gives back, through the driver's <see cref="IClosedRunReclaimer"/>, the reclaim claim of closed runs of
+  /// <paramref name="sagaNames"/> whose trigger was armed and then dead-lettered for good, settling those dead letters as
+  /// superseded, and names the runs so the stranded-saga sweep arms them again (#3077).
+  /// </summary>
+  /// <remarks>The default, for an emitter with no reclaimer, cannot tell and returns <see langword="null"/>.</remarks>
+  /// <param name="sagaNames">The sagas this host reclaims.</param>
+  /// <param name="limit">The most runs one call releases.</param>
+  /// <param name="maxRearms">How many times one run's trigger may be armed again.</param>
+  /// <param name="cancellationToken">Cancels the call.</param>
+  /// <returns>The runs released, or <see langword="null"/> when this cannot be told.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#a-trigger-that-dead-lettered</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:ReleaseDeadLetteredReclaimsAsync_AsksTheReclaimerForTheTriggerAndClosingTypes_OrReturnsNullWithoutOneAsync</tests>
+  Task<IReadOnlyList<UnarmedClosedRun>?> ReleaseDeadLetteredReclaimsAsync(
+      IReadOnlyCollection<string> sagaNames, int limit, int maxRearms, CancellationToken cancellationToken)
+    => Task.FromResult<IReadOnlyList<UnarmedClosedRun>?>(null);
 }
