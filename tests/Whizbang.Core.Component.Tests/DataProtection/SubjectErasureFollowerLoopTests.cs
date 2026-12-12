@@ -137,7 +137,7 @@ public class SubjectErasureFollowerLoopTests {
     await follower.StopAsync(CancellationToken.None);
 
     using var neverReady = new SubjectErasureFollower(store, cache, options, null, null, null, clock, null) {
-      BeforeFirstPoll = static ct => Task.Delay(Timeout.InfiniteTimeSpan, ct),
+      BeforeFirstPoll = static ct => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(ct),
     };
     await neverReady.StartAsync(CancellationToken.None);
     await neverReady.StopAsync(CancellationToken.None);
