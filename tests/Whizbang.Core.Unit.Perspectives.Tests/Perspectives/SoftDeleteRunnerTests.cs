@@ -563,13 +563,14 @@ public class SoftDeleteRunnerTests {
     var harness = new Harness();
     var deleted = await _deleteAsync(harness, streamId);
     var batch = new LivesBatch { Deleted = true };
+    var readsBefore = harness.Rows.DeletedReads;
 
     var prepared = await harness.Runner.PrepareAsync(
       streamId, PERSPECTIVE_NAME, deleted.MessageId.Value, [_envelope(new LivesRenamed { StreamId = streamId, Name = "late" })], batch);
 
     await Assert.That(prepared.PerPairReason).IsEqualTo(PerspectivePerPairReason.DeletedStream);
     await Assert.That(batch.DeletedAsks).IsEqualTo(1);
-    await Assert.That(harness.Rows.DeletedReads).IsEqualTo(0)
+    await Assert.That(harness.Rows.DeletedReads - readsBefore).IsEqualTo(0)
       .Because("only the stream's own run continues a deleted record, so the prepare does not read it");
   }
 
@@ -579,12 +580,13 @@ public class SoftDeleteRunnerTests {
     var harness = new Harness();
     await _deleteAsync(harness, streamId);
     var batch = new LivesBatch { Deleted = true };
+    var readsBefore = harness.Rows.DeletedReads;
 
     await harness.Runner.RunRebuildWithEventsAsync(
       streamId, PERSPECTIVE_NAME, [_envelope(new LivesRestored { StreamId = streamId })], batch);
 
     await Assert.That(batch.DeletedAsks).IsEqualTo(1);
-    await Assert.That(harness.Rows.DeletedReads).IsEqualTo(1).Because("a run that continues the record reads it");
+    await Assert.That(harness.Rows.DeletedReads - readsBefore).IsEqualTo(1).Because("a run that continues the record reads it");
     await Assert.That((await harness.Rows.GetByStreamIdAsync(streamId))!.Name).IsEqualTo("order")
       .Because("the deleted record is continued, and the undelete restores it");
   }
