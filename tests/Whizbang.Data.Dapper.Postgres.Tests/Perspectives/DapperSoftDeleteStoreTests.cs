@@ -119,6 +119,41 @@ public class DapperSoftDeleteStoreTests : PostgresTestBase {
 
     await Assert.That((await store.GetByStreamIdAsync(stream))!.Name).IsEqualTo("second");
     await Assert.That(await store.ReadLatestDeletedLifeAsync(stream)).IsNull();
+    await Assert.That(await store.DeletedAmongAsync([stream])).IsEmpty().Because("a table with no life columns keeps no deleted records");
+  }
+
+  [Test]
+  public async Task ALifeWrite_ToATableThatPredatesTheLifeColumns_LandsOnTheLiveRecordAsync() {
+    // A table no schema pass gave deleted_id keeps no lives: the write lands where every release before lives wrote it,
+    // rather than waiting for a key no step will ever add.
+    IPerspectiveStore<DapperPostgresPerspectiveStoreTests.TestModel> store = new DapperPostgresPerspectiveStore<DapperPostgresPerspectiveStoreTests.TestModel>(ConnectionString, LEGACY_TABLE, _jsonOptions);
+    var stream = Guid.CreateVersion7();
+
+    await store.UpsertAsync(stream, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "live" });
+    using (PerspectiveRowLife.Begin(stream, new PerspectiveLifeWrite(_live, Guid.CreateVersion7(), DateTimeOffset.UnixEpoch))) {
+      await store.UpsertAsync(stream, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "deleted" });
+    }
+
+    await Assert.That((await store.GetByStreamIdAsync(stream))!.Name).IsEqualTo("deleted");
+    await Assert.That(await _countAsync(LEGACY_TABLE, stream)).IsEqualTo(1L);
+  }
+
+  [Test]
+  public async Task DeletedAmong_NamesTheStreamsWithADeletedRecord_InOneQueryAsync() {
+    IPerspectiveStore<DapperPostgresPerspectiveStoreTests.TestModel> store = new DapperPostgresPerspectiveStore<DapperPostgresPerspectiveStoreTests.TestModel>(ConnectionString, TABLE_NAME, _jsonOptions);
+    var deleted = Guid.CreateVersion7();
+    var live = Guid.CreateVersion7();
+    var absent = Guid.CreateVersion7();
+    await store.UpsertAsync(deleted, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "deleted" });
+    using (PerspectiveRowLife.Begin(deleted, new PerspectiveLifeWrite(_live, Guid.CreateVersion7(), DateTimeOffset.UnixEpoch))) {
+      await store.UpsertAsync(deleted, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "deleted" });
+    }
+    await store.UpsertAsync(live, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "live" });
+
+    var answer = await store.DeletedAmongAsync([deleted, live, absent]);
+
+    await Assert.That(answer).IsEquivalentTo([deleted]);
+    await Assert.That(await store.DeletedAmongAsync([])).IsEmpty();
   }
 
   private async Task<long> _countAsync(string table, Guid stream) {

@@ -557,6 +557,91 @@ public class SoftDeleteRunnerTests {
     await Assert.That(restored!.Name).IsEqualTo("order");
   }
 
+  [Test]
+  public async Task APreparedPair_TheBatchFoundADeletedRecordFor_RunsPerPairAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+    var deleted = await _deleteAsync(harness, streamId);
+    var batch = new LivesBatch { Deleted = true };
+
+    var prepared = await harness.Runner.PrepareAsync(
+      streamId, PERSPECTIVE_NAME, deleted.MessageId.Value, [_envelope(new LivesRenamed { StreamId = streamId, Name = "late" })], batch);
+
+    await Assert.That(prepared.PerPairReason).IsEqualTo(PerspectivePerPairReason.DeletedStream);
+    await Assert.That(batch.DeletedAsks).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task APreparedPair_TheBatchFoundNoDeletedRecordFor_IsNeverReadForOneAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+    var batch = new LivesBatch { Deleted = false };
+
+    var prepared = await harness.Runner.PrepareAsync(
+      streamId, PERSPECTIVE_NAME, Guid.CreateVersion7(), [_envelope(new LivesRenamed { StreamId = streamId, Name = "new" })], batch);
+
+    await Assert.That(prepared.PerPairReason).IsNotEqualTo(PerspectivePerPairReason.DeletedStream);
+    await Assert.That(batch.DeletedAsks).IsEqualTo(1);
+    await Assert.That(harness.Rows.DeletedReads).IsEqualTo(0)
+      .Because("the batch answered for every missing row at once, so this stream is not read on its own");
+  }
+
+  [Test]
+  public async Task APreparedPair_TheBatchCannotAnswerFor_IsReadForItsDeletedRecordAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+    var deleted = await _deleteAsync(harness, streamId);
+    var readsBefore = harness.Rows.DeletedReads;
+
+    var prepared = await harness.Runner.PrepareAsync(
+      streamId, PERSPECTIVE_NAME, deleted.MessageId.Value, [_envelope(new LivesRenamed { StreamId = streamId, Name = "late" })],
+      new AnswerlessLivesBatch());
+
+    await Assert.That(prepared.PerPairReason).IsEqualTo(PerspectivePerPairReason.DeletedStream);
+    await Assert.That(harness.Rows.DeletedReads - readsBefore).IsEqualTo(1)
+      .Because("a batch state that cannot answer leaves the stream to its own read");
+  }
+
+  /// <summary>Creates and deletes the stream, and returns the deleting event.</summary>
+  private static async Task<MessageEnvelope<IEvent>> _deleteAsync(Harness harness, Guid streamId) {
+    var deleted = _envelope(new LivesDeleted { StreamId = streamId });
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [
+      _envelope(new LivesCreated { StreamId = streamId, Name = "order" }), deleted,
+    ], CancellationToken.None);
+    return deleted;
+  }
+
+  /// <summary>A batch whose row read cannot answer and whose deleted-record answer is set by the test.</summary>
+  private sealed class LivesBatch : AnswerlessLivesBatch, IPerspectiveBatchState {
+    public bool? Deleted { get; init; }
+    public int DeletedAsks { get; private set; }
+
+    public Task<bool?> HasDeletedLifeAsync<TModel>(
+        IPerspectiveStore<TModel> store, Guid streamId, string perspectiveName, CancellationToken cancellationToken = default)
+        where TModel : class {
+      DeletedAsks++;
+      return Task.FromResult(Deleted);
+    }
+  }
+
+  /// <summary>A batch that answers nothing, its deleted-record answer the interface's default.</summary>
+  private class AnswerlessLivesBatch : IPerspectiveBatchState {
+    public bool IsKnownNew(Guid streamId, string perspectiveName) => false;
+
+    public Task<PerspectiveStoredRow<TModel>?> ReadRowAsync<TModel>(
+        IPerspectiveStore<TModel> store, Guid streamId, string perspectiveName, CancellationToken cancellationToken = default)
+        where TModel : class => Task.FromResult<PerspectiveStoredRow<TModel>?>(null);
+
+    public Task<bool?> IsPurgedAsync(IPerspectivePurgeMarkerStore markers, Guid streamId, string perspectiveName,
+        CancellationToken cancellationToken = default) => Task.FromResult<bool?>(null);
+
+    public Task<bool?> HasHistoryBeforeAsync(IEventStore eventStore, Guid streamId, string perspectiveName, Guid beforeEventId,
+        IReadOnlyList<Type> eventTypes, CancellationToken cancellationToken = default) => Task.FromResult<bool?>(null);
+
+    public Task<PerspectiveCommitSequence?> CommitSequenceOfAsync(IEventStore eventStore, Guid eventId,
+        CancellationToken cancellationToken = default) => Task.FromResult<PerspectiveCommitSequence?>(null);
+  }
+
   // -------------------------------------------------------------------------------------------
 
   private sealed class Harness {
@@ -654,7 +739,11 @@ public sealed class LivesRowStore : IPerspectiveStore<LivesModel> {
   public Task<PerspectiveMetadata?> GetMetadataByStreamIdAsync(Guid streamId, CancellationToken cancellationToken = default) =>
     Task.FromResult(_rows.TryGetValue((streamId, PerspectiveLives.LiveKey), out var row) ? row.Metadata : null);
 
+  /// <summary>How many times a stream's most recent deleted record was read on its own.</summary>
+  public int DeletedReads { get; private set; }
+
   public Task<PerspectiveStoredLife<LivesModel>?> ReadLatestDeletedLifeAsync(Guid streamId, CancellationToken cancellationToken = default) {
+    DeletedReads++;
     var latest = _rows.Where(r => r.Key.StreamId == streamId && r.Key.Key != PerspectiveLives.LiveKey)
       .OrderByDescending(r => r.Value.DeletedAt).ThenByDescending(r => r.Key.Key)
       .Select(r => (KeyValuePair<(Guid, Guid), (LivesModel, DateTimeOffset?, PerspectiveMetadata?)>?)r)

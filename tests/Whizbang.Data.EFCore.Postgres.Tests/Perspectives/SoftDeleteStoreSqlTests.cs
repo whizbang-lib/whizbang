@@ -92,6 +92,27 @@ public class SoftDeleteStoreSqlTests {
   }
 
   [Test]
+  public async Task DeletedAmong_NamesTheStreamsWithADeletedRecord_InOneQueryAsync() {
+    await using var db = await LivesDatabase.CreateAsync("lives_among");
+    var deleted = Guid.CreateVersion7();
+    var resurrected = Guid.CreateVersion7();
+    var live = Guid.CreateVersion7();
+    await _insertAsync(db, deleted, Guid.CreateVersion7(), DateTimeOffset.UnixEpoch.AddDays(1), "deleted");
+    await _insertAsync(db, resurrected, Guid.CreateVersion7(), DateTimeOffset.UnixEpoch.AddDays(1), "old life");
+    await _insertAsync(db, resurrected, _live, null, "new life");
+    await _insertAsync(db, live, _live, null, "live");
+
+    await using var services = db.Services();
+    await using var scope = services.CreateAsyncScope();
+    var store = scope.ServiceProvider.GetRequiredService<IPerspectiveStore<LivesOrder>>();
+    var answer = await store.DeletedAmongAsync([deleted, resurrected, live, Guid.CreateVersion7()]);
+
+    await Assert.That(answer).IsEquivalentTo([deleted, resurrected])
+      .Because("the question is which streams hold a deleted record; a batch asks it only of streams it found no live record for");
+    await Assert.That(await store.DeletedAmongAsync([])).IsEmpty();
+  }
+
+  [Test]
   public async Task RemoveDeletedLives_RemovesTheNamedLives_OrEveryOne_AndNeverTheLiveRecordAsync() {
     await using var db = await LivesDatabase.CreateAsync("lives_remove");
     var stream = Guid.CreateVersion7();
