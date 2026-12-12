@@ -14,7 +14,7 @@ namespace Whizbang.Core.DataProtection;
 public sealed class SubjectKeyCache(ISubjectKeyStore store, IOptions<SubjectKeyCacheOptions> options, TimeProvider timeProvider)
   : ISubjectKeyCache {
   private readonly ISubjectKeyStore _store = store ?? throw new ArgumentNullException(nameof(store));
-  private readonly TimeSpan _ttl = (options ?? throw new ArgumentNullException(nameof(options))).Value.Ttl;
+  private readonly SubjectKeyCacheOptions _options = (options ?? throw new ArgumentNullException(nameof(options))).Value;
   private readonly TimeProvider _clock = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
 
   private readonly Lock _gate = new();
@@ -62,18 +62,26 @@ public sealed class SubjectKeyCache(ISubjectKeyStore store, IOptions<SubjectKeyC
     }
   }
 
-  /// <summary>RED stub (#3089).</summary>
-  /// <param name="versions">The versions.</param>
+  /// <inheritdoc />
   public void RevokeVersions(IReadOnlyCollection<SubjectKeyVersion> versions) {
     ArgumentNullException.ThrowIfNull(versions);
-    Revoke([]);
+    lock (_gate) {
+      foreach (var version in versions) {
+        if (_entries.TryGetValue(version.Key, out var entry)) {
+          entry.Retire(version.Version);
+        }
+      }
+    }
   }
 
-  /// <summary>RED stub (#3089).</summary>
-  /// <param name="refs">The keys.</param>
+  /// <inheritdoc />
   public void Forget(IReadOnlyCollection<SubjectKeyRef> refs) {
     ArgumentNullException.ThrowIfNull(refs);
-    Revoke([]);
+    lock (_gate) {
+      foreach (var key in refs) {
+        _entries.Remove(key);
+      }
+    }
   }
 
   private async ValueTask<IKeyLease> _acquireAsync(IReadOnlyCollection<SubjectKeyRef> refs, bool create, CancellationToken cancellationToken) {
@@ -82,8 +90,10 @@ public sealed class SubjectKeyCache(ISubjectKeyStore store, IOptions<SubjectKeyC
     List<SubjectKeyRef> missing = [];
     lock (_gate) {
       _sweep();
+      var now = _clock.GetUtcNow();
       foreach (var key in refs) {
-        if (_entries.TryGetValue(key, out var entry)) {
+        // #3089: an entry older than MaxAge is fetched again however hot it is, so another process's rotation reaches it.
+        if (_entries.TryGetValue(key, out var entry) && now - entry.FetchedAt < _options.MaxAge) {
           _hold(held, key, entry);
           Interlocked.Increment(ref _hits);
         } else {
@@ -96,11 +106,17 @@ public sealed class SubjectKeyCache(ISubjectKeyStore store, IOptions<SubjectKeyC
       var fetched = create
         ? await _store.GetOrCreateManyAsync(missing, cancellationToken).ConfigureAwait(false)
         : await _store.GetManyAsync(missing, cancellationToken).ConfigureAwait(false);
+      // #3089: a key past its first version has earlier ones a read may need: asked for once, for those keys alone.
+      List<SubjectKeyRef> rotated = [.. fetched.Where(static pair => pair.Value.Version > 1).Select(static pair => pair.Key)];
+      var versions = rotated.Count == 0
+        ? null
+        : await _store.GetKeyVersionsAsync(rotated, cancellationToken).ConfigureAwait(false);
+      var fetchedAt = _clock.GetUtcNow();
       lock (_gate) {
-        foreach (var (key, value) in fetched) {
+        foreach (var (key, current) in fetched) {
           // A concurrent acquire may have added the key meanwhile: hold the resident entry, one per key.
-          if (!_entries.TryGetValue(key, out var entry)) {
-            entry = new Entry(value);
+          if (!_entries.TryGetValue(key, out var entry) || fetchedAt - entry.FetchedAt >= _options.MaxAge) {
+            entry = new Entry(current, versions?.GetValueOrDefault(key), fetchedAt);
             _entries[key] = entry;
           }
           _hold(held, key, entry);
@@ -122,7 +138,7 @@ public sealed class SubjectKeyCache(ISubjectKeyStore store, IOptions<SubjectKeyC
     var now = _clock.GetUtcNow();
     List<SubjectKeyRef>? idle = null;
     foreach (var (key, entry) in _entries) {
-      if (entry.Holds == 0 && now - entry.LastTouched >= _ttl) {
+      if (entry.Holds == 0 && now - entry.LastTouched >= _options.Ttl) {
         (idle ??= []).Add(key);
       }
     }
@@ -143,20 +159,44 @@ public sealed class SubjectKeyCache(ISubjectKeyStore store, IOptions<SubjectKeyC
     }
   }
 
-  private sealed class Entry(SubjectKey key) {
-    public SubjectKey Key { get; } = key;
+  /// <summary>One key: its current version, every version a read may need, and its holds.</summary>
+  private sealed class Entry {
+    private volatile Dictionary<int, SubjectKey> _versions;
+
+    public Entry(SubjectKey current, IReadOnlyList<SubjectKey>? versions, DateTimeOffset fetchedAt) {
+      Key = current;
+      FetchedAt = fetchedAt;
+      LastTouched = fetchedAt;
+      var byVersion = (versions ?? [current]).ToDictionary(static k => k.Version);
+      byVersion[current.Version] = current;
+      _versions = byVersion;
+    }
+
+    public SubjectKey Key { get; }
+    public DateTimeOffset FetchedAt { get; }
     public int Holds { get; set; }
     public DateTimeOffset LastTouched { get; set; }
     public bool Revoked { get; set; }
+
+    public SubjectKey? Version(int version) => !Revoked && _versions.TryGetValue(version, out var key) ? key : null;
+
+    // Under the gate: a new map without the version, so a lease reading the old one at the same time is never torn.
+    public void Retire(int version) {
+      var kept = new Dictionary<int, SubjectKey>(_versions);
+      kept.Remove(version);
+      _versions = kept;
+    }
   }
 
   private sealed class Lease(SubjectKeyCache owner, Dictionary<SubjectKeyRef, Entry> held) : IKeyLease {
     private readonly Dictionary<Guid, Entry> _byDekId = held.Values.ToDictionary(static entry => entry.Key.DekId);
     private int _released;
 
-    public SubjectKey? this[SubjectKeyRef key] => held.TryGetValue(key, out var entry) && !entry.Revoked ? entry.Key : null;
+    public SubjectKey? this[SubjectKeyRef key] => held.TryGetValue(key, out var entry) ? entry.Version(entry.Key.Version) : null;
 
-    public SubjectKey? FindByDekId(Guid dekId) => _byDekId.TryGetValue(dekId, out var entry) && !entry.Revoked ? entry.Key : null;
+    public SubjectKey? FindByDekId(Guid dekId) => _byDekId.TryGetValue(dekId, out var entry) ? entry.Version(entry.Key.Version) : null;
+
+    public SubjectKey? FindKey(Guid dekId, int version) => _byDekId.TryGetValue(dekId, out var entry) ? entry.Version(version) : null;
 
     public void Dispose() {
       if (Interlocked.Exchange(ref _released, 1) == 0) {
