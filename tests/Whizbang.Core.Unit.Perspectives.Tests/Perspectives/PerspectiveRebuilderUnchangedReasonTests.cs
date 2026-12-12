@@ -16,8 +16,8 @@ namespace Whizbang.Core.Tests.Perspectives;
 /// <summary>
 /// A rebuild of named streams whose fold left a row untouched says why (#2252): the fold equaled the stored row (the
 /// read model was already right, so the stream is rebuilt and verified), the row's ordering guard refused the write, or
-/// no event produced a model. The first is a success; the other two are told apart from each other and from a stream
-/// with no events.
+/// no event produced a model. The first and the last are successes (#3081: a fold that yields no model owes no row); the
+/// refusal is a failure; each is told apart from the others and from a stream with no events.
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Perspectives/PerspectiveRebuilder.cs</code-under-test>
 public class PerspectiveRebuilderUnchangedReasonTests {
@@ -124,7 +124,10 @@ public class PerspectiveRebuilderUnchangedReasonTests {
   }
 
   [Test]
-  public async Task RebuildStreamsAsync_AFoldThatProducedNoModel_FailsAndIsToldApartFromARefusalAsync() {
+  public async Task RebuildOfAStreamWhoseFoldYieldsNoModel_SucceedsAsNoRowOwedAsync() {
+    // #3081: a perspective whose fold of a stream produces no model owes that stream no row. The coverage audit names
+    // such a stream (it holds an associated event and had no cursor), and its rebuild writes the cursor and no row,
+    // which is the correct read model, not a failed rebuild.
     var stream = TrackedGuid.New();
     var rebuilder = _build(new Dictionary<Guid, PerspectiveRowUnchangedReason> {
       [stream] = PerspectiveRowUnchangedReason.NoModel,
@@ -132,11 +135,45 @@ public class PerspectiveRebuilderUnchangedReasonTests {
 
     var result = await rebuilder.RebuildStreamsAsync(PERSPECTIVE, [stream]);
 
-    await Assert.That(result.Success).IsFalse();
-    await Assert.That(result.StreamsWithoutModel).IsEqualTo(1);
+    await Assert.That(result.Success).IsTrue().Because($"no row is owed for a fold that yields no model ({result.Error})");
+    await Assert.That(result.Error).IsNull();
+    await Assert.That(result.StreamsProcessed).IsEqualTo(1);
+    await Assert.That(result.StreamsAlreadyCorrect).IsEqualTo(1).Because("the operation's outcome reads already correct");
+    await Assert.That(result.StreamsWithoutModel).IsEqualTo(1).Because("it is still told apart from a verified row");
     await Assert.That(result.StreamsWriteRefused).IsEqualTo(0);
-    await Assert.That(result.Error).Contains("1 folded but no event produced a model");
-    await Assert.That(result.Error).Contains("0 folded but the row's ordering guard refused the write");
+  }
+
+  [Test]
+  public async Task RebuildStreamOfRunAsync_AFoldThatYieldsNoModel_SucceedsSoTheRunDoesNotRetryItAsync() {
+    var stream = TrackedGuid.New();
+    var rebuilder = _build(new Dictionary<Guid, PerspectiveRowUnchangedReason> {
+      [stream] = PerspectiveRowUnchangedReason.NoModel,
+    });
+    var handler = new RebuildPerspectiveStreamsHandler(rebuilder);
+    var command = new RebuildPerspectiveStreamsCommand(TrackedGuid.New(), [stream], PERSPECTIVE, new RebuildOrigin());
+
+    // Throwing would fail the stream's attempt and the run would retry it.
+    await handler.HandleStreamAsync(command, stream, CancellationToken.None);
+
+    var result = await rebuilder.RebuildStreamOfRunAsync(PERSPECTIVE, stream, new RebuildOrigin());
+    await Assert.That(result.Success).IsTrue();
+    await Assert.That(result.StreamsWithoutModel).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task RebuildStreamsAsync_ARefusalNextToANoModelFold_IsStillCountedAsARefusalAsync() {
+    var refused = TrackedGuid.New();
+    var noModel = TrackedGuid.New();
+    var rebuilder = _build(new Dictionary<Guid, PerspectiveRowUnchangedReason> {
+      [refused] = PerspectiveRowUnchangedReason.WriteRefused,
+      [noModel] = PerspectiveRowUnchangedReason.NoModel,
+    });
+
+    var result = await rebuilder.RebuildStreamsAsync(PERSPECTIVE, [refused, noModel]);
+
+    await Assert.That(result.StreamsWriteRefused).IsEqualTo(1);
+    await Assert.That(result.StreamsWithoutModel).IsEqualTo(1);
+    await Assert.That(result.StreamsProcessed).IsEqualTo(1).Because("only the no-model stream owes nothing");
   }
 
   [Test]
@@ -156,8 +193,8 @@ public class PerspectiveRebuilderUnchangedReasonTests {
 
     await Assert.That(result.Success).IsTrue();
     await Assert.That(result.StreamsRequested).IsEqualTo(5);
-    await Assert.That(result.StreamsProcessed).IsEqualTo(2).Because("the rewritten row and the verified one");
-    await Assert.That(result.StreamsAlreadyCorrect).IsEqualTo(1);
+    await Assert.That(result.StreamsProcessed).IsEqualTo(3).Because("the rewritten row, the verified one and the one no row is owed for");
+    await Assert.That(result.StreamsAlreadyCorrect).IsEqualTo(2);
     await Assert.That(result.StreamsWriteRefused).IsEqualTo(1);
     await Assert.That(result.StreamsWithoutModel).IsEqualTo(1);
     await Assert.That(result.StreamsWithoutEvents).IsEqualTo(1);
