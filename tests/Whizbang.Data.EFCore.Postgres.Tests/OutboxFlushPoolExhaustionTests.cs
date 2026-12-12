@@ -41,7 +41,8 @@ public class OutboxFlushPoolExhaustionTests : EFCoreTestBase {
   /// The pool of a data source of its own is held by the test, so every per-stream flush's first try is certain to
   /// find it exhausted, as a remote database's pool is under a burst of concurrent flushes. Once every stream has
   /// failed once the pool is released, and the retries (no more of them at once than the pool holds, as the
-  /// work-coordinator gate allows in production) store every message.
+  /// work-coordinator gate allows in production) store every message. Every connection to the test's database is slow
+  /// to establish, as on a loaded server, and the test holds its connections all the same.
   /// </summary>
   [Test]
   [Timeout(120000)]
@@ -51,11 +52,12 @@ public class OutboxFlushPoolExhaustionTests : EFCoreTestBase {
     // the server idle.
     await _slowLoginsAsync(cancellationToken);
 
-    // A small pool with a short wait for a connection: the failure a remote database's pool produces under a burst
-    // of concurrent flushes, without needing the burst.
+    // A small pool: the failure a remote database's pool produces under a burst of concurrent flushes. Its Timeout is
+    // Npgsql's default, which every other test connects under: Npgsql applies the one Timeout both to waiting for a
+    // pooled connection and to establishing a physical one, so a shorter wait would also fail the connections this
+    // test holds whenever the server is slow to accept them.
     await using var dataSource = _dataSource(new NpgsqlConnectionStringBuilder(ConnectionString) {
       MaxPoolSize = POOL_SIZE,
-      Timeout = 1,
     }.ConnectionString);
     var contextOptions = _contextOptions(dataSource);
 
@@ -68,13 +70,16 @@ public class OutboxFlushPoolExhaustionTests : EFCoreTestBase {
     var attemptsByStream = new ConcurrentDictionary<Guid, int>();
     var firstTryFailures = 0;
     var everyStreamFailedOnce = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    // The work-coordinator gate's part: no more stores at once than the pool has connections.
+    // The work-coordinator gate's part, for the retries: no more stores at once than the pool has connections. The
+    // first tries are the burst, each waiting out the held pool at once, so the test waits one Timeout for them all.
     var gate = new SemaphoreSlim(POOL_SIZE, POOL_SIZE);
     var clock = new TimerAdvancingClock(TimeSpan.FromMinutes(5));
     var sut = new SlidingWindowOutboxBatchStrategy(
       flush: async (messages, ct) => {
         var first = attemptsByStream.AddOrUpdate(messages[0].StreamId!.Value, 1, static (_, n) => n + 1) == 1;
-        await gate.WaitAsync(ct);
+        if (!first) {
+          await gate.WaitAsync(ct);
+        }
         try {
           // What the registered flush callback does: a fresh context per batch, then the store.
           await using var context = new WorkCoordinationDbContext(contextOptions);
@@ -86,7 +91,9 @@ public class OutboxFlushPoolExhaustionTests : EFCoreTestBase {
           }
           throw;
         } finally {
-          gate.Release();
+          if (!first) {
+            gate.Release();
+          }
         }
       },
       logger: NullLogger<SlidingWindowOutboxBatchStrategy>.Instance,
