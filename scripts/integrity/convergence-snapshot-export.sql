@@ -1,3 +1,6 @@
+-- Copyright (c) whizbang-lib contributors.
+-- SPDX-License-Identifier: MIT
+
 -- Convergence snapshot export (#3010). Docs: resilience/integrity-convergence-harness#exporting-a-snapshot
 --
 -- Read-only. Run by Export-ConvergenceSnapshot.ps1 through psql, in a session set read-only, with three psql variables:
