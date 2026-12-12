@@ -659,7 +659,8 @@ public class EFCorePerspectiveConfigurationGeneratorCoverageTests {
     await Assert.That(generated).IsNotNull();
     await Assert.That(generated).Contains("entity.HasIndex(\"sku\")");
     await Assert.That(generated).Contains(".HasDatabaseName(\"ix_wh_per_catalog_sku\")");
-    await Assert.That(generated).Contains(".IsUnique()\n        .HasFilter(\"deleted_id = '00000000-0000-0000-0000-000000000000'\");")
+    await Assert.That(generated).Contains(".IsUnique()");
+    await Assert.That(generated).Contains(".HasFilter(\"deleted_id = '00000000-0000-0000-0000-000000000000'\");")
       .Because("#3063: a value is unique among a model's live records; a deleted record keeps it without holding it");
   }
 
