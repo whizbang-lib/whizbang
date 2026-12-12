@@ -822,7 +822,7 @@
       "SoftwareExtravaganza.Whizbang.Central.AzureKeyVault": {
         "type": "Project",
         "dependencies": {
-          "Azure.Core": "[1.60.0, )",
+          "Azure.Core": "[1.65.0, )",
           "Azure.Security.KeyVault.Keys": "[4.10.0, )",
           "SoftwareExtravaganza.Whizbang.Central": "[0.100.0-local.111, )"
         }
@@ -1842,7 +1842,7 @@
       "SoftwareExtravaganza.Whizbang.Central.AzureKeyVault": {
         "type": "Project",
         "dependencies": {
-          "Azure.Core": "[1.60.0, )",
+          "Azure.Core": "[1.65.0, )",
           "Azure.Security.KeyVault.Keys": "[4.10.0, )",
           "SoftwareExtravaganza.Whizbang.Central": "[0.100.0-local.111, )"
         }
