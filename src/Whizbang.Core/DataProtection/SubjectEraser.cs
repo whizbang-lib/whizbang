@@ -22,6 +22,14 @@ public sealed class SubjectEraser(
     ISubjectKeyStore store, ISubjectStreamLocator? locator, ISignalBus? signals, SubjectDataProtectionMetrics? metrics = null) : ISubjectEraser {
   private readonly ISubjectKeyStore _store = store ?? throw new ArgumentNullException(nameof(store));
 
+  /// <summary>
+  /// Told after each erasure that committed and removed keys (#3066), or <see langword="null"/> to tell no one: the central
+  /// service's registration sets it, so an erasure it makes in process reaches every service at once.
+  /// </summary>
+  /// <docs>fundamentals/security/central-service#erasure-notifications</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectEraserTests.cs</tests>
+  public ISubjectErasureAnnouncer? Announcer { get; init; }
+
   /// <inheritdoc />
   public ValueTask<SubjectErasureResult> EraseSubjectAsync(Guid subject, bool dryRun = false, CancellationToken cancellationToken = default) =>
     EraseManyAsync(SubjectKeySelector.ForSubject(subject), dryRun, cancellationToken);
