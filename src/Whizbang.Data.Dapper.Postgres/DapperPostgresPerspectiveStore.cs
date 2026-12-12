@@ -52,8 +52,10 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     await using var conn = new NpgsqlConnection(connectionString);
     var physicalSelect = string.Concat((split?.Columns ?? []).Select(c => $", {_selectColumn(c, conn.Database, tableName)}"));
     await conn.OpenAsync(cancellationToken);
+    // #3063: a read by stream reads the stream's live record.
+    var live = PerspectiveLifeKeys.LivePredicate(await PerspectiveLifeKeys.ShapeAsync(conn, null, _table, cancellationToken));
 
-    var sql = $"SELECT data{physicalSelect} FROM {_table} WHERE id = @p_id";
+    var sql = $"SELECT data{physicalSelect} FROM {_table} WHERE id = @p_id{live}";
     await using var cmd = new WhizbangNpgsqlCommand(sql, conn);
     cmd.Parameters.AddWithValue("p_id", streamId);
 
@@ -99,10 +101,32 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
       Guid streamId, CancellationToken cancellationToken = default) {
     await using var conn = new NpgsqlConnection(connectionString);
     await conn.OpenAsync(cancellationToken);
-    await using var cmd = new WhizbangNpgsqlCommand(PerspectiveRowVersionCommands.ReadForApplySql(_table), conn);
+    var live = PerspectiveLifeKeys.LivePredicate(await PerspectiveLifeKeys.ShapeAsync(conn, null, _table, cancellationToken));
+    await using var cmd = new WhizbangNpgsqlCommand(PerspectiveRowVersionCommands.ReadForApplySql(_table) + live, conn);
     cmd.Parameters.AddWithValue("id", streamId);
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
     return await PerspectiveRowVersionCommands.ReadApplyAsync(reader, cancellationToken);
+  }
+
+  /// <inheritdoc/>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperSoftDeleteStoreTests.cs:LifeWrites_MoveTheRecordBetweenLives_AndAReadByStreamReadsTheLiveOneAsync</tests>
+  public async Task<PerspectiveStoredLife<TModel>?> ReadLatestDeletedLifeAsync(Guid streamId, CancellationToken cancellationToken = default) {
+    await using var conn = new NpgsqlConnection(connectionString);
+    await conn.OpenAsync(cancellationToken);
+    if (await PerspectiveLifeSql.ReadLatestDeletedAsync(conn, null, _table, streamId, cancellationToken) is not { } read) {
+      return null;
+    }
+    await Whizbang.Core.DataProtection.ProtectedDocuments.PrefetchStoredKeysAsync(typeof(TModel), read.Data, cancellationToken);
+    var model = (TModel)JsonSerializer.Deserialize(read.Data, jsonOptions.GetTypeInfo(typeof(TModel)))!;
+    return new PerspectiveStoredLife<TModel>(read.DeletedId, read.DeletedAt, model, read.Read);
+  }
+
+  /// <inheritdoc/>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperSoftDeleteStoreTests.cs:ANewLife_IsInsertedBesideTheDeletedRecord_AndRemoveAndPurgeTakeTheLivesAsync</tests>
+  public async Task RemoveDeletedLivesAsync(Guid streamId, IReadOnlyCollection<Guid>? deletedIds, CancellationToken cancellationToken = default) {
+    await using var conn = new NpgsqlConnection(connectionString);
+    await conn.OpenAsync(cancellationToken);
+    await PerspectiveLifeSql.RemoveDeletedAsync(conn, null, _table, streamId, deletedIds, cancellationToken);
   }
 
   /// <inheritdoc/>
@@ -340,30 +364,36 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     // insert's id holds it (before any conflict is resolved), and the update's predicate does.
     var fence = PerspectiveCursorFences.For(id);
     var (heldId, heldUpdate) = _fencedRowSql(fence);
+    // #3063: the write lands on the live record unless the runner named another life; the conflict target and the live
+    // predicate follow the table's key shape.
+    var (life, shape, lifeColumns, lifeValues) = await _lifeOfAsync(conn, id, cancellationToken);
+    var live = PerspectiveLifeKeys.LivePredicate(shape, _table + ".");
     var insert = $"""
-      INSERT INTO {_table} (id, data, metadata, scope, created_at, updated_at, version{physicalColumns})
-      VALUES ({heldId}, @p_data::jsonb, @p_metadata::jsonb, @p_scope::jsonb, @p_created, @p_updated, 1{physicalValues})
+      INSERT INTO {_table} (id, data, metadata, scope, created_at, updated_at, version{lifeColumns}{physicalColumns})
+      VALUES ({heldId}, @p_data::jsonb, @p_metadata::jsonb, @p_scope::jsonb, @p_created, @p_updated, 1{lifeValues}{physicalValues})
       """;
-    var sql = expectedVersion.State switch {
+    var conflictTarget = PerspectiveLifeKeys.ConflictTarget(shape);
+    var liveSql = expectedVersion.State switch {
       PerspectiveRowVersionState.Present => $"""
         UPDATE {_table} SET
           data = @p_data::jsonb,
           metadata = @p_metadata::jsonb,
           updated_at = @p_updated,
           version = {_table}.version + @p_versionbump{(forceUpdateScope ? ", scope = @p_scope::jsonb" : "")}{physicalUpdate}
-        WHERE {_table}.id = @p_id AND {_table}.xmin = @p_expectedversion
+        WHERE {_table}.id = @p_id{live} AND {_table}.xmin = @p_expectedversion
           AND ({guard("@p_metadata::jsonb")}){heldUpdate}
         """,
       // The separator is explicit: a raw string literal keeps no trailing newline, so concatenating
       // onto `insert` without one would run ON CONFLICT straight into the VALUES list.
       PerspectiveRowVersionState.Absent =>
-        insert + "\n      ON CONFLICT (id) DO NOTHING",
+        insert + "\n      ON CONFLICT " + conflictTarget + " DO NOTHING",
       _ => insert + "\n" + $"""
-        ON CONFLICT (id) DO UPDATE SET
+        ON CONFLICT {conflictTarget} DO UPDATE SET
           {setClause}{physicalSet}
         WHERE {guard("EXCLUDED.metadata")}
         """,
     };
+    var sql = life is { } moving ? _lifeSql(moving, insert, forceUpdateScope, physicalUpdate, expectedVersion, heldUpdate) : liveSql;
 
     await using var cmd = new WhizbangNpgsqlCommand(sql, conn);
     cmd.Parameters.AddWithValue("p_id", id);
@@ -380,13 +410,82 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     if (expectedVersion.State == PerspectiveRowVersionState.Present) {
       cmd.Parameters.Add(PerspectiveRowVersionCommands.ExpectedVersionParameter("p_expectedversion", expectedVersion));
     }
+    PerspectiveLifeSql.BindLife(cmd, life, "p_life");
 
-    var affected = await _executeFencedAsync(cmd, id, fence, cancellationToken);
-    if (affected == 0 && expectedVersion.IsChecked) {
+    var affected = await _executeLifeAwareAsync(conn, cmd, id, fence, life, expectedVersion, cancellationToken);
+    if (affected is not { } count) {
+      // The table's key was swapped since its shape was read: it is read again and the write made again.
+      return await _upsertCoreAsync(id, model, scope, forceUpdateScope, metadata, expectedVersion, cancellationToken, physicalFieldValues);
+    }
+    if (count == 0 && expectedVersion.IsChecked) {
       await _explainRefusedWriteAsync(conn, id, expectedVersion, cancellationToken);
     }
     // No row affected and no conflict thrown: the ordering guard refused the write (#1342).
-    return affected > 0;
+    return count > 0;
+  }
+
+  /// <summary>
+  /// The life this write lands on (#3063), the table's key shape, and the columns and values an insert adds for it: none
+  /// for the live record staying live.
+  /// </summary>
+  private async Task<(PerspectiveLifeWrite? Life, PerspectiveLifeKeyShape Shape, string Columns, string Values)> _lifeOfAsync(
+      NpgsqlConnection conn, Guid id, CancellationToken cancellationToken) {
+    if (PerspectiveRowLife.For(id) is not { } life) {
+      return (null, await PerspectiveLifeKeys.ShapeAsync(conn, null, _table, cancellationToken), "", "");
+    }
+    var shape = await PerspectiveLifeSql.RequireLivesAsync(conn, null, _table, id, cancellationToken);
+    return (life, shape, ", deleted_id, deleted_at", ", @p_lifeto, @p_lifeat");
+  }
+
+  /// <summary>
+  /// Runs an upsert, explaining what a life write's failure means (#3063): a unique violation of a record the write
+  /// inserts is the single-record key (pending) or a stream that moved (a conflict), and a move that changed no record
+  /// is a conflict. Null when the statement named a conflict target the table's key swap made stale; the shape is
+  /// forgotten so the caller writes again.
+  /// </summary>
+  private async Task<int?> _executeLifeAwareAsync(
+      NpgsqlConnection conn, NpgsqlCommand cmd, Guid id, PerspectiveCursorFence? fence, PerspectiveLifeWrite? life,
+      PerspectiveRowVersion expectedVersion, CancellationToken cancellationToken) {
+    int affected;
+    try {
+      affected = await _executeFencedAsync(cmd, id, fence, cancellationToken);
+    } catch (PostgresException ex) when (life is { Inserts: true } && ex.SqlState == PostgresErrorCodes.UniqueViolation) {
+      throw await PerspectiveLifeSql.ExplainInsertViolationAsync(conn, null, _table, id, typeof(TModel), ex, cancellationToken);
+    } catch (PostgresException ex) when (life is null && PerspectiveLifeKeys.IsStaleConflictTarget(ex)) {
+      PerspectiveLifeKeys.Forget(conn, _table);
+      return null;
+    }
+    if (life is not null && affected == 0) {
+      // A move whose record changed or went since the batch read it.
+      throw new PerspectiveRowConflictException(typeof(TModel), id, expectedVersion, PerspectiveRowVersion.Unchecked);
+    }
+    return affected;
+  }
+
+  /// <summary>
+  /// The statement of a write that moves a record between lives (#3063): a record the runner inserts (a new life, or a
+  /// life a rebuild reproduces) is inserted at its key with no conflict target, so a record already there is a unique
+  /// violation the caller explains; a record that changes life is updated from the key it had, on the version the batch
+  /// read when it read one.
+  /// </summary>
+  private string _lifeSql(
+      PerspectiveLifeWrite life, string insert, bool forceUpdateScope, string physicalUpdate,
+      PerspectiveRowVersion expectedVersion, string heldUpdate) {
+    if (life.Inserts) {
+      return insert;
+    }
+    var scope = forceUpdateScope ? ", scope = @p_scope::jsonb" : "";
+    var version = expectedVersion.State == PerspectiveRowVersionState.Present ? $" AND {_table}.xmin = @p_expectedversion" : "";
+    return $"""
+      UPDATE {_table} SET
+        deleted_id = @p_lifeto,
+        deleted_at = @p_lifeat,
+        data = @p_data::jsonb,
+        metadata = @p_metadata::jsonb,
+        updated_at = @p_updated,
+        version = {_table}.version + @p_versionbump{scope}{physicalUpdate}
+      WHERE {_table}.id = @p_id AND {_table}.deleted_id = @p_lifefrom{version}{heldUpdate}
+      """;
   }
 
   /// <summary>
@@ -400,7 +499,8 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
   /// </remarks>
   private async Task _explainRefusedWriteAsync(
       NpgsqlConnection conn, Guid streamId, PerspectiveRowVersion expected, CancellationToken cancellationToken) {
-    await using var cmd = new WhizbangNpgsqlCommand(PerspectiveRowVersionCommands.ReadVersionSql(_table, lockRow: false), conn);
+    var live = PerspectiveLifeKeys.LivePredicate(await PerspectiveLifeKeys.ShapeAsync(conn, null, _table, cancellationToken));
+    await using var cmd = new WhizbangNpgsqlCommand(PerspectiveRowVersionCommands.ReadVersionSql(_table, lockRow: false) + live, conn);
     cmd.Parameters.AddWithValue("id", streamId);
     var actual = await cmd.ExecuteScalarAsync(cancellationToken) is uint xmin
       ? PerspectiveRowVersion.Of(xmin)

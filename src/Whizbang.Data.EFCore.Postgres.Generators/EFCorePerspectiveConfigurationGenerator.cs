@@ -1018,7 +1018,13 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
   /// </summary>
   /// <remarks>A keyed row's key names its row-key columns, so it is declared after them, at the end of the configuration.</remarks>
   private static string _keyOf(PerspectiveInfo perspective) =>
-    perspective.RowKeyColumns is null ? "entity.HasKey(e => e.Id);" : "// Keyed model (#3013): the composite key is declared after its columns.";
+    perspective.RowKeyColumns is null
+      ? "// #3063: a stream's records are keyed by the stream and their life: the deleting event's id, the sentinel on the\n"
+        + "      // live record. The life is a field of the row, so the sentinel never surfaces; DeletedId reads it.\n"
+        + "      entity.Property<global::System.Guid>(\"_deletedId\").HasColumnName(\"deleted_id\");\n"
+        + "      entity.Property(e => e.DeletedAt).HasColumnName(\"deleted_at\");\n"
+        + "      entity.HasKey(\"Id\", \"_deletedId\");"
+      : "// Keyed model (#3013): the composite key is declared after its columns.";
 
   /// <summary>A keyed model's composite key (#3013): the stream id, then each row-key column in order.</summary>
   private static string _compositeKeyOf(PerspectiveInfo perspective) =>

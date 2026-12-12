@@ -80,7 +80,8 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     await using var closer = new ConnectionCloser(connection, opened);
     await using var cmd = connection.CreateWhizbangCommand();
     // The promoted columns follow the document, where the shared column reader expects them; metadata comes last.
-    cmd.CommandText = "SELECT data::text" + physical + ", metadata::text FROM " + shadow + " WHERE id = @id";
+    cmd.CommandText = "SELECT data::text" + physical + ", metadata::text FROM " + shadow + " WHERE id = @id"
+      + EFCorePerspectiveLives.LivePredicate<TModel>(_context);
     cmd.Transaction = (Npgsql.NpgsqlTransaction?)_context.Database.CurrentTransaction?.GetDbTransaction();
     cmd.Parameters.AddWithValue(nameof(id), id);
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
@@ -185,7 +186,7 @@ public class EFCorePostgresPerspectiveStore<TModel>(
       return PerspectiveDataCoalescer.CoalescedData(document); // WORKAROUND(dotnet/efcore#38625)
     }
 
-    var held = _context.Set<PerspectiveRow<TModel>>().Local.FirstOrDefault(r => r.Id == id);
+    var held = _context.Set<PerspectiveRow<TModel>>().Local.FirstOrDefault(r => r.Id == id && !r.IsDeleted);
     if (held is not null && _context.Entry(held).State == EntityState.Unchanged) {
       _context.Entry(held).State = EntityState.Detached;
     }
@@ -218,7 +219,8 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     Exception? failure = null;
     try {
       var rows = _context.Set<PerspectiveRow<TModel>>();
-      row = await (tracked ? rows : rows.AsNoTracking())
+      // #3063: a read by stream reads the stream's live record.
+      row = await EFCorePerspectiveLives.Live(tracked ? rows : rows.AsNoTracking(), _context)
           .OrderBy(r => r.Id)
           .FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
     } catch (Exception raised) when (Perspectives.MappedDocumentReadFailure.MayBeDocumentRead(raised)) {
@@ -237,14 +239,64 @@ public class EFCorePostgresPerspectiveStore<TModel>(
   }
 
   /// <inheritdoc/>
+  /// <remarks>
+  /// Read only when the context maps the row's life (the generated configuration does); its version, metadata and scope
+  /// are read with the same statement a live record's are, narrowed to the deleted record.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteStoreSqlTests.cs:ReadLatestDeletedLife_ReadsTheMostRecentlyDeletedRecordAsync</tests>
+  public async Task<PerspectiveStoredLife<TModel>?> ReadLatestDeletedLifeAsync(Guid streamId, CancellationToken cancellationToken = default) {
+    if (!EFCorePerspectiveLives.Maps<TModel>(_context) || !PerspectiveRowVersionSql.Supports(_context) || PerspectiveTableRedirect.IsActive) {
+      return null;
+    }
+    Perspectives.ProtectedDocumentMembers.UseKeysOf(_context);
+    var split = SplitPhysicalFieldRegistry.TryGet<TModel>(out var map) ? map : null;
+    var rows = _context.Set<PerspectiveRow<TModel>>();
+    var row = await EFCorePerspectiveLives.Deleted(split is null ? rows.AsNoTracking() : rows, _context)
+        .Where(r => r.Id == streamId)
+        .OrderByDescending(r => r.DeletedAt)
+        .ThenByDescending(r => EF.Property<Guid>(r, PerspectiveLives.KEY_MEMBER))
+        .FirstOrDefaultAsync(cancellationToken);
+    if (row is null) {
+      return null;
+    }
+    if (split is not null && _context.Entry(row) is { State: EntityState.Unchanged } entry) {
+      row.Data = split.Hydrate(row.Data, new EntityEntryPhysicalColumnReader(entry));
+      entry.State = EntityState.Detached;
+    }
+    var deletedId = row.DeletedId!.Value;
+    var read = await PerspectiveRowVersionSql.ReadForApplyAsync(
+      _context, PerspectiveRowVersionSql.QualifiedTable<TModel>(_context), streamId,
+      $" AND deleted_id = '{deletedId:D}'::uuid", cancellationToken);
+    return new PerspectiveStoredLife<TModel>(deletedId, row.DeletedAt!.Value, PerspectiveDataCoalescer.CoalescedData(row)!, read);
+  }
+
+  /// <inheritdoc/>
+  /// <remarks>Removed from the table this flow writes: the shadow table while a blue-green rebuild redirects it.</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteStoreSqlTests.cs:RemoveDeletedLives_RemovesTheNamedLives_OrEveryOne_AndNeverTheLiveRecordAsync</tests>
+  public async Task RemoveDeletedLivesAsync(Guid streamId, IReadOnlyCollection<Guid>? deletedIds, CancellationToken cancellationToken = default) {
+    if (!EFCorePerspectiveLives.Maps<TModel>(_context) || !PerspectiveRowVersionSql.Supports(_context)) {
+      return;
+    }
+    var table = PerspectiveRowVersionSql.RedirectedTable<TModel>(_context) ?? PerspectiveRowVersionSql.QualifiedTable<TModel>(_context);
+    var connection = (Npgsql.NpgsqlConnection)_context.Database.GetDbConnection();
+    var opened = connection.State != System.Data.ConnectionState.Open;
+    if (opened) {
+      await connection.OpenAsync(cancellationToken);
+    }
+    await using var closer = new ConnectionCloser(connection, opened);
+    await Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.RemoveDeletedAsync(
+      connection, (Npgsql.NpgsqlTransaction?)_context.Database.CurrentTransaction?.GetDbTransaction(), table, streamId, deletedIds,
+      cancellationToken);
+  }
+
+  /// <inheritdoc/>
   public async Task<PerspectiveMetadata?> GetMetadataByStreamIdAsync(Guid streamId, CancellationToken cancellationToken = default) {
     if (PerspectiveTableRedirect.IsActive && PerspectiveRowVersionSql.RedirectedTable<TModel>(_context) is { } shadow) {
       return await _absentFromStagingAsync(shadow, streamId, cancellationToken)
         ? null
         : (await _readRedirectedAsync(shadow, streamId, cancellationToken)).Metadata;
     }
-    var row = await _context.Set<PerspectiveRow<TModel>>()
-        .AsNoTracking()
+    var row = await EFCorePerspectiveLives.Live(_context.Set<PerspectiveRow<TModel>>().AsNoTracking(), _context)
         .OrderBy(r => r.Id)
         .FirstOrDefaultAsync(r => r.Id == streamId, cancellationToken);
 
@@ -269,7 +321,8 @@ public class EFCorePostgresPerspectiveStore<TModel>(
       return new PerspectiveApplyRead(PerspectiveRowVersion.Absent, null);
     }
     return await PerspectiveRowVersionSql.ReadForApplyAsync(
-      _context, PerspectiveRowVersionSql.QualifiedTable<TModel>(_context), streamId, cancellationToken);
+      _context, PerspectiveRowVersionSql.QualifiedTable<TModel>(_context), streamId,
+      EFCorePerspectiveLives.LivePredicate<TModel>(_context), cancellationToken);
   }
 
   /// <summary>
@@ -316,7 +369,8 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     }
     // The versions first, then the models: no model is older than the version its write is checked against.
     var reads = await PerspectiveRowVersionSql.ReadForApplyManyAsync(
-      _context, PerspectiveRowVersionSql.QualifiedTable<TModel>(_context), ids, cancellationToken);
+      _context, PerspectiveRowVersionSql.QualifiedTable<TModel>(_context), ids,
+      EFCorePerspectiveLives.LivePredicate<TModel>(_context), cancellationToken);
     if (reads.Count == 0) {
       return rows;
     }
@@ -347,18 +401,18 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     var set = _context.Set<PerspectiveRow<TModel>>();
     var models = new Dictionary<Guid, TModel>(ids.Length);
     if (!SplitPhysicalFieldRegistry.TryGet<TModel>(out var split)) {
-      foreach (var row in await set.AsNoTracking().Where(r => ids.Contains(r.Id)).ToListAsync(cancellationToken)) {
+      foreach (var row in await EFCorePerspectiveLives.Live(set.AsNoTracking(), _context).Where(r => ids.Contains(r.Id)).ToListAsync(cancellationToken)) {
         models[row.Id] = PerspectiveDataCoalescer.CoalescedData(row)!; // WORKAROUND(dotnet/efcore#38625)
       }
       return models;
     }
     // A row the context holds unchanged is let go first, so the read materializes it afresh (see _loadAsync).
-    foreach (var held in set.Local.Where(r => ids.Contains(r.Id)).ToList()) {
+    foreach (var held in set.Local.Where(r => ids.Contains(r.Id) && !r.IsDeleted).ToList()) {
       if (_context.Entry(held).State == EntityState.Unchanged) {
         _context.Entry(held).State = EntityState.Detached;
       }
     }
-    foreach (var row in await set.Where(r => ids.Contains(r.Id)).ToListAsync(cancellationToken)) {
+    foreach (var row in await EFCorePerspectiveLives.Live(set, _context).Where(r => ids.Contains(r.Id)).ToListAsync(cancellationToken)) {
       var entry = _context.Entry(row);
       if (entry.State == EntityState.Unchanged) {
         row.Data = split.Hydrate(row.Data, new EntityEntryPhysicalColumnReader(entry));

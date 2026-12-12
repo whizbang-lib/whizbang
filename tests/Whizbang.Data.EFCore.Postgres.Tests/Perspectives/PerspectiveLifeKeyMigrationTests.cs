@@ -57,12 +57,11 @@ public class PerspectiveLifeKeyMigrationTests {
       await writeAsEarlierReleaseAsync();
     }
 
-    await Assert.That(stages).IsEquivalentTo(new List<PerspectiveLifeKeyStage> {
-      PerspectiveLifeKeyStage.ColumnsAdded,
+    List<PerspectiveLifeKeyStage> expected = [PerspectiveLifeKeyStage.ColumnsAdded,
       PerspectiveLifeKeyStage.IndexBuilt,
       PerspectiveLifeKeyStage.Validated,
-      PerspectiveLifeKeyStage.Validated,
-    }).Because("one bounded step per call, and the swap waits while an earlier release is live");
+      PerspectiveLifeKeyStage.Validated,];
+    await Assert.That(stages).IsEquivalentTo(expected).Because("one bounded step per call, and the swap waits while an earlier release is live");
     await Assert.That(await _primaryKeyAsync(db, EARLIER_TABLE)).IsEqualTo("id");
 
     await db.ExecuteAsync("DELETE FROM wh_service_instances WHERE instance_id = @i", ("i", earlier));
@@ -80,7 +79,7 @@ public class PerspectiveLifeKeyMigrationTests {
 
   [Test]
   public async Task AnInterruptedIndexBuild_IsDroppedAndBuiltAgainAsync() {
-    await using var db = await LivesDatabase.CreateAsync("lives_key_resume", openLivesGate: false);
+    await using var db = await LivesDatabase.CreateAsync("lives_resume", openLivesGate: false);
     await _createEarlierTableAsync(db);
     await _writeAsEarlierReleaseAsync(db, Guid.CreateVersion7(), "row");
     await using var services = _services(db);
@@ -98,7 +97,7 @@ public class PerspectiveLifeKeyMigrationTests {
 
   [Test]
   public async Task TheProgress_RecordsEachStage_AndASwappedTableIsLeftAloneAsync() {
-    await using var db = await LivesDatabase.CreateAsync("lives_key_progress", openLivesGate: false);
+    await using var db = await LivesDatabase.CreateAsync("lives_progress", openLivesGate: false);
     await _createEarlierTableAsync(db);
     await _registerAsync(db, livesLevel: 1);
     await using var services = _services(db);
@@ -176,8 +175,9 @@ public class PerspectiveLifeKeyMigrationTests {
     await Assert.That(await _runCatchingAsync(db, order, reopened)).IsNull();
 
     var lives = await db.LivesAsync(LivesDatabase.ORDER_TABLE, order);
+    List<Guid> expected = [PerspectiveLives.LiveKey, canceled.MessageId.Value];
     await Assert.That(lives.Select(l => l.DeletedId).ToList())
-      .IsEquivalentTo(new List<Guid> { PerspectiveLives.LiveKey, canceled.MessageId.Value });
+      .IsEquivalentTo(expected);
   }
 
   // -------------------------------------------------------------------------------------------

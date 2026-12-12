@@ -53,7 +53,7 @@ public class SoftDeleteConvergenceTests {
 
   [Test]
   public async Task EventsAfterADelete_AreSkipped_AndConvergeAsync() {
-    await using var db = await LivesDatabase.CreateAsync("conv_after_delete");
+    await using var db = await LivesDatabase.CreateAsync("conv_after_del");
     var order = Guid.CreateVersion7();
     var history = new[] {
       await db.StoreAsync(order, new LivesOrderCreated(order, "order")),
@@ -84,8 +84,9 @@ public class SoftDeleteConvergenceTests {
     var verdict = await ReadModelVerdict.OfOrdersAsync(db, order, history);
 
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+    List<Guid> expected = [_live, history[1].MessageId.Value];
     await Assert.That(verdict.Live.Select(l => l.DeletedId).ToList())
-      .IsEquivalentTo(new List<Guid> { _live, history[1].MessageId.Value });
+      .IsEquivalentTo(expected);
   }
 
   [Test]
@@ -110,7 +111,7 @@ public class SoftDeleteConvergenceTests {
 
   [Test]
   public async Task UndeleteConflict_ChangesNothing_AndConvergesAsync() {
-    await using var db = await LivesDatabase.CreateAsync("conv_undelete_conflict");
+    await using var db = await LivesDatabase.CreateAsync("conv_undel_conf");
     var order = Guid.CreateVersion7();
     var history = new[] {
       await db.StoreAsync(order, new LivesOrderCreated(order, "first")),
@@ -166,8 +167,9 @@ public class SoftDeleteConvergenceTests {
     var verdict = await ReadModelVerdict.OfOrdersAsync(db, order, history);
 
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+    List<Guid> expected = [_live, history[1].MessageId.Value, history[6].MessageId.Value];
     await Assert.That(verdict.Live.Select(l => l.DeletedId).ToList()).IsEquivalentTo(
-      new List<Guid> { _live, history[1].MessageId.Value, history[6].MessageId.Value });
+      expected);
   }
 
   [Test]

@@ -54,8 +54,14 @@ internal sealed class ReadModelVerdict {
       verdict._compare($"rewind from snapshot at event {at + 1} of {history.Count}",
         await db.LivesAsync(LivesDatabase.ORDER_TABLE, streamId));
     }
-    await using (var runner = await OrdersRunner.CreateAsync(db)) {
+    // A rebuild runs as the rebuilder runs it, in the rebuild processing mode.
+    var mode = ProcessingModeAccessor.Current;
+    ProcessingModeAccessor.Current = ProcessingMode.Rebuild;
+    try {
+      await using var runner = await OrdersRunner.CreateAsync(db);
       await runner.Runner.RunRebuildAsync(streamId, LivesDatabase.ORDERS);
+    } finally {
+      ProcessingModeAccessor.Current = mode;
     }
     verdict._compare("rebuild", await db.LivesAsync(LivesDatabase.ORDER_TABLE, streamId));
     return verdict;

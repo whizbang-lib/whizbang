@@ -166,6 +166,13 @@ internal static class PostgresPerspectiveWriter {
     return PerspectiveCursorFenceSql.IsMoved(ex) ? PerspectiveWriteOutcome.CursorMoved : PerspectiveWriteOutcome.Failed(ex);
   }
 
+  /// <summary>#3063: a statement whose conflict target the table's key swap made stale reads the table's shape again.</summary>
+  private static void _forgetStaleKey(WriteContext context, PerspectiveWriteShape shape, Exception ex) {
+    if (ex is PostgresException stale && PerspectiveLifeKeys.IsStaleConflictTarget(stale)) {
+      PerspectiveLifeKeys.Forget(context.Connection, shape.Table);
+    }
+  }
+
   private static async Task _writeAsync(
       WriteContext context, PerspectiveWriteShape shape, List<int> rows, CancellationToken cancellationToken) {
     HashSet<Guid> written;
@@ -176,6 +183,7 @@ internal static class PostgresPerspectiveWriter {
       if (context.Transaction is { } transaction) {
         await transaction.RollbackAsync(SAVEPOINT, cancellationToken).ConfigureAwait(false);
       }
+      _forgetStaleKey(context, shape, ex);
       if (rows.Count == 1) {
         context.Outcomes[rows[0]] = _rejected(ex);
         return;
@@ -234,6 +242,10 @@ internal static class PostgresPerspectiveWriter {
       return written;
     }
 
+    // #3063: the conflict target and the live predicate follow the table's key shape, read once per table.
+    shape = shape with {
+      KeyShape = await PerspectiveLifeKeys.ShapeAsync(context.Connection, context.Transaction, shape.Table, cancellationToken).ConfigureAwait(false),
+    };
     command.CommandText = PerspectiveWriteSql.RowStatement(shape, rows.Count, fence, cursorPrefix);
     command.Parameters.Add(new NpgsqlParameter("wb_sys", context.WriteClock));
     command.Parameters.Add(new NpgsqlParameter("wb_suppressactivity", shape.SuppressActivity));
@@ -315,7 +327,9 @@ internal static class PostgresPerspectiveWriter {
     var actual = new Dictionary<Guid, PerspectiveRowVersion>();
     await using (var command = context.Connection.CreateWhizbangCommand()) {
       command.Transaction = context.Transaction;
-      command.CommandText = PerspectiveWriteSql.VersionsStatement(shape.Table);
+      command.CommandText = PerspectiveWriteSql.VersionsStatement(
+        shape.Table,
+        await PerspectiveLifeKeys.ShapeAsync(context.Connection, context.Transaction, shape.Table, cancellationToken).ConfigureAwait(false));
       command.Parameters.Add(new NpgsqlParameter("ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) {
         Value = rows.Select(i => context.Writes[i].StreamId).ToArray(),
       });

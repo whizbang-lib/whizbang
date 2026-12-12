@@ -442,6 +442,13 @@ public static class PostgresDriverExtensions {
         // <docs>fundamentals/event-store/origin-version-order#the-rule-version</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, StreamOrderGateStep>(
           StreamOrderGateStep.FromServices));
+        // #3063: the perspective lives gate, the stepped key migration of tables an earlier release created, and the one-time
+        // [SoftDeleteMarker] backfill.
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveLivesGateStep>(
+          global::Whizbang.Data.Postgres.Perspectives.PerspectiveLivesGateStep.FromServices));
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep>(
+          global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep.FromServices));
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveSoftDeleteBackfillStep>());
         selector.Services.TryAddSingleton<global::Whizbang.Core.Perspectives.IStreamOrderRuleSource>(PostgresStreamOrderRuleSource.FromServices);
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, MetadataHistoryConversionStep>(
           MetadataHistoryConversionStep.FromServices));

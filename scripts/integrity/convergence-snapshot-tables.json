@@ -155,7 +155,7 @@
         "wh_collective_apply_progress", "wh_collective_ordering_heads", "wh_row_eviction_journal", "wh_physical_column_fills",
         "wh_shared_vector_fields", "wh_event_vector_paths", "wh_packed_vector_paths", "wh_vector_unpack_request", "wh_stored_form_migrations",
         "wh_event_archive_cursors", "wh_event_archive_rows", "wh_replay_order_catch_up", "wh_superseded_events", "wh_superseding_history",
-        "wh_lifecycle_completions", "wh_receptor_handled", "wh_receptor_handled_coverage", "wh_receptor_handled_default"
+        "wh_lifecycle_completions", "wh_receptor_handled", "wh_receptor_handled_coverage", "wh_receptor_handled_default", "wh_perspective_life_keys", "wh_soft_delete_backfills"
       ]
     },
     {

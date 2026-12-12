@@ -28,7 +28,7 @@ public class HeartbeatRequestStoredFormLevelTests {
     await Assert.That(json.RootElement.EnumerateObject().Select(p => p.Name))
       .IsEquivalentTo([HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY,
         HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY,
-        HeartbeatRequest.READ_CONTRACT_LEVEL_KEY, HeartbeatRequest.STREAM_ORDER_LEVEL_KEY]);
+        HeartbeatRequest.READ_CONTRACT_LEVEL_KEY, HeartbeatRequest.STREAM_ORDER_LEVEL_KEY, HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY]);
     await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.STORED_FORM_LEVEL_KEY).GetInt32())
       .IsEqualTo(HeartbeatRequest.STORED_FORM_LEVEL);
   }
@@ -43,7 +43,7 @@ public class HeartbeatRequestStoredFormLevelTests {
     await Assert.That(json.RootElement.GetProperty("zone").GetString()).IsEqualTo("a");
     await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.STORED_FORM_LEVEL_KEY).GetInt32())
       .IsEqualTo(HeartbeatRequest.STORED_FORM_LEVEL).Because("the marker says what this build reads; a caller cannot lower it");
-    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(7).Because("each marker is written once");
+    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(8).Because("each marker is written once");
   }
 
   [Test]
@@ -102,7 +102,7 @@ public class HeartbeatRequestStoredFormLevelTests {
       HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY, HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY,
       HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.STRONG_ID_DOCUMENT_FORM_KEY,
       HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.READ_CONTRACT_LEVEL_KEY,
-      HeartbeatRequest.STREAM_ORDER_LEVEL_KEY, "zone"])
+      HeartbeatRequest.STREAM_ORDER_LEVEL_KEY, HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY, "zone"])
       .Because("each marker is written once, beside the caller's keys");
   }
 
@@ -134,7 +134,8 @@ public class HeartbeatRequestStoredFormLevelTests {
   public async Task MetadataJson_ReplacesEveryMarkerTheCallerSets_AndKeepsAKeyOfAMarkersLengthThatIsNotOneAsync() {
     string[] markers = [HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY,
       HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY,
-      HeartbeatRequest.STRONG_ID_DOCUMENT_FORM_KEY, HeartbeatRequest.READ_CONTRACT_LEVEL_KEY, HeartbeatRequest.STREAM_ORDER_LEVEL_KEY];
+      HeartbeatRequest.STRONG_ID_DOCUMENT_FORM_KEY, HeartbeatRequest.READ_CONTRACT_LEVEL_KEY, HeartbeatRequest.STREAM_ORDER_LEVEL_KEY,
+      HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY];
     var lookalikes = markers.Select(m => "x" + m[1..]).ToArray();
     var given = new System.Text.Json.Nodes.JsonObject();
     foreach (var marker in markers) {

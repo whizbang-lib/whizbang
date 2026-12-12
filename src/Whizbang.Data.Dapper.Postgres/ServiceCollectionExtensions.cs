@@ -687,6 +687,13 @@ public static class ServiceCollectionExtensions {
     // live instance has reached it, and every replay of this service reads the rule in force from its store.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, StreamOrderGateStep>(
       StreamOrderGateStep.FromServices));
+    // #3063: the perspective lives gate, the stepped key migration of tables an earlier release created, and the one-time
+    // [SoftDeleteMarker] backfill.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveLivesGateStep>(
+      global::Whizbang.Data.Postgres.Perspectives.PerspectiveLivesGateStep.FromServices));
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep>(
+      global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep.FromServices));
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveSoftDeleteBackfillStep>());
     services.TryAddSingleton<global::Whizbang.Core.Perspectives.IStreamOrderRuleSource>(PostgresStreamOrderRuleSource.FromServices);
     // #2518: the strong-id document gate, asked each cycle, so this instance's heartbeat says it writes strong ids as
     // UUID strings once the fleet reads them, and an Entity Framework instance's rewrite in the same schema is not held.

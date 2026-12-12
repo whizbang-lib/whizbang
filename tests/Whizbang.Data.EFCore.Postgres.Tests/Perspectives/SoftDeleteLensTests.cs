@@ -37,7 +37,7 @@ public class SoftDeleteLensTests {
 
   [Test]
   public async Task ByDefault_ALensReadsLiveRecordsOnlyAsync() {
-    var f = await _fixtureAsync("lives_lens_default");
+    var f = await _fixtureAsync("lens_default");
     await using var _ = f.Db;
     await using var context = f.Db.Context();
     var lens = new EFCorePostgresLensQuery<LivesOrder>(context, LivesDatabase.ORDER_TABLE);
@@ -46,7 +46,8 @@ public class SoftDeleteLensTests {
     var byId = await lens.DefaultScope.GetByIdAsync(f.Stream);
     var deletedStream = await lens.DefaultScope.GetByIdAsync(f.DeletedOnly);
 
-    await Assert.That(rows.Select(r => r.Data.Name).ToList()).IsEquivalentTo(new List<string> { "second-life" });
+    List<string> expected = ["second-life"];
+    await Assert.That(rows.ConvertAll(r => r.Data.Name)).IsEquivalentTo(expected);
     await Assert.That(rows.Single().IsDeleted).IsFalse();
     await Assert.That(byId!.Name).IsEqualTo("second-life");
     await Assert.That(deletedStream).IsNull().Because("a read by id reads the live record, and that stream has none");
@@ -54,39 +55,43 @@ public class SoftDeleteLensTests {
 
   [Test]
   public async Task IncludeDeleted_ReadsLiveAndDeletedRecordsAsync() {
-    var f = await _fixtureAsync("lives_lens_include");
+    var f = await _fixtureAsync("lens_include");
     await using var _ = f.Db;
     await using var context = f.Db.Context();
     var lens = new EFCorePostgresLensQuery<LivesOrder>(context, LivesDatabase.ORDER_TABLE);
 
     var rows = await lens.DefaultScope.IncludeDeleted().Query.ToListAsync();
+    var byId = await lens.DefaultScope.IncludeDeleted().GetByIdAsync(f.Stream);
 
-    await Assert.That(rows.Select(r => (r.Id, r.DeletedId, r.Data.Name)).ToList()).IsEquivalentTo(
-      new List<(Guid, Guid?, string)> {
-        (f.Stream, null, "second-life"),
+    List<(Guid, Guid?, string)> expected = [(f.Stream, null, "second-life"),
         (f.Stream, f.Deleted, "first-life"),
-        (f.DeletedOnly, f.DeletedOnlyKey, "gone"),
-      });
+        (f.DeletedOnly, f.DeletedOnlyKey, "gone"),];
+    await Assert.That(rows.ConvertAll(r => (r.Id, r.DeletedId, r.Data.Name))).IsEquivalentTo(
+      expected);
     await Assert.That(rows.Single(r => r.DeletedId == f.Deleted).DeletedAt).IsEqualTo(DateTimeOffset.UnixEpoch);
     await Assert.That(rows.Count(r => r.IsDeleted)).IsEqualTo(2);
+    await Assert.That(byId!.Name).IsEqualTo("second-life").Because("a read by id reads the live record, deleted ones included or not");
   }
 
   [Test]
   public async Task OnlyDeleted_ReadsDeletedRecordsOnlyAsync() {
-    var f = await _fixtureAsync("lives_lens_only");
+    var f = await _fixtureAsync("lens_only");
     await using var _ = f.Db;
     await using var context = f.Db.Context();
     var lens = new EFCorePostgresLensQuery<LivesOrder>(context, LivesDatabase.ORDER_TABLE);
 
     var rows = await lens.DefaultScope.OnlyDeleted().Query.ToListAsync();
+    var byId = await lens.DefaultScope.OnlyDeleted().GetByIdAsync(f.DeletedOnly);
 
-    await Assert.That(rows.Select(r => r.Data.Name).ToList()).IsEquivalentTo(new List<string> { "first-life", "gone" });
+    List<string> expected = ["first-life", "gone"];
+    await Assert.That(rows.ConvertAll(r => r.Data.Name)).IsEquivalentTo(expected);
     await Assert.That(rows.All(r => r.IsDeleted)).IsTrue();
+    await Assert.That(byId!.Name).IsEqualTo("gone").Because("a read by id of deleted records reads the most recently deleted one");
   }
 
   [Test]
   public async Task GetByIdAsync_WithADeletedId_ReadsThatLifeAsync() {
-    var f = await _fixtureAsync("lives_lens_life");
+    var f = await _fixtureAsync("lens_life");
     await using var _ = f.Db;
     await using var context = f.Db.Context();
     var lens = new EFCorePostgresLensQuery<LivesOrder>(context, LivesDatabase.ORDER_TABLE);

@@ -3309,6 +3309,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     // Additive for tables created before E2-4d — CREATE ... IF NOT EXISTS above skips existing tables.
     sb.AppendLine($"ALTER TABLE {quotedSchema}.{perspective.StoreName} ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;");
     _appendSystemTimeMigrationSql(sb, perspective, quotedSchema);
+    _appendLivesMigrationSql(sb, perspective, quotedSchema);
     _appendLengthConstraintSql(sb, perspective, quotedSchema);
     _appendStorageSql(sb, perspective, quotedSchema);
     sb.AppendLine();
@@ -3319,7 +3320,46 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// composite key (#3013), which <see cref="_appendCompositePrimaryKey"/> declares.
   /// </summary>
   private static string _idColumn(PerspectiveModelInfo perspective) =>
-    perspective.Keyed is null ? "  id UUID NOT NULL PRIMARY KEY," : "  id UUID NOT NULL,";
+    perspective.Keyed is null
+      ? "  id UUID NOT NULL,\n  deleted_id UUID NOT NULL DEFAULT '" + LIVE_KEY + "',\n  deleted_at TIMESTAMPTZ,"
+      : "  id UUID NOT NULL,";
+
+  /// <summary>The live record's <c>deleted_id</c> (#3063): the framework's one sentinel, <c>PerspectiveLives.LiveKey</c>.</summary>
+  private const string LIVE_KEY = "00000000-0000-0000-0000-000000000000";
+
+  /// <summary>
+  /// The two checks that keep a record's <c>deleted_id</c> and <c>deleted_at</c> in agreement (#3063): the live record
+  /// (the sentinel) has no <c>deleted_at</c>, and a deleted record always has one, so it never holds the sentinel.
+  /// </summary>
+  /// <remarks>A check's name is unique per table, so every perspective table names its two the same way.</remarks>
+  private static (string Name, string Check)[] _lifeChecks() => [
+    ("wh_live_has_no_deleted_at", $"deleted_id <> '{LIVE_KEY}'::uuid OR deleted_at IS NULL"),
+    ("wh_deleted_has_deleted_at", $"deleted_id = '{LIVE_KEY}'::uuid OR deleted_at IS NOT NULL"),
+  ];
+
+  /// <summary>
+  /// The life columns and their checks on a table an earlier release created (#3063): added, the checks NOT VALID so no
+  /// existing row is scanned and no long lock is held (the key migration step validates them). The default is constant,
+  /// so adding the key column rewrites nothing. The primary key is swapped by the key migration step, not here: an
+  /// earlier release's upsert names its key on id alone. A keyed model (#3013) keeps no lives.
+  /// </summary>
+  private static void _appendLivesMigrationSql(StringBuilder sb, PerspectiveModelInfo perspective, string quotedSchema) {
+    if (perspective.Keyed is not null) {
+      return;
+    }
+    var table = $"{quotedSchema}.{perspective.StoreName}";
+    sb.AppendLine($"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS deleted_id UUID NOT NULL DEFAULT '{LIVE_KEY}';");
+    sb.AppendLine($"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;");
+    sb.AppendLine("DO $wb$");
+    sb.AppendLine("BEGIN");
+    foreach (var (name, check) in _lifeChecks()) {
+      sb.AppendLine($"  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = '{table}'::regclass AND conname = '{name}') THEN");
+      sb.AppendLine($"    ALTER TABLE {table} ADD CONSTRAINT {name} CHECK ({check}) NOT VALID;");
+      sb.AppendLine("  END IF;");
+    }
+    sb.AppendLine("END");
+    sb.AppendLine("$wb$;");
+  }
 
   /// <summary>A row-key part's column is never null: it is part of the primary key (#3013).</summary>
   private static string _notNull(PhysicalFieldInfo field) => field.IsRowKey ? " NOT NULL" : "";
@@ -3330,14 +3370,19 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// filter on a key prefix.
   /// </summary>
   private static void _appendCompositePrimaryKey(StringBuilder sb, PerspectiveModelInfo perspective) {
-    if (perspective.Keyed is not { } keyed) {
-      return;
-    }
     // The column list's last line ends without a comma; the key follows it.
     while (sb[^1] is '\n' or '\r') {
       sb.Length--;
     }
     sb.AppendLine(",");
+    if (perspective.Keyed is not { } keyed) {
+      // #3063: a stream's records are keyed by the stream and their life; the live record holds the sentinel.
+      foreach (var (name, check) in _lifeChecks()) {
+        sb.AppendLine($"  CONSTRAINT {name} CHECK ({check}),");
+      }
+      sb.AppendLine("  PRIMARY KEY (id, deleted_id)");
+      return;
+    }
     sb.AppendLine($"  PRIMARY KEY (id, {string.Join(", ", keyed.Parts.Select(static p => PostgresIdentifiers.QuoteFolded(p.ColumnName)))})");
   }
 
@@ -3953,6 +3998,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     // Additive for tables created before E2-4d (CREATE ... IF NOT EXISTS skips existing tables).
     perspSql.AppendLine($"ALTER TABLE {quotedSchema}.{perspective.StoreName} ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;");
     _appendSystemTimeMigrationSql(perspSql, perspective, quotedSchema);
+    _appendLivesMigrationSql(perspSql, perspective, quotedSchema);
     _appendLengthConstraintSql(perspSql, perspective, quotedSchema);
     _appendStorageSql(perspSql, perspective, quotedSchema);
   }

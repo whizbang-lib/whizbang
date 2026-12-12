@@ -76,7 +76,8 @@ internal static class PerspectiveWriteSql {
   }
 
   /// <summary>The read that explains rows a checked statement did not write: their current version, if any.</summary>
-  internal static string VersionsStatement(string table) => "SELECT id, xmin FROM " + table + " WHERE id = ANY(@ids)";
+  internal static string VersionsStatement(string table, PerspectiveLifeKeyShape keyShape = PerspectiveLifeKeyShape.NoLives) =>
+    "SELECT id, xmin FROM " + table + " WHERE id = ANY(@ids)" + PerspectiveLifeKeys.LivePredicate(keyShape);
 
   /// <summary>
   /// The parameter for one physical column's value, the same one the per-stream write binds: a converted document as
@@ -127,10 +128,11 @@ internal static class PerspectiveWriteSql {
     }
 
     if (shape.Operation == PerspectiveWriteOperation.Insert) {
-      return sql.Append(" ON CONFLICT (id) DO NOTHING RETURNING id").ToString();
+      return sql.Append(" ON CONFLICT ").Append(PerspectiveLifeKeys.ConflictTarget(shape.KeyShape)).Append(" DO NOTHING RETURNING id").ToString();
     }
 
-    sql.Append(" ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, metadata = EXCLUDED.metadata, ")
+    sql.Append(" ON CONFLICT ").Append(PerspectiveLifeKeys.ConflictTarget(shape.KeyShape))
+      .Append(" DO UPDATE SET data = EXCLUDED.data, metadata = EXCLUDED.metadata, ")
       .Append("updated_at = CASE WHEN @wb_suppressactivity THEN ").Append(t).Append(".updated_at ELSE EXCLUDED.updated_at END, ")
       .Append("sys_updated_at = EXCLUDED.sys_updated_at, ");
     if (shape.HasExpiry) {
@@ -192,7 +194,8 @@ internal static class PerspectiveWriteSql {
     if (cursorPrefix is not null) {
       sql.Append(", wb_cn, wb_cg, wb_ch");
     }
-    sql.Append(") WHERE ").Append(t).Append(".id = r.id AND ").Append(t).Append(".xmin = r.expected AND (")
+    sql.Append(") WHERE ").Append(t).Append(".id = r.id").Append(PerspectiveLifeKeys.LivePredicate(shape.KeyShape, t + "."))
+      .Append(" AND ").Append(t).Append(".xmin = r.expected AND (")
       .Append(PerspectiveRowVersionCommands.OrderingGuard(t, "r.metadata", shape.OrdersOnEventId)).Append(')');
     if (fence is not null) {
       sql.Append(SQL_AND).Append(fence.Hold("r.wb_fp", "r.wb_fe"));
@@ -254,6 +257,12 @@ internal sealed record PerspectiveWriteShape(
     bool HasExpiry,
     IReadOnlyList<PerspectiveWriteColumn> PhysicalColumns,
     string Signature) {
+  /// <summary>
+  /// The table's key shape (#3063): which conflict target the upsert names and whether the update narrows to the live
+  /// record. Read by the writer before the statement is built; a table that predates lives is written as before.
+  /// </summary>
+  internal PerspectiveLifeKeyShape KeyShape { get; init; }
+
   /// <summary>The shape of one write.</summary>
   internal static PerspectiveWriteShape Of(PendingPerspectiveWrite write) {
     if (write.Row is not { } row) {

@@ -55,9 +55,18 @@ public static class PerspectiveRowVersionCommands {
   /// move it between this check and the write that follows.
   /// </param>
   /// <returns>The statement, taking a single <c>@id</c> parameter.</returns>
-  public static string ReadVersionSql(string qualifiedTable, bool lockRow) {
+  public static string ReadVersionSql(string qualifiedTable, bool lockRow) => ReadVersionSql(qualifiedTable, lockRow, string.Empty);
+
+  /// <summary>The read of a row's current version alone, narrowed by <paramref name="livePredicate"/> (#3063).</summary>
+  /// <param name="qualifiedTable">The quoted, schema-qualified perspective table.</param>
+  /// <param name="lockRow">Hold the row for the rest of the caller's transaction (<c>FOR UPDATE</c>).</param>
+  /// <param name="livePredicate">The predicate, with a leading <c>AND</c>, that narrows the read to the live record.</param>
+  /// <returns>The statement, taking a single <c>@id</c> parameter.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteStoreSqlTests.cs:TheUpsert_LandsOnTheLiveRecord_AndNeverTouchesADeletedOneAsync</tests>
+  public static string ReadVersionSql(string qualifiedTable, bool lockRow, string livePredicate) {
     ArgumentException.ThrowIfNullOrWhiteSpace(qualifiedTable);
-    return "SELECT xmin FROM " + qualifiedTable + " WHERE id = @id" + (lockRow ? " FOR UPDATE" : string.Empty);
+    ArgumentNullException.ThrowIfNull(livePredicate);
+    return "SELECT xmin FROM " + qualifiedTable + " WHERE id = @id" + livePredicate + (lockRow ? " FOR UPDATE" : string.Empty);
   }
 
   /// <summary>
@@ -141,7 +150,7 @@ public static class PerspectiveRowVersionCommands {
     if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       return new PerspectiveApplyRead(PerspectiveRowVersion.Absent, null);
     }
-    return await _applyReadAtAsync(reader, 0, cancellationToken).ConfigureAwait(false);
+    return await ApplyReadAtAsync(reader, 0, cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -170,13 +179,13 @@ public static class PerspectiveRowVersionCommands {
     var reads = new Dictionary<Guid, PerspectiveApplyRead>();
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       var id = await reader.GetFieldValueAsync<Guid>(0, cancellationToken).ConfigureAwait(false);
-      reads[id] = await _applyReadAtAsync(reader, 1, cancellationToken).ConfigureAwait(false);
+      reads[id] = await ApplyReadAtAsync(reader, 1, cancellationToken).ConfigureAwait(false);
     }
     return reads;
   }
 
   /// <summary>Maps the apply-read columns of the current row, starting at <paramref name="first"/> (the <c>xmin</c>).</summary>
-  private static async Task<PerspectiveApplyRead> _applyReadAtAsync(
+  internal static async Task<PerspectiveApplyRead> ApplyReadAtAsync(
       DbDataReader reader, int first, CancellationToken cancellationToken) {
     var metadata = new PerspectiveMetadata {
       EventId = await _textAsync(reader, first + 1, cancellationToken).ConfigureAwait(false) ?? string.Empty,

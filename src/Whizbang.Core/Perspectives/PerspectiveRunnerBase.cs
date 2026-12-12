@@ -2207,18 +2207,18 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   }
 
   /// <summary>
-  /// The per-pair write of a batch that moved records between lives (#3063): a rebuild first removes the deleted records
-  /// its events reproduce, a purge the batch resurrected from removes every deleted record, then each record is written
+  /// The per-pair write of a batch that moved records between lives (#3063): the deleted records its events reproduce are
+  /// removed first, a purge the batch resurrected from removes every deleted record, then each record is written
   /// on its own life, the one that held the live key first. The live record is written with the fold's model and
   /// position; a record the batch deleted with the model it was deleted with, at its deleting event.
   /// </summary>
   /// <returns>True: every record was written, or a refused write threw.</returns>
   private async Task<bool> _writeLivesAsync(ApplyState state, CancellationToken cancellationToken) {
     var streamId = state.StreamId;
-    if (state.Rebuilding) {
-      await _perspectiveStore.RemoveDeletedLivesAsync(
-          streamId, [.. state.ProcessedEvents.Select(static e => e.MessageId.Value)], cancellationToken);
-    }
+    // A record this batch's events delete may already be stored: a rebuild re-derives it, and a batch retried after a
+    // crash between its record writes wrote it once already. It is written again from this fold.
+    await _perspectiveStore.RemoveDeletedLivesAsync(
+        streamId, [.. state.ProcessedEvents.Select(static e => e.MessageId.Value)], cancellationToken);
     if (state.PurgedInBatch) {
       await _perspectiveStore.RemoveDeletedLivesAsync(streamId, deletedIds: null, cancellationToken);
     }

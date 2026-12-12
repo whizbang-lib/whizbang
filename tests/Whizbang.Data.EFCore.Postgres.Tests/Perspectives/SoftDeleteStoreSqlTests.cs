@@ -109,8 +109,10 @@ public class SoftDeleteStoreSqlTests {
     await store.RemoveDeletedLivesAsync(stream, deletedIds: null);
     var afterAll = await db.LivesAsync(LivesDatabase.ORDER_TABLE, stream);
 
-    await Assert.That(afterNamed.Select(l => l.DeletedId).ToList()).IsEquivalentTo(new List<Guid> { _live, second });
-    await Assert.That(afterAll.Select(l => l.DeletedId).ToList()).IsEquivalentTo(new List<Guid> { _live });
+    List<Guid> expected = [_live, second];
+    await Assert.That(afterNamed.Select(l => l.DeletedId).ToList()).IsEquivalentTo(expected);
+    List<Guid> afterAllExpected = [_live];
+    await Assert.That(afterAll.Select(l => l.DeletedId).ToList()).IsEquivalentTo(afterAllExpected);
   }
 
   [Test]
@@ -146,6 +148,13 @@ public class SoftDeleteStoreSqlTests {
       VALUES ('archived_stream_rows', @v, 'string', 'test', NOW(), 'test')
       ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value
       """, ("v", LivesDatabase.ORDERS + "=Archive"));
+    // An archive parks the records beside its stream's lifecycle row, as a whole-stream archive leaves it.
+    foreach (var id in new[] { stream, single }) {
+      await db.ExecuteAsync("""
+        INSERT INTO wh_stream_lifecycle (stream_id, stream_type, first_appended_at, last_appended_bucket, last_version)
+        VALUES (@s, 'LivesOrder', NOW(), NOW(), 1)
+        """, ("s", id));
+    }
     var before = await db.LivesAsync(LivesDatabase.ORDER_TABLE, stream);
     var singleBefore = await db.LivesAsync(LivesDatabase.ORDER_TABLE, single);
 
