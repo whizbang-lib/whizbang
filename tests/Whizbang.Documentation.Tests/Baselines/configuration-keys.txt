@@ -549,6 +549,7 @@ Whizbang:StreamIntegrity:OriginPositionFill:LapPause
 Whizbang:StreamIntegrity:OriginPositionFill:MaxBatchesPerCycle
 Whizbang:StreamIntegrity:OriginPositionFill:MaxPlacementAsksPerCycle
 Whizbang:StreamIntegrity:OriginPositionFill:MaxRowsReadPerBatch
+Whizbang:StreamIntegrity:OriginPositionFill:PlacedChildReaskMaxRowsRead
 Whizbang:StreamIntegrity:OriginPositionFill:PlaceVerified
 Whizbang:StreamIntegrity:OriginPositionFill:StreamVersionBatchesPerCycle
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforeResolution
@@ -859,6 +860,7 @@ Whizbang:Workers:Maintenance:ConcludeExhaustedInboxRows
 Whizbang:Workers:Maintenance:DestructionRetryBackoffSeconds
 Whizbang:Workers:Maintenance:Enabled
 Whizbang:Workers:Maintenance:ExhaustedInboxConcludeLimit
+Whizbang:Workers:Maintenance:FailedCyclesBeforeError
 Whizbang:Workers:Maintenance:FirstPassJitter
 Whizbang:Workers:Maintenance:IntervalMinutes
 Whizbang:Workers:Maintenance:LifecycleCompletionRetentionDays

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Globalization;
+using System.Text.Json;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -62,12 +63,20 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
     return [.. Enumerable.Range(1, count).Select(k => Guid.ParseExact(prefix + k.ToString("x12", CultureInfo.InvariantCulture), "N"))];
   }
 
-  private static Task _heldAsync(NpgsqlConnection conn, Guid id, Guid stream, Guid origin, long? position, int version) =>
+  // EventFlags.NoRebroadcast: composite fan-out stamps it on every child it expands, and has since composites were added.
+  private const int COMPOSITE_CHILD = 4;
+
+  // EventFlags.IntegrityExcluded.
+  private const int EXCLUDED = 256;
+
+  private static Task _heldAsync(NpgsqlConnection conn, Guid id, Guid stream, Guid origin, long? position, int version,
+      int flags = COMPOSITE_CHILD) =>
     _execAsync(conn, """
       INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, commit_sequence, created_at,
                                   origin_service_id, origin_commit_sequence, flags)
-      VALUES (@id, @s, @s, 'Probe', @v, @t, nextval('wh_commit_seq'), NOW(), @o, @p, 0)
-      """, ("id", id), ("s", stream), ("v", version), ("t", TYPE), ("o", origin), ("p", (object?)position ?? DBNull.Value));
+      VALUES (@id, @s, @s, 'Probe', @v, @t, nextval('wh_commit_seq'), NOW(), @o, @p, @f)
+      """, ("id", id), ("s", stream), ("v", version), ("t", TYPE), ("o", origin), ("p", (object?)position ?? DBNull.Value),
+      ("f", flags));
 
   // An origin that answered as this release does, which names its ids.
   private static Task _answersIdsAsync(NpgsqlConnection conn, Guid origin) =>
@@ -90,7 +99,7 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
     await _heldAsync(conn, children[1], stream, origin, 22, 2);
     await _heldAsync(conn, children[2], stream, origin, null, 3);   // not placed: the walk asks it, not this
     var lone = TrackedGuid.New().Value;
-    await _heldAsync(conn, lone, stream, origin, 23, 4);            // no sibling under its prefix: not a composite child
+    await _heldAsync(conn, lone, stream, origin, 23, 4, flags: 0);  // no composite expanded it: not a composite child
     await _heldAsync(conn, _children(2)[0], other, origin, 31, 1);  // a stream with no identity row
     await _execAsync(conn, "INSERT INTO wh_placed_child_origin_ids (event_id, origin_event_id, origin_service_id, origin_commit_sequence, recorded_at) "
       + "SELECT @id, gen_random_uuid(), @o, 22, NOW()", ("id", children[1]), ("o", origin));
@@ -107,7 +116,7 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
     var never = await store.AskPlacedChildrenAsync(10, day, _t0.AddDays(30), CancellationToken.None);
 
     await Assert.That(first!.EventIds).IsEquivalentTo([children[0]])
-      .Because("only the placed child with no origin id recorded, sharing its prefix with a sibling, in the identity stream");
+      .Because("only the placed composite child with no origin id recorded, in the identity stream");
     await Assert.That(first.PlacementReask).IsTrue();
     await Assert.That(first.OriginServiceId).IsEqualTo(origin);
     await Assert.That(tooSoon).IsNull();
@@ -297,5 +306,177 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
     await Assert.That(asked!.EventIds).IsEquivalentTo(children).Because("precondition");
     await Assert.That(again!.EventIds).IsEquivalentTo([children[2]])
       .Because("an origin that names ids answered the first two as it can; only the child whose answer was lost is asked again");
+  }
+
+  // ── round 11: candidates by the composite-child flag, a read bound per call, and the stream index only ─────────
+
+  /// <summary>
+  /// A consumer that consumes one child type of a composite holds one child under each composite's prefix, so no sibling
+  /// shares it. Its flag still says a composite expanded it, so it is asked again; one excluded from integrity is not.
+  /// </summary>
+  [Test]
+  public async Task Ask_AChildHeldAloneUnderItsCompositePrefix_IsAskedAgainAsync() {
+    await using var conn = await _openAsync();
+    var (origin, stream) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var alone = _children(1)[0];
+    var excluded = _children(1)[0];
+    await _heldAsync(conn, alone, stream, origin, 21, 1);
+    await _heldAsync(conn, excluded, stream, origin, 22, 2, flags: COMPOSITE_CHILD | EXCLUDED);
+    await _identityRowAsync(conn, origin, stream);
+    await _answersIdsAsync(conn, origin);
+
+    var asked = await _store().AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0, CancellationToken.None);
+
+    await Assert.That(asked).IsNotNull().Because("a consumer holding one child type per composite has its children asked again too");
+    await Assert.That(asked!.EventIds).IsEquivalentTo([alone])
+      .Because("the composite child, alone under its prefix; the one excluded from integrity is not asked");
+  }
+
+  /// <summary>
+  /// The ask reads at most <c>p_max_read</c> held events per call to find the children to ask again, and the next call
+  /// goes on in the stream where the last one stopped, so a large identity backlog is read across calls, never in one.
+  /// </summary>
+  [Test]
+  public async Task Ask_ReadsAtMostItsBoundOfHeldEventsPerCall_AndGoesOnWhereItStoppedAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var (first, second) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var firstChildren = _children(5);
+    var secondChildren = _children(2);
+    for (var k = 0; k < firstChildren.Length; k++) {
+      await _heldAsync(conn, firstChildren[k], first, origin, 21 + k, k + 1);
+    }
+    for (var k = 0; k < secondChildren.Length; k++) {
+      await _heldAsync(conn, secondChildren[k], second, origin, 31 + k, k + 1);
+    }
+    await _identityRowAsync(conn, origin, first);
+    await _identityRowAsync(conn, origin, second);
+    await _answersIdsAsync(conn, origin);
+
+    var found = new List<long>();
+    for (var call = 0; call < 4; call++) {
+      _ = await _countAsync(conn, "SELECT count(*) FROM wh_placed_child_reask_ask(1, INTERVAL '1 day', @now, p_max_read => 3)",
+        ("now", _t0));
+      found.Add(await _countAsync(conn, "SELECT count(*) FROM wh_placed_child_reasks"));
+    }
+
+    await Assert.That(found).IsEquivalentTo(new List<long> { 3, 6, 7, 7 }, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("three held events read per call, each call going on where the last stopped, until both streams are read");
+  }
+
+  /// <summary>
+  /// A stream read to its end is not read again while its identity row stands; recorded again by a later audit (its row
+  /// released and settled once more), it is read again.
+  /// </summary>
+  [Test]
+  public async Task Ask_AStreamReadToItsEnd_IsReadAgainOnlyOnceItsIdentityIsRecordedAgainAsync() {
+    await using var conn = await _openAsync();
+    var (origin, stream) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var children = _children(2);
+    await _heldAsync(conn, children[0], stream, origin, 21, 1);
+    await _identityRowAsync(conn, origin, stream);
+    await _answersIdsAsync(conn, origin);
+    var store = _store();
+    _ = await store.AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0, CancellationToken.None);
+    // A child held after the stream was read: as a fill that placed it before its origin's id came would leave it.
+    await _heldAsync(conn, children[1], stream, origin, 22, 2);
+
+    var unchanged = await store.AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0, CancellationToken.None);
+    await _execAsync(conn, "UPDATE wh_integrity_ledger SET lost_at = lost_at + INTERVAL '1 hour' WHERE stream_id = @s", ("s", stream));
+    var again = await store.AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0, CancellationToken.None);
+
+    await Assert.That(unchanged).IsNull().Because("the stream was read to its end for the identity row it still holds");
+    await Assert.That(again!.EventIds).IsEquivalentTo([children[1]])
+      .Because("recorded again, the stream is read again, and the child held since is found");
+  }
+
+  /// <summary>
+  /// The production shape that timed out (diagnosed on a consumer holding a large lane of one origin): the ask must read
+  /// the identity streams through the stream index and never probe the origin's lane, so its cost follows the identity
+  /// streams it reads, not the lane.
+  /// </summary>
+  [Test]
+  public async Task Ask_OnALargeOriginLane_ReadsTheIdentityStreamsByTheStreamIndex_NeverTheOriginLaneAsync() {
+    const int OTHERS = 120_000;
+    const int LANE = 300;
+    const int STREAMS = 20;
+    const int CHILDREN = 3;
+    await using var dataSource = NpgsqlDataSource.Create(ConnectionString);
+    await using var conn = await dataSource.OpenConnectionAsync();
+    var origin = TrackedGuid.New().Value;
+    // A store far larger than the origin's lane, as a consumer of many origins holds: what made the planner prefer the lane.
+    await _execAsync(conn, $"""
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, commit_sequence, created_at,
+                                  origin_service_id, origin_commit_sequence, flags)
+      SELECT gen_random_uuid(), x.s, x.s, 'Probe', 1, @t, nextval('wh_commit_seq'), NOW(), x.o, x.g, CASE WHEN x.lane THEN 4 ELSE 0 END
+      FROM (SELECT g, gen_random_uuid() AS s, g <= {LANE} AS lane,
+                   CASE WHEN g <= {LANE} THEN @o ELSE gen_random_uuid() END AS o
+            FROM generate_series(1, {OTHERS + LANE}) AS g) x
+      """, ("t", TYPE), ("o", origin));
+    for (var s = 0; s < STREAMS; s++) {
+      var stream = TrackedGuid.New().Value;
+      var children = _children(CHILDREN);
+      for (var k = 0; k < CHILDREN; k++) {
+        await _heldAsync(conn, children[k], stream, origin, 100_000 + (s * CHILDREN) + k, k + 1);
+      }
+      await _identityRowAsync(conn, origin, stream);
+    }
+    await _answersIdsAsync(conn, origin);
+    await _execAsync(conn, "ANALYZE wh_event_store; ANALYZE wh_integrity_ledger");
+
+    var nodes = await _plansOfAsync(conn, "SELECT * FROM wh_placed_child_reask_ask(10, INTERVAL '1 day', NOW())");
+
+    var reads = nodes.Where(n => n.Relation == "wh_event_store").ToList();
+    Console.WriteLine($"#3067 re-ask: wh_event_store rows read {reads.Sum(n => n.RowsRead)} by "
+      + string.Join(", ", reads.Select(n => $"{n.Type} {n.Index}").Distinct()) + $", over a lane of {LANE + (STREAMS * CHILDREN)}");
+    await Assert.That(reads).IsNotEmpty().Because("precondition: the ask's statements were explained");
+    await Assert.That(reads.Any(n => n.Type == "Seq Scan")).IsFalse().Because("the ask never scans the store");
+    await Assert.That(reads.Any(n => n.Index == "idx_event_store_origin_lane")).IsFalse()
+      .Because("the ask reads its identity streams by the stream index; probing the origin's lane per child timed out");
+    await Assert.That(reads.Sum(n => n.RowsRead)).IsLessThanOrEqualTo(3L * STREAMS * CHILDREN)
+      .Because("each held event of an identity stream is read a bounded number of times, never the origin's whole lane");
+  }
+
+  private sealed record PlanNode(string Type, string? Relation, string? Index, long RowsRead);
+
+  // Every statement the call runs, nested ones included, as auto_explain reports it (ANALYZE, so rows are actual).
+  private static async Task<IReadOnlyList<PlanNode>> _plansOfAsync(NpgsqlConnection conn, string sql) {
+    var notices = new List<string>();
+    void Collect(object? _, NpgsqlNoticeEventArgs e) => notices.Add(e.Notice.MessageText);
+    await _execAsync(conn, """
+      LOAD 'auto_explain';
+      SET auto_explain.log_min_duration = 0;
+      SET auto_explain.log_analyze = on;
+      SET auto_explain.log_timing = off;
+      SET auto_explain.log_nested_statements = on;
+      SET auto_explain.log_format = 'json';
+      SET auto_explain.log_level = 'notice';
+      """);
+    conn.Notice += Collect;
+    await _execAsync(conn, sql);
+    conn.Notice -= Collect;
+    await _execAsync(conn, "SET auto_explain.log_min_duration = -1");
+    var nodes = new List<PlanNode>();
+    foreach (var notice in notices.Where(n => n.Contains("\"Plan\"", StringComparison.Ordinal))) {
+      using var document = JsonDocument.Parse(notice[notice.IndexOf('{', StringComparison.Ordinal)..]);
+      _flatten(document.RootElement.GetProperty("Plan"), nodes);
+    }
+    return nodes;
+  }
+
+  private static void _flatten(JsonElement node, List<PlanNode> nodes) {
+    if (node.TryGetProperty("Plans", out var children)) {
+      foreach (var child in children.EnumerateArray()) {
+        _flatten(child, nodes);
+      }
+    }
+    var loops = node.GetProperty("Actual Loops").GetDouble();
+    nodes.Add(new PlanNode(
+      node.GetProperty("Node Type").GetString()!,
+      node.TryGetProperty("Relation Name", out var relation) ? relation.GetString() : null,
+      node.TryGetProperty("Index Name", out var index) ? index.GetString() : null,
+      (long)((node.GetProperty("Actual Rows").GetDouble()
+        + (node.TryGetProperty("Rows Removed by Filter", out var removed) ? removed.GetDouble() : 0)
+        + (node.TryGetProperty("Rows Removed by Index Recheck", out var recheck) ? recheck.GetDouble() : 0)) * loops)));
   }
 }

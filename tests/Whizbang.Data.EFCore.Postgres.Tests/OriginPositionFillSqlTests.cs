@@ -1244,11 +1244,11 @@ public partial class OriginPositionFillSqlTests : EFCoreTestBase {
   private OriginPositionStore _store() => new(_connection());
 
   private ServiceProvider _services(StreamIntegrityOptions options, IntegrityWireTransport? transport, IntegrityGapTracker? tracker,
-      StreamIntegrityMetrics? metrics, Whizbang.Core.IMessageTypeCatalog? catalog = null) {
+      StreamIntegrityMetrics? metrics, Whizbang.Core.IMessageTypeCatalog? catalog = null, TimeProvider? clock = null) {
     var services = new ServiceCollection()
       .AddSingleton(_connection())
       .AddSingleton(Options.Create(options))
-      .AddSingleton<TimeProvider>(new FakeTimeProvider(new DateTimeOffset(2026, 11, 23, 12, 0, 0, TimeSpan.Zero)));
+      .AddSingleton(clock ?? new FakeTimeProvider(new DateTimeOffset(2026, 11, 23, 12, 0, 0, TimeSpan.Zero)));
     if (transport is not null) {
       services.AddSingleton<ITransport>(transport);
       services.AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions()));

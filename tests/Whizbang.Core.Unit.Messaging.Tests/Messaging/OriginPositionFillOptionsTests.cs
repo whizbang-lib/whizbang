@@ -50,6 +50,8 @@ public class OriginPositionFillOptionsTests {
       .Because("a cycle sends at most ten proof or verification asks (#2979)");
     await Assert.That(fill.StreamVersionBatchesPerCycle).IsEqualTo(10)
       .Because("the requests for origin stream versions have a budget of their own, the size of the positions' (#2994)");
+    await Assert.That(fill.PlacedChildReaskMaxRowsRead).IsEqualTo(2_000)
+      .Because("one placed-child re-ask reads at most as many held events as a position batch does, whatever the identity backlog");
   }
 
   [Test]
@@ -70,6 +72,7 @@ public class OriginPositionFillOptionsTests {
       ["Whizbang:StreamIntegrity:OriginPositionFill:PlaceVerified"] = "false",
       ["Whizbang:StreamIntegrity:OriginPositionFill:MaxPlacementAsksPerCycle"] = "4",
       ["Whizbang:StreamIntegrity:OriginPositionFill:StreamVersionBatchesPerCycle"] = "4",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:PlacedChildReaskMaxRowsRead"] = "300",
     }).Build();
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -94,6 +97,7 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(fill.PlaceVerified).IsFalse();
     await Assert.That(fill.MaxPlacementAsksPerCycle).IsEqualTo(4);
     await Assert.That(fill.StreamVersionBatchesPerCycle).IsEqualTo(4);
+    await Assert.That(fill.PlacedChildReaskMaxRowsRead).IsEqualTo(300);
   }
 
   [Test]
@@ -103,6 +107,7 @@ public class OriginPositionFillOptionsTests {
         BatchSize = 0, MaxBatchesPerCycle = 0, LapPause = TimeSpan.Zero, UnknownRecheckAfter = TimeSpan.Zero,
         UnknownAnswersBeforeResolution = 0, CatchUpBacklog = 0, CatchUpMaxBatchesPerCycle = 0,
         CatchUpTarget = TimeSpan.Zero, MaxRowsReadPerBatch = 0, MaxPlacementAsksPerCycle = 0, CatchUpMaxPendingRewinds = 0,
+        PlacedChildReaskMaxRowsRead = 0,
       },
     };
 
@@ -120,6 +125,7 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxPendingRewinds");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:MaxRowsReadPerBatch");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:MaxPlacementAsksPerCycle");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:PlacedChildReaskMaxRowsRead");
   }
 
   [Test]

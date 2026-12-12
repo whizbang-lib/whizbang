@@ -343,6 +343,29 @@ internal static class EraFixtures {
   }
 
   /// <summary>
+  /// Era "legacy composite child ids", placed before migration 1192 kept origin ids (#2991, #3067): the origin's copies of a
+  /// composite's children are written before the boundary, and the consumer holds the ones it consumes under the ids it
+  /// derived before #2266 from each child's older rendering, at the origin's positions, as a fill before 1192 placed them:
+  /// with no origin id recorded. Each is stamped as composite fan-out stamps every child it expands
+  /// (<c>EventFlags.NoRebroadcast</c>). <paramref name="copies"/> are the composite's children by ordinal; returns the
+  /// consumer's ids in the order of <paramref name="held"/>.
+  /// </summary>
+  public static async Task<Guid[]> HoldChildrenPlacedBeforeTheirOriginIdsWereKeptAsync(
+      TwoServiceHarness h, Guid command, Guid composite, IReadOnlyList<Guid> copies,
+      IReadOnlyList<(int Ordinal, string OlderRendering)> held) {
+    await ChildrenWrittenBeforeTheLegacyBoundaryAsync(h, command, copies);
+    var ids = new Guid[held.Count];
+    for (var i = 0; i < held.Count; i++) {
+      var (ordinal, rendering) = held[i];
+      ids[i] = LegacyChildId(composite, ordinal, rendering);
+      _ = await h.DeliverUnderAsync(copies[ordinal], ids[i], withSequence: true);
+    }
+    await TwoServiceHarness.ExecuteAsync(h.Consumer,
+      "UPDATE wh_event_store SET flags = COALESCE(flags, 0) | 4 WHERE event_id = ANY(@ids)", ("ids", ids));
+    return ids;
+  }
+
+  /// <summary>
   /// Era "written here, stored under another origin" (before migration 594, #2573): the origin holds events it wrote as if
   /// it had received them from <paramref name="from"/>, refolded by lane as that release stored them.
   /// </summary>
