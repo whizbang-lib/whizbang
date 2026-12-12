@@ -13,6 +13,7 @@ using Whizbang.Central.Client;
 using Whizbang.Core.DataProtection;
 using Whizbang.Core.Observability;
 using Whizbang.Core.OperatingMode;
+using Whizbang.Core.RunControl;
 using Whizbang.Core.Transports;
 using Whizbang.Core.Workers;
 
@@ -303,6 +304,52 @@ public class CentralErasureNoticeTests {
     await Assert.That(received).IsEqualTo(0);
     await Assert.That(orders.GetRequiredService<SubjectDataProtectionMetrics>().NoticesReceived).IsEqualTo(0L);
     await Assert.That(broker.Subscriptions).IsEmpty();
+  }
+
+  [Test]
+  public async Task AClosedRunPermit_PausesTheErasureTopic_AndResumingReopensItAsync() {
+    // #2045: a hosted consumer obeys the instance's run permit; a paused or standing-down instance receives nothing.
+    var broker = new Broker();
+    await using var central = await CentralHost.StartAsync();
+    var (orders, _) = await central.EnrollServiceAsync("orders", more: services => {
+      services.AddWhizbangTransport(_ => broker);
+      services.AddWhizbangRunControl();
+    });
+    var worker = orders.GetRequiredService<SubjectErasureNoticeWorker>();
+    var controller = orders.GetRequiredService<IWhizbangRunController>();
+    await worker.StartAsync(CancellationToken.None);
+    await worker.WhenSubscribed;
+    var receivedWhileRunning = worker.IsReceiving;
+
+    await controller.HaltAsync(RunHaltReason.Pause, CancellationToken.None);
+    var receivedWhilePaused = worker.IsReceiving;
+    await controller.ResumeAsync(RunHaltReason.Pause, CancellationToken.None);
+    var receivedAfterResuming = worker.IsReceiving;
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(receivedWhileRunning).IsTrue();
+    await Assert.That(receivedWhilePaused).IsFalse();
+    await Assert.That(receivedAfterResuming).IsTrue();
+  }
+
+  [Test]
+  public async Task APermitClosedBeforeTheSubscriptionOpens_KeepsItPausedAsync() {
+    var broker = new Broker();
+    await using var central = await CentralHost.StartAsync();
+    var (orders, _) = await central.EnrollServiceAsync("orders", more: services => {
+      services.AddWhizbangTransport(_ => broker);
+      services.AddWhizbangRunControl();
+    });
+    var worker = orders.GetRequiredService<SubjectErasureNoticeWorker>();
+    await orders.GetRequiredService<IWhizbangRunController>().HaltAsync(RunHaltReason.Pause, CancellationToken.None);
+
+    await worker.StartAsync(CancellationToken.None);
+    await worker.WhenSubscribed;
+    var receiving = worker.IsReceiving;
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(receiving).IsFalse();
+    await Assert.That(broker.Subscriptions.Select(d => d.Address)).Contains(SubjectErasureTopic.NAME);
   }
 
   [Test]

@@ -51,6 +51,9 @@ internal sealed partial class SubjectErasureNoticeWorker : BackgroundService {
   /// <summary>Completes once the subscription is open: the signal a test waits on.</summary>
   internal Task WhenSubscribed => _subscribed.Task;
 
+  /// <summary>Whether the subscription is open and receiving.</summary>
+  internal bool IsReceiving => _subscription is { IsActive: true };
+
   /// <summary>Raised after each notification is handled, with whether it woke the follower.</summary>
   internal event Action<SubjectErasureNotice, bool>? Received;
 
