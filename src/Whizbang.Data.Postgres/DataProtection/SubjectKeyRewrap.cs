@@ -25,6 +25,14 @@ public sealed record SubjectKeyRewrapStatus(string KeyEncryptionKeyId, long Keys
 
   /// <summary>The feed entries whose subject ids are in another form than <see cref="PepperId"/> gives them.</summary>
   public long ErasuresRemaining { get; init; }
+
+  /// <summary>
+  /// How many keys each key encryption key wraps (#3089): subject keys, every version of each, and index keys. A key
+  /// encryption key can be retired once it is absent here.
+  /// </summary>
+  /// <docs>fundamentals/security/subject-data-protection#rotating-the-key-encryption-key</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/PostgresKeyEncryptionKeyRotationTests.cs</tests>
+  public IReadOnlyDictionary<string, long> ByKeyEncryptionKey { get; init; } = new Dictionary<string, long>(StringComparer.Ordinal);
 }
 
 /// <summary>One bounded batch of a re-wrap (#3065): how many keys it re-wrapped, and where the next batch starts.</summary>

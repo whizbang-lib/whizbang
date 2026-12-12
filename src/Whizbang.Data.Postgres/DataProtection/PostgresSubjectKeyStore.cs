@@ -604,6 +604,12 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     return erasures;
   }
 
+  /// <summary>RED stub (#3089).</summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task.</returns>
+  public async Task VerifyKeyEncryptionKeysAsync(CancellationToken cancellationToken = default) =>
+    await GetErasureSequenceAsync(cancellationToken).ConfigureAwait(false);
+
   /// <inheritdoc />
   public ValueTask DisposeAsync() => _dataSource.DisposeAsync();
 
@@ -719,4 +725,44 @@ public sealed class SubjectKeyDatabaseRefusedException : InvalidOperationExcepti
   /// <param name="innerException">The cause.</param>
   public SubjectKeyDatabaseRefusedException(string message, Exception innerException) : base(message, innerException) {
   }
+}
+
+/// <summary>
+/// A key encryption key that keys in the key database are still wrapped under is not configured (#3089): it was retired
+/// before the re-wrap moved every key off it, so those keys cannot be read. The store does not start; configure the key
+/// again (as a retired key encryption key), run the re-wrap until its status shows no key under it, then retire it.
+/// </summary>
+/// <docs>fundamentals/security/subject-data-protection#rotating-the-key-encryption-key</docs>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/PostgresKeyEncryptionKeyRotationTests.cs</tests>
+public sealed class SubjectKeyEncryptionKeyRetiredException : InvalidOperationException {
+  /// <summary>Creates the exception.</summary>
+  public SubjectKeyEncryptionKeyRetiredException() {
+  }
+
+  /// <summary>Creates the exception with what was found.</summary>
+  /// <param name="message">What was found.</param>
+  public SubjectKeyEncryptionKeyRetiredException(string message) : base(message) {
+  }
+
+  /// <summary>Creates the exception with what was found and its cause.</summary>
+  /// <param name="message">What was found.</param>
+  /// <param name="innerException">The cause.</param>
+  public SubjectKeyEncryptionKeyRetiredException(string message, Exception innerException) : base(message, innerException) {
+  }
+
+  /// <summary>Creates the exception naming the key encryption key and how many keys it still wraps.</summary>
+  /// <param name="keyEncryptionKeyId">The key encryption key no configured key matches.</param>
+  /// <param name="keys">How many keys are wrapped under it.</param>
+  /// <param name="innerException">Why the probe failed.</param>
+  public SubjectKeyEncryptionKeyRetiredException(string keyEncryptionKeyId, long keys, Exception? innerException)
+    : base(string.Empty, innerException) {
+    KeyEncryptionKeyId = keyEncryptionKeyId;
+    Keys = keys;
+  }
+
+  /// <summary>The key encryption key no configured key matches.</summary>
+  public string? KeyEncryptionKeyId { get; }
+
+  /// <summary>How many keys are wrapped under it.</summary>
+  public long Keys { get; }
 }

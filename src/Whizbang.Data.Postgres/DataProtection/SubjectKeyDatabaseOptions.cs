@@ -47,6 +47,18 @@ public sealed class SubjectKeyDatabaseOptions {
   public IMessageBodyKeyWrapper? KeyWrapper { get; set; }
 
   /// <summary>
+  /// Key encryption keys no longer current that keys may still be wrapped under
+  /// (<c>Whizbang:DataProtection:KeyDatabase:RetiredKeyEncryptionKeys:{n}:Id</c> and <c>:Key</c>, #3089): read, never
+  /// wrapped under, until the re-wrap has moved every key under <see cref="KeyEncryptionKey"/>. A key encryption key is
+  /// rotated by configuring a new one with a new <see cref="KeyEncryptionKeyId"/> and keeping the old one here; the store
+  /// refuses to start while a key is under a key encryption key that is neither, so one is never retired too early.
+  /// Ignored when a <see cref="KeyWrapper"/> is set, which then holds its own retired keys.
+  /// </summary>
+  /// <docs>fundamentals/security/subject-data-protection#rotating-the-key-encryption-key</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/PostgresKeyEncryptionKeyRotationTests.cs</tests>
+  public IList<RetiredKeyEncryptionKey> RetiredKeyEncryptionKeys { get; } = [];
+
+  /// <summary>
   /// Whether the key database stores a keyed hash of each subject id instead of the id
   /// (<c>Whizbang:DataProtection:KeyDatabase:PseudonymizeSubjects</c>, default <see langword="false"/>, #3065). On, a row's
   /// identity is <c>HMAC-SHA256(pepper, subject)</c> and the subject id is kept only sealed under a key derived from the
@@ -91,4 +103,15 @@ public sealed class RetiredSubjectPepper {
 
   /// <summary>The pepper, at least 32 bytes in base64.</summary>
   public SensitiveString? Pepper { get; set; }
+}
+
+/// <summary>A key encryption key keys may still be wrapped under, kept readable until a rotation's re-wrap completes (#3089).</summary>
+/// <docs>fundamentals/security/subject-data-protection#rotating-the-key-encryption-key</docs>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/PostgresKeyEncryptionKeyRotationTests.cs</tests>
+public sealed class RetiredKeyEncryptionKey {
+  /// <summary>The key encryption key's id, as the keys wrapped under it record it.</summary>
+  public string Id { get; set; } = string.Empty;
+
+  /// <summary>The key encryption key, 32 bytes in base64, from a secret store.</summary>
+  public SensitiveString? Key { get; set; }
 }
