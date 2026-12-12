@@ -245,7 +245,7 @@ public class EFCorePostgresPerspectiveStore<TModel>(
   /// </remarks>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteStoreSqlTests.cs:ReadLatestDeletedLife_ReadsTheMostRecentlyDeletedRecordAsync</tests>
   public async Task<PerspectiveStoredLife<TModel>?> ReadLatestDeletedLifeAsync(Guid streamId, CancellationToken cancellationToken = default) {
-    if (!EFCorePerspectiveLives.Maps<TModel>(_context) || !PerspectiveRowVersionSql.Supports(_context) || PerspectiveTableRedirect.IsActive) {
+    if (!_readsLives()) {
       return null;
     }
     Perspectives.ProtectedDocumentMembers.UseKeysOf(_context);
@@ -270,6 +270,13 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     return new PerspectiveStoredLife<TModel>(deletedId, row.DeletedAt!.Value, PerspectiveDataCoalescer.CoalescedData(row)!, read);
   }
 
+  /// <summary>
+  /// Whether this store reads a stream's deleted records (#3063): its model maps the life columns, its provider is
+  /// PostgreSQL, and no blue-green rebuild redirects the flow to a shadow table, which a rebuild fills on its own.
+  /// </summary>
+  private bool _readsLives() =>
+    EFCorePerspectiveLives.Maps<TModel>(_context) && PerspectiveRowVersionSql.Supports(_context) && !PerspectiveTableRedirect.IsActive;
+
   /// <inheritdoc/>
   /// <remarks>Removed from the table this flow writes: the shadow table while a blue-green rebuild redirects it.</remarks>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteStoreSqlTests.cs:RemoveDeletedLives_RemovesTheNamedLives_OrEveryOne_AndNeverTheLiveRecordAsync</tests>
@@ -287,6 +294,27 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     await Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.RemoveDeletedAsync(
       connection, (Npgsql.NpgsqlTransaction?)_context.Database.CurrentTransaction?.GetDbTransaction(), table, streamId, deletedIds,
       cancellationToken);
+  }
+
+  /// <inheritdoc/>
+  /// <remarks>
+  /// Asked of the live table, as <see cref="ReadLatestDeletedLifeAsync"/> reads it; a store that reads no lives there
+  /// cannot answer, and each stream's own read then finds none without a query.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteStoreSqlTests.cs:DeletedAmong_NamesTheStreamsWithADeletedRecord_InOneQueryAsync</tests>
+  public async Task<IReadOnlySet<Guid>?> DeletedAmongAsync(IReadOnlyCollection<Guid> streamIds, CancellationToken cancellationToken = default) {
+    if (!_readsLives()) {
+      return null;
+    }
+    var connection = (Npgsql.NpgsqlConnection)_context.Database.GetDbConnection();
+    var opened = connection.State != System.Data.ConnectionState.Open;
+    if (opened) {
+      await connection.OpenAsync(cancellationToken);
+    }
+    await using var closer = new ConnectionCloser(connection, opened);
+    return await Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.DeletedAmongAsync(
+      connection, (Npgsql.NpgsqlTransaction?)_context.Database.CurrentTransaction?.GetDbTransaction(),
+      PerspectiveRowVersionSql.QualifiedTable<TModel>(_context), streamIds, cancellationToken);
   }
 
   /// <inheritdoc/>

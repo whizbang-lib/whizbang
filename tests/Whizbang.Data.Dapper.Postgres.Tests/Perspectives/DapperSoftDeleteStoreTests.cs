@@ -126,7 +126,7 @@ public class DapperSoftDeleteStoreTests : PostgresTestBase {
   public async Task ALifeWrite_ToATableThatPredatesTheLifeColumns_LandsOnTheLiveRecordAsync() {
     // A table no schema pass gave deleted_id keeps no lives: the write lands where every release before lives wrote it,
     // rather than waiting for a key no step will ever add.
-    IPerspectiveStore<DapperPostgresPerspectiveStoreTests.TestModel> store = new DapperPostgresPerspectiveStore<DapperPostgresPerspectiveStoreTests.TestModel>(ConnectionString, LEGACY_TABLE, _jsonOptions);
+    var store = new DapperPostgresPerspectiveStore<DapperPostgresPerspectiveStoreTests.TestModel>(ConnectionString, LEGACY_TABLE, _jsonOptions);
     var stream = Guid.CreateVersion7();
 
     await store.UpsertAsync(stream, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "live" });

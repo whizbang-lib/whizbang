@@ -54,6 +54,40 @@ public static class PerspectiveLifeSql {
       reader.GetGuid(5), reader.GetFieldValue<DateTimeOffset>(6), reader.GetString(7), read);
   }
 
+  /// <summary>
+  /// The streams among <paramref name="streamIds"/> that hold a deleted record, with one query: a set-based batch asks it
+  /// of every row its read found missing. A table with no life columns holds none.
+  /// </summary>
+  /// <param name="connection">An open connection.</param>
+  /// <param name="transaction">The caller's transaction, or null.</param>
+  /// <param name="table">The table as the statements name it.</param>
+  /// <param name="streamIds">The streams.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The streams with a deleted record.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteStoreSqlTests.cs:DeletedAmong_NamesTheStreamsWithADeletedRecord_InOneQueryAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperSoftDeleteStoreTests.cs:DeletedAmong_NamesTheStreamsWithADeletedRecord_InOneQueryAsync</tests>
+  public static async Task<IReadOnlySet<Guid>> DeletedAmongAsync(
+      NpgsqlConnection connection, NpgsqlTransaction? transaction, string table, IReadOnlyCollection<Guid> streamIds,
+      CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(connection);
+    ArgumentNullException.ThrowIfNull(streamIds);
+    var deleted = new HashSet<Guid>();
+    if (streamIds.Count == 0
+        || await PerspectiveLifeKeys.ShapeAsync(connection, transaction, table, cancellationToken).ConfigureAwait(false)
+          == PerspectiveLifeKeyShape.NoLives) {
+      return deleted;
+    }
+    await using var command = new WhizbangNpgsqlCommand(
+      "SELECT DISTINCT id FROM " + table + " WHERE id = ANY(@ids) AND deleted_id <> " + PerspectiveLifeKeys.LiveKeyLiteral,
+      connection, transaction);
+    command.Parameters.Add(new NpgsqlParameter("ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = streamIds.ToArray() });
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      deleted.Add(reader.GetGuid(0));
+    }
+    return deleted;
+  }
+
   /// <summary>Removes the stream's deleted records named, or every one; never its live record.</summary>
   /// <param name="connection">An open connection.</param>
   /// <param name="transaction">The caller's transaction, or null.</param>

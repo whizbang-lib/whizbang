@@ -130,6 +130,14 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
   }
 
   /// <inheritdoc/>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperSoftDeleteStoreTests.cs:DeletedAmong_NamesTheStreamsWithADeletedRecord_InOneQueryAsync</tests>
+  public async Task<IReadOnlySet<Guid>?> DeletedAmongAsync(IReadOnlyCollection<Guid> streamIds, CancellationToken cancellationToken = default) {
+    await using var conn = new NpgsqlConnection(connectionString);
+    await conn.OpenAsync(cancellationToken);
+    return await PerspectiveLifeSql.DeletedAmongAsync(conn, null, _table, streamIds, cancellationToken);
+  }
+
+  /// <inheritdoc/>
   public Task UpsertAsync(Guid streamId, TModel model, CancellationToken cancellationToken = default) =>
     _upsertCoreAsync(streamId, model, new PerspectiveScope(), false, metadata: null, PerspectiveRowVersion.Unchecked, cancellationToken);
 

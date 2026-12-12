@@ -494,4 +494,19 @@ public interface IPerspectiveStore<TModel> where TModel : class {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteStoreSqlTests.cs:RemoveDeletedLives_RemovesTheNamedLives_OrEveryOne_AndNeverTheLiveRecordAsync</tests>
   Task RemoveDeletedLivesAsync(Guid streamId, IReadOnlyCollection<Guid>? deletedIds, CancellationToken cancellationToken = default) =>
     Task.CompletedTask;
+
+  /// <summary>
+  /// The streams among <paramref name="streamIds"/> that hold a deleted record (#3063), answered with one query, or null
+  /// when the store cannot answer for many streams at once. A set-based batch asks it of the rows its read found missing,
+  /// so a stream with no live record is asked once with the rest, never on its own.
+  /// </summary>
+  /// <remarks>The default is for a store that cannot answer: each stream is then asked on its own.</remarks>
+  /// <param name="streamIds">The streams.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The streams with a deleted record, or null.</returns>
+  /// <docs>fundamentals/perspectives/write-modes#state-source</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/BatchedPerspectiveStateSourceTests.cs:DeletedAmongAsync_Default_CannotAnswerAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteStoreSqlTests.cs:DeletedAmong_NamesTheStreamsWithADeletedRecord_InOneQueryAsync</tests>
+  Task<IReadOnlySet<Guid>?> DeletedAmongAsync(IReadOnlyCollection<Guid> streamIds, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlySet<Guid>?>(null);
 }

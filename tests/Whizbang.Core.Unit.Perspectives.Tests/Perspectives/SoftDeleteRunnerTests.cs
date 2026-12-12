@@ -569,6 +569,24 @@ public class SoftDeleteRunnerTests {
 
     await Assert.That(prepared.PerPairReason).IsEqualTo(PerspectivePerPairReason.DeletedStream);
     await Assert.That(batch.DeletedAsks).IsEqualTo(1);
+    await Assert.That(harness.Rows.DeletedReads).IsEqualTo(0)
+      .Because("only the stream's own run continues a deleted record, so the prepare does not read it");
+  }
+
+  [Test]
+  public async Task ABatchedRun_TheBatchFoundADeletedRecordFor_ContinuesItAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+    await _deleteAsync(harness, streamId);
+    var batch = new LivesBatch { Deleted = true };
+
+    await harness.Runner.RunRebuildWithEventsAsync(
+      streamId, PERSPECTIVE_NAME, [_envelope(new LivesRestored { StreamId = streamId })], batch);
+
+    await Assert.That(batch.DeletedAsks).IsEqualTo(1);
+    await Assert.That(harness.Rows.DeletedReads).IsEqualTo(1).Because("a run that continues the record reads it");
+    await Assert.That((await harness.Rows.GetByStreamIdAsync(streamId))!.Name).IsEqualTo("order")
+      .Because("the deleted record is continued, and the undelete restores it");
   }
 
   [Test]

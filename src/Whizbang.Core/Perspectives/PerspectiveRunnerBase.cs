@@ -1197,9 +1197,12 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// </summary>
   private async ValueTask<(BatchRead? Decided, bool StartedPurged, global::Whizbang.Core.Perspectives.PerspectiveStoredLife<TModel>? Deleted)> _readMissingOrDeletedRowAsync(
       BatchRequest request, bool rebuilding, CancellationToken cancellationToken) {
-    var deleted = rebuilding
-      ? null
-      : await _readDeletedLifeAsync(request.StreamId, request.PerspectiveName, request.Events, request.BatchState, cancellationToken);
+    var known = rebuilding ? false : await _knowsDeletedLifeAsync(request, cancellationToken);
+    if (known == true && request.Preparing) {
+      // The batch found a deleted record: only the stream's own run continues one, so it is not read here.
+      return (global::Whizbang.Core.Perspectives.PerspectivePerPairReason.DeletedStream, false, null);
+    }
+    var deleted = known == false ? null : await _perspectiveStore.ReadLatestDeletedLifeAsync(request.StreamId, cancellationToken);
     if (deleted is not null) {
       return request.Preparing
         ? (global::Whizbang.Core.Perspectives.PerspectivePerPairReason.DeletedStream, false, null)
@@ -1210,19 +1213,23 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   }
 
   /// <summary>
-  /// The most recent deleted record of a stream with no live record (#3063), for a perspective that can delete; null
-  /// otherwise, and for a stream the batch knows is new, so a perspective that never deletes and a new stream pay nothing.
+  /// Whether a stream with no live record holds a deleted record (#3063): false when it cannot (a perspective that never
+  /// deletes, no events, a stream the batch knows is new) or the batch found none, true when the batch found one, and null
+  /// when only the stream's own read can tell. A perspective that never deletes and a new stream pay nothing.
   /// </summary>
-  private async Task<global::Whizbang.Core.Perspectives.PerspectiveStoredLife<TModel>?> _readDeletedLifeAsync(
-      Guid streamId,
-      string perspectiveName,
-      IReadOnlyList<MessageEnvelope<IEvent>> events,
-      global::Whizbang.Core.Perspectives.IPerspectiveBatchState? batchState,
-      CancellationToken cancellationToken) {
-    if (!_traits.KeepsLives || events.Count == 0 || batchState?.IsKnownNew(streamId, perspectiveName) == true) {
-      return null;
+  /// <remarks>
+  /// A set-based batch answers for every missing row of the perspective with one query
+  /// (<see cref="global::Whizbang.Core.Perspectives.IPerspectiveBatchState.HasDeletedLifeAsync{TModel}"/>), so no stream of
+  /// the batch is asked on its own.
+  /// </remarks>
+  private async ValueTask<bool?> _knowsDeletedLifeAsync(BatchRequest request, CancellationToken cancellationToken) {
+    var (streamId, perspectiveName, batchState) = (request.StreamId, request.PerspectiveName, request.BatchState);
+    if (!_traits.KeepsLives || request.Events.Count == 0 || batchState?.IsKnownNew(streamId, perspectiveName) == true) {
+      return false;
     }
-    return await _perspectiveStore.ReadLatestDeletedLifeAsync(streamId, cancellationToken);
+    return batchState is null
+      ? null
+      : await batchState.HasDeletedLifeAsync(_perspectiveStore, streamId, perspectiveName, cancellationToken);
   }
 
   /// <summary>
