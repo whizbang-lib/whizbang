@@ -69,6 +69,10 @@ public sealed class SubjectEraser(
       await bus.PublishAsync(new SubjectErasedSignal(head.ToString(System.Globalization.CultureInfo.InvariantCulture)),
         cancellationToken: cancellationToken).ConfigureAwait(false);
     }
+    if (!dryRun && keys.Count > 0 && Announcer is { } announcer) {
+      // #3066: the erasure has committed; the central service tells every service now rather than at their next poll.
+      await announcer.AnnounceAsync(cancellationToken).ConfigureAwait(false);
+    }
     return new SubjectErasureResult(dryRun, keys, streams);
   }
 }

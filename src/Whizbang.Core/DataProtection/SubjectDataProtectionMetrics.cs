@@ -126,6 +126,12 @@ public sealed class SubjectDataProtectionMetrics {
       description: "Keys an acquire had to ask the subject key store for");
     _ = Meter.CreateObservableCounter(KEY_FETCH_WAITS, () => _keyFetchWaits(), unit: "{wait}",
       description: "Synchronous document reads or writes that had to wait for the subject key store");
+    _ = Meter.CreateObservableCounter(NOTICES_PUBLISHED, () => NoticesPublished, unit: "{notice}",
+      description: "Erasure notifications the central service published on the broker after a destroy");
+    _ = Meter.CreateObservableCounter(NOTICE_PUBLISH_FAILURES, () => NoticePublishFailures, unit: "{notice}",
+      description: "Erasure notifications the central service could not publish; the feed and polling still reach every service");
+    _ = Meter.CreateObservableCounter(NOTICES_RECEIVED, () => NoticesReceived, unit: "{notice}",
+      description: "Erasure notifications this service received, each of which only wakes its erasure follower");
   }
 
   /// <summary>The meter the instruments are on.</summary>
@@ -211,13 +217,13 @@ public sealed class SubjectDataProtectionMetrics {
   public long NoticesReceived => Interlocked.Read(ref _noticesReceived);
 
   /// <summary>Counts one erasure notification published on the broker.</summary>
-  public void CountNoticePublished() => Interlocked.Exchange(ref _noticesPublished, 0);
+  public void CountNoticePublished() => Interlocked.Increment(ref _noticesPublished);
 
   /// <summary>Counts one erasure notification that could not be published.</summary>
-  public void CountNoticePublishFailed() => Interlocked.Exchange(ref _noticePublishFailures, 0);
+  public void CountNoticePublishFailed() => Interlocked.Increment(ref _noticePublishFailures);
 
   /// <summary>Counts one erasure notification received from the broker.</summary>
-  public void CountNoticeReceived() => Interlocked.Exchange(ref _noticesReceived, 0);
+  public void CountNoticeReceived() => Interlocked.Increment(ref _noticesReceived);
 
   private static int _slot(SubjectErasureLevel level, SubjectErasureOrigin origin) => ((int)level * _origins.Length) + (int)origin;
 

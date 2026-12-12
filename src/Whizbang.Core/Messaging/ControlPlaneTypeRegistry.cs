@@ -69,6 +69,8 @@ public static class ControlPlaneTypeRegistry {
     foreach (var type in Whizbang.Core.OperatingMode.Fleet.OperatingModeControlTopic.MessageTypes) {
       Register(type);
     }
+    // #3066: an erasure notice only wakes a follower and is superseded by the next; a stored copy is worthless.
+    Register(typeof(Whizbang.Core.DataProtection.SubjectErasureNotice));
   }
 
   /// <summary>Registers a message type name as control-plane. Idempotent.</summary>

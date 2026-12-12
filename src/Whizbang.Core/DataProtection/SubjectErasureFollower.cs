@@ -106,7 +106,7 @@ public sealed partial class SubjectErasureFollower(
     try {
       try {
         var head = await _store.GetErasureSequenceAsync(cancellationToken).ConfigureAwait(false);
-        _raiseHeadSeen(head);
+        _settleHeadSeen(head);
         await _evictAsync(head, cancellationToken).ConfigureAwait(false);
         long? cursor = null;
         if (_ledger is not null) {
@@ -223,6 +223,14 @@ public sealed partial class SubjectErasureFollower(
         await claim.CompleteAsync(erasure, outcome, cancellationToken).ConfigureAwait(false);
         _cascading = null;
       }
+    }
+  }
+
+  // #3066: the head the feed itself reported is what the follower knows from now on, even when a notification named a
+  // higher one the feed does not have: the next real head above it must still wake the follower.
+  private void _settleHeadSeen(long head) {
+    lock (_headGate) {
+      _headSeen = head;
     }
   }
 
