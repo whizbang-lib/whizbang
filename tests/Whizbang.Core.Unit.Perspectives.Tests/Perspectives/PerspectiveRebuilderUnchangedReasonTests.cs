@@ -120,7 +120,7 @@ public class PerspectiveRebuilderUnchangedReasonTests {
     await Assert.That(result.StreamsWriteRefused).IsEqualTo(1);
     await Assert.That(result.StreamsWithoutModel).IsEqualTo(0);
     await Assert.That(result.Error).Contains("1 folded but the row's ordering guard refused the write");
-    await Assert.That(result.Error).Contains("0 folded but no event produced a model");
+    await Assert.That(result.Error).DoesNotContain("no event produced a model").Because("such a fold owes no row (#3081)");
   }
 
   [Test]

@@ -143,9 +143,10 @@ public sealed partial class PerspectiveRebuilder(
 
   /// <summary>
   /// Counts one replayed stream: rebuilt when the fold wrote its row, when it ends purged (a deleted record, whose
-  /// correct result is no row, #1370), or when the fold equals the stored row (the read model was already right,
-  /// #2252); otherwise by why the row was left untouched (the ordering guard refused the write, no event produced a
-  /// model, or unreported); and apart from all of these when it had no events for this perspective.
+  /// correct result is no row, #1370), when the fold equals the stored row (the read model was already right,
+  /// #2252), or when no event produced a model (no row is owed, so it is already correct, #3081); otherwise by why the
+  /// row was left untouched (the ordering guard refused the write, or unreported); and apart from all of these when it
+  /// had no events for this perspective.
   /// </summary>
   private async Task _countStreamAsync(
       RebuildRun run, Guid streamId, IReadOnlyList<PerspectiveCursorCompletion> completions, CancellationToken ct) {
@@ -164,6 +165,10 @@ public sealed partial class PerspectiveRebuilder(
       run.StreamsWriteRefused++;
       LogRebuildWriteRefused(logger, run.PerspectiveName, streamId);
     } else if (folded.Any(c => c.UnchangedReason == PerspectiveRowUnchangedReason.NoModel)) {
+      // #3081: the perspective's own fold produced no model for this stream, so it owes the stream no row. The rebuild
+      // wrote its cursor and nothing else, which is the correct read model: already correct, never a failure.
+      run.StreamsProcessed++;
+      run.StreamsAlreadyCorrect++;
       run.StreamsWithoutModel++;
     } else {
       // Folded, but the row was left as it was, by a runner that does not say why. Counted apart from a stream with no
@@ -492,14 +497,16 @@ public sealed partial class PerspectiveRebuilder(
       ? worker.FlushWriteBehindForRebuildAsync(perspectiveName, streamIds, ct)
       : Task.CompletedTask;
 
-  /// <summary>Why a rebuild of named streams rebuilt none of them, in words an operator can act on.</summary>
+  /// <summary>
+  /// Why a rebuild of named streams rebuilt none of them, in words an operator can act on. A fold that produced no model
+  /// is not among the reasons: it owes no row, so it counts as rebuilt (#3081).
+  /// </summary>
   private static string _nothingRebuiltError(int requested, RebuildRun run) =>
     run.StreamsRefused == requested
       ? $"None of the {requested} requested stream(s) was rebuilt: all {run.StreamsRefused} are state-based (ephemeral or compacted) and not a rebuildable source of truth."
       : $"None of the {requested} requested stream(s) was rebuilt: {run.StreamsRefused} refused as state-based, "
         + $"{run.StreamsWriteRefused} folded but the row's ordering guard refused the write, "
-        + $"{run.StreamsWithoutModel} folded but no event produced a model, "
-        + $"{run.StreamsUnchanged} folded but left the row unchanged (the store refused the write, or no event produced a model), "
+        + $"{run.StreamsUnchanged} folded but left the row unchanged (the store refused the write), "
         + $"{run.FailedStreams.Count} failed to replay, "
         + $"{run.StreamsWithoutEvents} had no events for this perspective.";
 
