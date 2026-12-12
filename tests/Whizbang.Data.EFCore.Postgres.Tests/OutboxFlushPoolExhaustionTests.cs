@@ -34,6 +34,9 @@ public class OutboxFlushPoolExhaustionTests : EFCoreTestBase {
   private const int STREAMS = 6;
   private const int PARTITION_COUNT = 10000;
 
+  /// <summary>How long a new connection to the test's database takes to log in: longer than a second, as under load.</summary>
+  private const double SLOW_LOGIN_SECONDS = 1.2;
+
   /// <summary>
   /// The pool of a data source of its own is held by the test, so every per-stream flush's first try is certain to
   /// find it exhausted, as a remote database's pool is under a burst of concurrent flushes. Once every stream has
@@ -43,6 +46,11 @@ public class OutboxFlushPoolExhaustionTests : EFCoreTestBase {
   [Test]
   [Timeout(120000)]
   public async Task PerStreamFlushes_PoolExhausted_EveryAcceptedMessageReachesTheOutboxAsync(CancellationToken cancellationToken) {
+    // A loaded server is slow to accept a connection: the shard runs thousands of tests against one PostgreSQL. Every
+    // connection to this test's database takes longer than a second to establish, so the test cannot pass by finding
+    // the server idle.
+    await _slowLoginsAsync(cancellationToken);
+
     // A small pool with a short wait for a connection: the failure a remote database's pool produces under a burst
     // of concurrent flushes, without needing the burst.
     await using var dataSource = _dataSource(new NpgsqlConnectionStringBuilder(ConnectionString) {
@@ -173,6 +181,23 @@ public class OutboxFlushPoolExhaustionTests : EFCoreTestBase {
       .IsEqualTo(0L).Because("the store committed this message; dead-lettering it would publish it twice once recovered");
     await Assert.That(await _countAsync("SELECT count(*) FROM wh_dead_letters WHERE source_id = ANY(@ids) AND error_text IS NULL AND error_fingerprint IS NULL", [unstored.MessageId], cancellationToken))
       .IsEqualTo(1L).Because("the same message reported twice keeps one dead letter");
+  }
+
+  /// <summary>Delays every new connection to this test's database past a second, as a loaded server does.</summary>
+  private async Task _slowLoginsAsync(CancellationToken cancellationToken) {
+    await using var dbContext = CreateDbContext();
+    var connection = (NpgsqlConnection)dbContext.Database.GetDbConnection();
+    await connection.OpenAsync(cancellationToken);
+    await using var command = connection.CreateCommand();
+    command.CommandText = $"""
+      CREATE FUNCTION _wh_test_slow_login() RETURNS event_trigger LANGUAGE plpgsql AS $body$
+      BEGIN
+        PERFORM pg_sleep({SLOW_LOGIN_SECONDS.ToString(System.Globalization.CultureInfo.InvariantCulture)});
+      END
+      $body$;
+      CREATE EVENT TRIGGER _wh_test_slow_login ON login EXECUTE FUNCTION _wh_test_slow_login();
+      """;
+    await command.ExecuteNonQueryAsync(cancellationToken);
   }
 
   private static NpgsqlDataSource _dataSource(string connectionString) {
