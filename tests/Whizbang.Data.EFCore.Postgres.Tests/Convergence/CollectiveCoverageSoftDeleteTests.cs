@@ -1,0 +1,108 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
+
+/// <summary>
+/// Collective coverage of soft-deleted records in the convergence harness (#3028 addendum E.1: H39 to H41, H43). A deleted
+/// record is the framework's own (#3063): a life keyed by the event that deleted it. Apply (the default) updates it in
+/// place; Skip never applies; Defer holds the apply until the record's undelete event and folds it right after (F2). Stamps
+/// are keyed by the record's life. Written RED in phase 0.
+/// </summary>
+/// <docs>fundamentals/messaging/collective-events</docs>
+[Category("Integration")]
+[Category("CollectiveEvents")]
+[Category("Shard11")]
+public class CollectiveCoverageSoftDeleteTests {
+  // H39: a soft-deleted record under Apply (the default) is reached in place, as today, and its stamp names its life.
+  [Test]
+  public async Task H39_SoftDeletedRow_Apply_IsReachedInPlace_AndStampedByItsLifeAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    var (a, events) = await h.OpenCreditedAsync(100m);
+    var closed = await h.AppendAsync(a, new StampClosed(a));
+    await h.FoldAsync(a, [.. events, closed]);
+    var bonus = await h.AppendCollectiveAsync(new StampBonus { Scope = CollectiveHarness.Scope(), Amount = 10m });
+    await h.ApplyAsync(bonus);
+
+    var deleted = (await h.LivesAsync(a)).Single();
+    await Assert.That(deleted.DeletedId).IsEqualTo(closed).Because("the control: the close soft deleted the record");
+    await Assert.That(deleted.Data).Contains("\"Bonus\": 10").Because("Apply updates the deleted record in place");
+    await Assert.That((await h.StampsAsync(a, bonus)).Select(s => s.DeletedId).ToList()).IsEquivalentTo(new[] { closed })
+      .Because("the stamp is keyed by (stream, deleted_id)");
+    var verdict = await h.VerdictAsync(a);
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+  }
+
+  // H40: under Skip a soft-deleted record never takes the apply, and nothing is pending when it is undeleted.
+  [Test]
+  public async Task H40_SoftDeletedRow_Skip_ThenUndeleted_NothingPendingAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    var (a, events) = await h.OpenCreditedAsync(100m);
+    var closed = await h.AppendAsync(a, new StampClosed(a));
+    await h.FoldAsync(a, [.. events, closed]);
+    var reset = await h.AppendCollectiveAsync(new StampResetSkipDeleted { Scope = CollectiveHarness.Scope(), To = 0m });
+    await h.ApplyAsync(reset);
+    var reopened = await h.AppendAsync(a, new StampReopened(a));
+    await h.FoldAsync(a, reopened);
+    await h.DrainRewindsAsync();
+
+    await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("100");
+    await Assert.That(await h.StampsAsync(a, reset)).IsEmpty();
+    var verdict = await h.VerdictAsync(a);
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+  }
+
+  // H41, F2: under Defer the apply is held while the record is deleted and folds right after its undelete event; events
+  // while deleted are skipped (#3063).
+  [Test]
+  public async Task H41_SoftDeletedRow_Defer_UndeletedLater_CaughtUpAfterTheUndeleteEventAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    var (a, events) = await h.OpenCreditedAsync(100m);
+    var closed = await h.AppendAsync(a, new StampClosed(a));
+    await h.FoldAsync(a, [.. events, closed]);
+    var reset = await h.AppendCollectiveAsync(new StampResetDeferDeleted { Scope = CollectiveHarness.Scope(), To = 0m });
+    await h.ApplyAsync(reset);
+    var whileDeleted = (await h.LivesAsync(a)).Single().Data;
+    var reopened = await h.AppendAsync(a, new StampReopened(a));
+    var credit7 = await h.AppendAsync(a, new StampCredited(a, 7m));
+    await h.FoldAsync(a, reopened);
+    await h.DrainRewindsAsync();
+    await h.FoldAsync(a, credit7);
+
+    await Assert.That(whileDeleted).Contains("\"Balance\": 100").Because("Defer leaves the deleted record alone");
+    await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("7").Because("the reset folds after the undelete, then the credit");
+    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, reset))).IsEquivalentTo(new[] { reopened })
+      .Because("the catch-up anchors at the undelete event");
+    var verdict = await h.VerdictAsync(a);
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+  }
+
+  // H43: a late event moves the soft delete before a Defer apply's cut; the re-decision turns reached into deferred.
+  [Test]
+  public async Task H43_ALateEventMovesTheDeleteAcrossTheCut_ReDecidesReachedIntoDeferredAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    var (a, events) = await h.OpenCreditedAsync(100m, 5m);
+    var reset = await h.AppendCollectiveAsync(new StampResetDeferDeleted { Scope = CollectiveHarness.Scope(), To = 0m });
+    await h.FoldAsync(a, events);
+    await h.ApplyAsync(reset);
+    var before = await h.StampsAsync(a, reset);
+
+    var closed = await h.AppendAsync(a, new StampClosed(a));
+    await h.PlaceBeforeLastAsync(events, closed);
+    await CollectivePhases.HistoryChangedAsync(h, a, closed);
+
+    await Assert.That(CollectiveHarness.Anchors(before)).IsEquivalentTo(new[] { events[^1] })
+      .Because("stamped: the reset reached the live record at the credit of 5");
+    var deleted = (await h.LivesAsync(a)).Single();
+    await Assert.That(deleted.DeletedId).IsEqualTo(closed);
+    await Assert.That(deleted.Data).Contains("\"Balance\": 100")
+      .Because("deleted before the cut, the record defers the reset; the credit after the delete is skipped");
+    await Assert.That(await h.StampsAsync(a, reset)).IsEmpty().Because("deferred: pending until an undelete");
+    var verdict = await h.VerdictAsync(a);
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+  }
+}
