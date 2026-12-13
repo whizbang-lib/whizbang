@@ -340,23 +340,62 @@ public sealed class OriginPositionStore {
   /// <param name="maxRead">The most rows the batch reads: it reads past the rows that already hold a version.</param>
   /// <param name="now">The clock.</param>
   /// <param name="cancellationToken">Cancellation.</param>
-  /// <returns>The batch, or null when nothing is asked: rule 1 is in force, no origin is held, or the origin whose turn
-  /// it is has no event left without a version among the rows read.</returns>
+  /// <returns>The batch; one with no events when the rows it read all hold a version (#3084: the lane is not read through,
+  /// so the caller goes on); or null when nothing is left to read: rule 1 is in force, or no origin has a row after its
+  /// walk's position.</returns>
   /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:Ask_NamesTheReceivedEventsThatHoldASequenceAndNoVersion_InTheOriginsOrder_AndAdvancesPastWhatItReadAsync</tests>
-  public async Task<OriginPositionAsk?> AskVersionsAsync(int batchSize, int maxRead, DateTimeOffset now, CancellationToken cancellationToken) {
+  public Task<OriginPositionAsk?> AskVersionsAsync(int batchSize, int maxRead, DateTimeOffset now, CancellationToken cancellationToken) =>
+    AskVersionsAsync(batchSize, maxRead, now, origins: null, cancellationToken);
+
+  /// <summary>
+  /// #3084: as <see cref="AskVersionsAsync(int, int, DateTimeOffset, CancellationToken)"/>, taking only an origin in
+  /// <paramref name="origins"/>, those the caller can send to, so an origin it cannot ask is never counted as asked.
+  /// </summary>
+  /// <param name="batchSize">The most events the batch names.</param>
+  /// <param name="maxRead">The most rows the batch reads.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="origins">The origins the caller can ask; null for every origin.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The batch, empty when it read only versioned rows, or null when nothing is left to read.</returns>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:StreamVersions_AnOriginWithNoRequestTopic_IsNotCountedAsAskedAsync</tests>
+  public async Task<OriginPositionAsk?> AskVersionsAsync(int batchSize, int maxRead, DateTimeOffset now, IReadOnlyCollection<Guid>? origins,
+      CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT origin_service_id, event_ids FROM {_prefix}wh_origin_version_ask($1, $2, $3)", connection);
+      $"SELECT origin_service_id, event_ids FROM {_prefix}wh_origin_version_ask($1, $2, $3, $4)", connection);
     command.Parameters.AddWithValue(batchSize);
     command.Parameters.AddWithValue(maxRead);
     command.Parameters.AddWithValue(now);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = (object?)origins?.ToArray() ?? DBNull.Value });
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       return null;
     }
-    var ids = reader.GetFieldValue<Guid[]>(1);
-    return ids.Length == 0 ? null : new OriginPositionAsk(reader.GetGuid(0), ids, LapEnded: false);
+    return new OriginPositionAsk(reader.GetGuid(0), reader.GetFieldValue<Guid[]>(1), LapEnded: false);
+  }
+
+  /// <summary>
+  /// #3084: the origins the version walk holds events without a version from that are not in <paramref name="origins"/>,
+  /// those the caller can send to (<c>wh_origin_version_unaskable</c>).
+  /// </summary>
+  /// <param name="origins">The origins the caller can ask.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The origins it cannot ask, in id order.</returns>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:StreamVersions_AnOriginWithNoRequestTopic_IsNotCountedAsAskedAsync</tests>
+  public async Task<IReadOnlyList<Guid>> UnaskableVersionOriginsAsync(IReadOnlyCollection<Guid> origins, CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(origins);
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT origin_service_id FROM {_prefix}wh_origin_version_unaskable($1)", connection);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = origins.ToArray() });
+    var unaskable = new List<Guid>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      unaskable.Add(reader.GetGuid(0));
+    }
+    return unaskable;
   }
 
   /// <summary>

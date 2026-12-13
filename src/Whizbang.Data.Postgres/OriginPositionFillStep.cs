@@ -85,8 +85,8 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
 
   private readonly ILogger _logger;
 
-  // #3070: the origins named in this step's life, when the host registered no UnannouncedOriginWarnings to share.
-  private readonly UnannouncedOriginWarnings _warned = new();
+  // #3070, #3084: the notices given in this step's life, when the host registered no OriginNotices to share.
+  private readonly OriginNotices _notices = new();
 
   /// <summary>Creates the step.</summary>
   /// <param name="logger">Logs each batch.</param>
@@ -160,7 +160,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     var unresolved = await store.IdentityUnresolvedAsync(cancellationToken).ConfigureAwait(false);
     metrics?.UpdateIdentityUnresolved(unresolved);
     _nameUnannouncedOrigins(unresolved, options.UnannouncedOriginWarnAfter,
-      (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow(), services.GetService<UnannouncedOriginWarnings>() ?? _warned);
+      (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow(), services.GetService<OriginNotices>() ?? _notices);
 
     var tracker = services.GetService<IntegrityGapTracker>();
     var transport = services.GetService<ITransport>();
@@ -214,8 +214,8 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
       }
     }
     _reportRepeats(sources, metrics);
-    var versionsRequested = await _askStreamVersionsAsync(wire, options, sources.PlacementReasked, metrics, failures, cancellationToken)
-      .ConfigureAwait(false);
+    var versionsRequested = await _askStreamVersionsAsync(wire, options, sources.PlacementReasked, metrics, failures,
+      services.GetService<OriginNotices>() ?? _notices, cancellationToken).ConfigureAwait(false);
     var cycle = _ended(walk, status) with { StreamVersionsRequested = versionsRequested };
     // A clean cycle keeps the default empty list, so it equals one described without failures.
     return failures.Failed.Count == 0 ? cycle : cycle with { FailedSources = failures.Failed };
@@ -228,22 +228,22 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
   /// force; the cycle stops at the first origin with nothing left to ask, and the next cycle starts with the next origin.
   /// </summary>
   private async Task<long> _askStreamVersionsAsync(Wire wire, OriginPositionFillOptions options, HashSet<Guid> reasked,
-      StreamIntegrityMetrics? metrics, SourceFailures failures, CancellationToken cancellationToken) {
+      StreamIntegrityMetrics? metrics, SourceFailures failures, OriginNotices notices, CancellationToken cancellationToken) {
     long requested = 0;
     for (var batch = 0; batch < options.StreamVersionBatchesPerCycle; batch++) {
+      // #3084: only the origins this service can send to, so one it cannot reach is never counted as asked.
       var ask = await failures.TryAsync(STREAM_VERSIONS, () =>
-          wire.Store.AskVersionsAsync(options.BatchSize, options.MaxRowsReadPerBatch, wire.Clock.GetUtcNow(), cancellationToken))
+          wire.Store.AskVersionsAsync(options.BatchSize, options.MaxRowsReadPerBatch, wire.Clock.GetUtcNow(), wire.Origins.Keys, cancellationToken))
         .ConfigureAwait(false);
       if (ask is null) {
         break;
       }
       // #3010: a placed child this cycle already asked again carries its version on that answer; an origin that answers
       // without one has it asked again later (OriginPositionsAnswerReceptor), so it is not asked twice in one cycle.
-      if (reasked.Count > 0) {
-        ask = ask with { EventIds = [.. ask.EventIds.Where(id => !reasked.Contains(id))] };
-        if (ask.EventIds.Count == 0) {
-          continue;
-        }
+      // #3084: a batch that read only versioned rows asks nothing, and the pass goes on.
+      ask = ask with { EventIds = [.. ask.EventIds.Where(id => !reasked.Contains(id))] };
+      if (ask.EventIds.Count == 0) {
+        continue;
       }
       if (await _sendAsync(wire, ask, cancellationToken).ConfigureAwait(false) is { } origin) {
         requested += ask.EventIds.Count;
@@ -251,8 +251,34 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
         LogAskedVersions(_logger, ask.EventIds.Count, origin, ask.OriginServiceId);
       }
     }
+    // #3084: after the asks, whose walk records every origin held events wait on a version from.
+    if (options.StreamVersionBatchesPerCycle > 0) {
+      await _nameUnaskableAsync(wire, notices, failures, cancellationToken).ConfigureAwait(false);
+    }
     return requested;
   }
+
+  // #3084: an origin events wait on a version from that this service has no request address for is named once, not asked.
+  private async Task _nameUnaskableAsync(Wire wire, OriginNotices notices, SourceFailures failures, CancellationToken cancellationToken) {
+    IReadOnlyList<Guid> unaskable = [];
+    _ = await failures.TryAsync(STREAM_VERSIONS, async () => {
+      unaskable = await wire.Store.UnaskableVersionOriginsAsync(wire.Origins.Keys, cancellationToken).ConfigureAwait(false);
+      return null;
+    }).ConfigureAwait(false);
+    foreach (var origin in unaskable.Where(o => notices.First(UNREACHABLE, o))) {
+      LogUnaskableVersions(_logger, origin);
+    }
+  }
+
+  // The notices given about an origin once (OriginNotices).
+  private const string UNANNOUNCED = "unannounced";
+  private const string UNREACHABLE = "unreachable-for-versions";
+
+  [LoggerMessage(EventId = 14, Level = LogLevel.Warning,
+    Message = "This service holds received events from origin {OriginServiceId} that wait for their origin stream version, but " +
+              "it has no request address for that origin (no checkpoint with one), so their versions are not asked for and " +
+              "they keep the order they were stored in. They are asked once the origin's checkpoint names its request topic (#3084)")]
+  private static partial void LogUnaskableVersions(ILogger logger, Guid originServiceId);
 
   // What one cycle sends its requests with.
   private sealed record Wire(
@@ -307,9 +333,9 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
   /// its row count, once, so an operator upgrades it. Nothing times the rows out: the seal never passes unverified data.
   /// </summary>
   private void _nameUnannouncedOrigins(IReadOnlyList<IdentityUnresolvedReading> unresolved, TimeSpan after, DateTimeOffset now,
-      UnannouncedOriginWarnings warned) {
+      OriginNotices notices) {
     foreach (var reading in unresolved) {
-      if (!reading.NamesIds && now - reading.OldestLostAt >= after && warned.First(reading.OriginServiceId)) {
+      if (!reading.NamesIds && now - reading.OldestLostAt >= after && notices.First(UNANNOUNCED, reading.OriginServiceId)) {
         LogUnannouncedOrigin(_logger, reading.OriginServiceName, reading.OriginServiceId, reading.Buckets, after);
       }
     }
