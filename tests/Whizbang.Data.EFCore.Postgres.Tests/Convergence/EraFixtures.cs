@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Npgsql;
 using Whizbang.Core.Archival;
+using Whizbang.Core.ValueObjects;
 using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
@@ -604,6 +605,93 @@ internal static class EraFixtures {
     await TwoServiceHarness.ExecuteAsync(h.Consumer,
       "DELETE FROM wh_settings WHERE setting_key IN ('doubled_digest_scan_version', 'doubled_digest_scan_cursor')");
     await _applyMigrationAsync(h.Consumer, "Migrations.1312_ABucketAnOlderRestoreCountedTwiceIsRepaired.sql");
+  }
+
+  /// <summary>
+  /// The migrations an upgrade from a release before round 11's digest repairs applies, in order, to a store that never ran
+  /// them: the doubled-bucket mark (1312) and what gives the doubled events' removal back.
+  /// </summary>
+  internal static readonly string[] DigestRepairUpgrade = ["1312_ABucketAnOlderRestoreCountedTwiceIsRepaired"];
+
+  /// <summary>
+  /// Era "received without positions, archived, then restored under the legacy uncarry" (#3074, the epoch half of #3072):
+  /// the consumer holds received events of two types with no origin position, and a cut under 557's rule (before 801 held
+  /// such a cut) archives their streams, carrying them into the removed row at epoch -1. The fill then places the events
+  /// of some of the archived streams into their epochs (801's record, the origin's answer). The carried detail rolls off,
+  /// and a release before 1255 restores half of the streams, placed and unplaced alike: it deletes their placement records,
+  /// judges the buckets short, folds the events in a second time and leaves every removal where it sat. The fill gives the
+  /// restored events their positions, and the consumer is upgraded.
+  /// </summary>
+  public static async Task ReceiveUnpositionedArchiveAndRestoreUnderTheLegacyUncarryAsync(TwoServiceHarness h) {
+    var entries = Enumerable.Range(0, 4).Select(_ => TrackedGuid.New().Value).ToArray();
+    var steps = Enumerable.Range(0, 2).Select(_ => TrackedGuid.New().Value).ToArray();
+    var events = new Dictionary<Guid, Guid[]>();
+    foreach (var stream in entries) {
+      events[stream] = await h.EmitAsync(ConvergenceEmit.Of(stream, new EntryAppended(stream, 1)), ConvergenceEmit.Of(stream, new EntryAppended(stream, 2)));
+    }
+    foreach (var stream in steps) {
+      events[stream] = await h.EmitAsync(ConvergenceEmit.Of(stream, new StepRecorded(stream, 0)), ConvergenceEmit.Of(stream, new StepRecorded(stream, 1)));
+    }
+    _ = await h.DeliverAsync([.. events.Values.SelectMany(e => e)], withSequence: false, withStreamVersion: true);
+
+    // 557's rule: a held, unpositioned received event did not hold a cut. The consumer forgets its audited origins while
+    // it archives, as no release before 801 consulted them.
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      CREATE TABLE era_audited_origins AS SELECT * FROM wh_integrity_known_origins;
+      DELETE FROM wh_integrity_known_origins;
+      """);
+    foreach (var stream in events.Keys) {
+      await ArchiveOnConsumerAsync(h, stream);
+    }
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      INSERT INTO wh_integrity_known_origins SELECT * FROM era_audited_origins;
+      DROP TABLE era_audited_origins;
+      """);
+
+    // The fill places the archived events of some streams into the epochs their origin positions name.
+    Guid[] placed = [.. events[entries[0]], .. events[entries[1]], .. events[steps[0]]];
+    var positions = await _originPositionsAsync(h, placed);
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, "SELECT _wh_place_carried_events(@o, @e, @p, NOW())",
+      ("o", h.OriginId), ("e", placed), ("p", placed.Select(id => positions[id]).ToArray()));
+
+    foreach (var stream in events.Keys) {
+      await RollOffCarriedDetailAsync(h.Consumer, stream);
+    }
+
+    // A release before 1255 restores half of the streams: placed (entries[0], steps[0]) and unplaced (entries[2]).
+    Guid[] restored = [entries[0], entries[2], steps[0]];
+    await _applyMigrationAsync(h.Consumer, "MigrationReversals.1255_ARestoreAfterTheCarriedDetailRolledOffGivesItsEventsBack.down.sql");
+    foreach (var stream in restored) {
+      await TwoServiceHarness.ExecuteAsync(h.Consumer, "SELECT * FROM wh_restore_archived_stream(@s)", ("s", stream));
+    }
+    await _applyMigrationAsync(h.Consumer, "Migrations.1255_ARestoreAfterTheCarriedDetailRolledOffGivesItsEventsBack.sql");
+
+    // The fill gives the restored events their positions.
+    Guid[] held = [.. restored.SelectMany(s => events[s])];
+    var heldAt = await _originPositionsAsync(h, held);
+    foreach (var id in held) {
+      await TwoServiceHarness.ExecuteAsync(h.Consumer, "UPDATE wh_event_store SET origin_commit_sequence = @p WHERE event_id = @e",
+        ("p", heldAt[id]), ("e", id));
+    }
+
+    await TwoServiceHarness.ExecuteAsync(h.Consumer,
+      "DELETE FROM wh_settings WHERE setting_key IN ('doubled_digest_scan_version', 'doubled_digest_scan_cursor')");
+    foreach (var migration in DigestRepairUpgrade) {
+      await _applyMigrationAsync(h.Consumer, $"Migrations.{migration}.sql");
+    }
+  }
+
+  private static async Task<Dictionary<Guid, long>> _originPositionsAsync(TwoServiceHarness h, Guid[] ids) {
+    await using var conn = new NpgsqlConnection(h.Origin.ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = new NpgsqlCommand("SELECT event_id, commit_sequence FROM wh_event_store WHERE event_id = ANY(@e)", conn);
+    cmd.Parameters.AddWithValue("e", ids);
+    var positions = new Dictionary<Guid, long>();
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      positions[reader.GetGuid(0)] = reader.GetInt64(1);
+    }
+    return positions;
   }
 
   private static async Task _applyMigrationAsync(TwoServiceStore store, string resource) {

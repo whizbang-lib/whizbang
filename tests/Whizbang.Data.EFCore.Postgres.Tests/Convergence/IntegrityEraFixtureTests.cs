@@ -93,6 +93,8 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
     [IntegrityEra.DigestsBeforeIdLanes] = b => EraFixtures.RemoveIdLanesAsync(b.H, b.Stream),
     [IntegrityEra.ArchivedBeforeCutsCarriedDigest] = b => EraFixtures.ArchiveBeforeCutsCarriedTheirDigestAsync(b.H, b.Stream),
     [IntegrityEra.RestoredAfterRollOffUnderTheLegacyUncarry] = b => EraFixtures.RestoreAfterRollOffUnderTheLegacyUncarryAsync(b.H, b.Stream),
+    [IntegrityEra.ReceivedUnpositionedArchivedThenRestoredUnderTheLegacyUncarry] =
+      b => EraFixtures.ReceiveUnpositionedArchiveAndRestoreUnderTheLegacyUncarryAsync(b.H),
   };
 
   /// <summary>What the base pair's consumer consumes: every contract a fixture writes.</summary>

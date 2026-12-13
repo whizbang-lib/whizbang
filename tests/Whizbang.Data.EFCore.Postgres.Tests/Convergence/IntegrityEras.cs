@@ -82,6 +82,12 @@ internal enum IntegrityEra {
   /// and its sealed epochs count its events twice.
   /// </summary>
   RestoredAfterRollOffUnderTheLegacyUncarry,
+
+  /// <summary>
+  /// Received events cut without positions, some placed, then restored under the legacy uncarry, which left their removal
+  /// at epoch -1 or at their placed epoch while they were held live (#3074, #3072).
+  /// </summary>
+  ReceivedUnpositionedArchivedThenRestoredUnderTheLegacyUncarry,
 }
 
 /// <summary>Where an era can be recognized.</summary>
@@ -274,5 +280,23 @@ internal static class IntegrityEras {
             AND COALESCE(e.origin_service_id, '00000000-0000-0000-0000-000000000000'::uuid) = d.origin_service_id)
       """,
       [], nameof(EraFixtures.RestoreAfterRollOffUnderTheLegacyUncarryAsync)),
+    new(IntegrityEra.ReceivedUnpositionedArchivedThenRestoredUnderTheLegacyUncarry, "migrations 801 and 1255", "#3074, #3072",
+      "Received events a cut carried to epoch -1 without their positions, some later placed into their epochs, restored by "
+      + "the restore before 1255: the events are held live, counted twice in their buckets, and still counted as removed at "
+      + "epoch -1 or at the epoch they were placed in, whatever position the fill gave them since.",
+      EraSide.Consumer,
+      """
+      SELECT count(*) FROM wh_digest_epoch_removed r
+      WHERE r.origin_service_id <> '00000000-0000-0000-0000-000000000000'::uuid
+        AND EXISTS (
+          SELECT 1 FROM wh_stream_digests d
+          WHERE d.origin_service_id = r.origin_service_id AND d.scope_tenant = r.scope_tenant AND d.event_type = r.event_type
+            AND d.carried_lo IS NULL AND d.carried_at IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM wh_event_archive a WHERE a.stream_id = d.stream_id)
+            AND d.event_count > (
+              SELECT count(*) FROM wh_event_store e
+              WHERE e.stream_id = d.stream_id AND e.event_type = d.event_type AND e.origin_service_id = d.origin_service_id))
+      """,
+      [], nameof(EraFixtures.ReceiveUnpositionedArchiveAndRestoreUnderTheLegacyUncarryAsync)),
   ];
 }

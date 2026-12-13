@@ -278,6 +278,14 @@ internal static class IntegrityEraMatrix {
       No("the checkpoint counts events; it reads no digest"), doubled[0], doubled[1], doubled[2],
       No("the fill asks by event; it reads no digest"), doubled[3], doubled[4]);
 
+    var unpositioned = untested("received events cut without positions and restored under the restore before 1255",
+      IntegrityMechanism.AuditSealAndReAnswer, IntegrityMechanism.RepairAndRedelivery, IntegrityMechanism.Recheck,
+      IntegrityMechanism.Placement, IntegrityMechanism.Exclusion);
+    row(IntegrityEra.ReceivedUnpositionedArchivedThenRestoredUnderTheLegacyUncarry,
+      T(P + "CutsCarryTheirDigestSqlTests.UnreturnedRemovals.cs:ADoubledEventCutWithoutItsPosition_IsGivenBackFromTheOpenWindow_NotFromTheEpochItsPositionNowNamesAsync"),
+      No("the checkpoint counts events; it reads no digest"), unpositioned[0], unpositioned[1], unpositioned[2],
+      No("the fill asks by event; it reads no digest"), unpositioned[3], unpositioned[4]);
+
     return rows;
   }
 }
