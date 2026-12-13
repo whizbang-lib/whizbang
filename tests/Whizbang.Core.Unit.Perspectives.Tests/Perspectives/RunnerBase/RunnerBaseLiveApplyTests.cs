@@ -257,6 +257,59 @@ public class RunnerBaseLiveApplyTests {
     await Assert.That(harness.Rows.MetadataOf(harness.StreamId).CommitSequence).IsEqualTo(9000);
   }
 
+  /// <summary>
+  /// #3081: a rebuild is the fold's truth. A stream whose fold yields no model owes no row, so a stored row the fold does
+  /// not produce is stale: the rebuild removes it and reports the row changed (a repair), with no purge marker, since no
+  /// event deleted the record and a later event that produces a model writes the row again.
+  /// </summary>
+  [Test]
+  public async Task ARebuildWhoseFoldYieldsNoModel_OverAStaleStoredRow_RemovesTheRow_AsARepairAsync() {
+    var harness = new RbHarness();
+    var markers = new RbMarkers();
+    harness.Services.AddSingleton<IPerspectivePurgeMarkerStore>(markers);
+    harness.Runner.Apply = (_, _) => (null, ModelAction.None);
+    var first = harness.Add(harness.Marked("a"));
+    harness.Rows.Seed(harness.StreamId, new RbModel { Id = harness.StreamId, Marks = "stale" }, first.MessageId.Value, first.LocalCommitSequence);
+
+    PerspectiveCursorCompletion? completion = null;
+    await Rb.WithModeAsync(ProcessingMode.Rebuild, async () =>
+      completion = await harness.Runner.RunWithEventsAsync(harness.StreamId, RbHarness.NAME, null, [first]));
+
+    await Assert.That(harness.Rows.Has(harness.StreamId)).IsFalse().Because("the fold owes the stream no row, so the stale one goes");
+    await Assert.That(completion!.RowChanged).IsTrue().Because("removing a row the fold does not produce is a repair");
+    await Assert.That(markers.Marked).IsEmpty().Because("no event deleted the record, so nothing marks it purged");
+  }
+
+  [Test]
+  public async Task ARebuildWhoseFoldYieldsNoModel_WithNoStoredRow_IsAlreadyCorrectAsync() {
+    var harness = new RbHarness();
+    harness.Runner.Apply = (_, _) => (null, ModelAction.None);
+    var first = harness.Add(harness.Marked("a"));
+
+    PerspectiveCursorCompletion? completion = null;
+    await Rb.WithModeAsync(ProcessingMode.Rebuild, async () =>
+      completion = await harness.Runner.RunWithEventsAsync(harness.StreamId, RbHarness.NAME, null, [first]));
+
+    await Assert.That(completion!.RowChanged).IsFalse();
+    await Assert.That(completion.UnchangedReason).IsEqualTo(PerspectiveRowUnchangedReason.NoModel)
+      .Because("no row is owed and none is stored, which the rebuilder counts as already correct");
+    await Assert.That(harness.Rows.Purged).IsEmpty();
+  }
+
+  [Test]
+  public async Task ALiveBatchWhoseFoldYieldsNoModel_OverAStoredRow_KeepsTheRowAsync() {
+    var harness = new RbHarness();
+    harness.Runner.Apply = (_, _) => (null, ModelAction.None);
+    var first = harness.Add(harness.Marked("a"));
+    var second = harness.Add(harness.Marked("b"));
+    harness.Rows.Seed(harness.StreamId, new RbModel { Id = harness.StreamId, Marks = "a" }, first.MessageId.Value, first.LocalCommitSequence);
+
+    await harness.Runner.RunWithEventsAsync(harness.StreamId, RbHarness.NAME, first.MessageId.Value, [second]);
+
+    await Assert.That(harness.Rows.Has(harness.StreamId)).IsTrue()
+      .Because("a live batch folds onto the row; only a rebuild, which folds the whole stream, may judge it stale");
+  }
+
   [Test]
   public async Task ARebuildWhoseWriteIsRefused_ReportsWhetherTheRowWasAlreadyRightAsync() {
     var harness = new RbHarness();
