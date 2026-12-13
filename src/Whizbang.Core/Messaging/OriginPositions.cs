@@ -331,6 +331,25 @@ public sealed class OriginPositionFillOptions {
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
   public int HeldSubsetMaxCombinations { get; set; } = 4096;
 
+  /// <summary>
+  /// The share of unknown answers from which an origin is judged to answer unknown for nearly everything
+  /// (<c>...:OriginPositionFill:UnknownHeavyRatio</c>, default 0.9, #3086), over at least <see cref="UnknownHeavyMinAnswers"/>
+  /// recent answers. Such an origin is not caught up with (its asks keep to <see cref="MaxBatchesPerCycle"/>), one alert
+  /// names it, and its events are not escalated one by one; it clears on its own once the share falls below this. Greater
+  /// than 0 and at most 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-that-answers-unknown-for-nearly-everything</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_JudgesAnUnanswerableOrigin_AtNinetyPercentOverAThousandAnswers_AndBindsBothAsync</tests>
+  public double UnknownHeavyRatio { get; set; } = 0.9;
+
+  /// <summary>
+  /// The fewest recent answers an origin's unknown share is judged over (<c>...:OriginPositionFill:UnknownHeavyMinAnswers</c>,
+  /// default 1,000, #3086); the sample is kept recent by halving once it passes four times this. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-that-answers-unknown-for-nearly-everything</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_JudgesAnUnanswerableOrigin_AtNinetyPercentOverAThousandAnswers_AndBindsBothAsync</tests>
+  public int UnknownHeavyMinAnswers { get; set; } = 1000;
+
   /// <summary>The default of <see cref="PlacedChildReaskMaxRowsRead"/>.</summary>
   public const int DEFAULT_PLACED_CHILD_REASK_MAX_ROWS_READ = 2_000;
 }

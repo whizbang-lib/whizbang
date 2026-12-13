@@ -94,10 +94,12 @@ public partial class OriginPositionFillSqlTests {
 
     var cycle = await new OriginPositionFillStep(logger).FillAsync(services, CancellationToken.None);
 
-    var sent = transport.Published.Count(p => p.EnvelopeType?.Contains(nameof(RequestOriginPositions), StringComparison.Ordinal) == true);
-    await Assert.That(cycle.Batches).IsGreaterThan(2).Because("precondition: the other origin's backlog catches up");
-    await Assert.That(sent).IsEqualTo(cycle.Batches - (cycle.Batches / 2 - 2))
-      .Because("the walk takes the two origins in turn, and the unanswerable one's asks past the ordinary two are not sent");
+    var requests = transport.Published.Where(p => p.EnvelopeType?.Contains(nameof(RequestOriginPositions), StringComparison.Ordinal) == true).ToList();
+    var toUnanswerable = requests.Count(p => p.Destination.Address == "rewritten.requests");
+    await Assert.That(cycle.Batches).IsGreaterThan(4).Because("precondition: the other origin's backlog catches up");
+    await Assert.That(toUnanswerable).IsEqualTo(2)
+      .Because($"the unanswerable origin is sent the ordinary two requests, no more ({cycle.Batches} batches, {requests.Count} sent)");
+    await Assert.That(requests.Count).IsLessThan(cycle.Batches).Because("its asks past the ordinary budget were not sent");
     await Assert.That(logger.Entries.Count(e => e.Message.Contains("nearly everything", StringComparison.Ordinal)
       && e.Message.Contains($"'{untracked}' ({untracked})", StringComparison.Ordinal))).IsEqualTo(1)
       .Because("an origin this service no longer tracks is named by its id");

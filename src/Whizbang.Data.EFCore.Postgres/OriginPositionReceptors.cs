@@ -137,12 +137,18 @@ public sealed partial class OriginPositionsAnswerReceptor(
       };
     }
     var store = new OriginPositionStore(database);
+    // #3086: the answer's share of unknowns joins its origin's recent sample; an origin that answers unknown for nearly
+    // everything is not caught up with, and its events are not escalated one by one (the fill step names it once).
+    var fill = (services.GetService<IOptions<StreamIntegrityOptions>>()?.Value ?? new StreamIntegrityOptions()).OriginPositionFill;
+    var unanswerable = await store.RecordAnswersAsync(message.OriginServiceId,
+      message.Positions.Count + message.NotYetStamped.Count + message.Unknown.Count, message.Unknown.Count,
+      fill.UnknownHeavyMinAnswers, fill.UnknownHeavyRatio, now, cancellationToken).ConfigureAwait(false);
     // #3076: an earlier release's unknown answers about composite children are kept apart, never counted or filled.
     var unable = await _setAsideUnableAnswersAsync(store, message, now, cancellationToken).ConfigureAwait(false);
     if (unable.Count > 0) {
       message = message with { Unknown = [.. message.Unknown.Where(id => !unable.Contains(id))] };
     }
-    message = await _resolveRepeatedUnknownAsync(services, store, message, now, cancellationToken).ConfigureAwait(false);
+    message = await _resolveRepeatedUnknownAsync(services, store, message, unanswerable, now, cancellationToken).ConfigureAwait(false);
     var result = await store.FillAsync(message, now, cancellationToken).ConfigureAwait(false);
     // #2867: a row this origin disowned goes to the known origin its first hop names, which is asked next.
     if (message.Unknown.Count > 0) {
@@ -242,7 +248,7 @@ public sealed partial class OriginPositionsAnswerReceptor(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownResolution.cs</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionUnknownBackoffTests.cs</tests>
   private async Task<OriginPositionsAnswer> _resolveRepeatedUnknownAsync(
-      IServiceProvider services, OriginPositionStore store, OriginPositionsAnswer message, DateTimeOffset now,
+      IServiceProvider services, OriginPositionStore store, OriginPositionsAnswer message, bool unanswerable, DateTimeOffset now,
       CancellationToken cancellationToken) {
     if (message.Unknown.Count == 0) {
       return message;
@@ -256,8 +262,12 @@ public sealed partial class OriginPositionsAnswerReceptor(
     // the same event, on the backoff, report nothing new.
     var escalated = resolved.Count(r => !r.Excluded && r.Escalated);
     if (escalated > 0) {
-      LogUnknownAwaitingOperator(logger, escalated, message.OriginServiceName, message.OriginServiceId,
-        options.OriginPositionFill.UnknownAnswersBeforeResolution);
+      // #3086: an origin that answers unknown for nearly everything is named once by the fill step; its events are not
+      // escalated one by one. They are still counted, and the awaiting-operator gauge still holds them.
+      if (!unanswerable) {
+        LogUnknownAwaitingOperator(logger, escalated, message.OriginServiceName, message.OriginServiceId,
+          options.OriginPositionFill.UnknownAnswersBeforeResolution);
+      }
       services.GetService<StreamIntegrityMetrics>()?.OriginPositionsEscalated.Add(escalated,
         new KeyValuePair<string, object?>("origin", message.OriginServiceName ?? message.OriginServiceId.ToString()));
     }

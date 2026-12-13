@@ -182,7 +182,12 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     // #2868: the asker's own rendering of the asked events' types rides each ask, for an origin on another build.
     var catalog = services.GetService<IMessageTypeCatalog>();
 
-    var budget = await _heldForRewindsAsync(store, options, _budget(options, unfilled, interval), cancellationToken).ConfigureAwait(false);
+    // #3086: an origin that answers unknown for nearly everything is named once, and is not caught up with: its backlog
+    // does not size the catch-up, and its asks keep to the ordinary budget even while another origin's backlog is.
+    var unanswerable = await _unanswerableAsync(store, origins, cancellationToken).ConfigureAwait(false);
+    var budget = await _heldForRewindsAsync(store, options,
+      _budget(options, [.. unfilled.Where(u => !unanswerable.Contains(u.OriginServiceId))], interval), cancellationToken).ConfigureAwait(false);
+    var unanswerableBatches = new Dictionary<Guid, int>();
     var walk = new WalkTally();
     // #2588: the pending exclusions are asked first, through the same exchange: until its origin says where it holds an
     // excluded event, the event's buckets are undecided. Then the held rows the walk reaches.
@@ -199,7 +204,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
         break;
       }
       walk.Count(ask);
-      if (ask.EventIds.Count == 0) {
+      if (ask.EventIds.Count == 0 || _overOrdinaryBudget(unanswerable, unanswerableBatches, ask.OriginServiceId, options.MaxBatchesPerCycle)) {
         continue;
       }
       if (await _sendAsync(wire, ask, cancellationToken).ConfigureAwait(false) is { } origin) {
@@ -452,6 +457,37 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
       }
     }
   }
+
+  // #3086: the origins that answer unknown for nearly everything, each named once (fleet-wide) when first judged so.
+  private async Task<HashSet<Guid>> _unanswerableAsync(
+      OriginPositionStore store, Dictionary<Guid, (string Name, string Topic)> origins, CancellationToken cancellationToken) {
+    var heavy = await store.UnknownHeavyAsync(cancellationToken).ConfigureAwait(false);
+    foreach (var origin in heavy.Where(h => h.FirstReport)) {
+      var name = origins.TryGetValue(origin.OriginServiceId, out var known) ? known.Name : origin.OriginServiceId.ToString();
+      LogUnanswerable(_logger, name, origin.OriginServiceId, origin.Unknown, origin.Answered, origin.Since);
+    }
+    return [.. heavy.Select(h => h.OriginServiceId)];
+  }
+
+  // #3086: an ask of an origin that answers unknown for nearly everything, past the ordinary budget this cycle, is not
+  // sent; the walk has passed its events, which wait for the next lap.
+  private static bool _overOrdinaryBudget(HashSet<Guid> unanswerable, Dictionary<Guid, int> sent, Guid origin, int ordinary) {
+    if (!unanswerable.Contains(origin)) {
+      return false;
+    }
+    var batches = sent.GetValueOrDefault(origin) + 1;
+    sent[origin] = batches;
+    return batches > ordinary;
+  }
+
+  [LoggerMessage(EventId = 13, Level = LogLevel.Warning,
+    Message = "Origin '{OriginServiceName}' ({OriginServiceId}) answers unknown for nearly everything: {Unknown} of {Answered} " +
+              "recent answers, since {Since}. It is not caught up with (its asks keep to the ordinary per-cycle budget), and the " +
+              "events it answers unknown are not escalated one by one; an origin that rewrote its event ids would answer so. " +
+              "The throttle clears on its own once its unknown share falls below the threshold " +
+              "(Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyRatio, #3086)")]
+  private static partial void LogUnanswerable(ILogger logger, string originServiceName, Guid originServiceId, long unknown, long answered,
+    DateTimeOffset since);
 
   // #3008 (F1): the rewinds the catch-up's fills flag land on the perspective drain; while too many wait, the cycle keeps
   // to the base budget. Read only when catching up.

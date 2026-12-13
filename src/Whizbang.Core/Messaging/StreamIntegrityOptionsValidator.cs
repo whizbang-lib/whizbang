@@ -133,6 +133,11 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it bounds the held events a held-subset search considers, and a bound below one searches none (#3071, #3075)");
     _atLeastOne(failures, "OriginPositionFill:HeldSubsetMaxCombinations", options.OriginPositionFill.HeldSubsetMaxCombinations,
       "it bounds the combinations a held-subset search evaluates, and a bound below one evaluates none (#3071, #3075)");
+    if (!(options.OriginPositionFill.UnknownHeavyRatio > 0 && options.OriginPositionFill.UnknownHeavyRatio <= 1)) {
+      failures.Add($"Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyRatio must be greater than 0 and at most 1 (was {options.OriginPositionFill.UnknownHeavyRatio}); it is the share of unknown answers from which an origin is judged to answer unknown for nearly everything (#3086).");
+    }
+    _atLeastOne(failures, "OriginPositionFill:UnknownHeavyMinAnswers", options.OriginPositionFill.UnknownHeavyMinAnswers,
+      "it is the fewest recent answers an origin's unknown share is judged over, and a sample below one judges on nothing (#3086)");
     _atLeastOne(failures, "ArchivedPositionIndex:BatchSize", options.ArchivedPositionIndex.BatchSize,
       "it bounds the archived objects one maintenance cycle reads back, and a bound below one reads none, so their positions are never recorded (#2708)");
     _positive(failures, "ArchivedPositionIndex:MaxCycleDuration", options.ArchivedPositionIndex.MaxCycleDuration,

@@ -85,6 +85,15 @@ public sealed record OriginPositionFillResult(int Filled, int UnknownRecorded, i
   public int StreamVersionsFilled { get; init; }
 }
 
+/// <summary>#3086: an origin judged to answer unknown for nearly everything.</summary>
+/// <param name="OriginServiceId">The origin.</param>
+/// <param name="Answered">Its recent answered count.</param>
+/// <param name="Unknown">How many of them were unknown.</param>
+/// <param name="Since">Since when it is judged so.</param>
+/// <param name="FirstReport">Whether this read is the first to report it.</param>
+/// <docs>resilience/stream-integrity#an-origin-that-answers-unknown-for-nearly-everything</docs>
+public readonly record struct UnknownHeavyOrigin(Guid OriginServiceId, long Answered, long Unknown, DateTimeOffset Since, bool FirstReport);
+
 /// <summary>
 /// #2818: an event its origin answered unknown at least the resolution bound's number of times: excluded from integrity by
 /// rule (its stream holds the origin's copy of it), or left for an operator to exclude.
@@ -424,6 +433,56 @@ public sealed class OriginPositionStore {
       _ = recorded.Add(reader.GetGuid(0));
     }
     return recorded;
+  }
+
+  /// <summary>
+  /// #3086: adds one positions answer's counts to its origin's recent sample (<c>wh_origin_position_record_answers</c>) and
+  /// answers whether the origin answers unknown for nearly everything: at least <paramref name="minAnswers"/> recent
+  /// answers, at least <paramref name="ratio"/> of them unknown.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="answered">The events the answer named.</param>
+  /// <param name="unknown">How many of them it answered unknown.</param>
+  /// <param name="minAnswers">The fewest recent answers the share is judged over.</param>
+  /// <param name="ratio">The unknown share that judges the origin.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>Whether the origin now answers unknown for nearly everything.</returns>
+  /// <docs>resilience/stream-integrity#an-origin-that-answers-unknown-for-nearly-everything</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownHeavy.cs:UnknownShare_IsJudgedOnlyPastTheMinimum_AndOverARecentSampleAsync</tests>
+  public async Task<bool> RecordAnswersAsync(Guid originServiceId, int answered, int unknown, int minAnswers, double ratio,
+      DateTimeOffset now, CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT {_prefix}wh_origin_position_record_answers($1, $2, $3, $4, $5, $6)", connection);
+    command.Parameters.AddWithValue(originServiceId);
+    command.Parameters.AddWithValue(answered);
+    command.Parameters.AddWithValue(unknown);
+    command.Parameters.AddWithValue(minAnswers);
+    command.Parameters.AddWithValue(ratio);
+    command.Parameters.AddWithValue(now);
+    return (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
+
+  /// <summary>
+  /// #3086: the origins judged to answer unknown for nearly everything (<c>wh_origin_position_unknown_heavy</c>), each with
+  /// its recent counts, since when, and whether this read is the first to report it (fleet-wide, once per judgment).
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The origins, in id order.</returns>
+  /// <docs>resilience/stream-integrity#an-origin-that-answers-unknown-for-nearly-everything</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownHeavy.cs:CatchUp_AnOriginThatAnswersUnknownForNearlyEverything_DropsToTheOrdinaryRateAndIsReportedAsync</tests>
+  public async Task<IReadOnlyList<UnknownHeavyOrigin>> UnknownHeavyAsync(CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT origin_service_id, answered, unknown, heavy_since, first_report FROM {_prefix}wh_origin_position_unknown_heavy()", connection);
+    var heavy = new List<UnknownHeavyOrigin>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      heavy.Add(new UnknownHeavyOrigin(reader.GetGuid(0), reader.GetInt64(1), reader.GetInt64(2),
+        reader.GetFieldValue<DateTimeOffset>(3), reader.GetBoolean(4)));
+    }
+    return heavy;
   }
 
   /// <summary>

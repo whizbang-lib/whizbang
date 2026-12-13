@@ -203,6 +203,8 @@ public static class OperationalTableRegistry {
     _rolling("wh_operations", OperationalCategory.Queues,
       "own retention: OperationLedgerOptions.FinishedRetention (7 days) for finished operations; an unfinished one stays until it finishes (#2724)"),
     _state("wh_origin_answers_ids", "origins: one row per origin that answered as a release naming placed children's ids does (#3010)"),
+    _state("wh_origin_position_answer_stats",
+      "origins: one row each, the recent answered and unknown counts of its positions answers (#3086, 1316)"),
     _state("wh_origin_position_unknown",
       "received events held without a position that their origin cannot place: a row leaves with its event (#2544)"),
     _state("wh_origin_position_walk", "origins: one position-fill cursor each (#2544)"),
