@@ -47,7 +47,7 @@ public partial class CutsCarryTheirDigestSqlTests {
 
     await _upgradeAsync(conn);
 
-    await Assert.That(await _marksAsync(conn)).IsEquivalentTo(new[] { doubled })
+    await Assert.That(await _marksAsync(conn)).IsEquivalentTo([doubled])
       .Because("only the wholly live stream whose rolled-off bucket is not its events' fold is marked: the stream a fixed "
         + "restore gave back is right, and a stream still archived is not wholly live");
     await Assert.That(await _bucketAsync(conn, doubled)).IsEqualTo(damaged)
@@ -77,7 +77,7 @@ public partial class CutsCarryTheirDigestSqlTests {
     await _upgradeAsync(conn);
     var repaired = await _repairAsync(conn, 100);
 
-    await Assert.That(repaired).IsEquivalentTo(new[] { ("repaired", doubled) });
+    await Assert.That(repaired).IsEquivalentTo([("repaired", doubled)]);
     var bucket = await _bucketAsync(conn, doubled);
     await Assert.That((bucket.Lo, bucket.Hi, bucket.Count)).IsEqualTo((before.Lo, before.Hi, before.Count))
       .Because("the bucket is its events' fold again, as before the archive");
@@ -92,7 +92,7 @@ public partial class CutsCarryTheirDigestSqlTests {
     await _executeAsync(conn, "UPDATE wh_stream_digests SET digest_lo = digest_lo # 1 WHERE stream_id = @s", ("s", tampered));
     var drifted = await _bucketAsync(conn, tampered);
     await _upgradeAsync(conn);
-    await Assert.That(await _repairAsync(conn, 100)).IsEquivalentTo(new[] { ("unrecognized", tampered) });
+    await Assert.That(await _repairAsync(conn, 100)).IsEquivalentTo([("unrecognized", tampered)]);
     await Assert.That(await _bucketAsync(conn, tampered)).IsEqualTo(drifted).Because("a result it cannot verify is never written");
     await Assert.That(await _textAsync(conn, "SELECT refused_reason FROM wh_doubled_digest_buckets WHERE stream_id = @s", ("s", tampered)))
       .IsEqualTo("unrecognized").Because("it stays marked, and the reason is kept for the report");
@@ -116,7 +116,7 @@ public partial class CutsCarryTheirDigestSqlTests {
     await Assert.That((await _repairAsync(conn, 2)).Count).IsEqualTo(2).Because("one cycle rewrites at most its cap");
     var waiting = await _marksAsync(conn);
     await Assert.That(waiting.Count).IsEqualTo(1).Because("the rest wait for the next cycle");
-    await Assert.That(await _repairAsync(conn, 2)).IsEquivalentTo(new[] { ("repaired", waiting[0]) });
+    await Assert.That(await _repairAsync(conn, 2)).IsEquivalentTo([("repaired", waiting[0])]);
     await Assert.That(await _marksAsync(conn)).IsEmpty();
   }
 

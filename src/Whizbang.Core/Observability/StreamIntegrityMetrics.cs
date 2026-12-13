@@ -401,6 +401,23 @@ public sealed class StreamIntegrityMetrics {
   public static IReadOnlyList<string> HeldSubsetOutcomes { get; } =
     ["placed", "no-match", "ambiguous", "candidates-over-cap", "subset-size-over-cap", "combinations-over-cap", "not-one-epoch", "no-deficit"];
 
+  /// <summary>
+  /// #3072: digest buckets the doubled-bucket repair took, one per bucket, tagged by <c>outcome</c>
+  /// (<see cref="DoubledDigestBucketOutcomes"/>): <c>repaired</c> (rewritten), <c>already-true</c> or <c>gone</c> (cleared,
+  /// nothing written), or a refusal (<see cref="DoubledDigestBucketRefusals"/>), which is never written.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-bucket-an-older-restore-counted-twice</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.DoubledBucketRepairStep.cs:TheStep_RepairsMarkedBuckets_ReportsEachAndGaugesWhatIsLeftAsync</tests>
+  public PassiveCounter<long> DoubledDigestBucketRepairs { get; }
+
+  /// <summary>The refusals of the doubled-bucket repair: the outcomes it reports and keeps marked, never writing the bucket.</summary>
+  public static IReadOnlyList<string> DoubledDigestBucketRefusals { get; } =
+    ["not-wholly-live", "unrecognized", "unpositioned", "removed-short"];
+
+  /// <summary>Every outcome of the doubled-bucket repair: the values of <see cref="DoubledDigestBucketRepairs"/>' <c>outcome</c> tag.</summary>
+  public static IReadOnlyList<string> DoubledDigestBucketOutcomes { get; } =
+    ["repaired", "already-true", "gone", .. DoubledDigestBucketRefusals];
+
   /// <summary>The ask sources of the origin-position fill, in the order a cycle asks them: the values of
   /// <see cref="OriginPositionFillSourceFailures"/>' <c>source</c> tag.</summary>
   public static IReadOnlyList<string> OriginPositionFillSources { get; } =
@@ -738,6 +755,14 @@ public sealed class StreamIntegrityMetrics {
       "whizbang.stream_integrity.held_subset_searches",
       description: "Held-subset searches of one-epoch windows, one per bucket searched; tagged by outcome (placed, or why nothing was)");
     HeldSubsetSearches.Touch("outcome", HeldSubsetOutcomes);
+    DoubledDigestBucketRepairs = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.doubled_digest_bucket_repairs",
+      description: "Digest buckets a restore before migration 1255 counted twice, taken by the repair; tagged by outcome (repaired, already-true, gone, or why it was refused)");
+    DoubledDigestBucketRepairs.Touch("outcome", DoubledDigestBucketOutcomes);
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.doubled_digest_buckets",
+      _observeDoubledDigestBuckets,
+      description: "Digest buckets marked as counted twice by a restore before migration 1255 (#3072), by state: pending (waiting for the repair) or refused (kept marked, never written)");
     OriginPositionsEscalated = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_positions_escalated",
       description: "Received events escalated to an operator, their origin having answered them unknown the resolution bound's number of times; tagged by origin");
@@ -1098,6 +1123,24 @@ public sealed class StreamIntegrityMetrics {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownBackoff.cs:Step_PublishesTheEventsAwaitingAnOperator_PerOriginAsync</tests>
   public void UpdateOriginPositionsAwaitingOperator(IReadOnlyList<(Guid OriginServiceId, long Awaiting)>? awaiting) =>
     _awaitingOperator = awaiting ?? [];
+
+  private volatile long[] _doubledDigestBuckets = [0, 0];   // pending, refused: replaced whole, so a reading is never torn
+
+  /// <summary>
+  /// #3072: publishes the marked doubled buckets left after a repair cycle: those waiting and those refused.
+  /// </summary>
+  /// <param name="pending">The marked buckets waiting for the repair.</param>
+  /// <param name="refused">The marked buckets the repair refused, kept for the report.</param>
+  /// <docs>resilience/stream-integrity#a-bucket-an-older-restore-counted-twice</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.DoubledBucketRepairStep.cs:TheStep_RepairsMarkedBuckets_ReportsEachAndGaugesWhatIsLeftAsync</tests>
+  public void UpdateDoubledDigestBuckets(long pending, long refused) =>
+    _doubledDigestBuckets = [pending, refused];
+
+  private Measurement<long>[] _observeDoubledDigestBuckets() {
+    var reading = _doubledDigestBuckets;
+    return [new Measurement<long>(reading[0], new KeyValuePair<string, object?>("state", "pending")),
+            new Measurement<long>(reading[1], new KeyValuePair<string, object?>("state", "refused"))];
+  }
 
   private volatile IReadOnlyList<IdentityUnresolvedReading> _identityUnresolved = [];
 

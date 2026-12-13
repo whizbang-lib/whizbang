@@ -43,8 +43,9 @@ public partial class CutsCarryTheirDigestSqlTests {
     await _emitAsync(conn, right, 2);
     await _sealAsync(conn, width: 2);
     var before = await _bucketAsync(conn, doubled);
-    await _archiveAndRollOffAsync(conn, doubled, tampered);
+    await _archiveAndRollOffAsync(conn, doubled, tampered, right);
     await _executeAsync(conn, "SELECT * FROM wh_restore_archived_stream(@s)", ("s", tampered));
+    await _executeAsync(conn, "SELECT * FROM wh_restore_archived_stream(@s)", ("s", right));
     await _restoreUnderTheLegacyUncarryAsync(conn, doubled);
     await _executeAsync(conn, "UPDATE wh_stream_digests SET digest_lo = digest_lo # 1 WHERE stream_id = @s", ("s", tampered));
     // The upgrade left its walk unfinished, as on a store too large to walk inside it; and a bucket marked by an earlier
@@ -76,7 +77,7 @@ public partial class CutsCarryTheirDigestSqlTests {
     var bucket = await _bucketAsync(conn, doubled);
     await Assert.That((bucket.Lo, bucket.Hi, bucket.Count)).IsEqualTo((before.Lo, before.Hi, before.Count))
       .Because("the cycle carried the walk on, marked the doubled bucket and repaired it");
-    await Assert.That(repairs).IsEquivalentTo(new[] { (1L, "already-true"), (1L, "repaired"), (1L, "unrecognized") });
+    await Assert.That(repairs).IsEquivalentTo(new (long, string?)[] { (1L, "already-true"), (1L, "repaired"), (1L, "unrecognized") });
     await Assert.That(gauge).Contains((0L, "pending"));
     await Assert.That(gauge).Contains((1L, "refused")).Because("the refused bucket is still marked, and gauged");
     await Assert.That(logger.Entries.Count(e => e.Level == LogLevel.Information && e.Message.Contains(doubled.ToString(), StringComparison.Ordinal)))
@@ -172,7 +173,7 @@ public partial class CutsCarryTheirDigestSqlTests {
 
     public bool IsEnabled(LogLevel logLevel) => true;
 
-    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+    public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
       Entries.Add((logLevel, formatter(state, exception)));
   }
 }

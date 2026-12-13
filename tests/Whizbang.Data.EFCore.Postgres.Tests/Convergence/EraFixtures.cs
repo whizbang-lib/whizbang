@@ -589,6 +589,32 @@ internal static class EraFixtures {
   }
 
   /// <summary>
+  /// Era "restored after roll-off under the legacy uncarry" (before migration 1255, #3037, #3072): the consumer archives the
+  /// stream, its carried detail rolls off, and a release before 1255 restores it: <c>_wh_uncarry_restored</c> as 1255's
+  /// reverse brings it back judges the bucket short, so the restore folds the events into the bucket a second time, leaves
+  /// them in their epochs' removed part and refolds those epochs. Then the consumer is upgraded: 1255's definition again,
+  /// and the migration that starts the walk marking such buckets (1312), run as on a store that never ran it.
+  /// </summary>
+  public static async Task RestoreAfterRollOffUnderTheLegacyUncarryAsync(TwoServiceHarness h, Guid stream) {
+    await ArchiveOnConsumerAsync(h, stream);
+    await RollOffCarriedDetailAsync(h.Consumer, stream);
+    await _applyMigrationAsync(h.Consumer, "MigrationReversals.1255_ARestoreAfterTheCarriedDetailRolledOffGivesItsEventsBack.down.sql");
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, "SELECT * FROM wh_restore_archived_stream(@s)", ("s", stream));
+    await _applyMigrationAsync(h.Consumer, "Migrations.1255_ARestoreAfterTheCarriedDetailRolledOffGivesItsEventsBack.sql");
+    await TwoServiceHarness.ExecuteAsync(h.Consumer,
+      "DELETE FROM wh_settings WHERE setting_key IN ('doubled_digest_scan_version', 'doubled_digest_scan_cursor')");
+    await _applyMigrationAsync(h.Consumer, "Migrations.1312_ABucketAnOlderRestoreCountedTwiceIsRepaired.sql");
+  }
+
+  private static async Task _applyMigrationAsync(TwoServiceStore store, string resource) {
+    var script = typeof(PostgresMigrationProvider).Assembly.GetManifestResourceStream(
+      $"Whizbang.Data.Postgres.{resource}") ?? throw new InvalidOperationException($"{resource} is not embedded");
+    using var reader = new StreamReader(script);
+    await TwoServiceHarness.ExecuteAsync(store, MigrationConstants.Apply(
+      (await reader.ReadToEndAsync()).Replace("__SCHEMA__", "public", StringComparison.Ordinal)));
+  }
+
+  /// <summary>
   /// Era "received without an origin" (before migration 325, #2008): the consumer holds received events with no origin and
   /// no origin position, their first hop naming the service that wrote them, as a release before origins were recorded
   /// stored them; their stream buckets are refolded into the local lane, where that release folded them.

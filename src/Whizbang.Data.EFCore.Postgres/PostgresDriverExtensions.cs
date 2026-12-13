@@ -276,6 +276,12 @@ public static class PostgresDriverExtensions {
             new FrameworkIndexBuildMaintenanceStep(
                 dbContextType,
                 sp.GetService<ILogger<FrameworkIndexBuildMaintenanceStep>>()));
+        // TURNKEY: the maintenance step that repairs digest buckets a restore before migration 1255 counted twice (#3072):
+        // it carries on the walk the upgrade started and repairs what it marked, bounded per cycle, with no operator step.
+        selector.Services.AddScoped<Whizbang.Core.Workers.IMaintenanceStep>(sp =>
+            new DoubledDigestBucketRepairMaintenanceStep(
+                dbContextType,
+                sp.GetService<ILogger<DoubledDigestBucketRepairMaintenanceStep>>()));
 
         // TURNKEY: Hosted service that runtime-registers RebuildPerspectiveCommandReceptor
         // with IReceptorRegistry at startup. Without this, dispatching RebuildPerspectiveCommand

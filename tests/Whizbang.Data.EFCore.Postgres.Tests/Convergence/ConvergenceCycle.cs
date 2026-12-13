@@ -78,6 +78,8 @@ internal static class ConvergenceCycle {
       _ => new StreamLifecycleBackfillMaintenanceStep(typeof(WorkCoordinationDbContext))),
     .. _onBothSides("stream digest id-lane backfill", IntegrityMechanism.Folds, typeof(StreamDigestIdLaneBackfillMaintenanceStep),
       _ => new StreamDigestIdLaneBackfillMaintenanceStep(typeof(WorkCoordinationDbContext))),
+    .. _onBothSides("doubled digest bucket repair", IntegrityMechanism.Folds, typeof(DoubledDigestBucketRepairMaintenanceStep),
+      _ => new DoubledDigestBucketRepairMaintenanceStep(typeof(WorkCoordinationDbContext))),
     .. _onBothSides("archive restore requests", IntegrityMechanism.RepairAndRedelivery, typeof(ArchiveRestoreRequestStep),
       ArchiveRestoreRequestStep.FromServices),
     .. _onBothSides("stream disposition", IntegrityMechanism.Folds, typeof(StreamDispositionStep), StreamDispositionStep.FromServices),

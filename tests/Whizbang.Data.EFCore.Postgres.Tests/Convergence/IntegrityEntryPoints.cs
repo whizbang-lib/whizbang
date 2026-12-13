@@ -90,6 +90,8 @@ internal static class IntegrityEntryPoints {
       "writes the lifecycle rows of streams stored before lifecycle rows were kept; archive refusals read them"),
     ["StreamDigestIdLaneBackfillMaintenanceStep"] = EntryPointClass.Settles(IntegrityEra.DigestsBeforeIdLanes, IntegrityMechanism.Folds,
       "fills the id lanes of stream digests folded before id lanes were kept"),
+    ["DoubledDigestBucketRepairMaintenanceStep"] = EntryPointClass.Settles(IntegrityEra.RestoredAfterRollOffUnderTheLegacyUncarry,
+      IntegrityMechanism.Folds, "recomputes digest buckets a restore before 1255 counted twice, and takes their events out of their epochs' removed part"),
 
     // ── move integrity state, not driven yet ──
     ["IntegrityDeliveryWorker"] = EntryPointClass.Wire(IntegrityMechanism.RepairAndRedelivery),

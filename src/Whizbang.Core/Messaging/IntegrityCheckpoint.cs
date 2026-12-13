@@ -1034,6 +1034,15 @@ public sealed class StreamIntegrityOptions {
   public ArchivedPositionIndexOptions ArchivedPositionIndex { get; set; } = new();
 
   /// <summary>
+  /// Repairing digest buckets a restore before migration 1255 counted twice
+  /// (<c>Whizbang:StreamIntegrity:DoubledDigestBucketRepair</c>, #3072): the bounds of the walk that finds them and of the
+  /// repair, per maintenance cycle.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-bucket-an-older-restore-counted-twice</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/DoubledDigestBucketRepairOptionsTests.cs</tests>
+  public DoubledDigestBucketRepairOptions DoubledDigestBucketRepair { get; set; } = new();
+
+  /// <summary>
   /// An operator's exclusion of received events from integrity checks (<c>Whizbang:StreamIntegrity:Exclusions</c>,
   /// #2588): how the maintenance step applies queued requests and how long the audit log is kept.
   /// </summary>

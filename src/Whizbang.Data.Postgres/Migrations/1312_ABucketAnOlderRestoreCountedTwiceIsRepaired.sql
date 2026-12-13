@@ -26,8 +26,8 @@
 --                wh_repair_doubled_digest_buckets the repair: at most p_limit marked buckets per call, each under its
 --                                               stream's append lock. It recomputes the bucket from the stream's events
 --                                               and verifies before it writes: the stored digest must be exactly the
---                                               fresh fold with the stream's oldest k events folded in again (k the
---                                               surplus count), and each of their epochs' removed rows must still hold
+--                                               fresh fold with the stream's oldest k events (by arrival, else by
+--                                               version) folded in again (k the surplus count), and each of their epochs' removed rows must still hold
 --                                               them. Then the bucket becomes the fresh fold, the events leave their
 --                                               epochs' removed rows, and each sealed epoch they sit in is refolded. Any
 --                                               other difference is never written: the row stays, refused, with its
@@ -252,6 +252,7 @@ DECLARE
   v_slots UUID[];     -- the bucket's events counted once (a superseding key as its slot), oldest first
   v_lanes UUID[];
   v_pos BIGINT[];
+  v_order INTEGER;    -- 1: arrival (insert) order, 2: version order
 BEGIN
   -- The marks this call takes, held so a concurrent call takes others; then their streams' append locks, in stream id
   -- order (the emit chain's order), so no fold is in flight while a bucket is recomputed.
@@ -288,40 +289,47 @@ BEGIN
     END IF;
 
     IF v_outcome IS NULL THEN
-      SELECT COALESCE(array_agg(e.slot ORDER BY e.version), ARRAY[]::UUID[]),
-             COALESCE(array_agg(e.lane ORDER BY e.version), ARRAY[]::UUID[]),
-             COALESCE(array_agg(e.pos ORDER BY e.version), ARRAY[]::BIGINT[])
-        INTO v_slots, v_lanes, v_pos
-      FROM (
-        SELECT es.version,
-               CASE WHEN es.supersede_key IS NULL THEN es.event_id ELSE __SCHEMA__._wh_slot_id(es.stream_id, COALESCE(es.supersede_group, es.event_type), es.supersede_key) END AS slot,
-               COALESCE(es.origin_service_id, __EMPTY_UUID__::uuid) AS lane,
-               COALESCE(es.supersede_slot_at, CASE WHEN es.origin_service_id IS NULL THEN es.commit_sequence ELSE es.origin_commit_sequence END) AS pos
-        FROM __SCHEMA__.wh_event_store es
-        WHERE es.stream_id = v_s[v_i]
-          AND COALESCE(es.origin_service_id, __EMPTY_UUID__::uuid) = v_o[v_i]
-          AND COALESCE(es.scope ->> 't', '') = v_t[v_i]
-          AND CASE WHEN es.supersede_key IS NULL THEN es.event_type ELSE COALESCE(es.supersede_slot_type, es.event_type) END = v_ty[v_i]
-          AND __DIGEST_ELIGIBLE_V2__(es)
-          AND (es.supersede_key IS NULL OR __SCHEMA__._wh_is_slot_anchor(es.event_id, es.stream_id, COALESCE(es.supersede_group, es.event_type), es.supersede_key, es.origin_service_id, es.origin_commit_sequence, es.version))
-      ) e;
+      -- The doubled events are the ones the legacy restore folded in again: every event the stream held when it was
+      -- archived. They are the oldest in arrival order (a restore keeps each event's insert order, and an event a repair
+      -- delivered after the restore arrives later), or, for a prefix archive, the oldest by version. Each order is tried,
+      -- arrival first; the verification below decides, and only an exact match is ever written.
+      FOR v_order IN 1 .. 2 LOOP
+        SELECT COALESCE(array_agg(e.slot ORDER BY e.k, e.version), ARRAY[]::UUID[]),
+               COALESCE(array_agg(e.lane ORDER BY e.k, e.version), ARRAY[]::UUID[]),
+               COALESCE(array_agg(e.pos ORDER BY e.k, e.version), ARRAY[]::BIGINT[])
+          INTO v_slots, v_lanes, v_pos
+        FROM (
+          SELECT es.version, CASE WHEN v_order = 1 THEN es.insert_order ELSE es.version::bigint END AS k,
+                 CASE WHEN es.supersede_key IS NULL THEN es.event_id ELSE __SCHEMA__._wh_slot_id(es.stream_id, COALESCE(es.supersede_group, es.event_type), es.supersede_key) END AS slot,
+                 COALESCE(es.origin_service_id, __EMPTY_UUID__::uuid) AS lane,
+                 COALESCE(es.supersede_slot_at, CASE WHEN es.origin_service_id IS NULL THEN es.commit_sequence ELSE es.origin_commit_sequence END) AS pos
+          FROM __SCHEMA__.wh_event_store es
+          WHERE es.stream_id = v_s[v_i]
+            AND COALESCE(es.origin_service_id, __EMPTY_UUID__::uuid) = v_o[v_i]
+            AND COALESCE(es.scope ->> 't', '') = v_t[v_i]
+            AND CASE WHEN es.supersede_key IS NULL THEN es.event_type ELSE COALESCE(es.supersede_slot_type, es.event_type) END = v_ty[v_i]
+            AND __DIGEST_ELIGIBLE_V2__(es)
+            AND (es.supersede_key IS NULL OR __SCHEMA__._wh_is_slot_anchor(es.event_id, es.stream_id, COALESCE(es.supersede_group, es.event_type), es.supersede_key, es.origin_service_id, es.origin_commit_sequence, es.version))
+        ) e;
 
-      SELECT COALESCE(bit_xor(__SCHEMA__._wh_digest_lane(u.slot, 0)), 0) AS lo,
-             COALESCE(bit_xor(__SCHEMA__._wh_digest_lane(u.slot, 1)), 0) AS hi,
-             COALESCE(bit_xor(__SCHEMA__._wh_digest_lane(u.slot, 2)), 0) AS ilo,
-             COALESCE(bit_xor(__SCHEMA__._wh_digest_lane(u.slot, 3)), 0) AS ihi,
-             COUNT(*)::int AS n
-        INTO v_fresh
-      FROM unnest(v_slots) AS u(slot);
+        SELECT COALESCE(bit_xor(__SCHEMA__._wh_digest_lane(u.slot, 0)), 0) AS lo,
+               COALESCE(bit_xor(__SCHEMA__._wh_digest_lane(u.slot, 1)), 0) AS hi,
+               COALESCE(bit_xor(__SCHEMA__._wh_digest_lane(u.slot, 2)), 0) AS ilo,
+               COALESCE(bit_xor(__SCHEMA__._wh_digest_lane(u.slot, 3)), 0) AS ihi,
+               COUNT(*)::int AS n
+          INTO v_fresh
+        FROM unnest(v_slots) AS u(slot);
 
-      v_surplus := v_bucket.event_count - v_fresh.n;
-      IF v_bucket.digest_lo = v_fresh.lo AND v_bucket.digest_hi = v_fresh.hi AND v_surplus = 0 THEN
-        v_outcome := 'already-true';
-      ELSIF v_surplus <= 0 OR v_surplus > v_fresh.n THEN
-        v_outcome := 'unrecognized';
-      ELSE
-        -- The verification: the stored digest is the fresh fold with the stream's oldest v_surplus events folded in once
-        -- more, in every lane it holds. Nothing else is written.
+        v_surplus := v_bucket.event_count - v_fresh.n;
+        IF v_bucket.digest_lo = v_fresh.lo AND v_bucket.digest_hi = v_fresh.hi AND v_surplus = 0 THEN
+          v_outcome := 'already-true';
+          EXIT;
+        ELSIF v_surplus <= 0 OR v_surplus > v_fresh.n THEN
+          v_outcome := 'unrecognized';
+          EXIT;
+        END IF;
+        -- The verification: the stored digest is the fresh fold with those v_surplus events folded in once more, in
+        -- every lane it holds. Nothing else is written.
         SELECT COALESCE(bit_xor(__SCHEMA__._wh_digest_lane(u.slot, 0)), 0) AS lo,
                COALESCE(bit_xor(__SCHEMA__._wh_digest_lane(u.slot, 1)), 0) AS hi,
                COALESCE(bit_xor(__SCHEMA__._wh_digest_lane(u.slot, 2)), 0) AS ilo,
@@ -329,25 +337,29 @@ BEGIN
                COALESCE(bool_or(u.pos IS NULL), false) AS unpositioned
           INTO v_prefix
         FROM unnest(v_slots[1:v_surplus], v_pos[1:v_surplus]) AS u(slot, pos);
-        IF v_bucket.digest_lo <> v_fresh.lo # v_prefix.lo OR v_bucket.digest_hi <> v_fresh.hi # v_prefix.hi
-           OR (v_bucket.id_lo IS NOT NULL AND v_bucket.id_lo <> v_fresh.ilo # v_prefix.ilo)
-           OR (v_bucket.id_hi IS NOT NULL AND v_bucket.id_hi <> v_fresh.ihi # v_prefix.ihi) THEN
-          v_outcome := 'unrecognized';
-        ELSIF v_prefix.unpositioned THEN
-          v_outcome := 'unpositioned';
-        ELSIF EXISTS (
-          SELECT 1
-          FROM (
-            SELECT u.pos / __SCHEMA__._wh_epoch_width(u.lane) AS epoch, COUNT(*)::int AS n
-            FROM unnest(v_lanes[1:v_surplus], v_pos[1:v_surplus]) AS u(lane, pos)
-            GROUP BY 1
-          ) x
-          LEFT JOIN __SCHEMA__.wh_digest_epoch_removed r
-            ON r.origin_service_id = v_o[v_i] AND r.scope_tenant = v_t[v_i] AND r.event_type = v_ty[v_i]
-           AND r.epoch_id = x.epoch
-          WHERE r.removed_count IS NULL OR r.removed_count < x.n) THEN
-          v_outcome := 'removed-short';
+        IF v_bucket.digest_lo = v_fresh.lo # v_prefix.lo AND v_bucket.digest_hi = v_fresh.hi # v_prefix.hi
+           AND (v_bucket.id_lo IS NULL OR v_bucket.id_lo = v_fresh.ilo # v_prefix.ilo)
+           AND (v_bucket.id_hi IS NULL OR v_bucket.id_hi = v_fresh.ihi # v_prefix.ihi) THEN
+          v_outcome := NULL;
+          EXIT;
         END IF;
+        v_outcome := 'unrecognized';
+      END LOOP;
+
+      IF v_outcome IS NULL AND v_prefix.unpositioned THEN
+        v_outcome := 'unpositioned';
+      ELSIF v_outcome IS NULL AND EXISTS (
+        SELECT 1
+        FROM (
+          SELECT u.pos / __SCHEMA__._wh_epoch_width(u.lane) AS epoch, COUNT(*)::int AS n
+          FROM unnest(v_lanes[1:v_surplus], v_pos[1:v_surplus]) AS u(lane, pos)
+          GROUP BY 1
+        ) x
+        LEFT JOIN __SCHEMA__.wh_digest_epoch_removed r
+          ON r.origin_service_id = v_o[v_i] AND r.scope_tenant = v_t[v_i] AND r.event_type = v_ty[v_i]
+         AND r.epoch_id = x.epoch
+        WHERE r.removed_count IS NULL OR r.removed_count < x.n) THEN
+        v_outcome := 'removed-short';
       END IF;
     END IF;
 
@@ -399,11 +411,12 @@ BEGIN
         AND m.stream_id = v_s[v_i];
     END IF;
 
+    -- The stored values (0 for a bucket gone), and the repaired ones (0 unless it was repaired).
     RETURN QUERY SELECT v_outcome, v_o[v_i], v_t[v_i], v_ty[v_i], v_s[v_i],
-                        v_bucket.digest_lo, v_bucket.digest_hi, v_bucket.event_count,
-                        CASE WHEN v_outcome = 'repaired' THEN v_fresh.lo END,
-                        CASE WHEN v_outcome = 'repaired' THEN v_fresh.hi END,
-                        CASE WHEN v_outcome = 'repaired' THEN v_fresh.n END;
+                        COALESCE(v_bucket.digest_lo, 0), COALESCE(v_bucket.digest_hi, 0), COALESCE(v_bucket.event_count, 0),
+                        CASE WHEN v_outcome = 'repaired' THEN v_fresh.lo ELSE 0 END,
+                        CASE WHEN v_outcome = 'repaired' THEN v_fresh.hi ELSE 0 END,
+                        CASE WHEN v_outcome = 'repaired' THEN v_fresh.n ELSE 0 END;
   END LOOP;
 END;
 $$ LANGUAGE plpgsql;

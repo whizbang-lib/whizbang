@@ -76,6 +76,12 @@ internal enum IntegrityEra {
 
   /// <summary>A consumer's events stored on the origin under the consumer's lane by an earlier release's repair (#2943).</summary>
   OriginLaneSplitByEarlierRepair,
+
+  /// <summary>
+  /// A stream restored after its carried detail rolled off, by the restore before migration 1255 (#3037, #3072): its bucket
+  /// and its sealed epochs count its events twice.
+  /// </summary>
+  RestoredAfterRollOffUnderTheLegacyUncarry,
 }
 
 /// <summary>Where an era can be recognized.</summary>
@@ -254,5 +260,19 @@ internal static class IntegrityEras {
       EraSide.Origin,
       "SELECT count(*) FROM wh_event_store WHERE origin_service_id IS NOT NULL AND origin_commit_sequence IS NULL",
       [], nameof(EraFixtures.RecordOwnEventsAsReceivedAsync)),
+    new(IntegrityEra.RestoredAfterRollOffUnderTheLegacyUncarry, "migration 1255", "#3037, #3072",
+      "A stream restored after its carried detail rolled off, by the restore before 1255: it folded the events into the "
+      + "bucket a second time and left them in their epochs' removed part, so the bucket and the sealed epochs count them twice.",
+      EraSide.Consumer,
+      """
+      SELECT count(*) FROM wh_stream_digests d
+      WHERE d.carried_lo IS NULL AND d.carried_at IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM wh_event_archive a WHERE a.stream_id = d.stream_id)
+        AND d.event_count > (
+          SELECT count(*) FROM wh_event_store e
+          WHERE e.stream_id = d.stream_id AND e.event_type = d.event_type
+            AND COALESCE(e.origin_service_id, '00000000-0000-0000-0000-000000000000'::uuid) = d.origin_service_id)
+      """,
+      [], nameof(EraFixtures.RestoreAfterRollOffUnderTheLegacyUncarryAsync)),
   ];
 }
