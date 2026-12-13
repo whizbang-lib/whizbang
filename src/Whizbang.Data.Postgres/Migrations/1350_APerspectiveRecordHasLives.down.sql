@@ -13,11 +13,18 @@
 -- name ON CONFLICT (id)). Lossy: each deleted record goes first, so a table holds one record per stream. The life columns
 -- stay, holding the live key, and an earlier release names neither. A perspective table is one keyed by id and
 -- deleted_id both; a framework table whose key holds a deleted_id of its own (1351's archive) is not one. The deleted
--- records 1351 archived apart from their stream go with the rest.
+-- records 1351 archived apart from their stream go with the rest, those a stream archived whole took among its archived
+-- rows (wh_event_archive_rows.archived_lives) too.
 DO $$
 BEGIN
   IF to_regclass(format('%I.%I', replace('__SCHEMA__', '"', ''), 'wh_perspective_archived_lives')) IS NOT NULL THEN
     EXECUTE format('DELETE FROM %I.%I', replace('__SCHEMA__', '"', ''), 'wh_perspective_archived_lives');
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_attribute a
+             WHERE a.attrelid = to_regclass(format('%I.%I', replace('__SCHEMA__', '"', ''), 'wh_event_archive_rows'))
+               AND a.attname = 'archived_lives' AND NOT a.attisdropped) THEN
+    EXECUTE format('UPDATE %I.wh_event_archive_rows SET archived_lives = NULL WHERE archived_lives IS NOT NULL',
+      replace('__SCHEMA__', '"', ''));
   END IF;
 END $$;
 

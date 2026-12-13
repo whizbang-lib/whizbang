@@ -35,9 +35,19 @@ public sealed record PerspectiveDeletedLivesArchiveCycle(int Moved, int Budget) 
 /// records older than its window move into <c>wh_perspective_archived_lives</c>, within one budget per cycle.
 /// </summary>
 /// <remarks>
+/// <para>
+/// Before it scans a table the step builds, concurrently (<see cref="ConcurrentIndexBuild"/>), the table's partial index
+/// of its deleted records by when they were deleted (<c>&lt;table&gt;_deleted_at</c>), the index the mover's scan reads,
+/// so a table of many live records is scanned through its few deleted ones only. A valid index costs one catalog read a
+/// cycle. A table whose index is not valid (a build in progress elsewhere, or one that failed and is retried next cycle)
+/// is not scanned that cycle, and a table with no life columns is neither indexed nor scanned. Only the tables the step
+/// archives get the index: no other path reads it.
+/// </para>
+/// <para>
 /// The tables are this service's rows of <c>wh_perspective_registry</c>: another service's model resolves to its own
 /// declaration, which only that service has. Each table's model is found by the type name the registry stores, so no
 /// type is loaded.
+/// </para>
 /// </remarks>
 /// <docs>fundamentals/perspectives/perspectives-with-actions#retention-of-deleted-records</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs</tests>
@@ -87,6 +97,8 @@ public sealed partial class PerspectiveDeletedLivesArchiveStep : IMaintenanceSte
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs:TheStep_UnderArchiveSeparately_MovesWithinItsBudget_AndSaysWhenItIsDrainingAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs:TheStep_UnderKeepUntilStreamArchived_MovesNothing_AndAnotherServicesTablesAreNotItsAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs:TheStep_APerspectivesDeclaration_OutranksTheConsumersDefaultAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs:TheStep_BuildsThePartialIndexOfDeletedRecords_AndTheMoversScanReadsIt_NeverTheLiveRecordsAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs:TheStep_ATableWithNoLives_GetsNoIndex_AndOneWhoseIndexCannotBeBuilt_IsNotScannedAsync</tests>
   public async Task<PerspectiveDeletedLivesArchiveCycle> ArchiveAsync(
       IServiceProvider services, IReadOnlyCollection<string> serviceNames, int budget, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
@@ -98,16 +110,48 @@ public sealed partial class PerspectiveDeletedLivesArchiveStep : IMaintenanceSte
       var database = PostgresArchiveConnection.For(services);
       var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
       await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
+      var schema = database.Schema ?? await _currentSchemaAsync(connection, cancellationToken).ConfigureAwait(false);
       foreach (var (table, archiveAfter) in await _archivedTablesAsync(connection, prefix, serviceNames, options, cancellationToken).ConfigureAwait(false)) {
         if (moved >= budget) {
           break;
         }
-        moved += await _moveAsync(connection, prefix, table, archiveAfter, budget - moved, cancellationToken).ConfigureAwait(false);
+        if (await _scanIsBoundedAsync(connection, schema, prefix, table, cancellationToken).ConfigureAwait(false)) {
+          moved += await _moveAsync(connection, prefix, table, archiveAfter, budget - moved, cancellationToken).ConfigureAwait(false);
+        }
       }
     }
     var cycle = new PerspectiveDeletedLivesArchiveCycle(moved, budget);
     LogCycle(_logger, cycle.Moved, cycle.Status);
     return cycle;
+  }
+
+  /// <summary>
+  /// The partial index of <paramref name="table"/>'s deleted records by when they were deleted (#3063): the predicate the
+  /// mover's scan names (<c>_wh_archive_deleted_lives_statement</c>), so the scan reads the deleted records only.
+  /// </summary>
+  /// <param name="table">The perspective table, unqualified.</param>
+  /// <returns>The index, named within PostgreSQL's identifier limit.</returns>
+  internal static ConcurrentIndexDefinition DeletedIndex(string table) => new(
+    table, PerspectiveLifeKeyMigration.WithinLimit(table + "_deleted_at"), "(deleted_at)",
+    $"deleted_id <> {PerspectiveLifeKeys.LiveKeyLiteral}",
+    "#3063: a table's deleted records by when they were deleted, which the deleted-lives archive step's scan reads. Built concurrently by that step.");
+
+  // Whether the mover's scan of the table reads its index of deleted records: a table with life columns, whose index is
+  // valid or has just been built. A table with none keeps no deleted records and is neither indexed nor scanned.
+  private async Task<bool> _scanIsBoundedAsync(
+      NpgsqlConnection connection, string schema, string prefix, string table, CancellationToken cancellationToken) {
+    if (await PerspectiveLifeKeys.ReadShapeAsync(connection, null, prefix + SqlText.Identifier(table), cancellationToken).ConfigureAwait(false)
+        == PerspectiveLifeKeyShape.NoLives) {
+      return false;
+    }
+    var outcome = await ConcurrentIndexBuild.EnsureAsync(
+      connection, schema, DeletedIndex(table), commandTimeoutSeconds: 0, _logger, cancellationToken).ConfigureAwait(false);
+    return outcome is ConcurrentIndexOutcome.Built or ConcurrentIndexOutcome.AlreadyValid;
+  }
+
+  private static async Task<string> _currentSchemaAsync(NpgsqlConnection connection, CancellationToken cancellationToken) {
+    await using var command = new WhizbangNpgsqlCommand("SELECT current_schema()", connection);
+    return (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
   // This service's tables whose model resolves to ArchiveSeparately, each with its window, in table order.
