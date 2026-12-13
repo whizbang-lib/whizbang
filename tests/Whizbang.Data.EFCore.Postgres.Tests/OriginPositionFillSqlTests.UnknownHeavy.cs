@@ -61,6 +61,49 @@ public partial class OriginPositionFillSqlTests {
   }
 
   /// <summary>
+  /// Another origin's backlog still catches up; the origin that answers unknown for nearly everything keeps to the
+  /// ordinary budget within that cycle: its asks past it are not sent. An origin judged so that this service no longer
+  /// tracks is named by its id.
+  /// </summary>
+  [Test]
+  public async Task CatchUp_OfAnotherOrigin_SendsTheUnanswerableOriginNoMoreThanTheOrdinaryBudgetAsync() {
+    await using var conn = await _openAsync();
+    var (unanswerable, answerable, untracked) = (TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value);
+    for (var i = 0; i < 6; i++) {
+      _ = await _seedAsync(conn, unanswerable, null, minutesAgo: 60 - i);
+      _ = await _seedAsync(conn, answerable, null, minutesAgo: 60 - i);
+    }
+    var transport = new IntegrityWireTransport();
+    var tracker = new IntegrityGapTracker();
+    tracker.RecordCheckpoint(unanswerable, "rewritten-svc", _t0, "rewritten.requests");
+    tracker.RecordCheckpoint(answerable, "steady-svc", _t0, "steady.requests");
+    var options = new StreamIntegrityOptions {
+      OriginPositionFill = {
+        BatchSize = 1,
+        MaxBatchesPerCycle = 2,
+        CatchUpBacklog = 1,
+        CatchUpMaxBatchesPerCycle = 8,
+        UnknownHeavyRatio = 0.9,
+        UnknownHeavyMinAnswers = 10,
+      },
+    };
+    await using var services = _services(options, transport, tracker, metrics: null);
+    var logger = new ListLogger();
+    await _answersAsync(unanswerable, answered: 10, unknown: 10, options);
+    await _answersAsync(untracked, answered: 10, unknown: 10, options);
+
+    var cycle = await new OriginPositionFillStep(logger).FillAsync(services, CancellationToken.None);
+
+    var sent = transport.Published.Count(p => p.EnvelopeType?.Contains(nameof(RequestOriginPositions), StringComparison.Ordinal) == true);
+    await Assert.That(cycle.Batches).IsGreaterThan(2).Because("precondition: the other origin's backlog catches up");
+    await Assert.That(sent).IsEqualTo(cycle.Batches - (cycle.Batches / 2 - 2))
+      .Because("the walk takes the two origins in turn, and the unanswerable one's asks past the ordinary two are not sent");
+    await Assert.That(logger.Entries.Count(e => e.Message.Contains("nearly everything", StringComparison.Ordinal)
+      && e.Message.Contains($"'{untracked}' ({untracked})", StringComparison.Ordinal))).IsEqualTo(1)
+      .Because("an origin this service no longer tracks is named by its id");
+  }
+
+  /// <summary>
   /// The share is read over a recent sample: counts past four times the minimum halve, so an origin that answered unknown
   /// for a long time and then turned is judged on what it answers now. Below the minimum nothing is judged.
   /// </summary>
