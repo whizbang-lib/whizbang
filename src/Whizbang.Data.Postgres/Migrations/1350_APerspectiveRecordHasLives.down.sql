@@ -246,6 +246,10 @@ SELECT __SCHEMA__.drop_all_overloads('_wh_read_contract_lives_view');
 
 SELECT __SCHEMA__.drop_all_overloads('_wh_define_write_through_view');
 
+-- The write-through read view as 898 defined it: every record of the store, written by id.
+-- <docs>fundamentals/perspectives/vector-fields#shared-vectors</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SharedVectorSqlTests.cs:WritesThroughTheView_ReachTheTable_AndShareTheirVectorAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveLivesStandDownTests.cs:WithItsLossyRollbackAllowed_TheReleaseBeforeLives_Rolls1350Back_KeysEachTableByIdAgain_AndServesAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__._wh_define_write_through_view(p_store TEXT, p_view TEXT, p_function TEXT)
 RETURNS VOID AS $$
 DECLARE
@@ -297,6 +301,10 @@ COMMENT ON FUNCTION __SCHEMA__._wh_define_write_through_view(TEXT, TEXT, TEXT) I
 
 SELECT __SCHEMA__.drop_all_overloads('wh_define_read_contract');
 
+-- The read contract as 898 defined it: every row of the store, no lives view.
+-- <docs>fundamentals/perspectives/read-contract</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReadContractSqlTests.cs:AColumnAddedToTheStore_IsReadThroughTheContract_AndAnUnchangedOneIsNotRecreatedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveLivesStandDownTests.cs:WithItsLossyRollbackAllowed_TheReleaseBeforeLives_Rolls1350Back_KeysEachTableByIdAgain_AndServesAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_define_read_contract(
   p_store TEXT,
   p_contract TEXT DEFAULT NULL,
@@ -423,6 +431,10 @@ COMMENT ON FUNCTION __SCHEMA__.wh_define_read_contract(TEXT, TEXT, TEXT) IS
 
 SELECT __SCHEMA__.drop_all_overloads('wh_drop_read_contract');
 
+-- The contract's drop as 898 defined it: the contract and its alias, with no lives view to drop.
+-- <docs>fundamentals/perspectives/read-contract#rebuilds</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReadContractSqlTests.cs:AnEarlierReleasesSwapOfTheContractName_IsRefused_AndASwapOfTheStore_KeepsTheContractAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveLivesStandDownTests.cs:WithItsLossyRollbackAllowed_TheReleaseBeforeLives_Rolls1350Back_KeysEachTableByIdAgain_AndServesAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_drop_read_contract(p_store TEXT)
 RETURNS VOID AS $$
 DECLARE
@@ -452,6 +464,9 @@ SELECT __SCHEMA__.wh_define_read_contract(rc.store_name) FROM __SCHEMA__.wh_read
 SELECT __SCHEMA__.drop_all_overloads('reap_perspective_row_caps');
 
 -- The row cap reap as 445 defined it: every record ranked.
+-- <docs>fundamentals/perspectives/row-retention</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveRowCapSqlTests.cs:Cap_KeepsNewestPerScope_AndEvictsTheRestAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveLivesStandDownTests.cs:WithItsLossyRollbackAllowed_TheReleaseBeforeLives_Rolls1350Back_KeysEachTableByIdAgain_AndServesAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.reap_perspective_row_caps(p_batch_size INTEGER DEFAULT 5000)
 RETURNS TABLE(task TEXT, rows_affected INTEGER, duration_ms DOUBLE PRECISION, status TEXT) AS $$
 DECLARE
