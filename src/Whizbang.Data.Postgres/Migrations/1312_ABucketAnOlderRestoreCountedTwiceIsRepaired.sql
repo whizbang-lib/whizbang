@@ -47,7 +47,8 @@
 --
 -- Reversal: reversible (the down file drops the functions, the table and the walk's settings; repaired buckets stay
 --           repaired, which is what their events fold to)
--- Dependencies: 460 (the carried columns, wh_digest_epoch_removed, _wh_epoch_width), 592 (_wh_refold_epoch_if_drifted),
+-- Dependencies: 460 (the carried columns, wh_digest_epoch_removed, _wh_epoch_width), 461 (_wh_fold_stream_digests),
+--               592 (_wh_refold_epoch_if_drifted),
 --               800 (wh_archive_manifest), 1255 (the fixed restore)
 -- Objects: wh_doubled_digest_buckets, _wh_stream_is_wholly_live, wh_mark_doubled_digest_buckets,
 --          wh_repair_doubled_digest_buckets, wh_doubled_digest_bucket_counts; wh_settings rows
@@ -368,11 +369,12 @@ BEGIN
     END IF;
 
     IF v_outcome IS NULL THEN
-      UPDATE __SCHEMA__.wh_stream_digests d
-      SET digest_lo = v_fresh.lo, digest_hi = v_fresh.hi, event_count = v_fresh.n,
-          id_lo = v_fresh.ilo, id_hi = v_fresh.ihi, updated_at = p_now
-      WHERE d.origin_service_id = v_o[v_i] AND d.scope_tenant = v_t[v_i] AND d.event_type = v_ty[v_i]
-        AND d.stream_id = v_s[v_i];
+      -- The events folded in a second time are folded out once, through the shared fold (#2106): the bucket becomes the
+      -- fresh fold just verified. Their ids are already their slots, so the fold takes them as they are.
+      PERFORM __SCHEMA__._wh_fold_stream_digests(
+        array_fill(v_o[v_i], ARRAY[v_surplus]), array_fill(v_t[v_i], ARRAY[v_surplus]),
+        array_fill(v_ty[v_i], ARRAY[v_surplus]), array_fill(v_s[v_i], ARRAY[v_surplus]),
+        v_slots[1:v_surplus], 'unfold', p_now, TRUE);
 
       -- The events are live, so their epochs no longer count them as removed; each sealed epoch they sit in is refolded.
       UPDATE __SCHEMA__.wh_digest_epoch_removed r
