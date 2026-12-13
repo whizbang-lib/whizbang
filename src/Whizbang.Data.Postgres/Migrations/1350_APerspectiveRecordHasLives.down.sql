@@ -11,7 +11,16 @@
 
 -- Every perspective table keyed by (id, deleted_id) is keyed by id again, as a release before #3063 writes it (its upserts
 -- name ON CONFLICT (id)). Lossy: each deleted record goes first, so a table holds one record per stream. The life columns
--- stay, holding the live key, and an earlier release names neither.
+-- stay, holding the live key, and an earlier release names neither. A perspective table is one keyed by id and
+-- deleted_id both; a framework table whose key holds a deleted_id of its own (1351's archive) is not one. The deleted
+-- records 1351 archived apart from their stream go with the rest.
+DO $$
+BEGIN
+  IF to_regclass(format('%I.%I', replace('__SCHEMA__', '"', ''), 'wh_perspective_archived_lives')) IS NOT NULL THEN
+    EXECUTE format('DELETE FROM %I.%I', replace('__SCHEMA__', '"', ''), 'wh_perspective_archived_lives');
+  END IF;
+END $$;
+
 DO $$
 DECLARE
   v_schema TEXT := replace('__SCHEMA__', '"', '');
@@ -25,6 +34,8 @@ BEGIN
     WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition
       AND EXISTS (SELECT 1 FROM pg_attribute a
                   WHERE a.attrelid = c.oid AND a.attname = 'deleted_id' AND NOT a.attisdropped AND a.attnum = ANY(con.conkey))
+      AND EXISTS (SELECT 1 FROM pg_attribute a
+                  WHERE a.attrelid = c.oid AND a.attname = 'id' AND NOT a.attisdropped AND a.attnum = ANY(con.conkey))
     ORDER BY c.relname
   LOOP
     EXECUTE format('DELETE FROM %I.%I WHERE deleted_id <> %L::uuid', v_schema, v_table.relname, __EMPTY_UUID__);

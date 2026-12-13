@@ -38,8 +38,8 @@ internal enum TemplateOutcome {
 /// </para>
 /// <para>
 /// <b>When it is rebuilt.</b> The name carries a hash, <see cref="Fingerprint"/>, of the schema texts the generated
-/// code exposes (the migrations as the ledger hashes them, the bootstrap scripts with the core tables, and the
-/// physical-column rewrites), so two worktrees with different migrations sharing one container each keep their own
+/// code exposes (the migrations as the ledger hashes them, their reverse scripts, the bootstrap scripts with the core
+/// tables, and the physical-column rewrites), so two worktrees with different migrations sharing one container each keep their own
 /// template. The hash does not see everything the pass builds (perspective DDL and associations are private to the
 /// generated class), so it is not trusted alone: once per process the template is copied to a probe and the schema
 /// pass is run on the probe. The pass records a hash per migration, per perspective table and for the associations in
@@ -171,6 +171,15 @@ internal static partial class EFCoreSchemaTemplate {
     foreach (var (name, sql) in WorkCoordinationDbContextSchemaExtensions.GetPhysicalColumnRewrites()) {
       add(name);
       add(sql);
+    }
+    // The reverse scripts the ledger records beside each migration (#2122): a template migrated before a down file
+    // changed holds the old one, and a rollback test would run it.
+    var library = typeof(Whizbang.Data.Postgres.PostgresMigrationProvider).Assembly;
+    foreach (var resource in library.GetManifestResourceNames()
+        .Where(static r => r.EndsWith(".down.sql", StringComparison.Ordinal)).Order(StringComparer.Ordinal)) {
+      using var reader = new StreamReader(library.GetManifestResourceStream(resource)!);
+      add(resource);
+      add(reader.ReadToEnd());
     }
     return Convert.ToHexStringLower(hash.GetHashAndReset());
   }
