@@ -168,6 +168,45 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(result.Succeeded).IsTrue();
   }
 
+  /// <summary>
+  /// #3086: an origin answers unknown for nearly everything once its unknown share reaches 90% over at least 1,000 answers
+  /// (bound from <c>UnknownHeavyRatio</c> and <c>UnknownHeavyMinAnswers</c>). A share outside (0, 1] or a sample below one
+  /// fails host start naming the key.
+  /// </summary>
+  [Test]
+  public async Task OriginPositionFill_JudgesAnUnanswerableOrigin_AtNinetyPercentOverAThousandAnswers_AndBindsBothAsync() {
+    var fill = new StreamIntegrityOptions().OriginPositionFill;
+    await Assert.That(fill.UnknownHeavyRatio).IsEqualTo(0.9);
+    await Assert.That(fill.UnknownHeavyMinAnswers).IsEqualTo(1000);
+
+    var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
+      ["Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyRatio"] = "0.75",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyMinAnswers"] = "50",
+    }).Build();
+    var services = new ServiceCollection();
+    services.TryAddWhizbangDefaults();
+    services.AddSingleton<IConfiguration>(configuration);
+    services.AddWhizbangWorkers();
+    await using var provider = services.BuildServiceProvider();
+    var bound = provider.GetRequiredService<IOptions<StreamIntegrityOptions>>().Value.OriginPositionFill;
+    await Assert.That(bound.UnknownHeavyRatio).IsEqualTo(0.75);
+    await Assert.That(bound.UnknownHeavyMinAnswers).IsEqualTo(50);
+  }
+
+  [Test]
+  [Arguments(0.0)]
+  [Arguments(1.5)]
+  [Arguments(double.NaN)]
+  public async Task OriginPositionFill_AnUnknownShareOutsideZeroToOne_AndASampleBelowOne_FailNamingTheKeysAsync(double ratio) {
+    var options = new StreamIntegrityOptions { OriginPositionFill = { UnknownHeavyRatio = ratio, UnknownHeavyMinAnswers = 0 } };
+
+    var result = new StreamIntegrityOptionsValidator().Validate(null, options);
+
+    await Assert.That(result.Failed).IsTrue();
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyRatio");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyMinAnswers");
+  }
+
   [Test]
   public async Task TheRequestAndItsAnswer_AreControlPlaneTrafficAsync() {
     await Assert.That(ControlPlaneTypeRegistry.IsControlPlane(TypeNameFormatter.Format(typeof(RequestOriginPositions)))).IsTrue();
