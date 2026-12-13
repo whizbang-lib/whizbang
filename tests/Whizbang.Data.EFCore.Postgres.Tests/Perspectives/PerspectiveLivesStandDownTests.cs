@@ -87,6 +87,23 @@ public class PerspectiveLivesStandDownTests : EFCoreTestBase {
       INSERT INTO {TABLE} (id, data) VALUES (@s, jsonb_build_object('life', 'live'));
       INSERT INTO {TABLE} (id, deleted_id, deleted_at, data) VALUES (@s, @d, now(), jsonb_build_object('life', 'deleted'));
       """, ("s", stream), ("d", Guid.CreateVersion7()));
+    // Two streams archived whole while lives were kept: one as an array of its live and deleted records, one whose only
+    // record was a deleted one (#3063).
+    var archived = Guid.CreateVersion7();
+    var archivedDeleted = Guid.CreateVersion7();
+    foreach (var id in new[] { archived, archivedDeleted }) {
+      await ExecuteAsync(conn, """
+        INSERT INTO wh_stream_lifecycle (stream_id, stream_type, first_appended_at, last_appended_bucket, last_version)
+        VALUES (@s, 'StandDownOrder', NOW(), NOW(), 1)
+        """, ("s", id));
+    }
+    await ExecuteAsync(conn, $"""
+      INSERT INTO wh_event_archive_rows (stream_id, table_name, row_data) VALUES
+        (@a, '{TABLE}', jsonb_build_array(
+           jsonb_build_object('id', @a, 'deleted_id', @d, 'deleted_at', now(), 'data', jsonb_build_object('life', 'archived-deleted')),
+           jsonb_build_object('id', @a, 'deleted_id', '{LIVE}', 'deleted_at', NULL, 'data', jsonb_build_object('life', 'archived-live')))),
+        (@x, '{TABLE}', jsonb_build_object('id', @x, 'deleted_id', @d, 'deleted_at', now(), 'data', jsonb_build_object('life', 'gone')));
+      """, ("a", archived), ("x", archivedDeleted), ("d", Guid.CreateVersion7()));
     _ = await OpenTheGateAsync(conn);
     var older = await MakeTheReleaseBeforeLivesAsync(conn);
 
@@ -109,6 +126,17 @@ public class PerspectiveLivesStandDownTests : EFCoreTestBase {
     await Assert.That(await ScalarAsync<long>(conn,
       "SELECT count(*) FROM wh_settings WHERE setting_key = 'perspective_lives'")).IsEqualTo(0L);
     await Assert.That(afterwards.Verdict).IsEqualTo(StartupVerdict.Current).Because(afterwards.Reason);
+
+    // The archive is in the earlier release's form: one record per stream and table, the live one, which its own
+    // restore reads back; a stream archived with no live record keeps none.
+    await Assert.That(await ScalarAsync<string>(conn, "SELECT jsonb_typeof(row_data) FROM wh_event_archive_rows WHERE stream_id = @a",
+      ("a", archived))).IsEqualTo("object");
+    await Assert.That(await ScalarAsync<long>(conn, "SELECT count(*) FROM wh_event_archive_rows WHERE stream_id = @x",
+      ("x", archivedDeleted))).IsEqualTo(0L);
+    var restored = await ScalarAsync<int>(conn, "SELECT _wh_restore_archived_stream_rows(@a)", ("a", archived));
+    await Assert.That(restored).IsEqualTo(1);
+    await Assert.That(await ScalarAsync<string>(conn, $"SELECT data->>'life' FROM {TABLE} WHERE id = @a", ("a", archived)))
+      .IsEqualTo("archived-live");
   }
 
   private async Task<NpgsqlConnection> _openAsync() {
