@@ -69,8 +69,8 @@ public class IdentityUnresolvedSettlementTests : EFCoreTestBase {
     await Assert.That(await _textAsync(
       "SELECT string_agg(origin_service_id::text, ',') FROM wh_integrity_identity_unresolved_by_origin()"))
       .IsEqualTo(other.ToString()).Because("the settled origin is no longer counted unresolved, so it is no longer named to an operator");
-    var warning = logger.Entries.Single(e => e.Level == LogLevel.Warning);
-    await Assert.That(warning.Message).Contains(retired.ToString()).And.Contains("operator-a").And.Contains("the service was retired")
+    var (_, warning) = logger.Entries.Single(e => e.Level == LogLevel.Warning);
+    await Assert.That(warning).Contains(retired.ToString()).And.Contains("operator-a").And.Contains("the service was retired")
       .And.Contains("3");
   }
 
