@@ -42,6 +42,18 @@ internal static class ConvergenceScenarios {
       "the held event is escalated to an operator in more than one cycle before it is placed (#3015); since #3014 the seal "
       + "no longer passes it unplaced",
       PurgedBeforePositionsKeptAsync),
+    new("purged-whole-stream-held-unpositioned", "#3071",
+      "the consumer holds a stream the origin purged whole before it kept positions, every event without its position, beside "
+      + "another such event of the bucket in a later epoch; verified placement needs positioned neighbours and the window "
+      + "proof needs every held event of the bucket, so no epoch is ever proven and the seal stops at the first",
+      (cs, o) => PurgedWholeStreamHeldUnpositionedAsync(cs, o, acrossTwoEpochs: false)),
+    new("purged-whole-stream-held-unpositioned-across-two-epochs", "#3071",
+      "as purged-whole-stream-held-unpositioned, the stream's events spread across two epochs",
+      (cs, o) => PurgedWholeStreamHeldUnpositionedAsync(cs, o, acrossTwoEpochs: true)),
+    new("held-stream-starts-whose-epochs-differ", "#3075",
+      "the held starts of three streams belong to two epochs: the window proof places a bucket all or none in one epoch, so "
+      + "neither epoch is ever proven and the seal stops at the first start",
+      HeldStreamStartsWhoseEpochsDifferAsync),
     new("legacy-children-beside-an-excluded-duplicate", "#2962, #2991, #3015, #3016, #3035",
       "the position walk re-reads the placed children every lap (#3015, #3016)",
       (cs, o) => LegacyChildrenAsync(cs, o, withExcludedDuplicate: true)),
@@ -176,6 +188,64 @@ internal static class ConvergenceScenarios {
     _ = await h.DeliverAsync(delivered, withStreamVersion: true);
     _ = await h.DeliverAsync(withoutPosition, withSequence: false, withStreamVersion: true);
     await EraFixtures.PurgeBeforePositionsWereKeptAsync(h, [inEpoch, spanning]);
+    return pair;
+  }
+
+  /// <summary>
+  /// #3071: the origin purged a stream whole by its disposition before it kept per-event positions, and the consumer had
+  /// received every event of it without the origin's position, so no event has a positioned neighbour. Another event of the
+  /// same bucket, of another purged stream, is held the same way in a later epoch. With <paramref name="acrossTwoEpochs"/>
+  /// the stream's own events span two epochs.
+  /// </summary>
+  public static async Task<ConvergencePair> PurgedWholeStreamHeldUnpositionedAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options, bool acrossTwoEpochs) {
+    var name = acrossTwoEpochs ? "purged-whole-stream-held-unpositioned-across-two-epochs" : "purged-whole-stream-held-unpositioned";
+    long[] streamAt = acrossTwoEpochs ? [8, 9, 12] : [2, 3, 4];
+    return await _heldWithoutPositionsThenPurgedAsync(name, connectionString, options,
+      [.. streamAt.Select((at, k) => (Stream: 0, Version: k + 1, At: at, Held: true)), (Stream: 1, Version: 1, At: 15L, Held: true)]);
+  }
+
+  /// <summary>
+  /// #3075: three streams' starts are held without the origin's position, each beside its positioned next event, and the
+  /// origin purged them before it kept positions, so it cannot place the starts. Two starts lie in one epoch, the third in
+  /// the next: one bucket's held events whose true epochs differ.
+  /// </summary>
+  public static Task<ConvergencePair> HeldStreamStartsWhoseEpochsDifferAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) =>
+    _heldWithoutPositionsThenPurgedAsync("held-stream-starts-whose-epochs-differ", connectionString, options, [
+      (Stream: 0, Version: 1, At: 1L, Held: true), (Stream: 0, Version: 2, At: 2L, Held: false),
+      (Stream: 1, Version: 1, At: 3L, Held: true), (Stream: 1, Version: 2, At: 4L, Held: false),
+      (Stream: 2, Version: 1, At: 12L, Held: true), (Stream: 2, Version: 2, At: 13L, Held: false),
+    ]);
+
+  // Streams of ItemCompleted events written at the given offsets past an epoch boundary, among fillers; the consumer holds
+  // the marked ones without the origin's position and the rest with it, and the origin then purges those streams before it
+  // kept per-event positions.
+  private static async Task<ConvergencePair> _heldWithoutPositionsThenPurgedAsync(string name, string connectionString,
+      DbContextOptions<WorkCoordinationDbContext> options, IReadOnlyList<(int Stream, int Version, long At, bool Held)> events) {
+    string[] types = [ConvergenceEmit.TypeOf<ItemStarted>(), ConvergenceEmit.TypeOf<ItemCompleted>()];
+    var pair = await ConvergencePair.CreateAsync(name, connectionString, options, types, o => o.MaxAuditWindowSequences = (int)WIDTH);
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+
+    var fillers = TrackedGuid.New().Value;
+    var streams = Enumerable.Range(0, events.Max(e => e.Stream) + 1).Select(_ => TrackedGuid.New().Value).ToArray();
+    var delivered = new List<Guid>();
+    var withoutPosition = new List<Guid>();
+    TwoServiceEmit filler(int step) => ConvergenceEmit.Of(fillers, new ItemStarted(fillers, step));
+
+    delivered.Add((await h.EmitAsync(filler(0)))[0]);
+    var b = ((await EraFixtures.OriginHeadAsync(h) / WIDTH) + 2) * WIDTH;
+    foreach (var e in events.OrderBy(e => e.At)) {
+      await EraFixtures.FillToAsync(h, b + e.At - 1, filler, delivered);
+      var id = await EraFixtures.EmitAtAsync(h, ConvergenceEmit.Of(streams[e.Stream], new ItemCompleted(streams[e.Stream], e.Version)), b + e.At);
+      (e.Held ? withoutPosition : delivered).Add(id);
+    }
+    await EraFixtures.FillToAsync(h, b + 32, filler, delivered);
+
+    _ = await h.DeliverAsync(delivered, withStreamVersion: true);
+    _ = await h.DeliverAsync(withoutPosition, withSequence: false, withStreamVersion: true);
+    await EraFixtures.PurgeBeforePositionsWereKeptAsync(h, streams);
     return pair;
   }
 

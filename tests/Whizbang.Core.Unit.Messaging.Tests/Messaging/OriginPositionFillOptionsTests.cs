@@ -54,6 +54,10 @@ public class OriginPositionFillOptionsTests {
       .Because("one placed-child re-ask reads at most as many held events as a position batch does, whatever the identity backlog");
     await Assert.That(fill.UnannouncedOriginWarnAfter).IsEqualTo(TimeSpan.FromDays(7))
       .Because("#3070: an origin that never announced it names ids is named to an operator after a week of unresolved rows");
+    await Assert.That(fill.HeldSubsetMaxCandidates).IsEqualTo(24)
+      .Because("#3071, #3075: a held subset is searched among at most 24 candidates of a bucket");
+    await Assert.That(fill.HeldSubsetMaxCombinations).IsEqualTo(4096)
+      .Because("#3071, #3075: a held subset search evaluates at most 4,096 combinations a bucket");
   }
 
   [Test]
@@ -76,6 +80,8 @@ public class OriginPositionFillOptionsTests {
       ["Whizbang:StreamIntegrity:OriginPositionFill:StreamVersionBatchesPerCycle"] = "4",
       ["Whizbang:StreamIntegrity:OriginPositionFill:PlacedChildReaskMaxRowsRead"] = "300",
       ["Whizbang:StreamIntegrity:OriginPositionFill:UnannouncedOriginWarnAfter"] = "2.00:00:00",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCandidates"] = "12",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCombinations"] = "500",
     }).Build();
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -102,6 +108,8 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(fill.StreamVersionBatchesPerCycle).IsEqualTo(4);
     await Assert.That(fill.PlacedChildReaskMaxRowsRead).IsEqualTo(300);
     await Assert.That(fill.UnannouncedOriginWarnAfter).IsEqualTo(TimeSpan.FromDays(2));
+    await Assert.That(fill.HeldSubsetMaxCandidates).IsEqualTo(12);
+    await Assert.That(fill.HeldSubsetMaxCombinations).IsEqualTo(500);
   }
 
   [Test]
@@ -111,7 +119,8 @@ public class OriginPositionFillOptionsTests {
         BatchSize = 0, MaxBatchesPerCycle = 0, LapPause = TimeSpan.Zero, UnknownRecheckAfter = TimeSpan.Zero,
         UnknownAnswersBeforeResolution = 0, CatchUpBacklog = 0, CatchUpMaxBatchesPerCycle = 0,
         CatchUpTarget = TimeSpan.Zero, MaxRowsReadPerBatch = 0, MaxPlacementAsksPerCycle = 0, CatchUpMaxPendingRewinds = 0,
-        PlacedChildReaskMaxRowsRead = 0, UnannouncedOriginWarnAfter = TimeSpan.Zero,
+        PlacedChildReaskMaxRowsRead = 0, UnannouncedOriginWarnAfter = TimeSpan.Zero, HeldSubsetMaxCandidates = 0,
+        HeldSubsetMaxCombinations = 0,
       },
     };
 
@@ -131,6 +140,8 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:MaxPlacementAsksPerCycle");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:PlacedChildReaskMaxRowsRead");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:UnannouncedOriginWarnAfter");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCandidates");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCombinations");
   }
 
   [Test]
