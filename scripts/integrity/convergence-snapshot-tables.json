@@ -88,7 +88,7 @@
     },
     {
       "name": "wh_integrity_ledger", "order": "origin_service_id, tenant_scope, event_type, stream_id, window_from",
-      "scrub": { "tenant_scope": "tenant", "event_type": "type", "trace_parent": "null", "lost_reason": "keep" },
+      "scrub": { "tenant_scope": "tenant", "event_type": "type", "trace_parent": "null", "lost_reason": "keep", "lost_note": "redact" },
       "churn": [
         "last_reported_at", "last_repair_at", "repair_attempts", "last_touched", "answer_pending_until", "answered_at", "rechecked_at",
         "trace_parent", "trace_request_id", "walk_after", "walk_request_id", "given_up_rearms", "counted_short_at"
@@ -118,6 +118,22 @@
       "scrub": { "tenant_scope": "tenant", "event_type": "type" }, "churn": ["recorded_at"]
     },
     { "name": "wh_origin_position_unknown", "order": "event_id", "churn": ["recorded_at", "answers"] },
+    { "name": "wh_origin_position_answer_stats", "order": "origin_service_id", "churn": ["answered", "unknown", "updated_at", "reported"] },
+    {
+      "name": "wh_doubled_digest_buckets", "order": "origin_service_id, scope_tenant, event_type, stream_id",
+      "scrub": { "scope_tenant": "tenant", "event_type": "type", "refused_reason": "keep" }, "churn": ["refused_at"]
+    },
+    { "name": "wh_integrity_ledger_backpressure", "order": "origin_service_id", "churnTable": true },
+    {
+      "name": "wh_integrity_operator_settlements", "order": "settled_at, settlement_id",
+      "scrub": { "reason": "redact", "requested_by": "service" }
+    },
+    { "name": "wh_placed_child_reask_streams", "order": "origin_service_id, stream_id", "churn": ["read_through"] },
+    { "name": "wh_service_integrity_capabilities", "order": "service_name", "scrub": { "service_name": "service" }, "heartbeat": ["announced_at"] },
+    {
+      "name": "wh_verified_placement_subset_outcomes", "order": "origin_service_id, scope_tenant, event_type, epoch_id",
+      "scrub": { "scope_tenant": "tenant", "event_type": "type", "outcome": "keep" }, "churn": ["candidates", "recorded_at"]
+    },
     { "name": "wh_origin_position_walk", "order": "origin_service_id", "churnTable": true },
     { "name": "wh_origin_version_walk", "order": "origin_service_id", "churnTable": true },
     { "name": "wh_placed_child_origin_ids", "order": "event_id", "scrub": { "scope_tenant": "tenant", "event_type": "type" }, "churn": ["recorded_at"] },
