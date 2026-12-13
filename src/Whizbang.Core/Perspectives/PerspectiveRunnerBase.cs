@@ -1195,6 +1195,12 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// What a batch does when its stream has no live record: continue its most recent deleted record (#3063), handed to
   /// the per-pair path when preparing, or else what a missing row decides (<see cref="_readMissingRowAsync"/>).
   /// </summary>
+  /// <remarks>
+  /// The most recent deleted record is read wherever it is kept, in the table or archived apart from the stream
+  /// (<c>ReadLatestDeletedLifeAsync</c>), and an Undelete continues it: the store puts an archived one back from the
+  /// archive rather than starting the record anew, because a rebuild replays the same Undelete onto the same record, so
+  /// the live result and the rebuild's agree.
+  /// </remarks>
   private async ValueTask<(BatchRead? Decided, bool StartedPurged, global::Whizbang.Core.Perspectives.PerspectiveStoredLife<TModel>? Deleted)> _readMissingOrDeletedRowAsync(
       BatchRequest request, bool rebuilding, CancellationToken cancellationToken) {
     var known = rebuilding ? false : await _knowsDeletedLifeAsync(request, cancellationToken);

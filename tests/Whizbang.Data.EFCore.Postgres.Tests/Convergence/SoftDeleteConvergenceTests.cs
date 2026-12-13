@@ -236,6 +236,10 @@ public class SoftDeleteConvergenceTests {
     await Assert.That(await _archivedAsync(db, order)).IsEqualTo(1L);
   }
 
+  /// <summary>
+  /// An undelete of a record archived apart from its stream puts it back from the archive rather than starting it anew,
+  /// so the live result and the rebuild's agree: the rebuild replays the same Undelete onto the same record.
+  /// </summary>
   [Test]
   public async Task UndeleteOfAnArchivedLife_PutsItBack_AndConvergesAsync() {
     await using var db = await LivesDatabase.CreateAsync("conv_arch_undel");

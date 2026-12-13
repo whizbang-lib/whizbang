@@ -326,6 +326,11 @@ public static class PerspectiveLifeSql {
   /// archived apart from its stream. Nothing for a write that inserts, moves the live record, or moves a record that is
   /// in the table.
   /// </summary>
+  /// <remarks>
+  /// Both drivers' life writes call this before they move the record. An undelete continues the record it undeletes,
+  /// wherever that record is kept: the record archived apart is put back from the archive rather than started anew,
+  /// because a rebuild replays the same Undelete onto the same record, so the live result and the rebuild's agree.
+  /// </remarks>
   /// <param name="connection">An open connection.</param>
   /// <param name="transaction">The caller's transaction, or null.</param>
   /// <param name="table">The table the write lands in, as the statements name it.</param>

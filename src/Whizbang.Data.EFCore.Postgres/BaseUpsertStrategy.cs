@@ -633,7 +633,9 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
       // A table with no life columns keeps no lives: the write is the live record's, as before lives.
       life = null;
     }
-    // #3063: an undelete of a record archived apart from its stream puts it back first, so the move finds it.
+    // #3063: an undelete of a record archived apart from its stream puts it back first, so the move finds it; it is put
+    // back from the archive rather than started anew, because a rebuild replays the same Undelete onto the same record, so
+    // the live result and the rebuild's agree.
     await Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.RestoreArchivedAsync(
       npgsql, transaction, qualifiedTable, PerspectiveRowVersionSql.MappedTable<TModel>(context), write.StreamId, life, cancellationToken);
     var live = Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeys.LivePredicate(shape, qualifiedTable + ".");

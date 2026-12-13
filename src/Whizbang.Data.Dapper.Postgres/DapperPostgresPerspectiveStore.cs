@@ -413,7 +413,9 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     // #3063: the write lands on the live record unless the runner named another life; the conflict target and the live
     // predicate follow the table's key shape.
     var (life, shape, lifeColumns, lifeValues) = await _lifeOfAsync(conn, id, cancellationToken);
-    // #3063: an undelete of a record archived apart from its stream puts it back first, so the move finds it.
+    // #3063: an undelete of a record archived apart from its stream puts it back first, so the move finds it; it is put
+    // back from the archive rather than started anew, because a rebuild replays the same Undelete onto the same record, so
+    // the live result and the rebuild's agree.
     await PerspectiveLifeSql.RestoreArchivedAsync(conn, null, _table, _store, id, life, cancellationToken);
     var live = PerspectiveLifeKeys.LivePredicate(shape, _table + ".");
     var insert = $"""
