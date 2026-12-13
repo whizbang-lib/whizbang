@@ -35,6 +35,8 @@ public partial class StrictOrderWritePathGuardTests {
 
   /// <summary>The functions that write a table they name at run time without the fence, and why the guarantee holds.</summary>
   private static readonly Dictionary<string, string> _exemptFunctions = new(StringComparer.Ordinal) {
+    ["_wh_archive_deleted_lives_statement"] = "the statement wh_archive_deleted_lives runs: it moves a perspective's deleted "
+      + "records into their archive (#3063), never a live record: a removal from the table, never a fold",
     ["_wh_define_write_through_view"] = "defines the trigger that forwards a write made through a read model's view to its "
       + "table; the forwarded write is the fenced statement itself",
     ["_wh_dispose_archived_stream_rows"] = "moves the rows of a stream archived whole, which no worker writes",
@@ -45,8 +47,6 @@ public partial class StrictOrderWritePathGuardTests {
     ["reap_enrolled_perspective_rows"] = "removes rows past their time to live: a removal, never a fold",
     ["reap_perspective_row_caps"] = "removes rows past a scope's cap: a removal, never a fold",
     ["reap_unbounded_ledgers"] = "trims the framework's own ledgers, never a perspective table",
-    ["wh_archive_deleted_lives"] = "moves a perspective's deleted records into their archive (#3063), never a live record: "
-      + "a removal from the table, never a fold",
     ["wh_arm_physical_column"] = "copies a row's own document value into a new physical column; no event is applied",
     ["wh_convert_shared_vectors"] = "changes how a row's vectors are stored, not their values; no event is applied",
     ["wh_open_read_contract"] = "records a read model's contract; no event is applied to a row",
