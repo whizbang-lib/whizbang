@@ -3836,6 +3836,18 @@ public partial class IntegrityManifestReceptorTests {
       return Task.FromResult(HeldPlacedInWindow);
     }
 
+    /// <summary>#3071, #3075: what a held-subset search answers, and the searches asked.</summary>
+    public List<HeldSubsetOutcome> SubsetOutcomes { get; set; } = [];
+    public List<(long Since, long Until, IReadOnlyList<StreamDigest> Buckets, int Candidates, int Combinations)> SubsetSearches { get; } = [];
+
+    public Task<IReadOnlyList<HeldSubsetOutcome>> IntegrityPlaceHeldSubsetsInWindowAsync(
+        Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
+        int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations,
+        CancellationToken cancellationToken = default) {
+      SubsetSearches.Add((sinceSequence, untilSequence, originBuckets, maxCandidates, maxCombinations));
+      return Task.FromResult<IReadOnlyList<HeldSubsetOutcome>>(SubsetOutcomes);
+    }
+
     /// <summary>#2102: the folds of events held from the origin without an origin sequence.</summary>
     public IReadOnlyList<StreamDigest> UnsequencedDigests { get; set; } = [];
     public List<(IReadOnlyList<string> Types, IReadOnlyList<Guid>? Streams)> UnsequencedAsks { get; } = [];
@@ -4273,6 +4285,71 @@ public partial class IntegrityManifestReceptorTests {
     await Assert.That(transport.Published).IsEmpty().Because("nothing to drill into");
     await Assert.That(coordinator.UnsequencedAsks.Single().Streams).IsNull()
       .Because("the type-level compare folds the held events per (tenant, type)");
+  }
+
+  /// <summary>
+  /// #3071, #3075: a bucket whose held events cover the window's deficit without all of them belonging there is searched for
+  /// the subset the digest difference names; placed, the bucket is proven and the window seals.
+  /// </summary>
+  [Test]
+  public async Task WindowedType_AHeldSubsetTheDifferenceNames_IsPlacedInTheEpoch_AndTheSealAdvancesAsync() {
+    var (coordinator, transport, _, receptor) = _heldFixture();
+    coordinator.Seal = 100;
+    coordinator.WindowedTypeResult = new WindowedDigestResult {
+      Digests = [_typeDigest("Contracts.TypeX", 0x1, 0x1, 1)],
+      ComputedThrough = 300,
+    };
+    // Three held events whose fold with the placed one (0x1 ^ 0xE) is not the origin's 0x7: not all of them belong here.
+    coordinator.UnsequencedDigests = [_typeDigest("Contracts.TypeX", 0xE, 0xE, 3)];
+    coordinator.SubsetOutcomes = [new HeldSubsetOutcome("tenant-a", "Contracts.TypeX", "placed", 2)];
+
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
+
+    var (since, until, buckets, candidates, combinations) = coordinator.SubsetSearches.Single();
+    await Assert.That((since, until)).IsEqualTo((100L, 300L));
+    await Assert.That(buckets.Select(b => (b.EventType, b.DigestLo, b.EventCount))).IsEquivalentTo([("Contracts.TypeX", 0x7L, 3)]);
+    await Assert.That((candidates, combinations)).IsEqualTo((24, 4096)).Because("the configured caps of the search");
+    await Assert.That(coordinator.HeldPlacements).IsEmpty().Because("not every held event belongs: the all-or-none placement is not asked");
+    await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(300L).Because("the placed subset proves the bucket");
+    await Assert.That(transport.Published).IsEmpty().Because("nothing to drill into");
+  }
+
+  [Test]
+  public async Task WindowedType_AHeldSubsetNothingPlaces_IsAMismatch_AndItsOutcomeIsCountedAsync() {
+    var metrics = new StreamIntegrityMetrics(new WhizbangMetrics(
+      meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
+    var counted = new List<(long Value, string? Outcome)>();
+    using var listener = new System.Diagnostics.Metrics.MeterListener {
+      InstrumentPublished = (instrument, l) => {
+        if (ReferenceEquals(instrument, metrics.HeldSubsetSearches.Instrument)) {
+          l.EnableMeasurementEvents(instrument);
+        }
+      },
+    };
+    listener.SetMeasurementEventCallback<long>((_, value, tags, _) => {
+      string? outcome = null;
+      foreach (var t in tags) {
+        if (t.Key == "outcome") {
+          outcome = t.Value?.ToString();
+        }
+      }
+      counted.Add((value, outcome));
+    });
+    listener.Start();
+    var (coordinator, _, _, receptor) = _heldFixture(metrics: metrics);
+    coordinator.Seal = 100;
+    // A tenantless bucket: its outcome comes back under the empty tenant.
+    StreamDigest Tenantless(long lo, int count) => _typeDigest("Contracts.TypeX", lo, lo, count) with { TenantScope = null };
+    coordinator.WindowedTypeResult = new WindowedDigestResult { Digests = [Tenantless(0x1, 1)], ComputedThrough = 300 };
+    coordinator.UnsequencedDigests = [Tenantless(0xE, 3)];
+    coordinator.SubsetOutcomes = [new HeldSubsetOutcome("", "Contracts.TypeX", "ambiguous", 0)];
+
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [Tenantless(0x7, 3)], ManifestLevel.Types)));
+    listener.RecordObservableInstruments();
+
+    await Assert.That(coordinator.SubsetSearches.Count).IsEqualTo(1);
+    await Assert.That(coordinator.SealAdvancedTo).IsNull().Because("two subsets match: nothing is placed, never a guess");
+    await Assert.That(counted).Contains((1L, "ambiguous"));
   }
 
   [Test]

@@ -310,6 +310,27 @@ public sealed class OriginPositionFillOptions {
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
   public TimeSpan UnannouncedOriginWarnAfter { get; set; } = TimeSpan.FromDays(7);
 
+  /// <summary>
+  /// The most held events of a (tenant, type) bucket the held-subset search considers (<c>...:OriginPositionFill:HeldSubsetMaxCandidates</c>,
+  /// default 24, #3071, #3075). In a window that is one epoch, the subset of the bucket's held events whose size is the deficit
+  /// and whose digest is the difference is placed there by verification; a bucket holding more candidates than this is not
+  /// searched, places nothing and records why. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Subset.cs:Subset_MoreCandidatesThanTheCap_PlacesNothing_AndRecordsWhyAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
+  public int HeldSubsetMaxCandidates { get; set; } = 24;
+
+  /// <summary>
+  /// The most combinations the held-subset search evaluates for one bucket (<c>...:OriginPositionFill:HeldSubsetMaxCombinations</c>,
+  /// default 4,096, #3071, #3075). Only subsets of three or fewer events, or of all but three or fewer, are searched; past this
+  /// many combinations the search places nothing and records why. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Subset.cs:Match_MoreCombinationsThanTheCap_PicksNoneAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
+  public int HeldSubsetMaxCombinations { get; set; } = 4096;
+
   /// <summary>The default of <see cref="PlacedChildReaskMaxRowsRead"/>.</summary>
   public const int DEFAULT_PLACED_CHILD_REASK_MAX_ROWS_READ = 2_000;
 }

@@ -1164,6 +1164,18 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task IntegrityPlaceHeldSubsetsInWindowAsync_WithoutProviderSupport_PlacesNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var outcomes = await coordinator.IntegrityPlaceHeldSubsetsInWindowAsync(
+      Guid.Empty, 0, 10, [new StreamDigest { EventType = "Contracts.T", StreamId = Guid.Empty, DigestLo = 1, DigestHi = 2, EventCount = 1 }],
+      3, TimeSpan.Zero, 24, 4096);
+
+    await Assert.That(outcomes).IsEmpty()
+      .Because("a store that cannot search leaves the bucket a mismatch: nothing is placed without the proof (#3071, #3075)");
+  }
+
+  [Test]
   public async Task IntegrityPlaceHeldInWindowAsync_WithoutProviderSupport_PlacesNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

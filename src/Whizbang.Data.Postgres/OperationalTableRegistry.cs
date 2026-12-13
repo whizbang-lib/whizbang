@@ -300,6 +300,8 @@ public static class OperationalTableRegistry {
     _state("wh_verified_placement_proof_asks", "origins and types: when each was last asked to prove its streams (#2979)"),
     _state("wh_verified_placement_proofs",
       "stream buckets holding events their origin answered unknown, one row each, bounded by the events purged before positions were kept (#2979)"),
+    _state("wh_verified_placement_subset_outcomes",
+      "(origin, tenant, type, epoch) of a held-subset search: one row each, its latest outcome (#3071, #3075, 1311); bounded by the epochs searched"),
     _state("wh_verified_placements",
       "received events placed by verification: one row each, a row leaves with its event, bounded by the events purged before positions were kept (#2979)"),
     _state("wh_work_table_vacuums", "work tables: one row per work table the framework vacuums (#2914)"),

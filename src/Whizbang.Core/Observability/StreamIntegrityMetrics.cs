@@ -389,6 +389,18 @@ public sealed class StreamIntegrityMetrics {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PlacedChildReask.cs:Step_APlacedChildAskThatFails_StillSendsTheWalksAndTheVersionAsks_AndCountsTheFailureAsync</tests>
   public PassiveCounter<long> OriginPositionFillSourceFailures { get; }
 
+  /// <summary>
+  /// #3071, #3075: held-subset searches of one-epoch windows, one per (tenant, type) bucket searched, tagged by
+  /// <c>outcome</c> (<see cref="HeldSubsetOutcomes"/>): <c>placed</c>, or why nothing was.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_AHeldSubsetNothingPlaces_IsAMismatch_AndItsOutcomeIsCountedAsync</tests>
+  public PassiveCounter<long> HeldSubsetSearches { get; }
+
+  /// <summary>The outcomes of a held-subset search: the values of <see cref="HeldSubsetSearches"/>' <c>outcome</c> tag.</summary>
+  public static IReadOnlyList<string> HeldSubsetOutcomes { get; } =
+    ["placed", "no-match", "ambiguous", "candidates-over-cap", "subset-size-over-cap", "combinations-over-cap", "not-one-epoch", "no-deficit"];
+
   /// <summary>The ask sources of the origin-position fill, in the order a cycle asks them: the values of
   /// <see cref="OriginPositionFillSourceFailures"/>' <c>source</c> tag.</summary>
   public static IReadOnlyList<string> OriginPositionFillSources { get; } =
@@ -722,6 +734,10 @@ public sealed class StreamIntegrityMetrics {
       "whizbang.stream_integrity.origin_position_fill_source_failures",
       description: "Ask sources of the origin-position fill that failed in a cycle (the others still ran); tagged by source");
     OriginPositionFillSourceFailures.Touch("source", OriginPositionFillSources);
+    HeldSubsetSearches = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.held_subset_searches",
+      description: "Held-subset searches of one-epoch windows, one per bucket searched; tagged by outcome (placed, or why nothing was)");
+    HeldSubsetSearches.Touch("outcome", HeldSubsetOutcomes);
     OriginPositionsEscalated = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_positions_escalated",
       description: "Received events escalated to an operator, their origin having answered them unknown the resolution bound's number of times; tagged by origin");

@@ -129,6 +129,10 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it bounds the held events one placed-child re-ask reads, and a bound below one reads none, so no child is asked again (#3067)");
     _positive(failures, "OriginPositionFill:UnannouncedOriginWarnAfter", options.OriginPositionFill.UnannouncedOriginWarnAfter,
       "it is how long an origin that never announced it names ids may hold unresolved rows before it is named, and an empty age names it at once (#3070)");
+    _atLeastOne(failures, "OriginPositionFill:HeldSubsetMaxCandidates", options.OriginPositionFill.HeldSubsetMaxCandidates,
+      "it bounds the held events a held-subset search considers, and a bound below one searches none (#3071, #3075)");
+    _atLeastOne(failures, "OriginPositionFill:HeldSubsetMaxCombinations", options.OriginPositionFill.HeldSubsetMaxCombinations,
+      "it bounds the combinations a held-subset search evaluates, and a bound below one evaluates none (#3071, #3075)");
     _atLeastOne(failures, "ArchivedPositionIndex:BatchSize", options.ArchivedPositionIndex.BatchSize,
       "it bounds the archived objects one maintenance cycle reads back, and a bound below one reads none, so their positions are never recorded (#2708)");
     _positive(failures, "ArchivedPositionIndex:MaxCycleDuration", options.ArchivedPositionIndex.MaxCycleDuration,

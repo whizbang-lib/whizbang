@@ -58,6 +58,7 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.ComputeTypeDigestsWindowedAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.ComputeUnsequencedReceivedDigestsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityPlaceHeldInWindowAsync)] = INTEGRITY,
+    [nameof(IWorkCoordinator.IntegrityPlaceHeldSubsetsInWindowAsync)] = INTEGRITY,
     ["get_" + nameof(IWorkCoordinator.CountsArchivedHistoryInWindows)] = INTEGRITY,
     [nameof(IWorkCoordinator.ComputeStreamDigestsWindowedCountingArchivedAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.ComputeStreamDigestsForChunkCountingArchivedAsync)] = INTEGRITY,

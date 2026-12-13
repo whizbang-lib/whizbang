@@ -4823,6 +4823,46 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken);
   }
 
+  /// <inheritdoc />
+  /// <remarks>One call of <c>wh_verified_placement_place_subset</c> (migration 1311), which searches, proves, places and
+  /// records each bucket in one transaction.</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_AHeldSubsetTheDifferenceNames_IsPlacedInTheEpoch_AndTheSealAdvancesAsync</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Implements IWorkCoordinator.IntegrityPlaceHeldSubsetsInWindowAsync, whose parameters are the window, the origin's digests, the bound, the settle horizon and the two caps.")]
+  public Task<IReadOnlyList<HeldSubsetOutcome>> IntegrityPlaceHeldSubsetsInWindowAsync(
+      Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
+      int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(originBuckets);
+    return _withCoordinatorCommandAsync<IReadOnlyList<HeldSubsetOutcome>>(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT scope_tenant, event_type, outcome, placed FROM {BuildSchemaQualifiedName(schema, "wh_verified_placement_place_subset")}" +
+        "(@p_origin, @p_since, @p_until, @p_tenants, @p_types, @p_lo, @p_hi, @p_counts, @p_bound, @p_settle, @p_candidates, @p_combinations, NOW())";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANTS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = originBuckets.Select(b => b.TenantScope ?? "").ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = originBuckets.Select(b => b.EventType).ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", originBuckets.Select(b => b.DigestLo).ToArray()));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", originBuckets.Select(b => b.DigestHi).ToArray()));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_counts", originBuckets.Select(b => b.EventCount).ToArray()));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_bound", unknownAnswersBeforeResolution));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, (int)settleWindow.TotalSeconds));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_candidates", maxCandidates));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_combinations", maxCombinations));
+      var outcomes = new List<HeldSubsetOutcome>();
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        outcomes.Add(new HeldSubsetOutcome(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3)));
+      }
+      return outcomes;
+    }, cancellationToken);
+  }
+
   /// <summary>
   /// #2102: the fold of the named streams' events held from the origin without its commit sequence, one row per
   /// (tenant, type, stream). Bounded by the chunk: the named streams' rows, found through the stream index.
