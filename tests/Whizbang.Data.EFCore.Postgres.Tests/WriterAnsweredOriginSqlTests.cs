@@ -109,10 +109,35 @@ public class WriterAnsweredOriginSqlTests : EFCoreTestBase {
     var receptor = new OriginPositionsAnswerReceptor(services.GetRequiredService<IServiceScopeFactory>(),
       NullLogger<OriginPositionsAnswerReceptor>.Instance);
 
-    await receptor.HandleAsync(new OriginPositionsAnswer { OriginServiceId = _owner, OriginServiceName = "owner-service", Unknown = [disowned] });
+    await receptor.HandleAsync(new OriginPositionsAnswer {
+      OriginServiceId = _owner,
+      OriginServiceName = "owner-service",
+      Unknown = [disowned],
+      AnswersStreamVersions = true,
+    });
 
     await Assert.That(await _originOfAsync(conn, disowned)).IsEqualTo(((Guid?)_writer, (long?)null, NO_REBROADCAST | ANSWERED_BY_WRITER))
       .Because("the owner's unknown answer disowns it, and the next ask goes to the service that answered it");
+  }
+
+  /// <summary>
+  /// #3076 against #2867: an owner of a release that cannot place composite children (one answering without stream
+  /// versions) answers a fan-out child unknown because it cannot place it, not because it never wrote it. That answer is
+  /// set aside and asked again; it does not disown the child, which stays with its owner until a release that can answer.
+  /// </summary>
+  [Test]
+  public async Task TheAnswerReceptor_DoesNotDisownOnTheUnknownAnswerOfAReleaseThatCannotPlaceChildrenAsync() {
+    await using var conn = await _openAsync();
+    await _knownAsync(conn, _writer, "writer-service");
+    var child = await _storeAsync(conn, _owner, null, NO_REBROADCAST);
+    await using var services = new ServiceCollection().AddSingleton(_connection()).BuildServiceProvider();
+    var receptor = new OriginPositionsAnswerReceptor(services.GetRequiredService<IServiceScopeFactory>(),
+      NullLogger<OriginPositionsAnswerReceptor>.Instance);
+
+    await receptor.HandleAsync(new OriginPositionsAnswer { OriginServiceId = _owner, OriginServiceName = "owner-service", Unknown = [child] });
+
+    await Assert.That(await _originOfAsync(conn, child)).IsEqualTo(((Guid?)_owner, (long?)null, NO_REBROADCAST))
+      .Because("an earlier release's unknown answer about a fan-out child is set aside, never read as disowning it");
   }
 
   [Test]
