@@ -102,6 +102,8 @@ public static class OperationalTableRegistry {
       "a finished campaign past the Reports retention whose fingerprint has no dead letter left is removed (#2359); running ones are work",
       sweptHere: true),
     _state("wh_doorbell_queue", "work in flight: notifications rung then removed"),
+    _state("wh_doubled_digest_buckets",
+      "digest buckets a restore before 1255 counted twice: one row each until repaired, a refused one kept for the report (#3072, 1312)"),
     _state("wh_environment_binding",
       "configuration: the environment binding and a restored copy's provisional bindings; a rebind replaces them all (#2712)"),
     _rolling("wh_ephemeral_blockers", OperationalCategory.Reports, "replaced on every history walk; bounded by type pairs"),
