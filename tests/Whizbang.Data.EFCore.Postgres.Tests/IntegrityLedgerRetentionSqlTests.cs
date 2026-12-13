@@ -117,8 +117,8 @@ public class IntegrityLedgerRetentionSqlTests : EFCoreTestBase {
     INSERT INTO wh_integrity_ledger (origin_service_id, tenant_scope, event_type, stream_id, origin_lo, origin_hi, local_lo, local_hi,
       last_reported_at, repair_attempts, last_touched, first_seen_at, unhealable_at, lost_at, lost_reason)
     VALUES (@o, '', 'T' || @age, gen_random_uuid(), 1, 2, 3, 4, NOW(), 0, NOW() - make_interval(hours => @age), NOW(),
-            CASE WHEN @settled IS NOT NULL THEN NOW() END, CASE WHEN @settled = 'lost' THEN NOW() END,
-            CASE WHEN @settled = 'lost' THEN 'uncomparable' END)
+            CASE WHEN @settled::text IS NOT NULL THEN NOW() END, CASE WHEN @settled::text = 'lost' THEN NOW() END,
+            CASE WHEN @settled::text = 'lost' THEN 'uncomparable' END)
     """, ("o", origin), ("age", ageHours), ("settled", (object?)settled ?? DBNull.Value));
 
   private Task<long> _reportAsync(Guid origin, Guid stream) => _scalarAsync(

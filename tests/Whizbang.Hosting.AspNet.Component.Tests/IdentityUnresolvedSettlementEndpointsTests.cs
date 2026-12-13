@@ -40,9 +40,9 @@ public class IdentityUnresolvedSettlementEndpointsTests {
     };
     using var host = await _startAsync(api);
 
-    var response = await _postAsync(host, PREFIX + "/settle", $$"""
-      {"originServiceId":"{{_origin}}","reason":"the service was retired","requestedBy":"operator-a","maxRows":2,
-       "cursor":{"streamId":"{{_stream}}","tenantScope":"t-1","eventType":"Contracts.B"}}
+    var response = await _postAsync(host, PREFIX + "/settle", $$$"""
+      {"originServiceId":"{{{_origin}}}","reason":"the service was retired","requestedBy":"operator-a","maxRows":2,
+       "cursor":{"streamId":"{{{_stream}}}","tenantScope":"t-1","eventType":"Contracts.B"}}
       """);
 
     await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -68,7 +68,7 @@ public class IdentityUnresolvedSettlementEndpointsTests {
     await Assert.That(api.Requests.Single().Cursor).IsNull();
 
     _ = await _postAsync(host, "/ops/identity/settle",
-      $$"""{"originServiceId":"{{_origin}}","reason":"r","requestedBy":"o","cursor":{"streamId":"{{_stream}}"}}""");
+      $$$"""{"originServiceId":"{{{_origin}}}","reason":"r","requestedBy":"o","cursor":{"streamId":"{{{_stream}}}"}}""");
     await Assert.That(api.Requests[1].Cursor).IsEqualTo(new IdentityUnresolvedSettlementCursor(_stream, "", ""))
       .Because("a cursor's tenant and type default to empty, as the ledger stores an unscoped row");
   }

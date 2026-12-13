@@ -346,9 +346,13 @@ BEGIN
         v_outcome := 'unrecognized';
       END LOOP;
 
-      IF v_outcome IS NULL AND v_prefix.unpositioned THEN
+      -- Nested, not joined with AND: a record never assigned (no candidate order reached the verification) cannot be
+      -- read at all.
+      IF v_outcome IS NOT NULL THEN
+        NULL;
+      ELSIF v_prefix.unpositioned THEN
         v_outcome := 'unpositioned';
-      ELSIF v_outcome IS NULL AND EXISTS (
+      ELSIF EXISTS (
         SELECT 1
         FROM (
           SELECT u.pos / __SCHEMA__._wh_epoch_width(u.lane) AS epoch, COUNT(*)::int AS n
