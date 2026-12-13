@@ -129,6 +129,74 @@ public class RemoteSendSecurityComponentTests {
       .Because("its local handler runs when the scheduled copy comes back, so it is handled here and keeps #1419's behavior");
   }
 
+  /// <summary>
+  /// A batch is refused whole, before anything runs or is written, when any of its messages is handled nowhere here and
+  /// lacks a required context: no message of it runs locally and no copy is written, so nothing is left half sent.
+  /// </summary>
+  [Test]
+  public async Task ABatchWithARemoteOnlySend_WithoutACallerContext_IsRefusedWhole_BeforeAnythingRunsOrIsWrittenAsync() {
+    var outbox = new PolicyRecordingOutbox();
+    await using var provider = _buildProvider(outbox);
+    var handledHere = Guid.CreateVersion7();
+
+    var refusal = await Assert.That(async () => await provider.GetRequiredService<IDispatcher>().SendManyAsync(
+        new object[] { new SlCommand(handledHere), new RsRemoteCommand(Guid.CreateVersion7()) }))
+      .Throws<SecurityContextRequiredException>();
+
+    await Assert.That(refusal!.MessageType).IsEqualTo(typeof(RsRemoteCommand));
+    await Assert.That(LocalSecurityProbe.HandledCount(handledHere)).IsEqualTo(0)
+      .Because("the whole batch is checked before any message of it runs");
+    await Assert.That(outbox.QueuedOf(typeof(SlCommand)).Count + outbox.QueuedOf(typeof(RsRemoteCommand)).Count).IsEqualTo(0)
+      .Because("no copy of the refused batch is written");
+  }
+
+  [Test]
+  public async Task ATypedBatchOfRemoteOnlySends_WithoutACallerContext_IsRefusedAsync() {
+    var outbox = new PolicyRecordingOutbox();
+    await using var provider = _buildProvider(outbox);
+
+    await Assert.That(async () => await provider.GetRequiredService<IDispatcher>().SendManyAsync(
+        new[] { new RsRemoteCommand(Guid.CreateVersion7()), new RsRemoteCommand(Guid.CreateVersion7()) }))
+      .Throws<SecurityContextRequiredException>();
+
+    await Assert.That(outbox.QueuedOf(typeof(RsRemoteCommand))).IsEmpty();
+  }
+
+  [Test]
+  public async Task ABatchOfRemoteOnlySends_WhenOptedOut_IsSentWholeAsync() {
+    var outbox = new PolicyRecordingOutbox();
+    await using var provider = _buildProvider(outbox, configure: options => options.RefuseRemoteSendsWithoutContext = false);
+
+    await provider.GetRequiredService<IDispatcher>().SendManyAsync(
+      new[] { new RsRemoteCommand(Guid.CreateVersion7()), new RsRemoteCommand(Guid.CreateVersion7()) });
+
+    await Assert.That(outbox.QueuedOf(typeof(RsRemoteCommand)).Count).IsEqualTo(2);
+  }
+
+  [Test]
+  public async Task ABatchHandledHereWhole_WithoutACallerContext_RunsAsBeforeAsync() {
+    var outbox = new PolicyRecordingOutbox();
+    await using var provider = _buildProvider(outbox);
+    var first = Guid.CreateVersion7();
+    var second = Guid.CreateVersion7();
+
+    await provider.GetRequiredService<IDispatcher>().SendManyAsync(new[] { new SlCommand(first), new SlCommand(second) });
+
+    await Assert.That(LocalSecurityProbe.HandledCount(first) + LocalSecurityProbe.HandledCount(second)).IsEqualTo(2)
+      .Because("#1419: messages handled here run without a caller context; their copies' receivers refuse them themselves");
+  }
+
+  [Test]
+  public async Task APublishedBatch_WithoutACallerContext_IsNotASendAndRunsAsBeforeAsync() {
+    var outbox = new PolicyRecordingOutbox();
+    await using var provider = _buildProvider(outbox);
+    var id = Guid.CreateVersion7();
+
+    await provider.GetRequiredService<IDispatcher>().PublishManyAsync(new[] { new SlEvent(id) });
+
+    await Assert.That(LocalSecurityProbe.HandledCount(id)).IsEqualTo(1);
+  }
+
   private static ServiceProvider _buildProvider(
       PolicyRecordingOutbox outbox, bool security = true, Action<MessageSecurityOptions>? configure = null) {
     var services = new ServiceCollection();
