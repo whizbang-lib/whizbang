@@ -10,8 +10,9 @@
 --              send; an origin this service does not audit (no request address) was picked every pass, counted as asked
 --              and never asked, so the walk reported progress it never made and kept the turn of an origin it could ask.
 --
---                wh_origin_version_ask   1206's, copied whole, with p_origins (DEFAULT NULL): only those origins are
---                                 picked. NULL, the call of a release before 1317, is every origin, as before.
+--                wh_origin_version_ask_among   (new) 1206's wh_origin_version_ask, copied whole, with p_origins: only
+--                                 those origins are picked (NULL is every origin). A new name, not a fourth argument, so
+--                                 the ask keeps one arity and 1206's file needs no overload guard.
 --                wh_origin_version_unaskable   (new) the origins held events wait on a version for that are not in
 --                                 p_origins: the fill names each once.
 --
@@ -20,16 +21,16 @@
 --
 --              Cost: none added to the ask; the new read probes one lane index per walk row, once per fill cycle.
 --
---              Rolling deploys: an instance of an earlier release calls the three-argument form, which the default
---              keeps, and asks as before.
+--              Rolling deploys: 1206's wh_origin_version_ask stays as it is; an instance of an earlier release calls it
+--              and asks as before.
 --
--- Reversal: reversible (the down file restores 1206's definition and drops the new function)
+-- Reversal: reversible (the down file drops the two new functions)
 -- Dependencies: 1204, 1206 (the origin-version walk)
--- Objects: wh_origin_version_ask, wh_origin_version_unaskable
+-- Objects: wh_origin_version_ask_among, wh_origin_version_unaskable
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
-SELECT __SCHEMA__.drop_all_overloads('wh_origin_version_ask');
--- ── wh_origin_version_ask: 1206's, copied whole; 1317 asks only the origins the caller can send to ──
+SELECT __SCHEMA__.drop_all_overloads('wh_origin_version_ask_among');
+-- ── wh_origin_version_ask_among: 1206's wh_origin_version_ask, copied whole, asking only the origins the caller can send to ──
 -- <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:Ask_NamesTheReceivedEventsThatHoldASequenceAndNoVersion_InTheOriginsOrder_AndAdvancesPastWhatItReadAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:Ask_WhileRuleOneIsInForce_AsksNothingAsync</tests>
@@ -37,11 +38,11 @@ SELECT __SCHEMA__.drop_all_overloads('wh_origin_version_ask');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:Ask_WithNothingAfterAnyWalksPosition_WritesNoWalk_UntilANewlyReceivedEventIsAskedAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:Ask_PassesAnOriginWithNothingAfterItsPosition_SoAnotherOriginsNewEventIsAskedAtOnceAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:StreamVersions_AnOriginWithNoRequestTopic_IsNotCountedAsAskedAsync</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__.wh_origin_version_ask(
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_origin_version_ask_among(
   p_batch_size INTEGER,
   p_max_read INTEGER,
   p_now TIMESTAMPTZ,
-  p_origins UUID[] DEFAULT NULL
+  p_origins UUID[]
 ) RETURNS TABLE(origin_service_id UUID, event_ids UUID[], rows_read INTEGER) AS $$
 #variable_conflict use_column
 DECLARE
@@ -121,8 +122,8 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-COMMENT ON FUNCTION __SCHEMA__.wh_origin_version_ask(INTEGER, INTEGER, TIMESTAMPTZ, UUID[]) IS
-  '1317 (#3084): only the origins in p_origins (every origin when NULL). Issue #2994: takes the origin asked longest ago and returns the next p_batch_size of its received events that hold a '
+COMMENT ON FUNCTION __SCHEMA__.wh_origin_version_ask_among(INTEGER, INTEGER, TIMESTAMPTZ, UUID[]) IS
+  '1317 (#3084): 1206''s wh_origin_version_ask for only the origins in p_origins (every origin when NULL). Issue #2994: takes the origin asked longest ago and returns the next p_batch_size of its received events that hold a '
   'commit sequence and no origin stream version, after its walk''s position, reading at most p_max_read rows; advances '
   'the walk past every row it consumed. Nothing while stream order rule 1 is in force. 1206: takes only an origin with a '
   'row after its walk''s position, so an ask with nothing to read writes nothing. Called by the origin-position-fill '

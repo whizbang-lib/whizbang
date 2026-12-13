@@ -333,7 +333,7 @@ public sealed class OriginPositionStore {
 
   /// <summary>
   /// #2994: takes the next batch of one origin's received events that hold a commit sequence and no origin stream version
-  /// (<c>wh_origin_version_ask</c>), advancing that origin's walk past the rows it read. Nothing while stream order rule 1
+  /// (<c>wh_origin_version_ask_among</c>), advancing that origin's walk past the rows it read. Nothing while stream order rule 1
   /// is in force.
   /// </summary>
   /// <param name="batchSize">The most events the batch names.</param>
@@ -364,7 +364,7 @@ public sealed class OriginPositionStore {
       CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT origin_service_id, event_ids FROM {_prefix}wh_origin_version_ask($1, $2, $3, $4)", connection);
+      $"SELECT origin_service_id, event_ids FROM {_prefix}wh_origin_version_ask_among($1, $2, $3, $4)", connection);
     command.Parameters.AddWithValue(batchSize);
     command.Parameters.AddWithValue(maxRead);
     command.Parameters.AddWithValue(now);
