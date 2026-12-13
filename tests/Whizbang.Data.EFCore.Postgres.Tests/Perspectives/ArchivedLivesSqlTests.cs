@@ -167,7 +167,8 @@ public class ArchivedLivesSqlTests {
     }
     await db.ExecuteAsync("ANALYZE " + LivesDatabase.ORDER_TABLE);
     var step = new PerspectiveDeletedLivesArchiveStep(NullLogger<PerspectiveDeletedLivesArchiveStep>.Instance);
-    await using var services = _services(db, DeletedLivesRetention.ArchiveSeparately);
+    // No schema configured: the index is built in the connection's own schema, where the table is.
+    await using var services = _services(db, DeletedLivesRetention.ArchiveSeparately, schema: null);
 
     var cycle = await step.ArchiveAsync(services, [await _serviceOfAsync(db)], budget: 10, CancellationToken.None);
     var again = await step.ArchiveAsync(services, [await _serviceOfAsync(db)], budget: 10, CancellationToken.None);
@@ -327,13 +328,14 @@ public class ArchivedLivesSqlTests {
       VALUES (@id, @d, @at, jsonb_build_object('TicketId', @id::text, 'Title', 'closed'), jsonb_build_object(), jsonb_build_object(), NOW(), NOW(), 1)
       """, ("id", stream), ("d", deletedId), ("at", deletedAt));
 
-  private static ServiceProvider _services(LivesDatabase db, DeletedLivesRetention? retention) {
+  // schema: the schema the database is reached in, or null for the connection's own (current_schema()).
+  private static ServiceProvider _services(LivesDatabase db, DeletedLivesRetention? retention, string? schema = "public") {
     var services = new ServiceCollection()
       .AddSingleton(new PostgresArchiveConnection(async ct => {
         var connection = new NpgsqlConnection(db.ConnectionString);
         await connection.OpenAsync(ct);
         return connection;
-      }, "public"));
+      }, schema));
     if (retention is { } configured) {
       services.AddSingleton(Microsoft.Extensions.Options.Options.Create(new PerspectiveSoftDeleteOptions { DeletedLives = configured }));
     }
