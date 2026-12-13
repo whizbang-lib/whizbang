@@ -166,6 +166,26 @@ public abstract partial class Dispatcher(
       + "MessageSecurityOptions.RefuseRemoteSendsWithoutContext to false when the receivers establish the context from the payload.");
   }
 
+  /// <summary>
+  /// The batch form of <see cref="_throwIfRemoteOnlySendNeedsContext"/> (#3079): a send batch is checked whole, before any
+  /// of its messages runs or is written, and refused whole when any message it sends is handled nowhere here and lacks a
+  /// required context, so nothing is left half sent. Only send batches: a published batch is not a send. Each decision
+  /// already says whether its message runs here, now or at its scheduled time.
+  /// </summary>
+  /// <docs>fundamentals/security/message-security#remote-sends</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ABatchWithARemoteOnlySend_WithoutACallerContext_IsRefusedWhole_BeforeAnythingRunsOrIsWrittenAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ATypedBatchOfRemoteOnlySends_WithoutACallerContext_IsRefusedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:APublishedBatch_WithoutACallerContext_IsNotASendAndRunsAsBeforeAsync</tests>
+  private void _throwIfABatchedRemoteOnlySendNeedsContext(DispatchPolicy callPolicy, Type[] types, DispatchDecision[] decisions) {
+    if (!ReferenceEquals(callPolicy, DispatchPolicies.SendMany)) {
+      return;
+    }
+    var context = MessageContext.Create(_cascadeContextFactory.NewRoot());
+    for (var i = 0; i < types.Length; i++) {
+      _throwIfRemoteOnlySendNeedsContext(types[i], context, decisions[i].WriteOutbox, hasLocalHandler: true, decisions[i].Local);
+    }
+  }
+
   /// <summary>The check of <see cref="_throwIfLocalDispatchNeedsContext{TMessage}"/>, for a caller that holds only the type.</summary>
   private void _throwIfLocalDispatchTypeNeedsContext(Type messageType) {
     if (!_localDispatchRequiresContext || ScopeContextAccessor.CurrentContext is not null) {
@@ -5872,6 +5892,7 @@ public abstract partial class Dispatcher(
     foreach (var type in types) {
       _throwIfLocalDispatchTypeNeedsContext(type);
     }
+    _throwIfABatchedRemoteOnlySendNeedsContext(callPolicy, types, decisions);
 
     var batch = new BatchRun(messages, routes, types, decisions);
     var stopAtFirstFailure = options.BatchFailure == BatchFailureMode.Stop;
