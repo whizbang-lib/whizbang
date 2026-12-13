@@ -32,14 +32,19 @@ public partial class WrittenHereOriginRestorationSqlTests {
       """);
     var late = await _emitAsAsync(conn, StoredMetadataCorpus.Billing, STEP_TYPE);
 
+    var (firstReturned, firstThrough) = await _pageAsync(conn, [STEP_TYPE], 100, 100);
+    await Assert.That((firstReturned, firstThrough)).IsEqualTo((1, false)).Because("the first page held one row to return");
+    await Assert.That((await _originOfAsync(conn, early)).Origin).IsEqualTo(_billing);
+
+    // A page of the lane with nothing to return: what the call reads is its page, and only its page.
     var plans = await _lanePlansOfAsync(conn, $"SELECT * FROM wh_integrity_return_to_writers_page(ARRAY['{STEP_TYPE}'], 100, 100, '{FINGERPRINT}')");
 
     await Assert.That(plans.Where(p => p.Relation == "wh_event_store").Max(p => p.RowsRead)).IsLessThanOrEqualTo(101L)
-      .Because("one call reads one page of the local lane, never the lane");
-    await Assert.That((await _originOfAsync(conn, early)).Origin).IsEqualTo(_billing).Because("the first page held it");
+      .Because("one call reads one page of the local lane, never the lane: "
+        + string.Join("; ", plans.Where(p => p.RowsRead > 101).Select(p => $"{p.Type} {p.Relation} {p.Index} {p.RowsRead}")));
     await Assert.That((await _originOfAsync(conn, late)).Origin).IsNull().Because("the last page has not been read yet");
 
-    var calls = 1;
+    var calls = 2;
     var readThrough = false;
     while (!readThrough && calls < 50) {
       readThrough = (await _pageAsync(conn, [STEP_TYPE], 100, 100)).ReadThrough;
@@ -59,13 +64,12 @@ public partial class WrittenHereOriginRestorationSqlTests {
     var second = await _emitAsAsync(conn, StoredMetadataCorpus.Billing, STEP_TYPE);
     var third = await _emitAsAsync(conn, StoredMetadataCorpus.Billing, STEP_TYPE);
 
-    var page = await _pageAsync(conn, [STEP_TYPE], 2, 100);
+    var (returned, through) = await _pageAsync(conn, [STEP_TYPE], 2, 100);
 
-    await Assert.That(page.Returned).IsEqualTo(2).Because("the limit bounds the rows moved");
-    await Assert.That(page.ReadThrough).IsFalse().Because("it stopped at its limit, not at the lane's end");
+    await Assert.That(returned).IsEqualTo(2).Because("the limit bounds the rows moved");
+    await Assert.That(through).IsFalse().Because("it stopped at its limit, not at the lane's end");
     await Assert.That((await _originOfAsync(conn, third)).Origin).IsNull();
-    var rest = await _pageAsync(conn, [STEP_TYPE], 2, 100);
-    await Assert.That((rest.Returned, rest.ReadThrough)).IsEqualTo((1, true)).Because("the next call resumes where the limit stopped");
+    await Assert.That(await _pageAsync(conn, [STEP_TYPE], 2, 100)).IsEqualTo((1, true)).Because("the next call resumes where the limit stopped");
     await Assert.That((await _originOfAsync(conn, first)).Origin).IsEqualTo(_billing);
     await Assert.That((await _originOfAsync(conn, second)).Origin).IsEqualTo(_billing);
     await Assert.That(await _pageAsync(conn, [STEP_TYPE], 0, 100)).IsEqualTo((0, false))
@@ -93,7 +97,7 @@ public partial class WrittenHereOriginRestorationSqlTests {
     return (returned, readThrough);
   }
 
-  private sealed record LanePlanNode(string? Relation, long RowsRead);
+  private sealed record LanePlanNode(string Type, string? Relation, string? Index, long RowsRead);
 
   // Every statement the call runs, nested ones included, as auto_explain reports it (ANALYZE, so rows are actual).
   private static async Task<IReadOnlyList<LanePlanNode>> _lanePlansOfAsync(NpgsqlConnection conn, string sql) {
@@ -128,7 +132,9 @@ public partial class WrittenHereOriginRestorationSqlTests {
     }
     var loops = node.GetProperty("Actual Loops").GetDouble();
     nodes.Add(new LanePlanNode(
+      node.GetProperty("Node Type").GetString()!,
       node.TryGetProperty("Relation Name", out var relation) ? relation.GetString() : null,
+      node.TryGetProperty("Index Name", out var index) ? index.GetString() : null,
       (long)((node.GetProperty("Actual Rows").GetDouble()
         + (node.TryGetProperty("Rows Removed by Filter", out var removed) ? removed.GetDouble() : 0)) * loops)));
   }

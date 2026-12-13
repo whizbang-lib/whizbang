@@ -151,6 +151,12 @@ public sealed partial class MisattributedOriginCorrectionStep : IHeavyMaintenanc
     return new MisattributedOriginCorrectionResult(batches, corrected, walked) { ReturnedToWriters = returned };
   }
 
+  /// <summary>
+  /// #3069: the local-lane rows one return pass reads, as a multiple of the batch size: the pass moves at most a batch of
+  /// them and reads at most this many, whatever the lane's size.
+  /// </summary>
+  internal const int RETURN_PAGE_FACTOR = 10;
+
   /// <summary>#3047: the wh_settings key under which the ownership map's fingerprint is kept once the return is done.</summary>
   internal const string RETURNED_TO_WRITERS_KEY = "integrity_returned_to_writers_fingerprint";
 
@@ -170,20 +176,30 @@ public sealed partial class MisattributedOriginCorrectionStep : IHeavyMaintenanc
     var types = await _localLaneTypesAsync(connection, walk.Prefix, cancellationToken).ConfigureAwait(false);
     string[] targets = [.. types.Where(t => MisattributedOrigin.TrueOwner(t, Guid.Empty, walk.Ownership, walk.OwnedDomains) is not null)];
     long returned = 0;
+    // #3069: one page of the local lane per pass (wh_integrity_return_to_writers_page), from a cursor kept with the map's
+    // fingerprint, so the pass costs its page whatever the lane's size; the return is done once the lane is read through.
+    var readThrough = targets.Length == 0;
     if (targets.Length > 0) {
       await using var move = new WhizbangNpgsqlCommand(
-        $"SELECT event_type, writer_service_id, returned_count FROM {walk.Prefix}wh_integrity_return_to_writers($1, $2)", connection);
+        "SELECT event_type, writer_service_id, returned_count, read_through " +
+        $"FROM {walk.Prefix}wh_integrity_return_to_writers_page($1, $2, $3, $4)", connection);
       move.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = targets });
       move.Parameters.AddWithValue(walk.BatchSize);
+      move.Parameters.AddWithValue(walk.BatchSize * RETURN_PAGE_FACTOR);
+      move.Parameters.AddWithValue(walk.Fingerprint);
       await using var reader = await move.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        readThrough = reader.GetBoolean(3);
+        if (reader.IsDBNull(0)) {
+          continue;
+        }
         var count = reader.GetInt32(2);
         returned += count;
         walk.Metrics?.MisattributedOriginsCorrected.Add(count);
         LogReturnedToWriter(_logger, count, reader.GetString(0), reader.GetGuid(1));
       }
     }
-    if (returned < walk.BatchSize) {
+    if (readThrough) {
       await using var done = new WhizbangNpgsqlCommand($"""
         INSERT INTO {walk.Prefix}wh_settings (setting_key, setting_value, value_type, description)
         VALUES ($1, $2, 'string', 'the ownership map under which the return of other services'' events from the local lane completed (#3047)')
