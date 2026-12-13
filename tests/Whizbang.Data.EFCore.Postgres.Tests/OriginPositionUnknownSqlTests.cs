@@ -110,6 +110,51 @@ public class OriginPositionUnknownSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
+  /// #3086: a consumer holding forty events its origin never wrote under those ids (an origin that rewrote its ids in bulk).
+  /// The first cycle catches up as usual; its answers are all unknown, so from then on the origin is judged to answer
+  /// unknown for nearly everything: each cycle asks at most the ordinary budget, so no cycle resolves more than that, one
+  /// alert names the origin, and its events are not escalated to an operator one by one.
+  /// </summary>
+  [Test]
+  public async Task Resolution_IsBoundedPerCycleAsync() {
+    await using var pair = await ConvergencePair.CreateAsync("unknown-for-nearly-everything", ConnectionString, DbContextOptions,
+      [ConvergenceEmit.TypeOf<EntryAppended>()], o => {
+        o.OriginPositionFill.BatchSize = 5;
+        o.OriginPositionFill.MaxBatchesPerCycle = 1;
+        o.OriginPositionFill.CatchUpBacklog = 10;
+        o.OriginPositionFill.CatchUpMaxBatchesPerCycle = 10;
+        o.OriginPositionFill.CatchUpTarget = TimeSpan.FromSeconds(1);
+        o.OriginPositionFill.UnknownHeavyMinAnswers = 10;
+      });
+    var h = pair.Harness;
+    var stream = TrackedGuid.New().Value;
+    var emitted = await h.EmitAsync(ConvergenceEmit.Of(stream, new EntryAppended(stream, 1)));
+    var phantoms = new HashSet<Guid>();
+    for (var i = 0; i < 40; i++) {
+      var phantom = TrackedGuid.New().Value;
+      _ = await h.DeliverUnderAsync(emitted[0], phantom, withSequence: false);
+      _ = phantoms.Add(phantom);
+    }
+    await h.CheckpointAsync();
+
+    var askedPerDay = new List<int>();
+    for (var day = 1; day <= 5; day++) {
+      pair.Clock.Advance(TimeSpan.FromDays(1));
+      pair.Logs.Cycle = day;
+      var before = h.PositionAsks().Count;
+      _ = await h.RunConsumerPositionFillAsync();
+      askedPerDay.Add(h.PositionAsks().Skip(before).SelectMany(a => a.EventIds).Count(phantoms.Contains));
+    }
+
+    await Assert.That(askedPerDay[0]).IsEqualTo(40).Because("precondition: before any answer, the backlog is caught up with");
+    await Assert.That(askedPerDay.Skip(1).All(n => n <= 5)).IsTrue()
+      .Because($"then each cycle asks, and so resolves, at most the ordinary budget; asked per day: {string.Join(", ", askedPerDay)}");
+    await Assert.That(_escalations(pair)).IsEmpty().Because("its events are not escalated to an operator one by one");
+    await Assert.That(pair.Logs.Entries.Count(e => e.Level >= LogLevel.Warning && e.Message.Contains("nearly everything", StringComparison.Ordinal)))
+      .IsEqualTo(1).Because("one alert names the origin");
+  }
+
+  /// <summary>
   /// The moment an origin is first recorded as one that answers ids, its children answered unknown only by its earlier
   /// release are due at once, inside the recheck interval, and a walk parked over them wakes: nobody waits a day for the
   /// first useful ask. A child it already answered as the new release keeps its wait.
