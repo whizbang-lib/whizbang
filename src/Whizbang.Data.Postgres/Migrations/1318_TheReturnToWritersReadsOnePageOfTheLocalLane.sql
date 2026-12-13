@@ -22,7 +22,9 @@
 --
 --              1276's function stays, for an instance of an earlier release; this release's step calls the page.
 --
---              Cost: at most p_max_read rows read and first hops evaluated per call, whatever the lane's size.
+--              Cost: at most p_max_read rows read and first hops evaluated per call, whatever the lane's size. The
+--              function turns off sequential and bitmap scans, so the page is a range read of the commit sequence index
+--              whatever the planner estimates for a small lane: a lane read in full and sorted is the cost it removes.
 --
 -- Reversal: reversible (the down file drops the function and the cursor)
 -- Dependencies: 1276 (_wh_integrity_move_origins, _wh_first_hop_known_origin, the return)
@@ -128,11 +130,7 @@ BEGIN
   GROUP BY m.event_type, m.writer
   ORDER BY m.event_type, m.writer;
 END;
-$$ LANGUAGE plpgsql
--- The page is a range read of the commit sequence index whatever the planner's estimate of a small lane: a lane read in
--- full and sorted is the cost this function exists to remove.
-SET enable_seqscan = off
-SET enable_bitmapscan = off;
+$$ LANGUAGE plpgsql SET enable_seqscan = off SET enable_bitmapscan = off;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_return_to_writers_page(TEXT[], INTEGER, INTEGER, TEXT) IS
   '1318 (#3069): reads the next p_max_read rows of the local commit order after the cursor kept for p_fingerprint, and moves to its writer''s lane each local row of p_event_types whose first hop names a known service other than this one, at most p_limit, lowest position first, as 1276 does. Each answered row says whether the call read the lane through (one with no type when nothing moved).';
