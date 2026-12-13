@@ -12,10 +12,12 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 /// <summary>
 /// #3087: the cell at the production command timeout. Harness lanes hold hundreds of rows, so a maintenance statement whose
 /// cost grows with the lane (#3067, #3069) passed every scenario and timed out on every pass in production. Here the pair
-/// shares an origin lane of 100,000 events in 10,000 streams, both stores run every statement under a 30-second
-/// statement timeout (the production command timeout), and the whole engine runs to its fixed point: a step that passes the
-/// timeout in two consecutive cycles is a liveness finding (<see cref="LivenessFinding.MaintenanceStepFailed"/>), and the
-/// pair must seal.
+/// shares an origin lane of 100,000 events in 10,000 streams, the consumer writes a lane of its own as large, both stores
+/// run every statement under a 30-second statement timeout (the production command timeout), and the whole engine runs to
+/// its fixed point: a step that passes the timeout in two consecutive cycles is a liveness finding
+/// (<see cref="LivenessFinding.MaintenanceStepFailed"/>), and the pair must seal. At this volume a linear statement still
+/// finishes in time, so a statement's cost per call is held by its plan-shape test (rows read per call, as
+/// <c>ReturnToWriters_OnALargeLane_ReadsAtMostItsPagePerCallAsync</c> does); this cell holds what fails outright at volume.
 /// </summary>
 /// <docs>resilience/integrity-convergence-harness#the-production-volume-cell</docs>
 [Category("Integration")]
@@ -45,9 +47,10 @@ public class ConvergenceProductionVolumeTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// The origin's lane, written straight to its store as history it holds, and the same events received at the consumer
-  /// with the origin's positions and stream versions; each store's digests are then folded from its events, as the heal
-  /// folds them.
+  /// The origin's lane, written straight to its store as history it holds, the same events received at the consumer with
+  /// the origin's positions and stream versions, and a lane of the consumer's own of the same size, so the steps that read
+  /// the local lane (the return of other services' events among them) run at volume too. Each store's digests are then
+  /// folded from its events, as the heal folds them.
   /// </summary>
   private static async Task _seedSharedLaneAsync(TwoServiceHarness h, string type) {
     await using (var origin = new NpgsqlConnection(h.Origin.ConnectionString)) {
@@ -95,10 +98,17 @@ public class ConvergenceProductionVolumeTests : EFCoreTestBase {
              @origin, r.sequence, r.version
       FROM unnest(@ids, @streams, @versions, @sequences) AS r(id, stream, version, sequence)
       ORDER BY r.sequence;
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, created_at, commit_sequence)
+      SELECT gen_random_uuid(), s.stream_id, s.stream_id, 'Bulk', @type, v.version, NOW() - INTERVAL '3 days', nextval('wh_commit_seq')
+      FROM (SELECT gen_random_uuid() AS stream_id FROM generate_series(1, @own_streams)) s
+      CROSS JOIN generate_series(1, @own_per) AS v(version)
+      ORDER BY s.stream_id, v.version;
       SELECT count(*) FROM _wh_heal_stream_digests(NULL, INTERVAL '0 seconds', true);
       """, consumer) { CommandTimeout = 600 }) {
       write.Parameters.AddWithValue(nameof(type), type);
       write.Parameters.AddWithValue("origin", h.OriginId);
+      write.Parameters.AddWithValue("own_streams", EVENTS / PER_STREAM);
+      write.Parameters.AddWithValue("own_per", PER_STREAM);
       write.Parameters.Add(new NpgsqlParameter("ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = ids.ToArray() });
       write.Parameters.Add(new NpgsqlParameter("streams", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = streams.ToArray() });
       write.Parameters.Add(new NpgsqlParameter("versions", NpgsqlDbType.Array | NpgsqlDbType.Integer) { Value = versions.ToArray() });
