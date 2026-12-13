@@ -674,6 +674,8 @@ public static class ServiceCollectionExtensions {
     // An operator's exclusion of received events from integrity checks (#2588): the API, and the maintenance step that
     // applies its queued requests in bounded batches.
     services.TryAddSingleton<global::Whizbang.Core.Messaging.IIntegrityExclusions>(PostgresIntegrityExclusions.FromServices);
+    // An operator's settlement of the identity-unresolved rows of an origin that will never name its children's ids (#3070).
+    services.TryAddSingleton<global::Whizbang.Core.Messaging.IIdentityUnresolvedSettlement>(PostgresIdentityUnresolvedSettlement.FromServices);
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityExclusionStep>(
       IntegrityExclusionStep.FromServices));
     // The maintenance step that distills staged event metadata into routes and traces (#1726).

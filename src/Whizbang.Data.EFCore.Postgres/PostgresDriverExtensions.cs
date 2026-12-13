@@ -552,6 +552,9 @@ public static class PostgresDriverExtensions {
         // step that applies its queued requests in bounded batches under the maintainer duty, idle-gated.
         // <docs>resilience/integrity-exclusions</docs>
         selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.IIntegrityExclusions>(PostgresIntegrityExclusions.FromServices);
+        // TURNKEY: an operator's settlement of the identity-unresolved rows of an origin that will never name its
+        // children's ids (#3070): the API the operator endpoint calls. Never run by the framework itself.
+        selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.IIdentityUnresolvedSettlement>(PostgresIdentityUnresolvedSettlement.FromServices);
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityExclusionStep>(
           IntegrityExclusionStep.FromServices));
         // #1734: the scheduled disposition of sealed streams, on the same database as the archive store.

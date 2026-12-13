@@ -146,6 +146,8 @@ public static class OperationalTableRegistry {
     _rolling("wh_integrity_ledger", OperationalCategory.RepairLedger,
       "own bound: a bucket is removed when it heals or is forgotten; the rest are open divergences, capped at integrity_ledger_max_entries"),
     _rolling("wh_integrity_ledger_tally", OperationalCategory.MaintenanceRuns, "own retention: two progress windows"),
+    _state("wh_integrity_operator_settlements",
+      "audit: one row per operator settlement of an origin's identity-unresolved rows (#3070, 1313); bounded by operator calls"),
     _state("wh_integrity_origin_correction", "one cursor per correction walk"),
     _rolling("wh_integrity_origin_rewrites", OperationalCategory.RewriteLog,
       "removed after the RewriteLog retention, oldest generation first, and capped at integrity_origin_rewrite_log_rows; the log start moves with it",
