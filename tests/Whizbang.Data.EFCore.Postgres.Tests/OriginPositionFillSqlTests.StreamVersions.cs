@@ -106,8 +106,9 @@ public partial class OriginPositionFillSqlTests {
     var askedOrigins = new[] { one, two, three, four }.Select(x => x?.OriginServiceId).ToArray();
     await Assert.That(new[] { one, two, three, four }.Where(x => x is not null).SelectMany(x => x!.EventIds))
       .IsEquivalentTo([a1, a2, b1]).Because("each origin's events are asked, one per call");
-    await Assert.That(askedOrigins.Count(o => o is null)).IsEqualTo(1)
-      .Because("one call read only the versioned row its bound of one allowed, and asked nothing");
+    await Assert.That(new[] { one, two, three, four }.Count(x => x is { EventIds.Count: 0 })).IsEqualTo(1)
+      .Because("one call read only the versioned row its bound of one allowed, and asked nothing; the lane is not read "
+        + "through, so it answers an empty batch rather than none (#3084)");
     await Assert.That(askedOrigins.Where(o => o is not null).Distinct().Count()).IsEqualTo(2)
       .Because("the origin asked longest ago is taken next, so neither starves the other");
   }
@@ -255,28 +256,29 @@ public partial class OriginPositionFillSqlTests {
       _services(new StreamIntegrityOptions { OriginPositionFill = { StreamVersionBatchesPerCycle = 0 } }, transport, tracker, metrics),
       CancellationToken.None);
 
-    await Assert.That(cycle.StreamVersionsRequested).IsEqualTo(2L)
-      .Because("two batches, the version asks' own budget: one of the audited origin, and one of the origin nothing audits, which is not sent");
+    await Assert.That(cycle.StreamVersionsRequested).IsEqualTo(4L)
+      .Because("two batches, the version asks' own budget, both of the audited origin: the origin nothing audits has no request "
+        + "address, so it is not asked at all (#3084)");
     await Assert.That(cycle.Requested).IsEqualTo(0L).Because("no position is missing, so the positions' budget asked nothing");
     await Assert.That(off.StreamVersionsRequested).IsEqualTo(0L).Because("a budget of zero asks for none");
     var sent = transport.Published.Where(p => p.EnvelopeType?.Contains(nameof(RequestOriginPositions), StringComparison.Ordinal) == true).ToList();
-    await Assert.That(sent.Count).IsEqualTo(1);
-    await Assert.That(sent[0].Destination.Address).IsEqualTo("origin.requests");
+    await Assert.That(sent.Count).IsEqualTo(2);
+    await Assert.That(sent.All(p => p.Destination.Address == "origin.requests")).IsTrue();
     await Assert.That(logger.Entries.Count(e => e.Level == LogLevel.Information
-      && e.Message.Contains("for the stream versions of 2 received event(s)", StringComparison.Ordinal))).IsEqualTo(1);
+      && e.Message.Contains("for the stream versions of 2 received event(s)", StringComparison.Ordinal))).IsEqualTo(2);
     await Assert.That(logger.Entries.Any(e => e.Message.Contains(unaudited.ToString(), StringComparison.Ordinal))).IsTrue()
       .Because("the origin nothing audits is named, once");
     listener.RecordObservableInstruments();
-    await Assert.That(requested.Sum()).IsEqualTo(2L);
+    await Assert.That(requested.Sum()).IsEqualTo(4L);
 
-    // The next cycle takes the audited origin's remaining events in one batch, and finds nothing left for the other. A
-    // host that registers no metrics asks all the same.
+    // The next cycle takes the audited origin's remaining event, and asks nothing of the other. A host that registers no
+    // metrics asks all the same.
     var next = await step.FillAsync(
       _services(new StreamIntegrityOptions { OriginPositionFill = { BatchSize = 5, StreamVersionBatchesPerCycle = 2 } }, transport, tracker, metrics: null),
       CancellationToken.None);
-    await Assert.That(next.StreamVersionsRequested).IsEqualTo(3L);
+    await Assert.That(next.StreamVersionsRequested).IsEqualTo(1L);
     listener.RecordObservableInstruments();
-    await Assert.That(requested.Max()).IsEqualTo(2L).Because("the cycle without metrics counted nothing");
+    await Assert.That(requested.Max()).IsEqualTo(4L).Because("the cycle without metrics counted nothing");
   }
 
   [Test]
@@ -361,6 +363,62 @@ public partial class OriginPositionFillSqlTests {
     await Assert.That(await _storedVersionAsync(conn, first)).IsEqualTo(3L);
     await Assert.That(afterTheUpgrade).IsNull()
       .Because("an origin of this release that answers no version no longer holds the event, so the walk moves on");
+  }
+
+  /// <summary>
+  /// #3084: a batch that read only events already given their version has nothing to ask, but the lane is not read
+  /// through: the cycle goes on to the next batch within its budget instead of ending the pass.
+  /// </summary>
+  [Test]
+  public async Task StreamVersions_ABatchOfOnlyVersionedRows_DoesNotEndThePassAsync() {
+    await using var conn = await _openAsync();
+    await _ruleTwoAsync(conn);
+    var origin = TrackedGuid.New().Value;
+    for (var i = 1; i <= 4; i++) {
+      var id = await _seedAsync(conn, origin, i * 10, minutesAgo: 60 - i);
+      if (i <= 2) {
+        await _versionAsync(conn, id, i);
+      }
+    }
+    var tracker = new IntegrityGapTracker();
+    tracker.RecordCheckpoint(origin, "origin-svc", _t0, "origin.requests");
+    var options = new StreamIntegrityOptions {
+      OriginPositionFill = { BatchSize = 2, MaxRowsReadPerBatch = 2, StreamVersionBatchesPerCycle = 2 },
+    };
+    await using var services = _services(options, new IntegrityWireTransport(), tracker, metrics: null);
+
+    var cycle = await new OriginPositionFillStep(new ListLogger()).FillAsync(services, CancellationToken.None);
+
+    await Assert.That(cycle.StreamVersionsRequested).IsEqualTo(2L)
+      .Because("the first batch read two versioned events and asked nothing; the second asked the two that lack a version");
+  }
+
+  /// <summary>
+  /// #3084: an origin this service holds events from but has no request address for is not asked, so it is not counted as
+  /// asked; it is named once, not once a cycle.
+  /// </summary>
+  [Test]
+  public async Task StreamVersions_AnOriginWithNoRequestTopic_IsNotCountedAsAskedAsync() {
+    await using var conn = await _openAsync();
+    await _ruleTwoAsync(conn);
+    var unreachable = TrackedGuid.New().Value;
+    for (var i = 1; i <= 3; i++) {
+      _ = await _seedAsync(conn, unreachable, i * 10, minutesAgo: 60 - i);
+    }
+    var options = new StreamIntegrityOptions { OriginPositionFill = { BatchSize = 2, StreamVersionBatchesPerCycle = 2 } };
+    await using var services = _services(options, new IntegrityWireTransport(), new IntegrityGapTracker(), metrics: null);
+    var logger = new ListLogger();
+    var step = new OriginPositionFillStep(logger);
+
+    _ = await step.FillAsync(services, CancellationToken.None);
+    _ = await step.FillAsync(services, CancellationToken.None);
+
+    await Assert.That(await _scalarAsync(conn,
+      $"SELECT COALESCE((SELECT asked FROM wh_origin_version_walk WHERE origin_service_id = '{unreachable}'), 0)")).IsEqualTo(0L)
+      .Because("nothing was sent to it, so nothing is counted as asked");
+    await Assert.That(logger.Entries.Count(e => e.Level == LogLevel.Warning && e.Message.Contains(unreachable.ToString(), StringComparison.Ordinal)
+      && e.Message.Contains("no request address", StringComparison.Ordinal))).IsEqualTo(1)
+      .Because("it is named once, not once a cycle");
   }
 
   private static Task _ruleTwoAsync(NpgsqlConnection conn) => _executeNonQueryAsync(conn,
