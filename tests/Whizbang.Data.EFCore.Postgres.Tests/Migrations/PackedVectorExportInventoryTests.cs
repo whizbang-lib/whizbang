@@ -71,6 +71,8 @@ public partial class PackedVectorExportInventoryTests {
     ["wh_backfill_stream_lifecycle_batch"] = (Use.InProcess, "sizes the body for the lifecycle ledger"),
     ["_wh_record_ephemeral_blockers"] = (Use.InProcess, "reads whether a body exists, for ephemeral conversion"),
     ["wh_scan_closed_saga_runs"] = (Use.InProcess, "#2762: reads a closing event's entity id, in the database, to arm its run's reclaim"),
+    ["wh_release_dead_lettered_saga_reclaims"] = (Use.InProcess,
+      "#3077: reads a closing event's entity id, in the database, to arm again a run whose reclaim trigger dead-lettered"),
     ["wh_archive_stream"] = (Use.StorageCopy, "moves an archived stream's bodies to wh_event_archive in the stored form"),
     ["wh_truncate_stream_prefix"] = (Use.StorageCopy, "moves a truncated prefix's bodies to wh_event_archive in the stored form"),
     ["wh_origin_position_resolve_unknown"] = (Use.InProcess,

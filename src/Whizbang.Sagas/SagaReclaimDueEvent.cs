@@ -28,7 +28,7 @@ namespace Whizbang.Sagas;
 /// <tests>tests/Whizbang.Sagas.Tests/SagaReclaimTests.cs:Close_SchedulesTheReclaimForTheEndOfTheGraceAsync</tests>
 /// <tests>tests/Whizbang.Sagas.Tests/SagaReclaimTests.cs:ReclaimDueEvent_RoundTripsThroughTheFrameworkContextAsync</tests>
 [PinnedId("f85a2e45-24cf-4d3f-97b0-1e0525272d13")]
-public class SagaReclaimDueEvent : SagaEventBase, ISagaEvent {
+public class SagaReclaimDueEvent : SagaEventBase, ISagaEvent, Whizbang.Core.Messaging.ISelfAddressedEvent {
 
   /// <summary>The name of the saga the run belongs to.</summary>
   public string SagaName { get; set; } = string.Empty;

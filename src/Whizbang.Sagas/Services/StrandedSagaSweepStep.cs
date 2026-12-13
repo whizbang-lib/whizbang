@@ -65,12 +65,55 @@ public sealed partial class StrandedSagaSweepStep(ILogger<StrandedSagaSweepStep>
       }
     }
     try {
+      await _armRunsWhoseTriggerDeadLetteredAsync(services, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+      LogDeadLetteredReleaseFailed(logger, ex);
+    }
+    try {
       await _armClosedRunsFromTheirClaimsAsync(services, wakes, cancellationToken).ConfigureAwait(false);
     } catch (OperationCanceledException) {
       throw;
     } catch (Exception ex) {
       LogClosedRunScanFailed(logger, ex);
     }
+  }
+
+  /// <summary>How many closed runs one pass releases and arms again because their trigger dead-lettered (#3077).</summary>
+  internal const int DEAD_LETTERED_RELEASE_LIMIT = 100;
+
+  /// <summary>How many times one run's trigger is armed again after it dead-lettered, before it waits for an operator.</summary>
+  internal const int MAX_REARMS_PER_RUN = 3;
+
+  /// <summary>
+  /// Arms again each closed run whose reclaim trigger was armed and then dead-lettered for good (#3077): the driver gives
+  /// back its reclaim claim, which otherwise reads as armed forever, and settles the dead letters as superseded, for the
+  /// sagas this host reclaims (known, and not keeping their progress), at most <see cref="DEAD_LETTERED_RELEASE_LIMIT"/>
+  /// per pass and <see cref="MAX_REARMS_PER_RUN"/> times per run. Each is armed in its tenant, as the closed-run scan arms.
+  /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#a-trigger-that-dead-lettered</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/Services/ClosedRunReclaimSweepTests.cs:Sweep_ClosedRunWhoseTriggerDeadLettered_IsArmedAgainInItsTenantAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/Services/ClosedRunReclaimSweepTests.cs:Sweep_ReleaseFails_IsLogged_AndTheScanStillRunsAsync</tests>
+  private async Task _armRunsWhoseTriggerDeadLetteredAsync(IServiceProvider services, CancellationToken cancellationToken) {
+    if (services.GetService<SagaOptions>() is not { } options || services.GetService<ISagaEventEmitter>() is not { } emitter) {
+      return;
+    }
+    var reclaimed = options.KnownSagaNames()
+      .Where(name => options.ProgressDispositionFor(name) != SagaProgressDisposition.Keep)
+      .ToList();
+    var released = await emitter.ReleaseDeadLetteredReclaimsAsync(reclaimed, DEAD_LETTERED_RELEASE_LIMIT, MAX_REARMS_PER_RUN, cancellationToken)
+      .ConfigureAwait(false);
+    if (released is not { Count: > 0 }) {
+      return;
+    }
+    var armed = 0;
+    foreach (var run in released) {
+      if (await _armReclaimAsync(emitter, options, run, cancellationToken).ConfigureAwait(false)) {
+        armed++;
+      }
+    }
+    LogDeadLetteredRunsArmed(logger, released.Count, armed);
   }
 
   /// <summary>
@@ -159,6 +202,14 @@ public sealed partial class StrandedSagaSweepStep(ILogger<StrandedSagaSweepStep>
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "Arming the reclaim of closed {SagaName} run {RunId} failed; the other runs were still armed and this one retries on a later cycle")]
   private static partial void LogClosedRunArmFailed(ILogger logger, string sagaName, Guid runId, Exception exception);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Released the reclaim claim of {Released} closed saga run(s) whose trigger was dead-lettered for good, settling those dead letters as superseded, and armed {Armed} again")]
+  private static partial void LogDeadLetteredRunsArmed(ILogger logger, int released, int armed);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Releasing the closed saga runs whose reclaim trigger dead-lettered failed; the release retries next cycle")]
+  private static partial void LogDeadLetteredReleaseFailed(ILogger logger, Exception exception);
 
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "Scanning the closed saga runs for missing reclaim triggers failed; the scan retries next cycle")]

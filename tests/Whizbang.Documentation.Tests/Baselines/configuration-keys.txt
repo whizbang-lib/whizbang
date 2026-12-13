@@ -268,6 +268,7 @@ Whizbang:Locks:WaitPollInterval
 Whizbang:MessageSecurity:AllowAnonymous
 Whizbang:MessageSecurity:EnableAuditLogging
 Whizbang:MessageSecurity:PropagateToOutgoingMessages
+Whizbang:MessageSecurity:RefuseRemoteSendsWithoutContext
 Whizbang:MessageSecurity:RequireContextForLocalDispatch
 Whizbang:MessageSecurity:Timeout
 Whizbang:MessageSecurity:ValidateCredentials
@@ -917,6 +918,7 @@ Whizbang:Workers:Maintenance:StuckRowSentinelMaxAttempts
 Whizbang:Workers:Maintenance:TableRewrite:PgRepack:ClientPath
 Whizbang:Workers:Maintenance:TableRewrite:PgRepack:Mode
 Whizbang:Workers:Maintenance:TableRewriteBloatThreshold
+Whizbang:Workers:Maintenance:TableRewriteMinBytes
 Whizbang:Workers:Maintenance:TableRewriteMinRows
 Whizbang:Workers:Maintenance:TableRewriteRegrowthFactor
 Whizbang:Workers:Maintenance:TableRewriteStrategy

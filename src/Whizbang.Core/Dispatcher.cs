@@ -135,6 +135,57 @@ public abstract partial class Dispatcher(
     _throwIfLocalDispatchTypeNeedsContext(message.GetType());
   }
 
+  /// <summary>
+  /// Refuses a send handled nowhere in this process when the caller has no security context and the policy requires one
+  /// (#3079): message security is registered, <see cref="Security.MessageSecurityOptions.AllowAnonymous"/> is false and
+  /// <see cref="Security.MessageSecurityOptions.RefuseRemoteSendsWithoutContext"/> is true. Every receiver under that policy
+  /// would refuse it, so the caller is told instead. The scope the message would carry decides: the caller's context, the
+  /// ambient one, or the marker a control-plane message or an exempt type gets; a system event is never refused.
+  /// </summary>
+  /// <param name="messageType">The message's type.</param>
+  /// <param name="context">The message context the send runs under.</param>
+  /// <param name="writesOutbox">Whether the send writes an outbox copy for another service.</param>
+  /// <param name="hasLocalHandler">Whether this process has a handler for it.</param>
+  /// <param name="localRun">When the local handler runs, if at all.</param>
+  /// <exception cref="SecurityContextRequiredException">The send carries no context and one is required.</exception>
+  /// <docs>fundamentals/security/message-security#remote-sends</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ARemoteOnlySend_WithoutACallerContext_IsRefusedBeforeAnythingIsWrittenAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ARemoteOnlySend_WithACallerContext_IsSentAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ARemoteOnlySend_WithoutACallerContext_IsSent_WhenNothingRequiresAContextAsync</tests>
+  private void _throwIfRemoteOnlySendNeedsContext(
+      Type messageType, IMessageContext context, bool writesOutbox, bool hasLocalHandler, LocalRun localRun) {
+    var handledHere = hasLocalHandler && localRun != LocalRun.None;
+    if (!writesOutbox || handledHere || !_remoteSendRequiresContext || _getScopeDeltaForHop(context, messageType) is not null
+        || typeof(SystemEvents.ISystemEvent).IsAssignableFrom(messageType)) {
+      return;
+    }
+    throw new SecurityContextRequiredException(messageType,
+      $"Message type '{TypeNameFormatter.DisplayName(messageType)}' is sent to another service with no caller context, and this "
+      + "service's security policy requires one (MessageSecurityOptions.AllowAnonymous is false), so every receiver would refuse it. "
+      + "Send it with a context (AsSystem(), a tenant, or the caller's own), exempt the type, or set "
+      + "MessageSecurityOptions.RefuseRemoteSendsWithoutContext to false when the receivers establish the context from the payload.");
+  }
+
+  /// <summary>
+  /// The batch form of <see cref="_throwIfRemoteOnlySendNeedsContext"/> (#3079): a send batch is checked whole, before any
+  /// of its messages runs or is written, and refused whole when any message it sends is handled nowhere here and lacks a
+  /// required context, so nothing is left half sent. Only send batches: a published batch is not a send. Each decision
+  /// already says whether its message runs here, now or at its scheduled time.
+  /// </summary>
+  /// <docs>fundamentals/security/message-security#remote-sends</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ABatchWithARemoteOnlySend_WithoutACallerContext_IsRefusedWhole_BeforeAnythingRunsOrIsWrittenAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ATypedBatchOfRemoteOnlySends_WithoutACallerContext_IsRefusedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:APublishedBatch_WithoutACallerContext_IsNotASendAndRunsAsBeforeAsync</tests>
+  private void _throwIfABatchedRemoteOnlySendNeedsContext(DispatchPolicy callPolicy, Type[] types, DispatchDecision[] decisions) {
+    if (!ReferenceEquals(callPolicy, DispatchPolicies.SendMany)) {
+      return;
+    }
+    var context = MessageContext.Create(_cascadeContextFactory.NewRoot());
+    for (var i = 0; i < types.Length; i++) {
+      _throwIfRemoteOnlySendNeedsContext(types[i], context, decisions[i].WriteOutbox, hasLocalHandler: true, decisions[i].Local);
+    }
+  }
+
   /// <summary>The check of <see cref="_throwIfLocalDispatchNeedsContext{TMessage}"/>, for a caller that holds only the type.</summary>
   private void _throwIfLocalDispatchTypeNeedsContext(Type messageType) {
     if (!_localDispatchRequiresContext || ScopeContextAccessor.CurrentContext is not null) {
@@ -913,6 +964,11 @@ public abstract partial class Dispatcher(
   private readonly HashSet<Type>? _declaredUnscopedTypes = _messageSecurityOptions(serviceProvider)?.ExemptMessageTypes;
   // Whether a dispatch handled here must have a caller context (#1419); false, the default, trusts it
   private readonly bool _localDispatchRequiresContext = _messageSecurityOptions(serviceProvider)?.RequireContextForLocalDispatch ?? false;
+  // Whether a send handled nowhere here must carry a context (#3079): message security registered, anonymous refused,
+  // and the refusal not opted out of
+  private readonly bool _remoteSendRequiresContext =
+    _messageSecurityOptions(serviceProvider) is { AllowAnonymous: false, RefuseRemoteSendsWithoutContext: true }
+    && serviceProvider.GetService<Microsoft.Extensions.DependencyInjection.IServiceProviderIsService>()?.IsService(typeof(Security.IMessageSecurityContextProvider)) == true;
   // The types the application exempts from that requirement; empty when no security options are configured
   private readonly HashSet<Type> _localDispatchExemptTypes = _messageSecurityOptions(serviceProvider)?.ExemptMessageTypes ?? [];
 
@@ -1703,6 +1759,9 @@ public abstract partial class Dispatcher(
       // An event sent with a Local or EventStoreOnly route is stored without being sent (#1410 follow-up)
       var writeCopy = writeOutbox || (decision.WriteEventStoreOnly && ownsOutboxWrite);
       if (decision.Local != LocalRun.Now || invoker == null) {
+        // #3079: a send handled nowhere here, with no caller context under a policy that requires one, is refused before
+        // anything is written; a send also handled here (deferred to its scheduled time) keeps #1419's behavior.
+        _throwIfRemoteOnlySendNeedsContext(messageType, context, writeOutbox, hasLocalHandler: invoker != null, decision.Local);
         return writeCopy
           ? await _sendToOutboxViaScopeAsync(message, messageType, context, callerMemberName, callerFilePath, callerLineNumber, options,
               scheduledFor: decision.DeferUntil, localDeferred: decision.Local == LocalRun.AtScheduledTime, eventStoreOnly: !writeOutbox)
@@ -5179,6 +5238,8 @@ public abstract partial class Dispatcher(
       // Add hop with metadata and scope
       var hopMetadata = _createHopMetadata(eventData, eventType, sourceEnvelope);
       _addOutboxHop(jsonEnvelope, destination, hopMetadata, sourceEnvelope, eventType);
+      // #3078: an event only its publisher acts on is addressed to this service, so other services store it settled.
+      _addressToPublisher(jsonEnvelope, eventType);
 
       // Build and queue the outbox message
       // The stream its first hop names, or its message id: the rule the typed outbox path and every receiver use. The
@@ -5831,6 +5892,7 @@ public abstract partial class Dispatcher(
     foreach (var type in types) {
       _throwIfLocalDispatchTypeNeedsContext(type);
     }
+    _throwIfABatchedRemoteOnlySendNeedsContext(callPolicy, types, decisions);
 
     var batch = new BatchRun(messages, routes, types, decisions);
     var stopAtFirstFailure = options.BatchFailure == BatchFailureMode.Stop;
@@ -6615,6 +6677,28 @@ public abstract partial class Dispatcher(
   private static string _hopTopic(string? destination) => destination ?? "(event-store)";
 
   /// <summary>
+  /// Addresses an event only its publisher acts on (<see cref="ISelfAddressedEvent"/>) to this service (#3078), unless the
+  /// envelope already names a target or this service cannot name itself: a target it cannot name would make every
+  /// receiver, itself included, store the event settled.
+  /// </summary>
+  /// <docs>fundamentals/messaging/directed-messages#self-addressed-events</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/SelfAddressedEventComponentTests.cs:ASelfAddressedEvent_IsWrittenAddressedToThePublishingServiceAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/SelfAddressedEventComponentTests.cs:AnOrdinaryEvent_StaysABroadcastAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/SelfAddressedEventComponentTests.cs:ASelfAddressedEvent_OfAServiceThatDoesNotKnowItsName_StaysABroadcastAsync</tests>
+  private void _addressToPublisher<TMessage>(MessageEnvelope<TMessage> envelope, Type? payloadType) {
+    if (envelope.Target is null && payloadType is not null && typeof(ISelfAddressedEvent).IsAssignableFrom(payloadType)
+        && _ownServiceName is { } serviceName) {
+      envelope.Target = serviceName;
+    }
+  }
+
+  // This service's name for addressing, or null when it cannot name itself (#3078).
+  private string? _ownServiceName => _instanceProvider.ServiceName is { Length: > 0 } name
+      && !string.Equals(name, ServiceInstanceInfo.Unknown.ServiceName, StringComparison.Ordinal)
+    ? name
+    : null;
+
+  /// <summary>
   /// Creates an OutboxMessage for work coordinator pattern.
   /// Extracts stream_id from aggregate ID or falls back to message ID.
   /// Type information is preserved in the MessageEnvelope&lt;TMessage&gt; instance itself.
@@ -6641,6 +6725,9 @@ public abstract partial class Dispatcher(
     // QueuedAt is the time the message is written to the outbox (#1557): stamped on the copy this row
     // stores and sends, from the injected clock. A message with no QueuedAt property is returned as is.
     envelope.Payload = (TMessage)AutoPopulatePopulatorRegistry.PopulateQueued(envelope.Payload!, _timeProvider.GetUtcNow());
+
+    // #3078: an event only its publisher acts on is addressed to this service, so other services store it settled.
+    _addressToPublisher(envelope, payloadType);
 
     // The stream its first hop names, or its message id: read the way every receiver reads it, so a consumer stores
     // the message on the stream this producer stores it on (#1798).

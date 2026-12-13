@@ -62,6 +62,35 @@ public interface IClosedRunReclaimer {
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperClosedRunReclaimTests.cs:Scan_NamesTheClosedRunsWithNoReclaimClaim_WithTheirTenantAndEntityAsync</tests>
   Task<ClosedRunScan?> ScanClosedRunsAsync(string? after, int window, string closingEventType, CancellationToken cancellationToken = default)
     => Task.FromResult<ClosedRunScan?>(null);
+
+  /// <summary>
+  /// Gives back the reclaim claim of closed runs whose trigger was armed and then dead-lettered for good, and names them
+  /// so the stranded-saga sweep arms them again (#3077).
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// The reclaim claim doubles as the "armed" mark, so a run whose only trigger ended held for review, or permanently
+  /// failed, was read as armed forever. For at most <paramref name="limit"/> closed runs of <paramref name="sagaNames"/>
+  /// whose trigger has such a dead letter (not an operator's hold), no copy recovered or still recovering, and no trigger
+  /// waiting in the outbox or an inbox, this settles those dead letters as superseded (PermanentlyFailed, never
+  /// re-driven), deletes the reclaim claim and returns the run with its closed time, tenant and entity. A run already
+  /// re-armed <paramref name="maxRearms"/> times keeps its claim and its held dead letter for an operator.
+  /// </para>
+  /// <para>The default, for a reclaimer written before this existed, cannot tell and returns <see langword="null"/>.</para>
+  /// </remarks>
+  /// <param name="triggerType">The reclaim trigger's type in its stored form.</param>
+  /// <param name="sagaNames">The sagas this host reclaims; another saga's runs are left to the host that runs it.</param>
+  /// <param name="closingEventType">The closing event's type in its stored form, which the tenant and entity are read from.</param>
+  /// <param name="limit">The most runs one call releases.</param>
+  /// <param name="maxRearms">How many times one run's trigger may be armed again.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The runs released, to arm again; <see langword="null"/> when this cannot be told.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#a-trigger-that-dead-lettered</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Sagas/ClosedRunReclaimTests.cs:Release_AClosedRunWhoseTriggerDeadLettered_IsNamedToBeArmedAgainInItsTenantAsync</tests>
+  Task<IReadOnlyList<UnarmedClosedRun>?> ReleaseDeadLetteredReclaimsAsync(
+      string triggerType, IReadOnlyCollection<string> sagaNames, string closingEventType, int limit, int maxRearms,
+      CancellationToken cancellationToken = default)
+    => Task.FromResult<IReadOnlyList<UnarmedClosedRun>?>(null);
 }
 
 /// <summary>One window of the closed-run scan (<see cref="IClosedRunReclaimer.ScanClosedRunsAsync"/>).</summary>

@@ -245,6 +245,13 @@ public sealed class SagaOptions {
     return _declaredAbandonAfter.TryGetValue(sagaName, out var declared) ? declared : SagaAbandonRegistry.For(sagaName);
   }
 
+  /// <summary>
+  /// Every saga this host knows a timeframe for, from its declarations, its configuration and the generated registry: the
+  /// sagas whose closed runs the stranded-saga sweep may reclaim (#3077).
+  /// </summary>
+  internal IReadOnlyList<string> KnownSagaNames() =>
+    [.. _declaredAbandonAfter.Keys.Concat(_configuredAbandonAfter.Keys).Concat(SagaAbandonRegistry.Names).Distinct(StringComparer.Ordinal)];
+
   /// <summary>Records the timeframe this host declared for a hand-written saga service; the first declaration stands.</summary>
   internal void DeclareAbandonAfter(string sagaName, TimeSpan abandonAfter) => _declaredAbandonAfter.TryAdd(sagaName, abandonAfter);
 
