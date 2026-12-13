@@ -3319,6 +3319,8 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// The table's stream column: the primary key of an ordinary perspective table, the leading part of a keyed one's
   /// composite key (#3013), which <see cref="_appendCompositePrimaryKey"/> declares.
   /// </summary>
+  // #3063: a keyed model keeps no lives. Its rows are the items of a collection the stream holds, and a keyed delete
+  // (RowsChange.Delete) removes an item from that collection, which is not deleting the record.
   private static string _idColumn(PerspectiveModelInfo perspective) =>
     perspective.Keyed is null
       ? "  id UUID NOT NULL,\n  deleted_id UUID NOT NULL DEFAULT '" + LIVE_KEY + "',\n  deleted_at TIMESTAMPTZ,"

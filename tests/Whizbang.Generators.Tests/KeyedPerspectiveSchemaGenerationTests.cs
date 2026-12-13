@@ -133,9 +133,10 @@ public class KeyedPerspectiveSchemaGenerationTests {
   }
 
   /// <summary>
-  /// #3063: a keyed model keeps no lives. Its rows are many per stream, each addressed by the stream and its row key, and
-  /// a delete is per row: lives for keyed rows would key every row by its life too, which is a design of its own
-  /// (fundamentals/perspectives/keyed-perspectives#deleted-rows). Until then its table has no life columns.
+  /// #3063: a keyed model keeps no lives, by design. Its rows are the items of a collection the stream holds, each
+  /// addressed by the stream and its row key; a keyed delete (<c>RowsChange.Delete</c>) removes an item from that
+  /// collection, which is not deleting the record, so there is no deleted record to keep
+  /// (fundamentals/perspectives/keyed-perspectives#deleted-rows). Its table has no life columns.
   /// </summary>
   [Test]
   public async Task Schema_AKeyedModel_KeepsNoLives_ItsTableHasNoLifeColumnsAsync() {
