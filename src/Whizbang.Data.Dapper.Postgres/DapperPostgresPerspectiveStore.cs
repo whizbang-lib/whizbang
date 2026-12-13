@@ -115,7 +115,8 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     await conn.OpenAsync(cancellationToken);
     if (await PerspectiveLifeSql.ReadLatestDeletedAsync(conn, null, _table, streamId, cancellationToken) is not { } read) {
       // #3063: a stream whose deleted records were all archived apart from it continues its most recent archived one.
-      var archived = await PerspectiveLifeSql.ReadArchivedAsync<TModel>(conn, null, _store, streamId, jsonOptions, latestOnly: true, cancellationToken);
+      var archived = await PerspectiveLifeSql.ReadArchivedAsync<TModel>(
+      conn, null, _store, streamId, jsonOptions, c => _selectColumn(c, conn.Database, tableName), latestOnly: true, cancellationToken);
       return archived is [var (life, lifeRead)]
         ? new PerspectiveStoredLife<TModel>(life.DeletedId, life.DeletedAt, life.Model, lifeRead)
         : null;
@@ -147,7 +148,8 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
   public async Task<IReadOnlyList<PerspectiveArchivedLife<TModel>>> ReadArchivedLivesAsync(Guid streamId, CancellationToken cancellationToken = default) {
     await using var conn = new NpgsqlConnection(connectionString);
     await conn.OpenAsync(cancellationToken);
-    var archived = await PerspectiveLifeSql.ReadArchivedAsync<TModel>(conn, null, _store, streamId, jsonOptions, latestOnly: false, cancellationToken);
+    var archived = await PerspectiveLifeSql.ReadArchivedAsync<TModel>(
+      conn, null, _store, streamId, jsonOptions, c => _selectColumn(c, conn.Database, tableName), latestOnly: false, cancellationToken);
     return [.. archived.Select(static a => a.Life)];
   }
 

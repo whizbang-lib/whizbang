@@ -275,9 +275,7 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     if (row is null) {
       // #3063: a stream whose deleted records were all archived apart from it continues its most recent archived one.
       var archived = await _withConnectionAsync((connection, transaction) =>
-        Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.ReadArchivedAsync<TModel>(
-          connection, transaction, PerspectiveRowVersionSql.MappedTable<TModel>(_context), streamId,
-          Perspectives.PerspectiveDocumentSerialization.Options, latestOnly: true, cancellationToken), cancellationToken);
+        _readArchivedAsync(connection, transaction, streamId, latestOnly: true, cancellationToken), cancellationToken);
       return archived is [var (life, lifeRead)]
         ? new PerspectiveStoredLife<TModel>(life.DeletedId, life.DeletedAt, life.Model, lifeRead)
         : null;
@@ -325,10 +323,18 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     }
     Perspectives.ProtectedDocumentMembers.UseKeysOf(_context);
     var archived = await _withConnectionAsync((connection, transaction) =>
-      Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.ReadArchivedAsync<TModel>(
-        connection, transaction, PerspectiveRowVersionSql.MappedTable<TModel>(_context), streamId,
-        Perspectives.PerspectiveDocumentSerialization.Options, latestOnly: false, cancellationToken), cancellationToken);
+      _readArchivedAsync(connection, transaction, streamId, latestOnly: false, cancellationToken), cancellationToken);
     return [.. archived.Select(static a => a.Life)];
+  }
+
+  /// <summary>The stream's archived records, read over the mapped table's shape, its promoted columns as this store reads them.</summary>
+  private Task<List<(PerspectiveArchivedLife<TModel> Life, PerspectiveApplyRead Read)>> _readArchivedAsync(
+      Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction? transaction, Guid streamId, bool latestOnly,
+      CancellationToken cancellationToken) {
+    var store = PerspectiveRowVersionSql.MappedTable<TModel>(_context);
+    return Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.ReadArchivedAsync<TModel>(
+      connection, transaction, store, streamId, Perspectives.PerspectiveDocumentSerialization.Options,
+      c => _selectColumn(c, connection.Database, store), latestOnly, cancellationToken);
   }
 
   /// <inheritdoc/>

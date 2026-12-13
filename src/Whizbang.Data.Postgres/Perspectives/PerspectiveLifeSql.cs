@@ -220,12 +220,14 @@ public static class PerspectiveLifeSql {
   /// <param name="store">The live store as the statements name it.</param>
   /// <param name="streamId">The stream.</param>
   /// <param name="options">The options the store's documents are read with.</param>
+  /// <param name="selectColumn">How the driver selects a promoted column (a vector as its components), as its own reads do.</param>
   /// <param name="latestOnly">Whether to read only the most recently deleted one.</param>
   /// <param name="cancellationToken">Cancellation.</param>
   /// <returns>Each archived record with its read.</returns>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The read both drivers share: where it runs (connection, transaction), what it reads (store, stream, latest only), and how each driver reads its own documents and columns (options, column select). A request type would exist only to be unpacked on the first line.")]
   internal static async Task<List<(PerspectiveArchivedLife<TModel> Life, PerspectiveApplyRead Read)>> ReadArchivedAsync<TModel>(
       NpgsqlConnection connection, NpgsqlTransaction? transaction, string store, Guid streamId, JsonSerializerOptions options,
-      bool latestOnly, CancellationToken cancellationToken) where TModel : class {
+      Func<SplitPhysicalColumn, string> selectColumn, bool latestOnly, CancellationToken cancellationToken) where TModel : class {
     var archived = new List<(PerspectiveArchivedLife<TModel>, PerspectiveApplyRead)>();
     if (await PerspectiveLifeKeys.ShapeAsync(connection, transaction, store, cancellationToken).ConfigureAwait(false)
         == PerspectiveLifeKeyShape.NoLives) {
@@ -234,9 +236,7 @@ public static class PerspectiveLifeSql {
     }
     SplitPhysicalFieldRegistry.TryGet<TModel>(out var split);
     var columns = split?.Columns ?? [];
-    var physical = string.Concat(columns.Select(c => ", " + (c.IsVector
-      ? SharedVectorColumns.SelectVector(c, connection.Database, store)
-      : PgIdentifier.QuoteFolded(c.Name))));
+    var physical = string.Concat(columns.Select(c => ", " + selectColumn(c)));
     var first = 1 + columns.Count;
     // The document first and the promoted columns after it, where the physical column reader expects them.
     await using var command = new WhizbangNpgsqlCommand(

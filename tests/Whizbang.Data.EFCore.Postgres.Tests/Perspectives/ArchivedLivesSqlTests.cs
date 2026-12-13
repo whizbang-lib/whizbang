@@ -173,6 +173,8 @@ public class ArchivedLivesSqlTests {
     await step.RunAsync(services, CancellationToken.None);
 
     await Assert.That(step.Name).IsEqualTo("perspective-deleted-lives-archive");
+    await Assert.That(PerspectiveDeletedLivesArchiveStep.FromServices(new ServiceCollection().AddLogging().BuildServiceProvider()))
+      .IsNotNull().Because("a host's logger is used when it has one");
     await Assert.That(await _archivedAsync(db, LivesDatabase.ORDER_TABLE)).IsEqualTo(1L)
       .Because("this test assembly registers its perspectives under its own service name");
   }
