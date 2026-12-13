@@ -248,12 +248,12 @@ public class DispatcherSagaEventEmitterTests {
     var released = await emitter.ReleaseDeadLetteredReclaimsAsync(["SagaA"], 10, 3, CancellationToken.None);
 
     await Assert.That(released).IsSameReferenceAs(reclaimer.Released);
-    var call = reclaimer.Releases.Single();
-    await Assert.That(call.TriggerType).IsEqualTo(Whizbang.Core.TypeNameFormatter.Format(typeof(SagaReclaimDueEvent)));
-    await Assert.That(call.ClosingEventType).IsEqualTo(Whizbang.Core.TypeNameFormatter.Format(typeof(SagaClosedEvent)));
-    await Assert.That(call.SagaNames).IsEquivalentTo(["SagaA"]);
-    await Assert.That(call.Limit).IsEqualTo(10);
-    await Assert.That(call.MaxRearms).IsEqualTo(3);
+    var (triggerType, sagaNames, closingEventType, limit, maxRearms) = reclaimer.Releases.Single();
+    await Assert.That(triggerType).IsEqualTo(Whizbang.Core.TypeNameFormatter.Format(typeof(SagaReclaimDueEvent)));
+    await Assert.That(closingEventType).IsEqualTo(Whizbang.Core.TypeNameFormatter.Format(typeof(SagaClosedEvent)));
+    await Assert.That(sagaNames).IsEquivalentTo(["SagaA"]);
+    await Assert.That(limit).IsEqualTo(10);
+    await Assert.That(maxRearms).IsEqualTo(3);
     await Assert.That(await ((ISagaEventEmitter)new DispatcherSagaEventEmitter(new RecordingDispatcher(), new Claims(), reclaimer: null))
       .ReleaseDeadLetteredReclaimsAsync(["SagaA"], 10, 3, CancellationToken.None)).IsNull();
     await Assert.That(await ((ISagaEventEmitter)new OnceOnlyEmitter()).ReleaseDeadLetteredReclaimsAsync(["SagaA"], 10, 3, CancellationToken.None)).IsNull()
