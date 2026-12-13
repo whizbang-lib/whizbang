@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Data.Common;
+using System.Text.Json;
 using Npgsql;
 using NpgsqlTypes;
 using Whizbang.Core.Perspectives;
@@ -61,13 +62,14 @@ public static class PerspectiveLifeSql {
   /// <param name="connection">An open connection.</param>
   /// <param name="transaction">The caller's transaction, or null.</param>
   /// <param name="table">The table as the statements name it.</param>
+  /// <param name="store">The live store as the statements name it, whose archive also holds deleted records (#3063).</param>
   /// <param name="streamIds">The streams.</param>
   /// <param name="cancellationToken">Cancellation.</param>
-  /// <returns>The streams with a deleted record.</returns>
+  /// <returns>The streams with a deleted record, in the table or archived apart from it.</returns>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteStoreSqlTests.cs:DeletedAmong_NamesTheStreamsWithADeletedRecord_InOneQueryAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperSoftDeleteStoreTests.cs:DeletedAmong_NamesTheStreamsWithADeletedRecord_InOneQueryAsync</tests>
   public static async Task<IReadOnlySet<Guid>> DeletedAmongAsync(
-      NpgsqlConnection connection, NpgsqlTransaction? transaction, string table, IReadOnlyCollection<Guid> streamIds,
+      NpgsqlConnection connection, NpgsqlTransaction? transaction, string table, string store, IReadOnlyCollection<Guid> streamIds,
       CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(connection);
     ArgumentNullException.ThrowIfNull(streamIds);
@@ -77,10 +79,13 @@ public static class PerspectiveLifeSql {
           == PerspectiveLifeKeyShape.NoLives) {
       return deleted;
     }
+    // #3063: a stream whose deleted records were all archived apart from it is still a deleted stream.
     await using var command = new WhizbangNpgsqlCommand(
-      "SELECT DISTINCT id FROM " + table + " WHERE id = ANY(@ids) AND deleted_id <> " + PerspectiveLifeKeys.LiveKeyLiteral,
+      "SELECT id FROM " + table + " WHERE id = ANY(@ids) AND deleted_id <> " + PerspectiveLifeKeys.LiveKeyLiteral
+      + " UNION SELECT a.stream_id FROM " + ArchiveTableBeside(store) + " a WHERE a.table_name = @t AND a.stream_id = ANY(@ids)",
       connection, transaction);
     command.Parameters.Add(new NpgsqlParameter("ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = streamIds.ToArray() });
+    command.Parameters.Add(new NpgsqlParameter("t", NpgsqlDbType.Text) { Value = ArchiveKeyOf(store) });
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       deleted.Add(reader.GetGuid(0));
@@ -181,5 +186,168 @@ public static class PerspectiveLifeSql {
     command.Parameters.Add(new NpgsqlParameter(prefix + "at", NpgsqlDbType.TimestampTz) {
       Value = bound.DeletedAt is { } at ? at.ToUniversalTime() : DBNull.Value,
     });
+  }
+  /// <summary>The archive of deleted records moved out of their tables under ArchiveSeparately (#3063).</summary>
+  internal const string ARCHIVE_TABLE = "wh_perspective_archived_lives";
+
+  /// <summary>The archive beside a perspective table named <paramref name="table"/>: in its schema when it is qualified.</summary>
+  /// <param name="table">The perspective table as the statements name it.</param>
+  /// <returns>The archive, named the same way.</returns>
+  internal static string ArchiveTableBeside(string table) {
+    var dot = table.LastIndexOf('.');
+    return dot < 0 ? ARCHIVE_TABLE : table[..(dot + 1)] + ARCHIVE_TABLE;
+  }
+
+  /// <summary>
+  /// The name a table's archived records are keyed by (<c>wh_perspective_archived_lives.table_name</c>): its bare name,
+  /// unquoted, as <c>wh_perspective_registry</c> names it.
+  /// </summary>
+  /// <param name="table">The live store as the statements name it, bare or qualified, either part quoted.</param>
+  /// <returns>The bare name.</returns>
+  internal static string ArchiveKeyOf(string table) {
+    var bare = table[(table.LastIndexOf('.') + 1)..];
+    return bare.StartsWith('"') ? bare[1..^1].Replace("\"\"", "\"", StringComparison.Ordinal) : bare;
+  }
+
+  /// <summary>
+  /// Reads the stream's archived deleted records (#3063), newest deletion first, or only the newest. Each is put back over
+  /// the store's current shape (<c>jsonb_populate_record</c>), so a Split model's promoted fields are read from their
+  /// columns as a table read reads them. An archived record has no row version: its read is unchecked.
+  /// </summary>
+  /// <typeparam name="TModel">The read model.</typeparam>
+  /// <param name="connection">An open connection.</param>
+  /// <param name="transaction">The caller's transaction, or null.</param>
+  /// <param name="store">The live store as the statements name it.</param>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="options">The options the store's documents are read with.</param>
+  /// <param name="latestOnly">Whether to read only the most recently deleted one.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>Each archived record with its read.</returns>
+  internal static async Task<List<(PerspectiveArchivedLife<TModel> Life, PerspectiveApplyRead Read)>> ReadArchivedAsync<TModel>(
+      NpgsqlConnection connection, NpgsqlTransaction? transaction, string store, Guid streamId, JsonSerializerOptions options,
+      bool latestOnly, CancellationToken cancellationToken) where TModel : class {
+    var archived = new List<(PerspectiveArchivedLife<TModel>, PerspectiveApplyRead)>();
+    if (await PerspectiveLifeKeys.ShapeAsync(connection, transaction, store, cancellationToken).ConfigureAwait(false)
+        == PerspectiveLifeKeyShape.NoLives) {
+      // A table with no life columns keeps no deleted records, and has none archived.
+      return archived;
+    }
+    SplitPhysicalFieldRegistry.TryGet<TModel>(out var split);
+    var columns = split?.Columns ?? [];
+    var physical = string.Concat(columns.Select(c => ", " + (c.IsVector
+      ? SharedVectorColumns.SelectVector(c, connection.Database, store)
+      : PgIdentifier.QuoteFolded(c.Name))));
+    var first = 1 + columns.Count;
+    // The document first and the promoted columns after it, where the physical column reader expects them.
+    await using var command = new WhizbangNpgsqlCommand(
+      "SELECT s.data::text" + physical + ", s.deleted_id, s.deleted_at, s.wh_archived_at, "
+      + "'0'::xid, s.metadata->>'EventId', s.metadata->>'EventType', s.metadata->>'CommitSequence', s.scope::text "
+      + "FROM (SELECT (jsonb_populate_record(NULL::" + store + ", a.row_data)).*, a.archived_at AS wh_archived_at FROM "
+      + ArchiveTableBeside(store) + " a WHERE a.stream_id = @id AND a.table_name = @t) s "
+      + "ORDER BY s.deleted_at DESC, s.deleted_id DESC" + (latestOnly ? " LIMIT 1" : ""), connection, transaction);
+    command.Parameters.AddWithValue("id", streamId);
+    command.Parameters.Add(new NpgsqlParameter("t", NpgsqlDbType.Text) { Value = ArchiveKeyOf(store) });
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      var data = reader.GetString(0);
+      // #2918: the keys a protected model's sealed members name are cached before the synchronous converter reads them.
+      await Whizbang.Core.DataProtection.ProtectedDocuments.PrefetchStoredKeysAsync(typeof(TModel), data, cancellationToken).ConfigureAwait(false);
+      var model = (TModel)JsonSerializer.Deserialize(data, options.GetTypeInfo(typeof(TModel)))!;
+      if (split is not null) {
+        model = split.Hydrate(model, new NpgsqlPhysicalColumnReader(reader, columns, options));
+      }
+      var read = await PerspectiveRowVersionCommands.ApplyReadAtAsync(reader, first + 3, cancellationToken).ConfigureAwait(false);
+      archived.Add((
+        new PerspectiveArchivedLife<TModel>(
+          reader.GetGuid(first), reader.GetFieldValue<DateTimeOffset>(first + 1), reader.GetFieldValue<DateTimeOffset>(first + 2), model),
+        read with { Version = PerspectiveRowVersion.Unchecked }));
+    }
+    return archived;
+  }
+
+  /// <summary>Which of <paramref name="deletedIds"/> name an archived deleted record of the stream (#3063).</summary>
+  /// <param name="connection">An open connection.</param>
+  /// <param name="transaction">The caller's transaction, or null.</param>
+  /// <param name="store">The live store as the statements name it.</param>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="deletedIds">The deleting events to ask about.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The deleting events whose records are archived.</returns>
+  internal static async Task<IReadOnlySet<Guid>> ArchivedAmongAsync(
+      NpgsqlConnection connection, NpgsqlTransaction? transaction, string store, Guid streamId, IReadOnlyCollection<Guid> deletedIds,
+      CancellationToken cancellationToken) {
+    var archived = new HashSet<Guid>();
+    if (deletedIds.Count == 0) {
+      return archived;
+    }
+    await using var command = new WhizbangNpgsqlCommand(
+      "SELECT a.deleted_id FROM " + ArchiveTableBeside(store) + " a WHERE a.stream_id = @id AND a.table_name = @t AND a.deleted_id = ANY(@ids)",
+      connection, transaction);
+    command.Parameters.AddWithValue("id", streamId);
+    command.Parameters.Add(new NpgsqlParameter("t", NpgsqlDbType.Text) { Value = ArchiveKeyOf(store) });
+    command.Parameters.Add(new NpgsqlParameter("ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = deletedIds.ToArray() });
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      archived.Add(reader.GetGuid(0));
+    }
+    return archived;
+  }
+
+  /// <summary>Removes every archived deleted record of the stream (#3063).</summary>
+  /// <param name="connection">An open connection.</param>
+  /// <param name="transaction">The caller's transaction, or null.</param>
+  /// <param name="store">The live store as the statements name it.</param>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The records removed.</returns>
+  internal static async Task<int> RemoveArchivedAsync(
+      NpgsqlConnection connection, NpgsqlTransaction? transaction, string store, Guid streamId, CancellationToken cancellationToken) {
+    await using var command = new WhizbangNpgsqlCommand(PurgeArchivedSql(store, "@id", "@t", hold: null), connection, transaction);
+    command.Parameters.AddWithValue("id", streamId);
+    command.Parameters.Add(new NpgsqlParameter("t", NpgsqlDbType.Text) { Value = ArchiveKeyOf(store) });
+    return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// The delete of a stream's archived deleted records a purge runs with its delete of the stream's records (#3063),
+  /// under the same hold when the purge carries one.
+  /// </summary>
+  /// <param name="store">The live store as the statements name it.</param>
+  /// <param name="id">The stream's parameter.</param>
+  /// <param name="key">The parameter bound to <see cref="ArchiveKeyOf"/> of the store.</param>
+  /// <param name="hold">The purge's hold predicate, or null.</param>
+  /// <returns>The statement.</returns>
+  internal static string PurgeArchivedSql(string store, string id, string key, string? hold) =>
+    "DELETE FROM " + ArchiveTableBeside(store) + " WHERE stream_id = " + id + " AND table_name = " + key
+      + (hold is null ? "" : " AND " + hold);
+
+  /// <summary>
+  /// Puts the archived deleted record a write moves from back in the table first (#3063): an undelete of a record that was
+  /// archived apart from its stream. Nothing for a write that inserts, moves the live record, or moves a record that is
+  /// in the table.
+  /// </summary>
+  /// <param name="connection">An open connection.</param>
+  /// <param name="transaction">The caller's transaction, or null.</param>
+  /// <param name="table">The table the write lands in, as the statements name it.</param>
+  /// <param name="store">The live store as the statements name it.</param>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="life">The life the write lands on, or null.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The records put back.</returns>
+  internal static async Task<int> RestoreArchivedAsync(
+      NpgsqlConnection connection, NpgsqlTransaction? transaction, string table, string store, Guid streamId,
+      PerspectiveLifeWrite? life, CancellationToken cancellationToken) {
+    if (life is not { FromKey: { } from } || from == PerspectiveLives.LiveKey) {
+      return 0;
+    }
+    await using var command = new WhizbangNpgsqlCommand(
+      "WITH restored AS (DELETE FROM " + ArchiveTableBeside(store) + " a "
+      + "WHERE a.stream_id = @id AND a.table_name = @t AND a.deleted_id = @d RETURNING a.row_data) "
+      + "INSERT INTO " + table + " SELECT (jsonb_populate_record(NULL::" + table + ", r.row_data)).* FROM restored r "
+      + "ON CONFLICT DO NOTHING", connection, transaction);
+    command.Parameters.AddWithValue("id", streamId);
+    command.Parameters.Add(new NpgsqlParameter("t", NpgsqlDbType.Text) { Value = ArchiveKeyOf(store) });
+    command.Parameters.AddWithValue("d", from);
+    return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 }

@@ -114,7 +114,11 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     await using var conn = new NpgsqlConnection(connectionString);
     await conn.OpenAsync(cancellationToken);
     if (await PerspectiveLifeSql.ReadLatestDeletedAsync(conn, null, _table, streamId, cancellationToken) is not { } read) {
-      return null;
+      // #3063: a stream whose deleted records were all archived apart from it continues its most recent archived one.
+      var archived = await PerspectiveLifeSql.ReadArchivedAsync<TModel>(conn, null, _store, streamId, jsonOptions, latestOnly: true, cancellationToken);
+      return archived is [var (life, lifeRead)]
+        ? new PerspectiveStoredLife<TModel>(life.DeletedId, life.DeletedAt, life.Model, lifeRead)
+        : null;
     }
     await Whizbang.Core.DataProtection.ProtectedDocuments.PrefetchStoredKeysAsync(typeof(TModel), read.Data, cancellationToken);
     var model = (TModel)JsonSerializer.Deserialize(read.Data, jsonOptions.GetTypeInfo(typeof(TModel)))!;
@@ -134,7 +138,34 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
   public async Task<IReadOnlySet<Guid>?> DeletedAmongAsync(IReadOnlyCollection<Guid> streamIds, CancellationToken cancellationToken = default) {
     await using var conn = new NpgsqlConnection(connectionString);
     await conn.OpenAsync(cancellationToken);
-    return await PerspectiveLifeSql.DeletedAmongAsync(conn, null, _table, streamIds, cancellationToken);
+    return await PerspectiveLifeSql.DeletedAmongAsync(conn, null, _table, _store, streamIds, cancellationToken);
+  }
+
+  /// <inheritdoc/>
+  /// <remarks>Read from the archive of the store's own table, whichever table a rebuild redirects this flow to.</remarks>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperArchivedLivesTests.cs:ReadArchivedLives_ReadsTheStreamsArchivedRecords_NewestDeletionFirstAsync</tests>
+  public async Task<IReadOnlyList<PerspectiveArchivedLife<TModel>>> ReadArchivedLivesAsync(Guid streamId, CancellationToken cancellationToken = default) {
+    await using var conn = new NpgsqlConnection(connectionString);
+    await conn.OpenAsync(cancellationToken);
+    var archived = await PerspectiveLifeSql.ReadArchivedAsync<TModel>(conn, null, _store, streamId, jsonOptions, latestOnly: false, cancellationToken);
+    return [.. archived.Select(static a => a.Life)];
+  }
+
+  /// <inheritdoc/>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperArchivedLivesTests.cs:ArchivedLivesAmong_NamesTheArchivedDeletingEvents_AndRemoveTakesThemAllAsync</tests>
+  public async Task<IReadOnlySet<Guid>> ArchivedLivesAmongAsync(
+      Guid streamId, IReadOnlyCollection<Guid> deletedIds, CancellationToken cancellationToken = default) {
+    await using var conn = new NpgsqlConnection(connectionString);
+    await conn.OpenAsync(cancellationToken);
+    return await PerspectiveLifeSql.ArchivedAmongAsync(conn, null, _store, streamId, deletedIds, cancellationToken);
+  }
+
+  /// <inheritdoc/>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperArchivedLivesTests.cs:ArchivedLivesAmong_NamesTheArchivedDeletingEvents_AndRemoveTakesThemAllAsync</tests>
+  public async Task RemoveArchivedLivesAsync(Guid streamId, CancellationToken cancellationToken = default) {
+    await using var conn = new NpgsqlConnection(connectionString);
+    await conn.OpenAsync(cancellationToken);
+    await PerspectiveLifeSql.RemoveArchivedAsync(conn, null, _store, streamId, cancellationToken);
   }
 
   /// <inheritdoc/>
@@ -246,15 +277,20 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     Task.CompletedTask; // Dapper commits immediately, no pending changes
 
   /// <inheritdoc/>
+  /// <remarks>#3063: the stream's deleted records archived apart from it go in the same statement, under the same hold.</remarks>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperArchivedLivesTests.cs:APurge_RemovesTheArchivedRecords_AndUnderAStaleFenceRemovesNothingAsync</tests>
   public async Task PurgeAsync(Guid streamId, CancellationToken cancellationToken = default) {
     await using var conn = new NpgsqlConnection(connectionString);
     await conn.OpenAsync(cancellationToken);
 
     // #2788: a strict perspective's purge lands only while its cursor holds the generation the worker read.
     var fence = PerspectiveCursorFences.For(streamId);
-    var sql = $"DELETE FROM {_table} WHERE id = @p_id" + (fence is null ? "" : " AND " + _hold("@p_id"));
+    var hold = fence is null ? null : _hold("@p_id");
+    var sql = "WITH wb_archived AS (" + PerspectiveLifeSql.PurgeArchivedSql(_store, "@p_id", "@p_store", hold) + ") "
+      + $"DELETE FROM {_table} WHERE id = @p_id" + (hold is null ? "" : " AND " + hold);
     await using var cmd = new WhizbangNpgsqlCommand(sql, conn);
     cmd.Parameters.AddWithValue("p_id", streamId);
+    cmd.Parameters.Add(new NpgsqlParameter("p_store", NpgsqlDbType.Text) { Value = PerspectiveLifeSql.ArchiveKeyOf(_store) });
     await _executeFencedAsync(cmd, streamId, fence, cancellationToken);
   }
 
@@ -375,6 +411,8 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     // #3063: the write lands on the live record unless the runner named another life; the conflict target and the live
     // predicate follow the table's key shape.
     var (life, shape, lifeColumns, lifeValues) = await _lifeOfAsync(conn, id, cancellationToken);
+    // #3063: an undelete of a record archived apart from its stream puts it back first, so the move finds it.
+    await PerspectiveLifeSql.RestoreArchivedAsync(conn, null, _table, _store, id, life, cancellationToken);
     var live = PerspectiveLifeKeys.LivePredicate(shape, _table + ".");
     var insert = $"""
       INSERT INTO {_table} (id, data, metadata, scope, created_at, updated_at, version{lifeColumns}{physicalColumns})

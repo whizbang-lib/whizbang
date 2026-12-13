@@ -76,7 +76,7 @@ public class ArchivedLivesStoreTests {
 
   [Test]
   public async Task AStreamWhoseDeletedRecordsAreArchived_IsStillADeletedStream_ForItsBatchesAsync() {
-    await using var db = await LivesDatabase.CreateAsync("arch_deleted_stream");
+    await using var db = await LivesDatabase.CreateAsync("arch_del_stream");
     var archivedOnly = Guid.CreateVersion7();
     var both = Guid.CreateVersion7();
     var deleting = Guid.CreateVersion7();
@@ -180,7 +180,7 @@ public class ArchivedLivesStoreTests {
 
   [Test]
   public async Task APurge_UnderACursorFence_RemovesTheArchivedRecordsInItsTransaction_AndAStaleOneRemovesNothingAsync() {
-    await using var db = await LivesDatabase.CreateAsync("arch_purge_fence");
+    await using var db = await LivesDatabase.CreateAsync("arch_purge_fnc");
     var (stale, current) = (Guid.CreateVersion7(), Guid.CreateVersion7());
     foreach (var stream in new[] { stale, current }) {
       await SoftDeleteStoreSqlTests._insertAsync(db, stream, Guid.CreateVersion7(), _first, "archived");

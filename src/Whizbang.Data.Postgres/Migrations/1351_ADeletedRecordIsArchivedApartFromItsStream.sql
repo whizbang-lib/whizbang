@@ -70,7 +70,28 @@ BEGIN
     RETURN 0;
   END IF;
 
-  v_moved := 0;
+  EXECUTE format(
+    'WITH due AS (
+       SELECT t.id, t.deleted_id FROM %I.%I t
+       WHERE t.deleted_id <> %L::uuid
+         AND t.deleted_at < NOW() - $1
+         AND NOT EXISTS (
+           SELECT 1 FROM %I.wh_perspective_row_hold h
+           WHERE h.table_name = %L AND h.row_id = t.id AND h.hold_until > NOW())
+       LIMIT $2
+       FOR UPDATE SKIP LOCKED),
+     moved AS (
+       DELETE FROM %I.%I t USING due d
+       WHERE t.id = d.id AND t.deleted_id = d.deleted_id
+       RETURNING t.id, t.deleted_id, t.deleted_at, to_jsonb(t) AS row_data),
+     stored AS (
+       INSERT INTO %I.wh_perspective_archived_lives (stream_id, table_name, deleted_id, deleted_at, row_data)
+       SELECT m.id, %L, m.deleted_id, m.deleted_at, m.row_data FROM moved m
+       ON CONFLICT (stream_id, table_name, deleted_id) DO NOTHING)
+     SELECT count(*)::integer FROM moved',
+    v_schema, p_table, __EMPTY_UUID__, v_schema, p_table, v_schema, p_table, v_schema, p_table)
+  INTO v_moved
+  USING p_older_than, p_limit;
 
   RETURN v_moved;
 END;

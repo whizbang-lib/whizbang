@@ -64,6 +64,8 @@ public sealed class DeletedLivesAttribute(DeletedLivesRetention retention) : Att
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/SoftDeleteRetentionTests.cs</tests>
 public static class PerspectiveSoftDeleteRetention {
   private static readonly global::System.Collections.Concurrent.ConcurrentDictionary<Type, (DeletedLivesRetention Retention, int ArchiveAfterDays)> _declared = new();
+  private static readonly global::System.Collections.Concurrent.ConcurrentDictionary<string, (DeletedLivesRetention Retention, int ArchiveAfterDays)> _declaredByName =
+    new(StringComparer.Ordinal);
 
   /// <summary>Records a perspective's declared retention for its model. Called by generated code.</summary>
   /// <param name="modelType">The perspective's model.</param>
@@ -73,6 +75,10 @@ public static class PerspectiveSoftDeleteRetention {
   public static void Register(Type modelType, DeletedLivesRetention retention, int archiveAfterDays) {
     ArgumentNullException.ThrowIfNull(modelType);
     _declared[modelType] = (retention, archiveAfterDays);
+    // Also by the name wh_perspective_registry stores, so a maintenance step finds it without loading the type.
+    if (TypeNameFormatter.TryFormatClrTypeName(modelType, out var name)) {
+      _declaredByName[name] = (retention, archiveAfterDays);
+    }
   }
 
   /// <summary>The retention <paramref name="modelType"/> is kept under, and how long its deleted records stay.</summary>
@@ -83,10 +89,7 @@ public static class PerspectiveSoftDeleteRetention {
   public static (DeletedLivesRetention Retention, TimeSpan ArchiveAfter) Resolve(Type modelType, PerspectiveSoftDeleteOptions options) {
     ArgumentNullException.ThrowIfNull(modelType);
     ArgumentNullException.ThrowIfNull(options);
-    if (!_declared.TryGetValue(modelType, out var declared)) {
-      return (options.DeletedLives, options.ArchiveDeletedLivesAfter);
-    }
-    return (declared.Retention, declared.ArchiveAfterDays < 0 ? options.ArchiveDeletedLivesAfter : TimeSpan.FromDays(declared.ArchiveAfterDays));
+    return _resolve(_declared.TryGetValue(modelType, out var declared) ? declared : null, options);
   }
 
   /// <summary>
@@ -101,6 +104,14 @@ public static class PerspectiveSoftDeleteRetention {
   public static (DeletedLivesRetention Retention, TimeSpan ArchiveAfter) Resolve(string clrTypeName, PerspectiveSoftDeleteOptions options) {
     ArgumentException.ThrowIfNullOrWhiteSpace(clrTypeName);
     ArgumentNullException.ThrowIfNull(options);
-    return (options.DeletedLives, options.ArchiveDeletedLivesAfter);
+    return _resolve(_declaredByName.TryGetValue(clrTypeName, out var declared) ? declared : null, options);
+  }
+
+  private static (DeletedLivesRetention Retention, TimeSpan ArchiveAfter) _resolve(
+      (DeletedLivesRetention Retention, int ArchiveAfterDays)? declared, PerspectiveSoftDeleteOptions options) {
+    if (declared is not { } found) {
+      return (options.DeletedLives, options.ArchiveDeletedLivesAfter);
+    }
+    return (found.Retention, found.ArchiveAfterDays < 0 ? options.ArchiveDeletedLivesAfter : TimeSpan.FromDays(found.ArchiveAfterDays));
   }
 }

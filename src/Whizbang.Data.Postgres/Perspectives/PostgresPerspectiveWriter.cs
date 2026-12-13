@@ -273,6 +273,7 @@ internal static class PostgresPerspectiveWriter {
       NpgsqlCommand command, PerspectiveWriteShape shape, List<int> rows, WriteContext context, PerspectiveWriteFence? fence,
       string? cursorPrefix) {
     command.CommandText = PerspectiveWriteSql.PurgeStatement(shape.Table, fence, cursorPrefix);
+    command.Parameters.Add(new NpgsqlParameter("wb_store", NpgsqlDbType.Text) { Value = PerspectiveLifeSql.ArchiveKeyOf(shape.Table) });
     if (cursorPrefix is not null) {
       command.Parameters.Add(new NpgsqlParameter("cns", NpgsqlDbType.Array | NpgsqlDbType.Text) {
         Value = rows.Select(i => context.Writes[i].CursorFence?.PerspectiveName).ToArray(),

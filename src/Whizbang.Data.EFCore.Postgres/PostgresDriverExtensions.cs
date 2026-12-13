@@ -449,6 +449,9 @@ public static class PostgresDriverExtensions {
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep>(
           global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep.FromServices));
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveSoftDeleteBackfillStep>());
+        // #3063: deleted records of a perspective kept under DeletedLivesRetention.ArchiveSeparately move to their archive.
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveDeletedLivesArchiveStep>(
+          global::Whizbang.Data.Postgres.Perspectives.PerspectiveDeletedLivesArchiveStep.FromServices));
         selector.Services.TryAddSingleton<global::Whizbang.Core.Perspectives.IStreamOrderRuleSource>(PostgresStreamOrderRuleSource.FromServices);
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, MetadataHistoryConversionStep>(
           MetadataHistoryConversionStep.FromServices));

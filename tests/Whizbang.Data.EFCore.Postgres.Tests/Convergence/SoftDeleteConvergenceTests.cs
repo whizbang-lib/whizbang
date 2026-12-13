@@ -204,13 +204,14 @@ public class SoftDeleteConvergenceTests {
       await db.StoreAsync(order, new LivesOrderRenamed(order, "second-2")),
     };
 
-    await _liveAsync(db, order, history[..2], history[2..]);
+    // One event per batch, so the live record has a snapshot before the delete for a rewind to start from.
+    await _liveAsync(db, order, [.. history.Select(e => new[] { e })]);
     await _archiveDeletedLivesAsync(db);
     var verdict = await ReadModelVerdict.OfOrdersAsync(db, order, history);
 
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
     await Assert.That(verdict.Live.Single().DeletedId).IsEqualTo(_live);
-    await Assert.That(verdict.RewoundSnapshots).IsGreaterThan(0);
+    await Assert.That(verdict.RewoundSnapshots).IsGreaterThan(0).Because("a rewind across the archived life is what this proves");
     await Assert.That(await _archivedAsync(db, order)).IsEqualTo(1L)
       .Because("no rewind or rebuild that reproduced the archived life wrote it back or lost it");
   }

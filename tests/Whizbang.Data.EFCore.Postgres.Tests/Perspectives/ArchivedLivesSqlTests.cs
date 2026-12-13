@@ -54,8 +54,8 @@ public class ArchivedLivesSqlTests {
     await Assert.That(await db.ScalarAsync<string>(
       "SELECT row_data->'data'->>'Name' FROM wh_perspective_archived_lives WHERE stream_id = @s AND table_name = @t AND deleted_id = @d",
       ("s", stream), ("t", LivesDatabase.ORDER_TABLE), ("d", old))).IsEqualTo("old");
-    await Assert.That(await db.ScalarAsync<DateTimeOffset>(
-      "SELECT deleted_at FROM wh_perspective_archived_lives WHERE deleted_id = @d", ("d", old))).IsEqualTo(_longAgo);
+    await Assert.That(await db.ScalarAsync<DateTime>(
+      "SELECT deleted_at FROM wh_perspective_archived_lives WHERE deleted_id = @d", ("d", old))).IsEqualTo(_longAgo.UtcDateTime);
   }
 
   [Test]
@@ -96,30 +96,32 @@ public class ArchivedLivesSqlTests {
 
   [Test]
   public async Task TheStep_UnderArchiveSeparately_MovesWithinItsBudget_AndSaysWhenItIsDrainingAsync() {
-    await using var db = await LivesDatabase.CreateAsync("arch_step_budget");
+    await using var db = await LivesDatabase.CreateAsync("arch_budget");
     var order = Guid.CreateVersion7();
     for (var i = 0; i < 3; i++) {
       await SoftDeleteStoreSqlTests._insertAsync(db, order, Guid.CreateVersion7(), _longAgo.AddMinutes(i), "old-" + i);
     }
+    // Each table holds at least the budget, so whichever comes first spends it and the next is not reached.
     var ticket = Guid.CreateVersion7();
     await _insertTicketAsync(db, ticket, Guid.CreateVersion7(), _longAgo);
+    await _insertTicketAsync(db, ticket, Guid.CreateVersion7(), _longAgo.AddMinutes(1));
     var step = new PerspectiveDeletedLivesArchiveStep(NullLogger<PerspectiveDeletedLivesArchiveStep>.Instance);
     await using var services = _services(db, DeletedLivesRetention.ArchiveSeparately);
     string[] service = [await _serviceOfAsync(db)];
 
     var full = await step.ArchiveAsync(services, service, budget: 2, CancellationToken.None);
+    var afterFull = await _archivedAsync(db, LivesDatabase.ORDER_TABLE) + await _archivedAsync(db, LivesDatabase.TICKET_TABLE);
     var rest = await step.ArchiveAsync(services, service, budget: 5, CancellationToken.None);
 
     await Assert.That(full.Moved).IsEqualTo(2);
     await Assert.That(full.Draining).IsTrue();
     await Assert.That(full.Status).Contains("draining");
-    await Assert.That(await _archivedAsync(db, LivesDatabase.TICKET_TABLE)).IsEqualTo(0L)
-      .Because("the budget was spent before the next table");
-    await Assert.That(rest.Moved).IsEqualTo(2);
+    await Assert.That(afterFull).IsEqualTo(2L).Because("the budget is the cycle's, across every table, not each table's");
+    await Assert.That(rest.Moved).IsEqualTo(3);
     await Assert.That(rest.Draining).IsFalse();
     await Assert.That(rest.Status).IsEqualTo("ok");
     await Assert.That(await _archivedAsync(db, LivesDatabase.ORDER_TABLE)).IsEqualTo(3L);
-    await Assert.That(await _archivedAsync(db, LivesDatabase.TICKET_TABLE)).IsEqualTo(1L);
+    await Assert.That(await _archivedAsync(db, LivesDatabase.TICKET_TABLE)).IsEqualTo(2L);
   }
 
   [Test]
@@ -134,16 +136,19 @@ public class ArchivedLivesSqlTests {
     await using var archiving = _services(db, DeletedLivesRetention.ArchiveSeparately);
     var others = await step.ArchiveAsync(archiving, ["another-service"], budget: 10, CancellationToken.None);
     var none = await step.ArchiveAsync(archiving, [], budget: 10, CancellationToken.None);
+    await using var unconfigured = _services(db, retention: null);
+    var builtIn = await step.ArchiveAsync(unconfigured, service, budget: 10, CancellationToken.None);
 
     await Assert.That(kept.Moved).IsEqualTo(0).Because("the default keeps deleted records until the stream is archived");
     await Assert.That(others.Moved).IsEqualTo(0).Because("a table registered by another service is that service's to archive");
     await Assert.That(none.Moved).IsEqualTo(0);
+    await Assert.That(builtIn.Moved).IsEqualTo(0).Because("a consumer that configures nothing keeps the built-in default");
     await Assert.That(await _archivedAsync(db, LivesDatabase.ORDER_TABLE)).IsEqualTo(0L);
   }
 
   [Test]
   public async Task TheStep_APerspectivesDeclaration_OutranksTheConsumersDefaultAsync() {
-    await using var db = await LivesDatabase.CreateAsync("arch_step_declared");
+    await using var db = await LivesDatabase.CreateAsync("arch_declared");
     await SoftDeleteStoreSqlTests._insertAsync(db, Guid.CreateVersion7(), Guid.CreateVersion7(), _longAgo, "old");
     await _insertTicketAsync(db, Guid.CreateVersion7(), Guid.CreateVersion7(), DateTimeOffset.UtcNow.AddMinutes(-1));
     var step = new PerspectiveDeletedLivesArchiveStep(NullLogger<PerspectiveDeletedLivesArchiveStep>.Instance);
@@ -190,13 +195,16 @@ public class ArchivedLivesSqlTests {
       VALUES (@id, @d, @at, jsonb_build_object('TicketId', @id::text, 'Title', 'closed'), jsonb_build_object(), jsonb_build_object(), NOW(), NOW(), 1)
       """, ("id", stream), ("d", deletedId), ("at", deletedAt));
 
-  private static ServiceProvider _services(LivesDatabase db, DeletedLivesRetention retention) =>
-    new ServiceCollection()
+  private static ServiceProvider _services(LivesDatabase db, DeletedLivesRetention? retention) {
+    var services = new ServiceCollection()
       .AddSingleton(new PostgresArchiveConnection(async ct => {
         var connection = new NpgsqlConnection(db.ConnectionString);
         await connection.OpenAsync(ct);
         return connection;
-      }, "public"))
-      .AddSingleton(Microsoft.Extensions.Options.Options.Create(new PerspectiveSoftDeleteOptions { DeletedLives = retention }))
-      .BuildServiceProvider();
+      }, "public"));
+    if (retention is { } configured) {
+      services.AddSingleton(Microsoft.Extensions.Options.Options.Create(new PerspectiveSoftDeleteOptions { DeletedLives = configured }));
+    }
+    return services.BuildServiceProvider();
+  }
 }

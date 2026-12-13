@@ -953,9 +953,9 @@ public sealed class LivesRowStore : IPerspectiveStore<LivesModel> {
 
   /// <summary>Moves a deleted record out of the table into the archive, as the ArchiveSeparately mover does (#3063).</summary>
   public void Archive(Guid streamId, Guid deletedId) {
-    var row = _rows[(streamId, deletedId)];
+    var (model, deletedAt, metadata) = _rows[(streamId, deletedId)];
     _rows.Remove((streamId, deletedId));
-    _archived[(streamId, deletedId)] = (row.Model, row.DeletedAt!.Value, row.Metadata);
+    _archived[(streamId, deletedId)] = (model, deletedAt!.Value, metadata);
   }
 
   /// <summary>The stream's archived deleted records, by deleting event.</summary>

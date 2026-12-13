@@ -2228,14 +2228,20 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         streamId, [.. state.ProcessedEvents.Select(static e => e.MessageId.Value)], cancellationToken);
     if (state.PurgedInBatch) {
       await _perspectiveStore.RemoveDeletedLivesAsync(streamId, deletedIds: null, cancellationToken);
+      // A purge removes every earlier life, those archived apart from the stream too (#3063).
+      await _perspectiveStore.RemoveArchivedLivesAsync(streamId, cancellationToken);
     }
     var perspectiveName = state.PerspectiveName;
     if (state.Lives is not { } lives) {
       // A purge the batch resurrected from, and no life moved since: the live record is written as ever.
       return await _writeLifeAsync(state, streamId, perspectiveName, null, cancellationToken);
     }
-    foreach (var write in lives.Writes(state.ProcessedEvents)) {
+    // #3063: a record the batch reproduces that was archived apart from the stream (a rebuild's) stays archived.
+    var writes = lives.Writes(state.ProcessedEvents);
+    var archived = await _archivedAmongAsync(streamId, writes, cancellationToken);
+    foreach (var (write, removeAfter) in _aroundArchivedLives(writes, archived)) {
       await _writeLifeAsync(state, streamId, perspectiveName, write, cancellationToken);
+      await _removeLeftForArchiveAsync(streamId, write, removeAfter, cancellationToken);
     }
     return true;
   }
@@ -4182,7 +4188,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     (bool RowChanged, global::Whizbang.Core.Perspectives.PerspectiveRowUnchangedReason Reason, JsonDocument? SnapshotBeforeWrite) result =
       (true, global::Whizbang.Core.Perspectives.PerspectiveRowUnchangedReason.Unreported, null);
     var readVersion = outcome.RowVersion;
-    foreach (var write in lives.Writes(outcome.Replayed ?? [])) {
+    var writes = lives.Writes(outcome.Replayed ?? []);
+    var archived = await _archivedAmongAsync(streamId, writes, cancellationToken);
+    foreach (var (write, removeAfter) in _aroundArchivedLives(writes, archived)) {
       using var life = write.Life.FromKey != write.Life.ToKey
           ? global::Whizbang.Core.Perspectives.PerspectiveRowLife.Begin(streamId, write.Life)
           : null;
@@ -4206,8 +4214,61 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
                   ForceUpdate: false),
               version),
           cancellationToken);
+      await _removeLeftForArchiveAsync(streamId, write, removeAfter, cancellationToken);
     }
     return result;
+  }
+
+  /// <summary>
+  /// Removes the record a write just moved to a life that is archived apart from the stream (#3063): the live record the
+  /// history no longer leaves live, which is not kept here beside its archived copy.
+  /// </summary>
+  private async Task _removeLeftForArchiveAsync(
+      Guid streamId, global::Whizbang.Core.Perspectives.PerspectiveLifeRecordWrite<TModel> write, bool removeAfter,
+      CancellationToken cancellationToken) {
+    if (removeAfter) {
+      await _perspectiveStore.RemoveDeletedLivesAsync(streamId, [write.Life.ToKey], cancellationToken);
+    }
+  }
+
+  /// <summary>
+  /// The deleted records among a replay's writes that were archived apart from the stream (#3063), asked once, and only of
+  /// a replay that writes a deleted record.
+  /// </summary>
+  private async ValueTask<IReadOnlySet<Guid>> _archivedAmongAsync(
+      Guid streamId, IReadOnlyList<global::Whizbang.Core.Perspectives.PerspectiveLifeRecordWrite<TModel>> writes,
+      CancellationToken cancellationToken) {
+    Guid[] deleted = [.. writes.Where(static w => !w.IsLive).Select(static w => w.Life.ToKey)];
+    return deleted.Length == 0
+        ? new HashSet<Guid>()
+        : await _perspectiveStore.ArchivedLivesAmongAsync(streamId, deleted, cancellationToken);
+  }
+
+  /// <summary>
+  /// A replay's writes around the lives archived apart from the stream (#3063): a record the replay reproduces is left in
+  /// the archive and never written back. A record it would insert is not written. When the live record the replay read
+  /// would move to an archived life, the new life the replay ends with takes the live record over in place, rather than
+  /// leaving it for a record that is not kept here; with no new life, the record is moved and then removed
+  /// (<c>RemoveAfter</c>).
+  /// </summary>
+  private static List<(global::Whizbang.Core.Perspectives.PerspectiveLifeRecordWrite<TModel> Write, bool RemoveAfter)> _aroundArchivedLives(
+      IReadOnlyList<global::Whizbang.Core.Perspectives.PerspectiveLifeRecordWrite<TModel>> writes, IReadOnlySet<Guid> archived) {
+    var planned = new List<(global::Whizbang.Core.Perspectives.PerspectiveLifeRecordWrite<TModel>, bool)>(writes.Count);
+    var newLife = writes.Any(static w => w.IsLive && w.Life.FromKey is null);
+    var handedOver = false;
+    foreach (var write in writes) {
+      if (write.IsLive || !archived.Contains(write.Life.ToKey)) {
+        planned.Add((handedOver && write.IsLive
+            ? write with { Life = write.Life with { FromKey = global::Whizbang.Core.Perspectives.PerspectiveLives.LiveKey } }
+            : write, false));
+      } else if (write.Life.FromKey is not null) {
+        handedOver = newLife;
+        if (!newLife) {
+          planned.Add((write, true));
+        }
+      }
+    }
+    return planned;
   }
 
   /// <summary>

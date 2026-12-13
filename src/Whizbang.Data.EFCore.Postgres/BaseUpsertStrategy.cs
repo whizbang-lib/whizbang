@@ -633,6 +633,9 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
       // A table with no life columns keeps no lives: the write is the live record's, as before lives.
       life = null;
     }
+    // #3063: an undelete of a record archived apart from its stream puts it back first, so the move finds it.
+    await Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.RestoreArchivedAsync(
+      npgsql, transaction, qualifiedTable, PerspectiveRowVersionSql.MappedTable<TModel>(context), write.StreamId, life, cancellationToken);
     var live = Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeys.LivePredicate(shape, qualifiedTable + ".");
     var conflictTarget = Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeys.ConflictTarget(shape);
     var lifeColumns = life is null ? "" : ", deleted_id, deleted_at";

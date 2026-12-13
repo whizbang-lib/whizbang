@@ -5,6 +5,9 @@ using System.Globalization;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Npgsql;
+using NpgsqlTypes;
 using Whizbang.Core.Perspectives;
 using Whizbang.Core.Workers;
 
@@ -84,15 +87,55 @@ public sealed partial class PerspectiveDeletedLivesArchiveStep : IMaintenanceSte
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs:TheStep_UnderArchiveSeparately_MovesWithinItsBudget_AndSaysWhenItIsDrainingAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs:TheStep_UnderKeepUntilStreamArchived_MovesNothing_AndAnotherServicesTablesAreNotItsAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs:TheStep_APerspectivesDeclaration_OutranksTheConsumersDefaultAsync</tests>
-  public Task<PerspectiveDeletedLivesArchiveCycle> ArchiveAsync(
+  public async Task<PerspectiveDeletedLivesArchiveCycle> ArchiveAsync(
       IServiceProvider services, IReadOnlyCollection<string> serviceNames, int budget, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
     ArgumentNullException.ThrowIfNull(serviceNames);
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(budget);
-    cancellationToken.ThrowIfCancellationRequested();
-    var cycle = new PerspectiveDeletedLivesArchiveCycle(0, budget);
+    var options = services.GetService<IOptions<PerspectiveSoftDeleteOptions>>()?.Value ?? new PerspectiveSoftDeleteOptions();
+    var moved = 0;
+    if (serviceNames.Count > 0) {
+      var database = PostgresArchiveConnection.For(services);
+      var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
+      await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
+      foreach (var (table, archiveAfter) in await _archivedTablesAsync(connection, prefix, serviceNames, options, cancellationToken).ConfigureAwait(false)) {
+        if (moved >= budget) {
+          break;
+        }
+        moved += await _moveAsync(connection, prefix, table, archiveAfter, budget - moved, cancellationToken).ConfigureAwait(false);
+      }
+    }
+    var cycle = new PerspectiveDeletedLivesArchiveCycle(moved, budget);
     LogCycle(_logger, cycle.Moved, cycle.Status);
-    return Task.FromResult(cycle);
+    return cycle;
+  }
+
+  // This service's tables whose model resolves to ArchiveSeparately, each with its window, in table order.
+  private static async Task<List<(string Table, TimeSpan ArchiveAfter)>> _archivedTablesAsync(
+      NpgsqlConnection connection, string prefix, IReadOnlyCollection<string> serviceNames, PerspectiveSoftDeleteOptions options,
+      CancellationToken cancellationToken) {
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT clr_type_name, table_name FROM {prefix}wh_perspective_registry WHERE service_name = ANY($1) ORDER BY table_name",
+      connection);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = serviceNames.ToArray() });
+    var tables = new List<(string, TimeSpan)>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      var (retention, archiveAfter) = PerspectiveSoftDeleteRetention.Resolve(reader.GetString(0), options);
+      if (retention == DeletedLivesRetention.ArchiveSeparately) {
+        tables.Add((PerspectiveStoreNames.Of(reader.GetString(1)), archiveAfter));
+      }
+    }
+    return tables;
+  }
+
+  private static async Task<int> _moveAsync(
+      NpgsqlConnection connection, string prefix, string table, TimeSpan archiveAfter, int limit, CancellationToken cancellationToken) {
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {prefix}wh_archive_deleted_lives($1, $2, $3)", connection);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = table });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = archiveAfter });
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = limit });
+    return (int)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Debug, Message = "Deleted perspective records archived apart from their stream: {Moved}, {Status}")]
