@@ -3,7 +3,8 @@
 
 -- Down migration for 1350_APerspectiveRecordHasLives.sql (#3063), lossy: deletes every deleted record and keys each
 -- perspective table by id again, so a release before #3063 can write it; drops the perspective lives gate, its latch, its
--- ledger record and the two tables, and defines each read contract as 898 did.
+-- ledger record and the two tables, and defines each read contract as 898 did. A stream archived whole as an array of
+-- lives is flattened to its live record, the form the earlier release restores; one with no live record keeps none.
 -- Objects: wh_perspective_life_keys, wh_soft_delete_backfills, _wh_perspective_lives_in_force, wh_open_perspective_lives_gate,
 --          _wh_dispose_archived_stream_rows, _wh_restore_archived_stream_rows, _wh_read_contract_lives_view,
 --          _wh_define_write_through_view, wh_define_read_contract, wh_drop_read_contract
@@ -29,6 +30,46 @@ BEGIN
     EXECUTE format('DELETE FROM %I.%I WHERE deleted_id <> %L::uuid', v_schema, v_table.relname, __EMPTY_UUID__);
     EXECUTE format('ALTER TABLE %I.%I DROP CONSTRAINT %I, ADD CONSTRAINT %I PRIMARY KEY (id)',
       v_schema, v_table.relname, v_table.conname, v_table.conname);
+  END LOOP;
+END $$;
+
+-- A stream archived whole while lives were kept holds its records as an array, or a lone deleted record as an object.
+-- A release before #3063 reads one record per stream and table, as an object: each array becomes its live record, and an
+-- entry with no live record goes, as the tables keep only the live record. In batches of 1000, so no statement holds the
+-- whole archive at once; each batch leaves its rows in the earlier form, so the loop ends.
+DO $$
+DECLARE
+  v_changed BIGINT;
+BEGIN
+  LOOP
+    WITH batch AS (
+      SELECT r.stream_id, r.table_name, r.row_data
+      FROM __SCHEMA__.wh_event_archive_rows r
+      WHERE jsonb_typeof(r.row_data) = 'array'
+         OR COALESCE(r.row_data ->> 'deleted_id', __EMPTY_UUID__) <> __EMPTY_UUID__
+      ORDER BY r.stream_id, r.table_name
+      LIMIT 1000
+      FOR UPDATE
+    ), flattened AS (
+      SELECT b.stream_id, b.table_name,
+             (SELECT e FROM jsonb_array_elements(
+                        CASE WHEN jsonb_typeof(b.row_data) = 'array' THEN b.row_data ELSE jsonb_build_array(b.row_data) END) e
+              WHERE COALESCE(e ->> 'deleted_id', __EMPTY_UUID__) = __EMPTY_UUID__
+              LIMIT 1) AS live
+      FROM batch b
+    ), kept AS (
+      UPDATE __SCHEMA__.wh_event_archive_rows r SET row_data = f.live
+      FROM flattened f
+      WHERE r.stream_id = f.stream_id AND r.table_name = f.table_name AND f.live IS NOT NULL
+      RETURNING 1
+    ), dropped AS (
+      DELETE FROM __SCHEMA__.wh_event_archive_rows r
+      USING flattened f
+      WHERE r.stream_id = f.stream_id AND r.table_name = f.table_name AND f.live IS NULL
+      RETURNING 1
+    )
+    SELECT (SELECT count(*) FROM kept) + (SELECT count(*) FROM dropped) INTO v_changed;
+    EXIT WHEN v_changed = 0;
   END LOOP;
 END $$;
 
