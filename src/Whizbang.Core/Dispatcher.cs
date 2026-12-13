@@ -135,6 +135,37 @@ public abstract partial class Dispatcher(
     _throwIfLocalDispatchTypeNeedsContext(message.GetType());
   }
 
+  /// <summary>
+  /// Refuses a send handled nowhere in this process when the caller has no security context and the policy requires one
+  /// (#3079): message security is registered, <see cref="Security.MessageSecurityOptions.AllowAnonymous"/> is false and
+  /// <see cref="Security.MessageSecurityOptions.RefuseRemoteSendsWithoutContext"/> is true. Every receiver under that policy
+  /// would refuse it, so the caller is told instead. The scope the message would carry decides: the caller's context, the
+  /// ambient one, or the marker a control-plane message or an exempt type gets; a system event is never refused.
+  /// </summary>
+  /// <param name="messageType">The message's type.</param>
+  /// <param name="context">The message context the send runs under.</param>
+  /// <param name="writesOutbox">Whether the send writes an outbox copy for another service.</param>
+  /// <param name="hasLocalHandler">Whether this process has a handler for it.</param>
+  /// <param name="localRun">When the local handler runs, if at all.</param>
+  /// <exception cref="SecurityContextRequiredException">The send carries no context and one is required.</exception>
+  /// <docs>fundamentals/security/message-security#remote-sends</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ARemoteOnlySend_WithoutACallerContext_IsRefusedBeforeAnythingIsWrittenAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ARemoteOnlySend_WithACallerContext_IsSentAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ARemoteOnlySend_WithoutACallerContext_IsSent_WhenNothingRequiresAContextAsync</tests>
+  private void _throwIfRemoteOnlySendNeedsContext(
+      Type messageType, IMessageContext context, bool writesOutbox, bool hasLocalHandler, LocalRun localRun) {
+    var handledHere = hasLocalHandler && localRun != LocalRun.None;
+    if (!writesOutbox || handledHere || !_remoteSendRequiresContext || _getScopeDeltaForHop(context, messageType) is not null
+        || typeof(SystemEvents.ISystemEvent).IsAssignableFrom(messageType)) {
+      return;
+    }
+    throw new SecurityContextRequiredException(messageType,
+      $"Message type '{TypeNameFormatter.DisplayName(messageType)}' is sent to another service with no caller context, and this "
+      + "service's security policy requires one (MessageSecurityOptions.AllowAnonymous is false), so every receiver would refuse it. "
+      + "Send it with a context (AsSystem(), a tenant, or the caller's own), exempt the type, or set "
+      + "MessageSecurityOptions.RefuseRemoteSendsWithoutContext to false when the receivers establish the context from the payload.");
+  }
+
   /// <summary>The check of <see cref="_throwIfLocalDispatchNeedsContext{TMessage}"/>, for a caller that holds only the type.</summary>
   private void _throwIfLocalDispatchTypeNeedsContext(Type messageType) {
     if (!_localDispatchRequiresContext || ScopeContextAccessor.CurrentContext is not null) {
@@ -913,6 +944,11 @@ public abstract partial class Dispatcher(
   private readonly HashSet<Type>? _declaredUnscopedTypes = _messageSecurityOptions(serviceProvider)?.ExemptMessageTypes;
   // Whether a dispatch handled here must have a caller context (#1419); false, the default, trusts it
   private readonly bool _localDispatchRequiresContext = _messageSecurityOptions(serviceProvider)?.RequireContextForLocalDispatch ?? false;
+  // Whether a send handled nowhere here must carry a context (#3079): message security registered, anonymous refused,
+  // and the refusal not opted out of
+  private readonly bool _remoteSendRequiresContext =
+    _messageSecurityOptions(serviceProvider) is { AllowAnonymous: false, RefuseRemoteSendsWithoutContext: true }
+    && serviceProvider.GetService<Microsoft.Extensions.DependencyInjection.IServiceProviderIsService>()?.IsService(typeof(Security.IMessageSecurityContextProvider)) == true;
   // The types the application exempts from that requirement; empty when no security options are configured
   private readonly HashSet<Type> _localDispatchExemptTypes = _messageSecurityOptions(serviceProvider)?.ExemptMessageTypes ?? [];
 
@@ -1703,6 +1739,9 @@ public abstract partial class Dispatcher(
       // An event sent with a Local or EventStoreOnly route is stored without being sent (#1410 follow-up)
       var writeCopy = writeOutbox || (decision.WriteEventStoreOnly && ownsOutboxWrite);
       if (decision.Local != LocalRun.Now || invoker == null) {
+        // #3079: a send handled nowhere here, with no caller context under a policy that requires one, is refused before
+        // anything is written; a send also handled here (deferred to its scheduled time) keeps #1419's behavior.
+        _throwIfRemoteOnlySendNeedsContext(messageType, context, writeOutbox, hasLocalHandler: invoker != null, decision.Local);
         return writeCopy
           ? await _sendToOutboxViaScopeAsync(message, messageType, context, callerMemberName, callerFilePath, callerLineNumber, options,
               scheduledFor: decision.DeferUntil, localDeferred: decision.Local == LocalRun.AtScheduledTime, eventStoreOnly: !writeOutbox)

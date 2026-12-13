@@ -104,6 +104,31 @@ public class RemoteSendSecurityComponentTests {
       .Because("#1419: an in-process dispatch runs without a caller context; its copy's receivers refuse it themselves");
   }
 
+  [Test]
+  public async Task ASendRoutedToTheOutboxOnly_OfAMessageWithALocalHandler_IsRefusedToo_AndItsHandlerDoesNotRunAsync() {
+    var outbox = new PolicyRecordingOutbox();
+    await using var provider = _buildProvider(outbox);
+    var id = Guid.CreateVersion7();
+
+    await Assert.That(async () => await provider.GetRequiredService<IDispatcher>().SendAsync(Route.Outbox(new SlCommand(id))))
+      .Throws<SecurityContextRequiredException>();
+
+    await Assert.That(LocalSecurityProbe.HandledCount(id)).IsEqualTo(0).Because("routed away from here, it is handled nowhere locally");
+    await Assert.That(outbox.QueuedOf(typeof(SlCommand))).IsEmpty();
+  }
+
+  [Test]
+  public async Task AScheduledSendAlsoHandledHere_WithoutACallerContext_IsWrittenAsBeforeAsync() {
+    var outbox = new PolicyRecordingOutbox();
+    await using var provider = _buildProvider(outbox);
+
+    await provider.GetRequiredService<IDispatcher>().SendAsync(new SlCommand(Guid.CreateVersion7()),
+      new DispatchOptions { ScheduledFor = new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero) });
+
+    await Assert.That(outbox.QueuedOf(typeof(SlCommand)).Count).IsEqualTo(1)
+      .Because("its local handler runs when the scheduled copy comes back, so it is handled here and keeps #1419's behavior");
+  }
+
   private static ServiceProvider _buildProvider(
       PolicyRecordingOutbox outbox, bool security = true, Action<MessageSecurityOptions>? configure = null) {
     var services = new ServiceCollection();
