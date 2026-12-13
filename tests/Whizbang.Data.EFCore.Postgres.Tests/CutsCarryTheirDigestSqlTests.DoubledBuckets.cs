@@ -18,9 +18,10 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// second time (their hashes cancel, their count doubles), left them in their epochs' removed rows and refolded those
 /// epochs, so each event counted twice in the bucket and in its sealed epoch. 1255 stops new damage; the upgrade marks
 /// the damage an older release left (a rolled-off bucket on a wholly live stream whose stored digest is not its events'
-/// fold), and a bounded background repair recomputes each marked bucket from the stream's events, takes the events back
-/// out of their epochs' removed rows and refolds those epochs. It writes a bucket only when the difference is exactly the
-/// double fold of the stream's oldest events; any other difference stays marked and is reported.
+/// fold), and a bounded background repair recomputes each marked bucket from the stream's events and records the events
+/// it folds out; the group's give-back (#3074) then takes them out of the removed row their cut put them in and refolds
+/// those epochs. It writes a bucket only when the difference is exactly the double fold of the stream's oldest events;
+/// any other difference stays marked and is reported.
 /// </summary>
 /// <docs>resilience/stream-integrity#cuts-carry-their-digest</docs>
 public partial class CutsCarryTheirDigestSqlTests {
@@ -81,8 +82,11 @@ public partial class CutsCarryTheirDigestSqlTests {
     var bucket = await _bucketAsync(conn, doubled);
     await Assert.That((bucket.Lo, bucket.Hi, bucket.Count)).IsEqualTo((before.Lo, before.Hi, before.Count))
       .Because("the bucket is its events' fold again, as before the archive");
+    await Assert.That((await _removedAsync(conn)).Count).IsEqualTo(2L)
+      .Because("#3074: the bucket repair records the events it folds out and leaves their removal where their cut put it");
+    await Assert.That(await _giveBackAsync(conn, 100)).IsEquivalentTo([("given-back", Guid.Empty, 2)]);
     await Assert.That(await _removedAsync(conn)).IsEqualTo((0L, 0L, 0L))
-      .Because("the restored events are live, so no epoch counts them as removed");
+      .Because("the restored events are live, so once the group gives them back no epoch counts them as removed");
     await Assert.That(await _epochsAsync(conn)).IsEqualTo(epochs).Because("each sealed epoch counts each event once again");
     await Assert.That(await _typeAnswerAsync(conn)).IsEqualTo(answer);
     await Assert.That(await _marksAsync(conn)).IsEmpty();

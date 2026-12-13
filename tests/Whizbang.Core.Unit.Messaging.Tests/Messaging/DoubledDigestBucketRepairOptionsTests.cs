@@ -28,6 +28,8 @@ public class DoubledDigestBucketRepairOptionsTests {
       .Because("the walk that finds the damage reads a bounded slice of streams per cycle");
     await Assert.That(repair.MaxRepairsPerCycle).IsEqualTo(100)
       .Because("turnkey: the repair rewrites at most a hundred buckets per cycle, so a large backlog drains over cycles");
+    await Assert.That(repair.GroupsPerCycle).IsEqualTo(4)
+      .Because("#3074: each group's check, give-back and rebuild reads the group's buckets and events, so a cycle takes a few");
   }
 
   [Test]
@@ -35,6 +37,7 @@ public class DoubledDigestBucketRepairOptionsTests {
     var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
       ["Whizbang:StreamIntegrity:DoubledDigestBucketRepair:ScanStreamsPerCycle"] = "50",
       ["Whizbang:StreamIntegrity:DoubledDigestBucketRepair:MaxRepairsPerCycle"] = "7",
+      ["Whizbang:StreamIntegrity:DoubledDigestBucketRepair:GroupsPerCycle"] = "3",
     }).Build();
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -46,16 +49,18 @@ public class DoubledDigestBucketRepairOptionsTests {
 
     await Assert.That(repair.ScanStreamsPerCycle).IsEqualTo(50);
     await Assert.That(repair.MaxRepairsPerCycle).IsEqualTo(7);
+    await Assert.That(repair.GroupsPerCycle).IsEqualTo(3);
   }
 
   [Test]
   public async Task DoubledDigestBucketRepair_BoundsBelowOne_FailNamingTheKeysAsync() {
-    var options = new StreamIntegrityOptions { DoubledDigestBucketRepair = { ScanStreamsPerCycle = 0, MaxRepairsPerCycle = 0 } };
+    var options = new StreamIntegrityOptions { DoubledDigestBucketRepair = { ScanStreamsPerCycle = 0, MaxRepairsPerCycle = 0, GroupsPerCycle = 0 } };
 
     var result = new StreamIntegrityOptionsValidator().Validate(null, options);
 
     await Assert.That(result.Failed).IsTrue();
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:DoubledDigestBucketRepair:ScanStreamsPerCycle");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:DoubledDigestBucketRepair:MaxRepairsPerCycle");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:DoubledDigestBucketRepair:GroupsPerCycle");
   }
 }
