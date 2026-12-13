@@ -137,4 +137,16 @@ public sealed class CollectiveApplyForAttribute : Attribute {
   /// itself be null = no timeout). Positive sets this handler's batches to that many seconds.
   /// </summary>
   public int StatementTimeoutSeconds { get; init; }
+
+  /// <summary>
+  /// What this handler's applies do with a soft-deleted record (#3028 addendum A.2). <see cref="SoftDeletedRowTreatment.Inherit"/>
+  /// (default) takes <see cref="CollectiveDefaults.SoftDeletedRows"/>; a per-apply value on the spec wins over it.
+  /// </summary>
+  public SoftDeletedRowTreatment SoftDeletedRows { get; init; }
+
+  /// <summary>What this handler's applies do with a record archived with its stream; inherits by default.</summary>
+  public AbsentRowTreatment ArchivedRows { get; init; }
+
+  /// <summary>What this handler's applies do with a record evicted by row retention; inherits by default.</summary>
+  public AbsentRowTreatment EvictedRows { get; init; }
 }
