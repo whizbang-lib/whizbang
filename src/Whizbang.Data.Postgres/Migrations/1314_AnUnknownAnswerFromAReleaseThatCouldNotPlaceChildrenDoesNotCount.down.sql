@@ -7,7 +7,15 @@
 -- Objects: wh_origin_position_unknown.unable_answers, wh_origin_position_record_unable_answers, wh_record_origin_answers_ids
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
-UPDATE __SCHEMA__.wh_origin_position_unknown SET answers = answers + unable_answers WHERE unable_answers > 0;
+-- Only where 1314 added the column: a store that never ran it has nothing to fold back.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_attribute a
+             WHERE a.attrelid = '__SCHEMA__.wh_origin_position_unknown'::regclass AND a.attname = 'unable_answers'
+               AND NOT a.attisdropped) THEN
+    UPDATE __SCHEMA__.wh_origin_position_unknown SET answers = answers + unable_answers WHERE unable_answers > 0;
+  END IF;
+END $$;
 SELECT __SCHEMA__.drop_all_overloads('wh_origin_position_record_unable_answers');
 -- RECLAIM: not required: wh_origin_position_unknown holds one small row per held event an origin answered unknown, and
 --          the dropped integer column is four bytes of each.
