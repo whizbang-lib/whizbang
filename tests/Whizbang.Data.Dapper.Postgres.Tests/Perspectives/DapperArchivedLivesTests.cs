@@ -6,14 +6,18 @@ using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using Npgsql;
 using TUnit.Core;
+using Whizbang.Core.Archival;
 using Whizbang.Core.Perspectives;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 
 /// <summary>
 /// The Dapper driver's reads and writes of deleted records archived apart from their stream (#3063): the archive read
 /// returns them, a stream whose deleted records are all archived is still a deleted stream, an undelete puts its record
-/// back, a replay asks which of its deleted records are archived, and a purge removes them with the stream's records.
+/// back, a replay asks which of its deleted records are archived, and a purge removes them with the stream's records. A
+/// stream archived whole takes them with it and its restore brings them back archived, and an operator's purge removes
+/// them, on a database the Dapper runner migrated exactly as under EF Core (<c>ArchivedLivesStreamPathsSqlTests</c>).
 /// </summary>
 /// <docs>fundamentals/perspectives/perspectives-with-actions#retention-of-deleted-records</docs>
 public class DapperArchivedLivesTests : PostgresTestBase {
@@ -138,6 +142,78 @@ public class DapperArchivedLivesTests : PostgresTestBase {
     await Assert.That((await store.ReadArchivedLivesAsync(stale)).Count).IsEqualTo(1)
       .Because("a purge whose cursor moved on removes nothing");
     await Assert.That(await store.ReadArchivedLivesAsync(current)).IsEmpty();
+  }
+
+  [Test]
+  public async Task AStreamArchivedWhole_TakesItsArchivedRecords_AndItsRestoreBringsThemBackArchived_NotIntoTheTableAsync() {
+    IPerspectiveStore<DapperPostgresPerspectiveStoreTests.TestModel> store = _store();
+    var stream = await _streamWithAnEventAsync(ArchivedStreamRowPolicy.Archive);
+    var deleting = Guid.CreateVersion7();
+    await _insertAsync(stream, deleting, _first, "archived");
+    await _insertAsync(stream, _live, null, "live");
+    await _archiveAsync();
+    var archive = new PostgresTableArchiveStore(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync);
+
+    var written = await archive.WriteAsync(ArchiveBatch.WholeStream(stream));
+    var whileArchived = await store.ReadArchivedLivesAsync(stream);
+    var restored = await archive.RestoreAsync(stream);
+
+    await Assert.That(written.Status).IsEqualTo(ArchiveStatus.ARCHIVED);
+    await Assert.That(whileArchived).IsEmpty().Because("the archived deleted record left with its stream");
+    await Assert.That(restored.Status).IsEqualTo(ArchiveStatus.RESTORED);
+    var back = await store.ReadArchivedLivesAsync(stream);
+    await Assert.That(back.Count).IsEqualTo(1).Because("the restore brings it back as an archived record");
+    await Assert.That(back[0].DeletedId).IsEqualTo(deleting);
+    await Assert.That(back[0].Model.Name).IsEqualTo("archived");
+    await Assert.That(await _countAsync(stream)).IsEqualTo(1L).Because("only the live record is back in the table");
+    await Assert.That((await store.GetByStreamIdAsync(stream))!.Name).IsEqualTo("live");
+  }
+
+  [Test]
+  public async Task AnOperatorsPurge_RemovesTheStreamsArchivedRecordsAsync() {
+    IPerspectiveStore<DapperPostgresPerspectiveStoreTests.TestModel> store = _store();
+    var (purged, other) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    foreach (var stream in new[] { purged, other }) {
+      await _insertAsync(stream, Guid.CreateVersion7(), _first, "archived");
+    }
+    await _archiveAsync();
+
+    await _executeAsync($"SELECT count(*) FROM wh_purge_streams(ARRAY['{purged}']::uuid[], FALSE, gen_random_uuid(), 0, 'operator-1', 'test')");
+
+    await Assert.That(await store.ReadArchivedLivesAsync(purged)).IsEmpty();
+    await Assert.That((await store.ReadArchivedLivesAsync(other)).Count).IsEqualTo(1);
+  }
+
+  // The table registered for this test's perspective, its policy for rows of archived streams, and one event on a new
+  // stream, so the stream can be archived whole.
+  private async Task<Guid> _streamWithAnEventAsync(ArchivedStreamRowPolicy policy) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await using (var registry = new NpgsqlCommand(
+        "SELECT * FROM reconcile_perspective_registry(jsonb_build_array(jsonb_build_object('ClrTypeName', 'TestApp.DapperArchived+Model', "
+        + "'TableName', @t::text, 'SchemaJson', jsonb_build_object(), 'SchemaHash', 'h', 'ServiceName', 'svc-dapper-archived', "
+        + "'PerspectiveName', @p::text)), 'svc-dapper-archived')", conn)) {
+      registry.Parameters.AddWithValue("t", TABLE_NAME);
+      registry.Parameters.AddWithValue("p", PERSPECTIVE);
+      await registry.ExecuteNonQueryAsync();
+    }
+    await RetentionSettingsWriter.WriteAsync(conn, "wh_settings",
+      [ArchivedStreamRowPolicies.SettingFor([new KeyValuePair<string, ArchivedStreamRowPolicy>(PERSPECTIVE, policy)])], CancellationToken.None);
+    var stream = Guid.CreateVersion7();
+    var eventId = Guid.CreateVersion7();
+    await using var commit = new NpgsqlCommand("SELECT commit_handler_result(@req::jsonb)", conn);
+    commit.Parameters.AddWithValue("req", $$"""
+      {
+        "instance_id": "{{Guid.NewGuid()}}", "service_name": "test", "host_name": "h", "process_id": 1,
+        "new_outbox_messages": [{
+          "MessageId": "{{eventId}}", "Destination": "out", "MessageType": "TestApp.DapperArchived.Placed", "EnvelopeType": null,
+          "Envelope": {"Payload": {"Id": 1}, "MessageId": "{{eventId}}", "Hops": []},
+          "Metadata": {}, "Scope": null, "StreamId": "{{stream}}", "IsEvent": true, "Flags": 0
+        }]
+      }
+      """);
+    await commit.ExecuteNonQueryAsync();
+    return stream;
   }
 
   private DapperPostgresPerspectiveStore<DapperPostgresPerspectiveStoreTests.TestModel> _store() =>

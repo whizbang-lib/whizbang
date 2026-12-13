@@ -1,7 +1,9 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using TUnit.Assertions;
@@ -19,7 +21,10 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 /// Deleted records archived apart from their stream (#3063, <see cref="DeletedLivesRetention.ArchiveSeparately"/>): the
 /// mover moves a table's deleted records older than the window into <c>wh_perspective_archived_lives</c>, never a live
 /// one, no more than its limit; the maintenance step moves them for each of this service's tables whose model resolves to
-/// ArchiveSeparately, within a budget per cycle, and says when the budget was reached.
+/// ArchiveSeparately, within a budget per cycle, and says when the budget was reached. Before it scans a table it builds,
+/// concurrently, the partial index of the table's deleted records by when they were deleted, so the mover's scan reads the
+/// deleted records only, never the live ones; a table whose index cannot be built is not scanned that cycle, and a table
+/// with no life columns gets none.
 /// </summary>
 /// <docs>fundamentals/perspectives/perspectives-with-actions#retention-of-deleted-records</docs>
 [Category("Integration")]
@@ -144,6 +149,72 @@ public class ArchivedLivesSqlTests {
     await Assert.That(none.Moved).IsEqualTo(0);
     await Assert.That(builtIn.Moved).IsEqualTo(0).Because("a consumer that configures nothing keeps the built-in default");
     await Assert.That(await _archivedAsync(db, LivesDatabase.ORDER_TABLE)).IsEqualTo(0L);
+    await Assert.That(await _indexStateAsync(db, ORDER_DELETED_INDEX)).IsNull()
+      .Because("a table the step does not archive is not scanned, so it gets no index for the scan");
+  }
+
+  [Test]
+  public async Task TheStep_BuildsThePartialIndexOfDeletedRecords_AndTheMoversScanReadsIt_NeverTheLiveRecordsAsync() {
+    await using var db = await LivesDatabase.CreateAsync("arch_index");
+    // Many live records and a few deleted ones: the scan must reach the deleted ones without reading the live ones.
+    await db.ExecuteAsync($$"""
+      INSERT INTO {{LivesDatabase.ORDER_TABLE}} (id, data, metadata, scope, created_at, updated_at, version)
+      SELECT s.u, jsonb_build_object('OrderId', s.u::text, 'Name', 'live', 'Changes', 1), jsonb_build_object(), jsonb_build_object(), NOW(), NOW(), 1
+      FROM (SELECT gen_random_uuid() AS u FROM generate_series(1, 5000)) s
+      """);
+    for (var i = 0; i < 3; i++) {
+      await SoftDeleteStoreSqlTests._insertAsync(db, Guid.CreateVersion7(), Guid.CreateVersion7(), _longAgo.AddMinutes(i), "old-" + i);
+    }
+    await db.ExecuteAsync("ANALYZE " + LivesDatabase.ORDER_TABLE);
+    var step = new PerspectiveDeletedLivesArchiveStep(NullLogger<PerspectiveDeletedLivesArchiveStep>.Instance);
+    await using var services = _services(db, DeletedLivesRetention.ArchiveSeparately);
+
+    var cycle = await step.ArchiveAsync(services, [await _serviceOfAsync(db)], budget: 10, CancellationToken.None);
+    var again = await step.ArchiveAsync(services, [await _serviceOfAsync(db)], budget: 10, CancellationToken.None);
+
+    await Assert.That(cycle.Moved).IsEqualTo(3);
+    await Assert.That(again.Moved).IsEqualTo(0).Because("a valid index is left as it is, and there is nothing more to move");
+    await Assert.That(await _indexStateAsync(db, ORDER_DELETED_INDEX)).IsEqualTo("valid");
+    await Assert.That(await db.ScalarAsync<string>("""
+      SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = @n
+      """, ("n", ORDER_DELETED_INDEX))).Contains("(deleted_at) WHERE (deleted_id <> '00000000-0000-0000-0000-000000000000'::uuid)");
+
+    // The mover's own statement, planned with its parameters, on a table of 5000 live records.
+    await db.ExecuteAsync("ANALYZE " + LivesDatabase.ORDER_TABLE);
+    var plan = await _moverPlanAsync(db, LivesDatabase.ORDER_TABLE);
+    await Assert.That(plan.IndexNames).Contains(ORDER_DELETED_INDEX).Because(plan.Text);
+    await Assert.That(plan.SequentiallyScanned).DoesNotContain(LivesDatabase.ORDER_TABLE)
+      .Because("the scan stays bounded by the deleted records however many live ones the table holds: " + plan.Text);
+  }
+
+  [Test]
+  public async Task TheStep_ATableWithNoLives_GetsNoIndex_AndOneWhoseIndexCannotBeBuilt_IsNotScannedAsync() {
+    await using var db = await LivesDatabase.CreateAsync("arch_noindex");
+    await SoftDeleteStoreSqlTests._insertAsync(db, Guid.CreateVersion7(), Guid.CreateVersion7(), _longAgo, "old");
+    await _insertTicketAsync(db, Guid.CreateVersion7(), Guid.CreateVersion7(), _longAgo);
+    // A relation under the index's name: the concurrent build fails, as any build can.
+    await db.ExecuteAsync($"CREATE TABLE {ORDER_DELETED_INDEX} (x INTEGER)");
+    // A table with no life columns, registered under another service and archived separately by the consumer's default.
+    await db.ExecuteAsync("CREATE TABLE wh_per_no_lives__store (id UUID PRIMARY KEY, data JSONB)");
+    await db.ExecuteAsync("""
+      SELECT * FROM reconcile_perspective_registry(
+        jsonb_build_array(jsonb_build_object('ClrTypeName', 'TestApp.NoLives+Model', 'TableName', 'wh_per_no_lives__store',
+          'SchemaJson', jsonb_build_object(), 'SchemaHash', 'h', 'ServiceName', 'svc-no-lives', 'PerspectiveName', 'TestApp.NoLives+Perspective')),
+        'svc-no-lives')
+      """);
+    var logger = new WarningLogger();
+    var step = new PerspectiveDeletedLivesArchiveStep(logger);
+    await using var services = _services(db, DeletedLivesRetention.ArchiveSeparately);
+
+    var cycle = await step.ArchiveAsync(services, [await _serviceOfAsync(db), "svc-no-lives"], budget: 10, CancellationToken.None);
+
+    await Assert.That(cycle.Moved).IsEqualTo(1).Because("only the tickets table has its index");
+    await Assert.That(await _archivedAsync(db, LivesDatabase.TICKET_TABLE)).IsEqualTo(1L);
+    await Assert.That(await _archivedAsync(db, LivesDatabase.ORDER_TABLE)).IsEqualTo(0L)
+      .Because("a table whose index could not be built is not scanned without it; the next cycle tries again");
+    await Assert.That(logger.Warnings).IsEqualTo(1).Because("the failed build says so, once; a table with no lives is never tried");
+    await Assert.That(await db.ScalarAsync<long>(
+      "SELECT count(*) FROM pg_indexes WHERE tablename = 'wh_per_no_lives__store' AND indexdef LIKE '%deleted%'")).IsEqualTo(0L);
   }
 
   [Test]
@@ -180,6 +251,65 @@ public class ArchivedLivesSqlTests {
   }
 
   // -------------------------------------------------------------------------------------------
+
+  // The partial index of the orders table's deleted records, by when they were deleted.
+  private const string ORDER_DELETED_INDEX = LivesDatabase.ORDER_TABLE + "_deleted_at";
+
+  // "valid" or "invalid" for an index of that name, null for none.
+  private static Task<string?> _indexStateAsync(LivesDatabase db, string index) =>
+    db.ScalarAsync<string>(
+      "SELECT CASE WHEN i.indisvalid THEN 'valid' ELSE 'invalid' END FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = @n",
+      ("n", index));
+
+  // The plan of the statement the mover executes for the table (_wh_archive_deleted_lives_statement), with a window of a
+  // day and a limit of 100: the indexes it reads and the relations it reads sequentially.
+  private static async Task<(List<string> IndexNames, List<string> SequentiallyScanned, string Text)> _moverPlanAsync(
+      LivesDatabase db, string table) {
+    await using var connection = new NpgsqlConnection(db.ConnectionString);
+    await connection.OpenAsync();
+    string statement;
+    await using (var text = new NpgsqlCommand("SELECT _wh_archive_deleted_lives_statement(current_schema(), @t)", connection)) {
+      text.Parameters.AddWithValue("t", table);
+      statement = (string)(await text.ExecuteScalarAsync())!;
+    }
+    await using (var prepare = new NpgsqlCommand($"PREPARE wh_mover(interval, integer) AS {statement}", connection)) {
+      await prepare.ExecuteNonQueryAsync();
+    }
+    await using var explain = new NpgsqlCommand("EXPLAIN (FORMAT JSON) EXECUTE wh_mover(interval '1 day', 100)", connection);
+    var json = (string)(await explain.ExecuteScalarAsync())!;
+    var (indexes, sequential) = (new List<string>(), new List<string>());
+    using var document = JsonDocument.Parse(json);
+    _walkPlan(document.RootElement[0].GetProperty("Plan"), indexes, sequential);
+    return (indexes, sequential, json);
+  }
+
+  private static void _walkPlan(JsonElement node, List<string> indexes, List<string> sequential) {
+    if (node.TryGetProperty("Index Name", out var index)) {
+      indexes.Add(index.GetString()!);
+    }
+    if (node.GetProperty("Node Type").GetString() == "Seq Scan") {
+      sequential.Add(node.GetProperty("Relation Name").GetString()!);
+    }
+    if (node.TryGetProperty("Plans", out var children)) {
+      foreach (var child in children.EnumerateArray()) {
+        _walkPlan(child, indexes, sequential);
+      }
+    }
+  }
+
+  private sealed class WarningLogger : ILogger<PerspectiveDeletedLivesArchiveStep> {
+    public int Warnings { get; private set; }
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+      if (logLevel == LogLevel.Warning) {
+        Warnings++;
+      }
+    }
+  }
 
   private static Task<int> _moveAsync(LivesDatabase db, string table, TimeSpan olderThan, int limit) =>
     db.ScalarAsync<int>("SELECT wh_archive_deleted_lives(@t, @o, @l)", ("t", table), ("o", olderThan), ("l", limit));
