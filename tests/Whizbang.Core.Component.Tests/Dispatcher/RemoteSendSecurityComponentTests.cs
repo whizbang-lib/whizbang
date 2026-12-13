@@ -140,7 +140,7 @@ public class RemoteSendSecurityComponentTests {
     var handledHere = Guid.CreateVersion7();
 
     var refusal = await Assert.That(async () => await provider.GetRequiredService<IDispatcher>().SendManyAsync(
-        new object[] { new SlCommand(handledHere), new RsRemoteCommand(Guid.CreateVersion7()) }))
+        (IEnumerable<object>)[new SlCommand(handledHere), new RsRemoteCommand(Guid.CreateVersion7())]))
       .Throws<SecurityContextRequiredException>();
 
     await Assert.That(refusal!.MessageType).IsEqualTo(typeof(RsRemoteCommand));
@@ -155,8 +155,8 @@ public class RemoteSendSecurityComponentTests {
     var outbox = new PolicyRecordingOutbox();
     await using var provider = _buildProvider(outbox);
 
-    await Assert.That(async () => await provider.GetRequiredService<IDispatcher>().SendManyAsync(
-        new[] { new RsRemoteCommand(Guid.CreateVersion7()), new RsRemoteCommand(Guid.CreateVersion7()) }))
+    await Assert.That(async () => await provider.GetRequiredService<IDispatcher>().SendManyAsync<RsRemoteCommand>(
+        [new RsRemoteCommand(Guid.CreateVersion7()), new RsRemoteCommand(Guid.CreateVersion7())]))
       .Throws<SecurityContextRequiredException>();
 
     await Assert.That(outbox.QueuedOf(typeof(RsRemoteCommand))).IsEmpty();
@@ -167,8 +167,8 @@ public class RemoteSendSecurityComponentTests {
     var outbox = new PolicyRecordingOutbox();
     await using var provider = _buildProvider(outbox, configure: options => options.RefuseRemoteSendsWithoutContext = false);
 
-    await provider.GetRequiredService<IDispatcher>().SendManyAsync(
-      new[] { new RsRemoteCommand(Guid.CreateVersion7()), new RsRemoteCommand(Guid.CreateVersion7()) });
+    await provider.GetRequiredService<IDispatcher>().SendManyAsync<RsRemoteCommand>(
+      [new RsRemoteCommand(Guid.CreateVersion7()), new RsRemoteCommand(Guid.CreateVersion7())]);
 
     await Assert.That(outbox.QueuedOf(typeof(RsRemoteCommand)).Count).IsEqualTo(2);
   }
@@ -180,7 +180,7 @@ public class RemoteSendSecurityComponentTests {
     var first = Guid.CreateVersion7();
     var second = Guid.CreateVersion7();
 
-    await provider.GetRequiredService<IDispatcher>().SendManyAsync(new[] { new SlCommand(first), new SlCommand(second) });
+    await provider.GetRequiredService<IDispatcher>().SendManyAsync<SlCommand>([new SlCommand(first), new SlCommand(second)]);
 
     await Assert.That(LocalSecurityProbe.HandledCount(first) + LocalSecurityProbe.HandledCount(second)).IsEqualTo(2)
       .Because("#1419: messages handled here run without a caller context; their copies' receivers refuse them themselves");
@@ -192,7 +192,7 @@ public class RemoteSendSecurityComponentTests {
     await using var provider = _buildProvider(outbox);
     var id = Guid.CreateVersion7();
 
-    await provider.GetRequiredService<IDispatcher>().PublishManyAsync(new[] { new SlEvent(id) });
+    await provider.GetRequiredService<IDispatcher>().PublishManyAsync<SlEvent>([new SlEvent(id)]);
 
     await Assert.That(LocalSecurityProbe.HandledCount(id)).IsEqualTo(1);
   }
