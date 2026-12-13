@@ -855,15 +855,11 @@ public partial class PerspectiveRebuilderIntegrationTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task RebuildStreamsAsync_WhenItWritesNoRow_DoesNotCountTheStreamAsProcessedAsync() {
-    // The gap this issue is about. A stream whose every event declines to produce a model folds to
-    // nothing: hasWrittenUpdate stays false, the save is skipped, no row is written and no line is
-    // logged at any level. The caller is handed StreamsProcessed = 1 and Success = true, which is
-    // the same answer a rebuild that repaired the row would give.
-    //
-    // StreamsRequested exists because of exactly this shape one layer up (#1162): a selected-streams
-    // rebuild reported success having rebuilt none of 32 named streams, and no caller could tell.
-    // This is the next layer down — streams folded, rows not written.
+  public async Task RebuildStreamsAsync_WhenItWritesNoRow_CountsTheStreamAlreadyCorrect_NotRewrittenAsync() {
+    // A stream whose every event declines to produce a model folds to nothing, and with no row stored that is the
+    // correct read model: no row is owed (#3081). The caller is told so apart from a repair: the stream is counted
+    // already correct and without a model, so StreamsProcessed minus StreamsAlreadyCorrect, the rows rewritten, is 0.
+    // Before #3081 it read as a failure, which the coverage audit's rebuilds of such streams reported every day.
     var streamId = Guid.NewGuid();
     await using var sp = _buildRebuildServices();
 
@@ -886,9 +882,11 @@ public partial class PerspectiveRebuilderIntegrationTests : EFCoreTestBase {
     await Assert.That(row).IsNull()
       .Because("every event declined, so there is correctly no row — the question is what the caller is told");
 
-    await Assert.That(result.StreamsProcessed).IsEqualTo(0)
-      .Because("a stream folded without writing a row is not a stream that was rebuilt, and a caller "
-             + "given the same number either way cannot tell a repair from a no-op");
+    await Assert.That(result.Success).IsTrue().Because("no row is owed, so the rebuild is correct");
+    await Assert.That(result.StreamsAlreadyCorrect).IsEqualTo(1);
+    await Assert.That(result.StreamsWithoutModel).IsEqualTo(1);
+    await Assert.That(result.StreamsProcessed - result.StreamsAlreadyCorrect).IsEqualTo(0)
+      .Because("nothing was rewritten, and the caller can tell that from a repair");
   }
 
   [Test]
