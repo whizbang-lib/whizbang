@@ -863,6 +863,19 @@ public sealed class StreamIntegrityMetrics {
       description: "Per-origin verified watermark — the exclusive end of the highest window that audited clean and complete");
 
     _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.ledger_backpressure_open_rows",
+      () => {
+        var held = _ledger.Backpressure;
+        var measurements = new Measurement<long>[held.Count];
+        for (var i = 0; i < held.Count; i++) {
+          measurements[i] = new Measurement<long>(held[i].OpenRows,
+            new KeyValuePair<string, object?>(ORIGIN_SERVICE_ID_TAG, held[i].OriginServiceId.ToString()));
+        }
+        return measurements;
+      },
+      description: "Open ledger stream rows of each origin at the cap (#3083): while it reports, that origin's audit opens no new stream row, and the differences wait for rows to close");
+
+    _ = meter.CreateObservableGauge(
       "whizbang.stream_integrity.unhealed_buckets",
       () => _ledger.UnhealedBuckets,
       description: "Divergent buckets currently unhealed (ledger rows), every kind; unhealed_buckets_by_kind splits it. Falls as repair works: a heal deletes the row");
@@ -1442,7 +1455,21 @@ public sealed record LedgerGaugeSnapshot {
   /// <summary>Per-origin verified watermarks (one gauge series each). Empty until the collector
   /// reads the seals — a tiny table it visits in the same breath as the ledger summary.</summary>
   public IReadOnlyList<OriginSeal> Seals { get; init; } = [];
+
+  /// <summary>
+  /// #3083: the origins whose open ledger rows are at the cap, whose audit opens no new stream row until rows close. Read
+  /// in the same breath as the seals.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-ledger-is-a-bounded-work-queue</docs>
+  public IReadOnlyList<LedgerBackpressure> Backpressure { get; init; } = [];
 }
+
+/// <summary>#3083: an origin under ledger backpressure, for the gauge and the alert.</summary>
+/// <param name="OriginServiceId">The origin.</param>
+/// <param name="Since">When its open stream rows reached the cap.</param>
+/// <param name="OpenRows">Its open stream rows.</param>
+/// <docs>resilience/stream-integrity#the-ledger-is-a-bounded-work-queue</docs>
+public sealed record LedgerBackpressure(Guid OriginServiceId, DateTimeOffset Since, long OpenRows);
 
 /// <summary>One origin's verified watermark, for the <c>sealed_through</c> gauge.</summary>
 /// <param name="OriginServiceId">The audited origin.</param>

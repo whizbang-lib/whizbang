@@ -148,6 +148,7 @@ public sealed partial class MaintenanceWorker(
     try {
       var summary = await coordinator.GetIntegrityLedgerSummaryAsync(integrity.MaxRepairAttemptsPerBucket, ct).ConfigureAwait(false);
       integrityMetrics.UpdateLedgerGauges(summary);
+      _reportLedgerBackpressure(summary.Backpressure, (sp.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow());
       // #2365: whether each opt-in check is on, so an alert can tell a check that is off from one that stopped.
       integrityMetrics.UpdateChecksEnabled(integrity.SealRecheck.Enabled, integrity.FullHistoryCompare.Enabled);
       // #2261: derived from the seals just read, on every instance as sealed_through is.
@@ -160,6 +161,41 @@ public sealed partial class MaintenanceWorker(
       LogLedgerGaugeRefreshFailed(_logger, ex);
     }
   }
+
+  // #3083: the backpressure activations already alerted, by origin and start; one Warning each, and one note when it lifts.
+  private readonly Dictionary<Guid, DateTimeOffset> _backpressureAlerted = [];
+
+  /// <summary>
+  /// #3083: says once, at Warning, that an origin's ledger reached its cap (its audit opens no new stream row until rows
+  /// close), naming the origin, the lane and how long it has been active; and once, at Information, when it lifts.
+  /// </summary>
+  /// <param name="backpressure">The origins under backpressure now.</param>
+  /// <param name="now">The clock.</param>
+  private void _reportLedgerBackpressure(IReadOnlyList<Whizbang.Core.Observability.LedgerBackpressure> backpressure, DateTimeOffset now) {
+    lock (_backpressureAlerted) {
+      foreach (var held in backpressure) {
+        if (!_backpressureAlerted.TryGetValue(held.OriginServiceId, out var since) || since != held.Since) {
+          _backpressureAlerted[held.OriginServiceId] = held.Since;
+          var activeMinutes = (long)(now - held.Since).TotalMinutes;
+          LogLedgerBackpressure(_logger, held.OriginServiceId, held.OpenRows, held.Since, activeMinutes);
+        }
+      }
+      foreach (var origin in _backpressureAlerted.Keys.Where(o => !backpressure.Any(b => b.OriginServiceId == o)).ToList()) {
+        _ = _backpressureAlerted.Remove(origin);
+        LogLedgerBackpressureLifted(_logger, origin);
+      }
+    }
+  }
+
+  [LoggerMessage(EventId = 87, Level = LogLevel.Warning,
+    Message = "Integrity ledger at its cap for origin {OriginServiceId}: {OpenRows} open stream divergence row(s). Its audit opens " +
+              "no new stream row (lane: stream) until rows close; the differences are not lost, the next audit after the drain " +
+              "finds them again. Active since {Since} ({ActiveMinutes} minutes) (#3083)")]
+  static partial void LogLedgerBackpressure(ILogger logger, Guid originServiceId, long openRows, DateTimeOffset since, long activeMinutes);
+
+  [LoggerMessage(EventId = 88, Level = LogLevel.Information,
+    Message = "Integrity ledger backpressure lifted for origin {OriginServiceId}: its audit opens new stream rows again (#3083)")]
+  static partial void LogLedgerBackpressureLifted(ILogger logger, Guid originServiceId);
 
   /// <summary>
   /// Publishes the open repair backlog to its gauges (#2256): the ledger's buckets by origin and state, and the integrity

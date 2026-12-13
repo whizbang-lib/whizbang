@@ -3436,7 +3436,20 @@ public class EFCoreWorkCoordinator<TDbContext>(
             await sealsReader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : sealsReader.GetInt64(2)));
         }
       }
-      return snapshot with { Seals = seals };
+      // #3083: the origins under ledger backpressure, a handful of rows, in the same breath.
+      var backpressureTable = BuildSchemaQualifiedName(schema, "wh_integrity_ledger_backpressure");
+      await using var backpressureCmd = __scope.Connection.CreateCoordinatorCommand();
+#pragma warning disable S2077 // Schema-qualified table name built from a validated schema constant.
+      backpressureCmd.CommandText = $"SELECT origin_service_id, since, open_rows FROM {backpressureTable} ORDER BY origin_service_id";
+#pragma warning restore S2077
+      var backpressure = new List<Whizbang.Core.Observability.LedgerBackpressure>();
+      await using (var backpressureReader = await backpressureCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
+        while (await backpressureReader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+          backpressure.Add(new Whizbang.Core.Observability.LedgerBackpressure(backpressureReader.GetGuid(0),
+            backpressureReader.GetFieldValue<DateTimeOffset>(1), backpressureReader.GetInt64(2)));
+        }
+      }
+      return snapshot with { Seals = seals, Backpressure = backpressure };
     } catch (OperationCanceledException) {
       throw;
     } catch (Exception ex) {
