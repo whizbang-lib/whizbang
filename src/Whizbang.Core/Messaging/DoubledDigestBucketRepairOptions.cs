@@ -27,4 +27,15 @@ public sealed class DoubledDigestBucketRepairOptions {
   /// <docs>resilience/stream-integrity#a-bucket-an-older-restore-counted-twice</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/DoubledDigestBucketRepairOptionsTests.cs:DoubledDigestBucketRepair_WalksTwoThousandStreams_AndRepairsAHundredBucketsPerCycle_ByDefaultAsync</tests>
   public int MaxRepairsPerCycle { get; set; } = 100;
+
+  /// <summary>
+  /// The most (lane, tenant, type) groups each part of the removed-row work takes per cycle
+  /// (<c>...:DoubledDigestBucketRepair:GroupsPerCycle</c>, default 4): the walk that checks every group once for a removed
+  /// count with no event behind it, the give-back of the events the bucket repair recorded, and the rebuild from the archive
+  /// of a group the give-back cannot decide (#3074). Each reads a group's buckets and the events of its streams that
+  /// carried. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-removed-count-with-no-event-behind-it</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/DoubledDigestBucketRepairOptionsTests.cs:DoubledDigestBucketRepair_WalksTwoThousandStreams_AndRepairsAHundredBucketsPerCycle_ByDefaultAsync</tests>
+  public int GroupsPerCycle { get; set; } = 4;
 }

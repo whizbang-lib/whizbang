@@ -412,11 +412,24 @@ public sealed class StreamIntegrityMetrics {
 
   /// <summary>The refusals of the doubled-bucket repair: the outcomes it reports and keeps marked, never writing the bucket.</summary>
   public static IReadOnlyList<string> DoubledDigestBucketRefusals { get; } =
-    ["not-wholly-live", "unrecognized", "unpositioned", "removed-short"];
+    ["not-wholly-live", "unrecognized"];
 
   /// <summary>Every outcome of the doubled-bucket repair: the values of <see cref="DoubledDigestBucketRepairs"/>' <c>outcome</c> tag.</summary>
   public static IReadOnlyList<string> DoubledDigestBucketOutcomes { get; } =
     ["repaired", "already-true", "gone", .. DoubledDigestBucketRefusals];
+
+  /// <summary>
+  /// #3074: groups the removed-row work took, one per group, tagged by <c>outcome</c> (<see cref="RemovedRowOutcomes"/>):
+  /// <c>given-back</c> or <c>rebuilt</c> (written), <c>undecided</c> (queued for the rebuild), <c>reading</c> (its objects
+  /// still to be read back), or <c>unbalanced</c> or <c>refused</c> (nothing written, kept and reported).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-removed-count-with-no-event-behind-it</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowStep.cs:TheStep_ChecksEveryGroupOnce_GivesBackRebuildsAndReportsAsync</tests>
+  public PassiveCounter<long> RemovedRowGiveBacks { get; }
+
+  /// <summary>Every outcome of the removed-row work: the values of <see cref="RemovedRowGiveBacks"/>' <c>outcome</c> tag.</summary>
+  public static IReadOnlyList<string> RemovedRowOutcomes { get; } =
+    ["given-back", "undecided", "unbalanced", "rebuilt", "reading", "refused"];
 
   /// <summary>The ask sources of the origin-position fill, in the order a cycle asks them: the values of
   /// <see cref="OriginPositionFillSourceFailures"/>' <c>source</c> tag.</summary>
@@ -759,6 +772,14 @@ public sealed class StreamIntegrityMetrics {
       "whizbang.stream_integrity.doubled_digest_bucket_repairs",
       description: "Digest buckets a restore before migration 1255 counted twice, taken by the repair; tagged by outcome (repaired, already-true, gone, or why it was refused)");
     DoubledDigestBucketRepairs.Touch("outcome", DoubledDigestBucketOutcomes);
+    RemovedRowGiveBacks = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.removed_row_give_backs",
+      description: "Groups the removed-row work took (#3074), one per group; tagged by outcome (given-back, rebuilt, undecided, reading, or why nothing was written)");
+    RemovedRowGiveBacks.Touch("outcome", RemovedRowOutcomes);
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.removed_row_findings",
+      _observeRemovedRowFindings,
+      description: "Groups whose removed counts have no event behind them (#3074), by shape: held-live (counted as removed while held) or unbalanced (not the sum of the carried parts)");
     _ = meter.CreateObservableGauge(
       "whizbang.stream_integrity.doubled_digest_buckets",
       _observeDoubledDigestBuckets,
@@ -1153,6 +1174,24 @@ public sealed class StreamIntegrityMetrics {
     var reading = _doubledDigestBuckets;
     return [new Measurement<long>(reading[0], new KeyValuePair<string, object?>("state", "pending")),
             new Measurement<long>(reading[1], new KeyValuePair<string, object?>("state", "refused"))];
+  }
+
+  private volatile long[] _removedRowFindings = [0, 0];   // held-live, unbalanced: replaced whole, so a reading is never torn
+
+  /// <summary>
+  /// #3074: publishes the groups whose removed counts have no event behind them, read after each removed-row cycle.
+  /// </summary>
+  /// <param name="heldLive">The groups counting as removed events the store holds.</param>
+  /// <param name="unbalanced">The groups whose removed rows are not the sum of their carried parts.</param>
+  /// <docs>resilience/stream-integrity#a-removed-count-with-no-event-behind-it</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowStep.cs:TheStep_ChecksEveryGroupOnce_GivesBackRebuildsAndReportsAsync</tests>
+  public void UpdateRemovedRowFindings(long heldLive, long unbalanced) =>
+    _removedRowFindings = [heldLive, unbalanced];
+
+  private Measurement<long>[] _observeRemovedRowFindings() {
+    var reading = _removedRowFindings;
+    return [new Measurement<long>(reading[0], new KeyValuePair<string, object?>("shape", "held-live")),
+            new Measurement<long>(reading[1], new KeyValuePair<string, object?>("shape", "unbalanced"))];
   }
 
   private volatile IReadOnlyList<IdentityUnresolvedReading> _identityUnresolved = [];

@@ -146,6 +146,8 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it bounds the streams one maintenance cycle walks to find buckets a restore before 1255 counted twice, and a bound below one walks none (#3072)");
     _atLeastOne(failures, "DoubledDigestBucketRepair:MaxRepairsPerCycle", options.DoubledDigestBucketRepair.MaxRepairsPerCycle,
       "it bounds the doubled buckets one maintenance cycle repairs, and a bound below one repairs none (#3072)");
+    _atLeastOne(failures, "DoubledDigestBucketRepair:GroupsPerCycle", options.DoubledDigestBucketRepair.GroupsPerCycle,
+      "it bounds the groups one maintenance cycle checks, gives back and rebuilds removed rows for, and a bound below one takes none (#3074)");
     _atLeastOne(failures, "Exclusions:BatchSize", options.Exclusions.BatchSize,
       "it is the events one maintenance batch marks or unmarks, and a batch below one applies nothing (#2588)");
     _positive(failures, "Exclusions:LogRetention", options.Exclusions.LogRetention,

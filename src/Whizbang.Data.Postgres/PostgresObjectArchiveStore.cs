@@ -853,8 +853,8 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
         due.Add(new DueObject(reader.GetGuid(0), new ManifestRow(reader.GetInt64(1), reader.GetInt64(2), reader.GetInt32(3), reader.GetString(4),
-          reader.GetInt64(5), reader.GetString(6), reader.GetInt64(9), Recorded: null) { Verified = reader.GetFieldValue<long[]>(10) },
-          PositionsOwed: !reader.GetBoolean(7), CarriedOwed: !reader.GetBoolean(8)));
+          reader.GetInt64(5), reader.GetString(6), reader.GetInt64(9), Recorded: null) { Verified = reader.GetFieldValue<long[]>(11) },
+          PositionsOwed: !reader.GetBoolean(7), CarriedOwed: !reader.GetBoolean(8), RebuildOwed: reader.GetBoolean(10)));
       }
     }
     // The walk's next start: past the last object listed, or the beginning once the listing reached the end.
@@ -873,7 +873,8 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
       var positions = item.PositionsOwed && await _recordPositionsAsync(connection, item, lines, cancellationToken).ConfigureAwait(false);
       var carried = item.CarriedOwed && await _recordCarriedAsync(connection, item, lines, cancellationToken).ConfigureAwait(false);
-      if (positions || carried) {
+      var rebuilt = item.RebuildOwed && await _recordRebuildLinesAsync(connection, item, lines, cancellationToken).ConfigureAwait(false);
+      if (positions || carried || rebuilt) {
         indexed++;
       }
     }
@@ -920,8 +921,9 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
-  // An object the read-back lists: what it still owes, its positions (800), its carried events (908), or both.
-  private sealed record DueObject(Guid Stream, ManifestRow Row, bool PositionsOwed, bool CarriedOwed);
+  // An object the read-back lists: what it still owes, its positions (800), its carried events (908), its lines to a group
+  // whose removed rows are rebuilt (1320), or several.
+  private sealed record DueObject(Guid Stream, ManifestRow Row, bool PositionsOwed, bool CarriedOwed, bool RebuildOwed);
 
   // #2701: the position of each event written here with a commit sequence, recorded under the stream's lock.
   private async Task<bool> _recordPositionsAsync(
@@ -963,6 +965,26 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     return (bool)(await record.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
+  // #3074: every line of the object, at the position it held when its cut removed it, for each group whose removed rows
+  // are rebuilt from the archive and that needs this stream; the function places each at its epoch and clears the flag.
+  private async Task<bool> _recordRebuildLinesAsync(
+      NpgsqlConnection connection, DueObject item, IReadOnlyList<ArchiveChunkLine> lines, CancellationToken cancellationToken) {
+    await using var record = new WhizbangNpgsqlCommand(
+      $"SELECT {_prefix}wh_record_removed_rebuild_lines($1, $2, $3, $4, $5, $6, $7, $8)", connection);
+    record.Parameters.AddWithValue(item.Stream);
+    record.Parameters.AddWithValue(item.Row.FirstVersion);
+    record.Parameters.AddWithValue(lines.Select(l => l.EventId).ToArray());
+    record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = lines.Select(l => l.OriginServiceId).ToArray() });
+    record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = lines.Select(l => l.Scope).ToArray() });
+    record.Parameters.AddWithValue(lines.Select(l => l.EventType).ToArray());
+    record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = lines.Select(l => l.Flags).ToArray() });
+    record.Parameters.Add(new NpgsqlParameter {
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint,
+      Value = lines.Select(l => l.OriginServiceId is null ? l.CommitSequence : l.OriginCommitSequence).ToArray(),
+    });
+    // The function returns a boolean, never null.
+    return (bool)(await record.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
 
   /// <summary>How often the maintenance step sweeps the location for orphaned objects, when a deletion delay is set.</summary>
   public static readonly TimeSpan OrphanSweepInterval = TimeSpan.FromDays(1);

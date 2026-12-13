@@ -20,13 +20,16 @@ namespace Whizbang.Data.EFCore.Postgres;
 /// <remarks>
 /// Each cycle carries the walk that finds them on from the cursor the upgrade left, a slice of
 /// <see cref="DoubledDigestBucketRepairOptions.ScanStreamsPerCycle"/> streams, and repairs at most
-/// <see cref="DoubledDigestBucketRepairOptions.MaxRepairsPerCycle"/> marked buckets. Once the walk is done and nothing is
-/// marked, a cycle costs a keyed read and two empty statements.
+/// <see cref="DoubledDigestBucketRepairOptions.MaxRepairsPerCycle"/> marked buckets. Then the removed-row work
+/// (<see cref="RemovedRowGiveBack"/>, #3074) takes at most <see cref="DoubledDigestBucketRepairOptions.GroupsPerCycle"/>
+/// groups for each of its parts. Once both walks are done and nothing is marked, recorded or queued, a cycle costs a few
+/// keyed reads and empty statements.
 /// </remarks>
 /// <param name="dbContextType">The DbContext whose schema the digests live in.</param>
 /// <param name="logger">Optional logger.</param>
 /// <docs>resilience/stream-integrity#a-bucket-an-older-restore-counted-twice</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.DoubledBucketRepairStep.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowStep.cs</tests>
 public sealed class DoubledDigestBucketRepairMaintenanceStep(
     Type dbContextType, ILogger<DoubledDigestBucketRepairMaintenanceStep>? logger = null) : IMaintenanceStep {
 
@@ -49,9 +52,15 @@ public sealed class DoubledDigestBucketRepairMaintenanceStep(
 
     await context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
     try {
+      var connection = (NpgsqlConnection)context.Database.GetDbConnection();
+      var metrics = services.GetService<StreamIntegrityMetrics>();
       _ = await DoubledDigestBucketRepair.RunAsync(
-        (NpgsqlConnection)context.Database.GetDbConnection(), quotedSchema, options.ScanStreamsPerCycle, options.MaxRepairsPerCycle,
-        logger, services.GetService<StreamIntegrityMetrics>(), cancellationToken).ConfigureAwait(false);
+        connection, quotedSchema, options.ScanStreamsPerCycle, options.MaxRepairsPerCycle, logger, metrics, cancellationToken)
+        .ConfigureAwait(false);
+      // #3074: the events the bucket repair recorded are given back where their cut put them, a group the database cannot
+      // decide is rebuilt from its archive, and every group whose removed counts have no event behind them is reported.
+      _ = await RemovedRowGiveBack.RunAsync(connection, quotedSchema, options.GroupsPerCycle, logger, metrics, cancellationToken)
+        .ConfigureAwait(false);
     } finally {
       await context.Database.CloseConnectionAsync().ConfigureAwait(false);
     }

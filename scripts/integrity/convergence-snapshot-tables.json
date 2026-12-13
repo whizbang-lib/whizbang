@@ -118,6 +118,24 @@
       "scrub": { "tenant_scope": "tenant", "event_type": "type" }, "churn": ["recorded_at"]
     },
     { "name": "wh_origin_position_unknown", "order": "event_id", "churn": ["recorded_at", "answers"] },
+    { "name": "wh_unreturned_removed_events", "order": "origin_service_id, scope_tenant, event_type, digest_id",
+      "scrub": { "scope_tenant": "tenant", "event_type": "type" }, "churn": ["recorded_at"] },
+    {
+      "name": "wh_removed_row_findings", "order": "origin_service_id, scope_tenant, event_type",
+      "scrub": { "scope_tenant": "tenant", "event_type": "type", "shape": "keep" }, "churn": ["updated_at", "reported"]
+    },
+    {
+      "name": "wh_removed_rebuilds", "order": "origin_service_id, scope_tenant, event_type",
+      "scrub": { "scope_tenant": "tenant", "event_type": "type", "refused_reason": "keep" }, "churn": ["listed"]
+    },
+    {
+      "name": "wh_removed_rebuild_streams", "order": "origin_service_id, scope_tenant, event_type, stream_id",
+      "scrub": { "scope_tenant": "tenant", "event_type": "type", "source": "keep" }, "churn": ["read"]
+    },
+    {
+      "name": "wh_removed_rebuild_lines", "order": "origin_service_id, scope_tenant, event_type, digest_id",
+      "scrub": { "scope_tenant": "tenant", "event_type": "type" }
+    },
     { "name": "wh_origin_position_answer_stats", "order": "origin_service_id", "churn": ["answered", "unknown", "updated_at", "reported"] },
     {
       "name": "wh_doubled_digest_buckets", "order": "origin_service_id, scope_tenant, event_type, stream_id",

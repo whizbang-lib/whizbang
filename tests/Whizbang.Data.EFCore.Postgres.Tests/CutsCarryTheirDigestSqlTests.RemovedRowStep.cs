@@ -17,6 +17,7 @@ using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
@@ -33,7 +34,8 @@ public partial class CutsCarryTheirDigestSqlTests {
   [Test]
   public async Task TheStep_ChecksEveryGroupOnce_GivesBackRebuildsAndReportsAsync() {
     await using var conn = await _openAsync();
-    var (decidable, undecidable, unbalanced) = ((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New(), (Guid)TrackedGuid.New());
+    var (decidable, undecidable, unbalanced, truncated) =
+      ((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New(), (Guid)TrackedGuid.New(), (Guid)TrackedGuid.New());
     await _setAsync(conn, "integrity_epoch_width", WIDTH.ToString(System.Globalization.CultureInfo.InvariantCulture), "integer");
     // A group the give-back decides: its restored events' removal sits at -1, and nothing else does.
     var restoredA = (Guid)TrackedGuid.New();
@@ -57,6 +59,15 @@ public partial class CutsCarryTheirDigestSqlTests {
       INSERT INTO wh_digest_epoch_removed (origin_service_id, scope_tenant, event_type, epoch_id, removed_lo, removed_hi, removed_count, updated_at)
       VALUES (@o, '', @t, 0, 11, 13, 3, NOW())
       """, ("o", unbalanced), ("t", TYPE));
+    // A group queued for the rebuild whose carried part no archive holds: a truncated prefix.
+    var prefix = (Guid)TrackedGuid.New();
+    _ = await _receiveAtAsync(conn, truncated, prefix, 2, from: 41);
+    await _sealAsync(conn, width: WIDTH);
+    if (await _truncateAsync(conn, prefix, 1) != "truncated") {
+      throw new InvalidOperationException("the setup's truncation did not run");
+    }
+    await _executeAsync(conn, "INSERT INTO wh_removed_rebuilds (origin_service_id, scope_tenant, event_type, queued_at) VALUES (@o, '', @t, NOW())",
+      ("o", truncated), ("t", TYPE));
     await _upgradeAsync(conn);
     await _executeAsync(conn, """
       UPDATE wh_settings SET setting_value = '0' WHERE setting_key = 'removed_row_check_version';
@@ -84,7 +95,10 @@ public partial class CutsCarryTheirDigestSqlTests {
     await Assert.That((await _removedRowAsync(conn, undecidable, -1)).Count).IsEqualTo(0L)
       .Because("the group the give-back could not decide is rebuilt from the archive in the same cycle");
     await Assert.That(await _removedRowAsync(conn, undecidable, 0)).IsEqualTo(epochZeroB);
-    await Assert.That(outcomes).IsEquivalentTo(new (long, string?)[] { (1L, "given-back"), (1L, "undecided"), (1L, "rebuilt") });
+    await Assert.That(outcomes).IsEquivalentTo(new (long, string?)[] { (1L, "given-back"), (1L, "undecided"), (1L, "rebuilt"), (1L, "refused") });
+    await Assert.That(logger.Entries.Count(e => e.Level == LogLevel.Warning && e.Message.Contains(truncated.ToString(), StringComparison.Ordinal)
+        && e.Message.Contains("not rebuilt", StringComparison.Ordinal))).IsEqualTo(1)
+      .Because("a rebuild that does not verify is reported, and nothing is written");
     await Assert.That(findings).Contains((1L, "unbalanced")).Because("the group with a removed row no carried part explains is gauged");
     await Assert.That(findings).Contains((0L, "held-live"));
     var warnings = logger.Entries.Where(e => e.Level == LogLevel.Warning && e.Message.Contains(unbalanced.ToString(), StringComparison.Ordinal)).ToList();

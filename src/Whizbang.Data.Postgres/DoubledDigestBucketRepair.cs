@@ -127,7 +127,8 @@ public static partial class DoubledDigestBucketRepair {
   [LoggerMessage(EventId = 2, Level = LogLevel.Information,
     Message = "Doubled digest bucket repaired: origin {OriginServiceId}, tenant '{TenantScope}', type {EventType}, stream {StreamId}. " +
               "Stored lanes {StoredLo}/{StoredHi} over {StoredCount} event(s), its oldest events counted twice by a restore before " +
-              "migration 1255; its events fold to {RepairedLo}/{RepairedHi} over {RepairedCount}, and their epochs count them once again.")]
+              "migration 1255; its events fold to {RepairedLo}/{RepairedHi} over {RepairedCount}. The events folded out stay counted as " +
+              "removed until their group's give-back takes them out where their cut put them.")]
   private static partial void LogRepaired(ILogger logger, Guid originServiceId, string tenantScope, string eventType, Guid streamId,
     long storedLo, long storedHi, int storedCount, long repairedLo, long repairedHi, int repairedCount);
 

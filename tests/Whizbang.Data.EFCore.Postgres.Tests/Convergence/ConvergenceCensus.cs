@@ -472,8 +472,13 @@ internal static class ConvergenceCensus {
         SELECT event_id, stream_id, event_type::text, origin_commit_sequence, created_at, 1 AS rank
         FROM wh_event_store WHERE origin_service_id = @o
         UNION ALL
-        SELECT event_id, stream_id, event_type::text, origin_commit_sequence, created_at, 2
-        FROM wh_event_archive WHERE origin_service_id = @o
+        -- #2700, #3074: an archived event a cut carried without its position is held where its placement put it: its
+        -- record names the origin's position, and its digest counts it in that position's epoch.
+        SELECT a.event_id, a.stream_id, a.event_type::text,
+               COALESCE(a.origin_commit_sequence,
+                        (SELECT u.placed_position FROM wh_unplaced_carried_events u WHERE u.event_id = a.event_id)),
+               a.created_at, 2
+        FROM wh_event_archive a WHERE a.origin_service_id = @o
       ) x
       ORDER BY event_id, rank
       """;

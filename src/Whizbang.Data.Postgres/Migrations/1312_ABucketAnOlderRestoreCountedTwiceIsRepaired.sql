@@ -8,8 +8,8 @@
 --
 --              Before 1255 a restore of a stream whose carried detail had rolled off judged the bucket short and took
 --              the legacy path: it folded the restored events into the bucket a second time (their hashes cancel, their
---              count doubles), left them in their epochs' removed rows and refolded those epochs, so each event counted
---              twice in the bucket and in its sealed epoch. 1255 stops new damage and repairs none, and nothing else
+--              count doubles), left them counted as removed where their cut put them and refolded the covering epochs, so
+--              each event counted twice in the bucket and in its sealed epoch. 1255 stops new damage and repairs none, and nothing else
 --              heals it: the heal leaves a bucket whose detail rolled off alone (460), a per-stream surplus is never
 --              repaired, and a redelivery cannot take a count away. A consumer holding such buckets never seals past
 --              their epoch.
@@ -27,11 +27,17 @@
 --                                               stream's append lock. It recomputes the bucket from the stream's events
 --                                               and verifies before it writes: the stored digest must be exactly the
 --                                               fresh fold with the stream's oldest k events (by arrival, else by
---                                               version) folded in again (k the surplus count), and each of their epochs' removed rows must still hold
---                                               them. Then the bucket becomes the fresh fold, the events leave their
---                                               epochs' removed rows, and each sealed epoch they sit in is refolded. Any
---                                               other difference is never written: the row stays, refused, with its
---                                               reason
+--                                               version) folded in again (k the surplus count). Then the bucket becomes
+--                                               the fresh fold, and the events folded out are recorded in
+--                                               wh_unreturned_removed_events. Their removal is not taken back here: it
+--                                               sits where their cut put it, epoch -1 for an event cut without its origin
+--                                               position or the epoch a placement moved it to, which the position an
+--                                               event holds now does not tell (#3074); the group's give-back decides it.
+--                                               Any other difference is never written: the row stays, refused, with
+--                                               its reason
+--                wh_unreturned_removed_events   (new) the events the repair folded out of a bucket, still counted as
+--                                               removed in their group's epochs until the give-back (migration 1319)
+--                                               takes them out where their removal sits
 --                wh_doubled_digest_bucket_counts the gauge's reading: pending and refused rows, and whether the walk is
 --                                               done
 --
@@ -50,7 +56,7 @@
 -- Dependencies: 460 (the carried columns, wh_digest_epoch_removed, _wh_epoch_width), 461 (_wh_fold_stream_digests),
 --               592 (_wh_refold_epoch_if_drifted),
 --               800 (wh_archive_manifest), 1255 (the fixed restore)
--- Objects: wh_doubled_digest_buckets, _wh_stream_is_wholly_live, wh_mark_doubled_digest_buckets,
+-- Objects: wh_doubled_digest_buckets, wh_unreturned_removed_events, _wh_stream_is_wholly_live, wh_mark_doubled_digest_buckets,
 --          wh_repair_doubled_digest_buckets, wh_doubled_digest_bucket_counts; wh_settings rows
 --          doubled_digest_scan_version and doubled_digest_scan_cursor
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
@@ -69,6 +75,20 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_doubled_digest_buckets (
 
 COMMENT ON TABLE __SCHEMA__.wh_doubled_digest_buckets IS
   '1312 (#3072): digest buckets found to differ from their events'' fold on a wholly live stream whose carried detail rolled off, as a restore before 1255 left them. A row waits for the background repair, which deletes it once the bucket is its events'' fold, or keeps it refused with its reason.';
+
+CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_unreturned_removed_events (
+  origin_service_id UUID        NOT NULL,
+  scope_tenant      TEXT        NOT NULL,
+  event_type        TEXT        NOT NULL,
+  digest_id         UUID        NOT NULL,   -- the id its digest counts (its key's slot for a superseding event)
+  event_id          UUID        NOT NULL,   -- the stored event
+  stream_id         UUID        NOT NULL,
+  recorded_at       TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (origin_service_id, scope_tenant, event_type, digest_id)
+);
+
+COMMENT ON TABLE __SCHEMA__.wh_unreturned_removed_events IS
+  '1312 (#3072, #3074): the events the doubled-bucket repair folded out of a bucket. Each is held live and still counted as removed in its group''s epochs, at epoch -1 or at the epoch a placement moved it to; the group''s give-back takes it out where its removal sits and deletes the row.';
 
 INSERT INTO __SCHEMA__.wh_settings (setting_key, setting_value, value_type, description, updated_at, updated_by)
 VALUES ('doubled_digest_scan_version', '0', 'integer',
@@ -228,9 +248,8 @@ SELECT __SCHEMA__.drop_all_overloads('wh_repair_doubled_digest_buckets');
 
 -- ── wh_repair_doubled_digest_buckets: the bounded, verified repair ──
 -- One row per bucket it took: outcome repaired (written), already-true or gone (the row is deleted, nothing written), or
--- a refusal kept on the row: not-wholly-live, unrecognized (the difference is not the double fold of the stream's
--- oldest events), unpositioned (one of them has no position to name its epoch) or removed-short (an epoch's removed row
--- no longer holds them).
+-- a refusal kept on the row: not-wholly-live or unrecognized (the difference is not the double fold of the stream's
+-- oldest events).
 -- <docs>resilience/stream-integrity#a-bucket-an-older-restore-counted-twice</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.DoubledBuckets.cs:AMarkedBucket_IsRecomputedFromTheStreamsEvents_AndVerifiedBeforeItIsWrittenAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.DoubledBuckets.cs:TheRepair_RewritesAtMostItsCapPerCycleAsync</tests>
@@ -251,8 +270,7 @@ DECLARE
   v_outcome TEXT;
   v_surplus INTEGER;
   v_slots UUID[];     -- the bucket's events counted once (a superseding key as its slot), oldest first
-  v_lanes UUID[];
-  v_pos BIGINT[];
+  v_stored UUID[];    -- the stored event of each
   v_order INTEGER;    -- 1: arrival (insert) order, 2: version order
 BEGIN
   -- The marks this call takes, held so a concurrent call takes others; then their streams' append locks, in stream id
@@ -296,14 +314,12 @@ BEGIN
       -- arrival first; the verification below decides, and only an exact match is ever written.
       FOR v_order IN 1 .. 2 LOOP
         SELECT COALESCE(array_agg(e.slot ORDER BY e.k, e.version), ARRAY[]::UUID[]),
-               COALESCE(array_agg(e.lane ORDER BY e.k, e.version), ARRAY[]::UUID[]),
-               COALESCE(array_agg(e.pos ORDER BY e.k, e.version), ARRAY[]::BIGINT[])
-          INTO v_slots, v_lanes, v_pos
+               COALESCE(array_agg(e.stored ORDER BY e.k, e.version), ARRAY[]::UUID[])
+          INTO v_slots, v_stored
         FROM (
           SELECT es.version, CASE WHEN v_order = 1 THEN es.insert_order ELSE es.version::bigint END AS k,
                  CASE WHEN es.supersede_key IS NULL THEN es.event_id ELSE __SCHEMA__._wh_slot_id(es.stream_id, COALESCE(es.supersede_group, es.event_type), es.supersede_key) END AS slot,
-                 COALESCE(es.origin_service_id, __EMPTY_UUID__::uuid) AS lane,
-                 COALESCE(es.supersede_slot_at, CASE WHEN es.origin_service_id IS NULL THEN es.commit_sequence ELSE es.origin_commit_sequence END) AS pos
+                 es.event_id AS stored
           FROM __SCHEMA__.wh_event_store es
           WHERE es.stream_id = v_s[v_i]
             AND COALESCE(es.origin_service_id, __EMPTY_UUID__::uuid) = v_o[v_i]
@@ -334,10 +350,9 @@ BEGIN
         SELECT COALESCE(bit_xor(__SCHEMA__._wh_digest_lane(u.slot, 0)), 0) AS lo,
                COALESCE(bit_xor(__SCHEMA__._wh_digest_lane(u.slot, 1)), 0) AS hi,
                COALESCE(bit_xor(__SCHEMA__._wh_digest_lane(u.slot, 2)), 0) AS ilo,
-               COALESCE(bit_xor(__SCHEMA__._wh_digest_lane(u.slot, 3)), 0) AS ihi,
-               COALESCE(bool_or(u.pos IS NULL), false) AS unpositioned
+               COALESCE(bit_xor(__SCHEMA__._wh_digest_lane(u.slot, 3)), 0) AS ihi
           INTO v_prefix
-        FROM unnest(v_slots[1:v_surplus], v_pos[1:v_surplus]) AS u(slot, pos);
+        FROM unnest(v_slots[1:v_surplus]) AS u(slot);
         IF v_bucket.digest_lo = v_fresh.lo # v_prefix.lo AND v_bucket.digest_hi = v_fresh.hi # v_prefix.hi
            AND (v_bucket.id_lo IS NULL OR v_bucket.id_lo = v_fresh.ilo # v_prefix.ilo)
            AND (v_bucket.id_hi IS NULL OR v_bucket.id_hi = v_fresh.ihi # v_prefix.ihi) THEN
@@ -346,26 +361,6 @@ BEGIN
         END IF;
         v_outcome := 'unrecognized';
       END LOOP;
-
-      -- Nested, not joined with AND: a record never assigned (no candidate order reached the verification) cannot be
-      -- read at all.
-      IF v_outcome IS NOT NULL THEN
-        NULL;
-      ELSIF v_prefix.unpositioned THEN
-        v_outcome := 'unpositioned';
-      ELSIF EXISTS (
-        SELECT 1
-        FROM (
-          SELECT u.pos / __SCHEMA__._wh_epoch_width(u.lane) AS epoch, COUNT(*)::int AS n
-          FROM unnest(v_lanes[1:v_surplus], v_pos[1:v_surplus]) AS u(lane, pos)
-          GROUP BY 1
-        ) x
-        LEFT JOIN __SCHEMA__.wh_digest_epoch_removed r
-          ON r.origin_service_id = v_o[v_i] AND r.scope_tenant = v_t[v_i] AND r.event_type = v_ty[v_i]
-         AND r.epoch_id = x.epoch
-        WHERE r.removed_count IS NULL OR r.removed_count < x.n) THEN
-        v_outcome := 'removed-short';
-      END IF;
     END IF;
 
     IF v_outcome IS NULL THEN
@@ -376,32 +371,15 @@ BEGIN
         array_fill(v_ty[v_i], ARRAY[v_surplus]), array_fill(v_s[v_i], ARRAY[v_surplus]),
         v_slots[1:v_surplus], 'unfold', p_now, TRUE);
 
-      -- The events are live, so their epochs no longer count them as removed; each sealed epoch they sit in is refolded.
-      UPDATE __SCHEMA__.wh_digest_epoch_removed r
-      SET removed_lo = r.removed_lo # x.lo, removed_hi = r.removed_hi # x.hi, removed_count = r.removed_count - x.n,
-          updated_at = p_now
-      FROM (
-        SELECT u.pos / __SCHEMA__._wh_epoch_width(u.lane) AS epoch,
-               bit_xor(__SCHEMA__._wh_digest_lane(u.slot, 0)) AS lo, bit_xor(__SCHEMA__._wh_digest_lane(u.slot, 1)) AS hi,
-               COUNT(*)::int AS n
-        FROM unnest(v_slots[1:v_surplus], v_lanes[1:v_surplus], v_pos[1:v_surplus]) AS u(slot, lane, pos)
-        GROUP BY 1
-      ) x
-      WHERE r.origin_service_id = v_o[v_i] AND r.scope_tenant = v_t[v_i] AND r.event_type = v_ty[v_i]
-        AND r.epoch_id = x.epoch;
-
-      DELETE FROM __SCHEMA__.wh_digest_epoch_removed r
-      WHERE r.origin_service_id = v_o[v_i] AND r.scope_tenant = v_t[v_i] AND r.event_type = v_ty[v_i]
-        AND r.removed_count <= 0 AND r.removed_lo = 0 AND r.removed_hi = 0;
-
-      PERFORM __SCHEMA__._wh_refold_epoch_if_drifted(v_o[v_i], x.epoch, f.epoch_width, p_now)
-      FROM (
-        SELECT DISTINCT u.pos / __SCHEMA__._wh_epoch_width(u.lane) AS epoch
-        FROM unnest(v_lanes[1:v_surplus], v_pos[1:v_surplus]) AS u(lane, pos)
-      ) x
-      JOIN __SCHEMA__.wh_digest_epoch_frontiers f ON f.origin_service_id = v_o[v_i]
-      WHERE x.epoch <= f.closed_through_epoch
-      ORDER BY x.epoch;
+      -- The events are live, yet still counted as removed where their cut put them: at epoch -1 for one cut without its
+      -- origin position, or at the epoch a placement moved it to (#3074). The position the event holds now names
+      -- neither, so they are recorded for the group's give-back (1319), which decides where each one's removal sits.
+      INSERT INTO __SCHEMA__.wh_unreturned_removed_events
+        (origin_service_id, scope_tenant, event_type, digest_id, event_id, stream_id, recorded_at)
+      SELECT v_o[v_i], v_t[v_i], v_ty[v_i], u.slot, u.stored, v_s[v_i], p_now
+      FROM unnest(v_slots[1:v_surplus], v_stored[1:v_surplus]) AS u(slot, stored)
+      ORDER BY u.slot
+      ON CONFLICT (origin_service_id, scope_tenant, event_type, digest_id) DO NOTHING;
 
       v_outcome := 'repaired';
     END IF;
@@ -428,7 +406,7 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_repair_doubled_digest_buckets(INTEGER, TIMESTAMPTZ) IS
-  '1312 (#3072): repairs at most p_limit buckets wh_doubled_digest_buckets marked, each under its stream''s append lock. Writes only a bucket whose stored digest is exactly its events'' fold with the stream''s oldest surplus events folded in again, and whose epochs'' removed rows still hold them: the bucket becomes its events'' fold, the events leave the removed rows and the sealed epochs they sit in are refolded. Any other difference is refused and kept with its reason. One row per bucket taken, with the stored and repaired values.';
+  '1312 (#3072): repairs at most p_limit buckets wh_doubled_digest_buckets marked, each under its stream''s append lock. Writes only a bucket whose stored digest is exactly its events'' fold with the stream''s oldest surplus events folded in again: the bucket becomes its events'' fold and the events folded out are recorded in wh_unreturned_removed_events for the group''s give-back (#3074). Any other difference is refused and kept with its reason. One row per bucket taken, with the stored and repaired values.';
 
 SELECT __SCHEMA__.drop_all_overloads('wh_doubled_digest_bucket_counts');
 
