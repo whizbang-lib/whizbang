@@ -81,4 +81,35 @@ public class SoftDeleteRetentionTests {
     await Assert.That(retentionOnlyAfter).IsEqualTo(TimeSpan.FromDays(3))
       .Because("an attribute that names no time takes the consumer's");
   }
+
+  [Test]
+  public async Task ADeclaration_IsFoundByTheModelsStoredTypeName_AndAnyOtherNameTakesTheConsumersAsync() {
+    var consumer = new PerspectiveSoftDeleteOptions {
+      DeletedLives = DeletedLivesRetention.KeepUntilStreamArchived,
+      ArchiveDeletedLivesAfter = TimeSpan.FromDays(3),
+    };
+
+    // The name as wh_perspective_registry.clr_type_name stores it: no assembly, '+' for a nested type.
+    var (declared, declaredAfter) = PerspectiveSoftDeleteRetention.Resolve(
+      TypeNameFormatter.FormatClrTypeName(typeof(RetainedLivesModel)), consumer);
+    var (undeclared, undeclaredAfter) = PerspectiveSoftDeleteRetention.Resolve(
+      TypeNameFormatter.FormatClrTypeName(typeof(UndeclaredLivesModel)), consumer);
+
+    await Assert.That(declared).IsEqualTo(DeletedLivesRetention.ArchiveSeparately);
+    await Assert.That(declaredAfter).IsEqualTo(TimeSpan.FromDays(7));
+    await Assert.That(undeclared).IsEqualTo(DeletedLivesRetention.KeepUntilStreamArchived);
+    await Assert.That(undeclaredAfter).IsEqualTo(TimeSpan.FromDays(3));
+  }
+
+  [Test]
+  public async Task ADeclarationOfATypeWithNoName_IsFoundByItsTypeOnlyAsync() {
+    // A generic parameter has no CLR full name: it is registered by its type, and no name can find it.
+    var parameter = typeof(List<>).GetGenericArguments()[0];
+
+    PerspectiveSoftDeleteRetention.Register(parameter, DeletedLivesRetention.ArchiveSeparately, 2);
+    var (byType, byTypeAfter) = PerspectiveSoftDeleteRetention.Resolve(parameter, new PerspectiveSoftDeleteOptions());
+
+    await Assert.That(byType).IsEqualTo(DeletedLivesRetention.ArchiveSeparately);
+    await Assert.That(byTypeAfter).IsEqualTo(TimeSpan.FromDays(2));
+  }
 }

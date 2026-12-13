@@ -88,4 +88,19 @@ public static class PerspectiveSoftDeleteRetention {
     }
     return (declared.Retention, declared.ArchiveAfterDays < 0 ? options.ArchiveDeletedLivesAfter : TimeSpan.FromDays(declared.ArchiveAfterDays));
   }
+
+  /// <summary>
+  /// The retention the model named <paramref name="clrTypeName"/> is kept under: the name as
+  /// <c>wh_perspective_registry.clr_type_name</c> stores it (<see cref="TypeNameFormatter.FormatClrTypeName"/>), so a
+  /// maintenance step that reads a table from the registry finds its model's declaration without loading the type.
+  /// </summary>
+  /// <param name="clrTypeName">The model's CLR type name, with no assembly.</param>
+  /// <param name="options">The consumer's defaults.</param>
+  /// <returns>The retention and the time a deleted record stays in the table before it is archived on its own.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/SoftDeleteRetentionTests.cs:ADeclaration_IsFoundByTheModelsStoredTypeName_AndAnyOtherNameTakesTheConsumersAsync</tests>
+  public static (DeletedLivesRetention Retention, TimeSpan ArchiveAfter) Resolve(string clrTypeName, PerspectiveSoftDeleteOptions options) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(clrTypeName);
+    ArgumentNullException.ThrowIfNull(options);
+    return (options.DeletedLives, options.ArchiveDeletedLivesAfter);
+  }
 }

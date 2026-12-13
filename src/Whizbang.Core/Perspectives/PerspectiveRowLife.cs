@@ -76,6 +76,21 @@ public sealed record PerspectiveStoredLife<TModel>(
   Guid DeletedId, DateTimeOffset DeletedAt, TModel Model, PerspectiveApplyRead Read) where TModel : class;
 
 /// <summary>
+/// A stream's soft-deleted record that was moved out of the perspective's table under
+/// <see cref="DeletedLivesRetention.ArchiveSeparately"/> (#3063). It is still the stream's: a lens's <c>IncludeDeleted</c>
+/// no longer reads it, the store's <c>ReadArchivedLivesAsync</c> does, an undelete puts it back, and a purge removes it.
+/// </summary>
+/// <typeparam name="TModel">The read model.</typeparam>
+/// <param name="DeletedId">The id of the event whose Apply deleted the record.</param>
+/// <param name="DeletedAt">When it was deleted.</param>
+/// <param name="ArchivedAt">When it was moved out of the table.</param>
+/// <param name="Model">The record's model: its state when it was deleted.</param>
+/// <docs>fundamentals/perspectives/perspectives-with-actions#retention-of-deleted-records</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesStoreTests.cs:ReadArchivedLives_ReadsTheStreamsArchivedRecords_NewestDeletionFirstAsync</tests>
+public sealed record PerspectiveArchivedLife<TModel>(
+  Guid DeletedId, DateTimeOffset DeletedAt, DateTimeOffset ArchivedAt, TModel Model) where TModel : class;
+
+/// <summary>
 /// A write needed a second record of one stream (a new life beside a deleted one) while the stream's table still has
 /// the single-record key (#3063). Nothing was written; the batch is retried through the failure path, and lands once the
 /// table's key migration has run.

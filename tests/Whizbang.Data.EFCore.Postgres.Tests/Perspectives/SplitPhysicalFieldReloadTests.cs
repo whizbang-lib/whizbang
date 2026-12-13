@@ -146,6 +146,40 @@ public class SplitPhysicalFieldReloadTests : EFCoreTestBase {
     await Assert.That(context.ChangeTracker.Entries().Count()).IsEqualTo(0)
       .Because("the load leaves nothing tracked for the write that follows it");
   }
+  /// <summary>
+  /// A Split model's deleted record archived apart from its stream (#3063) is read back with its promoted fields: the
+  /// archive holds the whole record, columns included, and the read puts it over the table's shape.
+  /// </summary>
+  [Test]
+  public async Task ReadArchivedLives_OfASplitModel_ReturnsThePromotedFieldsFromTheArchivedRecordAsync() {
+    var streamId = Guid.CreateVersion7();
+    var eventStore = new InMemoryEventStore();
+    await _appendAsync(eventStore, streamId, new SplitReloadStatusSetEvent { StreamId = streamId, Status = "closed", Priority = 4 });
+    await _appendAsync(eventStore, streamId, new SplitReloadNoteChangedEvent { StreamId = streamId, Note = "kept" });
+    await _runAsync(eventStore, streamId, null, expectedEvents: 2);
+    var deleting = Guid.CreateVersion7();
+    await using (var connection = new NpgsqlConnection(ConnectionString)) {
+      await connection.OpenAsync();
+      await using var command = new NpgsqlCommand(
+          $"UPDATE {TABLE_NAME} SET deleted_id = @d, deleted_at = '1970-01-02T00:00:00Z' WHERE id = @id; "
+          + $"SELECT wh_archive_deleted_lives('{TABLE_NAME}', interval '1 day', 10);", connection);
+      command.Parameters.AddWithValue("d", deleting);
+      command.Parameters.AddWithValue("id", streamId);
+      await command.ExecuteNonQueryAsync();
+    }
+
+    await using var context = CreateDbContext();
+    IPerspectiveStore<SplitReloadModel> store = new EFCorePostgresPerspectiveStore<SplitReloadModel>(context, TABLE_NAME);
+    var archived = await store.ReadArchivedLivesAsync(streamId);
+
+    await Assert.That(archived.Count).IsEqualTo(1);
+    await Assert.That(archived[0].DeletedId).IsEqualTo(deleting);
+    await Assert.That(archived[0].Model.Status).IsEqualTo("closed")
+      .Because("a Split field lives only in its column, which the archive keeps with the record");
+    await Assert.That(archived[0].Model.Priority).IsEqualTo(4);
+    await Assert.That(archived[0].Model.Note).IsEqualTo("kept");
+  }
+
   private async Task<Guid> _seedAsync(string status, int priority) {
     var streamId = Guid.CreateVersion7();
     var eventStore = new InMemoryEventStore();

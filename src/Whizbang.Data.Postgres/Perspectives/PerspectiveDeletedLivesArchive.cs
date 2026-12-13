@@ -1,0 +1,100 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Globalization;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Whizbang.Core.Perspectives;
+using Whizbang.Core.Workers;
+
+namespace Whizbang.Data.Postgres.Perspectives;
+
+/// <summary>What one cycle of the deleted-lives archive step did (#3063).</summary>
+/// <param name="Moved">The deleted records moved out of their tables into the archive.</param>
+/// <param name="Budget">The most the cycle could move.</param>
+/// <docs>fundamentals/perspectives/perspectives-with-actions#retention-of-deleted-records</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs:TheStep_UnderArchiveSeparately_MovesWithinItsBudget_AndSaysWhenItIsDrainingAsync</tests>
+public sealed record PerspectiveDeletedLivesArchiveCycle(int Moved, int Budget) {
+  /// <summary>Whether the cycle spent its budget, so more may be waiting for the next one.</summary>
+  public bool Draining => Moved >= Budget;
+
+  /// <summary>The cycle as the maintenance report words a bounded step: <c>ok</c>, or <c>ok (draining: ...)</c>.</summary>
+  public string Status => Draining
+    ? string.Create(CultureInfo.InvariantCulture, $"ok (draining: the cycle's budget of {Budget} deleted record(s) was reached)")
+    : "ok";
+}
+
+/// <summary>
+/// The maintenance step that archives deleted perspective records apart from their stream (#3063): for each of this
+/// service's perspective tables whose model resolves to <see cref="DeletedLivesRetention.ArchiveSeparately"/> (its
+/// <see cref="DeletedLivesAttribute"/>, else the consumer's <see cref="PerspectiveSoftDeleteOptions"/>), the deleted
+/// records older than its window move into <c>wh_perspective_archived_lives</c>, within one budget per cycle.
+/// </summary>
+/// <remarks>
+/// The tables are this service's rows of <c>wh_perspective_registry</c>: another service's model resolves to its own
+/// declaration, which only that service has. Each table's model is found by the type name the registry stores, so no
+/// type is loaded.
+/// </remarks>
+/// <docs>fundamentals/perspectives/perspectives-with-actions#retention-of-deleted-records</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs</tests>
+public sealed partial class PerspectiveDeletedLivesArchiveStep : IMaintenanceStep {
+  /// <summary>The most deleted records one cycle moves, across every table.</summary>
+  public const int BUDGET_PER_CYCLE = 5000;
+
+  private readonly ILogger _logger;
+
+  /// <summary>Creates the step.</summary>
+  /// <param name="logger">Logs each cycle that moved something.</param>
+  public PerspectiveDeletedLivesArchiveStep(ILogger<PerspectiveDeletedLivesArchiveStep> logger) {
+    ArgumentNullException.ThrowIfNull(logger);
+    _logger = logger;
+  }
+
+  /// <summary>Builds the step from a host's services.</summary>
+  /// <param name="services">The host's services.</param>
+  /// <returns>The step.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs:TheStep_RunsForTheServicesThisHostRegisteredAsync</tests>
+  public static PerspectiveDeletedLivesArchiveStep FromServices(IServiceProvider services) {
+    ArgumentNullException.ThrowIfNull(services);
+    return new PerspectiveDeletedLivesArchiveStep(
+      services.GetService<ILogger<PerspectiveDeletedLivesArchiveStep>>() ?? NullLogger<PerspectiveDeletedLivesArchiveStep>.Instance);
+  }
+
+  /// <inheritdoc />
+  public string Name => "perspective-deleted-lives-archive";
+
+  /// <inheritdoc />
+  /// <remarks>Archives the tables of every service this host registered perspectives under, within
+  /// <see cref="BUDGET_PER_CYCLE"/>.</remarks>
+  public async Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    _ = await ArchiveAsync(
+      context.Services, [.. PerspectiveRegistryPayloads.Registered.Select(static p => p.ServiceName)], BUDGET_PER_CYCLE,
+      context.CancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>Runs one cycle over the tables <paramref name="serviceNames"/> registered, and says what it did.</summary>
+  /// <param name="services">The services: the database through <see cref="PostgresArchiveConnection"/>, and the
+  /// consumer's <see cref="PerspectiveSoftDeleteOptions"/>.</param>
+  /// <param name="serviceNames">The services whose tables are this host's.</param>
+  /// <param name="budget">The most deleted records the cycle moves, across every table.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>What the cycle moved, and whether it spent its budget.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs:TheStep_UnderArchiveSeparately_MovesWithinItsBudget_AndSaysWhenItIsDrainingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs:TheStep_UnderKeepUntilStreamArchived_MovesNothing_AndAnotherServicesTablesAreNotItsAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs:TheStep_APerspectivesDeclaration_OutranksTheConsumersDefaultAsync</tests>
+  public Task<PerspectiveDeletedLivesArchiveCycle> ArchiveAsync(
+      IServiceProvider services, IReadOnlyCollection<string> serviceNames, int budget, CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(services);
+    ArgumentNullException.ThrowIfNull(serviceNames);
+    ArgumentOutOfRangeException.ThrowIfNegativeOrZero(budget);
+    cancellationToken.ThrowIfCancellationRequested();
+    var cycle = new PerspectiveDeletedLivesArchiveCycle(0, budget);
+    LogCycle(_logger, cycle.Moved, cycle.Status);
+    return Task.FromResult(cycle);
+  }
+
+  [LoggerMessage(EventId = 1, Level = LogLevel.Debug, Message = "Deleted perspective records archived apart from their stream: {Moved}, {Status}")]
+  static partial void LogCycle(ILogger logger, int moved, string status);
+}

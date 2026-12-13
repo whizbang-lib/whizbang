@@ -207,6 +207,8 @@ public static class OperationalTableRegistry {
       "instances: one row per instance that lost a partition, removed a day after its last flip by the lapsed-lease sweep (#2958)"),
     _state("wh_partition_ownership", "partitions: one row per partition (10,000)"),
     _rolling("wh_perspective_applied", OperationalCategory.Deliveries, "own retention: one hour"),
+    _state("wh_perspective_archived_lives",
+      "deleted perspective records archived apart from their stream; removed by an undelete or a purge (#3063)"),
     _state("wh_perspective_cursors", "streams and perspectives"),
     _state("wh_perspective_events", WORK_IN_FLIGHT_REMOVED_ON_COMPLETION),
     _state("wh_perspective_evictions",

@@ -194,6 +194,70 @@ public class SoftDeleteConvergenceTests {
   }
 
   [Test]
+  public async Task AnArchivedLife_StaysArchivedThroughEveryRewindAndTheRebuild_AndConvergesAsync() {
+    await using var db = await LivesDatabase.CreateAsync("conv_archived");
+    var order = Guid.CreateVersion7();
+    var history = new[] {
+      await db.StoreAsync(order, new LivesOrderCreated(order, "first")),
+      await db.StoreAsync(order, new LivesOrderCanceled(order)),
+      await db.StoreAsync(order, new LivesOrderReopened(order, "second")),
+      await db.StoreAsync(order, new LivesOrderRenamed(order, "second-2")),
+    };
+
+    await _liveAsync(db, order, history[..2], history[2..]);
+    await _archiveDeletedLivesAsync(db);
+    var verdict = await ReadModelVerdict.OfOrdersAsync(db, order, history);
+
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+    await Assert.That(verdict.Live.Single().DeletedId).IsEqualTo(_live);
+    await Assert.That(verdict.RewoundSnapshots).IsGreaterThan(0);
+    await Assert.That(await _archivedAsync(db, order)).IsEqualTo(1L)
+      .Because("no rewind or rebuild that reproduced the archived life wrote it back or lost it");
+  }
+
+  [Test]
+  public async Task EventsAfterAnArchivedDelete_AreSkipped_AndConvergeAsync() {
+    await using var db = await LivesDatabase.CreateAsync("conv_arch_skip");
+    var order = Guid.CreateVersion7();
+    var history = new[] {
+      await db.StoreAsync(order, new LivesOrderCreated(order, "order")),
+      await db.StoreAsync(order, new LivesOrderCanceled(order)),
+      await db.StoreAsync(order, new LivesOrderRenamed(order, "late")),
+    };
+
+    var cursor = await _liveAsync(db, order, history[..2]);
+    await _archiveDeletedLivesAsync(db);
+    await _liveAsync(db, order, cursor, history[2..]);
+    var verdict = await ReadModelVerdict.OfOrdersAsync(db, order, history);
+
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+    await Assert.That(verdict.Live).IsEmpty().Because("a stream whose deleted record is archived is still deleted");
+    await Assert.That(await _archivedAsync(db, order)).IsEqualTo(1L);
+  }
+
+  [Test]
+  public async Task UndeleteOfAnArchivedLife_PutsItBack_AndConvergesAsync() {
+    await using var db = await LivesDatabase.CreateAsync("conv_arch_undel");
+    var order = Guid.CreateVersion7();
+    var history = new[] {
+      await db.StoreAsync(order, new LivesOrderCreated(order, "order")),
+      await db.StoreAsync(order, new LivesOrderCanceled(order)),
+      await db.StoreAsync(order, new LivesOrderReinstated(order)),
+      await db.StoreAsync(order, new LivesOrderRenamed(order, "restored")),
+    };
+
+    var cursor = await _liveAsync(db, order, history[..2]);
+    await _archiveDeletedLivesAsync(db);
+    await _liveAsync(db, order, cursor, history[2..]);
+    var verdict = await ReadModelVerdict.OfOrdersAsync(db, order, history);
+
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+    await Assert.That(verdict.Live.Single().DeletedId).IsEqualTo(_live);
+    await Assert.That(verdict.Live.Single().Data).Contains("restored");
+    await Assert.That(await _archivedAsync(db, order)).IsEqualTo(0L).Because("the undelete took the record back out of the archive");
+  }
+
+  [Test]
   public async Task TheRollingDeployEra_AnEarlierReleaseWritesWhileTheKeyMigrationRuns_AndTheStreamConvergesAsync() {
     await using var db = await LivesDatabase.CreateAsync("conv_era", openLivesGate: false);
     // The orders table as an earlier release left it before the schema pass added the life columns: keyed by id.
@@ -284,6 +348,13 @@ public class SoftDeleteConvergenceTests {
     await using var runner = await OrdersRunner.CreateAsync(db);
     return await runner.LiveAsync(order, cursor, batches);
   }
+
+  // The ArchiveSeparately mover, as the maintenance step runs it: the scenarios' events are dated in 1970, long past any window.
+  private static Task _archiveDeletedLivesAsync(LivesDatabase db) =>
+    db.ExecuteAsync("SELECT wh_archive_deleted_lives(@t, interval '1 day', 1000)", ("t", LivesDatabase.ORDER_TABLE));
+
+  private static Task<long> _archivedAsync(LivesDatabase db, Guid order) =>
+    db.ScalarAsync<long>("SELECT count(*) FROM wh_perspective_archived_lives WHERE stream_id = @s", ("s", order));
 
   private static ServiceProvider _gateServices(LivesDatabase db) =>
     new ServiceCollection()

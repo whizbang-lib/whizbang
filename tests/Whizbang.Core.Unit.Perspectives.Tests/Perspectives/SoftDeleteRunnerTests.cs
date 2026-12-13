@@ -539,6 +539,188 @@ public class SoftDeleteRunnerTests {
   }
 
   [Test]
+  public async Task Rebuild_OfAStreamThatEndsDeleted_LeavesItsArchivedRecordArchived_AndWritesNothingAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness(rows: new LivesRowStore { TracksVersions = true });
+    var history = await _liveAsync(harness, streamId,
+      _envelope(new LivesCreated { StreamId = streamId, Name = "a" }),
+      _envelope(new LivesDeleted { StreamId = streamId }));
+    harness.Rows.Archive(streamId, history[1]);
+
+    await _rebuildAsync(harness, streamId);
+
+    await Assert.That(harness.Rows.Snapshot(streamId)).IsEmpty()
+      .Because("the deleted record the rebuild reproduces is archived, so it is not written back into the table");
+    List<Guid> expected = [history[1]];
+    await Assert.That(harness.Rows.Archived(streamId)).IsEquivalentTo(expected);
+  }
+
+  [Test]
+  public async Task Rebuild_AcrossAnArchivedLife_LeavesItArchived_AndKeepsTheLaterLifeLiveAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness(rows: new LivesRowStore { TracksVersions = true });
+    var history = await _liveAsync(harness, streamId,
+      _envelope(new LivesCreated { StreamId = streamId, Name = "a" }),
+      _envelope(new LivesDeleted { StreamId = streamId }),
+      _envelope(new LivesReopened { StreamId = streamId, Name = "b" }),
+      _envelope(new LivesRenamed { StreamId = streamId, Name = "b2" }));
+    harness.Rows.Archive(streamId, history[1]);
+    var before = harness.Rows.Snapshot(streamId);
+
+    await _rebuildAsync(harness, streamId);
+
+    await Assert.That(harness.Rows.Snapshot(streamId)).IsEquivalentTo(before)
+      .Because("the live record stays the later life's, and the archived life is not written back beside it");
+    List<Guid> expected = [history[1]];
+    await Assert.That(harness.Rows.Archived(streamId)).IsEquivalentTo(expected);
+  }
+
+  [Test]
+  public async Task Rebuild_OverALiveRecordTheHistoryEndsDeletedAt_RemovesIt_AndLeavesTheArchivedRecordArchivedAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness(rows: new LivesRowStore { TracksVersions = true });
+    var history = await _liveAsync(harness, streamId,
+      _envelope(new LivesCreated { StreamId = streamId, Name = "a" }),
+      _envelope(new LivesDeleted { StreamId = streamId }));
+    harness.Rows.Archive(streamId, history[1]);
+    // A live record the history no longer leaves: the rebuild moves it to the archived life, which is not kept here.
+    harness.Rows.Put(streamId, null, new LivesModel { Id = streamId, Name = "stale-live" }, null);
+
+    await _rebuildAsync(harness, streamId);
+
+    await Assert.That(harness.Rows.Snapshot(streamId)).IsEmpty();
+    List<Guid> expected = [history[1]];
+    await Assert.That(harness.Rows.Archived(streamId)).IsEquivalentTo(expected);
+  }
+
+  [Test]
+  public async Task Rebuild_ThatWritesNoDeletedRecord_NeverAsksTheArchiveAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness(rows: new LivesRowStore { TracksVersions = true });
+    foreach (var envelope in new[] {
+        _envelope(new LivesCreated { StreamId = streamId, Name = "a" }),
+        _envelope(new LivesDeleted { StreamId = streamId }),
+        _envelope(new LivesRestored { StreamId = streamId }) }) {
+      await harness.Events.AppendAsync(streamId, envelope);
+    }
+
+    await _rebuildAsync(harness, streamId);
+
+    await Assert.That((await harness.Rows.GetByStreamIdAsync(streamId))!.Name).IsEqualTo("a");
+    await Assert.That(harness.Rows.ArchiveAsks).IsEqualTo(0)
+      .Because("a write of lives that leaves no record deleted has nothing to ask the archive");
+  }
+
+  [Test]
+  public async Task Rebuild_ThatWritesADeletedRecord_AsksTheArchiveOnceAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness(rows: new LivesRowStore { TracksVersions = true });
+    foreach (var envelope in new[] {
+        _envelope(new LivesCreated { StreamId = streamId, Name = "a" }),
+        _envelope(new LivesDeleted { StreamId = streamId }) }) {
+      await harness.Events.AppendAsync(streamId, envelope);
+    }
+
+    await _rebuildAsync(harness, streamId);
+
+    await Assert.That(harness.Rows.Deleted(streamId).Single().Model.Name).IsEqualTo("a");
+    await Assert.That(harness.Rows.ArchiveAsks).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task Rewind_AcrossAnArchivedLife_LeavesItArchived_AndKeepsTheLaterLifeLiveAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness(rows: new LivesRowStore { TracksVersions = true });
+    var history = await _liveAsync(harness, streamId,
+      _envelope(new LivesCreated { StreamId = streamId, Name = "a" }),
+      _envelope(new LivesDeleted { StreamId = streamId }),
+      _envelope(new LivesReopened { StreamId = streamId, Name = "b" }),
+      _envelope(new LivesRenamed { StreamId = streamId, Name = "b2" }));
+    harness.Rows.Archive(streamId, history[1]);
+    var before = harness.Rows.Snapshot(streamId);
+
+    await harness.Runner.RewindAndRunAsync(streamId, PERSPECTIVE_NAME, history[0], CancellationToken.None);
+
+    await Assert.That(harness.Rows.Snapshot(streamId)).IsEquivalentTo(before)
+      .Because("a rewind across the archived life writes the later life over the live record, and nothing beside it");
+    List<Guid> expected = [history[1]];
+    await Assert.That(harness.Rows.Archived(streamId)).IsEquivalentTo(expected);
+  }
+
+  [Test]
+  public async Task Rewind_OfAStreamThatEndsDeleted_WritesNothingForItsArchivedRecordAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness(rows: new LivesRowStore { TracksVersions = true });
+    var history = await _liveAsync(harness, streamId,
+      _envelope(new LivesCreated { StreamId = streamId, Name = "a" }),
+      _envelope(new LivesDeleted { StreamId = streamId }));
+    harness.Rows.Archive(streamId, history[1]);
+
+    await harness.Runner.RewindAndRunAsync(streamId, PERSPECTIVE_NAME, history[0], CancellationToken.None);
+
+    await Assert.That(harness.Rows.Snapshot(streamId)).IsEmpty();
+    List<Guid> expected = [history[1]];
+    await Assert.That(harness.Rows.Archived(streamId)).IsEquivalentTo(expected);
+  }
+
+  [Test]
+  public async Task Rewind_OverALiveRecordTheHistoryEndsDeletedAt_RemovesIt_AndLeavesTheArchivedRecordArchivedAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness(rows: new LivesRowStore { TracksVersions = true });
+    var history = await _liveAsync(harness, streamId,
+      _envelope(new LivesCreated { StreamId = streamId, Name = "a" }),
+      _envelope(new LivesDeleted { StreamId = streamId }));
+    harness.Rows.Archive(streamId, history[1]);
+    harness.Rows.Put(streamId, null, new LivesModel { Id = streamId, Name = "stale-live" }, null);
+
+    await harness.Runner.RewindAndRunAsync(streamId, PERSPECTIVE_NAME, history[0], CancellationToken.None);
+
+    await Assert.That(harness.Rows.Snapshot(streamId)).IsEmpty();
+    List<Guid> expected = [history[1]];
+    await Assert.That(harness.Rows.Archived(streamId)).IsEquivalentTo(expected);
+  }
+
+  [Test]
+  public async Task Undelete_OfAnArchivedRecord_PutsItBack_AndKeepsFoldingFromItAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+    var history = await _liveAsync(harness, streamId,
+      _envelope(new LivesCreated { StreamId = streamId, Name = "a" }),
+      _envelope(new LivesDeleted { StreamId = streamId }));
+    harness.Rows.Archive(streamId, history[1]);
+
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, history[1], [
+      _envelope(new LivesRenamed { StreamId = streamId, Name = "skipped" }),
+      _envelope(new LivesRestored { StreamId = streamId }),
+    ], CancellationToken.None);
+
+    var live = await harness.Rows.GetByStreamIdAsync(streamId);
+    await Assert.That(live!.Name).IsEqualTo("a").Because("the undelete continues from the archived record's state");
+    await Assert.That(harness.Rows.Archived(streamId)).IsEmpty().Because("the undeleted record left the archive");
+    await Assert.That(harness.Rows.Deleted(streamId)).IsEmpty();
+  }
+
+  [Test]
+  public async Task PurgeThenResurrect_InOneBatch_RemovesTheArchivedRecordsTooAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+    var history = await _liveAsync(harness, streamId,
+      _envelope(new LivesCreated { StreamId = streamId, Name = "a" }),
+      _envelope(new LivesDeleted { StreamId = streamId }),
+      _envelope(new LivesReopened { StreamId = streamId, Name = "b" }));
+    harness.Rows.Archive(streamId, history[1]);
+
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, history[2], [
+      _envelope(new LivesPurged { StreamId = streamId }),
+      _envelope(new LivesReopened { StreamId = streamId, Name = "c" }),
+    ], CancellationToken.None);
+
+    await Assert.That((await harness.Rows.GetByStreamIdAsync(streamId))!.Name).IsEqualTo("c");
+    await Assert.That(harness.Rows.Archived(streamId)).IsEmpty()
+      .Because("the purge removed every earlier life, the archived one included");
+  }
+
+  [Test]
   public async Task StreamFold_OfADeletedStream_SeesNoModel_UntilAnUndeleteAsync() {
     var streamId = Guid.CreateVersion7();
     var harness = new Harness();
@@ -666,12 +848,13 @@ public class SoftDeleteRunnerTests {
 
   private sealed class Harness {
     public InMemoryEventStore Events { get; }
-    public LivesRowStore Rows { get; } = new();
+    public LivesRowStore Rows { get; }
     public IPerspectiveRunner Runner { get; }
     public MetricAssertionHelper Metrics { get; }
 
-    public Harness(InMemoryEventStore? events = null) {
+    public Harness(InMemoryEventStore? events = null, LivesRowStore? rows = null) {
       Events = events ?? new InMemoryEventStore();
+      Rows = rows ?? new LivesRowStore();
       var services = new ServiceCollection();
       services.AddLogging();
       services.AddSingleton<LivesPerspective>();
@@ -699,6 +882,27 @@ public class SoftDeleteRunnerTests {
       Metrics.GetByName(name)
         .Where(m => m.Tags.TryGetValue("perspective_name", out var tag) && tag == PERSPECTIVE_NAME)
         .Sum(m => m.Value);
+  }
+
+  /// <summary>Rebuilds the stream as the rebuilder runs it, in the rebuild processing mode.</summary>
+  private static async Task _rebuildAsync(Harness harness, Guid streamId) {
+    var mode = ProcessingModeAccessor.Current;
+    ProcessingModeAccessor.Current = ProcessingMode.Rebuild;
+    try {
+      await harness.Runner.RunRebuildAsync(streamId, PERSPECTIVE_NAME, CancellationToken.None);
+    } finally {
+      ProcessingModeAccessor.Current = mode;
+    }
+  }
+
+  /// <summary>Appends each event and applies it live in a batch of its own; returns the events' ids in order.</summary>
+  private static async Task<Guid[]> _liveAsync(Harness harness, Guid streamId, params MessageEnvelope<IEvent>[] history) {
+    Guid? cursor = null;
+    foreach (var envelope in history) {
+      await harness.Events.AppendAsync(streamId, envelope);
+      cursor = (await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, cursor, [envelope], CancellationToken.None)).LastEventId;
+    }
+    return [.. history.Select(static e => e.MessageId.Value)];
   }
 
   private static long _clock = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
@@ -736,6 +940,53 @@ public sealed record LivesStoredRecord(Guid? DeletedId, DateTimeOffset? DeletedA
 /// </summary>
 public sealed class LivesRowStore : IPerspectiveStore<LivesModel> {
   private readonly Dictionary<(Guid StreamId, Guid Key), (LivesModel Model, DateTimeOffset? DeletedAt, PerspectiveMetadata? Metadata)> _rows = [];
+  private readonly Dictionary<(Guid StreamId, Guid Key), (LivesModel Model, DateTimeOffset DeletedAt, PerspectiveMetadata? Metadata)> _archived = [];
+
+  /// <summary>
+  /// Whether the store reports a row's version as the database drivers do (absent with no live record, present with
+  /// one), so a replay inserts a record that is not stored; off, every read is unchecked.
+  /// </summary>
+  public bool TracksVersions { get; init; }
+
+  /// <summary>How many times a replay asked which of its deleted records are archived.</summary>
+  public int ArchiveAsks { get; private set; }
+
+  /// <summary>Moves a deleted record out of the table into the archive, as the ArchiveSeparately mover does (#3063).</summary>
+  public void Archive(Guid streamId, Guid deletedId) {
+    var row = _rows[(streamId, deletedId)];
+    _rows.Remove((streamId, deletedId));
+    _archived[(streamId, deletedId)] = (row.Model, row.DeletedAt!.Value, row.Metadata);
+  }
+
+  /// <summary>The stream's archived deleted records, by deleting event.</summary>
+  public IReadOnlyList<Guid> Archived(Guid streamId) => [
+    .. _archived.Keys.Where(k => k.StreamId == streamId).Select(k => k.Key).Order()];
+
+  public Task<PerspectiveApplyRead> ReadForApplyAsync(Guid streamId, CancellationToken cancellationToken = default) {
+    if (!TracksVersions) {
+      return Task.FromResult(PerspectiveApplyRead.Unchecked);
+    }
+    return Task.FromResult(_rows.TryGetValue((streamId, PerspectiveLives.LiveKey), out var row)
+      ? new PerspectiveApplyRead(PerspectiveRowVersion.Of(1), row.Metadata)
+      : new PerspectiveApplyRead(PerspectiveRowVersion.Absent, null));
+  }
+
+  public Task<IReadOnlyList<PerspectiveArchivedLife<LivesModel>>> ReadArchivedLivesAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<PerspectiveArchivedLife<LivesModel>>>([
+      .. _archived.Where(a => a.Key.StreamId == streamId).OrderByDescending(a => a.Value.DeletedAt)
+        .Select(a => new PerspectiveArchivedLife<LivesModel>(a.Key.Key, a.Value.DeletedAt, DateTimeOffset.UnixEpoch, a.Value.Model))]);
+
+  public Task<IReadOnlySet<Guid>> ArchivedLivesAmongAsync(Guid streamId, IReadOnlyCollection<Guid> deletedIds, CancellationToken cancellationToken = default) {
+    ArchiveAsks++;
+    return Task.FromResult<IReadOnlySet<Guid>>(deletedIds.Where(d => _archived.ContainsKey((streamId, d))).ToHashSet());
+  }
+
+  public Task RemoveArchivedLivesAsync(Guid streamId, CancellationToken cancellationToken = default) {
+    foreach (var key in _archived.Keys.Where(k => k.StreamId == streamId).ToList()) {
+      _archived.Remove(key);
+    }
+    return Task.CompletedTask;
+  }
 
   /// <summary>The stream's deleted records, oldest deletion first.</summary>
   public IReadOnlyList<LivesStoredRecord> Deleted(Guid streamId) => [
@@ -768,10 +1019,17 @@ public sealed class LivesRowStore : IPerspectiveStore<LivesModel> {
       .OrderByDescending(r => r.Value.DeletedAt).ThenByDescending(r => r.Key.Key)
       .Select(r => (KeyValuePair<(Guid, Guid), (LivesModel, DateTimeOffset?, PerspectiveMetadata?)>?)r)
       .FirstOrDefault();
-    return Task.FromResult(latest is { } found
-      ? new PerspectiveStoredLife<LivesModel>(
+    if (latest is { } found) {
+      return Task.FromResult<PerspectiveStoredLife<LivesModel>?>(new PerspectiveStoredLife<LivesModel>(
           found.Key.Item2, found.Value.Item2!.Value, found.Value.Item1,
-          new PerspectiveApplyRead(PerspectiveRowVersion.Unchecked, found.Value.Item3, Scope: null))
+          new PerspectiveApplyRead(PerspectiveRowVersion.Unchecked, found.Value.Item3, Scope: null)));
+    }
+    // #3063: a stream whose deleted records are all archived is still deleted; its most recent one is read from there.
+    var archived = _archived.Where(a => a.Key.StreamId == streamId).OrderByDescending(a => a.Value.DeletedAt)
+      .Select(a => (KeyValuePair<(Guid, Guid), (LivesModel, DateTimeOffset, PerspectiveMetadata?)>?)a).FirstOrDefault();
+    return Task.FromResult(archived is { } kept
+      ? new PerspectiveStoredLife<LivesModel>(kept.Key.Item2, kept.Value.Item2, kept.Value.Item1,
+          new PerspectiveApplyRead(PerspectiveRowVersion.Unchecked, kept.Value.Item3, Scope: null))
       : null);
   }
 
@@ -800,6 +1058,7 @@ public sealed class LivesRowStore : IPerspectiveStore<LivesModel> {
     var life = PerspectiveRowLife.For(streamId);
     if (life is { FromKey: { } from }) {
       _rows.Remove((streamId, from));
+      _archived.Remove((streamId, from));
     }
     var key = life?.ToKey ?? PerspectiveLives.LiveKey;
     _rows[(streamId, key)] = (model, life?.DeletedAt, metadata);
@@ -821,7 +1080,7 @@ public sealed class LivesRowStore : IPerspectiveStore<LivesModel> {
     foreach (var key in _rows.Keys.Where(k => k.StreamId == streamId).ToList()) {
       _rows.Remove(key);
     }
-    return Task.CompletedTask;
+    return RemoveArchivedLivesAsync(streamId, cancellationToken);
   }
 
   public Task PurgeByPartitionKeyAsync<TPartitionKey>(TPartitionKey partitionKey, CancellationToken cancellationToken = default) where TPartitionKey : notnull =>

@@ -509,4 +509,49 @@ public interface IPerspectiveStore<TModel> where TModel : class {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteStoreSqlTests.cs:DeletedAmong_NamesTheStreamsWithADeletedRecord_InOneQueryAsync</tests>
   Task<IReadOnlySet<Guid>?> DeletedAmongAsync(IReadOnlyCollection<Guid> streamIds, CancellationToken cancellationToken = default) =>
     Task.FromResult<IReadOnlySet<Guid>?>(null);
+
+  /// <summary>
+  /// The stream's deleted records that were moved out of the table under
+  /// <see cref="DeletedLivesRetention.ArchiveSeparately"/> (#3063), newest deletion first. A lens's <c>IncludeDeleted</c>
+  /// and <c>OnlyDeleted</c> read the table, so they do not read these; this is how they are read.
+  /// </summary>
+  /// <remarks>The default is for a store that archives no deleted records: it returns none.</remarks>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The archived records, newest deletion first.</returns>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#retention-of-deleted-records</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/IPerspectiveStoreDefaultsTests.cs:TheArchiveMembers_Default_ArchiveNothingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesStoreTests.cs:ReadArchivedLives_ReadsTheStreamsArchivedRecords_NewestDeletionFirstAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperArchivedLivesTests.cs:ReadArchivedLives_ReadsTheStreamsArchivedRecords_NewestDeletionFirstAsync</tests>
+  Task<IReadOnlyList<PerspectiveArchivedLife<TModel>>> ReadArchivedLivesAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<PerspectiveArchivedLife<TModel>>>([]);
+
+  /// <summary>
+  /// Which of <paramref name="deletedIds"/>, deleting events of the stream, name a record that was archived apart from the
+  /// table (#3063). A replay, rewind or rebuild that reproduces one of these leaves it archived and writes nothing back.
+  /// </summary>
+  /// <remarks>The default is for a store that archives no deleted records: none is archived.</remarks>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="deletedIds">The deleting events to ask about.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The deleting events whose records are archived.</returns>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#retention-of-deleted-records</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/IPerspectiveStoreDefaultsTests.cs:TheArchiveMembers_Default_ArchiveNothingAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/SoftDeleteRunnerTests.cs:Rebuild_OfAStreamThatEndsDeleted_LeavesItsArchivedRecordArchived_AndWritesNothingAsync</tests>
+  Task<IReadOnlySet<Guid>> ArchivedLivesAmongAsync(Guid streamId, IReadOnlyCollection<Guid> deletedIds, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlySet<Guid>>(new HashSet<Guid>());
+
+  /// <summary>
+  /// Removes every archived deleted record of the stream (#3063): a batch that purges and resurrects in one apply removes
+  /// the stream's earlier lives, archived ones included, as a purge does.
+  /// </summary>
+  /// <remarks>The default is for a store that archives no deleted records.</remarks>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when they are removed.</returns>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#retention-of-deleted-records</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/IPerspectiveStoreDefaultsTests.cs:TheArchiveMembers_Default_ArchiveNothingAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/SoftDeleteRunnerTests.cs:PurgeThenResurrect_InOneBatch_RemovesTheArchivedRecordsTooAsync</tests>
+  Task RemoveArchivedLivesAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
 }
