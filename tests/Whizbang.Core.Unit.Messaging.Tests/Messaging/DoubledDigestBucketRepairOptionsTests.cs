@@ -1,0 +1,61 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using Whizbang.Core.Messaging;
+using Whizbang.Core.Workers;
+
+namespace Whizbang.Core.Tests.Messaging;
+
+/// <summary>
+/// #3072: the maintenance step that finds and repairs digest buckets a restore before 1255 counted twice walks a bounded
+/// slice of streams and repairs a bounded number of buckets per cycle, bound from
+/// <c>Whizbang:StreamIntegrity:DoubledDigestBucketRepair</c>; a bound below one fails host start naming the key.
+/// </summary>
+/// <code-under-test>src/Whizbang.Core/Messaging/DoubledDigestBucketRepairOptions.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Messaging/StreamIntegrityOptionsValidator.cs</code-under-test>
+public class DoubledDigestBucketRepairOptionsTests {
+  [Test]
+  public async Task DoubledDigestBucketRepair_WalksTwoThousandStreams_AndRepairsAHundredBucketsPerCycle_ByDefaultAsync() {
+    var repair = new StreamIntegrityOptions().DoubledDigestBucketRepair;
+
+    await Assert.That(repair.ScanStreamsPerCycle).IsEqualTo(2000)
+      .Because("the walk that finds the damage reads a bounded slice of streams per cycle");
+    await Assert.That(repair.MaxRepairsPerCycle).IsEqualTo(100)
+      .Because("turnkey: the repair rewrites at most a hundred buckets per cycle, so a large backlog drains over cycles");
+  }
+
+  [Test]
+  public async Task DoubledDigestBucketRepair_BindsFromItsSectionAsync() {
+    var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
+      ["Whizbang:StreamIntegrity:DoubledDigestBucketRepair:ScanStreamsPerCycle"] = "50",
+      ["Whizbang:StreamIntegrity:DoubledDigestBucketRepair:MaxRepairsPerCycle"] = "7",
+    }).Build();
+    var services = new ServiceCollection();
+    services.TryAddWhizbangDefaults();
+    services.AddSingleton<IConfiguration>(configuration);
+    services.AddWhizbangWorkers();
+    await using var provider = services.BuildServiceProvider();
+
+    var repair = provider.GetRequiredService<IOptions<StreamIntegrityOptions>>().Value.DoubledDigestBucketRepair;
+
+    await Assert.That(repair.ScanStreamsPerCycle).IsEqualTo(50);
+    await Assert.That(repair.MaxRepairsPerCycle).IsEqualTo(7);
+  }
+
+  [Test]
+  public async Task DoubledDigestBucketRepair_BoundsBelowOne_FailNamingTheKeysAsync() {
+    var options = new StreamIntegrityOptions { DoubledDigestBucketRepair = { ScanStreamsPerCycle = 0, MaxRepairsPerCycle = 0 } };
+
+    var result = new StreamIntegrityOptionsValidator().Validate(null, options);
+
+    await Assert.That(result.Failed).IsTrue();
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:DoubledDigestBucketRepair:ScanStreamsPerCycle");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:DoubledDigestBucketRepair:MaxRepairsPerCycle");
+  }
+}
