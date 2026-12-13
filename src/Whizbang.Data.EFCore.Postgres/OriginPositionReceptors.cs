@@ -137,6 +137,11 @@ public sealed partial class OriginPositionsAnswerReceptor(
       };
     }
     var store = new OriginPositionStore(database);
+    // #3076: an earlier release's unknown answers about composite children are kept apart, never counted or filled.
+    var unable = await _setAsideUnableAnswersAsync(store, message, now, cancellationToken).ConfigureAwait(false);
+    if (unable.Count > 0) {
+      message = message with { Unknown = [.. message.Unknown.Where(id => !unable.Contains(id))] };
+    }
     message = await _resolveRepeatedUnknownAsync(services, store, message, now, cancellationToken).ConfigureAwait(false);
     var result = await store.FillAsync(message, now, cancellationToken).ConfigureAwait(false);
     // #2867: a row this origin disowned goes to the known origin its first hop names, which is asked next.
@@ -194,6 +199,36 @@ public sealed partial class OriginPositionsAnswerReceptor(
       LogStreamVersionsNotAnswered(logger, message.OriginServiceName, message.OriginServiceId, askAgainAt);
     }
   }
+
+  /// <summary>
+  /// #3076: an answer from an origin release that cannot place composite children (it answers without stream versions)
+  /// says a composite child is unknown because that release cannot try, not because the child cannot be placed. Each such
+  /// child it answered unknown is recorded as an unable answer, which the unknown-answer bound and its backoff do not count,
+  /// and is left out of the answer that is resolved and filled. Once the origin answers as a release that can, its children
+  /// are asked again at once (<c>wh_record_origin_answers_ids</c>).
+  /// </summary>
+  /// <returns>The composite children set aside.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionUnknownSqlTests.cs</tests>
+  private async Task<IReadOnlySet<Guid>> _setAsideUnableAnswersAsync(
+      OriginPositionStore store, OriginPositionsAnswer message, DateTimeOffset now, CancellationToken cancellationToken) {
+    if (message.AnswersStreamVersions || message.Unknown.Count == 0) {
+      return _none;
+    }
+    var unable = await store.RecordUnableAnswersAsync(message.OriginServiceId, message.Unknown, now, cancellationToken).ConfigureAwait(false);
+    if (unable.Count > 0) {
+      LogUnableAnswersSetAside(logger, unable.Count, message.OriginServiceName, message.OriginServiceId);
+    }
+    return unable;
+  }
+
+  private static readonly IReadOnlySet<Guid> _none = new HashSet<Guid>();
+
+  [LoggerMessage(EventId = 11, Level = LogLevel.Information,
+    Message = "{Count} composite child event(s) answered unknown by '{OriginServiceName}' ({OriginServiceId}), a release that " +
+              "cannot place composite children: not counted toward the unknown-answer bound, asked again at the recheck " +
+              "interval, and at once when it answers as a release that can (#3076)")]
+  static partial void LogUnableAnswersSetAside(ILogger logger, int count, string? originServiceName, Guid originServiceId);
 
   /// <summary>
   /// #2818: before the answer is filled, counts its unknown answers against the events already recorded unknown and

@@ -396,6 +396,37 @@ public sealed class OriginPositionStore {
   }
 
   /// <summary>
+  /// #3076: records an unknown answer from an origin release that cannot place composite children (one that answers without
+  /// stream versions), for each of <paramref name="unknown"/> that is a composite child held from
+  /// <paramref name="originServiceId"/> without its position (<c>wh_origin_position_record_unable_answers</c>): one more
+  /// unable answer, which the unknown-answer bound and its backoff do not count. The caller leaves the events it returns out
+  /// of the answer it resolves and fills, so they are never counted there either.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="unknown">The events it answered unknown.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The composite children it recorded.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionUnknownSqlTests.cs:AnUnknownAnsweredByAReleaseThatCouldNotPlaceChildren_IsAskedAgainNow_UnderTheCycleBudgetAsync</tests>
+  public async Task<IReadOnlySet<Guid>> RecordUnableAnswersAsync(Guid originServiceId, IReadOnlyList<Guid> unknown, DateTimeOffset now,
+      CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(unknown);
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT * FROM {_prefix}wh_origin_position_record_unable_answers($1, $2, $3)", connection);
+    command.Parameters.AddWithValue(originServiceId);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = unknown.ToArray() });
+    command.Parameters.AddWithValue(now);
+    var recorded = new HashSet<Guid>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      _ = recorded.Add(reader.GetGuid(0));
+    }
+    return recorded;
+  }
+
+  /// <summary>
   /// #2818: counts a repeated unknown answer for each of <paramref name="unknown"/> this service already recorded as unknown
   /// to <paramref name="originServiceId"/>, and resolves each that has now been answered unknown at least
   /// <paramref name="answersBeforeResolution"/> times (<c>wh_origin_position_resolve_unknown</c>): it is excluded from
