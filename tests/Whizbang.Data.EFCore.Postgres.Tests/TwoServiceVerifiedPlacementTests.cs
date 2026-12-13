@@ -47,9 +47,10 @@ public class TwoServiceVerifiedPlacementTests : EFCoreTestBase {
     await using var h = await _harnessAsync(metrics);
     var history = await _historyAsync(h, undeliveredInTheEpoch: false);
 
-    await h.AuditAsync(TwoServiceAudit.TypesWindowed, STARTED, COMPLETED);
+    // Placement runs before any audit: since #3071 the type-level compare places the one held subset whose digest is an
+    // epoch's difference itself, with the same proof, so an audit first would leave this step nothing to place.
     await Assert.That(await h.SealAsync()).IsLessThanOrEqualTo(history.Base)
-      .Because("precondition: the epoch holding the event the origin can no longer position stays undecided, and holds the seal");
+      .Because("precondition: the epoch holding the event the origin can no longer position is not sealed");
 
     var proving = await h.RunConsumerVerifiedPlacementAsync();
     await Assert.That(proving).IsEqualTo(new VerifiedPlacementCycle(1, 0, "done"))
@@ -73,6 +74,29 @@ public class TwoServiceVerifiedPlacementTests : EFCoreTestBase {
     await h.AuditAsync(TwoServiceAudit.TypesWindowed, STARTED, COMPLETED);
     await Assert.That(await h.SealAsync()).IsGreaterThanOrEqualTo(history.Base + WIDTH)
       .Because("the placed epoch now verifies, so the seal passes it");
+  }
+
+  /// <summary>
+  /// The same history audited first: the type-level compare finds the epoch short by exactly the held event's digest and
+  /// places it itself (#3071, #3075), with the proof the placement step would give, so the seal passes without that step.
+  /// </summary>
+  [Test]
+  public async Task AStreamTheOriginPurgedBeforeItKeptPositions_AuditedFirst_IsPlacedByTheHeldSubsetSearchAsync() {
+    var metrics = _metrics();
+    await using var h = await _harnessAsync(metrics);
+    var history = await _historyAsync(h, undeliveredInTheEpoch: false);
+
+    await h.AuditAsync(TwoServiceAudit.TypesWindowed, STARTED, COMPLETED);
+
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer,
+        "SELECT count(*) FROM wh_verified_placements WHERE event_id = @e AND epoch_id = @x AND reason LIKE '%(#3071, #3075)%'",
+        ("e", history.Held), ("x", history.Epoch)))
+      .IsEqualTo(1L).Because("the one held subset whose digest is the epoch's difference is placed by the audit's search");
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer,
+        "SELECT count(*) FROM wh_event_store WHERE event_id = @e AND origin_commit_sequence IS NULL", ("e", history.Held)))
+      .IsEqualTo(1L).Because("a placement never writes an invented origin position");
+    await Assert.That(await h.SealAsync()).IsGreaterThanOrEqualTo(history.Base + WIDTH)
+      .Because("the placed epoch verifies at the audit that placed it");
   }
 
   [Test]
