@@ -599,19 +599,20 @@ internal static class EraFixtures {
   public static async Task RestoreAfterRollOffUnderTheLegacyUncarryAsync(TwoServiceHarness h, Guid stream) {
     await ArchiveOnConsumerAsync(h, stream);
     await RollOffCarriedDetailAsync(h.Consumer, stream);
+    await _applyMigrationAsync(h.Consumer, "MigrationReversals.1321_ARestoreGivesBackEveryBucketThatCarriedAndFoldsBackOnlyTheShortOne.down.sql");
     await _applyMigrationAsync(h.Consumer, "MigrationReversals.1255_ARestoreAfterTheCarriedDetailRolledOffGivesItsEventsBack.down.sql");
     await TwoServiceHarness.ExecuteAsync(h.Consumer, "SELECT * FROM wh_restore_archived_stream(@s)", ("s", stream));
     await _applyMigrationAsync(h.Consumer, "Migrations.1255_ARestoreAfterTheCarriedDetailRolledOffGivesItsEventsBack.sql");
-    await TwoServiceHarness.ExecuteAsync(h.Consumer,
-      "DELETE FROM wh_settings WHERE setting_key IN ('doubled_digest_scan_version', 'doubled_digest_scan_cursor')");
-    await _applyMigrationAsync(h.Consumer, "Migrations.1312_ABucketAnOlderRestoreCountedTwiceIsRepaired.sql");
+    await _applyMigrationAsync(h.Consumer, "Migrations.1321_ARestoreGivesBackEveryBucketThatCarriedAndFoldsBackOnlyTheShortOne.sql");
+    await _upgradeDigestRepairsAsync(h);
   }
 
   /// <summary>
   /// The migrations an upgrade from a release before round 11's digest repairs applies, in order, to a store that never ran
   /// them: the doubled-bucket mark (1312) and what gives the doubled events' removal back.
   /// </summary>
-  internal static readonly string[] DigestRepairUpgrade = ["1312_ABucketAnOlderRestoreCountedTwiceIsRepaired"];
+  internal static readonly string[] DigestRepairUpgrade = [
+    "1312_ABucketAnOlderRestoreCountedTwiceIsRepaired", "1319_ARestoredEventsRemovalIsGivenBackWhereItsCutPutIt"];
 
   /// <summary>
   /// Era "received without positions, archived, then restored under the legacy uncarry" (#3074, the epoch half of #3072):
@@ -660,11 +661,13 @@ internal static class EraFixtures {
 
     // A release before 1255 restores half of the streams: placed (entries[0], steps[0]) and unplaced (entries[2]).
     Guid[] restored = [entries[0], entries[2], steps[0]];
+    await _applyMigrationAsync(h.Consumer, "MigrationReversals.1321_ARestoreGivesBackEveryBucketThatCarriedAndFoldsBackOnlyTheShortOne.down.sql");
     await _applyMigrationAsync(h.Consumer, "MigrationReversals.1255_ARestoreAfterTheCarriedDetailRolledOffGivesItsEventsBack.down.sql");
     foreach (var stream in restored) {
       await TwoServiceHarness.ExecuteAsync(h.Consumer, "SELECT * FROM wh_restore_archived_stream(@s)", ("s", stream));
     }
     await _applyMigrationAsync(h.Consumer, "Migrations.1255_ARestoreAfterTheCarriedDetailRolledOffGivesItsEventsBack.sql");
+    await _applyMigrationAsync(h.Consumer, "Migrations.1321_ARestoreGivesBackEveryBucketThatCarriedAndFoldsBackOnlyTheShortOne.sql");
 
     // The fill gives the restored events their positions.
     Guid[] held = [.. restored.SelectMany(s => events[s])];
@@ -674,8 +677,15 @@ internal static class EraFixtures {
         ("p", heldAt[id]), ("e", id));
     }
 
-    await TwoServiceHarness.ExecuteAsync(h.Consumer,
-      "DELETE FROM wh_settings WHERE setting_key IN ('doubled_digest_scan_version', 'doubled_digest_scan_cursor')");
+    await _upgradeDigestRepairsAsync(h);
+  }
+
+  /// <summary>The consumer's upgrade to the release that repairs: the migrations applied to a store that never ran them.</summary>
+  private static async Task _upgradeDigestRepairsAsync(TwoServiceHarness h) {
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      DELETE FROM wh_settings WHERE setting_key IN
+        ('doubled_digest_scan_version', 'doubled_digest_scan_cursor', 'removed_row_check_version', 'removed_row_check_cursor')
+      """);
     foreach (var migration in DigestRepairUpgrade) {
       await _applyMigrationAsync(h.Consumer, $"Migrations.{migration}.sql");
     }

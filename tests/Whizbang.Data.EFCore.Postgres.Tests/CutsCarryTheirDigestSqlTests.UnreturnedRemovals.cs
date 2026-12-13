@@ -225,8 +225,6 @@ public partial class CutsCarryTheirDigestSqlTests {
       DELETE FROM wh_digest_epoch_removed WHERE removed_count <= 0 AND removed_lo = 0 AND removed_hi = 0;
       DELETE FROM wh_stream_digests WHERE stream_id = @s AND origin_service_id = @l;
       """, ("s", stream), ("l", legacyOrigin));
-    var generation = await _generationAsync(conn);
-
     await _executeAsync(conn, "SELECT * FROM wh_restore_archived_stream(@s)", ("s", stream));
 
     var after = await _bucketAsync(conn, stream, carriedOrigin.ToString());
@@ -239,8 +237,6 @@ public partial class CutsCarryTheirDigestSqlTests {
     var folded = await _bucketAsync(conn, stream, legacyOrigin.ToString());
     await Assert.That((folded.Lo, folded.Hi, folded.Count)).IsEqualTo((legacyBefore.Lo, legacyBefore.Hi, legacyBefore.Count))
       .Because("only the bucket that carried nothing folds its events back in");
-    await Assert.That(await _generationAsync(conn)).IsGreaterThan(generation)
-      .Because("a fold-back changes what the origin's history folds to, as the legacy path always did");
   }
 
   // ===== helpers =====

@@ -174,13 +174,16 @@ public partial class CutsCarryTheirDigestSqlTests {
   }
 
   /// <summary>
-  /// Restores a stream with the restore an older release ran: 989's <c>_wh_uncarry_restored</c>, which 1255's reverse
-  /// script brings back, then 1255's own definition again, as an upgrade leaves it.
+  /// Restores a stream with the restore an older release ran: 1253's all-or-nothing restore and 989's
+  /// <c>_wh_uncarry_restored</c>, which 1321's and 1255's reverse scripts bring back, then the current definitions again,
+  /// as an upgrade leaves them.
   /// </summary>
   private static async Task _restoreUnderTheLegacyUncarryAsync(NpgsqlConnection conn, Guid stream) {
+    await _applyAsync(conn, "MigrationReversals.1321_ARestoreGivesBackEveryBucketThatCarriedAndFoldsBackOnlyTheShortOne.down.sql");
     await _applyAsync(conn, "MigrationReversals.1255_ARestoreAfterTheCarriedDetailRolledOffGivesItsEventsBack.down.sql");
     await _executeAsync(conn, "SELECT * FROM wh_restore_archived_stream(@s)", ("s", stream));
     await _applyAsync(conn, "Migrations.1255_ARestoreAfterTheCarriedDetailRolledOffGivesItsEventsBack.sql");
+    await _applyAsync(conn, "Migrations.1321_ARestoreGivesBackEveryBucketThatCarriedAndFoldsBackOnlyTheShortOne.sql");
   }
 
   /// <summary>The upgrade to the release that repairs: its migration applied to a store that never ran it.</summary>
