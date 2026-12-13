@@ -45,6 +45,8 @@ public partial class StrictOrderWritePathGuardTests {
     ["reap_enrolled_perspective_rows"] = "removes rows past their time to live: a removal, never a fold",
     ["reap_perspective_row_caps"] = "removes rows past a scope's cap: a removal, never a fold",
     ["reap_unbounded_ledgers"] = "trims the framework's own ledgers, never a perspective table",
+    ["wh_archive_deleted_lives"] = "moves a perspective's deleted records into their archive (#3063), never a live record: "
+      + "a removal from the table, never a fold",
     ["wh_arm_physical_column"] = "copies a row's own document value into a new physical column; no event is applied",
     ["wh_convert_shared_vectors"] = "changes how a row's vectors are stored, not their values; no event is applied",
     ["wh_open_read_contract"] = "records a read model's contract; no event is applied to a row",
