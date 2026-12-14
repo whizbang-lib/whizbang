@@ -11,6 +11,7 @@ using Whizbang.Core.Messaging;
 using Whizbang.Core.Perspectives;
 using Whizbang.Core.Perspectives.Hooks;
 using Whizbang.Data.Postgres;
+using Whizbang.Data.Postgres.Collective;
 using Whizbang.Data.Postgres.Perspectives;
 
 namespace Whizbang.Data.Dapper.Postgres;
@@ -312,16 +313,36 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
   private static async Task<int> _executeFencedAsync(
       NpgsqlCommand cmd, Guid streamId, PerspectiveCursorFence? fence, CancellationToken cancellationToken) {
     if (fence is not { } held) {
-      return await cmd.ExecuteNonQueryAsync(cancellationToken);
+      return await _executeAsync(cmd, cancellationToken);
     }
     cmd.Parameters.Add(PerspectiveCursorFenceSql.PerspectiveParameter("p_cn", held));
     cmd.Parameters.Add(PerspectiveCursorFenceSql.GenerationParameter("p_cg", held));
     cmd.Parameters.Add(PerspectiveCursorFenceSql.HolderParameter("p_ch", held));
     try {
-      return await cmd.ExecuteNonQueryAsync(cancellationToken);
+      return await _executeAsync(cmd, cancellationToken);
     } catch (PostgresException ex) when (PerspectiveCursorFenceSql.IsMoved(ex)) {
       throw new PerspectiveCursorMovedException(streamId, held.PerspectiveName, ex);
     }
+  }
+
+  // The rows a statement affected: its own count, or, for one that writes decisions too (#3028 I3), the count it selects.
+  private static async Task<int> _executeAsync(NpgsqlCommand cmd, CancellationToken cancellationToken) =>
+    CollectiveDecisionSql.IsBound(cmd)
+      ? (int)(await cmd.ExecuteScalarAsync(cancellationToken))!
+      : await cmd.ExecuteNonQueryAsync(cancellationToken);
+
+  /// <summary>
+  /// The row write, with the decisions a rewind made again on the row when it carries them (#3028 I3): written in the
+  /// row's own statement, only when the row write lands. A write that moves a record between lives carries none: the
+  /// record's stamps stay on its life.
+  /// </summary>
+  private (string Sql, CollectiveRowDecisionSet? Decisions) _withDecisions(
+      string sql, Guid id, PerspectiveLifeWrite? life, PerspectiveLifeKeyShape shape) {
+    if (life is not null || CollectiveRowDecisions.For(id) is not { } decisions) {
+      return (sql, null);
+    }
+    var lives = CollectiveApplyStamping.For(schema: null, shape != PerspectiveLifeKeyShape.NoLives, _table).LifeExpression;
+    return (CollectiveDecisionSql.Wrap(sql, schema: null, lives, "p_id"), decisions);
   }
 
   /// <inheritdoc/>
@@ -444,6 +465,8 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
         """,
     };
     var sql = life is { } moving ? _lifeSql(moving, insert, forceUpdateScope, physicalUpdate, expectedVersion, heldUpdate) : liveSql;
+    var (written, decisions) = _withDecisions(sql, id, life, shape);
+    sql = written;
 
     await using var cmd = new WhizbangNpgsqlCommand(sql, conn);
     cmd.Parameters.AddWithValue("p_id", id);
@@ -461,6 +484,7 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
       cmd.Parameters.Add(PerspectiveRowVersionCommands.ExpectedVersionParameter("p_expectedversion", expectedVersion));
     }
     PerspectiveLifeSql.BindLife(cmd, life, "p_life");
+    CollectiveDecisionSql.Bind(cmd, decisions);
 
     var affected = await _executeLifeAwareAsync(conn, cmd, id, fence, life, expectedVersion, cancellationToken);
     if (affected is not { } count) {

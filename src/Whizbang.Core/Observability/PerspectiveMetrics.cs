@@ -284,6 +284,23 @@ public sealed class PerspectiveMetrics {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:ACollectiveSettingOnlyImmutableValues_IsBuiltOnce_AndItsValuesFoldEveryRowAsync</tests>
   public PassiveCounter<long> CollectiveReplaySpecs { get; }
 
+  /// <summary>
+  /// Collectives recorded as lost (#3031): applied before stamping, so no stamp says which rows they reached, and their
+  /// payload gone (their stream archived and the archive deleted, or purged, by an operator). Counted once each, when the
+  /// first replay that meets one records it on its apply; that replay also raises the collective's one alert.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#a-collective-whose-payload-is-gone</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectivePayloadLossTests.cs:ACollectiveAppliedBeforeStamping_WhosePayloadIsGone_IsLeftOut_RecordedOnceNamingIt_AlertedAndCounted_AndTheRebuildReportsItAsync</tests>
+  public PassiveCounter<long> CollectivesLost { get; }
+
+  /// <summary>
+  /// How many applies each rewind decided again after a history change (#3028 I3), by model. A rewind past
+  /// <c>CollectiveDefaults.RedecisionWarnThreshold</c> also warns, naming its row.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#a-history-change-decides-again</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveStampedReplayTests.cs:ARewindThatDecidesAgain_RecordsHowMany_AndWarnsNamingTheRow_AboveTheThresholdAsync</tests>
+  public Histogram<long> CollectiveRedecisions { get; }
+
   /// <summary>Rewinds running right now (observable gauge).</summary>
   private long _rewindsInFlightValue;
 
@@ -406,6 +423,10 @@ public sealed class PerspectiveMetrics {
     CollectiveReplaySpecs = meter.CreatePassiveCounter<long>("whizbang.perspective.collective_replay.specs",
       description: "Collective specs a replay folded into a row, by whether it compiled the spec, reused an earlier row's, or reused it with its immutable values");
     CollectiveReplaySpecs.Touch("result", ["compiled", "reused", "shared"]);
+    CollectiveRedecisions = meter.CreateHistogram<long>("whizbang.collective.redecisions_per_rewind", "{apply}",
+      "Applies one rewind decided again after its row's history changed");
+    CollectivesLost = meter.CreatePassiveCounter<long>("whizbang.perspective.collective_replay.collectives_lost",
+      description: "Collectives applied before stamping whose payload is gone, recorded once each by the first replay that met them");
 
     // Pinned at the concurrency limit means rewinds are queueing behind it, which no counter shows.
     meter.CreateObservableGauge("whizbang.perspective.rewinds_in_flight",

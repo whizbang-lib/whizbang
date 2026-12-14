@@ -62,7 +62,12 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
   private readonly Func<IReadOnlyList<Guid>, CancellationToken, Task<IReadOnlyDictionary<Guid, CollectiveApplyReach>>>? _reach;
   private readonly IReadOnlyList<PerspectiveFanOutEntry> _fanOuts;
   private readonly Func<IReadOnlyList<string>, FanOutMissCheck, CancellationToken, Task<int>>? _missed;
-  private readonly Func<string, Guid?, long?, IReadOnlyList<Guid>, CancellationToken, Task<CollectiveStampRead>>? _stamps;
+  private readonly Func<CollectiveStampQuery, CancellationToken, Task<CollectiveStampRead>>? _stamps;
+  private readonly Func<CollectiveMarkerQuery, CancellationToken, Task<IReadOnlyList<CollectiveMarker>>>? _markers;
+  private readonly int _markerPage;
+  private readonly Func<CollectiveLossQuery, CancellationToken, Task<IReadOnlyList<CollectiveLossRow>>>? _losses;
+  private readonly ILogger _logger;
+  private readonly int _redecisionWarnThreshold;
   private readonly Func<string, Guid, Guid?, CancellationToken, Task<long>>? _stampMark;
   private readonly Func<IReadOnlyList<Guid>, CancellationToken, Task<IReadOnlyDictionary<Guid, Guid>>>? _collectiveStreams;
 
@@ -183,7 +188,9 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
       Reach: (eventIds, ct) => CollectiveApplyReach.ReadAsync(archive, eventIds, ct),
       FanOuts: fanOuts) {
       Missed = (eventTypes, check, ct) => FanOutMisses.RewindAsync(archive, eventTypes, check, ct),
-      Stamps = (model, row, afterSeq, collectiveIds, ct) => CollectiveStamps.ReadAsync(archive, model, row, afterSeq, collectiveIds, ct),
+      Stamps = (query, ct) => CollectiveStamps.ReadAsync(archive, query, ct),
+      Markers = (query, ct) => CollectiveStamps.MarkersAsync(archive, query, ct),
+      Losses = (query, ct) => CollectiveLosses.RecordAsync(archive, query, ct),
       StampMark = (model, row, lastEventId, ct) => CollectiveStamps.MarkAsync(archive, model, row, lastEventId, ct),
       CollectiveStreams = (collectiveIds, ct) => CollectiveStamps.StreamsAsync(archive, collectiveIds, ct),
     };
@@ -220,6 +227,9 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     var (archivedStreams, reach, fanOuts) = sources;
     _missed = sources.Missed;
     _stamps = sources.Stamps;
+    _markers = sources.Markers;
+    _markerPage = sources.MarkerPage;
+    _losses = sources.Losses;
     _stampMark = sources.StampMark;
     _collectiveStreams = sources.CollectiveStreams;
     ArgumentNullException.ThrowIfNull(entries);
@@ -240,9 +250,13 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     // collective's type is a concrete type a generated registration names with typeof, so it always has a full name.
     _collectiveStreamTypes = [.. entries.Select(e => TypeNameFormatter.FormatClrTypeName(e.EventType)).Distinct(StringComparer.Ordinal)];
     // #3048: the scope's replay keeps each collective's compiled spec, up to the host's capacity.
-    var capacity = (services.GetService<CollectiveDefaults>() ?? CollectiveDefaults.Default).ReplaySpecCacheCapacity;
+    var defaults = services.GetService<CollectiveDefaults>() ?? CollectiveDefaults.Default;
+    var capacity = defaults.ReplaySpecCacheCapacity;
+    _redecisionWarnThreshold = defaults.RedecisionWarnThreshold;
     _specs = capacity > 0 ? new CollectiveReplaySpecCache(capacity) : null;
     _metrics = services.GetService<PerspectiveMetrics>();
+    _logger = services.GetService<ILogger<CollectiveReplayApplier>>()
+      ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<CollectiveReplayApplier>.Instance;
   }
 
   /// <inheritdoc/>
@@ -353,7 +367,10 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
         .Where(named.Add));
     }
 
-    var byStream = await _readCollectivesAsync(streamIds, collectiveTypes, start.Follows, cancellationToken).ConfigureAwait(false);
+    var read = new HashSet<Guid>();
+    var byStream = await _readCollectivesAsync(streamIds, collectiveTypes, start.Follows, read, cancellationToken).ConfigureAwait(false);
+    // #3031: a collective applied before stamping that nothing can read any more is left out, and recorded.
+    await _recordLossesAsync(modelType, tenantId, read, cancellationToken).ConfigureAwait(false);
     var allCollectives = byStream.SelectMany(static c => c).ToList();
     _rememberIds(allCollectives);
     await _readReachAsync(allCollectives, cancellationToken).ConfigureAwait(false);
@@ -370,16 +387,19 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     var orderedCollectives = legacyCollectives.OrderBy(static e => e.MessageId.Value.ToString("D"), StringComparer.Ordinal).ToList();
     _putSharedStreamsInCommitOrder(orderedCollectives, legacy, positions);
     var folds = await _stampedFoldsAsync(modelType, streamEvents, start, stamping, allCollectives, cancellationToken).ConfigureAwait(false);
-    if (orderedCollectives.Count == 0 && folds.Count == 0) {
+    // #3028 I3: a history change decides again the applies whose cut is at or after it; the others fold as recorded.
+    var placed = await _decisionsAsync(modelType, streamEvents, start, stamping, folds, allCollectives, cancellationToken).ConfigureAwait(false);
+    if (orderedCollectives.Count == 0 && placed.Count == 0) {
       return streamEvents;
     }
     var merged = _mergeIntoStreamOrder(streamEvents, orderedCollectives);
-    return folds.Count == 0 ? merged : _placeStampedFolds(merged, streamEvents, folds);
+    return placed.Count == 0 ? merged : _placeFolds(merged, streamEvents, placed);
   }
 
   /// <summary>Reads the collectives of <paramref name="streamIds"/> the start follows, stream by stream.</summary>
   private async Task<List<List<MessageEnvelope<IEvent>>>> _readCollectivesAsync(
-      List<Guid> streamIds, List<Type> collectiveTypes, Func<MessageEnvelope<IEvent>, bool> follows, CancellationToken cancellationToken) {
+      List<Guid> streamIds, List<Type> collectiveTypes, Func<MessageEnvelope<IEvent>, bool> follows, HashSet<Guid>? read,
+      CancellationToken cancellationToken) {
     var byStream = new List<List<MessageEnvelope<IEvent>>>();
     if (streamIds.Count == 0) {
       return byStream;
@@ -388,7 +408,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     var choice = RebuildArchivedDataAccessor.Current;
     RebuildArchivedDataAccessor.Current = RebuildArchivedData.IncludeAll;
     try {
-      await _readEachAsync(streamIds, collectiveTypes, follows, byStream, cancellationToken).ConfigureAwait(false);
+      await _readEachAsync(streamIds, collectiveTypes, follows, byStream, read, cancellationToken).ConfigureAwait(false);
     } finally {
       RebuildArchivedDataAccessor.Current = choice;
     }
@@ -397,7 +417,12 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
 
   private async Task _readEachAsync(
       List<Guid> streamIds, List<Type> collectiveTypes, Func<MessageEnvelope<IEvent>, bool> follows,
-      List<List<MessageEnvelope<IEvent>>> byStream, CancellationToken cancellationToken) {
+      List<List<MessageEnvelope<IEvent>>> byStream, HashSet<Guid>? read, CancellationToken cancellationToken) {
+    // Every collective read, before the start filters it: what the replay can read, whether or not it folds it (#3031).
+    bool seen(MessageEnvelope<IEvent> e) {
+      read?.Add(e.MessageId.Value);
+      return true;
+    }
     // #2936: the streams are read together, one round trip for all of them, where the store reads in batches.
     var batch = await _eventStore.ReadPolymorphicManyAsync(
       [.. streamIds.Select(static id => (id, (Guid?)null))], collectiveTypes, cancellationToken).ConfigureAwait(false);
@@ -405,11 +430,12 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
       var collectives = new List<MessageEnvelope<IEvent>>();
       if (batch is not null) {
         // The batch maps every stream it was asked for, an empty one to an empty list.
-        collectives.AddRange(batch[streamId].Where(e => e.Payload is ICollectiveEvent).Where(follows));
+        collectives.AddRange(batch[streamId].Where(e => e.Payload is ICollectiveEvent).Where(seen).Where(follows));
       } else {
         await foreach (var envelope in _eventStore
             .ReadPolymorphicAsync(streamId, null, collectiveTypes, cancellationToken)
             .Where(e => e.Payload is ICollectiveEvent)
+            .Where(seen)
             .Where(follows)
             .WithCancellation(cancellationToken)
             .ConfigureAwait(false)) {
@@ -566,7 +592,9 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
       return CollectiveStampRead.None;
     }
     var read = await _stamps(
-      TypeNameFormatter.FormatClrTypeName(modelType), row, start.StampMark, [.. collectives.Select(static c => c.MessageId.Value)],
+      new CollectiveStampQuery(
+        TypeNameFormatter.FormatClrTypeName(modelType), row, start.StampMark, [.. collectives.Select(static c => c.MessageId.Value)],
+        start.PerspectiveName),
       cancellationToken)
       .ConfigureAwait(false);
     foreach (var collective in collectives) {
@@ -635,7 +663,8 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
         + "whose apply record is gone, so it cannot tell which collective they fold (#3031). The row is left as it was.");
     }
     var collectives = await _referencedCollectivesAsync(
-      modelType, [.. chosen.Select(static c => c.Stamp)], read, start, cancellationToken).ConfigureAwait(false);
+      modelType, [.. chosen.Select(static c => (c.Stamp.CollectiveId!.Value, c.Stamp.Tenant))], read, start, cancellationToken)
+      .ConfigureAwait(false);
     var folds = new List<StampedFold>(chosen.Count);
     foreach (var (stamp, after) in chosen) {
       var collective = collectives[stamp.CollectiveId!.Value];
@@ -688,10 +717,10 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
   /// the replay fails naming it rather than folding the row without it (#3031).
   /// </summary>
   private async Task<Dictionary<Guid, MessageEnvelope<IEvent>>> _referencedCollectivesAsync(
-      Type modelType, List<CollectiveStampFold> stamps, List<MessageEnvelope<IEvent>> read, CollectiveReplayStart start,
+      Type modelType, List<(Guid CollectiveId, string? Tenant)> stamps, List<MessageEnvelope<IEvent>> read, CollectiveReplayStart start,
       CancellationToken cancellationToken) {
     var found = new Dictionary<Guid, MessageEnvelope<IEvent>>();
-    var wanted = stamps.Select(static s => s.CollectiveId!.Value).ToHashSet();
+    var wanted = stamps.Select(static s => s.CollectiveId).ToHashSet();
     foreach (var collective in read.Where(c => wanted.Contains(c.MessageId.Value))) {
       found.TryAdd(collective.MessageId.Value, collective);
     }
@@ -703,7 +732,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
       missing.RemoveAll(found.ContainsKey);
     }
     if (missing.Count > 0 && _archivedStreams is not null) {
-      foreach (var tenant in stamps.Where(s => missing.Contains(s.CollectiveId!.Value)).Select(static s => s.Tenant).Distinct()) {
+      foreach (var tenant in stamps.Where(s => missing.Contains(s.CollectiveId)).Select(static s => s.Tenant).Distinct()) {
         var archived = await _archivedStreams(_collectiveStreamTypes, tenant, cancellationToken).ConfigureAwait(false);
         await _findAsync([.. archived], types, wanted, found, cancellationToken).ConfigureAwait(false);
       }
@@ -723,7 +752,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
   private async Task _findAsync(
       List<Guid> streamIds, List<Type> types, HashSet<Guid> wanted, Dictionary<Guid, MessageEnvelope<IEvent>> found,
       CancellationToken cancellationToken) {
-    foreach (var collective in (await _readCollectivesAsync(streamIds, types, static _ => true, cancellationToken).ConfigureAwait(false))
+    foreach (var collective in (await _readCollectivesAsync(streamIds, types, static _ => true, read: null, cancellationToken).ConfigureAwait(false))
         .SelectMany(static c => c)
         .Where(c => wanted.Contains(c.MessageId.Value))) {
       found.TryAdd(collective.MessageId.Value, collective);
@@ -731,24 +760,27 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
   }
 
   /// <summary>
-  /// Puts each stamped fold into <paramref name="merged"/> right after the stream event it folds after (several in stamp
-  /// order), those before every stream event first.
+  /// Puts each placed fold into <paramref name="merged"/> right after the stream event it folds after (several in the
+  /// order given), those before every stream event first.
   /// </summary>
-  private static List<MessageEnvelope<IEvent>> _placeStampedFolds(
-      List<MessageEnvelope<IEvent>> merged, IReadOnlyList<MessageEnvelope<IEvent>> streamEvents, List<StampedFold> folds) {
-    var byAfter = folds.OrderBy(static f => f.Stamp.Seq).ToLookup(static f => f.After);
+  private static List<MessageEnvelope<IEvent>> _placeFolds(
+      List<MessageEnvelope<IEvent>> merged, IReadOnlyList<MessageEnvelope<IEvent>> streamEvents, List<PlacedFold> folds) {
+    var byAfter = folds.ToLookup(static f => f.After, static f => f.Envelope);
     var placed = new List<MessageEnvelope<IEvent>>(merged.Count + folds.Count);
-    placed.AddRange(byAfter[-1].Select(_asStampedFold));
+    placed.AddRange(byAfter[-1]);
     var next = 0;
     foreach (var envelope in merged) {
       placed.Add(envelope);
       if (next < streamEvents.Count && ReferenceEquals(envelope, streamEvents[next])) {
-        placed.AddRange(byAfter[next].Select(_asStampedFold));
+        placed.AddRange(byAfter[next]);
         next++;
       }
     }
     return placed;
   }
+
+  /// <summary>A fold the replay places after the stream event at <see cref="After"/> (-1 before every one).</summary>
+  private readonly record struct PlacedFold(int After, MessageEnvelope<IEvent> Envelope);
 
   // A stamp as the replay folds it: the collective it names, wrapped with the stamp, under an id of the stamp's own so a
   // second pass of the replay recognizes it, at the collective's commit position.
@@ -916,6 +948,9 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     }
     if (collectiveEvent is StampedCollectiveEvent stamped) {
       return _applyStamped(modelType, currentModel, streamId, stamped);
+    }
+    if (collectiveEvent is RedecidedCollectiveEvent redecided) {
+      return _applyRedecided(modelType, currentModel, streamId, redecided);
     }
     if (collectiveEvent is not ICollectiveEvent evt) {
       return currentModel;
@@ -1103,9 +1138,19 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     public Func<IReadOnlyList<string>, FanOutMissCheck, CancellationToken, Task<int>>? Missed { get; init; }
 
     /// <summary>
-    /// Reads a row's stamps above a stamp mark and the stamped applies of the merged collectives (#3028); null folds no stamp.
+    /// Reads a row's stamps above a stamp mark, the stamped applies of the merged collectives and where the row's history
+    /// changed (#3028); null folds no stamp.
     /// </summary>
-    public Func<string, Guid?, long?, IReadOnlyList<Guid>, CancellationToken, Task<CollectiveStampRead>>? Stamps { get; init; }
+    public Func<CollectiveStampQuery, CancellationToken, Task<CollectiveStampRead>>? Stamps { get; init; }
+
+    /// <summary>Reads one page of a row's markers (#3028 I3); null decides no marker again.</summary>
+    public Func<CollectiveMarkerQuery, CancellationToken, Task<IReadOnlyList<CollectiveMarker>>>? Markers { get; init; }
+
+    /// <summary>Finds and records the collectives applied before stamping that no replay can read (#3031); null finds none.</summary>
+    public Func<CollectiveLossQuery, CancellationToken, Task<IReadOnlyList<CollectiveLossRow>>>? Losses { get; init; }
+
+    /// <summary>How many markers one read returns (#3028 section 5: pages of 1,000).</summary>
+    public int MarkerPage { get; init; } = 1000;
 
     /// <summary>Reads the stamp mark of a row's snapshot (#3028 I5); null records none.</summary>
     public Func<string, Guid, Guid?, CancellationToken, Task<long>>? StampMark { get; init; }

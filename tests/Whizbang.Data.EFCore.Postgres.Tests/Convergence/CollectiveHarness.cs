@@ -347,7 +347,8 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
     foreach (var (stream, perspective, trigger) in flagged) {
       await RewindAsync(stream, trigger, perspective);
       await ExecuteAsync(
-        "UPDATE wh_perspective_cursors SET status = status & ~32, rewind_trigger_event_id = NULL WHERE stream_id = @s AND perspective_name = @p",
+        "UPDATE wh_perspective_cursors SET status = status & ~32, rewind_trigger_event_id = NULL, history_changed_at = NULL "
+        + "WHERE stream_id = @s AND perspective_name = @p",
         ("s", stream), ("p", perspective));
     }
     return flagged.Count;
@@ -364,12 +365,16 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
   /// (<see cref="RebuildArchivedData.IncludeAll"/>): the verdict compares live with the record its whole history makes.
   /// </summary>
   public async Task RebuildAsync(Guid stream, string perspective = ACCOUNTS) {
-    var result = await Services.GetRequiredService<IPerspectiveRebuilder>().RebuildStreamsAsync(
-      perspective, [stream], new RebuildOrigin { ArchivedData = RebuildArchivedData.IncludeAll }, CancellationToken.None);
+    var result = await RebuildResultAsync(stream, perspective);
     if (!result.Success) {
       throw new InvalidOperationException($"The rebuild of {stream} failed: {result.Error}");
     }
   }
+
+  /// <summary>Rebuilds a record as <see cref="RebuildAsync"/> does, and returns what the rebuilder reported.</summary>
+  public Task<RebuildResult> RebuildResultAsync(Guid stream, string perspective = ACCOUNTS) =>
+    Services.GetRequiredService<IPerspectiveRebuilder>().RebuildStreamsAsync(
+      perspective, [stream], new RebuildOrigin { ArchivedData = RebuildArchivedData.IncludeAll }, CancellationToken.None);
 
   /// <summary>
   /// Removes a stored event, as an origin rewrite that drops it does: a cursor resting on it moves to the event before it.
@@ -790,7 +795,14 @@ internal static class CollectivePhases {
       ? recapture.RunAsync(typeof(StampAccount), applies, dryRun)
       : throw new NotImplementedException("#3028 P6: no ICollectiveRecapture is registered; recapture does not exist yet.");
 
-  /// <summary>P3: marks a record's history changed at <paramref name="atEvent"/> and rewinds it, as a late event's flag does.</summary>
-  public static Task HistoryChangedAsync(CollectiveHarness harness, Guid stream, Guid atEvent) =>
-    harness.RewindAsync(stream, atEvent);
+  /// <summary>
+  /// P3: marks a record's history changed at <paramref name="atEvent"/> and runs the rewinds it flags, as a late event's
+  /// flag does: every cursor of the stream is flagged with the event as its trigger and its change point (#3028 I3).
+  /// </summary>
+  public static async Task HistoryChangedAsync(CollectiveHarness harness, Guid stream, Guid atEvent) {
+    await harness.ExecuteAsync(
+      "UPDATE wh_perspective_cursors SET status = status | 32, rewind_trigger_event_id = @e, history_changed_at = @e WHERE stream_id = @s",
+      ("s", stream), ("e", atEvent));
+    _ = await harness.DrainRewindsAsync();
+  }
 }

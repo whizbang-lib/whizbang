@@ -1,11 +1,13 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics.Metrics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Observability;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 
@@ -45,27 +47,64 @@ public class CollectivePayloadLossTests {
       .Because("the deleted archive is reported by the stream it held");
   }
 
+  // The owner's decision for a collective applied before stamping whose payload is gone (#3031, option b): the replay does
+  // not fail; the loss is recorded once on the apply, naming it, alerted once per collective, counted, and a rebuild
+  // reports it.
   [Test]
-  public async Task ACollectiveAppliedBeforeStamping_WhoseArchiveWasDeleted_IsLeftOutAndReported_AndTheRewindRunsAsync() {
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task ACollectiveAppliedBeforeStamping_WhosePayloadIsGone_IsLeftOut_RecordedOnceNamingIt_AlertedAndCounted_AndTheRebuildReportsItAsync(
+      bool archiveDeleted) {
     var log = new ErrorLog();
-    await using var h = await CollectiveHarness.CreateAsync(s => s.AddSingleton<ILoggerProvider>(log));
+    await using var h = await CollectiveHarness.CreateAsync(s => s.AddSingleton<ILoggerProvider>(log)
+      .AddMetrics().AddSingleton<WhizbangMetrics>().AddSingleton<PerspectiveMetrics>());
+    var lost = new List<long>();
+    var counter = h.Services.GetRequiredService<PerspectiveMetrics>().CollectivesLost.Instrument;
+    using var listener = new MeterListener {
+      InstrumentPublished = (instrument, l) => {
+        if (ReferenceEquals(instrument, counter)) {
+          l.EnableMeasurementEvents(instrument);
+        }
+      },
+    };
+    listener.SetMeasurementEventCallback<long>((_, value, _, _) => lost.Add(value));
+    listener.Start();
     await h.ExecuteAsync("DELETE FROM wh_settings WHERE setting_key = 'collective_stamping'");
     var (a, events) = await h.OpenCreditedAsync(100m);
     var bonus = new StampBonus { Scope = CollectiveHarness.Scope(), Amount = 10m };
     var bonusId = await h.AppendCollectiveAsync(bonus);
     await h.FoldAsync(a, events);
     await h.ApplyAsync(bonusId);
+    var applyId = await h.ScalarAsync<long>("SELECT apply_id FROM wh_collective_apply_progress WHERE event_id = @e", ("e", bonusId));
 
-    await h.ArchiveWholeAsync(bonus.StreamId);
-    await h.Archive().DeleteAsync(bonus.StreamId);
+    if (archiveDeleted) {
+      await h.ArchiveWholeAsync(bonus.StreamId);
+      await h.Archive().DeleteAsync(bonus.StreamId);
+    } else {
+      // An operator purge of the collective's stream: its events are gone from the hot store, and no archive holds them.
+      await h.ExecuteAsync("DELETE FROM wh_event_store WHERE stream_id = @s", ("s", bonus.StreamId));
+    }
     await h.RewindAsync(a, events[0]);
+    await h.RewindAsync(a, events[0]);
+    var rebuilt = await h.RebuildResultAsync(a);
 
     await Assert.That(await h.StampsAsync(a)).IsEmpty().Because("the control: applied before stamping, so no stamp names it");
-    await Assert.That(await _ledgerAsync(h, bonus.StreamId)).IsEqualTo("Archived, archive deleted");
     await Assert.That(await h.FieldAsync(a, "Bonus")).IsEqualTo("0")
-      .Because("no replay can read it, and nothing says which rows it reached");
-    await Assert.That(log.Lines.Any(l => l.Contains(bonus.StreamId.ToString(), StringComparison.Ordinal) && l.Contains("#3031", StringComparison.Ordinal)))
-      .IsTrue().Because("the loss is reported, never silent");
+      .Because("no replay can read it, and nothing says which rows it reached: left out, and the replay runs");
+    await Assert.That(await h.ScalarAsync<bool>(
+        "SELECT payload_lost_at IS NOT NULL FROM wh_collective_apply_progress WHERE apply_id = @a", ("a", applyId)))
+      .IsTrue().Because("the loss is recorded on the apply, once");
+    var alerts = log.Lines.Where(l => l.Contains(bonusId.ToString(), StringComparison.Ordinal)).ToList();
+    await Assert.That(alerts.Count).IsEqualTo(1).Because("one alert per collective, however many replays meet it");
+    await Assert.That(alerts[0]).Contains(applyId.ToString(System.Globalization.CultureInfo.InvariantCulture))
+      .And.Contains(CollectiveHarness.TENANT).And.Contains(nameof(StampAccount)).And.Contains("#3031");
+    listener.RecordObservableInstruments();
+    await Assert.That(lost.Sum()).IsEqualTo(1L).Because("counted once, when it is recorded");
+    await Assert.That(rebuilt.Outcome).IsEqualTo(Whizbang.Core.Perspectives.RebuildOutcome.CompletedWithRecordedLosses)
+      .Because("a rebuild that left a collective out never reports a plain success");
+    await Assert.That(rebuilt.RecordedLosses.Single()).IsEqualTo(new Whizbang.Core.Perspectives.CollectiveLoss(
+      applyId, bonusId, StampEntryKeys.BONUS, CollectiveHarness.TENANT,
+      Whizbang.Core.TypeNameFormatter.FormatClrTypeName(typeof(StampAccount))));
   }
 
   // The ledger row of a stream: its state, whether its archive was deleted, and its type, as the replay's listing reads them.

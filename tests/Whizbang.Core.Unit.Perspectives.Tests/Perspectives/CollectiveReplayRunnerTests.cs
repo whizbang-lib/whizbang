@@ -502,6 +502,33 @@ public class CollectiveReplayRunnerTests {
   }
 
   [Test]
+  public async Task ARewindThatDecidesAgain_WritesEachDecisionWithTheRow_InFoldOrder_AndTakesNoSnapshotAsync() {
+    var applier = new FakeCollectiveApplier();
+    var anchor = TrackedGuid.New().Value;
+    applier.StampsFirst.Add(FakeCollectiveApplier.Redecided(applyId: 4, wasReached: true));
+    applier.Collectives.Add(FakeCollectiveApplier.Redecided(applyId: 5, wasReached: false, anchor, anchorCommitSequence: 9));
+    var snapshots = new RecordingSnapshots();
+    var harness = new Harness(applier, snapshots: snapshots, snapshotOptions: new PerspectiveSnapshotOptions { Enabled = true });
+    var userId = TrackedGuid.New().Value;
+    await harness.AppendAsync(userId, new PermissionsSet { UserId = userId, Revision = 1, Permissions = "read" });
+
+    _ = await harness.RewindAsync(userId);
+
+    var set = harness.Rows.Decisions.Single(static d => d is not null)!;
+    await Assert.That(set.Decisions).IsEquivalentTo(new[] {
+      new CollectiveRowDecision(4, Reached: false, WasReached: true, null, null),
+      new CollectiveRowDecision(5, Reached: true, WasReached: false, anchor, 9),
+    }, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("each is written as the fold decided it, with the anchor at its cut");
+    await Assert.That((set.ModelName, set.PerspectiveName, set.StartEventId))
+      .IsEqualTo((TypeNameFormatter.FormatClrTypeName(typeof(PermissionSetModel)), harness.PerspectiveName, (Guid?)null));
+    await Assert.That(applier.Starts.Single().PerspectiveName).IsEqualTo(harness.PerspectiveName)
+      .Because("the cursor of the perspective rewound says where the history changed");
+    await Assert.That(snapshots.StampMarks).IsEmpty()
+      .Because("the new stamps' order is known only once written, so no snapshot of this replay could record it");
+  }
+
+  [Test]
   public async Task ARewindFromASnapshotThatRecordsNoStampMark_TakesSnapshotsThatRecordNoneAsync() {
     var applier = new FakeCollectiveApplier();
     applier.StampsFirst.Add(FakeCollectiveApplier.Stamp(8));
@@ -995,6 +1022,14 @@ public class CollectiveReplayRunnerTests {
       return envelope;
     }
 
+    /// <summary>What each decision made again decides when folded; by default, the opposite of what it was.</summary>
+    public Func<RedecidedCollectiveEvent, bool> Decide { get; init; } = static r => !r.WasReached;
+
+    /// <summary>A decision made again (#3028 I3), as the applier hands it to the runner.</summary>
+    public static MessageEnvelope<IEvent> Redecided(long applyId, bool wasReached, Guid? anchor = null, long? anchorCommitSequence = null) =>
+      GeneratedRunners.Envelope(new RedecidedCollectiveEvent(
+        new PermissionsBulkGranted(), "H.Apply:M", applyId, anchor, anchorCommitSequence, wasReached));
+
     /// <summary>The stamp marks the applier answers, one per ask, and what each ask named.</summary>
     public Queue<long?> Marks { get; } = new();
     public List<(Guid Row, Guid? Last)> MarkAsks { get; } = [];
@@ -1034,6 +1069,9 @@ public class CollectiveReplayRunnerTests {
 
     public object ApplyInMemory(Type modelType, object currentModel, Guid streamId, IEvent collectiveEvent) {
       Applied++;
+      if (collectiveEvent is RedecidedCollectiveEvent redecided) {
+        redecided.Reached = Decide(redecided);
+      }
       return (PermissionSetModel)currentModel with { Permissions = ((PermissionSetModel)currentModel).Permissions + "+c" };
     }
 

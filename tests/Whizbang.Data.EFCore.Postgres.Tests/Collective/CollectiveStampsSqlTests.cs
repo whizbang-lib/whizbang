@@ -38,10 +38,10 @@ public class CollectiveStampsSqlTests : EFCoreTestBase {
     await _stampAsync(model, row, life, applyId: 987654, anchor: null, anchorCommitSequence: null);
     await _stampAsync(model, other, life, stampedApply, anchor, 9);
 
-    var read = await CollectiveStamps.ReadAsync(_database(), MODEL, row, afterSeq: null, [stamped, partial], CancellationToken.None);
-    var aboveFirst = await CollectiveStamps.ReadAsync(_database(), MODEL, row, read.Stamps[0].Seq, [], CancellationToken.None);
+    var read = await CollectiveStamps.ReadAsync(_database(), new CollectiveStampQuery(MODEL, row, AfterSeq: null, [stamped, partial], Perspective: null), CancellationToken.None);
+    var aboveFirst = await CollectiveStamps.ReadAsync(_database(), new CollectiveStampQuery(MODEL, row, read.Stamps[0].Seq, [], Perspective: null), CancellationToken.None);
     await _executeAsync("DELETE FROM wh_settings WHERE setting_key = 'collective_stamping'");
-    var upgraded = await CollectiveStamps.ReadAsync(_database(), MODEL, rowId: null, afterSeq: null, [], CancellationToken.None);
+    var upgraded = await CollectiveStamps.ReadAsync(_database(), new CollectiveStampQuery(MODEL, Row: null, AfterSeq: null, [], Perspective: null), CancellationToken.None);
 
     await Assert.That(read.Stamps.Select(s => (s.ApplyId, s.CollectiveId, s.EntryKey, s.AnchorEventId, s.AnchorCommitSequence, s.Tenant)))
       .IsEquivalentTo([(stampedApply, (Guid?)stamped, "H.Apply:M", (Guid?)anchor, (long?)7, "tenant-a"), (987654L, (Guid?)null, (string?)null, (Guid?)null, (long?)null, (string?)null)],
@@ -84,7 +84,68 @@ public class CollectiveStampsSqlTests : EFCoreTestBase {
       .Because("a collective the hot store does not hold is not named");
   }
 
+  [Test]
+  public async Task Read_SaysWhereTheRowsHistoryChanged_OnlyWhileItsRewindFlagIsSetAsync() {
+    var (row, changedAt) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    await _executeAsync(
+      "INSERT INTO wh_perspective_cursors (stream_id, perspective_name, status, processed_at, history_changed_at) VALUES (@r, 'P', 0, NOW(), @c)",
+      ("r", row), ("c", changedAt));
+    var cleared = await CollectiveStamps.ReadAsync(_database(), new CollectiveStampQuery(MODEL, row, null, [], "P"), CancellationToken.None);
+    await _executeAsync("UPDATE wh_perspective_cursors SET status = status | 32 WHERE stream_id = @r", ("r", row));
+
+    var flagged = await CollectiveStamps.ReadAsync(_database(), new CollectiveStampQuery(MODEL, row, null, [], "P"), CancellationToken.None);
+    var otherPerspective = await CollectiveStamps.ReadAsync(_database(), new CollectiveStampQuery(MODEL, row, null, [], "Q"), CancellationToken.None);
+
+    await Assert.That(cleared.HistoryChangedAt).IsNull().Because("a change point a cleared flag left behind means nothing");
+    await Assert.That(flagged.HistoryChangedAt).IsEqualTo(changedAt);
+    await Assert.That(otherPerspective.HistoryChangedAt).IsNull().Because("the change point is the cursor's of the perspective rewound");
+  }
+
+  [Test]
+  public async Task Markers_AreTheCompletedStampedAppliesOfTheModelAndTenantThatLeftNoStamp_CommittedAfterTheChange_InPagesAsync() {
+    var (row, life) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    var model = await _scalarAsync<int>("SELECT wh_collective_model_key(@m)", ("m", MODEL));
+    var (hot1, hot2, archived, before, reached, otherTenant, abandoned, unstamped) = (
+      await _collectiveAsync(20), await _collectiveAsync(30), await _collectiveAsync(25, archived: true), await _collectiveAsync(5),
+      await _collectiveAsync(40), await _collectiveAsync(50), await _collectiveAsync(60), await _collectiveAsync(70));
+    var first = await _markerApplyAsync(hot1, model, "tenant-a");
+    var second = await _markerApplyAsync(hot2, model, "tenant-a");
+    var third = await _markerApplyAsync(archived, model, "tenant-a");
+    _ = await _markerApplyAsync(before, model, "tenant-a");
+    await _stampAsync(model, row, life, await _markerApplyAsync(reached, model, "tenant-a"), null, null);
+    _ = await _markerApplyAsync(otherTenant, model, "tenant-b");
+    await _executeAsync("UPDATE wh_collective_apply_progress SET abandoned = true WHERE apply_id = @a",
+      ("a", await _markerApplyAsync(abandoned, model, "tenant-a")));
+    await _executeAsync("UPDATE wh_collective_apply_progress SET stamped = false WHERE apply_id = @a",
+      ("a", await _markerApplyAsync(unstamped, model, "tenant-a")));
+
+    var page1 = await CollectiveStamps.MarkersAsync(_database(), new CollectiveMarkerQuery(MODEL, row, "tenant-a", 10, null, 2), CancellationToken.None);
+    var page2 = await CollectiveStamps.MarkersAsync(_database(),
+      new CollectiveMarkerQuery(MODEL, row, "tenant-a", 10, (page1[^1].CommitSequence, page1[^1].ApplyId), 2), CancellationToken.None);
+
+    await Assert.That(page1).IsEquivalentTo(new[] {
+      new CollectiveMarker(first, hot1, "H.Apply:M", 20), new CollectiveMarker(third, archived, "H.Apply:M", 25),
+    }, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("in commit order, a collective archived whole placed by its archived commit sequence");
+    await Assert.That(page2).IsEquivalentTo(new[] { new CollectiveMarker(second, hot2, "H.Apply:M", 30) })
+      .Because("committed before the change, reached the row, another tenant's, abandoned or unstamped: none is a marker");
+  }
+
   // -------------------------------------------------------------------------------------------
+
+  private async Task<Guid> _collectiveAsync(long commitSequence, bool archived = false) {
+    var (collective, stream) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    await _executeAsync(
+      $"INSERT INTO {(archived ? "wh_event_archive" : "wh_event_store")} (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, commit_sequence) "
+      + "VALUES (@e, @s, @s, 'Collective', 'Tests.Bonus, Tests', 1, @c)", ("e", collective), ("s", stream), ("c", commitSequence));
+    return collective;
+  }
+
+  private async Task<long> _markerApplyAsync(Guid eventId, int model, string tenant) =>
+    await _scalarAsync<long>(
+      "INSERT INTO wh_collective_apply_progress (event_id, entry_key, through_id, completed, applied_at, stamped, tenant, model_key) "
+      + "VALUES (@e, 'H.Apply:M', NULL, true, now(), true, @t, @m) RETURNING apply_id",
+      ("e", eventId), ("t", tenant), ("m", model));
 
   private PostgresArchiveConnection _database() =>
     new(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync, Schema: null);

@@ -132,6 +132,15 @@ public sealed record CollectiveDefaults {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:ACapacityOfZero_CompilesEveryFoldAsync</tests>
   public int ReplaySpecCacheCapacity { get; set; } = 4096;
 
+  /// <summary>
+  /// How many applies one rewind may decide again after a history change (#3028 I3) before it warns, naming the row.
+  /// Default 1000. Every count is recorded in <c>whizbang.collective.redecisions_per_rewind</c>; the rewind decides them
+  /// all either way, since it is one unit.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#a-history-change-decides-again</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveStampedReplayTests.cs:ARewindThatDecidesAgain_RecordsHowMany_AndWarnsNamingTheRow_AboveTheThresholdAsync</tests>
+  public int RedecisionWarnThreshold { get; set; } = 1000;
+
   /// <summary>The framework default policy.</summary>
   public static CollectiveDefaults Default { get; } = new();
 

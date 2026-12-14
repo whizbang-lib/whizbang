@@ -32,6 +32,12 @@ internal interface ICompiledCollectiveApply {
   /// from and <see cref="ApplyToRow"/> never asks for a row's own spec.
   /// </summary>
   bool SharesValues { get; }
+
+  /// <summary>Whether the row is in the spec's cohort, by its compiled <c>Where</c> alone (#3028 I3).</summary>
+  /// <param name="currentModel">The row's model.</param>
+  /// <param name="streamId">The row's id.</param>
+  /// <returns>True when it is.</returns>
+  bool InCohort(object currentModel, Guid streamId);
 }
 
 /// <summary>An in-memory executor that can compile a spec once for every row a replay folds it into (#3048).</summary>

@@ -127,6 +127,8 @@ public static class CollectiveInMemoryEvaluator<TModel> where TModel : class {
     /// <inheritdoc/>
     public bool SharesValues => _shared is not null;
 
+    public bool InCohort(object currentModel, Guid streamId) => _where is null || _where(_row(streamId, (TModel)currentModel));
+
     /// <inheritdoc/>
     public object ApplyToRow(Func<object> spec, object currentModel, Guid streamId) {
       var model = (TModel)currentModel;

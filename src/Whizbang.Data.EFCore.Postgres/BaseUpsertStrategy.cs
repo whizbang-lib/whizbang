@@ -670,6 +670,16 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
           version = {qualifiedTable}.version + @wb_versionbump{scopeUpdateClause}{pfUpdateClause}{whereClause}",
     };
     var sql = life is { } moving ? _lifeSql(moving, insert, qualifiedTable, row, hasExpiry, expected, holdPredicate) : liveSql;
+    // #3028 I3: a rewind that decided collectives again writes the decisions in the row's own statement, only when the row
+    // write lands. A write that moves a record between lives carries none: the record's stamps stay on its life.
+    var decisions = life is null ? Whizbang.Core.Perspectives.CollectiveRowDecisions.For(write.StreamId) : null;
+    if (decisions is not null) {
+      var schema = context.Model.FindEntityType(typeof(PerspectiveRow<TModel>))?.GetSchema();
+      sql = Whizbang.Data.Postgres.Collective.CollectiveDecisionSql.Wrap(
+        sql, schema,
+        Whizbang.Data.Postgres.Collective.CollectiveApplyStamping.For(
+          schema, shape != Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyShape.NoLives, qualifiedTable).LifeExpression, "id");
+    }
 
     try {
       await using var cmd = connection.CreateWhizbangCommand();
@@ -714,7 +724,13 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
       if (life is { } bound) {
         Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.BindLife(cmd, bound, "wb_life");
       }
-      var affected = await cmd.ExecuteNonQueryAsync(cancellationToken);
+      int affected;
+      if (decisions is null) {
+        affected = await cmd.ExecuteNonQueryAsync(cancellationToken);
+      } else {
+        Whizbang.Data.Postgres.Collective.CollectiveDecisionSql.Bind(cmd, decisions);
+        affected = (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+      }
       if (life is not null && affected == 0) {
         // A move whose record changed or went since the batch read it (#3063).
         throw new PerspectiveRowConflictException(typeof(TModel), write.StreamId, expected, PerspectiveRowVersion.Unchecked);

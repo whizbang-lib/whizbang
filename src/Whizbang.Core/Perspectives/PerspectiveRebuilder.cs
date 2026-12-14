@@ -209,6 +209,10 @@ public sealed partial class PerspectiveRebuilder(
     if (!partOfRun) {
       var outcomes = _outcomeCounts(run);
       LogRebuildCompleted(logger, run.Mode, run.PerspectiveName, run.StreamsProcessed, elapsedMs, outcomes);
+      if (run.Losses.Losses is { Count: > 0 } recorded) {
+        LogRebuildCompletedWithRecordedLosses(logger, run.Mode, run.PerspectiveName, recorded.Count,
+          string.Join(", ", recorded.Select(static l => l.CollectiveId)));
+      }
     }
   }
 
@@ -233,6 +237,8 @@ public sealed partial class PerspectiveRebuilder(
     StreamsWithoutModel = run.StreamsWithoutModel,
     StreamsWithoutEvents = run.StreamsWithoutEvents,
     StreamsFailed = run.FailedStreams.Count,
+    // #3031: the collectives the run's replays could not read; a result that carries any never reads as a plain success.
+    RecordedLosses = run.Losses.Losses,
   };
 
   // The row digest for a rebuild of named streams, with why there is none; a stream of a run takes none
@@ -299,6 +305,8 @@ public sealed partial class PerspectiveRebuilder(
     // One id per rebuild, so the Started/Completed pair for this run can be found together. Time-ordered so a
     // reader can sort rebuilds without joining anything.
     Guid rebuildStreamId = TrackedGuid.New();
+    // #3031: the losses this rebuild's replays meet, collected for its result.
+    using var losses = CollectiveReplayLosses.Begin();
 
     try {
       await using var scope = scopeFactory.CreateAsyncScope();
@@ -317,6 +325,7 @@ public sealed partial class PerspectiveRebuilder(
       var completer = sp.GetService<IPerspectiveCheckpointCompleter>();
       run = new RebuildRun(runner, perspectiveName, mode, completer, rebuildStreamId, origin) {
         PartOfRun = partOfRun,
+        Losses = losses,
         PurgeMarkers = sp.GetService<IPerspectivePurgeMarkerStore>(),
         // #1931: what the rebuild may read of the archive, and what the ledger says each stream has archived. A host
         // with no archive registers no extents, and every stream rebuilds as it always did.
@@ -1235,6 +1244,8 @@ public sealed partial class PerspectiveRebuilder(
     public DateTimeOffset StartedAt { get; } = DateTimeOffset.UtcNow;
     /// <summary>True for one stream of a multi-stream run, which reports nothing of its own.</summary>
     public bool PartOfRun { get; init; }
+    /// <summary>The collectives this run's replays could not read (#3031).</summary>
+    public required CollectiveReplayLosses.Recorder Losses { get; init; }
     public Stopwatch Elapsed { get; } = Stopwatch.StartNew();
     public int StreamsProcessed { get; set; }
     public int EventsReplayed { get; set; }
@@ -1388,6 +1399,10 @@ public sealed partial class PerspectiveRebuilder(
   [LoggerMessage(Level = LogLevel.Warning,
       Message = "{Mode} rebuild of perspective {Perspective} rebuilt none of the {Requested} requested stream(s); {Refused} refused as state-based")]
   private static partial void LogRebuildNothingRebuilt(ILogger logger, RebuildMode mode, string perspective, int requested, int refused);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+      Message = "{Mode} rebuild of perspective {Perspective} completed with recorded losses: {Count} collective(s) applied before stamping could not be read and are not in the rebuilt rows (#3031): {CollectiveIds}")]
+  private static partial void LogRebuildCompletedWithRecordedLosses(ILogger logger, RebuildMode mode, string perspective, int count, string collectiveIds);
 
   [LoggerMessage(Level = LogLevel.Information,
       Message = "Completed {Mode} rebuild of perspective {Perspective}: {Streams} streams in {ElapsedMs}ms ({Outcomes})")]

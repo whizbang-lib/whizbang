@@ -38,6 +38,13 @@ public sealed class CollectiveInMemoryExecutor<TModel> : ICollectiveInMemoryExec
     return CollectiveInMemoryEvaluator<TModel>.Apply((ICollectiveSpec<TModel>)spec, (TModel)currentModel);
   }
 
+  /// <inheritdoc/>
+  public bool Matches(object spec, object currentModel, Guid streamId) {
+    ArgumentNullException.ThrowIfNull(spec);
+    ArgumentNullException.ThrowIfNull(currentModel);
+    return CollectiveInMemoryEvaluator<TModel>.Matches((ICollectiveSpec<TModel>)spec, streamId, (TModel)currentModel);
+  }
+
   /// <summary>Compiles <paramref name="spec"/> once, for every row a replay folds its collective into (#3048).</summary>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:AReplay_CompilesEachCollectiveOnce_AndReusesIt_ForEveryRowAfterTheFirstAsync</tests>
   ICompiledCollectiveApply ICompilingCollectiveInMemoryExecutor.Compile(object spec) =>

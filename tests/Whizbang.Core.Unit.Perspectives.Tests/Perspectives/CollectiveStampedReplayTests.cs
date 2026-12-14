@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -9,6 +10,7 @@ using Whizbang.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
+using Whizbang.Core.Tests.Observability;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Data.Postgres;
 using Whizbang.Data.Postgres.Collective;
@@ -319,7 +321,7 @@ public class CollectiveStampedReplayTests {
     var applier = new CollectiveReplayApplier([entry], services, new Store(new() { [stream] = [retag] }), new RecordQuery([]),
       [new CollectiveInMemoryExecutor<Ticket>()],
       new CollectiveReplayApplier.ReplaySources(ArchivedStreams: null, Reach: null, FanOuts: []) {
-        Stamps = (_, _, _, _, _) => Task.FromResult(new CollectiveStampRead([stamp], new HashSet<(Guid, string)>(), false)),
+        Stamps = (_, _) => Task.FromResult(new CollectiveStampRead([stamp], new HashSet<(Guid, string)>(), false)),
         CollectiveStreams = (_, _) => Task.FromResult<IReadOnlyDictionary<Guid, Guid>>(new Dictionary<Guid, Guid> { [retag.MessageId.Value] = stream }),
       });
 
@@ -360,12 +362,211 @@ public class CollectiveStampedReplayTests {
       .Throws<ArgumentNullException>();
   }
 
+  // ===== A history change decides again (#3028 I3) =====
+
+  [Test]
+  public async Task AHistoryChange_ReDecidesTheStampsWhoseCutIsAtOrAfterIt_AtTheirAnchors_AndFoldsTheOthersAsStampsAsync() {
+    var setup = new Setup();
+    var (e1, e2, e3) = (_event(0x10, 10), _event(0x20, 20), _event(0x30, 30));
+    var before = setup.Collective(0x15, 15);
+    setup.Stamp(before, Setup.FIRST, seq: 1, anchor: e1);
+    var after = setup.Collective(0x35, 35);
+    setup.Stamp(after, Setup.FIRST, seq: 2, anchor: e3);
+    setup.HistoryChangedAt = e2.MessageId.Value;
+    var applier = setup.Applier();
+
+    var merged = await applier.InterleaveAfterAsync(typeof(Model), [e1, e2, e3], _fromStart(), CancellationToken.None);
+
+    await Assert.That(_shape(merged)).IsEquivalentTo(["e:10", "s:1", "e:20", "e:30", "r:200"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the stamp anchored before the change folds as recorded; the one anchored after it is decided again at its anchor");
+    var redecided = (RedecidedCollectiveEvent)merged[4].Payload;
+    await Assert.That((redecided.AnchorEventId, redecided.AnchorCommitSequence, redecided.WasReached, redecided.EntryKey))
+      .IsEqualTo((e3.MessageId.Value, (long?)30, true, Setup.Entry(Setup.FIRST).EntryKey));
+    await Assert.That(setup.StampQueries[0].Perspective).IsEqualTo(PERSPECTIVE).Because("the change point is the cursor's");
+  }
+
+  [Test]
+  public async Task ARedecision_FoldsTheSettersWhenThePredicateMatchesAtTheCut_ElseNothing_AndRecordsWhichAsync() {
+    var setup = new Setup();
+    var e1 = _event(0x10, 10);
+    var c = setup.Collective(0x15, 15);
+    setup.Stamp(c, Setup.FIRST, seq: 1, anchor: e1);
+    setup.HistoryChangedAt = e1.MessageId.Value;
+    var applier = setup.Applier();
+    var merged = await applier.InterleaveAfterAsync(typeof(Model), [e1], _fromStart(), CancellationToken.None);
+    var redecided = (RedecidedCollectiveEvent)merged[1].Payload;
+
+    var matched = (Model)applier.ApplyInMemory(typeof(Model), new Model(), _row, redecided);
+    var reachedWhenMatched = redecided.Reached;
+    setup.Executor.Where = static _ => false;
+    var unmatched = (Model)applier.ApplyInMemory(typeof(Model), new Model { Setters = ["kept"] }, _row, redecided);
+
+    await Assert.That(matched.Setters).IsEquivalentTo([Setup.FIRST]);
+    await Assert.That(reachedWhenMatched == true).IsTrue();
+    await Assert.That(unmatched.Setters).IsEquivalentTo(["kept"]).Because("no match at the cut: the setters do not fold");
+    await Assert.That(redecided.Reached == false).IsTrue();
+    await Assert.That(setup.Executor.Predicates).IsEqualTo(2).Because("a re-decision asks the predicate, at the cut");
+  }
+
+  [Test]
+  public async Task AReDecidedStampWhoseAnchorIsGone_IsDecidedAtItsCommitOrderCut_AnchoredAtTheEventThereAsync() {
+    var setup = new Setup();
+    var (e1, e2, e3) = (_event(0x10, 10), _event(0x20, 20), _event(0x30, 30));
+    var c = setup.Collective(0x15, 15);
+    setup.Stamp(c, Setup.FIRST, seq: 1, anchor: _event(0x22, 25), anchorCommitSequence: 25);
+    setup.HistoryChangedAt = e1.MessageId.Value;
+    var applier = setup.Applier();
+
+    var merged = await applier.InterleaveAfterAsync(typeof(Model), [e1, e2, e3], _fromStart(), CancellationToken.None);
+
+    await Assert.That(_shape(merged)).IsEquivalentTo(["e:10", "e:20", "r:100", "e:30"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(((RedecidedCollectiveEvent)merged[2].Payload).AnchorEventId).IsEqualTo(e2.MessageId.Value)
+      .Because("decided again after the last event committed at or before the removed anchor, which is the new anchor");
+  }
+
+  [Test]
+  public async Task AMarkerWhoseCommitOrderCutIsAtOrAfterTheChange_IsDecidedThere_AsNotReachedBeforeAsync() {
+    var setup = new Setup();
+    var (e1, late, e2) = (_event(0x10, 10), _event(0x40, 40), _event(0x20, 20));
+    var c = setup.Collective(0x15, 25);
+    setup.Marker(c, Setup.FIRST, applyId: 7);
+    setup.HistoryChangedAt = late.MessageId.Value;
+    var applier = setup.Applier();
+
+    var merged = await applier.InterleaveAfterAsync(typeof(Model), [e1, late, e2], _fromStart(), CancellationToken.None);
+
+    await Assert.That(_shape(merged)).IsEquivalentTo(["e:10", "e:40", "e:20", "r:7"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the late event lands before the cut, after the last event committed before the collective");
+    var redecided = (RedecidedCollectiveEvent)merged[3].Payload;
+    await Assert.That((redecided.AnchorEventId, redecided.WasReached)).IsEqualTo((e2.MessageId.Value, false));
+    await Assert.That(setup.MarkerQueries.Single()).IsEqualTo(
+      new CollectiveMarkerQuery(TypeNameFormatter.FormatClrTypeName(typeof(Model)), _row, TENANT, 20, null, 1000))
+      .Because("only an apply committed after the earliest event at or after the change can have its cut there");
+  }
+
+  [Test]
+  public async Task Markers_AreReadInPages_EachAfterTheLastOfThePreviousAsync() {
+    var setup = new Setup { MarkerPage = 2 };
+    var (e1, e2) = (_event(0x10, 10), _event(0x20, 20));
+    setup.Marker(setup.Collective(0x15, 15), Setup.FIRST, applyId: 1);
+    setup.Marker(setup.Collective(0x16, 16), Setup.FIRST, applyId: 2);
+    setup.Marker(setup.Collective(0x17, 17), Setup.FIRST, applyId: 3);
+    setup.HistoryChangedAt = e1.MessageId.Value;
+    var applier = setup.Applier();
+
+    var merged = await applier.InterleaveAfterAsync(typeof(Model), [e1, e2], _fromStart(), CancellationToken.None);
+
+    await Assert.That(_shape(merged)).IsEquivalentTo(["e:10", "r:1", "r:2", "r:3", "e:20"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(setup.MarkerQueries.Select(static q => q.After)).IsEquivalentTo(
+      new (long, long)?[] { null, (16, 2) }, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("a short page ends the read");
+  }
+
+  [Test]
+  public async Task WithNoHistoryChange_NoMarkerIsRead_AndEveryStampFoldsAsRecordedAsync() {
+    var setup = new Setup();
+    var e1 = _event(0x10, 10);
+    var c = setup.Collective(0x15, 15);
+    setup.Stamp(c, Setup.FIRST, seq: 1, anchor: e1);
+    setup.Marker(setup.Collective(0x16, 16), Setup.FIRST, applyId: 9);
+    var applier = setup.Applier();
+
+    var merged = await applier.InterleaveAfterAsync(typeof(Model), [e1], _fromStart(), CancellationToken.None);
+
+    await Assert.That(_shape(merged)).IsEquivalentTo(["e:10", "s:1"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(setup.MarkerQueries).IsEmpty();
+  }
+
+  [Test]
+  public async Task AHistoryChange_AfterEveryCommitSequence_ReadsNoMarker_AndOneTheReplayDoesNotFold_ReDecidesEveryStampAsync() {
+    var setup = new Setup();
+    var snapshotAt = _event(0x05, 5);
+    var (e1, unsequenced) = (_event(0x10, 10), _event(0x50, null));
+    var atStart = setup.Collective(0x07, 7);
+    setup.Stamp(atStart, Setup.FIRST, seq: 3, anchor: snapshotAt);
+    setup.Marker(setup.Collective(0x16, 16), Setup.FIRST, applyId: 9);
+    setup.HistoryChangedAt = unsequenced.MessageId.Value;
+    var onlyUnsequenced = await setup.Applier().InterleaveAfterAsync(typeof(Model), [e1, unsequenced], _from(snapshotAt, 2), CancellationToken.None);
+    setup.HistoryChangedAt = Guid.NewGuid();
+
+    var merged = await setup.Applier().InterleaveAfterAsync(typeof(Model), [e1], _from(snapshotAt, 2), CancellationToken.None);
+
+    await Assert.That(_shape(onlyUnsequenced)).IsEquivalentTo(["s:3", "e:10", "e:"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("no event at or after the change carries a commit sequence, so no apply's cut is there");
+    await Assert.That(_shape(merged)).IsEquivalentTo(["r:300", "e:10", "r:9"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("a change point the replay does not fold cannot be placed: every decision the replay reads is made again");
+    var atTheStart = (RedecidedCollectiveEvent)merged[0].Payload;
+    await Assert.That((atTheStart.AnchorEventId, atTheStart.AnchorCommitSequence)).IsEqualTo((snapshotAt.MessageId.Value, (long?)5))
+      .Because("decided before every event: anchored at the start's event");
+  }
+
+  [Test]
+  public async Task AnExecutorWrittenBeforeReDecision_RefusesToEvaluateAPredicate_AndARedecisionNeedsItsCollectiveAsync() {
+    ICollectiveInMemoryExecutor before = new ExecutorBeforeStamping();
+    var e1 = _event(0x10, 10);
+
+    await Assert.That(() => before.Matches("spec", new Model(), _row)).Throws<NotSupportedException>();
+    await Assert.That(() => new RedecidedCollectiveEvent(null!, "k", 1, null, null, false)).Throws<ArgumentNullException>();
+    await Assert.That(() => new RedecidedCollectiveEvent(new Bonus(), " ", 1, null, null, false)).Throws<ArgumentException>();
+    await Assert.That(new RedecidedCollectiveEvent(new Bonus { Scope = new TenantCollectiveScope("t") }, "k", 1, e1.MessageId.Value, 10, true).Scope)
+      .IsEqualTo(new TenantCollectiveScope("t"));
+  }
+
+  [Test]
+  public async Task ARewindThatDecidesAgain_RecordsHowMany_AndWarnsNamingTheRow_AboveTheThresholdAsync() {
+    var setup = new Setup();
+    var e1 = _event(0x10, 10);
+    setup.Stamp(setup.Collective(0x15, 15), Setup.FIRST, seq: 1, anchor: e1);
+    setup.Stamp(setup.Collective(0x16, 16), Setup.FIRST, seq: 2, anchor: e1);
+    setup.HistoryChangedAt = e1.MessageId.Value;
+    var meters = new TestMeterFactory();
+    var metrics = new PerspectiveMetrics(new WhizbangMetrics(meters));
+    using var recorded = new MetricAssertionHelper(meters.CreatedMeters[0]);
+    var warnings = new Warnings();
+    CollectiveReplayApplier applier(int threshold) => setup.Applier(configure: s => s
+      .AddSingleton(metrics).AddSingleton(new CollectiveDefaults { RedecisionWarnThreshold = threshold })
+      .AddLogging().AddSingleton<ILoggerProvider>(warnings));
+
+    _ = await applier(2).InterleaveAfterAsync(typeof(Model), [e1], _fromStart(), CancellationToken.None);
+    var atTheThreshold = warnings.Lines.Count;
+    _ = await applier(1).InterleaveAfterAsync(typeof(Model), [e1], _fromStart(), CancellationToken.None);
+
+    await Assert.That(recorded.GetByName("whizbang.collective.redecisions_per_rewind").Select(static m => m.Value))
+      .IsEquivalentTo([2d, 2d]).Because("each rewind records how many applies it decided again");
+    await Assert.That(atTheThreshold).IsEqualTo(0).Because("at the threshold, no warning");
+    await Assert.That(warnings.Lines.Single()).Contains(_row.ToString()).And.Contains("2");
+  }
+
   // ===== Helpers =====
 
-  private static CollectiveReplayStart _fromStart() => new(TENANT) { RowId = _row, StampMark = 0 };
+  /// <summary>Every line logged at Warning or above.</summary>
+  private sealed class Warnings : ILoggerProvider {
+    public List<string> Lines { get; } = [];
+
+    public ILogger CreateLogger(string categoryName) => new Writer(this);
+
+    public void Dispose() { }
+
+    private sealed class Writer(Warnings log) : ILogger {
+      public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+      public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
+
+      public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception,
+          Func<TState, Exception?, string> formatter) {
+        if (IsEnabled(logLevel)) {
+          log.Lines.Add(formatter(state, exception));
+        }
+      }
+    }
+  }
+
+  private const string PERSPECTIVE = "Tests.ModelPerspective";
+
+  private static CollectiveReplayStart _fromStart() => new(TENANT) { RowId = _row, StampMark = 0, PerspectiveName = PERSPECTIVE };
 
   private static CollectiveReplayStart _from(MessageEnvelope<IEvent> snapshotAt, long? stampMark) =>
-    new(TENANT, snapshotAt.MessageId.Value, snapshotAt.LocalCommitSequence) { RowId = _row, StampMark = stampMark };
+    new(TENANT, snapshotAt.MessageId.Value, snapshotAt.LocalCommitSequence) { RowId = _row, StampMark = stampMark, PerspectiveName = PERSPECTIVE };
 
   private static Guid _id(byte order) => new($"01937000-0000-7000-8000-0000000000{order:x2}");
 
@@ -376,6 +577,7 @@ public class CollectiveStampedReplayTests {
   // before stamping, s:<seq> for a stamp.
   private static List<string> _shape(IReadOnlyList<MessageEnvelope<IEvent>> merged) => [.. merged.Select(e => e.Payload switch {
     StampedCollectiveEvent stamped => "s:" + stamped.Seq,
+    RedecidedCollectiveEvent redecided => "r:" + redecided.ApplyId,
     ICollectiveEvent => "c:" + e.LocalCommitSequence,
     _ => "e:" + e.LocalCommitSequence,
   })];
@@ -417,7 +619,15 @@ public class CollectiveStampedReplayTests {
   private sealed class Executor : ICollectiveInMemoryExecutor {
     public int Predicates { get; private set; }
 
+    // The predicate a re-decision evaluates: by default every row matches.
+    public Func<Model, bool> Where { get; set; } = static _ => true;
+
     public Type ModelType => typeof(Model);
+
+    public bool Matches(object spec, object currentModel, Guid streamId) {
+      Predicates++;
+      return Where((Model)currentModel);
+    }
 
     public object ApplyToRow(object spec, object currentModel, Guid streamId) {
       Predicates++;
@@ -442,6 +652,31 @@ public class CollectiveStampedReplayTests {
     private readonly Dictionary<string, List<Guid>> _archived = [];
     private readonly List<(Guid EventId, string? EntryKey, Guid? Through, bool Completed, bool Abandoned, bool Queued)> _reach = [];
     private readonly Dictionary<MessageEnvelope<IEvent>, Guid> _streamOf = [];
+    private readonly List<CollectiveMarker> _markers = [];
+
+    public Guid? HistoryChangedAt { get; set; }
+
+    public int MarkerPage { get; init; } = 1000;
+
+    public List<CollectiveMarkerQuery> MarkerQueries { get; } = [];
+
+    public List<CollectiveStampQuery> StampQueries { get; } = [];
+
+    // A completed stamped apply that did not reach the row: a decision of "not reached" (#3028 I2).
+    public void Marker(MessageEnvelope<IEvent> collective, string handler, long applyId) {
+      _markers.Add(new CollectiveMarker(applyId, collective.MessageId.Value, Entry(handler).EntryKey, collective.LocalCommitSequence!.Value));
+      StampedApply(collective, FIRST);
+      StampedApply(collective, SECOND);
+    }
+
+    private Task<IReadOnlyList<CollectiveMarker>> _readMarkers(CollectiveMarkerQuery query) {
+      MarkerQueries.Add(query);
+      return Task.FromResult<IReadOnlyList<CollectiveMarker>>([.. _markers
+        .Where(m => m.CommitSequence > query.AfterCommitSequence
+          && (query.After is not { } after || (m.CommitSequence, m.ApplyId).CompareTo(after) > 0))
+        .OrderBy(static m => m.CommitSequence).ThenBy(static m => m.ApplyId)
+        .Take(query.Limit)]);
+    }
 
     public Executor Executor { get; } = new();
 
@@ -512,10 +747,13 @@ public class CollectiveStampedReplayTests {
       streams.Add(_streamOf[collective]);
     }
 
-    private Task<CollectiveStampRead> _readStamps(string model, Guid? row, long? after) {
+    private Task<CollectiveStampRead> _readStamps(CollectiveStampQuery query) {
       StampReads++;
-      return Task.FromResult(row == _row && model == TypeNameFormatter.FormatClrTypeName(typeof(Model))
-        ? new CollectiveStampRead([.. _stamps.Where(s => after is not long mark || s.Seq > mark)], _stampedApplies, StampingInForce)
+      StampQueries.Add(query);
+      return Task.FromResult(query.Row == _row && query.Model == TypeNameFormatter.FormatClrTypeName(typeof(Model))
+        ? new CollectiveStampRead([.. _stamps.Where(s => query.AfterSeq is not long mark || s.Seq > mark)], _stampedApplies, StampingInForce) {
+          HistoryChangedAt = HistoryChangedAt,
+        }
         : CollectiveStampRead.None);
     }
 
@@ -524,14 +762,18 @@ public class CollectiveStampedReplayTests {
       return Task.FromResult(42L);
     }
 
-    public CollectiveReplayApplier Applier(bool stamps = true) {
-      var services = new ServiceCollection().AddSingleton(new FirstHandler()).AddSingleton(new SecondHandler()).BuildServiceProvider();
+    public CollectiveReplayApplier Applier(bool stamps = true, Action<IServiceCollection>? configure = null) {
+      var collection = new ServiceCollection().AddSingleton(new FirstHandler()).AddSingleton(new SecondHandler());
+      configure?.Invoke(collection);
+      var services = collection.BuildServiceProvider();
       var sources = new CollectiveReplayApplier.ReplaySources(
         ArchivedStreams: (_, tenant, _) => Task.FromResult<IReadOnlyList<Guid>>(
           tenant is not null && _archived.TryGetValue(tenant, out var streams) ? streams : []),
         Reach: (_, _) => Task.FromResult<IReadOnlyDictionary<Guid, CollectiveApplyReach>>(CollectiveApplyReach.From(_reach)),
         FanOuts: []) {
-        Stamps = stamps ? (model, row, after, _, _) => _readStamps(model, row, after) : null,
+        Stamps = stamps ? (query, _) => _readStamps(query) : null,
+        Markers = stamps ? (query, _) => _readMarkers(query) : null,
+        MarkerPage = MarkerPage,
         StampMark = stamps ? (model, row, last, _) => _readMark(model, row, last) : null,
         CollectiveStreams = stamps
           ? (ids, _) => Task.FromResult<IReadOnlyDictionary<Guid, Guid>>(

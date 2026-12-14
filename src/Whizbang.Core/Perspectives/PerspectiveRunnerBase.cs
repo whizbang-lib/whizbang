@@ -3823,6 +3823,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         CollectivesThroughSequence = run.From.CollectivesThroughSequence,
         RowId = run.Outcome.StreamId,
         StampMark = run.From.StampMark,
+        // #3028 I3: the cursor of this perspective says where the row's history changed.
+        PerspectiveName = run.Outcome.PerspectiveName,
       };
       var merged = await _collectiveReplayApplier!.InterleaveAfterAsync(typeof(TModel), events, replayStart, cancellationToken);
       var foldedCollectives = run.FoldedCollectives;
@@ -3949,6 +3951,12 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// <summary>Folds a collective into a replay's row, unless the row is purged; it counts as processed either way.</summary>
   private void _foldReplayCollective(ReplayRun run, MessageEnvelope<IEvent> envelope) {
     var outcome = run.Outcome;
+    if (envelope.Payload is global::Whizbang.Core.Perspectives.RedecidedCollectiveEvent redecided) {
+      // #3028 I3: the decision is written with the row, under a stamp order no snapshot of this replay can know yet, so
+      // none is taken; the next live fold takes one, with the mark the database holds then.
+      (outcome.Redecisions ??= []).Add(redecided);
+      run.HeldThrough.MeetInFlight();
+    }
     var updatedModel = outcome.UpdatedModel;
     if (!outcome.PendingPurge && updatedModel is not null) {
       // The row at its last event, taken when collectives committed after that event fold into it: the snapshot this
@@ -4256,6 +4264,16 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   }
 
   /// <summary>
+  /// The decisions a replay made again (#3028 I3), as its row's write carries them. A decision the replay never folded (the
+  /// row did not exist at its cut) is "not reached".
+  /// </summary>
+  private static global::Whizbang.Core.Perspectives.CollectiveRowDecisionSet _decisionSetOf(
+      ReplayOutcome outcome, List<global::Whizbang.Core.Perspectives.RedecidedCollectiveEvent> redecided) =>
+    new(global::Whizbang.Core.TypeNameFormatter.FormatClrTypeName(typeof(TModel)), outcome.PerspectiveName, outcome.ReplayFromEventId,
+      redecided.ConvertAll(static r => new global::Whizbang.Core.Perspectives.CollectiveRowDecision(
+        r.ApplyId, r.Reached == true, r.WasReached, r.AnchorEventId, r.AnchorCommitSequence)));
+
+  /// <summary>
   /// The write of a replay that moved records between lives (#3063): each record on its own life, the one that held the
   /// live key first. A record the replay deleted is written with the model it was deleted with, at its deleting event;
   /// the live record, when the replay ends live, as any replay writes its row (<see cref="_saveReplayRowAsync"/>).
@@ -4378,6 +4396,10 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     var snapshotBeforeWrite = snapshotDue ? _takeModelAtLastEvent(outcome) ?? _snapshotBeforeWrite(updatedModel) : null;
     // #2252: a Split class model's fold, taken before the write strips its promoted fields; null for any other model.
     using var foldBeforeWrite = rebuilding ? _snapshotBeforeWrite(updatedModel) : null;
+    // #3028 I3: the decisions this replay made again are written in the row's own statement.
+    using var decisions = outcome.Redecisions is { } redecided
+      ? global::Whizbang.Core.Perspectives.CollectiveRowDecisions.Begin(streamId, _decisionSetOf(outcome, redecided))
+      : null;
     var rowChanged = await SaveModelAndCheckpointAsync(
         streamId, perspectiveName, updatedModel, producedByApply,
         new RowCheckpoint(
@@ -4609,6 +4631,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     public int DeletedEventsSkipped { get; set; }
     public int UndeleteConflicts { get; set; }
     public bool PurgedInReplay { get; set; }
+    // #3028 I3: the applies this replay decided again, in the order it folded them; null while it decided none.
+    public List<global::Whizbang.Core.Perspectives.RedecidedCollectiveEvent>? Redecisions { get; set; }
   }
 
   /// <summary>Where a replay starts: the snapshot's event, its archive mark and its collectives mark (#1963).</summary>

@@ -41,6 +41,23 @@ public interface ICollectiveInMemoryExecutor {
       + "apply into its model's rows. The Postgres drivers' in-memory executor applies them.");
 
   /// <summary>
+  /// Whether the row (<paramref name="currentModel"/>, identified by <paramref name="streamId"/>) is in
+  /// <paramref name="spec"/>'s cohort, evaluating its <c>Where</c> alone (#3028 I3): a history change at or before an
+  /// apply's cut decides the apply again, on the row as the replay folded it at the cut, and the decision is recorded. The
+  /// default refuses, so an executor written before re-decision fails loudly rather than deciding wrong.
+  /// </summary>
+  /// <param name="spec">The spec the handler built for the collective.</param>
+  /// <param name="currentModel">The single in-memory model being folded.</param>
+  /// <param name="streamId">The row's id.</param>
+  /// <returns>True when the row is in the cohort.</returns>
+  /// <docs>fundamentals/messaging/collective-events#a-history-change-decides-again</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveStampedReplayTests.cs:AnExecutorWrittenBeforeReDecision_RefusesToEvaluateAPredicate_AndARedecisionNeedsItsCollectiveAsync</tests>
+  bool Matches(object spec, object currentModel, Guid streamId) =>
+    throw new NotSupportedException(
+      $"{TypeNameFormatter.DisplayName(GetType())} cannot evaluate a collective's predicate alone, so a rewind cannot decide an "
+      + "apply again after its row's history changed. The Postgres drivers' in-memory executor evaluates it.");
+
+  /// <summary>
   /// The stream id <paramref name="currentModel"/>'s key for <paramref name="fanOut"/> holds (#2621): the value of the key
   /// property <see cref="PerspectiveFanOutEntry.KeySelector"/> names, a <see cref="Guid"/> or a strongly typed id over one,
   /// as its column stores it. Null when the key holds no stream: it is unset, or <see cref="Guid.Empty"/>. A replay reads it
