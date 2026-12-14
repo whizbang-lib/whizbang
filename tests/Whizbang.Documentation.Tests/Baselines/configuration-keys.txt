@@ -354,7 +354,9 @@ Whizbang:ReceivedStreamResequence:Interval
 Whizbang:ReceivedStreamResequence:MaxRewindsPerPass
 Whizbang:ReceivedStreamResequence:MaxStreamsPerCycle
 Whizbang:ReceivedStreamResequence:Mode
+Whizbang:Redelivery:ArchiveBudgetsPerBackfillAnswer
 Whizbang:Redelivery:MaxArchiveBytesPerAnswer
+Whizbang:Redelivery:MaxArchiveBytesPerBackfillAnswer
 Whizbang:Redelivery:MaxArchiveObjectsPerAnswer
 Whizbang:Redelivery:MaxBytesPerComposite
 Whizbang:Redelivery:MaxEventsPerRequest
