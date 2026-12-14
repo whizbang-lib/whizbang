@@ -321,9 +321,7 @@ public class CollectiveStampingRetentionTests {
     await h.FoldAsync(a, credit5);
     await h.ApplyAsync(reset);
     // Applied as an earlier release applied it: no stamps, no stamping state.
-    if (await h.TableExistsAsync("wh_collective_stamps")) {
-      await h.ExecuteAsync("DELETE FROM wh_collective_stamps");
-    }
+    await CollectivePhases.MakeLegacyAsync(h);
 
     var counted = await CollectivePhases.SettleLegacyAsync(h, dryRun: true);
     var settled = await CollectivePhases.SettleLegacyAsync(h, dryRun: false);
