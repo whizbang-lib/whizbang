@@ -222,6 +222,42 @@ public class ArchivedLivesStoreTests {
       ("s", stream))).IsEqualTo(0L).Because("the archive is the store's, whichever table the rebuild writes");
   }
 
+  // A blue-green rebuild's staging load (#2248) sends no statement for a row it holds or never wrote, a purge included, so
+  // the purge's removal of the archived records waits for the load's next flush, which runs it once for every row purged.
+  [Test]
+  public async Task APurge_InAStagingLoad_SendsNothing_AndRemovesTheArchivedRecordsWhenTheLoadFlushesAsync() {
+    await using var db = await LivesDatabase.CreateAsync("arch_purge_stg");
+    const string shadow = LivesDatabase.ORDER_TABLE + "_bg";
+    await db.ExecuteAsync($"CREATE TABLE {shadow} (LIKE {LivesDatabase.ORDER_TABLE} INCLUDING ALL)");
+    var (never, held) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    await SoftDeleteStoreSqlTests._insertAsync(db, never, Guid.CreateVersion7(), _first, "archived");
+    await SoftDeleteStoreSqlTests._insertAsync(db, held, Guid.CreateVersion7(), _first, "archived");
+    await _archiveAsync(db);
+    var load = new PerspectiveStagingLoad(shadow, 100);
+
+    await using var services = db.Services();
+    long beforeFlush;
+    using (PerspectiveTableRedirect.Begin(LivesDatabase.ORDER_TABLE, shadow))
+    using (PerspectiveStagingLoad.Begin(load)) {
+      await using var scope = services.CreateAsyncScope();
+      var store = scope.ServiceProvider.GetRequiredService<IPerspectiveStore<LivesOrder>>();
+      await store.UpsertAsync(held, new LivesOrder { Name = "held" });
+      await store.PurgeAsync(never);
+      await store.PurgeAsync(held);
+      beforeFlush = await _archivedCountAsync(db, never, held);
+      await load.FlushAsync(CancellationToken.None);
+    }
+
+    await Assert.That(beforeFlush).IsEqualTo(2L).Because("a purge in the load sends nothing of its own");
+    await Assert.That(await _archivedCountAsync(db, never, held)).IsEqualTo(0L)
+      .Because("the flush removes the archived records of every row purged in the load");
+    await Assert.That(load.RowsLoaded).IsEqualTo(0L).Because("the held row was purged before it was loaded");
+  }
+
+  private static Task<long> _archivedCountAsync(LivesDatabase db, Guid first, Guid second) =>
+    db.ScalarAsync<long>("SELECT count(*) FROM wh_perspective_archived_lives WHERE stream_id IN (@a, @b)",
+      ("a", first), ("b", second));
+
   [Test]
   public async Task ASetBasedPurge_RemovesTheArchivedRecordsToo_FencedOrNotAsync() {
     await using var db = await LivesDatabase.CreateAsync("arch_purge_sink");

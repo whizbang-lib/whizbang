@@ -62,6 +62,8 @@ public sealed class PerspectiveStagingLoad {
   private readonly HashSet<Guid> _loaded = [];
   private readonly List<PerspectiveStagedRowRefusal> _refused = [];
   private IPerspectiveBulkLoadSink? _sink;
+  private readonly HashSet<Guid> _purged = [];
+  private Func<IReadOnlyList<Guid>, CancellationToken, Task>? _purge;
 
   /// <summary>Begins a load of <paramref name="table"/>.</summary>
   /// <param name="table">The shadow table's name, without a schema.</param>
@@ -145,10 +147,38 @@ public sealed class PerspectiveStagingLoad {
   /// <returns>Whether the load held it.</returns>
   public bool Unstage(Guid rowId) => _staged.Remove(rowId);
 
-  /// <summary>Writes every held row into the table through the sink, and records the ones it refused.</summary>
+  /// <summary>
+  /// Purges a row in the load: drops it when held, and keeps it for <paramref name="purge"/>, which the next
+  /// <see cref="FlushAsync"/> runs once with every row purged since, so a purge in the load sends no statement of its own
+  /// (#3063). The first purge the load is given runs for all of them.
+  /// </summary>
+  /// <param name="rowId">The row.</param>
+  /// <param name="purge">What the flush runs for the purged rows: the store's removal of what it keeps beside the table.</param>
+  public void DeferPurge(Guid rowId, Func<IReadOnlyList<Guid>, CancellationToken, Task> purge) {
+    ArgumentNullException.ThrowIfNull(purge);
+    _staged.Remove(rowId);
+    _purge ??= purge;
+    _purged.Add(rowId);
+  }
+
+  /// <summary>How many purged rows the next flush purges.</summary>
+  public int DeferredPurgeCount => _purged.Count;
+
+  /// <summary>
+  /// Writes every held row into the table through the sink, and records the ones it refused; then runs the purge of every
+  /// row purged since the last flush (<see cref="DeferPurge"/>).
+  /// </summary>
   /// <param name="cancellationToken">Cancels the load.</param>
   /// <returns>A task that completes once the chunk is written.</returns>
   public async Task FlushAsync(CancellationToken cancellationToken) {
+    await _loadStagedAsync(cancellationToken).ConfigureAwait(false);
+    if (_purged.Count > 0) {
+      await _purge!([.. _purged], cancellationToken).ConfigureAwait(false);
+      _purged.Clear();
+    }
+  }
+
+  private async Task _loadStagedAsync(CancellationToken cancellationToken) {
     if (_staged.Count == 0) {
       return;
     }

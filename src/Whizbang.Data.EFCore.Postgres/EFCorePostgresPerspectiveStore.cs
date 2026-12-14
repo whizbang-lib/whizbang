@@ -121,21 +121,30 @@ public class EFCorePostgresPerspectiveStore<TModel>(
 
   /// <summary>
   /// Deletes the row from the shadow table when a blue-green rebuild redirected this flow, and says whether it did;
-  /// the mapped table is never touched by a rebuild.
+  /// the mapped table is never touched by a rebuild. With <paramref name="archived"/>, the stream's archived deleted
+  /// records go too (#3063): at once, or, for a row a staging load holds or never wrote, at the load's next flush, so
+  /// the purge sends nothing of its own (#2248).
   /// </summary>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("csharpsquid", "S2077:Formatting SQL queries is security-sensitive",
     Justification = "The only text is the rebuild's own shadow-table name, a quoted identifier from the EF model; the id is a parameter.")]
-  private async Task<bool> _purgeRedirectedAsync(Guid id, CancellationToken cancellationToken) {
+  private async Task<bool> _purgeRedirectedAsync(Guid id, bool archived, CancellationToken cancellationToken) {
     if (!PerspectiveTableRedirect.IsActive || PerspectiveRowVersionSql.RedirectedTable<TModel>(_context) is not { } shadow) {
       return false;
     }
     // A row a staging load holds, or never wrote, is not in the table: dropping it from the load is the purge (#2248).
     if (PerspectiveStagingLoad.For(shadow) is { } load && load.StateOf(id) != PerspectiveStagedRowState.Loaded) {
-      load.Unstage(id);
+      if (archived) {
+        load.DeferPurge(id, _purgeArchivedAsync);
+      } else {
+        load.Unstage(id);
+      }
       return true;
     }
     var sql = "DELETE FROM " + shadow + " WHERE id = @id";
     await _context.Database.ExecuteSqlRawAsync(sql, [new Npgsql.NpgsqlParameter(nameof(id), id)], cancellationToken);
+    if (archived) {
+      await _purgeArchivedAsync([id], cancellationToken);
+    }
     return true;
   }
 
@@ -148,20 +157,20 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     await _context.Set<PerspectiveRow<TModel>>()
         .Where(r => r.Id == id)
         .ExecuteDeleteAsync(cancellationToken);
-    await _purgeArchivedAsync(id, cancellationToken);
+    await _purgeArchivedAsync([id], cancellationToken);
   }
 
   /// <summary>
-  /// #3063: removes the stream's deleted records archived apart from it, in the purge's transaction when it has one. The
-  /// archive is the store's own table's, whichever table a blue-green rebuild redirects this flow to.
+  /// #3063: removes the streams' deleted records archived apart from them, in the purge's transaction when it has one.
+  /// The archive is the store's own table's, whichever table a blue-green rebuild redirects this flow to.
   /// </summary>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("csharpsquid", "S2077:Formatting SQL queries is security-sensitive",
     Justification = "The only text is the archive's name in the schema of the table the EF model maps; the values are parameters.")]
-  private async Task _purgeArchivedAsync(Guid id, CancellationToken cancellationToken) {
+  private async Task _purgeArchivedAsync(IReadOnlyList<Guid> ids, CancellationToken cancellationToken) {
     var store = PerspectiveRowVersionSql.MappedTable<TModel>(_context);
-    var sql = Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.PurgeArchivedSql(store, "@id", "@t", hold: null);
+    var sql = Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.PurgeArchivedSql(store, "ANY(@ids)", "@t", hold: null);
     await _context.Database.ExecuteSqlRawAsync(sql, [
-      new Npgsql.NpgsqlParameter(nameof(id), id),
+      new Npgsql.NpgsqlParameter(nameof(ids), ids.ToArray()),
       new Npgsql.NpgsqlParameter("t", Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.ArchiveKeyOf(store)),
     ], cancellationToken);
   }
@@ -835,8 +844,7 @@ public class EFCorePostgresPerspectiveStore<TModel>(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCorePostgresPerspectiveStoreTests.cs:PurgeAsync_WhenRecordExists_RemovesRecordAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCorePostgresPerspectiveStoreTests.cs:PurgeAsync_WhenRecordDoesNotExist_DoesNotThrowAsync</tests>
   public async Task PurgeAsync(Guid streamId, CancellationToken cancellationToken = default) {
-    if (await _purgeRedirectedAsync(streamId, cancellationToken)) {
-      await _purgeArchivedAsync(streamId, cancellationToken);
+    if (await _purgeRedirectedAsync(streamId, archived: true, cancellationToken)) {
       return;
     }
     // Use ExecuteDeleteAsync to bypass change tracker JSON serialization,
@@ -876,7 +884,7 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     // Convert partition key to Guid for storage
     var partitionGuid = _convertPartitionKeyToGuid(partitionKey);
 
-    if (await _purgeRedirectedAsync(_convertPartitionKeyToGuid(partitionKey), cancellationToken)) {
+    if (await _purgeRedirectedAsync(_convertPartitionKeyToGuid(partitionKey), archived: false, cancellationToken)) {
       return;
     }
     // Use ExecuteDeleteAsync to bypass change tracker JSON serialization,
