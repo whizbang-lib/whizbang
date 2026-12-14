@@ -134,6 +134,19 @@ public class CollectiveStampsSqlTests : EFCoreTestBase {
       .Because("committed before the change, reached the row, another tenant's, abandoned or unstamped: none is a marker");
   }
 
+  // #3028 addendum A.7: an absence is pruned with the stamps once it is closed and caught up and the row's replay floor
+  // has passed its return (its returned mark, the commit-order position of collective events when the record came back).
+  // P5's stamp prune calls the predicate; an open or still-catching-up absence, or a floor short of the return, is kept.
+  [Test]
+  public async Task AnAbsence_IsPrunable_OnlyCaughtUp_AndOnceTheFloorPassesItsReturnAsync() {
+    var cases = await _scalarAsync<string>(
+      "SELECT concat_ws(',', wh_collective_absence_prunable(NULL, NULL, 10), wh_collective_absence_prunable(5, NULL, 10), "
+      + "wh_collective_absence_prunable(5, now(), 4), wh_collective_absence_prunable(5, now(), NULL), "
+      + "wh_collective_absence_prunable(5, now(), 5), wh_collective_absence_prunable(5, now(), 9))");
+
+    await Assert.That(cases).IsEqualTo("f,f,f,f,t,t");
+  }
+
   // #3028 D14, E26: a per-backend cache hands interleaved blocks to two backends, so neither the stamps' order nor the
   // applies' (the order a catch-up advances through) would follow time.
   [Test]

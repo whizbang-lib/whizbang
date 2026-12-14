@@ -424,6 +424,7 @@ $$ LANGUAGE plpgsql;
 
 -- The archive functions as 929 and 299 left them.
 DROP FUNCTION IF EXISTS __SCHEMA__._wh_collective_depart_archived(UUID, TEXT);
+DROP FUNCTION IF EXISTS __SCHEMA__.wh_collective_absence_prunable(BIGINT, TIMESTAMPTZ, BIGINT);
 SELECT __SCHEMA__.drop_all_overloads('wh_archive_stream');
 -- <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchiveStoreSqlTests.cs:Write_ThenRestore_KeepEachEventsDerivationFingerprintAsync</tests>

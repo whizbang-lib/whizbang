@@ -16,6 +16,8 @@
 --                                 order, through caught_up_through, and sets caught_up_at
 --                wh_perspective_cursors.catch_up_pending   (new column) a record that came back keeps its rewind flag
 --                                 until its catch-up has run; a completion keeps it in the statement it already runs
+--                wh_collective_absence_prunable   (new) whether a closed, caught-up absence can go with the stamps the
+--                                 row's replay floor has passed (the stamp prune's predicate)
 --                _wh_collective_depart, _wh_collective_return   (new) record a departure, and a return with its
 --                                 cursor flagged; called by the record's own write, in its statement
 --                complete_perspective_cursor_work   (redefined, 1352's) and update_perspective_cursors (1052's) keep the
@@ -31,7 +33,7 @@
 -- Dependencies: 1052 (update_perspective_cursors), 1352 (complete_perspective_cursor_work, the stamps), 929
 --               (wh_archive_stream), 299 (wh_delete_stream_archive, the archived-rows policy)
 -- Objects: wh_collective_absences, wh_perspective_cursors.catch_up_pending, _wh_collective_depart, _wh_collective_return,
---          _wh_collective_depart_archived, complete_perspective_cursor_work, update_perspective_cursors,
+--          _wh_collective_depart_archived, wh_collective_absence_prunable, complete_perspective_cursor_work, update_perspective_cursors,
 --          wh_archive_stream, wh_delete_stream_archive
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
@@ -72,6 +74,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_collective_absences_open
   ON __SCHEMA__.wh_collective_absences (model_name, row_id) WHERE returned_mark IS NULL;
 CREATE INDEX IF NOT EXISTS ix_collective_absences_catching_up
   ON __SCHEMA__.wh_collective_absences (row_id, model_name) WHERE returned_mark IS NOT NULL AND caught_up_at IS NULL;
+
+-- Whether an absence can go (addendum A.7): closed and caught up, and the row's replay floor (the commit sequence its
+-- floor snapshot stands at) at or past its return. A replay from that floor never reaches the return, so the absence
+-- has nothing left to decide. The stamp prune (P5) deletes absences with the stamps it prunes, by this predicate.
+-- <docs>fundamentals/messaging/collective-events#absences</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampsSqlTests.cs:AnAbsence_IsPrunable_OnlyCaughtUp_AndOnceTheFloorPassesItsReturnAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_collective_absence_prunable(
+  p_returned_mark BIGINT, p_caught_up_at TIMESTAMPTZ, p_floor_commit_sequence BIGINT
+) RETURNS BOOLEAN AS $$
+  SELECT COALESCE(p_returned_mark IS NOT NULL AND p_caught_up_at IS NOT NULL AND p_floor_commit_sequence >= p_returned_mark, FALSE);
+$$ LANGUAGE sql IMMUTABLE;
 
 ALTER TABLE __SCHEMA__.wh_perspective_cursors
   ADD COLUMN IF NOT EXISTS catch_up_pending BOOLEAN NOT NULL DEFAULT FALSE;

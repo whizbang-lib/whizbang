@@ -56,7 +56,7 @@ public class CollectiveStampingReversalTests : EFCoreTestBase {
           "SELECT count(*) FROM information_schema.columns WHERE table_name = $1 AND column_name = $2", table, column))
         .IsEqualTo(0L).Because($"{table}.{column}");
     }
-    foreach (var added in new[] { "_wh_collective_depart", "_wh_collective_return", "_wh_collective_depart_archived", "wh_collective_model_key",
+    foreach (var added in new[] { "_wh_collective_depart", "_wh_collective_return", "_wh_collective_depart_archived", "wh_collective_absence_prunable", "wh_collective_model_key",
         "_wh_collective_stamps_when_applied" }) {
       await Assert.That(await _countAsync(conn, "SELECT count(*) FROM pg_proc WHERE proname = $1", added)).IsEqualTo(0L).Because(added);
     }
