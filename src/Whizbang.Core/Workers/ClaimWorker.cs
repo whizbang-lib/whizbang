@@ -114,11 +114,12 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   private int _napInterruptPending;
   private int _consecutiveEmptyPolls;
 
-  // #665 drain linger: TickCount64 of the last claim that found FRESH work. While within
+  // #665 drain linger: _time.GetTimestamp() of the last claim that found FRESH work. While within
   // NotifyDrainLingerSeconds of it, empty polls run at LINGER_POLL_MS so a doorbell the SQL
   // debounce suppressed is picked up inside the margin. Repeats do not stamp — re-offer
   // damping must not hold the tight cadence open.
-  private long _lastFreshWorkTicks = long.MinValue / 2;
+  private long _lastFreshWorkTimestamp;
+  private int _hasFreshWorkTimestamp;
 
   // Half the debounce margin (linger 8 s minus SQL window 7 s): the loop can serve a nap AND
   // a wake wait between claims, so the per-wait value must be half the worst-case spacing.
@@ -437,7 +438,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     if (!_options.Enabled) {
       LogDisabled(_logger);
       try {
-        await Task.Delay(Timeout.Infinite, stoppingToken);
+        await Task.Delay(Timeout.InfiniteTimeSpan, _time, stoppingToken);
       } catch (OperationCanceledException) {
         // expected on shutdown
       }
@@ -470,7 +471,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     // rows; a second claim_work caller would lease those rows first.
     if (_options.PerspectiveOnly) {
       try {
-        await Task.Delay(Timeout.Infinite, stoppingToken);
+        await Task.Delay(Timeout.InfiniteTimeSpan, _time, stoppingToken);
       } catch (OperationCanceledException) {
         // expected on shutdown
       }
@@ -592,7 +593,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
             _releasedThisStreak = false;
             _inboxConsumersIdleSince = null;
             _perspectiveConsumersIdleSince = null;
-            Volatile.Write(ref _lastFreshWorkTicks, Environment.TickCount64);
+            Volatile.Write(ref _lastFreshWorkTimestamp, _time.GetTimestamp());
+            Volatile.Write(ref _hasFreshWorkTimestamp, 1);
           }
           await _distributeAsync(batch, stoppingToken);
           OnBatchClaimed?.Invoke(batch);
@@ -676,7 +678,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
             }
             SpacingNapStarted?.Invoke(floorMs);
             try {
-              await Task.Delay(floorMs, napCts.Token);
+              await Task.Delay(TimeSpan.FromMilliseconds(floorMs), _time, napCts.Token);
             } catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested) {
               // Nap cut short by new work — fall through to the wake wait.
             } finally {
@@ -695,11 +697,11 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
             wakeWaitMs = Math.Min(LINGER_POLL_MS, wakeWaitMs);
           }
           WakeWaitStarted?.Invoke(wakeWaitMs);
-          _ = await _wake.WaitAsync(TimeSpan.FromMilliseconds(wakeWaitMs), stoppingToken);
+          await _waitForWakeAsync(wakeWaitMs, stoppingToken);
         } else {
           var adaptiveWaitMs = _computeAdaptivePollWaitMs();
           WakeWaitStarted?.Invoke(adaptiveWaitMs);
-          _ = await _wake.WaitAsync(TimeSpan.FromMilliseconds(adaptiveWaitMs), stoppingToken);
+          await _waitForWakeAsync(adaptiveWaitMs, stoppingToken);
         }
       } catch (OperationCanceledException) {
         break;
@@ -707,6 +709,20 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     }
 
     LogStopped(_logger);
+  }
+
+  /// <summary>
+  /// Waits for a wake permit on <see cref="_wake"/> bounded by <paramref name="waitMs"/> on <see cref="_time"/>,
+  /// canceling the internal wait token on timeout so no waiter stays parked on the semaphore.
+  /// </summary>
+  private async Task _waitForWakeAsync(int waitMs, CancellationToken stoppingToken) {
+    using var timeoutCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(waitMs), _time);
+    using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, timeoutCts.Token);
+    try {
+      await _wake.WaitAsync(linkedCts.Token);
+    } catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested) {
+      // Timeout on _time elapsed before a wake permit arrived.
+    }
   }
 
   private async Task _distributeAsync(WorkBatch batch, CancellationToken ct) {
@@ -1421,7 +1437,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   private bool _withinDrainLinger() {
     var lingerMs = (long)_options.NotifyDrainLingerSeconds * 1000;
     return lingerMs > 0
-      && Environment.TickCount64 - Volatile.Read(ref _lastFreshWorkTicks) < lingerMs;
+      && Volatile.Read(ref _hasFreshWorkTimestamp) == 1
+      && _time.GetElapsedTime(Volatile.Read(ref _lastFreshWorkTimestamp)) < TimeSpan.FromMilliseconds(lingerMs);
   }
 
   private int _computeAdaptivePollWaitMs() {
