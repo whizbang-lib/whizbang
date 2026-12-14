@@ -432,7 +432,8 @@ public partial class BlueGreenRebuildIntegrationTests : EFCoreTestBase {
 
   private ServiceProvider _services(
       Func<Task> beforeEachStream, Func<IServiceProvider, Task> onFirstRun, PgRoleElector? elector = null,
-      BlueGreenRebuildOptions? options = null, PerspectiveRebuildOptions? rebuildOptions = null, bool observed = true) {
+      BlueGreenRebuildOptions? options = null, PerspectiveRebuildOptions? rebuildOptions = null, bool observed = true,
+      Func<Guid, bool>? failStream = null) {
     var services = new ServiceCollection();
     if (elector is not null) {
       services.AddSingleton<IDutyElector>(elector);
@@ -460,7 +461,7 @@ public partial class BlueGreenRebuildIntegrationTests : EFCoreTestBase {
     // An observed runner wraps the generated one and reads each stream on its own; an unobserved one is the generated
     // runner itself, as a host runs it.
     services.AddSingleton<IPerspectiveRunnerRegistry>(s => observed
-      ? new ObservingRegistry((IPerspectiveRunnerRegistry)s.GetRequiredService(registryType), beforeEachStream, () => onFirstRun(s))
+      ? new ObservingRegistry((IPerspectiveRunnerRegistry)s.GetRequiredService(registryType), beforeEachStream, () => onFirstRun(s), failStream)
       : (IPerspectiveRunnerRegistry)s.GetRequiredService(registryType));
     // What the driver registers beside the rebuild (#2513): the purge markers a missing row is probed in, and the state
     // source that reads a batch's rows, markers and commit sequences with one statement each.
@@ -481,21 +482,27 @@ public partial class BlueGreenRebuildIntegrationTests : EFCoreTestBase {
   }
 
   /// <summary>Wraps the generated registry so each stream's replay first takes a reader's view of the live table.</summary>
-  private sealed class ObservingRegistry(IPerspectiveRunnerRegistry inner, Func<Task> beforeEachStream, Func<Task> onFirstRun)
+  private sealed class ObservingRegistry(
+      IPerspectiveRunnerRegistry inner, Func<Task> beforeEachStream, Func<Task> onFirstRun, Func<Guid, bool>? failStream = null)
       : IPerspectiveRunnerRegistry {
     public IPerspectiveRunner? GetRunner(string perspectiveName, IServiceProvider serviceProvider) =>
-      inner.GetRunner(perspectiveName, serviceProvider) is { } runner ? new ObservingRunner(runner, beforeEachStream, onFirstRun) : null;
+      inner.GetRunner(perspectiveName, serviceProvider) is { } runner ? new ObservingRunner(runner, beforeEachStream, onFirstRun, failStream) : null;
     public IReadOnlyList<PerspectiveRegistrationInfo> GetRegisteredPerspectives() => inner.GetRegisteredPerspectives();
     public IReadOnlyList<Type> GetEventTypes() => inner.GetEventTypes();
     public IReadOnlySet<LifecycleStage> LifecycleStagesWithReceptors => inner.LifecycleStagesWithReceptors;
   }
 
-  private sealed class ObservingRunner(IPerspectiveRunner inner, Func<Task> beforeEachStream, Func<Task> onFirstRun) : IPerspectiveRunner {
+  private sealed class ObservingRunner(
+      IPerspectiveRunner inner, Func<Task> beforeEachStream, Func<Task> onFirstRun, Func<Guid, bool>? failStream = null) : IPerspectiveRunner {
     private bool _ran;
     public Type PerspectiveType => inner.PerspectiveType;
 
     public async Task<IReadOnlyList<PerspectiveCursorCompletion>> RunRebuildAsync(Guid physicalStreamId, string perspectiveName, CancellationToken cancellationToken = default) {
       await beforeEachStream();
+      // #3103: a stream whose fold fails, as one that throws does, after the rebuild has begun.
+      if (failStream?.Invoke(physicalStreamId) == true) {
+        throw new InvalidOperationException($"the fold of {physicalStreamId} failed");
+      }
       var completions = await inner.RunRebuildAsync(physicalStreamId, perspectiveName, cancellationToken);
       if (!_ran) {
         _ran = true;
