@@ -4,6 +4,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Reflection;
+using Whizbang.Core;
 
 namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 
@@ -54,6 +55,16 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// model's <c>[StreamId]</c> from it, so the two are the same value, and a read needs no null guard: a row always has
 /// an id. A filter inside such a read (a <c>Where</c>, <c>Any</c> or <c>Count</c> over a group's members) is left
 /// alone, as a top-level filter is, so a filter never finds a row by its id that it would not find by its document.
+/// </para>
+/// <para>
+/// <b>Strongly-typed stream ids (#3097).</b> A <c>[StreamId]</c> property whose type is a <c>[WhizbangId]</c> (or its
+/// nullable) is treated as a Guid one. An equality compares <c>r.Id</c> with the value's Guid, through the id's conversion
+/// to Guid, under the same null rules, whether the value is a query parameter or an id read from another row of the
+/// query (a correlated subquery). A set test, a projection and a sort key read <c>r.Id</c> as the id type, which EF Core
+/// writes as a cast of the uuid to uuid (<c>w.id::uuid</c>), which PostgreSQL drops when it parses the query, so the
+/// key's index still answers it; the id is read back through the id type's mapping, whose load does not apply the type's
+/// version rule. The document test beside the key still reads the id in either stored form, the UUID string or the object
+/// <c>{"Value": ...}</c> an earlier release wrote.
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/perspectives/physical-fields#stream-id-filters</docs>
@@ -344,12 +355,14 @@ public sealed class StreamIdPrimaryKeyRewriter : ExpressionVisitor {
         // an equality with a value that can be null adds the key only when the value is not null (EF Core
         // settles that from the parameter's value), and a set that can hold null stays a document search.
         if (conjunct is BinaryExpression) {
-          var key = Expression.Equal(_as(id, other.Type), other);
-          return _canBeNull(other.Type)
-            ? Expression.OrElse(Expression.Equal(other, Expression.Constant(null, other.Type)), key)
+          var value = _keyOf(other);
+          var key = Expression.Equal(_as(id, value.Type), value);
+          return _canBeNull(value.Type)
+            ? Expression.OrElse(Expression.Equal(value, Expression.Constant(null, value.Type)), key)
             : key;
         }
 
+        // A set of strongly-typed ids (#3097) is tested for the row's id read as the id type, which reads the uuid itself.
         return _canBeNull(candidate.Type) ? null : new NodeReplacer(member, _as(id, member.Type)).Visit(conjunct);
       }
     }
@@ -357,7 +370,29 @@ public sealed class StreamIdPrimaryKeyRewriter : ExpressionVisitor {
     return null;
   }
 
-  /// <summary>The expression converted to <paramref name="type"/> when it is not already of it (Guid to Guid?).</summary>
+  /// <summary>
+  /// The value an equality compares <c>r.Id</c> with: a Guid value as it is, and a strongly-typed id (#3097) as its
+  /// Guid, the value the row's id holds, through the id's conversion to Guid. EF Core applies that conversion to a query
+  /// parameter's value, and to an id read from another row (a correlated subquery) in SQL, as a cast of the id it reads.
+  /// </summary>
+  private static Expression _keyOf(Expression value) {
+    if (!_isStrongId(value.Type)) {
+      return value;
+    }
+
+    var guid = _canBeNull(value.Type) ? typeof(Guid?) : typeof(Guid);
+    return Expression.Convert(value, guid);
+  }
+
+  /// <summary>Whether the type, or its nullable's underlying type, is a strongly-typed id with a registered stored form.</summary>
+  private static bool _isStrongId(Type type) =>
+    WhizbangIdForms.TryGet(Nullable.GetUnderlyingType(type) ?? type, out _);
+
+  /// <summary>
+  /// The expression converted to <paramref name="type"/> when it is not already of it: Guid to Guid?, and a row's id to a
+  /// strongly-typed id or its nullable (#3097), through the id type's conversion from Guid, which EF Core translates as
+  /// a cast to the id's mapping and reads back through that mapping's unchecked load, never the conversion itself.
+  /// </summary>
   private static Expression _as(Expression expression, Type type) =>
     expression.Type == type ? expression : Expression.Convert(expression, type);
 
@@ -367,7 +402,10 @@ public sealed class StreamIdPrimaryKeyRewriter : ExpressionVisitor {
   private static (Expression Item, Expression Collection) _itemAndCollection(MethodCallExpression contains) =>
     (contains.Arguments[^1], contains.Object ?? contains.Arguments[0]);
 
-  /// <summary><c>r.Data.P</c> (through any conversion) when <c>P</c> is the model's registered Guid stream id; null otherwise.</summary>
+  /// <summary>
+  /// <c>r.Data.P</c> (through any conversion) when <c>P</c> is the model's registered stream id, a Guid or a strongly-typed
+  /// id (#3097); null otherwise.
+  /// </summary>
   private static MemberExpression? _streamIdMember(Expression expression, ParameterExpression row, Type modelType) {
     while (expression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } conversion) {
       expression = conversion.Operand;
@@ -375,7 +413,7 @@ public sealed class StreamIdPrimaryKeyRewriter : ExpressionVisitor {
 
     return expression is MemberExpression { Member: PropertyInfo property, Expression: MemberExpression { Member.Name: ROW_DATA } data } member
       && data.Expression == row
-      && (Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType) == typeof(Guid)
+      && ((Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType) == typeof(Guid) || _isStrongId(property.PropertyType))
       && StreamIdRegistry.IsStreamIdProperty(modelType, property.Name)
         ? member
         : null;
