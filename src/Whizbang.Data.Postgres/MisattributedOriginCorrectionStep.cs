@@ -162,7 +162,7 @@ public sealed partial class MisattributedOriginCorrectionStep : IHeavyMaintenanc
 
   /// <summary>
   /// #3047: once per ownership map, the local-lane rows of the types another service owns whose first hop names a known
-  /// service other than this one go to that service's lane, together (<see cref="_localLaneTypesAsync"/> for the types; the
+  /// service other than this one go to that service's lane, together (<see cref="LocalLaneTypesAsync"/> for the types; the
   /// owner of each comes from the same rule the walk uses).
   /// </summary>
   private async Task<long> _returnToWritersAsync(PostgresArchiveConnection database, Walk walk, CancellationToken cancellationToken) {
@@ -173,7 +173,7 @@ public sealed partial class MisattributedOriginCorrectionStep : IHeavyMaintenanc
         return 0;
       }
     }
-    var types = await _localLaneTypesAsync(connection, walk.Prefix, cancellationToken).ConfigureAwait(false);
+    var types = await LocalLaneTypesAsync(connection, walk.Prefix, cancellationToken).ConfigureAwait(false);
     string[] targets = [.. types.Where(t => MisattributedOrigin.TrueOwner(t, Guid.Empty, walk.Ownership, walk.OwnedDomains) is not null)];
     long returned = 0;
     // #3069: one page of the local lane per pass (wh_integrity_return_to_writers_page), from a cursor kept with the map's
@@ -283,7 +283,7 @@ public sealed partial class MisattributedOriginCorrectionStep : IHeavyMaintenanc
   /// rows above it are one range of <c>idx_event_store_commit_sequence</c>; before any local epoch closed, those of its
   /// stream buckets.
   /// </summary>
-  private static async Task<List<string>> _localLaneTypesAsync(NpgsqlConnection connection, string prefix, CancellationToken cancellationToken) {
+  internal static async Task<List<string>> LocalLaneTypesAsync(NpgsqlConnection connection, string prefix, CancellationToken cancellationToken) {
     long? tailFrom;
     await using (var frontier = new WhizbangNpgsqlCommand(
       $"SELECT (f.closed_through_epoch + 1) * f.epoch_width FROM {prefix}wh_digest_epoch_frontiers f WHERE f.origin_service_id = $1",

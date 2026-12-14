@@ -37,7 +37,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>resilience/stream-integrity#an-origin-that-does-not-own-the-type</docs>
 [Category("Integration")]
 [Category("Shard5")]
-public class MisattributedOriginCorrectionSqlTests : EFCoreTestBase {
+public partial class MisattributedOriginCorrectionSqlTests : EFCoreTestBase {
   private const string ORDERS_TYPE = "App.Contracts.Orders.Placed, App.Contracts";
   private const string RELAY_TYPE = "App.Contracts.Relay.Forwarded, App.Contracts";
   private const string TENANT = "tenant-a";
