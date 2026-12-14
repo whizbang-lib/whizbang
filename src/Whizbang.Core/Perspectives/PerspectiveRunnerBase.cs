@@ -3195,9 +3195,45 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   }
 
   /// <inheritdoc/>
-  public Task<global::Whizbang.Core.Perspectives.CollectiveRowRedecision?> DecideCollectivesAgainAsync(
-      Guid streamId, string perspectiveName, CancellationToken cancellationToken = default) =>
-    Task.FromResult<global::Whizbang.Core.Perspectives.CollectiveRowRedecision?>(null);
+  /// <remarks>
+  /// The replay starts at the stream's start, so every decision it makes again is at or after where it starts, and folds
+  /// in memory exactly as a rewind does, with the collective replay applier deciding again the applies it is asked to. It
+  /// writes nothing: no row, no stamp, no snapshot, no cursor; it takes no apply lock and publishes no rewind event. A row
+  /// whose history cannot be replayed (an ephemeral perspective's reaped bodies, a deleted archive) returns null.
+  /// </remarks>
+  /// <docs>fundamentals/messaging/collective-events#recapturing-recorded-decisions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRecaptureTests.cs</tests>
+  public async Task<global::Whizbang.Core.Perspectives.CollectiveRowRedecision?> DecideCollectivesAgainAsync(
+      Guid streamId, string perspectiveName, CancellationToken cancellationToken = default) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(perspectiveName);
+    if (!_modelHasCollectives()) {
+      return global::Whizbang.Core.Perspectives.CollectiveRowRedecision.Unchanged;
+    }
+    if (_traits.IsEphemeral || await _deletedArchiveExtentAsync(streamId, cancellationToken) is not null) {
+      return null;
+    }
+    var applyRead = await _perspectiveStore.ReadForApplyAsync(streamId, cancellationToken);
+    var stored = await _perspectiveStore.GetByStreamIdAsync(streamId, cancellationToken);
+    var startedPurged = await _isPurgedAsync(streamId, perspectiveName, cancellationToken);
+    var run = _newReplayRun(new ReplayRunStart(
+        streamId, perspectiveName, CreateEmptyModel(streamId), FromASnapshot: false, default, applyRead, startedPurged,
+        _serviceProvider.GetRequiredService<TPerspective>(), SnapshotsOn: false, FoldsCollectives: true, CollectiveStartSequence: null));
+    await _foldReplayPassesAsync(run, cancellationToken);
+    var outcome = run.Outcome;
+    var decisions = outcome.Redecisions is { } redecided ? _decisionSetOf(outcome, redecided).Decisions : [];
+    return new global::Whizbang.Core.Perspectives.CollectiveRowRedecision(decisions, !_sameModel(stored, outcome));
+  }
+
+  /// <summary>Whether the stored row is the one a replay ended with: both absent, or the same document.</summary>
+  private static bool _sameModel(TModel? stored, ReplayOutcome outcome) {
+    var replayed = outcome.PendingPurge || !outcome.ProducedByApply ? null : outcome.UpdatedModel;
+    if (stored is null || replayed is null) {
+      return stored is null && replayed is null;
+    }
+    using var storedDocument = JsonSerializer.SerializeToDocument(stored, _snapshotTypeInfo);
+    using var replayedDocument = JsonSerializer.SerializeToDocument(replayed, _snapshotTypeInfo);
+    return storedDocument.RootElement.GetRawText() == replayedDocument.RootElement.GetRawText();
+  }
 
   /// <inheritdoc/>
   public Task<PerspectiveCursorCompletion> RewindAndRunAsync(
@@ -3646,39 +3682,67 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     // what the start held (the snapshot's mark, or the snapshot-event rule for a snapshot that records none) and every
     // collective folded before that event, whose own commit sequence it reaches too. A collective folded with no commit
     // sequence cannot be described by one, so the replay's snapshots then record no mark.
-    var heldStart = from.CollectivesThroughSequence ?? collectiveStartSequence;
+    var run = _newReplayRun(new ReplayRunStart(
+        streamId, perspectiveName, currentModel, initialModel is not null, from, applyRead, startedPurged, perspective, snapshotsOn,
+        foldsCollectives, collectiveStartSequence));
+
+    await _foldReplayPassesAsync(run, cancellationToken);
+
+    var outcome = run.Outcome;
+    outcome.CollectivesHeldThrough = run.HeldThrough.Mark;
+    outcome.StampsHeldThrough = run.HeldThrough.StampMark;
+    outcome.CollectivesSettled = run.HeldThrough.Settled;
+    return await _finishReplayAsync(outcome, cancellationToken);
+  }
+
+  /// <summary>Where a replay starts and what it is decided with before its first event (<see cref="_newReplayRun"/>).</summary>
+  private readonly record struct ReplayRunStart(
+      Guid StreamId, string PerspectiveName, TModel Model, bool FromASnapshot, ReplayFrom From,
+      global::Whizbang.Core.Perspectives.PerspectiveApplyRead ApplyRead, bool StartedPurged, TPerspective Perspective, bool SnapshotsOn,
+      bool FoldsCollectives, long? CollectiveStartSequence);
+
+  /// <summary>A replay about to fold its first event: the model it starts from and the state its passes share.</summary>
+  private ReplayRun _newReplayRun(ReplayRunStart start) {
+    var heldStart = start.From.CollectivesThroughSequence ?? start.CollectiveStartSequence;
     var run = new ReplayRun {
       Outcome = new ReplayOutcome {
-        StreamId = streamId,
-        PerspectiveName = perspectiveName,
-        RowVersion = rowVersion,
-        ReplayFromEventId = replayFromEventId,
-        LastSuccessfulEventId = replayFromEventId,
-        UpdatedModel = currentModel,
+        StreamId = start.StreamId,
+        PerspectiveName = start.PerspectiveName,
+        RowVersion = start.ApplyRead.Version,
+        ReplayFromEventId = start.From.EventId,
+        LastSuccessfulEventId = start.From.EventId,
+        UpdatedModel = start.Model,
         // True once the model is one an Apply produced: a snapshot's model was, the scaffolded empty one is only Apply
         // input. A replay whose every event the perspective declines writes nothing, exactly as the live drain does,
         // instead of storing the scaffold as a blank row (#1677).
-        ProducedByApply = initialModel is not null,
-        PendingPurge = startedPurged,
-        StartedPurged = startedPurged,
+        ProducedByApply = start.FromASnapshot,
+        PendingPurge = start.StartedPurged,
+        StartedPurged = start.StartedPurged,
         Replayed = _traits.KeepsLives ? [] : null,
         // #3028: a replay from a snapshot continues the stored record's life; one from the stream's start finds it.
-        LifeId = _replayStartLifeId(initialModel is not null, applyRead),
+        LifeId = _replayStartLifeId(start.FromASnapshot, start.ApplyRead),
       },
-      Perspective = perspective,
-      From = from,
-      ApplyRead = applyRead,
-      FromASnapshotModel = initialModel is not null,
-      SnapshotsOn = snapshotsOn,
-      RewindSnapshotInterval = snapshotsOn ? _snapshotOptions!.Value.RewindSnapshotIntervalEvents : 0,
-      FoldsCollectives = foldsCollectives,
+      Perspective = start.Perspective,
+      From = start.From,
+      ApplyRead = start.ApplyRead,
+      FromASnapshotModel = start.FromASnapshot,
+      SnapshotsOn = start.SnapshotsOn,
+      RewindSnapshotInterval = start.SnapshotsOn ? _snapshotOptions!.Value.RewindSnapshotIntervalEvents : 0,
+      FoldsCollectives = start.FoldsCollectives,
       FanOutKeys = _modelHasFanOuts() ? new FanOutKeys() : null,
-      CollectiveStartSequence = collectiveStartSequence,
-      HeldThrough = new CollectiveHold(foldsCollectives, heldStart, startDescribed: replayFromEventId is null || heldStart is not null) {
-        StampMark = from.StampMark,
+      CollectiveStartSequence = start.CollectiveStartSequence,
+      HeldThrough = new CollectiveHold(start.FoldsCollectives, heldStart, startDescribed: start.From.EventId is null || heldStart is not null) {
+        StampMark = start.From.StampMark,
       },
     };
 
+    return run;
+  }
+
+  /// <summary>
+  /// Folds every catch-up pass of a replay into it, from where it starts until the store has nothing more after it.
+  /// </summary>
+  private async Task _foldReplayPassesAsync(ReplayRun run, CancellationToken cancellationToken) {
     // v0.688 - Rewind catch-up loop (a production forensic fix). The original
     // implementation read events ONCE here and applied that fixed list. Events
     // appended to the stream during the in-memory apply window were silently
@@ -3696,13 +3760,13 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     // <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ReconcileRewindScenarioTests.cs</tests>
     // <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReconcileRewindDeclarationSqlTests.cs</tests>
     var rewindCatchUpIterations = 0;
-    var anchorEventId = replayFromEventId;
+    var anchorEventId = run.Outcome.ReplayFromEventId;
     while (true) {
       rewindCatchUpIterations++;
       if (rewindCatchUpIterations > MAX_REWIND_CATCH_UP_ITERATIONS) {
         _logger.LogWarning(
             "Rewind for {PerspectiveName} stream {StreamId} hit MAX_REWIND_CATCH_UP_ITERATIONS ({Max}); breaking - sustained append rate exceeds apply rate, projection may still trail event-store HEAD until next claim cycle",
-            perspectiveName, streamId, MAX_REWIND_CATCH_UP_ITERATIONS);
+            run.Outcome.PerspectiveName, run.Outcome.StreamId, MAX_REWIND_CATCH_UP_ITERATIONS);
         break;
       }
 
@@ -3725,12 +3789,6 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       anchorEventId = global::Whizbang.Core.Perspectives.StreamReadAnchor.After(
         events.Where(e => e.Payload is not global::Whizbang.Core.Messaging.ICollectiveEvent), anchorEventId);
     }
-
-    var outcome = run.Outcome;
-    outcome.CollectivesHeldThrough = run.HeldThrough.Mark;
-    outcome.StampsHeldThrough = run.HeldThrough.StampMark;
-    outcome.CollectivesSettled = run.HeldThrough.Settled;
-    return await _finishReplayAsync(outcome, cancellationToken);
   }
 
   /// <summary>
@@ -3960,6 +4018,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       // #3028 I3: the decision is written with the row, under a stamp order no snapshot of this replay can know yet, so
       // none is taken; the next live fold takes one, with the mark the database holds then.
       (outcome.Redecisions ??= []).Add(redecided);
+      // #3028 addendum A.1: whether the record is soft-deleted at the cut, which the apply's coverage decides on.
+      redecided.RowDeleted = outcome.Lives is { IsDeleted: true };
       run.HeldThrough.MeetInFlight();
     }
     var updatedModel = outcome.UpdatedModel;
@@ -4291,7 +4351,11 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     var readVersion = outcome.RowVersion;
     var writes = lives.Writes(outcome.Replayed ?? []);
     var archived = await _archivedAmongAsync(streamId, writes, cancellationToken);
-    foreach (var (write, removeAfter) in _aroundArchivedLives(writes, archived)) {
+    var planned = _aroundArchivedLives(writes, archived);
+    // #3028 I3: a replay that ends with its record deleted writes the decisions it made with that record, the last one.
+    var decidedWith = planned.Any(static p => p.Write.IsLive) || outcome.Redecisions is null ? -1 : planned.Count - 1;
+    for (var i = 0; i < planned.Count; i++) {
+      var (write, removeAfter) = planned[i];
       using var life = write.Life.FromKey != write.Life.ToKey
           ? global::Whizbang.Core.Perspectives.PerspectiveRowLife.Begin(streamId, write.Life)
           : null;
@@ -4301,6 +4365,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         result = await _saveReplayRowAsync(outcome, cancellationToken);
         continue;
       }
+      using var decisions = i == decidedWith
+        ? global::Whizbang.Core.Perspectives.CollectiveRowDecisions.Begin(streamId, _decisionSetOf(outcome, outcome.Redecisions!))
+        : null;
       var (perspectiveName, updatedModel, producedByApply) = (outcome.PerspectiveName, write.Model!, true);
       var (modelLoadedFromDb, processedEvents) = (write.Life.FromKey is not null, write.Folded);
       await SaveModelAndCheckpointAsync(

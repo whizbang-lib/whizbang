@@ -83,10 +83,16 @@ public sealed class DapperCollectiveEventExecutor<TModel> : ICollectiveEventExec
       logger: _logger, hookRegistry: _hookRegistry, onBatchApplied: onBatchApplied,
       collectiveEventId: collectiveEventId, cancellationToken: cancellationToken);
   }
-
   /// <inheritdoc/>
+  /// <remarks>Dapper renders against the table it was built with; the session is not needed.</remarks>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Collective/DapperCollectiveApplyProgressTests.cs:TheRenderedFingerprints_EqualTheOnesTheApplyRecordedAsync</tests>
   public Task<CollectiveSpecFingerprints?> FingerprintAsync(
-      CollectiveApplyEntry entry, object handlerInstance, ICollectiveEvent evt, ICollectiveScopeResolver resolver,
-      object dbContextOrSession, CancellationToken cancellationToken = default) =>
-    Task.FromResult<CollectiveSpecFingerprints?>(null);
+      CollectiveApplyEntry entry,
+      object handlerInstance,
+      ICollectiveEvent evt,
+      ICollectiveScopeResolver resolver,
+      object dbContextOrSession,
+      CancellationToken cancellationToken = default) =>
+    Task.FromResult<CollectiveSpecFingerprints?>(DapperCollectiveEventApplier<TModel>.Fingerprint(
+      entry, handlerInstance, evt, resolver, _tableName, _siblingTables, _hookRegistry));
 }

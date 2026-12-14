@@ -255,5 +255,15 @@ public sealed record CollectiveDefaults {
     if (BatchSize < 1) {
       throw new InvalidOperationException($"{SECTION}:BatchSize must be at least 1, was {BatchSize}.");
     }
+    _requirePositive(RecaptureBatchSize, nameof(RecaptureBatchSize));
+    _requirePositive(MaxBatchesPerCycle, nameof(MaxBatchesPerCycle));
+    _requirePositive(DriftReportCountCap, nameof(DriftReportCountCap));
+  }
+
+  // A bound of a background pass: zero or less would stall the pass or count nothing.
+  private static void _requirePositive(int value, string name) {
+    if (value < 1) {
+      throw new InvalidOperationException($"{SECTION}:{name} must be at least 1, was {value}.");
+    }
   }
 }

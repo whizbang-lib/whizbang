@@ -201,9 +201,25 @@ public sealed class CollectiveDispatcher : ICollectiveDispatcher {
   }
 
   /// <inheritdoc/>
+  /// <remarks>
+  /// The executor of the entry's model and the resolver of the collective's scope kind are the ones
+  /// <see cref="DispatchAsync"/> uses. A missing one is no fingerprint (null), never an error: the comparison it feeds is
+  /// a report, and a replay must not fail for it.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveDispatcherFingerprintTests.cs</tests>
   public Task<CollectiveSpecFingerprints?> FingerprintAsync(
-      CollectiveApplyEntry entry, ICollectiveEvent evt, object dbContextOrSession, CancellationToken cancellationToken = default) =>
-    throw new NotImplementedException("#3028 P6: rendering an apply's fingerprints does not exist yet.");
+      CollectiveApplyEntry entry, ICollectiveEvent evt, object dbContextOrSession, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(entry);
+    ArgumentNullException.ThrowIfNull(evt);
+    ArgumentNullException.ThrowIfNull(dbContextOrSession);
+    var resolver = _resolvers.FirstOrDefault(r => r.ScopeKind == evt.Scope.ScopeKind);
+    var executor = _executors.FirstOrDefault(e => e.ModelType == entry.ModelType);
+    if (resolver is null || executor is null) {
+      return Task.FromResult<CollectiveSpecFingerprints?>(null);
+    }
+    var handler = _services.GetRequiredService(entry.HandlerType);
+    return executor.FingerprintAsync(entry, handler, evt, resolver, dbContextOrSession, cancellationToken);
+  }
 
   // The executor asks the entry for its spec exactly once, so the spec's setters are read as it hands it over, without
   // calling the handler a second time and without any driver knowing about it (#1045). Two handlers for one model add

@@ -40,7 +40,8 @@ public class CollectiveApplyDiscoveryGenerator : IIncrementalGenerator {
     int StatementTimeoutSecondsOverride,
     int SoftDeletedRows = 0,
     int ArchivedRows = 0,
-    int EvictedRows = 0
+    int EvictedRows = 0,
+    string HandlerHash = ""
   );
 
   /// <summary>
@@ -69,16 +70,6 @@ public class CollectiveApplyDiscoveryGenerator : IIncrementalGenerator {
       infos.Collect().Combine(assemblyName),
       static (ctx, data) => _emit(ctx, data.Left, data.Right)
     );
-  }
-
-  /// <summary>The fingerprint of a handler method's code (#3028 addendum A.5); not computed yet.</summary>
-  /// <param name="method">The handler method.</param>
-  /// <returns>Nothing yet.</returns>
-  public static string HandlerHashOf(MethodDeclarationSyntax method) {
-    if (method is null) {
-      throw new System.ArgumentNullException(nameof(method));
-    }
-    return string.Empty;
   }
 
   private static CollectiveApplyInfo? _extract(GeneratorSyntaxContext context, CancellationToken ct) {
@@ -110,8 +101,28 @@ public class CollectiveApplyDiscoveryGenerator : IIncrementalGenerator {
       StatementTimeoutSecondsOverride: statementTimeoutSeconds,
       SoftDeletedRows: softDeletedRows,
       ArchivedRows: archivedRows,
-      EvictedRows: evictedRows
+      EvictedRows: evictedRows,
+      HandlerHash: HandlerHashOf(methodDecl)
     );
+  }
+
+  /// <summary>
+  /// The fingerprint of a handler method's code (#3028 addendum A.5): SHA-256, as lowercase hex, of its tokens joined by a
+  /// space, so trivia (whitespace, comments, line breaks) changes nothing and any change to the code, attribute included,
+  /// changes it.
+  /// </summary>
+  /// <param name="method">The handler method.</param>
+  /// <returns>64 hex characters.</returns>
+  /// <tests>tests/Whizbang.Generators.Tests/CollectiveApplyHandlerHashTests.cs</tests>
+  public static string HandlerHashOf(MethodDeclarationSyntax method) {
+    var text = string.Join(" ", method.DescendantTokens().Select(static t => t.Text));
+    using var sha = System.Security.Cryptography.SHA256.Create();
+    var hash = sha.ComputeHash(Encoding.UTF8.GetBytes(text));
+    var hex = new StringBuilder(hash.Length * 2);
+    foreach (var b in hash) {
+      hex.Append(b.ToString("x2", System.Globalization.CultureInfo.InvariantCulture));
+    }
+    return hex.ToString();
   }
 
   /// <summary>
@@ -246,12 +257,10 @@ public class CollectiveApplyDiscoveryGenerator : IIncrementalGenerator {
     sb.AppendLine($"      Invoker: static (handler, evt, query) => (({info.HandlerTypeFqn})handler).{info.MethodName}{invokeArgs},");
     sb.AppendLine($"      BatchSizeOverride: {info.BatchSizeOverride},");
     sb.AppendLine($"      StatementTimeoutSecondsOverride: {info.StatementTimeoutSecondsOverride}");
-    if (info.SoftDeletedRows == 0 && info.ArchivedRows == 0 && info.EvictedRows == 0) {
-      sb.AppendLine("    ),");
-      return;
-    }
-    // #3028 addendum A.2: only the treatments the handler sets; an unset one inherits, as the entry's default says.
     sb.AppendLine("    ) {");
+    // #3028 addendum A.5: the handler's code fingerprint, which the startup drift report compares.
+    sb.AppendLine($"      HandlerHash = \"{info.HandlerHash}\",");
+    // #3028 addendum A.2: only the treatments the handler sets; an unset one inherits, as the entry's default says.
     if (info.SoftDeletedRows != 0) {
       sb.AppendLine($"      SoftDeletedRowsOverride = (global::Whizbang.Core.Perspectives.SoftDeletedRowTreatment){info.SoftDeletedRows},");
     }
