@@ -366,6 +366,22 @@ public partial class LegacyCompositeChildPositionSqlTests {
     await Assert.That(answer.Positions.Single().CommitSequence).IsEqualTo(await _sequenceAsync(conn, copies[1]));
     await Assert.That(answer.Positions.Single().OriginEventId).IsEqualTo(copies[1])
       .Because("#2991: the copy's own id travels with the position, through the framework's generated JSON context");
+    await Assert.That(answer.SearchedHeldSet).IsTrue()
+      .Because("#3087: the asker sent its held set, so an id this answer leaves unknown could not be placed by correspondence either");
+
+    await new RequestOriginPositionsReceptor(services.GetRequiredService<IServiceScopeFactory>(), NullLogger<RequestOriginPositionsReceptor>.Instance)
+      .HandleAsync(new RequestOriginPositions {
+        RequesterService = "consumer-svc",
+        Topic = "consumer.inbox",
+        EventIds = [held[1]],
+        TypeRenderings = [_versioned],
+      });
+    var (bare, _, _) = transport.Published[1];
+    var withoutHeld = (OriginPositionsAnswer)JsonSerializer.Deserialize(
+      ((Whizbang.Core.Observability.MessageEnvelope<JsonElement>)bare).Payload.GetRawText(), json.GetTypeInfo(typeof(OriginPositionsAnswer)))!;
+    await Assert.That(withoutHeld.Unknown).IsEquivalentTo([held[1]]).Because("precondition: without the held set it cannot place the child");
+    await Assert.That(withoutHeld.SearchedHeldSet).IsFalse()
+      .Because("#3087: an ask without the held set says nothing about what correspondence could place");
   }
 
   /// <summary>

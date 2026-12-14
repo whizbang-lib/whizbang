@@ -301,12 +301,44 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
       Positions = [new OriginPosition(children[0], 21)],
       Unknown = [children[1]],
       AnswersStreamVersions = true,
+      SearchedHeldSet = true,
     }, _t0, CancellationToken.None);
     var again = await store.AskPlacedChildrenAsync(10, day, _t0.AddDays(1), CancellationToken.None);
 
     await Assert.That(asked!.EventIds).IsEquivalentTo(children).Because("precondition");
     await Assert.That(again!.EventIds).IsEquivalentTo([children[2]])
       .Because("an origin that names ids answered the first two as it can; only the child whose answer was lost is asked again");
+  }
+
+  /// <summary>
+  /// A rolling deploy (#3087's matrix): an unknown answer to an ask that carried no held set (the stream-version walk asks
+  /// a placed child by the id it is held under) says nothing about whether the origin can place the child by
+  /// correspondence. It does not end the child's re-ask, which goes on and is answered with the origin's id.
+  /// </summary>
+  [Test]
+  public async Task Ask_AChildAnsweredUnknownToAnAskWithoutItsHeldSet_IsAskedAgainAsync() {
+    await using var conn = await _openAsync();
+    var (origin, stream) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var children = _children(2);
+    for (var k = 0; k < 2; k++) {
+      await _heldAsync(conn, children[k], stream, origin, 21 + k, k + 1);
+    }
+    await _identityRowAsync(conn, origin, stream);
+    await _answersIdsAsync(conn, origin);
+    var store = _store();
+    var day = TimeSpan.FromDays(1);
+    var asked = await store.AskPlacedChildrenAsync(10, day, _t0, CancellationToken.None);
+
+    _ = await store.FillAsync(new OriginPositionsAnswer {
+      OriginServiceId = origin,
+      Unknown = [.. children],
+      AnswersStreamVersions = true,
+    }, _t0, CancellationToken.None);
+    var again = await store.AskPlacedChildrenAsync(10, day, _t0.AddDays(3), CancellationToken.None);
+
+    await Assert.That(asked!.EventIds).IsEquivalentTo(children).Because("precondition");
+    await Assert.That(again!.EventIds).IsEquivalentTo(children)
+      .Because("an ask without the held set could not place them, so its unknown answer does not end their re-ask");
   }
 
   // ── round 11: candidates by the composite-child flag, a read bound per call, and the stream index only ─────────
