@@ -26,6 +26,10 @@ namespace Whizbang.Core.Tags;
 /// generate for it. Nothing is discovered by reflection, so the payload builds under native AOT, where the
 /// bag's <c>JsonSerializer.SerializeToElement</c> had no type metadata to use (#3101).
 /// </para>
+/// <para>
+/// A strong id is written as its UUID string, by the converter its context uses on the transport. The bag wrote it
+/// by reflection as its public members (<c>{"Value": ...}</c>), the one value whose bytes changed.
+/// </para>
 /// </remarks>
 /// <docs>fundamentals/messages/message-tags#payload</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Tags/TagPayloadWriterTests.cs</tests>

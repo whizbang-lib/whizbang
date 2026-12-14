@@ -25,6 +25,10 @@ namespace Whizbang.Core.Tests.Tags;
 /// reverse source order), where reflection used source order: same keys, same values, so a parsed payload is the
 /// same. Matching reflection's order would need reflection, which is what native AOT does not have.
 /// </para>
+/// <para>
+/// A strong id is the one value that changes on purpose: the bag wrote its public members (<c>{"Value": ...}</c>),
+/// and the payload writes the UUID string its converter writes everywhere else, top level or nested.
+/// </para>
 /// </remarks>
 /// <code-under-test>src/Whizbang.Core/Tags/TagPayloadWriter.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Generators/MessageTagDiscoveryGenerator.cs</code-under-test>
@@ -49,18 +53,24 @@ public class TagPayloadWriterTests {
     At = _at,
     Shade = TagPayloadShade.Deep,
     MaybeShade = withNulls ? null : TagPayloadShade.Pale,
-    Address = withNulls ? null : new TagPayloadAddress { Street = "1 Main", City = null, Zip = 12345 },
+    Address = withNulls ? null : new TagPayloadAddress { Street = "1 Main", City = null, Zip = 12345, OwnerId = TagPayloadOrderId.From(Guid.Parse("0193c6a1-7d2e-7b4f-9a10-0000000000cc")) },
     Tags = withNulls ? null : ["a", "b"],
     Addresses = [new TagPayloadAddress { Street = null, City = "Springfield", Zip = null }],
     Counts = new Dictionary<string, int> { ["x"] = 1, ["y"] = 2 },
     Body = JsonElement.Parse("""{"nested":[1,2,{"k":null}]}"""),
     Letter = 'q',
+    OrderId = TagPayloadOrderId.From(Guid.Parse("0193c6a1-7d2e-7b4f-9a10-0000000000aa")),
+    MaybeOrderId = withNulls ? null : TagPayloadOrderId.From(Guid.Parse("0193c6a1-7d2e-7b4f-9a10-0000000000bb")),
   };
 
   private static JsonElement _payload(object message, string tag) =>
     MessageTagRegistry.GetTagsFor(message.GetType()).Single(t => t.Tag == tag).PayloadBuilder(message);
 
-  // What the generated builders wrote before #3101: the properties, in declaration order, in an object bag.
+  // What the generated builders wrote before #3101: the properties, in declaration order, in an object bag. One
+  // deliberate difference: a strong id is its UUID string, as its registered converter writes it on the transport,
+  // where reflection wrote its public members ({"Value": ...}).
+  private static readonly JsonSerializerOptions _bagOptions = new() { Converters = { new TagPayloadOrderIdJsonConverter() } };
+
   private static string _bagJson(TagPayloadShapesEvent e) =>
     JsonSerializer.SerializeToElement(new Dictionary<string, object?> {
       ["Id"] = e.Id,
@@ -82,7 +92,9 @@ public class TagPayloadWriterTests {
       ["Counts"] = e.Counts,
       ["Body"] = e.Body,
       ["Letter"] = e.Letter,
-    }).GetRawText();
+      ["OrderId"] = e.OrderId,
+      ["MaybeOrderId"] = e.MaybeOrderId,
+    }, _bagOptions).GetRawText();
 
   [Test]
   [Arguments(false)]
@@ -114,6 +126,19 @@ public class TagPayloadWriterTests {
     JsonValueKind.Array => element.EnumerateArray().Any(_holdsAnObject),
     _ => false,
   };
+
+  [Test]
+  public async Task PayloadBuilder_StrongId_WritesTheUuidStringTheTransportWritesAsync() {
+    var message = _shapes(withNulls: false);
+
+    var payload = _payload(message, "tag-payload-shapes");
+
+    // The bag wrote {"Value":"..."} here: reflection over the id's public members, not its converter.
+    await Assert.That(payload.GetProperty("OrderId").GetRawText()).IsEqualTo("\"0193c6a1-7d2e-7b4f-9a10-0000000000aa\"");
+    await Assert.That(payload.GetProperty("MaybeOrderId").GetRawText()).IsEqualTo("\"0193c6a1-7d2e-7b4f-9a10-0000000000bb\"");
+    await Assert.That(payload.GetProperty("Address").GetProperty("OwnerId").GetRawText())
+      .IsEqualTo("\"0193c6a1-7d2e-7b4f-9a10-0000000000cc\"");
+  }
 
   [Test]
   public async Task PayloadBuilder_ExtraJson_ReplacesInPlaceAndAppendsTheRestAsTheBagDidAsync() {
@@ -238,7 +263,14 @@ public sealed record TagPayloadAddress {
   public string? City { get; init; }
   /// <summary>The postal code.</summary>
   public int? Zip { get; init; }
+  /// <summary>A strong id nested in an object.</summary>
+  public TagPayloadOrderId? OwnerId { get; init; }
 }
+
+/// <summary>A strong id a tagged message carries.</summary>
+[WhizbangId]
+[PinnedId("6a1d3c5e-2b4f-4c7a-9e8d-1f2a3b4c5d6e")]
+public readonly partial struct TagPayloadOrderId;
 
 /// <summary>A tagged message with one property of each value shape a payload carries.</summary>
 [SignalTag(Tag = "tag-payload-shapes")]
@@ -282,6 +314,10 @@ public sealed record TagPayloadShapesEvent : IEvent {
   public JsonElement Body { get; init; }
   /// <summary>A char.</summary>
   public char Letter { get; init; }
+  /// <summary>A strong id.</summary>
+  public TagPayloadOrderId OrderId { get; init; }
+  /// <summary>A nullable strong id.</summary>
+  public TagPayloadOrderId? MaybeOrderId { get; init; }
 }
 
 /// <summary>A tagged message whose tag narrows its properties and merges extra JSON over them.</summary>
