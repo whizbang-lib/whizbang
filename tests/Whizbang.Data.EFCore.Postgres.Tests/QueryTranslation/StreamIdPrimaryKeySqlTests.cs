@@ -543,6 +543,12 @@ public class StreamIdPrimaryKeySqlTests {
   // A strongly-typed stream id (#3097)
   // ========================================
 
+  private const string KEY_EQUALITY = "w.id = @";
+  private const string KEY_IN_SET = "w.id::uuid = ANY (";
+  private const string DOCUMENT_ORDER_ID = "'OrderId'";
+  private const string ROW_ID = "w.id";
+  private const string SELECT_ROW_ID = "SELECT w.id";
+
   // A strongly-typed id takes a UUIDv7 only.
   private static readonly Guid _typedProbeId = new("018f2a6e-0000-7000-8000-000000000001");
   private static readonly Guid _typedOtherId = new("018f2a6e-0000-7000-8000-000000000002");
@@ -629,7 +635,7 @@ public class StreamIdPrimaryKeySqlTests {
     var id = TestOrderId.From(_typedProbeId);
     var sql = _typedRowSql(rows => rows.Where(r => r.Data.OrderId == id));
 
-    await Assert.That(sql).Contains("w.id = @");
+    await Assert.That(sql).Contains(KEY_EQUALITY);
   }
 
   /// <summary>The value may be on either side of the equality.</summary>
@@ -638,7 +644,7 @@ public class StreamIdPrimaryKeySqlTests {
     var id = TestOrderId.From(_typedProbeId);
     var sql = _typedRowSql(rows => rows.Where(r => id == r.Data.OrderId));
 
-    await Assert.That(sql).Contains("w.id = @");
+    await Assert.That(sql).Contains(KEY_EQUALITY);
   }
 
   /// <summary>
@@ -650,7 +656,7 @@ public class StreamIdPrimaryKeySqlTests {
     var guid = _typedProbeId;
     var sql = _typedSql(models => models.OrderBy(x => x.OrderId).Where(x => x.OrderId == TestOrderId.From(guid)));
 
-    await Assert.That(sql).Contains("w.id = @");
+    await Assert.That(sql).Contains(KEY_EQUALITY);
     await Assert.That(sql).Contains("ORDER BY w.id");
   }
 
@@ -660,8 +666,8 @@ public class StreamIdPrimaryKeySqlTests {
     var id = TestOrderId.From(_typedProbeId);
     var sql = _typedSql(models => models.Where(x => x.OrderId == id));
 
-    await Assert.That(sql).Contains("w.id = @");
-    await Assert.That(sql).Contains("'OrderId'");
+    await Assert.That(sql).Contains(KEY_EQUALITY);
+    await Assert.That(sql).Contains(DOCUMENT_ORDER_ID);
   }
 
   /// <summary>
@@ -673,7 +679,7 @@ public class StreamIdPrimaryKeySqlTests {
     var ids = new List<TestOrderId> { TestOrderId.From(_typedProbeId), TestOrderId.From(_typedOtherId) };
     var sql = _typedSql(models => models.Where(x => ids.Contains(x.OrderId)));
 
-    await Assert.That(sql).Contains("w.id::uuid = ANY (");
+    await Assert.That(sql).Contains(KEY_IN_SET);
   }
 
   /// <summary>A set held in an array is answered too.</summary>
@@ -682,7 +688,7 @@ public class StreamIdPrimaryKeySqlTests {
     var ids = new[] { TestOrderId.From(_typedProbeId), TestOrderId.From(_typedOtherId) };
     var sql = _typedSql(models => models.Where(x => ids.Contains(x.OrderId)));
 
-    await Assert.That(sql).Contains("w.id::uuid = ANY (");
+    await Assert.That(sql).Contains(KEY_IN_SET);
   }
 
   /// <summary>A projection of a strongly-typed stream id reads the row's id, as the id type, and not the document.</summary>
@@ -691,8 +697,8 @@ public class StreamIdPrimaryKeySqlTests {
     await using var db = _newTypedContext();
     var sql = db.Set<PerspectiveRow<TypedOrderModel>>().Select(r => r.Data).Select(x => new { x.OrderId, x.Title }).ToQueryString();
 
-    await Assert.That(sql).Contains("SELECT w.id");
-    await Assert.That(sql).DoesNotContain("'OrderId'");
+    await Assert.That(sql).Contains(SELECT_ROW_ID);
+    await Assert.That(sql).DoesNotContain(DOCUMENT_ORDER_ID);
   }
 
   /// <summary>
@@ -704,7 +710,7 @@ public class StreamIdPrimaryKeySqlTests {
     var sql = _typedSql(models => models.OrderBy(x => x.Title).ThenByDescending(x => x.OrderId));
 
     await Assert.That(sql).Contains("w.id::uuid DESC");
-    await Assert.That(sql).DoesNotContain("'OrderId'");
+    await Assert.That(sql).DoesNotContain(DOCUMENT_ORDER_ID);
   }
 
   /// <summary>A nullable strongly-typed stream id read from a row reads its id: a row always has one.</summary>
@@ -713,7 +719,7 @@ public class StreamIdPrimaryKeySqlTests {
     await using var db = _newTypedContext();
     var sql = db.Set<PerspectiveRow<TypedDraftModel>>().Select(r => r.Data).Select(x => x.DraftId).ToQueryString();
 
-    await Assert.That(sql).Contains("SELECT w.id");
+    await Assert.That(sql).Contains(SELECT_ROW_ID);
     await Assert.That(sql).DoesNotContain("'DraftId'");
   }
 
@@ -723,7 +729,7 @@ public class StreamIdPrimaryKeySqlTests {
     var id = TestOrderId.From(_typedProbeId);
     var sql = _typedSql(models => models.Where(x => x.ParentId == id).OrderBy(x => x.ParentId));
 
-    await Assert.That(sql).DoesNotContain("w.id");
+    await Assert.That(sql).DoesNotContain(ROW_ID);
   }
 
   /// <summary>An equality under OR is left alone, as for a Guid stream id.</summary>
@@ -732,7 +738,7 @@ public class StreamIdPrimaryKeySqlTests {
     var id = TestOrderId.From(_typedProbeId);
     var sql = _typedSql(models => models.Where(x => x.OrderId == id || x.Title == "a"));
 
-    await Assert.That(sql).DoesNotContain("w.id = @");
+    await Assert.That(sql).DoesNotContain(KEY_EQUALITY);
   }
 
   /// <summary>The stream id compared with another member of the same row names no single row, so nothing is added.</summary>
@@ -743,12 +749,24 @@ public class StreamIdPrimaryKeySqlTests {
     await Assert.That(sql).DoesNotContain("w.id =");
   }
 
+  /// <summary>A set that is a query of its own is tested for the row's id too, read as the id type.</summary>
+  [Test]
+  public async Task StrongId_ContainsOverASubquery_AddsPrimaryKeyAsync() {
+    await using var db = _newTypedContext();
+    var others = db.Set<PerspectiveRow<TypedOrderModel>>();
+    var sql = db.Set<PerspectiveRow<TypedOrderModel>>().Select(r => r.Data)
+      .Where(x => others.Where(o => o.Data.Title == "a").Select(o => o.Data.ParentId).Contains(x.OrderId))
+      .ToQueryString();
+
+    await Assert.That(sql).Contains("w.id::uuid IN (");
+  }
+
   /// <summary>
-  /// A strongly-typed stream id compared with an id read from another row, in a correlated subquery, has no Guid to
-  /// compare the key with, so the document test answers it alone.
+  /// A strongly-typed stream id compared with an id read from another row, in a correlated subquery, is answered by the
+  /// key too: the other row's id is converted to its Guid in SQL.
   /// </summary>
   [Test]
-  public async Task StrongId_ComparedWithAnIdFromAnotherRow_IsLeftAloneAsync() {
+  public async Task StrongId_ComparedWithAnIdFromAnotherRow_AddsPrimaryKeyAsync() {
     await using var db = _newTypedContext();
     var others = db.Set<PerspectiveRow<TypedOrderModel>>();
     var query = db.Set<PerspectiveRow<TypedOrderModel>>()
@@ -756,8 +774,8 @@ public class StreamIdPrimaryKeySqlTests {
 
     var rewritten = new StreamIdPrimaryKeyRewriter().Visit(query.Expression).ToString();
 
+    await Assert.That(rewritten).Contains("o.Id == Convert(r.Data.ParentId");
     await Assert.That(rewritten).Contains("o.Data.OrderId == r.Data.ParentId");
-    await Assert.That(rewritten).DoesNotContain("o.Id");
   }
 
   /// <summary>A nullable strongly-typed stream id compared with a value that is not null is answered by the primary key.</summary>
@@ -766,7 +784,7 @@ public class StreamIdPrimaryKeySqlTests {
     TestOrderId? id = TestOrderId.From(_typedProbeId);
     var sql = _typedDraftSql(models => models.Where(x => x.DraftId == id));
 
-    await Assert.That(sql).Contains("w.id = @");
+    await Assert.That(sql).Contains(KEY_EQUALITY);
   }
 
   /// <summary>The primary key is never null, so a comparison with null keeps finding the documents with no stream id.</summary>
@@ -774,7 +792,7 @@ public class StreamIdPrimaryKeySqlTests {
   public async Task StrongId_NullableStreamId_EqualsNull_IsLeftAloneAsync() {
     var sql = _typedDraftSql(models => models.Where(x => x.DraftId == null));
 
-    await Assert.That(sql).DoesNotContain("w.id");
+    await Assert.That(sql).DoesNotContain(ROW_ID);
   }
 
   /// <summary>A captured value that happens to be null is settled from the parameter, and the key is dropped.</summary>
@@ -783,7 +801,7 @@ public class StreamIdPrimaryKeySqlTests {
     TestOrderId? id = null;
     var sql = _typedDraftSql(models => models.Where(x => x.DraftId == id));
 
-    await Assert.That(sql).DoesNotContain("w.id");
+    await Assert.That(sql).DoesNotContain(ROW_ID);
   }
 
   /// <summary>A set of nullable strongly-typed ids can hold null, so it stays a document search.</summary>
@@ -792,6 +810,6 @@ public class StreamIdPrimaryKeySqlTests {
     var ids = new List<TestOrderId?> { TestOrderId.From(_typedProbeId), null };
     var sql = _typedDraftSql(models => models.Where(x => ids.Contains(x.DraftId)));
 
-    await Assert.That(sql).DoesNotContain("w.id");
+    await Assert.That(sql).DoesNotContain(ROW_ID);
   }
 }

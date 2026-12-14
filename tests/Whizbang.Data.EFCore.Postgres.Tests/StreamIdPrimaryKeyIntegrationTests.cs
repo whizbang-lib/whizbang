@@ -10,6 +10,7 @@ using Whizbang.Core;
 using Whizbang.Core.Lenses;
 using Whizbang.Core.Perspectives;
 using Whizbang.Data.EFCore.Postgres.Functions;
+using Whizbang.Data.EFCore.Postgres.Perspectives;
 using Whizbang.Data.EFCore.Postgres.QueryTranslation;
 using Whizbang.Testing.Containers;
 
@@ -32,12 +33,28 @@ public class StreamIdPrimaryKeyIntegrationTests {
   private static readonly Guid _otherDocumentId = new("018f2a6e-0000-7000-8000-000000000003");
   private static readonly Guid _objectFormId = new("018f2a6e-0000-7000-8000-000000000004");
 
+  /// <summary>
+  /// A version 4 row id, which <see cref="TestOrderId"/> refuses to construct from: data written before the type took
+  /// only version 7, and read through the stored form's unchecked load.
+  /// </summary>
+  private static readonly Guid _refusedVersionId = new("6f3c1f4e-6a8e-4c63-9d1e-2b7f0f6a1c55");
+
+  private const string SEEDED_AT = "'2026-01-01T00:00:00Z'";
+  private const string STRING_FORM = "string form";
+  private const string OBJECT_FORM = "object form";
+  private const string MISMATCHED = "mismatched";
+  private const string REFUSED_VERSION = "refused version";
+  private const string ASSIGNED = "assigned";
+  private const string UNASSIGNED = "unassigned";
+  private const string ASSIGNED_IN_THE_OBJECT_FORM = "assigned in the object form";
+
   static StreamIdPrimaryKeyIntegrationTests() {
     AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", false);
   }
 
   private const string TYPED_TABLE = "wh_per_stream_id_pk_typed_test";
   private const string TYPED_DRAFT_TABLE = "wh_per_stream_id_pk_typed_draft_test";
+  private const string TYPED_LINK_TABLE = "wh_per_stream_id_pk_typed_link_test";
 
   private string? _testDatabaseName;
   private NpgsqlDataSource? _dataSource;
@@ -89,6 +106,21 @@ public class StreamIdPrimaryKeyIntegrationTests {
     public TestOrderId OrderId { get; init; }
 
     public string Title { get; init; } = string.Empty;
+
+    /// <summary>Another order's id, which is no stream id of this row.</summary>
+    public TestOrderId? ParentId { get; init; }
+  }
+
+  /// <summary>A model with a strongly-typed stream id and a collection of other rows' ids, all in the UUID string form.</summary>
+  [SuppressIndexAdvisory("test fixture; its table is created by the test")]
+  public class TypedLinkModel {
+    [StreamId]
+    public TestOrderId LinkId { get; init; }
+
+    public string Title { get; init; } = string.Empty;
+
+    /// <summary>Other rows' ids, which are no stream ids of this row.</summary>
+    public List<TestOrderId> Links { get; init; } = [];
   }
 
   /// <summary>A model whose registered strongly-typed stream id is nullable, so a document can hold none.</summary>
@@ -105,6 +137,7 @@ public class StreamIdPrimaryKeyIntegrationTests {
     protected override void OnModelCreating(ModelBuilder modelBuilder) {
       modelBuilder.Entity<PerspectiveRow<TypedOrderModel>>(entity => _mapRow(entity, TYPED_TABLE));
       modelBuilder.Entity<PerspectiveRow<TypedDraftModel>>(entity => _mapRow(entity, TYPED_DRAFT_TABLE));
+      modelBuilder.Entity<PerspectiveRow<TypedLinkModel>>(entity => _mapRow(entity, TYPED_LINK_TABLE));
       global::Whizbang.Data.EFCore.Postgres.Perspectives.WhizbangIdConvention.Apply(modelBuilder, this);
     }
 
@@ -145,6 +178,7 @@ public class StreamIdPrimaryKeyIntegrationTests {
     StreamIdRegistry.Register<DraftModel>(nameof(DraftModel.DraftId));
     StreamIdRegistry.Register<TypedOrderModel>(nameof(TypedOrderModel.OrderId));
     StreamIdRegistry.Register<TypedDraftModel>(nameof(TypedDraftModel.DraftId));
+    StreamIdRegistry.Register<TypedLinkModel>(nameof(TypedLinkModel.LinkId));
 
     _context = new OrderDbContext(new DbContextOptionsBuilder<OrderDbContext>()
       .UseNpgsql(_dataSource)
@@ -161,7 +195,7 @@ public class StreamIdPrimaryKeyIntegrationTests {
 
     await using var connection = new NpgsqlConnection(connectionString);
     await connection.OpenAsync();
-    foreach (var table in new[] { TABLE, DRAFT_TABLE, TYPED_TABLE, TYPED_DRAFT_TABLE }) {
+    foreach (var table in new[] { TABLE, DRAFT_TABLE, TYPED_TABLE, TYPED_DRAFT_TABLE, TYPED_LINK_TABLE }) {
       await _createTableAsync(connection, table);
     }
 
@@ -175,15 +209,31 @@ public class StreamIdPrimaryKeyIntegrationTests {
 
     // Strongly-typed ids in both stored forms (#2518): the UUID string, and the object an earlier release wrote. One row
     // keeps the [StreamId] contract in each form, and one names a different id than its row.
+    // Rows written as the stored form writes them, at a fixed time.
     await connection.ExecuteAsync($$"""
       INSERT INTO {{TYPED_TABLE}} (id, data, metadata, scope, created_at, updated_at, version) VALUES
-        ('{{_matchingId}}', '{"OrderId": "{{_matchingId}}", "Title": "string form"}', '{}', '{}', now(), now(), 1),
-        ('{{_objectFormId}}', '{"OrderId": {"Value": "{{_objectFormId}}"}, "Title": "object form"}', '{}', '{}', now(), now(), 1),
-        ('{{_otherRowId}}', '{"OrderId": "{{_otherDocumentId}}", "Title": "mismatched"}', '{}', '{}', now(), now(), 1);
+        ('{{_matchingId}}', '{"OrderId": "{{_matchingId}}", "Title": "{{STRING_FORM}}", "ParentId": null}', '{}', '{}',
+          {{SEEDED_AT}}, {{SEEDED_AT}}, 1),
+        ('{{_objectFormId}}', '{"OrderId": {"Value": "{{_objectFormId}}"}, "Title": "{{OBJECT_FORM}}", "ParentId": {"Value": "{{_matchingId}}"} }',
+          '{}', '{}', {{SEEDED_AT}}, {{SEEDED_AT}}, 1),
+        ('{{_otherRowId}}', '{"OrderId": "{{_otherDocumentId}}", "Title": "{{MISMATCHED}}", "ParentId": null}', '{}', '{}',
+          {{SEEDED_AT}}, {{SEEDED_AT}}, 1),
+        ('{{_refusedVersionId}}', '{"OrderId": "{{_refusedVersionId}}", "Title": "{{REFUSED_VERSION}}", "ParentId": null}', '{}', '{}',
+          {{SEEDED_AT}}, {{SEEDED_AT}}, 1);
+      INSERT INTO {{TYPED_LINK_TABLE}} (id, data, metadata, scope, created_at, updated_at, version) VALUES
+        ('{{_matchingId}}', '{"LinkId": "{{_matchingId}}", "Title": "{{STRING_FORM}}",
+          "Links": ["{{_objectFormId}}", "{{_otherDocumentId}}", "{{_refusedVersionId}}"]}', '{}', '{}', {{SEEDED_AT}}, {{SEEDED_AT}}, 1),
+        ('{{_objectFormId}}', '{"LinkId": "{{_objectFormId}}", "Title": "{{OBJECT_FORM}}", "Links": []}', '{}', '{}',
+          {{SEEDED_AT}}, {{SEEDED_AT}}, 1),
+        ('{{_otherRowId}}', '{"LinkId": "{{_otherDocumentId}}", "Title": "{{MISMATCHED}}", "Links": []}', '{}', '{}',
+          {{SEEDED_AT}}, {{SEEDED_AT}}, 1),
+        ('{{_refusedVersionId}}', '{"LinkId": "{{_refusedVersionId}}", "Title": "{{REFUSED_VERSION}}", "Links": []}', '{}', '{}',
+          {{SEEDED_AT}}, {{SEEDED_AT}}, 1);
       INSERT INTO {{TYPED_DRAFT_TABLE}} (id, data, metadata, scope, created_at, updated_at, version) VALUES
-        ('{{_matchingId}}', '{"DraftId": "{{_matchingId}}", "Title": "assigned"}', '{}', '{}', now(), now(), 1),
-        ('{{_objectFormId}}', '{"DraftId": {"Value": "{{_objectFormId}}"}, "Title": "assigned in the object form"}', '{}', '{}', now(), now(), 1),
-        ('{{_otherRowId}}', '{"DraftId": null, "Title": "unassigned"}', '{}', '{}', now(), now(), 1);
+        ('{{_matchingId}}', '{"DraftId": "{{_matchingId}}", "Title": "{{ASSIGNED}}"}', '{}', '{}', {{SEEDED_AT}}, {{SEEDED_AT}}, 1),
+        ('{{_objectFormId}}', '{"DraftId": {"Value": "{{_objectFormId}}"}, "Title": "{{ASSIGNED_IN_THE_OBJECT_FORM}}"}', '{}', '{}',
+          {{SEEDED_AT}}, {{SEEDED_AT}}, 1),
+        ('{{_otherRowId}}', '{"DraftId": null, "Title": "{{UNASSIGNED}}"}', '{}', '{}', {{SEEDED_AT}}, {{SEEDED_AT}}, 1);
       """);
   }
 
@@ -344,8 +394,8 @@ public class StreamIdPrimaryKeyIntegrationTests {
     var byString = await _typedModels().Where(x => x.OrderId == stringForm).ToListAsync();
     var byObject = await _typedModels().Where(x => x.OrderId == objectForm).ToListAsync();
 
-    await Assert.That(byString.Select(m => m.Title)).IsEquivalentTo(["string form"]);
-    await Assert.That(byObject.Select(m => m.Title)).IsEquivalentTo(["object form"]);
+    await Assert.That(byString.Select(m => m.Title)).IsEquivalentTo([STRING_FORM]);
+    await Assert.That(byObject.Select(m => m.Title)).IsEquivalentTo([OBJECT_FORM]);
   }
 
   [Test]
@@ -353,7 +403,7 @@ public class StreamIdPrimaryKeyIntegrationTests {
     var ids = new List<TestOrderId> { TestOrderId.From(_matchingId), TestOrderId.From(_objectFormId), TestOrderId.From(_otherDocumentId) };
     var found = await _typedModels().Where(x => ids.Contains(x.OrderId)).ToListAsync();
 
-    await Assert.That(found.Select(m => m.Title)).IsEquivalentTo(["string form", "object form"]);
+    await Assert.That(found.Select(m => m.Title)).IsEquivalentTo([STRING_FORM, OBJECT_FORM]);
   }
 
   /// <summary>A row whose document names a different id than its row is found by neither, as for a Guid stream id.</summary>
@@ -387,11 +437,22 @@ public class StreamIdPrimaryKeyIntegrationTests {
     var byValue = await drafts.Where(x => x.DraftId == assigned).ToListAsync();
     var byObjectFormValue = await drafts.Where(x => x.DraftId == assignedInTheObjectForm).ToListAsync();
 
-    await Assert.That(byLiteral.Select(d => d.Title)).IsEquivalentTo(["unassigned"]);
-    await Assert.That(byVariable.Select(d => d.Title)).IsEquivalentTo(["unassigned"]);
-    await Assert.That(bySet.Select(d => d.Title)).IsEquivalentTo(["unassigned"]);
-    await Assert.That(byValue.Select(d => d.Title)).IsEquivalentTo(["assigned"]);
-    await Assert.That(byObjectFormValue.Select(d => d.Title)).IsEquivalentTo(["assigned in the object form"]);
+    await Assert.That(byLiteral.Select(d => d.Title)).IsEquivalentTo([UNASSIGNED]);
+    await Assert.That(byVariable.Select(d => d.Title)).IsEquivalentTo([UNASSIGNED]);
+    await Assert.That(bySet.Select(d => d.Title)).IsEquivalentTo([UNASSIGNED]);
+    await Assert.That(byValue.Select(d => d.Title)).IsEquivalentTo([ASSIGNED]);
+    await Assert.That(byObjectFormValue.Select(d => d.Title)).IsEquivalentTo([ASSIGNED_IN_THE_OBJECT_FORM]);
+  }
+
+  /// <summary>A set holding null and a value stays a document search, and finds both the document with no id and the value's.</summary>
+  [Test]
+  public async Task StrongId_NullableSetHoldingNullAndAValue_FindsBothAsync() {
+    var ids = new List<TestOrderId?> { null, TestOrderId.From(_objectFormId) };
+    var drafts = _typedContext!.Set<PerspectiveRow<TypedDraftModel>>().Select(r => r.Data);
+
+    var found = await drafts.Where(x => ids.Contains(x.DraftId)).Select(x => x.Title).ToListAsync();
+
+    await Assert.That(found).IsEquivalentTo([UNASSIGNED, ASSIGNED_IN_THE_OBJECT_FORM]);
   }
 
   /// <summary>A read of a strongly-typed stream id reads the row's id, as the id type (#2423, #3097).</summary>
@@ -399,9 +460,127 @@ public class StreamIdPrimaryKeyIntegrationTests {
   public async Task StrongId_ProjectedStreamIdRead_ReadsTheRowIdAsync() {
     var read = await _typedModels().Select(x => new { x.OrderId, x.Title }).ToListAsync();
 
-    await Assert.That(read.Single(r => r.Title == "string form").OrderId).IsEqualTo(TestOrderId.From(_matchingId));
-    await Assert.That(read.Single(r => r.Title == "object form").OrderId).IsEqualTo(TestOrderId.From(_objectFormId));
-    await Assert.That(read.Single(r => r.Title == "mismatched").OrderId).IsEqualTo(TestOrderId.From(_otherRowId));
+    await Assert.That(read.Single(r => r.Title == STRING_FORM).OrderId).IsEqualTo(TestOrderId.From(_matchingId));
+    await Assert.That(read.Single(r => r.Title == OBJECT_FORM).OrderId).IsEqualTo(TestOrderId.From(_objectFormId));
+    await Assert.That(read.Single(r => r.Title == MISMATCHED).OrderId).IsEqualTo(TestOrderId.From(_otherRowId));
+  }
+
+  // A row id the id type's version rule refuses is read through the stored form's unchecked load, as the document was
+  // before (#3097): a read of r.Id converted to the id type must never call the type's checked conversion from Guid.
+
+  private static TestOrderId _refusedVersion => WhizbangIdValues<TestOrderId>.Load(_refusedVersionId);
+
+  [Test]
+  public async Task StrongId_RefusedVersion_ProjectedStreamIdRead_LoadsTheIdUncheckedAsync() {
+    var ids = await _typedModels().Select(x => x.OrderId).ToListAsync();
+
+    await Assert.That(ids).Contains(_refusedVersion);
+    await Assert.That(ids.Count).IsEqualTo(4);
+  }
+
+  [Test]
+  public async Task StrongId_RefusedVersion_SortOnTheStreamId_OrdersByTheRowIdAsync() {
+    var titles = await _typedModels().Select(x => x.Title).ToListAsync();
+
+    await Assert.That(titles).IsEquivalentTo([STRING_FORM, MISMATCHED, OBJECT_FORM, REFUSED_VERSION], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+  }
+
+  [Test]
+  public async Task StrongId_RefusedVersion_AnonymousProjection_LoadsTheIdUncheckedAsync() {
+    var read = await _typedModels().Select(x => new { x.OrderId, x.Title }).ToListAsync();
+
+    await Assert.That(read.Single(r => r.Title == REFUSED_VERSION).OrderId).IsEqualTo(_refusedVersion);
+  }
+
+  /// <summary>A final projection EF Core evaluates on the client still reads the id through the mapping, in SQL.</summary>
+  [Test]
+  public async Task StrongId_RefusedVersion_ClientEvaluatedProjection_LoadsTheIdUncheckedAsync() {
+    var labels = await _typedModels().Select(x => _label(x.OrderId, x.Title)).ToListAsync();
+
+    await Assert.That(labels).Contains($"{REFUSED_VERSION}:{_refusedVersionId}");
+  }
+
+  private static string _label(TestOrderId id, string title) => $"{title}:{id.ToGuid()}";
+
+  [Test]
+  public async Task StrongId_RefusedVersion_EqualityAndSet_FindTheRowAsync() {
+    var id = _refusedVersion;
+    var ids = new List<TestOrderId> { _refusedVersion };
+
+    var byEquality = await _typedModels().Where(x => x.OrderId == id).Select(x => x.Title).ToListAsync();
+    var bySet = await _typedModels().Where(x => ids.Contains(x.OrderId)).Select(x => x.Title).ToListAsync();
+
+    await Assert.That(byEquality).IsEquivalentTo([REFUSED_VERSION]);
+    await Assert.That(bySet).IsEquivalentTo([REFUSED_VERSION]);
+  }
+
+  // Sets and values that are not a captured value
+
+  /// <summary>
+  /// A set that is a query of its own is tested for the row's id too: the rows are those both tests find, so a row whose
+  /// document names another id than its row (mismatched) is not returned, as for a Guid stream id.
+  /// </summary>
+  [Test]
+  public async Task StrongId_ContainsOverASubquery_FindsTheRowsByBothTestsAsync() {
+    var others = _typedContext!.Set<PerspectiveRow<TypedOrderModel>>();
+    var query = _typedModels()
+      .Where(x => others.Where(o => o.Data.Title == OBJECT_FORM || o.Data.Title == MISMATCHED).Select(o => o.Data.OrderId).Contains(x.OrderId))
+      .Select(x => x.Title);
+
+    var titles = await query.ToListAsync();
+
+    await Assert.That(titles).IsEquivalentTo([OBJECT_FORM]);
+    await Assert.That(query.ToQueryString()).Contains("w.id::uuid IN (");
+  }
+
+  /// <summary>
+  /// A set read from another row of the query (a correlated collection) is tested for the row's id too, and finds the
+  /// rows whose ids the collection holds, a refused version among them: the row whose document names an id the
+  /// collection holds, but whose row id it does not, is found by neither test together, as for a Guid stream id.
+  /// </summary>
+  /// <remarks>
+  /// Every document here holds its ids in the UUID string form: the document test of a correlated collection reads the
+  /// item with a plain cast, which an id still in the object form fails (22P02) with or without the key beside it.
+  /// </remarks>
+  [Test]
+  public async Task StrongId_ContainsOverACorrelatedCollection_FindsTheLinkedRowsAsync() {
+    var others = _typedContext!.Set<PerspectiveRow<TypedLinkModel>>();
+    var query = _typedContext.Set<PerspectiveRow<TypedLinkModel>>()
+      .Where(r => r.Data.Title == STRING_FORM)
+      .SelectMany(r => others.Where(o => r.Data.Links.Contains(o.Data.LinkId)).Select(o => o.Data.Title));
+
+    var titles = await query.ToListAsync();
+
+    await Assert.That(titles).IsEquivalentTo([OBJECT_FORM, REFUSED_VERSION]);
+    await Assert.That(query.ToQueryString()).Contains("to_jsonb(w0.id::uuid)");
+  }
+
+  /// <summary>
+  /// A value read from another row of the query (a correlated subquery), here in the object form, is compared with the
+  /// key as its Guid, read in SQL, and finds the row it names.
+  /// </summary>
+  [Test]
+  public async Task StrongId_EqualityWithACorrelatedValue_FindsTheRowItNamesAsync() {
+    var others = _typedContext!.Set<PerspectiveRow<TypedOrderModel>>();
+    var query = _typedContext.Set<PerspectiveRow<TypedOrderModel>>()
+      .Where(r => r.Data.Title == OBJECT_FORM)
+      .SelectMany(r => others.Where(o => o.Data.OrderId == r.Data.ParentId).Select(o => o.Data.Title));
+
+    var titles = await query.ToListAsync();
+
+    await Assert.That(titles).IsEquivalentTo([STRING_FORM]);
+    await Assert.That(query.ToQueryString()).Contains("w0.id = ");
+  }
+
+  /// <summary>A sort on a strongly-typed stream id is served by the primary key's order: the plan has no sort of its own.</summary>
+  [Test]
+  public async Task StrongId_SortOnTheStreamId_PlansOnThePrimaryKeyAsync() {
+    var command = _typedModels().Select(x => x.Title).CreateDbCommand();
+
+    var plan = await _explainAsync(command.CommandText, command.Parameters, verbose: false, seqScanOff: true);
+
+    await Assert.That(plan).Contains($"{TYPED_TABLE}_pkey");
+    await Assert.That(plan).DoesNotContain("Sort");
   }
 
   /// <summary>

@@ -59,12 +59,12 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// <para>
 /// <b>Strongly-typed stream ids (#3097).</b> A <c>[StreamId]</c> property whose type is a <c>[WhizbangId]</c> (or its
 /// nullable) is treated as a Guid one. An equality compares <c>r.Id</c> with the value's Guid, through the id's conversion
-/// to Guid, under the same null rules; a value read from another row of the query (a correlated subquery) has no such
-/// conversion in SQL, and is left to the document test. A set test, a projection and a sort key read <c>r.Id</c> as the
-/// id type, which EF Core writes as a cast of the uuid to uuid (<c>w.id::uuid</c>) and PostgreSQL drops when it parses
-/// the query, so the key's index still answers it, and the id is read back through the id type's mapping. The document
-/// test beside the key still reads the id in either stored form, the UUID string or the object <c>{"Value": ...}</c> an
-/// earlier release wrote, so the rows a filter returns do not change.
+/// to Guid, under the same null rules, whether the value is a query parameter or an id read from another row of the
+/// query (a correlated subquery). A set test, a projection and a sort key read <c>r.Id</c> as the id type, which EF Core
+/// writes as a cast of the uuid to uuid (<c>w.id::uuid</c>), which PostgreSQL drops when it parses the query, so the
+/// key's index still answers it; the id is read back through the id type's mapping, whose load does not apply the type's
+/// version rule. The document test beside the key still reads the id in either stored form, the UUID string or the object
+/// <c>{"Value": ...}</c> an earlier release wrote.
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/perspectives/physical-fields#stream-id-filters</docs>
@@ -355,10 +355,7 @@ public sealed class StreamIdPrimaryKeyRewriter : ExpressionVisitor {
         // an equality with a value that can be null adds the key only when the value is not null (EF Core
         // settles that from the parameter's value), and a set that can hold null stays a document search.
         if (conjunct is BinaryExpression) {
-          if (_keyOf(other) is not { } value) {
-            return null;
-          }
-
+          var value = _keyOf(other);
           var key = Expression.Equal(_as(id, value.Type), value);
           return _canBeNull(value.Type)
             ? Expression.OrElse(Expression.Equal(value, Expression.Constant(null, value.Type)), key)
@@ -375,20 +372,16 @@ public sealed class StreamIdPrimaryKeyRewriter : ExpressionVisitor {
 
   /// <summary>
   /// The value an equality compares <c>r.Id</c> with: a Guid value as it is, and a strongly-typed id (#3097) as its
-  /// Guid, the value the row's id holds, through the id's conversion to Guid, which EF Core applies to the query
-  /// parameter's value. Null for a strongly-typed id read from a row of the query, as in a correlated subquery: that
-  /// conversion has no SQL, so such a comparison is left to the document test.
+  /// Guid, the value the row's id holds, through the id's conversion to Guid. EF Core applies that conversion to a query
+  /// parameter's value, and to an id read from another row (a correlated subquery) in SQL, as a cast of the id it reads.
   /// </summary>
-  private static Expression? _keyOf(Expression value) {
+  private static Expression _keyOf(Expression value) {
     if (!_isStrongId(value.Type)) {
       return value;
     }
 
-    if (_references(value, parameter: null)) {
-      return null;
-    }
-
-    return Expression.Convert(value, _canBeNull(value.Type) ? typeof(Guid?) : typeof(Guid));
+    var guid = _canBeNull(value.Type) ? typeof(Guid?) : typeof(Guid);
+    return Expression.Convert(value, guid);
   }
 
   /// <summary>Whether the type, or its nullable's underlying type, is a strongly-typed id with a registered stored form.</summary>
@@ -397,18 +390,11 @@ public sealed class StreamIdPrimaryKeyRewriter : ExpressionVisitor {
 
   /// <summary>
   /// The expression converted to <paramref name="type"/> when it is not already of it: Guid to Guid?, and a row's id to a
-  /// strongly-typed id or its nullable (#3097), through the id type itself, whose conversion from Guid is the one there is.
+  /// strongly-typed id or its nullable (#3097), through the id type's conversion from Guid, which EF Core translates as
+  /// a cast to the id's mapping and reads back through that mapping's unchecked load, never the conversion itself.
   /// </summary>
-  private static Expression _as(Expression expression, Type type) {
-    if (expression.Type == type) {
-      return expression;
-    }
-
-    var bare = Nullable.GetUnderlyingType(type) ?? type;
-    return bare == expression.Type || bare == type
-      ? Expression.Convert(expression, type)
-      : Expression.Convert(Expression.Convert(expression, bare), type);
-  }
+  private static Expression _as(Expression expression, Type type) =>
+    expression.Type == type ? expression : Expression.Convert(expression, type);
 
   private static bool _canBeNull(Type type) => Nullable.GetUnderlyingType(type) is not null;
 
@@ -449,8 +435,7 @@ public sealed class StreamIdPrimaryKeyRewriter : ExpressionVisitor {
       ? _conjuncts(and.Left).Concat(_conjuncts(and.Right))
       : [body];
 
-  /// <summary>Whether the expression reads <paramref name="parameter"/>, or with none given, any parameter at all.</summary>
-  private static bool _references(Expression expression, ParameterExpression? parameter) {
+  private static bool _references(Expression expression, ParameterExpression parameter) {
     var finder = new ParameterFinder(parameter);
     finder.Visit(expression);
     return finder.Found;
@@ -494,11 +479,11 @@ public sealed class StreamIdPrimaryKeyRewriter : ExpressionVisitor {
     public override Expression? Visit(Expression? node) => node == from ? to : base.Visit(node);
   }
 
-  private sealed class ParameterFinder(ParameterExpression? parameter) : ExpressionVisitor {
+  private sealed class ParameterFinder(ParameterExpression parameter) : ExpressionVisitor {
     public bool Found { get; private set; }
 
     protected override Expression VisitParameter(ParameterExpression node) {
-      Found |= parameter is null || node == parameter;
+      Found |= node == parameter;
       return node;
     }
   }
