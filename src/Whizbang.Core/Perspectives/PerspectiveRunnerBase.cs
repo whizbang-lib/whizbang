@@ -477,7 +477,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         : await _applyCoordinator.AcquireAsync(streamId, perspectiveName, cancellationToken).ConfigureAwait(false);
     var completion = await _replayCheckedAsync(
         streamId, perspectiveName, snapshotModel, latest.SnapshotData,
-        new ReplayFrom(latest.SnapshotEventId, ReadThroughArchiveAfterVersion: null, latest.CollectivesThroughSequence), cancellationToken);
+        new ReplayFrom(latest.SnapshotEventId, ReadThroughArchiveAfterVersion: null, latest.CollectivesThroughSequence) {
+          StampMark = latest.StampMark,
+        }, cancellationToken);
     return [completion];
   }
 
@@ -1509,7 +1511,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     // handler / no applier is registered (the call returns the same list unchanged).
     if (_collectiveReplayApplier is not null && events.Count > 0) {
       events = await _collectiveReplayApplier.InterleaveForReplayAsync(
-          typeof(TModel), events, cancellationToken);
+          typeof(TModel), events, state.StreamId, cancellationToken);
       state.Events = events;
     }
 
@@ -2557,9 +2559,12 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     var snapshotEventId = snapshotAt.Position ?? state.LastSuccessfulEventId!.Value;
     var snapshotCommitSequence = await _eventStore.GetCommitSequenceAsync(
         snapshotEventId, cancellationToken);
+    // #3028 I5: the row holds every stamp but those anchored at its last event, which an apply recorded after this write.
+    var stampMark = await _stampMarkAsync(streamId, state.LastSuccessfulEventId, cancellationToken);
     await _writeCadenceSnapshotAsync(
         streamId, perspectiveName,
-        new CadenceSnapshot(snapshotEventId, snapshotCommitSequence, snapshotBeforeWrite ?? _toSnapshotJson(updatedModel), collectivesThroughSequence),
+        new CadenceSnapshot(snapshotEventId, snapshotCommitSequence, snapshotBeforeWrite ?? _toSnapshotJson(updatedModel), collectivesThroughSequence,
+          stampMark),
         snapshotRetention, cancellationToken);
     _eventsSinceLastSnapshot.TryRemove(streamId, out _);
   }
@@ -3336,7 +3341,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         new ReplayFrom(
             snapshot.SnapshotEventId,
             snapshot.ArchivedThroughVersion is null ? null : snapshot.SnapshotVersion,
-            snapshot.CollectivesThroughSequence),
+            snapshot.CollectivesThroughSequence) {
+          StampMark = snapshot.StampMark,
+        },
         HasSnapshot: true,
         announceReplay);
   }
@@ -3662,7 +3669,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       FoldsCollectives = foldsCollectives,
       FanOutKeys = _modelHasFanOuts() ? new FanOutKeys() : null,
       CollectiveStartSequence = collectiveStartSequence,
-      HeldThrough = new CollectiveHold(foldsCollectives, heldStart, startDescribed: replayFromEventId is null || heldStart is not null),
+      HeldThrough = new CollectiveHold(foldsCollectives, heldStart, startDescribed: replayFromEventId is null || heldStart is not null) {
+        StampMark = from.StampMark,
+      },
     };
 
     // v0.688 - Rewind catch-up loop (a production forensic fix). The original
@@ -3714,6 +3723,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
 
     var outcome = run.Outcome;
     outcome.CollectivesHeldThrough = run.HeldThrough.Mark;
+    outcome.StampsHeldThrough = run.HeldThrough.StampMark;
     outcome.CollectivesSettled = run.HeldThrough.Settled;
     return await _finishReplayAsync(outcome, cancellationToken);
   }
@@ -3811,6 +3821,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
           is { Known: true } tenant) {
       var replayStart = new global::Whizbang.Core.Perspectives.CollectiveReplayStart(tenant.TenantId, run.From.EventId, run.CollectiveStartSequence) {
         CollectivesThroughSequence = run.From.CollectivesThroughSequence,
+        RowId = run.Outcome.StreamId,
+        StampMark = run.From.StampMark,
       };
       var merged = await _collectiveReplayApplier!.InterleaveAfterAsync(typeof(TModel), events, replayStart, cancellationToken);
       var foldedCollectives = run.FoldedCollectives;
@@ -3950,7 +3962,11 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       outcome.UpdatedModel = (TModel?)_collectiveReplayApplier!.ApplyInMemory(
           typeof(TModel), updatedModel, outcome.StreamId, envelope.Payload);
       outcome.ProducedByApply = true;
-      run.HeldThrough.Fold(envelope.LocalCommitSequence);
+      if (envelope.Payload is global::Whizbang.Core.Perspectives.StampedCollectiveEvent stamped) {
+        run.HeldThrough.FoldStamp(stamped.Seq);
+      } else {
+        run.HeldThrough.Fold(envelope.LocalCommitSequence);
+      }
       // #1970: a collective still in flight may yet reach the row live, so no snapshot of this replay says what it holds.
       if (_collectiveReplayApplier.IsInFlight(envelope.Payload)) {
         run.HeldThrough.MeetInFlight();
@@ -4125,7 +4141,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
           prefixAt.MessageId.Value, cancellationToken);
       await _writeCadenceSnapshotAsync(
           streamId, perspectiveName,
-          new CadenceSnapshot(prefixAt.MessageId.Value, intermediateCommitSequence, _toSnapshotJson(outcome.UpdatedModel!), run.HeldThrough.Mark),
+          new CadenceSnapshot(prefixAt.MessageId.Value, intermediateCommitSequence, _toSnapshotJson(outcome.UpdatedModel!), run.HeldThrough.Mark,
+            run.HeldThrough.StampMark),
           _snapshotOptions!.Value.MaxSnapshotsPerStream, cancellationToken);
       run.EventsSinceIntermediateSnapshot = 0;
     } catch (Exception snapshotEx) when (snapshotEx is not OperationCanceledException) {
@@ -4425,7 +4442,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
           snapshotEventId, cancellationToken);
       await _writeCadenceSnapshotAsync(
           streamId, perspectiveName,
-          new CadenceSnapshot(snapshotEventId, afterReplayCommitSequence, snapshotBeforeWrite ?? _toSnapshotJson(updatedModel), outcome.CollectivesHeldThrough),
+          new CadenceSnapshot(snapshotEventId, afterReplayCommitSequence, snapshotBeforeWrite ?? _toSnapshotJson(updatedModel), outcome.CollectivesHeldThrough,
+            outcome.StampsHeldThrough),
           _snapshotOptions.Value.MaxSnapshotsPerStream, cancellationToken);
       _eventsSinceLastSnapshot.TryRemove(streamId, out _);
       return null; // handed to the store
@@ -4576,6 +4594,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     public JsonDocument? ModelAtLastEvent { get; set; }
     // How far the row held its collectives at its last event (#1963): the mark the replay's snapshot records.
     public long? CollectivesHeldThrough { get; set; }
+    // The highest stamp the row held at its last event (#3028 I5): the stamp mark the replay's snapshot records.
+    public long? StampsHeldThrough { get; set; }
     // #1970: false when the replay folded a collective still in flight; its snapshot is then not taken.
     public bool CollectivesSettled { get; set; } = true;
     // The first of the stream's own events the replay read (#2152, #2154): a row the replay inserts is dated at it, or at
@@ -4592,7 +4612,15 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   }
 
   /// <summary>Where a replay starts: the snapshot's event, its archive mark and its collectives mark (#1963).</summary>
-  private readonly record struct ReplayFrom(Guid? EventId, long? ReadThroughArchiveAfterVersion, long? CollectivesThroughSequence);
+  private readonly record struct ReplayFrom(Guid? EventId, long? ReadThroughArchiveAfterVersion, long? CollectivesThroughSequence) {
+    /// <summary>
+    /// The highest stamp the start holds (#3028 I5): zero from the stream's start, the snapshot's mark from a snapshot,
+    /// and null from a snapshot that records none.
+    /// </summary>
+    public long? StampMark { get => EventId is null ? 0 : _stampMark; init => _stampMark = value; }
+
+    private readonly long? _stampMark;
+  }
 
   /// <summary>
   /// How far a replayed row holds its collectives at its last stream event (#1963). The collectives folded since that
@@ -4622,7 +4650,22 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       _unstamped |= _pendingUnstamped;
       _pending = null;
       _pendingUnstamped = false;
+      if (StampMark is long held && _pendingStamp is long stamp) {
+        StampMark = Math.Max(held, stamp);
+      }
+      _pendingStamp = null;
     }
+
+    /// <summary>
+    /// A stamp folded (#3028 I5): held once the next stream event is reached, as a collective is. A replay whose start
+    /// records no stamp mark cannot say which stamps it holds, so its snapshots record none either.
+    /// </summary>
+    public void FoldStamp(long seq) => _pendingStamp = _pendingStamp is long pending ? Math.Max(pending, seq) : seq;
+
+    /// <summary>The highest stamp the row holds at its last stream event: the stamp mark a snapshot there records.</summary>
+    public long? StampMark { get; set; }
+
+    private long? _pendingStamp;
 
     /// <summary>
     /// The mark a snapshot at the last stream event records: none for a model with no collectives, and none once an
@@ -4657,6 +4700,16 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   private global::System.Collections.Generic.IReadOnlyList<string> _collectiveEventTypeNames() =>
       _collectiveReplayApplier?.CollectiveEventTypeNamesFor(
           global::Whizbang.Core.TypeNameFormatter.FormatClrTypeName(typeof(TModel)).Replace('+', '.')) ?? [];
+
+  /// <summary>
+  /// The highest stamp a snapshot of the row holds (#3028 I5), read from the store: every stamp of the row but those
+  /// anchored at <paramref name="lastEventId"/>, or every stamp when it is null. None for a model with no collectives or a
+  /// host whose applier keeps no stamps.
+  /// </summary>
+  private async Task<long?> _stampMarkAsync(Guid streamId, Guid? lastEventId, CancellationToken cancellationToken) =>
+      _collectiveReplayApplier is not null && _modelHasCollectives()
+        ? await _collectiveReplayApplier.StampMarkAsync(typeof(TModel), streamId, lastEventId, cancellationToken)
+        : null;
 
   /// <summary>The collective snapshot fence, when a driver registered one (#1963).</summary>
   private global::Whizbang.Core.Perspectives.ICollectiveSnapshotFence? _collectiveSnapshotFence =>
@@ -4784,6 +4837,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       collectiveFence = await _readCollectiveFenceAsync(applyRead.Scope?.TenantId, cancellationToken);
     }
 
+    // #3028 I5: the row as read holds every stamp of it, those anchored at its last event too. The mark is read before and
+    // after the row, and a stamp recorded between the two defers the snapshot, which could not say whether it holds it.
+    var stampMarkBefore = await _stampMarkAsync(streamId, lastEventId: null, cancellationToken);
     var model = await _perspectiveStore.GetByStreamIdAsync(streamId, cancellationToken);
     if (model is null) {
       // The perspective purged the row, an eviction removed it, or no event ever produced one: nothing to snapshot.
@@ -4799,6 +4855,10 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     if (collectiveMark.Deferred) {
       return global::Whizbang.Core.Perspectives.SnapshotBootstrapOutcome.Deferred;
     }
+    if (stampMarkBefore != await _stampMarkAsync(streamId, lastEventId: null, cancellationToken)) {
+      _deferSnapshot(perspectiveName, streamId);
+      return global::Whizbang.Core.Perspectives.SnapshotBootstrapOutcome.Deferred;
+    }
 
     var snapshotData = _toSnapshotJson(model);
     // Slice 26.11 / production forensic G4: bootstrap must stamp commit_sequence so the bootstrap snapshot
@@ -4808,8 +4868,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     var bootstrapCommitSequence = await _eventStore.GetCommitSequenceAsync(
         lastProcessedEventId, cancellationToken);
     await _snapshotStore.CreateSnapshotAsync(
-        streamId, perspectiveName, lastProcessedEventId, bootstrapCommitSequence, snapshotData, collectiveMark.ThroughSequence,
-        cancellationToken);
+        streamId, perspectiveName, lastProcessedEventId, bootstrapCommitSequence, snapshotData,
+        new global::Whizbang.Core.Perspectives.CollectiveSnapshotMarks(collectiveMark.ThroughSequence, stampMarkBefore), cancellationToken);
 
     _logger.LogDebug(
         "Bootstrap snapshot created for {PerspectiveName} stream {StreamId} at event {EventId}",
@@ -4882,7 +4942,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         [.. read.Where(e => e.LocalStreamVersion is long version && version <= boundaryVersion)],
         await _streamOrderRuleAsync(cancellationToken));
     // #2456: the row's collectives through the boundary, and the mark that says which ones the snapshot holds.
-    var (folded, collectivesMark, collectivesStart) = await _collectivesThroughBoundaryAsync(floor, model is not null, through, cancellationToken);
+    var (folded, collectivesMark, collectivesStart) = await _collectivesThroughBoundaryAsync(streamId, floor, model is not null, through, cancellationToken);
     // The live apply's own fold (#2246), so the boundary model is folded exactly as the row was: a purge stays purged
     // unless an Apply resurrects it, an Apply that throws is skipped, and a scaffold no Apply returned is no model.
     var fold = new ApplyState {
@@ -4962,18 +5022,21 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// the boundary, so the snapshot at the boundary does not hold it, and a replay from the snapshot folds it. A collective
   /// placed before the stream's first event with no floor below had no row to reach live, so it is not folded either.
   /// </summary>
-  private async Task<(global::System.Collections.Generic.IReadOnlyList<global::Whizbang.Core.Observability.MessageEnvelope<global::Whizbang.Core.IEvent>> Folded, long? Mark, global::Whizbang.Core.Perspectives.CollectiveReplayStart? Start)> _collectivesThroughBoundaryAsync(
+  private async Task<(global::System.Collections.Generic.IReadOnlyList<global::Whizbang.Core.Observability.MessageEnvelope<global::Whizbang.Core.IEvent>> Folded, global::Whizbang.Core.Perspectives.CollectiveSnapshotMarks Marks, global::Whizbang.Core.Perspectives.CollectiveReplayStart? Start)> _collectivesThroughBoundaryAsync(
+      Guid streamId,
       global::Whizbang.Core.Perspectives.PerspectiveSnapshotFloor? floor,
       bool fromARow,
       global::System.Collections.Generic.IReadOnlyList<global::Whizbang.Core.Observability.MessageEnvelope<global::Whizbang.Core.IEvent>> through,
       CancellationToken cancellationToken) {
     if (!_modelHasCollectives()) {
-      return (through, null, null);
+      return (through, default, null);
     }
     long? startSequence = floor is null ? null : await _eventStore.GetCommitSequenceAsync(floor.SnapshotEventId, cancellationToken);
     // The tenant of the stream's events, as a replay pass that read some takes it (_collectiveTenant).
     var start = new global::Whizbang.Core.Perspectives.CollectiveReplayStart(through[0].GetCurrentScope()?.Scope.TenantId, floor?.SnapshotEventId, startSequence) {
       CollectivesThroughSequence = floor?.CollectivesThroughSequence,
+      RowId = streamId,
+      StampMark = floor is null ? 0 : floor.StampMark,
     };
     var merged = await _collectiveReplayApplier!.InterleaveAfterAsync(typeof(TModel), through, start, cancellationToken);
     var list = merged.ToList();
@@ -4989,7 +5052,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// row holds brings those committed after the floor; a key an event sets, those committed after that event. The fold ends
   /// at the row's last own event, so the snapshot taken there holds none committed after it.
   /// </summary>
-  private async Task<long?> _foldBoundaryWithFanOutsAsync(
+  private async Task<global::Whizbang.Core.Perspectives.CollectiveSnapshotMarks> _foldBoundaryWithFanOutsAsync(
       ApplyState fold,
       global::System.Collections.Generic.IReadOnlyList<MessageEnvelope<IEvent>> folded,
       TModel? floorModel,
@@ -5007,20 +5070,24 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// How far a row folded from <paramref name="floor"/> through <paramref name="folded"/> holds its collectives at its last
   /// stream event, by the rule a replay's own snapshot follows (#1963).
   /// </summary>
-  private static long? _collectivesMarkOf(
+  private static global::Whizbang.Core.Perspectives.CollectiveSnapshotMarks _collectivesMarkOf(
       global::Whizbang.Core.Perspectives.PerspectiveSnapshotFloor? floor,
       long? startSequence,
       global::System.Collections.Generic.IReadOnlyList<global::Whizbang.Core.Observability.MessageEnvelope<global::Whizbang.Core.IEvent>> folded) {
     var heldStart = floor?.CollectivesThroughSequence ?? startSequence;
-    var held = new CollectiveHold(foldsCollectives: true, heldStart, startDescribed: floor is null || heldStart is not null);
+    var held = new CollectiveHold(foldsCollectives: true, heldStart, startDescribed: floor is null || heldStart is not null) {
+      StampMark = floor is null ? 0 : floor.StampMark,
+    };
     foreach (var envelope in folded) {
-      if (envelope.Payload is global::Whizbang.Core.Messaging.ICollectiveEvent) {
+      if (envelope.Payload is global::Whizbang.Core.Perspectives.StampedCollectiveEvent stamped) {
+        held.FoldStamp(stamped.Seq);
+      } else if (envelope.Payload is global::Whizbang.Core.Messaging.ICollectiveEvent) {
         held.Fold(envelope.LocalCommitSequence);
       } else {
         held.ReachEvent(envelope.LocalCommitSequence);
       }
     }
-    return held.Mark;
+    return new global::Whizbang.Core.Perspectives.CollectiveSnapshotMarks(held.Mark, held.StampMark);
   }
 
   /// <summary>
@@ -5049,18 +5116,22 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       Guid streamId, string perspectiveName, CadenceSnapshot snapshot, int retention, CancellationToken cancellationToken) {
     if (_traits.KeepsTipSnapshot) {
       await _snapshotStore!.CreateTipSnapshotAsync(
-          streamId, perspectiveName, snapshot.EventId, snapshot.CommitSequence, snapshot.Data, snapshot.CollectivesThroughSequence,
-          cancellationToken);
+          streamId, perspectiveName, snapshot.EventId, snapshot.CommitSequence, snapshot.Data, snapshot.Marks, cancellationToken);
       return;
     }
     await _snapshotStore!.CreateSnapshotAsync(
-        streamId, perspectiveName, snapshot.EventId, snapshot.CommitSequence, snapshot.Data, snapshot.CollectivesThroughSequence,
-        cancellationToken);
+        streamId, perspectiveName, snapshot.EventId, snapshot.CommitSequence, snapshot.Data, snapshot.Marks, cancellationToken);
     await _snapshotStore.PruneOldSnapshotsAsync(streamId, perspectiveName, retention, cancellationToken);
   }
 
-  /// <summary>A snapshot a cadence takes: its event, that event's commit sequence, the model and its collectives mark.</summary>
-  private readonly record struct CadenceSnapshot(Guid EventId, long? CommitSequence, JsonDocument Data, long? CollectivesThroughSequence);
+  /// <summary>
+  /// A snapshot a cadence takes: its event, that event's commit sequence, the model, its collectives mark (#1963) and its
+  /// stamp mark (#3028 I5).
+  /// </summary>
+  private readonly record struct CadenceSnapshot(
+      Guid EventId, long? CommitSequence, JsonDocument Data, long? CollectivesThroughSequence, long? StampMark = null) {
+    public global::Whizbang.Core.Perspectives.CollectiveSnapshotMarks Marks => new(CollectivesThroughSequence, StampMark);
+  }
 
   // The snapshot cadence: every how many applied events a run snapshots, and how many snapshots a stream keeps.
   // Ephemeral perspectives snapshot on their own aggressive, single-slot cadence so a fresh rewind floor exists

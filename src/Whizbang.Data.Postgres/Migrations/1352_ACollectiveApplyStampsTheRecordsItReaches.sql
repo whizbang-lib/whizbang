@@ -33,6 +33,8 @@
 --                _wh_record_collective_stamping   once stamping is in force, a lossy row of wh_schema_migrations, so a
 --                                 release before stamping stands down at startup, naming what to do
 --                wh_collective_model_key(name)   the model's key, registered on first use
+--                wh_collective_snapshot_fence   (redefined, phase 2) a collective the live sink stamps is never in
+--                                 flight for a snapshot: the snapshot's stamp mark says which of its stamps it holds
 --
 --              Cost: on the batch statement, one stamp insert per record reached (a heap insert and one primary-key
 --              insert), measured at about 235 bytes of WAL per record (#3028 section 5); the record write the batch
@@ -40,9 +42,11 @@
 --
 -- Reversal: reversible (the down file drops the tables, the sequence and the columns; every apply
 --           is then legacy, which a replay folds by the rule before stamping).
--- Dependencies: 279 (wh_collective_apply_progress), 105 (wh_settings), 316 (wh_live_instance_ids), 1350 (the pattern)
+-- Dependencies: 279 (wh_collective_apply_progress, wh_collective_snapshot_fence), 105 (wh_settings), 316 (wh_live_instance_ids),
+--               1350 (the pattern)
 -- Objects: wh_collective_stamp_seq, wh_collective_models, wh_collective_stamps, wh_collective_model_key,
---          _wh_collective_stamping_in_force, wh_open_collective_stamping_gate, _wh_record_collective_stamping
+--          _wh_collective_stamping_in_force, wh_open_collective_stamping_gate, _wh_record_collective_stamping,
+--          _wh_collective_stamps_when_applied, wh_collective_snapshot_fence (last word 279)
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README
 --            rule 12).
 
@@ -268,3 +272,94 @@ COMMENT ON FUNCTION __SCHEMA__.wh_open_collective_stamping_gate() IS
   'instance''s registry metadata says collective_stamping_level >= 1. Returns opened, open, open (n live instance(s) of an '
   'earlier release ...) or closed (n of m live instances stamp collective applies). Called by the collective-stamping-gate '
   'maintenance step.';
+
+SELECT __SCHEMA__.drop_all_overloads('_wh_collective_stamps_when_applied');
+
+-- Whether the live sink stamps every apply of a collective (#3028): stamping is in force and none of its applies was
+-- recorded unstamped (an apply recorded before stamping, or partial).
+-- <docs>fundamentals/perspectives/snapshots#collectives</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampedSnapshotFenceSqlTests.cs:Fence_WithStampingInForce_StillSeesACollectiveWithAnUnstampedApplyAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_collective_stamps_when_applied(p_event_id UUID, p_in_force BOOLEAN)
+RETURNS BOOLEAN AS $$
+  SELECT p_in_force AND NOT EXISTS (
+    SELECT 1 FROM __SCHEMA__.wh_collective_apply_progress p WHERE p.event_id = p_event_id AND NOT p.stamped);
+$$ LANGUAGE sql STABLE;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_collective_stamps_when_applied(UUID, BOOLEAN) IS
+  'Issue #3028: whether the live sink stamps every apply of the collective: stamping in force (passed in) and none of its '
+  'applies recorded unstamped.';
+
+-- ONE overload: the sweep force-replays by name and a second signature would be left behind.
+SELECT __SCHEMA__.drop_all_overloads('wh_collective_snapshot_fence');
+
+-- ────────────────────────────────────────────────────────────────────────────────────────────────
+-- wh_collective_snapshot_fence, last word 279_CollectiveApplyProgress.sql, copied whole. The only change (#3028 phase 2):
+-- a collective the live sink stamps is never in flight. Its stamps say exactly which of them a snapshot holds (the
+-- snapshot's stamp mark), so a snapshot taken while it is queued, unsequenced, abandoned or sequenced past the mark is
+-- not deferred for it. A collective stamps when stamping is in force and none of its applies was recorded unstamped; an
+-- abandoned record counts only while it is unstamped.
+-- <docs>fundamentals/perspectives/snapshots#collectives</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveSnapshotFenceSqlTests.cs:Fence_WithNoCollectiveOfTheRowInFlight_IsQuiet_AndMarksTheStoresHighestCommitSequenceAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveSnapshotFenceSqlTests.cs:Fence_WithACollectiveOfTheRowStillQueued_IsInFlightAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampedSnapshotFenceSqlTests.cs:Fence_WithStampingInForce_IgnoresACollectiveTheSinkStamps_QueuedUnsequencedOrPastTheMarkAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampedSnapshotFenceSqlTests.cs:Fence_WithStampingInForce_StillSeesACollectiveWithAnUnstampedApplyAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampedSnapshotFenceSqlTests.cs:Fence_IgnoresAnAbandonedStampedApply_AndSeesAnAbandonedUnstampedOneAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_collective_snapshot_fence(
+  p_tenant TEXT,
+  p_event_types TEXT[],
+  p_after BIGINT
+) RETURNS TABLE(
+  out_complete_through BIGINT,
+  out_in_flight BOOLEAN
+) AS $$
+  WITH stamping AS (SELECT __SCHEMA__._wh_collective_stamping_in_force() AS in_force)
+  SELECT
+    (SELECT max(es.commit_sequence)
+     FROM __SCHEMA__.wh_event_store es
+     WHERE es.commit_sequence IS NOT NULL),
+    EXISTS (
+      SELECT 1
+      FROM __SCHEMA__.wh_perspective_events pe
+      INNER JOIN __SCHEMA__.wh_event_store es
+        ON es.stream_id = pe.stream_id
+        AND es.event_id = pe.event_id
+      WHERE pe.perspective_name = '__collective__'
+        AND pe.processed_at IS NULL
+        AND pe.stream_version IS NOT NULL
+        AND es.event_type = ANY(p_event_types)
+        AND (es.scope ->> 't') IS NOT DISTINCT FROM p_tenant
+        AND NOT __SCHEMA__._wh_collective_stamps_when_applied(es.event_id, (SELECT in_force FROM stamping)))
+    OR EXISTS (
+      SELECT 1
+      FROM __SCHEMA__.wh_event_store es
+      WHERE es.commit_sequence IS NULL
+        AND es.event_type = ANY(p_event_types)
+        AND (es.scope ->> 't') IS NOT DISTINCT FROM p_tenant
+        AND NOT __SCHEMA__._wh_collective_stamps_when_applied(es.event_id, (SELECT in_force FROM stamping)))
+    OR EXISTS (
+      SELECT 1
+      FROM __SCHEMA__.wh_collective_apply_progress p
+      INNER JOIN __SCHEMA__.wh_event_store es
+        ON es.event_id = p.event_id
+      WHERE p.abandoned
+        AND NOT p.stamped
+        AND es.event_type = ANY(p_event_types)
+        AND (es.scope ->> 't') IS NOT DISTINCT FROM p_tenant)
+    OR (p_after IS NOT NULL AND EXISTS (
+      SELECT 1
+      FROM __SCHEMA__.wh_event_store es
+      WHERE es.commit_sequence IS NOT NULL
+        AND es.commit_sequence > p_after
+        AND es.event_type = ANY(p_event_types)
+        AND (es.scope ->> 't') IS NOT DISTINCT FROM p_tenant
+        AND NOT __SCHEMA__._wh_collective_stamps_when_applied(es.event_id, (SELECT in_force FROM stamping))));
+$$ LANGUAGE sql STABLE;
+
+COMMENT ON FUNCTION __SCHEMA__.wh_collective_snapshot_fence(TEXT, TEXT[], BIGINT) IS
+  'The collective snapshot fence (#1963): the store''s highest commit sequence, and whether a collective of the tenant and '
+  'types is in flight (its __collective__ work row unprocessed, its event unstamped, or, when p_after is given, stamped '
+  'past it). Read before a snapshot''s row read and after its write; the snapshot records the mark only when neither '
+  'read finds one in flight. One statement, so both answers come from one view. 279: a collective with an abandoned apply '
+  'record (dead-lettered before it completed) is in flight until its dead letter is recovered or purged. 1352 (#3028): a '
+  'collective the live sink stamps is never in flight, because a snapshot''s stamp mark says which of its stamps it holds.';
+

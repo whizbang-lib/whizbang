@@ -27,6 +27,20 @@ public interface ICollectiveInMemoryExecutor {
   object ApplyToRow(object spec, object currentModel, Guid streamId);
 
   /// <summary>
+  /// Applies <paramref name="spec"/>'s setters to <paramref name="currentModel"/> without evaluating its <c>Where</c>
+  /// (#3028 I1): a stamped apply reached the row live, so its replay folds the setters at the stamp's anchor and decides
+  /// nothing again. The default refuses, so an executor written before stamping fails loudly rather than folding wrong.
+  /// </summary>
+  /// <param name="spec">The spec the handler built for the collective.</param>
+  /// <param name="currentModel">The single in-memory model being folded.</param>
+  /// <returns>The model with the setters applied.</returns>
+  /// <docs>fundamentals/messaging/collective-events#stamped-applies-on-replay</docs>
+  object ApplySettersToRow(object spec, object currentModel) =>
+    throw new NotSupportedException(
+      $"{TypeNameFormatter.DisplayName(GetType())} cannot apply a collective's setters alone, so a replay cannot fold a stamped "
+      + "apply into its model's rows. The Postgres drivers' in-memory executor applies them.");
+
+  /// <summary>
   /// The stream id <paramref name="currentModel"/>'s key for <paramref name="fanOut"/> holds (#2621): the value of the key
   /// property <see cref="PerspectiveFanOutEntry.KeySelector"/> names, a <see cref="Guid"/> or a strongly typed id over one,
   /// as its column stores it. Null when the key holds no stream: it is unset, or <see cref="Guid.Empty"/>. A replay reads it

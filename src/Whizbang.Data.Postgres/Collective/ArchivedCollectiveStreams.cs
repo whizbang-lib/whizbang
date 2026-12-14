@@ -28,7 +28,7 @@ internal static class ArchivedCollectiveStreams {
   /// <param name="tenant">The tenant, or null for the streams of no tenant.</param>
   /// <returns>The SQL, taking the stream types as <c>@types</c> and, for a tenant, the tenant as <c>@tenant</c>.</returns>
   internal static string Sql(string? schema, string? tenant) =>
-    $"SELECT stream_id FROM {PgIdentifier.Qualify(schema, "wh_stream_lifecycle")} " +
+    $"SELECT stream_id, archive_deleted_at IS NOT NULL FROM {PgIdentifier.Qualify(schema, "wh_stream_lifecycle")} " +
     "WHERE state = 'Archived' AND stream_type = ANY(@types) AND " + (tenant is null ? "tenant IS NULL" : "tenant = @tenant");
 
   /// <summary>Lists the archived streams of <paramref name="streamTypes"/> in <paramref name="tenant"/>.</summary>
@@ -37,8 +37,8 @@ internal static class ArchivedCollectiveStreams {
   /// ledger records a stream's first event.</param>
   /// <param name="tenant">The tenant, or null for the streams of no tenant.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <returns>The archived streams' ids.</returns>
-  internal static async Task<IReadOnlyList<Guid>> ListAsync(
+  /// <returns>The archived streams whose archive can be read, and those whose archive was deleted (#3031).</returns>
+  internal static async Task<ArchivedCollectiveStreamList> ListAsync(
       PostgresArchiveConnection database, IReadOnlyList<string> streamTypes, string? tenant, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(Sql(database.Schema, tenant), connection);
@@ -46,11 +46,20 @@ internal static class ArchivedCollectiveStreams {
     if (tenant is not null) {
       command.Parameters.AddWithValue(nameof(tenant), tenant);
     }
-    var streams = new List<Guid>();
+    var readable = new List<Guid>();
+    var lost = new List<Guid>();
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      streams.Add(reader.GetGuid(0));
+      (reader.GetBoolean(1) ? lost : readable).Add(reader.GetGuid(0));
     }
-    return streams;
+    return new ArchivedCollectiveStreamList(readable, lost);
   }
 }
+
+/// <summary>
+/// The collective streams archived whole in one tenant (#1932): those a replay reads through the archive, and those whose
+/// archive was deleted, which no replay can read again (#3031).
+/// </summary>
+/// <param name="Readable">The streams whose archive is kept.</param>
+/// <param name="Lost">The streams whose archive was deleted.</param>
+internal sealed record ArchivedCollectiveStreamList(IReadOnlyList<Guid> Readable, IReadOnlyList<Guid> Lost);
