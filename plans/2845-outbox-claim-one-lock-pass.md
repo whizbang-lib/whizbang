@@ -11,7 +11,7 @@ same defect as #2845 (a deadlock inside `complete_outbox_published` whose other 
 | RED: structural lock-pass tests (executed plans), contended-head test | done |
 | Focused claim bench, measured on the base | done |
 | GREEN: migration 1340 | done |
-| Bench after; stress runs (the three concurrent tests, 60 runs) | done |
+| Bench after; stress runs (the three concurrent tests, 160 runs after, 60 on the base) | done |
 | ai-docs rule 3 corrected; docs-site changes listed for the parent | done |
 
 ## The defect
@@ -112,3 +112,17 @@ heartbeat stale at once behind a pooler that hides the application names.
   call takes it.
 - Stress: `ConcurrentClaimsDrainsContinuationsCompletionsAndFailureReleases_NeverDeadlockAsync` (12 x 600 rounds) and
   `ConcurrentClaims_WithNoInstanceEverRegistered_NeverDeadlockAsync`, run many times.
+
+## Stress runs
+
+`OutboxStreamRunDeadlockSqlTests/Concurrent*` (the registered rounds, the unregistered rounds and
+`ConcurrentClaims_WithNoInstanceEverRegistered_NeverDeadlockAsync`, each up to 600 rounds), on the build servers:
+
+| Code | Runs of the three | Deadlocks |
+|---|---|---|
+| 1340 | 160 (60 + 100, two servers) = 480 test runs | 0 |
+| Base (e58256dfe, no 1340) | 60 = 180 test runs | 0 |
+
+The base did not deadlock in 60 runs either: the engine race is rare (#2845 saw 1 in 12 runs once, and none in 80
+instrumented runs), so the stress test is the safety net and the plan-reading tests are the proof of the order.
+
