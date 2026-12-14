@@ -144,16 +144,6 @@ public sealed record OriginPositionsAnswer : ICommand, IControlPlaneMessage {
   /// </summary>
   /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
   public bool AnswersStreamVersions { get; init; }
-
-  /// <summary>
-  /// #3087: true when the ask carried the asker's held set (<see cref="RequestOriginPositions.HeldUnderAskedPrefixes"/>),
-  /// so the origin tried to place each asked composite child by correspondence: an id it answers unknown could not be
-  /// placed that way either, and the asker stops asking it for the child's origin id. False when the ask carried no held
-  /// set (the stream-version walk asks a placed child by the id it is held under), and from an origin that predates the
-  /// field; the asker then goes on asking the placed child with its held set. A receiver that predates it ignores it.
-  /// </summary>
-  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
-  public bool SearchedHeldSet { get; init; }
 }
 
 /// <summary>
