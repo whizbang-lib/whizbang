@@ -590,8 +590,9 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
 
   /// <summary>Whether every apply of <paramref name="collective"/> to the model is stamped, so only its stamps fold it.</summary>
   private bool _foldsThroughStampsOnly(Type modelType, MessageEnvelope<IEvent> collective, CollectiveStampRead stamping) {
-    var keys = _modelEntryKeys(modelType, collective.Payload.GetType());
-    return keys.Count > 0 && keys.TrueForAll(k => stamping.StampedApplies.Contains((collective.MessageId.Value, k)));
+    // A merged collective is of one of the model's collective types, so it has at least one handler here.
+    return _modelEntryKeys(modelType, collective.Payload.GetType())
+      .TrueForAll(k => stamping.StampedApplies.Contains((collective.MessageId.Value, k)));
   }
 
   /// <summary>A stamp the replay folds, its collective's stored envelope, and the stream event it folds after.</summary>
@@ -649,9 +650,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
   /// every one (-1), or by its commit position (a null index). Null when the replay does not fold it.
   /// </summary>
   private static Placement? _placement(CollectiveStampFold stamp, CollectiveReplayStart start, Dictionary<Guid, int> at) {
-    if (start.StampMark is long mark && stamp.Seq <= mark) {
-      return null;
-    }
+    // The read returns only the stamps above the start's stamp mark (CollectiveStamps.ReadAsync), so each of them folds.
     if (stamp.AnchorEventId is Guid anchor && at.TryGetValue(anchor, out var index)) {
       return new Placement(index);
     }

@@ -97,6 +97,7 @@ public class CollectiveStampedReplayTests {
   public async Task AStampWhoseAnchorIsGone_FoldsAfterEveryEventCommittedAtOrBeforeIt_ElseAtItsCollectivesPositionAsync() {
     var setup = new Setup();
     var (e1, e2, e3) = (_event(0x10, 10), _event(0x20, 20), _event(0x30, 30));
+    var unsequencedEvent = _event(0x40, null);
     var byAnchor = setup.Collective(0x15, 15);
     setup.Stamp(byAnchor, Setup.FIRST, seq: 1, anchor: _event(0x22, 25), anchorCommitSequence: 25);
     var byCollective = setup.Collective(0x16, 15);
@@ -105,9 +106,9 @@ public class CollectiveStampedReplayTests {
     setup.Stamp(unsequenced, Setup.FIRST, seq: 3, anchor: null);
     var applier = setup.Applier();
 
-    var merged = await applier.InterleaveAfterAsync(typeof(Model), [e1, e2, e3], _fromStart(), CancellationToken.None);
+    var merged = await applier.InterleaveAfterAsync(typeof(Model), [e1, e2, e3, unsequencedEvent], _fromStart(), CancellationToken.None);
 
-    await Assert.That(_shape(merged)).IsEquivalentTo(["s:3", "e:10", "s:2", "e:20", "s:1", "e:30"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+    await Assert.That(_shape(merged)).IsEquivalentTo(["s:3", "e:10", "s:2", "e:20", "s:1", "e:30", "e:"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("the anchor's commit sequence places the first, the collective's places the second, and with neither the third "
              + "folds before every event");
   }
@@ -118,12 +119,15 @@ public class CollectiveStampedReplayTests {
     var e1 = _event(0x10, 10);
     var c = setup.Collective(0x15, 15);
     setup.StampedApply(c, Setup.FIRST);
+    var stamped = setup.Collective(0x16, 16);
+    setup.Stamp(stamped, Setup.FIRST, seq: 4, anchor: e1);
     var applier = setup.Applier();
 
     var merged = await applier.InterleaveAfterAsync(typeof(Model), [e1], _fromStart(), CancellationToken.None);
-    var model = (Model)applier.ApplyInMemory(typeof(Model), new Model(), _row, merged[1].Payload);
+    var model = (Model)applier.ApplyInMemory(typeof(Model), new Model(), _row, merged[2].Payload);
 
-    await Assert.That(_shape(merged)).IsEquivalentTo(["e:10", "c:15"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(_shape(merged)).IsEquivalentTo(["e:10", "s:4", "c:15"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the stamp folds after its anchor, ahead of the collective merged after the stream's last event");
     await Assert.That(model.Setters).IsEquivalentTo([Setup.SECOND]).Because("the stamped handler folds through its stamps only");
   }
 
@@ -224,6 +228,8 @@ public class CollectiveStampedReplayTests {
     try {
       ProcessingModeAccessor.Current = null;
       live = await applier.InterleaveForReplayAsync(typeof(Model), [e1], _row, CancellationToken.None);
+      ProcessingModeAccessor.Current = ProcessingMode.Replay;
+      _ = await applier.InterleaveForReplayAsync(typeof(Model), [e1], _row, CancellationToken.None);
       ProcessingModeAccessor.Current = ProcessingMode.Rebuild;
       rebuilt = await applier.InterleaveForReplayAsync(typeof(Model), [e1], _row, CancellationToken.None);
       empty = await applier.InterleaveForReplayAsync(typeof(Model), [], _row, CancellationToken.None);
@@ -267,6 +273,72 @@ public class CollectiveStampedReplayTests {
     await Assert.That(model.Setters).IsEmpty();
   }
 
+  // From a snapshot with no stamp mark, a stamp the replay cannot place after the snapshot's event folds nowhere: one with
+  // no anchor, one whose anchor recorded no commit sequence, and any when the snapshot's event has no commit sequence.
+  [Test]
+  public async Task FromASnapshotWithNoStampMark_AStampItCannotPlaceAfterItsEvent_FoldsNowhereAsync() {
+    var setup = new Setup();
+    var (snapshotAt, e2) = (_event(0x05, 50), _event(0x20, 60));
+    var noAnchor = setup.Collective(0x15, 15);
+    setup.Stamp(noAnchor, Setup.FIRST, seq: 1, anchor: null);
+    var noSequence = setup.Collective(0x16, 16);
+    setup.Stamp(noSequence, Setup.FIRST, seq: 2, anchor: _event(0x25, null));
+    var afterBySequence = setup.Collective(0x17, 17);
+    setup.Stamp(afterBySequence, Setup.FIRST, seq: 3, anchor: _event(0x26, 70), anchorCommitSequence: 70);
+    var applier = setup.Applier();
+    var unsequencedSnapshot = _event(0x06, null);
+
+    var merged = await applier.InterleaveAfterAsync(typeof(Model), [e2], _from(snapshotAt, stampMark: null), CancellationToken.None);
+    var fromUnsequenced = await applier.InterleaveAfterAsync(
+      typeof(Model), [e2], _from(unsequencedSnapshot, stampMark: null), CancellationToken.None);
+
+    await Assert.That(_shape(merged)).IsEquivalentTo(["e:60", "s:3"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("only the stamp whose anchor was committed after the snapshot's event folds, by its commit position");
+    await Assert.That(_shape(fromUnsequenced)).IsEquivalentTo(["e:60"]).Because("nothing places a stamp after an unsequenced snapshot");
+  }
+
+  // A real executor folds a stamp with its setters alone, whatever the row now says to the predicate: through the replay's
+  // compiled spec, and directly when the host keeps no compiled specs.
+  [Test]
+  [Arguments(4096)]
+  [Arguments(0)]
+  public async Task AStamp_FoldsTheSettersOfTheRealExecutor_ThroughTheCompiledSpecOrDirectly_WithNoPredicateAsync(int capacity) {
+    var e1 = _event(0x10, 10);
+    var retag = new MessageEnvelope<IEvent>(MessageId.From(_id(0x15)), new Retag(["a", "b"]), []) { LocalCommitSequence = 15 };
+    var stream = Guid.CreateVersion7();
+    var entry = new CollectiveApplyEntry(
+      ModelType: typeof(Ticket), EventType: typeof(Retag), HandlerType: typeof(FirstHandler), MethodName: "Apply",
+      ScopeHandling: default, SpecKind: default,
+      Invoker: (_, e, _) => new TicketSpec(s => s.SetProperty(t => t.Tags, ((Retag)e).Tags), r => r.Data.Status == "Open"));
+    var services = new ServiceCollection().AddSingleton(new FirstHandler())
+      .AddSingleton(new CollectiveDefaults { ReplaySpecCacheCapacity = capacity }).BuildServiceProvider();
+    var stamp = new CollectiveStampFold(1, retag.MessageId.Value, entry.EntryKey, 1, e1.MessageId.Value, 10, TENANT);
+    var applier = new CollectiveReplayApplier([entry], services, new Store(new() { [stream] = [retag] }), new RecordQuery([]),
+      [new CollectiveInMemoryExecutor<Ticket>()],
+      new CollectiveReplayApplier.ReplaySources(ArchivedStreams: null, Reach: null, FanOuts: []) {
+        Stamps = (_, _, _, _, _) => Task.FromResult(new CollectiveStampRead([stamp], new HashSet<(Guid, string)>(), false)),
+        CollectiveStreams = (_, _) => Task.FromResult<IReadOnlyDictionary<Guid, Guid>>(new Dictionary<Guid, Guid> { [retag.MessageId.Value] = stream }),
+      });
+
+    var merged = await applier.InterleaveAfterAsync(typeof(Ticket), [e1], _fromStart(), CancellationToken.None);
+    var closed = (Ticket)applier.ApplyInMemory(typeof(Ticket), new Ticket { Status = "Closed" }, _row, merged[1].Payload);
+
+    await Assert.That(closed.Tags).IsEquivalentTo(["a", "b"]).Because("the stamp says the apply reached the row; the predicate is not asked");
+  }
+
+  [Test]
+  public async Task AnExecutorWrittenBeforeStamping_RefusesToFoldAStamp_AndAStampedFold_IsItsCollectivesScopeAsync() {
+    ICollectiveInMemoryExecutor before = new ExecutorBeforeStamping();
+    var bonus = new Bonus();
+    var stamped = new StampedCollectiveEvent(bonus, "H.Apply:M", 3);
+
+    await Assert.That(() => before.ApplySettersToRow(new object(), new Model())).Throws<NotSupportedException>();
+    await Assert.That(stamped.Scope).IsSameReferenceAs(bonus.Scope);
+    await Assert.That((stamped.Collective, stamped.EntryKey, stamped.Seq)).IsEqualTo(((ICollectiveEvent)bonus, "H.Apply:M", 3L));
+    await Assert.That(() => new StampedCollectiveEvent(null!, "k", 1)).Throws<ArgumentNullException>();
+    await Assert.That(() => new StampedCollectiveEvent(bonus, " ", 1)).Throws<ArgumentException>();
+  }
+
   [Test]
   public async Task AnApplierOverTheDatabase_IsMadeForAHostWithNoLogging_AndRefusesNoServicesAsync() {
     var database = new PostgresArchiveConnection(_ => throw new InvalidOperationException("never opened"), Schema: null);
@@ -304,6 +376,25 @@ public class CollectiveStampedReplayTests {
   }
 
   private sealed record RowEvent : IEvent;
+
+  public sealed class Ticket {
+    public string Status { get; set; } = "Open";
+    public List<string>? Tags { get; set; }
+  }
+
+  private sealed record Retag(List<string> Tags) : ICollectiveEvent {
+    public CollectiveScope Scope { get; init; } = new TenantCollectiveScope(TENANT);
+  }
+
+  private sealed record TicketSpec(
+      System.Linq.Expressions.Expression<Action<ICollectiveSetters<Ticket>>> Setters,
+      System.Linq.Expressions.Expression<Func<Whizbang.Core.Lenses.PerspectiveRow<Ticket>, bool>>? Where = null) : ICollectiveSpec<Ticket>;
+
+  private sealed class ExecutorBeforeStamping : ICollectiveInMemoryExecutor {
+    public Type ModelType => typeof(Model);
+
+    public object ApplyToRow(object spec, object currentModel, Guid streamId) => currentModel;
+  }
 
   private sealed record Bonus : ICollectiveEvent {
     public CollectiveScope Scope { get; init; } = new TenantCollectiveScope(TENANT);
