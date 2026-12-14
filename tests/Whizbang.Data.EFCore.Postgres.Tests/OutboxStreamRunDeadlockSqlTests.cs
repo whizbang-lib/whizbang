@@ -36,7 +36,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/172_OutboxLockOrder.sql</code-under-test>
 [Category("Shard2")]
-public class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
+public partial class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
 
   private static readonly TimeSpan _signalDeadline = TimeSpan.FromSeconds(30);
 
