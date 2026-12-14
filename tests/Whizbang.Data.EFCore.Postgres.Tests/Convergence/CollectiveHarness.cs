@@ -175,6 +175,9 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
     // The direct append writes no scope column (the scope travels in the hops); the outbox emit chain a deployed host
     // stores through writes it, and the replay finds a tenant's collectives by it. Stored as that chain stores it.
     await ExecuteAsync("UPDATE wh_event_store SET scope = jsonb_build_object('t', @t) WHERE event_id = @e", ("t", tenant), ("e", id));
+    // The stream lifecycle ledger records the tenant the same chain stores; a replay lists a tenant's archived collective
+    // streams by it.
+    await ExecuteAsync("UPDATE wh_stream_lifecycle SET tenant = @t WHERE stream_id = @s AND tenant IS NULL", ("t", tenant), ("s", stream));
     await ExecuteAsync("SELECT stamp_pending_commit_sequences()");
     return id;
   }
@@ -354,15 +357,15 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
     _ = await _runner(scope.ServiceProvider, perspective).RewindAndRunAsync(stream, perspective, trigger, CancellationToken.None);
   }
 
-  /// <summary>Rebuilds a perspective's record from the stream's start, as the rebuilder runs it.</summary>
+  /// <summary>
+  /// Rebuilds a perspective's record from the stream's start through the rebuilder, reading the stream's archived history too
+  /// (<see cref="RebuildArchivedData.IncludeAll"/>): the verdict compares live with the record its whole history makes.
+  /// </summary>
   public async Task RebuildAsync(Guid stream, string perspective = ACCOUNTS) {
-    var mode = ProcessingModeAccessor.Current;
-    ProcessingModeAccessor.Current = ProcessingMode.Rebuild;
-    try {
-      await using var scope = Services.CreateAsyncScope();
-      _ = await _runner(scope.ServiceProvider, perspective).RunRebuildAsync(stream, perspective, CancellationToken.None);
-    } finally {
-      ProcessingModeAccessor.Current = mode;
+    var result = await Services.GetRequiredService<IPerspectiveRebuilder>().RebuildStreamsAsync(
+      perspective, [stream], new RebuildOrigin { ArchivedData = RebuildArchivedData.IncludeAll }, CancellationToken.None);
+    if (!result.Success) {
+      throw new InvalidOperationException($"The rebuild of {stream} failed: {result.Error}");
     }
   }
 
