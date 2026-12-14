@@ -47,6 +47,9 @@ public interface ICollectiveSpec<TModel> : ICollectiveSpecSetters where TModel :
   /// <inheritdoc/>
   CollectiveApplyOptions ICollectiveSpecSetters.UntypedOptions => Options;
 
+  /// <inheritdoc/>
+  LambdaExpression? ICollectiveSpecSetters.UntypedWhere => Where;
+
   /// <summary>
   /// Optional per-model WHERE projection. When non-null, the handler — which knows its own model — shapes
   /// the cohort onto its own columns (e.g. <c>r =&gt; statuses.Contains(r.Data.Status)</c>), letting the
@@ -98,4 +101,12 @@ public interface ICollectiveSpecSetters {
   /// <docs>fundamentals/messaging/collective-events#when-the-code-or-the-defaults-change</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveFingerprintTests.cs</tests>
   CollectiveApplyOptions UntypedOptions => CollectiveApplyOptions.Inherit;
+
+  /// <summary>
+  /// The spec's cohort predicate, for a caller that holds the spec untyped (#3028 addendum A.6: a recapture refuses an apply
+  /// whose predicate reads a sibling model). Null when the spec has none.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#recapturing-recorded-decisions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRecaptureTests.cs</tests>
+  LambdaExpression? UntypedWhere => null;
 }

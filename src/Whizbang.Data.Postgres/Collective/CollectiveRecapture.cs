@@ -85,9 +85,13 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
     var model = TypeNameFormatter.FormatClrTypeName(modelType);
     var perspectives = _perspectivesOf(modelType);
     var records = await _appliesAsync(model, applies, cancellationToken).ConfigureAwait(false);
-    var targets = await _targetsAsync(modelType, records, cancellationToken).ConfigureAwait(false);
+    var (targets, refused) = await _targetsAsync(modelType, records, cancellationToken).ConfigureAwait(false);
+    records.RemoveAll(r => !targets.ContainsKey(r.ApplyId));
+    if (records.Count == 0) {
+      return new CollectiveRecaptureResult(0, 0, 0, 0) { Refused = refused };
+    }
     if (dryRun) {
-      return await _dryRunAsync(model, perspectives, records, targets, cancellationToken).ConfigureAwait(false);
+      return await _dryRunAsync(model, perspectives, records, targets, cancellationToken).ConfigureAwait(false) with { Refused = refused };
     }
     // A pass whose delta is done closes once its rewinds have run, so a later request for other applies is not refused.
     await _tryFinishAsync(passId: null, model, perspectives, cancellationToken).ConfigureAwait(false);
@@ -96,7 +100,32 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
       pass = await RunCycleAsync(pass.PassId, cancellationToken).ConfigureAwait(false);
     }
     await _tryFinishAsync(pass.PassId, model, perspectives, cancellationToken).ConfigureAwait(false);
-    return pass.Counts;
+    return pass.Counts with { Refused = refused };
+  }
+
+  /// <summary>
+  /// Moves every open pass of this database on by one cycle, and closes each whose delta is done once its rewinds have run:
+  /// the maintenance step's body (<see cref="CollectiveOpenPassesStep"/>), so a pass an operator started completes and
+  /// closes without being asked again, within the same per-cycle budget.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>How many passes were open.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRecaptureTests.cs:AnInterruptedPass_IsResumedAndClosedByTheMaintenanceStep_ACycleAtATimeAsync</tests>
+  public async Task<int> ContinueOpenPassesAsync(CancellationToken cancellationToken = default) {
+    var open = new List<long>();
+    await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
+      await using var command = new WhizbangNpgsqlCommand(
+        $"SELECT pass_id FROM {_table("wh_collective_recaptures")} WHERE finished_at IS NULL ORDER BY pass_id", connection);
+      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        open.Add(reader.GetInt64(0));
+      }
+    }
+    foreach (var passId in open) {
+      var pass = await RunCycleAsync(passId, cancellationToken).ConfigureAwait(false);
+      await _tryFinishAsync(passId, pass.Model, pass.Perspectives, cancellationToken).ConfigureAwait(false);
+    }
+    return open.Count;
   }
 
   /// <summary>
@@ -181,12 +210,13 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
   /// fingerprints the driver renders for it. An apply whose handler this release no longer has keeps its recorded options;
   /// a replay decides it as reaching nothing.
   /// </summary>
-  private async Task<Dictionary<long, ApplyTarget>> _targetsAsync(
+  private async Task<(Dictionary<long, ApplyTarget> Targets, List<CollectiveRecaptureRefusal> Refused)> _targetsAsync(
       Type modelType, List<ApplyRecord> records, CancellationToken cancellationToken) {
     var collectives = await _collectivesAsync(modelType, records, cancellationToken).ConfigureAwait(false);
     var dispatcher = _services.GetService<ICollectiveDispatcher>();
     var session = _services.GetService<ICollectiveSessionAccessor>()?.GetSession(_services);
     var targets = new Dictionary<long, ApplyTarget>(records.Count);
+    var refused = new List<CollectiveRecaptureRefusal>();
     foreach (var record in records) {
       var entry = _entries.FirstOrDefault(e => e.ModelType == modelType && string.Equals(e.EntryKey, record.EntryKey, StringComparison.Ordinal));
       if (entry is null || !collectives.TryGetValue(record.CollectiveId, out var collective)) {
@@ -194,13 +224,20 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
         continue;
       }
       var handler = _services.GetRequiredService(entry.HandlerType);
-      var options = _defaults.Resolve(entry, (entry.Invoker(handler, collective, CollectiveReplayApplier.NoReplayQuery.Instance) as ICollectiveSpecSetters)?.UntypedOptions);
+      // E23: an apply whose predicate reads a sibling decided against the sibling as it was; that cannot be decided again.
+      var (spec, reason) = CollectiveSiblingReads.Inspect(entry, handler, collective);
+      if (reason is not null) {
+        refused.Add(new CollectiveRecaptureRefusal(record.CollectiveId, record.EntryKey, reason));
+        LogRefused(_logger, record.ApplyId, record.EntryKey, record.CollectiveId, reason);
+        continue;
+      }
+      var options = _defaults.Resolve(entry, (spec as ICollectiveSpecSetters)?.UntypedOptions);
       var rendered = dispatcher is null || session is null
         ? null
         : await dispatcher.FingerprintAsync(entry, collective, session, cancellationToken).ConfigureAwait(false);
       targets[record.ApplyId] = new ApplyTarget(options, options.ToJson(), options.Coverage, options.Fingerprint(), rendered);
     }
-    return targets;
+    return (targets, refused);
   }
 
   /// <summary>
@@ -473,10 +510,7 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
         + "options_fp = a.target_options_fp, predicate_fp = COALESCE(a.target_predicate_fp, p.predicate_fp), "
         + "setters_fp = COALESCE(a.target_setters_fp, p.setters_fp) "
         + $"FROM {_table("wh_collective_recapture_applies")} a WHERE @last AND a.pass_id = (SELECT pass_id FROM moved) AND p.apply_id = a.apply_id RETURNING 1) "
-        + $"SELECT CASE WHEN EXISTS (SELECT 1 FROM moved) THEN {_table("_wh_rewind_perspectives_from")}(@streams, @perspectives, "
-        + "ARRAY(SELECT COALESCE(t.trigger, (SELECT e.event_id FROM " + _table("wh_event_store") + " e WHERE e.stream_id = t.sid "
-        + "ORDER BY e.version LIMIT 1)) FROM unnest(@streams, @triggers) WITH ORDINALITY AS t(sid, trigger, ord) ORDER BY t.ord), NOW()) END, "
-        + "EXISTS (SELECT 1 FROM moved), (SELECT count(*) FROM took)", connection, transaction);
+        + "SELECT EXISTS (SELECT 1 FROM moved), (SELECT count(*) FROM took)", connection, transaction);
       command.Parameters.Add(new NpgsqlParameter("pass_id", NpgsqlDbType.Bigint) { Value = pass.PassId });
       command.Parameters.Add(new NpgsqlParameter("from", NpgsqlDbType.Uuid) { Value = (object?)pass.Cursor ?? DBNull.Value });
       command.Parameters.Add(new NpgsqlParameter("to", NpgsqlDbType.Uuid) { Value = rows.Count > 0 ? rows[^1] : DBNull.Value });
@@ -485,13 +519,9 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
       command.Parameters.Add(new NpgsqlParameter("d", NpgsqlDbType.Bigint) { Value = delta.Dropped });
       command.Parameters.Add(new NpgsqlParameter("u", NpgsqlDbType.Bigint) { Value = delta.Unchanged });
       command.Parameters.Add(new NpgsqlParameter("f", NpgsqlDbType.Bigint) { Value = delta.Frozen });
-      command.Parameters.Add(new NpgsqlParameter("streams", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = delta.Rewinds.ConvertAll(static r => r.Stream).ToArray() });
-      command.Parameters.Add(new NpgsqlParameter("perspectives", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = delta.Rewinds.ConvertAll(static r => r.Perspective).ToArray() });
-      command.Parameters.Add(new NpgsqlParameter("triggers", NpgsqlDbType.Array | NpgsqlDbType.Uuid) {
-        Value = delta.Rewinds.ConvertAll(static r => r.Trigger).ToArray(),
-      });
-      await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
-        await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+      var moved = (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+      if (moved && delta.Rewinds.Count > 0) {
+        await _flagRewindsAsync(connection, transaction, delta.Rewinds, cancellationToken).ConfigureAwait(false);
       }
       await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -501,6 +531,54 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
       LogPassCounted(_logger, after.Model, counts.Added, counts.Dropped, counts.Unchanged, counts.Frozen);
     }
     return after;
+  }
+
+  /// <summary>
+  /// Flags the page's rewinds through the one function every rewind flag goes through, each from its lowest changed cut. A
+  /// cut whose event is no longer in the hot store (archived with the stream's prefix, D12), or that is before every event,
+  /// cannot be a trigger there: the record's snapshots at or above that event's archived version are deleted, so the rewind
+  /// starts below the cut and reads the archived events through the archive, and the stream's first hot event is the
+  /// trigger. A stream with no hot event at all is archived whole and its record is absent (#3028 P4 extension point: an
+  /// absence episode decides it at its return), so it is not flagged.
+  /// </summary>
+  private async Task _flagRewindsAsync(
+      Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, List<(Guid Stream, string Perspective, Guid? Trigger)> rewinds,
+      CancellationToken cancellationToken) {
+    var events = _table("wh_event_store");
+    Guid[]? streams = null;
+    string[]? perspectives = null;
+    Guid[]? triggers = null;
+    await using (var resolve = new WhizbangNpgsqlCommand(
+        "WITH t AS (SELECT r.sid, r.pname, r.trig, r.ord, "
+        + $"EXISTS (SELECT 1 FROM {events} e WHERE e.event_id = r.trig AND e.stream_id = r.sid) AS hot, "
+        + $"(SELECT e.event_id FROM {events} e WHERE e.stream_id = r.sid ORDER BY e.version LIMIT 1) AS first_hot "
+        + "FROM unnest(@streams, @perspectives, @triggers) WITH ORDINALITY AS r(sid, pname, trig, ord)), "
+        + $"cold AS (DELETE FROM {_table("wh_perspective_snapshots")} sn USING t WHERE NOT t.hot AND t.first_hot IS NOT NULL "
+        + "AND sn.stream_id = t.sid AND sn.perspective_name = t.pname AND (sn.snapshot_version IS NULL OR sn.snapshot_version >= "
+        + $"COALESCE((SELECT a.version FROM {_table("wh_event_archive")} a WHERE a.event_id = t.trig), 0)) RETURNING 1) "
+        + "SELECT array_agg(t.sid ORDER BY t.ord), array_agg(t.pname ORDER BY t.ord), "
+        + "array_agg(CASE WHEN t.hot THEN t.trig ELSE t.first_hot END ORDER BY t.ord), (SELECT count(*) FROM cold) "
+        + "FROM t WHERE t.hot OR t.first_hot IS NOT NULL", connection, transaction)) {
+      resolve.Parameters.Add(new NpgsqlParameter("streams", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = rewinds.ConvertAll(static r => r.Stream).ToArray() });
+      resolve.Parameters.Add(new NpgsqlParameter("perspectives", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = rewinds.ConvertAll(static r => r.Perspective).ToArray() });
+      resolve.Parameters.Add(new NpgsqlParameter("triggers", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = rewinds.ConvertAll(static r => r.Trigger).ToArray() });
+      await using var reader = await resolve.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+      if (!await reader.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false)) {
+        streams = reader.GetFieldValue<Guid[]>(0);
+        perspectives = reader.GetFieldValue<string[]>(1);
+        triggers = reader.GetFieldValue<Guid[]>(2);
+      }
+    }
+    if (streams is null) {
+      return;
+    }
+    await using var flag = new WhizbangNpgsqlCommand(
+      $"SELECT {_table("_wh_rewind_perspectives_from")}(@streams, @perspectives, @triggers, NOW())", connection, transaction);
+    flag.Parameters.Add(new NpgsqlParameter("streams", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = streams });
+    flag.Parameters.Add(new NpgsqlParameter("perspectives", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = perspectives! });
+    flag.Parameters.Add(new NpgsqlParameter("triggers", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = triggers! });
+    await flag.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -523,6 +601,10 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
   }
 
   private string _table(string name) => PgIdentifier.Qualify(_database.Schema, name);
+
+  [LoggerMessage(EventId = 2, Level = LogLevel.Warning,
+    Message = "Collective recapture refuses apply {ApplyId} ({EntryKey}, collective {CollectiveId}): {Reason}. Its recorded decisions stand (#3028 addendum A.6)")]
+  static partial void LogRefused(ILogger logger, long applyId, string entryKey, Guid collectiveId, string reason);
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,
     Message = "Collective recapture of {ModelName}: {Added} added, {Dropped} dropped, {Unchanged} unchanged, {Frozen} frozen (#3028 addendum A.6)")]

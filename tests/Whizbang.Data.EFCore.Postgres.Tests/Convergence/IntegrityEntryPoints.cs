@@ -179,6 +179,7 @@ internal static class IntegrityEntryPoints {
     ["PerspectiveLivesGateStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
     ["CollectiveStampingGateStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
     ["CollectiveDriftReportStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
+    ["CollectiveOpenPassesStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
     ["PerspectiveSoftDeleteBackfillStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
     ["PerspectiveDeletedLivesArchiveStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
     ["StrongIdScalarRewriteStep"] = EntryPointClass.NotIntegrity(STORAGE),

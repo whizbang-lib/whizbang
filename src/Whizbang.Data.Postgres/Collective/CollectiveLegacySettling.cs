@@ -75,19 +75,56 @@ public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling
       return await _dryRunAsync(model, perspectives, applies, cancellationToken).ConfigureAwait(false);
     }
     var pass = await _openPassAsync(model, cancellationToken).ConfigureAwait(false);
-    var request = new CollectiveRedecisionRequest(
-      model, await _legacyAppliesAsync(model, pass.Applies, cancellationToken).ConfigureAwait(false), Legacy: true);
     while (pass.FinishedAt is null) {
-      for (var page = 0; page < _defaults.MaxBatchesPerCycle && pass.FinishedAt is null; page++) {
-        var rows = await _pageAsync(perspectives, pass.Cursor, cancellationToken).ConfigureAwait(false);
-        await _settlePageAsync(rows, perspectives, request, cancellationToken).ConfigureAwait(false);
-        pass = await _commitPageAsync(pass, rows, cancellationToken).ConfigureAwait(false);
+      pass = await _cycleAsync(pass, model, perspectives, cancellationToken).ConfigureAwait(false);
+    }
+    return new CollectiveLegacySettleResult(pass.Applies.Count, Differing: 0, pass.SettledRows);
+  }
+
+  /// <summary>
+  /// Moves every open settling pass of this database on by one cycle: the maintenance step's body
+  /// (<see cref="CollectiveOpenPassesStep"/>), so a pass an operator started completes without being asked again, within the
+  /// same per-cycle budget.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>How many passes were open.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveLegacySettlingTests.cs:AnInterruptedPass_IsResumedByTheMaintenanceStep_ACycleAtATimeAsync</tests>
+  public async Task<int> ContinueOpenPassesAsync(CancellationToken cancellationToken = default) {
+    var open = new List<(long PassId, string Model)>();
+    await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
+      await using var command = new WhizbangNpgsqlCommand(
+        $"SELECT s.pass_id, m.model_name FROM {_table("wh_collective_legacy_settles")} s "
+        + $"JOIN {_table("wh_collective_models")} m ON m.model_key = s.model_key WHERE s.finished_at IS NULL ORDER BY s.pass_id", connection);
+      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        open.Add((reader.GetInt64(0), reader.GetString(1)));
       }
     }
-    var unsettled = await _unsettledAsync(cancellationToken).ConfigureAwait(false);
-    _metrics?.UpdateCollectiveLegacyUnsettled(unsettled);
-    LogSettled(_logger, model, pass.Applies.Count, pass.SettledRows, unsettled);
-    return new CollectiveLegacySettleResult(pass.Applies.Count, Differing: 0, pass.SettledRows);
+    foreach (var (passId, model) in open) {
+      var pass = await _readPassAsync(passId, cancellationToken).ConfigureAwait(false);
+      _ = await _cycleAsync(pass, model, _perspectivesOf(model), cancellationToken).ConfigureAwait(false);
+    }
+    return open.Count;
+  }
+
+  /// <summary>
+  /// One cycle of a pass: at most <see cref="CollectiveDefaults.MaxBatchesPerCycle"/> pages, each settled and committed;
+  /// the pass's last page records its applies stamped and closes it, and reports what remains unsettled.
+  /// </summary>
+  private async Task<SettlePass> _cycleAsync(SettlePass pass, string model, List<string> perspectives, CancellationToken cancellationToken) {
+    var request = new CollectiveRedecisionRequest(
+      model, await _legacyAppliesAsync(model, pass.Applies, cancellationToken).ConfigureAwait(false), Legacy: true);
+    for (var page = 0; page < _defaults.MaxBatchesPerCycle && pass.FinishedAt is null; page++) {
+      var rows = await _pageAsync(perspectives, pass.Cursor, cancellationToken).ConfigureAwait(false);
+      await _settlePageAsync(rows, perspectives, request, cancellationToken).ConfigureAwait(false);
+      pass = await _commitPageAsync(pass, rows, cancellationToken).ConfigureAwait(false);
+    }
+    if (pass.FinishedAt is not null) {
+      var unsettled = await _unsettledAsync(cancellationToken).ConfigureAwait(false);
+      _metrics?.UpdateCollectiveLegacyUnsettled(unsettled);
+      LogSettled(_logger, model, pass.Applies.Count, pass.SettledRows, unsettled);
+    }
+    return pass;
   }
 
   private List<string> _perspectivesOf(string model) {
@@ -104,13 +141,15 @@ public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling
 
   /// <summary>
   /// Gives the model's legacy applies that predate the recorded model key and tenant the two, from the entry key (whose model
-  /// part is the model's CLR name) and the collective's scope, so the decisions read them as they read a stamped apply's.
+  /// part is the model's CLR name) and the collective's scope, read from the hot store or, for a collective whose stream was
+  /// archived, through the archive (D12), so the decisions read them as they read a stamped apply's.
   /// </summary>
   private async Task _recordModelAndTenantAsync(string model, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
       $"UPDATE {_table("wh_collective_apply_progress")} p SET model_key = {_table("wh_collective_model_key")}(@model_name), "
-      + $"tenant = COALESCE(p.tenant, (SELECT e.scope->>'t' FROM {_table("wh_event_store")} e WHERE e.event_id = p.event_id)) "
+      + $"tenant = COALESCE(p.tenant, (SELECT e.scope->>'t' FROM {_table("wh_event_store")} e WHERE e.event_id = p.event_id), "
+      + $"(SELECT a.scope->>'t' FROM {_table("wh_event_archive")} a WHERE a.event_id = p.event_id)) "
       + "WHERE NOT p.stamped AND p.model_key IS NULL AND right(p.entry_key, length(@model_name) + 1) = ':' || @model_name", connection);
     command.Parameters.Add(new NpgsqlParameter("model_name", NpgsqlDbType.Text) { Value = model });
     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);

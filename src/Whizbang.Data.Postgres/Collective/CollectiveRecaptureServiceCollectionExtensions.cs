@@ -16,7 +16,7 @@ namespace Whizbang.Data.Postgres.Collective;
 /// <docs>fundamentals/messaging/collective-events#recapturing-recorded-decisions</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRecaptureTests.cs:TheDriverRegistration_ServesTheRecapture_AndTheDriftReportAsync</tests>
 public static class CollectiveRecaptureServiceCollectionExtensions {
-  /// <summary>Registers the recapture, the legacy settling pass, the fingerprint memory and the drift report step, each only when absent.</summary>
+  /// <summary>Registers the recapture, the legacy settling pass, the fingerprint memory, the drift report step and the step that carries open passes forward, each only when absent.</summary>
   /// <param name="services">The host's services.</param>
   /// <param name="handPassed">A handler table a consumer passed by hand to an obsolete registration, or none.</param>
   /// <returns>The services.</returns>
@@ -30,6 +30,7 @@ public static class CollectiveRecaptureServiceCollectionExtensions {
     services.TryAddScoped<ICollectiveLegacySettling>(static sp =>
       new CollectiveLegacySettling(sp, sp.GetRequiredService<PostgresArchiveConnection>()));
     services.TryAddEnumerable(ServiceDescriptor.Scoped<IMaintenanceStep, CollectiveDriftReportStep>(CollectiveDriftReportStep.FromServices));
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<IMaintenanceStep, CollectiveOpenPassesStep>());
     return services;
   }
 }
