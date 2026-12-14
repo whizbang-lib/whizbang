@@ -578,6 +578,37 @@ public class ClaimWorkerAcquisitionBoundsTests {
   }
 
   [Test]
+  public async Task Claim_CarriesTheConfiguredOutboxHeadOverfetchAsync() {
+    // #2845: how many candidate heads the outbox acquisition reads per head, so a claimer that finds a stream taken by a
+    // concurrent claim moves on to the next one.
+    var coord = new ScriptedCoordinator(_ => _emptyBatch());
+    using var harness = _startWorker(coord, new ClaimWorkerOptions {
+      PollingIntervalMilliseconds = 20,
+      PollingMaxIntervalMilliseconds = 60,
+      OutboxHeadOverfetch = 5,
+    });
+
+    await coord.WaitForCallsAsync(1, TimeSpan.FromSeconds(5));
+
+    await Assert.That(coord.Requests[0].OutboxHeadOverfetch).IsEqualTo(5);
+  }
+
+  [Test]
+  public async Task Claim_OutboxHeadOverfetchBelowOne_IsOneAsync() {
+    var coord = new ScriptedCoordinator(_ => _emptyBatch());
+    using var harness = _startWorker(coord, new ClaimWorkerOptions {
+      PollingIntervalMilliseconds = 20,
+      PollingMaxIntervalMilliseconds = 60,
+      OutboxHeadOverfetch = 0,
+    });
+
+    await coord.WaitForCallsAsync(1, TimeSpan.FromSeconds(5));
+
+    await Assert.That(coord.Requests[0].OutboxHeadOverfetch).IsEqualTo(1)
+      .Because("a claim reads at least its own heads; fewer candidates than heads is no overfetch");
+  }
+
+  [Test]
   public async Task FullOutboxAcquisition_ClaimsAgainWithoutSpacingAsync() {
     // The same outbox streams every time, as a backlog on a few long streams looks claim after claim,
     // but each claim's acquisition filled its bound. Every wait is a minute long and the drain linger
