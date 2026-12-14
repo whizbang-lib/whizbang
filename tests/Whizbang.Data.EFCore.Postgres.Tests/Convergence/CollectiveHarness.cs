@@ -4,6 +4,7 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Whizbang.Core;
 using Whizbang.Core.Archival;
@@ -16,6 +17,7 @@ using Whizbang.Core.Security;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 using Whizbang.Data.Postgres;
+using Whizbang.Data.Postgres.Collective;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 
@@ -147,6 +149,10 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
     configure?.Invoke(services);
     return services.BuildServiceProvider();
   }
+
+  /// <summary>Opens a connection to the database, as the stores and the stream purger take one.</summary>
+  public ValueTask<NpgsqlConnection> OpenConnectionAsync(CancellationToken cancellationToken) =>
+    _dataSource.OpenConnectionAsync(cancellationToken);
 
   /// <summary>The table archive store over the database.</summary>
   public PostgresTableArchiveStore Archive() => new(_dataSource.OpenConnectionAsync);
@@ -777,13 +783,29 @@ internal sealed class CollectiveVerdict {
 /// so a scenario that reaches one is RED for that reason and nothing else; the phase replaces the body with the real call.
 /// </summary>
 internal static class CollectivePhases {
-  /// <summary>P5: prunes stamps below each record's replay floor, refusing any above it (#3028 D4, bounds row 8).</summary>
-  public static Task<long> PruneStampsAsync(CollectiveHarness harness, int budget) =>
-    throw new NotImplementedException("#3028 P5: the stamp prune by floor does not exist yet.");
+  /// <summary>
+  /// P5: prunes stamps below each record's replay floor, refusing any above it (#3028 D4, bounds row 8): the maintenance
+  /// step's batches of <paramref name="budget"/> stamps, run until its pass reaches the end.
+  /// </summary>
+  /// <returns>How many stamps it pruned.</returns>
+  public static async Task<long> PruneStampsAsync(CollectiveHarness harness, int budget) =>
+    (await new CollectiveStampPruneStep(NullLogger.Instance, TimeProvider.System).PruneAsync(
+      harness.Services.GetRequiredService<PostgresArchiveConnection>(),
+      new CollectiveDefaults { StampPruneBatchSize = budget, StampPruneMaxBatchesPerCycle = int.MaxValue },
+      metrics: null, CancellationToken.None)).Pruned;
 
-  /// <summary>P5: an operator purge of a collective's stream, refused while stamps or open absences depend on it (#3028 D8).</summary>
-  public static Task PurgeCollectiveStreamAsync(CollectiveHarness harness, Guid collectiveStream) =>
-    throw new NotImplementedException("#3028 P5: the collective-stream retention gate does not exist yet.");
+  /// <summary>
+  /// P5: an operator purge of a collective's stream, refused while stamps or open absences depend on it (#3028 D8): the
+  /// operator stream purge, unforced.
+  /// </summary>
+  public static async Task PurgeCollectiveStreamAsync(CollectiveHarness harness, Guid collectiveStream) {
+    var request = new StreamPurgeRequest {
+      StreamIds = [collectiveStream],
+      RequestedBy = "convergence-harness",
+      Reason = "#3028 D8 scenario",
+    };
+    _ = await new PostgresStreamPurger(harness.OpenConnectionAsync).PurgeAsync(request);
+  }
 
   /// <summary>P7: the one-time legacy settling pass (#3028 D5), as a dry run that counts or as the pass that settles.</summary>
   public static Task<long> SettleLegacyAsync(CollectiveHarness harness, bool dryRun) =>

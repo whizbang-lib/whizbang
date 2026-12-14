@@ -301,6 +301,50 @@ public sealed class PerspectiveMetrics {
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveStampedReplayTests.cs:ARewindThatDecidesAgain_RecordsHowMany_AndWarnsNamingTheRow_AboveTheThresholdAsync</tests>
   public Histogram<long> CollectiveRedecisions { get; }
 
+  /// <summary>
+  /// Stamps the stamp prune deleted because their record's replay floor had passed them (#3028 D4): no replay of the record
+  /// can start below the floor, so no replay folds them again.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#stamp-retention</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampPruneTests.cs:TheStep_RecordsTheStampsTotal_ThePrunableAndPruned_AndTheOldestHeldAgeAsync</tests>
+  public PassiveCounter<long> CollectiveStampsPruned { get; }
+
+  /// <summary>
+  /// Operator purges of a collective's stream refused because an apply of the collective still needs it (#3028 D8), one per
+  /// refused request. An archive deletion refused for the same reason is logged as a warning naming the applies.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#a-collective-stream-keeps-its-history</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRetentionGateTests.cs:APurge_WithLiveStampsOrOpenAbsences_IsRefusedAsync</tests>
+  public PassiveCounter<long> CollectiveStreamPurgesRefused { get; }
+
+  /// <summary>
+  /// Applies whose collective's stream an operator purged anyway (<c>StreamPurgeRequest.ForceCollectiveLoss</c>), each
+  /// recorded in the loss report (#3028 D8).
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#forcing-a-purge</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRetentionGateTests.cs:AForcedPurge_RecordsALossReport_AndPurgesAsync</tests>
+  public PassiveCounter<long> CollectiveStreamLossesForced { get; }
+
+  private long _collectiveStampsTotalValue;
+  private long _collectiveStampsPrunableValue;
+  private long _collectiveStampsOldestHeldAgeSeconds;
+
+  /// <summary>
+  /// Sets the stamp gauges the stamp prune reads each cycle (#3028 bounds rows 8 and 9): the stamps' estimated total, the
+  /// prunable stamps the cycle found (those it pruned and those it left in the stream it stopped in), and the age of the
+  /// oldest apply still holding a stamp, in seconds (zero when none holds one). The age grows while floors do not advance.
+  /// </summary>
+  /// <param name="total">The stamps' estimated total.</param>
+  /// <param name="prunable">The prunable stamps the cycle found.</param>
+  /// <param name="oldestHeldAgeSeconds">The oldest held stamp's apply age, in seconds.</param>
+  /// <docs>fundamentals/messaging/collective-events#stamp-retention</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampPruneTests.cs:TheStep_RecordsTheStampsTotal_ThePrunableAndPruned_AndTheOldestHeldAgeAsync</tests>
+  public void SetCollectiveStamps(long total, long prunable, long oldestHeldAgeSeconds) {
+    Interlocked.Exchange(ref _collectiveStampsTotalValue, total);
+    Interlocked.Exchange(ref _collectiveStampsPrunableValue, prunable);
+    Interlocked.Exchange(ref _collectiveStampsOldestHeldAgeSeconds, oldestHeldAgeSeconds);
+  }
+
   /// <summary>Rewinds running right now (observable gauge).</summary>
   private long _rewindsInFlightValue;
 
@@ -427,6 +471,21 @@ public sealed class PerspectiveMetrics {
       "Applies one rewind decided again after its row's history changed");
     CollectivesLost = meter.CreatePassiveCounter<long>("whizbang.perspective.collective_replay.collectives_lost",
       description: "Collectives applied before stamping whose payload is gone, recorded once each by the first replay that met them");
+    CollectiveStampsPruned = meter.CreatePassiveCounter<long>("whizbang.collective.stamps.pruned", "{stamp}",
+      description: "Stamps the stamp prune deleted because their record's replay floor had passed them");
+    CollectiveStreamPurgesRefused = meter.CreatePassiveCounter<long>("whizbang.collective.stream_purge_refused",
+      description: "Operator purges of a collective's stream refused because an apply of the collective still needs it");
+    CollectiveStreamLossesForced = meter.CreatePassiveCounter<long>("whizbang.collective.stream_purge_forced", "{apply}",
+      description: "Applies whose collective's stream an operator purged anyway, each recorded in the loss report");
+    meter.CreateObservableGauge("whizbang.collective.stamps.total",
+      observeValue: () => Interlocked.Read(ref _collectiveStampsTotalValue), unit: "{stamp}",
+      description: "Collective stamps held, as the planner estimates them");
+    meter.CreateObservableGauge("whizbang.collective.stamps.prunable",
+      observeValue: () => Interlocked.Read(ref _collectiveStampsPrunableValue), unit: "{stamp}",
+      description: "Prunable stamps the last stamp-prune cycle found: those it pruned and those it left in the stream it stopped in");
+    meter.CreateObservableGauge("whizbang.collective.stamps.oldest_above_floor_age",
+      observeValue: () => Interlocked.Read(ref _collectiveStampsOldestHeldAgeSeconds), unit: "s",
+      description: "Age of the oldest apply still holding a stamp; it grows while records' replay floors do not advance");
 
     // Pinned at the concurrency limit means rewinds are queueing behind it, which no counter shows.
     meter.CreateObservableGauge("whizbang.perspective.rewinds_in_flight",

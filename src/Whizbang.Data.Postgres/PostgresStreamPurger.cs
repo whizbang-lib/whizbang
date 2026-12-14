@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
 
 namespace Whizbang.Data.Postgres;
 
@@ -25,7 +26,13 @@ public sealed partial class PostgresStreamPurger(
   Func<CancellationToken, ValueTask<NpgsqlConnection>> openConnection,
   string? schema = null,
   ILogger<PostgresStreamPurger>? logger = null,
-  Whizbang.Core.Observability.StreamIntegrityMetrics? integrityMetrics = null) : IStreamPurger {
+  StreamIntegrityMetrics? integrityMetrics = null) : IStreamPurger {
+
+  /// <summary>
+  /// Where the purge counts what the collective-stream gate did (#3028 D8): purges refused because an apply of a collective
+  /// still needs its stream, and applies whose stream a forced purge took. Null counts nothing.
+  /// </summary>
+  public PerspectiveMetrics? CollectiveMetrics { get; init; }
 
   /// <summary>The claim key prefix, so the claim prune and an operator can tell purge claims apart.</summary>
   public const string CLAIM_KEY_PREFIX = "whizbang:stream-purge:";

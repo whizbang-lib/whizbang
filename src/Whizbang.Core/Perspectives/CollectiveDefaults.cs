@@ -141,6 +141,22 @@ public sealed record CollectiveDefaults {
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveStampedReplayTests.cs:ARewindThatDecidesAgain_RecordsHowMany_AndWarnsNamingTheRow_AboveTheThresholdAsync</tests>
   public int RedecisionWarnThreshold { get; set; } = 1000;
 
+  /// <summary>
+  /// The most stamps one batch of the stamp prune deletes, and the most streams it examines (#3028 D4, bounds row 8). One
+  /// batch is one transaction. Default 1000. Must be at least 1.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#stamp-retention</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampPruneTests.cs:ThePrune_RefusesAboveTheFloor_AndStopsAtItsBudgetAsync</tests>
+  public int StampPruneBatchSize { get; set; } = 1000;
+
+  /// <summary>
+  /// The most batches one maintenance cycle of the stamp prune runs (#3028 D4, bounds row 8); the next cycle resumes at
+  /// the prune's cursor. Default 50 (about 50,000 stamps a cycle at the default batch). Must be at least 1.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#stamp-retention</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampPruneTests.cs:ThePrune_RefusesAboveTheFloor_AndStopsAtItsBudgetAsync</tests>
+  public int StampPruneMaxBatchesPerCycle { get; set; } = 50;
+
   /// <summary>The framework default policy.</summary>
   public static CollectiveDefaults Default { get; } = new();
 

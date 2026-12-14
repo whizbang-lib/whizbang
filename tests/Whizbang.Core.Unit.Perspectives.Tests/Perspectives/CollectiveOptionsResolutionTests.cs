@@ -85,16 +85,27 @@ public class CollectiveOptionsResolutionTests {
   [Arguments(1)]
   [Arguments(2)]
   [Arguments(3)]
+  [Arguments(4)]
+  [Arguments(5)]
   public async Task Validate_DefaultsThatInheritOrBatchNothing_AreRefusedAsync(int which) {
     var defaults = which switch {
       0 => new CollectiveDefaults { SoftDeletedRows = SoftDeletedRowTreatment.Inherit },
       1 => new CollectiveDefaults { ArchivedRows = AbsentRowTreatment.Inherit },
       2 => new CollectiveDefaults { EvictedRows = AbsentRowTreatment.Inherit },
-      _ => new CollectiveDefaults { BatchSize = 0 },
+      3 => new CollectiveDefaults { BatchSize = 0 },
+      // #3028 D4: the stamp prune's batch and its batches per cycle are bounds; a bound of nothing prunes nothing, ever.
+      4 => new CollectiveDefaults { StampPruneBatchSize = 0 },
+      _ => new CollectiveDefaults { StampPruneMaxBatchesPerCycle = 0 },
     };
 
     await Assert.That(defaults.Validate).Throws<InvalidOperationException>()
       .Because("the consumer's defaults are the last layer before the built-in ones and must be complete");
+  }
+
+  [Test]
+  public async Task TheStampPrune_IsBoundedByDefault_AThousandStampsABatch_FiftyBatchesACycleAsync() {
+    await Assert.That((CollectiveDefaults.Default.StampPruneBatchSize, CollectiveDefaults.Default.StampPruneMaxBatchesPerCycle))
+      .IsEqualTo((1000, 50)).Because("#3028 bounds row 8: about 50,000 stamps a cycle, under a second at the measured rate");
   }
 
   [Test]
