@@ -43,4 +43,31 @@ public class PerspectiveDocumentModelsTests {
     await Assert.That(() => PerspectiveDocumentModels.Register("", typeof(First))).Throws<ArgumentException>();
     await Assert.That(() => PerspectiveDocumentModels.Register("wh_per_x", null!)).Throws<ArgumentNullException>();
   }
+
+  [Test]
+  public async Task TryGetTable_WhenRegistered_ReturnsTrueAndTableAsync() {
+    var table = $"wh_per_{Guid.NewGuid():N}";
+    PerspectiveDocumentModels.Register(table, typeof(RegisteredLookup));
+
+    var found = PerspectiveDocumentModels.TryGetTable(typeof(RegisteredLookup), out var resolved);
+
+    await Assert.That(found).IsTrue();
+    await Assert.That(resolved).IsEqualTo(table);
+  }
+
+  [Test]
+  public async Task TryGetTable_WhenNotRegistered_ReturnsFalseAsync() {
+    var found = PerspectiveDocumentModels.TryGetTable(typeof(UnregisteredLookup), out var resolved);
+
+    await Assert.That(found).IsFalse();
+    await Assert.That(resolved).IsNull();
+  }
+
+  [Test]
+  public async Task TryGetTable_WhenNullModel_ThrowsArgumentNullExceptionAsync() {
+    await Assert.That(() => PerspectiveDocumentModels.TryGetTable(null!, out _)).Throws<ArgumentNullException>();
+  }
+
+  private sealed class RegisteredLookup;
+  private sealed class UnregisteredLookup;
 }

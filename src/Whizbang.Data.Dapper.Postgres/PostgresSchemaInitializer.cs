@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using Whizbang.Core.Data;
 using Whizbang.Core.Observability;
+using Whizbang.Core.Perspectives;
 using Whizbang.Core.Startup;
 using Whizbang.Data.Postgres;
 using Whizbang.Data.Postgres.Schema;
@@ -116,6 +117,14 @@ public sealed class PostgresSchemaInitializer {
 
   /// <summary>Where the managed-object reconcile reports what it dropped and kept.</summary>
   public ILogger? Logger { get; init; }
+
+  /// <summary>
+  /// The host's compiled perspective runner registry (#3021), whose entries and runtime collective routing
+  /// associations reconcile into <c>wh_message_associations</c> at startup.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/registry</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPerspectiveAssociationTests.cs</tests>
+  public IPerspectiveRunnerRegistry? PerspectiveRunnerRegistry { get; init; }
 
   /// <summary>
   /// This instance. When set, initialization registers it in <c>wh_service_instances</c> before it releases the
@@ -374,10 +383,13 @@ public sealed class PostgresSchemaInitializer {
       : _migrationProvider;
     var recorded = await _readLedgerAsync(connection, cancellationToken);
 
+    var associations = DapperPerspectiveAssociations.BuildBatches(PerspectiveRunnerRegistry, Services, Instance)
+      .Select(b => (b.LedgerKey, b.ContentHash, (string?)null));
     var owed = provider.GetMigrations()
       .Where(m => !m.Name.StartsWith("000", StringComparison.Ordinal))
       .Select(m => (m.Name, Hash: MigrationSqlNormalizer.ContentHash(m.Sql), Version: (string?)provider.Version))
       .Concat((_perspectiveEntries ?? []).Select(e => ($"perspective:{e.Key}", _sha256(e.Value), (string?)null)))
+      .Concat(associations)
       .Concat(_applicationObjectHashes());
     foreach (var (name, hash, version) in owed) {
       if (!recorded.TryGetValue(name, out var row) || row.Hash != hash || (version is not null && row.Version != version)) {
@@ -411,6 +423,8 @@ public sealed class PostgresSchemaInitializer {
       defined[migration.Name] = MigrationSqlNormalizer.ContentHash(migration.Sql);
     }
     foreach (var (name, hash, _) in (_perspectiveEntries ?? []).Select(e => ($"perspective:{e.Key}", _sha256(e.Value), (string?)null))
+        .Concat(DapperPerspectiveAssociations.BuildBatches(PerspectiveRunnerRegistry, Services, Instance)
+          .Select(b => (b.LedgerKey, b.ContentHash, (string?)null)))
         .Concat(_applicationObjectHashes())) {
       defined[name] = hash;
     }
@@ -594,6 +608,9 @@ public sealed class PostgresSchemaInitializer {
     // The registry rows for those tables, once the tables exist (the EF Core driver's step 6).
     await _reconcilePerspectiveRegistryAsync(connection, schema, cancellationToken);
 
+    // The message associations for those perspectives and collective/fan-out routes (#3021).
+    await _reconcilePerspectiveAssociationsAsync(connection, schema, cancellationToken);
+
     // #2773: with no earlier release live, every read contract takes its final form now; otherwise the
     // read-contract-window maintenance step closes the window once the fleet reads contracts.
     await _closeReadContractWindowAsync(connection, schema, cancellationToken);
@@ -697,6 +714,59 @@ public sealed class PostgresSchemaInitializer {
       reconcile.Parameters.AddWithValue("p_service_name", payload.ServiceName);
       reconcile.CommandTimeout = 30;
       await reconcile.ExecuteScalarAsync(cancellationToken);
+    }
+  }
+
+  /// <summary>
+  /// Reconciles <c>wh_message_associations</c> for every perspective service group and collective/fan-out route (#3021),
+  /// tracking a content hash in the migration ledger so unchanged associations skip reconciliation while added or
+  /// removed Apply methods re-sync without table DDL changes.
+  /// </summary>
+  private async Task _reconcilePerspectiveAssociationsAsync(
+      NpgsqlConnection connection, string schema, CancellationToken cancellationToken) {
+    var batches = DapperPerspectiveAssociations.BuildBatches(PerspectiveRunnerRegistry, Services, Instance);
+    if (batches.Count == 0) {
+      return;
+    }
+
+    var versionId = await _upsertVersionAsync(connection, cancellationToken);
+    foreach (var batch in batches) {
+      var existingHash = await _getExistingHashAsync(connection, batch.LedgerKey, cancellationToken);
+      if (existingHash == batch.ContentHash) {
+        await _updateMigrationStatusAsync(connection, batch.LedgerKey, versionId, 3, "Skipped (hash unchanged)", cancellationToken);
+        continue;
+      }
+
+      await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+      Exception? failure = null;
+      try {
+        await using var cmd = connection.CreateWhizbangCommand();
+        cmd.Transaction = transaction;
+#pragma warning disable S2077 // schema cannot be a bind parameter; PgIdentifier.Qualify quotes it and every value is bound.
+        cmd.CommandText =
+          $"SELECT * FROM {PgIdentifier.Qualify(schema, "register_message_associations")}(@p_associations::jsonb, @p_service_name::varchar)";
+#pragma warning restore S2077
+        cmd.Parameters.AddWithValue("p_associations", batch.JsonPayload);
+        cmd.Parameters.AddWithValue("p_service_name", batch.ServiceName);
+        cmd.CommandTimeout = 30;
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+
+        await _upsertMigrationAsync(connection,
+          new MigrationRecord(batch.LedgerKey, batch.ContentHash, versionId, existingHash is null ? 1 : 2,
+            existingHash is null ? "First apply" : "Re-applied after change"),
+          cancellationToken, transaction);
+        // #2122/#3021: an older release reverses newer associations by registering its own again.
+        await MigrationReversal.RecordAsync(connection, LEDGER, batch.LedgerKey, MigrationReversal.RegisteredAgain, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+      } catch (Exception ex) {
+        failure = ex;
+        await transaction.RollbackAsync(cancellationToken);
+        await _recordFailureAsync(connection, batch.LedgerKey, batch.ContentHash, versionId, ex, cancellationToken);
+      }
+
+      if (failure is not null) {
+        ExceptionDispatchInfo.Capture(failure).Throw();
+      }
     }
   }
 
