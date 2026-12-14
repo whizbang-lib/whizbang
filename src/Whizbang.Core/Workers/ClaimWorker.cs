@@ -1120,6 +1120,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
       DrainStores = true,
       // #3007: the share of the acquisition's bound fresh and re-taken rows each get while both have rows.
       MinimumWorkShare = _options.MinimumWorkShare,
+      // #2845: candidate outbox heads per head, so a claimer that loses a stream to a concurrent claim takes the next one.
+      OutboxHeadOverfetch = Math.Max(1, _options.OutboxHeadOverfetch),
     }, ct);
     var claimElapsed = _time.GetElapsedTime(claimStarted);
     _perspectiveMetrics?.ClaimDuration.Record(claimElapsed.TotalMilliseconds);

@@ -420,12 +420,16 @@ public partial class OutboxStreamRunDeadlockSqlTests {
       using var document = JsonDocument.Parse(notice[notice.IndexOf('{', StringComparison.Ordinal)..]);
       var text = document.RootElement.TryGetProperty("Query Text", out var q) ? q.GetString() ?? "" : "";
       var statement = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-      _collectLockSteps(document.RootElement.GetProperty("Plan"), [], steps, statement.Length > 120 ? statement[..120] : statement);
+      var plan = document.RootElement.GetProperty("Plan");
+      var ctes = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+      _collectCtes(plan, ctes);
+      _collectLockSteps(plan, [], steps, statement.Length > 120 ? statement[..120] : statement, ctes);
     }
     return steps;
   }
 
-  private static void _collectLockSteps(JsonElement node, string[] driver, List<OutboxLockStep> steps, string statement) {
+  private static void _collectLockSteps(
+      JsonElement node, string[] driver, List<OutboxLockStep> steps, string statement, Dictionary<string, JsonElement> ctes) {
     var type = node.GetProperty("Node Type").GetString();
     if (type == "LockRows"
         && node.TryGetProperty("Actual Loops", out var loops) && loops.GetDouble() > 0
@@ -442,13 +446,13 @@ public partial class OutboxStreamRunDeadlockSqlTests {
     var plans = children.EnumerateArray().ToList();
     if (type == "Nested Loop" && plans.Count == 2) {
       // The inner side runs once per row of the outer side, in the outer side's order.
-      _collectLockSteps(plans[0], driver, steps, statement);
-      var outerSort = _firstSort(plans[0]);
-      _collectLockSteps(plans[1], outerSort.Length > 0 ? outerSort : driver, steps, statement);
+      _collectLockSteps(plans[0], driver, steps, statement, ctes);
+      var outerSort = _firstSort(plans[0], ctes);
+      _collectLockSteps(plans[1], outerSort.Length > 0 ? outerSort : driver, steps, statement, ctes);
       return;
     }
     foreach (var child in plans) {
-      _collectLockSteps(child, driver, steps, statement);
+      _collectLockSteps(child, driver, steps, statement, ctes);
     }
   }
 
@@ -460,18 +464,35 @@ public partial class OutboxStreamRunDeadlockSqlTests {
       })]
       : [];
 
-  private static string[] _firstSort(JsonElement node) {
+  /// <summary>The order the rows of <paramref name="node"/> come out in: its first sort, or, for a scan of a materialized
+  /// CTE (whose order the planner carries to its readers and then sorts no more), that CTE's sort.</summary>
+  private static string[] _firstSort(JsonElement node, Dictionary<string, JsonElement> ctes) {
+    if (node.GetProperty("Node Type").GetString() == "CTE Scan"
+        && node.TryGetProperty("CTE Name", out var cte) && ctes.TryGetValue(cte.GetString() ?? "", out var definition)) {
+      return _firstSort(definition, ctes);
+    }
     var columns = _sortColumns(node);
     if (columns.Length > 0 || !node.TryGetProperty("Plans", out var children)) {
       return columns;
     }
     foreach (var child in children.EnumerateArray()) {
-      var found = _firstSort(child);
+      var found = _firstSort(child, ctes);
       if (found.Length > 0) {
         return found;
       }
     }
     return [];
+  }
+
+  private static void _collectCtes(JsonElement node, Dictionary<string, JsonElement> ctes) {
+    if (node.TryGetProperty("Subplan Name", out var name) && (name.GetString() ?? "").StartsWith("CTE ", StringComparison.Ordinal)) {
+      ctes[name.GetString()![4..]] = node;
+    }
+    if (node.TryGetProperty("Plans", out var children)) {
+      foreach (var child in children.EnumerateArray()) {
+        _collectCtes(child, ctes);
+      }
+    }
   }
 
   private static bool _scans(JsonElement node, string relation) {
