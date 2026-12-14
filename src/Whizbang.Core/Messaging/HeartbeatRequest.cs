@@ -163,6 +163,19 @@ public sealed record HeartbeatRequest(
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:PerspectiveLivesLevel_IsOne_TheLevelThatKeepsPerspectiveLivesAsync</tests>
   public const string PERSPECTIVE_LIVES_LEVEL_KEY = "perspective_lives_level";
 
+  /// <summary>
+  /// The key in the registry row's metadata that says this instance stamps the records a collective apply reaches (#3028).
+  /// A release before it writes none, which the collective stamping gate reads as "an earlier release is live".
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:CollectiveStampingLevel_IsOne_TheLevelThatStampsCollectiveAppliesAsync</tests>
+  public const string COLLECTIVE_STAMPING_LEVEL_KEY = "collective_stamping_level";
+
+  /// <summary>The collective stamping level this build supports: 1 stamps every record a collective apply reaches (#3028).</summary>
+  /// <docs>fundamentals/messaging/collective-events</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:CollectiveStampingLevel_IsOne_TheLevelThatStampsCollectiveAppliesAsync</tests>
+  public const int COLLECTIVE_STAMPING_LEVEL = 1;
+
   /// <summary>The perspective lives level this build supports: 1 keeps a stream's records by <c>(id, deleted_id)</c> (#3063).</summary>
   /// <docs>operations/infrastructure/migrations#perspective-record-lives</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:PerspectiveLivesLevel_IsOne_TheLevelThatKeepsPerspectiveLivesAsync</tests>
@@ -205,6 +218,7 @@ public sealed record HeartbeatRequest(
   /// <see cref="READ_CONTRACT_LEVEL_KEY"/> set to <see cref="READ_CONTRACT_LEVEL"/> (#2773),
   /// <see cref="STREAM_ORDER_LEVEL_KEY"/> set to <see cref="STREAM_ORDER_LEVEL"/> (#2994),
   /// <see cref="PERSPECTIVE_LIVES_LEVEL_KEY"/> set to <see cref="PERSPECTIVE_LIVES_LEVEL"/> (#3063),
+  /// <see cref="COLLECTIVE_STAMPING_LEVEL_KEY"/> set to <see cref="COLLECTIVE_STAMPING_LEVEL"/> (#3028),
   /// <see cref="SHARED_VECTOR_FIELDS_OBSERVED_KEY"/> set to <paramref name="sharedVectorFieldsObserved"/> (#2631), and
   /// <see cref="STRONG_ID_DOCUMENT_FORM_KEY"/> when <paramref name="writesUuidStrings"/> (#2518): a driver whose store
   /// writes a strongly-typed id as its UUID string whatever the gate says (the Dapper driver) passes true. Every driver writes
@@ -226,7 +240,8 @@ public sealed record HeartbeatRequest(
         foreach (var property in given.EnumerateObject()
                    .Where(p => p.Name is not (STORED_FORM_LEVEL_KEY or PARTITION_OWNERSHIP_LEVEL_KEY
                      or STRONG_ID_DOCUMENT_LEVEL_KEY or SHARED_VECTOR_FIELDS_OBSERVED_KEY or STRONG_ID_DOCUMENT_FORM_KEY
-                     or READ_CONTRACT_LEVEL_KEY or STREAM_ORDER_LEVEL_KEY or PERSPECTIVE_LIVES_LEVEL_KEY))) {
+                     or READ_CONTRACT_LEVEL_KEY or STREAM_ORDER_LEVEL_KEY or PERSPECTIVE_LIVES_LEVEL_KEY
+                     or COLLECTIVE_STAMPING_LEVEL_KEY))) {
           property.WriteTo(writer);
         }
       }
@@ -236,6 +251,7 @@ public sealed record HeartbeatRequest(
       writer.WriteNumber(READ_CONTRACT_LEVEL_KEY, READ_CONTRACT_LEVEL);
       writer.WriteNumber(STREAM_ORDER_LEVEL_KEY, STREAM_ORDER_LEVEL);
       writer.WriteNumber(PERSPECTIVE_LIVES_LEVEL_KEY, PERSPECTIVE_LIVES_LEVEL);
+      writer.WriteNumber(COLLECTIVE_STAMPING_LEVEL_KEY, COLLECTIVE_STAMPING_LEVEL);
       writer.WriteNumber(SHARED_VECTOR_FIELDS_OBSERVED_KEY, sharedVectorFieldsObserved);
       if (writesUuidStrings) {
         writer.WriteString(STRONG_ID_DOCUMENT_FORM_KEY, STRONG_ID_DOCUMENT_FORM_UUID_STRING);

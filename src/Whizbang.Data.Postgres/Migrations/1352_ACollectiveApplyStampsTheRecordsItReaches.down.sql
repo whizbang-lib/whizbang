@@ -5,6 +5,8 @@
 -- recorded options and fingerprints, the snapshots' stamp mark and the stamping gate. Every apply is legacy afterwards,
 -- and a replay folds it by the rule before stamping.
 
+SELECT __SCHEMA__.drop_all_overloads('wh_open_collective_stamping_gate');
+SELECT __SCHEMA__.drop_all_overloads('_wh_record_collective_stamping');
 SELECT __SCHEMA__.drop_all_overloads('wh_collective_model_key');
 SELECT __SCHEMA__.drop_all_overloads('_wh_collective_stamping_in_force');
 

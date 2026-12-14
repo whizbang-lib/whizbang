@@ -446,6 +446,9 @@ public static class PostgresDriverExtensions {
         // [SoftDeleteMarker] backfill.
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveLivesGateStep>(
           global::Whizbang.Data.Postgres.Perspectives.PerspectiveLivesGateStep.FromServices));
+        // #3028: opens collective stamping once every live instance stamps.
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Collective.CollectiveStampingGateStep>(
+          global::Whizbang.Data.Postgres.Collective.CollectiveStampingGateStep.FromServices));
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep>(
           global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep.FromServices));
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveSoftDeleteBackfillStep>());

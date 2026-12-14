@@ -52,6 +52,8 @@ public partial class HeartbeatMarkerGateGuardTests {
        "1207_AReleaseBeforeTheStreamOrderSwitchStandsDownOnceItOpens.down.sql"]),
     new(HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY, 1, "#3063 perspective record lives",
       ["1350_APerspectiveRecordHasLives.sql"]),
+    new(HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL_KEY, 1, "#3028 collective stamping",
+      ["1352_ACollectiveApplyStampsTheRecordsItReaches.sql"]),
   ];
 
   /// <summary>The marker shared before this rule; the features already on it stay, and no other joins them.</summary>

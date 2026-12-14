@@ -24,8 +24,14 @@
 --                                 stamped_through_id (how far its batches stamped; behind through_id when an earlier
 --                                 release ran a batch)
 --                wh_perspective_snapshots.stamp_mark   (new column) the highest stamp seq a snapshot's record holds
---                the gate         wh_settings collective_stamping = 1 once no earlier release is live; a database no
---                                 instance has registered in starts with it open
+--                the marker       each heartbeat of this release writes collective_stamping_level 1 in the instance's
+--                                 registry metadata (HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL); a release before it
+--                                 writes none
+--                wh_open_collective_stamping_gate   latches wh_settings collective_stamping = 1 once at least one
+--                                 instance is live and every live instance records level 1 or higher. One-way. A
+--                                 database no instance has registered in starts with it open
+--                _wh_record_collective_stamping   once stamping is in force, a lossy row of wh_schema_migrations, so a
+--                                 release before stamping stands down at startup, naming what to do
 --                wh_collective_model_key(name)   the model's key, registered on first use
 --
 --              Cost: on the batch statement, one stamp insert per record reached (a heap insert and one primary-key
@@ -34,9 +40,9 @@
 --
 -- Reversal: reversible (the down file drops the tables, the sequence and the columns; every apply
 --           is then legacy, which a replay folds by the rule before stamping).
--- Dependencies: 279 (wh_collective_apply_progress), 105 (wh_settings)
+-- Dependencies: 279 (wh_collective_apply_progress), 105 (wh_settings), 316 (wh_live_instance_ids), 1350 (the pattern)
 -- Objects: wh_collective_stamp_seq, wh_collective_models, wh_collective_stamps, wh_collective_model_key,
---          _wh_collective_stamping_in_force
+--          _wh_collective_stamping_in_force, wh_open_collective_stamping_gate, _wh_record_collective_stamping
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README
 --            rule 12).
 
@@ -145,3 +151,120 @@ $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_collective_model_key(TEXT) IS
   'Issue #3028: the key a collective stamp names the model by, registered on first use; read-only once registered.';
+
+SELECT __SCHEMA__.drop_all_overloads('_wh_record_collective_stamping');
+SELECT __SCHEMA__.drop_all_overloads('wh_open_collective_stamping_gate');
+
+-- ── _wh_record_collective_stamping: stamping as a change in the migration ledger (as 1350 records lives) ──
+-- One row of wh_schema_migrations, recorded as applied by the release that applied 1352, marked lossy, with a reverse
+-- script that clears the latch. An instance of a release before stamping sees a change a newer version applied that it
+-- cannot make, so its startup gate stands it down, naming the row, instead of continuing stamped applies unstamped. With
+-- the platform's lossy rollback allowed, that release reverses the row and serves; every stamped apply it continues is
+-- then legacy. The name holds the latch's own time, so the row is written once whichever call records it. Nothing is
+-- written when the ledger is missing or records no 1352.
+-- <docs>fundamentals/messaging/collective-events</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampingGateTests.cs:OnceStampingIsInForce_TheReleaseBeforeIt_StandsDown_NamingItself_AndTheWaysOutAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampingGateTests.cs:AnUpgradedDatabase_OnceEveryLiveInstanceStamps_Opens_AndRecordsStampingOnceAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_record_collective_stamping()
+RETURNS BOOLEAN AS $$
+DECLARE
+  v_version INTEGER;
+  v_since TIMESTAMPTZ;
+  v_name TEXT;
+BEGIN
+  IF to_regclass('__SCHEMA__.wh_schema_migrations') IS NULL THEN
+    RETURN FALSE;
+  END IF;
+  SELECT COALESCE(m.applied_version_id, m.version_id) INTO v_version
+  FROM __SCHEMA__.wh_schema_migrations m
+  WHERE m.file_name LIKE '1352\_%'
+  ORDER BY m.file_name
+  LIMIT 1;
+  SELECT s.updated_at INTO v_since FROM __SCHEMA__.wh_settings s WHERE s.setting_key = 'collective_stamping';
+  IF v_version IS NULL OR v_since IS NULL THEN
+    RETURN FALSE;
+  END IF;
+  -- At most 200 characters (the ledger's name column). The '0000_' prefix sorts it first among the changes a release
+  -- before it names, so its message always shows it; the gate appends who applied it.
+  v_name := '0000_collective applies stamp since ' || to_char(v_since AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI"Z"')
+    || ': deploy the release that stamps them or newer, or start this image once with '
+    || 'Whizbang:Startup:Platform:AllowLossyRollback=true';
+  INSERT INTO __SCHEMA__.wh_schema_migrations
+    (file_name, content_hash, version_id, applied_version_id, status, status_description, reversal, down_sql)
+  VALUES (v_name, md5(v_name), v_version, v_version, 1,
+          'Migration 1352 (#3028): collective applies stamp the records they reach; a release before them stands down at startup',
+          'lossy',
+          'DELETE FROM __SCHEMA__.wh_settings WHERE setting_key = ''collective_stamping'';')
+  ON CONFLICT (file_name) DO NOTHING;
+  RETURN FOUND;
+END;
+$$ LANGUAGE plpgsql;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_record_collective_stamping() IS
+  'Issue #3028: records collective stamping in wh_schema_migrations as a lossy change applied by the release that applied '
+  '1352, whose name tells an operator what to do and whose reverse script clears the latch, so an instance of a release '
+  'before it stands down at startup. Called by wh_open_collective_stamping_gate while stamping is in force and unrecorded.';
+
+-- Opens the gate once every live instance stamps collective applies: at least one instance is live, and each live
+-- instance's registry row says collective_stamping_level 1 or higher in its metadata (an earlier release writes none).
+-- One-way. Returns 'opened' (this call), 'open' (already), 'open (n live instance(s) of an earlier release ...)' when an
+-- earlier release started after the switch, or 'closed (n of m live instances stamp collective applies)'.
+-- <docs>fundamentals/messaging/collective-events</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampingGateTests.cs:AnUpgradedDatabase_WithAnEarlierReleaseLive_StaysClosedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampingGateTests.cs:AnUpgradedDatabase_OnceEveryLiveInstanceStamps_Opens_AndRecordsStampingOnceAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampingGateTests.cs:OnceOpen_AnEarlierReleaseThatStartsLater_IsReportedAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_open_collective_stamping_gate()
+RETURNS TEXT AS $$
+DECLARE
+  v_live BIGINT;
+  v_ready BIGINT;
+  v_opened BOOLEAN;
+BEGIN
+  SELECT count(*),
+         count(*) FILTER (WHERE jsonb_typeof(si.metadata -> 'collective_stamping_level') = 'number'
+                            AND (si.metadata ->> 'collective_stamping_level')::NUMERIC >= 1)
+    INTO v_live, v_ready
+  FROM __SCHEMA__.wh_service_instances si
+  WHERE si.instance_id IN (SELECT l.instance_id FROM __SCHEMA__.wh_live_instance_ids() l);
+
+  IF __SCHEMA__._wh_collective_stamping_in_force() THEN
+    -- Recorded the first time stamping is found in force, by the call that latched it or, for a database that started with
+    -- it in force, by the next call: one probe of the ledger while unrecorded, none after.
+    IF NOT EXISTS (SELECT 1 FROM __SCHEMA__.wh_schema_migrations m
+                   WHERE m.file_name LIKE '0000\_collective applies stamp%') THEN
+      PERFORM __SCHEMA__._wh_record_collective_stamping();
+    END IF;
+    RETURN CASE WHEN v_ready < v_live
+                THEN 'open (' || (v_live - v_ready) || ' live instance(s) of an earlier release do not stamp collective applies)'
+                ELSE 'open' END;
+  END IF;
+
+  IF v_live = 0 OR v_ready < v_live THEN
+    RETURN 'closed (' || v_ready || ' of ' || v_live || ' live instances stamp collective applies)';
+  END IF;
+
+  WITH latched AS (
+    INSERT INTO __SCHEMA__.wh_settings (setting_key, setting_value, value_type, description, updated_at, updated_by)
+    VALUES ('collective_stamping', '1', 'integer',
+            'Migration 1352 (#3028): every live instance stamped collective applies when this was written. One-way.',
+            NOW(), 'wh_open_collective_stamping_gate')
+    ON CONFLICT (setting_key) DO UPDATE SET setting_value = '1', updated_at = NOW(), updated_by = EXCLUDED.updated_by
+    WHERE __SCHEMA__.wh_settings.setting_value IS DISTINCT FROM '1'
+    RETURNING 1
+  )
+  SELECT EXISTS (SELECT 1 FROM latched) INTO v_opened;
+
+  -- Recorded in the same transaction as the latch, so neither is ever seen alone.
+  IF v_opened THEN
+    PERFORM __SCHEMA__._wh_record_collective_stamping();
+  END IF;
+
+  RETURN CASE WHEN v_opened THEN 'opened' ELSE 'open' END;
+END;
+$$ LANGUAGE plpgsql;
+
+COMMENT ON FUNCTION __SCHEMA__.wh_open_collective_stamping_gate() IS
+  'Issue #3028: latches wh_settings collective_stamping = 1 (one-way) once at least one instance is live and every live '
+  'instance''s registry metadata says collective_stamping_level >= 1. Returns opened, open, open (n live instance(s) of an '
+  'earlier release ...) or closed (n of m live instances stamp collective applies). Called by the collective-stamping-gate '
+  'maintenance step.';

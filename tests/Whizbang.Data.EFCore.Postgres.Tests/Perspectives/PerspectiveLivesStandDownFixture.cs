@@ -39,24 +39,32 @@ internal static class PerspectiveLivesStandDownFixture {
   /// Makes the store one the release before #3063 left and this build upgraded: every change but 1350 and the lives row
   /// is attributed to <see cref="OLDER_LIBRARY"/> with this build's application version. Returns that release's versions.
   /// </summary>
-  public static async Task<VersionSighting> MakeTheReleaseBeforeLivesAsync(NpgsqlConnection conn) {
+  public static Task<VersionSighting> MakeTheReleaseBeforeLivesAsync(NpgsqlConnection conn) =>
+    MakeTheReleaseBeforeAsync(conn, "1350", LIVES_ROW_PREFIX);
+
+  /// <summary>
+  /// Makes the store one the release before a fleet-wide change left and this build upgraded: every change but migration
+  /// <paramref name="migration"/> and the ledger row named <paramref name="rowPrefix"/> is attributed to
+  /// <see cref="OLDER_LIBRARY"/> with this build's application version. Returns that release's versions.
+  /// </summary>
+  public static async Task<VersionSighting> MakeTheReleaseBeforeAsync(NpgsqlConnection conn, string migration, string rowPrefix) {
     var application = await ScalarAsync<string?>(conn, """
       SELECT v.application_version FROM wh_schema_migrations m JOIN wh_schema_versions v ON v.id = m.applied_version_id
-      WHERE m.file_name LIKE '1350\_%' LIMIT 1
-      """);
+      WHERE m.file_name LIKE @m LIMIT 1
+      """, ("m", migration + "\\_%"));
     var older = await ScalarAsync<int>(conn, """
       INSERT INTO wh_schema_versions (library_version, application_version) VALUES (@l, @a)
       ON CONFLICT (library_version, application_version) DO UPDATE SET notes = wh_schema_versions.notes
       RETURNING id
       """, ("l", OLDER_LIBRARY), ("a", (object?)application ?? DBNull.Value));
-    await ExecuteAsync(conn, $"""
+    await ExecuteAsync(conn, """
       ALTER TABLE wh_schema_migrations DISABLE TRIGGER wh_schema_migrations_applied_by;
       UPDATE wh_schema_migrations SET applied_version_id = @v, version_id = @v
-      WHERE file_name !~ '^1350_' AND file_name NOT LIKE '{LIVES_ROW_PREFIX}%';
+      WHERE file_name !~ ('^' || @m || '_') AND file_name NOT LIKE (@p || '%');
       ALTER TABLE wh_schema_migrations ENABLE TRIGGER wh_schema_migrations_applied_by;
       UPDATE wh_stored_form_migrations SET applied_library_version = @l WHERE applied_library_version IS NOT NULL;
       UPDATE wh_perspective_forms SET applied_library_version = @l WHERE applied_library_version IS NOT NULL;
-      """, ("v", older), ("l", OLDER_LIBRARY));
+      """, ("v", older), ("l", OLDER_LIBRARY), ("m", migration), ("p", rowPrefix));
     return new VersionSighting(OLDER_LIBRARY, application);
   }
 
