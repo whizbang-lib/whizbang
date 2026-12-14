@@ -263,7 +263,8 @@ BEGIN
   ),
   -- The ownership rules, unchanged from 148, applied to the window only.
   eligible AS MATERIALIZED (
-    SELECT s.s_message_id AS e_message_id, s.s_created_at AS e_created_at
+    -- 1340: with its stream, so the candidates below read no row again.
+    SELECT s.s_message_id AS e_message_id, s.s_created_at AS e_created_at, s.s_stream_id AS e_stream_id
     FROM scanned s
     WHERE (
         EXISTS (SELECT 1 FROM mine_owned m WHERE m.stream_id = s.s_stream_id)
@@ -275,26 +276,20 @@ BEGIN
       )
   ),
   -- 1340 (#2845): the CANDIDATE heads, read and not locked: the oldest claimable rows of the window, the overfetch times
-  -- the heads this call may take. Driven from the window and ordered by its column, so the plan sorts the window and
-  -- probes the primary key per row; ordered by the table's column, a planner walks the arrival index instead and the
-  -- window bounds nothing. The heads were locked here, in arrival order, ahead of a second pass over the runs; SKIP
-  -- LOCKED can still wait (lock_seq says when), so a claim then held a head while it waited on a row that sorts before
-  -- it, which a completion, taking the one order, could hold while it waited on the head: a deadlock.
+  -- the heads this call may take. The heads were locked here, in arrival order, ahead of a second pass over the runs;
+  -- SKIP LOCKED can still wait (lock_seq says when), so a claim then held a head while it waited on a row that sorts
+  -- before it, which a completion, taking the one order, could hold while it waited on the head: a deadlock. Read from
+  -- the window itself, which holds every predicate the head needs under this statement's snapshot: the join back to
+  -- wh_outbox that re-asserted them was the lock's, and the lock is now lock_seq's. The stream-ordering rule is tested
+  -- in arrival order and stops at the candidates (OFFSET 0 keeps it above the sort), so it probes only the rows it takes.
   candidates_read AS MATERIALIZED (
-    SELECT o.message_id AS cr_message_id, o.stream_id AS cr_stream_id, o.created_at AS cr_created_at
-    FROM eligible e
-    JOIN __SCHEMA__.wh_outbox o ON o.message_id = e.e_message_id
-    WHERE (o.instance_id IS NULL OR o.lease_expiry < p_now)
-      AND (o.scheduled_for IS NULL OR o.scheduled_for <= p_now)
-      AND o.processed_at IS NULL
-      AND o.coalesce_group IS NULL
-      -- The stream-ordering rule from 148: an earlier row deferred into the future blocks the later
-      -- ones. Evaluated here rather than over the whole window, so it runs only for the rows the walk
-      -- reaches before it has its heads.
-      AND NOT EXISTS (
+    SELECT w.e_message_id AS cr_message_id, w.e_stream_id AS cr_stream_id, w.e_created_at AS cr_created_at
+    FROM (SELECT e.* FROM eligible e ORDER BY e.e_created_at, e.e_message_id OFFSET 0) w
+    -- The stream-ordering rule from 148: an earlier row deferred into the future blocks the later ones.
+    WHERE NOT EXISTS (
         SELECT 1 FROM __SCHEMA__.wh_outbox earlier
-        WHERE earlier.stream_id = o.stream_id
-          AND earlier.created_at < o.created_at
+        WHERE earlier.stream_id = w.e_stream_id
+          AND earlier.created_at < w.e_created_at
           AND earlier.scheduled_for IS NOT NULL
           AND earlier.scheduled_for > p_now
           AND earlier.processed_at IS NULL
@@ -309,7 +304,6 @@ BEGIN
           -- deliveries; they are parked for folding and must not gate their stream.
           AND earlier.coalesce_group IS NULL
       )
-    ORDER BY e.e_created_at, e.e_message_id
     LIMIT v_candidates
   ),
   -- 1340 (#2845): the HEADS, which choose the streams that move this call: the candidates oldest first, each stream's
