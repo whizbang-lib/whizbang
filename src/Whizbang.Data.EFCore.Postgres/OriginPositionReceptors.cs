@@ -76,6 +76,8 @@ public sealed partial class RequestOriginPositionsReceptor(
       Unknown = [.. lookups.Where(l => l.State == "unknown").Select(l => l.EventId)],
       // #2994: this release answers each position with its stream version.
       AnswersStreamVersions = true,
+      // #3087: whether the ask carried the held set, so an unknown here is final for a composite child's origin id.
+      SearchedHeldSet = message.HeldUnderAskedPrefixes is not null,
     };
     var envelope = new MessageEnvelope<OriginPositionsAnswer> {
       Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,

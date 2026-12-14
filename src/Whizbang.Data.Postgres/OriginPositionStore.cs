@@ -984,13 +984,15 @@ public sealed class OriginPositionStore {
     await _recordOriginIdsAsync(connection, transaction, answer, fills, now, cancellationToken).ConfigureAwait(false);
     if (answer.AnswersStreamVersions) {
       // #3010: an origin that answers as this release does names its ids, so its placed children can be asked for them.
-      // Each placed child it answered, placed or not, is not asked again.
+      // Each placed child it answered with a position is not asked again. #3087: one it answered unknown is not asked
+      // again only when the ask carried the held set; an ask without it (the stream-version walk's) could not place the
+      // child by correspondence, so its unknown says nothing about the child's origin id.
       await using var answersIds = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_record_origin_answers_ids($1, $2, $3)", connection, transaction);
       answersIds.Parameters.AddWithValue(answer.OriginServiceId);
       answersIds.Parameters.AddWithValue(now);
       answersIds.Parameters.Add(new NpgsqlParameter {
         NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
-        Value = answer.Positions.Select(p => p.EventId).Concat(answer.Unknown).ToArray(),
+        Value = _answeredPlacedChildIds(answer),
       });
       _ = await answersIds.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -998,6 +1000,13 @@ public sealed class OriginPositionStore {
     await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     return result;
   }
+
+  // #3087: the placed children an answer settles: each it placed, and each it answered unknown only when it searched the
+  // asker's held set.
+  private static Guid[] _answeredPlacedChildIds(OriginPositionsAnswer answer) =>
+    answer.SearchedHeldSet
+      ? [.. answer.Positions.Select(p => p.EventId), .. answer.Unknown]
+      : [.. answer.Positions.Select(p => p.EventId)];
 
   /// <summary>
   /// #2991: records, in the fill's transaction, the origin's id of each child the answer placed by correspondence
