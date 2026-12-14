@@ -111,13 +111,19 @@ public class StreamIdPrimaryKeyIntegrationTests {
     public TestOrderId? ParentId { get; init; }
   }
 
-  /// <summary>A model with a strongly-typed stream id and a collection of other rows' ids, all in the UUID string form.</summary>
+  /// <summary>
+  /// A model with a strongly-typed stream id, another strongly-typed id, and a collection of other rows' ids, with rows in
+  /// both stored forms (#3100).
+  /// </summary>
   [SuppressIndexAdvisory("test fixture; its table is created by the test")]
   public class TypedLinkModel {
     [StreamId]
     public TestOrderId LinkId { get; init; }
 
     public string Title { get; init; } = string.Empty;
+
+    /// <summary>The row's owner: a strongly-typed id that is no stream id, so no primary key answers a test on it.</summary>
+    public TestOrderId OwnerId { get; init; }
 
     /// <summary>Other rows' ids, which are no stream ids of this row.</summary>
     public List<TestOrderId> Links { get; init; } = [];
@@ -221,14 +227,15 @@ public class StreamIdPrimaryKeyIntegrationTests {
         ('{{_refusedVersionId}}', '{"OrderId": "{{_refusedVersionId}}", "Title": "{{REFUSED_VERSION}}", "ParentId": null}', '{}', '{}',
           {{SEEDED_AT}}, {{SEEDED_AT}}, 1);
       INSERT INTO {{TYPED_LINK_TABLE}} (id, data, metadata, scope, created_at, updated_at, version) VALUES
-        ('{{_matchingId}}', '{"LinkId": "{{_matchingId}}", "Title": "{{STRING_FORM}}",
-          "Links": ["{{_objectFormId}}", "{{_otherDocumentId}}", "{{_refusedVersionId}}"]}', '{}', '{}', {{SEEDED_AT}}, {{SEEDED_AT}}, 1),
-        ('{{_objectFormId}}', '{"LinkId": "{{_objectFormId}}", "Title": "{{OBJECT_FORM}}", "Links": []}', '{}', '{}',
+        ('{{_matchingId}}', '{"LinkId": "{{_matchingId}}", "OwnerId": "{{_matchingId}}", "Title": "{{STRING_FORM}}",
+          "Links": ["{{_objectFormId}}", {"Value": "{{_otherDocumentId}}"}, "{{_refusedVersionId}}"]}', '{}', '{}',
           {{SEEDED_AT}}, {{SEEDED_AT}}, 1),
-        ('{{_otherRowId}}', '{"LinkId": "{{_otherDocumentId}}", "Title": "{{MISMATCHED}}", "Links": []}', '{}', '{}',
-          {{SEEDED_AT}}, {{SEEDED_AT}}, 1),
-        ('{{_refusedVersionId}}', '{"LinkId": "{{_refusedVersionId}}", "Title": "{{REFUSED_VERSION}}", "Links": []}', '{}', '{}',
-          {{SEEDED_AT}}, {{SEEDED_AT}}, 1);
+        ('{{_objectFormId}}', '{"LinkId": {"Value": "{{_objectFormId}}"}, "OwnerId": {"Value": "{{_objectFormId}}"},
+          "Title": "{{OBJECT_FORM}}", "Links": []}', '{}', '{}', {{SEEDED_AT}}, {{SEEDED_AT}}, 1),
+        ('{{_otherRowId}}', '{"LinkId": "{{_otherDocumentId}}", "OwnerId": "{{_otherDocumentId}}", "Title": "{{MISMATCHED}}",
+          "Links": []}', '{}', '{}', {{SEEDED_AT}}, {{SEEDED_AT}}, 1),
+        ('{{_refusedVersionId}}', '{"LinkId": "{{_refusedVersionId}}", "OwnerId": "{{_refusedVersionId}}",
+          "Title": "{{REFUSED_VERSION}}", "Links": []}', '{}', '{}', {{SEEDED_AT}}, {{SEEDED_AT}}, 1);
       INSERT INTO {{TYPED_DRAFT_TABLE}} (id, data, metadata, scope, created_at, updated_at, version) VALUES
         ('{{_matchingId}}', '{"DraftId": "{{_matchingId}}", "Title": "{{ASSIGNED}}"}', '{}', '{}', {{SEEDED_AT}}, {{SEEDED_AT}}, 1),
         ('{{_objectFormId}}', '{"DraftId": {"Value": "{{_objectFormId}}"}, "Title": "{{ASSIGNED_IN_THE_OBJECT_FORM}}"}', '{}', '{}',
@@ -535,13 +542,11 @@ public class StreamIdPrimaryKeyIntegrationTests {
 
   /// <summary>
   /// A set read from another row of the query (a correlated collection) is tested for the row's id too, and finds the
-  /// rows whose ids the collection holds, a refused version among them: the row whose document names an id the
-  /// collection holds, but whose row id it does not, is found by neither test together, as for a Guid stream id.
+  /// rows whose ids the collection holds: one storing its id in the object form, and a refused version. The row whose
+  /// document names an id the collection holds (as an element in the object form), but whose row id it does not, is
+  /// found by neither test together, as for a Guid stream id. The document test reads each row's id in either stored
+  /// form (#3100).
   /// </summary>
-  /// <remarks>
-  /// Every document here holds its ids in the UUID string form: the document test of a correlated collection reads the
-  /// item with a plain cast, which an id still in the object form fails (22P02) with or without the key beside it.
-  /// </remarks>
   [Test]
   public async Task StrongId_ContainsOverACorrelatedCollection_FindsTheLinkedRowsAsync() {
     var others = _typedContext!.Set<PerspectiveRow<TypedLinkModel>>();
@@ -553,6 +558,25 @@ public class StreamIdPrimaryKeyIntegrationTests {
 
     await Assert.That(titles).IsEquivalentTo([OBJECT_FORM, REFUSED_VERSION]);
     await Assert.That(query.ToQueryString()).Contains("to_jsonb(w0.id::uuid)");
+  }
+
+  /// <summary>
+  /// A strongly-typed id that is no stream id, tested against another row's collection, is answered by the document
+  /// alone, and reads each row's id in either stored form (#3100): before, the object form failed the query with 22P02.
+  /// </summary>
+  [Test]
+  public async Task StrongId_NonStreamIdInACorrelatedCollection_ReadsEitherStoredFormAsync() {
+    var others = _typedContext!.Set<PerspectiveRow<TypedLinkModel>>();
+    var query = _typedContext.Set<PerspectiveRow<TypedLinkModel>>()
+      .Where(r => r.Data.Title == STRING_FORM)
+      .SelectMany(r => others.Where(o => r.Data.Links.Contains(o.Data.OwnerId)).Select(o => o.Data.Title));
+
+    var titles = await query.ToListAsync();
+
+    await Assert.That(titles).IsEquivalentTo([OBJECT_FORM, MISMATCHED, REFUSED_VERSION]);
+    var sql = query.ToQueryString();
+    await Assert.That(sql).Contains("to_jsonb(uuid(CASE");
+    await Assert.That(sql).DoesNotContain("w0.id");
   }
 
   /// <summary>
