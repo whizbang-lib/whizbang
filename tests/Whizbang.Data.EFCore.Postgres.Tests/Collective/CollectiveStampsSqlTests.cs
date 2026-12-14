@@ -134,6 +134,18 @@ public class CollectiveStampsSqlTests : EFCoreTestBase {
       .Because("committed before the change, reached the row, another tenant's, abandoned or unstamped: none is a marker");
   }
 
+  // #3028 D14, E26: a per-backend cache hands interleaved blocks to two backends, so neither the stamps' order nor the
+  // applies' (the order a catch-up advances through) would follow time.
+  [Test]
+  public async Task TheStampOrder_AndTheApplyIds_AreNumberedWithACacheOfOneAsync() {
+    var caches = await _scalarAsync<long[]>(
+      "SELECT array_agg(s.cache_size ORDER BY s.sequencename) FROM pg_sequences s WHERE s.sequencename IN "
+      + "('wh_collective_stamp_seq', pg_get_serial_sequence('wh_collective_apply_progress', 'apply_id')::regclass::text, "
+      + "split_part(pg_get_serial_sequence('wh_collective_apply_progress', 'apply_id'), '.', 2))");
+
+    await Assert.That(caches).IsEquivalentTo(new long[] { 1, 1 });
+  }
+
   // -------------------------------------------------------------------------------------------
 
   private async Task<Guid> _collectiveAsync(long commitSequence, bool archived = false) {

@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using NpgsqlTypes;
+using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
 using Whizbang.Core.Workers;
 
@@ -55,6 +56,9 @@ public sealed partial class PerspectiveDeletedLivesArchiveStep : IMaintenanceSte
   /// <summary>The most deleted records one cycle moves, across every table.</summary>
   public const int BUDGET_PER_CYCLE = 5000;
 
+  private static readonly KeyValuePair<string, object?> _drainingTag = new("outcome", "draining");
+  private static readonly KeyValuePair<string, object?> _doneTag = new("outcome", "done");
+
   private readonly ILogger _logger;
 
   /// <summary>Creates the step.</summary>
@@ -93,7 +97,9 @@ public sealed partial class PerspectiveDeletedLivesArchiveStep : IMaintenanceSte
   /// <param name="serviceNames">The services whose tables are this host's.</param>
   /// <param name="budget">The most deleted records the cycle moves, across every table.</param>
   /// <param name="cancellationToken">Cancellation.</param>
-  /// <returns>What the cycle moved, and whether it spent its budget.</returns>
+  /// <returns>What the cycle moved, and whether it spent its budget, which it also counts on
+  /// <see cref="PerspectiveMetrics.DeletedLivesArchiveCycles"/>.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs:TheStep_CountsEachCycle_ByWhetherItWasDrainingAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs:TheStep_UnderArchiveSeparately_MovesWithinItsBudget_AndSaysWhenItIsDrainingAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs:TheStep_UnderKeepUntilStreamArchived_MovesNothing_AndAnotherServicesTablesAreNotItsAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs:TheStep_APerspectivesDeclaration_OutranksTheConsumersDefaultAsync</tests>
@@ -122,6 +128,7 @@ public sealed partial class PerspectiveDeletedLivesArchiveStep : IMaintenanceSte
     }
     var cycle = new PerspectiveDeletedLivesArchiveCycle(moved, budget);
     LogCycle(_logger, cycle.Moved, cycle.Status);
+    services.GetService<PerspectiveMetrics>()?.DeletedLivesArchiveCycles.Add(1, cycle.Draining ? _drainingTag : _doneTag);
     return cycle;
   }
 

@@ -129,6 +129,47 @@ public class ArchivedLivesSqlTests {
     await Assert.That(await _archivedAsync(db, LivesDatabase.TICKET_TABLE)).IsEqualTo(2L);
   }
 
+  // A cycle that spends its budget is draining: the maintenance cycle's operator sees it on a metric, not only in a Debug
+  // log, so a backlog the step cannot keep up with shows.
+  [Test]
+  public async Task TheStep_CountsEachCycle_ByWhetherItWasDrainingAsync() {
+    await using var db = await LivesDatabase.CreateAsync("arch_metric");
+    var order = Guid.CreateVersion7();
+    for (var i = 0; i < 3; i++) {
+      await SoftDeleteStoreSqlTests._insertAsync(db, order, Guid.CreateVersion7(), _longAgo.AddMinutes(i), "old-" + i);
+    }
+    var step = new PerspectiveDeletedLivesArchiveStep(NullLogger<PerspectiveDeletedLivesArchiveStep>.Instance);
+    await using var services = _services(db, DeletedLivesRetention.ArchiveSeparately, metrics: true);
+    string[] service = [await _serviceOfAsync(db)];
+    var counter = services.GetRequiredService<Whizbang.Core.Observability.PerspectiveMetrics>().DeletedLivesArchiveCycles.Instrument;
+    var counts = new Dictionary<string, long>(StringComparer.Ordinal);
+    using var listener = new System.Diagnostics.Metrics.MeterListener {
+      InstrumentPublished = (instrument, l) => {
+        if (ReferenceEquals(instrument, counter)) {
+          l.EnableMeasurementEvents(instrument);
+        }
+      },
+    };
+    listener.SetMeasurementEventCallback<long>((_, value, tags, _) => {
+      foreach (var tag in tags) {
+        if (tag.Key == "outcome") {
+          counts[(string)tag.Value!] = value;
+        }
+      }
+    });
+    listener.Start();
+
+    await step.ArchiveAsync(services, service, budget: 2, CancellationToken.None);
+    listener.RecordObservableInstruments();
+    var afterDraining = $"draining={counts.GetValueOrDefault("draining")} done={counts.GetValueOrDefault("done")}";
+    await step.ArchiveAsync(services, service, budget: 5, CancellationToken.None);
+    listener.RecordObservableInstruments();
+    var afterDone = $"draining={counts.GetValueOrDefault("draining")} done={counts.GetValueOrDefault("done")}";
+
+    await Assert.That(afterDraining).IsEqualTo("draining=1 done=0").Because("the first cycle spent its budget of 2");
+    await Assert.That(afterDone).IsEqualTo("draining=1 done=1").Because("the second moved the last record within its budget");
+  }
+
   [Test]
   public async Task TheStep_UnderKeepUntilStreamArchived_MovesNothing_AndAnotherServicesTablesAreNotItsAsync() {
     await using var db = await LivesDatabase.CreateAsync("arch_step_keep");
@@ -329,7 +370,8 @@ public class ArchivedLivesSqlTests {
       """, ("id", stream), ("d", deletedId), ("at", deletedAt));
 
   // schema: the schema the database is reached in, or null for the connection's own (current_schema()).
-  private static ServiceProvider _services(LivesDatabase db, DeletedLivesRetention? retention, string? schema = "public") {
+  private static ServiceProvider _services(
+      LivesDatabase db, DeletedLivesRetention? retention, string? schema = "public", bool metrics = false) {
     var services = new ServiceCollection()
       .AddSingleton(new PostgresArchiveConnection(async ct => {
         var connection = new NpgsqlConnection(db.ConnectionString);
@@ -338,6 +380,10 @@ public class ArchivedLivesSqlTests {
       }, schema));
     if (retention is { } configured) {
       services.AddSingleton(Microsoft.Extensions.Options.Options.Create(new PerspectiveSoftDeleteOptions { DeletedLives = configured }));
+    }
+    if (metrics) {
+      services.AddMetrics().AddSingleton<Whizbang.Core.Observability.WhizbangMetrics>()
+        .AddSingleton<Whizbang.Core.Observability.PerspectiveMetrics>();
     }
     return services.BuildServiceProvider();
   }

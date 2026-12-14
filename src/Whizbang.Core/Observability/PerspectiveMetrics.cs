@@ -294,6 +294,14 @@ public sealed class PerspectiveMetrics {
   public PassiveCounter<long> CollectivesLost { get; }
 
   /// <summary>
+  /// Cycles of the deleted-lives archive step (#3063), by <c>outcome</c>: <c>draining</c> when the cycle spent its budget
+  /// and more deleted records may be waiting, else <c>done</c>. A step that keeps draining is falling behind.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#retention-of-deleted-records</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesSqlTests.cs:TheStep_CountsEachCycle_ByWhetherItWasDrainingAsync</tests>
+  public PassiveCounter<long> DeletedLivesArchiveCycles { get; }
+
+  /// <summary>
   /// How many applies each rewind decided again after a history change (#3028 I3), by model. A rewind past
   /// <c>CollectiveDefaults.RedecisionWarnThreshold</c> also warns, naming its row.
   /// </summary>
@@ -427,6 +435,9 @@ public sealed class PerspectiveMetrics {
       "Applies one rewind decided again after its row's history changed");
     CollectivesLost = meter.CreatePassiveCounter<long>("whizbang.perspective.collective_replay.collectives_lost",
       description: "Collectives applied before stamping whose payload is gone, recorded once each by the first replay that met them");
+    DeletedLivesArchiveCycles = meter.CreatePassiveCounter<long>("whizbang.perspective.deleted_lives.archive_cycles",
+      description: "Cycles of the deleted-lives archive step, by whether the cycle spent its budget (draining) or not (done)");
+    DeletedLivesArchiveCycles.Touch("outcome", ["draining", "done"]);
 
     // Pinned at the concurrency limit means rewinds are queueing behind it, which no counter shows.
     meter.CreateObservableGauge("whizbang.perspective.rewinds_in_flight",
