@@ -11,7 +11,7 @@ same defect as #2845 (a deadlock inside `complete_outbox_published` whose other 
 | RED: structural lock-pass tests (executed plans), contended-head test | done |
 | Focused claim bench, measured on the base | done |
 | GREEN: migration 1340 | done |
-| Bench after; stress runs (12 x 600 rounds, never-deadlock test) | done |
+| Bench after; stress runs (the three concurrent tests, 60 runs) | done |
 | ai-docs rule 3 corrected; docs-site changes listed for the parent | done |
 
 ## The defect
@@ -84,6 +84,23 @@ for its own issue rather than widened into this change.
   pass adds one primary-key probe per head (the heads were already locked by a probe; the read keeps the window sort and
   the lock re-reads them) and a sort of heads plus run rows (at most the row bound). Measured before and after with
   `OutboxClaimLockPassCostScenarioTests` (below).
+
+## Measured (`OutboxClaimLockPassCostScenarioTests`, two runs each, same build server, shared slots)
+
+400 streams x 8 unowned rows; claim_work with 25 heads, runs of 3, 60 rows.
+
+| | Base (two runs) | 1340 (two runs) |
+|---|---|---|
+| One claim, p50 / p95 / mean ms (300 calls, rolled back) | 25.1 / 33.4 / 25.3; 29.0 / 36.0 / 27.6 | 20.1 / 35.2 / 22.6; 19.5 / 30.4 / 20.9 |
+| One registered claimer drains 3,200 rows | 1,864 rows/s; 1,653 rows/s (60 claims) | 2,048 rows/s; 2,502 rows/s (60 claims) |
+| Four claimers that see no live peer drain 3,200 rows together | 6,126 rows/s (65 claims); 5,763 rows/s (64 claims) | 1,870 rows/s (212 claims); 2,847 rows/s (222 claims) |
+
+The claim itself is no slower (one lock pass instead of two). The last row is the cost named above at its worst: four
+claimers with the SAME window (none sees a live peer, so each ranks alone and admits every stream) choose the same
+heads, one takes each, and the others' calls come back short instead of moving on to the next streams, so together they
+drain at about one claimer's rate rather than three times it. In map mode and in a registered legacy fleet the windows
+are disjoint (each claimer reads its own partitions), so the case is the degenerate one #1238 describes: every
+heartbeat stale at once behind a pooler that hides the application names.
 
 ## Tests
 

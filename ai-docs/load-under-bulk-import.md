@@ -645,7 +645,20 @@ order, and a statement that need not wait does not:
    chooses, which is primary-key order, heap order or join order depending on the day.
 3. A write that is not load-bearing (an activity timestamp, a run that can stop early) locks with
    `SKIP LOCKED` and treats a locked row as absent. Only a write that must happen waits, and then
-   only in the order above. A statement that waits for nothing cannot be part of a cycle.
+   only in the order above. **`SKIP LOCKED` is not a promise never to wait, so a skipping statement
+   follows the order too.** In PostgreSQL 17, when a row's updater commits between the lock's
+   visibility check and its conditional wait, `heap_lock_updated_tuple_rec` follows the update chain
+   and waits on the newer version's locker unconditionally (#2845). The window is a few instructions
+   wide and cannot be forced from SQL, but it closed a cycle about once in 600 stress rounds: the
+   claim locked its heads in arrival order and then its runs in plan order, so it held a head while it
+   waited on an earlier row a completion held. Migration 1340 makes the claim choose its heads by a
+   read and lock heads and runs in one `(stream_id, created_at, message_id)` pass, and sorts each
+   continuation's run lock; a wait the engine imposes is then on a row that sorts after everything
+   the statement holds, which cannot close a cycle. The cost: a head held elsewhere is dropped with
+   its stream, not replaced within the call. `OutboxStreamRunDeadlockSqlTests.OnePass` reads the
+   executed plans (auto_explain, nested statements) and requires exactly one `LockRows` over
+   `wh_outbox`, fed by a sort on that order, in the claim and in each continuation; the race itself
+   cannot be forced, so the order is what is asserted.
 4. A lock re-asserts the predicate that chose the row. The rows a CTE read are the snapshot's; a
    lock whose `WHERE` tests only the id also locks a row that has since changed hands, and holds it
    to the end of the transaction without writing it.
