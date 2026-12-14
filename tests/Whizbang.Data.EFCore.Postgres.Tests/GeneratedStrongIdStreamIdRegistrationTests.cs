@@ -45,7 +45,7 @@ public class GeneratedStrongIdOrderPerspective : IPerspectiveFor<GeneratedStrong
 /// The generated registration names a strongly-typed stream id (#3107), so a by-id read over the projected model is
 /// planned on the primary key in an application, not only where a test registers the stream id by hand (#3097).
 /// </summary>
-/// <docs>fundamentals/perspectives/physical-fields#stream-id-strong-ids</docs>
+/// <docs>fundamentals/perspectives/physical-fields#stream-id-filters</docs>
 [Category("Integration")]
 [Category("Shard1")]
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable", Justification = "#1954: the [After(Test)] hook disposes them, the fixture's one teardown; a disposable fixture would be disposed by TUnit a second time.")]
