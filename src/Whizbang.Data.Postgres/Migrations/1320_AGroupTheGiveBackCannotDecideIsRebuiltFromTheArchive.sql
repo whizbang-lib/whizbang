@@ -167,6 +167,11 @@ DECLARE
   v_width BIGINT;
   v_reason TEXT;
   v_n INTEGER;
+  v_epochs BIGINT[];   -- the rows the archive names, against the rows they replace
+  v_los BIGINT[];
+  v_his BIGINT[];
+  v_ns INTEGER[];
+  v_changed BOOLEAN[];
 BEGIN
   FOR v_group IN
     SELECT b.origin_service_id AS o, b.scope_tenant AS t, b.event_type AS ty, b.listed
@@ -324,11 +329,12 @@ BEGIN
     END IF;
 
     -- The rows become what the archive holds, epoch by epoch; each sealed epoch whose row changed is refolded.
-    CREATE TEMP TABLE IF NOT EXISTS _wh_rebuild_rows (epoch BIGINT, lo BIGINT, hi BIGINT, n INTEGER, changed BOOLEAN) ON COMMIT DROP;
-    TRUNCATE _wh_rebuild_rows;
-    INSERT INTO _wh_rebuild_rows (epoch, lo, hi, n, changed)
-    SELECT COALESCE(x.epoch, r.epoch_id), COALESCE(x.lo, 0), COALESCE(x.hi, 0), COALESCE(x.n, 0),
-           r.epoch_id IS NULL OR x.epoch IS NULL OR r.removed_lo <> x.lo OR r.removed_hi <> x.hi OR r.removed_count <> x.n
+    SELECT array_agg(w.epoch ORDER BY w.epoch), array_agg(w.lo ORDER BY w.epoch), array_agg(w.hi ORDER BY w.epoch),
+           array_agg(w.n ORDER BY w.epoch), array_agg(w.changed ORDER BY w.epoch)
+      INTO v_epochs, v_los, v_his, v_ns, v_changed
+    FROM (
+    SELECT COALESCE(x.epoch, r.epoch_id) AS epoch, COALESCE(x.lo, 0) AS lo, COALESCE(x.hi, 0) AS hi, COALESCE(x.n, 0) AS n,
+           r.epoch_id IS NULL OR x.epoch IS NULL OR r.removed_lo <> x.lo OR r.removed_hi <> x.hi OR r.removed_count <> x.n AS changed
     FROM (
       SELECT l.epoch, bit_xor(__SCHEMA__._wh_digest_lane(l.digest_id, 0)) AS lo,
              bit_xor(__SCHEMA__._wh_digest_lane(l.digest_id, 1)) AS hi, COUNT(*)::int AS n
@@ -339,16 +345,17 @@ BEGIN
     FULL JOIN (
       SELECT r.* FROM __SCHEMA__.wh_digest_epoch_removed r
       WHERE r.origin_service_id = v_group.o AND r.scope_tenant = v_group.t AND r.event_type = v_group.ty
-    ) r ON r.epoch_id = x.epoch;
+    ) r ON r.epoch_id = x.epoch
+    ) w;
 
     DELETE FROM __SCHEMA__.wh_digest_epoch_removed r
-    USING _wh_rebuild_rows w
+    USING unnest(v_epochs, v_ns) AS w(epoch, n)
     WHERE r.origin_service_id = v_group.o AND r.scope_tenant = v_group.t AND r.event_type = v_group.ty
       AND r.epoch_id = w.epoch AND w.n = 0;
     INSERT INTO __SCHEMA__.wh_digest_epoch_removed AS r
       (origin_service_id, scope_tenant, event_type, epoch_id, removed_lo, removed_hi, removed_count, updated_at)
     SELECT v_group.o, v_group.t, v_group.ty, w.epoch, w.lo, w.hi, w.n, p_now
-    FROM _wh_rebuild_rows w
+    FROM unnest(v_epochs, v_los, v_his, v_ns, v_changed) AS w(epoch, lo, hi, n, changed)
     WHERE w.n > 0 AND w.changed
     ORDER BY w.epoch
     ON CONFLICT (origin_service_id, scope_tenant, event_type, epoch_id) DO UPDATE SET
@@ -356,7 +363,7 @@ BEGIN
       updated_at = EXCLUDED.updated_at;
 
     PERFORM __SCHEMA__._wh_refold_epoch_if_drifted(v_group.o, w.epoch, f.epoch_width, p_now)
-    FROM _wh_rebuild_rows w
+    FROM unnest(v_epochs, v_changed) AS w(epoch, changed)
     JOIN __SCHEMA__.wh_digest_epoch_frontiers f ON f.origin_service_id = v_group.o
     WHERE w.changed AND w.epoch >= 0 AND w.epoch <= f.closed_through_epoch
     ORDER BY w.epoch;

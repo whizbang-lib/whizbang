@@ -367,6 +367,9 @@ DECLARE
   v_outcome TEXT;
   v_n INTEGER;
   v_bad INTEGER;
+  v_ids UUID[];        -- the plan: each recorded event, where its removal sits, and whether that was decided
+  v_epochs BIGINT[];
+  v_decided BOOLEAN[];
 BEGIN
   FOR v_group IN
     SELECT g.o, g.t, g.ty
@@ -403,9 +406,6 @@ BEGIN
 
     -- Where each recorded event's removal sits: decided per epoch its position names, by digest; an event with no
     -- position, or whose epoch's row is exactly its placement records, at -1.
-    CREATE TEMP TABLE IF NOT EXISTS _wh_give_back_plan (
-      digest_id UUID, epoch BIGINT, decided BOOLEAN) ON COMMIT DROP;
-    TRUNCATE _wh_give_back_plan;
     WITH ghosts AS (
       SELECT u.digest_id,
              COALESCE(es.supersede_slot_at,
@@ -441,10 +441,10 @@ BEGIN
           AND c.placed_position IS NOT NULL AND c.placed_position / v_width = x.epoch
       ) pl
     )
-    INSERT INTO _wh_give_back_plan (digest_id, epoch, decided)
-    SELECT g.digest_id,
-           CASE WHEN g.epoch IS NULL THEN -1 ELSE d.sits_at END,
-           g.live AND (g.epoch IS NULL OR d.sits_at IS NOT NULL)
+    SELECT array_agg(g.digest_id ORDER BY g.digest_id),
+           array_agg(CASE WHEN g.epoch IS NULL THEN -1 ELSE d.sits_at END ORDER BY g.digest_id),
+           array_agg(g.live AND (g.epoch IS NULL OR d.sits_at IS NOT NULL) ORDER BY g.digest_id)
+      INTO v_ids, v_epochs, v_decided
     FROM ghosts g
     LEFT JOIN decided d ON d.epoch = g.epoch;
 
@@ -455,7 +455,7 @@ BEGIN
       SELECT p.epoch,
              bit_xor(__SCHEMA__._wh_digest_lane(p.digest_id, 0)) AS lo, bit_xor(__SCHEMA__._wh_digest_lane(p.digest_id, 1)) AS hi,
              COUNT(*)::int AS n
-      FROM _wh_give_back_plan p
+      FROM unnest(v_ids, v_epochs, v_decided) AS p(digest_id, epoch, decided)
       WHERE p.decided
       GROUP BY 1
     ) x
@@ -472,7 +472,7 @@ BEGIN
     WHERE (COALESCE(r.removed_lo, 0) # x.lo) <> rec.lo OR (COALESCE(r.removed_hi, 0) # x.hi) <> rec.hi
        OR COALESCE(r.removed_count, 0) - x.n <> rec.n;
 
-    IF EXISTS (SELECT 1 FROM _wh_give_back_plan p WHERE NOT p.decided) OR v_bad > 0 THEN
+    IF false = ANY(v_decided) OR v_bad > 0 THEN
       INSERT INTO __SCHEMA__.wh_removed_rebuilds (origin_service_id, scope_tenant, event_type, queued_at)
       VALUES (v_group.o, v_group.t, v_group.ty, p_now)
       ON CONFLICT ON CONSTRAINT wh_removed_rebuilds_pkey DO NOTHING;
@@ -487,7 +487,7 @@ BEGIN
       SELECT p.epoch,
              bit_xor(__SCHEMA__._wh_digest_lane(p.digest_id, 0)) AS lo, bit_xor(__SCHEMA__._wh_digest_lane(p.digest_id, 1)) AS hi,
              COUNT(*)::int AS n
-      FROM _wh_give_back_plan p GROUP BY 1
+      FROM unnest(v_ids, v_epochs) AS p(digest_id, epoch) GROUP BY 1
     ) x
     WHERE r.origin_service_id = v_group.o AND r.scope_tenant = v_group.t AND r.event_type = v_group.ty AND r.epoch_id = x.epoch;
 
@@ -497,7 +497,7 @@ BEGIN
 
     -- Each sealed epoch a removal left is refolded, as a placement or a restore refolds the epoch it changes.
     PERFORM __SCHEMA__._wh_refold_epoch_if_drifted(v_group.o, x.epoch, f.epoch_width, p_now)
-    FROM (SELECT DISTINCT p.epoch FROM _wh_give_back_plan p WHERE p.epoch >= 0) x
+    FROM (SELECT DISTINCT p.epoch FROM unnest(v_epochs) AS p(epoch) WHERE p.epoch >= 0) x
     JOIN __SCHEMA__.wh_digest_epoch_frontiers f ON f.origin_service_id = v_group.o
     WHERE x.epoch <= f.closed_through_epoch
     ORDER BY x.epoch;
