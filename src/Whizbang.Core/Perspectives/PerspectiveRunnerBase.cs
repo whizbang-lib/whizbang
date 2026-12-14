@@ -3212,11 +3212,12 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     if (_traits.IsEphemeral || await _deletedArchiveExtentAsync(streamId, cancellationToken) is not null) {
       return null;
     }
-    var applyRead = await _perspectiveStore.ReadForApplyAsync(streamId, cancellationToken);
     var stored = await _perspectiveStore.GetByStreamIdAsync(streamId, cancellationToken);
     var startedPurged = await _isPurgedAsync(streamId, perspectiveName, cancellationToken);
+    // Nothing is written, so no row version is needed, and a replay from the stream's start reads nothing else of the row.
     var run = _newReplayRun(new ReplayRunStart(
-        streamId, perspectiveName, CreateEmptyModel(streamId), FromASnapshot: false, default, applyRead, startedPurged,
+        streamId, perspectiveName, CreateEmptyModel(streamId), FromASnapshot: false, default,
+        global::Whizbang.Core.Perspectives.PerspectiveApplyRead.Unchecked, startedPurged,
         _serviceProvider.GetRequiredService<TPerspective>(), SnapshotsOn: false, FoldsCollectives: true, CollectiveStartSequence: null));
     await _foldReplayPassesAsync(run, cancellationToken);
     var outcome = run.Outcome;

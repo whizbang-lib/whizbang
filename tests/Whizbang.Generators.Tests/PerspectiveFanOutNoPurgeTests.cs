@@ -77,8 +77,10 @@ public class PerspectiveFanOutNoPurgeTests {
         && SymbolEqualityComparer.Default.Equals(method.ReturnType.OriginalDefinition, setters))).IsTrue()
       .Because("each setter returns the setters, to chain the next assignment, and nothing that ends the row");
     await Assert.That(spec!.GetMembers().OfType<IPropertySymbol>().Select(static p => p.Name).Order(StringComparer.Ordinal).ToList())
-      .IsEquivalentTo(["Setters", "Where", "Whizbang.Core.Perspectives.ICollectiveSpecSetters.UntypedSetters"])
-      .Because("the spec carries its setters and the rows they apply to");
+      .IsEquivalentTo([
+        "Options", "Setters", "Where", "Whizbang.Core.Perspectives.ICollectiveSpecSetters.UntypedOptions",
+        "Whizbang.Core.Perspectives.ICollectiveSpecSetters.UntypedSetters"])
+      .Because("the spec carries its setters, the rows they apply to, and the options of its apply (#3028 addendum A.2)");
     await Assert.That(spec.GetMembers().OfType<IMethodSymbol>().All(static m => m.MethodKind == MethodKind.PropertyGet)).IsTrue()
       .Because("and no action of its own");
   }
