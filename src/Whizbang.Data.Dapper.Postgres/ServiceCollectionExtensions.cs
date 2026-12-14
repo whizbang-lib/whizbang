@@ -691,7 +691,9 @@ public static class ServiceCollectionExtensions {
     // [SoftDeleteMarker] backfill.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveLivesGateStep>(
       global::Whizbang.Data.Postgres.Perspectives.PerspectiveLivesGateStep.FromServices));
-    // #3028: opens collective stamping once every live instance stamps.
+    // TURNKEY: #3028: the collective stamping gate opens stamping once every live instance stamps, under the maintainer
+    // duty.
+    // <docs>fundamentals/messaging/collective-events</docs>
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Collective.CollectiveStampingGateStep>(
       global::Whizbang.Data.Postgres.Collective.CollectiveStampingGateStep.FromServices));
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep>(

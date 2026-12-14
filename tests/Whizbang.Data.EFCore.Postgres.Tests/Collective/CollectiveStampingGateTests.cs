@@ -9,6 +9,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Startup;
 using Whizbang.Core.Versioning;
+using Whizbang.Core.Workers;
 using Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 using Whizbang.Data.Postgres;
 using Whizbang.Data.Postgres.Collective;
@@ -128,6 +129,48 @@ public class CollectiveStampingGateTests : EFCoreTestBase {
     await Assert.That(verdict.Reason).Contains(STAMPING_ROW_PREFIX).Because("it names collective stamping");
     await Assert.That(verdict.Reason).Contains("deploy the release that stamps them or newer");
     await Assert.That(verdict.Reason).Contains("Whizbang:Startup:Platform:AllowLossyRollback");
+  }
+
+  // The step as the maintenance worker runs it: resolved from the host's services and given a pass. The connection names
+  // no schema here, so the gate is called through the connection's own search path.
+  [Test]
+  public async Task TheMaintenanceStep_ResolvedFromTheHost_OpensTheGate_ThroughAConnectionThatNamesNoSchemaAsync() {
+    await using var conn = await _openAsync();
+    await _upgradedAsync(conn);
+    await _beatAsync(conn, THIS_BUILD);
+    var connectionString = ConnectionString;
+    await using var services = new ServiceCollection()
+      .AddLogging()
+      .AddSingleton(new PostgresArchiveConnection(async ct => {
+        var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        return connection;
+      }, Schema: null))
+      .BuildServiceProvider();
+    var step = CollectiveStampingGateStep.FromServices(services);
+
+    await step.RunAsync(new MaintenanceRunContext {
+      Services = services,
+      Trigger = MaintenanceRunTrigger.Interval,
+      Admission = MaintenanceRunAdmission.Settled,
+      StartedAt = DateTimeOffset.UtcNow,
+    });
+
+    await Assert.That(step.Name).IsEqualTo("collective-stamping-gate");
+    await Assert.That(await ScalarAsync<bool>(conn, "SELECT _wh_collective_stamping_in_force()")).IsTrue()
+      .Because("every live instance stamps, so the pass opens the gate");
+  }
+
+  [Test]
+  public async Task TheMaintenanceStep_IsMadeForAHostWithNoLogging_AndRefusesNoServicesOrNoPassAsync() {
+    await using var noLogging = new ServiceCollection().BuildServiceProvider();
+    await Assert.That(CollectiveStampingGateStep.FromServices(noLogging).Name).IsEqualTo("collective-stamping-gate");
+    await Assert.That(() => CollectiveStampingGateStep.FromServices(null!)).Throws<ArgumentNullException>();
+    await Assert.That(async () => await new CollectiveStampingGateStep(NullLogger<CollectiveStampingGateStep>.Instance).RunAsync(null!))
+      .Throws<ArgumentNullException>();
+    await Assert.That(async () => await new CollectiveStampingGateStep(NullLogger<CollectiveStampingGateStep>.Instance)
+        .OpenAsync(null!, CancellationToken.None))
+      .Throws<ArgumentNullException>();
   }
 
   // An upgraded database: one an earlier release ran, so it did not start with stamping in force.

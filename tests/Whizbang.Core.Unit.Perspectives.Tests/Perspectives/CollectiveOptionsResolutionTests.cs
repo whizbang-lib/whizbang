@@ -155,8 +155,23 @@ public class CollectiveOptionsResolutionTests {
   }
 
   [Test]
+  public async Task CollectiveFingerprint_CountsAValueWithNoText_AsEmptyTextAsync() {
+    KeyValuePair<string, object?>[] noText = [new("p", new Texted(null))];
+    KeyValuePair<string, object?>[] emptyText = [new("p", new Texted(""))];
+    KeyValuePair<string, object?>[] someText = [new("p", new Texted("a"))];
+
+    await Assert.That(CollectiveFingerprint.Of("s", noText)).IsEquivalentTo(CollectiveFingerprint.Of("s", emptyText));
+    await Assert.That(CollectiveFingerprint.Of("s", noText)).IsNotEquivalentTo(CollectiveFingerprint.Of("s", someText));
+  }
+
+  [Test]
   public async Task CollectiveFingerprint_WithNoSqlOrNoParameters_ThrowsAsync() {
     await Assert.That(() => CollectiveFingerprint.Of(null!, [])).Throws<ArgumentNullException>();
     await Assert.That(() => CollectiveFingerprint.Of("s", null!)).Throws<ArgumentNullException>();
+  }
+
+  // A bound value of a type that is neither formattable nor a sequence, with the text the test gives it.
+  private sealed class Texted(string? text) {
+    public override string? ToString() => text;
   }
 }

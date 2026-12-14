@@ -69,10 +69,11 @@ internal sealed class PerspectiveLifeLedger<TModel> where TModel : class {
   /// <param name="deletedAt">The event's business time.</param>
   /// <param name="model">The record's final state.</param>
   /// <param name="processed">The events the fold has processed so far, the deleting one included.</param>
+  /// <param name="lifeId">The life of the record it deletes (#3028), which the deleted record keeps.</param>
   public void Delete(
       MessageEnvelope<IEvent> deleting, DateTimeOffset deletedAt, TModel model, IReadOnlyList<MessageEnvelope<IEvent>> processed,
-      Guid? lifeId = null) {
-    _current.LifeId = lifeId ?? _current.LifeId;
+      Guid lifeId) {
+    _current.LifeId = lifeId;
     _current.Key = deleting.MessageId.Value;
     _current.DeletedAt = deletedAt;
     _current.Model = model;

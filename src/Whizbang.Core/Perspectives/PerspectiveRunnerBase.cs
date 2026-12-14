@@ -2069,10 +2069,10 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         }
         state.UpdatedModel = appliedModel ?? state.UpdatedModel;
         state.HasWrittenUpdate = true;
-        state.LifeId ??= envelope.MessageId.Value;
+        var deletedLife = state.LifeId ??= envelope.MessageId.Value;
         (state.Lives ??= global::Whizbang.Core.Perspectives.PerspectiveLifeLedger<TModel>.Live(state.ModelLoadedFromDb))
           .Delete(envelope, new DateTimeOffset(_eventTime(envelope), TimeSpan.Zero), state.UpdatedModel!, [.. state.ProcessedEvents, envelope],
-            state.LifeId);
+            deletedLife);
         break;
       case global::Whizbang.Core.Perspectives.ModelAction.Undelete:
         // A live stream has nothing to undelete: a reported conflict, and nothing changes (_refuseUndeleteOfALiveStream).
@@ -4064,11 +4064,11 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         }
         outcome.UpdatedModel = appliedModel ?? outcome.UpdatedModel;
         outcome.ProducedByApply = true;
-        outcome.LifeId ??= envelope.MessageId.Value;
+        var replayedLife = outcome.LifeId ??= envelope.MessageId.Value;
         (outcome.Lives ??= global::Whizbang.Core.Perspectives.PerspectiveLifeLedger<TModel>.Live(
             outcome.RowVersion.State != global::Whizbang.Core.Perspectives.PerspectiveRowVersionState.Absent))
           .Delete(envelope, new DateTimeOffset(_eventTime(envelope), TimeSpan.Zero), outcome.UpdatedModel!, outcome.Replayed ?? [envelope],
-            outcome.LifeId);
+            replayedLife);
         break;
       case global::Whizbang.Core.Perspectives.ModelAction.Purge:
         outcome.PurgedInReplay = true;
