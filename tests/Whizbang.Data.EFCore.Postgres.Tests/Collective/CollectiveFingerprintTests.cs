@@ -156,7 +156,8 @@ public class CollectiveFingerprintTests {
     var again = await _reportAsync(h);
 
     await Assert.That(first).IsEmpty().Because("the first sight of a handler is stored, not reported");
-    await Assert.That(changed).IsEquivalentTo(new[] { new CollectiveDrift(StampEntryKeys.BONUS, 1, AtLeast: true) })
+    CollectiveDrift[] capped = [new CollectiveDrift(StampEntryKeys.BONUS, 1, AtLeast: true)];
+    await Assert.That(changed).IsEquivalentTo(capped)
       .Because("two applies, counted up to the cap of one");
     await Assert.That(again).IsEmpty().Because("the change is reported once");
   }
@@ -196,7 +197,8 @@ public class CollectiveFingerprintTests {
 
     var changed = await _reportAsync(h);
 
-    await Assert.That(changed).IsEquivalentTo(new[] { new CollectiveDrift(CollectiveDriftReportStep.DEFAULTS_KEY, 3, AtLeast: false) })
+    CollectiveDrift[] exact = [new CollectiveDrift(CollectiveDriftReportStep.DEFAULTS_KEY, 3, AtLeast: false)];
+    await Assert.That(changed).IsEquivalentTo(exact)
       .Because("the bonus applies to the account and the ledger, and the reset to the account: three applies under the defaults");
   }
 
