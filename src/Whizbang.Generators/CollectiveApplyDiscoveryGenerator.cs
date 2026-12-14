@@ -85,8 +85,8 @@ public class CollectiveApplyDiscoveryGenerator : IIncrementalGenerator {
     var eventFqn = TypeNameUtilities.FullyQualified(methodSymbol.Parameters[0].Type);
     var takesQuery = methodSymbol.Parameters.Length == 2;
     var handlerFqn = TypeNameUtilities.FullyQualified(methodSymbol.ContainingType);
-    var (scopeHandling, specKind, batchSize, statementTimeoutSeconds) = _readNamedArguments(attr);
-    var (softDeletedRows, archivedRows, evictedRows) = _readTreatments(attr);
+    var (scopeHandling, specKind, batchSize, statementTimeoutSeconds, softDeletedRows, archivedRows, evictedRows) =
+      _readNamedArguments(attr);
 
     return new CollectiveApplyInfo(
       ModelTypeFqn: modelFqn,
@@ -105,39 +105,17 @@ public class CollectiveApplyDiscoveryGenerator : IIncrementalGenerator {
   }
 
   /// <summary>
-  /// The handler's coverage treatments (#3028 addendum A.2), as their enums' underlying values; 0 (Inherit) when the
-  /// attribute does not set one.
-  /// </summary>
-  private static (int SoftDeletedRows, int ArchivedRows, int EvictedRows) _readTreatments(AttributeData attr) {
-    int softDeletedRows = 0, archivedRows = 0, evictedRows = 0;
-    foreach (var na in attr.NamedArguments) {
-      if (na.Value.Value is not int value) {
-        continue;
-      }
-      switch (na.Key) {
-        case "SoftDeletedRows":
-          softDeletedRows = value;
-          break;
-        case "ArchivedRows":
-          archivedRows = value;
-          break;
-        case "EvictedRows":
-          evictedRows = value;
-          break;
-      }
-    }
-    return (softDeletedRows, archivedRows, evictedRows);
-  }
-
-  /// <summary>
   /// Reads the attribute's named arguments. Enums come through as int (the underlying value); an argument whose
   /// value is not an int is ignored, leaving the default.
   /// </summary>
-  private static (string ScopeHandling, string SpecKind, int BatchSize, int StatementTimeoutSeconds) _readNamedArguments(AttributeData attr) {
+  private static (string ScopeHandling, string SpecKind, int BatchSize, int StatementTimeoutSeconds,
+      int SoftDeletedRows, int ArchivedRows, int EvictedRows) _readNamedArguments(AttributeData attr) {
     var scopeHandling = "Framework";
     var specKind = "Linq";
     var batchSize = 0;
     var statementTimeoutSeconds = 0;
+    // #3028 addendum A.2: the coverage treatments, as their enums' underlying values; 0 (Inherit) when not set.
+    int softDeletedRows = 0, archivedRows = 0, evictedRows = 0;
     foreach (var na in attr.NamedArguments) {
       if (na.Value.Value is not int value) {
         continue;
@@ -155,10 +133,19 @@ public class CollectiveApplyDiscoveryGenerator : IIncrementalGenerator {
         case "StatementTimeoutSeconds":
           statementTimeoutSeconds = value;
           break;
+        case "SoftDeletedRows":
+          softDeletedRows = value;
+          break;
+        case "ArchivedRows":
+          archivedRows = value;
+          break;
+        case "EvictedRows":
+          evictedRows = value;
+          break;
       }
     }
 
-    return (scopeHandling, specKind, batchSize, statementTimeoutSeconds);
+    return (scopeHandling, specKind, batchSize, statementTimeoutSeconds, softDeletedRows, archivedRows, evictedRows);
   }
 
   /// <summary>

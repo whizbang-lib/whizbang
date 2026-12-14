@@ -150,7 +150,7 @@ public static class PerspectiveRowVersionCommands {
     if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       return new PerspectiveApplyRead(PerspectiveRowVersion.Absent, null);
     }
-    return await ApplyReadAtAsync(reader, 0, cancellationToken, lifeOrdinal: 5).ConfigureAwait(false);
+    return await ApplyReadAtAsync(reader, 0, lifeOrdinal: 5, cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -179,14 +179,14 @@ public static class PerspectiveRowVersionCommands {
     var reads = new Dictionary<Guid, PerspectiveApplyRead>();
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       var id = await reader.GetFieldValueAsync<Guid>(0, cancellationToken).ConfigureAwait(false);
-      reads[id] = await ApplyReadAtAsync(reader, 1, cancellationToken, lifeOrdinal: 6).ConfigureAwait(false);
+      reads[id] = await ApplyReadAtAsync(reader, 1, lifeOrdinal: 6, cancellationToken).ConfigureAwait(false);
     }
     return reads;
   }
 
   /// <summary>Maps the apply-read columns of the current row, starting at <paramref name="first"/> (the <c>xmin</c>).</summary>
   internal static async Task<PerspectiveApplyRead> ApplyReadAtAsync(
-      DbDataReader reader, int first, CancellationToken cancellationToken, int? lifeOrdinal = null) {
+      DbDataReader reader, int first, int lifeOrdinal, CancellationToken cancellationToken) {
     var metadata = new PerspectiveMetadata {
       EventId = await _textAsync(reader, first + 1, cancellationToken).ConfigureAwait(false) ?? string.Empty,
       EventType = await _textAsync(reader, first + 2, cancellationToken).ConfigureAwait(false) ?? string.Empty,
@@ -194,7 +194,7 @@ public static class PerspectiveRowVersionCommands {
         ? long.Parse(sequence, NumberStyles.Integer, CultureInfo.InvariantCulture)
         : null,
       // #3028: the record's life, which the next write carries forward.
-      LifeId = lifeOrdinal is { } life ? await _textAsync(reader, life, cancellationToken).ConfigureAwait(false) : null,
+      LifeId = await _textAsync(reader, lifeOrdinal, cancellationToken).ConfigureAwait(false),
     };
     var xmin = await reader.GetFieldValueAsync<uint>(first, cancellationToken).ConfigureAwait(false);
     // A perspective row's scope column is NOT NULL and always holds an object, in both drivers.

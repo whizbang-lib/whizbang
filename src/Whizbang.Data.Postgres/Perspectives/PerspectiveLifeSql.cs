@@ -50,7 +50,7 @@ public static class PerspectiveLifeSql {
     if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       return null;
     }
-    var read = await PerspectiveRowVersionCommands.ApplyReadAtAsync(reader, 0, cancellationToken, lifeOrdinal: 8).ConfigureAwait(false);
+    var read = await PerspectiveRowVersionCommands.ApplyReadAtAsync(reader, 0, lifeOrdinal: 8, cancellationToken).ConfigureAwait(false);
     return new PerspectiveDeletedLifeRead(
       reader.GetGuid(5), reader.GetFieldValue<DateTimeOffset>(6), reader.GetString(7), read);
   }
@@ -257,7 +257,7 @@ public static class PerspectiveLifeSql {
       if (split is not null) {
         model = split.Hydrate(model, new NpgsqlPhysicalColumnReader(reader, columns, options));
       }
-      var read = await PerspectiveRowVersionCommands.ApplyReadAtAsync(reader, first + 3, cancellationToken, lifeOrdinal: first + 8)
+      var read = await PerspectiveRowVersionCommands.ApplyReadAtAsync(reader, first + 3, lifeOrdinal: first + 8, cancellationToken)
         .ConfigureAwait(false);
       archived.Add((
         new PerspectiveArchivedLife<TModel>(

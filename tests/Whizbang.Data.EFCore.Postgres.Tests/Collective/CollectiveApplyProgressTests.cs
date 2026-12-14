@@ -130,6 +130,28 @@ public class CollectiveApplyProgressTests {
     await Assert.That(() => CollectiveApplyProgress.Parameters((CollectiveApplyRecord)null!)).Throws<ArgumentNullException>();
   }
 
+  // #3028: an apply records the tenant of a tenant scope, and none for any other scope kind.
+  [Test]
+  public async Task Recording_TakesTheTenantOfATenantScope_AndNoneOfAnotherAsync() {
+    var options = Whizbang.Core.Perspectives.CollectiveDefaults.Default.Resolve(
+      new Whizbang.Core.Perspectives.CollectiveApplyEntry(typeof(object), typeof(object), typeof(object), "Apply", default, default,
+        static (_, _, _) => new object()), perApply: null);
+
+    var tenant = CollectiveApplyRecording.Of(new ScopedEvent(new Whizbang.Core.Messaging.TenantCollectiveScope("tenant-a")), options);
+    var other = CollectiveApplyRecording.Of(new ScopedEvent(new OtherScope()), options);
+
+    await Assert.That(tenant.Tenant).IsEqualTo("tenant-a");
+    await Assert.That(other.Tenant).IsNull();
+    await Assert.That(() => CollectiveApplyRecording.Of(null!, options)).Throws<ArgumentNullException>();
+  }
+
+  private sealed record ScopedEvent(Whizbang.Core.Messaging.CollectiveScope Scope) : Whizbang.Core.Messaging.ICollectiveEvent;
+
+  private sealed record OtherScope : Whizbang.Core.Messaging.CollectiveScope {
+    public override string ScopeKind => "other";
+    public override string ScopeIdentity => "other:1";
+  }
+
   // #3028: an apply that records nothing renders the statement before stamping; one that records stamps in it.
   [Test]
   [Arguments(true)]

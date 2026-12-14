@@ -2952,11 +2952,6 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   internal readonly record struct RowCheckpoint(
       Guid EventId, string EventType, long? CommitSequence, DateTime EventAt, Guid? LifeId = null);
 
-  /// <summary>
-  /// The life of the record a fold starts from (#3028): the one its metadata records; for a record written before life
-  /// ids were, the one the stamps written so far name it by (its deleted_id when deleted, the empty key when live); none
-  /// for a stream with no record.
-  /// </summary>
   /// <summary>The life a replay starts with (#3028): the stored record's when it starts from a snapshot, else none yet.</summary>
   private static Guid? _replayStartLifeId(bool fromSnapshot, global::Whizbang.Core.Perspectives.PerspectiveApplyRead applyRead) =>
       fromSnapshot
@@ -2971,6 +2966,11 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         ? _lifeIdOf(await _perspectiveStore.GetMetadataByStreamIdAsync(streamId, cancellationToken), deletedId: null)
         : last.MessageId.Value;
 
+  /// <summary>
+  /// The life of the record a fold starts from (#3028): the one its metadata records; for a record written before life
+  /// ids were, the one the stamps written so far name it by (its deleted_id when deleted, the empty key when live); none
+  /// for a stream with no record.
+  /// </summary>
   private static Guid? _lifeIdOf(global::Whizbang.Core.Lenses.PerspectiveMetadata? metadata, Guid? deletedId, bool liveRecord = true) {
     if (Guid.TryParse(metadata?.LifeId, out var recorded)) {
       return recorded;

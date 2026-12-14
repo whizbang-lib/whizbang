@@ -15,6 +15,9 @@ namespace Whizbang.Core.Tests.Perspectives;
 /// <code-under-test>src/Whizbang.Core/Perspectives/CollectiveDefaults.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Perspectives/CollectiveCoverage.cs</code-under-test>
 public class CollectiveOptionsResolutionTests {
+  private static readonly string[] _statusCode = ["Status", "Code"];
+  private static readonly string[] _statusName = ["Status", "Name"];
+
   private static CollectiveApplyEntry _entry(
       SoftDeletedRowTreatment softDeleted = SoftDeletedRowTreatment.Inherit,
       AbsentRowTreatment archived = AbsentRowTreatment.Inherit,
@@ -133,5 +136,27 @@ public class CollectiveOptionsResolutionTests {
     await Assert.That(fingerprint).IsEquivalentTo(CollectiveFingerprint.Of("data->>'Status' = @a", reordered));
     await Assert.That(fingerprint).IsNotEquivalentTo(CollectiveFingerprint.Of("data->>'Status' = @a", changed));
     await Assert.That(fingerprint).IsNotEquivalentTo(CollectiveFingerprint.Of("data->>'Status' <> @a", parameters));
+  }
+
+  // Every bound value counts by its own invariant text: an array element by element (a setter's text[] path), a database
+  // null as a null, and any other value by its text.
+  [Test]
+  public async Task CollectiveFingerprint_CountsArraysByElement_DatabaseNullsAsNull_AndOtherValuesByTheirTextAsync() {
+    KeyValuePair<string, object?>[] path = [new("p", _statusCode)];
+    KeyValuePair<string, object?>[] otherPath = [new("p", _statusName)];
+    KeyValuePair<string, object?>[] databaseNull = [new("p", DBNull.Value)];
+    KeyValuePair<string, object?>[] plainNull = [new("p", null)];
+    KeyValuePair<string, object?>[] someObject = [new("p", new Uri("https://example.test/a"))];
+    KeyValuePair<string, object?>[] otherObject = [new("p", new Uri("https://example.test/b"))];
+
+    await Assert.That(CollectiveFingerprint.Of("s", path)).IsNotEquivalentTo(CollectiveFingerprint.Of("s", otherPath));
+    await Assert.That(CollectiveFingerprint.Of("s", databaseNull)).IsEquivalentTo(CollectiveFingerprint.Of("s", plainNull));
+    await Assert.That(CollectiveFingerprint.Of("s", someObject)).IsNotEquivalentTo(CollectiveFingerprint.Of("s", otherObject));
+  }
+
+  [Test]
+  public async Task CollectiveFingerprint_WithNoSqlOrNoParameters_ThrowsAsync() {
+    await Assert.That(() => CollectiveFingerprint.Of(null!, [])).Throws<ArgumentNullException>();
+    await Assert.That(() => CollectiveFingerprint.Of("s", null!)).Throws<ArgumentNullException>();
   }
 }
