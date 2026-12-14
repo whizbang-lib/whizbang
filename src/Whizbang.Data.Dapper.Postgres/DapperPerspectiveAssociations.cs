@@ -46,7 +46,7 @@ internal static class DapperPerspectiveAssociations {
       .Select(g => (ServiceName: g.Key, Perspectives: (IReadOnlyList<PerspectiveRegistrationInfo>)[.. g]))
       .ToList();
 
-    if (groups.Count == 0 && hasCollectiveOrFanOut && !string.IsNullOrWhiteSpace(instance?.ServiceName)) {
+    if (groups.Count == 0 && !string.IsNullOrWhiteSpace(instance?.ServiceName)) {
       groups.Add((instance.ServiceName, []));
     }
 
@@ -118,7 +118,7 @@ internal static class DapperPerspectiveAssociations {
       appendEntry(collectiveJson.AsSpan(1));
     }
 
-    var jsonPayload = string.Concat("[", entries.ToString(), "]");
+    var jsonPayload = $"[{entries}]";
     return new DapperAssociationBatch(serviceName, $"associations:{serviceName}", combinedHash, jsonPayload);
   }
 }

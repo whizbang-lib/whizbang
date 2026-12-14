@@ -40,6 +40,9 @@ namespace Whizbang.Data.Dapper.Postgres;
 /// Uses hash-based change detection to skip unchanged migrations and perspectives.
 /// </summary>
 public sealed class PostgresSchemaInitializer {
+  private const string SKIPPED_HASH_UNCHANGED_STATUS = "Skipped (hash unchanged)";
+  private const string FIRST_APPLY_STATUS = "First apply";
+
   private readonly string _connectionString;
   private readonly string? _perspectiveSchemaSql;
   private readonly KeyValuePair<string, string>[]? _perspectiveEntries;
@@ -733,7 +736,7 @@ public sealed class PostgresSchemaInitializer {
     foreach (var batch in batches) {
       var existingHash = await _getExistingHashAsync(connection, batch.LedgerKey, cancellationToken);
       if (existingHash == batch.ContentHash) {
-        await _updateMigrationStatusAsync(connection, batch.LedgerKey, versionId, 3, "Skipped (hash unchanged)", cancellationToken);
+        await _updateMigrationStatusAsync(connection, batch.LedgerKey, versionId, 3, SKIPPED_HASH_UNCHANGED_STATUS, cancellationToken);
         continue;
       }
 
@@ -753,7 +756,7 @@ public sealed class PostgresSchemaInitializer {
 
         await _upsertMigrationAsync(connection,
           new MigrationRecord(batch.LedgerKey, batch.ContentHash, versionId, existingHash is null ? 1 : 2,
-            existingHash is null ? "First apply" : "Re-applied after change"),
+            existingHash is null ? FIRST_APPLY_STATUS : "Re-applied after change"),
           cancellationToken, transaction);
         // #2122/#3021: an older release reverses newer associations by registering its own again.
         await MigrationReversal.RecordAsync(connection, LEDGER, batch.LedgerKey, MigrationReversal.RegisteredAgain, cancellationToken);
@@ -800,7 +803,7 @@ public sealed class PostgresSchemaInitializer {
       var existingHash = await _getExistingHashAsync(connection, name, cancellationToken);
 
       if (existingHash == hash) {
-        await _updateMigrationStatusAsync(connection, name, versionId, 3, "Skipped (hash unchanged)", cancellationToken);
+        await _updateMigrationStatusAsync(connection, name, versionId, 3, SKIPPED_HASH_UNCHANGED_STATUS, cancellationToken);
         continue;
       }
 
@@ -815,7 +818,7 @@ public sealed class PostgresSchemaInitializer {
 
         await _upsertMigrationAsync(connection,
           new MigrationRecord(name, hash, versionId, existingHash is null ? 1 : 2,
-            existingHash is null ? "First apply" : "Re-applied after change"),
+            existingHash is null ? FIRST_APPLY_STATUS : "Re-applied after change"),
           cancellationToken, transaction);
         await transaction.CommitAsync(cancellationToken);
       } catch (Exception ex) {
@@ -1123,7 +1126,7 @@ public sealed class PostgresSchemaInitializer {
       if (existingHash == hash && !inClosure) {
         // Hash matches — skip execution, record as Skipped
         pass.Skip(migration.Name);
-        await _updateMigrationStatusAsync(connection, migration.Name, versionId, 3, "Skipped (hash unchanged)", cancellationToken);
+        await _updateMigrationStatusAsync(connection, migration.Name, versionId, 3, SKIPPED_HASH_UNCHANGED_STATUS, cancellationToken);
         continue;
       }
 
@@ -1225,7 +1228,7 @@ public sealed class PostgresSchemaInitializer {
       var desc = (existingHash == hash, isUpdate) switch {
         (true, _) => "Re-applied (redefinition closure)",
         (false, true) => $"Updated from hash {existingHash![..8]}...",
-        _ => "First apply",
+        _ => FIRST_APPLY_STATUS,
       };
 
       // Store previous SQL content for rollback support (functions can be re-applied)
@@ -1337,7 +1340,7 @@ public sealed class PostgresSchemaInitializer {
 
     if (existingHash == hash) {
       pass.Skip(perspectiveName);
-      await _updateMigrationStatusAsync(connection, perspectiveName, versionId, 3, "Skipped (hash unchanged)", cancellationToken);
+      await _updateMigrationStatusAsync(connection, perspectiveName, versionId, 3, SKIPPED_HASH_UNCHANGED_STATUS, cancellationToken);
       return;
     }
     pass.Next();
@@ -1383,7 +1386,7 @@ public sealed class PostgresSchemaInitializer {
       var appliedDesc = (isUpdate, renamedFrom) switch {
         (_, not null) => $"Renamed from {renamedFrom}",
         (true, _) => $"Updated from hash {existingHash![..8]}... (strategy: {strategy})",
-        _ => "First apply",
+        _ => FIRST_APPLY_STATUS,
       };
       var status = eventReplay ? 4 : appliedStatus;
       var desc = eventReplay
