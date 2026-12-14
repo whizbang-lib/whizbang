@@ -438,6 +438,19 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
   }
 
   /// <summary>
+  /// Deletes a stream's archive as <c>wh_delete_stream_archive</c> does, without asking the collective-stream gate (#3028
+  /// D8): the state an archive removed by hand, or before the gate existed, leaves, which a replay must still meet safely.
+  /// </summary>
+  public Task DeleteArchiveAroundTheGateAsync(Guid stream) => ExecuteAsync("""
+    DELETE FROM wh_event_archive WHERE stream_id = @s;
+    DELETE FROM wh_event_archive_cursors WHERE stream_id = @s;
+    DELETE FROM wh_event_archive_rows WHERE stream_id = @s;
+    UPDATE wh_stream_lifecycle SET archive_locator = NULL,
+      archive_deleted_at = CASE WHEN archive_locator IS NOT NULL THEN NOW() ELSE archive_deleted_at END
+    WHERE stream_id = @s
+    """, ("s", stream));
+
+  /// <summary>
   /// Brings a stream archived whole back and lets its record catch up: the restore, then (under <c>Drop</c>) the record
   /// folded again, then the flagged rewinds the return left.
   /// </summary>

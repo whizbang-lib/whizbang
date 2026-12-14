@@ -381,7 +381,9 @@ public static class PostgresDriverExtensions {
             sp.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync,
             defaultSchema(sp),
             logger: sp.GetService<ILogger<PostgresStreamPurger>>(),
-            integrityMetrics: sp.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()));
+            integrityMetrics: sp.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()) {
+            CollectiveMetrics = sp.GetService<Whizbang.Core.Observability.PerspectiveMetrics>(),
+          });
         // TURNKEY: a closed saga run's progress is reclaimed behind its bookkeeping (#2695), over the same data source,
         // so each call is a transaction of its own.
         // <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
@@ -451,6 +453,10 @@ public static class PostgresDriverExtensions {
         // <docs>fundamentals/messaging/collective-events</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Collective.CollectiveStampingGateStep>(
           global::Whizbang.Data.Postgres.Collective.CollectiveStampingGateStep.FromServices));
+        // TURNKEY: #3028 D4: stamps below their records' replay floors are pruned, bounded per batch and per cycle.
+        // <docs>fundamentals/messaging/collective-events#stamp-retention</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Collective.CollectiveStampPruneStep>(
+          global::Whizbang.Data.Postgres.Collective.CollectiveStampPruneStep.FromServices));
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep>(
           global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep.FromServices));
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveSoftDeleteBackfillStep>());

@@ -95,7 +95,7 @@ public class CollectiveRetentionGateTests : EFCoreTestBase {
       + "FROM wh_collective_stream_dependents(ARRAY[@s])",
       ("s", stream));
 
-    await Assert.That(dependents).IsEquivalentTo(new[] { running })
+    await Assert.That(dependents).IsEquivalentTo([running])
       .Because("a stamped apply still running will stamp; one whose stamps were all pruned, and an unstamped one, hold nothing");
   }
 
@@ -173,7 +173,7 @@ public class CollectiveRetentionGateTests : EFCoreTestBase {
     await Assert.That(purged.Totals.GetValueOrDefault("wh_collective_stamps")).IsEqualTo(2L)
       .Because("a purged record's stamps, of every model, go with its stream");
     await Assert.That(await sql.StampsOfAsync(row)).IsEmpty();
-    await Assert.That(await sql.StampsOfAsync(other)).IsEquivalentTo(new[] { kept });
+    await Assert.That(await sql.StampsOfAsync(other)).IsEquivalentTo([kept]);
     await Assert.That(purged.Totals.GetValueOrDefault("wh_collective_retention_losses", -1)).IsEqualTo(0L)
       .Because("forcing a purge of a record's stream that no collective is stored on loses nothing");
     await Assert.That(logger.Entries.Any(e => e.Message.Contains("forced past", StringComparison.Ordinal))).IsFalse();

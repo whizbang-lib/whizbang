@@ -36,9 +36,13 @@ public class CollectivePayloadLossTests {
     var before = await h.RowAsync(a);
 
     await h.ArchiveWholeAsync(bonus.StreamId);
-    await h.Archive().DeleteAsync(bonus.StreamId);
+    // #3028 D8 (P5): the store refuses to delete the archive while the bonus's stamp needs it. The replay's defense is for
+    // an archive removed anyway (by hand, or before the gate existed), so the archive is deleted around the gate.
+    var refused = await h.Archive().DeleteAsync(bonus.StreamId);
+    await h.DeleteArchiveAroundTheGateAsync(bonus.StreamId);
     var thrown = await Assert.That(async () => await h.RewindAsync(a, events[0])).Throws<InvalidOperationException>();
 
+    await Assert.That(refused).IsEqualTo(0L).Because("the control: the gate keeps a collective's stream a stamp needs");
     await Assert.That(await _ledgerAsync(h, bonus.StreamId)).IsEqualTo("Archived, archive deleted")
       .Because("the control: the ledger records the deleted archive");
     await Assert.That(thrown!.Message).Contains(bonusId.ToString()).And.Contains("#3031");

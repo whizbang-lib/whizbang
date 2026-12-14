@@ -85,6 +85,8 @@ public static class OperationalTableRegistry {
     _rolling("wh_collective_apply_progress", OperationalCategory.Deliveries, "own retention: collective_apply_progress_retention_days (7)"),
     _state("wh_collective_models", "configuration: one row per perspective model a collective has stamped (#3028)"),
     _state("wh_collective_ordering_heads", "ordering keys in use; idle keys go after collective_ordering_head_retention_days"),
+    _state("wh_collective_retention_losses",
+      "operator decisions: one row per apply a forced purge of a collective's stream took (#3028 D8); rare, kept as the loss report"),
     _state("wh_collective_stamps",
       "records and collective applies: one row per record an apply reached, kept to the record's replay floor (#3028)"),
     _state("wh_consumed_types", "consumed types"),

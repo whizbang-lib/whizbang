@@ -50,10 +50,10 @@ public class CollectiveStampPruneTests : EFCoreTestBase {
 
     await Assert.That((first.Batches, first.Pruned, first.Prunable, first.Status)).IsEqualTo((1, 2L, 3L, "budget"))
       .Because("the batch stops at two stamps, with one more below the floor left in the stream");
-    await Assert.That(afterFirst).IsEquivalentTo(new[] { below[2], above }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(afterFirst).IsEquivalentTo([below[2], above], TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That((second.Pruned, second.Status)).IsEqualTo((1L, "ok")).Because("the next cycle resumes in the same stream");
     await Assert.That(third.Pruned).IsEqualTo(0L);
-    await Assert.That(await sql.StampsOfAsync(row)).IsEquivalentTo(new[] { above })
+    await Assert.That(await sql.StampsOfAsync(row)).IsEquivalentTo([above])
       .Because("a stamp above the floor is never pruned: a replay from the floor snapshot folds it");
   }
 
@@ -78,7 +78,7 @@ public class CollectiveStampPruneTests : EFCoreTestBase {
 
     await Assert.That((first.Pruned, first.Status)).IsEqualTo((0L, "budget"))
       .Because("the batch examines two streams, holding no stamp, and stops");
-    await Assert.That(keptByFirst).IsEquivalentTo(new[] { last });
+    await Assert.That(keptByFirst).IsEquivalentTo([last]);
     await Assert.That((second.Pruned, second.Status)).IsEqualTo((1L, "ok")).Because("the next cycle resumes after them");
     await Assert.That(await sql.ScalarAsync<string>(
         "SELECT setting_value FROM wh_settings WHERE setting_key = 'collective_stamp_prune_cursor'")).IsEqualTo("")

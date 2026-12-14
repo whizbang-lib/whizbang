@@ -31,7 +31,7 @@ public class CollectiveApplyRecordSweepTests : EFCoreTestBase {
 
     await _sweepAsync(sql);
 
-    await Assert.That(await _keptAsync(sql, stamped, awaited, neither)).IsEquivalentTo(new[] { stamped, awaited })
+    await Assert.That(await _keptAsync(sql, stamped, awaited, neither)).IsEquivalentTo([stamped, awaited])
       .Because("a stamp still names the first, an open absence may still need the second, and the third has neither");
   }
 
@@ -45,7 +45,7 @@ public class CollectiveApplyRecordSweepTests : EFCoreTestBase {
 
     await _sweepAsync(sql);
 
-    await Assert.That(await _keptAsync(sql, countSaysNone, countSaysSome)).IsEquivalentTo(new[] { countSaysNone })
+    await Assert.That(await _keptAsync(sql, countSaysNone, countSaysSome)).IsEquivalentTo([countSaysNone])
       .Because("the first holds a stamp whatever its count says; the second's stamps were all pruned, so it goes");
   }
 

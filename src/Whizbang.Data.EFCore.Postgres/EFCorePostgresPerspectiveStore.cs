@@ -158,6 +158,22 @@ public class EFCorePostgresPerspectiveStore<TModel>(
         .Where(r => r.Id == id)
         .ExecuteDeleteAsync(cancellationToken);
     await _purgeArchivedAsync([id], cancellationToken);
+    await _purgeStampsAsync(id, cancellationToken);
+  }
+
+  /// <summary>
+  /// #3028 (A.1, E17): a purge removes the record's collective stamps, every life, in the purge's transaction when it has
+  /// one: no replay of the record folds them again, and a resurrected life starts with none.
+  /// </summary>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("csharpsquid", "S2077:Formatting SQL queries is security-sensitive",
+    Justification = "The only text is the stamps table's name in the schema of the table the EF model maps; the values are parameters.")]
+  private async Task _purgeStampsAsync(Guid id, CancellationToken cancellationToken) {
+    var sql = Whizbang.Data.Postgres.Collective.CollectiveStamps.PurgeSql(
+      PerspectiveRowVersionSql.MappedTable<TModel>(_context), "@id", "@model", hold: null);
+    await _context.Database.ExecuteSqlRawAsync(sql, [
+      new Npgsql.NpgsqlParameter(nameof(id), id),
+      new Npgsql.NpgsqlParameter("model", Whizbang.Core.TypeNameFormatter.FormatClrTypeName(typeof(TModel))),
+    ], cancellationToken);
   }
 
   /// <summary>

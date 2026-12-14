@@ -280,7 +280,8 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     Task.CompletedTask; // Dapper commits immediately, no pending changes
 
   /// <inheritdoc/>
-  /// <remarks>#3063: the stream's deleted records archived apart from it go in the same statement, under the same hold.</remarks>
+  /// <remarks>#3063: the stream's deleted records archived apart from it go in the same statement, under the same hold; so do
+  /// its collective stamps (#3028).</remarks>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperArchivedLivesTests.cs:APurge_RemovesTheArchivedRecords_AndUnderAStaleFenceRemovesNothingAsync</tests>
   public async Task PurgeAsync(Guid streamId, CancellationToken cancellationToken = default) {
     await using var conn = new NpgsqlConnection(connectionString);
@@ -289,11 +290,14 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     // #2788: a strict perspective's purge lands only while its cursor holds the generation the worker read.
     var fence = PerspectiveCursorFences.For(streamId);
     var hold = fence is null ? null : _hold("@p_id");
-    var sql = "WITH wb_archived AS (" + PerspectiveLifeSql.PurgeArchivedSql(_store, "@p_id", "@p_store", hold) + ") "
+    // #3028 (A.1, E17): the record's collective stamps, every life, go in the same statement, under the same hold.
+    var sql = "WITH wb_archived AS (" + PerspectiveLifeSql.PurgeArchivedSql(_store, "@p_id", "@p_store", hold) + "), "
+      + "wb_stamps AS (" + CollectiveStamps.PurgeSql(_store, "@p_id", "@p_model", hold) + ") "
       + $"DELETE FROM {_table} WHERE id = @p_id" + (hold is null ? "" : " AND " + hold);
     await using var cmd = new WhizbangNpgsqlCommand(sql, conn);
     cmd.Parameters.AddWithValue("p_id", streamId);
     cmd.Parameters.Add(new NpgsqlParameter("p_store", NpgsqlDbType.Text) { Value = PerspectiveLifeSql.ArchiveKeyOf(_store) });
+    cmd.Parameters.Add(new NpgsqlParameter("p_model", NpgsqlDbType.Text) { Value = Whizbang.Core.TypeNameFormatter.FormatClrTypeName(typeof(TModel)) });
     await _executeFencedAsync(cmd, streamId, fence, cancellationToken);
   }
 

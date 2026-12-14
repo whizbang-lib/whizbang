@@ -223,6 +223,27 @@ internal static class CollectiveStamps {
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
+  /// <summary>
+  /// The delete of a record's stamps a purge (<c>ModelAction.Purge</c>) runs with its delete of the record (#3028 A.1, E17):
+  /// every life of the record goes, so no replay of it folds a stamp again, and a later life starts with none. The stamps
+  /// table is taken beside the record's table, in the same schema, and reached by the model's key, so the delete is a range
+  /// of the stamps' primary key.
+  /// </summary>
+  /// <param name="store">The live store as the statements name it, bare or qualified.</param>
+  /// <param name="id">The record's parameter.</param>
+  /// <param name="model">The parameter bound to the model's CLR name, as its stamps record it.</param>
+  /// <param name="hold">The purge's hold predicate, or null.</param>
+  /// <returns>The statement.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveStampingRetentionTests.cs:H24_ErasureOfAStampedStream_RemovesItsStampsAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Collective/DapperCollectivePurgeStampsTests.cs:APurge_RemovesTheRecordsStamps_AndUnderAStaleFenceRemovesNothingAsync</tests>
+  internal static string PurgeSql(string store, string id, string model, string? hold) {
+    var dot = store.LastIndexOf('.');
+    var schema = dot < 0 ? "" : store[..(dot + 1)];
+    return $"DELETE FROM {schema}wh_collective_stamps s USING {schema}wh_collective_models m "
+      + $"WHERE m.model_name = {model} AND s.model_key = m.model_key AND s.row_id = {id}"
+      + (hold is null ? "" : " AND " + hold);
+  }
+
   /// <summary>The stream of each of <c>@ids</c> the hot store holds.</summary>
   internal static string StreamsSql(string? schema) =>
     $"SELECT event_id, stream_id FROM {PgIdentifier.Qualify(schema, "wh_event_store")} WHERE event_id = ANY(@ids)";
