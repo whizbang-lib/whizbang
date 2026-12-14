@@ -13,6 +13,7 @@ using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Core.Workers;
 using Whizbang.Data.EFCore.Postgres.Tests.Generated;
 using Whizbang.Data.Postgres;
 using Whizbang.Data.Postgres.Perspectives;
@@ -126,6 +127,46 @@ public class PerspectiveLifeKeyMigrationTests {
 
     await Assert.That(stage).IsEqualTo(PerspectiveLifeKeyStage.Swapped);
     await Assert.That(await _primaryKeyAsync(db, LivesDatabase.ORDER_TABLE)).IsEqualTo("id,deleted_id");
+  }
+
+  // The gate step as the maintenance worker runs it: resolved from the host's services and given a pass. The connection
+  // names no schema here, so the gate is called through the connection's own search path.
+  [Test]
+  public async Task TheLivesGateStep_ResolvedFromTheHost_OpensTheGate_ThroughAConnectionThatNamesNoSchemaAsync() {
+    await using var db = await LivesDatabase.CreateAsync("lives_gate_step", openLivesGate: false);
+    await _registerAsync(db, livesLevel: 1);
+    await using var services = new ServiceCollection()
+      .AddLogging()
+      .AddSingleton(new PostgresArchiveConnection(async ct => {
+        var connection = new NpgsqlConnection(db.ConnectionString);
+        await connection.OpenAsync(ct);
+        return connection;
+      }, Schema: null))
+      .BuildServiceProvider();
+    var step = PerspectiveLivesGateStep.FromServices(services);
+
+    await step.RunAsync(new MaintenanceRunContext {
+      Services = services,
+      Trigger = MaintenanceRunTrigger.Interval,
+      Admission = MaintenanceRunAdmission.Settled,
+      StartedAt = DateTimeOffset.UtcNow,
+    });
+
+    await Assert.That(step.Name).IsEqualTo("perspective-lives-gate");
+    await Assert.That(await db.ScalarAsync<long>("SELECT count(*) FROM wh_settings WHERE setting_key = 'perspective_lives'"))
+      .IsEqualTo(1L).Because("every live instance keeps lives, so the pass opens the gate");
+  }
+
+  [Test]
+  public async Task TheLivesGateStep_IsMadeForAHostWithNoLogging_AndRefusesNoServicesOrNoPassAsync() {
+    await using var noLogging = new ServiceCollection().BuildServiceProvider();
+    await Assert.That(PerspectiveLivesGateStep.FromServices(noLogging).Name).IsEqualTo("perspective-lives-gate");
+    await Assert.That(() => PerspectiveLivesGateStep.FromServices(null!)).Throws<ArgumentNullException>();
+    await Assert.That(async () => await new PerspectiveLivesGateStep(NullLogger<PerspectiveLivesGateStep>.Instance).RunAsync(null!))
+      .Throws<ArgumentNullException>();
+    await Assert.That(async () => await new PerspectiveLivesGateStep(NullLogger<PerspectiveLivesGateStep>.Instance)
+        .OpenAsync(null!, CancellationToken.None))
+      .Throws<ArgumentNullException>();
   }
 
   [Test]
