@@ -537,6 +537,92 @@ public class CollectiveStampedReplayTests {
     await Assert.That(warnings.Lines.Single()).Contains(_row.ToString()).And.Contains("2");
   }
 
+  [Test]
+  [Arguments(4096)]
+  [Arguments(0)]
+  public async Task ARedecision_ThroughTheRealExecutor_AsksThePredicate_ThroughTheCompiledSpecOrDirectlyAsync(int capacity) {
+    var e1 = _event(0x10, 10);
+    var retag = new MessageEnvelope<IEvent>(MessageId.From(_id(0x15)), new Retag(["a", "b"]), []) { LocalCommitSequence = 15 };
+    var stream = Guid.CreateVersion7();
+    var entry = new CollectiveApplyEntry(
+      ModelType: typeof(Ticket), EventType: typeof(Retag), HandlerType: typeof(FirstHandler), MethodName: "Apply",
+      ScopeHandling: default, SpecKind: default,
+      Invoker: (_, e, _) => new TicketSpec(s => s.SetProperty(t => t.Tags, ((Retag)e).Tags), r => r.Data.Status == "Open"));
+    var services = new ServiceCollection().AddSingleton(new FirstHandler())
+      .AddSingleton(new CollectiveDefaults { ReplaySpecCacheCapacity = capacity }).BuildServiceProvider();
+    var stamp = new CollectiveStampFold(1, retag.MessageId.Value, entry.EntryKey, 1, e1.MessageId.Value, 10, TENANT);
+    var applier = new CollectiveReplayApplier([entry], services, new Store(new() { [stream] = [retag] }), new RecordQuery([]),
+      [new CollectiveInMemoryExecutor<Ticket>()],
+      new CollectiveReplayApplier.ReplaySources(ArchivedStreams: null, Reach: null, FanOuts: []) {
+        Stamps = (_, _) => Task.FromResult(new CollectiveStampRead([stamp], new HashSet<(Guid, string)>(), false) {
+          HistoryChangedAt = e1.MessageId.Value,
+        }),
+        CollectiveStreams = (_, _) => Task.FromResult<IReadOnlyDictionary<Guid, Guid>>(new Dictionary<Guid, Guid> { [retag.MessageId.Value] = stream }),
+      });
+
+    var merged = await applier.InterleaveAfterAsync(typeof(Ticket), [e1], _fromStart(), CancellationToken.None);
+    var redecided = (RedecidedCollectiveEvent)merged[1].Payload;
+    var closed = (Ticket)applier.ApplyInMemory(typeof(Ticket), new Ticket { Status = "Closed" }, _row, redecided);
+    var closedReached = redecided.Reached;
+    var open = (Ticket)applier.ApplyInMemory(typeof(Ticket), new Ticket(), _row, redecided);
+
+    await Assert.That(closed.Tags).IsNull().Because("decided again on a Closed row, the predicate says no");
+    await Assert.That(closedReached == false).IsTrue();
+    await Assert.That(open.Tags).IsEquivalentTo(["a", "b"]);
+    await Assert.That(redecided.Reached == true).IsTrue();
+    await Assert.That(() => new CollectiveInMemoryExecutor<Ticket>().Matches(null!, new Ticket(), _row)).Throws<ArgumentNullException>();
+    await Assert.That(() => new CollectiveInMemoryExecutor<Ticket>().Matches(new object(), null!, _row)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task ARedecisionOfAHandlerThisReleaseNoLongerHas_ReachesNothingAsync() {
+    var applier = new Setup().Applier();
+    var redecided = new RedecidedCollectiveEvent(new Bonus(), "Gone.Apply:Model", 1, null, null, wasReached: true);
+
+    var folded = (Model)applier.ApplyInMemory(typeof(Model), new Model { Setters = ["kept"] }, _row, redecided);
+
+    await Assert.That(folded.Setters).IsEquivalentTo(["kept"]);
+    await Assert.That(redecided.Reached == false).IsTrue().Because("its apply no longer exists, so it reaches no row");
+  }
+
+  [Test]
+  public async Task AStampWithNoAnchor_IsDecidedAgain_AndAnApplierWithNoMarkerRead_DecidesNoMarkerAsync() {
+    var setup = new Setup();
+    var (e1, e2) = (_event(0x10, 10), _event(0x20, 20));
+    setup.Stamp(setup.Collective(0x15, 15), Setup.FIRST, seq: 1, anchor: null);
+    setup.Marker(setup.Collective(0x16, 16), Setup.FIRST, applyId: 9);
+    setup.HistoryChangedAt = e2.MessageId.Value;
+
+    var merged = await setup.Applier(markers: false).InterleaveAfterAsync(typeof(Model), [e1, e2], _fromStart(), CancellationToken.None);
+
+    await Assert.That(_shape(merged)).IsEquivalentTo(["e:10", "r:100", "e:20"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("a stamp that recorded no anchor cannot say its cut is before the change, so it is decided again, by its collective's position");
+  }
+
+  [Test]
+  public async Task Losses_AreReadOncePerTenantAndModel_ReportedToTheCollection_EachRecordedOneAlertedOnlyByTheReadThatRecordedItAsync() {
+    var setup = new Setup();
+    var e1 = _event(0x10, 10);
+    var (first, second) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    setup.LostRows.Add(new CollectiveLossRow(1, first, Setup.Entry(Setup.FIRST).EntryKey, TENANT, RecordedNow: true));
+    setup.LostRows.Add(new CollectiveLossRow(2, second, Setup.Entry(Setup.FIRST).EntryKey, null, RecordedNow: false));
+    var warnings = new Warnings();
+    var applier = setup.Applier(configure: s => s.AddLogging().AddSingleton<ILoggerProvider>(warnings));
+
+    using var losses = CollectiveReplayLosses.Begin();
+    _ = await applier.InterleaveAfterAsync(typeof(Model), [e1], _fromStart(), CancellationToken.None);
+    _ = await applier.InterleaveAfterAsync(typeof(Model), [e1], _fromStart(), CancellationToken.None);
+
+    await Assert.That(setup.LossReads).IsEqualTo(1).Because("a replay scope asks once per tenant and model");
+    await Assert.That(losses.Losses.Select(static l => (l.ApplyId, l.Tenant, l.ModelName))).IsEquivalentTo(new[] {
+      (1L, (string?)TENANT, TypeNameFormatter.FormatClrTypeName(typeof(Model))), (2L, (string?)null, TypeNameFormatter.FormatClrTypeName(typeof(Model))),
+    }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(warnings.Lines.Count(l => l.Contains(first.ToString(), StringComparison.Ordinal))).IsEqualTo(1)
+      .Because("the read that recorded it raises its one alert, with no metrics registered");
+    await Assert.That(warnings.Lines.Any(l => l.Contains(second.ToString(), StringComparison.Ordinal))).IsFalse()
+      .Because("another replay recorded it, and alerted it then");
+  }
+
   // ===== Helpers =====
 
   /// <summary>Every line logged at Warning or above.</summary>
@@ -762,7 +848,16 @@ public class CollectiveStampedReplayTests {
       return Task.FromResult(42L);
     }
 
-    public CollectiveReplayApplier Applier(bool stamps = true, Action<IServiceCollection>? configure = null) {
+    public List<CollectiveLossRow> LostRows { get; } = [];
+
+    public int LossReads { get; private set; }
+
+    private Task<IReadOnlyList<CollectiveLossRow>> _readLosses() {
+      LossReads++;
+      return Task.FromResult<IReadOnlyList<CollectiveLossRow>>(LostRows);
+    }
+
+    public CollectiveReplayApplier Applier(bool stamps = true, Action<IServiceCollection>? configure = null, bool markers = true) {
       var collection = new ServiceCollection().AddSingleton(new FirstHandler()).AddSingleton(new SecondHandler());
       configure?.Invoke(collection);
       var services = collection.BuildServiceProvider();
@@ -772,7 +867,8 @@ public class CollectiveStampedReplayTests {
         Reach: (_, _) => Task.FromResult<IReadOnlyDictionary<Guid, CollectiveApplyReach>>(CollectiveApplyReach.From(_reach)),
         FanOuts: []) {
         Stamps = stamps ? (query, _) => _readStamps(query) : null,
-        Markers = stamps ? (query, _) => _readMarkers(query) : null,
+        Markers = stamps && markers ? (query, _) => _readMarkers(query) : null,
+        Losses = stamps ? (_, _) => _readLosses() : null,
         MarkerPage = MarkerPage,
         StampMark = stamps ? (model, row, last, _) => _readMark(model, row, last) : null,
         CollectiveStreams = stamps

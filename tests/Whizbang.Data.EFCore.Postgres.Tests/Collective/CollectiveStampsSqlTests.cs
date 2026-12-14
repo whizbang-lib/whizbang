@@ -127,6 +127,9 @@ public class CollectiveStampsSqlTests : EFCoreTestBase {
       new CollectiveMarker(first, hot1, "H.Apply:M", 20), new CollectiveMarker(third, archived, "H.Apply:M", 25),
     }, TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("in commit order, a collective archived whole placed by its archived commit sequence");
+    var noTenant = await CollectiveStamps.MarkersAsync(_database(), new CollectiveMarkerQuery(MODEL, row, null, 10, null, 2), CancellationToken.None);
+
+    await Assert.That(noTenant).IsEmpty().Because("a row of no tenant has none of a tenant's markers");
     await Assert.That(page2).IsEquivalentTo(new[] { new CollectiveMarker(second, hot2, "H.Apply:M", 30) })
       .Because("committed before the change, reached the row, another tenant's, abandoned or unstamped: none is a marker");
   }

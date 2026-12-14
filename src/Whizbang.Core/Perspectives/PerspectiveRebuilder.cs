@@ -209,7 +209,8 @@ public sealed partial class PerspectiveRebuilder(
     if (!partOfRun) {
       var outcomes = _outcomeCounts(run);
       LogRebuildCompleted(logger, run.Mode, run.PerspectiveName, run.StreamsProcessed, elapsedMs, outcomes);
-      if (run.Losses.Losses is { Count: > 0 } recorded) {
+      var recorded = run.Losses.Losses;
+      if (recorded.Count > 0) {
         LogRebuildCompletedWithRecordedLosses(logger, run.Mode, run.PerspectiveName, recorded.Count,
           string.Join(", ", recorded.Select(static l => l.CollectiveId)));
       }

@@ -68,9 +68,11 @@ public sealed partial class CollectiveReplayApplier {
       Type modelType, IReadOnlyList<MessageEnvelope<IEvent>> streamEvents, CollectiveReplayStart start, int from,
       List<MessageEnvelope<IEvent>> read, CancellationToken cancellationToken) {
     var earliest = streamEvents.Skip(from).Min(static e => e.LocalCommitSequence);
-    if (_markers is null || start.RowId is not Guid row || earliest is not long after) {
+    // A change point is read only for a replay that names its row, so the row is known here.
+    if (_markers is null || earliest is not long after) {
       return [];
     }
+    var row = start.RowId.GetValueOrDefault();
     var model = TypeNameFormatter.FormatClrTypeName(modelType);
     var markers = new List<CollectiveMarker>();
     (long, long)? last = null;

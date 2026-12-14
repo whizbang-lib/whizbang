@@ -674,7 +674,8 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
     // write lands. A write that moves a record between lives carries none: the record's stamps stay on its life.
     var decisions = life is null ? Whizbang.Core.Perspectives.CollectiveRowDecisions.For(write.StreamId) : null;
     if (decisions is not null) {
-      var schema = context.Model.FindEntityType(typeof(PerspectiveRow<TModel>))?.GetSchema();
+      // The row's own table is mapped, or the write above could not have been rendered.
+      var schema = context.Model.FindEntityType(typeof(PerspectiveRow<TModel>))!.GetSchema();
       sql = Whizbang.Data.Postgres.Collective.CollectiveDecisionSql.Wrap(
         sql, schema,
         Whizbang.Data.Postgres.Collective.CollectiveApplyStamping.For(
