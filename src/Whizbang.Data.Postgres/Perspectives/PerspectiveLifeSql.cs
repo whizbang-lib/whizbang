@@ -42,7 +42,7 @@ public static class PerspectiveLifeSql {
     }
     await using var command = new WhizbangNpgsqlCommand(
       "SELECT xmin, metadata->>'EventId', metadata->>'EventType', metadata->>'CommitSequence', scope::text, "
-      + "deleted_id, deleted_at, data::text FROM " + table
+      + "deleted_id, deleted_at, data::text, metadata->>'LifeId' FROM " + table
       + " WHERE id = @id AND deleted_id <> " + PerspectiveLifeKeys.LiveKeyLiteral
       + " ORDER BY deleted_at DESC, deleted_id DESC LIMIT 1", connection, transaction);
     command.Parameters.AddWithValue("id", streamId);
@@ -50,7 +50,7 @@ public static class PerspectiveLifeSql {
     if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       return null;
     }
-    var read = await PerspectiveRowVersionCommands.ApplyReadAtAsync(reader, 0, cancellationToken).ConfigureAwait(false);
+    var read = await PerspectiveRowVersionCommands.ApplyReadAtAsync(reader, 0, cancellationToken, lifeOrdinal: 8).ConfigureAwait(false);
     return new PerspectiveDeletedLifeRead(
       reader.GetGuid(5), reader.GetFieldValue<DateTimeOffset>(6), reader.GetString(7), read);
   }
@@ -241,7 +241,8 @@ public static class PerspectiveLifeSql {
     // The document first and the promoted columns after it, where the physical column reader expects them.
     await using var command = new WhizbangNpgsqlCommand(
       "SELECT s.data::text" + physical + ", s.deleted_id, s.deleted_at, s.wh_archived_at, "
-      + "'0'::xid, s.metadata->>'EventId', s.metadata->>'EventType', s.metadata->>'CommitSequence', s.scope::text "
+      + "'0'::xid, s.metadata->>'EventId', s.metadata->>'EventType', s.metadata->>'CommitSequence', s.scope::text, "
+      + "s.metadata->>'LifeId' "
       + "FROM (SELECT (jsonb_populate_record(NULL::" + store + ", a.row_data)).*, a.archived_at AS wh_archived_at FROM "
       + ArchiveTableBeside(store) + " a WHERE a.stream_id = @id AND a.table_name = @t) s "
       + "ORDER BY s.deleted_at DESC, s.deleted_id DESC" + (latestOnly ? " LIMIT 1" : ""), connection, transaction);
@@ -256,7 +257,8 @@ public static class PerspectiveLifeSql {
       if (split is not null) {
         model = split.Hydrate(model, new NpgsqlPhysicalColumnReader(reader, columns, options));
       }
-      var read = await PerspectiveRowVersionCommands.ApplyReadAtAsync(reader, first + 3, cancellationToken).ConfigureAwait(false);
+      var read = await PerspectiveRowVersionCommands.ApplyReadAtAsync(reader, first + 3, cancellationToken, lifeOrdinal: first + 8)
+        .ConfigureAwait(false);
       archived.Add((
         new PerspectiveArchivedLife<TModel>(
           reader.GetGuid(first), reader.GetFieldValue<DateTimeOffset>(first + 1), reader.GetFieldValue<DateTimeOffset>(first + 2), model),

@@ -258,10 +258,10 @@ public class CollectiveStampingConvergenceTests {
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
     var stamps = await h.StampsAsync(a);
-    await Assert.That(stamps.Where(s => s.CollectiveId == first).Select(s => s.DeletedId).ToList()).IsEquivalentTo(new[] { closed })
-      .Because("the bonus reached the first life, which the close made the deleted life keyed by the close");
-    await Assert.That(CollectiveHarness.Anchors(stamps.Where(s => s.CollectiveId == second && s.DeletedId == Guid.Empty)))
-      .IsEquivalentTo(new[] { credit5 }).Because("the count reached the new life at its credit");
+    await Assert.That(stamps.Where(s => s.CollectiveId == first).Select(s => s.LifeId).ToList()).IsEquivalentTo(new[] { events[0] })
+      .Because("the bonus reached the first life, named by the event that started it, and the close never re-keys it");
+    await Assert.That(CollectiveHarness.Anchors(stamps.Where(s => s.CollectiveId == second && s.LifeId == recreated)))
+      .IsEquivalentTo(new[] { credit5 }).Because("the count reached the new life, started by the recreation, at its credit");
   }
 
   // H12, E6, E12: an apply reaches each row exactly once through a retry, a lost compare-and-set, an abandoned apply

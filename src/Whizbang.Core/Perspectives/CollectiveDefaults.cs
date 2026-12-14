@@ -4,14 +4,16 @@
 namespace Whizbang.Core.Perspectives;
 
 /// <summary>
-/// Execution policy for a collective-event apply — how the single set-based UPDATE over the cohort is
-/// bounded and chunked. A collective apply touches every row in scope in one operation, so left unbounded it
+/// The consumer's norm for every collective apply (#3028 addendum A.3): its coverage of records that are not plain live
+/// records, and its execution policy, which bounds and chunks the single set-based UPDATE over the cohort. A collective apply touches every row in scope in one operation, so left unbounded it
 /// holds locks across the whole cohort for the whole duration (a production lock convoy). These knobs keep
 /// each statement short and server-bounded.
 /// </summary>
 /// <remarks>
-/// Resolved from DI as the global default; a <c>[CollectiveApplyFor]</c> handler may override per apply (the
-/// generated <c>CollectiveApplyEntry</c> carries the overrides). Values flow into the driver adapters, which
+/// Layer 2 of the options (#3028 addendum A.3): registered with TryAdd by the core registration, bound from
+/// <c>Whizbang:Collectives</c>, and complete, so it never holds <c>Inherit</c>. A <c>[CollectiveApplyFor]</c> handler (the
+/// generated <c>CollectiveApplyEntry</c> carries its overrides) and the spec's per-apply <see cref="CollectiveApplyOptions"/>
+/// override it field by field; <see cref="Resolve"/> merges them once per apply. Values flow into the driver adapters, which
 /// run each batch in its own transaction: <c>SET LOCAL statement_timeout</c> (the only form that survives
 /// PgBouncer transaction pooling) + a keyset <c>LIMIT</c> chunk.
 /// </remarks>
@@ -19,19 +21,34 @@ namespace Whizbang.Core.Perspectives;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveDispatcherEFCoreIntegrationTests.cs:DispatchAsync_TakesExclusiveAdvisoryLockPerBatchAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveDispatcherEFCoreIntegrationTests.cs:DispatchAsync_WithStatementTimeout_BoundsApplyServerSideAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveDispatcherEFCoreIntegrationTests.cs:DispatchAsync_CohortLargerThanBatchSize_UpdatesAllInMultipleBatchesAsync</tests>
-public sealed record CollectiveApplyOptions {
+public sealed record CollectiveDefaults {
+  /// <summary>The configuration section the defaults bind from.</summary>
+  public const string SECTION = "Whizbang:Collectives";
+
+  /// <summary>What an apply does with a soft-deleted record. Default <see cref="SoftDeletedRowTreatment.Apply"/>.</summary>
+  public SoftDeletedRowTreatment SoftDeletedRows { get; set; } = SoftDeletedRowTreatment.Apply;
+
+  /// <summary>What an apply does with a record archived with its stream. Default <see cref="AbsentRowTreatment.Defer"/>.</summary>
+  public AbsentRowTreatment ArchivedRows { get; set; } = AbsentRowTreatment.Defer;
+
+  /// <summary>What an apply does with a record evicted by row retention. Default <see cref="AbsentRowTreatment.Defer"/>.</summary>
+  public AbsentRowTreatment EvictedRows { get; set; } = AbsentRowTreatment.Defer;
+
+  /// <summary>How many pending applies one catch-up rewind folds before it commits and continues. Default 512.</summary>
+  public int MaxCatchUpAppliesPerRewind { get; set; } = 512;
+
   /// <summary>
   /// Rows mutated per batched UPDATE (keyset <c>LIMIT</c>). Each batch is a short transaction so lock hold
   /// stays brief. Default 1000. Must be positive.
   /// </summary>
-  public int BatchSize { get; init; } = 1000;
+  public int BatchSize { get; set; } = 1000;
 
   /// <summary>
   /// Server-side <c>statement_timeout</c> (via <c>SET LOCAL</c>) applied to each batch transaction, in
   /// seconds. Null leaves the server/role default in place. When set, a runaway batch is canceled by
   /// Postgres itself — so a client timeout can never leave a zombie query running through PgBouncer.
   /// </summary>
-  public int? StatementTimeoutSeconds { get; init; }
+  public int? StatementTimeoutSeconds { get; set; }
 
   /// <summary>
   /// When true (default), each apply batch takes an <em>exclusive</em> <c>pg_advisory_xact_lock</c> keyed on
@@ -39,7 +56,7 @@ public sealed record CollectiveApplyOptions {
   /// instead of letting up to <c>MaxConcurrentPerspectives</c> of them convoy on the same rows. Disjoint
   /// scopes (e.g. different tenants) hash to different keys and still run concurrently.
   /// </summary>
-  public bool SerializeApplies { get; init; } = true;
+  public bool SerializeApplies { get; set; } = true;
 
   // NOTE (§7): the btree expression index the apply's WHERE needs — the universal `((scope->>'t'))` tenant
   // envelope — is created at SERVICE STARTUP by the schema generator, not at apply time. An earlier design
@@ -64,7 +81,7 @@ public sealed record CollectiveApplyOptions {
   /// from a broken apply. Null restores the old unbounded wait.
   /// </para>
   /// </remarks>
-  public int? LockWaitSeconds { get; init; } = 30;
+  public int? LockWaitSeconds { get; set; } = 30;
 
   /// <summary>
   /// How many more times a batch waits for its apply lock after a wait of <see cref="LockWaitSeconds"/> ends
@@ -89,7 +106,7 @@ public sealed record CollectiveApplyOptions {
   /// <docs>fundamentals/messaging/collective-events</docs>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Collective/DapperCollectiveApplierIntegrationTests.cs:LockHeldElsewhere_RenewsTheLeaseWhileItWaits_ThenAppliesAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveDispatcherEFCoreIntegrationTests.cs:DispatchAsync_WhileAnotherBatchHoldsTheLock_RenewsTheLeaseAndThenAppliesAsync</tests>
-  public int LockWaitRenewals { get; init; } = 5;
+  public int LockWaitRenewals { get; set; } = 5;
 
   /// <summary>
   /// How many collectives' compiled specs one replay keeps for the rows after the first (#3048). Default 4096; zero keeps
@@ -113,10 +130,10 @@ public sealed record CollectiveApplyOptions {
   /// <docs>fundamentals/messaging/collective-events#replay-compiles-each-collective-once</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:TheCache_KeepsTheMostRecentlyUsed_UpToItsCapacityAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplaySpecCacheTests.cs:ACapacityOfZero_CompilesEveryFoldAsync</tests>
-  public int ReplaySpecCacheCapacity { get; init; } = 4096;
+  public int ReplaySpecCacheCapacity { get; set; } = 4096;
 
   /// <summary>The framework default policy.</summary>
-  public static CollectiveApplyOptions Default { get; } = new();
+  public static CollectiveDefaults Default { get; } = new();
 
   /// <summary>
   /// The policy for one handler's apply: this policy with the handler's <c>[CollectiveApplyFor]</c>
@@ -129,8 +146,8 @@ public sealed record CollectiveApplyOptions {
   /// <param name="entry">The handler's apply entry, carrying its overrides.</param>
   /// <returns>The effective policy for that handler's apply.</returns>
   /// <docs>fundamentals/messaging/collective-events</docs>
-  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveApplyOptionsTests.cs</tests>
-  public CollectiveApplyOptions For(CollectiveApplyEntry entry) {
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveDefaultsTests.cs</tests>
+  public CollectiveDefaults For(CollectiveApplyEntry entry) {
     ArgumentNullException.ThrowIfNull(entry);
     return this with {
       BatchSize = entry.BatchSizeOverride > 0 ? entry.BatchSizeOverride : BatchSize,
@@ -138,5 +155,61 @@ public sealed record CollectiveApplyOptions {
         ? entry.StatementTimeoutSecondsOverride
         : StatementTimeoutSeconds,
     };
+  }
+
+  /// <summary>
+  /// The options one apply runs with (#3028 addendum A.3): every field taken from <paramref name="perApply"/> when it sets
+  /// it, else from the handler's <paramref name="entry"/>, else from these defaults. Resolved once per apply, when the
+  /// handler returns its spec, and recorded on the apply, so no replay ever resolves it again.
+  /// </summary>
+  /// <param name="entry">The handler's apply entry, carrying its attribute's overrides.</param>
+  /// <param name="perApply">The spec's per-apply options; null inherits everything.</param>
+  /// <returns>The resolved options, every field set.</returns>
+  /// <docs>fundamentals/messaging/collective-events</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveOptionsResolutionTests.cs</tests>
+  public ResolvedCollectiveOptions Resolve(CollectiveApplyEntry entry, CollectiveApplyOptions? perApply) {
+    ArgumentNullException.ThrowIfNull(entry);
+    var apply = perApply ?? CollectiveApplyOptions.Inherit;
+    return new ResolvedCollectiveOptions(
+      ResolvedCollectiveOptions.CURRENT_VERSION,
+      _first(apply.SoftDeletedRows, entry.SoftDeletedRowsOverride, SoftDeletedRows),
+      _first(apply.ArchivedRows, entry.ArchivedRowsOverride, ArchivedRows),
+      _first(apply.EvictedRows, entry.EvictedRowsOverride, EvictedRows),
+      _firstPositive(apply.BatchSize, entry.BatchSizeOverride) ?? BatchSize,
+      _firstPositive(apply.StatementTimeoutSeconds, entry.StatementTimeoutSecondsOverride) ?? StatementTimeoutSeconds);
+  }
+
+  // The first layer that sets the treatment; Inherit (the zero value) sets nothing.
+  private static T _first<T>(T perApply, T handler, T defaults) where T : struct, Enum {
+    if (!EqualityComparer<T>.Default.Equals(perApply, default)) {
+      return perApply;
+    }
+    return !EqualityComparer<T>.Default.Equals(handler, default) ? handler : defaults;
+  }
+
+  // The first positive knob of the apply and the handler; a value below one inherits.
+  private static int? _firstPositive(int? perApply, int handler) {
+    if (perApply is > 0) {
+      return perApply;
+    }
+    return handler > 0 ? handler : null;
+  }
+
+  /// <summary>
+  /// Refuses defaults that are not complete: layer 2 never inherits, so <c>Inherit</c> in a treatment, or a batch size
+  /// below one, is a configuration error.
+  /// </summary>
+  /// <exception cref="InvalidOperationException">A treatment is <c>Inherit</c> or the batch size is below one.</exception>
+  /// <docs>fundamentals/messaging/collective-events</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveOptionsResolutionTests.cs</tests>
+  public void Validate() {
+    if (SoftDeletedRows == SoftDeletedRowTreatment.Inherit || ArchivedRows == AbsentRowTreatment.Inherit
+        || EvictedRows == AbsentRowTreatment.Inherit) {
+      throw new InvalidOperationException(
+        $"{SECTION}: SoftDeletedRows, ArchivedRows and EvictedRows must each name a treatment; the consumer's defaults never inherit.");
+    }
+    if (BatchSize < 1) {
+      throw new InvalidOperationException($"{SECTION}:BatchSize must be at least 1, was {BatchSize}.");
+    }
   }
 }

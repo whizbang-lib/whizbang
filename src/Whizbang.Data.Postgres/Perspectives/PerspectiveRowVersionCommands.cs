@@ -44,8 +44,8 @@ public static class PerspectiveRowVersionCommands {
   /// <returns>The statement, taking a single <c>@id</c> parameter.</returns>
   public static string ReadForApplySql(string qualifiedTable) {
     ArgumentException.ThrowIfNullOrWhiteSpace(qualifiedTable);
-    return "SELECT xmin, metadata->>'EventId', metadata->>'EventType', metadata->>'CommitSequence', scope::text FROM "
-      + qualifiedTable + " WHERE id = @id";
+    return "SELECT xmin, metadata->>'EventId', metadata->>'EventType', metadata->>'CommitSequence', scope::text, "
+      + "metadata->>'LifeId' FROM " + qualifiedTable + " WHERE id = @id";
   }
 
   /// <summary>The read of a row's current version alone.</summary>
@@ -150,7 +150,7 @@ public static class PerspectiveRowVersionCommands {
     if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       return new PerspectiveApplyRead(PerspectiveRowVersion.Absent, null);
     }
-    return await ApplyReadAtAsync(reader, 0, cancellationToken).ConfigureAwait(false);
+    return await ApplyReadAtAsync(reader, 0, cancellationToken, lifeOrdinal: 5).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -163,8 +163,8 @@ public static class PerspectiveRowVersionCommands {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectivePrepareCompleteIntegrationTests.StateSource.cs</tests>
   public static string ReadForApplyManySql(string qualifiedTable) {
     ArgumentException.ThrowIfNullOrWhiteSpace(qualifiedTable);
-    return "SELECT id, xmin, metadata->>'EventId', metadata->>'EventType', metadata->>'CommitSequence', scope::text FROM "
-      + qualifiedTable + " WHERE id = ANY(@ids)";
+    return "SELECT id, xmin, metadata->>'EventId', metadata->>'EventType', metadata->>'CommitSequence', scope::text, "
+      + "metadata->>'LifeId' FROM " + qualifiedTable + " WHERE id = ANY(@ids)";
   }
 
   /// <summary>The apply reads of <see cref="ReadForApplyManySql"/>'s result, by row id; an absent row is left out.</summary>
@@ -179,20 +179,22 @@ public static class PerspectiveRowVersionCommands {
     var reads = new Dictionary<Guid, PerspectiveApplyRead>();
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       var id = await reader.GetFieldValueAsync<Guid>(0, cancellationToken).ConfigureAwait(false);
-      reads[id] = await ApplyReadAtAsync(reader, 1, cancellationToken).ConfigureAwait(false);
+      reads[id] = await ApplyReadAtAsync(reader, 1, cancellationToken, lifeOrdinal: 6).ConfigureAwait(false);
     }
     return reads;
   }
 
   /// <summary>Maps the apply-read columns of the current row, starting at <paramref name="first"/> (the <c>xmin</c>).</summary>
   internal static async Task<PerspectiveApplyRead> ApplyReadAtAsync(
-      DbDataReader reader, int first, CancellationToken cancellationToken) {
+      DbDataReader reader, int first, CancellationToken cancellationToken, int? lifeOrdinal = null) {
     var metadata = new PerspectiveMetadata {
       EventId = await _textAsync(reader, first + 1, cancellationToken).ConfigureAwait(false) ?? string.Empty,
       EventType = await _textAsync(reader, first + 2, cancellationToken).ConfigureAwait(false) ?? string.Empty,
       CommitSequence = await _textAsync(reader, first + 3, cancellationToken).ConfigureAwait(false) is { } sequence
         ? long.Parse(sequence, NumberStyles.Integer, CultureInfo.InvariantCulture)
         : null,
+      // #3028: the record's life, which the next write carries forward.
+      LifeId = lifeOrdinal is { } life ? await _textAsync(reader, life, cancellationToken).ConfigureAwait(false) : null,
     };
     var xmin = await reader.GetFieldValueAsync<uint>(first, cancellationToken).ConfigureAwait(false);
     // A perspective row's scope column is NOT NULL and always holds an object, in both drivers.

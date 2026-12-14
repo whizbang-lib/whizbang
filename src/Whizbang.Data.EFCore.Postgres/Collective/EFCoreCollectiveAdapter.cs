@@ -82,7 +82,7 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
   /// Execute the collective-event mutation as a keyset-batched set-based UPDATE, bounded by the apply
   /// <paramref name="options"/>. One raw <c>jsonb_set</c> path serves every mapping (complex-JSON, scalar/
   /// polymorphic, null setters) — the predicate is compiled straight to SQL (no id materialization), and the
-  /// cohort is chunked by <see cref="CollectiveApplyOptions.BatchSize"/> so each batch is a short transaction:
+  /// cohort is chunked by <see cref="CollectiveDefaults.BatchSize"/> so each batch is a short transaction:
   /// brief lock hold, and a per-batch <c>statement_timeout</c> (when configured) that Postgres enforces
   /// server-side (surviving PgBouncer pooling). Returns the number of rows this call updated.
   /// </summary>
@@ -101,10 +101,11 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
       ICollectiveSpec<TModel> spec,
       Expression<Func<PerspectiveRow<TModel>, bool>> scopeFilter,
       CollectiveApplyHookPlan<TModel> hookPlan,
-      CollectiveApplyOptions options,
+      CollectiveDefaults options,
       string scopeKey,
       Guid collectiveEventId,
       string entryKey,
+      CollectiveApplyRecording? recording = null,
       Func<CancellationToken, ValueTask>? onBatchApplied = null,
       CancellationToken cancellationToken = default) {
 #pragma warning restore S107
@@ -152,7 +153,7 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
     // compiler still records `where.ReferencedJsonPaths` as the compile-time basis for any future
     // per-property startup index, but nothing creates indexes at apply time anymore.
 
-    var batchSize = options.BatchSize > 0 ? options.BatchSize : CollectiveApplyOptions.Default.BatchSize;
+    var batchSize = options.BatchSize > 0 ? options.BatchSize : CollectiveDefaults.Default.BatchSize;
 
     // Per-(table,scope) exclusive advisory lock so collective applies to the same table+scope serialize
     // (across pods) instead of convoying; disjoint scopes hash to different keys and run concurrently.
@@ -168,18 +169,33 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
     // and a version bump — a collective UPDATE that writes only `data` would leave those stale and break
     // change-detection (delta sync, downstream mirrors, "recently changed" reads) — and a consumer can override
     // or extend that stamping via hooks. A resumed apply stamps the apply's first timestamp, the one its record holds.
+    var fullSetList = setList + hookPlan.RenderStoreColumnSetTail(CollectiveApplyProgress.APPLIED_AT_SQL);
+    var parameters = _statementParameters(where, setParameters, hookPlan.StoreColumns);
+    // #3028: an apply that records itself stamps every record it reaches, in this statement, and records its model, tenant,
+    // resolved options and the fingerprints of the predicate and SET list it runs, with their values.
+    if (recording is not null) {
+      parameters.AddRange(CollectiveApplyProgress.Parameters(new CollectiveApplyRecord(
+        TypeNameFormatter.FormatClrTypeName(typeof(TModel)),
+        recording.Tenant,
+        recording.Options,
+        CollectiveFingerprint.Of(where.SqlFragment, where.Parameters.Select(p => new KeyValuePair<string, object?>(p.Key, p.Value))),
+        CollectiveFingerprint.Of(fullSetList, setParameters.Select(p => new KeyValuePair<string, object?>(p.Key, p.Value))))));
+    }
     var batch = new BatchPlan(
       CollectiveApplyProgress.Render(new CollectiveApplyBatch {
         Table = table,
         UpdateTarget = qualifiedTable,
         ProgressTable = PgIdentifier.Qualify(schema, CollectiveApplyProgress.TABLE),
         Where = where.SqlFragment,
-        SetList = setList + hookPlan.RenderStoreColumnSetTail(CollectiveApplyProgress.APPLIED_AT_SQL),
+        SetList = fullSetList,
         BatchSize = batchSize,
         SerializedByTheApplyLock = lockKey is not null,
+        Stamping = recording is null
+          ? null
+          : CollectiveApplyStamping.For(schema, EFCorePerspectiveLives.Maps<TModel>(dbContext), PgIdentifier.Quote(table)),
       }),
       table,
-      _statementParameters(where, setParameters, hookPlan.StoreColumns));
+      parameters);
     var eventId = collectiveEventId == Guid.Empty ? (Guid)TrackedGuid.New() : collectiveEventId;
     var appliedAt = hookPlan.AppliedAt;
 
@@ -390,7 +406,7 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
   /// </summary>
   private static async Task<CollectiveApplyBatchResult> _executeOneBatchAsync(
       DbContext dbContext, BatchPlan batch, CollectiveApplyCursor cursor,
-      CollectiveApplyOptions options, long? lockKey, CancellationToken cancellationToken) {
+      CollectiveDefaults options, long? lockKey, CancellationToken cancellationToken) {
 
     await using var tx = await dbContext.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 

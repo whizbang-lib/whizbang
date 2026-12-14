@@ -34,7 +34,7 @@ public class DapperCollectiveApplyProgressTests : PostgresTestBase {
   private static readonly IReadOnlyDictionary<Type, string> _noSiblings = new Dictionary<Type, string>();
 
   // Five rows in batches of two: three batches, the last one short.
-  private static readonly CollectiveApplyOptions _batchesOfTwo = new() { BatchSize = 2 };
+  private static readonly CollectiveDefaults _batchesOfTwo = new() { BatchSize = 2 };
 
   [Test]
   [Timeout(120000)]
@@ -234,7 +234,7 @@ public class DapperCollectiveApplyProgressTests : PostgresTestBase {
     await Assert.That(completed).IsTrue();
   }
 
-  private static DapperCollectiveEventExecutor<JobModel> _executor(CollectiveApplyOptions options) =>
+  private static DapperCollectiveEventExecutor<JobModel> _executor(CollectiveDefaults options) =>
     new(TABLE, _noSiblings, options);
 
   private static CollectiveDispatcher _fanOut() {

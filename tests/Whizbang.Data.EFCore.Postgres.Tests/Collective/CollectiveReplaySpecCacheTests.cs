@@ -278,7 +278,7 @@ public class CollectiveReplaySpecCacheTests {
     public Replay(
         IReadOnlyList<CollectiveApplyEntry> entries,
         IReadOnlyList<(Guid Id, long Sequence, Func<IEvent> Make)> collectives,
-        CollectiveApplyOptions? options = null,
+        CollectiveDefaults? options = null,
         IReadOnlyList<PerspectiveFanOutEntry>? fanOuts = null,
         bool withMetrics = true) {
       var services = new ServiceCollection()
@@ -394,7 +394,7 @@ public class CollectiveReplaySpecCacheTests {
   // Folds the same rows through a replay that keeps nothing, so every row builds and compiles its own spec, as before #3048.
   private static async Task<List<string>> _foldedWithoutCacheAsync(
       CollectiveApplyEntry entry, (Guid Id, long Sequence, Func<IEvent> Make) collective, IEnumerable<Func<Ticket>> rows) {
-    using var replay = new Replay([entry], [collective], new CollectiveApplyOptions { ReplaySpecCacheCapacity = 0 });
+    using var replay = new Replay([entry], [collective], new CollectiveDefaults { ReplaySpecCacheCapacity = 0 });
     var folded = new List<string>();
     foreach (var row in rows) {
       folded.Add(_folded(await replay.RowAsync(row())));
@@ -544,7 +544,7 @@ public class CollectiveReplaySpecCacheTests {
   public async Task TheCache_KeepsTheMostRecentlyUsed_UpToItsCapacityAsync() {
     using var replay = new Replay(
       [_renameTickets], [_renameAll(10, "a"), _renameAll(20, "b"), _renameAll(30, "c")],
-      new CollectiveApplyOptions { ReplaySpecCacheCapacity = 2 });
+      new CollectiveDefaults { ReplaySpecCacheCapacity = 2 });
     var read = (await replay.ReadAsync<Ticket>()).Cast<RenameAll>().ToList();
     var (a, b, c) = (read.Single(e => e.Name == "a"), read.Single(e => e.Name == "b"), read.Single(e => e.Name == "c"));
 
@@ -562,7 +562,7 @@ public class CollectiveReplaySpecCacheTests {
   [Test]
   public async Task ACapacityOfZero_CompilesEveryFoldAsync() {
     using var replay = new Replay(
-      [_renameTickets], [_renameAll(10, "a")], new CollectiveApplyOptions { ReplaySpecCacheCapacity = 0 });
+      [_renameTickets], [_renameAll(10, "a")], new CollectiveDefaults { ReplaySpecCacheCapacity = 0 });
 
     for (var i = 0; i < 3; i++) {
       await Assert.That((await replay.RowAsync(new Ticket())).Name).IsEqualTo("a");
@@ -574,7 +574,7 @@ public class CollectiveReplaySpecCacheTests {
 
   [Test]
   public async Task TheDefaultCapacity_Is4096Async() {
-    await Assert.That(CollectiveApplyOptions.Default.ReplaySpecCacheCapacity).IsEqualTo(4096)
+    await Assert.That(CollectiveDefaults.Default.ReplaySpecCacheCapacity).IsEqualTo(4096)
       .Because("enough for a tenant with thousands of collectives for one model, at about 5.5 KB each: 22 MB at most per replay");
   }
 

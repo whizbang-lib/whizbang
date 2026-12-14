@@ -23,7 +23,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Collective;
 /// the broader integration suite (<see cref="DapperCollectiveApplierIntegrationTests"/>) never exercises
 /// because every one of its applies (a) supplies no <c>onBatchApplied</c> callback, (b) always goes
 /// through the eager-opening <see cref="PostgresConnectionFactory"/>, (c) never sets
-/// <see cref="CollectiveApplyOptions.StatementTimeoutSeconds"/>, and (d) always matches at least one row.
+/// <see cref="CollectiveDefaults.StatementTimeoutSeconds"/>, and (d) always matches at least one row.
 /// Each generated statement here (jsonb_set, the scope->>'…' predicate) is genuinely Postgres SQL, so
 /// these branches can only be reached against a real server — there is no fakes-only route to them.
 /// </summary>
@@ -101,7 +101,7 @@ public class DapperCollectiveEventApplierCoverageTests : PostgresTestBase {
 
     var affected = await DapperCollectiveEventApplier<JobModel>.ApplyAsync(
       _entry(), new JobPerspective(), new ArchiveEvent { Scope = new TenantCollectiveScope("t-cov-batch") },
-      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, CollectiveApplyOptions.Default,
+      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, CollectiveDefaults.Default,
       logger: null, hookRegistry: null, onBatchApplied: _ => { batchCallCount++; return ValueTask.CompletedTask; });
 
     await Assert.That(affected).IsEqualTo(1)
@@ -133,7 +133,7 @@ public class DapperCollectiveEventApplierCoverageTests : PostgresTestBase {
 
     var affected = await DapperCollectiveEventApplier<JobModel>.ApplyAsync(
       _entry(), new JobPerspective(), new ArchiveEvent { Scope = new TenantCollectiveScope("t-cov-open") },
-      new TenantCollectiveScopeResolver(), factory, TABLE, _noSiblings, CollectiveApplyOptions.Default, default);
+      new TenantCollectiveScopeResolver(), factory, TABLE, _noSiblings, CollectiveDefaults.Default, default);
 
     await Assert.That(affected).IsEqualTo(1)
       .Because("The applier must open the closed connection itself before issuing any command on it.");
@@ -151,7 +151,7 @@ public class DapperCollectiveEventApplierCoverageTests : PostgresTestBase {
     await _createTableAsync();
     var job = Guid.NewGuid();
     await _seedAsync(job, "t-cov-timeout", "Active");
-    var options = CollectiveApplyOptions.Default with { StatementTimeoutSeconds = 5 };
+    var options = CollectiveDefaults.Default with { StatementTimeoutSeconds = 5 };
 
     var affected = await DapperCollectiveEventApplier<JobModel>.ApplyAsync(
       _entry(), new JobPerspective(), new ArchiveEvent { Scope = new TenantCollectiveScope("t-cov-timeout") },
@@ -177,7 +177,7 @@ public class DapperCollectiveEventApplierCoverageTests : PostgresTestBase {
 
     var affected = await DapperCollectiveEventApplier<JobModel>.ApplyAsync(
       _entry(), new JobPerspective(), new ArchiveEvent { Scope = new TenantCollectiveScope("t-cov-empty") },
-      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, CollectiveApplyOptions.Default, default);
+      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, CollectiveDefaults.Default, default);
 
     await Assert.That(affected).IsEqualTo(0)
       .Because("No row's scope matches t-cov-empty, so the batch's SELECT returns no ids and nothing is updated.");

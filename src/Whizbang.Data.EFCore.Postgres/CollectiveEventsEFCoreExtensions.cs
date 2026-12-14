@@ -95,17 +95,14 @@ public static class CollectiveEventsEFCoreExtensions {
 
   private static IServiceCollection _addCollectiveEvents(
       IServiceCollection services, IReadOnlyList<CollectiveApplyEntry>? handPassed) {
-    // Apply policy (batching + statement_timeout) from PostgresOptions. TryAdd so a consumer can register
-    // their own CollectiveApplyOptions first to override.
+    // #3028 addendum A.3: the consumer's collective defaults, from Configure<CollectiveDefaults> and Whizbang:Collectives
+    // (bound by AddWhizbang), validated once: they never inherit. TryAdd, so a CollectiveDefaults the consumer registers
+    // itself wins.
+    services.AddOptions<CollectiveDefaults>();
     services.TryAddSingleton(sp => {
-      var pg = sp.GetService<IOptions<PostgresOptions>>()?.Value;
-      return pg is null
-        ? CollectiveApplyOptions.Default
-        : new CollectiveApplyOptions {
-          BatchSize = pg.CollectiveApplyBatchSize,
-          StatementTimeoutSeconds = pg.CollectiveApplyStatementTimeoutSeconds,
-          ReplaySpecCacheCapacity = pg.CollectiveReplaySpecCacheCapacity,
-        };
+      var defaults = sp.GetRequiredService<IOptions<CollectiveDefaults>>().Value;
+      defaults.Validate();
+      return defaults;
     });
     // Collective apply-hook registry, seeded with the framework defaults (whizbang.timestamps: stamp updated_at
     // + bump version). TryAdd so a consumer can register their own (defaults + custom hooks) first to override.
@@ -121,7 +118,7 @@ public static class CollectiveEventsEFCoreExtensions {
       // #2620: each fan-out model gets its executor here, so a declared fan-out needs no executor registration.
       CollectiveExecutors.ForDispatch(
         [.. sp.GetServices<ICollectiveEventExecutor>()], sp.GetPerspectiveFanOutEntries(),
-        new EFCoreCollectiveExecutorFactory(sp.GetService<CollectiveApplyOptions>(), sp.GetService<CollectiveApplyHookRegistry>())),
+        new EFCoreCollectiveExecutorFactory(sp.GetService<CollectiveDefaults>(), sp.GetService<CollectiveApplyHookRegistry>())),
       sp.GetService<EventCategoryMetrics>()));
     // #2622: after the sink applies a fan-out, the rows it reached that had folded a newer event of their own are rewound,
     // so the live row comes out as its replay; #2651: so are the rows of one received out of its producer's order. The driver's database is where they are found; a host without one (a

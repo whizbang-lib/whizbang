@@ -28,7 +28,7 @@ public class DapperFanOutApplyTests : PostgresTestBase {
   private const string TABLE = "wh_per_fan_out_dapper_order";
   private const string TENANT = "tenant-orders";
   private const string OTHER_TENANT = "tenant-other";
-  private static readonly CollectiveApplyOptions _batchesOfTwo = new() { BatchSize = 2 };
+  private static readonly CollectiveDefaults _batchesOfTwo = new() { BatchSize = 2 };
 
   static DapperFanOutApplyTests() {
     // What the perspective runner's [ModuleInitializer] registers for the model's [PhysicalField] key.

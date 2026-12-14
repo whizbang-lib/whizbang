@@ -65,7 +65,7 @@ public static class DapperCollectiveEventApplier<TModel> where TModel : class {
       IDbConnectionFactory connectionFactory,
       string tableName,
       IReadOnlyDictionary<Type, string> siblingTables,
-      CollectiveApplyOptions options,
+      CollectiveDefaults options,
       ILogger? logger = null,
       CollectiveApplyHookRegistry? hookRegistry = null,
       Func<CancellationToken, ValueTask>? onBatchApplied = null,
@@ -126,14 +126,16 @@ public static class DapperCollectiveEventApplier<TModel> where TModel : class {
     var whereClause = CollectivePredicateSqlCompiler<TModel>.Compile(
       effectiveWhere, parameterPrefix: "where", outerTableName: tableName);
 
-    // §6: fold this handler's per-apply knob overrides onto the global default (0 = inherit).
-    var effectiveOptions = options with {
-      BatchSize = entry.BatchSizeOverride > 0 ? entry.BatchSizeOverride : options.BatchSize,
-      StatementTimeoutSeconds = entry.StatementTimeoutSecondsOverride > 0
-        ? entry.StatementTimeoutSecondsOverride
-        : options.StatementTimeoutSeconds,
-    };
-    var batchSize = effectiveOptions.BatchSize > 0 ? effectiveOptions.BatchSize : CollectiveApplyOptions.Default.BatchSize;
+    // #3028 addendum A.3: the options this apply runs with, resolved once, field by field, and recorded on the apply.
+    var resolved = options.Resolve(entry, spec.Options);
+    var effectiveOptions = options with { BatchSize = resolved.BatchSize, StatementTimeoutSeconds = resolved.StatementTimeoutSeconds };
+    var setList = setClause.SqlFragment + hookPlan.RenderStoreColumnSetTail(CollectiveApplyProgress.APPLIED_AT_SQL);
+    var recording = CollectiveApplyRecording.Of(evt, resolved);
+    var record = CollectiveApplyProgress.Parameters(new CollectiveApplyRecord(
+      TypeNameFormatter.FormatClrTypeName(typeof(TModel)), recording.Tenant, recording.Options,
+      CollectiveFingerprint.Of(whereClause.SqlFragment, whereClause.Parameters),
+      CollectiveFingerprint.Of(setList, setClause.Parameters)));
+    var batchSize = effectiveOptions.BatchSize > 0 ? effectiveOptions.BatchSize : CollectiveDefaults.Default.BatchSize;
 
     // §4 keyset batch + §5a exclusive advisory lock per (table, scope), mirroring EFCoreCollectiveAdapter: one statement
     // per batch reads the apply's progress record, selects the next batch after it, moves the record and updates the
@@ -153,11 +155,12 @@ public static class DapperCollectiveEventApplier<TModel> where TModel : class {
         UpdateTarget = tableName,
         ProgressTable = CollectiveApplyProgress.TABLE,
         Where = whereClause.SqlFragment,
-        SetList = setClause.SqlFragment + hookPlan.RenderStoreColumnSetTail(CollectiveApplyProgress.APPLIED_AT_SQL),
+        SetList = setList,
         BatchSize = batchSize,
         SerializedByTheApplyLock = lockKey is not null,
+        Stamping = CollectiveApplyStamping.For(schema: null, keepsLives: null, tableName),
       }),
-      tableName, setClause.Parameters, whereClause.Parameters, hookPlan.StoreColumns);
+      tableName, setClause.Parameters, whereClause.Parameters, hookPlan.StoreColumns, record);
     var eventId = collectiveEventId == Guid.Empty ? (Guid)TrackedGuid.New() : collectiveEventId;
     var appliedAt = hookPlan.AppliedAt;
 
@@ -184,7 +187,8 @@ public static class DapperCollectiveEventApplier<TModel> where TModel : class {
   // The batch statement, the table it updates (named when its apply lock is busy) and its fixed parameters.
   private sealed record BatchPlan(
     string Sql, string Table, IReadOnlyDictionary<string, object?> SetParameters,
-    IReadOnlyDictionary<string, object?> WhereParameters, IReadOnlyList<CollectiveStoreColumn> StoreColumns);
+    IReadOnlyDictionary<string, object?> WhereParameters, IReadOnlyList<CollectiveStoreColumn> StoreColumns,
+    IReadOnlyList<KeyValuePair<string, object>> Record);
 
   /// <summary>
   /// Runs ONE batch in its own short transaction: <c>SET LOCAL statement_timeout</c> (when configured), the exclusive
@@ -194,7 +198,7 @@ public static class DapperCollectiveEventApplier<TModel> where TModel : class {
   /// </summary>
   private static async Task<CollectiveApplyBatchResult> _executeOneBatchAsync(
       IDbConnectionFactory connectionFactory, BatchPlan batch, CollectiveApplyCursor cursor,
-      CollectiveApplyOptions options, long? lockKey, CancellationToken cancellationToken) {
+      CollectiveDefaults options, long? lockKey, CancellationToken cancellationToken) {
     var rawConnection = await connectionFactory.CreateConnectionAsync(cancellationToken).ConfigureAwait(false);
     await using var connection = (DbConnection)rawConnection;
     if (connection.State != ConnectionState.Open) {
@@ -231,6 +235,9 @@ public static class DapperCollectiveEventApplier<TModel> where TModel : class {
         _addParameter(batchCmd, "wb_hookcol" + i.ToString(CultureInfo.InvariantCulture), batch.StoreColumns[i].Value ?? DBNull.Value);
       }
       CollectiveApplyProgress.Bind(batchCmd, cursor);
+      foreach (var (name, value) in batch.Record) {
+        _addParameter(batchCmd, name, value);
+      }
       await using var reader = await batchCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       result = await CollectiveApplyProgress.ReadAsync(reader, cancellationToken).ConfigureAwait(false);
     }
@@ -259,7 +266,7 @@ public static class DapperCollectiveEventApplier<TModel> where TModel : class {
   /// </exception>
   private static async Task _takeApplyLockAsync(
       DbConnection connection, DbTransaction tx, long key, string table,
-      CollectiveApplyOptions options, CancellationToken cancellationToken) {
+      CollectiveDefaults options, CancellationToken cancellationToken) {
     var waitSeconds = options.LockWaitSeconds is int configured && configured > 0 ? configured : 0;
     if (waitSeconds > 0) {
       await using var timeoutCmd = connection.CreateWhizbangCommand();

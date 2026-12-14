@@ -44,6 +44,13 @@ public static class CollectiveApplyProgress {
   private const string ENTRY_KEY = "wb_entry_key";
   private const string FROM = "wb_from";
   private const string APPLIED_AT = "wb_applied_at";
+  private const string MODEL = "wb_model";
+  private const string TENANT = "wb_tenant";
+  private const string COVERAGE = "wb_coverage";
+  private const string OPTIONS = "wb_options";
+  private const string OPTIONS_FP = "wb_options_fp";
+  private const string PREDICATE_FP = "wb_predicate_fp";
+  private const string SETTERS_FP = "wb_setters_fp";
 
   /// <summary>
   /// Renders the batch statement. It returns one row: <c>"Applied"</c> (rows updated), <c>"Recorded"</c> (whether the
@@ -59,26 +66,62 @@ public static class CollectiveApplyProgress {
     // FOR UPDATE when applies are not serialized by the apply lock: a second applier waits on the record instead of
     // computing a batch it would then lose at the compare-and-set.
     var lockRecord = batch.SerializedByTheApplyLock ? string.Empty : " FOR UPDATE";
-    return "WITH wb_prior AS (SELECT through_id, completed, applied_at FROM " + batch.ProgressTable
-      + " WHERE event_id = @" + EVENT_ID + " AND entry_key = @" + ENTRY_KEY + lockRecord + "), "
-      + "wb_start AS (SELECT COALESCE(@" + FROM + "::uuid, (SELECT through_id FROM wb_prior)) AS through_id), "
-      + "wb_batch AS (SELECT id FROM " + batch.Table + " WHERE (" + batch.Where + ")"
-      + " AND id > COALESCE((SELECT through_id FROM wb_start), '00000000-0000-0000-0000-000000000000'::uuid)"
-      + " AND NOT EXISTS (SELECT 1 FROM wb_prior WHERE completed) ORDER BY id LIMIT " + limit + "), "
-      + "wb_mark AS (INSERT INTO " + batch.ProgressTable + " AS wb_p (event_id, entry_key, through_id, completed, abandoned, applied_at)"
-      + " SELECT @" + EVENT_ID + ", @" + ENTRY_KEY + ","
-      + " COALESCE((SELECT id FROM wb_batch ORDER BY id DESC LIMIT 1), (SELECT through_id FROM wb_start)),"
-      + " (SELECT count(*) FROM wb_batch) < " + limit + ", false,"
-      + " COALESCE((SELECT applied_at FROM wb_prior), @" + APPLIED_AT + ")"
-      + " WHERE NOT EXISTS (SELECT 1 FROM wb_prior WHERE completed)"
-      + " ON CONFLICT (event_id, entry_key) DO UPDATE SET through_id = EXCLUDED.through_id, completed = EXCLUDED.completed, abandoned = false"
-      + " WHERE NOT wb_p.completed AND wb_p.through_id IS NOT DISTINCT FROM (SELECT through_id FROM wb_start)"
-      + " RETURNING through_id, completed, applied_at), "
-      + "wb_applied AS (UPDATE " + batch.UpdateTarget + " SET " + batch.SetList
-      + " WHERE id IN (SELECT id FROM wb_batch) AND EXISTS (SELECT 1 FROM wb_mark) RETURNING 1) "
-      + "SELECT (SELECT count(*) FROM wb_applied)::int AS \"Applied\", EXISTS (SELECT 1 FROM wb_mark) AS \"Recorded\","
-      + " (SELECT through_id FROM wb_mark) AS \"ThroughId\","
-      + " COALESCE((SELECT completed FROM wb_mark), EXISTS (SELECT 1 FROM wb_prior WHERE completed)) AS \"Completed\"";
+    var stamping = batch.Stamping;
+    var sql = new System.Text.StringBuilder()
+      .Append("WITH wb_prior AS (SELECT through_id, completed, applied_at FROM ").Append(batch.ProgressTable)
+      .Append(" WHERE event_id = @").Append(EVENT_ID).Append(" AND entry_key = @").Append(ENTRY_KEY).Append(lockRecord).Append("), ")
+      .Append("wb_start AS (SELECT COALESCE(@").Append(FROM).Append("::uuid, (SELECT through_id FROM wb_prior)) AS through_id), ")
+      .Append("wb_batch AS (SELECT id FROM ").Append(batch.Table).Append(" WHERE (").Append(batch.Where).Append(')')
+      .Append(" AND id > COALESCE((SELECT through_id FROM wb_start), '00000000-0000-0000-0000-000000000000'::uuid)")
+      .Append(" AND NOT EXISTS (SELECT 1 FROM wb_prior WHERE completed) ORDER BY id LIMIT ").Append(limit).Append("), ");
+    const string THROUGH = "COALESCE((SELECT id FROM wb_batch ORDER BY id DESC LIMIT 1), (SELECT through_id FROM wb_start))";
+    sql.Append("wb_mark AS (INSERT INTO ").Append(batch.ProgressTable)
+      .Append(" AS wb_p (event_id, entry_key, through_id, completed, abandoned, applied_at");
+    if (stamping is not null) {
+      sql.Append(", model_key, tenant, coverage, options, options_fp, predicate_fp, setters_fp, stamped, stamped_through_id, stamps");
+    }
+    sql.Append(") SELECT @").Append(EVENT_ID).Append(", @").Append(ENTRY_KEY).Append(", ").Append(THROUGH).Append(',')
+      .Append(" (SELECT count(*) FROM wb_batch) < ").Append(limit).Append(", false,")
+      .Append(" COALESCE((SELECT applied_at FROM wb_prior), @").Append(APPLIED_AT).Append(')');
+    if (stamping is not null) {
+      // #3028: an apply decides once, when its record is created, whether it stamps, and keeps the options it resolved.
+      sql.Append(", ").Append(stamping.ModelKeyFunction).Append("(@").Append(MODEL).Append("::text), @").Append(TENANT)
+        .Append("::text, @").Append(COVERAGE).Append("::smallint, @").Append(OPTIONS).Append("::jsonb, @").Append(OPTIONS_FP)
+        .Append("::bytea, @").Append(PREDICATE_FP).Append("::bytea, @").Append(SETTERS_FP).Append("::bytea, ")
+        .Append(stamping.GateFunction).Append("()")
+        .Append(", CASE WHEN ").Append(stamping.GateFunction).Append("() THEN ").Append(THROUGH).Append(" END")
+        .Append(", (SELECT count(*) FROM wb_batch)");
+    }
+    sql.Append(" WHERE NOT EXISTS (SELECT 1 FROM wb_prior WHERE completed)")
+      .Append(" ON CONFLICT (event_id, entry_key) DO UPDATE SET through_id = EXCLUDED.through_id, completed = EXCLUDED.completed, abandoned = false");
+    if (stamping is not null) {
+      // A batch that finds through_id ahead of stamped_through_id follows one an earlier release ran: the apply is
+      // partial, so it stops stamping and is legacy as a whole (#3028 E13).
+      sql.Append(", stamped = wb_p.stamped AND wb_p.stamped_through_id IS NOT DISTINCT FROM wb_p.through_id")
+        .Append(", stamped_through_id = CASE WHEN wb_p.stamped AND wb_p.stamped_through_id IS NOT DISTINCT FROM wb_p.through_id")
+        .Append(" THEN EXCLUDED.through_id ELSE wb_p.stamped_through_id END")
+        .Append(", stamps = wb_p.stamps + EXCLUDED.stamps");
+    }
+    sql.Append(" WHERE NOT wb_p.completed AND wb_p.through_id IS NOT DISTINCT FROM (SELECT through_id FROM wb_start)")
+      .Append(" RETURNING through_id, completed, applied_at").Append(stamping is null ? string.Empty : ", apply_id, model_key, stamped").Append("), ");
+    // D3 (#3028 2.3): the cohort predicate is repeated in the update's own WHERE, so a batch that waited on a record
+    // re-checks it on the version its setters land on, and the stamp's anchor is the version the decision was made on.
+    sql.Append("wb_applied AS (UPDATE ").Append(batch.UpdateTarget).Append(" SET ").Append(batch.SetList)
+      .Append(" WHERE id IN (SELECT id FROM wb_batch) AND (").Append(batch.Where).Append(") AND EXISTS (SELECT 1 FROM wb_mark)");
+    if (stamping is null) {
+      sql.Append(" RETURNING 1) ");
+    } else {
+      sql.Append(" RETURNING id, ").Append(stamping.LifeExpression).Append(" AS wb_life, metadata), ")
+        .Append("wb_stamped AS (INSERT INTO ").Append(stamping.StampTable)
+        .Append(" (model_key, row_id, life_id, apply_id, anchor_event_id, anchor_commit_sequence)")
+        .Append(" SELECT m.model_key, a.id, a.wb_life, m.apply_id, NULLIF(a.metadata->>'EventId', '')::uuid,")
+        .Append(" NULLIF(a.metadata->>'CommitSequence', '')::bigint FROM wb_applied a CROSS JOIN wb_mark m WHERE m.stamped")
+        .Append(" ON CONFLICT DO NOTHING RETURNING 1) ");
+    }
+    sql.Append("SELECT (SELECT count(*) FROM wb_applied)::int AS \"Applied\", EXISTS (SELECT 1 FROM wb_mark) AS \"Recorded\",")
+      .Append(" (SELECT through_id FROM wb_mark) AS \"ThroughId\",")
+      .Append(" COALESCE((SELECT completed FROM wb_mark), EXISTS (SELECT 1 FROM wb_prior WHERE completed)) AS \"Completed\"");
+    return sql.ToString();
   }
 
   /// <summary>Binds the record's identity, the start the batch expects and the apply's timestamp.</summary>
@@ -91,6 +134,22 @@ public static class CollectiveApplyProgress {
     _add(command, ENTRY_KEY, DbType.String, cursor.EntryKey);
     _add(command, FROM, DbType.Guid, cursor.From is Guid from ? from : DBNull.Value);
     _add(command, APPLIED_AT, DbType.DateTimeOffset, cursor.AppliedAt);
+  }
+
+  /// <summary>What an apply records about itself, as name and value pairs, for a driver that binds through its own type.</summary>
+  /// <param name="record">What the apply records.</param>
+  /// <returns>The seven parameters, a missing tenant as <see cref="DBNull"/>.</returns>
+  public static IReadOnlyList<KeyValuePair<string, object>> Parameters(CollectiveApplyRecord record) {
+    ArgumentNullException.ThrowIfNull(record);
+    return [
+      new(MODEL, record.ModelName),
+      new(TENANT, (object?)record.Tenant ?? DBNull.Value),
+      new(COVERAGE, record.Options.Coverage),
+      new(OPTIONS, record.Options.ToJson()),
+      new(OPTIONS_FP, record.Options.Fingerprint()),
+      new(PREDICATE_FP, record.PredicateFingerprint),
+      new(SETTERS_FP, record.SettersFingerprint),
+    ];
   }
 
   /// <summary>The record's parameters as name and value pairs, for a driver that binds through its own command type.</summary>
@@ -188,7 +247,75 @@ public sealed record CollectiveApplyBatch {
 
   /// <summary>Whether the apply lock serializes the applies; when it does not, the batch locks the record it reads.</summary>
   public required bool SerializedByTheApplyLock { get; init; }
+
+  /// <summary>How the batch stamps the records it updates (#3028); null renders the statement before stamping.</summary>
+  public CollectiveApplyStamping? Stamping { get; init; }
 }
+
+/// <summary>
+/// The names a stamping batch statement writes through (#3028): the stamp table, the model-key and gate functions, all
+/// qualified like the progress table, and the SQL expression that names the life of a record the update returns.
+/// </summary>
+/// <param name="StampTable">The stamp table.</param>
+/// <param name="ModelKeyFunction">The function that returns a model's key, registering it on first use.</param>
+/// <param name="GateFunction">The function that says whether applies stamp.</param>
+/// <param name="LifeExpression">The life of an updated record: its recorded life id, or, for a record written before
+/// life ids were, its deleted_id (the empty key for the live record) on a table with lives, or the empty key on one
+/// without.</param>
+/// <docs>fundamentals/messaging/collective-events</docs>
+public sealed record CollectiveApplyStamping(string StampTable, string ModelKeyFunction, string GateFunction, string LifeExpression) {
+  /// <summary>The names in <paramref name="schema"/> (null: unqualified), for a table that keeps lives or not.</summary>
+  /// <param name="schema">The schema of the perspective table, or null.</param>
+  /// <param name="keepsLives">Whether the table has the life columns (#3063); null when the driver cannot tell, which
+  /// reads the column from the updated row only for a record with no recorded life id.</param>
+  /// <param name="table">The perspective table as the update names it, for the row reference when
+  /// <paramref name="keepsLives"/> is null.</param>
+  /// <returns>The stamping names.</returns>
+  public static CollectiveApplyStamping For(string? schema, bool? keepsLives, string table) {
+    var fallback = keepsLives switch {
+      true => "deleted_id",
+      false => EMPTY_LIFE,
+      null => "COALESCE((to_jsonb(" + table + ")->>'deleted_id')::uuid, " + EMPTY_LIFE + ")",
+    };
+    return new(
+      PgIdentifier.Qualify(schema, "wh_collective_stamps"),
+      PgIdentifier.Qualify(schema, "wh_collective_model_key"),
+      PgIdentifier.Qualify(schema, "_wh_collective_stamping_in_force"),
+      "COALESCE(NULLIF(metadata->>'LifeId', '')::uuid, " + fallback + ")");
+  }
+
+  private const string EMPTY_LIFE = "'00000000-0000-0000-0000-000000000000'::uuid";
+}
+
+/// <summary>
+/// What a driver adapter needs to record an apply and stamp its records (#3028): the tenant of its scope and the options
+/// it resolved. The adapter adds the model and the fingerprints of the statement it renders.
+/// </summary>
+/// <param name="Tenant">The tenant of a tenant scope; null for another scope kind.</param>
+/// <param name="Options">The options the apply resolved.</param>
+/// <docs>fundamentals/messaging/collective-events</docs>
+public sealed record CollectiveApplyRecording(string? Tenant, Whizbang.Core.Perspectives.ResolvedCollectiveOptions Options) {
+  /// <summary>The recording of an apply of <paramref name="evt"/> with <paramref name="options"/>.</summary>
+  /// <param name="evt">The collective event.</param>
+  /// <param name="options">The options the apply resolved.</param>
+  /// <returns>The recording: the tenant of a tenant scope, else none.</returns>
+  public static CollectiveApplyRecording Of(
+      Whizbang.Core.Messaging.ICollectiveEvent evt, Whizbang.Core.Perspectives.ResolvedCollectiveOptions options) {
+    ArgumentNullException.ThrowIfNull(evt);
+    return new(evt.Scope is Whizbang.Core.Messaging.TenantCollectiveScope tenant ? tenant.TenantId : null, options);
+  }
+}
+
+/// <summary>What an apply records about itself (#3028 addendum A.4).</summary>
+/// <param name="ModelName">The model's CLR name, the key of its model registry row.</param>
+/// <param name="Tenant">The tenant of a tenant scope; null for another scope kind.</param>
+/// <param name="Options">The options it resolved.</param>
+/// <param name="PredicateFingerprint">The fingerprint of the cohort predicate it ran, with its values.</param>
+/// <param name="SettersFingerprint">The fingerprint of the SET list it ran, with its values.</param>
+/// <docs>fundamentals/messaging/collective-events</docs>
+public sealed record CollectiveApplyRecord(
+    string ModelName, string? Tenant, Whizbang.Core.Perspectives.ResolvedCollectiveOptions Options,
+    byte[] PredicateFingerprint, byte[] SettersFingerprint);
 
 /// <summary>One handler's apply of one collective, and where its next batch starts (#1969).</summary>
 /// <param name="EventId">The collective event's id.</param>

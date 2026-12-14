@@ -68,6 +68,13 @@ public interface ICollectiveSpec<TModel> : ICollectiveSpecSetters where TModel :
   /// <docs>fundamentals/messaging/collective-events</docs>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveWhereComposerTests.cs:Framework_WithHandlerWhere_AndsScopeAndHandlerAsync</tests>
   Expression<Func<PerspectiveRow<TModel>, bool>>? Where => null;
+
+  /// <summary>
+  /// This apply's options (#3028 addendum A.2): what it does with records that are not plain live records, and its batch
+  /// size and timeout, where it differs from the handler and the consumer's defaults. Inherits everything by default.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events</docs>
+  CollectiveApplyOptions Options => CollectiveApplyOptions.Inherit;
 }
 
 /// <summary>

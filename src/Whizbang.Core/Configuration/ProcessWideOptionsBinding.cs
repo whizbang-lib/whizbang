@@ -159,6 +159,16 @@ internal static class ProcessWideOptionsBinding {
     AddEventStoreMetadata(services);
     AddRetiredEventTypes(services);
 
+    // #3028 addendum A.3: the consumer's collective defaults, layer 2. A key present in Whizbang:Collectives overrides what
+    // code set before AddWhizbang(); a Configure<CollectiveDefaults> after it has the last word. Enums bind by name.
+    services.AddOptions<CollectiveDefaults>();
+    services.AddSingleton<IConfigureOptions<CollectiveDefaults>>(sp =>
+      new ConfigureOptions<CollectiveDefaults>(options => {
+#pragma warning disable IL2026 // intercepted: the binder source generator compiles this call to typed assignments (BindingExtensions.g.cs); format's analyzer pass does not see the generator's suppressor
+        Section(sp, CollectiveDefaults.SECTION).Bind(options);
+#pragma warning restore IL2026
+      }));
+
     services.AddOptions<SupersedingOptions>();
     services.AddSingleton<IConfigureOptions<SupersedingOptions>>(sp =>
       new ConfigureOptions<SupersedingOptions>(options => {

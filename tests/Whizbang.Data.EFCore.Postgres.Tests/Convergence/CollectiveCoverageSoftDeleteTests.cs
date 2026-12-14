@@ -31,8 +31,8 @@ public class CollectiveCoverageSoftDeleteTests {
     var deleted = (await h.LivesAsync(a)).Single();
     await Assert.That(deleted.DeletedId).IsEqualTo(closed).Because("the control: the close soft deleted the record");
     await Assert.That(deleted.Data).Contains("\"Bonus\": 10").Because("Apply updates the deleted record in place");
-    await Assert.That((await h.StampsAsync(a, bonus)).Select(s => s.DeletedId).ToList()).IsEquivalentTo(new[] { closed })
-      .Because("the stamp is keyed by (stream, deleted_id)");
+    await Assert.That((await h.StampsAsync(a, bonus)).Select(s => s.LifeId).ToList()).IsEquivalentTo(new[] { events[0] })
+      .Because("the stamp is keyed by the record's life: the event that started it, whatever deleted it since");
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
   }

@@ -48,11 +48,11 @@ namespace Whizbang.Core.Perspectives;
 /// the third argument.
 /// </param>
 /// <param name="BatchSizeOverride">
-/// Per-handler override for <see cref="CollectiveApplyOptions.BatchSize"/>; <c>0</c> inherits the global
+/// Per-handler override for <see cref="CollectiveDefaults.BatchSize"/>; <c>0</c> inherits the global
 /// default. Emitted from <c>[CollectiveApplyFor(BatchSize = …)]</c>.
 /// </param>
 /// <param name="StatementTimeoutSecondsOverride">
-/// Per-handler override for <see cref="CollectiveApplyOptions.StatementTimeoutSeconds"/>; <c>0</c> inherits the
+/// Per-handler override for <see cref="CollectiveDefaults.StatementTimeoutSeconds"/>; <c>0</c> inherits the
 /// global default. Emitted from <c>[CollectiveApplyFor(StatementTimeoutSeconds = …)]</c>.
 /// </param>
 /// <docs>fundamentals/messaging/collective-events</docs>
@@ -84,6 +84,15 @@ public sealed record CollectiveApplyEntry(
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveApplyEntryTests.cs:EntryKey_DiffersForTwoMethodsOfOneHandlerAsync</tests>
   public string EntryKey =>
     TypeNameFormatter.FormatClrTypeName(HandlerType) + "." + MethodName + ":" + TypeNameFormatter.FormatClrTypeName(ModelType);
+
+  /// <summary>The handler's <c>[CollectiveApplyFor(SoftDeletedRows = ...)]</c>; <c>Inherit</c> takes the consumer's default.</summary>
+  public SoftDeletedRowTreatment SoftDeletedRowsOverride { get; init; }
+
+  /// <summary>The handler's <c>[CollectiveApplyFor(ArchivedRows = ...)]</c>; <c>Inherit</c> takes the consumer's default.</summary>
+  public AbsentRowTreatment ArchivedRowsOverride { get; init; }
+
+  /// <summary>The handler's <c>[CollectiveApplyFor(EvictedRows = ...)]</c>; <c>Inherit</c> takes the consumer's default.</summary>
+  public AbsentRowTreatment EvictedRowsOverride { get; init; }
 
   /// <summary>
   /// The perspective fan-out this entry applies (#2620), or <see langword="null"/> for a <c>[CollectiveApplyFor]</c>

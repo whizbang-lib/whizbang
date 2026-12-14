@@ -168,24 +168,24 @@ public class DapperUnitBranchCoverageTests {
     services.AddCollectiveEventsDapper();
     await using var provider = services.BuildServiceProvider();
 
-    var options = provider.GetRequiredService<CollectiveApplyOptions>();
+    var options = provider.GetRequiredService<CollectiveDefaults>();
 
-    await Assert.That(options).IsEqualTo(CollectiveApplyOptions.Default);
+    await Assert.That(options).IsEqualTo(CollectiveDefaults.Default);
   }
 
-  /// <summary>Configured Postgres options carry their batch size and statement timeout into collective applies.</summary>
+  /// <summary>The consumer's collective defaults carry their batch size and statement timeout into collective applies.</summary>
   [Test]
-  public async Task AddCollectiveEventsDapper_ConfiguredPostgresOptions_CarryIntoApplyOptionsAsync() {
+  public async Task AddCollectiveEventsDapper_ConfiguredCollectiveDefaults_CarryIntoApplyOptionsAsync() {
     var services = new ServiceCollection();
-    services.Configure<PostgresOptions>(o => {
-      o.CollectiveApplyBatchSize = 77;
-      o.CollectiveApplyStatementTimeoutSeconds = 12;
-      o.CollectiveReplaySpecCacheCapacity = 13;
+    services.Configure<CollectiveDefaults>(o => {
+      o.BatchSize = 77;
+      o.StatementTimeoutSeconds = 12;
+      o.ReplaySpecCacheCapacity = 13;
     });
     services.AddCollectiveEventsDapper();
     await using var provider = services.BuildServiceProvider();
 
-    var options = provider.GetRequiredService<CollectiveApplyOptions>();
+    var options = provider.GetRequiredService<CollectiveDefaults>();
 
     await Assert.That(options.BatchSize).IsEqualTo(77);
     await Assert.That(options.StatementTimeoutSeconds).IsEqualTo(12);

@@ -46,8 +46,8 @@ internal sealed class PerspectiveLifeLedger<TModel> where TModel : class {
   /// <param name="deletedAt">When it was deleted.</param>
   /// <param name="model">Its model.</param>
   /// <returns>The ledger.</returns>
-  public static PerspectiveLifeLedger<TModel> Deleted(Guid deletedId, DateTimeOffset deletedAt, TModel model) =>
-    new(new Record(deletedId, deletedId, deletedAt) { Model = model });
+  public static PerspectiveLifeLedger<TModel> Deleted(Guid deletedId, DateTimeOffset deletedAt, TModel model, Guid? lifeId = null) =>
+    new(new Record(deletedId, deletedId, deletedAt) { Model = model, LifeId = lifeId });
 
   /// <summary>Whether the current record is deleted: an event that does not undelete or start a new life is skipped.</summary>
   public bool IsDeleted => _current.Key != PerspectiveLives.LiveKey;
@@ -58,6 +58,9 @@ internal sealed class PerspectiveLifeLedger<TModel> where TModel : class {
   /// <summary>The current deleted record's model: the state an undelete continues from.</summary>
   public TModel? DeletedModel => IsDeleted ? _current.Model : null;
 
+  /// <summary>The life of the current record (#3028): the id of the event that started it, or null when not known.</summary>
+  public Guid? CurrentLifeId => _current.LifeId;
+
   /// <summary>
   /// Deletes the current live record at <paramref name="deleting"/>: it moves to the event's id, dated at the event's
   /// business time, holding <paramref name="model"/>.
@@ -66,7 +69,10 @@ internal sealed class PerspectiveLifeLedger<TModel> where TModel : class {
   /// <param name="deletedAt">The event's business time.</param>
   /// <param name="model">The record's final state.</param>
   /// <param name="processed">The events the fold has processed so far, the deleting one included.</param>
-  public void Delete(MessageEnvelope<IEvent> deleting, DateTimeOffset deletedAt, TModel model, IReadOnlyList<MessageEnvelope<IEvent>> processed) {
+  public void Delete(
+      MessageEnvelope<IEvent> deleting, DateTimeOffset deletedAt, TModel model, IReadOnlyList<MessageEnvelope<IEvent>> processed,
+      Guid? lifeId = null) {
+    _current.LifeId = lifeId ?? _current.LifeId;
     _current.Key = deleting.MessageId.Value;
     _current.DeletedAt = deletedAt;
     _current.Model = model;
@@ -83,8 +89,8 @@ internal sealed class PerspectiveLifeLedger<TModel> where TModel : class {
 
   /// <summary>Starts a new life: a new live record beside the deleted ones.</summary>
   /// <param name="firstIndex">The index, among the events the fold processes, of the event that starts it.</param>
-  public void NewLife(int firstIndex) {
-    var next = new Record(null, PerspectiveLives.LiveKey, null) { FirstIndex = firstIndex };
+  public void NewLife(int firstIndex, Guid? lifeId = null) {
+    var next = new Record(null, PerspectiveLives.LiveKey, null) { FirstIndex = firstIndex, LifeId = lifeId };
     _records.Add(next);
     _current = next;
   }
@@ -110,7 +116,7 @@ internal sealed class PerspectiveLifeLedger<TModel> where TModel : class {
         isLive,
         isLive ? null : record.Model,
         record.Closing,
-        isLive ? _since(processed, record.FirstIndex) : record.Folded));
+        isLive ? _since(processed, record.FirstIndex) : record.Folded) { LifeId = record.LifeId });
     }
     return writes;
   }
@@ -131,6 +137,7 @@ internal sealed class PerspectiveLifeLedger<TModel> where TModel : class {
     public MessageEnvelope<IEvent>? Closing { get; set; }
     public IReadOnlyList<MessageEnvelope<IEvent>> Folded { get; set; } = [];
     public int FirstIndex { get; init; }
+    public Guid? LifeId { get; set; }
   }
 }
 
@@ -146,4 +153,7 @@ internal sealed record PerspectiveLifeRecordWrite<TModel>(
   bool IsLive,
   TModel? Model,
   MessageEnvelope<IEvent>? Closing,
-  IReadOnlyList<MessageEnvelope<IEvent>> Folded) where TModel : class;
+  IReadOnlyList<MessageEnvelope<IEvent>> Folded) where TModel : class {
+  /// <summary>The record's life (#3028): the id of the event that started it, or null when not known.</summary>
+  public Guid? LifeId { get; init; }
+}

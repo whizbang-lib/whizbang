@@ -19,9 +19,9 @@ using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 
-/// <summary>One stamp, as a scenario reads it (#3028 I1): the record, its life, the collective, the handler and model
-/// (the apply's entry key), the stamp's order and the anchor it folds after.</summary>
-public sealed record StampRow(Guid RowId, Guid DeletedId, Guid CollectiveId, string EntryKey, long Seq, Guid? Anchor);
+/// <summary>One stamp, as a scenario reads it (#3028 I1): the record, its life (the id of the event that started it), the
+/// collective, the handler and model (the apply's entry key), the stamp's order and the anchor it folds after.</summary>
+public sealed record StampRow(Guid RowId, Guid LifeId, Guid CollectiveId, string EntryKey, long Seq, Guid? Anchor);
 
 /// <summary>
 /// A per-test database for the collective stamping scenarios (#3028, phase 0): the account and ledger perspectives over
@@ -529,7 +529,7 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
     }
     await using var connection = await _dataSource.OpenConnectionAsync();
     await using var command = new NpgsqlCommand("""
-      SELECT s.row_id, s.deleted_id, p.event_id, p.entry_key, s.seq, s.anchor_event_id
+      SELECT s.row_id, s.life_id, p.event_id, p.entry_key, s.seq, s.anchor_event_id
       FROM wh_collective_stamps s JOIN wh_collective_apply_progress p ON p.apply_id = s.apply_id
       WHERE s.row_id = @r ORDER BY s.seq
       """, connection);
@@ -683,7 +683,7 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
 internal static class CollectiveHarnessServices {
   /// <summary>Applies collectives <paramref name="rows"/> rows a batch, so an apply passes rows one batch at a time.</summary>
   public static IServiceCollection AddCollectiveBatchSize(this IServiceCollection services, int rows) =>
-    services.AddSingleton(new CollectiveApplyOptions { BatchSize = rows });
+    services.AddSingleton(new CollectiveDefaults { BatchSize = rows });
 
   /// <summary>The consumer's collective defaults (#3028 addendum A.3, layer 2 in code).</summary>
   public static IServiceCollection AddCollectiveDefaults(this IServiceCollection services, Action<CollectiveDefaults> configure) =>

@@ -302,7 +302,7 @@ public sealed class StampCollectiveHandlers {
   [CollectiveApplyFor(SoftDeletedRows = SoftDeletedRowTreatment.Defer, ArchivedRows = AbsentRowTreatment.Skip)]
   public ICollectiveSpec<StampAccount> ResetWithOptions(StampResetWithOptions e, ICollectiveQuery _) =>
     new CollectiveSpec<StampAccount>(s => s.SetProperty(a => a.Balance, e.To)) {
-      Options = new CollectiveApplyCoverage { SoftDeletedRows = e.SoftDeleted, ArchivedRows = e.Archived },
+      Options = new CollectiveApplyOptions { SoftDeletedRows = e.SoftDeleted, ArchivedRows = e.Archived },
     };
 
   /// <summary>Flags every account of the release's priority.</summary>

@@ -163,7 +163,7 @@ public class DapperCollectiveOrderingIntegrationTests : PostgresTestBase {
       CollectiveScopeHandling.Framework, CollectiveSpecKind.Linq, (_, _, _) => spec);
     return DapperCollectiveEventApplier<RankedModel>.ApplyAsync(
       entry, new SpecHandler(), new RankedCollectiveEvent { Scope = new TenantCollectiveScope("t-A") },
-      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, CollectiveApplyOptions.Default);
+      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, CollectiveDefaults.Default);
   }
 
   // ── Fixtures ────────────────────────────────────────────────────────────────────────────────

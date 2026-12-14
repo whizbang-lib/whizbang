@@ -1167,7 +1167,8 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
       Timestamp = metadata.Timestamp,
       CorrelationId = metadata.CorrelationId,
       CausationId = metadata.CausationId,
-      CommitSequence = metadata.CommitSequence
+      CommitSequence = metadata.CommitSequence,
+      LifeId = metadata.LifeId
     };
   }
 

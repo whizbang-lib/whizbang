@@ -371,7 +371,7 @@ public class DapperCollectivePhysicalColumnIntegrationTests : PostgresTestBase {
     var table = typeof(TModel) == typeof(TicketModel) ? SPLIT_TABLE : EXTRACTED_TABLE;
     return DapperCollectiveEventApplier<TModel>.ApplyAsync(
       entry, new SpecHandler(), new PhysicalCollectiveEvent { Scope = new TenantCollectiveScope(tenant) },
-      new TenantCollectiveScopeResolver(), ConnectionFactory, table, _noSiblings, CollectiveApplyOptions.Default);
+      new TenantCollectiveScopeResolver(), ConnectionFactory, table, _noSiblings, CollectiveDefaults.Default);
   }
 
   private async Task _createTablesAsync() {

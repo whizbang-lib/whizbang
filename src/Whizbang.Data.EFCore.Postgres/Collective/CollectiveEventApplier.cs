@@ -67,7 +67,7 @@ public static class CollectiveEventApplier<TModel> where TModel : class {
       ICollectiveScopeResolver resolver,
       DbContext dbContext,
       Guid collectiveEventId,
-      CollectiveApplyOptions options,
+      CollectiveDefaults options,
       CollectiveApplyHookRegistry? hookRegistry = null,
       Func<CancellationToken, ValueTask>? onBatchApplied = null,
       CancellationToken cancellationToken = default) {
@@ -134,9 +134,11 @@ public static class CollectiveEventApplier<TModel> where TModel : class {
     // "tenant:tenant" for every tenant and put them all on one lock per table.
     var scopeKey = evt.Scope.ScopeIdentity;
 
-    // §6: fold this handler's per-apply knob overrides onto the global default (0 = inherit). SerializeApplies
-    // stays global — exclusive serialization is not per-handler optional (D4 safety).
-    var effectiveOptions = options.For(entry);
+    // #3028 addendum A.3: the options this apply runs with, resolved once, field by field (the spec's per-apply options,
+    // then the handler's attribute, then the consumer's defaults), and recorded on the apply. The batch size and timeout
+    // come from the same resolution; SerializeApplies and the lock waits stay global (D4 safety).
+    var resolved = options.Resolve(entry, spec.Options);
+    var effectiveOptions = options with { BatchSize = resolved.BatchSize, StatementTimeoutSeconds = resolved.StatementTimeoutSeconds };
 
     return await EFCoreCollectiveAdapter<TModel>.ExecuteAsync(
       dbContext,
@@ -147,6 +149,8 @@ public static class CollectiveEventApplier<TModel> where TModel : class {
       scopeKey,
       collectiveEventId,
       entry.EntryKey,
-      onBatchApplied, cancellationToken).ConfigureAwait(false);
+      recording: CollectiveApplyRecording.Of(evt, resolved),
+      onBatchApplied: onBatchApplied,
+      cancellationToken: cancellationToken).ConfigureAwait(false);
   }
 }

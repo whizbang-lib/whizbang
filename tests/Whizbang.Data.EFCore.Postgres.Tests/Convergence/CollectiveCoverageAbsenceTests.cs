@@ -352,7 +352,7 @@ public class CollectiveCoverageAbsenceTests {
     var bonus = await h.AppendCollectiveAsync(new StampBonus { Scope = CollectiveHarness.Scope(), Amount = 10m });
     await h.ApplyAsync(bonus);
 
-    var optOuts = new[] { typeof(CollectiveApplyForAttribute), typeof(CollectiveDefaults), typeof(CollectiveApplyCoverage), typeof(CollectiveApplyOptions) }
+    var optOuts = new[] { typeof(CollectiveApplyForAttribute), typeof(CollectiveDefaults), typeof(CollectiveApplyOptions), typeof(ResolvedCollectiveOptions) }
       .SelectMany(t => t.GetProperties().Select(p => $"{t.Name}.{p.Name}"))
       .Where(n => n.Contains("Stamp", StringComparison.OrdinalIgnoreCase) || n.Contains("OptOut", StringComparison.OrdinalIgnoreCase))
       .ToList();

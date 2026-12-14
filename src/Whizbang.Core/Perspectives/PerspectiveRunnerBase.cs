@@ -871,7 +871,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       EventId = checkpoint.EventId.ToString("D"),
       EventType = checkpoint.EventType,
       Timestamp = checkpoint.EventAt,
-      CommitSequence = checkpoint.CommitSequence
+      CommitSequence = checkpoint.CommitSequence,
+      LifeId = checkpoint.LifeId?.ToString("D"),
     };
     // The row's scope once the write lands: the scope written on an insert or a scope change, else the stored one.
     var scope = state.RowVersion.State == global::Whizbang.Core.Perspectives.PerspectiveRowVersionState.Absent
@@ -916,6 +917,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     public bool StartedPurged;
     public bool Rebuilding;
     public global::Whizbang.Core.Lenses.PerspectiveMetadata? ExistingMetadata;
+    // #3028: the current record's life, the id of the event that started it; null until the fold creates the record.
+    public Guid? LifeId;
     // The row as stored, kept so a rebuild whose write is refused can tell an already-correct row from a stale one (#2252).
     public TModel? StoredModel;
 
@@ -1186,8 +1189,10 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       HasWrittenUpdate = modelLoadedFromDb,
       PendingPurge = startedPurged,  // True while the stream is purged: the row is (to be) removed
       Lives = startedDeleted is { } deleted
-        ? global::Whizbang.Core.Perspectives.PerspectiveLifeLedger<TModel>.Deleted(deleted.DeletedId, deleted.DeletedAt, deleted.Model)
+        ? global::Whizbang.Core.Perspectives.PerspectiveLifeLedger<TModel>.Deleted(
+            deleted.DeletedId, deleted.DeletedAt, deleted.Model, _lifeIdOf(existingMetadata, deleted.DeletedId))
         : null,
+      LifeId = _lifeIdOf(existingMetadata, startedDeleted?.DeletedId, modelLoadedFromDb),
     };
   }
 
@@ -1942,10 +1947,12 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     switch (action) {
       case global::Whizbang.Core.Perspectives.ModelAction.Undelete:
         lives.Undelete();
+        state.LifeId = lives.CurrentLifeId;
         state.UpdatedModel = applied ?? deletedModel;
         break;
       case global::Whizbang.Core.Perspectives.ModelAction.Resurrect:
-        lives.NewLife(processedAt);
+        state.LifeId = envelope.MessageId.Value;
+        lives.NewLife(processedAt, state.LifeId);
         state.UpdatedModel = applied ?? CreateEmptyModel(state.StreamId);
         break;
       default:
@@ -1992,6 +1999,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     }
     state.PendingPurge = false;
     state.Resurrected = true;  // An Apply returned Resurrect while the stream was purged
+    state.LifeId = envelope.MessageId.Value;
     state.UpdatedModel = resurrection;
     state.HasWrittenUpdate = true;
     state.LastSuccessfulEventType = PerspectiveRunnerTypeNames.Recorded(@event.GetType());
@@ -2061,8 +2069,10 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         }
         state.UpdatedModel = appliedModel ?? state.UpdatedModel;
         state.HasWrittenUpdate = true;
+        state.LifeId ??= envelope.MessageId.Value;
         (state.Lives ??= global::Whizbang.Core.Perspectives.PerspectiveLifeLedger<TModel>.Live(state.ModelLoadedFromDb))
-          .Delete(envelope, new DateTimeOffset(_eventTime(envelope), TimeSpan.Zero), state.UpdatedModel!, [.. state.ProcessedEvents, envelope]);
+          .Delete(envelope, new DateTimeOffset(_eventTime(envelope), TimeSpan.Zero), state.UpdatedModel!, [.. state.ProcessedEvents, envelope],
+            state.LifeId);
         break;
       case global::Whizbang.Core.Perspectives.ModelAction.Undelete:
         // A live stream has nothing to undelete: a reported conflict, and nothing changes (_refuseUndeleteOfALiveStream).
@@ -2071,6 +2081,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         // Hard delete: Mark for purge, skip upsert. A purge removes every life, so the records this batch moved go too.
         state.PurgedInBatch = true;
         state.Lives = null;
+        state.LifeId = null;
         state.PendingPurge = true;
         state.PurgeEventId = envelope.MessageId.Value;  // The event whose Apply purged in this batch
         state.PurgeEventType = PerspectiveRunnerTypeNames.Recorded(envelope.Payload.GetType());  // Reported on the completion (#1151)
@@ -2081,6 +2092,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         if (appliedModel != null) {
           state.UpdatedModel = appliedModel;
           state.HasWrittenUpdate = true;
+          // #3028: the first event that makes the record starts its life.
+          state.LifeId ??= envelope.MessageId.Value;
         }
         // else: null model with None = no change.
         // On an existing stream hasWrittenUpdate started true; on a new stream it stays
@@ -2271,7 +2284,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         : null;
     return await SaveModelAndCheckpointAsync(
         streamId, perspectiveName, updatedModel, producedByApply,
-        isLive ? _checkpointOf(state) : _checkpointAt(write!.Closing!),
+        isLive ? _checkpointOf(state) : _checkpointAt(write!.Closing!, write.LifeId),
         new RowWriteTarget(
               modelLoadedFromDb,
               processedEvents,
@@ -2281,12 +2294,13 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   }
 
   /// <summary>The position a record deleted by <paramref name="closing"/> is written at: that event's (#3063).</summary>
-  private static RowCheckpoint _checkpointAt(MessageEnvelope<IEvent> closing) =>
+  private static RowCheckpoint _checkpointAt(MessageEnvelope<IEvent> closing, Guid? lifeId) =>
       new(
           closing.MessageId.Value,
           PerspectiveRunnerTypeNames.Recorded(closing.Payload.GetType()),
           closing.LocalCommitSequence,
-          _eventTime(closing));
+          _eventTime(closing),
+          lifeId);
 
   /// <summary>
   /// Logs and counts what a deleted stream did (#3063): the events it skipped
@@ -2683,7 +2697,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
               hasWrittenUpdate,
               new RowCheckpoint(
                   successful, _checkpointType(lastSuccessfulEventType), partialCheckpointCommitSequence,
-                  _checkpointTime(lastSuccessfulEventAt)),
+                  _checkpointTime(lastSuccessfulEventAt), state.LifeId),
               partialTarget,
               cancellationToken
           );
@@ -2931,10 +2945,41 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
           state.LastSuccessfulEventId!.Value,
           _checkpointType(state.LastSuccessfulEventType),
           state.CheckpointCommitSequence,
-          _checkpointTime(state.LastSuccessfulEventAt));
+          _checkpointTime(state.LastSuccessfulEventAt),
+          state.LifeId);
 
   /// <summary>The checkpoint a row write records: the last applied event's id, type, commit sequence and time.</summary>
-  internal readonly record struct RowCheckpoint(Guid EventId, string EventType, long? CommitSequence, DateTime EventAt);
+  internal readonly record struct RowCheckpoint(
+      Guid EventId, string EventType, long? CommitSequence, DateTime EventAt, Guid? LifeId = null);
+
+  /// <summary>
+  /// The life of the record a fold starts from (#3028): the one its metadata records; for a record written before life
+  /// ids were, the one the stamps written so far name it by (its deleted_id when deleted, the empty key when live); none
+  /// for a stream with no record.
+  /// </summary>
+  /// <summary>The life a replay starts with (#3028): the stored record's when it starts from a snapshot, else none yet.</summary>
+  private static Guid? _replayStartLifeId(bool fromSnapshot, global::Whizbang.Core.Perspectives.PerspectiveApplyRead applyRead) =>
+      fromSnapshot
+        ? _lifeIdOf(applyRead.Metadata, deletedId: null, applyRead.Version.State != global::Whizbang.Core.Perspectives.PerspectiveRowVersionState.Absent)
+        : null;
+
+  /// <summary>The life an overwrite-only rewind writes (#3028): the stored record's, or, for a record it creates, its event's.</summary>
+  private async Task<Guid?> _overwriteLifeIdAsync(
+      Guid streamId, global::Whizbang.Core.Perspectives.PerspectiveRowVersion rowVersion, MessageEnvelope<IEvent> last,
+      CancellationToken cancellationToken) =>
+      rowVersion.State != global::Whizbang.Core.Perspectives.PerspectiveRowVersionState.Absent
+        ? _lifeIdOf(await _perspectiveStore.GetMetadataByStreamIdAsync(streamId, cancellationToken), deletedId: null)
+        : last.MessageId.Value;
+
+  private static Guid? _lifeIdOf(global::Whizbang.Core.Lenses.PerspectiveMetadata? metadata, Guid? deletedId, bool liveRecord = true) {
+    if (Guid.TryParse(metadata?.LifeId, out var recorded)) {
+      return recorded;
+    }
+    if (deletedId is { } deleted) {
+      return deleted;
+    }
+    return liveRecord ? Guid.Empty : null;
+  }
 
   /// <summary>
   /// The row a write lands on: whether it exists, the events folded into it (which date a row it inserts), the scope it
@@ -3048,7 +3093,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       bool rowExists,
       IReadOnlyList<global::Whizbang.Core.Observability.MessageEnvelope<global::Whizbang.Core.IEvent>> folded,
       CancellationToken cancellationToken) {
-    var (checkpointEventId, checkpointEventType, checkpointCommitSequence, checkpointEventAt) = checkpoint;
+    var (checkpointEventId, checkpointEventType, checkpointCommitSequence, checkpointEventAt, checkpointLifeId) = checkpoint;
     // Build metadata that captures the last applied event's identity AND commit_sequence.
     // The runner reads metadata back on the next run (ReadForApplyAsync, or GetMetadataByStreamIdAsync) to filter
     // out already-applied events (idempotency across worker crashes between row upsert and
@@ -3060,7 +3105,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       EventId = checkpointEventId.ToString("D"),
       EventType = checkpointEventType,
       Timestamp = checkpointEventAt,
-      CommitSequence = checkpointCommitSequence
+      CommitSequence = checkpointCommitSequence,
+      LifeId = checkpointLifeId?.ToString("D"),
     };
 
     // A row this write may insert is dated at the first event folded into it (#2154), not at the write's own time, which
@@ -3604,6 +3650,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         PendingPurge = startedPurged,
         StartedPurged = startedPurged,
         Replayed = _traits.KeepsLives ? [] : null,
+        // #3028: a replay from a snapshot continues the stored record's life; one from the stream's start finds it.
+        LifeId = _replayStartLifeId(initialModel is not null, applyRead),
       },
       Perspective = perspective,
       From = from,
@@ -3929,10 +3977,12 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     switch (action) {
       case global::Whizbang.Core.Perspectives.ModelAction.Undelete:
         lives.Undelete();
+        outcome.LifeId = lives.CurrentLifeId;
         outcome.UpdatedModel = applied ?? deletedModel;
         break;
       case global::Whizbang.Core.Perspectives.ModelAction.Resurrect:
-        lives.NewLife(outcome.Replayed!.Count - 1);
+        outcome.LifeId = envelope.MessageId.Value;
+        lives.NewLife(outcome.Replayed!.Count - 1, outcome.LifeId);
         outcome.UpdatedModel = applied ?? CreateEmptyModel(outcome.StreamId);
         break;
       default:
@@ -3962,6 +4012,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     }
     outcome.PendingPurge = false;
     outcome.Resurrected = true;
+    outcome.LifeId = envelope.MessageId.Value;
     outcome.UpdatedModel = resurrection;
     outcome.ProducedByApply = true;
     outcome.LastSuccessfulEventType = PerspectiveRunnerTypeNames.Recorded(@event.GetType());
@@ -4013,13 +4064,16 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         }
         outcome.UpdatedModel = appliedModel ?? outcome.UpdatedModel;
         outcome.ProducedByApply = true;
+        outcome.LifeId ??= envelope.MessageId.Value;
         (outcome.Lives ??= global::Whizbang.Core.Perspectives.PerspectiveLifeLedger<TModel>.Live(
             outcome.RowVersion.State != global::Whizbang.Core.Perspectives.PerspectiveRowVersionState.Absent))
-          .Delete(envelope, new DateTimeOffset(_eventTime(envelope), TimeSpan.Zero), outcome.UpdatedModel!, outcome.Replayed ?? [envelope]);
+          .Delete(envelope, new DateTimeOffset(_eventTime(envelope), TimeSpan.Zero), outcome.UpdatedModel!, outcome.Replayed ?? [envelope],
+            outcome.LifeId);
         break;
       case global::Whizbang.Core.Perspectives.ModelAction.Purge:
         outcome.PurgedInReplay = true;
         outcome.Lives = null;
+        outcome.LifeId = null;
         outcome.PendingPurge = true;
         outcome.PurgeEventId = envelope.MessageId.Value;
         outcome.UpdatedModel = null;
@@ -4028,6 +4082,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         if (appliedModel != null) {
           outcome.UpdatedModel = appliedModel;
           outcome.ProducedByApply = true;
+          outcome.LifeId ??= envelope.MessageId.Value;
         }
         break;
     }
@@ -4210,7 +4265,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       var (modelLoadedFromDb, processedEvents) = (write.Life.FromKey is not null, write.Folded);
       await SaveModelAndCheckpointAsync(
           streamId, perspectiveName, updatedModel, producedByApply,
-          _checkpointAt(write.Closing!),
+          _checkpointAt(write.Closing!, write.LifeId),
           new RowWriteTarget(
               modelLoadedFromDb,
               processedEvents,
@@ -4310,7 +4365,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         streamId, perspectiveName, updatedModel, producedByApply,
         new RowCheckpoint(
             checkpointEventId, _checkpointType(outcome.LastSuccessfulEventType), replayCheckpointCommitSequence,
-            _checkpointTime(outcome.LastSuccessfulEventAt)),
+            _checkpointTime(outcome.LastSuccessfulEventAt), outcome.LifeId),
         new RowWriteTarget(
             rowVersion.State == global::Whizbang.Core.Perspectives.PerspectiveRowVersionState.Present,
             outcome.FirstStreamEvent is { } firstStreamEvent ? [firstStreamEvent] : [],
@@ -4435,6 +4490,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       }
       outcome.UpdatedModel = applied;
       outcome.ProducedByApply = true;
+      // #3028: an overwrite-only rewind keeps the stored record's life; a record it creates starts one at its event.
+      outcome.LifeId ??= await _overwriteLifeIdAsync(streamId, rowVersion, last, cancellationToken);
       outcome.EventsProcessed += read.Count;
       outcome.LastSuccessfulEventId = last.MessageId.Value;
       outcome.LastSuccessfulEventType = PerspectiveRunnerTypeNames.Recorded(last.Payload.GetType());
@@ -4494,6 +4551,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// <summary>What a replay folded, for the write that ends it (<see cref="_finishReplayAsync"/>).</summary>
   private sealed class ReplayOutcome {
     public Guid StreamId { get; set; }
+    // #3028: the current record's life, the id of the event that started it; null until the replay creates the record.
+    public Guid? LifeId { get; set; }
     public string PerspectiveName { get; set; } = string.Empty;
     public global::Whizbang.Core.Perspectives.PerspectiveRowVersion RowVersion { get; set; }
     public Guid? ReplayFromEventId { get; set; }

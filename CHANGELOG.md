@@ -11,6 +11,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A collective apply stamps every record it reaches, and records the options it ran with (#3028).** The batch
+  statement that updates a batch of records now inserts, in the same statement, one stamp per record: the record, its
+  life, the apply, and the record's last folded event, so a replay can fold the collective where live applied it. The
+  cohort predicate is repeated in the update's own `WHERE`, so a batch that waited on a record decides on the version
+  its setters land on. Each apply records its resolved options (canonical JSON and a SHA-256 fingerprint) and the
+  fingerprints of the predicate and `SET` list it ran. A perspective record's metadata now carries `LifeId`, the id of
+  the event that started its life. Stamping starts on a database once no earlier release is live (a new database starts
+  with it on).
+  **Upgrade:** `CollectiveApplyOptions` is now the per-apply options type a handler sets on its spec
+  (`new CollectiveSpec<TModel>(...) { Options = new() { ... } }`, or `ICollectiveSpec<TModel>.Options`); the global
+  policy it used to be is `CollectiveDefaults`, with the same knobs (`BatchSize`, `StatementTimeoutSeconds`,
+  `SerializeApplies`, `LockWaitSeconds`, `LockWaitRenewals`, `ReplaySpecCacheCapacity`) plus the coverage defaults
+  (`SoftDeletedRows`, `ArchivedRows`, `EvictedRows`) and `MaxCatchUpAppliesPerRewind`. Rename a registration of your own
+  `CollectiveApplyOptions` singleton to `CollectiveDefaults`, or configure it with
+  `services.Configure<CollectiveDefaults>(...)`. The defaults bind from `Whizbang:Collectives`: move
+  `Whizbang:Postgres:CollectiveApplyBatchSize`, `CollectiveApplyStatementTimeoutSeconds` and
+  `CollectiveReplaySpecCacheCapacity` to `Whizbang:Collectives:BatchSize`, `StatementTimeoutSeconds` and
+  `ReplaySpecCacheCapacity` (they are process-wide now, no longer per database); `PostgresOptions` no longer has them. Handlers may return W!'s `CollectiveSpec<TModel>` instead
+  of a spec record of their own. `[CollectiveApplyFor]` takes `SoftDeletedRows`, `ArchivedRows` and `EvictedRows`.
+  Migration 1352 adds the stamp tables and columns.
+
 ## [0.4521.0] - 2026-11-20
 
 ### Changed

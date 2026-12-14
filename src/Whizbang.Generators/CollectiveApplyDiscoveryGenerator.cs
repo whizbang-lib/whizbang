@@ -37,7 +37,10 @@ public class CollectiveApplyDiscoveryGenerator : IIncrementalGenerator {
     string SpecKindEnumName,
     bool TakesQuery,
     int BatchSizeOverride,
-    int StatementTimeoutSecondsOverride
+    int StatementTimeoutSecondsOverride,
+    int SoftDeletedRows = 0,
+    int ArchivedRows = 0,
+    int EvictedRows = 0
   );
 
   /// <summary>
@@ -83,6 +86,7 @@ public class CollectiveApplyDiscoveryGenerator : IIncrementalGenerator {
     var takesQuery = methodSymbol.Parameters.Length == 2;
     var handlerFqn = TypeNameUtilities.FullyQualified(methodSymbol.ContainingType);
     var (scopeHandling, specKind, batchSize, statementTimeoutSeconds) = _readNamedArguments(attr);
+    var (softDeletedRows, archivedRows, evictedRows) = _readTreatments(attr);
 
     return new CollectiveApplyInfo(
       ModelTypeFqn: modelFqn,
@@ -93,8 +97,36 @@ public class CollectiveApplyDiscoveryGenerator : IIncrementalGenerator {
       SpecKindEnumName: specKind,
       TakesQuery: takesQuery,
       BatchSizeOverride: batchSize,
-      StatementTimeoutSecondsOverride: statementTimeoutSeconds
+      StatementTimeoutSecondsOverride: statementTimeoutSeconds,
+      SoftDeletedRows: softDeletedRows,
+      ArchivedRows: archivedRows,
+      EvictedRows: evictedRows
     );
+  }
+
+  /// <summary>
+  /// The handler's coverage treatments (#3028 addendum A.2), as their enums' underlying values; 0 (Inherit) when the
+  /// attribute does not set one.
+  /// </summary>
+  private static (int SoftDeletedRows, int ArchivedRows, int EvictedRows) _readTreatments(AttributeData attr) {
+    int softDeletedRows = 0, archivedRows = 0, evictedRows = 0;
+    foreach (var na in attr.NamedArguments) {
+      if (na.Value.Value is not int value) {
+        continue;
+      }
+      switch (na.Key) {
+        case "SoftDeletedRows":
+          softDeletedRows = value;
+          break;
+        case "ArchivedRows":
+          archivedRows = value;
+          break;
+        case "EvictedRows":
+          evictedRows = value;
+          break;
+      }
+    }
+    return (softDeletedRows, archivedRows, evictedRows);
   }
 
   /// <summary>
@@ -217,7 +249,22 @@ public class CollectiveApplyDiscoveryGenerator : IIncrementalGenerator {
     sb.AppendLine($"      Invoker: static (handler, evt, query) => (({info.HandlerTypeFqn})handler).{info.MethodName}{invokeArgs},");
     sb.AppendLine($"      BatchSizeOverride: {info.BatchSizeOverride},");
     sb.AppendLine($"      StatementTimeoutSecondsOverride: {info.StatementTimeoutSecondsOverride}");
-    sb.AppendLine("    ),");
+    if (info.SoftDeletedRows == 0 && info.ArchivedRows == 0 && info.EvictedRows == 0) {
+      sb.AppendLine("    ),");
+      return;
+    }
+    // #3028 addendum A.2: only the treatments the handler sets; an unset one inherits, as the entry's default says.
+    sb.AppendLine("    ) {");
+    if (info.SoftDeletedRows != 0) {
+      sb.AppendLine($"      SoftDeletedRowsOverride = (global::Whizbang.Core.Perspectives.SoftDeletedRowTreatment){info.SoftDeletedRows},");
+    }
+    if (info.ArchivedRows != 0) {
+      sb.AppendLine($"      ArchivedRowsOverride = (global::Whizbang.Core.Perspectives.AbsentRowTreatment){info.ArchivedRows},");
+    }
+    if (info.EvictedRows != 0) {
+      sb.AppendLine($"      EvictedRowsOverride = (global::Whizbang.Core.Perspectives.AbsentRowTreatment){info.EvictedRows},");
+    }
+    sb.AppendLine("    },");
   }
 
   /// <summary>
