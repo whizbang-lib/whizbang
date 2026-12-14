@@ -67,6 +67,16 @@ public class OutboxClaimLockPassCostScenarioTests : EFCoreTestBase {
     var unregistered = Enumerable.Range(0, CLAIMERS).Select(_ => Guid.CreateVersion7()).ToArray();
     var contended = await _drainAsync(unregistered, cancellationToken);
 
+    // 4. The same, with eight candidate heads per head (#2845's OutboxHeadOverfetch): more streams to move on to. Measured
+    // only where the claim takes the setting, so the report also runs against a schema from before it, for a comparison.
+    var overfetchable = await _scalarAsync(conn,
+      "SELECT count(*) FROM pg_proc WHERE proname = 'claim_work' AND 'p_outbox_head_overfetch' = ANY(proargnames)") > 0;
+    (int Rows, int Claims, TimeSpan Elapsed) wider = (STREAMS * ROWS_PER_STREAM, 0, TimeSpan.Zero);
+    if (overfetchable) {
+      await _seedAsync(conn);
+      wider = await _drainAsync([.. Enumerable.Range(0, CLAIMERS).Select(_ => Guid.CreateVersion7())], cancellationToken, overfetch: 8);
+    }
+
     var report = string.Join(Environment.NewLine,
       "BENCH outbox claim (#2845): 400 streams x 8 rows, 25 heads, runs of 3, 60 rows",
       string.Create(CultureInfo.InvariantCulture,
@@ -74,15 +84,21 @@ public class OutboxClaimLockPassCostScenarioTests : EFCoreTestBase {
       string.Create(CultureInfo.InvariantCulture,
         $"BENCH drain, 1 registered claimer: {single.Rows} rows in {single.Elapsed.TotalMilliseconds:F0} ms, {single.Claims} claims, {single.Rows / single.Elapsed.TotalSeconds:F0} rows/s"),
       string.Create(CultureInfo.InvariantCulture,
-        $"BENCH drain, {CLAIMERS} unregistered claimers: {contended.Rows} rows in {contended.Elapsed.TotalMilliseconds:F0} ms, {contended.Claims} claims, {contended.Rows / contended.Elapsed.TotalSeconds:F0} rows/s"));
+        $"BENCH drain, {CLAIMERS} unregistered claimers: {contended.Rows} rows in {contended.Elapsed.TotalMilliseconds:F0} ms, {contended.Claims} claims, {contended.Rows / contended.Elapsed.TotalSeconds:F0} rows/s"),
+      overfetchable
+        ? string.Create(CultureInfo.InvariantCulture,
+          $"BENCH drain, {CLAIMERS} unregistered claimers, overfetch 8: {wider.Rows} rows in {wider.Elapsed.TotalMilliseconds:F0} ms, {wider.Claims} claims, {wider.Rows / wider.Elapsed.TotalSeconds:F0} rows/s")
+        : "BENCH drain, overfetch 8: this schema's claim does not take the setting");
     Console.WriteLine(report);
 
     await Assert.That(leasedPerCall).IsEqualTo(60).Because("the premise: every measured claim filled its row bound");
     await Assert.That(single.Rows).IsEqualTo(STREAMS * ROWS_PER_STREAM).Because("the premise: the claimer drained the backlog");
     await Assert.That(contended.Rows).IsEqualTo(STREAMS * ROWS_PER_STREAM).Because("the premise: the claimers drained the backlog");
+    await Assert.That(wider.Rows).IsEqualTo(STREAMS * ROWS_PER_STREAM).Because("the premise: the claimers drained the backlog");
   }
 
-  private async Task<(int Rows, int Claims, TimeSpan Elapsed)> _drainAsync(Guid[] claimers, CancellationToken cancellationToken) {
+  private async Task<(int Rows, int Claims, TimeSpan Elapsed)> _drainAsync(
+      Guid[] claimers, CancellationToken cancellationToken, int? overfetch = null) {
     var connections = new List<NpgsqlConnection>();
     foreach (var _ in claimers) {
       connections.Add(await _openAsync(cancellationToken));
@@ -95,7 +111,7 @@ public class OutboxClaimLockPassCostScenarioTests : EFCoreTestBase {
         var conn = connections[i];
         // A claimer stops after a claim that leased nothing while nothing is left unleased; its peers drain the rest.
         while (true) {
-          var leased = await _claimAsync(conn, claimer, commit: true);
+          var leased = await _claimAsync(conn, claimer, commit: true, overfetch);
           Interlocked.Increment(ref claims);
           if (leased.Count == 0) {
             if (await _scalarAsync(conn, "SELECT count(*) FROM wh_outbox WHERE processed_at IS NULL AND instance_id IS NULL") == 0) {
@@ -118,16 +134,19 @@ public class OutboxClaimLockPassCostScenarioTests : EFCoreTestBase {
   }
 
   /// <summary>One claim_work; returns the outbox rows it leased to the claimer in this call.</summary>
-  private static async Task<List<Guid>> _claimAsync(NpgsqlConnection conn, Guid instance, bool commit) {
+  private static async Task<List<Guid>> _claimAsync(NpgsqlConnection conn, Guid instance, bool commit, int? overfetch = null) {
     await using var tx = await conn.BeginTransactionAsync();
     await using (var cmd = conn.CreateCommand()) {
       cmd.Transaction = tx;
-      cmd.CommandText = @"
+      cmd.CommandText = $@"
         SELECT count(*) FROM claim_work(
           p_instance_id => @inst, p_service_name => 'bench', p_host_name => 'bench-host', p_process_id => 1,
           p_max_streams => 25, p_partition_count => 10000, p_lease_seconds => 300,
-          p_max_outbox_rows => 60, p_outbox_run_length => 3)";
+          p_max_outbox_rows => 60, p_outbox_run_length => 3{(overfetch is null ? "" : ", p_outbox_head_overfetch => @overfetch")})";
       cmd.Parameters.AddWithValue("inst", instance);
+      if (overfetch is not null) {
+        cmd.Parameters.AddWithValue(nameof(overfetch), overfetch.Value);
+      }
       cmd.CommandTimeout = 120;
       await cmd.ExecuteScalarAsync();
     }

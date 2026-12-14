@@ -651,14 +651,22 @@ order, and a statement that need not wait does not:
    and waits on the newer version's locker unconditionally (#2845). The window is a few instructions
    wide and cannot be forced from SQL, but it closed a cycle about once in 600 stress rounds: the
    claim locked its heads in arrival order and then its runs in plan order, so it held a head while it
-   waited on an earlier row a completion held. Migration 1340 makes the claim choose its heads by a
-   read and lock heads and runs in one `(stream_id, created_at, message_id)` pass, and sorts each
-   continuation's run lock; a wait the engine imposes is then on a row that sorts after everything
-   the statement holds, which cannot close a cycle. The cost: a head held elsewhere is dropped with
-   its stream, not replaced within the call. `OutboxStreamRunDeadlockSqlTests.OnePass` reads the
-   executed plans (auto_explain, nested statements) and requires exactly one `LockRows` over
-   `wh_outbox`, fed by a sort on that order, in the claim and in each continuation; the race itself
-   cannot be forced, so the order is what is asserted.
+   waited on an earlier row a completion held. Migration 1340 makes every outbox lock of the claim and of
+   both continuations one canonical sequence: the streams driven in `(stream_id, created_at, message_id)`
+   order, each stream's first row locked, and the rest of it, sorted the same way, only once the first is
+   held. A wait the engine imposes is then on a row that sorts after everything the statement holds, which
+   cannot close a cycle; and a stream whose first row another session holds is skipped whole, so no row
+   of it is left locked to commit without being leased. Claimers whose windows overlap settle a stream
+   first by a transaction-scoped advisory try-lock on it (a token: never waited on, nothing written),
+   oldest candidate first over an overfetch of the heads (`OutboxHeadOverfetch`, default 3), so one that
+   finds a stream taken moves on to the next instead of coming back short. Map mode takes no token (only
+   a partition's owner claims it, and a thousand-head claim would fill the lock table). Two traps met on
+   the way: a volatile filter in a subquery is pushed below its `ORDER BY` and evaluated for every row
+   unless the subquery has `OFFSET 0`; and PostgreSQL 17 carries a materialized CTE's sort to its readers,
+   so a driver's own `ORDER BY` can vanish from the plan while its order holds.
+   `OutboxStreamRunDeadlockSqlTests.OnePass` reads the executed plans (auto_explain, nested statements):
+   every lock step over `wh_outbox` is fed by a sort on that order, or locks one row by its key inside a
+   loop driven in that order; the race itself cannot be forced, so the order is what is asserted.
 4. A lock re-asserts the predicate that chose the row. The rows a CTE read are the snapshot's; a
    lock whose `WHERE` tests only the id also locks a row that has since changed hands, and holds it
    to the end of the transaction without writing it.
