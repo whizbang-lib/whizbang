@@ -105,4 +105,59 @@ public class CollectiveCoverageSoftDeleteTests {
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
   }
+
+  // H43, then the undelete: the apply the re-decision deferred is pending at the record's return, and folds right after the
+  // undelete event (F2), as an apply deferred live does.
+  [Test]
+  public async Task H43_ADeferredReDecision_IsCaughtUpAfterTheUndeleteEventAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    var (a, events) = await h.OpenCreditedAsync(100m, 5m);
+    var reset = await h.AppendCollectiveAsync(new StampResetDeferDeleted { Scope = CollectiveHarness.Scope(), To = 0m });
+    await h.FoldAsync(a, events);
+    await h.ApplyAsync(reset);
+    var closed = await h.AppendAsync(a, new StampClosed(a));
+    await h.PlaceBeforeLastAsync(events, closed);
+    await CollectivePhases.HistoryChangedAsync(h, a, closed);
+    var unfinished = await h.ScalarAsync<bool>(
+      "SELECT @r = ANY(unfinished) FROM wh_collective_absences WHERE row_id = @a AND returned_mark IS NULL", ("r", reset), ("a", a));
+
+    var reopened = await h.AppendAsync(a, new StampReopened(a));
+    var credit7 = await h.AppendAsync(a, new StampCredited(a, 7m));
+    await h.FoldAsync(a, reopened);
+    await h.DrainRewindsAsync();
+    await h.FoldAsync(a, credit7);
+
+    await Assert.That(unfinished).IsEqualTo(true).Because("the re-decision deferred the reset for the deleted record, on its open absence");
+    await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("7").Because("the reset folds after the undelete, then the credit");
+    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, reset))).IsEquivalentTo(new[] { reopened })
+      .Because("the catch-up anchors at the undelete event");
+    var verdict = await h.VerdictAsync(a);
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+  }
+
+  // H43 under Skip: the re-decision turns reached into not reached, and nothing is pending when the record is undeleted.
+  [Test]
+  public async Task H43_ALateEventMovesTheDeleteAcrossTheCut_Skip_ReDecidesReachedIntoNotReached_NothingPendingAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    var (a, events) = await h.OpenCreditedAsync(100m, 5m);
+    var reset = await h.AppendCollectiveAsync(new StampResetSkipDeleted { Scope = CollectiveHarness.Scope(), To = 0m });
+    await h.FoldAsync(a, events);
+    await h.ApplyAsync(reset);
+    var closed = await h.AppendAsync(a, new StampClosed(a));
+    await h.PlaceBeforeLastAsync(events, closed);
+    await CollectivePhases.HistoryChangedAsync(h, a, closed);
+    var whileDeleted = (await h.LivesAsync(a)).Single().Data;
+    var stampedWhileDeleted = await h.StampsAsync(a, reset);
+
+    var reopened = await h.AppendAsync(a, new StampReopened(a));
+    await h.FoldAsync(a, reopened);
+    await h.DrainRewindsAsync();
+
+    await Assert.That(whileDeleted).Contains("\"Balance\": 100").Because("Skip leaves the deleted record alone");
+    await Assert.That(stampedWhileDeleted).IsEmpty().Because("not reached: the stamp is deleted");
+    await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("100").Because("nothing is pending at the undelete");
+    await Assert.That(await h.StampsAsync(a, reset)).IsEmpty();
+    var verdict = await h.VerdictAsync(a);
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+  }
 }
