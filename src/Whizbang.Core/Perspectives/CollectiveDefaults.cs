@@ -21,6 +21,11 @@ namespace Whizbang.Core.Perspectives;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveDispatcherEFCoreIntegrationTests.cs:DispatchAsync_TakesExclusiveAdvisoryLockPerBatchAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveDispatcherEFCoreIntegrationTests.cs:DispatchAsync_WithStatementTimeout_BoundsApplyServerSideAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveDispatcherEFCoreIntegrationTests.cs:DispatchAsync_CohortLargerThanBatchSize_UpdatesAllInMultipleBatchesAsync</tests>
+[Whizbang.Core.Configuration.RemovedConfigurationKey("Whizbang:Postgres:CollectiveApplyBatchSize", "Whizbang:Collectives:BatchSize")]
+[Whizbang.Core.Configuration.RemovedConfigurationKey(
+  "Whizbang:Postgres:CollectiveApplyStatementTimeoutSeconds", "Whizbang:Collectives:StatementTimeoutSeconds")]
+[Whizbang.Core.Configuration.RemovedConfigurationKey(
+  "Whizbang:Postgres:CollectiveReplaySpecCacheCapacity", "Whizbang:Collectives:ReplaySpecCacheCapacity")]
 public sealed record CollectiveDefaults {
   /// <summary>The configuration section the defaults bind from.</summary>
   public const string SECTION = "Whizbang:Collectives";
@@ -219,6 +224,24 @@ public sealed record CollectiveDefaults {
     }
     if (BatchSize < 1) {
       throw new InvalidOperationException($"{SECTION}:BatchSize must be at least 1, was {BatchSize}.");
+    }
+  }
+}
+
+/// <summary>
+/// Validates <see cref="CollectiveDefaults"/> when the host starts (<see cref="CollectiveDefaults.Validate"/>), so a bad
+/// <c>Whizbang:Collectives</c> fails fast instead of at the first collective apply.
+/// </summary>
+/// <docs>fundamentals/messaging/collective-events</docs>
+/// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveDefaultsStartupValidationTests.cs</tests>
+internal sealed class CollectiveDefaultsValidator : Microsoft.Extensions.Options.IValidateOptions<CollectiveDefaults> {
+  /// <inheritdoc/>
+  public Microsoft.Extensions.Options.ValidateOptionsResult Validate(string? name, CollectiveDefaults options) {
+    try {
+      options.Validate();
+      return Microsoft.Extensions.Options.ValidateOptionsResult.Success;
+    } catch (InvalidOperationException ex) {
+      return Microsoft.Extensions.Options.ValidateOptionsResult.Fail(ex.Message);
     }
   }
 }

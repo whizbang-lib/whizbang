@@ -161,7 +161,9 @@ internal static class ProcessWideOptionsBinding {
 
     // #3028 addendum A.3: the consumer's collective defaults, layer 2. A key present in Whizbang:Collectives overrides what
     // code set before AddWhizbang(); a Configure<CollectiveDefaults> after it has the last word. Enums bind by name.
-    services.AddOptions<CollectiveDefaults>();
+    // Validated when the host starts, so a bad Whizbang:Collectives fails fast rather than at the first collective apply.
+    services.AddOptions<CollectiveDefaults>().ValidateOnStart();
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<CollectiveDefaults>, CollectiveDefaultsValidator>());
     services.AddSingleton<IConfigureOptions<CollectiveDefaults>>(sp =>
       new ConfigureOptions<CollectiveDefaults>(options => {
 #pragma warning disable IL2026 // intercepted: the binder source generator compiles this call to typed assignments (BindingExtensions.g.cs); format's analyzer pass does not see the generator's suppressor
