@@ -373,6 +373,14 @@ public sealed class StreamIntegrityMetrics {
   public PassiveCounter<long> OriginPositionsEscalated { get; }
 
   /// <summary>
+  /// #3087: integrity answers that were not evidence, tagged by <c>kind</c>, the question the answer's level could not
+  /// answer (<c>composite_child_unknown</c>: a composite child answered unknown; <c>placed_child_ids</c>: a placed child's
+  /// re-ask). Such an answer counts toward nothing, and the question stays open.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-counts-only-for-the-questions-its-level-can-answer</docs>
+  public PassiveCounter<long> IncompatibleAnswers { get; }
+
+  /// <summary>
   /// #3016: integrity requests dropped before they were sent because the same request (same origin, same events, same
   /// kind) had already been sent in the same cycle, tagged by <c>kind</c>.
   /// </summary>
@@ -784,6 +792,9 @@ public sealed class StreamIntegrityMetrics {
       "whizbang.stream_integrity.doubled_digest_buckets",
       _observeDoubledDigestBuckets,
       description: "Digest buckets marked as counted twice by a restore before migration 1255 (#3072), by state: pending (waiting for the repair) or refused (kept marked, never written)");
+    IncompatibleAnswers = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.incompatible_answers",
+      description: "Integrity answers that were not evidence because the answering instance's level could not answer the question; tagged by kind: composite_child_unknown or placed_child_ids");
     OriginPositionsEscalated = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_positions_escalated",
       description: "Received events escalated to an operator, their origin having answered them unknown the resolution bound's number of times; tagged by origin");

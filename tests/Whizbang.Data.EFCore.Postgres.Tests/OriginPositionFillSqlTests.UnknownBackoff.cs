@@ -174,6 +174,43 @@ public partial class OriginPositionFillSqlTests {
     await Assert.That(awaiting).IsEmpty().Because("a reset publishes no origin");
   }
 
+  /// <summary>
+  /// #3087 (folding #3076 and #2867 into one rule): a composite child answered unknown by an instance below the level that
+  /// names composite children is not evidence. However often that answer comes, it counts toward neither the unknown bound
+  /// nor an escalation, it is counted once per answer in <c>incompatible_answers{kind=composite_child_unknown}</c>, and the
+  /// question stays open; the same answer from an instance at that level counts as before.
+  /// </summary>
+  [Test]
+  public async Task AnswerReceptor_ACompositeChildsUnknownBelowTheLevel_IsNotEvidence_AndIsCountedAsIncompatibleAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    var (child, _) = await _phantomAsync(conn, origin);
+    await _execAsync(conn, $"UPDATE wh_event_store SET flags = COALESCE(flags, 0) | 4 WHERE event_id = '{child}'");
+    await _execAsync(conn, $"DELETE FROM wh_origin_position_unknown WHERE event_id = '{child}'");
+    await using var meters = new ServiceCollection().AddMetrics().BuildServiceProvider();
+    var (incompatible, escalated) = (new List<long>(), new List<long>());
+    using var listener = _listen(meters, ("whizbang.stream_integrity.incompatible_answers", incompatible),
+      ("whizbang.stream_integrity.origin_positions_escalated", escalated));
+    var metrics = new StreamIntegrityMetrics(new WhizbangMetrics(meterFactory: meters.GetRequiredService<IMeterFactory>()));
+    await using var services = _services(new StreamIntegrityOptions(), null, null, metrics);
+    var receptor = new OriginPositionsAnswerReceptor(services.GetRequiredService<IServiceScopeFactory>(), new AnswerLogger());
+    var answer = new OriginPositionsAnswer {
+      OriginServiceId = origin, OriginServiceName = "origin-svc", Unknown = [child], AnswersStreamVersions = true,
+    };
+
+    for (var i = 0; i < 5; i++) {
+      await receptor.HandleAsync(answer);
+    }
+    var belowTheLevel = await _scalarAsync(conn, $"SELECT COALESCE(sum(answers), 0) FROM wh_origin_position_unknown WHERE event_id = '{child}'");
+    await receptor.HandleAsync(answer with { IntegrityLevel = Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS });
+
+    await Assert.That(incompatible.Sum()).IsEqualTo(5L).Because("each answer below the level is counted as incompatible");
+    await Assert.That(escalated.Sum()).IsEqualTo(0L).Because("an answer that is not evidence escalates nothing");
+    await Assert.That(belowTheLevel).IsEqualTo(0L).Because("nor does it count toward the unknown bound, even with stream versions");
+    await Assert.That(await _scalarAsync(conn, $"SELECT answers FROM wh_origin_position_unknown WHERE event_id = '{child}'"))
+      .IsEqualTo(1L).Because("an answer at the level counts as before");
+  }
+
   [Test]
   public async Task AnswerReceptor_EscalatesAnEventOnce_WithOneWarningAndOneCount_HoweverOftenItIsAnsweredAsync() {
     await using var conn = await _openAsync();

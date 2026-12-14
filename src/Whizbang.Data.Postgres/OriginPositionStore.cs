@@ -23,6 +23,14 @@ public sealed record OriginPositionAsk(Guid OriginServiceId, IReadOnlyList<Guid>
   public int PassedUnknown { get; init; }
 
   /// <summary>
+  /// #3087: the request a placed-child re-ask is asked under, recorded on each asked child's re-ask row; the ask is sent
+  /// with it, and only an answer to it settles those rows. Null for the other asks, which are sent under a request id of
+  /// their own.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  public Guid? RequestId { get; init; }
+
+  /// <summary>
   /// #2862: rows the batch read past without asking because no integrity digest counts them (an exempt type, an ephemeral
   /// event, one delivered at most once, or one excluded from integrity): their position decides nothing.
   /// </summary>

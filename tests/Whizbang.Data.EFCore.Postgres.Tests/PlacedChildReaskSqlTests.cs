@@ -26,6 +26,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 public class PlacedChildReaskSqlTests : EFCoreTestBase {
   private const string TYPE = "Contracts.ReaskProbe, Contracts";
   private static readonly DateTimeOffset _t0 = new(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+  private const int NAMES_IDS = Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS;
 
   private async Task<NpgsqlConnection> _openAsync() {
     var conn = new NpgsqlConnection(ConnectionString);
@@ -258,7 +259,7 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task Fill_AnAnswerWithStreamVersions_RecordsItsOriginOnce_AndOnlyThenAreItsChildrenAskedAsync() {
+  public async Task Fill_AnAnswerAtTheLevelThatNamesIds_RecordsItsOriginOnce_AndOnlyThenAreItsChildrenAskedAsync() {
     await using var conn = await _openAsync();
     var (origin, stream) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
     var children = _children(2);
@@ -267,15 +268,18 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
     await _identityRowAsync(conn, origin, stream);
     var store = _store();
 
-    _ = await store.FillAsync(new OriginPositionsAnswer { OriginServiceId = origin, Positions = [] }, _t0, CancellationToken.None);
-    var afterEarlier = await store.AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0, CancellationToken.None);
+    // #3087: an answer from an instance below the level that names ids is not evidence that its origin names them, even
+    // one that carries stream versions.
     _ = await store.FillAsync(new OriginPositionsAnswer { OriginServiceId = origin, Positions = [], AnswersStreamVersions = true },
       _t0, CancellationToken.None);
-    _ = await store.FillAsync(new OriginPositionsAnswer { OriginServiceId = origin, Positions = [], AnswersStreamVersions = true },
+    var afterEarlier = await store.AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0, CancellationToken.None);
+    _ = await store.FillAsync(new OriginPositionsAnswer { OriginServiceId = origin, Positions = [], IntegrityLevel = NAMES_IDS },
+      _t0, CancellationToken.None);
+    _ = await store.FillAsync(new OriginPositionsAnswer { OriginServiceId = origin, Positions = [], IntegrityLevel = NAMES_IDS },
       _t0.AddDays(1), CancellationToken.None);
     var afterThis = await store.AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0, CancellationToken.None);
 
-    await Assert.That(afterEarlier).IsNull().Because("an answer without stream versions is an earlier release's, which names no ids");
+    await Assert.That(afterEarlier).IsNull().Because("an answer from an instance below the level that names ids names none");
     await Assert.That(afterThis!.EventIds).IsEquivalentTo(children);
     await Assert.That(await _countAsync(conn, "SELECT count(*) FROM wh_origin_answers_ids WHERE origin_service_id = @o AND recorded_at = @t",
       ("o", origin), ("t", _t0))).IsEqualTo(1L).Because("recorded once, by the first such answer");
@@ -298,15 +302,51 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
     // The origin places the first without naming its id, answers the second unknown, and the third's answer is lost.
     _ = await store.FillAsync(new OriginPositionsAnswer {
       OriginServiceId = origin,
+      RequestId = asked!.RequestId,
       Positions = [new OriginPosition(children[0], 21)],
       Unknown = [children[1]],
-      AnswersStreamVersions = true,
+      IntegrityLevel = NAMES_IDS,
     }, _t0, CancellationToken.None);
     var again = await store.AskPlacedChildrenAsync(10, day, _t0.AddDays(1), CancellationToken.None);
 
-    await Assert.That(asked!.EventIds).IsEquivalentTo(children).Because("precondition");
+    await Assert.That(asked.EventIds).IsEquivalentTo(children).Because("precondition");
     await Assert.That(again!.EventIds).IsEquivalentTo([children[2]])
       .Because("an origin that names ids answered the first two as it can; only the child whose answer was lost is asked again");
+  }
+
+  /// <summary>
+  /// #3087, the rolling deploy: an answer settles only the request it answers. The stream-version walk asks a placed child
+  /// by the id it is held under, without the held set, and an instance that names ids answers it unknown there; that answer
+  /// is to another question, so the child's re-ask stays open and is asked again, and the answer to the re-ask settles it.
+  /// </summary>
+  [Test]
+  public async Task Fill_AnAnswerToAnotherRequest_LeavesAPlacedChildsReaskOpen_AndTheAnswerToItSettlesItAsync() {
+    await using var conn = await _openAsync();
+    var (origin, stream) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var children = _children(2);
+    for (var k = 0; k < 2; k++) {
+      await _heldAsync(conn, children[k], stream, origin, 21 + k, k + 1);
+    }
+    await _identityRowAsync(conn, origin, stream);
+    await _answersIdsAsync(conn, origin);
+    var store = _store();
+    var day = TimeSpan.FromDays(1);
+    var asked = await store.AskPlacedChildrenAsync(10, day, _t0, CancellationToken.None);
+
+    _ = await store.FillAsync(new OriginPositionsAnswer {
+      OriginServiceId = origin, RequestId = TrackedGuid.New().Value, Unknown = [.. children], IntegrityLevel = NAMES_IDS,
+    }, _t0, CancellationToken.None);
+    var again = await store.AskPlacedChildrenAsync(10, day, _t0.AddDays(1), CancellationToken.None);
+    _ = await store.FillAsync(new OriginPositionsAnswer {
+      OriginServiceId = origin, RequestId = again!.RequestId, Unknown = [.. children], IntegrityLevel = NAMES_IDS,
+    }, _t0.AddDays(1), CancellationToken.None);
+    var settled = await store.AskPlacedChildrenAsync(10, day, _t0.AddDays(10), CancellationToken.None);
+
+    await Assert.That(asked!.RequestId).IsNotNull().Because("a placed-child re-ask names the request it is asked under");
+    await Assert.That(again.EventIds).IsEquivalentTo(children)
+      .Because("an answer to another request (the stream-version walk's) does not settle the re-ask");
+    await Assert.That(again.RequestId).IsNotEqualTo(asked.RequestId);
+    await Assert.That(settled).IsNull().Because("the answer to the re-ask's own request, from an instance that names ids, settles it");
   }
 
   // ── round 11: candidates by the composite-child flag, a read bound per call, and the stream index only ─────────
@@ -492,12 +532,13 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// A rolling deploy: a new copy of the origin announced the capability, while an old copy answers the asks without the
-  /// children's ids. The per-child bound keeps it finite: each child is asked at most three times, then never again, and
-  /// its stream stays recorded as an identity difference.
+  /// #3087, a rolling deploy: a new copy of the origin announced the capability, while an old copy answers the asks without
+  /// the children's ids. The old copy's answers are below the level the question needs, so they are not evidence: they
+  /// settle nothing and spend none of the child's bounded asks, and the question stays open, asked again at its interval.
+  /// The new copy's answer, which names the ids, settles it.
   /// </summary>
   [Test]
-  public async Task Ask_ANewCopyAnnounces_WhileAnOldCopyAnswersWithoutIds_EachChildIsAskedAtMostThreeTimesAsync() {
+  public async Task Ask_ANewCopyAnnounces_WhileAnOldCopyAnswers_TheOldCopysAnswersSpendNothing_AndTheNewCopysSettlesItAsync() {
     await using var conn = await _openAsync();
     var (origin, stream) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
     var children = _children(2);
@@ -508,22 +549,33 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
     var store = _store();
 
     var asks = 0;
-    for (var day = 0; day < 40; day++) {
+    for (var day = 0; day < 6; day++) {
       var ask = await store.AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0.AddDays(day), CancellationToken.None);
       if (ask is null) {
         continue;
       }
       asks++;
-      // The old copy answers as an earlier release does: positions, no origin ids, no stream versions.
+      // The old copy answers as an earlier release does: positions, no origin ids, and no level.
       _ = await store.FillAsync(new OriginPositionsAnswer {
         OriginServiceId = origin,
+        RequestId = ask.RequestId,
         Positions = [new OriginPosition(children[0], 21), new OriginPosition(children[1], 22)],
       }, _t0.AddDays(day), CancellationToken.None);
     }
+    var last = await store.AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0.AddDays(6), CancellationToken.None);
+    var (copy0, copy1) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    _ = await store.FillAsync(new OriginPositionsAnswer {
+      OriginServiceId = origin,
+      RequestId = last!.RequestId,
+      Positions = [new OriginPosition(children[0], 21) { OriginEventId = copy0 }, new OriginPosition(children[1], 22) { OriginEventId = copy1 }],
+      IntegrityLevel = NAMES_IDS,
+    }, _t0.AddDays(6), CancellationToken.None);
 
-    await Assert.That(asks).IsEqualTo(3).Because("each child is asked at most three times, however long the old copy answers");
-    await Assert.That(await _countAsync(conn, "SELECT count(*) FROM wh_integrity_ledger WHERE stream_id = @s", ("s", stream)))
-      .IsEqualTo(1L).Because("an answer without ids resolves nothing");
+    await Assert.That(asks).IsEqualTo(6).Because("an old copy's answer spends none of the bounded asks: the question stays open");
+    await Assert.That(await _countAsync(conn, "SELECT count(*) FROM wh_placed_child_origin_ids WHERE event_id = ANY(@ids)",
+      ("ids", children))).IsEqualTo(2L).Because("the new copy's answer names both ids, and they are recorded");
+    await Assert.That(await store.AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0.AddDays(40), CancellationToken.None)).IsNull()
+      .Because("a child whose id is recorded is asked no more");
   }
 
   /// <summary>
