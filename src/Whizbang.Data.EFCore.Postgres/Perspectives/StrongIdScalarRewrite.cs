@@ -23,6 +23,21 @@ namespace Whizbang.Data.EFCore.Postgres.Perspectives;
 public readonly record struct StrongIdPath(string Column, ImmutableArray<string> Segments) {
   /// <summary>The path as text, for the journal name and a log line.</summary>
   public override string ToString() => Column + ":" + string.Join(".", Segments);
+
+  /// <inheritdoc/>
+  public bool Equals(StrongIdPath other) =>
+    string.Equals(Column, other.Column, StringComparison.Ordinal)
+    && Segments.AsSpan().SequenceEqual(other.Segments.AsSpan(), StringComparer.Ordinal);
+
+  /// <inheritdoc/>
+  public override int GetHashCode() {
+    var hash = new HashCode();
+    hash.Add(Column, StringComparer.Ordinal);
+    foreach (var segment in Segments.AsSpan()) {
+      hash.Add(segment, StringComparer.Ordinal);
+    }
+    return hash.ToHashCode();
+  }
 }
 
 /// <summary>One table's strong-id rewrite: its journal name, its table and the statement that converts it.</summary>
@@ -307,6 +322,11 @@ public static class StrongIdScalarRewrite {
       if (info.Kind == JsonTypeInfoKind.Object) {
         foreach (var property in info.Properties) {
           _walkSerialized(options, property.PropertyType, column, prefix.Add(property.Name), found, visiting);
+        }
+        if (info.PolymorphismOptions is { } polymorphism) {
+          foreach (var derived in polymorphism.DerivedTypes) {
+            _walkSerialized(options, derived.DerivedType, column, prefix, found, visiting);
+          }
         }
       } else if (info.Kind == JsonTypeInfoKind.Enumerable && info.ElementType is { } element) {
         _walkSerialized(options, element, column, prefix.Add(TemporalPath.COLLECTION), found, visiting);
