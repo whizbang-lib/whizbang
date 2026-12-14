@@ -21,6 +21,9 @@
 <!-- #3063 (2026-12-12, pre-1.0 break under the owner's standing rule): ConcurrentIndexDefinition gained Unique, so a
      concurrent index build can build the unique index a perspective table's primary key is swapped onto; its constructor
      and Deconstruct take one more argument. Upgrade note in changelog.d/3063.md. -->
+<!-- #3028 (2026-12-13, pre-1.0 break under the owner's standing rule): the collective knobs moved from PostgresOptions
+     to CollectiveDefaults (Whizbang:Collectives), and CollectiveApplyContention.WaitingForTheLockAsync takes
+     CollectiveDefaults in place of the CollectiveApplyOptions that held them. Upgrade note in changelog.d/3028.md. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
@@ -494,6 +497,76 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Data.Postgres.ConcurrentIndexDefinition.Deconstruct(System.String@,System.String@,System.String@,System.String@,System.String@,System.String@)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Postgres.Collective.CollectiveApplyContention.WaitingForTheLockAsync``1(System.Func{System.Threading.Tasks.Task{``0}},Whizbang.Core.Perspectives.CollectiveApplyOptions,System.Func{System.Threading.CancellationToken,System.Threading.Tasks.ValueTask},System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Postgres.PostgresOptions.get_CollectiveApplyBatchSize</Target>
+    <Left>lib/net10.0/Whizbang.Data.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Postgres.PostgresOptions.get_CollectiveApplyStatementTimeoutSeconds</Target>
+    <Left>lib/net10.0/Whizbang.Data.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Postgres.PostgresOptions.set_CollectiveApplyBatchSize(System.Int32)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Postgres.PostgresOptions.set_CollectiveApplyStatementTimeoutSeconds(System.Nullable{System.Int32})</Target>
+    <Left>lib/net10.0/Whizbang.Data.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Postgres.Collective.CollectiveApplyContention.WaitingForTheLockAsync``1(System.Func{System.Threading.Tasks.Task{``0}},Whizbang.Core.Perspectives.CollectiveApplyOptions,System.Func{System.Threading.CancellationToken,System.Threading.Tasks.ValueTask},System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Postgres.PostgresOptions.get_CollectiveApplyBatchSize</Target>
+    <Left>lib/net11.0/Whizbang.Data.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Postgres.PostgresOptions.get_CollectiveApplyStatementTimeoutSeconds</Target>
+    <Left>lib/net11.0/Whizbang.Data.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Postgres.PostgresOptions.set_CollectiveApplyBatchSize(System.Int32)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Postgres.PostgresOptions.set_CollectiveApplyStatementTimeoutSeconds(System.Nullable{System.Int32})</Target>
     <Left>lib/net11.0/Whizbang.Data.Postgres.dll</Left>
     <Right>lib/net11.0/Whizbang.Data.Postgres.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
