@@ -35,6 +35,9 @@
 --                complete_perspective_cursor_work   (redefined, phase 3) each sets history_changed_at in the statement
 --                                 that sets the rewind flag: the earliest late event, the lowest slot a re-sequence moved,
 --                                 a straggler found at completion. Counted only while the flag is set
+--                wh_complete_rebuilt_cursor, wh_complete_rebuilt_cursors, wh_complete_held_rebuilt_cursors   (redefined,
+--                                 phase 3) a rebuild's cursor write keeps a rewind flag that carries a change point, so
+--                                 the rewind still decides after the rebuild
 --                the marker       each heartbeat of this release writes collective_stamping_level 1 in the instance's
 --                                 registry metadata (HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL); a release before it
 --                                 writes none
@@ -2063,3 +2066,219 @@ BEGIN
   END IF;
 END;
 $$ LANGUAGE plpgsql;
+
+-- =============================================================================================================
+-- Phase 3 (#3028 I3): a rebuild folds the recorded decisions and decides none again, so its cursor write never clears a
+-- rewind flag that says where the history changed: the rewind still runs after it and decides. Rewinds stay the one path
+-- that decides again. A flag with no change point is cleared as before. Each function is its latest definition, whole.
+-- =============================================================================================================
+
+-- wh_complete_rebuilt_cursor: 273's, keeping a flag with a change point.
+-- <docs>fundamentals/messaging/collective-events#a-history-change-decides-again</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedStreamRebuildSqlTests.cs:Completer_KeepsARewindFlagThatSaysWhereTheHistoryChanged_AndClearsAnyOtherAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_complete_rebuilt_cursor(
+  p_stream_id UUID,
+  p_perspective_name TEXT,
+  p_last_event_id UUID,
+  p_status SMALLINT
+) RETURNS BOOLEAN AS $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM __SCHEMA__.wh_stream_lifecycle l
+    WHERE l.stream_id = p_stream_id AND l.state = 'Archived'
+  ) THEN
+    INSERT INTO __SCHEMA__.wh_event_archive_cursors AS p (stream_id, perspective_name, cursor_row)
+    VALUES (
+      p_stream_id,
+      p_perspective_name,
+      to_jsonb(jsonb_populate_record(NULL::__SCHEMA__.wh_perspective_cursors, jsonb_build_object(
+        'stream_id', p_stream_id,
+        'perspective_name', p_perspective_name,
+        'last_event_id', p_last_event_id,
+        'status', p_status,
+        'processed_at', NOW()))))
+    ON CONFLICT (stream_id, perspective_name) DO UPDATE SET
+      cursor_row = p.cursor_row || jsonb_build_object(
+        'last_event_id', p_last_event_id,
+        'status', p_status,
+        'processed_at', NOW(),
+        'error', NULL,
+        'rewind_trigger_event_id', NULL,
+        'rewind_flagged_at', NULL,
+        'rewind_first_flagged_at', NULL);
+    RETURN TRUE;
+  END IF;
+
+  -- 1352 (#3028 I3): a rewind flag that says where the history changed is kept, for the rewind to decide after the rebuild.
+  INSERT INTO __SCHEMA__.wh_perspective_cursors AS c
+    (stream_id, perspective_name, last_event_id, status, processed_at)
+  VALUES (p_stream_id, p_perspective_name, p_last_event_id, p_status, NOW())
+  ON CONFLICT (stream_id, perspective_name) DO UPDATE SET
+    last_event_id = EXCLUDED.last_event_id,
+    status = EXCLUDED.status | CASE WHEN (c.status & 32) <> 0 AND c.history_changed_at IS NOT NULL THEN 32 ELSE 0 END,
+    processed_at = EXCLUDED.processed_at,
+    error = NULL,
+    rewind_trigger_event_id = CASE WHEN (c.status & 32) <> 0 AND c.history_changed_at IS NOT NULL THEN c.rewind_trigger_event_id END,
+    rewind_flagged_at = CASE WHEN (c.status & 32) <> 0 AND c.history_changed_at IS NOT NULL THEN c.rewind_flagged_at END,
+    rewind_first_flagged_at = CASE WHEN (c.status & 32) <> 0 AND c.history_changed_at IS NOT NULL THEN c.rewind_first_flagged_at END;
+  RETURN FALSE;
+END;
+$$ LANGUAGE plpgsql;
+
+-- wh_complete_rebuilt_cursors: 556's, keeping a flag with a change point.
+-- <docs>fundamentals/messaging/collective-events#a-history-change-decides-again</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedStreamRebuildSqlTests.cs:Completer_KeepsARewindFlagThatSaysWhereTheHistoryChanged_AndClearsAnyOtherAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveStampingConvergenceTests.cs:ARebuild_BeforeTheRewindAHistoryChangeAsksFor_LeavesThatRewindToDecideAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveStampingConvergenceTests.cs:AHistoryChangeFlaggedWhileARebuildRuns_IsDecidedByTheRewindAfterItAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_complete_rebuilt_cursors(
+  p_stream_ids UUID[],
+  p_perspective_names TEXT[],
+  p_last_event_ids UUID[],
+  p_statuses SMALLINT[]
+) RETURNS INTEGER AS $$
+DECLARE
+  v_parked INTEGER;
+BEGIN
+  WITH given AS (
+    -- One entry per pair: its last, as the one-cursor function called in order would have left it.
+    SELECT DISTINCT ON (g.stream_id, g.perspective_name)
+      g.stream_id, g.perspective_name, g.last_event_id, g.status,
+      EXISTS (
+        SELECT 1 FROM __SCHEMA__.wh_stream_lifecycle l
+        WHERE l.stream_id = g.stream_id AND l.state = 'Archived'
+      ) AS archived
+    FROM unnest(p_stream_ids, p_perspective_names, p_last_event_ids, p_statuses) WITH ORDINALITY
+      AS g(stream_id, perspective_name, last_event_id, status, ord)
+    ORDER BY g.stream_id, g.perspective_name, g.ord DESC
+  ),
+  parked AS (
+    INSERT INTO __SCHEMA__.wh_event_archive_cursors AS p (stream_id, perspective_name, cursor_row)
+    SELECT
+      g.stream_id,
+      g.perspective_name,
+      to_jsonb(jsonb_populate_record(NULL::__SCHEMA__.wh_perspective_cursors, jsonb_build_object(
+        'stream_id', g.stream_id,
+        'perspective_name', g.perspective_name,
+        'last_event_id', g.last_event_id,
+        'status', g.status,
+        'processed_at', NOW())))
+    FROM given g
+    WHERE g.archived
+    ORDER BY g.stream_id, g.perspective_name
+    ON CONFLICT (stream_id, perspective_name) DO UPDATE SET
+      cursor_row = p.cursor_row || jsonb_build_object(
+        'last_event_id', EXCLUDED.cursor_row -> 'last_event_id',
+        'status', EXCLUDED.cursor_row -> 'status',
+        'processed_at', EXCLUDED.cursor_row -> 'processed_at',
+        'error', NULL,
+        'rewind_trigger_event_id', NULL,
+        'rewind_flagged_at', NULL,
+        'rewind_first_flagged_at', NULL)
+    RETURNING 1
+  ),
+  live AS (
+    -- 1352 (#3028 I3): a rewind flag that says where the history changed is kept, for the rewind to decide after the rebuild.
+    INSERT INTO __SCHEMA__.wh_perspective_cursors AS c
+      (stream_id, perspective_name, last_event_id, status, processed_at)
+    SELECT g.stream_id, g.perspective_name, g.last_event_id, g.status, NOW()
+    FROM given g
+    WHERE NOT g.archived
+    ORDER BY g.stream_id, g.perspective_name
+    ON CONFLICT (stream_id, perspective_name) DO UPDATE SET
+      last_event_id = EXCLUDED.last_event_id,
+      status = EXCLUDED.status | CASE WHEN (c.status & 32) <> 0 AND c.history_changed_at IS NOT NULL THEN 32 ELSE 0 END,
+      processed_at = EXCLUDED.processed_at,
+      error = NULL,
+      rewind_trigger_event_id = CASE WHEN (c.status & 32) <> 0 AND c.history_changed_at IS NOT NULL THEN c.rewind_trigger_event_id END,
+      rewind_flagged_at = CASE WHEN (c.status & 32) <> 0 AND c.history_changed_at IS NOT NULL THEN c.rewind_flagged_at END,
+      rewind_first_flagged_at = CASE WHEN (c.status & 32) <> 0 AND c.history_changed_at IS NOT NULL THEN c.rewind_first_flagged_at END
+    RETURNING 1
+  )
+  -- A data-modifying WITH runs to completion whether or not the query reads it, so the live upsert needs no reader.
+  SELECT count(*) INTO v_parked FROM parked;
+  RETURN v_parked;
+END;
+$$ LANGUAGE plpgsql;
+
+-- wh_complete_held_rebuilt_cursors: 906's, keeping a flag with a change point.
+-- <docs>fundamentals/messaging/collective-events#a-history-change-decides-again</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StrictOrderRebuildHoldSqlTests.cs:Completing_KeepsARewindFlagThatSaysWhereTheHistoryChanged_AndClearsAnyOtherAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_complete_held_rebuilt_cursors(
+  p_stream_ids UUID[],
+  p_perspective_names TEXT[],
+  p_last_event_ids UUID[],
+  p_statuses SMALLINT[],
+  p_generations BIGINT[],
+  p_holder UUID
+) RETURNS TABLE(out_stream_id UUID, out_perspective_name TEXT)
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+BEGIN
+  RETURN QUERY
+  WITH given AS (
+    -- One entry per pair: its last, as 556 takes it.
+    SELECT DISTINCT ON (g.stream_id, g.perspective_name)
+      g.stream_id, g.perspective_name, g.last_event_id, g.status, g.generation,
+      EXISTS (
+        SELECT 1 FROM __SCHEMA__.wh_stream_lifecycle l
+        WHERE l.stream_id = g.stream_id AND l.state = 'Archived'
+      ) AS archived
+    FROM unnest(p_stream_ids, p_perspective_names, p_last_event_ids, p_statuses, p_generations) WITH ORDINALITY
+      AS g(stream_id, perspective_name, last_event_id, status, generation, ord)
+    ORDER BY g.stream_id, g.perspective_name, g.ord DESC
+  ),
+  parked AS (
+    -- A stream archived whole holds nothing; its cursor is parked as 556 parks it.
+    INSERT INTO __SCHEMA__.wh_event_archive_cursors AS p (stream_id, perspective_name, cursor_row)
+    SELECT
+      g.stream_id,
+      g.perspective_name,
+      to_jsonb(jsonb_populate_record(NULL::__SCHEMA__.wh_perspective_cursors, jsonb_build_object(
+        'stream_id', g.stream_id,
+        'perspective_name', g.perspective_name,
+        'last_event_id', g.last_event_id,
+        'status', g.status,
+        'processed_at', NOW())))
+    FROM given g
+    WHERE g.archived
+    ORDER BY g.stream_id, g.perspective_name
+    ON CONFLICT (stream_id, perspective_name) DO UPDATE SET
+      cursor_row = p.cursor_row || jsonb_build_object(
+        'last_event_id', EXCLUDED.cursor_row -> 'last_event_id',
+        'status', EXCLUDED.cursor_row -> 'status',
+        'processed_at', EXCLUDED.cursor_row -> 'processed_at',
+        'error', NULL,
+        'rewind_trigger_event_id', NULL,
+        'rewind_flagged_at', NULL,
+        'rewind_first_flagged_at', NULL)
+    RETURNING 1
+  ),
+  written AS (
+    -- 1352 (#3028 I3): a rewind flag that says where the history changed is kept, for the rewind to decide after the rebuild.
+    UPDATE __SCHEMA__.wh_perspective_cursors c SET
+      last_event_id = g.last_event_id,
+      status = g.status | CASE WHEN (c.status & 32) <> 0 AND c.history_changed_at IS NOT NULL THEN 32 ELSE 0 END,
+      processed_at = NOW(),
+      error = NULL,
+      rewind_trigger_event_id = CASE WHEN (c.status & 32) <> 0 AND c.history_changed_at IS NOT NULL THEN c.rewind_trigger_event_id END,
+      rewind_flagged_at = CASE WHEN (c.status & 32) <> 0 AND c.history_changed_at IS NOT NULL THEN c.rewind_flagged_at END,
+      rewind_first_flagged_at = CASE WHEN (c.status & 32) <> 0 AND c.history_changed_at IS NOT NULL THEN c.rewind_first_flagged_at END,
+      stream_lock_instance_id = NULL,
+      stream_lock_expiry = NULL,
+      stream_lock_reason = NULL
+    FROM given g
+    WHERE NOT g.archived
+      AND c.stream_id = g.stream_id AND c.perspective_name = g.perspective_name
+      AND c.stream_lock_reason = 'rebuild' AND c.stream_lock_instance_id = p_holder
+      AND c.stream_lock_expiry > clock_timestamp()
+      AND COALESCE(c.generation, 0) = g.generation
+    RETURNING c.stream_id, c.perspective_name
+  )
+  -- A data-modifying WITH runs to completion whether or not the query reads it, so the parked insert needs no reader.
+  SELECT g.stream_id, g.perspective_name
+  FROM given g
+  WHERE NOT g.archived
+    AND NOT EXISTS (SELECT 1 FROM written w WHERE w.stream_id = g.stream_id AND w.perspective_name = g.perspective_name);
+END;
+$$;

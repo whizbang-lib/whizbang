@@ -1,9 +1,11 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.DependencyInjection;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.Perspectives;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
@@ -360,5 +362,86 @@ public class CollectiveStampingConvergenceTests {
     await Assert.That(accounts.Converges).IsTrue().Because(accounts.ToString());
     var ledgers = await h.VerdictAsync(CollectiveHarness.LEDGERS, a);
     await Assert.That(ledgers.Converges).IsTrue().Because(ledgers.ToString());
+  }
+
+  // #3028 I3: a rebuild folds the recorded decisions and decides none again, so a history change asked for before it is
+  // decided by the rewind that still runs after it.
+  [Test]
+  public async Task ARebuild_BeforeTheRewindAHistoryChangeAsksFor_LeavesThatRewindToDecideAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    var (a, reset, closed) = await _closedBeforeTheResetsAnchorAsync(h);
+    await _flagHistoryChangedAsync(h, a, closed);
+
+    await h.RebuildAsync(a);
+    var flagAfterTheRebuild = await h.ScalarAsync<int>(
+      "SELECT status & 32 FROM wh_perspective_cursors WHERE stream_id = @s AND perspective_name = @p", ("s", a), ("p", CollectiveHarness.ACCOUNTS));
+    _ = await h.DrainRewindsAsync();
+
+    await Assert.That(flagAfterTheRebuild).IsEqualTo(32).Because("the rebuild left the rewind asked for");
+    await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("105").Because("the rewind decided the reset again: Closed, not reached");
+    await Assert.That(await h.StampsAsync(a, reset)).IsEmpty();
+    var verdict = await h.VerdictAsync(a);
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+  }
+
+  // #3028 I3: a history change flagged while a rebuild runs (here, just before it writes its cursors) is not cleared by it.
+  [Test]
+  public async Task AHistoryChangeFlaggedWhileARebuildRuns_IsDecidedByTheRewindAfterItAsync() {
+    var flagging = new FlagBeforeTheRebuildsCursorWrite();
+    await using var h = await CollectiveHarness.CreateAsync(s => flagging.Wrap(s));
+    var (a, reset, closed) = await _closedBeforeTheResetsAnchorAsync(h);
+    flagging.Arm(h, a, closed);
+
+    await h.RebuildAsync(a);
+    _ = await h.DrainRewindsAsync();
+
+    await Assert.That(flagging.Flagged).IsTrue().Because("the control: the flag landed inside the rebuild");
+    await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("105");
+    await Assert.That(await h.StampsAsync(a, reset)).IsEmpty();
+    var verdict = await h.VerdictAsync(a);
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+  }
+
+  // H03's history: the reset reached the account at the credit of 5, then a Closed status arrives late, placed before it.
+  private static async Task<(Guid Account, Guid Reset, Guid Closed)> _closedBeforeTheResetsAnchorAsync(CollectiveHarness h) {
+    var (a, events) = await h.OpenCreditedAsync(100m, 5m);
+    var reset = await h.AppendCollectiveAsync(new StampResetOpen { Scope = CollectiveHarness.Scope(), To = 0m });
+    await h.FoldAsync(a, events);
+    await h.ApplyAsync(reset);
+    var closed = await h.AppendAsync(a, new StampStatusSet(a, "Closed"));
+    await h.PlaceBeforeLastAsync(events, closed);
+    return (a, reset, closed);
+  }
+
+  private static Task _flagHistoryChangedAsync(CollectiveHarness h, Guid stream, Guid atEvent) => h.ExecuteAsync(
+    "UPDATE wh_perspective_cursors SET status = status | 32, rewind_trigger_event_id = @e, history_changed_at = @e WHERE stream_id = @s",
+    ("s", stream), ("e", atEvent));
+
+  /// <summary>The rebuild's cursor writer, flagging a history change once just before the rebuild writes its cursors.</summary>
+  private sealed class FlagBeforeTheRebuildsCursorWrite {
+    private (CollectiveHarness Harness, Guid Stream, Guid AtEvent)? _armed;
+
+    public bool Flagged { get; private set; }
+
+    public void Wrap(IServiceCollection services) =>
+      services.AddScoped<IPerspectiveCheckpointCompleter>(sp => new Completer(
+        new EFCorePostgresPerspectiveCheckpointCompleter(sp.GetRequiredService<WorkCoordinationDbContext>()), this));
+
+    public void Arm(CollectiveHarness harness, Guid stream, Guid atEvent) => _armed = (harness, stream, atEvent);
+
+    private async Task _flagOnceAsync() {
+      if (_armed is { } armed) {
+        _armed = null;
+        await _flagHistoryChangedAsync(armed.Harness, armed.Stream, armed.AtEvent);
+        Flagged = true;
+      }
+    }
+
+    private sealed class Completer(IPerspectiveCheckpointCompleter inner, FlagBeforeTheRebuildsCursorWrite owner) : IPerspectiveCheckpointCompleter {
+      public async Task CompleteAsync(IReadOnlyList<PerspectiveCursorCompletion> completions, CancellationToken cancellationToken = default) {
+        await owner._flagOnceAsync();
+        await inner.CompleteAsync(completions, cancellationToken);
+      }
+    }
   }
 }
