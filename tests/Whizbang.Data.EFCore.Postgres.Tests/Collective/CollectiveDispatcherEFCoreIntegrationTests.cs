@@ -457,6 +457,18 @@ public class CollectiveDispatcherEFCoreIntegrationTests {
         e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
         e.Property(x => x.Version).HasColumnName("version");
       });
+      modelBuilder.Entity<PerspectiveRow<PolymorphicStrongIdModel>>(e => {
+        e.ToTable("wh_per_collective_poly_strong_id");
+        e.HasKey(x => x.Id);
+        e.Property(x => x.Id).HasColumnName("id");
+        e.Property(x => x.Data).HasColumnName("data").HasColumnType("jsonb")
+          .HasConversion(Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.ConverterFor<PolymorphicStrongIdModel>());
+        e.Property(x => x.Metadata).HasColumnName("metadata").HasColumnType("jsonb");
+        e.Property(x => x.Scope).HasColumnName("scope").HasColumnType("jsonb");
+        e.Property(x => x.CreatedAt).HasColumnName("created_at");
+        e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+        e.Property(x => x.Version).HasColumnName("version");
+      });
     }
 
     private static void _mapRow<TModel>(ModelBuilder modelBuilder, string table) where TModel : class {
@@ -553,6 +565,17 @@ public class CollectiveDispatcherEFCoreIntegrationTests {
         version INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS wh_per_collective_strong_id_overlay (
+        id UUID PRIMARY KEY,
+        data JSONB NOT NULL,
+        metadata JSONB NOT NULL,
+        scope JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL,
+        sys_created_at TIMESTAMPTZ,
+        sys_updated_at TIMESTAMPTZ,
+        version INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS wh_per_collective_poly_strong_id (
         id UUID PRIMARY KEY,
         data JSONB NOT NULL,
         metadata JSONB NOT NULL,
@@ -956,6 +979,90 @@ public class CollectiveDispatcherEFCoreIntegrationTests {
     await Assert.That(uuidStringMatched).IsTrue();
     await Assert.That(await _readStrongIdOverlayActiveAsync(objectForm)).IsFalse()
       .Because("the second event's comparison is false for the first row");
+  }
+
+  public class PolymorphicStrongIdBase {
+    public TestOrderId OrderId { get; set; }
+  }
+
+  public sealed class PolymorphicStrongIdModel : PolymorphicStrongIdBase {
+    public bool IsActive { get; set; }
+    public TestOrderId GroupId { get; set; }
+  }
+
+  internal sealed class PolymorphicStrongIdPerspective {
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Minor Code Smell", "S2325:Methods and properties that don't access instance data should be static", Justification = "Invoked through the instance invoker the generator emits; a static member does not compile there.")]
+    public ICollectiveSpec<PolymorphicStrongIdModel> SetActiveAndGroup(SetActiveEvent e) {
+      var activated = TestOrderId.From(e.OverlayId);
+      var group = TestOrderId.From(e.GlobalTemplateId);
+      return new WhereSpec(
+        s => s.SetProperty(o => o.IsActive, o => o.OrderId == activated)
+              .SetProperty(o => o.GroupId, group),
+        r => r.Data.GroupId == group);
+    }
+
+    private sealed record WhereSpec(
+        Expression<Action<ICollectiveSetters<PolymorphicStrongIdModel>>> Setters,
+        Expression<Func<PerspectiveRow<PolymorphicStrongIdModel>, bool>>? Where) : ICollectiveSpec<PolymorphicStrongIdModel>;
+  }
+
+  /// <summary>
+  /// On a polymorphic table (scalar <c>jsonb</c> mapping), collective setters and predicates handle strongly-typed
+  /// ids (including inherited properties) in both stored forms (#3096).
+  /// </summary>
+  [Test]
+  public async Task DispatchAsync_PolymorphicTableWithStrongIds_MatchesBothFormsAndWritesGateFormAsync() {
+    var group = Guid.CreateVersion7();
+    var (objectForm, uuidString) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    await using (var conn = new NpgsqlConnection(_connectionString)) {
+      await conn.OpenAsync();
+      var scopeJson = JsonSerializer.Serialize(new PerspectiveScope { TenantId = "t-A" });
+      await conn.ExecuteAsync("""
+        INSERT INTO wh_per_collective_poly_strong_id (id, data, metadata, scope, created_at, updated_at, version)
+        VALUES
+          (@id1, @d1::jsonb, '{}'::jsonb, @scope::jsonb, now(), now(), 1),
+          (@id2, @d2::jsonb, '{}'::jsonb, @scope::jsonb, now(), now(), 1);
+        """, new {
+        id1 = objectForm,
+        d1 = $$$"""{"OrderId": {"Value": "{{{objectForm}}}"}, "IsActive": false, "GroupId": {"Value": "{{{group}}}"}}""",
+        id2 = uuidString,
+        d2 = $$"""{"OrderId": "{{uuidString}}", "IsActive": false, "GroupId": "{{group}}"}""",
+        scope = scopeJson,
+      });
+    }
+    var services = new ServiceCollection();
+    services.AddSingleton(new PolymorphicStrongIdPerspective());
+    var dispatcher = new CollectiveDispatcher(
+      services.BuildServiceProvider(),
+      [new(typeof(PolymorphicStrongIdModel), typeof(SetActiveEvent), typeof(PolymorphicStrongIdPerspective),
+        nameof(PolymorphicStrongIdPerspective.SetActiveAndGroup), CollectiveScopeHandling.Custom, CollectiveSpecKind.Linq,
+        static (h, e, _) => ((PolymorphicStrongIdPerspective)h).SetActiveAndGroup((SetActiveEvent)e))],
+      [new TenantCollectiveScopeResolver()],
+      [new EFCoreCollectiveEventExecutor<PolymorphicStrongIdModel>()]);
+
+    var result = await dispatcher.DispatchAsync(
+      new SetActiveEvent { OverlayId = objectForm, GlobalTemplateId = group, Scope = new TenantCollectiveScope("t-A") },
+      Guid.NewGuid(), _ctx!, default);
+
+    await Assert.That(result.AffectedRowCount).IsEqualTo(2);
+    await using var check = new NpgsqlConnection(_connectionString);
+    await check.OpenAsync();
+    var active1 = await check.ExecuteScalarAsync<bool>("SELECT (data->>'IsActive')::bool FROM wh_per_collective_poly_strong_id WHERE id = @id;", new { id = objectForm });
+    var active2 = await check.ExecuteScalarAsync<bool>("SELECT (data->>'IsActive')::bool FROM wh_per_collective_poly_strong_id WHERE id = @id;", new { id = uuidString });
+    var storedGroup = await check.ExecuteScalarAsync<string>("SELECT (data->'GroupId')::text FROM wh_per_collective_poly_strong_id WHERE id = @id;", new { id = objectForm });
+    await Assert.That(active1).IsTrue();
+    await Assert.That(active2).IsFalse();
+    await Assert.That(storedGroup).IsEqualTo($$"""{"Value": "{{group}}"}""");
+
+    // When the gate is open (or scoped to UUID string), the collective setter writes the UUID string instead.
+    using (Whizbang.Data.Postgres.StrongIdDocumentForms.ScopeTo(uuidString: true)) {
+      var openResult = await dispatcher.DispatchAsync(
+        new SetActiveEvent { OverlayId = uuidString, GlobalTemplateId = group, Scope = new TenantCollectiveScope("t-A") },
+        Guid.NewGuid(), _ctx!, default);
+      await Assert.That(openResult.AffectedRowCount).IsEqualTo(2);
+    }
+    var storedGroupAfterOpen = await check.ExecuteScalarAsync<string>("SELECT (data->'GroupId')::text FROM wh_per_collective_poly_strong_id WHERE id = @id;", new { id = objectForm });
+    await Assert.That(storedGroupAfterOpen).IsEqualTo($"\"{group}\"");
   }
 
   private async Task _seedStrongIdOverlayAsync(Guid id, string storedOrderId, Guid globalTemplateId) {

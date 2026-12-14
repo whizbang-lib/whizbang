@@ -168,6 +168,8 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
     // and a version bump — a collective UPDATE that writes only `data` would leave those stale and break
     // change-detection (delta sync, downstream mirrors, "recently changed" reads) — and a consumer can override
     // or extend that stamping via hooks. A resumed apply stamps the apply's first timestamp, the one its record holds.
+    // Escape braces because EF's SqlQueryRaw parses the SQL as a composite format string even when every parameter is
+    // a named NpgsqlParameter (e.g. a strong-id predicate's LIKE '{%').
     var batch = new BatchPlan(
       CollectiveApplyProgress.Render(new CollectiveApplyBatch {
         Table = table,
@@ -177,7 +179,7 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
         SetList = setList + hookPlan.RenderStoreColumnSetTail(CollectiveApplyProgress.APPLIED_AT_SQL),
         BatchSize = batchSize,
         SerializedByTheApplyLock = lockKey is not null,
-      }),
+      }).Replace("{", "{{").Replace("}", "}}"),
       table,
       _statementParameters(where, setParameters, hookPlan.StoreColumns));
     var eventId = collectiveEventId == Guid.Empty ? (Guid)TrackedGuid.New() : collectiveEventId;

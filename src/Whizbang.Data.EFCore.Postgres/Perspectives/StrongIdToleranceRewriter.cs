@@ -73,6 +73,15 @@ internal sealed class StrongIdToleranceRewriter(
         json.Type,
         mapping),
 
+      SqlUnaryExpression {
+        OperatorType: ExpressionType.Convert,
+        TypeMapping: WhizbangIdTypeMapping mapping,
+        Operand: PgJsonTraversalExpression traversal
+      } cast => _eitherForm(_traversalAsText(traversal), cast.Type, mapping),
+
+      PgJsonTraversalExpression { TypeMapping: WhizbangIdTypeMapping mapping } traversal =>
+        _eitherForm(_traversalAsText(traversal), traversal.Type, mapping),
+
       PgTableValuedFunctionExpression { ColumnInfos: { } columns } recordSet
         when columns.Any(c => c.TypeMapping is WhizbangIdTypeMapping) => _readIdsAsText(recordSet, columns),
 
@@ -119,6 +128,14 @@ internal sealed class StrongIdToleranceRewriter(
     return new SqlFunctionExpression(
       "uuid", [guidText], nullable: true, argumentsPropagateNullability: [false], idType, mapping);
   }
+
+  private PgJsonTraversalExpression _traversalAsText(PgJsonTraversalExpression traversal) =>
+    new(
+      (SqlExpression)Visit(traversal.Expression),
+      [.. traversal.Path.Select(p => (SqlExpression)Visit(p))],
+      returnsText: true,
+      typeof(string),
+      text);
 
   /// <summary>The record set with each id column read as text, remembered so the columns that read it follow.</summary>
   private PgTableValuedFunctionExpression _readIdsAsText(
