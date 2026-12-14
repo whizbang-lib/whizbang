@@ -56,7 +56,7 @@ public class CollectiveOptionsResolutionTests {
 
   [Test]
   public async Task Resolve_WithNothingOverridden_IsTheDefaultsAsync() {
-    var resolved = CollectiveDefaults.Default.Resolve(_entry(), perApply: null);
+    var resolved = CollectiveDefaults.BuiltIn().Resolve(_entry(), perApply: null);
 
     await Assert.That(resolved).IsEqualTo(new ResolvedCollectiveOptions(
       ResolvedCollectiveOptions.CURRENT_VERSION, SoftDeletedRowTreatment.Apply, AbsentRowTreatment.Defer, AbsentRowTreatment.Defer,
@@ -65,19 +65,19 @@ public class CollectiveOptionsResolutionTests {
 
   [Test]
   public async Task Resolve_APerApplyBatchSizeBelowOne_InheritsAsync() {
-    var resolved = CollectiveDefaults.Default.Resolve(_entry(), new CollectiveApplyOptions { BatchSize = 0 });
+    var resolved = CollectiveDefaults.BuiltIn().Resolve(_entry(), new CollectiveApplyOptions { BatchSize = 0 });
 
     await Assert.That(resolved.BatchSize).IsEqualTo(1000);
   }
 
   [Test]
   public async Task Resolve_WithANullEntry_ThrowsAsync() {
-    await Assert.That(() => CollectiveDefaults.Default.Resolve(null!, null)).Throws<ArgumentNullException>();
+    await Assert.That(() => CollectiveDefaults.BuiltIn().Resolve(null!, null)).Throws<ArgumentNullException>();
   }
 
   [Test]
   public async Task Validate_CompleteDefaults_PassAsync() {
-    await Assert.That(() => CollectiveDefaults.Default.Validate()).ThrowsNothing();
+    await Assert.That(() => CollectiveDefaults.BuiltIn().Validate()).ThrowsNothing();
   }
 
   [Test]

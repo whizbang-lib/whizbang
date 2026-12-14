@@ -37,7 +37,7 @@ public class CollectiveDefaultsRegistrationTests {
     var fallback = unconfiguredProvider.GetRequiredService<CollectiveDefaults>();
     var custom = configuredProvider.GetRequiredService<CollectiveDefaults>();
 
-    await Assert.That(fallback).IsEqualTo(CollectiveDefaults.Default);
+    await Assert.That(fallback).IsEqualTo(CollectiveDefaults.BuiltIn());
     await Assert.That(custom.BatchSize).IsEqualTo(7);
     await Assert.That(custom.StatementTimeoutSeconds).IsEqualTo(9);
     await Assert.That(custom.ReplaySpecCacheCapacity).IsEqualTo(11);

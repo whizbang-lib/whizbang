@@ -70,7 +70,7 @@ public class CollectiveApplyLockBusyExceptionTests {
 
   [Test]
   public async Task CollectiveDefaults_WaitsAgainAfterABusyLock_FiveTimesByDefaultAsync() {
-    await Assert.That(CollectiveDefaults.Default.LockWaitRenewals).IsEqualTo(5)
+    await Assert.That(CollectiveDefaults.BuiltIn().LockWaitRenewals).IsEqualTo(5)
       .Because("a batch behind another keeps its lease and waits up to three minutes at the default thirty-second wait");
   }
 }

@@ -324,7 +324,7 @@ public class DapperCollectiveUnitTests {
     var entry = _entryFor<EvtB>(); // entry says EvtB but we pass EvtA
     await Assert.That(() => DapperCollectiveEventApplier<JobModel>.ApplyAsync(
         entry, new Handler(), new EvtA { Scope = new TenantCollectiveScope("t") },
-        new TenantCollectiveScopeResolver(), new Factory(), "wh_per_x", _noSiblings, CollectiveDefaults.Default, default))
+        new TenantCollectiveScopeResolver(), new Factory(), "wh_per_x", _noSiblings, CollectiveDefaults.BuiltIn(), default))
       .Throws<ArgumentException>();
   }
 
@@ -333,7 +333,7 @@ public class DapperCollectiveUnitTests {
     var entry = _entryFor<EvtA>();
     await Assert.That(() => DapperCollectiveEventApplier<JobModel>.ApplyAsync(
         entry, new Handler(), new EvtA { Scope = new OtherScope() },
-        new TenantCollectiveScopeResolver(), new Factory(), "wh_per_x", _noSiblings, CollectiveDefaults.Default, default))
+        new TenantCollectiveScopeResolver(), new Factory(), "wh_per_x", _noSiblings, CollectiveDefaults.BuiltIn(), default))
       .Throws<ArgumentException>();
   }
 
@@ -342,7 +342,7 @@ public class DapperCollectiveUnitTests {
     var entry = _entryFor<EvtA>();
     await Assert.That(() => DapperCollectiveEventApplier<JobModel>.ApplyAsync(
         entry, new Handler(), new EvtA { Scope = new TenantCollectiveScope("t") },
-        new TenantCollectiveScopeResolver(), null!, "wh_per_x", _noSiblings, CollectiveDefaults.Default, default))
+        new TenantCollectiveScopeResolver(), null!, "wh_per_x", _noSiblings, CollectiveDefaults.BuiltIn(), default))
       .Throws<ArgumentNullException>();
   }
 
@@ -539,7 +539,7 @@ public class DapperCollectiveUnitTests {
     await Assert.That(() => DapperCollectiveEventApplier<JobModel>.ApplyAsync(
         wrongModelEntry, new Handler(), new EvtA { Scope = new TenantCollectiveScope("t") },
         new TenantCollectiveScopeResolver(), new Factory(), "wh_per_x", _noSiblings,
-        CollectiveDefaults.Default, default))
+        CollectiveDefaults.BuiltIn(), default))
       .Throws<ArgumentException>()
       .WithMessageContaining(nameof(OtherModel));
   }
@@ -557,7 +557,7 @@ public class DapperCollectiveUnitTests {
     await Assert.That(() => DapperCollectiveEventApplier<JobModel>.ApplyAsync(
         nullSpecEntry, new Handler(), new EvtA { Scope = new TenantCollectiveScope("t") },
         new TenantCollectiveScopeResolver(), new Factory(), "wh_per_x", _noSiblings,
-        CollectiveDefaults.Default, default))
+        CollectiveDefaults.BuiltIn(), default))
       .Throws<InvalidOperationException>()
       .WithMessageContaining(nameof(Handler));
   }
@@ -574,7 +574,7 @@ public class DapperCollectiveUnitTests {
     await Assert.That(() => DapperCollectiveEventApplier<JobModel>.ApplyAsync(
         wrongSpecEntry, new Handler(), new EvtA { Scope = new TenantCollectiveScope("t") },
         new TenantCollectiveScopeResolver(), new Factory(), "wh_per_x", _noSiblings,
-        CollectiveDefaults.Default, default))
+        CollectiveDefaults.BuiltIn(), default))
       .Throws<InvalidOperationException>();
   }
 
@@ -591,7 +591,7 @@ public class DapperCollectiveUnitTests {
     await Assert.That(() => DapperCollectiveEventApplier<JobModel>.ApplyAsync(
         wrongModelEntry, new Handler(), new EvtA { Scope = new TenantCollectiveScope("t") },
         new TenantCollectiveScopeResolver(), new Factory(), "wh_per_x", _noSiblings,
-        CollectiveDefaults.Default, default))
+        CollectiveDefaults.BuiltIn(), default))
       .Throws<ArgumentException>()
       .Because("the factory throws when used — reaching it would mean validation ran too late");
   }

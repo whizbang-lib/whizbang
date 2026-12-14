@@ -574,7 +574,7 @@ public class CollectiveReplaySpecCacheTests {
 
   [Test]
   public async Task TheDefaultCapacity_Is4096Async() {
-    await Assert.That(CollectiveDefaults.Default.ReplaySpecCacheCapacity).IsEqualTo(4096)
+    await Assert.That(CollectiveDefaults.BuiltIn().ReplaySpecCacheCapacity).IsEqualTo(4096)
       .Because("enough for a tenant with thousands of collectives for one model, at about 5.5 KB each: 22 MB at most per replay");
   }
 

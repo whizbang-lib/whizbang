@@ -101,7 +101,7 @@ public class DapperCollectiveEventApplierCoverageTests : PostgresTestBase {
 
     var affected = await DapperCollectiveEventApplier<JobModel>.ApplyAsync(
       _entry(), new JobPerspective(), new ArchiveEvent { Scope = new TenantCollectiveScope("t-cov-batch") },
-      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, CollectiveDefaults.Default,
+      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, CollectiveDefaults.BuiltIn(),
       logger: null, hookRegistry: null, onBatchApplied: _ => { batchCallCount++; return ValueTask.CompletedTask; });
 
     await Assert.That(affected).IsEqualTo(1)
@@ -133,7 +133,7 @@ public class DapperCollectiveEventApplierCoverageTests : PostgresTestBase {
 
     var affected = await DapperCollectiveEventApplier<JobModel>.ApplyAsync(
       _entry(), new JobPerspective(), new ArchiveEvent { Scope = new TenantCollectiveScope("t-cov-open") },
-      new TenantCollectiveScopeResolver(), factory, TABLE, _noSiblings, CollectiveDefaults.Default, default);
+      new TenantCollectiveScopeResolver(), factory, TABLE, _noSiblings, CollectiveDefaults.BuiltIn(), default);
 
     await Assert.That(affected).IsEqualTo(1)
       .Because("The applier must open the closed connection itself before issuing any command on it.");
@@ -151,7 +151,7 @@ public class DapperCollectiveEventApplierCoverageTests : PostgresTestBase {
     await _createTableAsync();
     var job = Guid.NewGuid();
     await _seedAsync(job, "t-cov-timeout", "Active");
-    var options = CollectiveDefaults.Default with { StatementTimeoutSeconds = 5 };
+    var options = CollectiveDefaults.BuiltIn() with { StatementTimeoutSeconds = 5 };
 
     var affected = await DapperCollectiveEventApplier<JobModel>.ApplyAsync(
       _entry(), new JobPerspective(), new ArchiveEvent { Scope = new TenantCollectiveScope("t-cov-timeout") },
@@ -177,7 +177,7 @@ public class DapperCollectiveEventApplierCoverageTests : PostgresTestBase {
 
     var affected = await DapperCollectiveEventApplier<JobModel>.ApplyAsync(
       _entry(), new JobPerspective(), new ArchiveEvent { Scope = new TenantCollectiveScope("t-cov-empty") },
-      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, CollectiveDefaults.Default, default);
+      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, CollectiveDefaults.BuiltIn(), default);
 
     await Assert.That(affected).IsEqualTo(0)
       .Because("No row's scope matches t-cov-empty, so the batch's SELECT returns no ids and nothing is updated.");

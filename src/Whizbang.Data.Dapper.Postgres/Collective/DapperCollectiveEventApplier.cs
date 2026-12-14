@@ -135,7 +135,7 @@ public static class DapperCollectiveEventApplier<TModel> where TModel : class {
       TypeNameFormatter.FormatClrTypeName(typeof(TModel)), recording.Tenant, recording.Options,
       CollectiveFingerprint.Of(whereClause.SqlFragment, whereClause.Parameters),
       CollectiveFingerprint.Of(setList, setClause.Parameters)));
-    var batchSize = effectiveOptions.BatchSize > 0 ? effectiveOptions.BatchSize : CollectiveDefaults.Default.BatchSize;
+    var batchSize = effectiveOptions.BatchSize > 0 ? effectiveOptions.BatchSize : CollectiveDefaults.BuiltIn().BatchSize;
 
     // §4 keyset batch + §5a exclusive advisory lock per (table, scope), mirroring EFCoreCollectiveAdapter: one statement
     // per batch reads the apply's progress record, selects the next batch after it, moves the record and updates the

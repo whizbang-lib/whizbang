@@ -39,7 +39,7 @@ public class CollectiveEventApplierTests {
     await using var ctx = _newCtx();
 
     await Assert.That(() => CollectiveEventApplier<JobModel>.ApplyAsync(
-        entry, new Handler(), evt, resolver, ctx, Guid.NewGuid(), CollectiveDefaults.Default))
+        entry, new Handler(), evt, resolver, ctx, Guid.NewGuid(), CollectiveDefaults.BuiltIn()))
       .ThrowsExactly<ArgumentException>()
       .Because("Entry registered for TypeA but dispatched a TypeB — that's a registry routing bug, not a domain condition.");
   }
@@ -52,7 +52,7 @@ public class CollectiveEventApplierTests {
     await using var ctx = _newCtx();
 
     await Assert.That(() => CollectiveEventApplier<JobModel>.ApplyAsync(
-        entry, new Handler(), evt, resolver, ctx, Guid.NewGuid(), CollectiveDefaults.Default))
+        entry, new Handler(), evt, resolver, ctx, Guid.NewGuid(), CollectiveDefaults.BuiltIn()))
       .ThrowsExactly<ArgumentException>()
       .Because("Dispatching to CollectiveEventApplier<JobModel> with an entry whose ModelType is OtherModel means the type-fanout in the upstream dispatcher is wrong.");
   }
@@ -65,7 +65,7 @@ public class CollectiveEventApplierTests {
     await using var ctx = _newCtx();
 
     await Assert.That(() => CollectiveEventApplier<JobModel>.ApplyAsync(
-        entry, new Handler(), evt, resolver, ctx, Guid.NewGuid(), CollectiveDefaults.Default))
+        entry, new Handler(), evt, resolver, ctx, Guid.NewGuid(), CollectiveDefaults.BuiltIn()))
       .ThrowsExactly<ArgumentException>()
       .Because("DI should have dispatched the 'tenant' event to the tenant resolver — a mismatched resolver means the registry lookup is wrong.");
   }
@@ -77,7 +77,7 @@ public class CollectiveEventApplierTests {
     var evt = new TypeA(new TenantScope("t"));
     await using var ctx = _newCtx();
     await Assert.That(() => CollectiveEventApplier<JobModel>.ApplyAsync(
-        null!, new Handler(), evt, new StubResolver("tenant"), ctx, Guid.NewGuid(), CollectiveDefaults.Default))
+        null!, new Handler(), evt, new StubResolver("tenant"), ctx, Guid.NewGuid(), CollectiveDefaults.BuiltIn()))
       .ThrowsExactly<ArgumentNullException>();
   }
 
@@ -87,7 +87,7 @@ public class CollectiveEventApplierTests {
     var evt = new TypeA(new TenantScope("t"));
     await using var ctx = _newCtx();
     await Assert.That(() => CollectiveEventApplier<JobModel>.ApplyAsync(
-        entry, null!, evt, new StubResolver("tenant"), ctx, Guid.NewGuid(), CollectiveDefaults.Default))
+        entry, null!, evt, new StubResolver("tenant"), ctx, Guid.NewGuid(), CollectiveDefaults.BuiltIn()))
       .ThrowsExactly<ArgumentNullException>();
   }
 

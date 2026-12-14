@@ -95,7 +95,7 @@ public class CollectiveAdapterNullAndSchemaTests {
     await _runnerWriteAsync(unassigned, new NullableTicketModel { Lane = null, Priority = 1 });
     await _runnerWriteAsync(assigned, new NullableTicketModel { Lane = "hot", Priority = 1 });
 
-    await _applyAsync(new NullableTicketSpec(s => s.SetProperty(t => t.IsUnassigned, t => t.Lane == null)), CollectiveDefaults.Default);
+    await _applyAsync(new NullableTicketSpec(s => s.SetProperty(t => t.IsUnassigned, t => t.Lane == null)), CollectiveDefaults.BuiltIn());
 
     await using var conn = await _openAsync();
     await Assert.That(await conn.QuerySingleAsync<bool>($"SELECT (data->>'IsUnassigned')::boolean FROM {TABLE} WHERE id = @id", new { id = unassigned }))
@@ -116,7 +116,7 @@ public class CollectiveAdapterNullAndSchemaTests {
 
     var affected = await _applyAsync(
       new NullableTicketSpec(s => s.SetProperty(t => t.Title, "Changed"), r => r.Data.Priority < noLimit),
-      CollectiveDefaults.Default);
+      CollectiveDefaults.BuiltIn());
 
     await Assert.That(affected).IsEqualTo(0);
     await using var conn = await _openAsync();

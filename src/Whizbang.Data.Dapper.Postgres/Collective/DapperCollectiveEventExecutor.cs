@@ -51,7 +51,7 @@ public sealed class DapperCollectiveEventExecutor<TModel> : ICollectiveEventExec
     ArgumentNullException.ThrowIfNull(siblingTables);
     _tableName = tableName;
     _siblingTables = siblingTables;
-    _options = options ?? CollectiveDefaults.Default;
+    _options = options ?? CollectiveDefaults.BuiltIn();
     _logger = logger;
     _hookRegistry = hookRegistry;
   }

@@ -26,6 +26,11 @@ namespace Whizbang.Core.Perspectives;
   "Whizbang:Postgres:CollectiveApplyStatementTimeoutSeconds", "Whizbang:Collectives:StatementTimeoutSeconds")]
 [Whizbang.Core.Configuration.RemovedConfigurationKey(
   "Whizbang:Postgres:CollectiveReplaySpecCacheCapacity", "Whizbang:Collectives:ReplaySpecCacheCapacity")]
+[Whizbang.Core.Configuration.RemovedConfigurationKey("Whizbang:Postgres:*:CollectiveApplyBatchSize", "Whizbang:Collectives:BatchSize")]
+[Whizbang.Core.Configuration.RemovedConfigurationKey(
+  "Whizbang:Postgres:*:CollectiveApplyStatementTimeoutSeconds", "Whizbang:Collectives:StatementTimeoutSeconds")]
+[Whizbang.Core.Configuration.RemovedConfigurationKey(
+  "Whizbang:Postgres:*:CollectiveReplaySpecCacheCapacity", "Whizbang:Collectives:ReplaySpecCacheCapacity")]
 public sealed record CollectiveDefaults {
   /// <summary>The configuration section the defaults bind from.</summary>
   public const string SECTION = "Whizbang:Collectives";
@@ -146,8 +151,14 @@ public sealed record CollectiveDefaults {
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveStampedReplayTests.cs:ARewindThatDecidesAgain_RecordsHowMany_AndWarnsNamingTheRow_AboveTheThresholdAsync</tests>
   public int RedecisionWarnThreshold { get; set; } = 1000;
 
-  /// <summary>The framework default policy.</summary>
-  public static CollectiveDefaults Default { get; } = new();
+  /// <summary>
+  /// The framework default policy, a new instance on every call. A method, not a property: the configuration binder binds
+  /// a type's properties, so a shared default reachable as one could be changed by a key under
+  /// <c>Whizbang:Collectives:Default</c>, and the binder recursed into it.
+  /// </summary>
+  /// <returns>The built-in defaults.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveDefaultsStartupValidationTests.cs:ADefaultSubsection_NeitherChangesTheBuiltInDefaults_NorIsBoundAsync</tests>
+  public static CollectiveDefaults BuiltIn() => new();
 
   /// <summary>
   /// The policy for one handler's apply: this policy with the handler's <c>[CollectiveApplyFor]</c>

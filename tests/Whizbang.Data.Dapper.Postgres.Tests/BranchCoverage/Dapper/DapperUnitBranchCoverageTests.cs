@@ -170,7 +170,7 @@ public class DapperUnitBranchCoverageTests {
 
     var options = provider.GetRequiredService<CollectiveDefaults>();
 
-    await Assert.That(options).IsEqualTo(CollectiveDefaults.Default);
+    await Assert.That(options).IsEqualTo(CollectiveDefaults.BuiltIn());
   }
 
   /// <summary>The consumer's collective defaults carry their batch size and statement timeout into collective applies.</summary>

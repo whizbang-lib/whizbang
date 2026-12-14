@@ -153,7 +153,7 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
     // compiler still records `where.ReferencedJsonPaths` as the compile-time basis for any future
     // per-property startup index, but nothing creates indexes at apply time anymore.
 
-    var batchSize = options.BatchSize > 0 ? options.BatchSize : CollectiveDefaults.Default.BatchSize;
+    var batchSize = options.BatchSize > 0 ? options.BatchSize : CollectiveDefaults.BuiltIn().BatchSize;
 
     // Per-(table,scope) exclusive advisory lock so collective applies to the same table+scope serialize
     // (across pods) instead of convoying; disjoint scopes hash to different keys and run concurrently.

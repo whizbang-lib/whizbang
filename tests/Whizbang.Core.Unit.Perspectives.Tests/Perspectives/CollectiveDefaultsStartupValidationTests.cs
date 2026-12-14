@@ -28,11 +28,33 @@ public class CollectiveDefaultsStartupValidationTests {
     await Assert.That(good.GetRequiredService<IOptions<CollectiveDefaults>>().Value.BatchSize).IsEqualTo(50);
   }
 
+  // The built-in defaults are not a setting: a key under Whizbang:Collectives:Default neither reaches them nor sends the
+  // binder into them (it recursed without end under a configuration that answers every key).
+  [Test]
+  public async Task ADefaultSubsection_NeitherChangesTheBuiltInDefaults_NorIsBoundAsync() {
+    await using var provider = _provider(new() { ["Whizbang:Collectives:Default:BatchSize"] = "7", ["Whizbang:Collectives:BatchSize"] = "50" });
+
+    var bound = provider.GetRequiredService<IOptions<CollectiveDefaults>>().Value;
+
+    await Assert.That(bound.BatchSize).IsEqualTo(50);
+    await Assert.That(CollectiveDefaults.BuiltIn().BatchSize).IsEqualTo(1000).Because("the built-in defaults are never bound");
+  }
+
   [Test]
   [Arguments("Whizbang:Postgres:CollectiveApplyBatchSize", "Whizbang:Collectives:BatchSize")]
   [Arguments("Whizbang:Postgres:CollectiveApplyStatementTimeoutSeconds", "Whizbang:Collectives:StatementTimeoutSeconds")]
   [Arguments("Whizbang:Postgres:CollectiveReplaySpecCacheCapacity", "Whizbang:Collectives:ReplaySpecCacheCapacity")]
   public async Task TheReplacedPostgresKeys_AreDeclaredRemoved_NamingTheirReplacementAsync(string removed, string replacement) {
+    await Assert.That(ConfigurationManifestRegistry.FindRemovedKey(removed)?.ReplacedBy).IsEquivalentTo(new[] { replacement });
+  }
+
+  // A named database's section (Whizbang:Postgres:<name>:...) carried the same three keys, so each is declared removed
+  // in that form too, and the startup check matches it for any database name.
+  [Test]
+  [Arguments("Whizbang:Postgres:orders:CollectiveApplyBatchSize", "Whizbang:Collectives:BatchSize")]
+  [Arguments("Whizbang:Postgres:orders:CollectiveApplyStatementTimeoutSeconds", "Whizbang:Collectives:StatementTimeoutSeconds")]
+  [Arguments("Whizbang:Postgres:Reporting:CollectiveReplaySpecCacheCapacity", "Whizbang:Collectives:ReplaySpecCacheCapacity")]
+  public async Task TheReplacedPerDatabaseKeys_AreDeclaredRemoved_ForAnyDatabaseNameAsync(string removed, string replacement) {
     await Assert.That(ConfigurationManifestRegistry.FindRemovedKey(removed)?.ReplacedBy).IsEquivalentTo(new[] { replacement });
   }
 

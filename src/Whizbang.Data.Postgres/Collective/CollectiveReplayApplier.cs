@@ -257,7 +257,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     // collective's type is a concrete type a generated registration names with typeof, so it always has a full name.
     _collectiveStreamTypes = [.. entries.Select(e => TypeNameFormatter.FormatClrTypeName(e.EventType)).Distinct(StringComparer.Ordinal)];
     // #3048: the scope's replay keeps each collective's compiled spec, up to the host's capacity.
-    var defaults = services.GetService<CollectiveDefaults>() ?? CollectiveDefaults.Default;
+    var defaults = services.GetService<CollectiveDefaults>() ?? CollectiveDefaults.BuiltIn();
     var capacity = defaults.ReplaySpecCacheCapacity;
     _redecisionWarnThreshold = defaults.RedecisionWarnThreshold;
     _maxCatchUp = Math.Max(1, defaults.MaxCatchUpAppliesPerRewind);

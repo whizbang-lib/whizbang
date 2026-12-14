@@ -133,7 +133,7 @@ public class CollectiveApplyProgressTests {
   // #3028: an apply records the tenant of a tenant scope, and none for any other scope kind.
   [Test]
   public async Task Recording_TakesTheTenantOfATenantScope_AndNoneOfAnotherAsync() {
-    var options = Whizbang.Core.Perspectives.CollectiveDefaults.Default.Resolve(
+    var options = Whizbang.Core.Perspectives.CollectiveDefaults.BuiltIn().Resolve(
       new Whizbang.Core.Perspectives.CollectiveApplyEntry(typeof(object), typeof(object), typeof(object), "Apply", default, default,
         static (_, _, _) => new object()), perApply: null);
 

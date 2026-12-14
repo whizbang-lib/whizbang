@@ -161,7 +161,7 @@ public class SharedVectorFieldTests : EFCoreTestBase {
     await using var context = _context();
     return await CollectiveEventApplier<SharedVectorDocument>.ApplyAsync(
       entry, new SpecHandler(), new SharedVectorCollectiveEvent { Scope = new TenantCollectiveScope("t-A") },
-      new TenantCollectiveScopeResolver(), context, Guid.NewGuid(), CollectiveDefaults.Default);
+      new TenantCollectiveScopeResolver(), context, Guid.NewGuid(), CollectiveDefaults.BuiltIn());
   }
 
   // ===== helpers =====

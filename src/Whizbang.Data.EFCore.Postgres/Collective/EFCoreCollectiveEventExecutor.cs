@@ -30,7 +30,7 @@ public sealed class EFCoreCollectiveEventExecutor<TModel>(
     CollectiveDefaults? options = null, CollectiveApplyHookRegistry? hookRegistry = null) : ICollectiveEventExecutor
     where TModel : class {
 
-  private readonly CollectiveDefaults _options = options ?? CollectiveDefaults.Default;
+  private readonly CollectiveDefaults _options = options ?? CollectiveDefaults.BuiltIn();
   private readonly CollectiveApplyHookRegistry? _hookRegistry = hookRegistry;
 
   /// <inheritdoc />
