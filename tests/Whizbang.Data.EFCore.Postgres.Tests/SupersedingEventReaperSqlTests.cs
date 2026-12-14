@@ -223,6 +223,8 @@ public class SupersedingEventReaperSqlTests : EFCoreTestBase {
     await Assert.That(await _cursorEventAsync(conn, stream, "EmbeddingView")).IsEqualTo(newer[0])
       .Because("the cursor moves on to the copy that took the key's place");
     await Assert.That(await _storedAsync(conn, stream)).IsEquivalentTo([newer[0]]);
+    await Assert.That(await _rewindAsync(conn, stream, "EmbeddingView")).IsEqualTo("0|-|-")
+      .Because("a forward hand-on: the newer copy already holds the history, so nothing changed it (#3028 I3)");
   }
 
   [Test]
@@ -280,6 +282,9 @@ public class SupersedingEventReaperSqlTests : EFCoreTestBase {
     await Assert.That(await _reapAsync(conn)).IsEqualTo(1L);
     await Assert.That(await _cursorEventAsync(conn, stream, "EmbeddingView")).IsEqualTo(newest[0])
       .Because("the newest copy is the last event of the stream once the restored older copy is gone");
+    await Assert.That(await _rewindAsync(conn, stream, "EmbeddingView")).IsEqualTo($"32|{newest[0]}|{newest[0]}")
+      .Because("the cursor stepped back below the row's recorded position: the rewind is flagged from there, and the "
+             + "history changed there (#3028 I3)");
   }
 
   [Test]
@@ -452,6 +457,16 @@ public class SupersedingEventReaperSqlTests : EFCoreTestBase {
     var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
     return conn;
+  }
+
+  // #3028 I3: what a cursor's rewind flag says: the flag, where the history changed, and the trigger ("-" for none).
+  private static async Task<string> _rewindAsync(NpgsqlConnection conn, Guid stream, string perspective) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT (status & 32)::text || '|' || COALESCE(history_changed_at::text, '-') || '|' "
+      + "|| COALESCE(rewind_trigger_event_id::text, '-') FROM wh_perspective_cursors WHERE stream_id = @s AND perspective_name = @p";
+    cmd.Parameters.AddWithValue("s", stream);
+    cmd.Parameters.AddWithValue("p", perspective);
+    return (string)(await cmd.ExecuteScalarAsync())!;
   }
 
   private static async Task<NpgsqlConnection> _openAsync(WorkCoordinationDbContext dbContext) {

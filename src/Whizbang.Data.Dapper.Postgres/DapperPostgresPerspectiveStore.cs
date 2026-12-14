@@ -325,6 +325,21 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     }
   }
 
+  // The ordering guard, and, for a replay write that consults its row's change point (#3028 I3), the clause that lets it
+  // lower the recorded position to a frontier at or above that point.
+  private string _guard(string incoming, bool ordersOnEventId, string? historyPerspective) {
+    var ordering = PerspectiveRowVersionCommands.OrderingGuard(_table, incoming, ordersOnEventId);
+    return historyPerspective is null
+      ? ordering
+      : $"({ordering}) OR " + PerspectiveRowVersionCommands.HistoryChangeGuard("", "@p_id", "@p_hcp", incoming, ordersOnEventId);
+  }
+
+  private static void _bindHistoryChange(NpgsqlCommand cmd, string? historyPerspective) {
+    if (historyPerspective is not null) {
+      cmd.Parameters.Add(new NpgsqlParameter("p_hcp", NpgsqlDbType.Text) { Value = historyPerspective });
+    }
+  }
+
   // The rows a statement affected: its own count, or, for one that writes decisions too (#3028 I3), the count it selects.
   private static async Task<int> _executeAsync(NpgsqlCommand cmd, CancellationToken cancellationToken) =>
     CollectiveDecisionSql.IsBound(cmd)
@@ -418,8 +433,10 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     // write is not ordered on the event id even for a versioned model (#1819).
     var ordersOnEventId = PerspectiveRowVersionCommands.OrdersOnEventId(
       typeof(IVersionedApplyTarget).IsAssignableFrom(typeof(TModel)), ProcessingModeAccessor.Current);
-    string guard(string incoming) =>
-      PerspectiveRowVersionCommands.OrderingGuard(_table, incoming, ordersOnEventId);
+    // #3028 I3: a replay write that consults its row's change point lowers the recorded position to a frontier at or
+    // above it, while a removal's rewind flag is set; every other write keeps the guard as it is.
+    var historyPerspective = PerspectiveRowHistoryChange.For(id);
+    string guard(string incoming) => _guard(incoming, ordersOnEventId, historyPerspective);
 
     // A checked write lands only on the version the apply read. An existing row is updated in place
     // on that exact version -- an UPDATE, not an upsert, so a row deleted meanwhile is not brought
@@ -485,6 +502,7 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     }
     PerspectiveLifeSql.BindLife(cmd, life, "p_life");
     CollectiveDecisionSql.Bind(cmd, decisions);
+    _bindHistoryChange(cmd, historyPerspective);
 
     var affected = await _executeLifeAwareAsync(conn, cmd, id, fence, life, expectedVersion, cancellationToken);
     if (affected is not { } count) {

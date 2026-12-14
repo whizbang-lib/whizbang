@@ -585,9 +585,17 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
 
     // The ordering guard, written against the incoming metadata: EXCLUDED.metadata in the upsert, the bound
     // parameter in the conditional UPDATE. The unconditional text is byte-identical to what it always was.
-    string guard(string incoming) =>
-      Whizbang.Data.Postgres.Perspectives.PerspectiveRowVersionCommands.OrderingGuard(
+    // #3028 I3: a replay write that consults its row's change point lowers the recorded position to a frontier at or
+    // above it, while a removal's rewind flag is set; every other write keeps the guard as it is.
+    var historyPerspective = Whizbang.Core.Perspectives.PerspectiveRowHistoryChange.For(write.StreamId);
+    string guard(string incoming) {
+      var ordering = Whizbang.Data.Postgres.Perspectives.PerspectiveRowVersionCommands.OrderingGuard(
         qualifiedTable, incoming, row.OrdersOnEventId);
+      return historyPerspective is null
+        ? ordering
+        : $"({ordering}) OR " + Whizbang.Data.Postgres.Perspectives.PerspectiveRowVersionCommands.HistoryChangeGuard(
+          EFCorePerspectiveWriteFence.PrefixOf(context), "@id", "@wb_hcp", incoming, row.OrdersOnEventId);
+    }
     var whereClause = $@"
         WHERE {guard("EXCLUDED.metadata")}";
 
@@ -724,6 +732,9 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
       }
       if (life is { } bound) {
         Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.BindLife(cmd, bound, "wb_life");
+      }
+      if (historyPerspective is not null) {
+        cmd.Parameters.Add(new NpgsqlParameter("wb_hcp", NpgsqlTypes.NpgsqlDbType.Text) { Value = historyPerspective });
       }
       int affected;
       if (decisions is null) {

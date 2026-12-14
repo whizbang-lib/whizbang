@@ -4396,6 +4396,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     var snapshotBeforeWrite = snapshotDue ? _takeModelAtLastEvent(outcome) ?? _snapshotBeforeWrite(updatedModel) : null;
     // #2252: a Split class model's fold, taken before the write strips its promoted fields; null for any other model.
     using var foldBeforeWrite = rebuilding ? _snapshotBeforeWrite(updatedModel) : null;
+    // #3028 I3: a removal may have moved the row's history back below its recorded position; the replay's write lowers it
+    // to the replay's frontier when the cursor's change point admits it, and keeps the ordering guard otherwise.
+    using var historyChange = global::Whizbang.Core.Perspectives.PerspectiveRowHistoryChange.Begin(streamId, perspectiveName);
     // #3028 I3: the decisions this replay made again are written in the row's own statement.
     using var decisions = outcome.Redecisions is { } redecided
       ? global::Whizbang.Core.Perspectives.CollectiveRowDecisions.Begin(streamId, _decisionSetOf(outcome, redecided))

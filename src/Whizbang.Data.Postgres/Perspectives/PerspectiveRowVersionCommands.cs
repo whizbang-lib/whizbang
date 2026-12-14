@@ -94,6 +94,34 @@ public static class PerspectiveRowVersionCommands {
     isVersionedTarget && mode is not ProcessingMode.Rebuild;
 
   /// <summary>
+  /// The clause a replay write adds to <see cref="OrderingGuard"/> when it consults its row's change point (#3028 I3): a
+  /// removal that moved the row's cursor back below the row's recorded position flagged the rewind and recorded where the
+  /// history changed (<c>history_changed_at</c>). While that flag is set, the write lowers the recorded position to an
+  /// incoming one at or above the change point's, in its own statement. An ordinary late event's change point carries a
+  /// fresh commit sequence, above the row's position, so it never lowers it; with no flag the clause admits nothing.
+  /// </summary>
+  /// <param name="prefix">The schema prefix of the cursor and event tables (empty for the search path).</param>
+  /// <param name="rowId">The SQL expression for the row's id: its stream.</param>
+  /// <param name="perspective">The SQL expression for the perspective whose cursor records the change point.</param>
+  /// <param name="incoming">The SQL expression for the incoming metadata.</param>
+  /// <param name="isVersionedTarget">Whether the write orders on the event id, as <see cref="OrderingGuard"/> takes it.</param>
+  /// <returns>A boolean SQL expression, true when the change point admits the write.</returns>
+  /// <docs>fundamentals/messaging/collective-events#a-history-change-decides-again</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperRowHistoryChangeGuardTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveStampingConvergenceTests.cs:H07_RewriteRemovesTheAnchor_ReDecidesAtTheCommitOrderCutOfTheAnchorAsync</tests>
+  public static string HistoryChangeGuard(string prefix, string rowId, string perspective, string incoming, bool isVersionedTarget) {
+    ArgumentNullException.ThrowIfNull(prefix);
+    ArgumentException.ThrowIfNullOrWhiteSpace(rowId);
+    ArgumentException.ThrowIfNullOrWhiteSpace(perspective);
+    ArgumentException.ThrowIfNullOrWhiteSpace(incoming);
+    var admits = isVersionedTarget
+      ? $"{incoming}->>'EventId' >= hc.history_changed_at::text"
+      : $"({incoming}->>'CommitSequence')::bigint >= he.commit_sequence";
+    return $"EXISTS (SELECT 1 FROM {prefix}wh_perspective_cursors hc JOIN {prefix}wh_event_store he ON he.event_id = hc.history_changed_at "
+      + $"WHERE hc.stream_id = {rowId} AND hc.perspective_name = {perspective} AND (hc.status & 32) <> 0 AND {admits})";
+  }
+
+  /// <summary>
   /// The ordering guard a write is conditioned on, so an event the row has already moved past is
   /// skipped rather than applied backwards.
   /// </summary>

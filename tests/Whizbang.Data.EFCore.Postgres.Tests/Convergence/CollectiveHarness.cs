@@ -377,12 +377,13 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
       perspective, [stream], new RebuildOrigin { ArchivedData = RebuildArchivedData.IncludeAll }, CancellationToken.None);
 
   /// <summary>
-  /// Removes a stored event, as an origin rewrite that drops it does: a cursor resting on it moves to the event before it.
+  /// Removes a stored event, as a removal does (a retired type's purge): a cursor resting on it moves to the event before
+  /// it through the hand-on every removal shares, which also flags the rewind from there (#3028 I3).
   /// </summary>
   public async Task RemoveEventAsync(Guid stream, Guid eventId) {
     var order = await StreamOrderAsync(stream);
     var before = order.TakeWhile(e => e != eventId).LastOrDefault();
-    await ExecuteAsync("UPDATE wh_perspective_cursors SET last_event_id = @b WHERE last_event_id = @e", ("b", before), ("e", eventId));
+    await ExecuteAsync("SELECT _wh_hand_on_cursors(ARRAY[@e]::uuid[], ARRAY[@s]::uuid[], FALSE)", ("e", eventId), ("s", stream));
     foreach (var key in _cursors.Where(c => c.Value == eventId).Select(c => c.Key).ToList()) {
       _cursors[key] = before;
     }
