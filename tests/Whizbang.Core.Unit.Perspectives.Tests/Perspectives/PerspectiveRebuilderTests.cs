@@ -574,6 +574,8 @@ public class PerspectiveRebuilderTests {
   }
 
   /// <summary>A database failure with the SQL state a pooler's query wait timeout carries.</summary>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Roslynator", "RCS1194:Implement exception constructors",
+    Justification = "A test double thrown and caught in-process; it is built only with a SQLSTATE.")]
   private sealed class TransientDbException(string sqlState) : System.Data.Common.DbException($"database failure {sqlState}") {
     public override string? SqlState => sqlState;
   }
