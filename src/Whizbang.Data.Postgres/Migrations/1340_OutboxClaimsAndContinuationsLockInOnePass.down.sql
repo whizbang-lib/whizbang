@@ -9,6 +9,8 @@
 -- claim_orphaned_outbox: restored from its last word before 1340 (1121), verbatim.
 -- ---------------------------------------------------------------------------------------------
 
+SELECT __SCHEMA__.drop_all_overloads('claim_orphaned_outbox');
+
 -- <docs>fundamentals/work-coordinator/claim-loop</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MapModeStarvationSqlTests.cs:Outbox_APeerBacklogOlderThanTheWindow_DoesNotHideTheClaimersDueRowAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MapModeStarvationSqlTests.cs:OutboxAndPerspective_ARowOfNoRecordedOwner_IsStillTakenByThePartitionsOwnerAsync</tests>
@@ -493,6 +495,8 @@ COMMENT ON FUNCTION __SCHEMA__.claim_orphaned_outbox(UUID, INTEGER, INTEGER, TIM
 -- ---------------------------------------------------------------------------------------------
 -- wh_continue_outbox_streams_in_emission_order: restored from its last word before 1340 (912), verbatim.
 -- ---------------------------------------------------------------------------------------------
+SELECT __SCHEMA__.drop_all_overloads('wh_continue_outbox_streams_in_emission_order');
+
 -- <docs>fundamentals/work-coordinator/per-stream-drain</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxStreamRunDeadlockSqlTests.cs:ContinueOutboxStreams_WhileAnotherSessionHoldsTheStreamLedger_NeverWaitsAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxStreamRunDeadlockSqlTests.cs:ConcurrentClaimsDrainsContinuationsCompletionsAndFailureReleases_NeverDeadlockAsync</tests>
@@ -788,6 +792,8 @@ COMMENT ON FUNCTION __SCHEMA__.wh_continue_outbox_streams_in_emission_order(UUID
 -- ---------------------------------------------------------------------------------------------
 -- wh_continue_outbox_streams: restored from its last word before 1340 (566), verbatim.
 -- ---------------------------------------------------------------------------------------------
+SELECT __SCHEMA__.drop_all_overloads('wh_continue_outbox_streams');
+
 -- <docs>fundamentals/work-coordinator/per-stream-drain</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxStreamRunDeadlockSqlTests.cs:ContinueOutboxStreams_WhileAnotherSessionHoldsTheStreamLedger_NeverWaitsAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxStreamRunDeadlockSqlTests.cs:ConcurrentClaimsDrainsContinuationsCompletionsAndFailureReleases_NeverDeadlockAsync</tests>
