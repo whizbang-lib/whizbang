@@ -1205,6 +1205,19 @@ public sealed class StreamIntegrityMetrics {
             new Measurement<long>(reading[1], new KeyValuePair<string, object?>("shape", "unbalanced"))];
   }
 
+  /// <summary>
+  /// #3087: publishes how many live instances of this service announce each integrity capability level in their
+  /// heartbeat, read each maintenance cycle by the integrity level report.
+  /// </summary>
+  /// <param name="readings">One per level at least one live instance announces.</param>
+  /// <docs>resilience/stream-integrity#integrity-instruments</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/StreamIntegrityObservabilityMetricsTests.cs:InstancesByLevel_ReportsEachLevelItIsGiven_AndNothingBeforeAReadingAsync</tests>
+  public void UpdateInstancesByLevel(IReadOnlyList<IntegrityLevelInstances> readings) {
+    // RED (#3087): no gauge yet.
+    _ = readings;
+    _ = RepairsUnhealable;
+  }
+
   private volatile IReadOnlyList<IdentityUnresolvedReading> _identityUnresolved = [];
 
   /// <summary>
@@ -1719,3 +1732,9 @@ public sealed record LaneSeal(
 /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
 public readonly record struct IdentityUnresolvedReading(
   Guid OriginServiceId, string OriginServiceName, bool NamesIds, long Buckets, DateTimeOffset OldestLostAt);
+
+/// <summary>How many live instances of the service announce one integrity capability level in their heartbeat (#3087).</summary>
+/// <param name="Level">The level; an instance that announced none, or no whole number, counts as level 0.</param>
+/// <param name="Instances">The live instances announcing it.</param>
+/// <docs>resilience/stream-integrity#integrity-instruments</docs>
+public readonly record struct IntegrityLevelInstances(int Level, long Instances);

@@ -66,7 +66,15 @@ public sealed record FleetStatusSection(
 public sealed record FleetStatusEntry(
   Guid InstanceId, string ServiceName, string HostName, double LastSeenSecondsAgo,
   IReadOnlyList<string> Capabilities, string? Phase = null, string? Version = null,
-  bool Evicted = false);
+  bool Evicted = false) {
+  /// <summary>
+  /// The integrity capability level the instance announces in its heartbeat (#3087); null when it announced none (a
+  /// release before it), which its peers read as level 0.
+  /// </summary>
+  /// <docs>messaging/addressed-delivery#the-integrity-capability</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Startup/StartupStatusReporterFleetTests.cs:TheFleetSection_ShowsEachInstancesIntegrityLevel_AsItsSourceReadItAsync</tests>
+  public int? IntegrityLevel { get; init; }
+}
 
 /// <summary>
 /// Builds the <see cref="StartupStatusReport"/> every surface serves. One implementation carries

@@ -155,6 +155,19 @@ public sealed record HeartbeatRequest(
   public const int STREAM_ORDER_LEVEL = 1;
 
   /// <summary>
+  /// The key in the registry row's metadata that says this instance's integrity capability level (#3087): the level its
+  /// driver registered, as <see cref="Whizbang.Core.Addressing.IntegrityCapability.LevelOf"/> reads it, the same level its
+  /// addressed-delivery hello announces. A release before it writes none, which reads as
+  /// <see cref="Whizbang.Core.Addressing.IntegrityCapability.NONE"/>. Reported, never gated on: the fleet section of the
+  /// startup status shows it per instance, and <c>whizbang.stream_integrity.instances_by_level</c> counts the live instances
+  /// at each level.
+  /// </summary>
+  /// <docs>messaging/addressed-delivery#the-integrity-capability</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:IntegrityLevel_IsTheLevelTheDriverPasses_NegotiatedAndNeverTheCallersAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/HeartbeatMarkerGateGuardTests.cs:AReportedMarker_IsReadOnlyWhereDeclared_AndNeverGatedOnAsync</tests>
+  public const string INTEGRITY_LEVEL_KEY = "integrity_level";
+
+  /// <summary>
   /// The metadata key of the largest shared vector field state number this instance has read (#2631,
   /// <see cref="Whizbang.Core.Perspectives.SharedVectorFields.ObservedSequence"/>, which the driver passes to
   /// <see cref="MetadataJson(long)"/> for the store it beats in): a field turned off has its read view
@@ -227,5 +240,15 @@ public sealed record HeartbeatRequest(
       writer.WriteEndObject();
     }
     return System.Text.Encoding.UTF8.GetString(buffer.ToArray());
+  }
+
+  /// <summary>RED (#3087): the level is not written yet.</summary>
+  /// <param name="sharedVectorFieldsObserved">The largest shared vector field state number read.</param>
+  /// <param name="writesUuidStrings">Whether this process writes strongly-typed ids as UUID strings.</param>
+  /// <param name="integrityLevel">This instance's integrity capability level.</param>
+  /// <returns>The metadata as JSON text.</returns>
+  public string MetadataJson(long sharedVectorFieldsObserved, bool writesUuidStrings, int integrityLevel) {
+    _ = integrityLevel;
+    return MetadataJson(sharedVectorFieldsObserved, writesUuidStrings);
   }
 }

@@ -52,6 +52,19 @@ public partial class HeartbeatMarkerGateGuardTests {
        "1207_AReleaseBeforeTheStreamOrderSwitchStandsDownOnceItOpens.down.sql"]),
   ];
 
+  /// <summary>A marker a migration reads only to report it, never to gate on: the feature it belongs to and its files.</summary>
+  private sealed record Report(string Marker, string Feature, string[] Files);
+
+  private const string INTEGRITY_LEVEL_MIGRATION = "1338_EachLiveInstanceIsCountedByTheIntegrityLevelItAnnounces.sql";
+
+  /// <summary>
+  /// #3087: every marker a migration reads only to report (a guard or a reported column, never a gate), and the files that
+  /// read it. A reported marker is no feature's switch: a gate on it is not declared in <see cref="_owners"/>, so it fails.
+  /// </summary>
+  private static readonly Report[] _reported = [
+    new(HeartbeatRequest.INTEGRITY_LEVEL_KEY, "#3087 integrity capability level", [INTEGRITY_LEVEL_MIGRATION]),
+  ];
+
   /// <summary>The marker shared before this rule; the features already on it stay, and no other joins them.</summary>
   private static readonly string[] _frozenSharedMarkerFeatures = ["#2323 stored metadata trim", "#2625 packed vectors"];
 
@@ -95,6 +108,7 @@ public partial class HeartbeatMarkerGateGuardTests {
   private static List<string> _problemsIn(string file, string sql) {
     var problems = new List<string>();
     var declared = _owners.Where(o => o.Files.Contains(file, StringComparer.Ordinal)).ToList();
+    var reported = _reported.Where(r => r.Files.Contains(file, StringComparer.Ordinal)).ToList();
     foreach (var (marker, level) in _gatesIn(sql)) {
       if (!declared.Any(o => o.Marker == marker && o.Level == level)) {
         problems.Add($"{file}: gates on {marker} >= {level}, which is not declared for this file");
@@ -104,8 +118,8 @@ public partial class HeartbeatMarkerGateGuardTests {
     foreach (var (form, regex) in new[] { ("gate", _numericGate()), ("guard", _typeGuard()), ("reported column", _reportedColumn()) }) {
       foreach (Match m in regex.Matches(sql)) {
         recognized.Add((m.Index, m.Index + m.Length));
-        if (form != "gate" && !declared.Any(o => o.Marker == m.Groups[1].Value)) {
-          problems.Add($"{file}: a {form} of {m.Groups[1].Value}, which this file is not declared to gate on");
+        if (form != "gate" && !declared.Any(o => o.Marker == m.Groups[1].Value) && !reported.Any(r => r.Marker == m.Groups[1].Value)) {
+          problems.Add($"{file}: a {form} of {m.Groups[1].Value}, which this file is not declared to gate on or report");
         }
       }
     }
@@ -137,8 +151,55 @@ public partial class HeartbeatMarkerGateGuardTests {
         .Select(f => $"{o.Marker} {o.Level} ({o.Feature}) is declared for {f}, which holds no such gate"))
       .ToList();
 
+    var unread = _reported.SelectMany(r => r.Files
+        .Where(f => !files.TryGetValue(f, out var sql) || !_reportsIn(sql).Contains(r.Marker))
+        .Select(f => $"{r.Marker} ({r.Feature}) is declared as reported in {f}, which reports no such marker"))
+      .ToList();
+
     await Assert.That(problems).IsEmpty();
     await Assert.That(unheld).IsEmpty().Because("a declaration names the files whose gate it is");
+    await Assert.That(unread).IsEmpty().Because("a reported marker's declaration names the files that read it");
+  }
+
+  /// <summary>The markers one file reads as a reported column.</summary>
+  private static HashSet<string> _reportsIn(string sql) =>
+    [.. _reportedColumn().Matches(sql).Select(m => m.Groups[1].Value)];
+
+  /// <summary>
+  /// #3087: <c>integrity_level</c> is reported per instance and counted by level, never a switch. The migration that counts
+  /// it reads it in a form the guard recognizes; a gate on it fails, because no feature declares one; and its read in a
+  /// file not declared to report it fails too.
+  /// </summary>
+  [Test]
+  public async Task AReportedMarker_IsReadOnlyWhereDeclared_AndNeverGatedOnAsync() {
+    var files = await _migrationsAsync();
+    await Assert.That(files.ContainsKey(INTEGRITY_LEVEL_MIGRATION)).IsTrue()
+      .Because("the migration that counts the live instances by level reads the marker");
+    var sql = files[INTEGRITY_LEVEL_MIGRATION];
+    await Assert.That(_reportsIn(sql)).Contains(HeartbeatRequest.INTEGRITY_LEVEL_KEY);
+    await Assert.That(_problemsIn(INTEGRITY_LEVEL_MIGRATION, sql)).IsEmpty();
+
+    var gated = _problemsIn(INTEGRITY_LEVEL_MIGRATION,
+      sql + "\nSELECT count(*) FROM wh_service_instances si WHERE (si.metadata ->> 'integrity_level')::NUMERIC >= 1;");
+    var elsewhere = _problemsIn(STRONG_ID_MIGRATION, sql);
+
+    await Assert.That(gated).Contains(p => p.Contains("integrity_level >= 1, which is not declared for this file", StringComparison.Ordinal))
+      .Because("a reported marker is no feature's switch; a gate on it must be declared as one");
+    await Assert.That(elsewhere).Contains(p => p.Contains("a reported column of integrity_level", StringComparison.Ordinal))
+      .Because("a file not declared to report the marker may not read it");
+    await Assert.That(_reported.Where(r => _owners.Any(o => o.Marker == r.Marker)).Select(r => r.Marker).ToList()).IsEmpty()
+      .Because("a marker is either a feature's switch or a reported value, never both");
+  }
+
+  /// <summary>Every reported marker is one every heartbeat writes, as a number, so a reader always finds it.</summary>
+  [Test]
+  public async Task TheHeartbeat_AnnouncesEveryReportedMarker_AsANumberAsync() {
+    using var heartbeat = JsonDocument.Parse(new HeartbeatRequest(Guid.Empty, "svc", "host", 1).MetadataJson());
+
+    var missing = _reported.Where(r => !heartbeat.RootElement.TryGetProperty(r.Marker, out var v) || v.ValueKind != JsonValueKind.Number)
+      .Select(r => r.Marker).ToList();
+
+    await Assert.That(missing).IsEmpty();
   }
 
   /// <summary>

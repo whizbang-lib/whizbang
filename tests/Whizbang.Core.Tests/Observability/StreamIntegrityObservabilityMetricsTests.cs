@@ -33,6 +33,7 @@ public class StreamIntegrityObservabilityMetricsTests {
   private const string CARRIED = "whizbang.stream_integrity.carried_streams";
   private const string LOWERED = "whizbang.stream_integrity.seal_lowered";
   private const string COMPACTIONS = "whizbang.stream_integrity.carried_compactions";
+  private const string INSTANCES_BY_LEVEL = "whizbang.stream_integrity.instances_by_level";
 
   private static WhizbangMetrics _root() =>
     new(meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>());
@@ -217,6 +218,7 @@ public class StreamIntegrityObservabilityMetricsTests {
     metrics.RecordCarriedCompaction(archived: false);
     metrics.RedeliveredThenReaped.Add(1);
     metrics.UpdateLedgerBacklog(new LedgerBacklogSnapshot { Reported = true, Buckets = [new LedgerBacklogCount("o", "open", 1)] });
+    metrics.UpdateInstancesByLevel([new IntegrityLevelInstances(1, 2)]);
 
     var keys = new Dictionary<string, HashSet<string>>();
     using var listener = new MeterListener {
@@ -263,5 +265,30 @@ public class StreamIntegrityObservabilityMetricsTests {
     await Assert.That(keys[LOWERED]).IsEquivalentTo(["reason"]);
     await Assert.That(keys[COMPACTIONS]).IsEquivalentTo(["kind"]);
     await Assert.That(keys["whizbang.stream_integrity.redelivered_then_reaped"]).IsEmpty();
+    await Assert.That(keys[INSTANCES_BY_LEVEL]).IsEquivalentTo(["level"])
+      .Because("#3087: one series per integrity level, a bounded handful, never one per instance");
+  }
+
+  /// <summary>
+  /// #3087: the live instances of this service by the integrity capability level each announces in its heartbeat, one
+  /// series per level; nothing before the first maintenance cycle read them, never a zero that was not measured.
+  /// </summary>
+  [Test]
+  public async Task InstancesByLevel_ReportsEachLevelItIsGiven_AndNothingBeforeAReadingAsync() {
+    var metrics = new StreamIntegrityMetrics(_root());
+
+    await Assert.That(ProbeMeterReader.ReadSeries(_meterOf(metrics), INSTANCES_BY_LEVEL)).IsEmpty();
+
+    metrics.UpdateInstancesByLevel([new IntegrityLevelInstances(0, 1), new IntegrityLevelInstances(1, 3)]);
+    var series = ProbeMeterReader.ReadSeries(_meterOf(metrics), INSTANCES_BY_LEVEL)
+      .ToDictionary(s => (string)s.Tags["level"]!, s => s.Value);
+
+    await Assert.That(series).IsEquivalentTo(new Dictionary<string, long> { ["0"] = 1L, ["1"] = 3L });
+
+    metrics.UpdateInstancesByLevel([new IntegrityLevelInstances(1, 4)]);
+    var after = ProbeMeterReader.ReadSeries(_meterOf(metrics), INSTANCES_BY_LEVEL);
+
+    await Assert.That(after.ConvertAll(s => ((string)s.Tags["level"]!, s.Value))).IsEquivalentTo([("1", 4L)])
+      .Because("once the last instance of an earlier release is gone, level 0 is no longer reported");
   }
 }
