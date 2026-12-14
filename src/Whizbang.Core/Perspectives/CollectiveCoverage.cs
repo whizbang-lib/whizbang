@@ -152,7 +152,31 @@ public sealed record CollectiveSpecFingerprints(byte[] Predicate, byte[] Setters
 /// <param name="Unchanged">Records whose decision did not change.</param>
 /// <param name="Frozen">Records below their replay floor, whose decision is final.</param>
 /// <docs>fundamentals/messaging/collective-events</docs>
-public sealed record CollectiveRecaptureResult(long Added, long Dropped, long Unchanged, long Frozen);
+public sealed record CollectiveRecaptureResult(long Added, long Dropped, long Unchanged, long Frozen) {
+  /// <summary>
+  /// The applies the recapture refused to decide again, each with its reason: an apply whose predicate reads a sibling model
+  /// cannot be decided again against the sibling's state at the time, so its recorded decisions stand (#3028 addendum A.6).
+  /// </summary>
+  public IReadOnlyList<CollectiveRecaptureRefusal> Refused { get; init; } = [];
+
+  /// <summary>Equal when every count is equal and the same applies were refused, in the same order, for the same reasons.</summary>
+  /// <param name="other">The other result.</param>
+  /// <returns>Whether they are equal.</returns>
+  public bool Equals(CollectiveRecaptureResult? other) =>
+    other is not null && Added == other.Added && Dropped == other.Dropped && Unchanged == other.Unchanged && Frozen == other.Frozen
+      && Refused.SequenceEqual(other.Refused);
+
+  /// <inheritdoc/>
+  public override int GetHashCode() => HashCode.Combine(Added, Dropped, Unchanged, Frozen, Refused.Count);
+}
+
+/// <summary>An apply a recapture refused to decide again, and why (#3028 addendum A.6).</summary>
+/// <param name="CollectiveId">The collective the apply ran.</param>
+/// <param name="EntryKey">The apply's handler.</param>
+/// <param name="Reason">Why it was refused.</param>
+/// <docs>fundamentals/messaging/collective-events#recapturing-recorded-decisions</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRecaptureTests.cs</tests>
+public sealed record CollectiveRecaptureRefusal(Guid CollectiveId, string EntryKey, string Reason);
 
 /// <summary>
 /// Re-decides recorded collective applies under today's options and code (#3028 addendum A.6): a bounded, resumable pass,

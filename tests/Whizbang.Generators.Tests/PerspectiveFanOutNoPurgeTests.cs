@@ -79,7 +79,7 @@ public class PerspectiveFanOutNoPurgeTests {
     await Assert.That(spec!.GetMembers().OfType<IPropertySymbol>().Select(static p => p.Name).Order(StringComparer.Ordinal).ToList())
       .IsEquivalentTo([
         "Options", "Setters", "Where", "Whizbang.Core.Perspectives.ICollectiveSpecSetters.UntypedOptions",
-        "Whizbang.Core.Perspectives.ICollectiveSpecSetters.UntypedSetters"])
+        "Whizbang.Core.Perspectives.ICollectiveSpecSetters.UntypedSetters", "Whizbang.Core.Perspectives.ICollectiveSpecSetters.UntypedWhere"])
       .Because("the spec carries its setters, the rows they apply to, and the options of its apply (#3028 addendum A.2)");
     await Assert.That(spec.GetMembers().OfType<IMethodSymbol>().All(static m => m.MethodKind == MethodKind.PropertyGet)).IsTrue()
       .Because("and no action of its own");

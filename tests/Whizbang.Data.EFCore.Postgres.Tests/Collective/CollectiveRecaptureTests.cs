@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
 using Whizbang.Core.Workers;
@@ -24,10 +25,17 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Collective;
 [Category("Shard13")]
 public class CollectiveRecaptureTests {
   // Three records flagged High, then the release flags Low: each is dropped.
-  private static async Task<(CollectiveHarness Harness, Guid[] Rows, Guid Flag)> _flaggedAsync(Action<CollectiveDefaults>? defaults = null) {
+  private const string SIBLING_KEY =
+    "Whizbang.Data.EFCore.Postgres.Tests.Collective.StampSiblingHandler.FlagWithLedger:Whizbang.Data.EFCore.Postgres.Tests.Convergence.StampAccount";
+
+  private static async Task<(CollectiveHarness Harness, Guid[] Rows, Guid Flag)> _flaggedAsync(
+      Action<CollectiveDefaults>? defaults = null, bool registerSibling = false) {
     var h = await CollectiveHarness.CreateAsync(s => {
       s.AddMetrics().AddSingleton<WhizbangMetrics>().AddSingleton<PerspectiveMetrics>();
       s.AddCollectiveDefaults(d => defaults?.Invoke(d));
+      if (registerSibling) {
+        s.AddScoped<StampSiblingHandler>();
+      }
     });
     var (rows, _) = await h.OpenRowsInIdOrderAsync(3);
     foreach (var row in rows) {
@@ -41,6 +49,18 @@ public class CollectiveRecaptureTests {
   }
 
   private static ICollectiveRecapture _recapture(CollectiveHarness h) => h.Services.GetRequiredService<ICollectiveRecapture>();
+
+  // One cycle of the maintenance step that carries open passes forward, as the maintenance worker runs it.
+  private static async Task _cycleAsync(CollectiveHarness h) {
+    await using var scope = h.Services.CreateAsyncScope();
+    var step = scope.ServiceProvider.GetServices<IMaintenanceStep>().Single(s => s.Name == "collective-open-passes");
+    await step.RunAsync(new MaintenanceRunContext {
+      Services = scope.ServiceProvider,
+      Trigger = MaintenanceRunTrigger.Interval,
+      Admission = MaintenanceRunAdmission.Settled,
+      StartedAt = DateTimeOffset.UnixEpoch,
+    });
+  }
 
   [Test]
   public async Task TheDelta_HoldsOnePageAtATime_AndResumesAtItsCursorAsync() {
@@ -170,6 +190,116 @@ public class CollectiveRecaptureTests {
   }
 
   [Test]
+  public async Task AnInterruptedPass_IsResumedAndClosedByTheMaintenanceStep_ACycleAtATimeAsync() {
+    var (h, rows, flag) = await _flaggedAsync(d => {
+      d.RecaptureBatchSize = 1;
+      d.MaxBatchesPerCycle = 1;
+    });
+    await using var owned = h;
+    StampRelease.FlagPriority = "Low";
+    _ = await _recapture(h).RunAsync(typeof(StampAccount), [flag], dryRun: false);
+    // A crash after the first record: the cursor at the first record, its count kept, the later flags never written.
+    await h.ExecuteAsync("UPDATE wh_collective_recaptures SET cursor_row_id = @r, delta_done_at = NULL, dropped = 1", ("r", rows[0]));
+    await h.ExecuteAsync("UPDATE wh_perspective_cursors SET status = status & ~32, rewind_trigger_event_id = NULL WHERE stream_id <> @r", ("r", rows[0]));
+
+    await _cycleAsync(h);
+    var afterOne = await h.ScalarAsync<Guid>("SELECT cursor_row_id FROM wh_collective_recaptures");
+    await _cycleAsync(h);
+    await _cycleAsync(h);
+    var deltaDone = await h.ScalarAsync<bool>("SELECT delta_done_at IS NOT NULL AND finished_at IS NULL FROM wh_collective_recaptures");
+    _ = await h.DrainRewindsAsync();
+    await _cycleAsync(h);
+
+    await Assert.That(afterOne).IsEqualTo(rows[1]).Because("one cycle moves the pass one page, the budget of one");
+    await Assert.That(deltaDone).IsTrue().Because("the delta is done, and the pass stays open while its rewinds are pending");
+    await Assert.That(await h.ScalarAsync<long>("SELECT dropped FROM wh_collective_recaptures WHERE finished_at IS NOT NULL")).IsEqualTo(3L)
+      .Because("the step closed the pass once its rewinds ran, each record counted once");
+    foreach (var row in rows) {
+      await Assert.That(await h.FieldAsync(row, "Flagged")).IsEqualTo("false");
+    }
+  }
+
+  [Test]
+  public async Task AnApplyWhosePredicateReadsASibling_IsRefused_NamingWhy_AndTheOthersAreDecidedAgainAsync() {
+    var (h, rows, flag) = await _flaggedAsync(registerSibling: true);
+    await using var owned = h;
+    var sibling = await h.AppendCollectiveAsync(new StampFlagWithLedger { Scope = CollectiveHarness.Scope() });
+    await h.ApplyAsync(sibling);
+    StampRelease.FlagPriority = "Low";
+
+    var counted = await _recapture(h).RunAsync(typeof(StampAccount), [sibling], dryRun: true);
+    var result = await _recapture(h).RunAsync(typeof(StampAccount), [flag, sibling], dryRun: false);
+
+    CollectiveRecaptureRefusal[] refusal = [new CollectiveRecaptureRefusal(sibling, SIBLING_KEY, CollectiveSiblingReads.IN_PREDICATE)];
+    await Assert.That(counted).IsEqualTo(new CollectiveRecaptureResult(0, 0, 0, 0) { Refused = refusal })
+      .Because("a refused apply is not counted, and is named");
+    await Assert.That(counted).IsNotEqualTo(new CollectiveRecaptureResult(0, 0, 0, 0)).Because("the refusal is part of the result");
+    await Assert.That(counted.GetHashCode()).IsEqualTo(new CollectiveRecaptureResult(0, 0, 0, 0) { Refused = refusal }.GetHashCode());
+    await Assert.That(counted.Refused).IsEquivalentTo(refusal);
+    await Assert.That(counted.Equals(null)).IsFalse();
+    await Assert.That(result.Refused).IsEquivalentTo(refusal).Because("the sibling's state when it ran cannot be reconstructed");
+    await Assert.That(result.Dropped).IsEqualTo(3L).Because("the other apply is decided again as asked");
+    await Assert.That(rows.Length).IsEqualTo(3);
+  }
+
+  [Test]
+  public async Task ARecordWhoseAnchorIsArchived_IsFlaggedFromItsFirstHotEvent_AndRewoundThroughTheArchiveAsync() {
+    var (h, rows, flag) = await _flaggedAsync();
+    await using var owned = h;
+    StampRelease.FlagPriority = "Low";
+    var later = await h.AppendAsync(rows[0], new StampCredited(rows[0], 1m));
+    await h.FoldAsync(rows[0], later);
+    await h.ArchivePrefixAsync(rows[0], 3);
+    await h.ArchiveWholeAsync(rows[1]);
+
+    var result = await _recapture(h).RunAsync(typeof(StampAccount), [flag], dryRun: false);
+
+    await Assert.That(result).IsEqualTo(new CollectiveRecaptureResult(0, 2, 0, 0))
+      .Because("the record archived whole is absent, so phase 4 decides it at its return (#3028 P4 extension point)");
+    await Assert.That(await h.ScalarAsync<Guid>(
+        "SELECT rewind_trigger_event_id FROM wh_perspective_cursors WHERE stream_id = @s AND (status & 32) <> 0", ("s", rows[0])))
+      .IsEqualTo(later).Because("the anchor is archived, so the stream's first hot event triggers a rewind that reads below it");
+    await Assert.That(await h.ScalarAsync<long>(
+        "SELECT count(*) FROM wh_perspective_snapshots WHERE stream_id = @s AND snapshot_version >= 3", ("s", rows[0])))
+      .IsEqualTo(0L).Because("no snapshot at or above the archived anchor survives to start the rewind above it");
+    await Assert.That(await h.ScalarAsync<long>(
+        "SELECT count(*) FROM wh_perspective_cursors WHERE stream_id = @s AND (status & 32) <> 0", ("s", rows[1])))
+      .IsEqualTo(0L).Because("a stream archived whole has no hot event: its record is absent, left to phase 4's return");
+    _ = await h.DrainRewindsAsync();
+    await Assert.That(await h.FieldAsync(rows[0], "Flagged")).IsEqualTo("false");
+    var verdict = await h.VerdictAsync(rows[0], rows[2]);
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+  }
+
+  [Test]
+  public async Task TheSiblingProbe_RefusesASpecBuiltFromASibling_AndPassesOneWithNoSiblingAsync() {
+    var collective = new StampFlagWithLedger { Scope = CollectiveHarness.Scope() };
+    CollectiveApplyEntry entry(Func<object, ICollectiveEvent, ICollectiveQuery, object> invoker) => new(
+      typeof(StampAccount), typeof(StampFlagWithLedger), typeof(StampSiblingHandler), "Probe", CollectiveScopeHandling.Framework,
+      CollectiveSpecKind.Linq, invoker);
+
+    var eager = CollectiveSiblingReads.Inspect(entry(static (_, _, q) => {
+      var ledgers = q.Of<StampLedger>();
+      return new CollectiveSpec<StampAccount>(s => s.SetProperty(a => a.Flagged, true)) { Where = r => ledgers.Any(l => l.Id == r.Id) };
+    }), new StampSiblingHandler(), collective);
+    var noWhere = CollectiveSiblingReads.Inspect(entry(static (_, _, _) =>
+      new CollectiveSpec<StampAccount>(s => s.SetProperty(a => a.Flagged, true))), new StampSiblingHandler(), collective);
+    var ownWhere = CollectiveSiblingReads.Inspect(entry(static (_, _, _) =>
+      new CollectiveSpec<StampAccount>(s => s.SetProperty(a => a.Flagged, true)) { Where = r => r.Data.Priority == "High" }),
+      new StampSiblingHandler(), collective);
+    var notASpec = CollectiveSiblingReads.Inspect(entry(static (_, _, _) => "not a spec"), new StampSiblingHandler(), collective);
+
+    await Assert.That(eager.Reason).IsEqualTo(CollectiveSiblingReads.WHILE_BUILDING);
+    await Assert.That(eager.Spec).IsNull();
+    await Assert.That(noWhere.Reason).IsNull();
+    await Assert.That(ownWhere.Reason).IsNull().Because("a predicate that reads only its own row is decided again");
+    await Assert.That(notASpec.Reason).IsNull();
+    await Assert.That(() => CollectiveSiblingReads.Inspect(
+        entry(static (_, _, _) => throw new NotSupportedException("the handler's own failure")), new StampSiblingHandler(), collective))
+      .Throws<NotSupportedException>().Because("a handler's own failure is not a sibling read, and is not swallowed");
+  }
+
+  [Test]
   public async Task TheDriverRegistration_ServesTheRecapture_AndTheDriftReportAsync() {
     await using var h = await CollectiveHarness.CreateAsync();
 
@@ -177,6 +307,7 @@ public class CollectiveRecaptureTests {
     await Assert.That(h.Services.GetService<CollectiveFingerprintChecks>()).IsNotNull();
     await using var scope = h.Services.CreateAsyncScope();
     await Assert.That(scope.ServiceProvider.GetServices<IMaintenanceStep>().Select(s => s.Name)).Contains("collective-drift-report");
+    await Assert.That(scope.ServiceProvider.GetServices<IMaintenanceStep>().Select(s => s.Name)).Contains("collective-open-passes");
   }
 
   /// <summary>Reads one <c>whizbang.collective.recapture.rows</c> counter's totals by result, as a collector would.</summary>
@@ -207,4 +338,17 @@ public class CollectiveRecaptureTests {
 
     public void Dispose() => _listener.Dispose();
   }
+}
+
+/// <summary>Flags every account the ledger holds a row for: a predicate that reads a sibling model.</summary>
+public sealed record StampFlagWithLedger : CollectiveEventBase;
+
+/// <summary>A handler whose predicate reads a sibling model: the shape a recapture refuses (#3028 addendum A.6, E23).</summary>
+public sealed class StampSiblingHandler {
+  /// <summary>Flags every account with a ledger row.</summary>
+#pragma warning disable WHIZ106 // The cross-perspective read is the point: a recapture must refuse it.
+  [CollectiveApplyFor]
+  public ICollectiveSpec<StampAccount> FlagWithLedger(StampFlagWithLedger e, ICollectiveQuery q) =>
+    new CollectiveSpec<StampAccount>(s => s.SetProperty(a => a.Flagged, true)) { Where = r => q.Of<StampLedger>().Any(l => l.Id == r.Id) };
+#pragma warning restore WHIZ106
 }

@@ -8,6 +8,7 @@ using TUnit.Core;
 using Whizbang.Core.Archival;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
+using Whizbang.Core.Workers;
 using Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 using Whizbang.Data.Postgres.Collective;
 
@@ -41,6 +42,18 @@ public class CollectiveLegacySettlingTests {
   }
 
   private static ICollectiveLegacySettling _settling(CollectiveHarness h) => h.Services.GetRequiredService<ICollectiveLegacySettling>();
+
+  // One cycle of the maintenance step that carries open passes forward, as the maintenance worker runs it.
+  private static async Task _cycleAsync(CollectiveHarness h) {
+    await using var scope = h.Services.CreateAsyncScope();
+    var step = scope.ServiceProvider.GetServices<IMaintenanceStep>().Single(s => s.Name == "collective-open-passes");
+    await step.RunAsync(new MaintenanceRunContext {
+      Services = scope.ServiceProvider,
+      Trigger = MaintenanceRunTrigger.Interval,
+      Admission = MaintenanceRunAdmission.Settled,
+      StartedAt = DateTimeOffset.UnixEpoch,
+    });
+  }
 
   [Test]
   public async Task ADryRun_CountsTheRecordsThatDiffer_AndWritesNothingAsync() {
@@ -121,6 +134,55 @@ public class CollectiveLegacySettlingTests {
     await Assert.That(counted.Differing).IsEqualTo(2L).Because("the record whose history is gone is not counted");
     await Assert.That(settled.SettledRows).IsEqualTo(4L).Because("every record the pass walked over is counted, the empty one too");
     await Assert.That(await h.ApplyRecordAsync(reset, "stamped")).IsEqualTo("true");
+  }
+
+  [Test]
+  public async Task AnInterruptedPass_IsResumedByTheMaintenanceStep_ACycleAtATimeAsync() {
+    var (h, rows, reset) = await _legacyAsync(d => {
+      d.RecaptureBatchSize = 1;
+      d.MaxBatchesPerCycle = 1;
+    });
+    await using var owned = h;
+    _ = await _settling(h).SettleAsync(typeof(StampAccount), dryRun: false);
+    // A crash after the first record: the pass reopened at its cursor, its applies legacy again.
+    await h.ExecuteAsync("UPDATE wh_collective_legacy_settles SET cursor_row_id = @r, settled_rows = 1, finished_at = NULL", ("r", rows[0]));
+    await h.ExecuteAsync("UPDATE wh_collective_apply_progress SET stamped = FALSE");
+
+    await _cycleAsync(h);
+    var afterOne = await h.ScalarAsync<Guid>("SELECT cursor_row_id FROM wh_collective_legacy_settles");
+    await _cycleAsync(h);
+    var stillOpen = await h.ScalarAsync<bool>("SELECT finished_at IS NULL FROM wh_collective_legacy_settles");
+    await _cycleAsync(h);
+    await _cycleAsync(h);
+
+    await Assert.That(afterOne).IsEqualTo(rows[1]).Because("one cycle settles one page, the budget of one");
+    await Assert.That(stillOpen).IsTrue();
+    await Assert.That(await h.ScalarAsync<long>("SELECT settled_rows FROM wh_collective_legacy_settles WHERE finished_at IS NOT NULL"))
+      .IsEqualTo(3L).Because("the step finished the pass, each record counted once");
+    await Assert.That(await h.ApplyRecordAsync(reset, "stamped")).IsEqualTo("true");
+    var verdict = await h.VerdictAsync(rows);
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+  }
+
+  [Test]
+  public async Task ALegacyApplyWhoseCollectiveIsArchived_GetsItsTenantThroughTheArchive_AndSettlesAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    var (rows, _) = await h.OpenRowsInIdOrderAsync(1);
+    var reset = new StampReset { Scope = CollectiveHarness.Scope(), To = 0m };
+    var resetId = await h.AppendCollectiveAsync(reset);
+    await h.FoldAsync(rows[0], await h.AppendAsync(rows[0], new StampCredited(rows[0], 5m)));
+    await h.ApplyAsync(resetId);
+    await CollectivePhases.MakeLegacyAsync(h);
+    await h.ArchiveWholeAsync(reset.StreamId);
+
+    var settled = await _settling(h).SettleAsync(typeof(StampAccount), dryRun: false);
+
+    await Assert.That(await h.ApplyRecordAsync(resetId, "tenant")).IsEqualTo(CollectiveHarness.TENANT)
+      .Because("the collective's scope is read through the archive");
+    await Assert.That(settled.Applies).IsEqualTo(1L);
+    await Assert.That(await h.FieldAsync(rows[0], "Balance")).IsEqualTo("5");
+    var verdict = await h.VerdictAsync(rows);
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
   }
 
   [Test]
