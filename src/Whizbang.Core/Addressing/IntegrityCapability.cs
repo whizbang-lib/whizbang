@@ -32,6 +32,15 @@ public static class IntegrityCapability {
   /// <param name="announced">The level the message carried; 0 when the sender did not say.</param>
   /// <returns>The level.</returns>
   public static int Negotiate(int announced) => Math.Clamp(announced, NONE, MAX);
+
+  /// <summary>
+  /// #3087: this instance's own level, the one source its hello, the integrity answers it sends and its heartbeat all read:
+  /// the level its driver registered (<see cref="IntegrityCapabilityAnnouncement"/>), negotiated; <see cref="NONE"/>
+  /// without a registration.
+  /// </summary>
+  /// <param name="announcement">The registered announcement, or null.</param>
+  /// <returns>The level.</returns>
+  public static int LevelOf(IntegrityCapabilityAnnouncement? announcement) => Negotiate(announcement?.Level ?? NONE);
 }
 
 /// <summary>

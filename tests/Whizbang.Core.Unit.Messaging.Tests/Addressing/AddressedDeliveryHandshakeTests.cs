@@ -600,4 +600,16 @@ public class AddressedDeliveryHandshakeTests {
     await Assert.That(IntegrityCapability.Negotiate(1)).IsEqualTo(IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS);
     await Assert.That(IntegrityCapability.Negotiate(int.MaxValue)).IsEqualTo(IntegrityCapability.MAX);
   }
+
+  /// <summary>
+  /// #3087: the one source of this instance's level, read the same way by the hello, the answers it sends and its
+  /// heartbeat: the level its driver registered, negotiated; none without a registration.
+  /// </summary>
+  [Test]
+  public async Task IntegrityCapability_LevelOf_IsTheRegisteredLevelNegotiated_AndNoneWithoutOneAsync() {
+    await Assert.That(IntegrityCapability.LevelOf(null)).IsEqualTo(IntegrityCapability.NONE);
+    await Assert.That(IntegrityCapability.LevelOf(new IntegrityCapabilityAnnouncement(IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS)))
+      .IsEqualTo(IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS);
+    await Assert.That(IntegrityCapability.LevelOf(new IntegrityCapabilityAnnouncement(int.MaxValue))).IsEqualTo(IntegrityCapability.MAX);
+  }
 }

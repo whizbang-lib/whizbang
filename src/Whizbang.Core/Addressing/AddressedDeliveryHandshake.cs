@@ -255,7 +255,7 @@ internal sealed partial class AddressedDeliveryHandshake : IAddressedDeliveryFle
     _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     _self = CommandInboxNaming.NormalizeServiceName(instance.ServiceName);
     // #3067: what this service's driver can answer, announced in its hello and its replies.
-    _integrityLevel = IntegrityCapability.Negotiate(integrity?.Level ?? IntegrityCapability.NONE);
+    _integrityLevel = IntegrityCapability.LevelOf(integrity);
     _reloads = signals.Subscribe<ConsumerDirectoryChangedSignal>(_ => new ValueTask(_reloadAsync()));
     _confirmations = signals.Subscribe<AddressedRetirementConfirmedSignal>(signal => {
       _confirm(signal.RetirementId, signal.Service);
