@@ -1389,11 +1389,10 @@ public class WhizbangIdDocumentStorageTests {
         insertOld.Parameters.AddWithValue("data", $$"""{"OrderIds": [{"Value": "{{wanted.Value}}"}]}""");
         await insertOld.ExecuteNonQueryAsync();
       }
-      await using (var insertNew = new NpgsqlCommand("INSERT INTO wh_per_probe_list (id, data) VALUES (@id, CAST(@data AS jsonb))", connection)) {
-        insertNew.Parameters.AddWithValue("id", scalarRowId);
-        insertNew.Parameters.AddWithValue("data", $$"""{"OrderIds": ["{{wanted.Value}}"]}""");
-        await insertNew.ExecuteNonQueryAsync();
-      }
+      await using var insertNew = new NpgsqlCommand("INSERT INTO wh_per_probe_list (id, data) VALUES (@id, CAST(@data AS jsonb))", connection);
+      insertNew.Parameters.AddWithValue("id", scalarRowId);
+      insertNew.Parameters.AddWithValue("data", $$"""{"OrderIds": ["{{wanted.Value}}"]}""");
+      await insertNew.ExecuteNonQueryAsync();
     }
     await using var db = _context(o => new PolymorphicListContext(o));
 
