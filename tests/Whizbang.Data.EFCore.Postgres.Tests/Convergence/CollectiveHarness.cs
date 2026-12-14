@@ -114,14 +114,16 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
     var archiveConnection = new PostgresArchiveConnection(_dataSource.OpenConnectionAsync, Schema: null);
     services.AddSingleton(archiveConnection);
     services.AddSingleton<IArchivedStreamExtents>(new PostgresArchivedStreamExtents(archiveConnection));
-    services.AddScoped<IEventStore>(sp => new ArchiveAwareEventStoreDecorator(
-      new EFCoreEventStore<WorkCoordinationDbContext>(sp.GetRequiredService<WorkCoordinationDbContext>()), Archive(), readThrough: true));
     services.AddScoped<IEventStoreQuery>(sp => new EFCoreFilterableEventStoreQuery(sp.GetRequiredService<WorkCoordinationDbContext>()));
     services.AddSingleton<IPerspectiveSnapshotStore>(new EFCorePerspectiveSnapshotStore(_dataSource));
     services.AddSingleton<ICollectiveSnapshotFence>(new PostgresCollectiveSnapshotFence(archiveConnection));
     services.AddSingleton(Microsoft.Extensions.Options.Options.Create(
       new PerspectiveSnapshotOptions { Enabled = true, SnapshotEveryNEvents = 1, MaxSnapshotsPerStream = 100 }));
     ModelRegistrationRegistry.InvokeRegistration(services, typeof(WorkCoordinationDbContext), new PostgresUpsertStrategy());
+    // After the driver's registration, which registers the plain store: the archive seam wraps it, as the driver's
+    // decoration does in a host. Registered before it, the plain store replaced it and nothing read through the archive.
+    services.AddScoped<IEventStore>(sp => new ArchiveAwareEventStoreDecorator(
+      new EFCoreEventStore<WorkCoordinationDbContext>(sp.GetRequiredService<WorkCoordinationDbContext>()), Archive(), readThrough: true));
 
     services.AddScoped<StampAccounts>();
     services.AddScoped<StampLedgers>();
