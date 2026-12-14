@@ -312,6 +312,20 @@ public static class DapperCollectiveEventApplier<TModel> where TModel : class {
     p.Value = value;
     cmd.Parameters.Add(p);
   }
+
+  /// <summary>The fingerprints of the predicate and SET list the apply would record (#3028 addendum A.5).</summary>
+  /// <param name="entry">The handler's apply entry.</param>
+  /// <param name="handlerInstance">The handler.</param>
+  /// <param name="evt">The stored collective.</param>
+  /// <param name="resolver">The resolver of the collective's scope kind.</param>
+  /// <param name="tableName">The perspective table.</param>
+  /// <param name="siblingTables">The sibling perspectives' tables.</param>
+  /// <param name="hookRegistry">The apply hooks, or null.</param>
+  /// <returns>The fingerprints.</returns>
+  public static CollectiveSpecFingerprints Fingerprint(
+      CollectiveApplyEntry entry, object handlerInstance, ICollectiveEvent evt, ICollectiveScopeResolver resolver, string tableName,
+      IReadOnlyDictionary<Type, string> siblingTables, CollectiveApplyHookRegistry? hookRegistry = null) =>
+    throw new NotImplementedException("#3028 P6: rendering an apply's fingerprints does not exist yet.");
 }
 
 /// <summary>

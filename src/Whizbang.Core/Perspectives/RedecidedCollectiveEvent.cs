@@ -62,6 +62,15 @@ internal sealed class RedecidedCollectiveEvent : ICollectiveEvent {
   /// <summary>The new decision, set when the replay folds it; null until then.</summary>
   public bool? Reached { get; set; }
 
+  /// <summary>
+  /// What the apply's coverage does with a soft-deleted record (#3028 addendum A.1): the recorded treatment, or a
+  /// recapture's target. Anything but <see cref="SoftDeletedRowTreatment.Apply"/> leaves a record deleted at the cut out.
+  /// </summary>
+  public SoftDeletedRowTreatment SoftDeletedRows { get; init; } = SoftDeletedRowTreatment.Apply;
+
+  /// <summary>Whether the record is soft-deleted at the cut, set by the replay before it folds the decision.</summary>
+  public bool RowDeleted { get; set; }
+
   /// <inheritdoc/>
   public CollectiveScope Scope => Collective.Scope;
 }

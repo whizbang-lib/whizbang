@@ -83,4 +83,10 @@ public sealed class DapperCollectiveEventExecutor<TModel> : ICollectiveEventExec
       logger: _logger, hookRegistry: _hookRegistry, onBatchApplied: onBatchApplied,
       collectiveEventId: collectiveEventId, cancellationToken: cancellationToken);
   }
+
+  /// <inheritdoc/>
+  public Task<CollectiveSpecFingerprints?> FingerprintAsync(
+      CollectiveApplyEntry entry, object handlerInstance, ICollectiveEvent evt, ICollectiveScopeResolver resolver,
+      object dbContextOrSession, CancellationToken cancellationToken = default) =>
+    Task.FromResult<CollectiveSpecFingerprints?>(null);
 }

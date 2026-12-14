@@ -76,6 +76,30 @@ public class CollectiveOptionsResolutionTests {
   }
 
   [Test]
+  [Arguments(0)]
+  [Arguments(1)]
+  [Arguments(2)]
+  public async Task Validate_APassBoundBelowOne_IsRefused_NamingItAsync(int which) {
+    var (defaults, name) = which switch {
+      0 => (new CollectiveDefaults { RecaptureBatchSize = 0 }, nameof(CollectiveDefaults.RecaptureBatchSize)),
+      1 => (new CollectiveDefaults { MaxBatchesPerCycle = 0 }, nameof(CollectiveDefaults.MaxBatchesPerCycle)),
+      _ => (new CollectiveDefaults { DriftReportCountCap = 0 }, nameof(CollectiveDefaults.DriftReportCountCap)),
+    };
+
+    var refused = await Assert.That(defaults.Validate).Throws<InvalidOperationException>()
+      .Because("a recapture, settling or drift bound of zero would stall its pass or count nothing");
+    await Assert.That(refused!.Message).Contains(name);
+  }
+
+  [Test]
+  public async Task TheRecaptureAndDriftBounds_HaveTheirDefaultsAsync() {
+    var defaults = new CollectiveDefaults();
+
+    await Assert.That((defaults.RecaptureBatchSize, defaults.MaxBatchesPerCycle, defaults.FingerprintCheckCapacity, defaults.DriftReportCountCap))
+      .IsEqualTo((1000, 50, 65536, 10000));
+  }
+
+  [Test]
   public async Task Validate_CompleteDefaults_PassAsync() {
     await Assert.That(() => CollectiveDefaults.Default.Validate()).ThrowsNothing();
   }

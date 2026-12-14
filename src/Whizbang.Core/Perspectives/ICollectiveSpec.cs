@@ -44,6 +44,9 @@ public interface ICollectiveSpec<TModel> : ICollectiveSpecSetters where TModel :
   /// <inheritdoc />
   LambdaExpression ICollectiveSpecSetters.UntypedSetters => Setters;
 
+  /// <inheritdoc/>
+  CollectiveApplyOptions ICollectiveSpecSetters.UntypedOptions => Options;
+
   /// <summary>
   /// Optional per-model WHERE projection. When non-null, the handler — which knows its own model — shapes
   /// the cohort onto its own columns (e.g. <c>r =&gt; statuses.Contains(r.Data.Status)</c>), letting the
@@ -87,4 +90,12 @@ public interface ICollectiveSpec<TModel> : ICollectiveSpecSetters where TModel :
 public interface ICollectiveSpecSetters {
   /// <summary>The spec's <see cref="ICollectiveSpec{TModel}.Setters"/>.</summary>
   LambdaExpression UntypedSetters { get; }
+
+  /// <summary>
+  /// The spec's per-apply options, for a caller that holds the spec untyped (#3028 addendum A.5: a replay compares the
+  /// options an apply recorded with the ones its handler resolves today). Inherit everything unless the spec sets them.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#when-the-code-or-the-defaults-change</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveFingerprintTests.cs</tests>
+  CollectiveApplyOptions UntypedOptions => CollectiveApplyOptions.Inherit;
 }

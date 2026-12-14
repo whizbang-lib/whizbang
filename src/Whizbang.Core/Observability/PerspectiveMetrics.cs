@@ -301,6 +301,38 @@ public sealed class PerspectiveMetrics {
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveStampedReplayTests.cs:ARewindThatDecidesAgain_RecordsHowMany_AndWarnsNamingTheRow_AboveTheThresholdAsync</tests>
   public Histogram<long> CollectiveRedecisions { get; }
 
+  /// <summary>
+  /// Recorded collective applies whose recorded fingerprints differ from what today's code and defaults resolve (#3028
+  /// addendum A.5), by kind: <c>options</c> (informational: the recorded coverage is used), <c>predicate</c> (a warning:
+  /// recorded decisions stand, a re-decision uses today's predicate) or <c>setters</c> (a warning: the model is reported
+  /// rebuild advised). Counted once per apply per process, the first time a replay folds it.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#when-the-code-or-the-defaults-change</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveFingerprintTests.cs</tests>
+  public PassiveCounter<long> CollectiveFingerprintMismatches { get; }
+
+  /// <summary>
+  /// Records a recapture's delta decided again, by result: <c>added</c>, <c>dropped</c>, <c>unchanged</c> or
+  /// <c>frozen</c> (below the replay floor, whose decision is final) (#3028 addendum A.6). A dry run counts too.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#recapturing-recorded-decisions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRecaptureTests.cs</tests>
+  public PassiveCounter<long> CollectiveRecaptureRows { get; }
+
+  /// <summary>Records the legacy settling pass settled (#3028 D5): its replay wrote them with their legacy applies stamped.</summary>
+  /// <docs>fundamentals/messaging/collective-events#settling-legacy-applies</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveLegacySettlingTests.cs</tests>
+  public PassiveCounter<long> CollectiveLegacySettledRows { get; }
+
+  // Collective applies recorded before stamping and not settled yet, as the settling pass last counted them (#3028 D5).
+  private long _collectiveLegacyUnsettledValue;
+
+  /// <summary>Sets the gauge of collective applies recorded before stamping and not settled yet (#3028 D5).</summary>
+  /// <param name="unsettled">The count the settling pass read.</param>
+  /// <docs>fundamentals/messaging/collective-events#settling-legacy-applies</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveLegacySettlingTests.cs</tests>
+  public void UpdateCollectiveLegacyUnsettled(long unsettled) => Interlocked.Exchange(ref _collectiveLegacyUnsettledValue, unsettled);
+
   /// <summary>Rewinds running right now (observable gauge).</summary>
   private long _rewindsInFlightValue;
 
@@ -427,6 +459,17 @@ public sealed class PerspectiveMetrics {
       "Applies one rewind decided again after its row's history changed");
     CollectivesLost = meter.CreatePassiveCounter<long>("whizbang.perspective.collective_replay.collectives_lost",
       description: "Collectives applied before stamping whose payload is gone, recorded once each by the first replay that met them");
+    CollectiveFingerprintMismatches = meter.CreatePassiveCounter<long>("whizbang.collective.apply.fingerprint_mismatch",
+      description: "Recorded collective applies whose options, predicate or setters differ from today's, counted once per apply per process");
+    CollectiveFingerprintMismatches.Touch("kind", ["options", "predicate", "setters"]);
+    CollectiveRecaptureRows = meter.CreatePassiveCounter<long>("whizbang.collective.recapture.rows",
+      description: "Records a recapture decided again, by result: added, dropped, unchanged or frozen");
+    CollectiveRecaptureRows.Touch("result", ["added", "dropped", "unchanged", "frozen"]);
+    CollectiveLegacySettledRows = meter.CreatePassiveCounter<long>("whizbang.collective.legacy.settled_rows",
+      description: "Records the legacy settling pass wrote with their applies recorded before stamping settled");
+    meter.CreateObservableGauge("whizbang.collective.legacy.unsettled_applies",
+      observeValue: () => Interlocked.Read(ref _collectiveLegacyUnsettledValue),
+      description: "Collective applies recorded before stamping and not settled yet");
 
     // Pinned at the concurrency limit means rewinds are queueing behind it, which no counter shows.
     meter.CreateObservableGauge("whizbang.perspective.rewinds_in_flight",

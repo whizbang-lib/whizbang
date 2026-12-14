@@ -95,6 +95,15 @@ public sealed record CollectiveApplyEntry(
   public AbsentRowTreatment EvictedRowsOverride { get; init; }
 
   /// <summary>
+  /// The generator's fingerprint of the handler method's code (#3028 addendum A.5): SHA-256, as lowercase hex, of the
+  /// method's tokens with trivia removed, so a comment or a blank line changes nothing and any change to the code does.
+  /// The startup drift report compares it with the value it stored the last time; null for an entry built by hand.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#when-the-code-or-the-defaults-change</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/CollectiveApplyHandlerHashTests.cs</tests>
+  public string? HandlerHash { get; init; }
+
+  /// <summary>
   /// The perspective fan-out this entry applies (#2620), or <see langword="null"/> for a <c>[CollectiveApplyFor]</c>
   /// handler. Set by <see cref="PerspectiveFanOutEntry.ToCollectiveApplyEntry"/>.
   /// </summary>

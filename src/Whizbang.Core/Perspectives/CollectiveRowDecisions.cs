@@ -32,6 +32,19 @@ public sealed record CollectiveRowDecisionSet(
   string ModelName, string PerspectiveName, Guid? StartEventId, IReadOnlyList<CollectiveRowDecision> Decisions);
 
 /// <summary>
+/// What a replay that writes nothing decided again on one row (#3028 addendum A.6, D5): each decision, and whether the row
+/// the replay ended with differs from the stored one.
+/// </summary>
+/// <param name="Decisions">The decisions, in the order the replay folded them.</param>
+/// <param name="RowDiffers">Whether the replayed row differs from the stored row.</param>
+/// <docs>fundamentals/messaging/collective-events#recapturing-recorded-decisions</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRecaptureTests.cs</tests>
+public sealed record CollectiveRowRedecision(IReadOnlyList<CollectiveRowDecision> Decisions, bool RowDiffers) {
+  /// <summary>Nothing decided again, and the row as stored.</summary>
+  public static CollectiveRowRedecision Unchanged { get; } = new([], false);
+}
+
+/// <summary>
 /// The decisions a perspective write in this flow carries (#3028 I3), beside the write rather than through every store
 /// overload, as <see cref="PerspectiveRowLife"/> carries a write's life. A store that keeps stamps reads it in its upsert;
 /// a write with none in scope writes the row alone.

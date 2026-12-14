@@ -200,6 +200,11 @@ public sealed class CollectiveDispatcher : ICollectiveDispatcher {
     };
   }
 
+  /// <inheritdoc/>
+  public Task<CollectiveSpecFingerprints?> FingerprintAsync(
+      CollectiveApplyEntry entry, ICollectiveEvent evt, object dbContextOrSession, CancellationToken cancellationToken = default) =>
+    throw new NotImplementedException("#3028 P6: rendering an apply's fingerprints does not exist yet.");
+
   // The executor asks the entry for its spec exactly once, so the spec's setters are read as it hands it over, without
   // calling the handler a second time and without any driver knowing about it (#1045). Two handlers for one model add
   // their properties together.

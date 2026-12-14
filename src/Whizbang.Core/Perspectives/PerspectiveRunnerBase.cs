@@ -3195,6 +3195,11 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   }
 
   /// <inheritdoc/>
+  public Task<global::Whizbang.Core.Perspectives.CollectiveRowRedecision?> DecideCollectivesAgainAsync(
+      Guid streamId, string perspectiveName, CancellationToken cancellationToken = default) =>
+    Task.FromResult<global::Whizbang.Core.Perspectives.CollectiveRowRedecision?>(null);
+
+  /// <inheritdoc/>
   public Task<PerspectiveCursorCompletion> RewindAndRunAsync(
       Guid streamId,
       string perspectiveName,

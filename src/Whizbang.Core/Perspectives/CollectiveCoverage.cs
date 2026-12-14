@@ -136,6 +136,16 @@ public sealed record ResolvedCollectiveOptions(
     + ",\"EvictedRows\":\"" + EvictedRows.ToString() + "\"}"));
 }
 
+/// <summary>
+/// The fingerprints of the predicate and the <c>SET</c> list a handler renders for one collective (#3028 addendum A.5), the
+/// two an apply records as <c>predicate_fp</c> and <c>setters_fp</c>.
+/// </summary>
+/// <param name="Predicate">SHA-256 of the rendered <c>WHERE</c> and its bound values.</param>
+/// <param name="Setters">SHA-256 of the rendered <c>SET</c> list and its bound values.</param>
+/// <docs>fundamentals/messaging/collective-events#when-the-code-or-the-defaults-change</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveFingerprintTests.cs</tests>
+public sealed record CollectiveSpecFingerprints(byte[] Predicate, byte[] Setters);
+
 /// <summary>What a recapture of a collective's decisions changed (#3028 addendum A.6).</summary>
 /// <param name="Added">Records the apply now reaches and did not.</param>
 /// <param name="Dropped">Records the apply reached and no longer does.</param>

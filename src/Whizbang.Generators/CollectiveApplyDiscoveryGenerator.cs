@@ -71,6 +71,16 @@ public class CollectiveApplyDiscoveryGenerator : IIncrementalGenerator {
     );
   }
 
+  /// <summary>The fingerprint of a handler method's code (#3028 addendum A.5); not computed yet.</summary>
+  /// <param name="method">The handler method.</param>
+  /// <returns>Nothing yet.</returns>
+  public static string HandlerHashOf(MethodDeclarationSyntax method) {
+    if (method is null) {
+      throw new System.ArgumentNullException(nameof(method));
+    }
+    return string.Empty;
+  }
+
   private static CollectiveApplyInfo? _extract(GeneratorSyntaxContext context, CancellationToken ct) {
     var methodDecl = (MethodDeclarationSyntax)context.Node;
     // Find [CollectiveApplyFor] by FQN. The bind guard shares this exit: a method Roslyn cannot bind
