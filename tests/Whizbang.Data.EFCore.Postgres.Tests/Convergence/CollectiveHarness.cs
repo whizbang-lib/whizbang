@@ -232,6 +232,8 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
     }
     var id = await AppendAsync(collective.StreamId, collective, eventId: eventId);
     _collectives[id] = collective;
+    // As the store routes it: queued for the sink until its apply completes (a departure lists it as in flight).
+    await QueueAsync(id);
     return id;
   }
 
@@ -274,8 +276,13 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
   public async Task<CollectiveDispatchResult> ApplyAsync(Guid collectiveId) {
     await using var scope = Services.CreateAsyncScope();
     var context = scope.ServiceProvider.GetRequiredService<WorkCoordinationDbContext>();
-    return await scope.ServiceProvider.GetRequiredService<ICollectiveDispatcher>()
+    var result = await scope.ServiceProvider.GetRequiredService<ICollectiveDispatcher>()
       .DispatchAsync(_collectives[collectiveId], collectiveId, context, cancellationToken: CancellationToken.None);
+    // The sink's work row completes with the dispatch, as the perspective worker completes it.
+    await ExecuteAsync(
+      "UPDATE wh_perspective_events SET processed_at = now() WHERE event_id = @e AND perspective_name = '__collective__' AND processed_at IS NULL",
+      ("e", collectiveId));
+    return result;
   }
 
   /// <summary>
@@ -323,7 +330,8 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
   /// <summary>Queues a stored collective for the sink without applying it (its work row, as the store writes it).</summary>
   public Task QueueAsync(Guid collectiveId) => ExecuteAsync(
     "INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts, created_at) "
-    + "VALUES (gen_random_uuid(), @s, '__collective__', @e, 0, 1, 0, now())",
+    + "SELECT gen_random_uuid(), @s, '__collective__', @e, 0, 1, 0, now() WHERE NOT EXISTS ("
+    + "SELECT 1 FROM wh_perspective_events q WHERE q.event_id = @e AND q.perspective_name = '__collective__')",
     ("s", ((CollectiveEventBase)_collectives[collectiveId]).StreamId), ("e", collectiveId));
 
   /// <summary>
@@ -347,7 +355,9 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
     foreach (var (stream, perspective, trigger) in flagged) {
       await RewindAsync(stream, trigger, perspective);
       await ExecuteAsync(
-        "UPDATE wh_perspective_cursors SET status = status & ~32, rewind_trigger_event_id = NULL, history_changed_at = NULL "
+        // As a completion does: a catch-up still pending keeps the flag and its trigger (#3028 A.7).
+        "UPDATE wh_perspective_cursors SET status = CASE WHEN catch_up_pending THEN status ELSE status & ~32 END, "
+        + "rewind_trigger_event_id = CASE WHEN catch_up_pending THEN rewind_trigger_event_id END, history_changed_at = NULL "
         + "WHERE stream_id = @s AND perspective_name = @p",
         ("s", stream), ("p", perspective));
     }

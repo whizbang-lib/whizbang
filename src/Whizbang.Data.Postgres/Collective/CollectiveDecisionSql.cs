@@ -50,6 +50,8 @@ public static class CollectiveDecisionSql {
     var progress = PgIdentifier.Qualify(schema, "wh_collective_apply_progress");
     var snapshots = PgIdentifier.Qualify(schema, "wh_perspective_snapshots");
     var events = PgIdentifier.Qualify(schema, "wh_event_store");
+    var absences = PgIdentifier.Qualify(schema, "wh_collective_absences");
+    var cursors = PgIdentifier.Qualify(schema, "wh_perspective_cursors");
     return $"WITH wd_w AS ({rowWrite} RETURNING id, {lifeExpression} AS wd_life), "
       + $"wd_del AS (DELETE FROM {stamps} s USING {models} m WHERE m.model_name = @wd_model AND s.model_key = m.model_key "
       + $"AND s.row_id = {id} AND s.apply_id = ANY(@wd_unreached) AND s.life_id IN (SELECT wd_life FROM wd_w) RETURNING 1), "
@@ -66,7 +68,14 @@ public static class CollectiveDecisionSql {
       + "AND (@wd_start::uuid IS NULL OR sn.snapshot_version IS NULL OR sn.snapshot_version > COALESCE("
       + $"(SELECT e.version FROM {events} e WHERE e.event_id = @wd_start::uuid), "
       + $"(SELECT st.snapshot_version FROM {snapshots} st WHERE st.stream_id = {id} AND st.perspective_name = @wd_perspective "
-      + "AND st.snapshot_event_id = @wd_start::uuid LIMIT 1))) RETURNING 1) "
+      + "AND st.snapshot_event_id = @wd_start::uuid LIMIT 1))) RETURNING 1), "
+      // #3028 A.7: the catch-ups these decisions advance, and the cursor's catch-up released once none is left pending.
+      + $"wd_cu AS (UPDATE {absences} a SET caught_up_through = c.through, caught_up_at = CASE WHEN c.done THEN NOW() END "
+      + "FROM unnest(@wd_cu_ids::bigint[], @wd_cu_through::bigint[], @wd_cu_done::boolean[]) AS c(id, through, done) "
+      + "WHERE EXISTS (SELECT 1 FROM wd_w) AND a.absence_id = c.id RETURNING 1), "
+      + $"wd_cp AS (UPDATE {cursors} cp SET catch_up_pending = FALSE WHERE EXISTS (SELECT 1 FROM wd_w) "
+      + $"AND cp.stream_id = {id} AND cp.perspective_name = @wd_perspective AND cardinality(@wd_cu_ids::bigint[]) > 0 "
+      + "AND (SELECT bool_and(d) FROM unnest(@wd_cu_done::boolean[]) AS d) RETURNING 1) "
       + "SELECT count(*)::int FROM wd_w";
   }
 
@@ -93,6 +102,15 @@ public static class CollectiveDecisionSql {
     });
     command.Parameters.Add(new NpgsqlParameter("wd_cs", NpgsqlDbType.Array | NpgsqlDbType.Bigint) {
       Value = reached.ConvertAll(static d => d.AnchorCommitSequence).ToArray(),
+    });
+    command.Parameters.Add(new NpgsqlParameter("wd_cu_ids", NpgsqlDbType.Array | NpgsqlDbType.Bigint) {
+      Value = set.CatchUps.Select(static c => c.AbsenceId).ToArray(),
+    });
+    command.Parameters.Add(new NpgsqlParameter("wd_cu_through", NpgsqlDbType.Array | NpgsqlDbType.Bigint) {
+      Value = set.CatchUps.Select(static c => c.ThroughApplyId).ToArray(),
+    });
+    command.Parameters.Add(new NpgsqlParameter("wd_cu_done", NpgsqlDbType.Array | NpgsqlDbType.Boolean) {
+      Value = set.CatchUps.Select(static c => c.Done).ToArray(),
     });
   }
 }

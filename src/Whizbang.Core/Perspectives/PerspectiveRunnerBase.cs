@@ -1948,7 +1948,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     state.EventsProcessed++;
     switch (action) {
       case global::Whizbang.Core.Perspectives.ModelAction.Undelete:
-        lives.Undelete();
+        lives.Undelete(envelope);
         state.LifeId = lives.CurrentLifeId;
         state.UpdatedModel = applied ?? deletedModel;
         break;
@@ -2284,6 +2284,10 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     using var life = write is { } moving && moving.Life.FromKey != moving.Life.ToKey
         ? global::Whizbang.Core.Perspectives.PerspectiveRowLife.Begin(streamId, moving.Life)
         : null;
+    // #3028 A.7: a record that leaves the covered set, or comes back, records it in its own write.
+    using var absence = _absenceOf(state, perspectiveName, write) is { } change
+        ? global::Whizbang.Core.Perspectives.CollectiveRowAbsences.Begin(streamId, change)
+        : null;
     return await SaveModelAndCheckpointAsync(
         streamId, perspectiveName, updatedModel, producedByApply,
         isLive ? _checkpointOf(state) : _checkpointAt(write!.Closing!, write.LifeId),
@@ -2293,6 +2297,38 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
               state.ScopeWrite,
               version),
         cancellationToken);
+  }
+
+  /// <summary>
+  /// The absence a live record write records (#3028 addendum A.7): a soft delete of the live record (or of a record the
+  /// fold created) is a departure, its undelete a return at the undeleting event. Nothing for a model with no collective, or a write that keeps the record
+  /// where it was.
+  /// </summary>
+  private global::Whizbang.Core.Perspectives.CollectiveRowAbsenceChange? _absenceOf(
+      ApplyState state, string perspectiveName, global::Whizbang.Core.Perspectives.PerspectiveLifeRecordWrite<TModel>? write) {
+    if (write is null || _collectiveReplayApplier is null) {
+      return null;
+    }
+    var live = global::Whizbang.Core.Perspectives.PerspectiveLives.LiveKey;
+    // From the live record, or a record this fold created and deleted (it was never live in its table).
+    var departs = write.Life.ToKey != live && (write.Life.FromKey is null || write.Life.FromKey == live);
+    var returns = write.Reopening is not null && write.Life.FromKey != live && write.Life.ToKey == live;
+    if (!departs && !returns) {
+      return null;
+    }
+    var model = global::Whizbang.Core.TypeNameFormatter.FormatClrTypeName(typeof(TModel));
+    var types = _collectiveReplayApplier.CollectiveEventTypeNamesFor(model);
+    if (types.Count == 0) {
+      return null;
+    }
+    return new global::Whizbang.Core.Perspectives.CollectiveRowAbsenceChange(model, types, perspectiveName) {
+      Departure = departs
+        ? new global::Whizbang.Core.Perspectives.CollectiveAbsenceDeparture(
+          global::Whizbang.Core.Perspectives.CollectiveAbsenceKind.SoftDeleted, write.LifeId.GetValueOrDefault(),
+          state.ScopeWrite.Scope?.TenantId, write.Closing?.MessageId.Value, write.Closing?.LocalCommitSequence)
+        : null,
+      ReturnEventId = write.Reopening?.MessageId.Value,
+    };
   }
 
   /// <summary>The position a record deleted by <paramref name="closing"/> is written at: that event's (#3063).</summary>
@@ -4000,7 +4036,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     _ = run.FoldedPrefix.Folded(envelope);
     switch (action) {
       case global::Whizbang.Core.Perspectives.ModelAction.Undelete:
-        lives.Undelete();
+        lives.Undelete(envelope);
         outcome.LifeId = lives.CurrentLifeId;
         outcome.UpdatedModel = applied ?? deletedModel;
         break;
@@ -4271,7 +4307,12 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       ReplayOutcome outcome, List<global::Whizbang.Core.Perspectives.RedecidedCollectiveEvent> redecided) =>
     new(global::Whizbang.Core.TypeNameFormatter.FormatClrTypeName(typeof(TModel)), outcome.PerspectiveName, outcome.ReplayFromEventId,
       redecided.ConvertAll(static r => new global::Whizbang.Core.Perspectives.CollectiveRowDecision(
-        r.ApplyId, r.Reached == true, r.WasReached, r.AnchorEventId, r.AnchorCommitSequence)));
+        r.ApplyId, r.Reached == true, r.WasReached, r.AnchorEventId, r.AnchorCommitSequence))) {
+      // #3028 A.7: the catch-ups the decisions advance, each through its last apply decided here.
+      CatchUps = [.. redecided.Where(static r => r.AbsenceId is not null).GroupBy(static r => r.AbsenceId!.Value)
+        .Select(static g => new global::Whizbang.Core.Perspectives.CollectiveCatchUp(
+          g.Key, g.Max(static r => r.ApplyId), g.Any(static r => r.ClosesAbsence)))],
+    };
 
   /// <summary>
   /// The write of a replay that moved records between lives (#3063): each record on its own life, the one that held the

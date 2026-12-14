@@ -181,18 +181,23 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
         CollectiveFingerprint.Of(where.SqlFragment, where.Parameters.Select(p => new KeyValuePair<string, object?>(p.Key, p.Value))),
         CollectiveFingerprint.Of(fullSetList, setParameters.Select(p => new KeyValuePair<string, object?>(p.Key, p.Value))))));
     }
+    // #3028 A.1: under Defer or Skip a soft-deleted record is left alone, in the selection and the update alike.
+    var keepsLives = EFCorePerspectiveLives.Maps<TModel>(dbContext);
+    var liveOnly = recording is null
+      ? string.Empty
+      : CollectiveApplyStamping.LiveRecordFilter(recording.Options.SoftDeletedRows, keepsLives, PgIdentifier.Quote(table));
     var batch = new BatchPlan(
       CollectiveApplyProgress.Render(new CollectiveApplyBatch {
         Table = table,
         UpdateTarget = qualifiedTable,
         ProgressTable = PgIdentifier.Qualify(schema, CollectiveApplyProgress.TABLE),
-        Where = where.SqlFragment,
+        Where = liveOnly.Length == 0 ? where.SqlFragment : "(" + where.SqlFragment + ")" + liveOnly,
         SetList = fullSetList,
         BatchSize = batchSize,
         SerializedByTheApplyLock = lockKey is not null,
         Stamping = recording is null
           ? null
-          : CollectiveApplyStamping.For(schema, EFCorePerspectiveLives.Maps<TModel>(dbContext), PgIdentifier.Quote(table)),
+          : CollectiveApplyStamping.For(schema, keepsLives, PgIdentifier.Quote(table)),
       }),
       table,
       parameters);

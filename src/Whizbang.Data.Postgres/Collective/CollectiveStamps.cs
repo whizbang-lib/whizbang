@@ -40,7 +40,20 @@ internal sealed record CollectiveStampRead(
   /// <c>history_changed_at</c>), or null when it changed nowhere: the replay then decides nothing again (#3028 I3).
   /// </summary>
   public Guid? HistoryChangedAt { get; init; }
+
+  /// <summary>
+  /// The row's absences that returned and are not caught up yet (#3028 A.7): each with the event it returned at, where the
+  /// replay that passes it decides the applies that passed the row while it was away.
+  /// </summary>
+  public IReadOnlyList<(long AbsenceId, Guid ReturnEventId)> Returns { get; init; } = [];
 }
+
+/// <summary>An apply that passed a record while it was away, pending at its return (#3028 A.7).</summary>
+/// <param name="ApplyId">The apply's id.</param>
+/// <param name="CollectiveId">The collective it ran.</param>
+/// <param name="EntryKey">Its handler.</param>
+/// <param name="Tenant">The tenant the apply recorded, or null.</param>
+internal sealed record CollectivePendingApply(long ApplyId, Guid CollectiveId, string EntryKey, string? Tenant);
 
 /// <summary>What a replay of one row asks the stamp read (#3028).</summary>
 /// <param name="Model">The model's CLR name, as its stamps record it.</param>
@@ -91,6 +104,7 @@ internal static class CollectiveStamps {
     var progress = PgIdentifier.Qualify(schema, "wh_collective_apply_progress");
     var inForce = PgIdentifier.Qualify(schema, "_wh_collective_stamping_in_force");
     var cursors = PgIdentifier.Qualify(schema, "wh_perspective_cursors");
+    var absences = PgIdentifier.Qualify(schema, "wh_collective_absences");
     return "SELECT 0 AS kind, s.apply_id, p.event_id, p.entry_key, s.seq, s.anchor_event_id, s.anchor_commit_sequence, p.tenant "
       + $"FROM {stamps} s JOIN {models} m ON m.model_key = s.model_key LEFT JOIN {progress} p ON p.apply_id = s.apply_id "
       + "WHERE m.model_name = @model AND s.row_id = @row AND (@after::bigint IS NULL OR s.seq > @after::bigint) "
@@ -98,6 +112,9 @@ internal static class CollectiveStamps {
       + "UNION ALL SELECT 1, NULL, p.event_id, p.entry_key, NULL, NULL, NULL, NULL "
       + $"FROM {progress} p WHERE p.event_id = ANY(@ids) AND p.stamped "
       + $"UNION ALL SELECT 2, NULL, NULL, NULL, NULL, NULL, NULL, CASE WHEN {inForce}() THEN 'in force' END "
+      + "UNION ALL SELECT 4, a.absence_id, a.return_event_id, NULL, NULL, NULL, NULL, NULL "
+      + $"FROM {absences} a WHERE a.model_name = @model AND a.row_id = @row "
+      + "AND a.returned_mark IS NOT NULL AND a.caught_up_at IS NULL "
       + "UNION ALL SELECT 3, NULL, c.history_changed_at, NULL, NULL, NULL, NULL, NULL "
       + $"FROM {cursors} c WHERE c.stream_id = @row AND c.perspective_name = @perspective AND c.history_changed_at IS NOT NULL "
       + "AND (c.status & 32) <> 0 "
@@ -123,6 +140,7 @@ internal static class CollectiveStamps {
     var stamped = new HashSet<(Guid, string)>();
     var inForce = false;
     Guid? changedAt = null;
+    var returns = new List<(long, Guid)>();
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       switch (reader.GetInt32(0)) {
@@ -142,12 +160,15 @@ internal static class CollectiveStamps {
         case 2:
           inForce = !await reader.IsDBNullAsync(7, cancellationToken).ConfigureAwait(false);
           break;
-        default:
+        case 3:
           changedAt = reader.GetGuid(2);
+          break;
+        default:
+          returns.Add((reader.GetInt64(1), reader.GetGuid(2)));
           break;
       }
     }
-    return new CollectiveStampRead(stamps, stamped, inForce) { HistoryChangedAt = changedAt };
+    return new CollectiveStampRead(stamps, stamped, inForce) { HistoryChangedAt = changedAt, Returns = returns };
   }
 
   /// <summary>
@@ -221,6 +242,77 @@ internal static class CollectiveStamps {
     command.Parameters.Add(new NpgsqlParameter("row", NpgsqlDbType.Uuid) { Value = rowId });
     command.Parameters.Add(new NpgsqlParameter("last", NpgsqlDbType.Uuid) { Value = (object?)lastEventId ?? DBNull.Value });
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
+
+  /// <summary>
+  /// The applies pending at an absence's return (#3028 A.7, Option C): stamped applies of the record's model and tenant,
+  /// whose recorded coverage defers the state the record was in, whose collective committed after the departure's mark or
+  /// was unfinished then, and at or before the return; that passed the record while it was away, left no stamp on it, and
+  /// were not decided by an earlier catch-up. In apply order, at most <c>@limit</c>.
+  /// </summary>
+  internal static string PendingSql(string? schema) {
+    var absences = PgIdentifier.Qualify(schema, "wh_collective_absences");
+    var models = PgIdentifier.Qualify(schema, "wh_collective_models");
+    var progress = PgIdentifier.Qualify(schema, "wh_collective_apply_progress");
+    var stamps = PgIdentifier.Qualify(schema, "wh_collective_stamps");
+    var events = PgIdentifier.Qualify(schema, "wh_event_store");
+    var archive = PgIdentifier.Qualify(schema, "wh_event_archive");
+    return "SELECT p.apply_id, p.event_id, p.entry_key, p.tenant "
+      + $"FROM {absences} a JOIN {models} m ON m.model_name = a.model_name JOIN {progress} p ON p.model_key = m.model_key "
+      + $"CROSS JOIN LATERAL (SELECT COALESCE((SELECT e.commit_sequence FROM {events} e WHERE e.event_id = p.event_id), "
+      + $"(SELECT ar.commit_sequence FROM {archive} ar WHERE ar.event_id = p.event_id)) AS cs) c "
+      + "WHERE a.absence_id = @absence AND p.stamped AND (p.tenant = a.tenant OR p.tenant IS NULL) "
+      + "AND ((p.coverage >> (CASE a.kind WHEN 1 THEN 0 WHEN 4 THEN 4 ELSE 2 END)) & 3) = 2 "
+      + "AND (c.cs > a.left_mark OR p.event_id = ANY(a.unfinished)) AND (c.cs IS NULL OR c.cs <= a.returned_mark) "
+      + "AND (p.completed OR p.through_id >= a.row_id) "
+      + "AND (a.caught_up_through IS NULL OR p.apply_id > a.caught_up_through) "
+      + $"AND NOT EXISTS (SELECT 1 FROM {stamps} s WHERE s.model_key = m.model_key AND s.row_id = a.row_id AND s.apply_id = p.apply_id) "
+      + "ORDER BY p.apply_id LIMIT @limit";
+  }
+
+  /// <summary>Reads the applies pending at <paramref name="absenceId"/>'s return.</summary>
+  /// <param name="database">The service's database.</param>
+  /// <param name="absenceId">The absence.</param>
+  /// <param name="limit">At most this many.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The pending applies, in apply order.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageSoftDeleteTests.cs</tests>
+  internal static async Task<IReadOnlyList<CollectivePendingApply>> PendingAsync(
+      PostgresArchiveConnection database, long absenceId, int limit, CancellationToken cancellationToken) {
+    await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(PendingSql(database.Schema), connection);
+    command.Parameters.Add(new NpgsqlParameter("absence", NpgsqlDbType.Bigint) { Value = absenceId });
+    command.Parameters.Add(new NpgsqlParameter(nameof(limit), NpgsqlDbType.Integer) { Value = limit });
+    var pending = new List<CollectivePendingApply>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      pending.Add(new CollectivePendingApply(reader.GetInt64(0), reader.GetGuid(1), reader.GetString(2),
+        await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(3)));
+    }
+    return pending;
+  }
+
+  /// <summary>Closes an absence that has nothing pending, and the catch-up its cursor kept flagged for it.</summary>
+  internal static string CloseSql(string? schema) =>
+    $"UPDATE {PgIdentifier.Qualify(schema, "wh_collective_absences")} SET caught_up_at = NOW() WHERE absence_id = @absence; "
+    + $"UPDATE {PgIdentifier.Qualify(schema, "wh_perspective_cursors")} SET catch_up_pending = FALSE "
+    + "WHERE stream_id = @row AND perspective_name = @perspective";
+
+  /// <summary>Closes <paramref name="absenceId"/>, which has nothing pending (#3028 A.7).</summary>
+  /// <param name="database">The service's database.</param>
+  /// <param name="absenceId">The absence.</param>
+  /// <param name="rowId">Its row.</param>
+  /// <param name="perspective">The perspective whose cursor kept the catch-up flagged.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageSoftDeleteTests.cs</tests>
+  internal static async Task CloseAsync(
+      PostgresArchiveConnection database, long absenceId, Guid rowId, string perspective, CancellationToken cancellationToken) {
+    await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(CloseSql(database.Schema), connection);
+    command.Parameters.Add(new NpgsqlParameter("absence", NpgsqlDbType.Bigint) { Value = absenceId });
+    command.Parameters.Add(new NpgsqlParameter("row", NpgsqlDbType.Uuid) { Value = rowId });
+    command.Parameters.Add(new NpgsqlParameter(nameof(perspective), NpgsqlDbType.Text) { Value = perspective });
+    await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>The stream of each of <c>@ids</c> the hot store holds.</summary>

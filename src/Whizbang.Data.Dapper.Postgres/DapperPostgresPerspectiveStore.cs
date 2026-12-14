@@ -334,6 +334,10 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
       : $"({ordering}) OR " + PerspectiveRowVersionCommands.HistoryChangeGuard("", "@p_id", "@p_hcp", incoming, ordersOnEventId);
   }
 
+  // The absence a write that moves the record between lives records (#3028 A.7); none for any other write.
+  private static CollectiveRowAbsenceChange? _absenceOf(Guid id, PerspectiveLifeWrite? life) =>
+    life is null ? null : CollectiveRowAbsences.For(id);
+
   private static void _bindHistoryChange(NpgsqlCommand cmd, string? historyPerspective) {
     if (historyPerspective is not null) {
       cmd.Parameters.Add(new NpgsqlParameter("p_hcp", NpgsqlDbType.Text) { Value = historyPerspective });
@@ -342,7 +346,7 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
 
   // The rows a statement affected: its own count, or, for one that writes decisions too (#3028 I3), the count it selects.
   private static async Task<int> _executeAsync(NpgsqlCommand cmd, CancellationToken cancellationToken) =>
-    CollectiveDecisionSql.IsBound(cmd)
+    CollectiveDecisionSql.IsBound(cmd) || CollectiveAbsenceSql.IsBound(cmd)
       ? (int)(await cmd.ExecuteScalarAsync(cancellationToken))!
       : await cmd.ExecuteNonQueryAsync(cancellationToken);
 
@@ -353,7 +357,11 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
   /// </summary>
   private (string Sql, CollectiveRowDecisionSet? Decisions) _withDecisions(
       string sql, Guid id, PerspectiveLifeWrite? life, PerspectiveLifeKeyShape shape) {
-    if (life is not null || CollectiveRowDecisions.For(id) is not { } decisions) {
+    if (life is not null) {
+      // #3028 A.7: a write that moves the record between lives records its departure from the covered set, or its return.
+      return (_absenceOf(id, life) is null ? sql : CollectiveAbsenceSql.Wrap(sql, schema: null), null);
+    }
+    if (CollectiveRowDecisions.For(id) is not { } decisions) {
       return (sql, null);
     }
     var lives = CollectiveApplyStamping.For(schema: null, shape != PerspectiveLifeKeyShape.NoLives, _table).LifeExpression;
@@ -502,6 +510,7 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     }
     PerspectiveLifeSql.BindLife(cmd, life, "p_life");
     CollectiveDecisionSql.Bind(cmd, decisions);
+    CollectiveAbsenceSql.Bind(cmd, _absenceOf(id, life));
     _bindHistoryChange(cmd, historyPerspective);
 
     var affected = await _executeLifeAwareAsync(conn, cmd, id, fence, life, expectedVersion, cancellationToken);

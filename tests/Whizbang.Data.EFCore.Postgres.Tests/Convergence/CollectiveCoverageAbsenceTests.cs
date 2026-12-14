@@ -360,4 +360,30 @@ public class CollectiveCoverageAbsenceTests {
     await Assert.That(optOuts).IsEmpty().Because("stamping is always on (D15)");
     await Assert.That((await h.StampsAsync(a, bonus)).Count).IsEqualTo(2).Because("the account and the ledger both stamp");
   }
+
+  // A record its table drops or archives leaves with its stream: the archive records the absence (kind 3 or 2) and the
+  // collectives in flight at the departure as unfinished; deleting the archive closes it, since the record can never
+  // return from it (#3028 addendum A.7).
+  [Test]
+  [Arguments(ArchivedStreamRowPolicy.Archive, (short)2)]
+  [Arguments(ArchivedStreamRowPolicy.Drop, (short)3)]
+  public async Task AnArchivedWholeStream_RecordsItsRecordsAbsence_WithTheCollectivesInFlight_AndDeletingTheArchiveClosesItAsync(
+      ArchivedStreamRowPolicy policy, short kind) {
+    await using var h = await CollectiveHarness.CreateAsync();
+    await h.SetRowPolicyAsync(policy);
+    var (a, events) = await h.OpenCreditedAsync(100m);
+    await h.FoldAsync(a, events);
+    var bonus = await h.AppendCollectiveAsync(new StampBonus { Scope = CollectiveHarness.Scope(), Amount = 10m });
+    await h.QueueAsync(bonus);
+
+    await h.ArchiveWholeAsync(a);
+    var recorded = await h.ScalarAsync<string>(
+      "SELECT kind || ':' || (unfinished = ARRAY[@b]::uuid[]) || ':' || (left_event_id = @l) || ':' || COALESCE(tenant, '-') "
+      + "FROM wh_collective_absences WHERE row_id = @r AND returned_mark IS NULL", ("b", bonus), ("l", events[^1]), ("r", a));
+    await h.ExecuteAsync("SELECT wh_delete_stream_archive(@r)", ("r", a));
+
+    await Assert.That(recorded).IsEqualTo($"{kind}:true:true:{CollectiveHarness.TENANT}")
+      .Because("the departure names the kind, the queued collective and the stream's last event, in the record's tenant");
+    await Assert.That(await h.AbsencesAsync(a)).IsEqualTo(0L).Because("with its archive deleted the record can never return");
+  }
 }

@@ -82,10 +82,11 @@ internal sealed class PerspectiveLifeLedger<TModel> where TModel : class {
   }
 
   /// <summary>Undeletes the current deleted record: it moves back to the sentinel, and folding continues from it.</summary>
-  public void Undelete() {
+  public void Undelete(MessageEnvelope<IEvent> undeleting) {
     _current.Key = PerspectiveLives.LiveKey;
     _current.DeletedAt = null;
     _current.Closing = null;
+    _current.Reopening = undeleting;
   }
 
   /// <summary>Starts a new life: a new live record beside the deleted ones.</summary>
@@ -117,7 +118,7 @@ internal sealed class PerspectiveLifeLedger<TModel> where TModel : class {
         isLive,
         isLive ? null : record.Model,
         record.Closing,
-        isLive ? _since(processed, record.FirstIndex) : record.Folded) { LifeId = record.LifeId });
+        isLive ? _since(processed, record.FirstIndex) : record.Folded) { LifeId = record.LifeId, Reopening = isLive ? record.Reopening : null });
     }
     return writes;
   }
@@ -139,6 +140,8 @@ internal sealed class PerspectiveLifeLedger<TModel> where TModel : class {
     public IReadOnlyList<MessageEnvelope<IEvent>> Folded { get; set; } = [];
     public int FirstIndex { get; init; }
     public Guid? LifeId { get; set; }
+    // #3028 A.7: the event that undeleted the record, its return point.
+    public MessageEnvelope<IEvent>? Reopening { get; set; }
   }
 }
 
@@ -157,4 +160,7 @@ internal sealed record PerspectiveLifeRecordWrite<TModel>(
   IReadOnlyList<MessageEnvelope<IEvent>> Folded) where TModel : class {
   /// <summary>The record's life (#3028): the id of the event that started it, or null when not known.</summary>
   public Guid? LifeId { get; init; }
+
+  /// <summary>The event that undeleted the live record in this fold, its return point (#3028 A.7); null when none did.</summary>
+  public MessageEnvelope<IEvent>? Reopening { get; init; }
 }

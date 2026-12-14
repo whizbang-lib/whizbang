@@ -68,6 +68,9 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
   private readonly Func<CollectiveLossQuery, CancellationToken, Task<IReadOnlyList<CollectiveLossRow>>>? _losses;
   private readonly ILogger _logger;
   private readonly int _redecisionWarnThreshold;
+  private readonly Func<long, int, CancellationToken, Task<IReadOnlyList<CollectivePendingApply>>>? _pending;
+  private readonly Func<long, Guid, string, CancellationToken, Task>? _closeAbsence;
+  private readonly int _maxCatchUp;
   private readonly Func<string, Guid, Guid?, CancellationToken, Task<long>>? _stampMark;
   private readonly Func<IReadOnlyList<Guid>, CancellationToken, Task<IReadOnlyDictionary<Guid, Guid>>>? _collectiveStreams;
 
@@ -191,6 +194,8 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
       Stamps = (query, ct) => CollectiveStamps.ReadAsync(archive, query, ct),
       Markers = (query, ct) => CollectiveStamps.MarkersAsync(archive, query, ct),
       Losses = (query, ct) => CollectiveLosses.RecordAsync(archive, query, ct),
+      Pending = (absenceId, limit, ct) => CollectiveStamps.PendingAsync(archive, absenceId, limit, ct),
+      CloseAbsence = (absenceId, row, perspective, ct) => CollectiveStamps.CloseAsync(archive, absenceId, row, perspective, ct),
       StampMark = (model, row, lastEventId, ct) => CollectiveStamps.MarkAsync(archive, model, row, lastEventId, ct),
       CollectiveStreams = (collectiveIds, ct) => CollectiveStamps.StreamsAsync(archive, collectiveIds, ct),
     };
@@ -230,6 +235,8 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     _markers = sources.Markers;
     _markerPage = sources.MarkerPage;
     _losses = sources.Losses;
+    _pending = sources.Pending;
+    _closeAbsence = sources.CloseAbsence;
     _stampMark = sources.StampMark;
     _collectiveStreams = sources.CollectiveStreams;
     ArgumentNullException.ThrowIfNull(entries);
@@ -253,6 +260,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     var defaults = services.GetService<CollectiveDefaults>() ?? CollectiveDefaults.Default;
     var capacity = defaults.ReplaySpecCacheCapacity;
     _redecisionWarnThreshold = defaults.RedecisionWarnThreshold;
+    _maxCatchUp = Math.Max(1, defaults.MaxCatchUpAppliesPerRewind);
     _specs = capacity > 0 ? new CollectiveReplaySpecCache(capacity) : null;
     _metrics = services.GetService<PerspectiveMetrics>();
     _logger = services.GetService<ILogger<CollectiveReplayApplier>>()
@@ -389,6 +397,8 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     var folds = await _stampedFoldsAsync(modelType, streamEvents, start, stamping, allCollectives, cancellationToken).ConfigureAwait(false);
     // #3028 I3: a history change decides again the applies whose cut is at or after it; the others fold as recorded.
     var placed = await _decisionsAsync(modelType, streamEvents, start, stamping, folds, allCollectives, cancellationToken).ConfigureAwait(false);
+    // #3028 A.7: the applies that passed the row while it was away fold at its return point, ahead of what folds there.
+    placed.InsertRange(0, await _catchUpsAsync(modelType, streamEvents, start, stamping, allCollectives, cancellationToken).ConfigureAwait(false));
     if (orderedCollectives.Count == 0 && placed.Count == 0) {
       return streamEvents;
     }
@@ -1148,6 +1158,12 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
 
     /// <summary>Finds and records the collectives applied before stamping that no replay can read (#3031); null finds none.</summary>
     public Func<CollectiveLossQuery, CancellationToken, Task<IReadOnlyList<CollectiveLossRow>>>? Losses { get; init; }
+
+    /// <summary>Reads the applies pending at an absence's return (#3028 A.7); null catches up nothing.</summary>
+    public Func<long, int, CancellationToken, Task<IReadOnlyList<CollectivePendingApply>>>? Pending { get; init; }
+
+    /// <summary>Closes an absence with nothing pending, releasing its cursor's catch-up (#3028 A.7); null closes none.</summary>
+    public Func<long, Guid, string, CancellationToken, Task>? CloseAbsence { get; init; }
 
     /// <summary>How many markers one read returns (#3028 section 5: pages of 1,000).</summary>
     public int MarkerPage { get; init; } = 1000;

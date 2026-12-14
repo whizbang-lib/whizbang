@@ -59,6 +59,15 @@ internal sealed class RedecidedCollectiveEvent : ICollectiveEvent {
   /// <summary>Whether the apply's recorded decision was "reached" before the change.</summary>
   public bool WasReached { get; }
 
+  /// <summary>
+  /// The absence this decision catches up (#3028 A.7): an apply that passed the record while it was away, decided at its
+  /// return point; null for a decision a history change asked for.
+  /// </summary>
+  public long? AbsenceId { get; init; }
+
+  /// <summary>Whether this is the absence's last pending apply, so its catch-up is done once it is written.</summary>
+  public bool ClosesAbsence { get; init; }
+
   /// <summary>The new decision, set when the replay folds it; null until then.</summary>
   public bool? Reached { get; set; }
 

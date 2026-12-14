@@ -154,7 +154,8 @@ public static class DapperCollectiveEventApplier<TModel> where TModel : class {
         Table = tableName,
         UpdateTarget = tableName,
         ProgressTable = CollectiveApplyProgress.TABLE,
-        Where = whereClause.SqlFragment,
+        // #3028 A.1: under Defer or Skip a soft-deleted record is left alone, in the selection and the update alike.
+        Where = _withLiveOnly(whereClause.SqlFragment, CollectiveApplyStamping.LiveRecordFilter(resolved.SoftDeletedRows, null, tableName)),
         SetList = setList,
         BatchSize = batchSize,
         SerializedByTheApplyLock = lockKey is not null,
@@ -312,6 +313,10 @@ public static class DapperCollectiveEventApplier<TModel> where TModel : class {
     p.Value = value;
     cmd.Parameters.Add(p);
   }
+
+  // The cohort predicate, kept to the live record when the apply leaves soft-deleted records alone (#3028 A.1).
+  private static string _withLiveOnly(string where, string liveOnly) =>
+    liveOnly.Length == 0 ? where : "(" + where + ")" + liveOnly;
 }
 
 /// <summary>

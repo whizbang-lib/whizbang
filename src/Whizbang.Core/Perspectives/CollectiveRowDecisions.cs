@@ -29,7 +29,20 @@ public readonly record struct CollectiveRowDecision(
 /// <docs>fundamentals/messaging/collective-events#a-history-change-decides-again</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveRowDecisionsTests.cs</tests>
 public sealed record CollectiveRowDecisionSet(
-  string ModelName, string PerspectiveName, Guid? StartEventId, IReadOnlyList<CollectiveRowDecision> Decisions);
+  string ModelName, string PerspectiveName, Guid? StartEventId, IReadOnlyList<CollectiveRowDecision> Decisions) {
+  /// <summary>
+  /// The catch-ups these decisions advance (#3028 A.7): each absence, the last apply this rewind decided for it, and
+  /// whether nothing is left pending, which closes it and releases the catch-up its cursor kept flagged.
+  /// </summary>
+  public IReadOnlyList<CollectiveCatchUp> CatchUps { get; init; } = [];
+}
+
+/// <summary>How far one rewind caught up an absence (#3028 A.7).</summary>
+/// <param name="AbsenceId">The absence.</param>
+/// <param name="ThroughApplyId">The last apply this rewind decided for it.</param>
+/// <param name="Done">Whether nothing is left pending.</param>
+/// <docs>fundamentals/messaging/collective-events#absences</docs>
+public readonly record struct CollectiveCatchUp(long AbsenceId, long ThroughApplyId, bool Done);
 
 /// <summary>
 /// The decisions a perspective write in this flow carries (#3028 I3), beside the write rather than through every store

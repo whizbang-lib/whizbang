@@ -681,9 +681,14 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
     // #3028 I3: a rewind that decided collectives again writes the decisions in the row's own statement, only when the row
     // write lands. A write that moves a record between lives carries none: the record's stamps stay on its life.
     var decisions = life is null ? Whizbang.Core.Perspectives.CollectiveRowDecisions.For(write.StreamId) : null;
+    // #3028 A.7: a write that moves the record between lives records its departure from the covered set, or its return.
+    var absence = life is null ? null : Whizbang.Core.Perspectives.CollectiveRowAbsences.For(write.StreamId);
+    // The row's own table is mapped, or the write above could not have been rendered.
+    var schema = context.Model.FindEntityType(typeof(PerspectiveRow<TModel>))!.GetSchema();
+    if (absence is not null) {
+      sql = Whizbang.Data.Postgres.Collective.CollectiveAbsenceSql.Wrap(sql, schema);
+    }
     if (decisions is not null) {
-      // The row's own table is mapped, or the write above could not have been rendered.
-      var schema = context.Model.FindEntityType(typeof(PerspectiveRow<TModel>))!.GetSchema();
       sql = Whizbang.Data.Postgres.Collective.CollectiveDecisionSql.Wrap(
         sql, schema,
         Whizbang.Data.Postgres.Collective.CollectiveApplyStamping.For(
@@ -736,13 +741,12 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
       if (historyPerspective is not null) {
         cmd.Parameters.Add(new NpgsqlParameter("wb_hcp", NpgsqlTypes.NpgsqlDbType.Text) { Value = historyPerspective });
       }
-      int affected;
-      if (decisions is null) {
-        affected = await cmd.ExecuteNonQueryAsync(cancellationToken);
-      } else {
-        Whizbang.Data.Postgres.Collective.CollectiveDecisionSql.Bind(cmd, decisions);
-        affected = (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
-      }
+      Whizbang.Data.Postgres.Collective.CollectiveDecisionSql.Bind(cmd, decisions);
+      Whizbang.Data.Postgres.Collective.CollectiveAbsenceSql.Bind(cmd, absence);
+      // A statement that writes decisions or an absence too selects the count of rows its write affected.
+      var affected = decisions is null && absence is null
+        ? await cmd.ExecuteNonQueryAsync(cancellationToken)
+        : (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
       if (life is not null && affected == 0) {
         // A move whose record changed or went since the batch read it (#3063).
         throw new PerspectiveRowConflictException(typeof(TModel), write.StreamId, expected, PerspectiveRowVersion.Unchecked);

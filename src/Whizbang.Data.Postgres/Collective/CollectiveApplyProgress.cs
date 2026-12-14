@@ -284,6 +284,27 @@ public sealed record CollectiveApplyStamping(string StampTable, string ModelKeyF
       "COALESCE(NULLIF(metadata->>'LifeId', '')::uuid, " + fallback + ")");
   }
 
+  /// <summary>
+  /// The clause that keeps an apply off soft-deleted records (#3028 addendum A.1): empty under <c>Apply</c> (they are
+  /// updated in place) or on a table that keeps no lives; under <c>Defer</c> or <c>Skip</c>, the live record alone. It is
+  /// appended to the cohort predicate, which the batch statement evaluates both when it selects the batch and in the
+  /// update's own <c>WHERE</c> (D3), so a record the runner soft deletes while a batch waits on it is left alone.
+  /// </summary>
+  /// <param name="treatment">What the apply resolved for soft-deleted records.</param>
+  /// <param name="keepsLives">Whether the table has the life columns; null when the driver cannot tell.</param>
+  /// <param name="table">The perspective table as the update names it.</param>
+  /// <returns>The clause, with its leading <c>AND</c>, or empty.</returns>
+  /// <docs>fundamentals/messaging/collective-events#soft-deleted-records</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageSoftDeleteTests.cs:H40_SoftDeletedRow_Skip_ThenUndeleted_NothingPendingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveApplyCoverageFilterTests.cs</tests>
+  public static string LiveRecordFilter(Whizbang.Core.Perspectives.SoftDeletedRowTreatment treatment, bool? keepsLives, string table) =>
+    (treatment, keepsLives) switch {
+      (not (Whizbang.Core.Perspectives.SoftDeletedRowTreatment.Defer or Whizbang.Core.Perspectives.SoftDeletedRowTreatment.Skip), _) => string.Empty,
+      (_, false) => string.Empty,
+      (_, true) => " AND " + table + ".deleted_id = " + EMPTY_LIFE,
+      _ => " AND COALESCE((to_jsonb(" + table + ")->>'deleted_id')::uuid, " + EMPTY_LIFE + ") = " + EMPTY_LIFE,
+    };
+
   private const string EMPTY_LIFE = "'00000000-0000-0000-0000-000000000000'::uuid";
 }
 
