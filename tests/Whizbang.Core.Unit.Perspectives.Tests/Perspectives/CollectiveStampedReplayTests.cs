@@ -228,8 +228,11 @@ public class CollectiveStampedReplayTests {
     try {
       ProcessingModeAccessor.Current = null;
       live = await applier.InterleaveForReplayAsync(typeof(Model), [e1], _row, CancellationToken.None);
+      ProcessingModeAccessor.Current = ProcessingMode.Live;
+      _ = await applier.InterleaveForReplayAsync(typeof(Model), [e1], _row, CancellationToken.None);
       ProcessingModeAccessor.Current = ProcessingMode.Replay;
       _ = await applier.InterleaveForReplayAsync(typeof(Model), [e1], _row, CancellationToken.None);
+      _ = await applier.InterleaveForReplayAsync(typeof(Model), [], _row, CancellationToken.None);
       ProcessingModeAccessor.Current = ProcessingMode.Rebuild;
       rebuilt = await applier.InterleaveForReplayAsync(typeof(Model), [e1], _row, CancellationToken.None);
       empty = await applier.InterleaveForReplayAsync(typeof(Model), [], _row, CancellationToken.None);
@@ -322,8 +325,14 @@ public class CollectiveStampedReplayTests {
 
     var merged = await applier.InterleaveAfterAsync(typeof(Ticket), [e1], _fromStart(), CancellationToken.None);
     var closed = (Ticket)applier.ApplyInMemory(typeof(Ticket), new Ticket { Status = "Closed" }, _row, merged[1].Payload);
+    var anotherRow = (Ticket)applier.ApplyInMemory(typeof(Ticket), new Ticket { Status = "Closed" }, Guid.CreateVersion7(), merged[1].Payload);
+    var unstampedClosed = (Ticket)applier.ApplyInMemory(typeof(Ticket), new Ticket { Status = "Closed" }, _row, retag.Payload);
+    var unstampedOpen = (Ticket)applier.ApplyInMemory(typeof(Ticket), new Ticket(), _row, retag.Payload);
 
     await Assert.That(closed.Tags).IsEquivalentTo(["a", "b"]).Because("the stamp says the apply reached the row; the predicate is not asked");
+    await Assert.That(anotherRow.Tags).IsEquivalentTo(["a", "b"]).Because("a later row folds the same compiled setters with its own values");
+    await Assert.That(unstampedClosed.Tags).IsNull().Because("the control: by the rule before stamping, the predicate decides");
+    await Assert.That(unstampedOpen.Tags).IsEquivalentTo(["a", "b"]);
   }
 
   [Test]
