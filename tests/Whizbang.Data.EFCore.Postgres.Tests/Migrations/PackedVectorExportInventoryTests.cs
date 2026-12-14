@@ -110,6 +110,10 @@ public partial class PackedVectorExportInventoryTests {
       + "table's rows and every archive object's lines pass through the wire form"),
     ["src/Whizbang.Data.Postgres/ConcurrentIndexBuild.cs"] = (2, Use.InProcess,
       "#2970: names the archive table for the two indexes a redelivery answer's archive selection reads through; it reads no body"),
+    ["src/Whizbang.Data.Postgres/Collective/CollectiveStamps.cs"] = (2, Use.InProcess,
+      "#3028: reads the commit sequence of an apply's collective (hot or archived) to order re-decisions and catch-ups; it reads no body"),
+    ["src/Whizbang.Data.Postgres/Collective/CollectiveLosses.cs"] = (1, Use.InProcess,
+      "#3031: probes whether a legacy collective is still stored, hot or archived (SELECT 1); it reads no body"),
   };
 
   [Test]
