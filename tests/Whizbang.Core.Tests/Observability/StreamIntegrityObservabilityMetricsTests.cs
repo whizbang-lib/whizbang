@@ -244,6 +244,8 @@ public class StreamIntegrityObservabilityMetricsTests {
       "check", "origin_service_id", "origin", "peer", "side", "state", "reason", "fingerprint", "kind", "how", "role",
       "source", "level", "outcome", "delivery", "event_type", "perspective", "sweep", "windowed", "recompute", "type",
       "domain", "capped",
+      // #3074: removed_row_findings' shape, one of two values (held-live, unbalanced).
+      "shape",
     ];
     var all = keys.SelectMany(k => k.Value.Select(v => $"{k.Key}:{v}")).ToList();
     await Assert.That(keys.Keys).Contains(FRONTIER).Because("positive control: the listener sees the new instruments");
