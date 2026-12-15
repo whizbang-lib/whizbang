@@ -198,4 +198,6 @@ $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__.wh_record_origin_answers_ids(UUID, TIMESTAMPTZ, UUID[]) IS
 '1305 (#3010): records, once, an origin that answered a positions ask as a release that names its ids does (with stream versions), and stops asking it again about the placed children it answered. 1314 (#3076): the first time, its children only an earlier release answered unknown are due at once, and its position walk wakes.';
 
+-- RECLAIM: not required: one nullable UUID per placed-child reask row; a row is deleted once its child's origin id
+-- is recorded, so the table's own churn rewrites what the dropped column held.
 ALTER TABLE __SCHEMA__.wh_placed_child_reasks DROP COLUMN IF EXISTS asked_request_id;
