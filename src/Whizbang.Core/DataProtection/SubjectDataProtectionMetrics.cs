@@ -111,6 +111,7 @@ public sealed class SubjectDataProtectionMetrics {
   private long _oldestWrapTicks = NOT_STALLED;
 
   private const long NOT_STALLED = -1;
+  private const string KEY_UNIT = "{key}";
 
   /// <summary>Creates the instruments.</summary>
   /// <param name="meterFactory">The meter factory.</param>
@@ -121,7 +122,7 @@ public sealed class SubjectDataProtectionMetrics {
     Meter = meterFactory.Create(METER_NAME);
     _ = Meter.CreateObservableCounter(ERASURE_REQUESTS, _observeRequests, unit: "{request}",
       description: "Erasures requested (dry runs excluded), tagged by level (subject, class, purpose, selector) and origin (on_demand, scheduled, retention)");
-    _ = Meter.CreateObservableCounter(KEYS_DESTROYED, _observeKeys, unit: "{key}",
+    _ = Meter.CreateObservableCounter(KEYS_DESTROYED, _observeKeys, unit: KEY_UNIT,
       description: "Subject keys destroyed, tagged by origin");
     _ = Meter.CreateObservableCounter(STREAMS_REBUILT, () => Interlocked.Read(ref _rebuilt), unit: "{stream}",
       description: "Perspective streams this service's erasure cascade rebuilt redacted");
@@ -139,9 +140,9 @@ public sealed class SubjectDataProtectionMetrics {
       description: "Seconds since the key store committed the erasure whose cascade is failing here; zero when none is");
     _ = Meter.CreateObservableGauge(CASCADE_STALLED, () => Interlocked.Read(ref _stalledSinceTicks) == NOT_STALLED ? 0 : 1,
       description: "1 while an erasure's cascade is failing in this instance, 0 otherwise");
-    _ = Meter.CreateObservableCounter(KEY_CACHE_HITS, () => _keyCache().Hits, unit: "{key}",
+    _ = Meter.CreateObservableCounter(KEY_CACHE_HITS, () => _keyCache().Hits, unit: KEY_UNIT,
       description: "Keys an acquire found resident in this instance's subject key cache");
-    _ = Meter.CreateObservableCounter(KEY_CACHE_MISSES, () => _keyCache().Misses, unit: "{key}",
+    _ = Meter.CreateObservableCounter(KEY_CACHE_MISSES, () => _keyCache().Misses, unit: KEY_UNIT,
       description: "Keys an acquire had to ask the subject key store for");
     _ = Meter.CreateObservableCounter(KEY_FETCH_WAITS, () => _keyFetchWaits(), unit: "{wait}",
       description: "Synchronous document reads or writes that had to wait for the subject key store");
@@ -151,7 +152,7 @@ public sealed class SubjectDataProtectionMetrics {
       description: "Erasure notifications the central service could not publish; the feed and polling still reach every service");
     _ = Meter.CreateObservableCounter(NOTICES_RECEIVED, () => NoticesReceived, unit: "{notice}",
       description: "Erasure notifications this service received, each of which only wakes its erasure follower");
-    _ = Meter.CreateObservableCounter(KEYS_REWRAPPED, () => KeysRewrapped, unit: "{key}",
+    _ = Meter.CreateObservableCounter(KEYS_REWRAPPED, () => KeysRewrapped, unit: KEY_UNIT,
       description: "Subject keys (every version) and index keys re-wrapped under the current key encryption key by a rotation or a backend migration");
     _ = Meter.CreateObservableCounter(KEY_VERSIONS_CREATED, () => VersionsCreated, unit: "{version}",
       description: "New data-key versions made by rotating subject keys");

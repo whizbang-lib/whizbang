@@ -152,9 +152,10 @@ public class SubjectKeyRotatorTests {
   [Test]
   public async Task AnErasureMidRun_Wins_TheRunStopsForItsSubject_AndCreatesNoKeyAsync() {
     using var harness = new Harness();
-    var erased = await harness.SealedEventAsync(Guid.CreateVersion7(), "erased");
-    var kept = await harness.SealedEventAsync(Guid.CreateVersion7(), "kept");
-    await harness.SealedEventAsync(Guid.CreateVersion7(), "erased too", new DataClassKey(erased));
+    // Fixed, ordered ids: the run reads documents in id order, and v7 ids made within one millisecond sort at random.
+    var erased = await harness.SealedEventAsync(new Guid("00000000-0000-7000-8000-000000000001"), "erased");
+    var kept = await harness.SealedEventAsync(new Guid("00000000-0000-7000-8000-000000000002"), "kept");
+    await harness.SealedEventAsync(new Guid("00000000-0000-7000-8000-000000000003"), "erased too", new DataClassKey(erased));
     await harness.RotateAsync(erased, kept);
     harness.Documents.OnReplace = async () => await harness.Store.DestroyManyAsync(SubjectKeySelector.ForSubject(erased.Subject));
 
