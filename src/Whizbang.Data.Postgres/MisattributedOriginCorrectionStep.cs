@@ -279,31 +279,25 @@ public sealed partial class MisattributedOriginCorrectionStep : IHeavyMaintenanc
   }
 
   /// <summary>
-  /// #3047: the local lane's event types: those of its closed epochs and of its rows above them, the bound read first so the
-  /// rows above it are one range of <c>idx_event_store_commit_sequence</c>; before any local epoch closed, those of its
-  /// stream buckets.
+  /// #3047: the event types the local lane can hold, for the return to look among: every type the store holds, read a
+  /// type at a time from the type-led index (<c>idx_event_store_type_tenant</c>), so the read costs the number of types
+  /// whatever the lane's size (#3087). It is a superset of the local lane's own types: the return reads only the local
+  /// rows of the types it is given, so a type no local row has costs it nothing.
   /// </summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MisattributedOriginCorrectionSqlTests.Volume.cs:LocalLaneTypes_OnALargeLane_AreReadFromAnIndex_NotTheLaneAsync</tests>
   internal static async Task<List<string>> LocalLaneTypesAsync(NpgsqlConnection connection, string prefix, CancellationToken cancellationToken) {
-    long? tailFrom;
-    await using (var frontier = new WhizbangNpgsqlCommand(
-      $"SELECT (f.closed_through_epoch + 1) * f.epoch_width FROM {prefix}wh_digest_epoch_frontiers f WHERE f.origin_service_id = $1",
-      connection)) {
-      frontier.Parameters.AddWithValue(Guid.Empty);
-      tailFrom = await frontier.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as long?;
-    }
-    await using var local = new WhizbangNpgsqlCommand(tailFrom is null
-      ? $"SELECT DISTINCT s.event_type::text FROM {prefix}wh_stream_digests s WHERE s.origin_service_id = $1"
-      : $"""
-        SELECT d.event_type::text FROM {prefix}wh_digest_epochs d WHERE d.origin_service_id = $1
-        UNION
-        SELECT es.event_type::text FROM {prefix}wh_event_store es WHERE es.commit_sequence >= $2 AND es.origin_service_id IS NULL
-        """, connection);
-    local.Parameters.AddWithValue(Guid.Empty);
-    if (tailFrom is long from) {
-      local.Parameters.AddWithValue(from);
-    }
+    await using var distinct = new WhizbangNpgsqlCommand($"""
+      WITH RECURSIVE t(event_type) AS (
+        (SELECT es.event_type FROM {prefix}wh_event_store es ORDER BY es.event_type LIMIT 1)
+        UNION ALL
+        SELECT (SELECT es.event_type FROM {prefix}wh_event_store es WHERE es.event_type > t.event_type ORDER BY es.event_type LIMIT 1)
+        FROM t
+        WHERE t.event_type IS NOT NULL
+      )
+      SELECT t.event_type::text FROM t WHERE t.event_type IS NOT NULL
+      """, connection);
     var types = new List<string>();
-    await using var reader = await local.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    await using var reader = await distinct.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       types.Add(reader.GetString(0));
     }
