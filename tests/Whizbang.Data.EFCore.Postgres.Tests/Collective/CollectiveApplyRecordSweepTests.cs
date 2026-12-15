@@ -49,6 +49,21 @@ public class CollectiveApplyRecordSweepTests : EFCoreTestBase {
       .Because("the first holds a stamp whatever its count says; the second's stamps were all pruned, so it goes");
   }
 
+  // #3028 D4: a stamp archived with its anchor's history still names its apply, so the record stays.
+  [Test]
+  public async Task ARecordWhoseStampsAreArchived_IsNotSweptAsync() {
+    var sql = new CollectiveRetentionSql(ConnectionString);
+    var model = await sql.ModelAsync();
+    var archived = await sql.ApplyAsync(Guid.CreateVersion7(), model, ageDays: 30, stamps: 1);
+    var none = await sql.ApplyAsync(Guid.CreateVersion7(), model, ageDays: 30, stamps: 1);
+    _ = await sql.ArchivedStampAsync(model, Guid.CreateVersion7(), archived);
+
+    await _sweepAsync(sql);
+
+    await Assert.That(await _keptAsync(sql, archived, none)).IsEquivalentTo([archived])
+      .Because("a replay through the archive reads the archived stamp's collective and handler through its apply record");
+  }
+
   private static Task _sweepAsync(CollectiveRetentionSql sql) =>
     sql.ExecuteAsync("SELECT * FROM reap_unbounded_ledgers(100)");
 

@@ -99,6 +99,29 @@ internal sealed class CollectiveRetentionSql(string connectionString) {
       + "VALUES (@m, @r, @r, @a, gen_random_uuid()) RETURNING seq",
       ("m", model), ("r", row), ("a", applyId));
 
+  /// <summary>
+  /// A stamp of <paramref name="applyId"/> on <paramref name="row"/> kept beside the archive, as archiving its anchor's
+  /// history leaves it (#3028 D4); returns its seq.
+  /// </summary>
+  public Task<long> ArchivedStampAsync(int model, Guid row, long applyId) =>
+    ScalarAsync<long>(
+      "INSERT INTO wh_collective_stamps_archive (model_key, row_id, life_id, apply_id, seq, anchor_event_id) "
+      + "VALUES (@m, @r, @r, @a, nextval('wh_collective_stamp_seq'), gen_random_uuid()) RETURNING seq",
+      ("m", model), ("r", row), ("a", applyId));
+
+  /// <summary>The seqs of <paramref name="row"/>'s stamps kept beside the archive, in order.</summary>
+  public async Task<IReadOnlyList<long>> ArchivedStampsOfAsync(Guid row) {
+    await using var connection = await OpenAsync();
+    await using var command = new NpgsqlCommand("SELECT seq FROM wh_collective_stamps_archive WHERE row_id = @r ORDER BY seq", connection);
+    command.Parameters.AddWithValue("r", row);
+    var seqs = new List<long>();
+    await using var reader = await command.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      seqs.Add(reader.GetInt64(0));
+    }
+    return seqs;
+  }
+
   /// <summary>The seqs of <paramref name="row"/>'s stamps, in order.</summary>
   public async Task<IReadOnlyList<long>> StampsOfAsync(Guid row) {
     await using var connection = await OpenAsync();

@@ -229,6 +229,56 @@ public class CollectiveRetentionGateTests : EFCoreTestBase {
         && e.Message.Contains($"apply {apply}", StringComparison.Ordinal))).IsTrue();
   }
 
+  // #3028 D4: a stamp archived with its anchor's history still needs its collective's payload, so it holds the stream; and
+  // a purge of the stamped record takes its archived stamps with it.
+  [Test]
+  public async Task AnApplyWhoseStampsAreArchived_HoldsItsStream_AndAPurgeTakesARecordsArchivedStampsAsync() {
+    var sql = new CollectiveRetentionSql(ConnectionString);
+    var model = await sql.ModelAsync();
+    var (collectiveStream, events) = await sql.SeedStreamAsync(1);
+    var (row, _) = await sql.SeedStreamAsync(1);
+    var apply = await sql.ApplyAsync(events[0], model, stamps: 1);
+    _ = await sql.ArchivedStampAsync(model, row, apply);
+    var purger = new PostgresStreamPurger(_ => sql.OpenConnectionAsync());
+
+    var refused = await _refusalAsync(purger, _request([collectiveStream]));
+    var purged = await purger.PurgeAsync(_request([row]));
+
+    await Assert.That(refused.Dependents.Select(d => (d.ApplyId, d.HoldsStamps))).IsEquivalentTo([(apply, true)]);
+    await Assert.That(purged.Totals.GetValueOrDefault("wh_collective_stamps")).IsEqualTo(1L)
+      .Because("the purged record's stamps go, archived or hot");
+    await Assert.That(await sql.ArchivedStampsOfAsync(row)).IsEmpty();
+  }
+
+  // #3028 D4 and D8: deleting a stream's archive takes the stamps archived with it that are below the stream's new floor,
+  // but only when the gates let the deletion go ahead: never while an apply of a collective on the stream needs it.
+  [Test]
+  public async Task AnArchiveDeletion_RemovesItsArchivedStamps_OnlyWhenTheGatesAllowAsync() {
+    var sql = new CollectiveRetentionSql(ConnectionString);
+    var model = await sql.ModelAsync();
+    var (stream, events) = await sql.SeedStreamAsync(2);
+    var holding = await sql.ApplyAsync(events[0], model, stamps: 1);
+    var elsewhere = Guid.CreateVersion7();
+    _ = await sql.StampAsync(model, elsewhere, holding);
+    await sql.ExecuteAsync(
+      "INSERT INTO wh_collective_stamps (model_key, row_id, life_id, apply_id, anchor_event_id) VALUES (@m, @s, @s, @a, @e)",
+      ("m", model), ("s", stream), ("a", await sql.ApplyAsync(Guid.CreateVersion7(), model, stamps: 1)), ("e", events[1]));
+    var store = new PostgresTableArchiveStore(_ => sql.OpenConnectionAsync());
+    _ = await store.WriteAsync(ArchiveBatch.WholeStream(stream));
+    var archivedBefore = (await sql.ArchivedStampsOfAsync(stream)).Count;
+
+    var refused = await store.DeleteAsync(stream);
+    var archivedAfterRefusal = (await sql.ArchivedStampsOfAsync(stream)).Count;
+    await sql.ExecuteAsync("DELETE FROM wh_collective_stamps WHERE row_id = @r", ("r", elsewhere));
+    var deleted = await store.DeleteAsync(stream);
+
+    await Assert.That(archivedBefore).IsEqualTo(1).Because("precondition: the archive took the stream's stamp with its anchor");
+    await Assert.That((refused, archivedAfterRefusal)).IsEqualTo((0L, 1)).Because("the gate refused, so nothing went");
+    await Assert.That(deleted).IsEqualTo(2L);
+    await Assert.That(await sql.ArchivedStampsOfAsync(stream)).IsEmpty()
+      .Because("no replay of the stream can start any more, so its archived stamps go with the archive");
+  }
+
   private static StreamPurgeRequest _request(Guid[] streams) =>
     new() { StreamIds = streams, RequestedBy = "operator", Reason = "cleanup" };
 

@@ -550,17 +550,22 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
       ("s", stream));
 
   /// <summary>
-  /// The record's stamps in stamp order: <c>wh_collective_stamps</c> joined to the apply records (#3028 section 7). Empty
-  /// while the table does not exist.
+  /// The record's stamps in stamp order, wherever they are kept: <c>wh_collective_stamps</c> for hot history and, once its
+  /// anchors are archived, <c>wh_collective_stamps_archive</c> beside the archive (#3028 D4), joined to the apply records
+  /// (#3028 section 7). Empty while the table does not exist.
   /// </summary>
   public async Task<IReadOnlyList<StampRow>> StampsAsync(Guid row) {
     if (!await TableExistsAsync("wh_collective_stamps")) {
       return [];
     }
+    var archived = await TableExistsAsync("wh_collective_stamps_archive")
+      ? " UNION ALL SELECT row_id, life_id, apply_id, seq, anchor_event_id FROM wh_collective_stamps_archive"
+      : "";
     await using var connection = await _dataSource.OpenConnectionAsync();
-    await using var command = new NpgsqlCommand("""
+    await using var command = new NpgsqlCommand($"""
       SELECT s.row_id, s.life_id, p.event_id, p.entry_key, s.seq, s.anchor_event_id
-      FROM wh_collective_stamps s JOIN wh_collective_apply_progress p ON p.apply_id = s.apply_id
+      FROM (SELECT row_id, life_id, apply_id, seq, anchor_event_id FROM wh_collective_stamps{archived}) s
+      JOIN wh_collective_apply_progress p ON p.apply_id = s.apply_id
       WHERE s.row_id = @r ORDER BY s.seq
       """, connection);
     command.Parameters.AddWithValue("r", row);
@@ -590,6 +595,25 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
       : await ScalarAsync<string>(
         $"SELECT {column}::text FROM wh_collective_apply_progress WHERE event_id = @e AND entry_key LIKE @k ORDER BY entry_key LIMIT 1",
         ("e", collectiveId), ("k", entryKeyLike));
+  }
+
+  /// <summary>
+  /// The seqs of the record's stamps in one table: <c>wh_collective_stamps</c> (hot) or <c>wh_collective_stamps_archive</c>
+  /// (#3028 D4); empty while the table does not exist.
+  /// </summary>
+  public async Task<IReadOnlyList<long>> StampSeqsInAsync(string table, Guid row) {
+    if (!await TableExistsAsync(table)) {
+      return [];
+    }
+    await using var connection = await _dataSource.OpenConnectionAsync();
+    await using var command = new NpgsqlCommand($"SELECT seq FROM {table} WHERE row_id = @r ORDER BY seq", connection);
+    command.Parameters.AddWithValue("r", row);
+    var seqs = new List<long>();
+    await using var reader = await command.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      seqs.Add(reader.GetInt64(0));
+    }
+    return seqs;
   }
 
   /// <summary>How many absence records (#3028 addendum A.7) the record has; zero while the table does not exist.</summary>

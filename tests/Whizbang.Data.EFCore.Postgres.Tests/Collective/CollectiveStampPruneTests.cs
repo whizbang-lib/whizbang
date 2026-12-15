@@ -57,6 +57,23 @@ public class CollectiveStampPruneTests : EFCoreTestBase {
       .Because("a stamp above the floor is never pruned: a replay from the floor snapshot folds it");
   }
 
+  // #3028 D4: a stamp archived with its anchor's history is pruned by the same floor, and never one above it.
+  [Test]
+  public async Task ThePrune_TakesArchivedStampsBelowTheFloor_AndRefusesThoseAboveAsync() {
+    var sql = new CollectiveRetentionSql(ConnectionString);
+    var model = await sql.ModelAsync();
+    var row = Guid.CreateVersion7();
+    await sql.LifecycleAsync(row);
+    var below = await sql.ArchivedStampAsync(model, row, await sql.ApplyAsync(Guid.CreateVersion7(), model, stamps: 1));
+    await sql.SnapshotAsync(row, version: 5, stampMark: below);
+    var above = await sql.ArchivedStampAsync(model, row, await sql.ApplyAsync(Guid.CreateVersion7(), model, stamps: 1));
+
+    var result = await _step().PruneAsync(sql.Database(), new CollectiveDefaults(), metrics: null, CancellationToken.None);
+
+    await Assert.That(result.Pruned).IsEqualTo(1L);
+    await Assert.That(await sql.ArchivedStampsOfAsync(row)).IsEquivalentTo([above]);
+  }
+
   [Test]
   public async Task ThePrune_ExaminesAtMostItsBudgetOfStreams_AndResumesAfterThemAsync() {
     var sql = new CollectiveRetentionSql(ConnectionString);

@@ -56,14 +56,19 @@ public class CollectiveStampingRetentionTests {
     await h.ApplyAsync(later);
 
     // The history through the bonus's anchor is archived and the archive deleted: the floor is the snapshot at the credit of 5.
+    // Stamps are archived with their data (the owner's decision of 2026-12-14, D4 option a): the bonus's stamp left with its
+    // anchor's history, and the deletion takes it, being below the floor.
+    var stampsBefore = await h.StampsAsync(a);
     await h.ArchivePrefixAsync(a, 2);
     await h.Archive().DeleteAsync(a);
-    var stampsBefore = await h.StampsAsync(a);
+    var afterDeletion = await h.StampsAsync(a);
     var pruned = await CollectivePhases.PruneStampsAsync(h, budget: 1000);
 
     await Assert.That(stampsBefore.Count).IsEqualTo(2).Because("stamped: both collectives stamped the row");
-    await Assert.That(pruned).IsEqualTo(1L).Because("only the bonus's stamp is anchored below the floor");
-    await Assert.That((await h.StampsAsync(a)).Select(s => s.CollectiveId).ToList()).IsEquivalentTo(new[] { later })
+    await Assert.That(afterDeletion.Select(s => s.CollectiveId).ToList()).IsEquivalentTo([later])
+      .Because("only the bonus's stamp is anchored below the floor, and it went with the archive");
+    await Assert.That(pruned).IsEqualTo(0L);
+    await Assert.That((await h.StampsAsync(a)).Select(s => s.CollectiveId).ToList()).IsEquivalentTo([later])
       .Because("the count's stamp is above the floor and the prune refuses it");
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());

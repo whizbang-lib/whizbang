@@ -13,8 +13,8 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Collective;
 
 /// <summary>
 /// A purge (<c>ModelAction.Purge</c>) through the Dapper store removes the record's collective stamps with the record
-/// (#3028 A.1, E17), every life and only this model's, in the same statement and under the same cursor hold: a purge whose
-/// cursor moved on removes neither.
+/// (#3028 A.1, E17), every life and only this model's, hot or archived with their anchors (D4), in the same statement and
+/// under the same cursor hold: a purge whose cursor moved on removes neither.
 /// </summary>
 /// <docs>fundamentals/messaging/collective-events#stamp-retention</docs>
 public class DapperCollectivePurgeStampsTests : PostgresTestBase {
@@ -55,6 +55,9 @@ public class DapperCollectivePurgeStampsTests : PostgresTestBase {
       await _stampAsync(model, stream, life: stream);
       await _stampAsync(model, stream, life: Guid.CreateVersion7());
       await _stampAsync("Tests.AnotherModel", stream, life: stream);
+      // #3028 D4: a stamp archived with its anchor's history is the record's too.
+      await _executeAsync(
+        $"INSERT INTO wh_collective_stamps_archive (model_key, row_id, life_id, apply_id, seq) VALUES (wh_collective_model_key('{model}'), '{stream}', '{stream}', 2, nextval('wh_collective_stamp_seq'))");
     }
     await _executeAsync($"INSERT INTO wh_perspective_cursors (stream_id, perspective_name, status) VALUES ('{stale}', '{PERSPECTIVE}', 2); "
       + $"UPDATE wh_perspective_cursors SET generation = 2 WHERE stream_id = '{stale}' AND perspective_name = '{PERSPECTIVE}'");
@@ -65,8 +68,8 @@ public class DapperCollectivePurgeStampsTests : PostgresTestBase {
     }
 
     await Assert.That(await _stampsAsync(plain)).IsEqualTo(1L)
-      .Because("both lives of this model's stamps go with the record; another model's record of the stream keeps its own");
-    await Assert.That(await _stampsAsync(stale)).IsEqualTo(3L).Because("a purge whose cursor moved on removes nothing");
+      .Because("both lives of this model's stamps go with the record, archived or hot; another model's record keeps its own");
+    await Assert.That(await _stampsAsync(stale)).IsEqualTo(4L).Because("a purge whose cursor moved on removes nothing");
   }
 
   private async Task _stampAsync(string model, Guid row, Guid life) =>
@@ -76,7 +79,9 @@ public class DapperCollectivePurgeStampsTests : PostgresTestBase {
   private async Task<long> _stampsAsync(Guid row) {
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
-    await using var cmd = new NpgsqlCommand("SELECT count(*) FROM wh_collective_stamps WHERE row_id = @r", conn);
+    await using var cmd = new NpgsqlCommand(
+      "SELECT (SELECT count(*) FROM wh_collective_stamps WHERE row_id = @r) + (SELECT count(*) FROM wh_collective_stamps_archive WHERE row_id = @r)",
+      conn);
     cmd.Parameters.AddWithValue("r", row);
     return (long)(await cmd.ExecuteScalarAsync())!;
   }
