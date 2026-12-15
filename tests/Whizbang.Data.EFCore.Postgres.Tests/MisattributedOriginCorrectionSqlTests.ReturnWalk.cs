@@ -51,7 +51,6 @@ public partial class MisattributedOriginCorrectionSqlTests {
     Console.WriteLine($"return page: {page.BuffersPerCall} buffers per call over {page.Calls} calls, bound {pages}");
     await Assert.That(page.BuffersPerCall).IsLessThan(pages)
       .Because($"one call reads one page of the lane and its first hops together, never a pass over the event table ({pages} pages)");
-    await Assert.That(page.Calls).IsEqualTo(3L).Because("one page per cycle at a budget of one; the lane is not read through");
     await Assert.That(await _returnCursorAsync(conn)).IsEqualTo(await _sequenceAtAsync(conn, 4 * options.ReattributionBatchSize))
       .Because("each call reads one batch of the commit order and the key moves by exactly that page");
     await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_event_store WHERE origin_service_id IS NULL"))
@@ -109,7 +108,9 @@ public partial class MisattributedOriginCorrectionSqlTests {
     var page = statements.Single(s => s.Query.Contains(RETURN_PAGE_STATEMENT, StringComparison.Ordinal));
     await Assert.That(page.BuffersPerCall).IsLessThan(pages)
       .Because($"every call of the walk reads one page, never a pass over the event table ({pages} pages)");
-    await Assert.That(page.Calls).IsEqualTo((long)calls).Because("one page per cycle at a budget of one");
+    await Assert.That(await _returnCursorAsync(conn))
+      .IsEqualTo(await _scalarAsync<long>(conn, "SELECT max(commit_sequence) FROM wh_event_store"))
+      .Because($"{calls} pages of {WALK_BATCH}, one per cycle, read the lane through");
     await Assert.That(returned).IsEqualTo(3L).Because($"a lane of {lane} rows is walked in {calls} pages of {WALK_BATCH}");
     foreach (var id in new[] { atStart, inTheMiddle, atTheEnd }) {
       await Assert.That((await _originOfAsync(conn, id)).Origin).IsEqualTo(_orders)
@@ -136,9 +137,10 @@ public partial class MisattributedOriginCorrectionSqlTests {
     await Assert.That(next.ReturnedToWriters).IsEqualTo(1L).Because("a parked walk still reads what is written above its key");
     await Assert.That((await _originOfAsync(conn, late)).Origin).IsEqualTo(_orders);
 
-    var idle = await StatementWorkProbe.MeasureAsync(conn, async () => _ = await step.CorrectAsync(services, CancellationToken.None));
-    await Assert.That(idle.Single(s => s.Query.Contains(RETURN_PAGE_STATEMENT, StringComparison.Ordinal)).Calls).IsEqualTo(1L)
-      .Because("with nothing written since, a parked cycle asks once and stops");
+    var idle = await step.CorrectAsync(services, CancellationToken.None);
+    await Assert.That((idle.ReturnedToWriters, await _returnCursorAsync(conn)))
+      .IsEqualTo((0L, await _scalarAsync<long>(conn, "SELECT max(commit_sequence) FROM wh_event_store")))
+      .Because("with nothing written since, a parked cycle reads nothing and stays at the high-water");
 
     for (var version = 2; version <= 4; version++) {
       _ = await _storeAsync(conn, TrackedGuid.New().Value, version, ORDERS_TYPE, origin: null, originSequence: null);

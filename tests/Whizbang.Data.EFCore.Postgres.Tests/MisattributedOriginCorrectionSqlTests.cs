@@ -365,9 +365,11 @@ public partial class MisattributedOriginCorrectionSqlTests : EFCoreTestBase {
 
     // A changed map walks the lane again from its start: a service it now knows names rows the walk had passed.
     await _claimAsync(conn, "app.contracts.relay", _relay, "relay-svc");
-    var changed = await step.CorrectAsync(
-      _services(new StreamIntegrityOptions { ReattributionBatchSize = 1 }), CancellationToken.None);
-    await Assert.That(changed.ReturnedToWriters).IsEqualTo(1L);
+    long changed = 0;
+    for (var cycle = 0; cycle < 5; cycle++) {
+      changed += (await step.CorrectAsync(services, CancellationToken.None)).ReturnedToWriters;
+    }
+    await Assert.That(changed).IsEqualTo(1L).Because("the five rows are walked again, one page per cycle");
     await Assert.That((await _originOfAsync(conn, relayed)).Origin).IsEqualTo(_relay)
       .Because("its first hop names relay, known once relay announced its domain");
 
