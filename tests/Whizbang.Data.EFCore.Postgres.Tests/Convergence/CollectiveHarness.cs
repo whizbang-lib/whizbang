@@ -106,6 +106,9 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
       harness.AccountTable = context.Model.FindEntityType(typeof(PerspectiveRow<StampAccount>))!.GetTableName()!;
       harness.LedgerTable = context.Model.FindEntityType(typeof(PerspectiveRow<StampLedger>))!.GetTableName()!;
     }
+    // As a host starts: each model a collective handler names is registered before any apply, so an eviction records
+    // its record's absence from the first (#3028, owner decision 2026-12-15).
+    await new Whizbang.Data.Postgres.Collective.CollectiveModelRegistrationStartupStep(harness.Services).ExecuteAsync(CancellationToken.None);
     return harness;
   }
 
