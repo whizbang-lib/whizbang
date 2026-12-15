@@ -273,6 +273,49 @@ public class CollectiveCoverageAbsenceTests {
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
   }
 
+  // A.7, phase 4 part 2: under Drop the archive deletes the record and the cursors it parked, so the restore is where the
+  // record returns: its absence returns at the event it left on, and a cursor is made for it, flagged for the rewind that
+  // makes the record again and catches it up.
+  [Test]
+  public async Task ARestoreUnderDrop_ReturnsTheDroppedRecord_WithACursorFlaggedForItsCatchUpAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    await h.SetRowPolicyAsync(ArchivedStreamRowPolicy.Drop);
+    var (a, events) = await h.OpenCreditedAsync(100m);
+    await h.FoldAsync(a, events);
+    await h.ArchiveWholeAsync(a);
+
+    await h.RestoreAsync(a);
+
+    await Assert.That(await h.AbsencesAsync(a, openOnly: true)).IsEqualTo(0L).Because("the restore returned the dropped record");
+    await Assert.That(await h.ScalarAsync<string>(
+        "SELECT (status & 32 <> 0) || ':' || catch_up_pending || ':' || (rewind_trigger_event_id = @e) FROM wh_perspective_cursors "
+        + "WHERE stream_id = @s AND perspective_name = @p",
+        ("e", events[^1]), ("s", a), ("p", CollectiveHarness.ACCOUNTS)))
+      .IsEqualTo("true:true:true").Because("its cursor is made again, flagged to rewind from the event the record left on");
+  }
+
+  // A.7, phase 4 part 2: a record its archive moved out before absence records existed has none; its restore records it as
+  // having left at the stamping floor (before every stamped apply) and returns it, so the catch-up takes every stamped apply.
+  [Test]
+  public async Task ARestoredRecordWithNoAbsence_ReturnsAsHavingLeftAtTheStampingFloorAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    await h.SetRowPolicyAsync(ArchivedStreamRowPolicy.Archive);
+    var (a, events) = await h.OpenCreditedAsync(100m);
+    await h.FoldAsync(a, events);
+    await h.ArchiveWholeAsync(a);
+    await h.ExecuteAsync("DELETE FROM wh_collective_absences WHERE row_id = @r", ("r", a));
+
+    await h.RestoreAsync(a);
+
+    await Assert.That(await h.ScalarAsync<string>(
+        "SELECT string_agg(kind || ':' || left_mark || ':' || (returned_mark IS NOT NULL) || ':' || (return_event_id = @e), ',') "
+        + "FROM wh_collective_absences WHERE row_id = @r", ("e", events[^1]), ("r", a)))
+      .IsEqualTo("2:0:true:true").Because("left at the stamping floor, returned at the stream's last event");
+    await Assert.That(await h.ScalarAsync<bool>(
+        "SELECT catch_up_pending FROM wh_perspective_cursors WHERE stream_id = @s AND perspective_name = @p",
+        ("s", a), ("p", CollectiveHarness.ACCOUNTS))).IsTrue();
+  }
+
   // H49, A.7: a record archived before absence records existed is treated, on return, as having left at the stamping floor.
   [Test]
   public async Task H49_RowArchivedBeforeTheUpgrade_RestoredAfterStampedApplies_LeftAtTheStampingFloorAsync() {
