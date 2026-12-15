@@ -1,5 +1,9 @@
 # Subject-scoped data protection (G1: GDPR crypto-shred)
 
+Status: **complete** (2026-12-15). Every slice shipped: S0 #2983, S1 #2876 and #2908, S2 #2942, S3 #2984, S4 #3064
+(with the #3018 fix), S5 #3092, S6 #3111, and the central service's broker push (C2) #3094. Tracking issue #2850 closed;
+archived.
+
 Design source: docs proposal `proposals/subject-data-protection.md` (2026-07-23). This plan reconciles it with
 the code on develop as of 2026-12-05 and records the owner's decisions of 2026-12-05, which override the
 proposal where they differ. Tracking: #2850, board card "GDPR crypto-shredding
@@ -108,7 +112,7 @@ acquired before serialization or deserialization:
 ## Slices (each one PR, code + docs, strict TDD, wired end to end)
 
 ### S0. Minimal central service hosting the key store (prerequisite)
-Design plan: `plans/central-service.md` (draft for owner review). Questions it answers:
+Design plan: `plans/archive/central-service.md` (draft for owner review). Questions it answers:
 - Packaging and hosting: a Whizbang host a deployment runs as its own service.
 - **All services call through the central service.** It is the only component that talks to the key
   backend, so services never hold backend credentials, and authorization, audit and erasure have one place.
@@ -300,7 +304,7 @@ migration between backends (key count bounded, data untouched, dual-read cutover
 
 ### S5 status (#3065, `feat/3065-key-vault-backend`)
 Azure Key Vault and backend migration built; HashiCorp Vault and AWS KMS stay later companion packages behind the same
-seam. Decisions (details in `plans/central-service.md`, C3 status):
+seam. Decisions (details in `plans/archive/central-service.md`, C3 status):
 - **The vault holds the key encryption key, not each key.** The key database keeps the catalog, the wrapped keys, the
   erasure feed and the destroy audit for every backend, so a destroy is still one statement and the feed stays gap-free.
 - **Two-level wrap:** the vault wraps one key per vault key (`wh_central_vault_keys`), unwrapped once per instance and
@@ -318,8 +322,8 @@ seam. Decisions (details in `plans/central-service.md`, C3 status):
 ### S6. Key rotation
 KEK rotation (re-wrap), DEK lazy versioning, eager re-encrypt for a compromised DEK via the erasure locator.
 
-### S6 status (#3089, `feat/3089-key-rotation`)
-Built; decisions:
+### S6 status (2026-12-15, #3089, PR #3111)
+Complete; decisions:
 - **KEK rotation is the S5 re-wrap, not a second mechanism.** A configured KEK change keeps the old one under
   `RetiredKeyEncryptionKeys` (read, never wrapped under) and runs `RewrapAsync` / `migrate-keys`; what S6 added is the
   status by KEK (`ByKeyEncryptionKey`, the report's `byKeyEncryptionKey`) and the retire guard: the key database's startup
