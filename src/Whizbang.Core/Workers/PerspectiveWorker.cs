@@ -3364,6 +3364,7 @@ public partial class PerspectiveWorker(
       List<MessageEnvelope<IEvent>> filteredEvents,
       PerspectiveCursorCompletion result,
       DrainBatchContext batchContext,
+      ProcessingMode? processingMode,
       CancellationToken ct) {
     // Slice 26.17: mark cooldown FIRST, BEFORE cursor cache update. Invariant: if cursor
     // cache advances, cooldown must already contain the work_ids of the events applied to
@@ -3412,9 +3413,10 @@ public partial class PerspectiveWorker(
     // (compile-time or runtime), so skipping based on a startup-cached flag would miss
     // integration-test receptors registered later. ImmediateDetached is not fired here: a
     // perspective projects the event, it does not handle it (#1386).
+    var replayOpts = new LifecycleReplayOptions(processingMode);
     await _invokeLifecycleReceptorsForEventsAsync(
       filteredEvents, streamCtx, result.PerspectiveType, result.LastEventId,
-      LifecycleStage.PostPerspectiveInline, LifecycleReplayOptions.None, ct);
+      LifecycleStage.PostPerspectiveInline, replayOpts, ct);
 
     if (batchContext.LifecycleCoordinator is not null) {
       foreach (var envelope in filteredEvents) {
@@ -5036,12 +5038,20 @@ public partial class PerspectiveWorker(
   /// </summary>
   private readonly record struct PostPerspectiveLifecycleOptions(
     bool EnableLifecycleSpans,
-    ProcessingMode? ProcessingMode);
+    ProcessingMode? ProcessingMode,
+    IReadOnlyDictionary<Guid, bool>? IsNewByEventId = null);
+
+  private static bool _isNewEvent(IReadOnlyDictionary<Guid, bool>? isNewByEventId, Guid eventId) =>
+    isNewByEventId is null
+    || !isNewByEventId.TryGetValue(eventId, out var isNew)
+    || isNew;
 
   /// <summary>
   /// Phase 3d: Invokes PostPerspective lifecycle receptors and processes tags.
   /// PostPerspective fires PER PERSPECTIVE via direct invoker (not coordinator).
   /// </summary>
+  /// <docs>fundamentals/perspectives/rewind</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathReplayTests.cs:Worker_RewindWithReplayReader_AlreadyProcessedEventInProcessedSet_SuppressesTagsAndMarksNotNewAsync</tests>
   private async Task _invokePostPerspectiveLifecycleAsync(
       List<MessageEnvelope<IEvent>> processedEvents,
       IReceptorInvoker? receptorInvoker,
@@ -5056,24 +5066,13 @@ public partial class PerspectiveWorker(
       if (processedEvents.Count > 0 && receptorInvoker is not null) {
         LogInvokingPostPerspectiveInline(_logger, processedEvents.Count, streamCtx.PerspectiveName, streamCtx.StreamId);
 
-        var replayOpts = new LifecycleReplayOptions(options.ProcessingMode);
+        var replayOpts = new LifecycleReplayOptions(options.ProcessingMode, options.IsNewByEventId);
         await _invokeLifecycleReceptorsForEventsAsync(
           processedEvents, streamCtx, result.PerspectiveType, result.LastEventId,
           LifecycleStage.PostPerspectiveInline, replayOpts, cancellationToken);
         LogPostPerspectiveInlineCompleted(_logger);
 
-        // Process tags at PostPerspectiveInline (per-perspective, with scope context)
-        var tagProcessor = streamCtx.ScopedProvider.GetService<IMessageTagProcessor>();
-        if (tagProcessor is not null) {
-          foreach (var envelope in processedEvents) {
-            var eventPayload = envelope.Payload;
-            var eventType = eventPayload.GetType();
-            var extractedScope = EnvelopeContextExtractor.ExtractScope(envelope.Hops);
-            await tagProcessor.ProcessTagsAsync(
-              eventPayload, eventType, LifecycleStage.PostPerspectiveInline,
-              extractedScope, cancellationToken).ConfigureAwait(false);
-          }
-        }
+        await _processPostPerspectiveTagsAsync(processedEvents, streamCtx, options, cancellationToken).ConfigureAwait(false);
       } else {
         if (processedEvents.Count == 0) {
           LogSkippingPostPerspectiveInlineNoEvents(_logger);
@@ -5082,6 +5081,44 @@ public partial class PerspectiveWorker(
           LogSkippingPostPerspectiveInlineNoInvoker(_logger);
         }
       }
+    }
+  }
+
+  /// <summary>
+  /// Returns <see langword="true"/> when tag processing at <see cref="LifecycleStage.PostPerspectiveInline"/>
+  /// should be skipped because the event was already processed prior to a replay or rebuild (#3129).
+  /// </summary>
+  /// <docs>fundamentals/messages/message-tags#when-tag-processing-is-skipped</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathReplayTests.cs:ShouldSkipPostPerspectiveTags_RespectsProcessingModeAndIsNewAsync</tests>
+  internal static bool ShouldSkipPostPerspectiveTags(
+      ProcessingMode? processingMode,
+      IReadOnlyDictionary<Guid, bool>? isNewByEventId,
+      Guid eventId) =>
+    processingMode is ProcessingMode.Replay or ProcessingMode.Rebuild
+    && !_isNewEvent(isNewByEventId, eventId);
+
+  private static async Task _processPostPerspectiveTagsAsync(
+      List<MessageEnvelope<IEvent>> processedEvents,
+      PerspectiveStreamContext streamCtx,
+      PostPerspectiveLifecycleOptions options,
+      CancellationToken cancellationToken) {
+    // Process tags at PostPerspectiveInline (per-perspective, with scope context).
+    // Already-processed events re-traversed during Replay or Rebuild must not re-fire tag hooks (#3129).
+    var tagProcessor = streamCtx.ScopedProvider.GetService<IMessageTagProcessor>();
+    if (tagProcessor is null) {
+      return;
+    }
+
+    foreach (var envelope in processedEvents) {
+      if (ShouldSkipPostPerspectiveTags(options.ProcessingMode, options.IsNewByEventId, envelope.MessageId.Value)) {
+        continue;
+      }
+      var eventPayload = envelope.Payload;
+      var eventType = eventPayload.GetType();
+      var extractedScope = EnvelopeContextExtractor.ExtractScope(envelope.Hops);
+      await tagProcessor.ProcessTagsAsync(
+        eventPayload, eventType, LifecycleStage.PostPerspectiveInline,
+        extractedScope, cancellationToken).ConfigureAwait(false);
     }
   }
 
@@ -5150,7 +5187,7 @@ public partial class PerspectiveWorker(
 
     if (lifecycleCoordinator is not null) {
       await _firePostLifecycleWithCoordinatorAsync(
-        batchProcessedEvents, lifecycleCoordinator, groupedWork, scopedProvider, cancellationToken);
+        batchProcessedEvents, lifecycleCoordinator, groupedWork, scopedProvider, batchIsNewByEventId, cancellationToken);
     } else if (receptorInvoker is not null) {
       await _firePostLifecycleFallbackAsync(
         batchProcessedEvents, receptorInvoker, scopedProvider, DetachedWork.Track, batchIsNewByEventId, cancellationToken);
@@ -5166,6 +5203,7 @@ public partial class PerspectiveWorker(
       ILifecycleCoordinator lifecycleCoordinator,
       List<IGrouping<(Guid StreamId, string PerspectiveName), PerspectiveWork>> groupedWork,
       IServiceProvider scopedProvider,
+      IReadOnlyDictionary<Guid, bool>? batchIsNewByEventId,
       CancellationToken cancellationToken) {
 
     // Register expected perspectives for each event using the FULL registry map.
@@ -5203,7 +5241,8 @@ public partial class PerspectiveWorker(
 
     try {
       foreach (var (eventId, (envelope, _)) in batchProcessedEvents) {
-        await _fireTerminalStagesAndEndAsync(eventId, envelope, lifecycleCoordinator, scopedProvider, cancellationToken);
+        await _fireTerminalStagesAndEndAsync(
+          eventId, envelope, lifecycleCoordinator, scopedProvider, _isNewEvent(batchIsNewByEventId, eventId), cancellationToken);
       }
     } catch (OperationCanceledException) {
       // Canceled mid-batch: every event whose gate is open ends here too. Nothing in memory finishes its stages
@@ -5246,6 +5285,7 @@ public partial class PerspectiveWorker(
       MessageEnvelope<IEvent> envelope,
       ILifecycleCoordinator lifecycleCoordinator,
       IServiceProvider scopedProvider,
+      bool isNewEvent,
       CancellationToken cancellationToken) {
     // WhenAll gate: PostAllPerspectives fires only when all perspectives signaled complete. Not complete yet: the
     // entry stays for a later batch, and its stage guard keeps PostAllPerspectivesDetached to exactly once. The
@@ -5263,6 +5303,13 @@ public partial class PerspectiveWorker(
     // as long as the tracking, so a batch still holding the event after the owner ended it cannot claim it again.
     if (!_terminalStageOwners.TryAdd(tracking, _terminalStageClaim)) {
       return;
+    }
+
+    if (tracking is LifecycleTrackingState trackingState) {
+      trackingState.IsNewEvent = isNewEvent;
+      if (!isNewEvent) {
+        trackingState.ProcessingMode = ProcessingMode.Replay;
+      }
     }
 
     try {
@@ -5549,9 +5596,8 @@ public partial class PerspectiveWorker(
   /// through lifecycle receptor invocation without inflating the parameter list.
   /// </summary>
   private readonly record struct LifecycleReplayOptions(
-    ProcessingMode? ProcessingMode) {
-    public static LifecycleReplayOptions None => default;
-  }
+    ProcessingMode? ProcessingMode,
+    IReadOnlyDictionary<Guid, bool>? IsNewByEventId = null);
 
   /// <summary>
   /// Invokes lifecycle receptors for the given events at the specified stage.
@@ -5575,9 +5621,6 @@ public partial class PerspectiveWorker(
     }
 
     try {
-      // Invoke receptors for each event. Every event reaching this path is new (live processing,
-      // trigger events, freshly-arrived post-rewind events); replayed already-processed events
-      // carry their per-event flag through the batch path (batchIsNewByEventId) instead.
       foreach (var envelope in processedEvents) {
         var context = new LifecycleExecutionContext {
           CurrentStage = stage,
@@ -5587,7 +5630,7 @@ public partial class PerspectiveWorker(
           MessageSource = MessageSource.Local,
           AttemptNumber = 1,
           ProcessingMode = replayOptions.ProcessingMode,
-          IsNewEvent = true
+          IsNewEvent = _isNewEvent(replayOptions.IsNewByEventId, envelope.MessageId.Value)
         };
 
         await _establishSecurityContextAsync(envelope, streamCtx.ScopedProvider, cancellationToken);

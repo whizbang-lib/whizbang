@@ -130,6 +130,19 @@ internal sealed partial class LifecycleTrackingState(
     }
   }
 
+  /// <summary>
+  /// Replay mode propagated from the worker before advancing terminal stages (#3129).
+  /// </summary>
+  /// <docs>fundamentals/receptors/lifecycle-receptors#processing-mode</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathChannelTests.BranchCoverage.cs:FirePostLifecycleDetached_WithRealLifecycleCoordinator_PropagatesIsNewFalseAndReplayModeAsync</tests>
+  internal Messaging.ProcessingMode? ProcessingMode { get; set; }
+
+  /// <summary>
+  /// Whether the tracked event is newly processed (<see langword="true"/>) or was already processed
+  /// before a replay (<see langword="false"/>). Defaults to <see langword="true"/> for live events.
+  /// </summary>
+  internal bool IsNewEvent { get; set; } = true;
+
   /// <inheritdoc/>
   public async ValueTask AdvanceToAsync(
     LifecycleStage stage,
@@ -160,7 +173,9 @@ internal sealed partial class LifecycleTrackingState(
       StreamId = _streamId,
       PerspectiveType = _perspectiveType,
       MessageSource = _source,
-      AttemptNumber = 1
+      AttemptNumber = 1,
+      ProcessingMode = ProcessingMode,
+      IsNewEvent = IsNewEvent
     };
 
     if (stage.IsDetached()) {

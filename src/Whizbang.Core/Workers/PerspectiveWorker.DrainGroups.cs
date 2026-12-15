@@ -46,6 +46,9 @@ public partial class PerspectiveWorker {
     /// <summary>The pair this drain pair applies in a set-based batch.</summary>
     public PerspectiveApplyBatch.Pair? BatchPair { get; set; }
 
+    /// <summary>Lifecycle processing mode when this drain pair triggered a rewind (#3129).</summary>
+    public ProcessingMode? ReplayProcessingMode => InversionAnchor.HasValue ? ProcessingMode.Replay : null;
+
     /// <summary>Whether a write-behind hold of this pair has ended (#2247), so its scope is released once.</summary>
     public bool Released { get; set; }
   }
@@ -499,7 +502,7 @@ public partial class PerspectiveWorker {
       var streamCtx = new PerspectiveStreamContext(streamId, perspectiveName, pair.LastProcessedEventId, pair.Scope.ServiceProvider);
       _markAffinityPhase(streamId, perspectiveName, "completion");
       await _applyDrainModePerspectiveCompletionAsync(
-        streamCtx, filteredEvents, result, batchContext, leaseCt).ConfigureAwait(false);
+        streamCtx, filteredEvents, result, batchContext, pair.ReplayProcessingMode, leaseCt).ConfigureAwait(false);
     }
     var completionMs = (System.Diagnostics.Stopwatch.GetTimestamp() - runnerEndTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 
