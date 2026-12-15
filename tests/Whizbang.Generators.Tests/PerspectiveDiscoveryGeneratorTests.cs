@@ -1399,7 +1399,7 @@ namespace TestNamespace {
 
   [Test]
   [RequiresAssemblyFiles()]
-  public async Task PerspectiveDiscoveryGenerator_GeneratesAOTCompatibleDelegatesAsync() {
+  public async Task PerspectiveDiscoveryGenerator_ConstructsPerspectivesWithNew_NotActivatorAsync() {
     // Arrange
     const string source = """
 
