@@ -123,14 +123,14 @@ public class CollectiveStampsSqlTests : EFCoreTestBase {
     var page2 = await CollectiveStamps.MarkersAsync(_database(),
       new CollectiveMarkerQuery(MODEL, row, "tenant-a", 10, (page1[^1].CommitSequence, page1[^1].ApplyId), 2), CancellationToken.None);
 
-    await Assert.That(page1).IsEquivalentTo(new[] {
+    await Assert.That(page1).IsEquivalentTo([
       new CollectiveMarker(first, hot1, "H.Apply:M", 20), new CollectiveMarker(third, archived, "H.Apply:M", 25),
-    }, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+    ], TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("in commit order, a collective archived whole placed by its archived commit sequence");
     var noTenant = await CollectiveStamps.MarkersAsync(_database(), new CollectiveMarkerQuery(MODEL, row, null, 10, null, 2), CancellationToken.None);
 
     await Assert.That(noTenant).IsEmpty().Because("a row of no tenant has none of a tenant's markers");
-    await Assert.That(page2).IsEquivalentTo(new[] { new CollectiveMarker(second, hot2, "H.Apply:M", 30) })
+    await Assert.That(page2).IsEquivalentTo([new CollectiveMarker(second, hot2, "H.Apply:M", 30)])
       .Because("committed before the change, reached the row, another tenant's, abandoned or unstamped: none is a marker");
   }
 

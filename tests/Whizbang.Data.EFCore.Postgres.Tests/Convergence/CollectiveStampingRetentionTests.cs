@@ -36,7 +36,7 @@ public class CollectiveStampingRetentionTests {
     await h.RewindAsync(a, credit5);
 
     await Assert.That((await h.FieldAsync(a, "Balance"), await h.FieldAsync(a, "Bonus"))).IsEqualTo(("105", "10"));
-    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, bonus))).IsEquivalentTo(new[] { events[^1] })
+    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, bonus))).IsEquivalentTo([events[^1]])
       .Because("the stamp stays while a replay can still start below the archive point");
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
@@ -146,7 +146,7 @@ public class CollectiveStampingRetentionTests {
     await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo(collectiveFirst ? "5" : "0")
       .Because("the control: live order is the order the held lock released the two writers in");
     await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, reset)))
-      .IsEquivalentTo(new[] { collectiveFirst ? events[^1] : credit5 });
+      .IsEquivalentTo([collectiveFirst ? events[^1] : credit5]);
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
   }
@@ -204,9 +204,9 @@ public class CollectiveStampingRetentionTests {
     await h.RemoveEventAsync(a, events[^1]);
     await CollectivePhases.HistoryChangedAsync(h, a, events[^2]);
 
-    await Assert.That(CollectiveHarness.Anchors(before)).IsEquivalentTo(new[] { events[^1] })
+    await Assert.That(CollectiveHarness.Anchors(before)).IsEquivalentTo([events[^1]])
       .Because("stamped: at the credit of 5, with no commit sequence to record");
-    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, reset))).IsEquivalentTo(new[] { events[^2] })
+    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, reset))).IsEquivalentTo([events[^2]])
       .Because("placed by the reset's own commit sequence: after the credit of 100");
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
@@ -314,7 +314,7 @@ public class CollectiveStampingRetentionTests {
         "SELECT COALESCE(max(cache_size), 0) FROM pg_sequences WHERE sequencename LIKE 'wh_collective_stamp%'"))
       .IsEqualTo(1L).Because("the stamp sequence is CACHE 1");
     await Assert.That((await h.StampsAsync(a)).Select(s => s.CollectiveId).ToList())
-      .IsEquivalentTo(new[] { first, second }, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .IsEquivalentTo([first, second], TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("the first writer's stamp has the lower seq");
   }
 
