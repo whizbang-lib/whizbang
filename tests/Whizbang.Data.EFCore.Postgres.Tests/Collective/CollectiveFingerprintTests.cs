@@ -54,6 +54,49 @@ public class CollectiveFingerprintTests {
   }
 
   [Test]
+  public async Task TheEFCoreExecutor_RendersNothing_ForAnotherDriversSession_OrAHandlerThatReturnsNoSpecAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    await using var scope = h.Services.CreateAsyncScope();
+    var context = scope.ServiceProvider.GetRequiredService<WorkCoordinationDbContext>();
+    var bonus = new StampBonus { Scope = CollectiveHarness.Scope(), Amount = 1m };
+    var entry = scope.ServiceProvider.GetCollectiveApplyEntries().Single(e => e.EntryKey == StampEntryKeys.BONUS);
+    var noSpec = entry with { Invoker = static (_, _, _) => "not a spec" };
+    var executor = new Whizbang.Data.EFCore.Postgres.Collective.EFCoreCollectiveEventExecutor<StampAccount>();
+    var handler = scope.ServiceProvider.GetRequiredService<StampCollectiveHandlers>();
+    var resolver = new TenantCollectiveScopeResolver();
+
+    await Assert.That(await executor.FingerprintAsync(entry, handler, bonus, resolver, new object())).IsNull()
+      .Because("a session of another driver is not this executor's to render with");
+    await Assert.That(await executor.FingerprintAsync(noSpec, handler, bonus, resolver, context)).IsNull();
+    await Assert.That(await executor.FingerprintAsync(entry, handler, bonus, resolver, context)).IsNotNull();
+    await Assert.That(async () => await Whizbang.Data.EFCore.Postgres.Collective.CollectiveEventApplier<StampAccount>.FingerprintAsync(
+      null!, handler, bonus, resolver, context)).Throws<ArgumentNullException>();
+    await Assert.That(async () => await Whizbang.Data.EFCore.Postgres.Collective.EFCoreCollectiveAdapter<StampAccount>.FingerprintsAsync(
+      context, null!, _ => true, null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task TheDriftReportAndTheRegistration_TakeTheBuiltInDefaults_WhenTheHostRegistersNoneAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    var connectionString = h.ConnectionString;
+    await using var bare = new ServiceCollection()
+      .AddSingleton(new Whizbang.Data.Postgres.PostgresArchiveConnection(async ct => {
+        var connection = new Npgsql.NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        return connection;
+      }, Schema: null))
+      .AddCollectiveRecapture()
+      .BuildServiceProvider();
+
+    var drifts = await CollectiveDriftReportStep.FromServices(bare).ReportAsync(bare, CancellationToken.None);
+
+    await Assert.That(drifts).IsEmpty();
+    await Assert.That(await h.ScalarAsync<string>("SELECT fingerprint FROM wh_collective_handler_fingerprints WHERE entry_key = ''"))
+      .IsEqualTo(CollectiveDriftReportStep.DefaultsFingerprint(CollectiveDefaults.Default));
+    await Assert.That(bare.GetService<CollectiveFingerprintChecks>()).IsNotNull();
+  }
+
+  [Test]
   public async Task ARebuildOfManyRows_ComparesEachApplyOnceAsync() {
     await using var h = await CollectiveHarness.CreateAsync();
     var (rows, _) = await h.OpenRowsInIdOrderAsync(3);

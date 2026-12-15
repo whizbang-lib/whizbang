@@ -57,7 +57,7 @@ public class CollectiveLegacySettlingTests {
 
   [Test]
   public async Task ADryRun_CountsTheRecordsThatDiffer_AndWritesNothingAsync() {
-    var (h, rows, _) = await _legacyAsync();
+    var (h, rows, _) = await _legacyAsync(d => d.RecaptureBatchSize = 1);
     await using var owned = h;
     var before = await h.LivesAsync(rows[0]);
 

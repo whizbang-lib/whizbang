@@ -3,6 +3,7 @@
 
 using System.Diagnostics.Metrics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -119,7 +120,7 @@ public class CollectiveRecaptureTests {
 
   [Test]
   public async Task ADryRun_OpensNoPass_AndADryRunOfNothing_CountsNothingAsync() {
-    var (h, _, flag) = await _flaggedAsync();
+    var (h, _, flag) = await _flaggedAsync(d => d.RecaptureBatchSize = 1);
     await using var owned = h;
     StampRelease.FlagPriority = "Low";
 
@@ -244,9 +245,12 @@ public class CollectiveRecaptureTests {
 
   [Test]
   public async Task ARecordWhoseAnchorIsArchived_IsFlaggedFromItsFirstHotEvent_AndRewoundThroughTheArchiveAsync() {
-    var (h, rows, flag) = await _flaggedAsync();
+    // One record a page, so the page of the record archived whole flags nothing at all.
+    var (h, rows, flag) = await _flaggedAsync(d => d.RecaptureBatchSize = 1);
     await using var owned = h;
     StampRelease.FlagPriority = "Low";
+    // The collective's own stream archived whole too: the recapture reads it through the archive (D12).
+    await h.ArchiveWholeAsync(await h.ScalarAsync<Guid>("SELECT stream_id FROM wh_event_store WHERE event_id = @e", ("e", flag)));
     var later = await h.AppendAsync(rows[0], new StampCredited(rows[0], 1m));
     await h.FoldAsync(rows[0], later);
     await h.ArchivePrefixAsync(rows[0], 3);
@@ -290,13 +294,77 @@ public class CollectiveRecaptureTests {
     var notASpec = CollectiveSiblingReads.Inspect(entry(static (_, _, _) => "not a spec"), new StampSiblingHandler(), collective);
 
     await Assert.That(eager.Reason).IsEqualTo(CollectiveSiblingReads.WHILE_BUILDING);
-    await Assert.That(eager.Spec).IsNull();
+    await Assert.That(eager.Options).IsNull();
+    await Assert.That(ownWhere.Options).IsSameReferenceAs(CollectiveApplyOptions.Inherit);
+    await Assert.That(notASpec.Options).IsNull().Because("what the handler built is no spec, so it carries no options");
+    await Assert.That(CollectiveCoverageBits.SoftDeletedRows(null)).IsEqualTo(SoftDeletedRowTreatment.Apply)
+      .Because("an apply that recorded no coverage is payload version 0, whose behavior was Apply");
+    await Assert.That(CollectiveCoverageBits.SoftDeletedRows(0)).IsEqualTo(SoftDeletedRowTreatment.Apply);
+    await Assert.That(CollectiveCoverageBits.SoftDeletedRows(2 | (3 << 2))).IsEqualTo(SoftDeletedRowTreatment.Defer);
     await Assert.That(noWhere.Reason).IsNull();
     await Assert.That(ownWhere.Reason).IsNull().Because("a predicate that reads only its own row is decided again");
     await Assert.That(notASpec.Reason).IsNull();
     await Assert.That(() => CollectiveSiblingReads.Inspect(
         entry(static (_, _, _) => throw new NotSupportedException("the handler's own failure")), new StampSiblingHandler(), collective))
       .Throws<NotSupportedException>().Because("a handler's own failure is not a sibling read, and is not swallowed");
+  }
+
+  [Test]
+  public async Task WithNoDispatcherOrSession_NothingIsRendered_AndTheRecaptureStillDecidesAsync() {
+    var (h, rows, flag) = await _flaggedAsync();
+    await using var owned = h;
+    StampRelease.FlagPriority = "Low";
+    // No session: the dispatcher is there, but nothing to render with. The defaults also changed, and no metrics are
+    // registered, so the options mismatch is logged and counted nowhere.
+    await h.ReconfigureAsync(s => {
+      s.RemoveAll<ICollectiveSessionAccessor>();
+      s.AddCollectiveDefaults(d => d.ArchivedRows = AbsentRowTreatment.Skip);
+    });
+    var withoutSession = await _recapture(h).RunAsync(typeof(StampAccount), [flag], dryRun: true);
+    await h.RebuildAsync(rows[0]);
+    // No dispatcher.
+    await h.ReconfigureAsync(s => s.RemoveAll<ICollectiveDispatcher>());
+    var withoutDispatcher = await _recapture(h).RunAsync(typeof(StampAccount), [flag], dryRun: true);
+    await h.RebuildAsync(rows[1]);
+
+    await Assert.That(withoutSession.Dropped).IsEqualTo(3L).Because("the decisions need no rendering; only the fingerprints do");
+    await Assert.That(withoutDispatcher.Dropped).IsEqualTo(3L);
+    await Assert.That(await h.FieldAsync(rows[0], "Flagged")).IsEqualTo("true").Because("the rebuild folds the recorded stamp");
+    await Assert.That(await h.FieldAsync(rows[1], "Flagged")).IsEqualTo("true");
+  }
+
+  [Test]
+  public async Task AnApplyWhoseHandlerIsGone_AndRecordedNoOptions_IsDecidedUnderNoneAsync() {
+    var (h, _, flag) = await _flaggedAsync();
+    await using var owned = h;
+    StampRelease.FlagPriority = "Low";
+    await h.ExecuteAsync(
+      "UPDATE wh_collective_apply_progress SET entry_key = 'Gone.Handler:Gone', options = NULL, coverage = NULL WHERE event_id = @e", ("e", flag));
+
+    var result = await _recapture(h).RunAsync(typeof(StampAccount), [flag], dryRun: false);
+
+    await Assert.That(result.Dropped).IsEqualTo(3L);
+    await Assert.That(await h.ApplyRecordAsync(flag, "options")).IsEqualTo("{}").Because("no options were recorded, and none are resolved");
+  }
+
+  [Test]
+  public async Task ACycleOfAPassThatDoesNotExist_IsRefused_AndPartsBuiltWithNoDefaultsOrLogging_TakeTheBuiltInOnesAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    var connectionString = h.ConnectionString;
+    await using var bare = new ServiceCollection()
+      .AddSingleton(new Whizbang.Data.Postgres.PostgresArchiveConnection(async ct => {
+        var connection = new Npgsql.NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        return connection;
+      }, Schema: null))
+      .BuildServiceProvider();
+    var database = bare.GetRequiredService<Whizbang.Data.Postgres.PostgresArchiveConnection>();
+    var recapture = new CollectiveRecapture(bare, database, []);
+
+    await Assert.That(async () => await ((CollectiveRecapture)_recapture(h)).RunCycleAsync(long.MaxValue))
+      .Throws<InvalidOperationException>().Because("a pass that does not exist cannot be moved on");
+    await Assert.That(await recapture.ContinueOpenPassesAsync()).IsEqualTo(0);
+    await Assert.That(await new CollectiveLegacySettling(bare, database).ContinueOpenPassesAsync()).IsEqualTo(0);
   }
 
   [Test]

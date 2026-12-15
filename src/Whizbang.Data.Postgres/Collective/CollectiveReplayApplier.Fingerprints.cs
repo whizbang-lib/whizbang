@@ -53,7 +53,7 @@ public sealed partial class CollectiveReplayApplier {
       CollectiveApplyEntry entry, CollectiveRecordedFingerprints recorded, ICollectiveEvent collective, CancellationToken cancellationToken) {
     var kinds = new List<string>(3);
     var handler = _services.GetRequiredService(entry.HandlerType);
-    var options = (entry.Invoker(handler, collective, NoReplayQuery.Instance) as ICollectiveSpecSetters)?.UntypedOptions;
+    var options = CollectiveSiblingReads.OptionsOf(entry.Invoker(handler, collective, NoReplayQuery.Instance));
     if (recorded.Options is { } optionsFingerprint
         && !optionsFingerprint.AsSpan().SequenceEqual(_defaults.Resolve(entry, options).Fingerprint())) {
       kinds.Add(KIND_OPTIONS);

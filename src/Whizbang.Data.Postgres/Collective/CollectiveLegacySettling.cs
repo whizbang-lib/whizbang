@@ -75,7 +75,7 @@ public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling
       return await _dryRunAsync(model, perspectives, applies, cancellationToken).ConfigureAwait(false);
     }
     var pass = await _openPassAsync(model, cancellationToken).ConfigureAwait(false);
-    while (pass.FinishedAt is null) {
+    while (!pass.Finished) {
       pass = await _cycleAsync(pass, model, perspectives, cancellationToken).ConfigureAwait(false);
     }
     return new CollectiveLegacySettleResult(pass.Applies.Count, Differing: 0, pass.SettledRows);
@@ -114,12 +114,12 @@ public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling
   private async Task<SettlePass> _cycleAsync(SettlePass pass, string model, List<string> perspectives, CancellationToken cancellationToken) {
     var request = new CollectiveRedecisionRequest(
       model, await _legacyAppliesAsync(model, pass.Applies, cancellationToken).ConfigureAwait(false), Legacy: true);
-    for (var page = 0; page < _defaults.MaxBatchesPerCycle && pass.FinishedAt is null; page++) {
+    for (var page = 0; page < _defaults.MaxBatchesPerCycle && !pass.Finished; page++) {
       var rows = await _pageAsync(perspectives, pass.Cursor, cancellationToken).ConfigureAwait(false);
       await _settlePageAsync(rows, perspectives, request, cancellationToken).ConfigureAwait(false);
       pass = await _commitPageAsync(pass, rows, cancellationToken).ConfigureAwait(false);
     }
-    if (pass.FinishedAt is not null) {
+    if (pass.Finished) {
       var unsettled = await _unsettledAsync(cancellationToken).ConfigureAwait(false);
       _metrics?.UpdateCollectiveLegacyUnsettled(unsettled);
       LogSettled(_logger, model, pass.Applies.Count, pass.SettledRows, unsettled);
@@ -300,7 +300,7 @@ public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling
   }
 
   /// <summary>A settling pass as stored.</summary>
-  private sealed record SettlePass(long PassId, IReadOnlyList<long> Applies, Guid? Cursor, long SettledRows, DateTimeOffset? FinishedAt);
+  private sealed record SettlePass(long PassId, IReadOnlyList<long> Applies, Guid? Cursor, long SettledRows, bool Finished);
 
   /// <summary>The model's open pass, or a new one capturing the model's completed legacy applies now.</summary>
   private async Task<SettlePass> _openPassAsync(string model, CancellationToken cancellationToken) {
@@ -321,16 +321,16 @@ public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling
   private async Task<SettlePass> _readPassAsync(long passId, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT applies, cursor_row_id, settled_rows, finished_at FROM {_table("wh_collective_legacy_settles")} WHERE pass_id = @pass_id",
+      $"SELECT applies, cursor_row_id, settled_rows, finished_at IS NOT NULL FROM {_table("wh_collective_legacy_settles")} WHERE pass_id = @pass_id",
       connection);
     command.Parameters.Add(new NpgsqlParameter("pass_id", NpgsqlDbType.Bigint) { Value = passId });
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
     return new SettlePass(
       passId, reader.GetFieldValue<long[]>(0),
-      await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false) ? null : reader.GetGuid(1),
+      reader.GetValue(1) as Guid?,
       reader.GetInt64(2),
-      await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : reader.GetFieldValue<DateTimeOffset>(3));
+      reader.GetBoolean(3));
   }
 
   /// <summary>

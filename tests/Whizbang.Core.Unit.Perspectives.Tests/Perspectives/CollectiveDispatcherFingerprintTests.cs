@@ -71,6 +71,7 @@ public class CollectiveDispatcherFingerprintTests {
     await Assert.That(await dispatcher.FingerprintAsync(_entry, evt, new object())).IsNull();
     await Assert.That(await runner.DecideCollectivesAgainAsync(Guid.NewGuid(), "p")).IsNull();
     await Assert.That(untyped.UntypedOptions).IsSameReferenceAs(CollectiveApplyOptions.Inherit);
+    await Assert.That(untyped.UntypedWhere).IsNull().Because("a spec with no predicate of its own has none to inspect");
     await Assert.That(typed.UntypedOptions.SoftDeletedRows).IsEqualTo(SoftDeletedRowTreatment.Skip);
     await Assert.That(CollectiveRowRedecision.Unchanged.Decisions).IsEmpty();
     await Assert.That(CollectiveRowRedecision.Unchanged.RowDiffers).IsFalse();

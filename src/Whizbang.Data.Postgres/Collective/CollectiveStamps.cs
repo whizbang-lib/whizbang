@@ -181,11 +181,11 @@ internal static class CollectiveStamps {
             await _guidAsync(reader, 5, cancellationToken).ConfigureAwait(false),
             await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(6),
             await reader.IsDBNullAsync(7, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(7)) {
-            Coverage = await reader.IsDBNullAsync(8, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt16(8),
+            Coverage = reader.GetValue(8) as short?,
             Fingerprints = new CollectiveRecordedFingerprints(
-              await _bytesAsync(reader, 9, cancellationToken).ConfigureAwait(false),
-              await _bytesAsync(reader, 10, cancellationToken).ConfigureAwait(false),
-              await _bytesAsync(reader, 11, cancellationToken).ConfigureAwait(false)),
+              reader.GetValue(9) as byte[],
+              reader.GetValue(10) as byte[],
+              reader.GetValue(11) as byte[]),
           });
           break;
         case 1:
@@ -256,7 +256,7 @@ internal static class CollectiveStamps {
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       markers.Add(new CollectiveMarker(reader.GetInt64(0), reader.GetGuid(1), reader.GetString(2), reader.GetInt64(3)) {
-        Coverage = await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt16(4),
+        Coverage = reader.GetValue(4) as short?,
         Stamped = reader.GetBoolean(5),
       });
     }
@@ -315,9 +315,6 @@ internal static class CollectiveStamps {
     }
     return streams;
   }
-
-  private static async Task<byte[]?> _bytesAsync(System.Data.Common.DbDataReader reader, int ordinal, CancellationToken cancellationToken) =>
-    await reader.IsDBNullAsync(ordinal, cancellationToken).ConfigureAwait(false) ? null : (byte[])reader.GetValue(ordinal);
 
   private static async Task<Guid?> _guidAsync(System.Data.Common.DbDataReader reader, int ordinal, CancellationToken cancellationToken) =>
     await reader.IsDBNullAsync(ordinal, cancellationToken).ConfigureAwait(false) ? null : reader.GetGuid(ordinal);

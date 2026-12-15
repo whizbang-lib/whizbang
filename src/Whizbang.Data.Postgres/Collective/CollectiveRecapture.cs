@@ -96,7 +96,7 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
     // A pass whose delta is done closes once its rewinds have run, so a later request for other applies is not refused.
     await _tryFinishAsync(passId: null, model, perspectives, cancellationToken).ConfigureAwait(false);
     var pass = await _openPassAsync(model, records, targets, cancellationToken).ConfigureAwait(false);
-    while (pass.DeltaDoneAt is null) {
+    while (!pass.DeltaDone) {
       pass = await RunCycleAsync(pass.PassId, cancellationToken).ConfigureAwait(false);
     }
     await _tryFinishAsync(pass.PassId, model, perspectives, cancellationToken).ConfigureAwait(false);
@@ -139,7 +139,7 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
   public async Task<CollectiveRecapturePass> RunCycleAsync(long passId, CancellationToken cancellationToken = default) {
     var pass = await _readPassAsync(passId, cancellationToken).ConfigureAwait(false);
     var request = await _requestAsync(pass, cancellationToken).ConfigureAwait(false);
-    for (var page = 0; page < _defaults.MaxBatchesPerCycle && pass.DeltaDoneAt is null; page++) {
+    for (var page = 0; page < _defaults.MaxBatchesPerCycle && !pass.DeltaDone; page++) {
       var rows = await _pageAsync(pass.Perspectives, pass.Cursor, cancellationToken).ConfigureAwait(false);
       var delta = await _decidePageAsync(rows, pass.Perspectives, request, cancellationToken).ConfigureAwait(false);
       pass = await _commitPageAsync(pass, rows, delta, cancellationToken).ConfigureAwait(false);
@@ -194,9 +194,7 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       records.Add(new ApplyRecord(
         reader.GetInt64(0), reader.GetGuid(1), reader.GetString(2),
-        await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(3),
-        await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(4),
-        await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt16(5)));
+        reader.GetValue(3) as string, reader.GetValue(4) as string, reader.GetValue(5) as short?));
     }
     return records;
   }
@@ -225,13 +223,13 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
       }
       var handler = _services.GetRequiredService(entry.HandlerType);
       // E23: an apply whose predicate reads a sibling decided against the sibling as it was; that cannot be decided again.
-      var (spec, reason) = CollectiveSiblingReads.Inspect(entry, handler, collective);
+      var (perApply, reason) = CollectiveSiblingReads.Inspect(entry, handler, collective);
       if (reason is not null) {
         refused.Add(new CollectiveRecaptureRefusal(record.CollectiveId, record.EntryKey, reason));
         LogRefused(_logger, record.ApplyId, record.EntryKey, record.CollectiveId, reason);
         continue;
       }
-      var options = _defaults.Resolve(entry, (spec as ICollectiveSpecSetters)?.UntypedOptions);
+      var options = _defaults.Resolve(entry, perApply);
       var rendered = dispatcher is null || session is null
         ? null
         : await dispatcher.FingerprintAsync(entry, collective, session, cancellationToken).ConfigureAwait(false);
@@ -438,7 +436,7 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
     await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
       await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
       passId = reader.GetInt64(0);
-      openApplies = await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false) ? null : reader.GetFieldValue<long[]>(1);
+      openApplies = reader.GetValue(1) as long[];
     }
     if (openApplies?.SequenceEqual(ordered.Select(static r => r.ApplyId)) == false) {
       throw new InvalidOperationException(
@@ -455,7 +453,7 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
     CollectiveRecapturePass pass;
     await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
       await using var command = new WhizbangNpgsqlCommand(
-        "SELECT m.model_name, r.cursor_row_id, r.delta_done_at, r.finished_at, r.added, r.dropped, r.unchanged, r.frozen "
+        "SELECT m.model_name, r.cursor_row_id, r.delta_done_at IS NOT NULL, r.finished_at IS NOT NULL, r.added, r.dropped, r.unchanged, r.frozen "
         + $"FROM {_table("wh_collective_recaptures")} r JOIN {_table("wh_collective_models")} m ON m.model_key = r.model_key "
         + "WHERE r.pass_id = @pass_id", connection);
       command.Parameters.Add(new NpgsqlParameter("pass_id", NpgsqlDbType.Bigint) { Value = passId });
@@ -466,9 +464,7 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
       model = reader.GetString(0);
       pass = new CollectiveRecapturePass(
         passId, model, [],
-        await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false) ? null : reader.GetGuid(1),
-        await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : reader.GetFieldValue<DateTimeOffset>(2),
-        await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : reader.GetFieldValue<DateTimeOffset>(3),
+        reader.GetValue(1) as Guid?, reader.GetBoolean(2), reader.GetBoolean(3),
         new CollectiveRecaptureResult(reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7)));
     }
     return pass with { Perspectives = _perspectivesOf(_services.GetRequiredService<IPerspectiveRunnerRegistry>(), model) };
@@ -526,7 +522,7 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
       await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
     var after = await _readPassAsync(pass.PassId, cancellationToken).ConfigureAwait(false);
-    if (after.DeltaDoneAt is not null && pass.DeltaDoneAt is null) {
+    if (after.DeltaDone && !pass.DeltaDone) {
       var counts = after.Counts;
       LogPassCounted(_logger, after.Model, counts.Added, counts.Dropped, counts.Unchanged, counts.Frozen);
     }
@@ -564,11 +560,9 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
       resolve.Parameters.Add(new NpgsqlParameter("triggers", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = rewinds.ConvertAll(static r => r.Trigger).ToArray() });
       await using var reader = await resolve.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-      if (!await reader.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false)) {
-        streams = reader.GetFieldValue<Guid[]>(0);
-        perspectives = reader.GetFieldValue<string[]>(1);
-        triggers = reader.GetFieldValue<Guid[]>(2);
-      }
+      streams = reader.GetValue(0) as Guid[];
+      perspectives = reader.GetValue(1) as string[];
+      triggers = reader.GetValue(2) as Guid[];
     }
     if (streams is null) {
       return;
@@ -616,11 +610,11 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
 /// <param name="Model">The model's CLR name.</param>
 /// <param name="Perspectives">The perspectives whose rows are the model's records.</param>
 /// <param name="Cursor">The last record the delta passed, or null before its first page.</param>
-/// <param name="DeltaDoneAt">When the delta passed the last record, or null.</param>
-/// <param name="FinishedAt">When the pass closed, or null.</param>
+/// <param name="DeltaDone">Whether the delta passed the last record and the applies took the target options.</param>
+/// <param name="Finished">Whether the pass closed.</param>
 /// <param name="Counts">The records added, dropped, unchanged and frozen so far.</param>
 /// <docs>fundamentals/messaging/collective-events#recapturing-recorded-decisions</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRecaptureTests.cs</tests>
 public sealed record CollectiveRecapturePass(
-  long PassId, string Model, IReadOnlyList<string> Perspectives, Guid? Cursor, DateTimeOffset? DeltaDoneAt, DateTimeOffset? FinishedAt,
+  long PassId, string Model, IReadOnlyList<string> Perspectives, Guid? Cursor, bool DeltaDone, bool Finished,
   CollectiveRecaptureResult Counts);

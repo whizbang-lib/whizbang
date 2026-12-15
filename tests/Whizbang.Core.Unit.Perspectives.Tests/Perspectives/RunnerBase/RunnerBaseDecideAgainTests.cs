@@ -58,6 +58,8 @@ public class RunnerBaseDecideAgainTests {
     var marked = same.Add(same.Marked("a"));
     same.Rows.Seed(same.StreamId, new RbModel { Id = same.StreamId, Marks = "a" }, marked.MessageId.Value);
     var empty = new RbHarness { Collectives = new RbApplier() };
+    var orphan = new RbHarness { Collectives = new RbApplier() };
+    orphan.Rows.Seed(orphan.StreamId, new RbModel { Id = orphan.StreamId, Marks = "a" });
     var unstored = new RbHarness { Collectives = new RbApplier() };
     unstored.Add(unstored.Marked("a"));
 
@@ -65,6 +67,8 @@ public class RunnerBaseDecideAgainTests {
     await Assert.That((await empty.Runner.DecideCollectivesAgainAsync(empty.StreamId, RbHarness.NAME))!.RowDiffers).IsFalse();
     await Assert.That((await unstored.Runner.DecideCollectivesAgainAsync(unstored.StreamId, RbHarness.NAME))!.RowDiffers).IsTrue()
       .Because("the replay makes a row the store does not hold");
+    await Assert.That((await orphan.Runner.DecideCollectivesAgainAsync(orphan.StreamId, RbHarness.NAME))!.RowDiffers).IsTrue()
+      .Because("the store holds a row no event of the stream makes");
     await Assert.That(async () => await same.Runner.DecideCollectivesAgainAsync(same.StreamId, " ")).Throws<ArgumentException>();
   }
 

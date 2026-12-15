@@ -29,8 +29,9 @@ internal static class CollectiveSiblingReads {
   /// <param name="entry">The handler's apply entry.</param>
   /// <param name="handler">The handler.</param>
   /// <param name="collective">The stored collective.</param>
-  /// <returns>The spec (null when building it read a sibling) and the refusal reason, or null.</returns>
-  public static (object? Spec, string? Reason) Inspect(CollectiveApplyEntry entry, object handler, ICollectiveEvent collective) {
+  /// <returns>The options of the spec it built (null when building it read a sibling, or it built no spec) and the refusal
+  /// reason, or null.</returns>
+  public static (CollectiveApplyOptions? Options, string? Reason) Inspect(CollectiveApplyEntry entry, object handler, ICollectiveEvent collective) {
     object spec;
     var probe = new Probe();
     try {
@@ -38,9 +39,15 @@ internal static class CollectiveSiblingReads {
     } catch (NotSupportedException) when (probe.Read) {
       return (null, WHILE_BUILDING);
     }
-    var where = (spec as ICollectiveSpecSetters)?.UntypedWhere;
-    return (spec, where is not null && new Finder().Reads(where) ? IN_PREDICATE : null);
+    var parts = spec as ICollectiveSpecSetters;
+    var where = parts?.UntypedWhere;
+    return (OptionsOf(spec), where is not null && new Finder().Reads(where) ? IN_PREDICATE : null);
   }
+
+  /// <summary>The per-apply options of a spec a handler built, or null when what it built is no spec.</summary>
+  /// <param name="spec">What the handler returned.</param>
+  /// <returns>The options, or null.</returns>
+  public static CollectiveApplyOptions? OptionsOf(object spec) => (spec as ICollectiveSpecSetters)?.UntypedOptions;
 
   /// <summary>A query a handler may hold but never read from while it builds its spec; a read is recorded and refused.</summary>
   private sealed class Probe : ICollectiveQuery {
