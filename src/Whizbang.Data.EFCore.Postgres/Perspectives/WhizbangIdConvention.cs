@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -115,6 +116,8 @@ public static class WhizbangIdConvention {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/WhizbangIdDocumentStorageTests.cs:Convention_ExecuteUpdateWhileTheGateIsClosed_SetsAnIdInTheObjectFormAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/WhizbangIdDocumentStorageTests.cs:Convention_AProviderSetBeforeConfigureInOnConfiguring_GetsThePostprocessorAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/WhizbangIdDocumentStorageTests.cs:Configure_LeavesOptionsWithAPostprocessorOrFrozen_AsTheyAreAsync</tests>
+  // EF Core's ReplaceService takes the type unannotated: keeps its constructor in a trimmed or native AOT build.
+  [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(ContainmentPostprocessorFactory))]
   public static void Configure(DbContextOptionsBuilder optionsBuilder) {
     ArgumentNullException.ThrowIfNull(optionsBuilder);
     var options = optionsBuilder.Options;
@@ -137,6 +140,8 @@ public static class WhizbangIdConvention {
   /// differ with one of their own.
   /// </summary>
   /// <param name="optionsBuilder">The options builder.</param>
+  // EF Core's ReplaceService takes the type unannotated: keeps its constructor in a trimmed or native AOT build.
+  [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(WhizbangIdMigrationsModelDiffer))]
   internal static void ReplaceMigrationsModelDiffer(DbContextOptionsBuilder optionsBuilder) {
     var replaced = _replacedServices(optionsBuilder.Options);
     if (replaced?.Keys.Any(k => k.Item1 == typeof(IMigrationsModelDiffer)) != true) {

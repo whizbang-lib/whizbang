@@ -129,6 +129,8 @@ public static class ContainmentPostprocessorExtensions {
   /// <summary>Registers the reshape, which acts only when the configured mode selects it.</summary>
   /// <param name="builder">The options being built.</param>
   /// <returns>The same builder.</returns>
+  // EF Core's ReplaceService takes the type unannotated: keeps its constructor in a trimmed or native AOT build.
+  [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(ContainmentPostprocessorFactory))]
   public static DbContextOptionsBuilder UseWhizbangContainmentReshape(
       this DbContextOptionsBuilder builder) {
     ArgumentNullException.ThrowIfNull(builder);
@@ -141,6 +143,8 @@ public static class ContainmentPostprocessorExtensions {
   /// <typeparam name="TContext">The context being configured.</typeparam>
   /// <param name="builder">The options being built.</param>
   /// <returns>The same builder, so its typed options remain reachable.</returns>
+  // EF Core's ReplaceService takes the type unannotated: keeps its constructor in a trimmed or native AOT build.
+  [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(ContainmentPostprocessorFactory))]
   public static DbContextOptionsBuilder<TContext> UseWhizbangContainmentReshape<TContext>(
       this DbContextOptionsBuilder<TContext> builder)
       where TContext : DbContext {
