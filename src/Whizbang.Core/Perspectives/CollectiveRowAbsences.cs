@@ -50,6 +50,19 @@ public sealed record CollectiveRowAbsenceChange(string ModelName, IReadOnlyList<
 
   /// <summary>The event the record returned at, or null.</summary>
   public Guid? ReturnEventId { get; init; }
+
+  /// <summary>
+  /// The collectives a replay's decisions deferred for the deleted record (#3028 H43): added to its open absence as
+  /// unfinished, so its undelete catches them up.
+  /// </summary>
+  public IReadOnlyList<Guid> Deferred { get; init; } = [];
+
+  /// <summary>
+  /// Whether the write makes the record again where it had none (#3028 H38): when the record was away from its table
+  /// (archived, dropped or evicted), this is its return, at the event it left on. Checked only on a write that creates
+  /// the record, so a write that updates one pays nothing.
+  /// </summary>
+  public bool Recreates { get; init; }
 }
 
 /// <summary>

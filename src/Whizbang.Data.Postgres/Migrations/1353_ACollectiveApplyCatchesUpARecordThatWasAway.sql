@@ -18,8 +18,16 @@
 --                                 until its catch-up has run; a completion keeps it in the statement it already runs
 --                wh_collective_absence_prunable   (new) whether a closed, caught-up absence can go with the stamps the
 --                                 row's replay floor has passed (the stamp prune's predicate)
---                _wh_collective_depart, _wh_collective_return   (new) record a departure, and a return with its
---                                 cursor flagged; called by the record's own write, in its statement
+--                _wh_collective_depart, _wh_collective_return   (new) record a departure (with the collectives a
+--                                 replay deferred for a deleted record), and a return with its cursor flagged (an undelete,
+--                                 or a record made again where it had been away from its table); called by the record's
+--                                 own write, in its statement
+--                _wh_collective_flag_return   (new) flags a returned record's cursor, making one where none is left
+--                _wh_collective_return_archived   (new) the return of a stream's records an archive moved out and put
+--                                 back, with their cursors flagged (a parked one where it is parked)
+--                _wh_start_new_generations   (redefined whole, 299's) records that return once the rows are back
+--                _wh_evict_perspective_row_companions   (redefined whole, 854's) records the departure of each
+--                                 evicted record
 --                complete_perspective_cursor_work   (redefined, 1352's) and update_perspective_cursors (1052's) keep the
 --                                 flag of a record whose catch-up is pending
 --                _wh_collective_depart_archived   (new) the departure of each collective-covered record of a stream
@@ -29,12 +37,15 @@
 --                                 records: with the archive gone they can never return from it
 --
 -- Reversal: reversible (the down file drops the absences, the column and the functions, and restores the two cursor
---           functions as 1052 and 1352 left them and the two archive functions as 929 and 299 left them)
+--           functions as 1052 and 1352 left them, the two archive functions as 929 and 299 left them, the new
+--           generation's as 299 left it and the eviction companions' as 854 left it)
 -- Dependencies: 1052 (update_perspective_cursors), 1352 (complete_perspective_cursor_work, the stamps), 929
---               (wh_archive_stream), 299 (wh_delete_stream_archive, the archived-rows policy)
+--               (wh_archive_stream), 299 (wh_delete_stream_archive, _wh_start_new_generations, the archived-rows
+--               policy), 854 (_wh_evict_perspective_row_companions)
 -- Objects: wh_collective_absences, wh_perspective_cursors.catch_up_pending, _wh_collective_depart, _wh_collective_return,
---          _wh_collective_depart_archived, wh_collective_absence_prunable, complete_perspective_cursor_work, update_perspective_cursors,
---          wh_archive_stream, wh_delete_stream_archive
+--          _wh_collective_flag_return, _wh_collective_return_archived, _wh_collective_depart_archived,
+--          wh_collective_absence_prunable, complete_perspective_cursor_work, update_perspective_cursors,
+--          wh_archive_stream, wh_delete_stream_archive, _wh_start_new_generations, _wh_evict_perspective_row_companions
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
 
@@ -86,14 +97,20 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_collective_absence_prunable(
   SELECT COALESCE(p_returned_mark IS NOT NULL AND p_caught_up_at IS NOT NULL AND p_floor_commit_sequence >= p_returned_mark, FALSE);
 $$ LANGUAGE sql IMMUTABLE;
 
+-- Nullable, read as false: a cursor an archive parked before this migration is stored as JSON without the column, and a
+-- restore brings it back through jsonb_populate_record, which writes NULL for a missing key (a NOT NULL column would
+-- refuse the restore of every stream archived before it).
 ALTER TABLE __SCHEMA__.wh_perspective_cursors
-  ADD COLUMN IF NOT EXISTS catch_up_pending BOOLEAN NOT NULL DEFAULT FALSE;
+  ADD COLUMN IF NOT EXISTS catch_up_pending BOOLEAN DEFAULT FALSE;
 
 -- <docs>fundamentals/messaging/collective-events#absences</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageSoftDeleteTests.cs</tests>
+-- p_deferred (H43): collectives a replay's decisions deferred for the deleted record. They join the absence's unfinished,
+-- on the open absence when there is one, so the undelete catches them up; with none deferred an open absence is kept as
+-- it is.
 CREATE OR REPLACE FUNCTION __SCHEMA__._wh_collective_depart(
   p_model TEXT, p_row UUID, p_life UUID, p_kind SMALLINT, p_tenant TEXT, p_left_event UUID, p_left_commit_sequence BIGINT,
-  p_types TEXT[]
+  p_types TEXT[], p_deferred UUID[] DEFAULT '{}'
 ) RETURNS BIGINT AS $$
 DECLARE
   v_key INTEGER;
@@ -114,7 +131,7 @@ BEGIN
   INSERT INTO __SCHEMA__.wh_collective_absences
     (model_name, row_id, life_id, kind, tenant, left_mark, unfinished, left_event_id, left_commit_sequence)
   SELECT p_model, p_row, p_life, p_kind, p_tenant, v_mark,
-    COALESCE((
+    ARRAY(SELECT DISTINCT u FROM unnest(COALESCE(p_deferred, '{}') || COALESCE((
       -- Bounded by the work in flight, never a scan of the event store: a collective still queued for its apply, or
       -- one whose apply of this model has not passed the record.
       SELECT array_agg(e.event_id ORDER BY e.event_id)
@@ -137,9 +154,12 @@ BEGIN
         -- Nor one whose apply of this model completed or moved past the record.
         AND NOT EXISTS (
           SELECT 1 FROM __SCHEMA__.wh_collective_apply_progress p
-          WHERE p.event_id = e.event_id AND p.model_key = v_key AND (p.completed OR p.through_id >= p_row))), '{}'),
+          WHERE p.event_id = e.event_id AND p.model_key = v_key AND (p.completed OR p.through_id >= p_row))), '{}')) AS d(u)
+      ORDER BY u),
     p_left_event, p_left_commit_sequence
-  ON CONFLICT (model_name, row_id) WHERE returned_mark IS NULL DO NOTHING
+  ON CONFLICT (model_name, row_id) WHERE returned_mark IS NULL DO UPDATE
+    SET unfinished = ARRAY(SELECT DISTINCT u FROM unnest(__SCHEMA__.wh_collective_absences.unfinished || p_deferred) AS d(u) ORDER BY u)
+    WHERE cardinality(p_deferred) > 0
   RETURNING absence_id INTO v_id;
   RETURN v_id;
 END;
@@ -152,32 +172,48 @@ CREATE OR REPLACE FUNCTION __SCHEMA__._wh_collective_return(
 ) RETURNS BIGINT AS $$
 DECLARE
   v_id BIGINT;
+  v_event UUID;
 BEGIN
+  -- A return event: the record came back in place (an undelete). None: the record was made again where it had been away
+  -- from its table (archived, dropped or evicted, H38), and it comes back at the event it left on, before what woke it.
   UPDATE __SCHEMA__.wh_collective_absences a
   SET returned_mark = (SELECT COALESCE(max(e.commit_sequence), 0) FROM __SCHEMA__.wh_event_store e),
-      return_event_id = p_return_event
+      return_event_id = COALESCE(p_return_event, a.left_event_id)
   WHERE a.model_name = p_model AND a.row_id = p_row AND a.returned_mark IS NULL
-  RETURNING a.absence_id INTO v_id;
+    AND (p_return_event IS NOT NULL OR (a.kind <> 1 AND a.left_event_id IS NOT NULL))
+  RETURNING a.absence_id, a.return_event_id INTO v_id, v_event;
   IF v_id IS NOT NULL AND p_perspective IS NOT NULL THEN
-    -- The catch-up runs in the rewind the return asks for; the completion keeps the flag until it has.
-    UPDATE __SCHEMA__.wh_perspective_cursors c
-    SET status = c.status | 32,  -- RewindRequired flag (1 << 5)
-        rewind_trigger_event_id = CASE
-          WHEN (c.status & 32) = 0 OR c.rewind_trigger_event_id IS NULL THEN p_return_event
-          WHEN (SELECT t.version FROM __SCHEMA__.wh_event_store t WHERE t.event_id = p_return_event) < COALESCE(
-                 (SELECT t.version FROM __SCHEMA__.wh_event_store t WHERE t.event_id = c.rewind_trigger_event_id),
-                 9223372036854775807)
-            THEN p_return_event
-          ELSE c.rewind_trigger_event_id
-        END,
-        rewind_flagged_at = NOW(),
-        rewind_first_flagged_at = COALESCE(c.rewind_first_flagged_at, NOW()),
-        catch_up_pending = TRUE
-    WHERE c.stream_id = p_row AND c.perspective_name = p_perspective;
+    PERFORM __SCHEMA__._wh_collective_flag_return(p_row, p_perspective, v_event);
   END IF;
   RETURN v_id;
 END;
 $$ LANGUAGE plpgsql;
+
+-- Flags a returned record's cursor for its catch-up (#3028 addendum A.7): the rewind the return asks for runs the
+-- catch-up, and the completion keeps the flag until it has. A record made again where its cursor went with it (an
+-- eviction removes the cursor) gets one, at the return point; the run that made the record moves it on.
+-- <docs>fundamentals/messaging/collective-events#absences</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageAbsenceTests.cs</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_collective_flag_return(p_row UUID, p_perspective TEXT, p_event UUID)
+RETURNS VOID AS $$
+  INSERT INTO __SCHEMA__.wh_perspective_cursors AS c
+    (stream_id, perspective_name, last_event_id, status, rewind_trigger_event_id, rewind_flagged_at,
+     rewind_first_flagged_at, catch_up_pending)
+  VALUES (p_row, p_perspective, p_event, 32, p_event, NOW(), NOW(), TRUE)  -- RewindRequired flag (1 << 5)
+  ON CONFLICT (stream_id, perspective_name) DO UPDATE
+  SET status = c.status | 32,
+      rewind_trigger_event_id = CASE
+        WHEN (c.status & 32) = 0 OR c.rewind_trigger_event_id IS NULL THEN p_event
+        WHEN (SELECT t.version FROM __SCHEMA__.wh_event_store t WHERE t.event_id = p_event) < COALESCE(
+               (SELECT t.version FROM __SCHEMA__.wh_event_store t WHERE t.event_id = c.rewind_trigger_event_id),
+               9223372036854775807)
+          THEN p_event
+        ELSE c.rewind_trigger_event_id
+      END,
+      rewind_flagged_at = NOW(),
+      rewind_first_flagged_at = COALESCE(c.rewind_first_flagged_at, NOW()),
+      catch_up_pending = TRUE;
+$$ LANGUAGE sql;
 
 -- update_perspective_cursors: 1052's, keeping the flag of a row whose catch-up has not run.
 -- <docs>fundamentals/messaging/collective-events#absences</docs>
@@ -957,3 +993,200 @@ $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_delete_stream_archive(UUID) IS
 'Deletes a stream''s archived events and parked cursors for good and clears the tombstone''s locator; the tombstone itself stays, so the stream''s versions are never reused (#1736). A row that named an archive is stamped archive_deleted_at, so a rebuild can tell its lost history from a stream never archived (#1958). 299: deletes the stream''s archived perspective rows with it (#1739). Returns the archived events deleted. 1353 (#3028): closes the open absences of the stream''s archived records.';
+
+-- _wh_evict_perspective_row_companions: 854's, recording the departure of each evicted record first (#3028 addendum A.7,
+-- kind 4). Every eviction path calls it after deleting the records, in the same transaction, so the record's row lock is
+-- held while the departure reads Option C's mark: a batch that updated the record before the eviction committed first, and
+-- one after it finds the record gone. The database cannot tell which models collectives cover (a model enters
+-- wh_collective_models only when an apply first reaches it, and a model's first apply may come while its record is
+-- evicted), so every evicted record records one; the runner checks for a return only on the models that have collectives.
+-- The record left on the event its removed cursor names (else its stream's last stored event), in that event's tenant; its
+-- life is the one its latest stamp names, else its stream's first event.
+-- <docs>fundamentals/messaging/collective-events#absences</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageAbsenceTests.cs:H38_EvictedRowWokenByAnEvent_CaughtUpBeforeTheWakingEvent_OrNotAsync</tests>
+-- <docs>fundamentals/perspectives/row-retention#what-an-eviction-removes</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EvictedRowCoverageSqlTests.cs</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_evict_perspective_row_companions(
+  p_table_name TEXT,
+  p_row_ids UUID[])
+RETURNS INTEGER AS $$
+DECLARE
+  v_names     TEXT[];
+  v_cursors   INTEGER := 0;
+  v_snapshots INTEGER := 0;
+BEGIN
+  IF COALESCE(cardinality(p_row_ids), 0) = 0 THEN
+    RETURN 0;
+  END IF;
+
+  SELECT array_agg(DISTINCT n.perspective_name)
+    INTO v_names
+    FROM __SCHEMA__.wh_perspective_registry r
+    CROSS JOIN LATERAL unnest(r.perspective_names) AS n(perspective_name)
+   WHERE r.table_name = p_table_name;
+
+  IF v_names IS NULL THEN
+    RETURN 0;
+  END IF;
+
+  -- 1353 (#3028 addendum A.7): the departure of each evicted record, before its cursors go.
+  PERFORM __SCHEMA__._wh_collective_depart(
+            reg.clr_type_name, ids.row_id, COALESCE(lf.life_id, fe.event_id, ids.row_id), 4::SMALLINT,
+            le.scope ->> 't', le.event_id, le.commit_sequence, NULL)
+     FROM unnest(p_row_ids) AS ids(row_id)
+     CROSS JOIN (SELECT DISTINCT r.clr_type_name FROM __SCHEMA__.wh_perspective_registry r WHERE r.table_name = p_table_name) reg
+     LEFT JOIN LATERAL (
+       SELECT x.event_id, x.commit_sequence, x.scope
+         FROM (
+           SELECT e.event_id, e.commit_sequence, e.scope, 0 AS pick
+             FROM __SCHEMA__.wh_perspective_cursors c
+             JOIN __SCHEMA__.wh_event_store e ON e.event_id = c.last_event_id
+            WHERE c.stream_id = ids.row_id AND c.perspective_name = ANY(v_names)
+           UNION ALL
+           (SELECT e.event_id, e.commit_sequence, e.scope, 1
+              FROM __SCHEMA__.wh_event_store e
+             WHERE e.stream_id = ids.row_id
+             ORDER BY e.version DESC LIMIT 1)) x
+        ORDER BY x.pick, x.commit_sequence DESC NULLS LAST
+        LIMIT 1) le ON TRUE
+     LEFT JOIN LATERAL (
+       SELECT s.life_id
+         FROM __SCHEMA__.wh_collective_stamps s
+         JOIN __SCHEMA__.wh_collective_models m ON m.model_key = s.model_key
+        WHERE m.model_name = reg.clr_type_name AND s.row_id = ids.row_id
+        ORDER BY s.seq DESC LIMIT 1) lf ON TRUE
+     LEFT JOIN LATERAL (
+       SELECT e.event_id FROM __SCHEMA__.wh_event_store e
+        WHERE e.stream_id = ids.row_id ORDER BY e.version LIMIT 1) fe ON TRUE;
+
+  -- 854 (#2726): the removed cursors' positions become the eviction record, in the same statement.
+  WITH removed AS (
+    DELETE FROM __SCHEMA__.wh_perspective_cursors c
+     WHERE c.stream_id = ANY(p_row_ids)
+       AND c.perspective_name = ANY(v_names)
+    RETURNING c.stream_id, c.perspective_name, c.last_event_id
+  ), recorded AS (
+    INSERT INTO __SCHEMA__.wh_perspective_evictions (stream_id, perspective_name, folded_through, evicted_at)
+    SELECT r.stream_id, r.perspective_name, es.commit_sequence, NOW()
+      FROM removed r
+      JOIN __SCHEMA__.wh_event_store es ON es.event_id = r.last_event_id
+     WHERE es.commit_sequence IS NOT NULL
+    ON CONFLICT (stream_id, perspective_name) DO UPDATE
+      SET folded_through = EXCLUDED.folded_through, evicted_at = EXCLUDED.evicted_at
+  )
+  SELECT count(*) INTO v_cursors FROM removed;
+
+  DELETE FROM __SCHEMA__.wh_perspective_snapshots s
+   USING (
+     SELECT sn.stream_id, sn.perspective_name, sn.snapshot_event_id,
+            ROW_NUMBER() OVER (
+              -- 620 (#2463): the latest floor and the latest tip are kept apart, so a tip never costs the row its floor.
+              PARTITION BY sn.stream_id, sn.perspective_name, sn.is_tip
+              ORDER BY sn.snapshot_version DESC NULLS LAST, sn.sequence_number DESC) AS rn
+       FROM __SCHEMA__.wh_perspective_snapshots sn
+      WHERE sn.stream_id = ANY(p_row_ids)
+        AND sn.perspective_name = ANY(v_names)) ranked
+   WHERE ranked.rn > 1
+     AND s.stream_id = ranked.stream_id
+     AND s.perspective_name = ranked.perspective_name
+     AND s.snapshot_event_id = ranked.snapshot_event_id;
+  GET DIAGNOSTICS v_snapshots = ROW_COUNT;
+
+  RETURN v_cursors + v_snapshots;
+END;
+$$ LANGUAGE plpgsql;
+COMMENT ON FUNCTION __SCHEMA__._wh_evict_perspective_row_companions(TEXT, UUID[]) IS
+  'Issue #1483: for rows just evicted from a perspective table, removes each folding perspective''s '
+  'cursor and all but its latest snapshot for those streams. Called by every eviction path. 620 (#2463): the latest '
+  'floor and the latest tip snapshot are each kept. 854 (#2726): each removed cursor leaves an eviction record. '
+  '1353 (#3028): each evicted record of a model a collective has reached records its departure (an absence, kind 4).';
+
+-- The return of a stream's records whose archive moved them out of their tables and has put them back (#3028 addendum
+-- A.7, kind 2): each open absence returns at the stream's last archived event (the event it left on), and the cursor of
+-- each of the record's perspectives is flagged for the catch-up. A live cursor is flagged as a return flags it; one the
+-- archive parked is flagged where it is parked (it names an archived event, which a live cursor cannot), and a perspective
+-- resuming from it (wh_perspective_resume_cursors) rewinds first. A record its table dropped (kind 3) is made again by
+-- its perspective's run, which records its return then (_wh_collective_return). Returns how many records returned.
+-- <docs>fundamentals/messaging/collective-events#absences</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampsSqlTests.cs:ReturnArchived_ReturnsTheMovedRecords_AtTheLastArchivedEvent_WithTheParkedCursorFlaggedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageAbsenceTests.cs:H36_NewGenerationAppend_PendingAppliesFoldBeforeTheNewEventAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_collective_return_archived(p_stream_id UUID)
+RETURNS INTEGER AS $$
+DECLARE
+  v_event UUID;
+  v_names TEXT[];
+  v_absence RECORD;
+  v_count INTEGER := 0;
+BEGIN
+  SELECT a.event_id INTO v_event
+  FROM __SCHEMA__.wh_event_archive a WHERE a.stream_id = p_stream_id ORDER BY a.version DESC LIMIT 1;
+  IF v_event IS NULL THEN
+    RETURN 0;
+  END IF;
+  FOR v_absence IN
+    UPDATE __SCHEMA__.wh_collective_absences a
+    SET returned_mark = (SELECT COALESCE(max(e.commit_sequence), 0) FROM __SCHEMA__.wh_event_store e),
+        return_event_id = v_event
+    WHERE a.row_id = p_stream_id AND a.returned_mark IS NULL AND a.kind = 2
+    RETURNING a.model_name
+  LOOP
+    v_count := v_count + 1;
+    SELECT array_agg(DISTINCT n.perspective_name) INTO v_names
+    FROM __SCHEMA__.wh_perspective_registry r
+    CROSS JOIN LATERAL unnest(r.perspective_names) AS n(perspective_name)
+    WHERE r.clr_type_name = v_absence.model_name;
+    PERFORM __SCHEMA__._wh_collective_flag_return(p_stream_id, c.perspective_name, v_event)
+    FROM __SCHEMA__.wh_perspective_cursors c
+    WHERE c.stream_id = p_stream_id AND c.perspective_name = ANY(v_names);
+    UPDATE __SCHEMA__.wh_event_archive_cursors p
+    SET cursor_row = p.cursor_row || jsonb_build_object(
+          'status', COALESCE((p.cursor_row ->> 'status')::INTEGER, 0) | 32,  -- RewindRequired flag (1 << 5)
+          'rewind_trigger_event_id', CASE
+            WHEN COALESCE((p.cursor_row ->> 'status')::INTEGER, 0) & 32 <> 0 AND p.cursor_row ->> 'rewind_trigger_event_id' IS NOT NULL
+              THEN p.cursor_row -> 'rewind_trigger_event_id'
+            ELSE to_jsonb(v_event) END,
+          'rewind_flagged_at', NOW(),
+          'rewind_first_flagged_at', COALESCE(NULLIF(p.cursor_row -> 'rewind_first_flagged_at', 'null'::jsonb), to_jsonb(NOW())),
+          'catch_up_pending', TRUE)
+    WHERE p.stream_id = p_stream_id AND p.perspective_name = ANY(v_names)
+      AND NOT EXISTS (
+        SELECT 1 FROM __SCHEMA__.wh_perspective_cursors c
+        WHERE c.stream_id = p.stream_id AND c.perspective_name = p.perspective_name);
+  END LOOP;
+  RETURN v_count;
+END;
+$$ LANGUAGE plpgsql;
+
+-- _wh_start_new_generations: 299's, recording the return of the records the archive moved out of their tables once they
+-- are back (#3028 addendum A.7, H36): the applies that passed them while away fold before the new generation's first
+-- event.
+-- <docs>fundamentals/events/archive-store#new-generation</docs>
+-- <docs>fundamentals/messaging/collective-events#absences</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageAbsenceTests.cs:H36_NewGenerationAppend_PendingAppliesFoldBeforeTheNewEventAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_start_new_generations(p_stream_ids UUID[])
+RETURNS INTEGER AS $$
+DECLARE
+  v_started UUID[];
+  v_stream_id UUID;
+BEGIN
+  WITH started AS (
+    UPDATE __SCHEMA__.wh_stream_lifecycle l
+    SET state = 'Active'
+    WHERE l.stream_id IN (SELECT g.new_generation_stream_id FROM __SCHEMA__._wh_new_generation_streams(p_stream_ids) g)
+    RETURNING l.stream_id)
+  SELECT COALESCE(array_agg(s.stream_id), ARRAY[]::UUID[]) INTO v_started FROM started s;
+
+  -- 299 (#1739): a new generation continues the stream from where its perspectives stopped, so the rows the archive moved
+  -- out of their tables are live again.
+  FOREACH v_stream_id IN ARRAY v_started LOOP
+    PERFORM __SCHEMA__._wh_restore_archived_stream_rows(v_stream_id);
+    -- 1353 (#3028 A.7): and they have returned, so what passed them while away is caught up.
+    PERFORM __SCHEMA__._wh_collective_return_archived(v_stream_id);
+  END LOOP;
+  RETURN cardinality(v_started);
+END;
+$$ LANGUAGE plpgsql;
+COMMENT ON FUNCTION __SCHEMA__._wh_start_new_generations(UUID[]) IS
+  'Starts the new generation of each NewGeneration stream an append reaches (#1734): Active again, its archive kept as a '
+  'prefix. 299: returns the perspective rows the archive moved out of their tables (#1739). Returns how many streams started one. '
+  '1353 (#3028): records the return of those rows, so the collectives that passed them while away are caught up.';

@@ -158,6 +158,24 @@ public class EFCorePostgresPerspectiveStore<TModel>(
         .Where(r => r.Id == id)
         .ExecuteDeleteAsync(cancellationToken);
     await _purgeArchivedAsync([id], cancellationToken);
+    await _purgeCollectiveStateAsync([id], cancellationToken);
+  }
+
+  /// <summary>
+  /// #3028 (D15, H48): removes the purged records' collective stamps and absences, in the purge's transaction when it has
+  /// one: a purged record is out of its model's dataset for good.
+  /// </summary>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("csharpsquid", "S2077:Formatting SQL queries is security-sensitive",
+    Justification = "The only text is the collective tables' names in the schema of the table the EF model maps; the values are parameters.")]
+  private async Task _purgeCollectiveStateAsync(IReadOnlyList<Guid> ids, CancellationToken cancellationToken) {
+    // The row's own table is mapped, or the purge above could not have run.
+    var schema = _context.Model.FindEntityType(typeof(PerspectiveRow<TModel>))!.GetSchema();
+    var sql = "WITH " + Whizbang.Data.Postgres.Collective.CollectivePurgeSql.Ctes(schema, "= ANY(@ids)") + " SELECT 1";
+    await _context.Database.ExecuteSqlRawAsync(sql, [
+        new Npgsql.NpgsqlParameter(nameof(ids), ids.ToArray()),
+        Whizbang.Data.Postgres.Collective.CollectivePurgeSql.ModelParameter(
+          Whizbang.Core.TypeNameFormatter.FormatClrTypeName(typeof(TModel))),
+      ], cancellationToken);
   }
 
   /// <summary>

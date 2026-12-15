@@ -19,7 +19,14 @@ namespace Whizbang.Data.Postgres.Collective;
 /// <param name="AnchorCommitSequence">That event's commit sequence, or null when the row's store records none.</param>
 /// <param name="Tenant">The tenant the apply recorded, or null.</param>
 internal sealed record CollectiveStampFold(
-  long ApplyId, Guid? CollectiveId, string? EntryKey, long Seq, Guid? AnchorEventId, long? AnchorCommitSequence, string? Tenant);
+  long ApplyId, Guid? CollectiveId, string? EntryKey, long Seq, Guid? AnchorEventId, long? AnchorCommitSequence, string? Tenant) {
+  /// <summary>
+  /// The coverage the apply recorded (#3028 addendum A.4, bit-packed as <see cref="Whizbang.Core.Perspectives.ResolvedCollectiveOptions.Coverage"/>),
+  /// or 0 when its apply record is gone: a re-decision at a cut where the record is deleted follows its soft-deleted
+  /// treatment (H43).
+  /// </summary>
+  public short Coverage { get; init; }
+}
 
 /// <summary>
 /// What a replay of one row reads about stamping, in one statement (#3028): the row's stamps of stamped applies, in
@@ -53,7 +60,10 @@ internal sealed record CollectiveStampRead(
 /// <param name="CollectiveId">The collective it ran.</param>
 /// <param name="EntryKey">Its handler.</param>
 /// <param name="Tenant">The tenant the apply recorded, or null.</param>
-internal sealed record CollectivePendingApply(long ApplyId, Guid CollectiveId, string EntryKey, string? Tenant);
+internal sealed record CollectivePendingApply(long ApplyId, Guid CollectiveId, string EntryKey, string? Tenant) {
+  /// <summary>The coverage the apply recorded (#3028 addendum A.4), bit-packed.</summary>
+  public short Coverage { get; init; }
+}
 
 /// <summary>What a replay of one row asks the stamp read (#3028).</summary>
 /// <param name="Model">The model's CLR name, as its stamps record it.</param>
@@ -72,7 +82,10 @@ internal sealed record CollectiveStampQuery(
 /// <param name="CollectiveId">The collective it ran.</param>
 /// <param name="EntryKey">Its handler.</param>
 /// <param name="CommitSequence">The collective's commit sequence: its cut on the row is after the last event committed before it.</param>
-internal sealed record CollectiveMarker(long ApplyId, Guid CollectiveId, string EntryKey, long CommitSequence);
+internal sealed record CollectiveMarker(long ApplyId, Guid CollectiveId, string EntryKey, long CommitSequence) {
+  /// <summary>The coverage the apply recorded (#3028 addendum A.4), bit-packed.</summary>
+  public short Coverage { get; init; }
+}
 
 /// <summary>One page of a row's markers (#3028 I3), in commit order, after <see cref="After"/>.</summary>
 /// <param name="Model">The model's CLR name.</param>
@@ -105,17 +118,18 @@ internal static class CollectiveStamps {
     var inForce = PgIdentifier.Qualify(schema, "_wh_collective_stamping_in_force");
     var cursors = PgIdentifier.Qualify(schema, "wh_perspective_cursors");
     var absences = PgIdentifier.Qualify(schema, "wh_collective_absences");
-    return "SELECT 0 AS kind, s.apply_id, p.event_id, p.entry_key, s.seq, s.anchor_event_id, s.anchor_commit_sequence, p.tenant "
+    return "SELECT 0 AS kind, s.apply_id, p.event_id, p.entry_key, s.seq, s.anchor_event_id, s.anchor_commit_sequence, p.tenant, "
+      + "COALESCE(p.coverage, 0)::smallint AS coverage "
       + $"FROM {stamps} s JOIN {models} m ON m.model_key = s.model_key LEFT JOIN {progress} p ON p.apply_id = s.apply_id "
       + "WHERE m.model_name = @model AND s.row_id = @row AND (@after::bigint IS NULL OR s.seq > @after::bigint) "
       + "AND (p.apply_id IS NULL OR p.stamped) "
-      + "UNION ALL SELECT 1, NULL, p.event_id, p.entry_key, NULL, NULL, NULL, NULL "
+      + "UNION ALL SELECT 1, NULL, p.event_id, p.entry_key, NULL, NULL, NULL, NULL, NULL "
       + $"FROM {progress} p WHERE p.event_id = ANY(@ids) AND p.stamped "
-      + $"UNION ALL SELECT 2, NULL, NULL, NULL, NULL, NULL, NULL, CASE WHEN {inForce}() THEN 'in force' END "
-      + "UNION ALL SELECT 4, a.absence_id, a.return_event_id, NULL, NULL, NULL, NULL, NULL "
+      + $"UNION ALL SELECT 2, NULL, NULL, NULL, NULL, NULL, NULL, CASE WHEN {inForce}() THEN 'in force' END, NULL "
+      + "UNION ALL SELECT 4, a.absence_id, a.return_event_id, NULL, NULL, NULL, NULL, NULL, NULL "
       + $"FROM {absences} a WHERE a.model_name = @model AND a.row_id = @row "
       + "AND a.returned_mark IS NOT NULL AND a.caught_up_at IS NULL "
-      + "UNION ALL SELECT 3, NULL, c.history_changed_at, NULL, NULL, NULL, NULL, NULL "
+      + "UNION ALL SELECT 3, NULL, c.history_changed_at, NULL, NULL, NULL, NULL, NULL, NULL "
       + $"FROM {cursors} c WHERE c.stream_id = @row AND c.perspective_name = @perspective AND c.history_changed_at IS NOT NULL "
       + "AND (c.status & 32) <> 0 "
       + "ORDER BY 1, 5";
@@ -152,7 +166,9 @@ internal static class CollectiveStamps {
             reader.GetInt64(4),
             await _guidAsync(reader, 5, cancellationToken).ConfigureAwait(false),
             await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(6),
-            await reader.IsDBNullAsync(7, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(7)));
+            await reader.IsDBNullAsync(7, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(7)) {
+            Coverage = reader.GetInt16(8),
+          });
           break;
         case 1:
           stamped.Add((reader.GetGuid(2), reader.GetString(3)));
@@ -182,7 +198,7 @@ internal static class CollectiveStamps {
     var progress = PgIdentifier.Qualify(schema, "wh_collective_apply_progress");
     var events = PgIdentifier.Qualify(schema, "wh_event_store");
     var archive = PgIdentifier.Qualify(schema, "wh_event_archive");
-    return "SELECT p.apply_id, p.event_id, p.entry_key, c.cs "
+    return "SELECT p.apply_id, p.event_id, p.entry_key, c.cs, COALESCE(p.coverage, 0)::smallint "
       + $"FROM {progress} p JOIN {models} m ON m.model_key = p.model_key "
       + $"CROSS JOIN LATERAL (SELECT COALESCE((SELECT e.commit_sequence FROM {events} e WHERE e.event_id = p.event_id), "
       + $"(SELECT a.commit_sequence FROM {archive} a WHERE a.event_id = p.event_id)) AS cs) c "
@@ -212,7 +228,9 @@ internal static class CollectiveStamps {
     var markers = new List<CollectiveMarker>();
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      markers.Add(new CollectiveMarker(reader.GetInt64(0), reader.GetGuid(1), reader.GetString(2), reader.GetInt64(3)));
+      markers.Add(new CollectiveMarker(reader.GetInt64(0), reader.GetGuid(1), reader.GetString(2), reader.GetInt64(3)) {
+        Coverage = reader.GetInt16(4),
+      });
     }
     return markers;
   }
@@ -257,7 +275,7 @@ internal static class CollectiveStamps {
     var stamps = PgIdentifier.Qualify(schema, "wh_collective_stamps");
     var events = PgIdentifier.Qualify(schema, "wh_event_store");
     var archive = PgIdentifier.Qualify(schema, "wh_event_archive");
-    return "SELECT p.apply_id, p.event_id, p.entry_key, p.tenant "
+    return "SELECT p.apply_id, p.event_id, p.entry_key, p.tenant, COALESCE(p.coverage, 0)::smallint "
       + $"FROM {absences} a JOIN {models} m ON m.model_name = a.model_name JOIN {progress} p ON p.model_key = m.model_key "
       + $"CROSS JOIN LATERAL (SELECT COALESCE((SELECT e.commit_sequence FROM {events} e WHERE e.event_id = p.event_id), "
       + $"(SELECT ar.commit_sequence FROM {archive} ar WHERE ar.event_id = p.event_id)) AS cs) c "
@@ -287,7 +305,9 @@ internal static class CollectiveStamps {
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       pending.Add(new CollectivePendingApply(reader.GetInt64(0), reader.GetGuid(1), reader.GetString(2),
-        await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(3)));
+        await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(3)) {
+        Coverage = reader.GetInt16(4),
+      });
     }
     return pending;
   }

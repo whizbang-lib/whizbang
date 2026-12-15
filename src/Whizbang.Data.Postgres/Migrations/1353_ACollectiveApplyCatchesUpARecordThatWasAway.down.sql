@@ -5,7 +5,9 @@
 -- and 1052's.
 
 DROP FUNCTION IF EXISTS __SCHEMA__._wh_collective_return(TEXT, UUID, UUID, TEXT);
-DROP FUNCTION IF EXISTS __SCHEMA__._wh_collective_depart(TEXT, UUID, UUID, SMALLINT, TEXT, UUID, BIGINT, TEXT[]);
+DROP FUNCTION IF EXISTS __SCHEMA__._wh_collective_flag_return(UUID, TEXT, UUID);
+DROP FUNCTION IF EXISTS __SCHEMA__._wh_collective_return_archived(UUID);
+DROP FUNCTION IF EXISTS __SCHEMA__._wh_collective_depart(TEXT, UUID, UUID, SMALLINT, TEXT, UUID, BIGINT, TEXT[], UUID[]);
 DROP TABLE IF EXISTS __SCHEMA__.wh_collective_absences;
 ALTER TABLE __SCHEMA__.wh_perspective_cursors DROP COLUMN IF EXISTS catch_up_pending;
 
@@ -699,3 +701,96 @@ $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_delete_stream_archive(UUID) IS
 'Deletes a stream''s archived events and parked cursors for good and clears the tombstone''s locator; the tombstone itself stays, so the stream''s versions are never reused (#1736). A row that named an archive is stamped archive_deleted_at, so a rebuild can tell its lost history from a stream never archived (#1958). 299: deletes the stream''s archived perspective rows with it (#1739). Returns the archived events deleted.';
+
+-- _wh_evict_perspective_row_companions: back to 854's, which records no departure.
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_evict_perspective_row_companions(
+  p_table_name TEXT,
+  p_row_ids UUID[])
+RETURNS INTEGER AS $$
+DECLARE
+  v_names     TEXT[];
+  v_cursors   INTEGER := 0;
+  v_snapshots INTEGER := 0;
+BEGIN
+  IF COALESCE(cardinality(p_row_ids), 0) = 0 THEN
+    RETURN 0;
+  END IF;
+
+  SELECT array_agg(DISTINCT n.perspective_name)
+    INTO v_names
+    FROM __SCHEMA__.wh_perspective_registry r
+    CROSS JOIN LATERAL unnest(r.perspective_names) AS n(perspective_name)
+   WHERE r.table_name = p_table_name;
+
+  IF v_names IS NULL THEN
+    RETURN 0;
+  END IF;
+
+  -- 854 (#2726): the removed cursors' positions become the eviction record, in the same statement.
+  WITH removed AS (
+    DELETE FROM __SCHEMA__.wh_perspective_cursors c
+     WHERE c.stream_id = ANY(p_row_ids)
+       AND c.perspective_name = ANY(v_names)
+    RETURNING c.stream_id, c.perspective_name, c.last_event_id
+  ), recorded AS (
+    INSERT INTO __SCHEMA__.wh_perspective_evictions (stream_id, perspective_name, folded_through, evicted_at)
+    SELECT r.stream_id, r.perspective_name, es.commit_sequence, NOW()
+      FROM removed r
+      JOIN __SCHEMA__.wh_event_store es ON es.event_id = r.last_event_id
+     WHERE es.commit_sequence IS NOT NULL
+    ON CONFLICT (stream_id, perspective_name) DO UPDATE
+      SET folded_through = EXCLUDED.folded_through, evicted_at = EXCLUDED.evicted_at
+  )
+  SELECT count(*) INTO v_cursors FROM removed;
+
+  DELETE FROM __SCHEMA__.wh_perspective_snapshots s
+   USING (
+     SELECT sn.stream_id, sn.perspective_name, sn.snapshot_event_id,
+            ROW_NUMBER() OVER (
+              -- 620 (#2463): the latest floor and the latest tip are kept apart, so a tip never costs the row its floor.
+              PARTITION BY sn.stream_id, sn.perspective_name, sn.is_tip
+              ORDER BY sn.snapshot_version DESC NULLS LAST, sn.sequence_number DESC) AS rn
+       FROM __SCHEMA__.wh_perspective_snapshots sn
+      WHERE sn.stream_id = ANY(p_row_ids)
+        AND sn.perspective_name = ANY(v_names)) ranked
+   WHERE ranked.rn > 1
+     AND s.stream_id = ranked.stream_id
+     AND s.perspective_name = ranked.perspective_name
+     AND s.snapshot_event_id = ranked.snapshot_event_id;
+  GET DIAGNOSTICS v_snapshots = ROW_COUNT;
+
+  RETURN v_cursors + v_snapshots;
+END;
+$$ LANGUAGE plpgsql;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_evict_perspective_row_companions(TEXT, UUID[]) IS
+  'Issue #1483: for rows just evicted from a perspective table, removes each folding perspective''s '
+  'cursor and all but its latest snapshot for those streams. Called by every eviction path. 620 (#2463): the latest '
+  'floor and the latest tip snapshot are each kept. 854 (#2726): each removed cursor leaves an eviction record.';
+
+-- _wh_start_new_generations: back to 299's, which records no return.
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_start_new_generations(p_stream_ids UUID[])
+RETURNS INTEGER AS $$
+DECLARE
+  v_started UUID[];
+  v_stream_id UUID;
+BEGIN
+  WITH started AS (
+    UPDATE __SCHEMA__.wh_stream_lifecycle l
+    SET state = 'Active'
+    WHERE l.stream_id IN (SELECT g.new_generation_stream_id FROM __SCHEMA__._wh_new_generation_streams(p_stream_ids) g)
+    RETURNING l.stream_id)
+  SELECT COALESCE(array_agg(s.stream_id), ARRAY[]::UUID[]) INTO v_started FROM started s;
+
+  -- 299 (#1739): a new generation continues the stream from where its perspectives stopped, so the rows the archive moved
+  -- out of their tables are live again.
+  FOREACH v_stream_id IN ARRAY v_started LOOP
+    PERFORM __SCHEMA__._wh_restore_archived_stream_rows(v_stream_id);
+  END LOOP;
+  RETURN cardinality(v_started);
+END;
+$$ LANGUAGE plpgsql;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_start_new_generations(UUID[]) IS
+  'Starts the new generation of each NewGeneration stream an append reaches (#1734): Active again, its archive kept as a '
+  'prefix. 299: returns the perspective rows the archive moved out of their tables (#1739). Returns how many streams started one.';

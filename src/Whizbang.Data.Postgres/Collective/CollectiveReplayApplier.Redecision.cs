@@ -36,7 +36,8 @@ public sealed partial class CollectiveReplayApplier {
       placed.Add(from is int index && fold.After < index && !anchorGone
         ? new PlacedFold(fold.After, _asStampedFold(fold))
         : new PlacedFold(fold.After, _asRedecided(
-          fold.Collective, fold.Stamp.EntryKey!, fold.Stamp.ApplyId, _anchorAt(fold.After, streamEvents, start), wasReached: true)));
+          fold.Collective, fold.Stamp.EntryKey!, fold.Stamp.ApplyId, _anchorAt(fold.After, streamEvents, start), wasReached: true,
+          fold.Stamp.Coverage)));
     }
     placed.AddRange(await _markerDecisionsAsync(modelType, streamEvents, start, from ?? 0, read, cancellationToken).ConfigureAwait(false));
     _recordRedecisions(modelType, start, placed.Count(static p => p.Envelope.Payload is RedecidedCollectiveEvent));
@@ -93,7 +94,7 @@ public sealed partial class CollectiveReplayApplier {
     return markers.ConvertAll(m => {
       var cut = _afterCommitted(streamEvents, m.CommitSequence);
       return new PlacedFold(cut, _asRedecided(
-        collectives[m.CollectiveId], m.EntryKey, m.ApplyId, _anchorAt(cut, streamEvents, start), wasReached: false));
+        collectives[m.CollectiveId], m.EntryKey, m.ApplyId, _anchorAt(cut, streamEvents, start), wasReached: false, m.Coverage));
     });
   }
 
@@ -107,17 +108,20 @@ public sealed partial class CollectiveReplayApplier {
     return null;
   }
 
-  // A decision made again at its cut: the collective it names, wrapped with the apply and the anchor at the cut (the stream
-  // event there, or the start's event before every one), under an id of its own, at the collective's commit position.
+  // A decision made again at its cut: the collective it names, wrapped with the apply, the anchor at the cut (the stream
+  // event there, or the start's event before every one) and the apply's recorded coverage, under an id of its own, at the
+  // collective's commit position.
   private static MessageEnvelope<IEvent> _asRedecided(
       MessageEnvelope<IEvent> collective, string entryKey, long applyId, (Guid? EventId, long? CommitSequence) anchorAt, bool wasReached,
-      (long Id, bool Closes)? absence = null) {
+      short coverage, (long Id, bool Closes)? absence = null) {
     var (anchor, anchorSequence) = anchorAt;
     return new MessageEnvelope<IEvent> {
       MessageId = global::Whizbang.Core.ValueObjects.MessageId.From(_decisionId(collective.MessageId.Value, applyId)),
       Payload = new RedecidedCollectiveEvent((ICollectiveEvent)collective.Payload, entryKey, applyId, anchor, anchorSequence, wasReached) {
         AbsenceId = absence?.Id,
         ClosesAbsence = absence?.Closes == true,
+        CollectiveEventId = collective.MessageId.Value,
+        SoftDeletedRows = _softDeletedRowsOf(coverage),
       },
       Hops = [],
       DispatchContext = collective.DispatchContext,
@@ -126,6 +130,15 @@ public sealed partial class CollectiveReplayApplier {
       LocalStreamVersion = collective.LocalStreamVersion,
     };
   }
+
+  // What an apply recorded for soft-deleted records: bits 0 and 1 of its coverage (ResolvedCollectiveOptions.Coverage). An
+  // apply that recorded none (coverage 0) applies in place, as every apply did before coverage was recorded.
+  private static SoftDeletedRowTreatment _softDeletedRowsOf(short coverage) =>
+    (SoftDeletedRowTreatment)(coverage & 3) switch {
+      SoftDeletedRowTreatment.Defer => SoftDeletedRowTreatment.Defer,
+      SoftDeletedRowTreatment.Skip => SoftDeletedRowTreatment.Skip,
+      _ => SoftDeletedRowTreatment.Apply,
+    };
 
   // The anchor at a cut: the stream event there, or the start's event before every one.
   private static (Guid? EventId, long? CommitSequence) _anchorAt(

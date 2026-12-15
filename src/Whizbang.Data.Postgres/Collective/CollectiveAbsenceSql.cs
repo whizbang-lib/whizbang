@@ -39,14 +39,26 @@ public static class CollectiveAbsenceSql {
   /// <returns>The statement.</returns>
   public static string Wrap(string rowWrite, string? schema) {
     ArgumentException.ThrowIfNullOrWhiteSpace(rowWrite);
+    return $"WITH wa_w AS ({rowWrite} RETURNING id), {Ctes("wa_w", schema)} SELECT (SELECT count(*) FROM wa_w)::int{TAIL}";
+  }
+
+  /// <summary>
+  /// The departure and return of the record <paramref name="source"/> returns (its <c>id</c>), as two common table
+  /// expressions the statement's final <c>SELECT</c> reads through <see cref="TAIL"/>, so they run whenever it does.
+  /// </summary>
+  /// <param name="source">The common table expression of the record write.</param>
+  /// <param name="schema">The schema of the absence functions, or null for unqualified names.</param>
+  /// <returns>The two expressions, comma separated.</returns>
+  internal static string Ctes(string source, string? schema) {
     var depart = PgIdentifier.Qualify(schema, "_wh_collective_depart");
     var ret = PgIdentifier.Qualify(schema, "_wh_collective_return");
-    return $"WITH wa_w AS ({rowWrite} RETURNING id), "
-      + $"wa_d AS (SELECT {depart}(@{MODEL}, w.id, @wa_life, @wa_kind::smallint, @wa_tenant, @wa_left, @wa_left_cs, @wa_types) AS x "
-      + "FROM wa_w w WHERE @wa_departs), "
-      + $"wa_r AS (SELECT {ret}(@{MODEL}, w.id, @wa_return, @wa_perspective) AS x FROM wa_w w WHERE @wa_return::uuid IS NOT NULL) "
-      + "SELECT (SELECT count(*) FROM wa_w)::int FROM (SELECT count(*) FROM wa_d) d, (SELECT count(*) FROM wa_r) r";
+    return $"wa_d AS (SELECT {depart}(@{MODEL}, w.id, @wa_life, @wa_kind::smallint, @wa_tenant, @wa_left, @wa_left_cs, @wa_types, "
+      + $"@wa_deferred::uuid[]) AS x FROM {source} w WHERE @wa_departs), "
+      + $"wa_r AS (SELECT {ret}(@{MODEL}, w.id, @wa_return, @wa_perspective) AS x FROM {source} w WHERE @wa_return::uuid IS NOT NULL OR @wa_recreates)";
   }
+
+  /// <summary>The <c>FROM</c> of the final <c>SELECT</c> that makes <see cref="Ctes"/> run.</summary>
+  internal const string TAIL = " FROM (SELECT count(*) FROM wa_d) wa_dc, (SELECT count(*) FROM wa_r) wa_rc";
 
   /// <summary>Binds <paramref name="change"/>'s parameters to the store's command; nothing for no change.</summary>
   /// <param name="command">The command running <see cref="Wrap"/>'s statement.</param>
@@ -67,5 +79,7 @@ public static class CollectiveAbsenceSql {
     command.Parameters.Add(new NpgsqlParameter("wa_left", NpgsqlDbType.Uuid) { Value = (object?)departure?.LeftEventId ?? DBNull.Value });
     command.Parameters.Add(new NpgsqlParameter("wa_left_cs", NpgsqlDbType.Bigint) { Value = (object?)departure?.LeftCommitSequence ?? DBNull.Value });
     command.Parameters.Add(new NpgsqlParameter("wa_return", NpgsqlDbType.Uuid) { Value = (object?)change.ReturnEventId ?? DBNull.Value });
+    command.Parameters.Add(new NpgsqlParameter("wa_deferred", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = change.Deferred.ToArray() });
+    command.Parameters.Add(new NpgsqlParameter("wa_recreates", NpgsqlDbType.Boolean) { Value = change.Recreates });
   }
 }

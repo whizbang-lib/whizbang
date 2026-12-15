@@ -42,7 +42,7 @@ public sealed partial class CollectiveReplayApplier {
         var apply = taken[i];
         placed.Add(new PlacedFold(at, _asRedecided(
           collectives[apply.CollectiveId], apply.EntryKey, apply.ApplyId, _anchorAt(at, streamEvents, start), wasReached: false,
-          (absenceId, done && i == taken.Count - 1))));
+          apply.Coverage, (absenceId, done && i == taken.Count - 1))));
       }
     }
     return placed;

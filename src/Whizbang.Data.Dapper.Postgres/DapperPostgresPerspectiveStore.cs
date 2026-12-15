@@ -289,10 +289,13 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     // #2788: a strict perspective's purge lands only while its cursor holds the generation the worker read.
     var fence = PerspectiveCursorFences.For(streamId);
     var hold = fence is null ? null : _hold("@p_id");
-    var sql = "WITH wb_archived AS (" + PerspectiveLifeSql.PurgeArchivedSql(_store, "@p_id", "@p_store", hold) + ") "
+    // #3028 (D15, H48): the record's collective stamps and absences go with it; a stale fence fails the whole statement.
+    var sql = "WITH wb_archived AS (" + PerspectiveLifeSql.PurgeArchivedSql(_store, "@p_id", "@p_store", hold) + "), "
+      + CollectivePurgeSql.Ctes(schema: null, "= @p_id") + " "
       + $"DELETE FROM {_table} WHERE id = @p_id" + (hold is null ? "" : " AND " + hold);
     await using var cmd = new WhizbangNpgsqlCommand(sql, conn);
     cmd.Parameters.AddWithValue("p_id", streamId);
+    cmd.Parameters.Add(CollectivePurgeSql.ModelParameter(Whizbang.Core.TypeNameFormatter.FormatClrTypeName(typeof(TModel))));
     cmd.Parameters.Add(new NpgsqlParameter("p_store", NpgsqlDbType.Text) { Value = PerspectiveLifeSql.ArchiveKeyOf(_store) });
     await _executeFencedAsync(cmd, streamId, fence, cancellationToken);
   }
@@ -334,9 +337,6 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
       : $"({ordering}) OR " + PerspectiveRowVersionCommands.HistoryChangeGuard("", "@p_id", "@p_hcp", incoming, ordersOnEventId);
   }
 
-  // The absence a write that moves the record between lives records (#3028 A.7); none for any other write.
-  private static CollectiveRowAbsenceChange? _absenceOf(Guid id, PerspectiveLifeWrite? life) =>
-    life is null ? null : CollectiveRowAbsences.For(id);
 
   private static void _bindHistoryChange(NpgsqlCommand cmd, string? historyPerspective) {
     if (historyPerspective is not null) {
@@ -351,21 +351,18 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
       : await cmd.ExecuteNonQueryAsync(cancellationToken);
 
   /// <summary>
-  /// The row write, with the decisions a rewind made again on the row when it carries them (#3028 I3): written in the
-  /// row's own statement, only when the row write lands. A write that moves a record between lives carries none: the
-  /// record's stamps stay on its life.
+  /// The row write, with the decisions a rewind made again on the row (#3028 I3) and the absence it records (A.7) when it
+  /// carries them: written in the row's own statement, only when the row write lands. A replay that leaves the record
+  /// deleted writes the decisions made on it with that record, on its own life (H43).
   /// </summary>
-  private (string Sql, CollectiveRowDecisionSet? Decisions) _withDecisions(
-      string sql, Guid id, PerspectiveLifeWrite? life, PerspectiveLifeKeyShape shape) {
-    if (life is not null) {
-      // #3028 A.7: a write that moves the record between lives records its departure from the covered set, or its return.
-      return (_absenceOf(id, life) is null ? sql : CollectiveAbsenceSql.Wrap(sql, schema: null), null);
-    }
+  private (string Sql, CollectiveRowDecisionSet? Decisions, CollectiveRowAbsenceChange? Absence) _withDecisions(
+      string sql, Guid id, PerspectiveLifeKeyShape shape) {
+    var absence = CollectiveRowAbsences.For(id);
     if (CollectiveRowDecisions.For(id) is not { } decisions) {
-      return (sql, null);
+      return (absence is null ? sql : CollectiveAbsenceSql.Wrap(sql, schema: null), null, absence);
     }
     var lives = CollectiveApplyStamping.For(schema: null, shape != PerspectiveLifeKeyShape.NoLives, _table).LifeExpression;
-    return (CollectiveDecisionSql.Wrap(sql, schema: null, lives, "p_id"), decisions);
+    return (CollectiveDecisionSql.Wrap(sql, schema: null, lives, "p_id", recordsAbsence: absence is not null), decisions, absence);
   }
 
   /// <inheritdoc/>
@@ -490,7 +487,7 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
         """,
     };
     var sql = life is { } moving ? _lifeSql(moving, insert, forceUpdateScope, physicalUpdate, expectedVersion, heldUpdate) : liveSql;
-    var (written, decisions) = _withDecisions(sql, id, life, shape);
+    var (written, decisions, absence) = _withDecisions(sql, id, shape);
     sql = written;
 
     await using var cmd = new WhizbangNpgsqlCommand(sql, conn);
@@ -510,7 +507,7 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     }
     PerspectiveLifeSql.BindLife(cmd, life, "p_life");
     CollectiveDecisionSql.Bind(cmd, decisions);
-    CollectiveAbsenceSql.Bind(cmd, _absenceOf(id, life));
+    CollectiveAbsenceSql.Bind(cmd, absence);
     _bindHistoryChange(cmd, historyPerspective);
 
     var affected = await _executeLifeAwareAsync(conn, cmd, id, fence, life, expectedVersion, cancellationToken);

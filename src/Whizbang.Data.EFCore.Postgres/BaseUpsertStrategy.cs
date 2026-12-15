@@ -679,20 +679,21 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
     };
     var sql = life is { } moving ? _lifeSql(moving, insert, qualifiedTable, row, hasExpiry, expected, holdPredicate) : liveSql;
     // #3028 I3: a rewind that decided collectives again writes the decisions in the row's own statement, only when the row
-    // write lands. A write that moves a record between lives carries none: the record's stamps stay on its life.
-    var decisions = life is null ? Whizbang.Core.Perspectives.CollectiveRowDecisions.For(write.StreamId) : null;
-    // #3028 A.7: a write that moves the record between lives records its departure from the covered set, or its return.
-    var absence = life is null ? null : Whizbang.Core.Perspectives.CollectiveRowAbsences.For(write.StreamId);
+    // write lands; on the record whose life they were made on, which a replay that deletes it writes on its own life (H43).
+    var decisions = Whizbang.Core.Perspectives.CollectiveRowDecisions.For(write.StreamId);
+    // #3028 A.7: a write that moves the record between lives records its departure from the covered set, or its return;
+    // one that writes a deleted record a replay deferred an apply for records that too (H43).
+    var absence = Whizbang.Core.Perspectives.CollectiveRowAbsences.For(write.StreamId);
     // The row's own table is mapped, or the write above could not have been rendered.
     var schema = context.Model.FindEntityType(typeof(PerspectiveRow<TModel>))!.GetSchema();
-    if (absence is not null) {
-      sql = Whizbang.Data.Postgres.Collective.CollectiveAbsenceSql.Wrap(sql, schema);
-    }
     if (decisions is not null) {
       sql = Whizbang.Data.Postgres.Collective.CollectiveDecisionSql.Wrap(
         sql, schema,
         Whizbang.Data.Postgres.Collective.CollectiveApplyStamping.For(
-          schema, shape != Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyShape.NoLives, qualifiedTable).LifeExpression, "id");
+          schema, shape != Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyShape.NoLives, qualifiedTable).LifeExpression, "id",
+        recordsAbsence: absence is not null);
+    } else if (absence is not null) {
+      sql = Whizbang.Data.Postgres.Collective.CollectiveAbsenceSql.Wrap(sql, schema);
     }
 
     try {

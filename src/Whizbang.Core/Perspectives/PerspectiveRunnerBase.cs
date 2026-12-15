@@ -2285,7 +2285,11 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         ? global::Whizbang.Core.Perspectives.PerspectiveRowLife.Begin(streamId, moving.Life)
         : null;
     // #3028 A.7: a record that leaves the covered set, or comes back, records it in its own write.
-    using var absence = _absenceOf(state, perspectiveName, write) is { } change
+    var creates = write is null
+        ? state.RowVersion.State == global::Whizbang.Core.Perspectives.PerspectiveRowVersionState.Absent
+        : write.IsLive && write.Life.FromKey is null;
+    using var absence = (_absenceOf(state.ScopeWrite.Scope?.TenantId, perspectiveName, write, []) ?? _recreationOf(perspectiveName, creates))
+        is { } change
         ? global::Whizbang.Core.Perspectives.CollectiveRowAbsences.Begin(streamId, change)
         : null;
     return await SaveModelAndCheckpointAsync(
@@ -2300,18 +2304,21 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   }
 
   /// <summary>
-  /// The absence a live record write records (#3028 addendum A.7): a soft delete of the live record (or of a record the
-  /// fold created) is a departure, its undelete a return at the undeleting event. Nothing for a model with no collective, or a write that keeps the record
-  /// where it was.
+  /// The absence a record write records (#3028 addendum A.7): a soft delete of the live record (or of a record the fold
+  /// created) is a departure, its undelete a return at the undeleting event. A deleted record a replay's decisions deferred
+  /// (<paramref name="deferred"/>, H43) records them on its open absence, departing when it has none. Nothing for a model
+  /// with no collective, or a write that keeps the record where it was.
   /// </summary>
   private global::Whizbang.Core.Perspectives.CollectiveRowAbsenceChange? _absenceOf(
-      ApplyState state, string perspectiveName, global::Whizbang.Core.Perspectives.PerspectiveLifeRecordWrite<TModel>? write) {
+      string? tenant, string perspectiveName, global::Whizbang.Core.Perspectives.PerspectiveLifeRecordWrite<TModel>? write,
+      IReadOnlyList<Guid> deferred) {
     if (write is null || _collectiveReplayApplier is null) {
       return null;
     }
     var live = global::Whizbang.Core.Perspectives.PerspectiveLives.LiveKey;
-    // From the live record, or a record this fold created and deleted (it was never live in its table).
-    var departs = write.Life.ToKey != live && (write.Life.FromKey is null || write.Life.FromKey == live);
+    // From the live record, or a record this fold created and deleted (it was never live in its table); or a deleted record
+    // whose apply a replay deferred.
+    var departs = write.Life.ToKey != live && (write.Life.FromKey is null || write.Life.FromKey == live || deferred.Count > 0);
     var returns = write.Reopening is not null && write.Life.FromKey != live && write.Life.ToKey == live;
     if (!departs && !returns) {
       return null;
@@ -2325,10 +2332,26 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       Departure = departs
         ? new global::Whizbang.Core.Perspectives.CollectiveAbsenceDeparture(
           global::Whizbang.Core.Perspectives.CollectiveAbsenceKind.SoftDeleted, write.LifeId.GetValueOrDefault(),
-          state.ScopeWrite.Scope?.TenantId, write.Closing?.MessageId.Value, write.Closing?.LocalCommitSequence)
+          tenant, write.Closing?.MessageId.Value, write.Closing?.LocalCommitSequence)
         : null,
       ReturnEventId = write.Reopening?.MessageId.Value,
+      Deferred = deferred,
     };
+  }
+
+  /// <summary>
+  /// The return check of a write that makes a record of a model with collectives where there was none (#3028 H38): a
+  /// record away from its table (archived, dropped or evicted) is back, at the event it left on. Null for any other write.
+  /// </summary>
+  private global::Whizbang.Core.Perspectives.CollectiveRowAbsenceChange? _recreationOf(string perspectiveName, bool creates) {
+    if (!creates || _collectiveReplayApplier is null) {
+      return null;
+    }
+    var model = global::Whizbang.Core.TypeNameFormatter.FormatClrTypeName(typeof(TModel));
+    var types = _collectiveReplayApplier.CollectiveEventTypeNamesFor(model);
+    return types.Count == 0
+      ? null
+      : new global::Whizbang.Core.Perspectives.CollectiveRowAbsenceChange(model, types, perspectiveName) { Recreates = true };
   }
 
   /// <summary>The position a record deleted by <paramref name="closing"/> is written at: that event's (#3063).</summary>
@@ -3992,6 +4015,17 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       // none is taken; the next live fold takes one, with the mark the database holds then.
       (outcome.Redecisions ??= []).Add(redecided);
       run.HeldThrough.MeetInFlight();
+      redecided.LifeId = outcome.LifeId;
+      // #3028 H43: at a cut where the record is deleted, an apply that defers or skips deleted records does not reach it;
+      // under Defer it is pending at the record's undelete.
+      if (outcome.Lives is { IsDeleted: true }
+          && redecided.SoftDeletedRows is global::Whizbang.Core.Perspectives.SoftDeletedRowTreatment.Defer
+            or global::Whizbang.Core.Perspectives.SoftDeletedRowTreatment.Skip) {
+        redecided.Reached = false;
+        redecided.Deferred = redecided.SoftDeletedRows == global::Whizbang.Core.Perspectives.SoftDeletedRowTreatment.Defer;
+        outcome.EventsProcessed++;
+        return;
+      }
     }
     var updatedModel = outcome.UpdatedModel;
     if (!outcome.PendingPurge && updatedModel is not null) {
@@ -4327,6 +4361,12 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     var readVersion = outcome.RowVersion;
     var writes = lives.Writes(outcome.Replayed ?? []);
     var archived = await _archivedAmongAsync(streamId, writes, cancellationToken);
+    // #3028 H43: a decision is written with the record whose life it was made on; one made on a record this replay leaves
+    // deleted goes with that record's write, the rest with the live record's.
+    // A record a replay deletes always carries its life (the delete takes the current one), so a life names one write.
+    var allDecisions = outcome.Redecisions;
+    var deletedLives = writes.Where(static w => !w.IsLive).Select(static w => w.LifeId).ToHashSet();
+    outcome.Redecisions = allDecisions?.FindAll(r => !deletedLives.Contains(r.LifeId)) is { Count: > 0 } rest ? rest : null;
     foreach (var (write, removeAfter) in _aroundArchivedLives(writes, archived)) {
       using var life = write.Life.FromKey != write.Life.ToKey
           ? global::Whizbang.Core.Perspectives.PerspectiveRowLife.Begin(streamId, write.Life)
@@ -4339,16 +4379,23 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       }
       var (perspectiveName, updatedModel, producedByApply) = (outcome.PerspectiveName, write.Model!, true);
       var (modelLoadedFromDb, processedEvents) = (write.Life.FromKey is not null, write.Folded);
+      var scope = global::Whizbang.Core.Lenses.ScopeInheritance.Resolve(
+          outcome.LastScope, rowScope: null, rowExists: false, _traits.InheritScopeOnCreate, _traits.InheritScopeAlways, scopeEventScope: null).Scope;
+      var made = allDecisions?.FindAll(r => r.LifeId == write.LifeId) ?? [];
+      using var decisions = made.Count > 0
+          ? global::Whizbang.Core.Perspectives.CollectiveRowDecisions.Begin(streamId, _decisionSetOf(outcome, made))
+          : null;
+      using var absence = _absenceOf(
+          scope?.TenantId, perspectiveName, write, [.. made.Where(static r => r.Deferred).Select(static r => r.CollectiveEventId)]) is { } change
+          ? global::Whizbang.Core.Perspectives.CollectiveRowAbsences.Begin(streamId, change)
+          : null;
       await SaveModelAndCheckpointAsync(
           streamId, perspectiveName, updatedModel, producedByApply,
           _checkpointAt(write.Closing!, write.LifeId),
           new RowWriteTarget(
               modelLoadedFromDb,
               processedEvents,
-              new global::Whizbang.Core.Lenses.ScopeWrite(
-                  global::Whizbang.Core.Lenses.ScopeInheritance.Resolve(
-                      outcome.LastScope, rowScope: null, rowExists: false, _traits.InheritScopeOnCreate, _traits.InheritScopeAlways, scopeEventScope: null).Scope,
-                  ForceUpdate: false),
+              new global::Whizbang.Core.Lenses.ScopeWrite(scope, ForceUpdate: false),
               version),
           cancellationToken);
       await _removeLeftForArchiveAsync(streamId, write, removeAfter, cancellationToken);
@@ -4443,6 +4490,11 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     // #3028 I3: the decisions this replay made again are written in the row's own statement.
     using var decisions = outcome.Redecisions is { } redecided
       ? global::Whizbang.Core.Perspectives.CollectiveRowDecisions.Begin(streamId, _decisionSetOf(outcome, redecided))
+      : null;
+    // #3028 H38: a replay that makes the record again (an evicted record woken) checks for its return.
+    using var recreation = _recreationOf(
+        perspectiveName, rowVersion.State == global::Whizbang.Core.Perspectives.PerspectiveRowVersionState.Absent) is { } change
+      ? global::Whizbang.Core.Perspectives.CollectiveRowAbsences.Begin(streamId, change)
       : null;
     var rowChanged = await SaveModelAndCheckpointAsync(
         streamId, perspectiveName, updatedModel, producedByApply,

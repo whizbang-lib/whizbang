@@ -71,6 +71,26 @@ internal sealed class RedecidedCollectiveEvent : ICollectiveEvent {
   /// <summary>The new decision, set when the replay folds it; null until then.</summary>
   public bool? Reached { get; set; }
 
+  /// <summary>The stored collective's own event id: what a deferred decision adds to the record's open absence.</summary>
+  public Guid CollectiveEventId { get; init; }
+
+  /// <summary>
+  /// What the apply recorded for a soft-deleted record (#3028 addendum A.1, bits 0 and 1 of its coverage). A decision at a
+  /// cut where the record is deleted follows it (H43): under <see cref="SoftDeletedRowTreatment.Defer"/> or
+  /// <see cref="SoftDeletedRowTreatment.Skip"/> the apply does not reach the record, and under Defer it is pending at the
+  /// record's undelete. An apply that recorded none applies in place, as applies did before coverage was recorded.
+  /// </summary>
+  public SoftDeletedRowTreatment SoftDeletedRows { get; init; } = SoftDeletedRowTreatment.Apply;
+
+  /// <summary>
+  /// Whether the replay found the record deleted at the cut and the apply defers deleted records: not reached now, and
+  /// pending at the record's undelete (#3028 H43). Set when the replay folds it.
+  /// </summary>
+  public bool Deferred { get; set; }
+
+  /// <summary>The record's life at the cut, set when the replay folds it: the record its decision is written with.</summary>
+  public Guid? LifeId { get; set; }
+
   /// <inheritdoc/>
   public CollectiveScope Scope => Collective.Scope;
 }

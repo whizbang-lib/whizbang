@@ -38,8 +38,10 @@ public static class CollectiveDecisionSql {
   /// <param name="lifeExpression">The life of the written row, as the batch statement names it
   /// (<see cref="CollectiveApplyStamping.LifeExpression"/>).</param>
   /// <param name="idParameter">The name of the store's parameter that holds the row's id, without its <c>@</c>.</param>
+  /// <param name="recordsAbsence">Whether the write also records the record's absence (#3028 A.7,
+  /// <see cref="CollectiveAbsenceSql.Bind"/>): its departure or return, in the same statement.</param>
   /// <returns>The statement.</returns>
-  public static string Wrap(string rowWrite, string? schema, string lifeExpression, string idParameter) {
+  public static string Wrap(string rowWrite, string? schema, string lifeExpression, string idParameter, bool recordsAbsence = false) {
     ArgumentException.ThrowIfNullOrWhiteSpace(rowWrite);
     ArgumentException.ThrowIfNullOrWhiteSpace(lifeExpression);
     var id = "@" + PgIdentifier.RequireBare(idParameter, nameof(idParameter));
@@ -76,7 +78,9 @@ public static class CollectiveDecisionSql {
       + $"wd_cp AS (UPDATE {cursors} cp SET catch_up_pending = FALSE WHERE EXISTS (SELECT 1 FROM wd_w) "
       + $"AND cp.stream_id = {id} AND cp.perspective_name = @wd_perspective AND cardinality(@wd_cu_ids::bigint[]) > 0 "
       + "AND (SELECT bool_and(d) FROM unnest(@wd_cu_done::boolean[]) AS d) RETURNING 1) "
-      + "SELECT count(*)::int FROM wd_w";
+      + (recordsAbsence
+        ? $", {CollectiveAbsenceSql.Ctes("wd_w", schema)} SELECT (SELECT count(*) FROM wd_w)::int{CollectiveAbsenceSql.TAIL}"
+        : "SELECT count(*)::int FROM wd_w");
   }
 
   /// <summary>Binds <paramref name="set"/>'s parameters to the store's command; nothing for no set.</summary>
