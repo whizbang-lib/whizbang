@@ -29,6 +29,13 @@ public static class ServiceBusEmulatorImages {
   /// </summary>
   public const string SQL_SERVER =
     "mcr.microsoft.com/mssql/azure-sql-db-server@sha256:8323f47dad34124f391413c3c3182ca89da5632888df6cfb5326574026599c57";
+
+  /// <summary>
+  /// The Azure Service Bus emulator. Microsoft publishes it under <c>latest</c>. CI pulls it, with the
+  /// <see cref="SQL_SERVER"/> sidecar, before the Service Bus suites run, reading both names from this file
+  /// (<c>.github/scripts/Get-ServiceBusEmulatorImages.ps1</c>), so a slow registry never spends a fixture's startup budget.
+  /// </summary>
+  public const string EMULATOR = "mcr.microsoft.com/azure-messaging/servicebus-emulator:latest";
 #pragma warning restore CA1707
 
   /// <summary>

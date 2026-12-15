@@ -70,7 +70,7 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
 
     // Configure topics and subscriptions using ServiceBusBuilder's WithConfig API
     var configPath = Path.Combine(AppContext.BaseDirectory, "servicebus-config.json");
-    _serviceBusContainer = new ServiceBusBuilder("mcr.microsoft.com/azure-messaging/servicebus-emulator:latest")
+    _serviceBusContainer = new ServiceBusBuilder(ServiceBusEmulatorImages.EMULATOR)
       .WithAcceptLicenseAgreement(true)
       .WithConfig(configPath)  // Use Testcontainers API instead of generic WithBindMount
       .WithMsSqlContainer(_network, _mssqlContainer, "database-container")  // Use our SQL Server container with increased memory

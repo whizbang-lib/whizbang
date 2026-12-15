@@ -17,6 +17,7 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
   private readonly string _projectName;
   private string? _activeComposeFile;  // The compose file currently in use (persisted for cleanup)
   private bool _isInitialized;
+  private bool _imagesPulled;
 
   /// <summary>
   /// Creates a fixture using the emulator's default built-in configuration.
@@ -49,6 +50,32 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
     $"Endpoint=sb://localhost:{_port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
 
   /// <summary>
+  /// Downloads the emulator's images, unless a running emulator from the current images can be reused.
+  /// </summary>
+  /// <remarks>
+  /// Separate from <see cref="InitializeAsync"/> so a caller can bound the download apart from the startup: the
+  /// images come from mcr.microsoft.com, and a slow registry used to spend the whole startup budget (#3127).
+  /// <see cref="InitializeAsync"/> pulls them itself when this has not run.
+  /// </remarks>
+  public async Task PullImagesAsync(CancellationToken cancellationToken = default) {
+    if (_isInitialized || _imagesPulled) {
+      return;
+    }
+
+    await _prepareComposeFileAsync(cancellationToken);
+    try {
+      // A reusable container's images are already local.
+      if (!await _isReusableAsync(cancellationToken)) {
+        await _pullImagesAsync(cancellationToken);
+      }
+      _imagesPulled = true;
+    } catch {
+      _deleteComposeFile();
+      throw;
+    }
+  }
+
+  /// <summary>
   /// Initializes the emulator by starting docker-compose containers.
   /// </summary>
   public async Task InitializeAsync(CancellationToken cancellationToken = default) {
@@ -56,42 +83,26 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
       return;
     }
 
-    var configInfo = _customConfigFile != null
-      ? $"with custom config: {Path.GetFileName(_customConfigFile)}"
-      : "with built-in default config";
-    Console.WriteLine($"[DirectEmulator] Starting Azure Service Bus Emulator {configInfo}...");
-
-    // If using custom config, verify it exists
-    if (_customConfigFile != null && !File.Exists(_customConfigFile)) {
-      throw new FileNotFoundException($"Custom config not found at: {_customConfigFile}");
-    }
-
-    // Generate docker-compose file dynamically based on config choice
-    // Use a consistent file name based on port (not GUID) so we can find it for cleanup
-    var dockerComposeContent = _generateDockerComposeContent();
-    _activeComposeFile = Path.Combine(Path.GetTempPath(), $"docker-compose-sb-ecommerce-{_port}.yml");
-    await File.WriteAllTextAsync(_activeComposeFile, dockerComposeContent, cancellationToken);
-
+    await _prepareComposeFileAsync(cancellationToken);
     var containerName = $"whizbang-test-servicebus-{_port}";
 
     try {
-      // Check if emulator container is already running (reuse from previous run). Reuse only when its SQL
-      // sidecar runs the current image: one left by an earlier run from another image is recreated.
-      var existingState = await _getContainerStateAsync(containerName, cancellationToken);
-      if (existingState == "running"
-          && ServiceBusEmulatorImages.IsCurrentSqlServer(await _inspectContainerAsync("{{.Config.Image}}", $"whizbang-test-mssql-{_port}", cancellationToken))) {
+      // Reuse an emulator left running by a previous run.
+      if (await _isReusableAsync(cancellationToken)) {
         Console.WriteLine($"[DirectEmulator] Reusing existing container '{containerName}'");
         _isInitialized = true;
         return;
       }
 
       // Not running — clean up and start fresh
-      if (existingState != null) {
+      if (await _getContainerStateAsync(containerName, cancellationToken) != null) {
         await _runDockerComposeAsync($"-p {_projectName} down -v --remove-orphans", cancellationToken);
         await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
       }
 
-      await _pullImagesAsync(cancellationToken);
+      if (!_imagesPulled) {
+        await _pullImagesAsync(cancellationToken);
+      }
       await _runDockerComposeAsync($"-p {_projectName} up -d --force-recreate", cancellationToken);
 
       Console.WriteLine("[DirectEmulator] Waiting for emulator to be ready (polling up to 180 seconds)...");
@@ -125,13 +136,48 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
       Console.WriteLine("[DirectEmulator] ✅ Emulator is ready!");
       _isInitialized = true;
     } catch {
-      // Clean up compose file on failure (it's kept for successful dispose)
-      if (_activeComposeFile != null && File.Exists(_activeComposeFile)) {
-        File.Delete(_activeComposeFile);
-        _activeComposeFile = null;
-      }
+      _deleteComposeFile();
       throw;
     }
+  }
+
+  /// <summary>Writes the compose file for this fixture's configuration, once.</summary>
+  private async Task _prepareComposeFileAsync(CancellationToken cancellationToken) {
+    if (_activeComposeFile != null) {
+      return;
+    }
+
+    var configInfo = _customConfigFile != null
+      ? $"with custom config: {Path.GetFileName(_customConfigFile)}"
+      : "with built-in default config";
+    Console.WriteLine($"[DirectEmulator] Starting Azure Service Bus Emulator {configInfo}...");
+
+    // If using custom config, verify it exists
+    if (_customConfigFile != null && !File.Exists(_customConfigFile)) {
+      throw new FileNotFoundException($"Custom config not found at: {_customConfigFile}");
+    }
+
+    // Generate docker-compose file dynamically based on config choice
+    // Use a consistent file name based on port (not GUID) so we can find it for cleanup
+    var composeFile = Path.Combine(Path.GetTempPath(), $"docker-compose-sb-ecommerce-{_port}.yml");
+    await File.WriteAllTextAsync(composeFile, _generateDockerComposeContent(), cancellationToken);
+    _activeComposeFile = composeFile;
+  }
+
+  /// <summary>
+  /// Whether the emulator container is already running (from a previous run) and may be reused. Reuse only when its
+  /// SQL sidecar runs the current image: one left by an earlier run from another image is recreated.
+  /// </summary>
+  private async Task<bool> _isReusableAsync(CancellationToken cancellationToken) =>
+    await _getContainerStateAsync($"whizbang-test-servicebus-{_port}", cancellationToken) == "running"
+    && ServiceBusEmulatorImages.IsCurrentSqlServer(await _inspectContainerAsync("{{.Config.Image}}", $"whizbang-test-mssql-{_port}", cancellationToken));
+
+  /// <summary>Removes the compose file after a failure (it is kept for a successful run's reuse).</summary>
+  private void _deleteComposeFile() {
+    if (_activeComposeFile != null && File.Exists(_activeComposeFile)) {
+      File.Delete(_activeComposeFile);
+    }
+    _activeComposeFile = null;
   }
 
   /// <summary>
@@ -148,7 +194,7 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
       ? $"""
           servicebus-emulator:
             container_name: whizbang-test-servicebus-{_port}
-            image: mcr.microsoft.com/azure-messaging/servicebus-emulator:latest
+            image: {ServiceBusEmulatorImages.EMULATOR}
             ports:
               - "{_port}:5672"
             environment:
@@ -165,7 +211,7 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
       : $"""
           servicebus-emulator:
             container_name: whizbang-test-servicebus-{_port}
-            image: mcr.microsoft.com/azure-messaging/servicebus-emulator:latest
+            image: {ServiceBusEmulatorImages.EMULATOR}
             ports:
               - "{_port}:5672"
             environment:

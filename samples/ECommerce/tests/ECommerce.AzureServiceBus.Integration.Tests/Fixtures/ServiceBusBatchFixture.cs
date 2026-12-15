@@ -32,6 +32,18 @@ public sealed class ServiceBusBatchFixture(int batchIndex) : IAsyncDisposable {
     ?? throw new InvalidOperationException("Emulator not initialized. Call InitializeAsync() or InitializeWithSharedEmulatorAsync() first.");
 
   /// <summary>
+  /// Downloads the emulator's images, so <see cref="InitializeEmulatorAsync"/> that follows spends its time
+  /// starting the emulator, not waiting on the registry (#3127).
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token bounding the download.</param>
+  public Task PullEmulatorImagesAsync(CancellationToken cancellationToken = default) =>
+    _getEmulator().PullImagesAsync(cancellationToken);
+
+  // Generic topic config; created once so the pull and the start share one compose project.
+  private DirectServiceBusEmulatorFixture _getEmulator() =>
+    _emulator ??= new DirectServiceBusEmulatorFixture(_basePort, "Config-Named.json");
+
+  /// <summary>
   /// Initializes ONLY the emulator instance (no warmup).
   /// Call WarmupWithClientAsync() after creating a shared ServiceBusClient.
   /// </summary>
@@ -39,9 +51,7 @@ public sealed class ServiceBusBatchFixture(int batchIndex) : IAsyncDisposable {
   public async Task InitializeEmulatorAsync(CancellationToken cancellationToken = default) {
     Console.WriteLine($"[Batch {_batchIndex}] Starting ServiceBus emulator on port {_basePort}...");
 
-    // Create emulator using generic topic config
-    _emulator = new DirectServiceBusEmulatorFixture(_basePort, "Config-Named.json");
-    await _emulator.InitializeAsync(cancellationToken);
+    await _getEmulator().InitializeAsync(cancellationToken);
 
     Console.WriteLine($"[Batch {_batchIndex}] Emulator started (warmup not yet performed).");
   }
