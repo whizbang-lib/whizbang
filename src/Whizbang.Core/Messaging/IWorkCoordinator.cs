@@ -3687,7 +3687,8 @@ public interface IWorkCoordinator {
   /// Advances the digest-epoch closure frontier (migration 092): folds every closable epoch —
   /// settled max beyond it AND no unsettled event inside its range — into immutable
   /// <c>wh_digest_epochs</c> bucket rows, up to <paramref name="maxEpochs"/> across all lanes.
-  /// Called from the maintenance cycle; the epoch substrate is inert without this.
+  /// Called from the maintenance cycle (<see cref="DigestEpochClosureCycle"/>, #3087: one epoch per call, up to the
+  /// cycle's cap); the epoch substrate is inert without this.
   /// </summary>
   /// <param name="settleSeconds">The settle window — MUST equal the audit's
   /// (<see cref="StreamIntegrityOptions.AuditSettleWindowMinutes"/> in seconds), or a seal could

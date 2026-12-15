@@ -33,10 +33,19 @@ public static class DigestEpochClosureCycle {
       this IWorkCoordinator coordinator, int settleSeconds, int maxClosures, long? epochWidth,
       CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(coordinator);
-    // RED (#3087): the cycle still closes everything in one call.
-    var closed = epochWidth is { } width
-      ? await coordinator.CloseDigestEpochsAsync(settleSeconds, maxClosures, width, cancellationToken).ConfigureAwait(false)
-      : await coordinator.CloseDigestEpochsAsync(settleSeconds, maxClosures, cancellationToken).ConfigureAwait(false);
-    return Math.Max(closed, 0);
+    var total = 0;
+    for (var call = 0; call < maxClosures; call++) {
+      // The width is written once, with the cycle's first closure; the rest close under it.
+      var closed = call == 0 && epochWidth is { } width
+        ? await coordinator.CloseDigestEpochsAsync(settleSeconds, 1, width, cancellationToken).ConfigureAwait(false)
+        : await coordinator.CloseDigestEpochsAsync(settleSeconds, 1, cancellationToken).ConfigureAwait(false);
+      // Nothing closed (or -1, an engine without the substrate): nothing more is due this cycle.
+      if (closed <= 0) {
+        break;
+      }
+      total += closed;
+    }
+    _ = await coordinator.HealQueuedDigestEpochsAsync(cancellationToken).ConfigureAwait(false);
+    return total;
   }
 }
