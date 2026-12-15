@@ -196,6 +196,10 @@ public class DapperTurnkeyPerspectiveRegistrationTests {
     await using var provider = services.BuildServiceProvider();
     var opts = provider.GetRequiredService<WorkCoordinatorOptions>();
     await Assert.That(opts.Strategy).IsEqualTo(WorkCoordinatorStrategy.Batch);
+    await Assert.That(provider.GetRequiredService<PerspectiveWorker>()).IsNotNull();
+    await using var scope = provider.CreateAsyncScope();
+    await Assert.That(scope.ServiceProvider.GetRequiredService<IWorkCoordinatorStrategy>()).IsNotNull();
+    await Assert.That(scope.ServiceProvider.GetRequiredService<IWorkFlusher>()).IsNotNull();
   }
 
   private static ServiceCollection _baseServices() {

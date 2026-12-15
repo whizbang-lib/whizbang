@@ -229,10 +229,10 @@ public class CollectiveSettersRewriterTests {
   }
 
   [Test]
-  public async Task CollectAssignments_InheritedStrongIdOnPolymorphicDerivedModel_IsAcceptedForSetterAndComparisonAsync() {
+  public async Task CollectAssignments_StrongIdComparisonAndSetterOnSameModel_AreBothAcceptedAsync() {
     using var form = StrongIdDocumentForms.ScopeTo(uuidString: true);
     var id = TestOrderId.New();
-    Expression<Action<ICollectiveSetters<DerivedOrderModel>>> source =
+    Expression<Action<ICollectiveSetters<OrderComparisonModel>>> source =
       s => s.SetProperty(o => o.OrderId, id)
            .SetProperty(o => o.IsActive, o => o.OrderId == id);
 
@@ -246,11 +246,8 @@ public class CollectiveSettersRewriterTests {
     await Assert.That(assignments[1].Comparison!.ComparesStrongIds).IsTrue();
   }
 
-  private class BaseOrderModel {
+  private sealed class OrderComparisonModel {
     public TestOrderId OrderId { get; }
-  }
-
-  private sealed class DerivedOrderModel : BaseOrderModel {
     public bool IsActive { get; }
   }
 

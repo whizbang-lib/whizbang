@@ -957,10 +957,27 @@ public static class ServiceCollectionExtensions {
       IServiceCollection services,
       string connectionString,
       JsonSerializerOptions jsonOptions) {
-    // Standalone callers (without AddWhizbang) still resolve PerspectiveWorker cleanly when hosted (#3021).
+    // Register only the lightweight defaults/options needed for turnkey perspective stores, callbacks, and
+    // WorkCoordinatorStrategy without pulling in the full worker pipeline (which adds WhizbangRunPermit and
+    // capability providers belonging to AddWhizbang() / AddWhizbangWorkers(), matching the EF Core driver) (#3021).
+    services.TryAddWhizbangDefaults();
+    services.AddOptions<WorkCoordinatorOptions>();
+    services.TryAddSingleton(sp => sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<WorkCoordinatorOptions>>().Value);
+    services.AddOptions<Whizbang.Core.Tracing.TracingOptions>();
     services.TryAddSingleton<Whizbang.Core.ITimeProvider, Whizbang.Core.SystemTimeProvider>();
     services.TryAddSingleton<Whizbang.Core.Perspectives.Sync.IPerspectiveSyncSignaler, Whizbang.Core.Perspectives.Sync.LocalSyncSignaler>();
-    Whizbang.Core.Workers.WorkerPipelineExtensions.AddWhizbangWorkers(services);
+    services.TryAddSingleton<Whizbang.Core.Perspectives.Sync.ISyncEventTracker, Whizbang.Core.Perspectives.Sync.SyncEventTracker>();
+    services.TryAddSingleton<IGenerationProvider, DefaultGenerationProvider>();
+    services.TryAddSingleton<IPerspectiveChannelWriter, PerspectiveChannelWriter>();
+    services.TryAddSingleton<IPerspectiveDrainChannel, PerspectiveDrainChannel>();
+    services.TryAddSingleton<Whizbang.Core.Workers.PerspectiveCompletionFlushWorker>();
+    services.TryAddSingleton<Whizbang.Core.Workers.FailureFlushWorker>();
+    services.TryAddSingleton<Whizbang.Core.Workers.LeaseRenewalWorker>();
+    services.TryAddSingleton<Whizbang.Core.Workers.IPerspectiveCompletionChannel>(sp => sp.GetRequiredService<Whizbang.Core.Workers.PerspectiveCompletionFlushWorker>());
+    services.TryAddSingleton<Whizbang.Core.Workers.IFailureChannel>(sp => sp.GetRequiredService<Whizbang.Core.Workers.FailureFlushWorker>());
+    services.TryAddSingleton<Whizbang.Core.Workers.ILeaseRenewalChannel>(sp => sp.GetRequiredService<Whizbang.Core.Workers.LeaseRenewalWorker>());
+    services.TryAddSingleton<IWorkNotificationListener, NoOpWorkNotificationListener>();
+    services.TryAddScoped<IWorkFlusher>(sp => (IWorkFlusher)sp.GetRequiredService<IWorkCoordinatorStrategy>());
 
     services.TryAddSingleton<IPerspectiveStoreFactory>(_ =>
       new DapperPerspectiveStoreFactory(connectionString, jsonOptions));

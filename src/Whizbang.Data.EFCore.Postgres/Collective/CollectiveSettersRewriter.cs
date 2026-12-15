@@ -238,7 +238,7 @@ internal static class CollectiveSettersRewriter {
 
     private PropertyInfo? _tryComparedProperty(Expression e) =>
       _stripConvert(e) is MemberExpression { Expression: ParameterExpression, Member: PropertyInfo prop }
-          && modelType.IsAssignableTo(prop.DeclaringType)
+          && prop.DeclaringType == modelType
         ? prop
         : null;
 
@@ -267,7 +267,7 @@ internal static class CollectiveSettersRewriter {
         body = convert.Operand;
       }
       if (body is MemberExpression { Expression: ParameterExpression, Member: PropertyInfo prop }
-          && modelType.IsAssignableTo(prop.DeclaringType)) {
+          && prop.DeclaringType == modelType) {
         return prop;
       }
       throw new NotSupportedException(

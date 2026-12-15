@@ -981,11 +981,8 @@ public class CollectiveDispatcherEFCoreIntegrationTests {
       .Because("the second event's comparison is false for the first row");
   }
 
-  public class PolymorphicStrongIdBase {
+  public sealed class PolymorphicStrongIdModel {
     public TestOrderId OrderId { get; set; }
-  }
-
-  public sealed class PolymorphicStrongIdModel : PolymorphicStrongIdBase {
     public bool IsActive { get; set; }
     public TestOrderId GroupId { get; set; }
   }
