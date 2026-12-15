@@ -205,7 +205,7 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
   /// event rather than let a scenario run on an order it did not set.
   /// </summary>
   public async Task StampedAsync(Guid eventId) {
-    var guard = System.Diagnostics.Stopwatch.StartNew();
+    var guard = System.Diagnostics.Stopwatch.StartNew(); // review-checks:allow: a hang guard only; nothing waits on elapsed time or asserts it
     // One step: a stamper call, then the event's stamp read in a statement of its own (a statement does not see the
     // stamps its own function call wrote).
     while (true) {
@@ -577,8 +577,8 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
     await using var connection = await _dataSource.OpenConnectionAsync();
     await using var command = new NpgsqlCommand(
       "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'", connection);
-    var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(60);
-    while (DateTimeOffset.UtcNow < deadline) {
+    var guard = System.Diagnostics.Stopwatch.StartNew(); // review-checks:allow: a hang guard only; nothing waits on elapsed time or asserts it
+    while (guard.Elapsed < TimeSpan.FromSeconds(60)) {
       if (running.FirstOrDefault(t => t.IsCompleted) is { } finished) {
         await finished;
         throw new InvalidOperationException("A statement finished without waiting on the held record; the scenario's premise is broken.");
@@ -888,7 +888,8 @@ internal static class CollectivePhases {
   /// </summary>
   /// <returns>How many stamps it pruned.</returns>
   public static async Task<long> PruneStampsAsync(CollectiveHarness harness, int budget) =>
-    (await new CollectiveStampPruneStep(NullLogger.Instance, TimeProvider.System).PruneAsync(
+    (await new CollectiveStampPruneStep(NullLogger.Instance,
+        new Microsoft.Extensions.Time.Testing.FakeTimeProvider(new DateTimeOffset(2026, 1, 31, 0, 0, 0, TimeSpan.Zero))).PruneAsync(
       harness.Services.GetRequiredService<PostgresArchiveConnection>(),
       new CollectiveDefaults { StampPruneBatchSize = budget, StampPruneMaxBatchesPerCycle = int.MaxValue },
       metrics: null, CancellationToken.None)).Pruned;

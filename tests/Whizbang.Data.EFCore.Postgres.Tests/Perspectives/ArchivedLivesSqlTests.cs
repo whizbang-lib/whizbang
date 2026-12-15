@@ -46,7 +46,8 @@ public class ArchivedLivesSqlTests {
     var old = Guid.CreateVersion7();
     var recent = Guid.CreateVersion7();
     await SoftDeleteStoreSqlTests._insertAsync(db, stream, old, _longAgo, "old");
-    await SoftDeleteStoreSqlTests._insertAsync(db, stream, recent, DateTimeOffset.UtcNow.AddDays(-1), "recent");
+    // Recent by the database's clock, which the window is measured on.
+    await SoftDeleteStoreSqlTests._insertAsync(db, stream, recent, await _dbNowAsync(db, "1 day"), "recent");
     await SoftDeleteStoreSqlTests._insertAsync(db, stream, _live, null, "live");
 
     var moved = await _moveAsync(db, LivesDatabase.ORDER_TABLE, TimeSpan.FromDays(30), 100);
@@ -263,7 +264,7 @@ public class ArchivedLivesSqlTests {
   public async Task TheStep_APerspectivesDeclaration_OutranksTheConsumersDefaultAsync() {
     await using var db = await LivesDatabase.CreateAsync("arch_declared");
     await SoftDeleteStoreSqlTests._insertAsync(db, Guid.CreateVersion7(), Guid.CreateVersion7(), _longAgo, "old");
-    await _insertTicketAsync(db, Guid.CreateVersion7(), Guid.CreateVersion7(), DateTimeOffset.UtcNow.AddMinutes(-1));
+    await _insertTicketAsync(db, Guid.CreateVersion7(), Guid.CreateVersion7(), await _dbNowAsync(db, "1 minute"));
     var step = new PerspectiveDeletedLivesArchiveStep(NullLogger<PerspectiveDeletedLivesArchiveStep>.Instance);
     await using var services = _services(db, DeletedLivesRetention.KeepUntilStreamArchived);
 
@@ -387,4 +388,8 @@ public class ArchivedLivesSqlTests {
     }
     return services.BuildServiceProvider();
   }
+
+  // The database's clock less an interval: a time the archive's window, measured on that clock, compares with.
+  private static async Task<DateTimeOffset> _dbNowAsync(LivesDatabase db, string ago) =>
+    new(DateTime.SpecifyKind((await db.ScalarAsync<DateTime>($"SELECT (now() - interval '{ago}') AT TIME ZONE 'UTC'")), DateTimeKind.Utc));
 }

@@ -105,7 +105,7 @@ public class DapperArchivedLivesTests : PostgresTestBase {
     var (archived, kept) = (Guid.CreateVersion7(), Guid.CreateVersion7());
     await _insertAsync(stream, archived, _first, "archived");
     await _archiveAsync();
-    await _insertAsync(stream, kept, DateTimeOffset.UtcNow, "kept");
+    await _insertAsync(stream, kept, _first.AddDays(1), "kept");
 
     var among = await store.ArchivedLivesAmongAsync(stream, [archived, kept]);
     await store.RemoveArchivedLivesAsync(stream);

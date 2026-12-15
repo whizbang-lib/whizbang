@@ -17,7 +17,7 @@ namespace Whizbang.Core.Perspectives;
 /// <see cref="Reached"/>; the runner then writes the decisions with the row (<see cref="CollectiveRowDecisions"/>).
 /// </remarks>
 /// <docs>fundamentals/messaging/collective-events#a-history-change-decides-again</docs>
-/// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveRedecisionReplayTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveStampedReplayTests.cs</tests>
 // WHIZ110 asks for a pinned identity so a stored type survives renames. This type is never stored, sent or serialized.
 #pragma warning disable WHIZ110
 internal sealed class RedecidedCollectiveEvent : ICollectiveEvent {
