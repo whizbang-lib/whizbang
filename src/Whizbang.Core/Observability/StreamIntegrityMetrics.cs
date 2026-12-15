@@ -775,15 +775,15 @@ public sealed class StreamIntegrityMetrics {
     HeldSubsetSearches = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.held_subset_searches",
       description: "Held-subset searches of one-epoch windows, one per bucket searched; tagged by outcome (placed, or why nothing was)");
-    HeldSubsetSearches.Touch("outcome", HeldSubsetOutcomes);
+    HeldSubsetSearches.Touch(OUTCOME_TAG, HeldSubsetOutcomes);
     DoubledDigestBucketRepairs = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.doubled_digest_bucket_repairs",
       description: "Digest buckets a restore before migration 1255 counted twice, taken by the repair; tagged by outcome (repaired, already-true, gone, or why it was refused)");
-    DoubledDigestBucketRepairs.Touch("outcome", DoubledDigestBucketOutcomes);
+    DoubledDigestBucketRepairs.Touch(OUTCOME_TAG, DoubledDigestBucketOutcomes);
     RemovedRowGiveBacks = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.removed_row_give_backs",
       description: "Groups the removed-row work took (#3074), one per group; tagged by outcome (given-back, rebuilt, undecided, reading, or why nothing was written)");
-    RemovedRowGiveBacks.Touch("outcome", RemovedRowOutcomes);
+    RemovedRowGiveBacks.Touch(OUTCOME_TAG, RemovedRowOutcomes);
     _ = meter.CreateObservableGauge(
       "whizbang.stream_integrity.removed_row_findings",
       _observeRemovedRowFindings,
@@ -1052,7 +1052,7 @@ public sealed class StreamIntegrityMetrics {
     EpochsRechecked.Touch(CHECK_TAG, [CHECK_SEAL_RECHECK]);
     RepairTrafficDiscarded.Touch("role", _discardRoles);
     RepairsDeferred.Touch(REASON_TAG, _deferralReasons);
-    BackfillsEnded.Touch("outcome", _backfillOutcomes);
+    BackfillsEnded.Touch(OUTCOME_TAG, _backfillOutcomes);
     RedeliveryAnswersCapped.Touch("kind", _cappedKinds);
     RedeliveryEventsRefused.Touch(REASON_TAG, _refusalReasons);
     foreach (var reason in Enum.GetValues<Whizbang.Core.Messaging.RepairReceptorReason>()) {
@@ -1406,6 +1406,7 @@ public sealed class StreamIntegrityMetrics {
 
   private const string REASON_TAG = "reason";
   private const string KIND_TAG = "kind";
+  private const string OUTCOME_TAG = "outcome";
   private const string COMPACTION_TRUNCATE = "truncate";
   private const string COMPACTION_ARCHIVE = "archive";
   private const string CAPPED_TAG = "capped";

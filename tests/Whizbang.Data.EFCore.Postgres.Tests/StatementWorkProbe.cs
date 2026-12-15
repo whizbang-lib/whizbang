@@ -44,7 +44,7 @@ internal static class StatementWorkProbe {
     var statements = new List<Statement>();
     foreach (var (query, (calls, buffers, text)) in after) {
       var (callsBefore, buffersBefore, _) = before.GetValueOrDefault(query);
-      if (calls - callsBefore > 0) {
+      if (calls > callsBefore) {
         statements.Add(new Statement(text, calls - callsBefore, (buffers - buffersBefore) / (calls - callsBefore)));
       }
     }
