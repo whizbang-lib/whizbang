@@ -152,6 +152,25 @@ public partial class MisattributedOriginCorrectionSqlTests {
       .Because("parked, a call reads only the three rows written since, never the lane below its key");
   }
 
+  [Test]
+  public async Task ReturnWalk_WithNoTypeAnotherServiceOwns_ReadsNoPageAsync() {
+    await using var conn = await _openAsync();
+    await _claimAsync(conn, "app.contracts.orders", _orders, "orders-svc");
+    var own = await _storeAsync(conn, TrackedGuid.New().Value, 1, "App.Contracts.Local.Made, App.Contracts", origin: null, originSequence: null);
+    await _executeAsync(conn, """
+      INSERT INTO wh_event_body (event_id, event_data, metadata)
+      VALUES (@id, '{}'::jsonb, jsonb_build_object('Hops', jsonb_build_array(jsonb_build_object('si', jsonb_build_object('sn', 'orders-svc')))))
+      """, ("id", own));
+
+    var result = await new MisattributedOriginCorrectionStep(NullLogger.Instance)
+      .CorrectAsync(_services(new StreamIntegrityOptions()), CancellationToken.None);
+
+    await Assert.That(result.ReturnedToWriters).IsEqualTo(0L);
+    await Assert.That((await _originOfAsync(conn, own)).Origin).IsNull()
+      .Because("no other service owns its type, so the walk has nothing it may move");
+    await Assert.That(await _returnCursorAsync(conn)).IsEqualTo(0L).Because("with no type to look among, no page is read");
+  }
+
   /// <summary>Gives every <paramref name="every"/>th local row a body whose first hop names this service.</summary>
   private static Task _writtenHereBodiesAsync(NpgsqlConnection conn, int every) =>
     _executeAsync(conn, """
