@@ -314,6 +314,40 @@ public class CollectiveStampsSqlTests : EFCoreTestBase {
       .Because("the return is marked where commit order stands, so the archived collective committed before it");
   }
 
+  // #3028 A.7, the marks' asymmetry: a departure is marked at the hot maximum, deliberately low, never where the commit-order
+  // sequence stands. With the newest rows archived the sequence runs above the hot maximum; an apply committed between the
+  // two is caught up at the return (the no-stamp check leaves out one that reached the record). Marked at the sequence, the
+  // departure would sit above it and pass it over.
+  [Test]
+  public async Task ADeparture_IsMarkedAtTheHotMaximum_SoAnApplyAboveItIsCaughtUp_ThoughTheSequenceRanAheadAsync() {
+    var (row, life) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    var model = await _scalarAsync<int>("SELECT wh_collective_model_key(@m)", ("m", MODEL));
+    var hotMaximum = await _scalarAsync<long>("SELECT COALESCE(max(commit_sequence), 0) FROM wh_event_store");
+    // Above the hot maximum and at the sequence's newest: archived, so no hot row holds them.
+    _ = await _scalarAsync<long>("SELECT setval('wh_commit_seq', GREATEST(@h, (SELECT last_value FROM wh_commit_seq)) + 1)", ("h", hotMaximum));
+    var between = await _collectiveAsync(await _scalarAsync<long>("SELECT nextval('wh_commit_seq')"), archived: true);
+    var reached = await _collectiveAsync(await _scalarAsync<long>("SELECT nextval('wh_commit_seq')"), archived: true);
+    var applies = new List<long>();
+    foreach (var collective in new[] { between, reached }) {
+      applies.Add(await _scalarAsync<long>(
+        "INSERT INTO wh_collective_apply_progress (event_id, entry_key, through_id, completed, applied_at, stamped, tenant, model_key, coverage) "
+        + "VALUES (@e, 'H.Apply:M', NULL, true, now(), true, 'tenant-a', @m, 2) RETURNING apply_id",
+        ("e", collective), ("m", model)));
+    }
+    await _stampAsync(model, row, life, applies[1], anchor: null, anchorCommitSequence: null);
+    await _executeAsync("SELECT _wh_collective_depart(@n, @r, @l, 1::smallint, 'tenant-a', NULL::uuid, NULL::bigint, NULL::text[])",
+      ("n", MODEL), ("r", row), ("l", life));
+    var leftMark = await _scalarAsync<long>("SELECT left_mark FROM wh_collective_absences WHERE row_id = @r", ("r", row));
+    _ = await _scalarAsync<long>("SELECT _wh_collective_return(@n, @r, @e, NULL)", ("n", MODEL), ("r", row), ("e", Guid.CreateVersion7()));
+    var absence = await _scalarAsync<long>("SELECT absence_id FROM wh_collective_absences WHERE row_id = @r", ("r", row));
+
+    var pending = await CollectiveStamps.PendingAsync(_database(), absence, 10, CancellationToken.None);
+
+    await Assert.That(leftMark).IsEqualTo(hotMaximum).Because("the departure is marked at the hot maximum, never at the sequence");
+    await Assert.That(pending.Select(static p => p.ApplyId)).IsEquivalentTo([applies[0]])
+      .Because("the apply above the departure's mark is caught up; the one that stamped the record is left out");
+  }
+
   [Test]
   public async Task TheStampOrder_AndTheApplyIds_AreNumberedWithACacheOfOneAsync() {
     var caches = await _scalarAsync<long[]>(

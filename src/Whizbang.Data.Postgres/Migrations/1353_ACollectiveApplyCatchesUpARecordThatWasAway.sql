@@ -105,6 +105,12 @@ ALTER TABLE __SCHEMA__.wh_perspective_cursors
 
 -- <docs>fundamentals/messaging/collective-events#absences</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageSoftDeleteTests.cs</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampsSqlTests.cs:ADeparture_IsMarkedAtTheHotMaximum_SoAnApplyAboveItIsCaughtUp_ThoughTheSequenceRanAheadAsync</tests>
+-- The departure's mark (left_mark) is the highest commit sequence the hot rows hold, and must stay so: never the
+-- commit-order stamper's sequence (_wh_commit_order_mark, which a return reads). The two marks must err in opposite
+-- directions. A departure mark too LOW is safe: the catch-up covers a wider range, and the no-stamp check leaves out what
+-- already reached the record. One too HIGH is not: the sequence runs ahead of commits in flight, so an apply committing just
+-- after the departure with a lower sequence would sit below the mark and never be caught up. A return mark must err HIGH.
 -- p_deferred (H43): collectives a replay's decisions deferred for the deleted record. They join the absence's unfinished,
 -- on the open absence when there is one, so the undelete catches them up; with none deferred an open absence is kept as
 -- it is.
@@ -126,7 +132,8 @@ BEGIN
   -- key in the batch statement that locks its records, so a departure registering it, behind a record it holds, would
   -- deadlock with that batch. With no key yet, no apply of the model is visible: only queued collectives are unfinished.
   SELECT m.model_key INTO v_key FROM __SCHEMA__.wh_collective_models m WHERE m.model_name = p_model;
-  -- Option C: every collective committed at or below P is decided by now or listed as unfinished below.
+  -- Option C: every collective committed at or below P is decided by now or listed as unfinished below. P is the hot
+  -- maximum, deliberately low (see above): never _wh_commit_order_mark.
   SELECT COALESCE(max(e.commit_sequence), 0) INTO v_mark FROM __SCHEMA__.wh_event_store e;
   INSERT INTO __SCHEMA__.wh_collective_absences
     (model_name, row_id, life_id, kind, tenant, left_mark, unfinished, left_event_id, left_commit_sequence)

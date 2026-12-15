@@ -48,6 +48,9 @@ SELECT __SCHEMA__.drop_all_overloads('_wh_commit_order_mark');
 -- where the store is, and a collective archived before the return would sit above it and be passed over. The sequence can
 -- run ahead of what is committed (a stamp in flight); that only counts as before the return a collective whose apply must
 -- still have passed the record, with no stamp on it, to be pending at all.
+-- The marks err in opposite directions, and must not be unified: a return mark must err HIGH (this one), a departure mark
+-- (left_mark, _wh_collective_depart) must err LOW and stays the hot maximum. A departure marked at the sequence would sit
+-- above an apply committing just after the departure with a lower sequence, which would then never be caught up.
 -- <docs>fundamentals/messaging/collective-events#absences</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampsSqlTests.cs:AReturn_IsMarkedWhereCommitOrderStands_SoACollectiveArchivedBeforeItIsPendingAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageAbsenceTests.cs:H47_APendingAppliesCollectiveStreamArchivedWhole_ReadThroughTheArchive_DeletionRefusedAsync</tests>
