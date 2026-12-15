@@ -59,13 +59,13 @@ public class OutboxClaimLockPassCostScenarioTests : EFCoreTestBase {
     latencies.Sort();
 
     // 2. One registered claimer drains that backlog: claim, then complete what it leased.
-    var single = await _drainAsync([instance], cancellationToken);
+    var (singleRows, singleClaims, singleElapsed) = await _drainAsync([instance], cancellationToken);
 
     // 3. Four claimers that see no live peer (nobody registered) drain a fresh backlog together; their windows overlap.
     await _execAsync(conn, "DELETE FROM wh_service_instances");
     await _seedAsync(conn);
     var unregistered = Enumerable.Range(0, CLAIMERS).Select(_ => Guid.CreateVersion7()).ToArray();
-    var contended = await _drainAsync(unregistered, cancellationToken);
+    var (contendedRows, contendedClaims, contendedElapsed) = await _drainAsync(unregistered, cancellationToken);
 
     // 4. The same, with eight candidate heads per head (#2845's OutboxHeadOverfetch): more streams to move on to. Measured
     // only where the claim takes the setting, so the report also runs against a schema from before it, for a comparison.
@@ -82,9 +82,9 @@ public class OutboxClaimLockPassCostScenarioTests : EFCoreTestBase {
       string.Create(CultureInfo.InvariantCulture,
         $"BENCH latency ms over {LATENCY_CALLS} calls: p50 {_percentile(latencies, 0.50):F3}, p95 {_percentile(latencies, 0.95):F3}, mean {latencies.Average():F3}; rows per call {leasedPerCall}"),
       string.Create(CultureInfo.InvariantCulture,
-        $"BENCH drain, 1 registered claimer: {single.Rows} rows in {single.Elapsed.TotalMilliseconds:F0} ms, {single.Claims} claims, {single.Rows / single.Elapsed.TotalSeconds:F0} rows/s"),
+        $"BENCH drain, 1 registered claimer: {singleRows} rows in {singleElapsed.TotalMilliseconds:F0} ms, {singleClaims} claims, {singleRows / singleElapsed.TotalSeconds:F0} rows/s"),
       string.Create(CultureInfo.InvariantCulture,
-        $"BENCH drain, {CLAIMERS} unregistered claimers: {contended.Rows} rows in {contended.Elapsed.TotalMilliseconds:F0} ms, {contended.Claims} claims, {contended.Rows / contended.Elapsed.TotalSeconds:F0} rows/s"),
+        $"BENCH drain, {CLAIMERS} unregistered claimers: {contendedRows} rows in {contendedElapsed.TotalMilliseconds:F0} ms, {contendedClaims} claims, {contendedRows / contendedElapsed.TotalSeconds:F0} rows/s"),
       overfetchable
         ? string.Create(CultureInfo.InvariantCulture,
           $"BENCH drain, {CLAIMERS} unregistered claimers, overfetch 8: {wider.Rows} rows in {wider.Elapsed.TotalMilliseconds:F0} ms, {wider.Claims} claims, {wider.Rows / wider.Elapsed.TotalSeconds:F0} rows/s")
@@ -92,8 +92,8 @@ public class OutboxClaimLockPassCostScenarioTests : EFCoreTestBase {
     Console.WriteLine(report);
 
     await Assert.That(leasedPerCall).IsEqualTo(60).Because("the premise: every measured claim filled its row bound");
-    await Assert.That(single.Rows).IsEqualTo(STREAMS * ROWS_PER_STREAM).Because("the premise: the claimer drained the backlog");
-    await Assert.That(contended.Rows).IsEqualTo(STREAMS * ROWS_PER_STREAM).Because("the premise: the claimers drained the backlog");
+    await Assert.That(singleRows).IsEqualTo(STREAMS * ROWS_PER_STREAM).Because("the premise: the claimer drained the backlog");
+    await Assert.That(contendedRows).IsEqualTo(STREAMS * ROWS_PER_STREAM).Because("the premise: the claimers drained the backlog");
     await Assert.That(wider.Rows).IsEqualTo(STREAMS * ROWS_PER_STREAM).Because("the premise: the claimers drained the backlog");
   }
 
