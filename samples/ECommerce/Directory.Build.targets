@@ -2,9 +2,13 @@
   <!-- The trimming/AOT analyzers add an implicit Microsoft.NET.ILLink.Tasks reference whose version
        follows whichever .NET SDK patch happens to be installed. With committed lock files and
        locked-mode restore, that would make every SDK patch (and every machine on a different one)
-       fail restore. Pin it so the lock files record one version everywhere; move it with the SDK. -->
+       fail restore. Pin it so the lock files record one version everywhere; move it with the SDK.
+       It is the root Directory.Build.targets pin repeated (this file does not import that one), and it must match it:
+       the pin also picks the ILLink targets a publish imports, and a 10.x pack under the .NET 11 SDK has no
+       _PrepareTrimConfiguration, so native AOT publish failed with MSB4057 (#3117).
+       .github/scripts/tests/ILLinkPackPin.Tests.ps1 fails when the two differ. -->
   <ItemGroup>
-    <KnownILLinkPack Update="Microsoft.NET.ILLink.Tasks" ILLinkPackVersion="10.0.12" />
+    <KnownILLinkPack Update="Microsoft.NET.ILLink.Tasks" ILLinkPackVersion="11.0.0" />
   </ItemGroup>
 
   <!-- Extract individual project registry -->
