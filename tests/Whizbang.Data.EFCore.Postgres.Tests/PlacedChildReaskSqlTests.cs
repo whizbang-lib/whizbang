@@ -101,7 +101,7 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
     await _heldAsync(conn, children[1], stream, origin, 22, 2);
     await _heldAsync(conn, children[2], stream, origin, null, 3);   // not placed: the walk asks it, not this
     var lone = TrackedGuid.New().Value;
-    await _heldAsync(conn, lone, stream, origin, 23, 4, flags: 0);  // no composite expanded it: not a composite child
+    await _heldAsync(conn, lone, stream, origin, 23, 4, flags: 0);  // #3087: a legacy child carries no flag, and is asked all the same
     await _heldAsync(conn, _children(2)[0], other, origin, 31, 1);  // a stream with no identity row
     await _execAsync(conn, "INSERT INTO wh_placed_child_origin_ids (event_id, origin_event_id, origin_service_id, origin_commit_sequence, recorded_at) "
       + "SELECT @id, gen_random_uuid(), @o, 22, NOW()", ("id", children[1]), ("o", origin));
@@ -117,14 +117,14 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
     var third = await store.AskPlacedChildrenAsync(10, day, _t0.AddDays(3), CancellationToken.None);
     var never = await store.AskPlacedChildrenAsync(10, day, _t0.AddDays(30), CancellationToken.None);
 
-    await Assert.That(first!.EventIds).IsEquivalentTo([children[0]])
-      .Because("only the placed composite child with no origin id recorded, in the identity stream");
+    await Assert.That(first!.EventIds).IsEquivalentTo([children[0], lone])
+      .Because("the placed events of the origin with no origin id recorded, in the identity stream, whatever their flag (#3087)");
     await Assert.That(first.PlacementReask).IsTrue();
     await Assert.That(first.OriginServiceId).IsEqualTo(origin);
     await Assert.That(tooSoon).IsNull();
-    await Assert.That(second!.EventIds).IsEquivalentTo([children[0]]);
+    await Assert.That(second!.EventIds).IsEquivalentTo([children[0], lone]);
     await Assert.That(beforeDoubled).IsNull().Because("the wait doubles after each ask");
-    await Assert.That(third!.EventIds).IsEquivalentTo([children[0]]);
+    await Assert.That(third!.EventIds).IsEquivalentTo([children[0], lone]);
     await Assert.That(never).IsNull().Because("asked three times, it is not asked again");
   }
 
@@ -679,12 +679,15 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
       .Because("the seal never passes unverified data: no timeout turns it into a loss");
   }
 
-  /// <summary>A stream with no composite child to ask is spent at once: nothing can resolve it, so it is a recorded loss.</summary>
+  /// <summary>
+  /// A stream with no event to ask is spent at once: nothing can resolve it, so it is a recorded loss. Its one event is
+  /// excluded from integrity, so it is never asked (#3087 asks an unflagged legacy child, never an excluded one).
+  /// </summary>
   [Test]
   public async Task Ask_AnUnresolvedStreamWithNoChildToAsk_IsARecordedLossOnceItWasReadAsync() {
     await using var conn = await _openAsync();
     var (origin, stream) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
-    await _heldAsync(conn, TrackedGuid.New().Value, stream, origin, 21, 1, flags: 0);
+    await _heldAsync(conn, TrackedGuid.New().Value, stream, origin, 21, 1, flags: EXCLUDED);
     await _identityRowAsync(conn, origin, stream);
     await _announcedAsync(conn, origin, knownAs: "origin-svc", announcedAs: "origin-svc", level: 1);
 
@@ -692,6 +695,135 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
 
     await Assert.That(asked).IsNull();
     await Assert.That(await _reasonCountAsync(conn, stream, "identity")).IsEqualTo(1L);
+  }
+
+  // ── #3087, the owner's decision: a legacy child carries no composite-child flag ────────────────────────────────
+
+  /// <summary>
+  /// #3087, a rolling deploy: a composite child placed by correspondence while both sides ran the earlier release carries
+  /// no composite-child flag (that release stamped none on the consumer's copy) and no origin id. In a stream recorded
+  /// identity unresolved for its origin it is asked all the same, beside a flagged child, and the answer to its request,
+  /// from an instance that names ids, records its origin id and settles it. An event excluded from integrity, and one not
+  /// yet placed, are not asked.
+  /// </summary>
+  [Test]
+  public async Task Ask_AnUnflaggedLegacyChild_InAnIdentityUnresolvedStream_IsAsked_AndTheAnswerToItsRequestSettlesItAsync() {
+    await using var conn = await _openAsync();
+    var (origin, stream) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var children = _children(4);
+    await _heldAsync(conn, children[0], stream, origin, 21, 1, flags: 0);          // the legacy child: no flag
+    await _heldAsync(conn, children[1], stream, origin, 22, 2);                    // flagged
+    await _heldAsync(conn, children[2], stream, origin, 23, 3, flags: EXCLUDED);   // excluded from integrity
+    await _heldAsync(conn, children[3], stream, origin, null, 4, flags: 0);        // not placed: the walk asks it, not this
+    await _identityRowAsync(conn, origin, stream);
+    await _answersIdsAsync(conn, origin);
+    var store = _store();
+    var day = TimeSpan.FromDays(1);
+
+    var asked = await store.AskPlacedChildrenAsync(10, day, _t0, CancellationToken.None);
+    var (legacyOriginId, flaggedOriginId) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    _ = await store.FillAsync(new OriginPositionsAnswer {
+      OriginServiceId = origin,
+      RequestId = asked!.RequestId,
+      Positions = [
+        new OriginPosition(children[0], 21) { OriginEventId = legacyOriginId },
+        new OriginPosition(children[1], 22) { OriginEventId = flaggedOriginId },
+      ],
+      IntegrityLevel = NAMES_IDS,
+    }, _t0, CancellationToken.None);
+
+    await Assert.That(asked.EventIds).IsEquivalentTo([children[0], children[1]])
+      .Because("in an identity-unresolved stream every placed event of the origin with no origin id is asked, flagged or not");
+    await Assert.That(await _countAsync(conn,
+      "SELECT count(*) FROM wh_placed_child_origin_ids WHERE event_id = @e AND origin_event_id = @o AND origin_service_id = @s",
+      ("e", children[0]), ("o", legacyOriginId), ("s", origin))).IsEqualTo(1L)
+      .Because("the answer to its request names the legacy child's origin id, and it is recorded");
+    await Assert.That(await _countAsync(conn, "SELECT count(*) FROM wh_integrity_ledger WHERE stream_id = @s", ("s", stream)))
+      .IsEqualTo(0L).Because("with its children's ids recorded, the stream is compared again rather than recorded lost");
+    await Assert.That(await store.AskPlacedChildrenAsync(10, day, _t0.AddDays(40), CancellationToken.None)).IsNull()
+      .Because("a child whose id is recorded is asked no more");
+    await Assert.That(await _countAsync(conn, "SELECT count(*) FROM wh_placed_child_reasks")).IsEqualTo(0L);
+  }
+
+  /// <summary>
+  /// #3087: the widened candidates are read only from streams recorded identity unresolved for the event's own origin. An
+  /// unflagged event of an origin that names ids, in a stream with no ledger row, one recorded lost, one the origin cannot
+  /// compare, or one unresolved only for another origin, is never asked.
+  /// </summary>
+  [Test]
+  public async Task Ask_AnUnflaggedEvent_OutsideAStreamUnresolvedForItsOrigin_IsNeverAskedAsync() {
+    await using var conn = await _openAsync();
+    var (origin, other) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var (plain, lost, uncomparable, foreign) = (TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value, TrackedGuid.New().Value);
+    await _heldAsync(conn, TrackedGuid.New().Value, plain, origin, 21, 1, flags: 0);
+    await _heldAsync(conn, TrackedGuid.New().Value, lost, origin, 22, 1, flags: 0);
+    await _identityRowAsync(conn, origin, lost, reason: "identity");
+    await _heldAsync(conn, TrackedGuid.New().Value, uncomparable, origin, 23, 1, flags: 0);
+    await _identityRowAsync(conn, origin, uncomparable, reason: "uncomparable");
+    await _heldAsync(conn, TrackedGuid.New().Value, foreign, origin, 24, 1, flags: 0);
+    await _identityRowAsync(conn, other, foreign);
+    await _answersIdsAsync(conn, origin);
+    await _answersIdsAsync(conn, other);
+
+    var asked = await _store().AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0, CancellationToken.None);
+
+    await Assert.That(asked).IsNull().Because("only a stream unresolved for the event's own origin is read for events to ask");
+    await Assert.That(await _countAsync(conn, "SELECT count(*) FROM wh_placed_child_reasks")).IsEqualTo(0L);
+  }
+
+  /// <summary>
+  /// #3087: with the flag no longer a filter, the ask still reads only the identity streams, through the stream index. On
+  /// a large store holding a long lane of the origin's unflagged events in streams that are not identity unresolved, one
+  /// call reads at most its page of held events (<c>p_max_read</c>) and takes the legacy children in it; the identity
+  /// streams past its page wait for the next call.
+  /// </summary>
+  [Test]
+  public async Task Ask_UnflaggedLegacyChildren_OnALargeStore_OneCallReadsAtMostItsPage_ByTheStreamIndexAsync() {
+    const int OTHERS = 60_000;
+    const int LANE = 20_000;
+    const int STREAMS = 40;
+    const int CHILDREN = 5;
+    const long PAGE = 50;
+    const int BATCH = 10;
+    await using var dataSource = NpgsqlDataSource.Create(ConnectionString);
+    await using var conn = await dataSource.OpenConnectionAsync();
+    var origin = TrackedGuid.New().Value;
+    // The origin's long lane of unflagged, positioned events, one per stream, none identity unresolved, among other origins.
+    await _execAsync(conn, $"""
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, commit_sequence, created_at,
+                                  origin_service_id, origin_commit_sequence, flags)
+      SELECT gen_random_uuid(), x.s, x.s, 'Probe', 1, @t, nextval('wh_commit_seq'), NOW(), x.o, x.g, 0
+      FROM (SELECT g, gen_random_uuid() AS s, CASE WHEN g <= {LANE} THEN @o ELSE gen_random_uuid() END AS o
+            FROM generate_series(1, {OTHERS + LANE}) AS g) x
+      """, ("t", TYPE), ("o", origin));
+    for (var s = 0; s < STREAMS; s++) {
+      var stream = TrackedGuid.New().Value;
+      var children = _children(CHILDREN);
+      for (var k = 0; k < CHILDREN; k++) {
+        await _heldAsync(conn, children[k], stream, origin, 100_000 + (s * CHILDREN) + k, k + 1, flags: 0);
+      }
+      await _identityRowAsync(conn, origin, stream);
+    }
+    await _answersIdsAsync(conn, origin);
+    await _execAsync(conn, "ANALYZE wh_event_store; ANALYZE wh_integrity_ledger");
+
+    var nodes = await _plansOfAsync(conn, $"SELECT * FROM wh_placed_child_reask_ask({BATCH}, INTERVAL '1 day', NOW(), p_max_read => {PAGE})");
+    var taken = await _countAsync(conn, "SELECT count(*) FROM wh_placed_child_reasks");
+    var streamsRead = await _countAsync(conn, "SELECT count(*) FROM wh_placed_child_reask_streams");
+
+    var reads = nodes.Where(n => n.Relation == "wh_event_store").ToList();
+    var rowsRead = reads.Sum(n => n.RowsRead);
+    Console.WriteLine($"#3087 widened re-ask: wh_event_store rows read {rowsRead} by "
+      + string.Join(", ", reads.Select(n => $"{n.Type} {n.Index}").Distinct())
+      + $", page {PAGE}, children taken {taken}, streams read {streamsRead} of {STREAMS}, lane {LANE}, store {OTHERS + LANE + (STREAMS * CHILDREN)}");
+    await Assert.That(taken).IsEqualTo(PAGE).Because("one call takes the unflagged legacy children of its page, and no more");
+    await Assert.That(streamsRead).IsEqualTo(PAGE / CHILDREN).Because("the identity streams past the page wait for the next call");
+    await Assert.That(reads).IsNotEmpty().Because("precondition: the ask's statements were explained");
+    await Assert.That(reads.Any(n => n.Type == "Seq Scan")).IsFalse().Because("the ask never scans the store");
+    await Assert.That(reads.Any(n => n.Index == "idx_event_store_origin_lane")).IsFalse()
+      .Because("the ask reads its identity streams by the stream index, never the origin's lane");
+    await Assert.That(rowsRead).IsLessThanOrEqualTo((2 * PAGE) + BATCH)
+      .Because("the page, the spent check over the streams the page read to their end, and the asked batch by its key");
   }
 
   private sealed record PlanNode(string Type, string? Relation, string? Index, long RowsRead);
