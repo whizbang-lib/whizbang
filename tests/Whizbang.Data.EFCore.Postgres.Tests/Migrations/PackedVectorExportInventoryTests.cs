@@ -119,6 +119,10 @@ public partial class PackedVectorExportInventoryTests {
       "#3028: reads the commit sequence of an apply's collective (hot or archived) to order re-decisions and catch-ups; it reads no body"),
     ["src/Whizbang.Data.Postgres/Collective/CollectiveLosses.cs"] = (1, Use.InProcess,
       "#3031: probes whether a legacy collective is still stored, hot or archived (SELECT 1); it reads no body"),
+    ["src/Whizbang.Data.Postgres/Collective/CollectiveLegacySettling.cs"] = (1, Use.InProcess,
+      "#3028 D5: reads an archived collective's scope tenant (scope->>'t') to give a legacy apply its tenant; it reads no body"),
+    ["src/Whizbang.Data.Postgres/Collective/CollectiveRecapture.cs"] = (1, Use.InProcess,
+      "#3028 A.6: reads an archived event's version to start a recapture's rewind below an archived cut; it reads no body"),
   };
 
   [Test]
