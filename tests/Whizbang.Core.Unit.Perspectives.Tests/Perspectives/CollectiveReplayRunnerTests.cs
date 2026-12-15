@@ -549,10 +549,10 @@ public class CollectiveReplayRunnerTests {
     _ = await harness.RewindAsync(userId);
 
     var set = harness.Rows.Decisions.Single(static d => d is not null)!;
-    await Assert.That(set.Decisions).IsEquivalentTo(new[] {
+    await Assert.That(set.Decisions).IsEquivalentTo([
       new CollectiveRowDecision(4, Reached: false, WasReached: true, null, null),
       new CollectiveRowDecision(5, Reached: true, WasReached: false, anchor, 9),
-    }, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+    ], TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("each is written as the fold decided it, with the anchor at its cut");
     await Assert.That((set.ModelName, set.PerspectiveName, set.StartEventId))
       .IsEqualTo((TypeNameFormatter.FormatClrTypeName(typeof(PermissionSetModel)), harness.PerspectiveName, (Guid?)null));

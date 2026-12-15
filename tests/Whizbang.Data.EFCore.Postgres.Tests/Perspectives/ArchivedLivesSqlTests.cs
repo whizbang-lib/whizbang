@@ -224,10 +224,10 @@ public class ArchivedLivesSqlTests {
 
     // The mover's own statement, planned with its parameters, on a table of 5000 live records.
     await db.ExecuteAsync("ANALYZE " + LivesDatabase.ORDER_TABLE);
-    var plan = await _moverPlanAsync(db, LivesDatabase.ORDER_TABLE);
-    await Assert.That(plan.IndexNames).Contains(ORDER_DELETED_INDEX).Because(plan.Text);
-    await Assert.That(plan.SequentiallyScanned).DoesNotContain(LivesDatabase.ORDER_TABLE)
-      .Because("the scan stays bounded by the deleted records however many live ones the table holds: " + plan.Text);
+    var (indexNames, sequentiallyScanned, planText) = await _moverPlanAsync(db, LivesDatabase.ORDER_TABLE);
+    await Assert.That(indexNames).Contains(ORDER_DELETED_INDEX).Because(planText);
+    await Assert.That(sequentiallyScanned).DoesNotContain(LivesDatabase.ORDER_TABLE)
+      .Because("the scan stays bounded by the deleted records however many live ones the table holds: " + planText);
   }
 
   [Test]
@@ -391,5 +391,5 @@ public class ArchivedLivesSqlTests {
 
   // The database's clock less an interval: a time the archive's window, measured on that clock, compares with.
   private static async Task<DateTimeOffset> _dbNowAsync(LivesDatabase db, string ago) =>
-    new(DateTime.SpecifyKind((await db.ScalarAsync<DateTime>($"SELECT (now() - interval '{ago}') AT TIME ZONE 'UTC'")), DateTimeKind.Utc));
+    new(DateTime.SpecifyKind(await db.ScalarAsync<DateTime>($"SELECT (now() - interval '{ago}') AT TIME ZONE 'UTC'"), DateTimeKind.Utc));
 }

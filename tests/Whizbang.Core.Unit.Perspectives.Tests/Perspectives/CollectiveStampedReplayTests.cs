@@ -614,9 +614,9 @@ public class CollectiveStampedReplayTests {
     _ = await applier.InterleaveAfterAsync(typeof(Model), [e1], _fromStart(), CancellationToken.None);
 
     await Assert.That(setup.LossReads).IsEqualTo(1).Because("a replay scope asks once per tenant and model");
-    await Assert.That(losses.Losses.Select(static l => (l.ApplyId, l.Tenant, l.ModelName))).IsEquivalentTo(new[] {
+    await Assert.That(losses.Losses.Select(static l => (l.ApplyId, l.Tenant, l.ModelName))).IsEquivalentTo([
       (1L, (string?)TENANT, TypeNameFormatter.FormatClrTypeName(typeof(Model))), (2L, (string?)null, TypeNameFormatter.FormatClrTypeName(typeof(Model))),
-    }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    ], TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That(warnings.Lines.Count(l => l.Contains(first.ToString(), StringComparison.Ordinal))).IsEqualTo(1)
       .Because("the read that recorded it raises its one alert, with no metrics registered");
     await Assert.That(warnings.Lines.Any(l => l.Contains(second.ToString(), StringComparison.Ordinal))).IsFalse()

@@ -31,7 +31,7 @@ public class CollectiveCoverageSoftDeleteTests {
     var deleted = (await h.LivesAsync(a)).Single();
     await Assert.That(deleted.DeletedId).IsEqualTo(closed).Because("the control: the close soft deleted the record");
     await Assert.That(deleted.Data).Contains("\"Bonus\": 10").Because("Apply updates the deleted record in place");
-    await Assert.That((await h.StampsAsync(a, bonus)).Select(s => s.LifeId).ToList()).IsEquivalentTo(new[] { events[0] })
+    await Assert.That((await h.StampsAsync(a, bonus)).Select(s => s.LifeId).ToList()).IsEquivalentTo([events[0]])
       .Because("the stamp is keyed by the record's life: the event that started it, whatever deleted it since");
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
@@ -75,7 +75,7 @@ public class CollectiveCoverageSoftDeleteTests {
 
     await Assert.That(whileDeleted).Contains("\"Balance\": 100").Because("Defer leaves the deleted record alone");
     await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("7").Because("the reset folds after the undelete, then the credit");
-    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, reset))).IsEquivalentTo(new[] { reopened })
+    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, reset))).IsEquivalentTo([reopened])
       .Because("the catch-up anchors at the undelete event");
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
@@ -95,7 +95,7 @@ public class CollectiveCoverageSoftDeleteTests {
     await h.PlaceBeforeLastAsync(events, closed);
     await CollectivePhases.HistoryChangedAsync(h, a, closed);
 
-    await Assert.That(CollectiveHarness.Anchors(before)).IsEquivalentTo(new[] { events[^1] })
+    await Assert.That(CollectiveHarness.Anchors(before)).IsEquivalentTo([events[^1]])
       .Because("stamped: the reset reached the live record at the credit of 5");
     var deleted = (await h.LivesAsync(a)).Single();
     await Assert.That(deleted.DeletedId).IsEqualTo(closed);
@@ -129,7 +129,7 @@ public class CollectiveCoverageSoftDeleteTests {
 
     await Assert.That(unfinished).IsTrue().Because("the re-decision deferred the reset for the deleted record, on its open absence");
     await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("7").Because("the reset folds after the undelete, then the credit");
-    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, reset))).IsEquivalentTo(new[] { reopened })
+    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, reset))).IsEquivalentTo([reopened])
       .Because("the catch-up anchors at the undelete event");
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
@@ -202,7 +202,7 @@ public class CollectiveCoverageSoftDeleteTests {
 
     await Assert.That(openWhileDeleted).IsEqualTo(1L).Because("one absence, the one the live delete recorded");
     await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("0").Because("the reset folds once, after the undelete");
-    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, reset))).IsEquivalentTo(new[] { reopened });
+    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, reset))).IsEquivalentTo([reopened]);
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
   }

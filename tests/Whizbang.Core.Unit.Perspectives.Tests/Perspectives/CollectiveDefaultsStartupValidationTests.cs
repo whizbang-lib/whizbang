@@ -45,7 +45,7 @@ public class CollectiveDefaultsStartupValidationTests {
   [Arguments("Whizbang:Postgres:CollectiveApplyStatementTimeoutSeconds", "Whizbang:Collectives:StatementTimeoutSeconds")]
   [Arguments("Whizbang:Postgres:CollectiveReplaySpecCacheCapacity", "Whizbang:Collectives:ReplaySpecCacheCapacity")]
   public async Task TheReplacedPostgresKeys_AreDeclaredRemoved_NamingTheirReplacementAsync(string removed, string replacement) {
-    await Assert.That(ConfigurationManifestRegistry.FindRemovedKey(removed)?.ReplacedBy).IsEquivalentTo(new[] { replacement });
+    await Assert.That(ConfigurationManifestRegistry.FindRemovedKey(removed)?.ReplacedBy).IsEquivalentTo([replacement]);
   }
 
   // A named database's section (Whizbang:Postgres:<name>:...) carried the same three keys, so each is declared removed
@@ -55,7 +55,7 @@ public class CollectiveDefaultsStartupValidationTests {
   [Arguments("Whizbang:Postgres:orders:CollectiveApplyStatementTimeoutSeconds", "Whizbang:Collectives:StatementTimeoutSeconds")]
   [Arguments("Whizbang:Postgres:Reporting:CollectiveReplaySpecCacheCapacity", "Whizbang:Collectives:ReplaySpecCacheCapacity")]
   public async Task TheReplacedPerDatabaseKeys_AreDeclaredRemoved_ForAnyDatabaseNameAsync(string removed, string replacement) {
-    await Assert.That(ConfigurationManifestRegistry.FindRemovedKey(removed)?.ReplacedBy).IsEquivalentTo(new[] { replacement });
+    await Assert.That(ConfigurationManifestRegistry.FindRemovedKey(removed)?.ReplacedBy).IsEquivalentTo([replacement]);
   }
 
   private static ServiceProvider _provider(Dictionary<string, string?> values) {
