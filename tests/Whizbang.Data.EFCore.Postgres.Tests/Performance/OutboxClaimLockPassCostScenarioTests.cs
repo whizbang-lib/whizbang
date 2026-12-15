@@ -52,7 +52,7 @@ public class OutboxClaimLockPassCostScenarioTests : EFCoreTestBase {
     var latencies = new List<double>(LATENCY_CALLS);
     var leasedPerCall = 0;
     for (var i = 0; i < LATENCY_CALLS; i++) {
-      var watch = Stopwatch.StartNew();
+      var watch = Stopwatch.StartNew(); // review-checks:allow: a measurement records elapsed time; nothing waits on it or asserts it
       leasedPerCall = (await _claimAsync(conn, instance, commit: false)).Count;
       latencies.Add(watch.Elapsed.TotalMilliseconds);
     }
@@ -105,7 +105,7 @@ public class OutboxClaimLockPassCostScenarioTests : EFCoreTestBase {
     }
     var rows = 0;
     var claims = 0;
-    var watch = Stopwatch.StartNew();
+    var watch = Stopwatch.StartNew(); // review-checks:allow: a measurement records elapsed time; nothing waits on it or asserts it
     try {
       await Task.WhenAll(claimers.Select(async (claimer, i) => {
         var conn = connections[i];
