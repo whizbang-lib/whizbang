@@ -1631,6 +1631,30 @@ public interface IWorkCoordinator {
     CancellationToken cancellationToken = default) => GetPerspectiveCoverageGapsAsync(settleWindow, maxGaps, cancellationToken);
 
   /// <summary>
+  /// <see cref="GetPerspectiveCoverageGapsAsync(TimeSpan, int, PerspectiveCoverageGap?, CancellationToken)"/> with the
+  /// streams one query of the walk may visit (#3087). The walk still covers the store up to the report cap, but in queries
+  /// of at most <paramref name="maxStreamsPerQuery"/> streams each, the next starting after the last stream the previous one
+  /// visited, so no single statement's work grows with the store. The default ignores the bound and asks the unbounded
+  /// overload.
+  /// </summary>
+  /// <param name="settleWindow">Only events older than this count (in-flight work is not a gap).</param>
+  /// <param name="maxGaps">Hard bound on returned gaps.</param>
+  /// <param name="after">The last gap of the previous page (its stream and perspective), or null to start over.</param>
+  /// <param name="maxStreamsPerQuery">The streams one query of the walk visits; values below one are read as one.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Distinct (stream, perspective) gaps after <paramref name="after"/>, ordered by stream then perspective, at
+  /// most <paramref name="maxGaps"/> rows.</returns>
+  /// <docs>resilience/stream-integrity#phase-l-local-perspective-coverage-audit</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveCoverageGapWalkPageTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:GetPerspectiveCoverageGapsAsync_PagedWithoutProviderSupport_AsksTheResumedQueryAsync</tests>
+  Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(
+    TimeSpan settleWindow,
+    int maxGaps,
+    PerspectiveCoverageGap? after,
+    int maxStreamsPerQuery,
+    CancellationToken cancellationToken = default) => GetPerspectiveCoverageGapsAsync(settleWindow, maxGaps, after, cancellationToken);
+
+  /// <summary>
   /// Claims the current integrity-audit cycle for the calling instance — the same
   /// first-instance-wins discipline the schema initializer (advisory lock) and the deep-prune
   /// watermark (settings CAS) already apply to their one-per-service work. True: this instance

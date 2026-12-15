@@ -24,8 +24,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [Category("Shard2")]
 public class PerspectiveCoverageGapWalkPageTests : EFCoreTestBase {
   private const string PERSPECTIVE = "CoverageWalkPagePerspective";
+  private const string OTHER_PERSPECTIVE = "CoverageWalkPageOtherPerspective";
   private const string EVENT_TYPE = "Contracts.CoverageWalkPageEvent";
-  private const int STREAMS = 10_000;
+  private const int STREAMS = 20_000;
   private const int PER_STREAM = 10;
   private static readonly TimeSpan _settle = TimeSpan.FromMinutes(60);
 
@@ -38,7 +39,7 @@ public class PerspectiveCoverageGapWalkPageTests : EFCoreTestBase {
     """;
 
   [Test]
-  [Timeout(600_000)]   // a backstop: the seed writes a hundred thousand events
+  [Timeout(600_000)]   // a backstop: the seed writes two hundred thousand events
   public async Task CoverageGaps_OnALargeStoreWithNoGap_ReadAtMostAPagePerStatement_NotTheStoreAsync(CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken);
     await _seedCoveredStoreAsync(conn, cancellationToken);
@@ -86,6 +87,53 @@ public class PerspectiveCoverageGapWalkPageTests : EFCoreTestBase {
       .Because("the last stream of the store is uncovered; one call walks every page before it to report it");
   }
 
+  [Test]
+  public async Task CoverageGaps_WalkedOneStreamPerQuery_NameEveryGapOnceInTheWalksOrderAsync(CancellationToken cancellationToken) {
+    // Pages of one stream, a report cap that fills in the middle of a stream, and covered streams between the gaps: the
+    // pages still name every gap once, in the order one unbounded walk names them.
+    await using var conn = await _openAsync(cancellationToken);
+    await _associateAsync(conn, cancellationToken);
+    await _executeAsync(conn, $"""
+      INSERT INTO wh_message_associations (message_type, normalized_message_type, association_type, target_name, service_name)
+      VALUES ('{EVENT_TYPE}', '{EVENT_TYPE}', 'perspective', '{OTHER_PERSPECTIVE}', 'svc-coverage-walk-page');
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, created_at, commit_sequence)
+      SELECT gen_random_uuid(), s.stream_id, s.stream_id, 'Bulk', '{EVENT_TYPE}', 1, NOW() - INTERVAL '3 days', nextval('wh_commit_seq')
+      FROM (SELECT gen_random_uuid() AS stream_id FROM generate_series(1, 8)) s;
+      INSERT INTO wh_perspective_cursors (stream_id, perspective_name, last_event_id, status, processed_at)
+      SELECT ranked.stream_id, p.name, ranked.event_id, 0, NOW()
+      FROM (SELECT es.stream_id, es.event_id, row_number() OVER (ORDER BY es.stream_id) AS n FROM wh_event_store es) ranked
+      CROSS JOIN (VALUES ('{PERSPECTIVE}'), ('{OTHER_PERSPECTIVE}')) AS p(name)
+      WHERE ranked.n % 2 = 0;
+      """, cancellationToken);
+    await using var ctx = CreateDbContext();
+    var coordinator = _coordinator(ctx);
+
+    var everyGap = await coordinator.GetPerspectiveCoverageGapsAsync(_settle, 100, cancellationToken);
+    var paged = new List<PerspectiveCoverageGap>();
+    PerspectiveCoverageGap? after = null;
+    for (var page = 0; page < 10; page++) {
+      var gaps = await coordinator.GetPerspectiveCoverageGapsAsync(_settle, 3, after, 1, cancellationToken);
+      paged.AddRange(gaps);
+      if (gaps.Count < 3) {
+        break;
+      }
+      after = gaps[^1];
+    }
+
+    await Assert.That(everyGap.Count).IsEqualTo(8).Because("four uncovered streams, each owed to two perspectives");
+    await Assert.That(paged.ConvertAll(g => $"{g.StreamId}:{g.PerspectiveName}"))
+      .IsEquivalentTo(everyGap.Select(g => $"{g.StreamId}:{g.PerspectiveName}").ToList(), TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("each query starts after the last stream the previous one visited, and each call after its previous call's " +
+               "last gap: every gap is named once, in the walk's order");
+  }
+
+  [Test]
+  public async Task TheWalksDefaultPage_IsTheOptionsDefaultAsync() {
+    await Assert.That(new StreamIntegrityOptions().MaxCoverageWalkStreamsPerQuery)
+      .IsEqualTo(PerspectiveCoverageGapSql.DEFAULT_STREAMS_PER_STATEMENT)
+      .Because("a caller that names no page size walks the pages the audit's default asks for");
+  }
+
   // ---------------------------------------------------------------------------------------------
 
   private static string _cursorsForEveryStream => $"""
@@ -111,7 +159,10 @@ public class PerspectiveCoverageGapWalkPageTests : EFCoreTestBase {
       ON CONFLICT DO NOTHING
       """, cancellationToken);
 
-  /// <summary>Ten thousand streams of ten settled, stamped events each, every one folded by the perspective.</summary>
+  /// <summary>
+  /// Twenty thousand streams of ten settled, stamped events each, every one folded by the perspective: the shape of the
+  /// production-volume cell's consumer store.
+  /// </summary>
   private static async Task _seedCoveredStoreAsync(NpgsqlConnection conn, CancellationToken cancellationToken) {
     await _associateAsync(conn, cancellationToken);
     await _executeAsync(conn, $"""

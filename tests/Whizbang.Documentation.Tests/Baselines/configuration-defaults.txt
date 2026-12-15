@@ -300,6 +300,7 @@ Whizbang:StreamIntegrity:MaxAutoRebuildsPerAudit=5
 Whizbang:StreamIntegrity:MaxAutoRepairRequestsPerAudit=25
 Whizbang:StreamIntegrity:MaxAutoRepairRequestsPerCheckpoint=10
 Whizbang:StreamIntegrity:MaxCoverageGapReportsPerAudit=100
+Whizbang:StreamIntegrity:MaxCoverageWalkStreamsPerQuery=50
 Whizbang:StreamIntegrity:MaxDigestsPerManifest=500
 Whizbang:StreamIntegrity:MaxDivergenceReportsPerManifest=100
 Whizbang:StreamIntegrity:MaxDrillDownTypesPerAudit=10

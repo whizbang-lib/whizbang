@@ -6991,27 +6991,70 @@ public class EFCoreWorkCoordinator<TDbContext>(
     int maxGaps,
     PerspectiveCoverageGap? after,
     CancellationToken cancellationToken = default) =>
+    GetPerspectiveCoverageGapsAsync(settleWindow, maxGaps, after, PerspectiveCoverageGapSql.DEFAULT_STREAMS_PER_STATEMENT,
+      cancellationToken);
+
+  /// <inheritdoc />
+  public Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(
+    TimeSpan settleWindow,
+    int maxGaps,
+    PerspectiveCoverageGap? after,
+    int maxStreamsPerQuery,
+    CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync<IReadOnlyList<PerspectiveCoverageGap>>(async (cmd, schema) => {
       // A gap = settled non-ephemeral events + a registered perspective association + NO cursor for
       // that (stream, perspective) + no pending work item — the pipeline is not on it, and never was.
-      cmd.CommandText = PerspectiveCoverageGapSql.Build(schema);
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, $"{(int)settleWindow.TotalSeconds} seconds"));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX, Math.Max(1, maxGaps)));
-      // The empty uuid and the empty name order before every pair: a walk from the beginning.
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_after_stream", after?.StreamId ?? Guid.Empty));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_after_perspective", after?.PerspectiveName ?? string.Empty));
-
+      // #3087: each statement walks one page of streams; the next starts where it stopped, until the report cap is
+      // filled or the store is walked through, so no statement's work grows with the store.
+      var max = Math.Max(1, maxGaps);
       var results = new List<PerspectiveCoverageGap>();
-      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-      while (await reader.ReadAsync(cancellationToken)) {
-        results.Add(new PerspectiveCoverageGap {
-          StreamId = reader.GetGuid(0),
-          PerspectiveName = reader.GetString(1),
-          EventCount = reader.GetInt32(2)
-        });
+      // The empty uuid and the empty name order before every pair: a walk from the beginning.
+      var page = new CoverageWalkPage(settleWindow, Math.Max(1, maxStreamsPerQuery),
+        after?.StreamId ?? Guid.Empty, after?.PerspectiveName ?? string.Empty);
+      while (true) {
+        var next = await _readCoverageGapPageAsync(cmd, schema, page, max - results.Count, results, cancellationToken)
+          .ConfigureAwait(false);
+        if (results.Count >= max || next is not { } nextStream) {
+          return results;
+        }
+        // The next page starts at the first stream this one did not visit, with every perspective of it.
+        page = page with { AfterStream = nextStream, AfterPerspective = string.Empty };
       }
-      return results;
     }, cancellationToken);
+
+  /// <summary>One page of the coverage walk (#3087): its settle window, its stream cap, and the pair it starts after.</summary>
+  private readonly record struct CoverageWalkPage(TimeSpan SettleWindow, int MaxStreams, Guid AfterStream, string AfterPerspective);
+
+  /// <summary>
+  /// Runs one page of the coverage walk (#3087), adding its gaps to <paramref name="results"/>, and answers the stream the
+  /// next page starts at, or null when the page reached the end of the store or the report cap.
+  /// </summary>
+  private static async Task<Guid?> _readCoverageGapPageAsync(
+      System.Data.Common.DbCommand cmd, string schema, CoverageWalkPage page, int maxGaps,
+      List<PerspectiveCoverageGap> results, CancellationToken cancellationToken) {
+    cmd.CommandText = PerspectiveCoverageGapSql.Build(schema);
+    cmd.Parameters.Clear();
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, $"{(int)page.SettleWindow.TotalSeconds} seconds"));
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX, maxGaps));
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_max_streams", page.MaxStreams));
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_after_stream", page.AfterStream));
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_after_perspective", page.AfterPerspective));
+
+    Guid? next = null;
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      if (await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false)) {
+        next = reader.GetGuid(0);
+        continue;
+      }
+      results.Add(new PerspectiveCoverageGap {
+        StreamId = reader.GetGuid(0),
+        PerspectiveName = reader.GetString(1),
+        EventCount = reader.GetInt32(2)
+      });
+    }
+    return next;
+  }
 
   /// <inheritdoc />
   public Task<IReadOnlyList<string>> GetOwnAuditedEventTypesAsync(CancellationToken cancellationToken = default) =>

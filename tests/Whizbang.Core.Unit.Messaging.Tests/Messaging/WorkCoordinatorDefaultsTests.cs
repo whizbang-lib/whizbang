@@ -270,6 +270,17 @@ public class WorkCoordinatorDefaultsTests {
       .Because("a provider that cannot resume answers from the start rather than not at all (#2719)");
   }
 
+  [Test]
+  public async Task GetPerspectiveCoverageGapsAsync_PagedWithoutProviderSupport_AsksTheResumedQueryAsync() {
+    var first = new PerspectiveCoverageGap { StreamId = TrackedGuid.New().Value, PerspectiveName = "P", EventCount = 1 };
+    IWorkCoordinator coordinator = new GapsFromTheStartCoordinator(first);
+
+    var result = await coordinator.GetPerspectiveCoverageGapsAsync(TimeSpan.Zero, 5, first, 10);
+
+    await Assert.That(result).IsEquivalentTo([first])
+      .Because("a provider that cannot page the walk by streams answers the query it has rather than not at all (#3087)");
+  }
+
   /// <summary>A provider that implements only the unresumed coverage-gap query.</summary>
   private sealed class GapsFromTheStartCoordinator(PerspectiveCoverageGap gap) : MinimalWorkCoordinator, IWorkCoordinator {
     Task<IReadOnlyList<PerspectiveCoverageGap>> IWorkCoordinator.GetPerspectiveCoverageGapsAsync(

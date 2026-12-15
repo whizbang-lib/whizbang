@@ -15,13 +15,23 @@ namespace Whizbang.Data.EFCore.Postgres;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamDigestTests.cs:CoverageGaps_LeaveOutAStreamPurgedForThePerspective_ByItsOwnMarkerOrOneForEveryPerspectiveAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamDigestTests.cs:CoverageGaps_ResumeAfterTheLastGapOfThePreviousPage_AndCoverEveryGapOnceAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EvictedRowCoverageSqlTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveCoverageGapWalkPageTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FanOutRoutingSqlTests.cs:AddingAFanOut_ToADeployedService_ReportsNoCoverageGap_ForHistoryStoredBeforeItAsync</tests>
 /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-no-rebuild-on-add</docs>
 internal static class PerspectiveCoverageGapSql {
   /// <summary>
-  /// The query text for one schema. It takes <c>@p_settle</c> (an interval), <c>@p_max</c> (the report cap) and the
-  /// pair to resume after, <c>@p_after_stream</c> and <c>@p_after_perspective</c> (the empty uuid and the empty string
-  /// start from the beginning), and returns <c>(stream_id, target_name, event_count)</c> ordered by stream and perspective.
+  /// The streams one statement of the walk visits when the caller names no bound, the default of
+  /// <see cref="Whizbang.Core.Messaging.StreamIntegrityOptions.MaxCoverageWalkStreamsPerQuery"/> (#3087).
+  /// </summary>
+  internal const int DEFAULT_STREAMS_PER_STATEMENT = 50;
+
+  /// <summary>
+  /// The query text for one schema. It takes <c>@p_settle</c> (an interval), <c>@p_max</c> (the report cap),
+  /// <c>@p_max_streams</c> (the streams one page visits) and the pair to resume after, <c>@p_after_stream</c> and
+  /// <c>@p_after_perspective</c> (the empty uuid and the empty string start from the beginning), and returns
+  /// <c>(stream_id, target_name, event_count)</c> ordered by stream and perspective. When the page ends on its stream cap,
+  /// a last row with a null <c>target_name</c> names the stream the next page starts at; without it the walk reached the
+  /// end of the store or the report cap.
   /// </summary>
   /// <remarks>
   /// <para>
@@ -60,20 +70,29 @@ internal static class PerspectiveCoverageGapSql {
   /// perspectives ordered after the last one. A cap that filled on the same leading gaps every audit never named a gap
   /// further on. The resume bound is a plain range on the stream id, so the walk's first step is still an index seek.
   /// </para>
+  /// <para>
+  /// One statement visits at most <c>@p_max_streams</c> streams (#3087). With no gap to fill the report cap, the walk read
+  /// every stream of the store in one statement, its events and a work-item probe per event, which at production volume
+  /// was a hundred passes over the event table in a single call. The walk takes one step past its page and returns that
+  /// stream as the next page's start, and the coordinator runs the pages one after another
+  /// (<see cref="DEFAULT_STREAMS_PER_STATEMENT"/> streams each unless configured), so one call still walks the whole store
+  /// and a gap is reported on the first audit that reaches it, while no statement's work grows with the store.
+  /// </para>
   /// </remarks>
   /// <param name="schema">The schema-qualified prefix the coordinator resolved for its tables.</param>
   /// <returns>The SQL text.</returns>
   internal static string Build(string schema) => $"""
-    WITH RECURSIVE walk(stream_id) AS (
-      (SELECT es.stream_id FROM {schema}.wh_event_store es
+    WITH RECURSIVE walk(stream_id, depth) AS (
+      (SELECT es.stream_id, 1 FROM {schema}.wh_event_store es
        WHERE es.stream_id >= @p_after_stream
        ORDER BY es.stream_id LIMIT 1)
       UNION ALL
       SELECT (SELECT es.stream_id FROM {schema}.wh_event_store es
               WHERE es.stream_id > w.stream_id
-              ORDER BY es.stream_id LIMIT 1)
+              ORDER BY es.stream_id LIMIT 1), w.depth + 1
       FROM walk w
-      WHERE w.stream_id IS NOT NULL
+      -- one step past the page: the stream the next page starts at (#3087)
+      WHERE w.stream_id IS NOT NULL AND w.depth <= @p_max_streams
     )
     SELECT found.stream_id, found.target_name, found.event_count
     FROM (
@@ -111,9 +130,14 @@ internal static class PerspectiveCoverageGapSql {
         HAVING NOT {PerspectiveEvictionSql.Covers(schema + ".", "w.stream_id", "ma.target_name", "MAX(held.folds_through)")}
         ORDER BY ma.target_name
       ) gap
-      WHERE w.stream_id IS NOT NULL
+      WHERE w.stream_id IS NOT NULL AND w.depth <= @p_max_streams
       LIMIT @p_max
     ) found
+    UNION ALL
+    -- the page ended on its stream cap: the stream the next page starts at, with no perspective (#3087)
+    SELECT w.stream_id, NULL, 0
+    FROM walk w
+    WHERE w.depth = @p_max_streams + 1 AND w.stream_id IS NOT NULL
     ORDER BY 1, 2
     """;
 }
