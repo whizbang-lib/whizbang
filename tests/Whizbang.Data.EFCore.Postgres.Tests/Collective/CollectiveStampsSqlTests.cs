@@ -147,6 +147,21 @@ public class CollectiveStampsSqlTests : EFCoreTestBase {
     await Assert.That(cases).IsEqualTo("f,f,f,f,t,t");
   }
 
+  // #3028 A.7: a cursor an archive parked before 1353 is stored without catch_up_pending. A restore brings a parked cursor
+  // back through jsonb_populate_record, which writes NULL for the missing key, so the column takes NULL (read as false).
+  [Test]
+  public async Task ACursorParkedBeforeCatchUpsExisted_ComesBackThroughItsStoredJsonAsync() {
+    var stream = Guid.CreateVersion7();
+    var restored = await _scalarAsync<string>(
+      "WITH parked AS (SELECT jsonb_build_object('stream_id', @s, 'perspective_name', 'Tests.Parked', 'last_event_id', @s, "
+      + "'status', 2, 'processed_at', now()) AS cursor_row), "
+      + "back AS (INSERT INTO wh_perspective_cursors SELECT (jsonb_populate_record(NULL::wh_perspective_cursors, p.cursor_row)).* "
+      + "FROM parked p RETURNING status, catch_up_pending) "
+      + "SELECT status || ':' || COALESCE(catch_up_pending::text, 'null') FROM back", ("s", stream));
+
+    await Assert.That(restored).IsEqualTo("2:null").Because("the parked cursor comes back; a missing flag reads as no catch-up");
+  }
+
   // #3028 D14, E26: a per-backend cache hands interleaved blocks to two backends, so neither the stamps' order nor the
   // applies' (the order a catch-up advances through) would follow time.
   [Test]
