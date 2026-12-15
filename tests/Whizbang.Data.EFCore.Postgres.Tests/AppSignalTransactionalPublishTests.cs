@@ -17,6 +17,7 @@ using Whizbang.Core.Notifications;
 using Whizbang.Core.Notifications.AppSignals;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Signals;
+using Whizbang.Data.Dapper.Postgres.Tests;
 using Whizbang.Data.EFCore.Postgres.Tests.Generated;
 using Whizbang.Data.Postgres.Notifications;
 
