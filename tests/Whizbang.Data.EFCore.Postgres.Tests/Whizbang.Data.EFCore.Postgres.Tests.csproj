@@ -116,6 +116,9 @@
     <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/InMemoryArchiveObjectStore.cs" Link="Shared/Archival/InMemoryArchiveObjectStore.cs" />
     <!-- #3124: the LISTEN probe the app-signal transaction tests read notifications through, shared with the Dapper tests. -->
     <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/AppSignalNotifyProbe.cs" Link="Shared/AppSignals/AppSignalNotifyProbe.cs" />
+    <!-- #3126: the one way a test waits for a notification, which ends even when Npgsql loses the cancel, shared with the
+         Dapper tests. -->
+    <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/PgNotificationWait.cs" Link="Shared/Notifications/PgNotificationWait.cs" />
     <!-- #3007: the held-set volume scenario dispatches through the inbox dispatch's own queue, compiled here from its source
          (an internal type; granting this project Core's internals makes Core's internal query extensions ambiguous here). -->
     <Compile Include="../../src/Whizbang.Core/Workers/FairShareDispatchQueue.cs" Link="Shared/Workers/FairShareDispatchQueue.cs" />

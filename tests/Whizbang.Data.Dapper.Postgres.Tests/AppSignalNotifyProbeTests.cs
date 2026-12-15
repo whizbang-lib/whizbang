@@ -5,6 +5,7 @@ using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Tests.PostgresNotifications;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 
@@ -27,7 +28,7 @@ public class AppSignalNotifyProbeTests : PostgresTestBase {
     var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var probe = await AppSignalNotifyProbe.ListenAsync(ConnectionString, TOPIC, (connection, _) => {
       waiting.TrySetResult();
-      return connection.WaitAsync(CancellationToken.None);
+      return PgNotificationWait.WaitIgnoringCancellationAsync(connection, CancellationToken.None);
     }, cancellationToken);
     await waiting.Task.WaitAsync(cancellationToken);
 
