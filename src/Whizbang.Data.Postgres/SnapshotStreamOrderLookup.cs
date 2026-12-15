@@ -41,7 +41,7 @@ public static class SnapshotStreamOrderLookup {
   /// guess skips the events in between and leaves nothing pending to repair them.
   /// </summary>
   private const string BY_VERSION_SQL = """
-    SELECT s.snapshot_event_id, s.snapshot_version, s.snapshot_data, s.archived_through_version, s.collectives_through_sequence, s.is_tip
+    SELECT s.snapshot_event_id, s.snapshot_version, s.snapshot_data, s.archived_through_version, s.collectives_through_sequence, s.is_tip, s.stamp_mark
     FROM wh_perspective_snapshots s
     WHERE s.stream_id = @p_stream_id
       AND s.perspective_name = @p_perspective_name
@@ -58,7 +58,7 @@ public static class SnapshotStreamOrderLookup {
   /// never had the defect.
   /// </summary>
   private const string BY_EVENT_ID_SQL = """
-    SELECT s.snapshot_event_id, s.snapshot_version, s.snapshot_data, s.archived_through_version, s.collectives_through_sequence, s.is_tip
+    SELECT s.snapshot_event_id, s.snapshot_version, s.snapshot_data, s.archived_through_version, s.collectives_through_sequence, s.is_tip, s.stamp_mark
     FROM wh_perspective_snapshots s
     WHERE s.stream_id = @p_stream_id
       AND s.perspective_name = @p_perspective_name
@@ -80,7 +80,7 @@ public static class SnapshotStreamOrderLookup {
 
   /// <summary>The stream's newest snapshot by the order snapshots are written in, with its marks.</summary>
   private const string LATEST_SQL = """
-    SELECT s.snapshot_event_id, s.snapshot_version, s.snapshot_data, s.archived_through_version, s.collectives_through_sequence, s.is_tip
+    SELECT s.snapshot_event_id, s.snapshot_version, s.snapshot_data, s.archived_through_version, s.collectives_through_sequence, s.is_tip, s.stamp_mark
     FROM wh_perspective_snapshots s
     WHERE s.stream_id = @p_stream_id
       AND s.perspective_name = @p_perspective_name
@@ -190,7 +190,7 @@ public static class SnapshotStreamOrderLookup {
     return await _readFloorAsync(cmd, ct).ConfigureAwait(false);
   }
 
-  // Reads the one snapshot row a floor query returns: event, version, data, archive mark, collectives mark.
+  // Reads the one snapshot row a floor query returns: event, version, data, archive mark, collectives mark, stamp mark.
   private static async Task<Whizbang.Core.Perspectives.PerspectiveSnapshotFloor?> _readFloorAsync(WhizbangNpgsqlCommand cmd, CancellationToken ct) {
     await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
     if (!await reader.ReadAsync(ct).ConfigureAwait(false)) {
@@ -204,6 +204,7 @@ public static class SnapshotStreamOrderLookup {
     return new Whizbang.Core.Perspectives.PerspectiveSnapshotFloor(snapshotEventId, snapshotVersion, JsonDocument.Parse(snapshotJson), archivedThrough) {
       CollectivesThroughSequence = collectivesThrough,
       IsTip = reader.GetBoolean(5),
+      StampMark = await reader.IsDBNullAsync(6, ct).ConfigureAwait(false) ? null : reader.GetInt64(6),
     };
   }
 }

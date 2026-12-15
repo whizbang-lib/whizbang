@@ -71,4 +71,12 @@ public class PerspectiveMetadata {
   /// <docs>fundamentals/work-coordinator/commit-sequence</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCorePostgresPerspectiveStoreTests.cs:UpsertAsync_WithMetadata_PersistsCommitSequenceForOrderedIdempotencyAsync</tests>
   public long? CommitSequence { get; set; }
+
+  /// <summary>
+  /// The record's life (#3028, #3063): the id of the event that started it, the stream's first or a Resurrect. Stable
+  /// across a delete and an undelete, so a collective's stamp on the record names it whatever deleted it since. Null on a
+  /// record written before life ids were recorded.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events</docs>
+  public string? LifeId { get; set; }
 }

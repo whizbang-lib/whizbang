@@ -121,6 +121,27 @@ public record RebuildResult(
   public int StreamsRequested { get; init; }
 
   /// <summary>
+  /// The collectives the rebuild could not fold because their payload is gone (#3031): applied before stamping, so no
+  /// record says which rows they reached, and their stream later archived and its archive deleted, or purged, by an
+  /// operator. Each is recorded once on its apply, alerted once and counted; the rebuild completes without it.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rebuild#reading-the-result</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectivePayloadLossTests.cs:ACollectiveAppliedBeforeStamping_WhosePayloadIsGone_IsLeftOut_RecordedOnceNamingIt_AlertedAndCounted_AndTheRebuildReportsItAsync</tests>
+  public IReadOnlyList<CollectiveLoss> RecordedLosses { get; init; } = [];
+
+  /// <summary>
+  /// How the rebuild ended: failed, completed, or completed with recorded losses (<see cref="RecordedLosses"/>), which is
+  /// never reported as a plain success.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rebuild#reading-the-result</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveReplayLossesTests.cs:ARebuildResult_SaysHowItEnded_LossesNeverAPlainSuccessAsync</tests>
+  public RebuildOutcome Outcome => (Success, RecordedLosses.Count) switch {
+    (false, _) => RebuildOutcome.Failed,
+    (true, 0) => RebuildOutcome.Completed,
+    _ => RebuildOutcome.CompletedWithRecordedLosses,
+  };
+
+  /// <summary>
   /// How many of the streams were refused because they are state-based (ephemeral or compacted) and so not a
   /// rebuildable source of truth. Their rows are left as they are.
   /// </summary>

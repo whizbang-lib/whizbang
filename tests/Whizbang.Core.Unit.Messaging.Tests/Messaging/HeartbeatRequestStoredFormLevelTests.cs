@@ -28,8 +28,8 @@ public class HeartbeatRequestStoredFormLevelTests {
     await Assert.That(json.RootElement.EnumerateObject().Select(p => p.Name))
       .IsEquivalentTo([HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY,
         HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY,
-        HeartbeatRequest.READ_CONTRACT_LEVEL_KEY, HeartbeatRequest.STREAM_ORDER_LEVEL_KEY,
-        HeartbeatRequest.INTEGRITY_LEVEL_KEY]);
+        HeartbeatRequest.READ_CONTRACT_LEVEL_KEY, HeartbeatRequest.STREAM_ORDER_LEVEL_KEY, HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY,
+        HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL_KEY, HeartbeatRequest.INTEGRITY_LEVEL_KEY]);
     await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.STORED_FORM_LEVEL_KEY).GetInt32())
       .IsEqualTo(HeartbeatRequest.STORED_FORM_LEVEL);
   }
@@ -44,7 +44,7 @@ public class HeartbeatRequestStoredFormLevelTests {
     await Assert.That(json.RootElement.GetProperty("zone").GetString()).IsEqualTo("a");
     await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.STORED_FORM_LEVEL_KEY).GetInt32())
       .IsEqualTo(HeartbeatRequest.STORED_FORM_LEVEL).Because("the marker says what this build reads; a caller cannot lower it");
-    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(8).Because("each marker is written once");
+    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(10).Because("each marker is written once");
   }
 
   [Test]
@@ -103,7 +103,8 @@ public class HeartbeatRequestStoredFormLevelTests {
       HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY, HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY,
       HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.STRONG_ID_DOCUMENT_FORM_KEY,
       HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.READ_CONTRACT_LEVEL_KEY,
-      HeartbeatRequest.STREAM_ORDER_LEVEL_KEY, HeartbeatRequest.INTEGRITY_LEVEL_KEY, "zone"])
+      HeartbeatRequest.STREAM_ORDER_LEVEL_KEY, HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY,
+      HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL_KEY, HeartbeatRequest.INTEGRITY_LEVEL_KEY, "zone"])
       .Because("each marker is written once, beside the caller's keys");
   }
 
@@ -136,6 +137,7 @@ public class HeartbeatRequestStoredFormLevelTests {
     string[] markers = [HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY,
       HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY,
       HeartbeatRequest.STRONG_ID_DOCUMENT_FORM_KEY, HeartbeatRequest.READ_CONTRACT_LEVEL_KEY, HeartbeatRequest.STREAM_ORDER_LEVEL_KEY,
+      HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY, HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL_KEY,
       HeartbeatRequest.INTEGRITY_LEVEL_KEY];
     var lookalikes = markers.Select(m => "x" + m[1..]).ToArray();
     var given = new System.Text.Json.Nodes.JsonObject();
@@ -171,6 +173,28 @@ public class HeartbeatRequestStoredFormLevelTests {
     await Assert.That(json.RootElement.GetProperty("stream_order_level").GetInt32()).IsEqualTo(1)
       .Because("migration 1200 puts stream order rule 2 in force only once every live instance says level 1 or higher under this key (#2994)");
     await Assert.That(json.RootElement.EnumerateObject().Count(p => p.Name == HeartbeatRequest.STREAM_ORDER_LEVEL_KEY)).IsEqualTo(1)
+      .Because("a caller cannot set or leave out the marker");
+  }
+
+  [Test]
+  public async Task PerspectiveLivesLevel_IsOne_TheLevelThatKeepsPerspectiveLivesAsync() {
+    using var given = JsonDocument.Parse("""{"perspective_lives_level":0}""");
+    using var json = JsonDocument.Parse(new HeartbeatRequest(_instance, "svc", "host", 1, Metadata: given.RootElement).MetadataJson());
+
+    await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY).GetInt32()).IsEqualTo(1)
+      .Because("the perspective lives gate opens only once every live instance says level 1 or higher under this key (#3063)");
+    await Assert.That(json.RootElement.EnumerateObject().Count(p => p.Name == HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY)).IsEqualTo(1)
+      .Because("a caller cannot set or leave out the marker");
+  }
+
+  [Test]
+  public async Task CollectiveStampingLevel_IsOne_TheLevelThatStampsCollectiveAppliesAsync() {
+    using var given = JsonDocument.Parse("""{"collective_stamping_level":0}""");
+    using var json = JsonDocument.Parse(new HeartbeatRequest(_instance, "svc", "host", 1, Metadata: given.RootElement).MetadataJson());
+
+    await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL_KEY).GetInt32()).IsEqualTo(1)
+      .Because("the collective stamping gate opens only once every live instance says level 1 or higher under this key (#3028)");
+    await Assert.That(json.RootElement.EnumerateObject().Count(p => p.Name == HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL_KEY)).IsEqualTo(1)
       .Because("a caller cannot set or leave out the marker");
   }
 

@@ -50,6 +50,10 @@ public partial class HeartbeatMarkerGateGuardTests {
       ["1200_AStreamIsOrderedByTheRuleEveryInstanceHasReached.sql",
        "1207_AReleaseBeforeTheStreamOrderSwitchStandsDownOnceItOpens.sql",
        "1207_AReleaseBeforeTheStreamOrderSwitchStandsDownOnceItOpens.down.sql"]),
+    new(HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY, 1, "#3063 perspective record lives",
+      ["1350_APerspectiveRecordHasLives.sql"]),
+    new(HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL_KEY, 1, "#3028 collective stamping",
+      ["1352_ACollectiveApplyStampsTheRecordsItReaches.sql"]),
   ];
 
   /// <summary>A marker a migration reads only to report it, never to gate on: the feature it belongs to and its files.</summary>

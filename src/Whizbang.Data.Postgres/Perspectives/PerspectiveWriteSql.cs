@@ -55,28 +55,34 @@ internal static class PerspectiveWriteSql {
 
   /// <summary>
   /// The purge of a table's rows, by id. With a fence it binds <c>@fps</c> and <c>@fes</c> beside <c>@ids</c> and holds
-  /// each purged row's partition at its epoch (#2556).
+  /// each purged row's partition at its epoch (#2556). #3063: the streams' deleted records archived apart from them go in
+  /// the same statement, under the same holds; <c>@wb_store</c> binds the table's archive key
+  /// (<see cref="PerspectiveLifeSql.ArchiveKeyOf"/>).
   /// </summary>
   internal static string PurgeStatement(string table, PerspectiveWriteFence? fence = null, string? cursorPrefix = null) {
+    var archive = "WITH wb_archived AS (DELETE FROM " + PerspectiveLifeSql.ArchiveTableBeside(table) + " wb_a ";
     if (fence is null && cursorPrefix is null) {
-      return "DELETE FROM " + table + " WHERE id = ANY(@ids)";
+      return archive + "WHERE wb_a.table_name = @wb_store AND wb_a.stream_id = ANY(@ids)) DELETE FROM " + table + " WHERE id = ANY(@ids)";
     }
     // #2788: a strict perspective's purge binds each row's perspective, generation and rebuild hold (@cns, @cgs, @chs)
     // beside the epoch.
     var arrays = "@ids" + (fence is null ? "" : ", @fps, @fes") + (cursorPrefix is null ? "" : ", @cns, @cgs, @chs");
     var columns = "id" + (fence is null ? "" : ", p, e") + (cursorPrefix is null ? "" : ", n, g, h");
-    var sql = "DELETE FROM " + table + " USING unnest(" + arrays + ") AS wb_f(" + columns + ") WHERE " + table + ".id = wb_f.id";
+    var holds = "";
     if (fence is not null) {
-      sql += SQL_AND + fence.Hold("wb_f.p", "wb_f.e");
+      holds += SQL_AND + fence.Hold("wb_f.p", "wb_f.e");
     }
     if (cursorPrefix is not null) {
-      sql += SQL_AND + PerspectiveCursorFenceSql.Hold(cursorPrefix, "wb_f.id", "wb_f.n", "wb_f.g", "wb_f.h");
+      holds += SQL_AND + PerspectiveCursorFenceSql.Hold(cursorPrefix, "wb_f.id", "wb_f.n", "wb_f.g", "wb_f.h");
     }
-    return sql;
+    var rows = " USING unnest(" + arrays + ") AS wb_f(" + columns + ") WHERE ";
+    return archive + rows + "wb_a.table_name = @wb_store AND wb_a.stream_id = wb_f.id" + holds + ") "
+      + "DELETE FROM " + table + rows + table + ".id = wb_f.id" + holds;
   }
 
   /// <summary>The read that explains rows a checked statement did not write: their current version, if any.</summary>
-  internal static string VersionsStatement(string table) => "SELECT id, xmin FROM " + table + " WHERE id = ANY(@ids)";
+  internal static string VersionsStatement(string table, PerspectiveLifeKeyShape keyShape = PerspectiveLifeKeyShape.NoLives) =>
+    "SELECT id, xmin FROM " + table + " WHERE id = ANY(@ids)" + PerspectiveLifeKeys.LivePredicate(keyShape);
 
   /// <summary>
   /// The parameter for one physical column's value, the same one the per-stream write binds: a converted document as
@@ -127,10 +133,11 @@ internal static class PerspectiveWriteSql {
     }
 
     if (shape.Operation == PerspectiveWriteOperation.Insert) {
-      return sql.Append(" ON CONFLICT (id) DO NOTHING RETURNING id").ToString();
+      return sql.Append(" ON CONFLICT ").Append(PerspectiveLifeKeys.ConflictTarget(shape.KeyShape)).Append(" DO NOTHING RETURNING id").ToString();
     }
 
-    sql.Append(" ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, metadata = EXCLUDED.metadata, ")
+    sql.Append(" ON CONFLICT ").Append(PerspectiveLifeKeys.ConflictTarget(shape.KeyShape))
+      .Append(" DO UPDATE SET data = EXCLUDED.data, metadata = EXCLUDED.metadata, ")
       .Append("updated_at = CASE WHEN @wb_suppressactivity THEN ").Append(t).Append(".updated_at ELSE EXCLUDED.updated_at END, ")
       .Append("sys_updated_at = EXCLUDED.sys_updated_at, ");
     if (shape.HasExpiry) {
@@ -192,7 +199,8 @@ internal static class PerspectiveWriteSql {
     if (cursorPrefix is not null) {
       sql.Append(", wb_cn, wb_cg, wb_ch");
     }
-    sql.Append(") WHERE ").Append(t).Append(".id = r.id AND ").Append(t).Append(".xmin = r.expected AND (")
+    sql.Append(") WHERE ").Append(t).Append(".id = r.id").Append(PerspectiveLifeKeys.LivePredicate(shape.KeyShape, t + "."))
+      .Append(" AND ").Append(t).Append(".xmin = r.expected AND (")
       .Append(PerspectiveRowVersionCommands.OrderingGuard(t, "r.metadata", shape.OrdersOnEventId)).Append(')');
     if (fence is not null) {
       sql.Append(SQL_AND).Append(fence.Hold("r.wb_fp", "r.wb_fe"));
@@ -254,6 +262,12 @@ internal sealed record PerspectiveWriteShape(
     bool HasExpiry,
     IReadOnlyList<PerspectiveWriteColumn> PhysicalColumns,
     string Signature) {
+  /// <summary>
+  /// The table's key shape (#3063): which conflict target the upsert names and whether the update narrows to the live
+  /// record. Read by the writer before the statement is built; a table that predates lives is written as before.
+  /// </summary>
+  internal PerspectiveLifeKeyShape KeyShape { get; init; }
+
   /// <summary>The shape of one write.</summary>
   internal static PerspectiveWriteShape Of(PendingPerspectiveWrite write) {
     if (write.Row is not { } row) {

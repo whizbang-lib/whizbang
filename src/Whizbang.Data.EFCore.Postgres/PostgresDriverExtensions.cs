@@ -387,7 +387,9 @@ public static class PostgresDriverExtensions {
             sp.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync,
             defaultSchema(sp),
             logger: sp.GetService<ILogger<PostgresStreamPurger>>(),
-            integrityMetrics: sp.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()));
+            integrityMetrics: sp.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()) {
+            CollectiveMetrics = sp.GetService<Whizbang.Core.Observability.PerspectiveMetrics>(),
+          });
         // TURNKEY: a closed saga run's progress is reclaimed behind its bookkeeping (#2695), over the same data source,
         // so each call is a transaction of its own.
         // <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
@@ -448,6 +450,25 @@ public static class PostgresDriverExtensions {
         // <docs>fundamentals/event-store/origin-version-order#the-rule-version</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, StreamOrderGateStep>(
           StreamOrderGateStep.FromServices));
+        // #3063: the perspective lives gate, the stepped key migration of tables an earlier release created, and the one-time
+        // [SoftDeleteMarker] backfill.
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveLivesGateStep>(
+          global::Whizbang.Data.Postgres.Perspectives.PerspectiveLivesGateStep.FromServices));
+        // TURNKEY: #3028: the collective stamping gate opens stamping once every live instance stamps, under the maintainer
+        // duty.
+        // <docs>fundamentals/messaging/collective-events</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Collective.CollectiveStampingGateStep>(
+          global::Whizbang.Data.Postgres.Collective.CollectiveStampingGateStep.FromServices));
+        // TURNKEY: #3028 D4: stamps below their records' replay floors are pruned, bounded per batch and per cycle.
+        // <docs>fundamentals/messaging/collective-events#stamp-retention</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Collective.CollectiveStampPruneStep>(
+          global::Whizbang.Data.Postgres.Collective.CollectiveStampPruneStep.FromServices));
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep>(
+          global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep.FromServices));
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveSoftDeleteBackfillStep>());
+        // #3063: deleted records of a perspective kept under DeletedLivesRetention.ArchiveSeparately move to their archive.
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveDeletedLivesArchiveStep>(
+          global::Whizbang.Data.Postgres.Perspectives.PerspectiveDeletedLivesArchiveStep.FromServices));
         selector.Services.TryAddSingleton<global::Whizbang.Core.Perspectives.IStreamOrderRuleSource>(PostgresStreamOrderRuleSource.FromServices);
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, MetadataHistoryConversionStep>(
           MetadataHistoryConversionStep.FromServices));
@@ -477,6 +498,11 @@ public static class PostgresDriverExtensions {
         // <docs>data/event-store#packed-vectors-no-longer-read</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Singleton<global::Whizbang.Core.Startup.IStartupStep, StoredVectorReadersStartupStep>(
           StoredVectorReadersStartupStep.FromServices));
+        // TURNKEY: #3028: each model a collective handler names is registered when the host starts, before any eviction
+        // of this build, so an eviction records an absence only for a model a collective covers.
+        // <docs>fundamentals/messaging/collective-events#absences</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Singleton<global::Whizbang.Core.Startup.IStartupStep, global::Whizbang.Data.Postgres.Collective.CollectiveModelRegistrationStartupStep>(
+          static sp => new global::Whizbang.Data.Postgres.Collective.CollectiveModelRegistrationStartupStep(sp)));
         // TURNKEY: the maintenance step that converts audit records written before the pointer default (#1588) to the
         // pointer form (#2326), keeping the bodies of [AuditEvent(IncludeBody = true)] types, under the maintainer duty.
         // <docs>fundamentals/events/system-events#audit-body</docs>

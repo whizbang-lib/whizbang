@@ -3,6 +3,7 @@
 
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -264,6 +265,11 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     // [InheritScope] opts the perspective into the safer per-field default.
     var (inheritScopeOnCreate, inheritScopeAlways) = _extractInheritScope(modelType);
 
+    // #3063: where the model's soft-deleted records are kept ([DeletedLives] on the perspective), and the model's
+    // pre-upgrade deletion marker ([SoftDeleteMarker] on one member), each registered by a [ModuleInitializer].
+    var (deletedLivesRetention, deletedLivesArchiveAfterDays) = _resolveDeletedLives(classSymbol);
+    var (softDeleteMarker, softDeleteMarkerIsBool) = _resolveSoftDeleteMarker(namedModel);
+
     return new PerspectiveOrWarning(
         Info: new PerspectiveInfo(
             ClassName: TypeNameUtilities.FullyQualified(classSymbol),
@@ -297,7 +303,11 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
             IsOverwriteOnly: isOverwriteOnly,
             OverwriteDecisiveEventTypes: overwriteDecisive,
             WriteMode: writeMode,
-            OrderGuarantee: orderGuarantee),
+            OrderGuarantee: orderGuarantee,
+            DeletedLivesRetention: deletedLivesRetention,
+            DeletedLivesArchiveAfterDays: deletedLivesArchiveAfterDays,
+            SoftDeleteMarkerJsonName: softDeleteMarker,
+            SoftDeleteMarkerIsBool: softDeleteMarkerIsBool),
         Warning: null
     );
   }
@@ -353,6 +363,59 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
       }
     }
     return ttlRowSeconds;
+  }
+
+  /// <summary>The [ModuleInitializer]s that register a perspective's soft-delete declarations (#3063); empty for none.</summary>
+  private static string _softDeleteRegistration(PerspectiveInfo perspective, string modelTypeName) {
+    var registration = new StringBuilder();
+    if (perspective.DeletedLivesRetention >= 0) {
+      registration.Append("[global::System.Runtime.CompilerServices.ModuleInitializer]\n  internal static void _registerDeletedLives() =>\n")
+        .Append("      global::Whizbang.Core.Perspectives.PerspectiveSoftDeleteRetention.Register(typeof(").Append(modelTypeName)
+        .Append("), (global::Whizbang.Core.Perspectives.DeletedLivesRetention)").Append(perspective.DeletedLivesRetention.ToString(CultureInfo.InvariantCulture))
+        .Append(", ").Append(perspective.DeletedLivesArchiveAfterDays.ToString(CultureInfo.InvariantCulture)).Append(");\n");
+    }
+    if (perspective.SoftDeleteMarkerJsonName is { } marker) {
+      registration.Append("  [global::System.Runtime.CompilerServices.ModuleInitializer]\n  internal static void _registerSoftDeleteMarker() =>\n")
+        .Append("      global::Whizbang.Core.Perspectives.PerspectiveSoftDeleteMarkers.Register(\"").Append(perspective.ClrTypeName)
+        .Append("\", typeof(").Append(modelTypeName).Append("), \"").Append(marker).Append("\", ")
+        .Append(perspective.SoftDeleteMarkerIsBool ? "true" : "false").Append(");");
+    }
+    return registration.ToString();
+  }
+
+  /// <summary>
+  /// Reads a [DeletedLives] on the perspective class (#3063): the retention as its number, and the days a deleted record
+  /// stays in the table, or -1 for each when undeclared (the days are -1 too when the attribute names none).
+  /// </summary>
+  private static (int Retention, int ArchiveAfterDays) _resolveDeletedLives(INamedTypeSymbol classSymbol) {
+    var attribute = classSymbol.GetAttributes().FirstOrDefault(
+        static a => TypeNameUtilities.SimpleNameOrNull(a.AttributeClass) is "DeletedLivesAttribute" or "DeletedLives");
+    if (attribute is null || attribute.ConstructorArguments.Length == 0 || attribute.ConstructorArguments[0].Value is not int retention) {
+      return (-1, -1);
+    }
+    var days = attribute.NamedArguments.FirstOrDefault(static n => n.Key == "ArchiveAfterDays").Value.Value is int d ? d : -1;
+    return (retention, days);
+  }
+
+  /// <summary>
+  /// The model member marked [SoftDeleteMarker] (#3063), by the name the document stores it under, and whether it is a
+  /// <see cref="bool"/> (deleted when true) rather than a timestamp (deleted when set); null when none is marked.
+  /// </summary>
+  private static (string? JsonName, bool IsBool) _resolveSoftDeleteMarker(INamedTypeSymbol model) {
+    for (var type = model; type is not null; type = type.BaseType) {
+      foreach (var member in type.GetMembers()) {
+        if (member is not (IPropertySymbol or IFieldSymbol)
+            || !member.GetAttributes().Any(static a => TypeNameUtilities.SimpleNameOrNull(a.AttributeClass) is "SoftDeleteMarkerAttribute" or "SoftDeleteMarker")) {
+          continue;
+        }
+        var memberType = member is IPropertySymbol property ? property.Type : ((IFieldSymbol)member).Type;
+        var jsonName = member.GetAttributes()
+          .FirstOrDefault(static a => TypeNameUtilities.SimpleNameOrNull(a.AttributeClass) is "JsonPropertyNameAttribute")?
+          .ConstructorArguments.FirstOrDefault().Value as string ?? member.Name;
+        return (jsonName, memberType.SpecialType == SpecialType.System_Boolean);
+      }
+    }
+    return (null, false);
   }
 
   /// <summary>
@@ -619,6 +682,8 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     result = TemplateUtilities.ReplaceRegion(result, "ROW_CAP_REGISTRATION", perspective.RowCapPerScope >= 0
         ? $"[global::System.Runtime.CompilerServices.ModuleInitializer]\n  internal static void _registerRowCap() =>\n      global::Whizbang.Core.Perspectives.PerspectiveRowCapRegistry.Register(typeof({modelTypeName}), {perspective.RowCapPerScope}, \"{perspective.RowCapScopeKey}\");"
         : "");
+    // #3063: a [DeletedLives] perspective registers its model's retention, and a [SoftDeleteMarker] its marker.
+    result = TemplateUtilities.ReplaceRegion(result, "SOFT_DELETE_REGISTRATION", _softDeleteRegistration(perspective, modelTypeName));
     // A1-6b: register a [FullHistory] perspective's name (matching its association target_name = its ClrTypeName)
     // so the close guard can refuse a discard-close of any stream it consumes. Empty for resumable perspectives.
     result = TemplateUtilities.ReplaceRegion(result, "FULL_HISTORY_REGISTRATION", perspective.IsFullHistory
@@ -705,6 +770,12 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     if (_snapshotsBeforeWrite(perspective)) {
       // The write strips this model's promoted fields in place, so its snapshot is taken first (issue #983).
       lines.Add("SnapshotsBeforeWrite = true,");
+    }
+    // #3063: a perspective whose Apply can return an action, or whose model declares a pre-upgrade deletion marker, can
+    // leave a stream with a deleted record and no live one, so its missing-row read asks for the deleted record.
+    if (perspective.EventReturnTypes?.Any(static r => r.ReturnType == ApplyReturnType.ApplyResult) == true
+        || perspective.SoftDeleteMarkerJsonName is not null) {
+      lines.Add("KeepsLives = true,");
     }
     return string.Join("\n", lines);
   }

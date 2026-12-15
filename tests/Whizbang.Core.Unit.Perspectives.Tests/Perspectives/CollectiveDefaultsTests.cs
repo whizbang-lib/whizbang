@@ -11,9 +11,9 @@ namespace Whizbang.Core.Tests.Perspectives;
 /// How a handler's <c>[CollectiveApplyFor]</c> overrides fold onto the global apply policy. A positive
 /// override wins; zero inherits, so a handler that sets nothing applies under the host's policy.
 /// </summary>
-/// <code-under-test>src/Whizbang.Core/Perspectives/CollectiveApplyOptions.cs</code-under-test>
-public class CollectiveApplyOptionsTests {
-  private static readonly CollectiveApplyOptions _global = new() {
+/// <code-under-test>src/Whizbang.Core/Perspectives/CollectiveDefaults.cs</code-under-test>
+public class CollectiveDefaultsTests {
+  private static readonly CollectiveDefaults _global = new() {
     BatchSize = 500,
     StatementTimeoutSeconds = 30,
     SerializeApplies = true,

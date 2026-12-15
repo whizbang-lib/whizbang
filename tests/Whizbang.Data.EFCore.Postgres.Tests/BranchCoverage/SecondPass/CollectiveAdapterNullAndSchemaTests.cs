@@ -71,7 +71,7 @@ public class CollectiveAdapterNullAndSchemaTests {
 
     var affected = await _applyAsync(
       new NullableTicketSpec(s => s.SetProperty(t => t.Lane, (string?)null).SetProperty(t => t.Embedding, (float[]?)null)),
-      new CollectiveApplyOptions { BatchSize = 0 });
+      new CollectiveDefaults { BatchSize = 0 });
 
     await Assert.That(affected).IsEqualTo(1)
       .Because("a non-positive batch size falls back to the default rather than selecting nothing");
@@ -95,7 +95,7 @@ public class CollectiveAdapterNullAndSchemaTests {
     await _runnerWriteAsync(unassigned, new NullableTicketModel { Lane = null, Priority = 1 });
     await _runnerWriteAsync(assigned, new NullableTicketModel { Lane = "hot", Priority = 1 });
 
-    await _applyAsync(new NullableTicketSpec(s => s.SetProperty(t => t.IsUnassigned, t => t.Lane == null)), CollectiveApplyOptions.Default);
+    await _applyAsync(new NullableTicketSpec(s => s.SetProperty(t => t.IsUnassigned, t => t.Lane == null)), CollectiveDefaults.BuiltIn());
 
     await using var conn = await _openAsync();
     await Assert.That(await conn.QuerySingleAsync<bool>($"SELECT (data->>'IsUnassigned')::boolean FROM {TABLE} WHERE id = @id", new { id = unassigned }))
@@ -116,7 +116,7 @@ public class CollectiveAdapterNullAndSchemaTests {
 
     var affected = await _applyAsync(
       new NullableTicketSpec(s => s.SetProperty(t => t.Title, "Changed"), r => r.Data.Priority < noLimit),
-      CollectiveApplyOptions.Default);
+      CollectiveDefaults.BuiltIn());
 
     await Assert.That(affected).IsEqualTo(0);
     await using var conn = await _openAsync();
@@ -145,7 +145,7 @@ public class CollectiveAdapterNullAndSchemaTests {
 
   private sealed class SpecHandler;
 
-  private async Task<int> _applyAsync(ICollectiveSpec<NullableTicketModel> spec, CollectiveApplyOptions options) {
+  private async Task<int> _applyAsync(ICollectiveSpec<NullableTicketModel> spec, CollectiveDefaults options) {
     var entry = new CollectiveApplyEntry(
       typeof(NullableTicketModel), typeof(NullableCollectiveEvent), typeof(SpecHandler), "Apply",
       CollectiveScopeHandling.Framework, CollectiveSpecKind.Linq, (_, _, _) => spec);

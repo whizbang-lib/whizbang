@@ -82,7 +82,7 @@ public class CollectiveOrderingIntegrationTests {
     await using (var ctx = _newContext()) {
       await CollectiveEventApplier<RankedModel>.ApplyAsync(
         entry, new SpecHandler(), new RankedCollectiveEvent { Scope = new TenantCollectiveScope("t-A") },
-        new TenantCollectiveScopeResolver(), ctx, Guid.NewGuid(), CollectiveApplyOptions.Default);
+        new TenantCollectiveScopeResolver(), ctx, Guid.NewGuid(), CollectiveDefaults.BuiltIn());
     }
 
     await using var conn = await _openAsync();

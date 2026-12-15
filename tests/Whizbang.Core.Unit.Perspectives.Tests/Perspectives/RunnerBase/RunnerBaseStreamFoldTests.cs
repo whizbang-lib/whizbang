@@ -217,7 +217,7 @@ public class RunnerBaseStreamFoldTests {
   }
 
   [Test]
-  public async Task FoldAsync_ASoftDeleteWithNoModel_KeepsTheModelAsync() {
+  public async Task FoldAsync_ASoftDeleteOfAStoredRow_ReadsNoModel_ForTheRecordIsDeletedAsync() {
     var harness = new RbHarness();
     var first = harness.Add(harness.Marked("a"));
     _ = harness.Add(harness.Marked("d"));
@@ -227,18 +227,23 @@ public class RunnerBaseStreamFoldTests {
 
     var model = await _fold(harness).FoldAsync(harness.StreamId, []);
 
-    await Assert.That(model).IsSameReferenceAs(stored);
+    await Assert.That(model).IsNull().Because("a deleted record is not the stream's live model (#3063)");
   }
 
   [Test]
-  public async Task FoldAsync_ASoftDeleteWithAModel_TakesThatModelAsync() {
+  public async Task FoldAsync_ASoftDeleteWithAModel_ReadsNoModel_ThenAnUndeleteReadsItAsync() {
     var harness = new RbHarness();
     _ = harness.Add(harness.Marked("d"));
-    harness.Runner.Apply = (model, _) => (model! with { Marks = "deleted" }, ModelAction.Delete);
+    harness.Runner.Apply = (model, @event) => @event is RbOther
+      ? (null, ModelAction.Undelete)
+      : (model! with { Marks = "deleted" }, ModelAction.Delete);
 
-    var model = await _fold(harness).FoldAsync(harness.StreamId, []);
+    var whileDeleted = await _fold(harness).FoldAsync(harness.StreamId, []);
+    _ = harness.Add(new RbOther { StreamId = harness.StreamId });
+    var restored = await _fold(harness).FoldAsync(harness.StreamId, []);
 
-    await Assert.That(model!.Marks).IsEqualTo("deleted");
+    await Assert.That(whileDeleted).IsNull();
+    await Assert.That(restored!.Marks).IsEqualTo("deleted").Because("an undelete continues from the model the record was deleted with");
   }
 
   [Test]

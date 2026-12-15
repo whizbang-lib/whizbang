@@ -361,7 +361,8 @@ public partial class PerspectiveRewindLoopTests {
           jsonb_build_object('EventId', @v1::text, 'EventType', @completedType, 'Timestamp', NOW(),
             'CommitSequence', (SELECT commit_sequence FROM wh_event_store WHERE event_id = @v2)),
           '{}'::jsonb, NOW(), NOW(), 2)
-        ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, metadata = EXCLUDED.metadata;
+        -- The live record of the stream: a perspective table is keyed by (id, deleted_id) (#3063).
+        ON CONFLICT (id, deleted_id) DO UPDATE SET data = EXCLUDED.data, metadata = EXCLUDED.metadata;
         """;
       shape.Parameters.AddWithValue("v1", specimen.Version1);
       shape.Parameters.AddWithValue("v2", specimen.Version2);

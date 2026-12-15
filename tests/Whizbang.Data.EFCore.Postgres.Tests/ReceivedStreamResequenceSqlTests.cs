@@ -274,6 +274,35 @@ public partial class ReceivedStreamResequenceSqlTests : EFCoreTestBase {
     await Assert.That(await _cursorStatusAsync(conn, stream, COLLECTIVE_SINK) & REWIND_REQUIRED).IsEqualTo(0);
   }
 
+  // #3028 I3: the re-sequence changed the history at the lowest slot it moved; a flag still set that says it changed
+  // earlier keeps that, and a change point a cleared flag left behind is replaced.
+  [Test]
+  public async Task AReSequence_RecordsTheLowestSlotItMoved_AsWhereTheHistoryChangedAsync() {
+    await using var conn = await _openAsync();
+    var stream = _newId();
+    var ids = _ids(4);
+    var (d, a, b, c) = (ids[0], ids[1], ids[2], ids[3]);
+    await _seedAsync(conn, stream, new Seed(d, 1, _originA), new Seed(b, 2, _originA), new Seed(c, 3, _originA), new Seed(a, 4, _originA));
+    await _cursorAsync(conn, stream, P1, a);
+    await _cursorAsync(conn, stream, P2, a);
+    await _executeAsync(conn,
+      "UPDATE wh_perspective_cursors SET history_changed_at = $3 WHERE stream_id = $1 AND perspective_name = $2", stream, P1, d);
+    await _executeAsync(conn,
+      "UPDATE wh_perspective_cursors SET status = status | 32, rewind_trigger_event_id = $3, history_changed_at = $3 "
+      + "WHERE stream_id = $1 AND perspective_name = $2", stream, P2, d);
+
+    _ = await _resequencer().ResequenceAsync(_request());
+
+    await Assert.That(await _changedAtAsync(conn, stream, P1)).IsEqualTo(a)
+      .Because("the first event stayed in its slot; the history changed where the re-sequence put the event it moved first");
+    await Assert.That(await _changedAtAsync(conn, stream, P2)).IsEqualTo(d)
+      .Because("a flag still set already says the history changed earlier");
+  }
+
+  private static Task<Guid> _changedAtAsync(NpgsqlConnection conn, Guid stream, string perspective) =>
+    _scalarAsync<Guid>(conn,
+      "SELECT history_changed_at FROM wh_perspective_cursors WHERE stream_id = $1 AND perspective_name = $2", stream, perspective);
+
   [Test]
   public async Task Apply_ACompletionThatRacesTheFlag_LeavesTheRewindAskedForAsync() {
     // A worker that claimed work before the re-sequence committed completes after it, at the stream's last event. The
@@ -291,6 +320,27 @@ public partial class ReceivedStreamResequenceSqlTests : EFCoreTestBase {
     await Assert.That(await _cursorStatusAsync(conn, stream, P1) & REWIND_REQUIRED).IsEqualTo(REWIND_REQUIRED);
     await Assert.That(await _scalarAsync<Guid>(conn,
       "SELECT rewind_trigger_event_id FROM wh_perspective_cursors WHERE stream_id = $1 AND perspective_name = $2", stream, P1)).IsEqualTo(a);
+  }
+
+  // #3028 I3: a completion clears the flag whose trigger it passed and flags the straggler it finds below: that
+  // straggler is where the history changed, whatever the cleared flag's change point said.
+  [Test]
+  public async Task AStragglerFoundAtCompletion_RecordsWhereTheHistoryChangedAsync() {
+    await using var conn = await _openAsync();
+    var stream = _newId();
+    var (a, b, c) = _threeIds();
+    await _seedAsync(conn, stream, new Seed(b, 1, _originA), new Seed(c, 2, _originA), new Seed(a, 3, _originA));
+    await _cursorAsync(conn, stream, P1, c);
+    await _resequencer().ResequenceAsync(_request());
+    await _executeAsync(conn,
+      "UPDATE wh_perspective_cursors SET history_changed_at = $3 WHERE stream_id = $1 AND perspective_name = $2", stream, P1, c);
+
+    await _executeAsync(conn, "SELECT complete_perspective_cursor_work($1, $2, $3, $4::jsonb, 2::smallint)",
+      stream, P1, c, $"[\"{c}\"]");
+
+    await Assert.That(await _cursorStatusAsync(conn, stream, P1) & REWIND_REQUIRED).IsEqualTo(REWIND_REQUIRED)
+      .Because("the control: the straggler flagged the cursor again");
+    await Assert.That(await _changedAtAsync(conn, stream, P1)).IsEqualTo(a);
   }
 
   // ---------------------------------------------------------------------------------------------

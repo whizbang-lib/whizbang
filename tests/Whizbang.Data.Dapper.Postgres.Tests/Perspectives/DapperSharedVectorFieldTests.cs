@@ -141,7 +141,7 @@ public class DapperSharedVectorFieldTests : PostgresTestBase {
       CollectiveScopeHandling.Framework, CollectiveSpecKind.Linq, (_, _, _) => spec);
     return DapperCollectiveEventApplier<DapperSharedVectorModel>.ApplyAsync(
       entry, new SpecHandler(), new SharedVectorCollectiveEvent { Scope = new TenantCollectiveScope("t-A") },
-      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE_NAME, new Dictionary<Type, string>(), CollectiveApplyOptions.Default);
+      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE_NAME, new Dictionary<Type, string>(), CollectiveDefaults.BuiltIn());
   }
 
   private static async Task _appendAsync<TEvent>(InMemoryEventStore eventStore, Guid streamId, TEvent payload)

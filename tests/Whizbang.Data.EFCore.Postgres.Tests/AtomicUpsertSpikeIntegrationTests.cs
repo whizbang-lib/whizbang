@@ -19,7 +19,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
 /// Spike test for the Path 1 atomic-UPSERT SQL shape. Issues the literal
-/// <c>INSERT INTO wh_per_order__store … ON CONFLICT (id) DO UPDATE SET …</c> statement
+/// <c>INSERT INTO wh_per_order__store … ON CONFLICT (id, deleted_id) DO UPDATE SET …</c> statement
 /// via raw <see cref="NpgsqlCommand"/> using JSON produced by
 /// <see cref="PerspectivePersistenceJsonContext"/>, then reads the row back through
 /// EF Core to prove the byte format round-trips and the version-increment-on-conflict
@@ -64,7 +64,7 @@ public class AtomicUpsertSpikeIntegrationTests : EFCoreTestBase {
       cmd.CommandText = @"
         INSERT INTO wh_per_order__store (id, data, metadata, scope, created_at, updated_at, version)
         VALUES (@id, @data::jsonb, @metadata::jsonb, @scope::jsonb, @now, @now, 1)
-        ON CONFLICT (id) DO UPDATE SET
+        ON CONFLICT (id, deleted_id) DO UPDATE SET
           data = EXCLUDED.data,
           metadata = EXCLUDED.metadata,
           updated_at = EXCLUDED.updated_at,
@@ -129,7 +129,7 @@ public class AtomicUpsertSpikeIntegrationTests : EFCoreTestBase {
       cmd.CommandText = @"
         INSERT INTO wh_per_order__store (id, data, metadata, scope, created_at, updated_at, version)
         VALUES (@id, @data::jsonb, @metadata::jsonb, @scope::jsonb, @now, @now, 1)
-        ON CONFLICT (id) DO UPDATE SET
+        ON CONFLICT (id, deleted_id) DO UPDATE SET
           data = EXCLUDED.data,
           metadata = EXCLUDED.metadata,
           updated_at = EXCLUDED.updated_at,

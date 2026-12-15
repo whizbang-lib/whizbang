@@ -155,6 +155,33 @@ public sealed record HeartbeatRequest(
   public const int STREAM_ORDER_LEVEL = 1;
 
   /// <summary>
+  /// The key in the registry row's metadata that says this instance keeps perspective record lives (#3063): it reads
+  /// live records by <c>(id, deleted_id)</c> and never updates a deleted record as live. A release before it writes none,
+  /// which the perspective lives gate reads as "an earlier release is live".
+  /// </summary>
+  /// <docs>operations/infrastructure/migrations#perspective-record-lives</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:PerspectiveLivesLevel_IsOne_TheLevelThatKeepsPerspectiveLivesAsync</tests>
+  public const string PERSPECTIVE_LIVES_LEVEL_KEY = "perspective_lives_level";
+
+  /// <summary>
+  /// The key in the registry row's metadata that says this instance stamps the records a collective apply reaches (#3028).
+  /// A release before it writes none, which the collective stamping gate reads as "an earlier release is live".
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:CollectiveStampingLevel_IsOne_TheLevelThatStampsCollectiveAppliesAsync</tests>
+  public const string COLLECTIVE_STAMPING_LEVEL_KEY = "collective_stamping_level";
+
+  /// <summary>The collective stamping level this build supports: 1 stamps every record a collective apply reaches (#3028).</summary>
+  /// <docs>fundamentals/messaging/collective-events</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:CollectiveStampingLevel_IsOne_TheLevelThatStampsCollectiveAppliesAsync</tests>
+  public const int COLLECTIVE_STAMPING_LEVEL = 1;
+
+  /// <summary>The perspective lives level this build supports: 1 keeps a stream's records by <c>(id, deleted_id)</c> (#3063).</summary>
+  /// <docs>operations/infrastructure/migrations#perspective-record-lives</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:PerspectiveLivesLevel_IsOne_TheLevelThatKeepsPerspectiveLivesAsync</tests>
+  public const int PERSPECTIVE_LIVES_LEVEL = 1;
+
+  /// <summary>
   /// The key in the registry row's metadata that says this instance's integrity capability level (#3087): the level its
   /// driver registered, as <see cref="Whizbang.Core.Addressing.IntegrityCapability.LevelOf"/> reads it, the same level its
   /// addressed-delivery hello announces. A release before it writes none, which reads as
@@ -203,6 +230,8 @@ public sealed record HeartbeatRequest(
   /// <see cref="STRONG_ID_DOCUMENT_LEVEL_KEY"/> set to <see cref="STRONG_ID_DOCUMENT_LEVEL"/> (#2518),
   /// <see cref="READ_CONTRACT_LEVEL_KEY"/> set to <see cref="READ_CONTRACT_LEVEL"/> (#2773),
   /// <see cref="STREAM_ORDER_LEVEL_KEY"/> set to <see cref="STREAM_ORDER_LEVEL"/> (#2994),
+  /// <see cref="PERSPECTIVE_LIVES_LEVEL_KEY"/> set to <see cref="PERSPECTIVE_LIVES_LEVEL"/> (#3063),
+  /// <see cref="COLLECTIVE_STAMPING_LEVEL_KEY"/> set to <see cref="COLLECTIVE_STAMPING_LEVEL"/> (#3028),
   /// <see cref="INTEGRITY_LEVEL_KEY"/> set to <see cref="Whizbang.Core.Addressing.IntegrityCapability.NONE"/> (#3087; the
   /// drivers pass their level through <see cref="MetadataJson(long, bool, int)"/>),
   /// <see cref="SHARED_VECTOR_FIELDS_OBSERVED_KEY"/> set to <paramref name="sharedVectorFieldsObserved"/> (#2631), and
@@ -243,7 +272,8 @@ public sealed record HeartbeatRequest(
         foreach (var property in given.EnumerateObject()
                    .Where(p => p.Name is not (STORED_FORM_LEVEL_KEY or PARTITION_OWNERSHIP_LEVEL_KEY
                      or STRONG_ID_DOCUMENT_LEVEL_KEY or SHARED_VECTOR_FIELDS_OBSERVED_KEY or STRONG_ID_DOCUMENT_FORM_KEY
-                     or READ_CONTRACT_LEVEL_KEY or STREAM_ORDER_LEVEL_KEY or INTEGRITY_LEVEL_KEY))) {
+                     or READ_CONTRACT_LEVEL_KEY or STREAM_ORDER_LEVEL_KEY or PERSPECTIVE_LIVES_LEVEL_KEY
+                     or COLLECTIVE_STAMPING_LEVEL_KEY or INTEGRITY_LEVEL_KEY))) {
           property.WriteTo(writer);
         }
       }
@@ -252,6 +282,8 @@ public sealed record HeartbeatRequest(
       writer.WriteNumber(STRONG_ID_DOCUMENT_LEVEL_KEY, STRONG_ID_DOCUMENT_LEVEL);
       writer.WriteNumber(READ_CONTRACT_LEVEL_KEY, READ_CONTRACT_LEVEL);
       writer.WriteNumber(STREAM_ORDER_LEVEL_KEY, STREAM_ORDER_LEVEL);
+      writer.WriteNumber(PERSPECTIVE_LIVES_LEVEL_KEY, PERSPECTIVE_LIVES_LEVEL);
+      writer.WriteNumber(COLLECTIVE_STAMPING_LEVEL_KEY, COLLECTIVE_STAMPING_LEVEL);
       writer.WriteNumber(INTEGRITY_LEVEL_KEY, Whizbang.Core.Addressing.IntegrityCapability.Negotiate(integrityLevel));
       writer.WriteNumber(SHARED_VECTOR_FIELDS_OBSERVED_KEY, sharedVectorFieldsObserved);
       if (writesUuidStrings) {

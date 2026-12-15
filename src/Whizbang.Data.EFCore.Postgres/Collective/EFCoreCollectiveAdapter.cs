@@ -79,46 +79,44 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
   private const string JSONB_CAST = "::jsonb";
 
   /// <summary>
-  /// Execute the collective-event mutation as a keyset-batched set-based UPDATE, bounded by the apply
-  /// <paramref name="options"/>. One raw <c>jsonb_set</c> path serves every mapping (complex-JSON, scalar/
-  /// polymorphic, null setters) — the predicate is compiled straight to SQL (no id materialization), and the
-  /// cohort is chunked by <see cref="CollectiveApplyOptions.BatchSize"/> so each batch is a short transaction:
-  /// brief lock hold, and a per-batch <c>statement_timeout</c> (when configured) that Postgres enforces
-  /// server-side (surviving PgBouncer pooling). Returns the number of rows this call updated.
+  /// The fingerprints of the predicate and the <c>SET</c> list <see cref="ExecuteAsync"/> would record for this apply
+  /// (#3028 addendum A.5), rendered exactly as it renders them, without running anything.
   /// </summary>
-  /// <remarks>
-  /// The apply resumes after its last committed batch (#1969): each batch moves the apply's progress record
-  /// (<see cref="CollectiveApplyProgress"/>, keyed by <paramref name="collectiveEventId"/> and <paramref name="entryKey"/>)
-  /// in the statement that updates its rows, so a retry starts where the last attempt stopped and a finished apply is
-  /// skipped. An apply with no event id (<see cref="Guid.Empty"/>) records its progress under an id of its own, so it
-  /// can never be resumed or skipped.
-  /// </remarks>
-  /// <docs>fundamentals/messaging/collective-events#resuming-an-apply</docs>
-  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveApplyProgressEFCoreTests.cs</tests>
-#pragma warning disable S107 // Apply-chain seam threads the full dispatch context (entry, session, hooks, per-batch callback) — a parameter object would ripple through every driver and fake for no call-site gain
-  public static async Task<int> ExecuteAsync(
-      DbContext dbContext,
-      ICollectiveSpec<TModel> spec,
-      Expression<Func<PerspectiveRow<TModel>, bool>> scopeFilter,
-      CollectiveApplyHookPlan<TModel> hookPlan,
-      CollectiveApplyOptions options,
-      string scopeKey,
-      Guid collectiveEventId,
-      string entryKey,
-      Func<CancellationToken, ValueTask>? onBatchApplied = null,
-      CancellationToken cancellationToken = default) {
-#pragma warning restore S107
-
+  /// <param name="dbContext">The context whose model names the table.</param>
+  /// <param name="spec">The handler's spec.</param>
+  /// <param name="scopeFilter">The composed cohort filter.</param>
+  /// <param name="hookPlan">The apply-hook plan.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The fingerprints.</returns>
+  /// <docs>fundamentals/messaging/collective-events#when-the-code-or-the-defaults-change</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveFingerprintTests.cs:TheRenderedFingerprints_EqualTheOnesTheApplyRecordedAsync</tests>
+  public static async Task<CollectiveSpecFingerprints> FingerprintsAsync(
+      DbContext dbContext, ICollectiveSpec<TModel> spec, Expression<Func<PerspectiveRow<TModel>, bool>> scopeFilter,
+      CollectiveApplyHookPlan<TModel> hookPlan, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(dbContext);
     ArgumentNullException.ThrowIfNull(spec);
     ArgumentNullException.ThrowIfNull(scopeFilter);
     ArgumentNullException.ThrowIfNull(hookPlan);
-    ArgumentNullException.ThrowIfNull(options);
-    ArgumentNullException.ThrowIfNull(scopeKey);
-    ArgumentNullException.ThrowIfNull(entryKey);
+    var (_, _, _, setParameters, where, fullSetList) =
+      await _renderAsync(dbContext, spec, scopeFilter, hookPlan, cancellationToken).ConfigureAwait(false);
+    return _fingerprints(where, fullSetList, setParameters);
+  }
 
-    var logger = dbContext.GetService<ILoggerFactory>().CreateLogger("Whizbang.Collective.Apply");
+  // The fingerprints of a rendered apply: the WHERE with its values, and the full SET list with the setters' values.
+  private static CollectiveSpecFingerprints _fingerprints(
+      CollectivePredicateSqlCompiler<TModel>.CompiledWhereClause where, string fullSetList, List<KeyValuePair<string, object>> setParameters) =>
+    new(
+      CollectiveFingerprint.Of(where.SqlFragment, where.Parameters.Select(p => new KeyValuePair<string, object?>(p.Key, p.Value))),
+      CollectiveFingerprint.Of(fullSetList, setParameters.Select(p => new KeyValuePair<string, object?>(p.Key, p.Value))));
 
+  /// <summary>
+  /// Renders an apply's statement parts: the table, its qualified name, the SET list with its values and the hooks'
+  /// store columns, and the compiled predicate. One rendering, shared by the apply and its fingerprints.
+  /// </summary>
+  private static async Task<(string Table, string? Schema, string QualifiedTable, List<KeyValuePair<string, object>> SetParameters,
+      CollectivePredicateSqlCompiler<TModel>.CompiledWhereClause Where, string FullSetList)> _renderAsync(
+      DbContext dbContext, ICollectiveSpec<TModel> spec, Expression<Func<PerspectiveRow<TModel>, bool>> scopeFilter,
+      CollectiveApplyHookPlan<TModel> hookPlan, CancellationToken cancellationToken) {
     var (table, schema) = PerspectiveRowTable.Resolve(
       dbContext.Model, typeof(PerspectiveRow<TModel>), TypeNameFormatter.SimpleName(typeof(TModel)),
       "the collective event's perspective is not registered in this DbContext.");
@@ -144,6 +142,55 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
     var where = CollectivePredicateSqlCompiler<TModel>.Compile(
       scopeFilter, parameterPrefix: "where", outerTableName: table);
 
+    var fullSetList = setList + hookPlan.RenderStoreColumnSetTail(CollectiveApplyProgress.APPLIED_AT_SQL);
+    return (table, schema, qualifiedTable, setParameters, where, fullSetList);
+  }
+
+  /// <summary>
+  /// Execute the collective-event mutation as a keyset-batched set-based UPDATE, bounded by the apply
+  /// <paramref name="options"/>. One raw <c>jsonb_set</c> path serves every mapping (complex-JSON, scalar/
+  /// polymorphic, null setters) — the predicate is compiled straight to SQL (no id materialization), and the
+  /// cohort is chunked by <see cref="CollectiveDefaults.BatchSize"/> so each batch is a short transaction:
+  /// brief lock hold, and a per-batch <c>statement_timeout</c> (when configured) that Postgres enforces
+  /// server-side (surviving PgBouncer pooling). Returns the number of rows this call updated.
+  /// </summary>
+  /// <remarks>
+  /// The apply resumes after its last committed batch (#1969): each batch moves the apply's progress record
+  /// (<see cref="CollectiveApplyProgress"/>, keyed by <paramref name="collectiveEventId"/> and <paramref name="entryKey"/>)
+  /// in the statement that updates its rows, so a retry starts where the last attempt stopped and a finished apply is
+  /// skipped. An apply with no event id (<see cref="Guid.Empty"/>) records its progress under an id of its own, so it
+  /// can never be resumed or skipped.
+  /// </remarks>
+  /// <docs>fundamentals/messaging/collective-events#resuming-an-apply</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveApplyProgressEFCoreTests.cs</tests>
+#pragma warning disable S107 // Apply-chain seam threads the full dispatch context (entry, session, hooks, per-batch callback) — a parameter object would ripple through every driver and fake for no call-site gain
+  public static async Task<int> ExecuteAsync(
+      DbContext dbContext,
+      ICollectiveSpec<TModel> spec,
+      Expression<Func<PerspectiveRow<TModel>, bool>> scopeFilter,
+      CollectiveApplyHookPlan<TModel> hookPlan,
+      CollectiveDefaults options,
+      string scopeKey,
+      Guid collectiveEventId,
+      string entryKey,
+      CollectiveApplyRecording? recording = null,
+      Func<CancellationToken, ValueTask>? onBatchApplied = null,
+      CancellationToken cancellationToken = default) {
+#pragma warning restore S107
+
+    ArgumentNullException.ThrowIfNull(dbContext);
+    ArgumentNullException.ThrowIfNull(spec);
+    ArgumentNullException.ThrowIfNull(scopeFilter);
+    ArgumentNullException.ThrowIfNull(hookPlan);
+    ArgumentNullException.ThrowIfNull(options);
+    ArgumentNullException.ThrowIfNull(scopeKey);
+    ArgumentNullException.ThrowIfNull(entryKey);
+
+    var logger = dbContext.GetService<ILoggerFactory>().CreateLogger("Whizbang.Collective.Apply");
+
+    var (table, schema, qualifiedTable, setParameters, where, fullSetList) =
+      await _renderAsync(dbContext, spec, scopeFilter, hookPlan, cancellationToken).ConfigureAwait(false);
+
     // §7: the btree expression index the WHERE needs — the universal `((scope->>'t'))` tenant envelope
     // ANDed onto every apply — is created at SERVICE STARTUP by the schema generator (see
     // EFCoreServiceRegistrationGenerator._appendStandardIndexes), NOT here. Creating indexes inside the
@@ -152,7 +199,7 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
     // compiler still records `where.ReferencedJsonPaths` as the compile-time basis for any future
     // per-property startup index, but nothing creates indexes at apply time anymore.
 
-    var batchSize = options.BatchSize > 0 ? options.BatchSize : CollectiveApplyOptions.Default.BatchSize;
+    var batchSize = options.BatchSize > 0 ? options.BatchSize : CollectiveDefaults.BuiltIn().BatchSize;
 
     // Per-(table,scope) exclusive advisory lock so collective applies to the same table+scope serialize
     // (across pods) instead of convoying; disjoint scopes hash to different keys and run concurrently.
@@ -168,6 +215,23 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
     // and a version bump — a collective UPDATE that writes only `data` would leave those stale and break
     // change-detection (delta sync, downstream mirrors, "recently changed" reads) — and a consumer can override
     // or extend that stamping via hooks. A resumed apply stamps the apply's first timestamp, the one its record holds.
+    var parameters = _statementParameters(where, setParameters, hookPlan.StoreColumns);
+    // #3028: an apply that records itself stamps every record it reaches, in this statement, and records its model, tenant,
+    // resolved options and the fingerprints of the predicate and SET list it runs, with their values.
+    if (recording is not null) {
+      var fingerprints = _fingerprints(where, fullSetList, setParameters);
+      parameters.AddRange(CollectiveApplyProgress.Parameters(new CollectiveApplyRecord(
+        TypeNameFormatter.FormatClrTypeName(typeof(TModel)),
+        recording.Tenant,
+        recording.Options,
+        fingerprints.Predicate,
+        fingerprints.Setters)));
+    }
+    // #3028 A.1: under Defer or Skip a soft-deleted record is left alone, in the selection and the update alike.
+    var keepsLives = EFCorePerspectiveLives.Maps<TModel>(dbContext);
+    var liveOnly = recording is null
+      ? string.Empty
+      : CollectiveApplyStamping.LiveRecordFilter(recording.Options.SoftDeletedRows, keepsLives, PgIdentifier.Quote(table));
     // Escape braces because EF's SqlQueryRaw parses the SQL as a composite format string even when every parameter is
     // a named NpgsqlParameter (e.g. a strong-id predicate's LIKE '{%').
     var batch = new BatchPlan(
@@ -175,13 +239,16 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
         Table = table,
         UpdateTarget = qualifiedTable,
         ProgressTable = PgIdentifier.Qualify(schema, CollectiveApplyProgress.TABLE),
-        Where = where.SqlFragment,
-        SetList = setList + hookPlan.RenderStoreColumnSetTail(CollectiveApplyProgress.APPLIED_AT_SQL),
+        Where = liveOnly.Length == 0 ? where.SqlFragment : "(" + where.SqlFragment + ")" + liveOnly,
+        SetList = fullSetList,
         BatchSize = batchSize,
         SerializedByTheApplyLock = lockKey is not null,
+        Stamping = recording is null
+          ? null
+          : CollectiveApplyStamping.For(schema, keepsLives, PgIdentifier.Quote(table)),
       }).Replace("{", "{{").Replace("}", "}}"),
       table,
-      _statementParameters(where, setParameters, hookPlan.StoreColumns));
+      parameters);
     var eventId = collectiveEventId == Guid.Empty ? (Guid)TrackedGuid.New() : collectiveEventId;
     var appliedAt = hookPlan.AppliedAt;
 
@@ -392,7 +459,7 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
   /// </summary>
   private static async Task<CollectiveApplyBatchResult> _executeOneBatchAsync(
       DbContext dbContext, BatchPlan batch, CollectiveApplyCursor cursor,
-      CollectiveApplyOptions options, long? lockKey, CancellationToken cancellationToken) {
+      CollectiveDefaults options, long? lockKey, CancellationToken cancellationToken) {
 
     await using var tx = await dbContext.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 

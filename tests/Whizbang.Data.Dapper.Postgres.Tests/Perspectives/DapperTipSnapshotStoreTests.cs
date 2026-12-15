@@ -173,6 +173,26 @@ public sealed class DapperTipSnapshotStoreTests {
 
   // ---------------------------------------------------------------------------------------------
 
+  // #3028 I5: a snapshot records the highest stamp it holds beside its collectives mark, floor or tip, and the lookups read
+  // both back; the write that records no stamp mark stores none.
+  [Test]
+  public async Task BothCollectiveMarks_AreWrittenWithTheSnapshot_FloorOrTip_AndReadBackAsync() {
+    var (store, stream, events) = await _streamAsync(4);
+    using var data = JsonDocument.Parse("""{"at":1}""");
+
+    await store.CreateSnapshotAsync(stream, PERSPECTIVE, events[0], null, data, new CollectiveSnapshotMarks(40, StampMark: 7));
+    await store.CreateTipSnapshotAsync(stream, PERSPECTIVE, events[2], null, data, new CollectiveSnapshotMarks(41, StampMark: 9));
+    var floor = await store.GetFloorSnapshotAsync(stream, PERSPECTIVE, events[3]);
+    var tip = await store.GetSnapshotFloorAsync(stream, PERSPECTIVE, events[3]);
+    await store.CreateSnapshotAsync(stream, PERSPECTIVE, events[1], null, data, collectivesThroughSequence: 42);
+    var unmarked = await store.GetFloorSnapshotAsync(stream, PERSPECTIVE, events[3]);
+
+    await Assert.That((floor!.SnapshotEventId, floor.CollectivesThroughSequence, floor.StampMark)).IsEqualTo((events[0], (long?)40, (long?)7));
+    await Assert.That((tip!.IsTip, tip.CollectivesThroughSequence, tip.StampMark)).IsEqualTo((true, (long?)41, (long?)9));
+    await Assert.That((unmarked!.SnapshotEventId, unmarked.CollectivesThroughSequence, unmarked.StampMark))
+      .IsEqualTo((events[1], (long?)42, (long?)null)).Because("a write that records no stamp mark stores none");
+  }
+
   private async Task<(IPerspectiveSnapshotStore Store, Guid Stream, Guid[] Events)> _streamAsync(int count) {
     var stream = TrackedGuid.New().Value;
     var events = new Guid[count];

@@ -522,7 +522,8 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
       DbContext context, PendingPerspectiveWrite write, CancellationToken cancellationToken)
       where TModel : class {
     if (PerspectiveStagingLoad.For(write.Table) is { } load) {
-      if (load.TryStage(write, new EFCorePostgresPerspectiveWriteSink(context))) {
+      // #3063: a record moving between lives is written with its life, never staged as a live record.
+      if (PerspectiveRowLife.For(write.StreamId) is null && load.TryStage(write, new EFCorePostgresPerspectiveWriteSink(context))) {
         return true;
       }
       if (load.StateOf(write.StreamId) == PerspectiveStagedRowState.Staged) {
@@ -584,9 +585,17 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
 
     // The ordering guard, written against the incoming metadata: EXCLUDED.metadata in the upsert, the bound
     // parameter in the conditional UPDATE. The unconditional text is byte-identical to what it always was.
-    string guard(string incoming) =>
-      Whizbang.Data.Postgres.Perspectives.PerspectiveRowVersionCommands.OrderingGuard(
+    // #3028 I3: a replay write that consults its row's change point lowers the recorded position to a frontier at or
+    // above it, while a removal's rewind flag is set; every other write keeps the guard as it is.
+    var historyPerspective = Whizbang.Core.Perspectives.PerspectiveRowHistoryChange.For(write.StreamId);
+    string guard(string incoming) {
+      var ordering = Whizbang.Data.Postgres.Perspectives.PerspectiveRowVersionCommands.OrderingGuard(
         qualifiedTable, incoming, row.OrdersOnEventId);
+      return historyPerspective is null
+        ? ordering
+        : $"({ordering}) OR " + Whizbang.Data.Postgres.Perspectives.PerspectiveRowVersionCommands.HistoryChangeGuard(
+          EFCorePerspectiveWriteFence.PrefixOf(context), "@id", "@wb_hcp", incoming, row.OrdersOnEventId);
+    }
     var whereClause = $@"
         WHERE {guard("EXCLUDED.metadata")}";
 
@@ -614,14 +623,41 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
       idValue = Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.HeldId(prefix, idValue, "@wb_cn", "@wb_cg", "@wb_ch");
       holdPredicate += " AND " + Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.Hold(prefix, "@id", "@wb_cn", "@wb_cg", "@wb_ch");
     }
+    var connection = context.Database.GetDbConnection();
+    var openedHere = false;
+    if (connection.State != System.Data.ConnectionState.Open) {
+      await connection.OpenAsync(cancellationToken);
+      openedHere = true;
+    }
+    // #3063: the write lands on the live record unless the runner named another life; the conflict target and the live
+    // predicate follow the table's key shape, read once per table.
+    var npgsql = (NpgsqlConnection)connection;
+    var transaction = (NpgsqlTransaction?)context.Database.CurrentTransaction?.GetDbTransaction();
+    var life = PerspectiveRowLife.For(write.StreamId);
+    var shape = life is null
+      ? await Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeys.ShapeAsync(npgsql, transaction, qualifiedTable, cancellationToken)
+      : await Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.RequireLivesAsync(npgsql, transaction, qualifiedTable, write.StreamId, cancellationToken);
+    if (shape == Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyShape.NoLives) {
+      // A table with no life columns keeps no lives: the write is the live record's, as before lives.
+      life = null;
+    }
+    // #3063: an undelete of a record archived apart from its stream puts it back first, so the move finds it; it is put
+    // back from the archive rather than started anew, because a rebuild replays the same Undelete onto the same record, so
+    // the live result and the rebuild's agree.
+    await Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.RestoreArchivedAsync(
+      npgsql, transaction, qualifiedTable, PerspectiveRowVersionSql.MappedTable<TModel>(context), write.StreamId, life, cancellationToken);
+    var live = Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeys.LivePredicate(shape, qualifiedTable + ".");
+    var conflictTarget = Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeys.ConflictTarget(shape);
+    var lifeColumns = life is null ? "" : ", deleted_id, deleted_at";
+    var lifeValues = life is null ? "" : ", @wb_lifeto, @wb_lifeat";
     var insert = $@"
-        INSERT INTO {qualifiedTable} (id, data, metadata, scope, created_at, updated_at, sys_created_at, sys_updated_at, version{expiresColumn}{pfColumnsClause})
-        VALUES ({idValue}, @data::jsonb, @metadata::jsonb, @scope::jsonb, @wb_created, @wb_updated, @wb_syscreated, @wb_sysupdated, 1{expiresValue}{pfValuesClause})";
+        INSERT INTO {qualifiedTable} (id, data, metadata, scope, created_at, updated_at, sys_created_at, sys_updated_at, version{lifeColumns}{expiresColumn}{pfColumnsClause})
+        VALUES ({idValue}, @data::jsonb, @metadata::jsonb, @scope::jsonb, @wb_created, @wb_updated, @wb_syscreated, @wb_sysupdated, 1{lifeValues}{expiresValue}{pfValuesClause})";
     // Issue #928: a checked write lands only on the version the apply read. An existing row is updated in
     // place on that exact version; a missing one is inserted only if it is still missing. Either affects no
     // row when the row moved, which the refusal check below turns into a conflict.
     var expected = write.ExpectedVersion;
-    var sql = expected.State switch {
+    var liveSql = expected.State switch {
       PerspectiveRowVersionState.Present => $@"
         UPDATE {qualifiedTable} SET
           data = @data::jsonb,
@@ -629,25 +665,37 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
           updated_at = CASE WHEN @wb_suppressactivity THEN {qualifiedTable}.updated_at ELSE @wb_updated END,
           sys_updated_at = @wb_sysupdated,{(hasExpiry ? "\n          expires_at = @wb_expires," : "")}
           version = {qualifiedTable}.version + @wb_versionbump{(row.ForceUpdateScope ? ", scope = @scope::jsonb" : "")}{_physicalFieldAssignments(row.PhysicalValues)}
-        WHERE {qualifiedTable}.id = @id AND {qualifiedTable}.xmin = @wb_expected_version
+        WHERE {qualifiedTable}.id = @id{live} AND {qualifiedTable}.xmin = @wb_expected_version
           AND ({guard("@metadata::jsonb")}){holdPredicate}",
-      PerspectiveRowVersionState.Absent => insert + @"
-        ON CONFLICT (id) DO NOTHING",
+      PerspectiveRowVersionState.Absent => insert + $@"
+        ON CONFLICT {conflictTarget} DO NOTHING",
       _ => insert + $@"
-        ON CONFLICT (id) DO UPDATE SET
+        ON CONFLICT {conflictTarget} DO UPDATE SET
           data = EXCLUDED.data,
           metadata = EXCLUDED.metadata,
           updated_at = CASE WHEN @wb_suppressactivity THEN {qualifiedTable}.updated_at ELSE EXCLUDED.updated_at END,
           sys_updated_at = EXCLUDED.sys_updated_at,{expiresUpdate}
           version = {qualifiedTable}.version + @wb_versionbump{scopeUpdateClause}{pfUpdateClause}{whereClause}",
     };
-
-    var connection = context.Database.GetDbConnection();
-    var openedHere = false;
-    if (connection.State != System.Data.ConnectionState.Open) {
-      await connection.OpenAsync(cancellationToken);
-      openedHere = true;
+    var sql = life is { } moving ? _lifeSql(moving, insert, qualifiedTable, row, hasExpiry, expected, holdPredicate) : liveSql;
+    // #3028 I3: a rewind that decided collectives again writes the decisions in the row's own statement, only when the row
+    // write lands; on the record whose life they were made on, which a replay that deletes it writes on its own life (H43).
+    var decisions = Whizbang.Core.Perspectives.CollectiveRowDecisions.For(write.StreamId);
+    // #3028 A.7: a write that moves the record between lives records its departure from the covered set, or its return;
+    // one that writes a deleted record a replay deferred an apply for records that too (H43).
+    var absence = Whizbang.Core.Perspectives.CollectiveRowAbsences.For(write.StreamId);
+    // The row's own table is mapped, or the write above could not have been rendered.
+    var schema = context.Model.FindEntityType(typeof(PerspectiveRow<TModel>))!.GetSchema();
+    if (decisions is not null) {
+      sql = Whizbang.Data.Postgres.Collective.CollectiveDecisionSql.Wrap(
+        sql, schema,
+        Whizbang.Data.Postgres.Collective.CollectiveApplyStamping.For(
+          schema, shape != Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyShape.NoLives, qualifiedTable).LifeExpression, "id",
+        recordsAbsence: absence is not null);
+    } else if (absence is not null) {
+      sql = Whizbang.Data.Postgres.Collective.CollectiveAbsenceSql.Wrap(sql, schema);
     }
+
     try {
       await using var cmd = connection.CreateWhizbangCommand();
       cmd.CommandText = sql;
@@ -688,7 +736,22 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
         // bind as DBNull so nullable columns work.
         cmd.Parameters.Add(Whizbang.Data.Postgres.Perspectives.PerspectiveWriteSql.PhysicalParameter("pf_" + i, row.PhysicalValues[i]));
       }
-      var affected = await cmd.ExecuteNonQueryAsync(cancellationToken);
+      if (life is { } bound) {
+        Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.BindLife(cmd, bound, "wb_life");
+      }
+      if (historyPerspective is not null) {
+        cmd.Parameters.Add(new NpgsqlParameter("wb_hcp", NpgsqlTypes.NpgsqlDbType.Text) { Value = historyPerspective });
+      }
+      Whizbang.Data.Postgres.Collective.CollectiveDecisionSql.Bind(cmd, decisions);
+      Whizbang.Data.Postgres.Collective.CollectiveAbsenceSql.Bind(cmd, absence);
+      // A statement that writes decisions or an absence too selects the count of rows its write affected.
+      var affected = decisions is null && absence is null
+        ? await cmd.ExecuteNonQueryAsync(cancellationToken)
+        : (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+      if (life is not null && affected == 0) {
+        // A move whose record changed or went since the batch read it (#3063).
+        throw new PerspectiveRowConflictException(typeof(TModel), write.StreamId, expected, PerspectiveRowVersion.Unchecked);
+      }
       if (affected == 0 && expected.IsChecked) {
         await _explainRefusedWriteAsync<TModel>(context, qualifiedTable, write.StreamId, expected, cancellationToken);
       }
@@ -697,10 +760,18 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
     } catch (PostgresException ex) when (PerspectiveWriteFence.IsFenced(ex)) {
       EFCorePerspectiveWriteFence.Report(context, 1);
       throw new PartitionOwnershipLostException(write.StreamId);
+    } catch (PostgresException ex) when (life is { Inserts: true } && ex.SqlState == PostgresErrorCodes.UniqueViolation) {
+      // #3063: a record already holds the key: the table still has the single-record key, or the stream moved.
+      throw await Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.ExplainInsertViolationAsync(
+        npgsql, transaction, qualifiedTable, write.StreamId, typeof(TModel), ex, cancellationToken);
+    } catch (PostgresException ex) when (life is null && Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeys.IsStaleConflictTarget(ex)) {
+      // #3063: the table's key was swapped since its shape was read: read it again and write again.
+      Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeys.Forget(npgsql, qualifiedTable);
+      return await _tryAtomicUpsertAsync<TModel>(context, write, cancellationToken);
     } catch (PostgresException ex) when (Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.IsMoved(ex)) {
       // #2788: the cursor moved on since the worker read it; the write landed nowhere, and the worker redoes the stream.
       throw new PerspectiveCursorMovedException(write.StreamId, cursorFence!.Value.PerspectiveName, ex);
-    } catch (Exception ex) when (ex is InvalidCastException or NotSupportedException or System.Text.Json.JsonException) {
+    } catch (Exception ex) when (life is null && ex is InvalidCastException or NotSupportedException or System.Text.Json.JsonException) {
       // The atomic path couldn't serialize or bind this row — e.g. a CLR type Npgsql can't map to its
       // column (a WhizbangId physical-field value bound to a uuid column), or a model the persistence
       // union can serialize but Npgsql can't parameterize. Defer to the legacy SELECT-then-INSERT path,
@@ -713,6 +784,32 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
         await connection.CloseAsync();
       }
     }
+  }
+
+  /// <summary>
+  /// The statement of a write that moves a record between lives (#3063): a record the runner inserts is inserted at its
+  /// key with no conflict target, so a record already there is a unique violation the caller explains; a record that
+  /// changes life is updated from the key it had, on the version the batch read when it read one.
+  /// </summary>
+  private static string _lifeSql(
+      PerspectiveLifeWrite life, string insert, string qualifiedTable, PerspectiveRowValues row, bool hasExpiry,
+      PerspectiveRowVersion expected, string holdPredicate) {
+    if (life.Inserts) {
+      return insert;
+    }
+    var expiry = hasExpiry ? "\n          expires_at = @wb_expires," : "";
+    var scope = row.ForceUpdateScope ? ", scope = @scope::jsonb" : "";
+    var version = expected.State == PerspectiveRowVersionState.Present ? $" AND {qualifiedTable}.xmin = @wb_expected_version" : "";
+    return $@"
+        UPDATE {qualifiedTable} SET
+          deleted_id = @wb_lifeto,
+          deleted_at = @wb_lifeat,
+          data = @data::jsonb,
+          metadata = @metadata::jsonb,
+          updated_at = CASE WHEN @wb_suppressactivity THEN {qualifiedTable}.updated_at ELSE @wb_updated END,
+          sys_updated_at = @wb_sysupdated,{expiry}
+          version = {qualifiedTable}.version + @wb_versionbump{scope}{_physicalFieldAssignments(row.PhysicalValues)}
+        WHERE {qualifiedTable}.id = @id AND {qualifiedTable}.deleted_id = @wb_lifefrom{version}{holdPredicate}";
   }
 
   /// <summary>
@@ -780,7 +877,7 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
   private static async Task _explainRefusedWriteAsync<TModel>(
       DbContext context, string qualifiedTable, Guid id, PerspectiveRowVersion expected, CancellationToken cancellationToken)
       where TModel : class {
-    var actual = await PerspectiveRowVersionSql.ReadVersionAsync(context, qualifiedTable, id, lockRow: false, cancellationToken);
+    var actual = await PerspectiveRowVersionSql.ReadVersionAsync(context, qualifiedTable, id, lockRow: false, EFCorePerspectiveLives.LivePredicate<TModel>(context), cancellationToken);
     if (expected.State == PerspectiveRowVersionState.Present && actual == expected) {
       return;
     }
@@ -826,7 +923,7 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
       DateTimeOffset? expiresAt,
       CancellationToken cancellationToken)
       where TModel : class {
-    var actual = await PerspectiveRowVersionSql.ReadVersionAsync(context, qualifiedTable, args.Id, lockRow: true, cancellationToken);
+    var actual = await PerspectiveRowVersionSql.ReadVersionAsync(context, qualifiedTable, args.Id, lockRow: true, EFCorePerspectiveLives.LivePredicate<TModel>(context), cancellationToken);
     if (actual != args.ExpectedVersion) {
       throw new PerspectiveRowConflictException(typeof(TModel), args.Id, args.ExpectedVersion, actual);
     }
@@ -906,15 +1003,15 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
     // By detaching tracked entities and using AsNoTracking() for queries, we ensure
     // no corrupted tracking state exists when we attach the updated entity.
     var localRow = context.Set<PerspectiveRow<TModel>>().Local
-        .FirstOrDefault(r => r.Id == id);
+        .FirstOrDefault(r => r.Id == id && !r.IsDeleted);
 
     if (localRow != null) {
       context.Entry(localRow).State = EntityState.Detached;
     }
 
-    // Query database WITHOUT tracking to get a clean entity with no internal tracking state.
-    var existingRow = await context.Set<PerspectiveRow<TModel>>()
-        .AsNoTracking()
+    // Query database WITHOUT tracking to get a clean entity with no internal tracking state. #3063: the stream's live
+    // record; a deleted one is not this write's.
+    var existingRow = await EFCorePerspectiveLives.Live(context.Set<PerspectiveRow<TModel>>().AsNoTracking(), context)
         .OrderBy(r => r.Id)
         .FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
 
@@ -1076,7 +1173,8 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
 
     return document == "data"
       ? null
-      : $"UPDATE {PerspectiveRowVersionSql.QualifiedTable<TModel>(context)} SET data = {document} WHERE id = @wb_id";
+      : $"UPDATE {PerspectiveRowVersionSql.QualifiedTable<TModel>(context)} SET data = {document} WHERE id = @wb_id"
+        + EFCorePerspectiveLives.LivePredicate<TModel>(context);
   }
 
   private static PerspectiveRow<TModel> _createNewRow<TModel>(
@@ -1102,7 +1200,8 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
       Timestamp = metadata.Timestamp,
       CorrelationId = metadata.CorrelationId,
       CausationId = metadata.CausationId,
-      CommitSequence = metadata.CommitSequence
+      CommitSequence = metadata.CommitSequence,
+      LifeId = metadata.LifeId
     };
   }
 

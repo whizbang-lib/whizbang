@@ -15,7 +15,7 @@ namespace Whizbang.Data.EFCore.Postgres.Collective;
 /// <param name="hooks">The collective apply hooks, or null for the framework's defaults.</param>
 /// <docs>fundamentals/perspectives/multi-stream#how-a-fan-out-applies-live</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/FanOutApplyEFCoreTests.cs:ARename_UpdatesTheCustomersOrders_AndLeavesAnotherCustomersAloneAsync</tests>
-public sealed class EFCoreCollectiveExecutorFactory(CollectiveApplyOptions? options, CollectiveApplyHookRegistry? hooks)
+public sealed class EFCoreCollectiveExecutorFactory(CollectiveDefaults? options, CollectiveApplyHookRegistry? hooks)
     : ICollectiveExecutorFactory {
   /// <inheritdoc />
   public ICollectiveEventExecutor Create<TModel>(string tableName) where TModel : class =>

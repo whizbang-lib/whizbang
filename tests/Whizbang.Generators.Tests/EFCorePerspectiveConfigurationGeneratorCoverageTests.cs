@@ -659,7 +659,46 @@ public class EFCorePerspectiveConfigurationGeneratorCoverageTests {
     await Assert.That(generated).IsNotNull();
     await Assert.That(generated).Contains("entity.HasIndex(\"sku\")");
     await Assert.That(generated).Contains(".HasDatabaseName(\"ix_wh_per_catalog_sku\")");
+    await Assert.That(generated).Contains(".IsUnique()");
+    await Assert.That(generated).Contains(".HasFilter(\"deleted_id = '00000000-0000-0000-0000-000000000000'\");")
+      .Because("#3063: a value is unique among a model's live records; a deleted record keeps it without holding it");
+  }
+
+  /// <summary>
+  /// #3063: a keyed model keeps no lives, so a unique field of its rows is unique across the table, with no filter.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task Generator_UniquePhysicalField_OfAKeyedModel_HasNoLiveFilterAsync() {
+    const string source = """
+        using System;
+        using Whizbang.Core;
+        using Whizbang.Core.Perspectives;
+
+        namespace TestApp;
+
+        public sealed record Cell {
+          [StreamId] public Guid OwnerId { get; init; }
+          [RowKey(Order = 1)] public Guid LevelId { get; init; }
+          [PhysicalField(Unique = true)]
+          [Indexed]
+          public string Code { get; init; } = "";
+        }
+
+        public sealed record CellWritten(Guid LevelId, string Code) : IEvent;
+
+        public sealed class Cells : IRouteOne<Cell, CellWritten> {
+          public static Guid RowKey(CellWritten e) => e.LevelId;
+          public Cell Apply(Cell current, CellWritten e) => current with { Code = e.Code };
+        }
+        """;
+
+    var result = GeneratorTestHelper.RunGenerator<EFCorePerspectiveConfigurationGenerator>(source);
+
+    var generated = GeneratorTestHelper.GetGeneratedSource(result, GENERATED_FILE);
+    await Assert.That(generated).IsNotNull();
     await Assert.That(generated).Contains(".IsUnique();");
+    await Assert.That(generated).DoesNotContain("HasFilter");
   }
 
   /// <summary>

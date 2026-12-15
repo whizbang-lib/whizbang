@@ -901,6 +901,24 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
     };
   }
 
+  /// <summary>The live record's <c>deleted_id</c> (#3063): a unique physical field is unique among live records.</summary>
+  private const string LIVE_KEY = "00000000-0000-0000-0000-000000000000";
+
+  /// <summary>
+  /// A physical field's B-tree index. A unique one (#3063) is unique among the live records, so a deleted record keeps
+  /// its value without holding it: the partial index is built first, so the value stays unique throughout, then the full
+  /// one an earlier release built goes.
+  /// </summary>
+  private static void _appendBTreeIndexSql(StringBuilder sb, string indexName, string storeName, PhysicalFieldInfo field) {
+    var column = PostgresIdentifiers.QuoteFolded(field.ColumnName);
+    if (!field.IsUnique) {
+      sb.AppendLine($"CREATE INDEX IF NOT EXISTS {indexName} ON {storeName}({column});");
+      return;
+    }
+    sb.AppendLine($"CREATE UNIQUE INDEX IF NOT EXISTS {indexName}_live ON {storeName}({column}) WHERE deleted_id = '{LIVE_KEY}';");
+    sb.AppendLine($"DROP INDEX IF EXISTS {indexName};");
+  }
+
   /// <summary>
   /// Generates SQL index definitions for physical fields.
   /// </summary>
@@ -925,9 +943,7 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
         }
       } else {
         // Generate standard B-tree index
-        var indexName = $"ix_{tableName}_{field.ColumnName}";
-        var uniqueClause = field.IsUnique ? "UNIQUE " : "";
-        sb.AppendLine($"CREATE {uniqueClause}INDEX IF NOT EXISTS {indexName} ON {storeName}({PostgresIdentifiers.QuoteFolded(field.ColumnName)});");
+        _appendBTreeIndexSql(sb, $"ix_{tableName}_{field.ColumnName}", storeName, field);
       }
     }
 

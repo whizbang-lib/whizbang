@@ -209,6 +209,64 @@ public class CollectiveApplyDiscoveryGeneratorTests {
       .Because("A handler that declares StatementTimeoutSeconds must carry it on the entry to override the global timeout per apply.");
   }
 
+  // #3028 addendum A.2: the handler's coverage treatments ride the entry, so the apply resolves them per field.
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task Generator_WithCoverageTreatments_CarriesThemOnTheEntryAsync() {
+    const string source = """
+            using Whizbang.Core.Messaging;
+            using Whizbang.Core.Perspectives;
+
+            namespace TestApp;
+
+            public sealed class JobModel { }
+            public sealed record E(CollectiveScope Scope, System.Collections.Generic.IReadOnlyList<System.Guid> MatchedStreamIds) : ICollectiveEvent;
+
+            public sealed class P {
+              [CollectiveApplyFor(SoftDeletedRows = SoftDeletedRowTreatment.Defer, ArchivedRows = AbsentRowTreatment.Skip, EvictedRows = AbsentRowTreatment.Defer)]
+              public ICollectiveSpec<JobModel> Apply(E e) => null!;
+            }
+
+            """;
+
+    var result = GeneratorTestHelper.RunGenerator<CollectiveApplyDiscoveryGenerator>(source);
+    var code = GeneratorTestHelper.GetGeneratedSource(result, "CollectiveApplyRegistry.g.cs");
+
+    await Assert.That(code).Contains("SoftDeletedRowsOverride = (global::Whizbang.Core.Perspectives.SoftDeletedRowTreatment)2");
+    await Assert.That(code).Contains("ArchivedRowsOverride = (global::Whizbang.Core.Perspectives.AbsentRowTreatment)3");
+    await Assert.That(code).Contains("EvictedRowsOverride = (global::Whizbang.Core.Perspectives.AbsentRowTreatment)2");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task Generator_WithoutCoverageTreatments_EmitsNoneAsync() {
+    const string source = """
+            using Whizbang.Core.Messaging;
+            using Whizbang.Core.Perspectives;
+
+            namespace TestApp;
+
+            public sealed class JobModel { }
+            public sealed record E(CollectiveScope Scope, System.Collections.Generic.IReadOnlyList<System.Guid> MatchedStreamIds) : ICollectiveEvent;
+
+            public sealed class P {
+              [CollectiveApplyFor(ArchivedRows = AbsentRowTreatment.Skip)]
+              public ICollectiveSpec<JobModel> Apply(E e) => null!;
+              [CollectiveApplyFor]
+              public ICollectiveSpec<JobModel> Plain(E e) => null!;
+            }
+
+            """;
+
+    var result = GeneratorTestHelper.RunGenerator<CollectiveApplyDiscoveryGenerator>(source);
+    var code = GeneratorTestHelper.GetGeneratedSource(result, "CollectiveApplyRegistry.g.cs");
+
+    await Assert.That(code).Contains("ArchivedRowsOverride = (global::Whizbang.Core.Perspectives.AbsentRowTreatment)3");
+    await Assert.That(code).DoesNotContain("SoftDeletedRowsOverride")
+      .Because("a treatment the handler does not set inherits, and the entry's default already says so");
+    await Assert.That(code).DoesNotContain("EvictedRowsOverride");
+  }
+
   [Test]
   [RequiresAssemblyFiles]
   public async Task Generator_WithoutApplyKnobs_EmitsZeroInheritSentinelsAsync() {
@@ -232,7 +290,7 @@ public class CollectiveApplyDiscoveryGeneratorTests {
     var code = GeneratorTestHelper.GetGeneratedSource(result, "CollectiveApplyRegistry.g.cs");
 
     await Assert.That(code).Contains("BatchSizeOverride: 0")
-      .Because("An unspecified knob emits the 0 sentinel meaning 'inherit the global CollectiveApplyOptions default'.");
+      .Because("An unspecified knob emits the 0 sentinel meaning 'inherit the global CollectiveDefaults default'.");
     await Assert.That(code).Contains("StatementTimeoutSecondsOverride: 0")
       .Because("An unspecified timeout knob emits the 0 sentinel meaning 'inherit the global default'.");
   }

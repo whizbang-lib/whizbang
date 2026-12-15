@@ -69,5 +69,27 @@ public interface ICollectiveEventExecutor {
     Guid collectiveEventId,
     Func<CancellationToken, ValueTask>? onBatchApplied = null,
     CancellationToken cancellationToken = default);
+
+  /// <summary>
+  /// The fingerprints of the predicate and the <c>SET</c> list this executor would run for <paramref name="evt"/> today
+  /// (#3028 addendum A.5): the same rendering <see cref="ApplyAsync"/> records on an apply, without running it, so a replay
+  /// can tell whether the handler's code changed since the apply ran. Null when the driver cannot render them; the default.
+  /// </summary>
+  /// <param name="entry">The handler's apply entry.</param>
+  /// <param name="handlerInstance">The handler.</param>
+  /// <param name="evt">The stored collective.</param>
+  /// <param name="resolver">The resolver of the collective's scope kind.</param>
+  /// <param name="dbContextOrSession">The driver's session, as <see cref="ApplyAsync"/> takes it.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The fingerprints, or null.</returns>
+  /// <docs>fundamentals/messaging/collective-events#when-the-code-or-the-defaults-change</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveFingerprintTests.cs</tests>
+  Task<CollectiveSpecFingerprints?> FingerprintAsync(
+    CollectiveApplyEntry entry,
+    object handlerInstance,
+    ICollectiveEvent evt,
+    ICollectiveScopeResolver resolver,
+    object dbContextOrSession,
+    CancellationToken cancellationToken = default) => Task.FromResult<CollectiveSpecFingerprints?>(null);
 #pragma warning restore S107
 }

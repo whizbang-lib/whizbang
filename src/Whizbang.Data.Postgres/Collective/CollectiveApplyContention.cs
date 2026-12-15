@@ -45,7 +45,7 @@ public static class CollectiveApplyContention {
 
   /// <summary>
   /// Runs one batch, waiting again for its apply lock after each bounded wait that ends without it (#964): up to
-  /// <see cref="CollectiveApplyOptions.LockWaitRenewals"/> more times, reporting progress through
+  /// <see cref="CollectiveDefaults.LockWaitRenewals"/> more times, reporting progress through
   /// <paramref name="onProgress"/> before each so the caller renews its work lease while it waits. When every wait is
   /// used up the refusal is rethrown with the total time waited.
   /// </summary>
@@ -58,7 +58,7 @@ public static class CollectiveApplyContention {
   /// <docs>fundamentals/messaging/collective-events</docs>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Collective/DapperCollectiveApplierIntegrationTests.cs:LockHeldThroughEveryRenewal_GivesUpAsBusyAsync</tests>
   public static async Task<T> WaitingForTheLockAsync<T>(
-      Func<Task<T>> batch, CollectiveApplyOptions options,
+      Func<Task<T>> batch, CollectiveDefaults options,
       Func<CancellationToken, ValueTask>? onProgress, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(batch);
     ArgumentNullException.ThrowIfNull(options);

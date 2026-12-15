@@ -46,9 +46,6 @@ public class PostgresOptionsConfigurationTests {
       ("Whizbang:Postgres:orders-db:BackoffMultiplier", "1.5"),
       ("Whizbang:Postgres:orders-db:RetryIndefinitely", "false"),
       ("Whizbang:Postgres:orders-db:MaxInFlightCommands", "12"),
-      ("Whizbang:Postgres:orders-db:CollectiveApplyBatchSize", "250"),
-      ("Whizbang:Postgres:orders-db:CollectiveApplyStatementTimeoutSeconds", "45"),
-      ("Whizbang:Postgres:orders-db:CollectiveReplaySpecCacheCapacity", "512"),
       ("Whizbang:Postgres:billing-db:MaxInFlightCommands", "3")));
     services.AddWhizbangPostgresOptionsBinding("orders-db");
     services.AddWhizbangPostgresOptionsBinding("billing-db");
@@ -64,10 +61,6 @@ public class PostgresOptionsConfigurationTests {
     await Assert.That(orders.BackoffMultiplier).IsEqualTo(1.5);
     await Assert.That(orders.RetryIndefinitely).IsFalse();
     await Assert.That(orders.MaxInFlightCommands).IsEqualTo(12);
-    await Assert.That(orders.CollectiveApplyBatchSize).IsEqualTo(250);
-    await Assert.That(orders.CollectiveApplyStatementTimeoutSeconds).IsEqualTo(45);
-    await Assert.That(orders.CollectiveReplaySpecCacheCapacity).IsEqualTo(512);
-    await Assert.That(billing.CollectiveReplaySpecCacheCapacity).IsEqualTo(4096);
     await Assert.That(billing.MaxInFlightCommands).IsEqualTo(3);
     await Assert.That(billing.InitialRetryAttempts).IsEqualTo(5)
       .Because("a key under another database's name must not leak into this one");

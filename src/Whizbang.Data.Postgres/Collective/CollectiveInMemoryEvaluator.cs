@@ -127,12 +127,17 @@ public static class CollectiveInMemoryEvaluator<TModel> where TModel : class {
     /// <inheritdoc/>
     public bool SharesValues => _shared is not null;
 
+    public bool InCohort(object currentModel, Guid streamId) => _where is null || _where(_row(streamId, (TModel)currentModel));
+
     /// <inheritdoc/>
     public object ApplyToRow(Func<object> spec, object currentModel, Guid streamId) {
       var model = (TModel)currentModel;
-      if (_where is not null && !_where(_row(streamId, model))) {
-        return model;
-      }
+      return _where is not null && !_where(_row(streamId, model)) ? model : ApplySetters(spec, model);
+    }
+
+    /// <inheritdoc/>
+    public object ApplySetters(Func<object> spec, object currentModel) {
+      var model = (TModel)currentModel;
       if (_shared is { } shared) {
         _setters ??= new CompiledSetters(shared.Setters);
         return _setters.Write(shared.Values, model);

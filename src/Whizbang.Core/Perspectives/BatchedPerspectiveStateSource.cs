@@ -102,6 +102,25 @@ public sealed partial class BatchedPerspectiveStateSource(ILogger<BatchedPerspec
       return purged?.Contains(streamId);
     }
 
+    public async Task<bool?> HasDeletedLifeAsync<TModel>(
+        IPerspectiveStore<TModel> store, Guid streamId, string perspectiveName, CancellationToken cancellationToken = default)
+        where TModel : class {
+      ArgumentNullException.ThrowIfNull(store);
+      if (_missingStreams(streamId, perspectiveName) is not { } perspective) {
+        return null;
+      }
+      var deleted = await perspective.ReadDeletedOnceAsync(async () => {
+        var missing = perspective.MissingStreams();
+        try {
+          return await store.DeletedAmongAsync(missing, cancellationToken).ConfigureAwait(false);
+        } catch (Exception ex) when (ex is not OperationCanceledException) {
+          LogBatchedReadFailed(_logger, ex, "deleted-record read", perspectiveName, missing.Count);
+          return null;
+        }
+      }).ConfigureAwait(false);
+      return deleted?.Contains(streamId);
+    }
+
     public async Task<bool?> HasHistoryBeforeAsync(
         IEventStore eventStore, Guid streamId, string perspectiveName, Guid beforeEventId, IReadOnlyList<Type> eventTypes,
         CancellationToken cancellationToken = default) {
@@ -182,6 +201,7 @@ public sealed partial class BatchedPerspectiveStateSource(ILogger<BatchedPerspec
     private Task<object?>? _rows;
     private Task<IReadOnlySet<Guid>?>? _purged;
     private Task<IReadOnlySet<Guid>?>? _history;
+    private Task<IReadOnlySet<Guid>?>? _deleted;
     private HashSet<Guid>? _missing;
 
     public string Name { get; } = name;
@@ -197,6 +217,12 @@ public sealed partial class BatchedPerspectiveStateSource(ILogger<BatchedPerspec
     public Task<IReadOnlySet<Guid>?> ReadPurgedOnceAsync(Func<Task<IReadOnlySet<Guid>?>> read) {
       lock (_gate) {
         return _purged ??= read();
+      }
+    }
+
+    public Task<IReadOnlySet<Guid>?> ReadDeletedOnceAsync(Func<Task<IReadOnlySet<Guid>?>> read) {
+      lock (_gate) {
+        return _deleted ??= read();
       }
     }
 

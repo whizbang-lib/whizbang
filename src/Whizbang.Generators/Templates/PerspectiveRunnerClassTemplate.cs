@@ -52,6 +52,12 @@ internal sealed class __RUNNER_CLASS_NAME__ : global::Whizbang.Core.Perspectives
   // is declared: absent must stay distinct from a cap of zero, which would evict everything.
   #endregion
 
+  #region SOFT_DELETE_REGISTRATION
+  // Generated (#3063): a [DeletedLives] perspective registers where its model's soft-deleted records are kept, and a
+  // model with a [SoftDeleteMarker] member registers the marker for the one-time backfill, each via a
+  // [ModuleInitializer]. Empty when neither is declared.
+  #endregion
+
   #region FULL_HISTORY_REGISTRATION
   // Generated: a [FullHistory] perspective registers its name via a [ModuleInitializer] so the A1 close guard
   // refuses a discard-close of any stream it consumes. Empty for resumable (unmarked) perspectives.

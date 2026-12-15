@@ -305,6 +305,23 @@ public interface IPerspectiveRunner {
     rowStreamId, perspectiveName, null, RebuildRowRouting.Merge(rekeyedSources, StreamOrderRule.VersionFirst), cancellationToken);
 
   /// <summary>
+  /// Replays <paramref name="streamId"/>'s row in memory from the stream's start, as a rewind does, and returns the
+  /// collective applies the replay decided again (#3028 addendum A.6) and whether the row it ends with differs from the
+  /// stored one, writing nothing. The applies decided again are the ones the collective replay applier is asked to decide
+  /// again in this flow (a recapture's delta, the legacy settling pass) or, on a flagged rewind, from its records. Null when
+  /// the row's history can no longer be replayed, so its decisions are final.
+  /// </summary>
+  /// <param name="streamId">The row.</param>
+  /// <param name="perspectiveName">The perspective.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The decisions, or null for a row whose history is gone.</returns>
+  /// <docs>fundamentals/messaging/collective-events#recapturing-recorded-decisions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRecaptureTests.cs</tests>
+  Task<CollectiveRowRedecision?> DecideCollectivesAgainAsync(
+    Guid streamId, string perspectiveName, CancellationToken cancellationToken = default) =>
+    Task.FromResult<CollectiveRowRedecision?>(null);
+
+  /// <summary>
   /// Rewinds a perspective by restoring from the nearest snapshot before the triggering event,
   /// then replays all events from that point in order. If no qualifying snapshot exists,
   /// performs a full replay from event zero.

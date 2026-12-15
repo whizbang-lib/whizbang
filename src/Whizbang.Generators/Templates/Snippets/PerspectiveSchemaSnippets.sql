@@ -5,14 +5,23 @@
 -- Perspective: __CLASS_NAME__
 -- Estimated size: ~__ESTIMATED_SIZE__ bytes
 CREATE TABLE IF NOT EXISTS __STORE_NAME__ (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id UUID NOT NULL DEFAULT gen_random_uuid(),
+  deleted_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
+  deleted_at TIMESTAMPTZ,
   data JSONB NOT NULL,
   metadata JSONB NOT NULL,
   scope JSONB,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  version BIGINT NOT NULL DEFAULT 0
+  version BIGINT NOT NULL DEFAULT 0,
+  CONSTRAINT wh_live_has_no_deleted_at CHECK (deleted_id <> '00000000-0000-0000-0000-000000000000'::uuid OR deleted_at IS NULL),
+  CONSTRAINT wh_deleted_has_deleted_at CHECK (deleted_id = '00000000-0000-0000-0000-000000000000'::uuid OR deleted_at IS NOT NULL),
+  PRIMARY KEY (id, deleted_id)
 );
+-- #3063: a table an earlier release created gains its life columns; the perspective-life-keys maintenance step
+-- validates the checks and swaps its key to (id, deleted_id) once no earlier release is live.
+ALTER TABLE __STORE_NAME__ ADD COLUMN IF NOT EXISTS deleted_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';
+ALTER TABLE __STORE_NAME__ ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 #endregion
 
 #region CREATE_INDEXES_SNIPPET
