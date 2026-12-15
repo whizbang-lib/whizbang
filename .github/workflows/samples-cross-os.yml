@@ -1,0 +1,96 @@
+# Copyright (c) whizbang-lib contributors.
+# SPDX-License-Identifier: MIT
+
+name: Samples on Windows and macOS
+
+# Builds the sample applications on Windows and macOS (#3119). Every other CI job runs on Linux, so a sample that
+# builds there but not on a contributor's Windows or Mac machine (a shell-only build step, a path that is too long,
+# a platform-specific package) would otherwise go unnoticed until someone tried.
+#
+# Each leg first runs the sample's own prerequisite check with --build-only, so a runner image that loses a tool the
+# build needs (PowerShell 7, the pinned SDK) fails with the check's message rather than an MSBuild error. Running the
+# sample (containers, the Angular UI) is not part of this job: the macOS runners have no container engine.
+
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - 'samples/**'
+      - 'src/**'
+      - 'Directory.Build.props'
+      - 'Directory.Build.targets'
+      - 'Directory.Packages.props'
+      - 'global.json'
+      - '.github/actions/setup-dotnet-retry/**'
+      - '.github/scripts/Install-DotnetSdk.ps1'
+      - '.github/scripts/Install-DotNetSdkWindows.ps1'
+      - '.github/workflows/samples-cross-os.yml'
+  push:
+    branches: [develop]
+    paths:
+      - 'samples/**'
+      - 'src/**'
+      - 'Directory.Build.props'
+      - 'Directory.Build.targets'
+      - 'Directory.Packages.props'
+      - 'global.json'
+      - '.github/actions/setup-dotnet-retry/**'
+      - '.github/scripts/Install-DotnetSdk.ps1'
+      - '.github/scripts/Install-DotNetSdkWindows.ps1'
+      - '.github/workflows/samples-cross-os.yml'
+  workflow_dispatch:
+
+# The repository default is read-only; stated here so no job can silently gain more.
+permissions:
+  contents: read
+
+# A newer push to the same pull request supersedes the running build.
+concurrency:
+  group: samples-cross-os-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build:
+    name: Build · Samples on ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows
+          - os: macos-latest
+            name: macOS
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup .NET
+        uses: ./.github/actions/setup-dotnet-retry
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Check the build prerequisites
+        run: dotnet run samples/ECommerce/tools/check-prerequisites/check-prerequisites.cs -- --build-only
+
+      # The same locked-mode restore as the Linux jobs, so a lock file that resolves only on Linux fails here.
+      - name: Restore and build
+        shell: pwsh
+        run: |
+          $targets = @(
+            'samples/ECommerce/ECommerce.sln',
+            'samples/CentralService/CentralService.Sample.csproj',
+            'samples/CollectiveEvents/CollectiveEvents.Sample.csproj',
+            'samples/CustomerFanOut/CustomerFanOut.Sample/CustomerFanOut.Sample.csproj',
+            'samples/SagaClosingTheBooks/SagaClosingTheBooks.Sample/SagaClosingTheBooks.Sample.csproj')
+          foreach ($target in $targets) {
+            dotnet restore $target --locked-mode
+            if ($LASTEXITCODE -ne 0) { throw "Restore failed: $target" }
+            dotnet build $target -c Release --no-restore
+            if ($LASTEXITCODE -ne 0) { throw "Build failed: $target" }
+          }

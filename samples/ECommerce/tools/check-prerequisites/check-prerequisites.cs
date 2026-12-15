@@ -8,6 +8,9 @@
 //
 // Exit code 0: everything required is present. 1: something required is missing (each one is listed with its fix).
 // Optional items (native AOT toolchain, Azure CLI) are reported but never fail the check.
+//
+// --build-only checks only what building needs: what running needs (a container runtime, Node.js) is reported as a
+// warning instead. CI uses it on runners that build the sample but don't run it.
 
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -15,8 +18,13 @@ using System.Text.Json;
 
 var os = OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "macos" : "linux";
 var results = new List<Result>();
+var buildOnly = args.Contains("--build-only", StringComparer.OrdinalIgnoreCase);
 
-Console.WriteLine($"ECommerce sample prerequisites ({RuntimeInformation.OSDescription.Trim()}, {RuntimeInformation.OSArchitecture})");
+// Something needed to run the sample, not to build it: required by default, a warning under --build-only.
+Result runRequirement(string name, string detail, string fix) =>
+  buildOnly ? Result.Warn(name, $"{detail} (needed to run, not to build)", fix) : Result.Fail(name, detail, fix);
+
+Console.WriteLine($"ECommerce sample prerequisites{(buildOnly ? ", to build" : "")} ({RuntimeInformation.OSDescription.Trim()}, {RuntimeInformation.OSArchitecture})");
 Console.WriteLine();
 
 // --- .NET SDK -------------------------------------------------------------------------------------------------------
@@ -58,7 +66,7 @@ if (docker.Ok) {
   results.Add(Result.Pass("Container runtime", $"Podman {podman.Output.Trim()}"));
 } else {
   var cliPresent = _run("docker", "--version").Ok;
-  results.Add(Result.Fail("Container runtime",
+  results.Add(runRequirement("Container runtime",
     cliPresent ? "the docker CLI is installed but the engine isn't running" : "neither Docker nor Podman found",
     cliPresent
       ? "Start Docker Desktop (or the docker service), then run this again"
@@ -74,14 +82,14 @@ if (docker.Ok) {
 var node = _run("node", "--version");
 var nodeMajor = node.Ok && int.TryParse(node.Output.Trim().TrimStart('v').Split('.')[0], out var m) ? m : 0;
 results.Add(!node.Ok
-  ? Result.Fail("Node.js", "not found; the AppHost starts the Angular UI with it",
+  ? runRequirement("Node.js", "not found; the AppHost starts the Angular UI with it",
       os switch {
         "windows" => "winget install --id OpenJS.NodeJS.LTS",
         "macos" => "brew install node",
         _ => "https://nodejs.org/en/download/package-manager",
       })
   : nodeMajor < 20
-    ? Result.Fail("Node.js", $"{node.Output.Trim()} is older than 20", "Install the current Node.js LTS: https://nodejs.org/")
+    ? runRequirement("Node.js", $"{node.Output.Trim()} is older than 20", "Install the current Node.js LTS: https://nodejs.org/")
     : Result.Pass("Node.js", node.Output.Trim()));
 
 var pnpm = _run("pnpm", "--version");
