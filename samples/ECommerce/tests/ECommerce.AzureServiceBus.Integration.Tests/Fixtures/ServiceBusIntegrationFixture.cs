@@ -47,8 +47,42 @@ namespace ECommerce.Integration.Tests.Fixtures;
 /// </summary>
 public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
   private readonly string _serviceBusConnection;
-  private readonly string _topicA = "topic-00";  // Generic topics (Azure Service Bus emulator compatibility)
-  private readonly string _topicB = "topic-01";
+  private readonly string _topicA = TOPIC_A;  // Generic topics (Azure Service Bus emulator compatibility)
+  private readonly string _topicB = TOPIC_B;
+
+  /// <summary>The first generic topic both hosts consume.</summary>
+  public const string TOPIC_A = "topic-00";
+
+  /// <summary>The second generic topic both hosts consume.</summary>
+  public const string TOPIC_B = "topic-01";
+
+  /// <summary>The inventory host's service name.</summary>
+  public const string INVENTORY_SERVICE = "InventoryWorker";
+
+  /// <summary>The BFF host's service name.</summary>
+  public const string BFF_SERVICE = "BFF.API";
+
+  /// <summary>The inventory host's consumer subscriptions (Address = topic, RoutingKey = subscription).</summary>
+  public static IReadOnlyList<TransportDestination> InventoryConsumerDestinations(string topicA, string topicB) =>
+    [new(Address: topicA, RoutingKey: "sub-00-b"), new(Address: topicB, RoutingKey: "sub-01-b")];
+
+  /// <summary>The BFF host's consumer subscriptions (Address = topic, RoutingKey = subscription).</summary>
+  public static IReadOnlyList<TransportDestination> BffConsumerDestinations(string topicA, string topicB) =>
+    [new(Address: topicA, RoutingKey: "sub-00-a"), new(Address: topicB, RoutingKey: "sub-01-a")];
+
+  /// <summary>
+  /// Every Service Bus subscription the two hosts open: each host's consumer subscriptions and the control topics every
+  /// Whizbang host subscribes to (the operating mode and addressed delivery). The emulator runs only the entities its
+  /// configuration declares, so <c>EmulatorConfigurationTests</c> checks each of these is declared there (#3118).
+  /// </summary>
+  public static IReadOnlyList<TransportDestination> SubscribedDestinations => [
+    .. InventoryConsumerDestinations(TOPIC_A, TOPIC_B),
+    .. BffConsumerDestinations(TOPIC_A, TOPIC_B),
+    Whizbang.Core.OperatingMode.Fleet.OperatingModeControlTopic.SubscribeDestination(INVENTORY_SERVICE),
+    Whizbang.Core.OperatingMode.Fleet.OperatingModeControlTopic.SubscribeDestination(BFF_SERVICE),
+    Whizbang.Core.Addressing.AddressedDeliveryControlTopic.SubscribeDestination(INVENTORY_SERVICE),
+    Whizbang.Core.Addressing.AddressedDeliveryControlTopic.SubscribeDestination(BFF_SERVICE),
+  ];
   private readonly int _batchIndex;
   private bool _isInitialized;
   private readonly ServiceBusClient _sharedServiceBusClient;  // Shared client for test operations
@@ -375,7 +409,7 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
     });
 
     // Register service instance provider (unique instance ID per test)
-    builder.Services.AddSingleton<IServiceInstanceProvider>(_ => new TestServiceInstanceProvider(Whizbang.Core.ValueObjects.TrackedGuid.New().Value, "InventoryWorker"));
+    builder.Services.AddSingleton<IServiceInstanceProvider>(_ => new TestServiceInstanceProvider(Whizbang.Core.ValueObjects.TrackedGuid.New().Value, INVENTORY_SERVICE));
 
     // IMPORTANT: Explicitly call module initializers for test assemblies (may not run automatically)
     ECommerce.InventoryWorker.Generated.GeneratedModelRegistration.Initialize();
@@ -519,14 +553,9 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
     // Using TransportConsumerWorker (generic) instead of ServiceBusConsumerWorker for consistent behavior with RabbitMQ
     var inventoryConsumerOptions = new TransportConsumerOptions();
     // For Azure Service Bus: Address = topic name, RoutingKey = subscription name
-    inventoryConsumerOptions.Destinations.Add(new TransportDestination(
-      Address: topicA,  // topic-00
-      RoutingKey: "sub-00-b"
-    ));
-    inventoryConsumerOptions.Destinations.Add(new TransportDestination(
-      Address: topicB,  // topic-01
-      RoutingKey: "sub-01-b"
-    ));
+    foreach (var destination in InventoryConsumerDestinations(topicA, topicB)) {
+      inventoryConsumerOptions.Destinations.Add(destination);
+    }
     builder.Services.AddSingleton(inventoryConsumerOptions);
     builder.Services.AddWhizbangWorker(StartupStage.AcceptingCommands, sp =>
       new TransportConsumerWorker(
@@ -557,6 +586,7 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
     builder.Services.AddLogging(logging => {
       logging.SetMinimumLevel(debugEnabled ? LogLevel.Debug : LogLevel.Information);
       logging.AddConsole();
+      logging.AddProvider(HostLogs.ProviderFor("inventory"));
     });
 
     return builder.Build();
@@ -580,7 +610,7 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
     });
 
     // Register service instance provider (unique instance ID per test)
-    builder.Services.AddSingleton<IServiceInstanceProvider>(_ => new TestServiceInstanceProvider(Whizbang.Core.ValueObjects.TrackedGuid.New().Value, "BFF.API"));
+    builder.Services.AddSingleton<IServiceInstanceProvider>(_ => new TestServiceInstanceProvider(Whizbang.Core.ValueObjects.TrackedGuid.New().Value, BFF_SERVICE));
 
     // IMPORTANT: Explicitly call module initializers for test assemblies (may not run automatically)
     ECommerce.BFF.API.Generated.GeneratedModelRegistration.Initialize();
@@ -711,14 +741,9 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
     // Using TransportConsumerWorker (generic) instead of ServiceBusConsumerWorker for consistent behavior with RabbitMQ
     var consumerOptions = new TransportConsumerOptions();
     // For Azure Service Bus: Address = topic name, RoutingKey = subscription name
-    consumerOptions.Destinations.Add(new TransportDestination(
-      Address: topicA,  // topic-00
-      RoutingKey: "sub-00-a"
-    ));
-    consumerOptions.Destinations.Add(new TransportDestination(
-      Address: topicB,  // topic-01
-      RoutingKey: "sub-01-a"
-    ));
+    foreach (var destination in BffConsumerDestinations(topicA, topicB)) {
+      consumerOptions.Destinations.Add(destination);
+    }
     builder.Services.AddSingleton(consumerOptions);
     builder.Services.AddWhizbangWorker(StartupStage.AcceptingCommands, sp =>
       new TransportConsumerWorker(
@@ -749,6 +774,7 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
     builder.Services.AddLogging(logging => {
       logging.SetMinimumLevel(bffDebugEnabled ? LogLevel.Debug : LogLevel.Information);
       logging.AddConsole();
+      logging.AddProvider(HostLogs.ProviderFor("bff"));
     });
 
     return builder.Build();
@@ -904,6 +930,72 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
       bffPerspectives
     );
   }
+
+  /// <summary>
+  /// Both hosts' recent log lines and every Service Bus entity a host was told is missing (#3113, #3118).
+  /// </summary>
+  public HostLogRecorder HostLogs { get; } = new(capacity: 20_000);
+
+  /// <summary>
+  /// Writes the hosts' recent log lines and a dump of both schemas' coordination state to
+  /// <c>&lt;directory&gt;/&lt;test&gt;-diagnostics-&lt;time&gt;.log</c>, for a test that failed (#3113): the TRX keeps only the
+  /// last megabyte of a test's output, which a broker error storm can fill on its own. CI uploads the file.
+  /// </summary>
+  /// <param name="testName">The failed test, which names the file.</param>
+  /// <param name="directory">The directory to write to, created when missing.</param>
+  /// <returns>The path written.</returns>
+  public async Task<string> WriteFailureDiagnosticsAsync(string testName, string directory) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(testName);
+    Directory.CreateDirectory(directory);
+    var safeName = string.Concat(testName.Select(c => char.IsLetterOrDigit(c) || c is '_' or '-' ? c : '_'));
+    var path = Path.Combine(directory, $"{safeName}-diagnostics-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}.log");
+    var report = new System.Text.StringBuilder();
+    report.AppendLine($"# {testName} failed; diagnostics written {DateTimeOffset.UtcNow:O}");
+    report.AppendLine("## Coordination state");
+    try {
+      report.AppendLine(await _dumpCoordinationStateAsync());
+    } catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException or TimeoutException) {
+      report.AppendLine($"(the coordination state could not be read: {ex.GetType().Name}: {ex.Message})");
+    }
+    report.AppendLine($"## Missing Service Bus entities: {string.Join(", ", HostLogs.MissingEntities)}");
+    report.AppendLine("## Host log lines, oldest first");
+    foreach (var line in HostLogs.Lines) {
+      report.AppendLine(line);
+    }
+    await File.WriteAllTextAsync(path, report.ToString());
+    return path;
+  }
+
+  private async Task<string> _dumpCoordinationStateAsync() {
+    var dump = new System.Text.StringBuilder();
+    await using var connection = new NpgsqlConnection(ConnectionString);
+    await connection.OpenAsync();
+    foreach (var schema in new[] { "inventory", "bff" }) {
+      dump.AppendLine($"### {schema}");
+      foreach (var (label, sql) in _coordinationQueries(schema)) {
+        try {
+          var rows = await connection.QueryAsync(sql);
+          dump.AppendLine($"{label}:");
+          foreach (IDictionary<string, object?> row in rows) {
+            dump.AppendLine("  " + string.Join(" | ", row.Select(c => $"{c.Key}={c.Value}")));
+          }
+        } catch (PostgresException ex) {
+          dump.AppendLine($"{label}: {ex.MessageText}");
+        }
+      }
+    }
+    return dump.ToString();
+  }
+
+  private static (string Label, string Sql)[] _coordinationQueries(string schema) => [
+    ("instances", $"SELECT instance_id, lifecycle_phase, startup_stage, last_heartbeat_at FROM {schema}.wh_service_instances"),
+    ("roles", $"SELECT role, holder_instance_id, epoch, lease_expires_at FROM {schema}.wh_role_assignments"),
+    ("published map", $"SELECT epoch, revision, cardinality(members) AS members, lease_expires_at, {schema}.wh_partition_map_is_valid() AS valid FROM {schema}.wh_published_partition_assignment"),
+    ("partition ownership", $"SELECT owner_instance_id, state, count(*) AS partitions FROM {schema}.wh_partition_ownership GROUP BY owner_instance_id, state"),
+    ("queue counts", $"SELECT (SELECT count(*) FROM {schema}.wh_outbox WHERE processed_at IS NULL) AS outbox_unprocessed, (SELECT count(*) FROM {schema}.wh_inbox) AS inbox, (SELECT count(*) FROM {schema}.wh_event_store) AS events, (SELECT count(*) FROM {schema}.wh_event_store WHERE commit_sequence IS NULL) AS events_unstamped"),
+    ("perspective events (first 50)", $"SELECT stream_id, perspective_name, status, instance_id, lease_expiry, attempts, scheduled_for, processed_at FROM {schema}.wh_perspective_events ORDER BY event_work_id LIMIT 50"),
+    ("active streams (first 50)", $"SELECT stream_id, partition_number, assigned_instance_id, lease_expiry FROM {schema}.wh_active_streams LIMIT 50"),
+  ];
 
   /// <summary>
   /// Cleans up all test data from the database (truncates all tables).
