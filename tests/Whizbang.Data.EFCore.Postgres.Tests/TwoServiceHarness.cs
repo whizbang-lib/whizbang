@@ -860,14 +860,17 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
   /// the integrity level is the answering instance's, so only an origin of that release answers none; a consumer of it
   /// that receives a level reads it no differently from the fields it ignores.
   /// </summary>
-  private OriginPositionsAnswer _asReleased(OriginPositionsAnswer answer) =>
-    OriginRelease == TwoServiceRelease.Current && ConsumerRelease == TwoServiceRelease.Current
-      ? answer
-      : answer with {
-        AnswersStreamVersions = false,
-        IntegrityLevel = OriginRelease == TwoServiceRelease.Current ? answer.IntegrityLevel : Whizbang.Core.Addressing.IntegrityCapability.NONE,
-        Positions = [.. answer.Positions.Select(p => p with { StreamVersion = null, OriginEventId = null })],
-      };
+  private OriginPositionsAnswer _asReleased(OriginPositionsAnswer answer) {
+    if (OriginRelease == TwoServiceRelease.Current && ConsumerRelease == TwoServiceRelease.Current) {
+      return answer;
+    }
+    var level = OriginRelease == TwoServiceRelease.Current ? answer.IntegrityLevel : Whizbang.Core.Addressing.IntegrityCapability.NONE;
+    return answer with {
+      AnswersStreamVersions = false,
+      IntegrityLevel = level,
+      Positions = [.. answer.Positions.Select(p => p with { StreamVersion = null, OriginEventId = null })],
+    };
+  }
 
   private async Task _pumpUntilQuietAsync() {
     for (var guard = 0; guard < 200; guard++) {
