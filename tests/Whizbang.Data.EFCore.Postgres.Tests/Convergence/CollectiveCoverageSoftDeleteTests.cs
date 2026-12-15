@@ -160,4 +160,50 @@ public class CollectiveCoverageSoftDeleteTests {
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
   }
+  // H43 under Apply (the default): the re-decision at a cut where the record is deleted reaches it in place, as the live
+  // statement reaches a deleted record.
+  [Test]
+  public async Task H43_ALateEventMovesTheDeleteAcrossTheCut_Apply_ReachesTheDeletedRecordInPlaceAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    var (a, events) = await h.OpenCreditedAsync(100m, 5m);
+    var reset = await h.AppendCollectiveAsync(new StampReset { Scope = CollectiveHarness.Scope(), To = 0m });
+    await h.FoldAsync(a, events);
+    await h.ApplyAsync(reset);
+    var closed = await h.AppendAsync(a, new StampClosed(a));
+    await h.PlaceBeforeLastAsync(events, closed);
+    await CollectivePhases.HistoryChangedAsync(h, a, closed);
+
+    var deleted = (await h.LivesAsync(a)).Single();
+    await Assert.That(deleted.DeletedId).IsEqualTo(closed);
+    await Assert.That(deleted.Data).Contains("\"Balance\": 0").Because("Apply reaches the deleted record in place");
+    await Assert.That((await h.StampsAsync(a, reset)).Count).IsEqualTo(1);
+    var verdict = await h.VerdictAsync(a);
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+  }
+
+  // A record deleted live, then a late event before the delete: the apply the record deferred is decided again at its cut,
+  // still deleted, and stays pending on the absence the delete recorded; the undelete catches it up once.
+  [Test]
+  public async Task H41_ALateEventBeforeALiveDelete_KeepsTheDeferredApplyPending_AndTheUndeleteCatchesItUpOnceAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    var (a, events) = await h.OpenCreditedAsync(100m);
+    var closed = await h.AppendAsync(a, new StampClosed(a));
+    await h.FoldAsync(a, [.. events, closed]);
+    var reset = await h.AppendCollectiveAsync(new StampResetDeferDeleted { Scope = CollectiveHarness.Scope(), To = 0m });
+    await h.ApplyAsync(reset);
+    var late = await h.AppendAsync(a, new StampCredited(a, 5m));
+    await h.PlaceBeforeLastAsync([.. events, closed], late);
+    await CollectivePhases.HistoryChangedAsync(h, a, late);
+    var openWhileDeleted = await h.AbsencesAsync(a, openOnly: true);
+
+    var reopened = await h.AppendAsync(a, new StampReopened(a));
+    await h.FoldAsync(a, reopened);
+    await h.DrainRewindsAsync();
+
+    await Assert.That(openWhileDeleted).IsEqualTo(1L).Because("one absence, the one the live delete recorded");
+    await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("0").Because("the reset folds once, after the undelete");
+    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, reset))).IsEquivalentTo(new[] { reopened });
+    var verdict = await h.VerdictAsync(a);
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+  }
 }
