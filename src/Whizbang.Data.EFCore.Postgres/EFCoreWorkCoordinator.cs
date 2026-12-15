@@ -4184,8 +4184,42 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <inheritdoc />
   public async Task<int> CloseDigestEpochsAsync(
     int settleSeconds, int maxEpochs, long epochWidth, CancellationToken cancellationToken = default) {
+    await _writeEpochWidthAsync(epochWidth, cancellationToken).ConfigureAwait(false);
+    return await CloseDigestEpochsAsync(settleSeconds, maxEpochs, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  public async Task<DigestEpochClosure> CloseDigestEpochsAsync(
+      int settleSeconds, int maxEpochs, long? epochWidth, IReadOnlyCollection<Guid> skipLanes,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(skipLanes);
+    if (epochWidth is { } width) {
+      await _writeEpochWidthAsync(width, cancellationToken).ConfigureAwait(false);
+    }
+    return await _withCoordinatorCommandAsync(async (cmd, schema) => {
+      // #3087: one closure statement of a cycle, skipping the lanes the cycle's earlier statements found blocked.
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText =
+        $"SELECT c.closed, c.blocked_lanes FROM {BuildSchemaQualifiedName(schema, "wh_close_digest_epochs")}(NOW(), @p_settle, @p_max, @p_skip) c";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_settle", settleSeconds));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_max", maxEpochs));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_skip", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+        Value = skipLanes.ToArray(),
+      });
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      // A function with OUT parameters answers exactly one row, both of them set.
+      _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+      return new DigestEpochClosure(reader.GetInt32(0), reader.GetFieldValue<Guid[]>(1));
+    }, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// #2353: writes the configured epoch width to the store's <c>integrity_epoch_width</c> setting, only when it changed.
+  /// Its own statement, before the closure: a write in the closure's own snapshot would not be seen by it.
+  /// </summary>
+  private async Task _writeEpochWidthAsync(long epochWidth, CancellationToken cancellationToken) {
     await _withCoordinatorCommandAsync(async (cmd, schema) => {
-      // Its own statement, before the closure: a write in the closure's own snapshot would not be seen by it.
       cmd.CommandText =
         $"INSERT INTO {BuildSchemaQualifiedName(schema, SETTINGS_TABLE)} (setting_key, setting_value, value_type, description) " +
         "VALUES ('integrity_epoch_width', @p_width, 'integer', 'Sequence width of one digest epoch (Whizbang:StreamIntegrity:Sealing:EpochWidth). Pinned on a lane''s frontier at its first close.') " +
@@ -4194,7 +4228,6 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_width", epochWidth.ToString(System.Globalization.CultureInfo.InvariantCulture)));
       return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }, cancellationToken).ConfigureAwait(false);
-    return await CloseDigestEpochsAsync(settleSeconds, maxEpochs, cancellationToken).ConfigureAwait(false);
   }
 
   /// <inheritdoc />

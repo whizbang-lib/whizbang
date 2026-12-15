@@ -557,7 +557,8 @@ public class DigestEpochSqlTests : EFCoreTestBase {
     await Assert.That(await _epochReadsAsync(conn, blocked)).IsEqualTo(1L)
       .Because("the statement that found the lane blocked reported it, and the cycle's later statements skipped it");
 
-    var again = await coordinator.CloseDigestEpochCycleAsync(settleSeconds: 3600, maxClosures: 64, epochWidth: null);
+    // With the width the maintenance worker writes each cycle (the lanes' own, so nothing changes).
+    var again = await coordinator.CloseDigestEpochCycleAsync(settleSeconds: 3600, maxClosures: 64, epochWidth: 100);
 
     await Assert.That(again).IsEqualTo(0);
     await Assert.That(await _epochReadsAsync(conn, blocked)).IsEqualTo(2L)

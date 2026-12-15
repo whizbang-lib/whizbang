@@ -2,8 +2,9 @@
 -- SPDX-License-Identifier: MIT
 
 -- Down migration for 1337_TheMaintenanceCycleClosesOneEpochPerCall.sql (#3087): 1329's close_digest_epochs comes back, so
--- a call probes every lane after its budget is spent and drains the drifted-epoch heal queue after closing again.
--- Objects: close_digest_epochs
+-- a call probes every lane after its budget is spent, reads a blocked lane on every call, and drains the drifted-epoch
+-- heal queue after closing again; wh_close_digest_epochs goes.
+-- Objects: close_digest_epochs, wh_close_digest_epochs
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 
@@ -190,3 +191,5 @@ $$;
 
 COMMENT ON FUNCTION __SCHEMA__.close_digest_epochs(TIMESTAMPTZ, INTEGER, INTEGER) IS
 'Advances each lane''s contiguous epoch frontier, folding closable epochs from the event store. An epoch closes only when the settled max lies beyond it AND no unsettled event sits in its range (redelivery can land a fresh event with an old origin sequence). Runs on the maintenance cadence; the emit chain is untouched. 193: lanes are found from the frontiers, the digest buckets, the integrity ledger and the lane index, one index entry per lane, never by reading the event store row by row. 593 (#2572): then re-checks a bounded batch of queued sealed received epochs (integrity_epoch_heal_per_cycle), refolding those that drifted. 1329 (#3087): an epoch''s range is read once, by the write of its fold, which also answers whether an unsettled event sits in it.';
+
+SELECT __SCHEMA__.drop_all_overloads('wh_close_digest_epochs');

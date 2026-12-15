@@ -91,6 +91,9 @@ public class RedefinedFunctionsCarryEveryBranchTests {
     // 1329 (#3087): the epoch fold reads its range once and can say the range is unsettled, under a name of its own
     // (214's and 216's COMMENT ON name _wh_epoch_buckets without its arguments, so it cannot take an overload).
     ["_wh_epoch_buckets"] = "_wh_read_epoch_buckets",
+    // 1337 (#3087): the closure skips the lanes its cycle found blocked and answers the ones it finds, under a name of its
+    // own (092's COMMENT ON names close_digest_epochs without its arguments, so it cannot take an overload).
+    ["close_digest_epochs"] = "wh_close_digest_epochs",
     // 1251 (#3024): the floor guard is the ranges guard with one range from the floor.
     ["wh_integrity_seal_guard"] = "wh_integrity_seal_guard_ranges",
     // 1203 (#2994): the re-sequence apply, which takes the rule its caller planned by; the wrapper is the call of an
