@@ -207,6 +207,7 @@ public partial class OriginPositionFillSqlTests {
     var belowTheLevel = await _scalarAsync(conn, $"SELECT COALESCE(sum(answers), 0) FROM wh_origin_position_unknown WHERE event_id = '{child}'");
     await receptor.HandleAsync(answer with { IntegrityLevel = Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS });
 
+    listener.RecordObservableInstruments();
     await Assert.That(incompatible.Sum()).IsEqualTo(5L).Because("each answer below the level is counted as incompatible");
     await Assert.That(escalated.Sum()).IsEqualTo(0L).Because("an answer that is not evidence escalates nothing");
     await Assert.That(belowTheLevel).IsEqualTo(0L).Because("nor does it count toward the unknown bound, even with stream versions");
