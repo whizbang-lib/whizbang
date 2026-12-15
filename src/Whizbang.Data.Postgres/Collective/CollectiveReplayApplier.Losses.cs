@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using Microsoft.Extensions.Logging;
 using Whizbang.Core;
 using Whizbang.Core.Perspectives;
 
@@ -67,12 +66,4 @@ public sealed partial class CollectiveReplayApplier {
     }
     return lost;
   }
-
-  [LoggerMessage(EventId = 4, Level = LogLevel.Error,
-    Message = "Collective {CollectiveId} (apply {ApplyId}, handler {EntryKey}) of tenant {TenantId} can no longer be read: an operator purged its stream with ForceCollectiveLoss, and its loss report names it. Replays of {ModelName} leave it out, so the rows it reached, rebuilt or rewound, lack it (#3028 D8). This is its one alert")]
-  static partial void LogForcedCollectiveLost(ILogger logger, Guid collectiveId, long applyId, string entryKey, string? tenantId, string modelName);
-
-  [LoggerMessage(EventId = 2, Level = LogLevel.Error,
-    Message = "Collective {CollectiveId} (apply {ApplyId}, handler {EntryKey}) of tenant {TenantId} was applied before stamping and can no longer be read: its stream was archived and the archive deleted, or purged. Replays of {ModelName} leave it out, so rows rebuilt or rewound lack it (#3031). The loss is recorded on the apply; this is its one alert")]
-  static partial void LogCollectiveLost(ILogger logger, Guid collectiveId, long applyId, string entryKey, string? tenantId, string modelName);
 }

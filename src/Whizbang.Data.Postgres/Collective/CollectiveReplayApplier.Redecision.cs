@@ -156,10 +156,6 @@ public sealed partial class CollectiveReplayApplier {
     }
   }
 
-  [Microsoft.Extensions.Logging.LoggerMessage(EventId = 3, Level = Microsoft.Extensions.Logging.LogLevel.Warning,
-    Message = "A rewind of {ModelName} row {RowId} decides {Count} collective applies again after its history changed, past the warning threshold of {Threshold} (CollectiveDefaults.RedecisionWarnThreshold, #3028 I3)")]
-  static partial void LogManyRedecisions(Microsoft.Extensions.Logging.ILogger logger, int count, string modelName, Guid? rowId, int threshold);
-
   /// <summary>
   /// The row's markers <paramref name="which"/> names, each decided again at its commit-order cut: those whose cut is at or
   /// after the first event a history change touched (#3028 E1b), of which only an apply committed after the earliest commit
