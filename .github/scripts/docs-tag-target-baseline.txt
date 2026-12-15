@@ -74,7 +74,6 @@ fundamentals/hosting/configuration-disposal | no page
 fundamentals/lifecycle/lifecycle-reconciliation | no page
 fundamentals/messages/json-serialization | no page
 fundamentals/messaging/body-offload | no page
-fundamentals/messaging/directed-messages | no page
 fundamentals/messaging/inbox | no page
 fundamentals/messaging/publishing-events | no page
 fundamentals/observability | no page
