@@ -125,7 +125,7 @@ jobs:
         env:
           WHIZBANG_NATIVEAOT_POSTGRES: Host=localhost;Port=5432;Database=whizbang;Username=whizbang;Password=whizbang
         run: >-
-          "$OUTPUT/Whizbang.NativeAot.Integration.Tests" --minimum-expected-tests 3
+          "$OUTPUT/Whizbang.NativeAot.Integration.Tests" --minimum-expected-tests 7
           --report-trx --results-directory "${{ github.workspace }}/TestResults"
 
       # The drift guard: a Docker Hub image the manifest does not list was pulled unmirrored.

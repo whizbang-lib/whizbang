@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -58,15 +59,38 @@ public sealed class NativeShapesReceptor : IReceptor<NativeShapesCommand> {
   }
 }
 
-/// <summary>Captures the payload of every signal-tagged message.</summary>
+/// <summary>
+/// The same shapes with no <c>ExtraJson</c>: its payload comes from the extracted properties alone, the half of #3101
+/// that serialized an object bag by reflection (the other half was <c>ExtraJson</c> with quotes).
+/// </summary>
+[SignalTag(Tag = "native-bare-shapes")]
+public sealed record NativeBareShapesCommand(
+  Guid Id,
+  decimal Amount,
+  NativeShade Shade,
+  NativeCustomerId Customer,
+  NativeAddress Address) : ICommand;
+
+/// <summary>Handles <see cref="NativeBareShapesCommand"/>.</summary>
+public sealed class NativeBareShapesReceptor : IReceptor<NativeBareShapesCommand> {
+  public ValueTask HandleAsync(NativeBareShapesCommand message, CancellationToken cancellationToken = default) =>
+    ValueTask.CompletedTask;
+}
+
+/// <summary>Captures the payload of each signal tag, by tag.</summary>
 public sealed class CapturingSignalHook : IMessageTagHook<SignalTagAttribute> {
-  /// <summary>Completed with the first payload's raw text.</summary>
-  internal static TaskCompletionSource<string> Payload { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+  private static readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _payloads = new(StringComparer.Ordinal);
+
+  /// <summary>Completed with the raw text of the first payload written for <paramref name="tag"/>.</summary>
+  internal static Task<string> PayloadOf(string tag) => _slot(tag).Task;
 
   public ValueTask<JsonElement?> OnTaggedMessageAsync(TagContext<SignalTagAttribute> context, CancellationToken ct) {
-    Payload.TrySetResult(context.Payload.GetRawText());
+    _slot(context.Attribute.Tag).TrySetResult(context.Payload.GetRawText());
     return ValueTask.FromResult<JsonElement?>(null);
   }
+
+  private static TaskCompletionSource<string> _slot(string tag) =>
+    _payloads.GetOrAdd(tag, _ => new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously));
 }
 
 /// <summary>
@@ -81,18 +105,7 @@ public class TaggedDispatchTests {
   [Test]
   public async Task LocalInvoke_TaggedCommand_RunsTheReceptorAndWritesTheTagPayloadAsync(CancellationToken cancellationToken) {
     NativeShapesReceptor.Handled = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    CapturingSignalHook.Payload = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    var services = new ServiceCollection();
-    services.AddLogging();
-    services.AddWhizbangMessageSecurity(options => options.ExemptMessageTypes.Add(typeof(NativeShapesCommand)));
-    services.AddWhizbang(options => options.Tags.UseHook<SignalTagAttribute, CapturingSignalHook>());
-    services.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()));
-    services.AddReceptors();
-    services.AddWhizbangDispatcher();
-    await using var provider = services.BuildServiceProvider();
-    provider.GetService<ISchemaReadyGate>()?.MarkReady();
-
+    await using var provider = _buildProvider();
     var customer = NativeCustomerId.From(Guid.Parse("01938a5e-0000-7000-8000-000000000001"));
     var command = new NativeShapesCommand(
       Guid.Parse("01938a5e-0000-7000-8000-000000000002"),
@@ -106,10 +119,45 @@ public class TaggedDispatchTests {
     await provider.GetRequiredService<IDispatcher>().LocalInvokeAsync((object)command);
 
     var handled = await NativeShapesReceptor.Handled.Task.WaitAsync(cancellationToken);
-    var payload = await CapturingSignalHook.Payload.Task.WaitAsync(cancellationToken);
+    var payload = await CapturingSignalHook.PayloadOf("native-shapes").WaitAsync(cancellationToken);
     await Assert.That(handled).IsEqualTo(command);
     const string EXPECTED =
       """{"Id":"01938a5e-0000-7000-8000-000000000002","Name":"a \u0022quoted\u0022 name","Amount":12.50,"Shade":7,"Customer":"01938a5e-0000-7000-8000-000000000001","Address":{"Street":"1 Main St","City":"Springfield","Owner":"01938a5e-0000-7000-8000-000000000001"},"Labels":["first","second"],"source":"native"}""";
     await Assert.That(payload).IsEqualTo(EXPECTED);
+  }
+
+  [Test]
+  public async Task LocalInvoke_TaggedCommandWithoutExtraJson_WritesThePropertiesWithoutReflectionAsync(CancellationToken cancellationToken) {
+    await using var provider = _buildProvider();
+    var customer = NativeCustomerId.From(Guid.Parse("01938a5e-0000-7000-8000-000000000003"));
+    var command = new NativeBareShapesCommand(
+      Guid.Parse("01938a5e-0000-7000-8000-000000000004"),
+      0.5m,
+      NativeShade.Pale,
+      customer,
+      new NativeAddress("2 Side St", "Shelbyville", customer));
+
+    await provider.GetRequiredService<IDispatcher>().LocalInvokeAsync((object)command);
+
+    var payload = await CapturingSignalHook.PayloadOf("native-bare-shapes").WaitAsync(cancellationToken);
+    const string EXPECTED =
+      """{"Id":"01938a5e-0000-7000-8000-000000000004","Amount":0.5,"Shade":1,"Customer":"01938a5e-0000-7000-8000-000000000003","Address":{"Street":"2 Side St","City":"Shelbyville","Owner":"01938a5e-0000-7000-8000-000000000003"}}""";
+    await Assert.That(payload).IsEqualTo(EXPECTED);
+  }
+
+  private static ServiceProvider _buildProvider() {
+    var services = new ServiceCollection();
+    services.AddLogging();
+    services.AddWhizbangMessageSecurity(options => {
+      options.ExemptMessageTypes.Add(typeof(NativeShapesCommand));
+      options.ExemptMessageTypes.Add(typeof(NativeBareShapesCommand));
+    });
+    services.AddWhizbang(options => options.Tags.UseHook<SignalTagAttribute, CapturingSignalHook>());
+    services.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()));
+    services.AddReceptors();
+    services.AddWhizbangDispatcher();
+    var provider = services.BuildServiceProvider();
+    provider.GetService<ISchemaReadyGate>()?.MarkReady();
+    return provider;
   }
 }

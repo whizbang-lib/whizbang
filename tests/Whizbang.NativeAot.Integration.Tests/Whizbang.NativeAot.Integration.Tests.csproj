@@ -49,7 +49,10 @@
     its warnings ignored: an ignored warning is the reflection this host exists to catch.
 
     - WhizbangNativeAotDapper: the Dapper driver. Off: Dapper's mapper emits IL at run time (DynamicMethod,
-      MakeGenericMethod), which ILC reports as IL3050 and IL2070 and native AOT cannot run.
+      MakeGenericMethod), which ILC reports as IL3050 and IL2070 and native AOT cannot run. Published with those
+      warnings ignored, the executable aborts before Main: the driver's module initializer registers its TrackedGuid
+      type handler with Dapper (SqlMapper.AddTypeHandler), which throws NotSupportedException under native AOT. Turn
+      it on when the driver no longer depends on Dapper's runtime mapper.
     - WhizbangNativeAotEFCore: the EF Core driver. Off until #3105 makes its stores run under native AOT; turn it on in
       the same change.
   -->
