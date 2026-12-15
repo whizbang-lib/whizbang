@@ -541,9 +541,9 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
       Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, List<(Guid Stream, string Perspective, Guid? Trigger)> rewinds,
       CancellationToken cancellationToken) {
     var events = _table("wh_event_store");
-    Guid[]? streams = null;
-    string[]? perspectives = null;
-    Guid[]? triggers = null;
+    object streams;
+    object perspectives;
+    object triggers;
     await using (var resolve = new WhizbangNpgsqlCommand(
         "WITH t AS (SELECT r.sid, r.pname, r.trig, r.ord, "
         + $"EXISTS (SELECT 1 FROM {events} e WHERE e.event_id = r.trig AND e.stream_id = r.sid) AS hot, "
@@ -560,18 +560,17 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
       resolve.Parameters.Add(new NpgsqlParameter("triggers", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = rewinds.ConvertAll(static r => r.Trigger).ToArray() });
       await using var reader = await resolve.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-      streams = reader.GetValue(0) as Guid[];
-      perspectives = reader.GetValue(1) as string[];
-      triggers = reader.GetValue(2) as Guid[];
-    }
-    if (streams is null) {
-      return;
+      // A page whose every changed record is archived whole resolves to no row: NULL arrays, which the function takes as
+      // nothing to flag.
+      streams = reader.GetValue(0);
+      perspectives = reader.GetValue(1);
+      triggers = reader.GetValue(2);
     }
     await using var flag = new WhizbangNpgsqlCommand(
       $"SELECT {_table("_wh_rewind_perspectives_from")}(@streams, @perspectives, @triggers, NOW())", connection, transaction);
     flag.Parameters.Add(new NpgsqlParameter("streams", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = streams });
-    flag.Parameters.Add(new NpgsqlParameter("perspectives", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = perspectives! });
-    flag.Parameters.Add(new NpgsqlParameter("triggers", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = triggers! });
+    flag.Parameters.Add(new NpgsqlParameter("perspectives", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = perspectives });
+    flag.Parameters.Add(new NpgsqlParameter("triggers", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = triggers });
     await flag.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
   }
 
