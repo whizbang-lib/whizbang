@@ -87,6 +87,22 @@ jobs:
       - name: Use the CI image mirror
         uses: ./.github/actions/use-ci-image-mirror
 
+      # The emulator and its SQL sidecar come from mcr.microsoft.com, which the mirror above does not cover. Pulled
+      # inside the fixture, a slow download spent its startup budget and canceled the suite (#3127); pulled here, with
+      # retries, the fixture finds them local. The names come from ServiceBusEmulatorImages.cs, as the fixtures' do.
+      - name: Pull the Service Bus emulator images
+        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
+        with:
+          timeout_minutes: 10
+          max_attempts: 3
+          retry_wait_seconds: 30
+          shell: pwsh
+          command: |
+            foreach ($image in ./.github/scripts/Get-ServiceBusEmulatorImages.ps1) {
+              docker pull $image
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+
       - name: Download Build Artifacts
         if: inputs.artifact-name != ''
         id: download-build
