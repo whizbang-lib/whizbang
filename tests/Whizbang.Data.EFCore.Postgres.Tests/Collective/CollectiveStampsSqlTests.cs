@@ -289,33 +289,29 @@ public class CollectiveStampsSqlTests : EFCoreTestBase {
       .Because("the forced-away collective is left out, as every replay leaves it out");
   }
 
-  // #3028 A.7 with D12: a collective whose stream was archived whole before the record returned committed before the return,
-  // whatever the hot store's highest commit sequence was then (its own events left the hot store with the archive); it is
-  // pending at the return. One archived after the return is not.
+  // #3028 A.7 with D12: a return marks where commit order stands, not the highest commit sequence the hot store still holds.
+  // A collective whose stream was archived whole before the record came back committed before it, though its commit
+  // sequence sits above every hot row (the archive took the highest ones out), and it is pending at the return.
   [Test]
-  public async Task Pending_TakesACollectiveArchivedBeforeTheReturn_AboveTheHotStoresMarkAsync() {
+  public async Task AReturn_IsMarkedWhereCommitOrderStands_SoACollectiveArchivedBeforeItIsPendingAsync() {
     var (row, life) = (Guid.CreateVersion7(), Guid.CreateVersion7());
     var model = await _scalarAsync<int>("SELECT wh_collective_model_key(@m)", ("m", MODEL));
-    var (before, after) = (await _collectiveAsync(40, archived: true), await _collectiveAsync(41, archived: true));
-    await _executeAsync("UPDATE wh_event_archive SET archived_at = now() - interval '1 hour' WHERE event_id = @e", ("e", before));
-    await _executeAsync("UPDATE wh_event_archive SET archived_at = now() + interval '1 hour' WHERE event_id = @e", ("e", after));
-    var applies = new List<long>();
-    foreach (var collective in new[] { before, after }) {
-      applies.Add(await _scalarAsync<long>(
-        "INSERT INTO wh_collective_apply_progress (event_id, entry_key, through_id, completed, applied_at, stamped, tenant, model_key, coverage) "
-        + "VALUES (@e, 'H.Apply:M', NULL, true, now(), true, 'tenant-a', @m, 2) RETURNING apply_id",
-        ("e", collective), ("m", model)));
-    }
-    // The record left at 10 and came back now, when the hot store's highest commit sequence was 30.
+    // Committed in commit order, then archived whole: its sequence is the commit order's newest, and no hot row holds it.
+    var archived = await _collectiveAsync(await _scalarAsync<long>("SELECT nextval('wh_commit_seq')"), archived: true);
+    var apply = await _scalarAsync<long>(
+      "INSERT INTO wh_collective_apply_progress (event_id, entry_key, through_id, completed, applied_at, stamped, tenant, model_key, coverage) "
+      + "VALUES (@e, 'H.Apply:M', NULL, true, now(), true, 'tenant-a', @m, 2) RETURNING apply_id",
+      ("e", archived), ("m", model));
     var absence = await _scalarAsync<long>(
-      "INSERT INTO wh_collective_absences (model_name, row_id, life_id, kind, tenant, left_mark, returned_mark, returned_at) "
-      + "VALUES (@n, @r, @l, 1, 'tenant-a', 10, 30, now()) RETURNING absence_id",
+      "INSERT INTO wh_collective_absences (model_name, row_id, life_id, kind, tenant, left_mark) "
+      + "VALUES (@n, @r, @l, 1, 'tenant-a', 0) RETURNING absence_id",
       ("n", MODEL), ("r", row), ("l", life));
 
+    _ = await _scalarAsync<long>("SELECT _wh_collective_return(@n, @r, @e, NULL)", ("n", MODEL), ("r", row), ("e", Guid.CreateVersion7()));
     var pending = await CollectiveStamps.PendingAsync(_database(), absence, 10, CancellationToken.None);
 
-    await Assert.That(pending.Select(static p => p.ApplyId)).IsEquivalentTo([applies[0]])
-      .Because("archived before the return, so committed before it; the other was archived after the return");
+    await Assert.That(pending.Select(static p => p.ApplyId)).IsEquivalentTo([apply])
+      .Because("the return is marked where commit order stands, so the archived collective committed before it");
   }
 
   [Test]
