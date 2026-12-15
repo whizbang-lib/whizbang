@@ -355,6 +355,8 @@ public class CollectiveCoverageAbsenceTests {
     var optOuts = new[] { typeof(CollectiveApplyForAttribute), typeof(CollectiveDefaults), typeof(CollectiveApplyOptions), typeof(ResolvedCollectiveOptions) }
       .SelectMany(t => t.GetProperties().Select(p => $"{t.Name}.{p.Name}"))
       .Where(n => n.Contains("Stamp", StringComparison.OrdinalIgnoreCase) || n.Contains("OptOut", StringComparison.OrdinalIgnoreCase))
+      // The stamp prune's bounds (#3028 D4) size the work that keeps stamps bounded; neither turns stamping off.
+      .Where(n => !n.Contains(".StampPrune", StringComparison.Ordinal))
       .ToList();
 
     await Assert.That(optOuts).IsEmpty().Because("stamping is always on (D15)");
