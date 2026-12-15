@@ -148,6 +148,63 @@ public class PgNotificationWaitTests : PostgresTestBase {
 
   [Test]
   [Timeout(120_000)]
+  public async Task TryWaitAsync_SeveralNotificationsAlreadyPending_EachLaterWaitTakesTheNextAsync(CancellationToken cancellationToken) {
+    var channel = _channel();
+    await using var listener = await _openAsync(cancellationToken, channel);
+    await _notifyAsync(channel, "a", cancellationToken);
+    await _notifyAsync(channel, "b", cancellationToken);
+    await _notifyAsync(channel, "c", cancellationToken);
+
+    // The first wait's own LISTEN reads all three; the two it does not return are kept, as Npgsql's wait would keep them.
+    var first = await PgNotificationWait.TryWaitAsync(listener, _signalDeadline, cancellationToken);
+    var matched = await PgNotificationWait.TryWaitAsync(listener, _signalDeadline, cancellationToken, match: e => e.Payload == "c");
+    var last = await PgNotificationWait.TryWaitAsync(listener, _signalDeadline, cancellationToken);
+
+    await Assert.That(first?.Payload).IsEqualTo("a");
+    await Assert.That(matched?.Payload).IsEqualTo("c").Because("a kept notification the match rejects is passed over, not lost");
+    await Assert.That(last?.Payload).IsEqualTo("b");
+  }
+
+  [Test]
+  [Timeout(120_000)]
+  public async Task TryWaitAsync_ANotificationTheTestsOwnCommandRead_IsNotHandedToALaterWaitAsync(CancellationToken cancellationToken) {
+    var channel = _channel();
+    await using var listener = await _openAsync(cancellationToken, channel);
+    await _notifyAsync(channel, "first", cancellationToken);
+    var first = await PgNotificationWait.TryWaitAsync(listener, _signalDeadline, cancellationToken);
+    // A session's own notification reaches it when its statement commits, so this command certainly reads it.
+    await using (var notifySelf = new NpgsqlCommand($"SELECT pg_notify('{channel}', 'outside')", listener)) {
+      _ = await notifySelf.ExecuteScalarAsync(cancellationToken);
+    }
+
+    var later = PgNotificationWait.TryWaitAsync(
+      listener, _shortDeadline, PgNotificationWait.WaitIgnoringCancellationAsync, cancellationToken);
+    var result = await _boundedAsync(later, "the deadline passed", cancellationToken);
+
+    await Assert.That(first?.Payload).IsEqualTo("first");
+    await Assert.That(result).IsNull()
+      .Because("a notification read outside a wait was the test's own command's, as with Npgsql's wait");
+  }
+
+  [Test]
+  [Timeout(120_000)]
+  public async Task TryWaitAsync_AfterTheConnectionIsReopened_StillEndsAtTheDeadlineAsync(CancellationToken cancellationToken) {
+    await using var listener = await _openAsync(cancellationToken);
+    var before = await _boundedAsync(PgNotificationWait.TryWaitAsync(
+      listener, _shortDeadline, PgNotificationWait.WaitIgnoringCancellationAsync, cancellationToken), "the deadline passed", cancellationToken);
+    // Closing ends the wake channel's LISTEN, and a pooled session comes back reset, even on the same server process.
+    await listener.CloseAsync();
+    await listener.OpenAsync(cancellationToken);
+
+    var after = await _boundedAsync(PgNotificationWait.TryWaitAsync(
+      listener, _shortDeadline, PgNotificationWait.WaitIgnoringCancellationAsync, cancellationToken), "the deadline passed", cancellationToken);
+
+    await Assert.That(before).IsNull();
+    await Assert.That(after).IsNull().Because("the wait LISTENs on its wake channel again on the reopened session");
+  }
+
+  [Test]
+  [Timeout(120_000)]
   public async Task ExpectAsync_ANotificationArrives_ReturnsItAsync(CancellationToken cancellationToken) {
     var channel = _channel();
     await using var listener = await _openAsync(cancellationToken, channel);
