@@ -195,7 +195,10 @@ public partial class OriginPositionFillSqlTests {
     await using var services = _services(new StreamIntegrityOptions(), null, null, metrics);
     var receptor = new OriginPositionsAnswerReceptor(services.GetRequiredService<IServiceScopeFactory>(), new AnswerLogger());
     var answer = new OriginPositionsAnswer {
-      OriginServiceId = origin, OriginServiceName = "origin-svc", Unknown = [child], AnswersStreamVersions = true,
+      OriginServiceId = origin,
+      OriginServiceName = "origin-svc",
+      Unknown = [child],
+      AnswersStreamVersions = true,
     };
 
     for (var i = 0; i < 5; i++) {

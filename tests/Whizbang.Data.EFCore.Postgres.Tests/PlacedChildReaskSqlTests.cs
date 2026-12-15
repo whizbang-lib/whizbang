@@ -334,15 +334,21 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
     var asked = await store.AskPlacedChildrenAsync(10, day, _t0, CancellationToken.None);
 
     _ = await store.FillAsync(new OriginPositionsAnswer {
-      OriginServiceId = origin, RequestId = TrackedGuid.New().Value, Unknown = [.. children], IntegrityLevel = NAMES_IDS,
+      OriginServiceId = origin,
+      RequestId = TrackedGuid.New().Value,
+      Unknown = [.. children],
+      IntegrityLevel = NAMES_IDS,
     }, _t0, CancellationToken.None);
     var again = await store.AskPlacedChildrenAsync(10, day, _t0.AddDays(1), CancellationToken.None);
     _ = await store.FillAsync(new OriginPositionsAnswer {
-      OriginServiceId = origin, RequestId = again!.RequestId, Unknown = [.. children], IntegrityLevel = NAMES_IDS,
+      OriginServiceId = origin,
+      RequestId = again!.RequestId,
+      Unknown = [.. children],
+      IntegrityLevel = NAMES_IDS,
     }, _t0.AddDays(1), CancellationToken.None);
     var settled = await store.AskPlacedChildrenAsync(10, day, _t0.AddDays(10), CancellationToken.None);
 
-    await Assert.That(asked!.RequestId).IsNotNull().Because("a placed-child re-ask names the request it is asked under");
+    await Assert.That(asked!.RequestId.HasValue).IsTrue().Because("a placed-child re-ask names the request it is asked under");
     await Assert.That(again.EventIds).IsEquivalentTo(children)
       .Because("an answer to another request (the stream-version walk's) does not settle the re-ask");
     await Assert.That(again.RequestId).IsNotEqualTo(asked.RequestId);
