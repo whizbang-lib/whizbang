@@ -182,6 +182,9 @@ public static class ServiceCollectionExtensions {
       new PostgresSchemaInitializer(connectionString, perspectiveEntries) {
         // The registry rows row retention enrolls from, for every perspective the host's assemblies declared (#1548).
         PerspectiveRegistry = Whizbang.Core.Perspectives.PerspectiveRegistryPayloads.Registered,
+        // Standard perspectives and their collective/fan-out routes for wh_message_associations reconciliation (#3021).
+        PerspectiveRunnerRegistry = sp.GetService<IPerspectiveRunnerRegistry>(),
+        Services = sp,
         // What each table's model declares, read with the options the stores read with (#1874).
         DeclaredKeyTables = Whizbang.Data.Postgres.Perspectives.DeclaredKeyTable.ForSerializedModels(
           Whizbang.Core.Perspectives.PerspectiveDocumentModels.GetRegistered(), jsonOptions),
@@ -329,6 +332,9 @@ public static class ServiceCollectionExtensions {
     // The offloaded-body key re-wrap command (#2792), as the EF Core driver registers it.
     services.AddOffloadedBodyKeyRewrap();
 
+    // TURNKEY: perspective stores, runner callbacks, and work coordinator strategy (#3021).
+    _addTurnkeyPerspectivesAndStrategy(services, connectionString, jsonOptions);
+
     // Reconcile wh_message_type_registry against the compile-time IMessageTypeCatalog.
     // Runs only when the schema was just initialized here (we know the table exists) and
     // AddWhizbang() has already registered IMessageTypeCatalog via its module initializer.
@@ -381,6 +387,8 @@ public static class ServiceCollectionExtensions {
     _addSchemaInitialization(services, connectionString, options, initializeSchema, sp =>
       new PostgresSchemaInitializer(connectionString, perspectiveSchemaSql) {
         PerspectiveRegistry = Whizbang.Core.Perspectives.PerspectiveRegistryPayloads.Registered,
+        PerspectiveRunnerRegistry = sp.GetService<IPerspectiveRunnerRegistry>(),
+        Services = sp,
         DeclaredKeyTables = Whizbang.Data.Postgres.Perspectives.DeclaredKeyTable.ForSerializedModels(
           Whizbang.Core.Perspectives.PerspectiveDocumentModels.GetRegistered(), jsonOptions),
         Instance = sp.GetRequiredService<IServiceInstanceProvider>(),
@@ -521,6 +529,9 @@ public static class ServiceCollectionExtensions {
     services.AddRebuildCommandHandling();
     // The offloaded-body key re-wrap command (#2792), as the EF Core driver registers it.
     services.AddOffloadedBodyKeyRewrap();
+
+    // TURNKEY: perspective stores, runner callbacks, and work coordinator strategy (#3021).
+    _addTurnkeyPerspectivesAndStrategy(services, connectionString, jsonOptions);
 
     // See the first overload for the rationale: the prior `services.BuildServiceProvider()`
     // + `using` pattern silently disposed the host's shared ConfigurationManager. Defer
@@ -941,4 +952,76 @@ public static class ServiceCollectionExtensions {
         sp.GetService<Microsoft.Extensions.Logging.ILogger<Whizbang.Data.Postgres.DerivedIdCollisionNotices.RefusalScope>>());
       return recovery;
     });
+
+  private static void _addTurnkeyPerspectivesAndStrategy(
+      IServiceCollection services,
+      string connectionString,
+      JsonSerializerOptions jsonOptions) {
+    // Register only the lightweight defaults/options needed for turnkey perspective stores, callbacks, and
+    // WorkCoordinatorStrategy without pulling in the full worker pipeline (which adds WhizbangRunPermit and
+    // capability providers belonging to AddWhizbang() / AddWhizbangWorkers(), matching the EF Core driver) (#3021).
+    services.TryAddWhizbangDefaults();
+    services.AddOptions<WorkCoordinatorOptions>();
+    services.TryAddSingleton(sp => sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<WorkCoordinatorOptions>>().Value);
+    services.AddOptions<Whizbang.Core.Tracing.TracingOptions>();
+    services.TryAddSingleton<Whizbang.Core.ITimeProvider, Whizbang.Core.SystemTimeProvider>();
+    services.TryAddSingleton<Whizbang.Core.Perspectives.Sync.IPerspectiveSyncSignaler, Whizbang.Core.Perspectives.Sync.LocalSyncSignaler>();
+    services.TryAddSingleton<Whizbang.Core.Perspectives.Sync.ISyncEventTracker, Whizbang.Core.Perspectives.Sync.SyncEventTracker>();
+    services.TryAddSingleton<IGenerationProvider, DefaultGenerationProvider>();
+    services.TryAddSingleton<IPerspectiveChannelWriter, PerspectiveChannelWriter>();
+    services.TryAddSingleton<IPerspectiveDrainChannel, PerspectiveDrainChannel>();
+    services.TryAddSingleton<Whizbang.Core.Workers.PerspectiveCompletionFlushWorker>();
+    services.TryAddSingleton<Whizbang.Core.Workers.FailureFlushWorker>();
+    services.TryAddSingleton<Whizbang.Core.Workers.LeaseRenewalWorker>();
+    services.TryAddSingleton<Whizbang.Core.Workers.IPerspectiveCompletionChannel>(sp => sp.GetRequiredService<Whizbang.Core.Workers.PerspectiveCompletionFlushWorker>());
+    services.TryAddSingleton<Whizbang.Core.Workers.IFailureChannel>(sp => sp.GetRequiredService<Whizbang.Core.Workers.FailureFlushWorker>());
+    services.TryAddSingleton<Whizbang.Core.Workers.ILeaseRenewalChannel>(sp => sp.GetRequiredService<Whizbang.Core.Workers.LeaseRenewalWorker>());
+    services.TryAddSingleton<IWorkNotificationListener, NoOpWorkNotificationListener>();
+    services.TryAddScoped<IWorkFlusher>(sp => (IWorkFlusher)sp.GetRequiredService<IWorkCoordinatorStrategy>());
+
+    services.TryAddSingleton<IPerspectiveStoreFactory>(_ =>
+      new DapperPerspectiveStoreFactory(connectionString, jsonOptions));
+
+    services.TryAddSingleton<IntervalWorkCoordinatorStrategy>(sp => new IntervalWorkCoordinatorStrategy(
+      coordinator: null,
+      sp.GetRequiredService<IServiceInstanceProvider>(),
+      sp.GetRequiredService<WorkCoordinatorOptions>(),
+      sp.GetRequiredService<ILogger<IntervalWorkCoordinatorStrategy>>(),
+      sp.GetRequiredService<IServiceScopeFactory>(),
+      lifecycleMessageDeserializer: sp.GetRequiredService<ILifecycleMessageDeserializer>(),
+      tracingOptions: sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Whizbang.Core.Tracing.TracingOptions>>(),
+      workChannelWriter: sp.GetRequiredService<IWorkChannelWriter>(),
+      inboxChannelWriter: sp.GetRequiredService<IInboxChannelWriter>(),
+      detachedWork: sp.GetRequiredService<DetachedLifecycleWork>(),
+      deferredChannel: sp.GetRequiredService<IDeferredOutboxChannel>(),
+      metrics: sp.GetService<WorkCoordinatorMetrics>(),
+      lifecycleMetrics: sp.GetService<LifecycleMetrics>(),
+      guidOrdering: sp.GetService<Whizbang.Core.Validation.GuidOrderingValidator>()));
+    services.TryAddSingleton<BatchWorkCoordinatorStrategy>(sp => new BatchWorkCoordinatorStrategy(
+      coordinator: null,
+      sp.GetRequiredService<IServiceInstanceProvider>(),
+      sp.GetRequiredService<WorkCoordinatorOptions>(),
+      sp.GetRequiredService<ILogger<BatchWorkCoordinatorStrategy>>(),
+      sp.GetRequiredService<IServiceScopeFactory>(),
+      lifecycleMessageDeserializer: sp.GetRequiredService<ILifecycleMessageDeserializer>(),
+      tracingOptions: sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Whizbang.Core.Tracing.TracingOptions>>(),
+      workChannelWriter: sp.GetRequiredService<IWorkChannelWriter>(),
+      detachedWork: sp.GetRequiredService<DetachedLifecycleWork>(),
+      deferredChannel: sp.GetRequiredService<IDeferredOutboxChannel>(),
+      metrics: sp.GetService<WorkCoordinatorMetrics>(),
+      lifecycleMetrics: sp.GetService<LifecycleMetrics>(),
+      guidOrdering: sp.GetService<Whizbang.Core.Validation.GuidOrderingValidator>()));
+    services.TryAddScoped<IWorkCoordinatorStrategy>(sp => {
+      var workOptions = sp.GetRequiredService<WorkCoordinatorOptions>();
+      IWorkCoordinatorStrategy inner = workOptions.Strategy switch {
+        WorkCoordinatorStrategy.Interval => new NonDisposingStrategyAdapter(sp.GetRequiredService<IntervalWorkCoordinatorStrategy>()),
+        WorkCoordinatorStrategy.Batch => new NonDisposingStrategyAdapter(sp.GetRequiredService<BatchWorkCoordinatorStrategy>()),
+        _ => WorkCoordinatorStrategyFactory.Create(workOptions.Strategy, sp),
+      };
+      return WorkCoordinatorStrategyFactory.WrapWithStreamAffinity(inner, sp);
+    });
+
+    // TURNKEY: invoke perspective runner callbacks registered by source-generated module initializers (#3021).
+    PerspectiveRunnerCallbackRegistry.InvokeRegistration(services);
+  }
 }
