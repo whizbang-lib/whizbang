@@ -69,7 +69,10 @@ public class CombinedJsonOptionsTests {
     var envelope = new MessageEnvelope<IEvent>(
       messageId,
       new NativeOrderPlaced(Guid.CreateVersion7(), "customer-4", 3m),
-      [new MessageHop { Topic = "native-orders" }]);
+      [new MessageHop {
+        ServiceInstance = new ServiceInstanceInfo { ServiceName = "native-host", InstanceId = Guid.CreateVersion7(), HostName = "host-1", ProcessId = 1 },
+        Topic = "native-orders",
+      }]);
 
     var back = JsonSerializer.Deserialize(JsonSerializer.Serialize(envelope, typeInfo!), typeInfo!);
 
@@ -77,6 +80,7 @@ public class CombinedJsonOptionsTests {
     await Assert.That(back.Payload).IsEqualTo(envelope.Payload);
     await Assert.That(back.Hops.Count).IsEqualTo(1);
     await Assert.That(back.Hops[0].Topic).IsEqualTo("native-orders");
+    await Assert.That(back.Hops[0].ServiceInstance.ServiceName).IsEqualTo("native-host");
   }
 
   [Test]

@@ -30,6 +30,7 @@ type decides which runs select it. Put a test in a project of the right type: th
 | `Component` | Real workers and threads in one process, no external infrastructure. Every interleaving fixed by signals; every asynchronous assertion waits on the signal for the exact transition it asserts (never a delay, a poll, or a timeout used as the wait) | `<Source>.Component.Tests` | `-Mode AiComponent` |
 | `Integration` | Containers and real infrastructure, selected per suite by tag (`Postgres`, `RabbitMQ`, `AzureServiceBus`, `AzureBlob`, `InMemory`, `Integration`) | `<Source>.Integration.Tests` | `-Mode AiIntegrations -Tag <tag>` |
 | `Benchmark`, `Soak` | Measurements; never part of the gate | | BenchmarkDotNet, `scripts/Run-Soak.ps1` |
+| `NativeAot` | Integration tests run as a native AOT executable (`Whizbang.NativeAot.Integration.Tests`) | | `.github/workflows/native-aot.yml` (`ai-docs/aot-requirements.md`) |
 
 A test that starts a worker with `StartAsync`, runs `Task.Run` or a `Thread`, touches the file system or
 starts a process is not a unit test. One that only sleeps or reads `TimeProvider.System` is a unit test

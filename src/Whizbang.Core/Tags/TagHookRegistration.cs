@@ -34,6 +34,9 @@ namespace Whizbang.Core.Tags;
 /// <param name="FireAt">Lifecycle stage when this hook fires. Null means fire at all stages (default).</param>
 public sealed record TagHookRegistration(
   Type AttributeType,
+  // On the parameter as well as the property: the constructor stores one into the other, and ILC rejects storing an
+  // unannotated value in an annotated field (IL2069), which only a native AOT publish reports (#3121).
+  [param: DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)]
   [property: DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)]
   Type HookType,
   int Priority = -100,
