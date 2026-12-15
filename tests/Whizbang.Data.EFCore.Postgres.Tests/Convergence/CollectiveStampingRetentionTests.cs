@@ -243,9 +243,11 @@ public class CollectiveStampingRetentionTests {
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
   }
 
-  // H26, E19, D15: a short-retention record stamps (no opt-out), and its stamps are reaped with it.
+  // H26, E19, D15: a short-retention record stamps (no opt-out). The owner's decision (2026-12-14): an eviction keeps the
+  // record's stamps. Its events are still stored, so the wake rebuilding it from the kept snapshot, and a rebuild from the
+  // start, fold them; stamps go only once the history below them is gone (the archive deleted, or an ephemeral reap).
   [Test]
-  public async Task H26_ReapedRow_ItsStampsAreReapedWithItAsync() {
+  public async Task H26_EvictedRow_KeepsItsStamps_ForTheReplaysItsHistoryStillAllowsAsync() {
     await using var h = await CollectiveHarness.CreateAsync();
     var (a, events) = await h.OpenCreditedAsync(100m);
     var bonus = await h.AppendCollectiveAsync(new StampBonus { Scope = CollectiveHarness.Scope(), Amount = 10m });
@@ -256,7 +258,8 @@ public class CollectiveStampingRetentionTests {
     await h.EvictAsync(a);
 
     await Assert.That(before.Count).IsEqualTo(1).Because("every model stamps");
-    await Assert.That(await h.StampsAsync(a)).IsEmpty().Because("the reap takes the record's stamps with it");
+    await Assert.That(await h.StampsAsync(a)).IsEquivalentTo(before)
+      .Because("the eviction leaves the history, so the replays it allows still need the stamps");
   }
 
   // H27, E21, D7 changed: a record archived and restored under Archive, or dropped and rebuilt under Drop, takes the
