@@ -320,7 +320,7 @@ public sealed class ServiceBusEmulatorFixture : IAsyncDisposable {
 services:
   servicebus-emulator:
     container_name: whizbang-test-servicebus-{_port}
-    image: mcr.microsoft.com/azure-messaging/servicebus-emulator:latest
+    image: {ServiceBusEmulatorImages.EMULATOR}
     ports:
       - "{_port}:5672"
     environment:

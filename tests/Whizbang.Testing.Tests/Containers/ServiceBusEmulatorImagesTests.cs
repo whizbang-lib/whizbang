@@ -32,6 +32,16 @@ public class ServiceBusEmulatorImagesTests {
     await Assert.That(CiImages.Resolve(ServiceBusEmulatorImages.SQL_SERVER, MIRROR)).IsEqualTo(ServiceBusEmulatorImages.SQL_SERVER);
   }
   [Test]
+  public async Task Emulator_IsMicrosoftsServiceBusEmulatorFromMcrAsync() {
+    await Assert.That(ServiceBusEmulatorImages.EMULATOR).IsEqualTo("mcr.microsoft.com/azure-messaging/servicebus-emulator:latest");
+  }
+
+  [Test]
+  public async Task Emulator_IsNeverRoutedThroughTheDockerHubMirrorAsync() {
+    await Assert.That(CiImages.Resolve(ServiceBusEmulatorImages.EMULATOR, MIRROR)).IsEqualTo(ServiceBusEmulatorImages.EMULATOR);
+  }
+
+  [Test]
   public async Task IsCurrentSqlServer_ContainerFromThePinnedImage_IsReusableAsync() {
     await Assert.That(ServiceBusEmulatorImages.IsCurrentSqlServer(ServiceBusEmulatorImages.SQL_SERVER)).IsTrue();
   }
