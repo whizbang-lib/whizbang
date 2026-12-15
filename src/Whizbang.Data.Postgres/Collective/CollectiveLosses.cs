@@ -38,7 +38,7 @@ internal sealed record CollectiveLossRow(long ApplyId, Guid CollectiveId, string
 internal static class CollectiveLosses {
   /// <summary>The statement: finds the losses and records the new ones in one go.</summary>
   internal static string Sql(string? schema) {
-    var progress = PgIdentifier.Qualify(schema, "wh_collective_apply_progress");
+    var progress = PgIdentifier.Qualify(schema, CollectiveTables.APPLY_PROGRESS);
     var events = PgIdentifier.Qualify(schema, "wh_event_store");
     var archive = PgIdentifier.Qualify(schema, "wh_event_archive");
     var ledger = PgIdentifier.Qualify(schema, "wh_stream_lifecycle");

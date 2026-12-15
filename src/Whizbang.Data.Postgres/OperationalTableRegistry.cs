@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Whizbang.Core.Workers;
+using Whizbang.Data.Postgres.Collective;
 
 namespace Whizbang.Data.Postgres;
 
@@ -82,22 +83,22 @@ public static class OperationalTableRegistry {
     _state("wh_archived_event_positions", "archived events: one row per event archived to an object store, removed with its object's manifest row (#2701)"),
     _state("wh_bootstrap_closure", "configuration: the migration bootstrap marker"),
     _state("wh_carried_slots", "per lane, each superseding key a cut carried: one row per key and lane, removed when the carried copy is restored (#2865)"),
-    _state("wh_collective_absences",
+    _state(CollectiveTables.ABSENCES,
       "records away from the covered set: one row per departure, open until the record returns and catches up (#3028)"),
-    _rolling("wh_collective_apply_progress", OperationalCategory.Deliveries, "own retention: collective_apply_progress_retention_days (7)"),
-    _state("wh_collective_handler_fingerprints",
+    _rolling(CollectiveTables.APPLY_PROGRESS, OperationalCategory.Deliveries, "own retention: collective_apply_progress_retention_days (7)"),
+    _state(CollectiveTables.HANDLER_FINGERPRINTS,
       "configuration: one row per collective handler, and one for the defaults, as the startup drift report last saw them (#3028)"),
-    _state("wh_collective_legacy_settles", "one row per legacy settling pass of a model; at most one open per model (#3028 D5)"),
-    _state("wh_collective_models", "configuration: one row per perspective model a collective has stamped (#3028)"),
+    _state(CollectiveTables.LEGACY_SETTLES, "one row per legacy settling pass of a model; at most one open per model (#3028 D5)"),
+    _state(CollectiveTables.MODELS, "configuration: one row per perspective model a collective has stamped (#3028)"),
     _state("wh_collective_ordering_heads", "ordering keys in use; idle keys go after collective_ordering_head_retention_days"),
-    _state("wh_collective_retention_losses",
-      "operator decisions: one row per apply a forced purge of a collective's stream took (#3028 D8); rare, kept as the loss report"),
-    _state("wh_collective_recapture_applies",
+    _state(CollectiveTables.RECAPTURE_APPLIES,
       "one row per apply a recapture pass decides again, deleted with its pass (#3028)"),
-    _state("wh_collective_recaptures", "one row per recapture pass of a model; at most one open per model (#3028)"),
-    _state("wh_collective_stamps",
+    _state(CollectiveTables.RECAPTURES, "one row per recapture pass of a model; at most one open per model (#3028)"),
+    _state(CollectiveTables.RETENTION_LOSSES,
+      "operator decisions: one row per apply a forced purge of a collective's stream took (#3028 D8); rare, kept as the loss report"),
+    _state(CollectiveTables.STAMPS,
       "records and collective applies: one row per record an apply reached, kept to the record's replay floor (#3028)"),
-    _state("wh_collective_stamps_archive",
+    _state(CollectiveTables.STAMPS_ARCHIVE,
       "archived history: the stamps anchored in it, moved there by the archive write; kept to the record's replay floor, and deleted with the archive once the floor has passed them (#3028 D4)"),
     _state("wh_consumed_types", "consumed types"),
     _state("wh_consumer_directory",

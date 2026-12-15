@@ -36,6 +36,21 @@ public class CollectiveReplayLossesTests {
   }
 
   [Test]
+  public async Task Losses_ReadAgainWithNothingRecorded_AreTheSameList_AndAReadKeepsWhatItSawAsync() {
+    using var recorder = CollectiveReplayLosses.Begin();
+    var first = _loss(1);
+    CollectiveReplayLosses.Record(first);
+
+    var seen = recorder.Losses;
+    await Assert.That(recorder.Losses).IsSameReferenceAs(seen).Because("reading the losses copies nothing");
+
+    var second = _loss(2);
+    CollectiveReplayLosses.Record(second);
+    await Assert.That(recorder.Losses).IsEquivalentTo([first, second], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(seen).IsEquivalentTo([first]).Because("a list already read does not change under its reader");
+  }
+
+  [Test]
   public async Task ARebuildResult_SaysHowItEnded_LossesNeverAPlainSuccessAsync() {
     var completed = new RebuildResult("P", 1, 1, TimeSpan.Zero, true, null);
 

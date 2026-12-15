@@ -32,7 +32,7 @@ namespace Whizbang.Data.Postgres.Collective;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveApplyProgressEFCoreTests.cs</tests>
 public static class CollectiveApplyProgress {
   /// <summary>The table that holds the records.</summary>
-  public const string TABLE = "wh_collective_apply_progress";
+  public const string TABLE = CollectiveTables.APPLY_PROGRESS;
 
   /// <summary>
   /// The SQL a store column takes to reuse the apply's first timestamp: a resumed apply stamps the rows it reaches with
@@ -278,8 +278,8 @@ public sealed record CollectiveApplyStamping(string StampTable, string ModelKeyF
       null => "COALESCE((to_jsonb(" + table + ")->>'deleted_id')::uuid, " + EMPTY_LIFE + ")",
     };
     return new(
-      PgIdentifier.Qualify(schema, "wh_collective_stamps"),
-      PgIdentifier.Qualify(schema, "wh_collective_model_key"),
+      PgIdentifier.Qualify(schema, CollectiveTables.STAMPS),
+      PgIdentifier.Qualify(schema, CollectiveTables.MODEL_KEY_FUNCTION),
       PgIdentifier.Qualify(schema, "_wh_collective_stamping_in_force"),
       "COALESCE(NULLIF(metadata->>'LifeId', '')::uuid, " + fallback + ")");
   }
