@@ -10,7 +10,6 @@
 --              beside the archive come back to the hot table with the history they are anchored in, at a restore or a new
 --              generation.
 --
---                _wh_collective_return   (last word 1353, copied whole) records returned_at (1364's column)
 --                _wh_return_archived_collective_stamps   (new) moves a record's archived stamps back to the hot table
 --                _wh_collective_depart_unrecorded   (new) a returning record moved out before absences existed is
 --                                 recorded as having left at the stamping floor, so every stamped apply is pending
@@ -26,13 +25,11 @@
 --              Cost: one keyed move of the record's archived stamps per restore or new generation, in its transaction.
 --
 -- Reversal: reversible (the down file puts wh_restore_archived_stream back to 1321, _wh_start_new_generations and
---           _wh_collective_return_archived and _wh_collective_return to 1353 and drops the helpers; stamps already moved
---           back stay in the hot table,
+--           _wh_collective_return_archived to 1353 and drops the helpers; stamps already moved back stay in the hot table,
 --           which every read covers, and absences recorded stay, as 1353's absences do).
 -- Dependencies: 1321 (wh_restore_archived_stream), 1353 (_wh_start_new_generations, _wh_collective_return_archived),
 --               1361 (wh_collective_stamps_archive)
--- Objects: _wh_collective_return (last word 1353),
---          _wh_return_archived_collective_stamps, _wh_collective_depart_unrecorded,
+-- Objects: _wh_return_archived_collective_stamps, _wh_collective_depart_unrecorded,
 --          _wh_collective_return_archived (last word 1353), wh_restore_archived_stream (last word 1321),
 --          _wh_start_new_generations (last word 1353)
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README
@@ -109,32 +106,6 @@ COMMENT ON FUNCTION __SCHEMA__._wh_collective_depart_unrecorded(UUID) IS
   'Issue #3028 (A.7): records, for a returning stream''s archived records that have no absence (moved out before absences '
   'existed), an absence that left at the stamping floor, so every stamped apply is pending at the return.';
 
--- _wh_collective_return: last word 1353, copied whole, recording when the record returned (returned_at).
--- <docs>fundamentals/messaging/collective-events#absences</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageSoftDeleteTests.cs</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__._wh_collective_return(
-  p_model TEXT, p_row UUID, p_return_event UUID, p_perspective TEXT
-) RETURNS BIGINT AS $$
-DECLARE
-  v_id BIGINT;
-  v_event UUID;
-BEGIN
-  -- A return event: the record came back in place (an undelete). None: the record was made again where it had been away
-  -- from its table (archived, dropped or evicted, H38), and it comes back at the event it left on, before what woke it.
-  UPDATE __SCHEMA__.wh_collective_absences a
-  SET returned_mark = (SELECT COALESCE(max(e.commit_sequence), 0) FROM __SCHEMA__.wh_event_store e),
-      returned_at = NOW(),  -- 1390: a collective archived before now committed before the return
-      return_event_id = COALESCE(p_return_event, a.left_event_id)
-  WHERE a.model_name = p_model AND a.row_id = p_row AND a.returned_mark IS NULL
-    AND (p_return_event IS NOT NULL OR (a.kind <> 1 AND a.left_event_id IS NOT NULL))
-  RETURNING a.absence_id, a.return_event_id INTO v_id, v_event;
-  IF v_id IS NOT NULL AND p_perspective IS NOT NULL THEN
-    PERFORM __SCHEMA__._wh_collective_flag_return(p_row, p_perspective, v_event);
-  END IF;
-  RETURN v_id;
-END;
-$$ LANGUAGE plpgsql;
-
 SELECT __SCHEMA__.drop_all_overloads('_wh_collective_return_archived');
 
 -- _wh_collective_return_archived: last word 1353, copied whole; 1390 returns a dropped record (kind 3) too, making its
@@ -166,7 +137,6 @@ BEGIN
   FOR v_absence IN
     UPDATE __SCHEMA__.wh_collective_absences a
     SET returned_mark = (SELECT COALESCE(max(e.commit_sequence), 0) FROM __SCHEMA__.wh_event_store e),
-        returned_at = NOW(),  -- 1390: a collective archived before now committed before the return
         return_event_id = COALESCE(a.left_event_id, v_event)
     WHERE a.row_id = p_stream_id AND a.returned_mark IS NULL AND a.kind IN (2, 3)
       AND COALESCE(a.left_event_id, v_event) IS NOT NULL

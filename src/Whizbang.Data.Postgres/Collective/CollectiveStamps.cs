@@ -379,7 +379,6 @@ internal static class CollectiveStamps {
   /// away (D8) is not pending.
   /// </summary>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampsSqlTests.cs:Pending_LeavesOutAnApplyWhosePayloadWasForcedAwayAsync</tests>
-  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampsSqlTests.cs:Pending_TakesACollectiveArchivedBeforeTheReturn_AboveTheHotStoresMarkAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampsSqlTests.cs:Pending_LeavesOutAnApplyThatStampedTheRecord_HotOrArchivedAsync</tests>
   internal static string PendingSql(string? schema) {
     var absences = PgIdentifier.Qualify(schema, "wh_collective_absences");
@@ -392,13 +391,10 @@ internal static class CollectiveStamps {
     return "SELECT p.apply_id, p.event_id, p.entry_key, p.tenant, COALESCE(p.coverage, 0)::smallint "
       + $"FROM {absences} a JOIN {models} m ON m.model_name = a.model_name JOIN {progress} p ON p.model_key = m.model_key "
       + $"CROSS JOIN LATERAL (SELECT COALESCE((SELECT e.commit_sequence FROM {events} e WHERE e.event_id = p.event_id), "
-      + $"(SELECT ar.commit_sequence FROM {archive} ar WHERE ar.event_id = p.event_id)) AS cs, "
-      + $"(SELECT ar.archived_at FROM {archive} ar WHERE ar.event_id = p.event_id) AS archived_at) c "
+      + $"(SELECT ar.commit_sequence FROM {archive} ar WHERE ar.event_id = p.event_id)) AS cs) c "
       + "WHERE a.absence_id = @absence AND p.stamped AND (p.tenant = a.tenant OR p.tenant IS NULL) "
       + "AND ((p.coverage >> (CASE a.kind WHEN 1 THEN 0 WHEN 4 THEN 4 ELSE 2 END)) & 3) = 2 "
-      // #3028 D12: a collective archived before the return committed before it, whatever its commit sequence.
-      + "AND (c.cs > a.left_mark OR p.event_id = ANY(a.unfinished)) "
-      + "AND (c.cs IS NULL OR c.cs <= a.returned_mark OR c.archived_at <= a.returned_at) "
+      + "AND (c.cs > a.left_mark OR p.event_id = ANY(a.unfinished)) AND (c.cs IS NULL OR c.cs <= a.returned_mark) "
       + "AND (p.completed OR p.through_id >= a.row_id) "
       // #3028 D8: a collective an operator forced away is left out of every replay, so the return does not wait on it.
       + "AND p.payload_lost_at IS NULL "

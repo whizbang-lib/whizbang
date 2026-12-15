@@ -3,8 +3,7 @@
 
 -- Down migration for 1364_AnAbsenceKeepsTheCollectivesItsReturnNeeds.sql (#3028), reversible: both absence extension
 -- points go back to 1360's (nothing awaits a return, nothing is pruned) and the three absence indexes go.
--- Objects: wh_collective_absences.returned_at, _wh_collective_apply_awaits_return,
---          _wh_prune_collective_absences_of_stream, ix_collective_absences_open_left,
+-- Objects: _wh_collective_apply_awaits_return, _wh_prune_collective_absences_of_stream, ix_collective_absences_open_left,
 --          ix_collective_absences_open_unfinished, ix_collective_absences_settled
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README
 --            rule 12).
@@ -57,5 +56,3 @@ $$ LANGUAGE sql STABLE;
 COMMENT ON FUNCTION __SCHEMA__._wh_prune_collective_absences_of_stream(UUID, INTEGER) IS
   'Issue #3028 (P5): EXTENSION POINT. Prunes a stream''s closed, caught-up absence records below its replay floor; '
   'nothing until phase 4 redefines it with the absences.';
-
-ALTER TABLE __SCHEMA__.wh_collective_absences DROP COLUMN IF EXISTS returned_at;

@@ -4,8 +4,7 @@
 -- Down migration for 1390_ARestoredRecordReturnsWithItsStamps.sql (#3028), reversible: wh_restore_archived_stream goes back
 -- to 1321's definition and _wh_start_new_generations to 1353's, and the stamp helper goes. Stamps already moved back stay
 -- in the hot table, which every read of a record's stamps covers.
--- Objects: _wh_collective_return, _wh_return_archived_collective_stamps,
---          _wh_collective_depart_unrecorded, _wh_collective_return_archived,
+-- Objects: _wh_return_archived_collective_stamps, _wh_collective_depart_unrecorded, _wh_collective_return_archived,
 --          wh_restore_archived_stream, _wh_start_new_generations
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README
 --            rule 12).
@@ -302,31 +301,6 @@ BEGIN
         WHERE c.stream_id = p.stream_id AND c.perspective_name = p.perspective_name);
   END LOOP;
   RETURN v_count;
-END;
-$$ LANGUAGE plpgsql;
-
--- _wh_collective_return: back to its 1353 definition.
--- <docs>fundamentals/messaging/collective-events#absences</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageSoftDeleteTests.cs</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__._wh_collective_return(
-  p_model TEXT, p_row UUID, p_return_event UUID, p_perspective TEXT
-) RETURNS BIGINT AS $$
-DECLARE
-  v_id BIGINT;
-  v_event UUID;
-BEGIN
-  -- A return event: the record came back in place (an undelete). None: the record was made again where it had been away
-  -- from its table (archived, dropped or evicted, H38), and it comes back at the event it left on, before what woke it.
-  UPDATE __SCHEMA__.wh_collective_absences a
-  SET returned_mark = (SELECT COALESCE(max(e.commit_sequence), 0) FROM __SCHEMA__.wh_event_store e),
-      return_event_id = COALESCE(p_return_event, a.left_event_id)
-  WHERE a.model_name = p_model AND a.row_id = p_row AND a.returned_mark IS NULL
-    AND (p_return_event IS NOT NULL OR (a.kind <> 1 AND a.left_event_id IS NOT NULL))
-  RETURNING a.absence_id, a.return_event_id INTO v_id, v_event;
-  IF v_id IS NOT NULL AND p_perspective IS NOT NULL THEN
-    PERFORM __SCHEMA__._wh_collective_flag_return(p_row, p_perspective, v_event);
-  END IF;
-  RETURN v_id;
 END;
 $$ LANGUAGE plpgsql;
 
