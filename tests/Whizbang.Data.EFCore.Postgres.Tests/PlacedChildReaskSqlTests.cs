@@ -71,14 +71,15 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
   // EventFlags.IntegrityExcluded.
   private const int EXCLUDED = 256;
 
+  // An event received without an origin stream version is one the earlier release delivered, which kept none (#3087).
   private static Task _heldAsync(NpgsqlConnection conn, Guid id, Guid stream, Guid origin, long? position, int version,
-      int flags = COMPOSITE_CHILD) =>
+      int flags = COMPOSITE_CHILD, long? originStreamVersion = null) =>
     _execAsync(conn, """
       INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, commit_sequence, created_at,
-                                  origin_service_id, origin_commit_sequence, flags)
-      VALUES (@id, @s, @s, 'Probe', @v, @t, nextval('wh_commit_seq'), NOW(), @o, @p, @f)
+                                  origin_service_id, origin_commit_sequence, flags, origin_stream_version)
+      VALUES (@id, @s, @s, 'Probe', @v, @t, nextval('wh_commit_seq'), NOW(), @o, @p, @f, @osv)
       """, ("id", id), ("s", stream), ("v", version), ("t", TYPE), ("o", origin), ("p", (object?)position ?? DBNull.Value),
-      ("f", flags));
+      ("f", flags), ("osv", (object?)originStreamVersion ?? DBNull.Value));
 
   // An origin that answered as this release does, which names its ids.
   private static Task _answersIdsAsync(NpgsqlConnection conn, Guid origin) =>
@@ -744,6 +745,33 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
     await Assert.That(await store.AskPlacedChildrenAsync(10, day, _t0.AddDays(40), CancellationToken.None)).IsNull()
       .Because("a child whose id is recorded is asked no more");
     await Assert.That(await _countAsync(conn, "SELECT count(*) FROM wh_placed_child_reasks")).IsEqualTo(0L);
+  }
+
+  /// <summary>
+  /// #3087, the owner's decision: an unflagged event is a legacy child only when it was received without an origin stream
+  /// version, as the earlier release delivered every event. A live event appended to an identity-unresolved stream after
+  /// the upgrade carries its origin stream version, so it is never asked by position, while a legacy child in the same
+  /// stream still is. A flagged child is asked as before, whatever it carries.
+  /// </summary>
+  [Test]
+  public async Task Ask_ALiveEventAppendedAfterTheUpgrade_IsNeverAskedByPosition_WhileALegacyChildInTheSameStreamIsAsync() {
+    await using var conn = await _openAsync();
+    var (origin, stream) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var children = _children(2);
+    var live = TrackedGuid.New().Value;
+    await _heldAsync(conn, children[0], stream, origin, 21, 1, flags: 0);                              // legacy: no version
+    await _heldAsync(conn, children[1], stream, origin, 22, 2, originStreamVersion: 2);              // flagged, with a version
+    await _heldAsync(conn, live, stream, origin, 23, 3, flags: 0, originStreamVersion: 3);           // live, after the upgrade
+    await _identityRowAsync(conn, origin, stream);
+    await _answersIdsAsync(conn, origin);
+
+    var asked = await _store().AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0, CancellationToken.None);
+
+    await Assert.That(asked).IsNotNull().Because("the legacy child and the flagged child are asked");
+    await Assert.That(asked!.EventIds).IsEquivalentTo([children[0], children[1]])
+      .Because("a live event carries its origin stream version: it is no legacy child, and is never asked by position");
+    await Assert.That(await _countAsync(conn, "SELECT count(*) FROM wh_placed_child_reasks WHERE event_id = @e", ("e", live)))
+      .IsEqualTo(0L);
   }
 
   /// <summary>
