@@ -118,6 +118,35 @@ public class CollectiveLegacySettlingTests {
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
   }
 
+  // #3028 D4 with D5: a placeholder stamp kept beside the archive is the record's too, so it moves to the real life where it
+  // is kept, and the record keeps one stamp of the apply across both tables (a replay reads both, so two would fold twice).
+  [Test]
+  public async Task ARecordWrittenBeforeLifeIds_ItsArchivedStampsMoveToItsRealLife_WhereTheyAreKeptAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    await h.SetRowPolicyAsync(ArchivedStreamRowPolicy.Keep);
+    var (rows, events) = await h.OpenRowsInIdOrderAsync(1);
+    var bonus = await h.AppendCollectiveAsync(new StampBonus { Scope = CollectiveHarness.Scope(), Amount = 3m });
+    await h.ApplyAsync(bonus);
+    await h.ExecuteAsync($"UPDATE {h.AccountTable} SET metadata = metadata - 'LifeId'");
+    // Written before life ids, and kept beside the archive with its anchor's history.
+    await h.ExecuteAsync(
+      "WITH moved AS (DELETE FROM wh_collective_stamps s USING wh_collective_models m WHERE m.model_key = s.model_key AND m.model_name = @m "
+      + "RETURNING s.*) INSERT INTO wh_collective_stamps_archive (model_key, row_id, life_id, apply_id, seq, anchor_event_id, anchor_commit_sequence) "
+      + "SELECT model_key, row_id, '00000000-0000-0000-0000-000000000000', apply_id, seq, anchor_event_id, anchor_commit_sequence FROM moved",
+      ("m", Whizbang.Core.TypeNameFormatter.FormatClrTypeName(typeof(StampAccount))));
+
+    _ = await _settling(h).SettleAsync(typeof(StampAccount), dryRun: false);
+
+    await Assert.That(await h.ScalarAsync<string>(
+        "SELECT string_agg(k.kept || ':' || (k.life_id = @life), ',' ORDER BY k.kept) FROM ("
+        + "SELECT 'hot' AS kept, life_id FROM wh_collective_stamps WHERE row_id = @r "
+        + "UNION ALL SELECT 'archived', life_id FROM wh_collective_stamps_archive WHERE row_id = @r) k",
+        ("life", events[0][0]), ("r", rows[0])))
+      .IsEqualTo("archived:true").Because("the archived stamp moved to the real life where it is kept, with no second copy");
+    var verdict = await h.VerdictAsync(rows);
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+  }
+
   [Test]
   public async Task ARecordWithNoEvents_AndOneWhoseHistoryIsGone_AreLeftAsTheyAreAsync() {
     var (h, rows, reset) = await _legacyAsync();
