@@ -165,8 +165,9 @@ public class CollectiveStampsSqlTests : EFCoreTestBase {
 
   // #3028 A.7 (H36, and part 2's restore): a stream's archived records that are back return at its last archived event.
   // A live cursor of the record's perspective is flagged for the catch-up; a parked one names an archived event, which a
-  // live cursor cannot, so it is flagged where it is parked. A dropped record's absence (kind 3) waits for its
-  // perspective's run to make the record again; a stream with nothing archived returns none.
+  // live cursor cannot, so it is flagged where it is parked. A dropped record's absence (kind 3) returns too (part 2: the
+  // restore is where it comes back, its cursor made again for each of its model's perspectives); a stream with nothing
+  // archived returns none.
   [Test]
   public async Task ReturnArchived_ReturnsTheMovedRecords_AtTheLastArchivedEvent_WithTheParkedCursorFlaggedAsync() {
     var (parkedStream, liveStream) = (Guid.CreateVersion7(), Guid.CreateVersion7());
@@ -195,11 +196,11 @@ public class CollectiveStampsSqlTests : EFCoreTestBase {
     var live = await _scalarAsync<int>("SELECT _wh_collective_return_archived(@s)", ("s", liveStream));
     var none = await _scalarAsync<int>("SELECT _wh_collective_return_archived(@s)", ("s", Guid.CreateVersion7()));
 
-    await Assert.That((returned, live, none)).IsEqualTo((1, 1, 0));
+    await Assert.That((returned, live, none)).IsEqualTo((2, 1, 0));
     await Assert.That(await _scalarAsync<string>(
         "SELECT string_agg(kind || ':' || COALESCE((return_event_id = @l)::text, 'open'), ',' ORDER BY kind) FROM wh_collective_absences WHERE row_id = @s",
         ("l", last), ("s", parkedStream)))
-      .IsEqualTo("2:true,3:open").Because("the moved record returns at the stream's last archived event; the dropped one waits");
+      .IsEqualTo("2:true,3:true").Because("the moved record and the dropped one both return at the stream's last archived event");
     await Assert.That(await _scalarAsync<string>(
         "SELECT ((cursor_row ->> 'status')::int & 32)::text || ':' || (cursor_row ->> 'catch_up_pending') || ':' "
         + "|| ((cursor_row ->> 'rewind_trigger_event_id')::uuid = @l) || ':' || ((cursor_row ->> 'last_event_id')::uuid = @e) "
