@@ -58,8 +58,8 @@ public class CollectiveStampingSqlTests {
 
     var stampA = await h.StampsAsync(a, reset);
     var stampB = await h.StampsAsync(b, reset);
-    await Assert.That(CollectiveHarness.Anchors(stampA)).IsEquivalentTo(new[] { events[^1] });
-    await Assert.That(CollectiveHarness.Anchors(stampB)).IsEquivalentTo(new[] { other[^1] });
+    await Assert.That(CollectiveHarness.Anchors(stampA)).IsEquivalentTo([events[^1]]);
+    await Assert.That(CollectiveHarness.Anchors(stampB)).IsEquivalentTo([other[^1]]);
     await Assert.That(await h.ScalarAsync<long>(
         "SELECT anchor_commit_sequence FROM wh_collective_stamps WHERE row_id = @r", ("r", a)))
       .IsEqualTo(await h.ScalarAsync<long>("SELECT commit_sequence FROM wh_event_store WHERE event_id = @e", ("e", events[^1])))

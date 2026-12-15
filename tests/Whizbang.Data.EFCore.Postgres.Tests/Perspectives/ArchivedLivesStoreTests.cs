@@ -37,7 +37,7 @@ public class ArchivedLivesStoreTests {
     await SoftDeleteStoreSqlTests._insertAsync(db, stream, _live, null, "live");
     // A minute before the archive, by the database's clock, which stamps archived_at.
     var before = new DateTimeOffset(DateTime.SpecifyKind(
-      (await db.ScalarAsync<DateTime>("SELECT (now() - interval '1 minute') AT TIME ZONE 'UTC'")), DateTimeKind.Utc));
+      await db.ScalarAsync<DateTime>("SELECT (now() - interval '1 minute') AT TIME ZONE 'UTC'"), DateTimeKind.Utc));
     await _archiveAsync(db);
 
     await using var services = db.Services();

@@ -47,13 +47,13 @@ public class CollectiveLossesSqlTests : EFCoreTestBase {
     var afterADeletion = await _lossesAsync(tenant, read);
     var ofNoTenant = await _lossesAsync(null, read);
 
-    await Assert.That(beforeAnyDeletion).IsEquivalentTo(new[] { new CollectiveLossRow(lostApply, lost, KEY, tenant, RecordedNow: true) })
+    await Assert.That(beforeAnyDeletion).IsEquivalentTo([new CollectiveLossRow(lostApply, lost, KEY, tenant, RecordedNow: true)])
       .Because("read, hot, archived or stamped is not lost; an apply with no tenant is no tenant's without a deleted archive");
-    await Assert.That(afterADeletion).IsEquivalentTo(new[] {
+    await Assert.That(afterADeletion).IsEquivalentTo([
       new CollectiveLossRow(lostApply, lost, KEY, tenant, RecordedNow: false),
       new CollectiveLossRow(tenantlessApply, tenantless, KEY, null, RecordedNow: true),
-    }, TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("each is recorded once, by the read that first finds it");
-    await Assert.That(ofNoTenant).IsEquivalentTo(new[] { new CollectiveLossRow(tenantlessApply, tenantless, KEY, null, RecordedNow: false) })
+    ], TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("each is recorded once, by the read that first finds it");
+    await Assert.That(ofNoTenant).IsEquivalentTo([new CollectiveLossRow(tenantlessApply, tenantless, KEY, null, RecordedNow: false)])
       .Because("a row of no tenant takes the applies of no tenant");
   }
 

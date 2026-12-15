@@ -82,7 +82,7 @@ public class CollectiveStampingConvergenceTests {
     await h.PlaceBeforeLastAsync(events, closed);
     await CollectivePhases.HistoryChangedAsync(h, a, closed);
 
-    await Assert.That(CollectiveHarness.Anchors(before)).IsEquivalentTo(new[] { events[^1] })
+    await Assert.That(CollectiveHarness.Anchors(before)).IsEquivalentTo([events[^1]])
       .Because("stamped: before the late event the reset reached the row at the credit of 5");
     await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("105")
       .Because("re-decided on the new history the row was Closed at the anchor, so the reset never applied");
@@ -105,7 +105,7 @@ public class CollectiveStampingConvergenceTests {
     await CollectivePhases.HistoryChangedAsync(h, a, credit1);
 
     var stamp = await h.StampsAsync(a, reset);
-    await Assert.That(CollectiveHarness.Anchors(stamp)).IsEquivalentTo(new[] { events[^1] }).Because("still reached, at the same anchor");
+    await Assert.That(CollectiveHarness.Anchors(stamp)).IsEquivalentTo([events[^1]]).Because("still reached, at the same anchor");
     await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("0");
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
@@ -124,13 +124,13 @@ public class CollectiveStampingConvergenceTests {
     var before = await h.StampsAsync(s, flag);
 
     var high = await h.AppendAsync(s, new StampPrioritySet(s, "High"));
-    await h.PlaceBeforeLastAsync(new[] { created, credited }, high);
+    await h.PlaceBeforeLastAsync([created, credited], high);
     await CollectivePhases.HistoryChangedAsync(h, s, high);
 
     await Assert.That(before).IsEmpty().Because("the control: the apply did not reach a Low row");
     await Assert.That(await h.FieldAsync(s, "Flagged")).IsEqualTo("true");
     var stamp = await h.StampsAsync(s, flag);
-    await Assert.That(CollectiveHarness.Anchors(stamp)).IsEquivalentTo(new[] { credited })
+    await Assert.That(CollectiveHarness.Anchors(stamp)).IsEquivalentTo([credited])
       .Because("re-decided at the commit-order cut, after the last event committed before the collective, and recorded");
     var verdict = await h.VerdictAsync(s);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
@@ -170,9 +170,9 @@ public class CollectiveStampingConvergenceTests {
     await h.RemoveEventAsync(a, events[^1]);
     await CollectivePhases.HistoryChangedAsync(h, a, events[^2]);
 
-    await Assert.That(CollectiveHarness.Anchors(before)).IsEquivalentTo(new[] { events[^1] }).Because("stamped: anchored at the credit of 5");
+    await Assert.That(CollectiveHarness.Anchors(before)).IsEquivalentTo([events[^1]]).Because("stamped: anchored at the credit of 5");
     var stamp = await h.StampsAsync(a, reset);
-    await Assert.That(CollectiveHarness.Anchors(stamp)).IsEquivalentTo(new[] { events[^2] })
+    await Assert.That(CollectiveHarness.Anchors(stamp)).IsEquivalentTo([events[^2]])
       .Because("the anchor no longer folds; the decision moves to the last event committed before it, and still matches");
     await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("0");
     var verdict = await h.VerdictAsync(a);
@@ -198,10 +198,10 @@ public class CollectiveStampingConvergenceTests {
     await h.PlaceAtVersionAsync(update, 2);
     await CollectivePhases.HistoryChangedAsync(h, a, update);
 
-    await Assert.That(CollectiveHarness.Anchors(before)).IsEquivalentTo(new[] { created }).Because("stamped: the row held only the creation");
+    await Assert.That(CollectiveHarness.Anchors(before)).IsEquivalentTo([created]).Because("stamped: the row held only the creation");
     await Assert.That(await h.FieldAsync(a, "Region")).IsEqualTo("US")
       .Because("the default region folds after the creation, then the update sets US");
-    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, region))).IsEquivalentTo(new[] { created });
+    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, region))).IsEquivalentTo([created]);
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
   }
@@ -260,10 +260,10 @@ public class CollectiveStampingConvergenceTests {
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
     var stamps = await h.StampsAsync(a);
-    await Assert.That(stamps.Where(s => s.CollectiveId == first).Select(s => s.LifeId).ToList()).IsEquivalentTo(new[] { events[0] })
+    await Assert.That(stamps.Where(s => s.CollectiveId == first).Select(s => s.LifeId).ToList()).IsEquivalentTo([events[0]])
       .Because("the bonus reached the first life, named by the event that started it, and the close never re-keys it");
     await Assert.That(CollectiveHarness.Anchors(stamps.Where(s => s.CollectiveId == second && s.LifeId == recreated)))
-      .IsEquivalentTo(new[] { credit5 }).Because("the count reached the new life, started by the recreation, at its credit");
+      .IsEquivalentTo([credit5]).Because("the count reached the new life, started by the recreation, at its credit");
   }
 
   // H12, E6, E12: an apply reaches each row exactly once through a retry, a lost compare-and-set, an abandoned apply
@@ -328,7 +328,7 @@ public class CollectiveStampingConvergenceTests {
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
     var stamps = await h.StampsAsync(a);
-    await Assert.That(stamps.Select(s => s.CollectiveId).ToList()).IsEquivalentTo(new[] { firstCommitted, secondCommitted },
+    await Assert.That(stamps.Select(s => s.CollectiveId).ToList()).IsEquivalentTo([firstCommitted, secondCommitted],
       TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("stamps record the real order on the row by seq");
   }
 
