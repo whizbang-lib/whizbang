@@ -213,6 +213,24 @@ public class CollectiveStampsSqlTests : EFCoreTestBase {
       .IsEqualTo("32:true:true").Because("a live cursor is flagged as any return flags it");
   }
 
+  // #3028 A.7 (part 2's restore): a restore takes the stream's events out of the archive before its records return, so a
+  // record returns at the event it left on (its absence's own), not at whatever the archive still holds.
+  [Test]
+  public async Task ReturnArchived_AfterARestoreEmptiedTheArchive_ReturnsAtTheEventTheRecordLeftOnAsync() {
+    var stream = Guid.CreateVersion7();
+    var left = await _collectiveAsync(commitSequence: 3);
+    await _executeAsync(
+      "INSERT INTO wh_collective_absences (model_name, row_id, life_id, kind, left_mark, left_event_id) VALUES (@m, @s, @s, 2, 0, @l)",
+      ("m", MODEL), ("s", stream), ("l", left));
+
+    var returned = await _scalarAsync<int>("SELECT _wh_collective_return_archived(@s)", ("s", stream));
+
+    await Assert.That(returned).IsEqualTo(1);
+    await Assert.That(await _scalarAsync<Guid>(
+        "SELECT return_event_id FROM wh_collective_absences WHERE row_id = @s AND returned_mark IS NOT NULL", ("s", stream)))
+      .IsEqualTo(left);
+  }
+
   // #3028 D14, E26: a per-backend cache hands interleaved blocks to two backends, so neither the stamps' order nor the
   // applies' (the order a catch-up advances through) would follow time.
   [Test]
