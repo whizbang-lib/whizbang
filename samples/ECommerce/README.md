@@ -201,10 +201,25 @@ ECommerce/
 
 ## Prerequisites
 
-- .NET 10.0 RC2 SDK or later
-- Node.js 20+ and pnpm 10+ (for Angular UI)
-- Docker Desktop (for PostgreSQL and Azure Service Bus emulator)
-- Azure CLI (optional, for real Azure Service Bus)
+The sample builds and runs on Windows, macOS and Linux. Check a machine with:
+
+```bash
+dotnet run samples/ECommerce/tools/check-prerequisites/check-prerequisites.cs
+```
+
+It lists what is present and what is missing, with the install command for your OS, and exits non-zero when
+something required is missing. Run it from the repository root.
+
+| Needed for | Prerequisite |
+|---|---|
+| Build | The .NET SDK named in the repository's `global.json` (11.0.100 or later) |
+| Build | PowerShell 7 (`pwsh`). The build runs `extract-registry.ps1` after each project; Windows PowerShell 5.1 is not enough |
+| Run | Docker or Podman, running (PostgreSQL, RabbitMQ and the Service Bus emulator start as containers) |
+| Run | Node.js 20+ for the Angular UI, and pnpm 10+ (`corepack enable pnpm`) to install its packages by hand |
+| Run | A trusted HTTPS development certificate (`dotnet dev-certs https --trust`) |
+| Windows | Long paths enabled for Windows and for git (`git config --global core.longpaths true`); generated sources sit deep in each project |
+| Optional | A native AOT toolchain, to publish with `PublishAot`: see the docs site, operations/deployment/native-aot |
+| Optional | Azure CLI, for a real Azure Service Bus instead of the emulator |
 
 ## Setup and Running
 

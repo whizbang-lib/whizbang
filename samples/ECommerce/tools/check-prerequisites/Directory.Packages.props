@@ -1,0 +1,6 @@
+<Project>
+  <!-- The check tool references no packages; this stops the repository's central package versions from applying. -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+</Project>
