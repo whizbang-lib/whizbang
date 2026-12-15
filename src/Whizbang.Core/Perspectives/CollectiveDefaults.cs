@@ -152,6 +152,22 @@ public sealed record CollectiveDefaults {
   public int RedecisionWarnThreshold { get; set; } = 1000;
 
   /// <summary>
+  /// The most stamps one batch of the stamp prune deletes, and the most stream ledger rows it reads (#3028 D4, bounds
+  /// row 8). One batch is one transaction. Default 1000. Must be at least 1.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#stamp-retention</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampPruneTests.cs:ThePrune_RefusesAboveTheFloor_AndStopsAtItsBudgetAsync</tests>
+  public int StampPruneBatchSize { get; set; } = 1000;
+
+  /// <summary>
+  /// The most batches one maintenance cycle of the stamp prune runs (#3028 D4, bounds row 8); the next cycle resumes at
+  /// the prune's cursor. Default 50 (about 50,000 stamps a cycle at the default batch). Must be at least 1.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#stamp-retention</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampPruneTests.cs:ThePrune_RefusesAboveTheFloor_AndStopsAtItsBudgetAsync</tests>
+  public int StampPruneMaxBatchesPerCycle { get; set; } = 50;
+
+  /// <summary>
   /// The framework default policy, a new instance on every call. A method, not a property: the configuration binder binds
   /// a type's properties, so a shared default reachable as one could be changed by a key under
   /// <c>Whizbang:Collectives:Default</c>, and the binder recursed into it.
@@ -222,9 +238,10 @@ public sealed record CollectiveDefaults {
 
   /// <summary>
   /// Refuses defaults that are not complete: layer 2 never inherits, so <c>Inherit</c> in a treatment, or a batch size
-  /// below one, is a configuration error.
+  /// below one, is a configuration error; so is a stamp-prune bound below one.
   /// </summary>
-  /// <exception cref="InvalidOperationException">A treatment is <c>Inherit</c> or the batch size is below one.</exception>
+  /// <exception cref="InvalidOperationException">A treatment is <c>Inherit</c>, or the batch size or a stamp-prune bound is
+  /// below one.</exception>
   /// <docs>fundamentals/messaging/collective-events</docs>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveOptionsResolutionTests.cs</tests>
   public void Validate() {
@@ -235,6 +252,14 @@ public sealed record CollectiveDefaults {
     }
     if (BatchSize < 1) {
       throw new InvalidOperationException($"{SECTION}:BatchSize must be at least 1, was {BatchSize}.");
+    }
+    // #3028 D4: a bound of nothing prunes nothing, ever, and stamps grow without end.
+    if (StampPruneBatchSize < 1) {
+      throw new InvalidOperationException($"{SECTION}:StampPruneBatchSize must be at least 1, was {StampPruneBatchSize}.");
+    }
+    if (StampPruneMaxBatchesPerCycle < 1) {
+      throw new InvalidOperationException(
+        $"{SECTION}:StampPruneMaxBatchesPerCycle must be at least 1, was {StampPruneMaxBatchesPerCycle}.");
     }
   }
 }

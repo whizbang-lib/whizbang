@@ -4,6 +4,7 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Whizbang.Core;
 using Whizbang.Core.Archival;
@@ -16,6 +17,7 @@ using Whizbang.Core.Security;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 using Whizbang.Data.Postgres;
+using Whizbang.Data.Postgres.Collective;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 
@@ -153,6 +155,10 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
     configure?.Invoke(services);
     return services.BuildServiceProvider();
   }
+
+  /// <summary>Opens a connection to the database, as the stores and the stream purger take one.</summary>
+  public ValueTask<NpgsqlConnection> OpenConnectionAsync(CancellationToken cancellationToken) =>
+    _dataSource.OpenConnectionAsync(cancellationToken);
 
   /// <summary>The table archive store over the database.</summary>
   public PostgresTableArchiveStore Archive() => new(_dataSource.OpenConnectionAsync);
@@ -464,6 +470,19 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
   }
 
   /// <summary>
+  /// Deletes a stream's archive as <c>wh_delete_stream_archive</c> does, without asking the collective-stream gate (#3028
+  /// D8): the state an archive removed by hand, or before the gate existed, leaves, which a replay must still meet safely.
+  /// </summary>
+  public Task DeleteArchiveAroundTheGateAsync(Guid stream) => ExecuteAsync("""
+    DELETE FROM wh_event_archive WHERE stream_id = @s;
+    DELETE FROM wh_event_archive_cursors WHERE stream_id = @s;
+    DELETE FROM wh_event_archive_rows WHERE stream_id = @s;
+    UPDATE wh_stream_lifecycle SET archive_locator = NULL,
+      archive_deleted_at = CASE WHEN archive_locator IS NOT NULL THEN NOW() ELSE archive_deleted_at END
+    WHERE stream_id = @s
+    """, ("s", stream));
+
+  /// <summary>
   /// Brings a stream archived whole back and lets its record catch up: the restore, then (under <c>Drop</c>) the record
   /// folded again, then the flagged rewinds the return left.
   /// </summary>
@@ -570,17 +589,22 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
       ("s", stream));
 
   /// <summary>
-  /// The record's stamps in stamp order: <c>wh_collective_stamps</c> joined to the apply records (#3028 section 7). Empty
-  /// while the table does not exist.
+  /// The record's stamps in stamp order, wherever they are kept: <c>wh_collective_stamps</c> for hot history and, once its
+  /// anchors are archived, <c>wh_collective_stamps_archive</c> beside the archive (#3028 D4), joined to the apply records
+  /// (#3028 section 7). Empty while the table does not exist.
   /// </summary>
   public async Task<IReadOnlyList<StampRow>> StampsAsync(Guid row) {
     if (!await TableExistsAsync("wh_collective_stamps")) {
       return [];
     }
+    var archived = await TableExistsAsync("wh_collective_stamps_archive")
+      ? " UNION ALL SELECT row_id, life_id, apply_id, seq, anchor_event_id FROM wh_collective_stamps_archive"
+      : "";
     await using var connection = await _dataSource.OpenConnectionAsync();
-    await using var command = new NpgsqlCommand("""
+    await using var command = new NpgsqlCommand($"""
       SELECT s.row_id, s.life_id, p.event_id, p.entry_key, s.seq, s.anchor_event_id
-      FROM wh_collective_stamps s JOIN wh_collective_apply_progress p ON p.apply_id = s.apply_id
+      FROM (SELECT row_id, life_id, apply_id, seq, anchor_event_id FROM wh_collective_stamps{archived}) s
+      JOIN wh_collective_apply_progress p ON p.apply_id = s.apply_id
       WHERE s.row_id = @r ORDER BY s.seq
       """, connection);
     command.Parameters.AddWithValue("r", row);
@@ -610,6 +634,25 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
       : await ScalarAsync<string>(
         $"SELECT {column}::text FROM wh_collective_apply_progress WHERE event_id = @e AND entry_key LIKE @k ORDER BY entry_key LIMIT 1",
         ("e", collectiveId), ("k", entryKeyLike));
+  }
+
+  /// <summary>
+  /// The seqs of the record's stamps in one table: <c>wh_collective_stamps</c> (hot) or <c>wh_collective_stamps_archive</c>
+  /// (#3028 D4); empty while the table does not exist.
+  /// </summary>
+  public async Task<IReadOnlyList<long>> StampSeqsInAsync(string table, Guid row) {
+    if (!await TableExistsAsync(table)) {
+      return [];
+    }
+    await using var connection = await _dataSource.OpenConnectionAsync();
+    await using var command = new NpgsqlCommand($"SELECT seq FROM {table} WHERE row_id = @r ORDER BY seq", connection);
+    command.Parameters.AddWithValue("r", row);
+    var seqs = new List<long>();
+    await using var reader = await command.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      seqs.Add(reader.GetInt64(0));
+    }
+    return seqs;
   }
 
   /// <summary>How many absence records (#3028 addendum A.7) the record has; zero while the table does not exist.</summary>
@@ -816,13 +859,29 @@ internal sealed class CollectiveVerdict {
 /// so a scenario that reaches one is RED for that reason and nothing else; the phase replaces the body with the real call.
 /// </summary>
 internal static class CollectivePhases {
-  /// <summary>P5: prunes stamps below each record's replay floor, refusing any above it (#3028 D4, bounds row 8).</summary>
-  public static Task<long> PruneStampsAsync(CollectiveHarness harness, int budget) =>
-    throw new NotImplementedException("#3028 P5: the stamp prune by floor does not exist yet.");
+  /// <summary>
+  /// P5: prunes stamps below each record's replay floor, refusing any above it (#3028 D4, bounds row 8): the maintenance
+  /// step's batches of <paramref name="budget"/> stamps, run until its pass reaches the end.
+  /// </summary>
+  /// <returns>How many stamps it pruned.</returns>
+  public static async Task<long> PruneStampsAsync(CollectiveHarness harness, int budget) =>
+    (await new CollectiveStampPruneStep(NullLogger.Instance, TimeProvider.System).PruneAsync(
+      harness.Services.GetRequiredService<PostgresArchiveConnection>(),
+      new CollectiveDefaults { StampPruneBatchSize = budget, StampPruneMaxBatchesPerCycle = int.MaxValue },
+      metrics: null, CancellationToken.None)).Pruned;
 
-  /// <summary>P5: an operator purge of a collective's stream, refused while stamps or open absences depend on it (#3028 D8).</summary>
-  public static Task PurgeCollectiveStreamAsync(CollectiveHarness harness, Guid collectiveStream) =>
-    throw new NotImplementedException("#3028 P5: the collective-stream retention gate does not exist yet.");
+  /// <summary>
+  /// P5: an operator purge of a collective's stream, refused while stamps or open absences depend on it (#3028 D8): the
+  /// operator stream purge, unforced.
+  /// </summary>
+  public static async Task PurgeCollectiveStreamAsync(CollectiveHarness harness, Guid collectiveStream) {
+    var request = new StreamPurgeRequest {
+      StreamIds = [collectiveStream],
+      RequestedBy = "convergence-harness",
+      Reason = "#3028 D8 scenario",
+    };
+    _ = await new PostgresStreamPurger(harness.OpenConnectionAsync).PurgeAsync(request);
+  }
 
   /// <summary>P7: the one-time legacy settling pass (#3028 D5), as a dry run that counts or as the pass that settles.</summary>
   public static Task<long> SettleLegacyAsync(CollectiveHarness harness, bool dryRun) =>

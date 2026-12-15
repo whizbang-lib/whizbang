@@ -36,12 +36,18 @@ public sealed partial class CollectiveReplayApplier {
       }
       var taken = pending.Take(_maxCatchUp).ToList();
       var done = pending.Count <= _maxCatchUp;
-      var collectives = await _referencedCollectivesAsync(
-        modelType, [.. taken.Select(static p => (p.CollectiveId, p.Tenant))], read, start, cancellationToken).ConfigureAwait(false);
+      var (collectives, missing) = await _referencedCollectivesAsync(
+        [.. taken.Select(static p => (p.CollectiveId, p.Tenant))], read, modelType, cancellationToken).ConfigureAwait(false);
+      // #3028 D8: a collective an operator forced away is left out of the catch-up as of every replay, and reported.
+      await _leaveOutForcedLossesAsync(modelType, start, missing, [.. taken.Select(static p => (p.CollectiveId, p.ApplyId))], cancellationToken)
+        .ConfigureAwait(false);
       for (var i = 0; i < taken.Count; i++) {
         var apply = taken[i];
+        if (!collectives.TryGetValue(apply.CollectiveId, out var collective)) {
+          continue;
+        }
         placed.Add(new PlacedFold(at, _asRedecided(
-          collectives[apply.CollectiveId], apply.EntryKey, apply.ApplyId, _anchorAt(at, streamEvents, start), wasReached: false,
+          collective, apply.EntryKey, apply.ApplyId, _anchorAt(at, streamEvents, start), wasReached: false,
           apply.Coverage, (absenceId, done && i == taken.Count - 1)), apply.ApplyId));
       }
     }

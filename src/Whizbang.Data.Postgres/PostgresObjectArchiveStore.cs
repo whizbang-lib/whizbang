@@ -364,6 +364,15 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
       await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
       await _lockStreamAsync(connection, transaction, streamId, cancellationToken).ConfigureAwait(false);
+      // #3028 D8: a collective's stream keeps its history while an apply of the collective still needs it: nothing goes,
+      // neither the manifest nor an object.
+      var dependents = await Collective.CollectiveStreamRetention.DependentsAsync(
+        connection, transaction, _prefix, [streamId], cancellationToken).ConfigureAwait(false);
+      if (dependents.Count > 0) {
+        await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+        LogDeleteRefused(_logger, streamId, dependents.Count, Collective.CollectiveStreamRetention.Describe(dependents));
+        return 0;
+      }
       objects = await _manifestAsync(connection, transaction, streamId, fromVersion: 0, cancellationToken).ConfigureAwait(false);
       await _checkLocationAsync(connection, transaction, streamId, "delete", objects, cancellationToken).ConfigureAwait(false);
       await _executeAsync(connection, transaction, $"DELETE FROM {_prefix}wh_archive_manifest WHERE stream_id = $1", streamId,
@@ -474,14 +483,21 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     command.Parameters.AddWithValue(batch.StreamId);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)batch.ThroughVersion ?? DBNull.Value });
     command.Parameters.AddWithValue(LocatorFor(batch.StreamId).ToString());
-    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-    await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-    return new ArchiveWriteResult(
-      reader.GetString(0),
-      reader.GetInt64(1),
-      await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(2),
-      Locator: null,
-      reader.GetInt64(3));
+    ArchiveWriteResult result;
+    await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
+      await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+      result = new ArchiveWriteResult(
+        reader.GetString(0),
+        reader.GetInt64(1),
+        await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(2),
+        Locator: null,
+        reader.GetInt64(3));
+    }
+    // #3028 D4: the stamps anchored in the history just staged leave with it, before the staged rows go to objects.
+    if (string.Equals(result.Status, ArchiveStatus.ARCHIVED, StringComparison.Ordinal)) {
+      _ = await Collective.CollectiveStampArchive.MoveAsync(connection, transaction, _prefix, batch.StreamId, cancellationToken).ConfigureAwait(false);
+    }
+    return result;
   }
 
   // Every staged row of the stream, in version order, one object per chunk: the batch just moved, and any row the
@@ -1338,6 +1354,10 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Restore of stream {StreamId} from object storage: {Status}, {EventsRestored} event(s) back in the hot store, {Objects} object(s) queued for deletion")]
   static partial void LogRestore(ILogger logger, Guid streamId, string status, long eventsRestored, int objects);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Deleting the object archive of stream {StreamId} was refused: {Count} apply(ies) of collectives stored on it still need it (#3028 D8): {Dependents}. Purge the stream with ForceCollectiveLoss to remove it anyway and record a loss report")]
+  static partial void LogDeleteRefused(ILogger logger, Guid streamId, int count, string dependents);
 
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Object archive of stream {StreamId} deleted: {EventsDeleted} event(s), {Objects} object(s) queued for deletion; its tombstone stays")]

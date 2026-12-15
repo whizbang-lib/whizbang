@@ -94,4 +94,10 @@ public class StreamPurgeRequestTests {
     await Assert.That(text).StartsWith("Dry run: would purge 1 stream(s)");
     await Assert.That(text).DoesNotContain("Skipped");
   }
+
+  [Test]
+  public async Task ForceCollectiveLoss_IsOffByDefault_SoAPurgeACollectiveStillNeedsIsRefusedAsync() {
+    await Assert.That(_request(Guid.NewGuid()).ForceCollectiveLoss).IsFalse()
+      .Because("#3028 D8: a collective's stream keeps its history unless an operator forces the loss");
+  }
 }

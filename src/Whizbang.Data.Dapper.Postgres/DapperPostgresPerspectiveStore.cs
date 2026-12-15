@@ -280,7 +280,8 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     Task.CompletedTask; // Dapper commits immediately, no pending changes
 
   /// <inheritdoc/>
-  /// <remarks>#3063: the stream's deleted records archived apart from it go in the same statement, under the same hold.</remarks>
+  /// <remarks>#3063: the stream's deleted records archived apart from it go in the same statement, under the same hold; so do
+  /// its collective stamps (#3028).</remarks>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperArchivedLivesTests.cs:APurge_RemovesTheArchivedRecords_AndUnderAStaleFenceRemovesNothingAsync</tests>
   public async Task PurgeAsync(Guid streamId, CancellationToken cancellationToken = default) {
     await using var conn = new NpgsqlConnection(connectionString);
