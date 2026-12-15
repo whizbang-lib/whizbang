@@ -114,6 +114,8 @@ public class WriterAnsweredOriginSqlTests : EFCoreTestBase {
       OriginServiceName = "owner-service",
       Unknown = [disowned],
       AnswersStreamVersions = true,
+      // #3087: an owner at the level that places composite children; its unknown is evidence, and disowns.
+      IntegrityLevel = Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS,
     });
 
     await Assert.That(await _originOfAsync(conn, disowned)).IsEqualTo(((Guid?)_writer, (long?)null, NO_REBROADCAST | ANSWERED_BY_WRITER))
@@ -121,8 +123,8 @@ public class WriterAnsweredOriginSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// #3076 against #2867: an owner of a release that cannot place composite children (one answering without stream
-  /// versions) answers a fan-out child unknown because it cannot place it, not because it never wrote it. That answer is
+  /// #3076 against #2867, now one rule (#3087): an owner instance below the level that places composite children (one
+  /// whose answer carries no integrity level) answers a fan-out child unknown because it cannot place it, not because it never wrote it. That answer is
   /// set aside and asked again; it does not disown the child, which stays with its owner until a release that can answer.
   /// </summary>
   [Test]
