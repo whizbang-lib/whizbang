@@ -333,6 +333,17 @@ public class CentralErasureNoticeTests {
   }
 
   [Test]
+  public async Task BeforeItSubscribes_TheWorkerIsNotReceivingAsync() {
+    var broker = new Broker();
+    await using var central = await CentralHost.StartAsync();
+    var (orders, _) = await central.EnrollServiceAsync("orders", more: services => services.AddWhizbangTransport(_ => broker));
+    var worker = orders.GetRequiredService<SubjectErasureNoticeWorker>();
+
+    await Assert.That(worker.IsReceiving).IsFalse().Because("a worker that has not opened its subscription receives nothing");
+    await Assert.That(broker.Subscriptions).IsEmpty();
+  }
+
+  [Test]
   public async Task APermitClosedBeforeTheSubscriptionOpens_KeepsItPausedAsync() {
     var broker = new Broker();
     await using var central = await CentralHost.StartAsync();
