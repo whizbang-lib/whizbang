@@ -18,6 +18,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Collective;
 /// <code-under-test>src/Whizbang.Data.Postgres/Collective/CollectiveStamps.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/Collective/CollectiveCoverageBits.cs</code-under-test>
 [Category("Unit")]
+[Category("Shard3")]
 public class CollectiveAbsenceEpisodeTests {
   private static readonly Guid _returned = Guid.CreateVersion7();
   private static readonly Guid _inFlight = Guid.CreateVersion7();
