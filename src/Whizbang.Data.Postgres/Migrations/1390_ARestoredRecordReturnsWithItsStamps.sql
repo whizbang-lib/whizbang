@@ -10,10 +10,14 @@
 --              beside the archive come back to the hot table with the history they are anchored in, at a restore or a new
 --              generation.
 --
+--                _wh_commit_order_mark   (new) where commit order stands: the stamper's sequence, never below the
+--                                 highest hot commit sequence, which an archive lowers by taking the newest rows out
+--                _wh_collective_return   (last word 1353, copied whole) marks the return there (returned_mark)
 --                _wh_return_archived_collective_stamps   (new) moves a record's archived stamps back to the hot table
 --                _wh_collective_depart_unrecorded   (new) a returning record moved out before absences existed is
 --                                 recorded as having left at the stamping floor, so every stamped apply is pending
---                _wh_collective_return_archived   (last word 1353, copied whole) returns a dropped record (kind 3) too,
+--                _wh_collective_return_archived   (last word 1353, copied whole) marks the return where commit order
+--                                 stands, and returns a dropped record (kind 3) too,
 --                                 making the cursor the Drop policy deleted, flagged for the rewind that remakes the record
 --                wh_restore_archived_stream   (last word 1321, copied whole) calls _wh_collective_depart_unrecorded before
 --                                 the records go back, then _wh_collective_return_archived and
@@ -25,15 +29,64 @@
 --              Cost: one keyed move of the record's archived stamps per restore or new generation, in its transaction.
 --
 -- Reversal: reversible (the down file puts wh_restore_archived_stream back to 1321, _wh_start_new_generations and
---           _wh_collective_return_archived to 1353 and drops the helpers; stamps already moved back stay in the hot table,
+--           _wh_collective_return_archived and _wh_collective_return to 1353 and drops the helpers; stamps already moved back stay in the hot table,
 --           which every read covers, and absences recorded stay, as 1353's absences do).
 -- Dependencies: 1321 (wh_restore_archived_stream), 1353 (_wh_start_new_generations, _wh_collective_return_archived),
 --               1361 (wh_collective_stamps_archive)
--- Objects: _wh_return_archived_collective_stamps, _wh_collective_depart_unrecorded,
+-- Objects: _wh_commit_order_mark, _wh_collective_return (last word 1353), _wh_return_archived_collective_stamps,
+--          _wh_collective_depart_unrecorded,
 --          _wh_collective_return_archived (last word 1353), wh_restore_archived_stream (last word 1321),
 --          _wh_start_new_generations (last word 1353)
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README
 --            rule 12).
+
+SELECT __SCHEMA__.drop_all_overloads('_wh_commit_order_mark');
+
+-- Where commit order stands (#3028 A.7, D12): the commit-order stamper's sequence, which hands out every commit sequence,
+-- never lower than the highest a hot row holds. A return is marked here, not at the highest commit sequence the hot rows
+-- still hold: an archive takes a stream's rows out of the hot store, the newest among them, so that maximum understates
+-- where the store is, and a collective archived before the return would sit above it and be passed over. The sequence can
+-- run ahead of what is committed (a stamp in flight); that only counts as before the return a collective whose apply must
+-- still have passed the record, with no stamp on it, to be pending at all.
+-- <docs>fundamentals/messaging/collective-events#absences</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampsSqlTests.cs:AReturn_IsMarkedWhereCommitOrderStands_SoACollectiveArchivedBeforeItIsPendingAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageAbsenceTests.cs:H47_APendingAppliesCollectiveStreamArchivedWhole_ReadThroughTheArchive_DeletionRefusedAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_commit_order_mark()
+RETURNS BIGINT AS $$
+  SELECT GREATEST(
+    (SELECT CASE WHEN s.is_called THEN s.last_value ELSE 0 END FROM __SCHEMA__.wh_commit_seq s),
+    (SELECT COALESCE(max(e.commit_sequence), 0) FROM __SCHEMA__.wh_event_store e));
+$$ LANGUAGE sql STABLE;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_commit_order_mark() IS
+  'Issue #3028 (A.7): where commit order stands: the commit-order stamper''s sequence, never below the highest hot commit '
+  'sequence. A return is marked here, so a collective archived before it is not passed over.';
+
+-- _wh_collective_return: last word 1353, copied whole, marking the return where commit order stands.
+-- <docs>fundamentals/messaging/collective-events#absences</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageSoftDeleteTests.cs</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampsSqlTests.cs:AReturn_IsMarkedWhereCommitOrderStands_SoACollectiveArchivedBeforeItIsPendingAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_collective_return(
+  p_model TEXT, p_row UUID, p_return_event UUID, p_perspective TEXT
+) RETURNS BIGINT AS $$
+DECLARE
+  v_id BIGINT;
+  v_event UUID;
+BEGIN
+  -- A return event: the record came back in place (an undelete). None: the record was made again where it had been away
+  -- from its table (archived, dropped or evicted, H38), and it comes back at the event it left on, before what woke it.
+  UPDATE __SCHEMA__.wh_collective_absences a
+  SET returned_mark = __SCHEMA__._wh_commit_order_mark(),  -- 1390: where commit order stands, archived rows included
+      return_event_id = COALESCE(p_return_event, a.left_event_id)
+  WHERE a.model_name = p_model AND a.row_id = p_row AND a.returned_mark IS NULL
+    AND (p_return_event IS NOT NULL OR (a.kind <> 1 AND a.left_event_id IS NOT NULL))
+  RETURNING a.absence_id, a.return_event_id INTO v_id, v_event;
+  IF v_id IS NOT NULL AND p_perspective IS NOT NULL THEN
+    PERFORM __SCHEMA__._wh_collective_flag_return(p_row, p_perspective, v_event);
+  END IF;
+  RETURN v_id;
+END;
+$$ LANGUAGE plpgsql;
 
 SELECT __SCHEMA__.drop_all_overloads('_wh_return_archived_collective_stamps');
 
@@ -136,7 +189,7 @@ BEGIN
   ORDER BY x.pick LIMIT 1;
   FOR v_absence IN
     UPDATE __SCHEMA__.wh_collective_absences a
-    SET returned_mark = (SELECT COALESCE(max(e.commit_sequence), 0) FROM __SCHEMA__.wh_event_store e),
+    SET returned_mark = __SCHEMA__._wh_commit_order_mark(),  -- where commit order stands, archived rows included
         return_event_id = COALESCE(a.left_event_id, v_event)
     WHERE a.row_id = p_stream_id AND a.returned_mark IS NULL AND a.kind IN (2, 3)
       AND COALESCE(a.left_event_id, v_event) IS NOT NULL
