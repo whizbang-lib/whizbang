@@ -18,8 +18,8 @@
 --                _wh_archive_collective_stamps   the HOOK the archive write calls, in the archive's transaction, once
 --                                 wh_archive_stream archived the stream (both stores stage the events in wh_event_archive
 --                                 first): moves the stream's stamps whose anchor is now an archived event of the stream.
---                                 Both stores call it after wh_archive_stream; wh_archive_stream may call it itself once
---                                 phase 4's redefinition of it is merged, and the stores' calls then go
+--                                 1363 makes wh_archive_stream call it itself, in the archive's transaction, for every
+--                                 caller and either store
 --                _wh_collective_apply_holds_stamps   (last word 1360) a stamp in either table names the apply
 --                wh_delete_collective_stamps_of_streams   (last word 1360) a purge takes the record's stamps from both
 --                _wh_prune_collective_stamps_of_stream   (last word 1360) the floor prunes both
@@ -67,8 +67,8 @@ SELECT __SCHEMA__.drop_all_overloads('_wh_archive_collective_stamps');
 
 -- ── HOOK (#3028 D4; phase 4 owns wh_archive_stream) ──────────────────────────────────────────────────────────────────
 -- Moves p_stream_id's stamps whose anchor is an archived event of the stream (wh_event_archive, where both archive stores
--- stage what they archive) beside the archive. Called in the archive's transaction right after wh_archive_stream archived
--- the stream: by PostgresTableArchiveStore.WriteAsync and by PostgresObjectArchiveStore before it uploads the staged rows.
+-- stage what they archive) beside the archive. Called in the archive's transaction right after the stream is archived, by
+-- wh_archive_stream itself (1363), so every caller and either store moves the stamps once.
 -- Returns how many stamps moved. Reached by model, so each move is a range of the stamps' primary key.
 -- <docs>fundamentals/messaging/collective-events#stamp-retention</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampArchiveTests.cs:AnArchivedPrefixsStamps_MoveBesideIt_AndARebuildReadsThemThroughTheArchiveAsync</tests>

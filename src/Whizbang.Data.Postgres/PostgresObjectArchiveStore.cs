@@ -483,21 +483,14 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     command.Parameters.AddWithValue(batch.StreamId);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)batch.ThroughVersion ?? DBNull.Value });
     command.Parameters.AddWithValue(LocatorFor(batch.StreamId).ToString());
-    ArchiveWriteResult result;
-    await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
-      await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-      result = new ArchiveWriteResult(
-        reader.GetString(0),
-        reader.GetInt64(1),
-        await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(2),
-        Locator: null,
-        reader.GetInt64(3));
-    }
-    // #3028 D4: the stamps anchored in the history just staged leave with it, before the staged rows go to objects.
-    if (string.Equals(result.Status, ArchiveStatus.ARCHIVED, StringComparison.Ordinal)) {
-      _ = await Collective.CollectiveStampArchive.MoveAsync(connection, transaction, _prefix, batch.StreamId, cancellationToken).ConfigureAwait(false);
-    }
-    return result;
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+    return new ArchiveWriteResult(
+      reader.GetString(0),
+      reader.GetInt64(1),
+      await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(2),
+      Locator: null,
+      reader.GetInt64(3));
   }
 
   // Every staged row of the stream, in version order, one object per chunk: the batch just moved, and any row the
