@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Diagnostics;
+using System.Security.Cryptography;
 using Whizbang.Testing.Containers;
 
 namespace ECommerce.Integration.Tests.Fixtures;
@@ -78,8 +79,11 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
       // Check if emulator container is already running (reuse from previous run). Reuse only when its SQL
       // sidecar runs the current image: one left by an earlier run from another image is recreated.
       var existingState = await _getContainerStateAsync(containerName, cancellationToken);
+      // #3118: and only when it runs this configuration: a container started from an earlier Config-Named.json lacks the
+      // entities added since, and its hosts' receive loops then spin on "entity not found".
       if (existingState == "running"
-          && ServiceBusEmulatorImages.IsCurrentSqlServer(await _inspectContainerAsync("{{.Config.Image}}", $"whizbang-test-mssql-{_port}", cancellationToken))) {
+          && ServiceBusEmulatorImages.IsCurrentSqlServer(await _inspectContainerAsync("{{.Config.Image}}", $"whizbang-test-mssql-{_port}", cancellationToken))
+          && (await _inspectContainerAsync("{{json .Config.Labels}}", containerName, cancellationToken) ?? "").Contains(_configFingerprint(), StringComparison.Ordinal)) {
         Console.WriteLine($"[DirectEmulator] Reusing existing container '{containerName}'");
         _isInitialized = true;
         return;
@@ -143,6 +147,14 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
     return ValueTask.CompletedTask;
   }
 
+  /// <summary>
+  /// The SHA-256 of the configuration the emulator is started with, recorded as a container label so a running
+  /// container is reused only for the same configuration (#3118).
+  /// </summary>
+  private string _configFingerprint() => _customConfigFile is null
+    ? "built-in"
+    : Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(_customConfigFile)));
+
   private string _generateDockerComposeContent() {
     var serviceBusSection = _customConfigFile != null
       ? $"""
@@ -151,6 +163,8 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
             image: mcr.microsoft.com/azure-messaging/servicebus-emulator:latest
             ports:
               - "{_port}:5672"
+            labels:
+              whizbang.config-sha256: "{_configFingerprint()}"
             environment:
               - ACCEPT_EULA=Y
               - MSSQL_SA_PASSWORD=ServiceBus!Pass
@@ -168,6 +182,8 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
             image: mcr.microsoft.com/azure-messaging/servicebus-emulator:latest
             ports:
               - "{_port}:5672"
+            labels:
+              whizbang.config-sha256: "{_configFingerprint()}"
             environment:
               - ACCEPT_EULA=Y
               - MSSQL_SA_PASSWORD=ServiceBus!Pass
