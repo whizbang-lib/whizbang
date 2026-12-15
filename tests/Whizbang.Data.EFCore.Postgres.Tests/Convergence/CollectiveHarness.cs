@@ -192,8 +192,26 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
     // The stream lifecycle ledger records the tenant the same chain stores; a replay lists a tenant's archived collective
     // streams by it.
     await ExecuteAsync("UPDATE wh_stream_lifecycle SET tenant = @t WHERE stream_id = @s AND tenant IS NULL", ("t", tenant), ("s", stream));
-    await ExecuteAsync("SELECT stamp_pending_commit_sequences()");
+    await StampedAsync(id);
     return id;
+  }
+
+  /// <summary>
+  /// Drives the commit-order stamper until <paramref name="eventId"/> carries its commit sequence, so each event appended
+  /// is stamped before the next exists and commit order is the order the scenario appends in, every run. The stamper
+  /// stamps only rows past the cluster's visibility horizon, which an open transaction of any database on the server can
+  /// hold back, so one call can leave the event unstamped; this waits on that exact condition, and fails naming the event
+  /// rather than let a scenario run on an order it did not set.
+  /// </summary>
+  public async Task StampedAsync(Guid eventId) {
+    for (var attempt = 0; attempt < 600; attempt++) {
+      await ExecuteAsync("SELECT stamp_pending_commit_sequences()");
+      if (await ScalarAsync<bool>("SELECT commit_sequence IS NOT NULL FROM wh_event_store WHERE event_id = @e", ("e", eventId))) {
+        return;
+      }
+      await Task.Delay(50);
+    }
+    throw new InvalidOperationException($"Event {eventId} was not stamped within 30 seconds; the stamper's horizon never passed it.");
   }
 
   /// <summary>An account opened and credited, stored in that order; the events in stream order.</summary>

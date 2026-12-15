@@ -240,6 +240,12 @@ public class CollectiveCoverageAbsenceTests {
     await h.ArchiveWholeAsync(bonus.StreamId);
 
     var deletedWhilePending = await h.Archive().DeleteAsync(bonus.StreamId);
+    // The premise: the bonus left the hot store with its stream's archive and sits above every hot commit sequence, so only
+    // a return marked where commit order stands (never the hot rows' highest) catches it up. The harness stamps each event
+    // before the next is appended, so this holds every run; a change that shifts the order fails here, not vacuously below.
+    await Assert.That(await h.ScalarAsync<bool>(
+        "SELECT (SELECT commit_sequence FROM wh_event_archive WHERE event_id = @b) > (SELECT max(commit_sequence) FROM wh_event_store)",
+        ("b", bonusId))).IsTrue().Because("the premise: the archived bonus is above every hot row");
     await h.ReturnAsync(rows[1], ArchivedStreamRowPolicy.Archive);
 
     await Assert.That(deletedWhilePending).IsEqualTo(0L).Because("an open absence below the apply depends on its payload");
