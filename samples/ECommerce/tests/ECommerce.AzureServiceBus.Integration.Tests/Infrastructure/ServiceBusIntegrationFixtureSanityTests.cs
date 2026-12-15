@@ -453,5 +453,10 @@ public class ServiceBusIntegrationFixtureSanityTests {
     // Assert - All topics should be accessible
     await Assert.That(results["topic-00"]).IsTrue();
     await Assert.That(results["topic-01"]).IsTrue();
+
+    // #3118: no host was told an entity it uses is missing (EmulatorConfigurationTests checks the declared list; this
+    // catches one the hosts use that the list does not name).
+    await Assert.That(_fixture!.HostLogs.MissingEntities).IsEmpty()
+      .Because("the emulator lacks an entity a host subscribes or publishes to; declare it in Config-Named.json");
   }
 }
