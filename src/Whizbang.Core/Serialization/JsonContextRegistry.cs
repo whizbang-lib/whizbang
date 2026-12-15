@@ -17,7 +17,7 @@ namespace Whizbang.Core.Serialization;
 /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:RegisterConverter_WithConverterInstance_AddsToConverterCollectionAsync</tests>
 /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:RegisterConverter_WithNull_ThrowsArgumentNullExceptionAsync</tests>
 /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_WithRegisteredConverters_IncludesConvertersInOptionsAsync</tests>
-/// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_IsAOTCompatible_NoReflectionAsync</tests>
+/// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_HasATypeInfoResolverAsync</tests>
 /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:RegisteredConverters_AreInstantiatedAtCompileTime_NotRuntimeAsync</tests>
 /// Registry for automatically collecting JsonSerializerContext instances from all loaded assemblies.
 /// Uses ModuleInitializer pattern to allow libraries to self-register their contexts.
@@ -295,7 +295,8 @@ public static class JsonContextRegistry {
   /// to ensure infrastructure types (MessageHop, MessageId) take precedence.
   /// </summary>
   /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_WithRegisteredConverters_IncludesConvertersInOptionsAsync</tests>
-  /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_IsAOTCompatible_NoReflectionAsync</tests>
+  /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_HasATypeInfoResolverAsync</tests>
+  /// <tests>tests/Whizbang.NativeAot.Integration.Tests/Json/CombinedJsonOptionsTests.cs:CombinedOptions_RoundTripAMessageOfThisAssembly_WithoutReflectionAsync</tests>
   /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:RegisteredConverters_AreInstantiatedAtCompileTime_NotRuntimeAsync</tests>
   /// <returns>JsonSerializerOptions with all registered contexts</returns>
   public static JsonSerializerOptions CreateCombinedOptions() =>

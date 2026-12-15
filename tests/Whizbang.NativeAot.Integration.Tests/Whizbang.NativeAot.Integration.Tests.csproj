@@ -1,0 +1,92 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The native AOT test host (#3121). Every other suite runs on the JIT, where reflection works, so a path that needs
+    reflection passes there and fails only in a published consumer service (#3101 tag payloads, #3115 trimmed
+    constructors). This project is published as a native executable and run that way in CI
+    (.github/workflows/native-aot.yml), so the same paths are exercised the way a consumer that publishes with
+    PublishAot runs them.
+
+    PublishAot is set here, never as -p:PublishAot on the command line: a global property reaches every referenced
+    project, the netstandard2.0 source generators included, and fails them with NETSDK1207.
+
+    Run-Tests.ps1 never runs this project (WhizbangTestType NativeAot): run on the JIT it would prove nothing it set
+    out to. CI still builds it with the solution, so a compile error in it fails the ordinary build.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RootNamespace>Whizbang.NativeAot.Integration.Tests</RootNamespace>
+    <WhizbangTestType>NativeAot</WhizbangTestType>
+    <WhizbangTestTags>NativeAot;Integration;Postgres</WhizbangTestTags>
+
+    <PublishAot>true</PublishAot>
+    <!-- No lock file: PublishAot adds the SDK's own native compiler packages to the restore, at the version of the
+         installed SDK's runtime and for the restoring machine's platform, so a lock file written on one machine fails
+         locked-mode restore on another (the same reason as the Aspire hosts in samples/). Every package this project
+         names is still pinned by Directory.Packages.props, and nothing here ships. -->
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+    <!-- The JSON paths under test must not fall back to reflection; this is what a trimmed or AOT consumer gets. -->
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <!-- A call that needs runtime code generation, or reflection the trimmer cannot see, fails the build of this
+         project, not only its run (IL3050 is a warning in the library build). -->
+    <WarningsAsErrors>$(WarningsAsErrors);IL2026;IL2046;IL2075;IL3050</WarningsAsErrors>
+    <!-- ILC reports each warning in a library once per call site, not once per library. -->
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+
+    <!-- Test names use underscores (Given_When_Then). -->
+    <NoWarn>$(NoWarn);CA1707</NoWarn>
+    <TestingPlatformCaptureOutput>false</TestingPlatformCaptureOutput>
+  </PropertyGroup>
+
+  <!--
+    The PostgreSQL drivers, each behind a switch until it can be compiled by ILC with no trim or AOT warning. A driver
+    that cannot is left out of the executable whole, with its tests (Dapper/**, EFCore/**), rather than published with
+    its warnings ignored: an ignored warning is the reflection this host exists to catch.
+
+    - WhizbangNativeAotDapper: the Dapper driver. Off: Dapper's mapper emits IL at run time (DynamicMethod,
+      MakeGenericMethod), which ILC reports as IL3050 and IL2070 and native AOT cannot run.
+    - WhizbangNativeAotEFCore: the EF Core driver. Off until #3105 makes its stores run under native AOT; turn it on in
+      the same change.
+  -->
+  <PropertyGroup>
+    <WhizbangNativeAotDapper Condition="'$(WhizbangNativeAotDapper)' == ''">false</WhizbangNativeAotDapper>
+    <WhizbangNativeAotEFCore Condition="'$(WhizbangNativeAotEFCore)' == ''">false</WhizbangNativeAotEFCore>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" />
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Whizbang.Core/Whizbang.Core.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Generators/Whizbang.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(WhizbangNativeAotDapper)' == 'true'">
+    <ProjectReference Include="../../src/Whizbang.Data.Dapper.Postgres/Whizbang.Data.Dapper.Postgres.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Data.Postgres/Whizbang.Data.Postgres.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(WhizbangNativeAotDapper)' != 'true'">
+    <Compile Remove="Dapper/**" />
+    <None Include="Dapper/**" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(WhizbangNativeAotEFCore)' == 'true'">
+    <ProjectReference Include="../../src/Whizbang.Data.EFCore.Postgres/Whizbang.Data.EFCore.Postgres.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Data.EFCore.Postgres.Generators/Whizbang.Data.EFCore.Postgres.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../src/Whizbang.Data.Postgres/Whizbang.Data.Postgres.csproj" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(WhizbangNativeAotEFCore)' != 'true'">
+    <Compile Remove="EFCore/**" />
+    <None Include="EFCore/**" />
+  </ItemGroup>
+
+</Project>
