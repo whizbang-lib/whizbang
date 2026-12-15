@@ -85,6 +85,30 @@ public class CollectiveStampPruneTests : EFCoreTestBase {
       .Because("the pass reached its end, so the next one starts from the first stream again");
   }
 
+  // The absence records phase 4 adds are pruned in the same bounded step (#3028 addendum A.7): the batch asks the extension
+  // point for each stream it examines, with the budget its stamps left, and counts what it pruned.
+  [Test]
+  public async Task ThePrune_AsksTheAbsencesExtensionPoint_WithTheBudgetItsStampsLeftAsync() {
+    var sql = new CollectiveRetentionSql(ConnectionString);
+    var model = await sql.ModelAsync();
+    var row = Guid.CreateVersion7();
+    await sql.LifecycleAsync(row);
+    _ = await sql.StampAsync(model, row, await sql.ApplyAsync(Guid.CreateVersion7(), model, stamps: 1));
+    await sql.ExecuteAsync("""
+      CREATE TABLE asked (stream_id UUID, budget INTEGER);
+      CREATE OR REPLACE FUNCTION _wh_prune_collective_absences_of_stream(p_stream_id UUID, p_limit INTEGER) RETURNS BIGINT AS $$
+        INSERT INTO asked VALUES (p_stream_id, p_limit) RETURNING 2::BIGINT
+      $$ LANGUAGE sql
+      """);
+
+    var result = await _step().PruneAsync(sql.Database(), new CollectiveDefaults { StampPruneBatchSize = 5 }, metrics: null,
+      CancellationToken.None);
+
+    await Assert.That((result.Pruned, result.AbsencesPruned)).IsEqualTo((1L, 2L));
+    await Assert.That(await sql.ScalarAsync<string>("SELECT stream_id || ':' || budget FROM asked")).IsEqualTo($"{row}:4")
+      .Because("asked once, for the stream, with the four of five the stamps left");
+  }
+
   [Test]
   public async Task AStreamThatKeepsItsHistory_HasNoFloor_SoNoStampIsPrunedAsync() {
     var sql = new CollectiveRetentionSql(ConnectionString);

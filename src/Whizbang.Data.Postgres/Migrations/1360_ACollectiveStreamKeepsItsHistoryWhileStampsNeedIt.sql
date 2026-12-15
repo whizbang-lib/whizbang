@@ -14,6 +14,8 @@
 --                                 collective's stored event, hot or archived; existing records backfilled) the stream the
 --                                 collective is stored on, so a gate finds a stream's applies whichever store holds it
 --                                 now, a blob archive included
+--                _wh_prune_collective_absences_of_stream   the EXTENSION POINT for pruning closed, caught-up absences
+--                                 below a stream's floor, in the stamp prune's batch: nothing here; phase 4 fills it
 --                _wh_collective_apply_awaits_return   the EXTENSION POINT for open absences (#3028 addendum A.7): false
 --                                 here; phase 4 redefines it whole to answer whether an open absence of the apply's
 --                                 model may still need the apply when its record returns. The sweep and the gate ask it
@@ -31,12 +33,11 @@
 --                                 archive's cut), and every stamp when no snapshot can start one
 --                _wh_prune_collective_stamps_of_stream   deletes a stream's stamps at or below its floor, never one
 --                                 above it, at most p_limit (NULL: all)
---                wh_prune_collective_stamps   one bounded batch of the stamp prune: the streams whose archive was
---                                 deleted, in stream order from the cursor it keeps in wh_settings
---                                 (collective_stamp_prune_cursor), at most p_limit stamps and p_limit streams; a stream
---                                 the budget stopped in is taken again first. The pass wraps when it reaches the end
---                ix_stream_lifecycle_archive_deleted   (new, partial) the streams whose archive was deleted, which the
---                                 prune walks
+--                wh_prune_collective_stamps   one bounded batch of the stamp prune: the stream lifecycle ledger in
+--                                 key order from the cursor it keeps in wh_settings (collective_stamp_prune_cursor), at
+--                                 most p_limit ledger rows read and p_limit stamps deleted, pruning the streams whose
+--                                 archive was deleted; a stream the budget stopped in is taken again first. The pass
+--                                 wraps when it reaches the end. The ledger gains no index (its appends stay heap-only)
 --                wh_collective_stamp_stats   the stamps' estimated total and when the oldest apply still holding one
 --                                 was applied, for the prune step's gauges
 --                wh_delete_stream_archive   (last word 299, copied whole) refused while an apply of a collective in the
@@ -59,10 +60,11 @@
 --               (archived_through_version), 105 (wh_settings)
 -- Objects: ix_collective_stamps_apply, wh_collective_apply_progress.collective_stream_id,
 --          _wh_collective_apply_progress_stream, wh_collective_apply_progress_stream,
---          ix_collective_apply_progress_stream, _wh_collective_apply_awaits_return, wh_collective_stream_dependents,
+--          ix_collective_apply_progress_stream, _wh_collective_apply_awaits_return,
+--          _wh_prune_collective_absences_of_stream, wh_collective_stream_dependents,
 --          wh_collective_retention_losses, wh_record_collective_retention_losses, wh_delete_collective_stamps_of_streams,
 --          _wh_collective_stamp_floor, _wh_prune_collective_stamps_of_stream, wh_prune_collective_stamps,
---          ix_stream_lifecycle_archive_deleted, wh_collective_stamp_stats, wh_delete_stream_archive (last word 299),
+--          wh_collective_stamp_stats, wh_delete_stream_archive (last word 299),
 --          reap_unbounded_ledgers (last word 440)
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README
 --            rule 12).
@@ -113,30 +115,26 @@ CREATE TRIGGER wh_collective_apply_progress_stream
   BEFORE INSERT ON __SCHEMA__.wh_collective_apply_progress
   FOR EACH ROW EXECUTE FUNCTION __SCHEMA__._wh_collective_apply_progress_stream();
 
--- The streams whose archive was deleted, which the stamp prune walks in stream order. Partial: an append never touches
--- it, and the columns it names change only when a stream is archived, restored or its archive deleted.
-CREATE INDEX IF NOT EXISTS ix_stream_lifecycle_archive_deleted
-  ON __SCHEMA__.wh_stream_lifecycle (stream_id)
-  WHERE archive_deleted_at IS NOT NULL OR (state = 'Archived' AND archive_locator IS NULL);
-
 SELECT __SCHEMA__.drop_all_overloads('_wh_collective_apply_awaits_return');
 
 -- ── EXTENSION POINT (#3028 phase 4) ──────────────────────────────────────────────────────────────────────────────────
--- Whether an open absence of the apply's model may still need the apply: a record that left before the apply passed it
--- and has not returned catches the apply up at its return, which needs the apply's record and its collective's payload.
--- Phase 5 knows no absences, so nothing awaits a return. Phase 4 (wh_collective_absences) redefines this function WHOLE,
--- with the same signature, as an indexed probe of the model's open absences (returned_mark IS NULL) that left before the
--- apply (left_mark < p_apply_id). The apply-record sweep (reap_unbounded_ledgers) and the collective-stream gate
--- (wh_collective_stream_dependents) already ask it, so nothing else changes when it does.
+-- Whether an absence of the apply's model may still need the apply: a record that left before the apply passed it
+-- catches the apply up at its return, which needs the apply's record and its collective's payload. Phase 5 knows no
+-- absences, so nothing awaits a return. Phase 4 (wh_collective_absences, keyed by model name) redefines this function
+-- WHOLE, with the same signature, as indexed probes of the model's absences (the name is the model_key's row of
+-- wh_collective_models): one still open (returned_mark IS NULL) whose left_mark the collective (p_event_id, placed by its
+-- commit sequence) was committed after, or whose unfinished list names it; or one returned and still catching up
+-- (caught_up_at IS NULL) whose caught_up_through is below p_apply_id. The apply-record sweep (reap_unbounded_ledgers)
+-- and the collective-stream gate (wh_collective_stream_dependents) already ask it, so nothing else changes when it does.
 -- <docs>fundamentals/messaging/collective-events#a-collective-stream-keeps-its-history</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveApplyRecordSweepTests.cs:ARecordWithStampsOrAnOpenAbsence_IsNotSweptAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRetentionGateTests.cs:APurge_WithLiveStampsOrOpenAbsences_IsRefusedAsync</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__._wh_collective_apply_awaits_return(p_apply_id BIGINT, p_model_key INTEGER)
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_collective_apply_awaits_return(p_apply_id BIGINT, p_model_key INTEGER, p_event_id UUID)
 RETURNS BOOLEAN AS $$
   SELECT FALSE;
 $$ LANGUAGE sql STABLE;
 
-COMMENT ON FUNCTION __SCHEMA__._wh_collective_apply_awaits_return(BIGINT, INTEGER) IS
+COMMENT ON FUNCTION __SCHEMA__._wh_collective_apply_awaits_return(BIGINT, INTEGER, UUID) IS
   'Issue #3028 (P5): EXTENSION POINT. Whether an open absence of the model may still need the apply at its record''s '
   'return. False until phase 4 redefines it with the absences.';
 
@@ -163,7 +161,7 @@ RETURNS TABLE(
   FROM (
     SELECT p.collective_stream_id, p.apply_id, p.event_id, p.entry_key, p.tenant,
            EXISTS (SELECT 1 FROM __SCHEMA__.wh_collective_stamps s WHERE s.apply_id = p.apply_id) AS holds_stamps,
-           __SCHEMA__._wh_collective_apply_awaits_return(p.apply_id, p.model_key) AS awaited,
+           __SCHEMA__._wh_collective_apply_awaits_return(p.apply_id, p.model_key, p.event_id) AS awaited,
            (p.stamped AND NOT p.completed) AS unfinished
     FROM __SCHEMA__.wh_collective_apply_progress p
     WHERE p.collective_stream_id = ANY(p_stream_ids)) d
@@ -343,13 +341,37 @@ $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__._wh_prune_collective_stamps_of_stream(UUID, INTEGER) IS
   'Issue #3028 D4 (P5): deletes a stream''s stamps at or below its replay floor, never above it, at most p_limit.';
 
+SELECT __SCHEMA__.drop_all_overloads('_wh_prune_collective_absences_of_stream');
+
+-- ── EXTENSION POINT (#3028 phase 4) ──────────────────────────────────────────────────────────────────────────────────
+-- Deletes at most p_limit absence records of p_stream_id's records that are closed and caught up (returned_mark and
+-- caught_up_at set) and whose return the record's replay floor has passed: no re-decision of coverage can look below the
+-- floor, so the episode no longer tells anything (#3028 addendum A.7, D4). Phase 5 knows no absences and deletes
+-- nothing. Phase 4 (wh_collective_absences) redefines this function WHOLE, with the same signature; the stamp prune's
+-- batch (wh_prune_collective_stamps) already calls it for every stream it examines, with the budget its stamps left, so
+-- the absences are pruned in the same bounded step.
+-- <docs>fundamentals/messaging/collective-events#stamp-retention</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampPruneTests.cs:ThePrune_AsksTheAbsencesExtensionPoint_WithTheBudgetItsStampsLeftAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_prune_collective_absences_of_stream(p_stream_id UUID, p_limit INTEGER)
+RETURNS BIGINT AS $$
+  SELECT 0::BIGINT;
+$$ LANGUAGE sql STABLE;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_prune_collective_absences_of_stream(UUID, INTEGER) IS
+  'Issue #3028 (P5): EXTENSION POINT. Prunes a stream''s closed, caught-up absence records below its replay floor; '
+  'nothing until phase 4 redefines it with the absences.';
+
 SELECT __SCHEMA__.drop_all_overloads('wh_prune_collective_stamps');
 
--- One batch of the stamp prune (#3028 D4, bounds row 8): the streams whose archive was deleted
--- (ix_stream_lifecycle_archive_deleted), in stream order after the cursor kept in wh_settings
--- (collective_stamp_prune_cursor), each pruned to its floor, until p_limit stamps are deleted or p_limit streams examined.
+-- One batch of the stamp prune (#3028 D4, bounds row 8): the stream lifecycle ledger read in key order after the cursor
+-- kept in wh_settings (collective_stamp_prune_cursor), each stream whose archive was deleted pruned to its floor, until
+-- p_limit stamps are deleted or p_limit ledger rows read. The ledger is walked by its primary key rather than an index of
+-- deleted archives, because an index naming archive_locator or archive_deleted_at would cost every append its heap-only
+-- update (StreamLifecycleLedgerSqlTests); a pass is therefore as long as the ledger, at p_limit rows a batch.
 -- A stream the budget stopped in, with stamps below its floor left, is the first the next batch takes. When the pass
--- reaches the last stream the cursor is cleared and the next batch starts the walk again. Returns what it deleted, the
+-- reaches the last stream the cursor is cleared and the next batch starts the walk again. Each stream's closed, caught-up
+-- absence records below its floor go too, within the budget its stamps left (_wh_prune_collective_absences_of_stream,
+-- phase 4's to fill). Returns what it deleted, the
 -- stamps below the floor left in the stream it stopped in (at most p_limit), the streams it examined and whether its pass
 -- reached the end. One call is one transaction: the caller calls it once per batch.
 -- <docs>fundamentals/messaging/collective-events#stamp-retention</docs>
@@ -360,12 +382,15 @@ RETURNS TABLE(
   pruned BIGINT,
   left_in_stream BIGINT,
   streams_examined INTEGER,
-  done BOOLEAN
+  done BOOLEAN,
+  absences_pruned BIGINT
 ) AS $$
 DECLARE
+  v_absences BIGINT := 0;
   v_cursor UUID;
   v_resume UUID;
   v_stream UUID;
+  v_ledger RECORD;
   v_floor BIGINT;
   v_pruned BIGINT := 0;
   v_left BIGINT := 0;
@@ -378,15 +403,24 @@ BEGIN
   FROM __SCHEMA__.wh_settings s WHERE s.setting_key = 'collective_stamp_prune_cursor';
   v_resume := v_cursor;
 
-  FOR v_stream IN
-    SELECT l.stream_id FROM __SCHEMA__.wh_stream_lifecycle l
-    WHERE (l.archive_deleted_at IS NOT NULL OR (l.state = 'Archived' AND l.archive_locator IS NULL))
-      AND (v_cursor IS NULL OR l.stream_id > v_cursor)
+  FOR v_ledger IN
+    SELECT l.stream_id,
+           (l.archive_deleted_at IS NOT NULL OR (l.state = 'Archived' AND l.archive_locator IS NULL)) AS archive_deleted
+    FROM __SCHEMA__.wh_stream_lifecycle l
+    WHERE v_cursor IS NULL OR l.stream_id > v_cursor
     ORDER BY l.stream_id
     LIMIT p_limit
   LOOP
     v_examined := v_examined + 1;
+    v_stream := v_ledger.stream_id;
+    IF NOT v_ledger.archive_deleted THEN
+      v_resume := v_stream;
+      CONTINUE;
+    END IF;
     v_pruned := v_pruned + __SCHEMA__._wh_prune_collective_stamps_of_stream(v_stream, (p_limit - v_pruned)::INTEGER);
+    IF v_pruned < p_limit THEN
+      v_absences := v_absences + __SCHEMA__._wh_prune_collective_absences_of_stream(v_stream, (p_limit - v_pruned)::INTEGER);
+    END IF;
     IF v_pruned >= p_limit THEN
       v_floor := __SCHEMA__._wh_collective_stamp_floor(v_stream);
       SELECT count(*) INTO v_left FROM (
@@ -412,6 +446,7 @@ BEGIN
     SET setting_value = EXCLUDED.setting_value, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by;
 
   pruned := v_pruned;
+  absences_pruned := v_absences;
   left_in_stream := v_left;
   streams_examined := v_examined;
   RETURN NEXT;
@@ -446,7 +481,8 @@ $$ LANGUAGE sql STABLE;
 COMMENT ON FUNCTION __SCHEMA__.wh_collective_stamp_stats() IS
   'Issue #3028 (P5): the stamps'' estimated total and when the oldest apply still holding one was applied.';
 
--- wh_delete_stream_archive: last word 299, copied whole, with the collective-stream gate and the stamp prune.
+-- wh_delete_stream_archive: last word 299, copied whole, with the collective-stream gate.
+SELECT __SCHEMA__.drop_all_overloads('wh_delete_stream_archive');
 
 -- Deletes a stream's archived copy for good. 1360 (#3028 D8): refused while an apply of a collective stored on the stream
 -- still needs its payload (wh_collective_stream_dependents): nothing is deleted and 0 is returned; the archive stores
@@ -698,7 +734,7 @@ BEGIN
           -- 1360 (#3028 E30): never a record a stamp still names, probed by the stamp's apply (an index read), whatever its
           -- stamps count says; nor one an open absence of its model may still need at the row's return.
           AND NOT EXISTS (SELECT 1 FROM __SCHEMA__.wh_collective_stamps s WHERE s.apply_id = p.apply_id)
-          AND NOT __SCHEMA__._wh_collective_apply_awaits_return(p.apply_id, p.model_key)
+          AND NOT __SCHEMA__._wh_collective_apply_awaits_return(p.apply_id, p.model_key, p.event_id)
           AND NOT EXISTS (
             SELECT 1 FROM __SCHEMA__.wh_collective_apply_progress a
             WHERE a.event_id = p.event_id AND a.abandoned)

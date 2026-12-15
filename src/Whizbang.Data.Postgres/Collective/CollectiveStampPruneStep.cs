@@ -18,10 +18,11 @@ namespace Whizbang.Data.Postgres.Collective;
 /// <param name="TotalEstimate">The stamps' estimated total, as the planner counts them.</param>
 /// <param name="OldestHeldAge">How long ago the oldest apply still holding a stamp was applied, or null when none holds one.</param>
 /// <param name="Status"><c>ok</c> (its pass reached the last stream) or <c>budget</c> (the cycle's batches were spent).</param>
+/// <param name="AbsencesPruned">The closed, caught-up absence records it deleted below their records' floors (#3028 A.7).</param>
 /// <docs>fundamentals/messaging/collective-events#stamp-retention</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampPruneTests.cs</tests>
 public readonly record struct CollectiveStampPruneResult(
-  int Batches, long Pruned, long Prunable, long TotalEstimate, TimeSpan? OldestHeldAge, string Status);
+  int Batches, long Pruned, long Prunable, long TotalEstimate, TimeSpan? OldestHeldAge, string Status, long AbsencesPruned = 0);
 
 /// <summary>
 /// The maintenance step that prunes collective stamps below their records' replay floors (#3028 D4, bounds rows 8 and 9).
@@ -32,7 +33,7 @@ public readonly record struct CollectiveStampPruneResult(
 /// <remarks>
 /// <para>
 /// Bounded: each batch (<c>wh_prune_collective_stamps</c>, one transaction) deletes at most
-/// <see cref="CollectiveDefaults.StampPruneBatchSize"/> stamps and examines at most as many streams, and a cycle runs at
+/// <see cref="CollectiveDefaults.StampPruneBatchSize"/> stamps and reads at most as many stream ledger rows, and a cycle runs at
 /// most <see cref="CollectiveDefaults.StampPruneMaxBatchesPerCycle"/> batches. The walk resumes at its cursor
 /// (<c>wh_settings collective_stamp_prune_cursor</c>) and starts over when it reaches the last stream.
 /// </para>
@@ -105,10 +106,11 @@ public sealed partial class CollectiveStampPruneStep : IMaintenanceStep {
       PostgresArchiveConnection database, CollectiveDefaults defaults, PerspectiveMetrics? metrics, CancellationToken cancellationToken) {
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    var (batches, pruned, left, done) = (0, 0L, 0L, false);
+    var (batches, pruned, absences, left, done) = (0, 0L, 0L, 0L, false);
     while (!done && batches < defaults.StampPruneMaxBatchesPerCycle) {
-      (var batch, left, done) = await _batchAsync(connection, prefix, defaults.StampPruneBatchSize, cancellationToken).ConfigureAwait(false);
+      (var batch, var batchAbsences, left, done) = await _batchAsync(connection, prefix, defaults.StampPruneBatchSize, cancellationToken).ConfigureAwait(false);
       pruned += batch;
+      absences += batchAbsences;
       batches++;
     }
     var (total, oldest) = await _statsAsync(connection, prefix, cancellationToken).ConfigureAwait(false);
@@ -121,17 +123,17 @@ public sealed partial class CollectiveStampPruneStep : IMaintenanceStep {
     if (pruned > 0) {
       LogPruned(_logger, pruned, batches, done ? STATUS_OK : STATUS_BUDGET);
     }
-    return new CollectiveStampPruneResult(batches, pruned, prunable, total, age, done ? STATUS_OK : STATUS_BUDGET);
+    return new CollectiveStampPruneResult(batches, pruned, prunable, total, age, done ? STATUS_OK : STATUS_BUDGET, absences);
   }
 
-  private static async Task<(long Pruned, long Left, bool Done)> _batchAsync(
+  private static async Task<(long Pruned, long Absences, long Left, bool Done)> _batchAsync(
       NpgsqlConnection connection, string prefix, int limit, CancellationToken cancellationToken) {
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT pruned, left_in_stream, done FROM {prefix}wh_prune_collective_stamps($1)", connection);
+      $"SELECT pruned, absences_pruned, left_in_stream, done FROM {prefix}wh_prune_collective_stamps($1)", connection);
     command.Parameters.AddWithValue(limit);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-    return (reader.GetInt64(0), reader.GetInt64(1), reader.GetBoolean(2));
+    return (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetBoolean(3));
   }
 
   private static async Task<(long Total, DateTimeOffset? OldestHeld)> _statsAsync(

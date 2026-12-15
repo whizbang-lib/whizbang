@@ -142,8 +142,8 @@ public sealed record CollectiveDefaults {
   public int RedecisionWarnThreshold { get; set; } = 1000;
 
   /// <summary>
-  /// The most stamps one batch of the stamp prune deletes, and the most streams it examines (#3028 D4, bounds row 8). One
-  /// batch is one transaction. Default 1000. Must be at least 1.
+  /// The most stamps one batch of the stamp prune deletes, and the most stream ledger rows it reads (#3028 D4, bounds
+  /// row 8). One batch is one transaction. Default 1000. Must be at least 1.
   /// </summary>
   /// <docs>fundamentals/messaging/collective-events#stamp-retention</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampPruneTests.cs:ThePrune_RefusesAboveTheFloor_AndStopsAtItsBudgetAsync</tests>

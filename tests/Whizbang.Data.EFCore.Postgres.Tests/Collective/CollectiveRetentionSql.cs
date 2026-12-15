@@ -135,7 +135,8 @@ internal sealed class CollectiveRetentionSql(string connectionString) {
   /// <summary>Makes <c>_wh_collective_apply_awaits_return</c> answer true for <paramref name="applyId"/>, as phase 4's absences will.</summary>
   public Task AwaitedAsync(long applyId) =>
     ExecuteAsync(
-      "CREATE OR REPLACE FUNCTION _wh_collective_apply_awaits_return(p_apply_id BIGINT, p_model_key INTEGER) RETURNS BOOLEAN AS $$ "
+      "CREATE OR REPLACE FUNCTION _wh_collective_apply_awaits_return(p_apply_id BIGINT, p_model_key INTEGER, p_event_id UUID) "
+      + "RETURNS BOOLEAN AS $$ "
       + $"SELECT p_apply_id = {applyId.ToString(System.Globalization.CultureInfo.InvariantCulture)} $$ LANGUAGE sql STABLE");
 
   /// <summary>Runs a statement.</summary>

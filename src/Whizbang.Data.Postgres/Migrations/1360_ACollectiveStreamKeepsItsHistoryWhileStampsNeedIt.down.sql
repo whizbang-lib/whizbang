@@ -7,15 +7,17 @@
 -- trigger, the column, the indexes and the loss report go.
 -- Objects: ix_collective_stamps_apply, wh_collective_apply_progress.collective_stream_id,
 --          _wh_collective_apply_progress_stream, wh_collective_apply_progress_stream,
---          ix_collective_apply_progress_stream, _wh_collective_apply_awaits_return, wh_collective_stream_dependents,
+--          ix_collective_apply_progress_stream, _wh_collective_apply_awaits_return,
+--          _wh_prune_collective_absences_of_stream, wh_collective_stream_dependents,
 --          wh_collective_retention_losses, wh_record_collective_retention_losses, wh_delete_collective_stamps_of_streams,
 --          _wh_collective_stamp_floor, _wh_prune_collective_stamps_of_stream, wh_prune_collective_stamps,
---          ix_stream_lifecycle_archive_deleted, wh_collective_stamp_stats, wh_delete_stream_archive,
+--          wh_collective_stamp_stats, wh_delete_stream_archive,
 --          reap_unbounded_ledgers
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README
 --            rule 12).
 
 -- wh_delete_stream_archive: back to its 299 definition.
+SELECT __SCHEMA__.drop_all_overloads('wh_delete_stream_archive');
 -- <docs>fundamentals/events/archive-store#deleting-an-archive</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchiveStoreSqlTests.cs:Delete_RemovesTheArchivedCopy_TheTombstoneStillBlocksReuseAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedStreamRebuildSqlTests.cs:Extents_TellAStreamWhoseArchiveWasDeleted_FromOneThatNeverHadAnArchiveAsync</tests>
@@ -364,8 +366,8 @@ DROP FUNCTION IF EXISTS __SCHEMA__.wh_delete_collective_stamps_of_streams(UUID[]
 DROP FUNCTION IF EXISTS __SCHEMA__.wh_record_collective_retention_losses(UUID[], TEXT, UUID, TEXT, TEXT, BOOLEAN);
 DROP TABLE IF EXISTS __SCHEMA__.wh_collective_retention_losses;
 DROP FUNCTION IF EXISTS __SCHEMA__.wh_collective_stream_dependents(UUID[]);
-DROP FUNCTION IF EXISTS __SCHEMA__._wh_collective_apply_awaits_return(BIGINT, INTEGER);
-DROP INDEX IF EXISTS __SCHEMA__.ix_stream_lifecycle_archive_deleted;
+DROP FUNCTION IF EXISTS __SCHEMA__._wh_collective_apply_awaits_return(BIGINT, INTEGER, UUID);
+DROP FUNCTION IF EXISTS __SCHEMA__._wh_prune_collective_absences_of_stream(UUID, INTEGER);
 DROP TRIGGER IF EXISTS wh_collective_apply_progress_stream ON __SCHEMA__.wh_collective_apply_progress;
 DROP FUNCTION IF EXISTS __SCHEMA__._wh_collective_apply_progress_stream();
 DROP INDEX IF EXISTS __SCHEMA__.ix_collective_apply_progress_stream;
