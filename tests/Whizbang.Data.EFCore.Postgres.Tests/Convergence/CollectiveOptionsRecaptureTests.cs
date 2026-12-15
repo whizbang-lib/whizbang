@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 using System.Diagnostics.Metrics;
+using Microsoft.Extensions.DependencyInjection;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Archival;
+using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
@@ -82,7 +84,9 @@ public class CollectiveOptionsRecaptureTests {
     await h.ApplyAsync(bonus);
     await h.ReturnAsync(a, ArchivedStreamRowPolicy.Archive);
 
-    await h.ReconfigureAsync(s => s.AddCollectiveDefaults(d => d.ArchivedRows = AbsentRowTreatment.Skip));
+    // The host's metrics, as a host registers them, so the mismatch is counted where the listener reads it.
+    await h.ReconfigureAsync(s => s.AddMetrics().AddSingleton<WhizbangMetrics>().AddSingleton<PerspectiveMetrics>()
+      .AddCollectiveDefaults(d => d.ArchivedRows = AbsentRowTreatment.Skip));
     using var mismatches = new MismatchListener();
     await h.RebuildAsync(a);
 
