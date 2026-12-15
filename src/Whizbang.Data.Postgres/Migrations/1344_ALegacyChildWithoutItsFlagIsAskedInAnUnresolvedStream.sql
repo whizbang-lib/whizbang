@@ -4,18 +4,23 @@
 -- Migration: 1344_ALegacyChildWithoutItsFlagIsAskedInAnUnresolvedStream.sql
 -- Date: 2026-12-15
 -- Description: In a stream recorded identity unresolved for an origin, the placed-child re-ask asks every placed event of
---              that origin with no origin id recorded, whatever its composite-child flag (#3087, owner's decision; it
---              reverses the #3067 flag rule for legacy rows in such streams).
+--              that origin with no origin id recorded that the earlier release delivered (received without an origin stream
+--              version), whatever its composite-child flag (#3087, owner's decision; it reverses the #3067 flag rule for
+--              legacy rows in such streams).
 --
 --              In a rolling deploy the origin placed legacy composite children by correspondence while both sides still
 --              ran the earlier release, which stamps no composite-child flag on the consumer's copy and keeps no origin id.
 --              Once both upgraded, the stream was recorded identity unresolved, but the re-ask chose its candidates by the
---              flag, so it never asked those children, found nothing to ask, and recorded the stream lost at once. Now any
---              event of the origin held at a position with no origin id recorded is a candidate there; an event excluded
---              from integrity (EventFlags.IntegrityExcluded) is still never asked.
+--              flag, so it never asked those children, found nothing to ask, and recorded the stream lost at once. Now an
+--              event of the origin held at a position with no origin id recorded is a candidate there when it carries the
+--              flag, as before, or when it was received without an origin stream version: the earlier release kept none,
+--              so every legacy child lacks one, while an event delivered live after the upgrade carries its version and is
+--              never asked by position. An event excluded from integrity (EventFlags.IntegrityExcluded) is still never
+--              asked.
 --
---                wh_placed_child_reask_ask   1343's definition copied whole, with only the candidate filter changed: the
---                                 composite-child flag (EventFlags.NoRebroadcast) is no longer required.
+--                wh_placed_child_reask_ask   1343's definition copied whole, with only the candidate filter changed (and
+--                                 the page reading origin_stream_version for it): the composite-child flag
+--                                 (EventFlags.NoRebroadcast) or no origin stream version.
 --
 --              Cost: unchanged. The candidates are read by the same page through the stream index, of identity-unresolved
 --              streams only, at most p_max_read held events a call; the asks keep their bound of three, their doubling wait
@@ -48,6 +53,7 @@ SELECT __SCHEMA__.drop_all_overloads('wh_placed_child_reask_ask');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs:Ask_AnUnflaggedLegacyChild_InAnIdentityUnresolvedStream_IsAsked_AndTheAnswerToItsRequestSettlesItAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs:Ask_AnUnflaggedEvent_OutsideAStreamUnresolvedForItsOrigin_IsNeverAskedAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs:Ask_UnflaggedLegacyChildren_OnALargeStore_OneCallReadsAtMostItsPage_ByTheStreamIndexAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs:Ask_ALiveEventAppendedAfterTheUpgrade_IsNeverAskedByPosition_WhileALegacyChildInTheSameStreamIsAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_placed_child_reask_ask(
   p_batch INTEGER,
   p_recheck INTERVAL,
@@ -88,8 +94,10 @@ BEGIN
     -- One more row than the budget, through the stream index, says whether the stream goes on past it.
     WITH page AS MATERIALIZED (
       SELECT s.event_id, s.version, s.origin_service_id AS origin, s.origin_commit_sequence AS position,
-             COALESCE(s.flags, 0) AS flags, row_number() OVER (ORDER BY s.version) AS rn
-      FROM (SELECT es.event_id, es.version, es.origin_service_id, es.origin_commit_sequence, es.flags
+             COALESCE(s.flags, 0) AS flags, s.origin_stream_version AS origin_version,
+             row_number() OVER (ORDER BY s.version) AS rn
+      FROM (SELECT es.event_id, es.version, es.origin_service_id, es.origin_commit_sequence, es.flags,
+                   es.origin_stream_version
             FROM __SCHEMA__.wh_event_store es
             WHERE es.stream_id = v_stream.stream
               AND es.version > COALESCE(v_stream.after_version, -2147483648)
@@ -99,10 +107,11 @@ BEGIN
       INSERT INTO __SCHEMA__.wh_placed_child_reasks (event_id, origin_service_id)
       SELECT p.event_id, p.origin FROM page p
       WHERE p.rn <= v_left AND p.origin = v_stream.origin AND p.position IS NOT NULL
-        -- 1344 (#3087, the owner's decision): any placed event of the origin, whatever its composite-child flag. A legacy
-        -- child placed by correspondence while both sides ran the earlier release carries none, so the flag cannot find
-        -- it; only an identity-unresolved stream is read here, so nothing elsewhere is asked. Excluded events never are.
-        AND p.flags & 256 = 0
+        -- 1344 (#3087, the owner's decision): a flagged child, or an event the earlier release delivered (it kept no origin
+        -- stream version), whatever its flag: a legacy child placed by correspondence while both sides ran that release
+        -- carries no flag, so the flag cannot find it. A live event appended after the upgrade carries its version and is
+        -- never asked by position. Only an identity-unresolved stream is read here; excluded events are never asked.
+        AND (p.flags & 4 <> 0 OR p.origin_version IS NULL) AND p.flags & 256 = 0
         AND NOT EXISTS (SELECT 1 FROM __SCHEMA__.wh_placed_child_origin_ids o WHERE o.event_id = p.event_id)
       ON CONFLICT (event_id) DO NOTHING
       RETURNING 1
@@ -195,4 +204,4 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_placed_child_reask_ask(INTEGER, INTERVAL, TIMESTAMPTZ, INTEGER, INTEGER, UUID) IS
-'1344 (#3087): in a stream recorded identity unresolved for its origin, asks every placed event of that origin without an origin id recorded, whatever its composite-child flag (a legacy child placed while both sides ran the earlier release carries none); an event excluded from integrity is never asked. 1343 (#3087): records on each asked child the request it is asked under (p_request_id). 1341 (#3070): as 1309 (#3067), of unresolved identity rows only, recording a stream lost once its asks are spent. The next batch of one origin''s composite children (EventFlags.NoRebroadcast) held placed without an origin id, in streams recorded as a settled identity difference, of an origin that answered as a release naming ids does, or whose addressed-delivery hello announced it; each asked at most p_max_asks times, waiting p_recheck * 2^asks between asks. Each call reads at most p_max_read held events of the identity streams, through the stream index, going on where the last call stopped.';
+'1344 (#3087): in a stream recorded identity unresolved for its origin, asks every placed event of that origin without an origin id recorded that carries the composite-child flag or was received without an origin stream version (a legacy child placed while both sides ran the earlier release carries neither; a live event after the upgrade carries its version and is never asked); an event excluded from integrity is never asked. 1343 (#3087): records on each asked child the request it is asked under (p_request_id). 1341 (#3070): as 1309 (#3067), of unresolved identity rows only, recording a stream lost once its asks are spent. The next batch of one origin''s composite children (EventFlags.NoRebroadcast) held placed without an origin id, in streams recorded as a settled identity difference, of an origin that answered as a release naming ids does, or whose addressed-delivery hello announced it; each asked at most p_max_asks times, waiting p_recheck * 2^asks between asks. Each call reads at most p_max_read held events of the identity streams, through the stream index, going on where the last call stopped.';
