@@ -715,7 +715,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         DeclaredConverters: declaredConverters,
         KeptObjects: KeepSchemaObjectDiscovery.From(modelType as INamedTypeSymbol),
         IsRecursive: MappedPathDiscovery.IsRecursive(modelType as INamedTypeSymbol),
-        StreamIdPropertyName: _guidStreamIdProperty(modelType),
+        StreamIdPropertyName: _primaryKeyStreamIdProperty(modelType),
         ProtectedHashIndexes: _protectedHashIndexes(modelType),
         Keyed: keyed,
         ModelNamespace: TypeNameUtilities.NamespaceOf(modelType) is { IsGlobalNamespace: false } modelNamespace
@@ -724,27 +724,33 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   }
 
   /// <summary>
-  /// The model's <c>[StreamId]</c> property when it is a <see cref="System.Guid"/> or nullable one, so a
-  /// filter on it can also be answered by the row's primary key; null otherwise.
+  /// The model's <c>[StreamId]</c> property when the row's primary key can answer a filter on it: a
+  /// <see cref="System.Guid"/> (#2302) or a <c>[WhizbangId]</c> (#3107), or the nullable of either; null otherwise.
   /// </summary>
   /// <remarks>
   /// Looks at the model's own members only, as the perspective runner does when it seeds a new model with
-  /// its stream id. A string or strongly-typed key is left out: the row's id is a <see cref="System.Guid"/>,
-  /// and there is no comparison between the two the database could serve with its primary key.
+  /// its stream id. A strongly-typed id is compared with the row's id through its Guid at run time (#3097), and is
+  /// recognized as the runtime recognizes one, by its <c>[WhizbangId]</c>: a type shaped like an id without it registers
+  /// no stored form there. A string key is left out: the row's id is a <see cref="System.Guid"/>, and there is no
+  /// comparison between the two the database could serve with its primary key.
   /// </remarks>
   /// <param name="modelType">The perspective's model type.</param>
-  private static string? _guidStreamIdProperty(ITypeSymbol modelType) {
+  private static string? _primaryKeyStreamIdProperty(ITypeSymbol modelType) {
     foreach (var property in modelType.GetMembers().OfType<IPropertySymbol>()) {
       if (property.GetAttributes().Any(a => TypeNameUtilities.IsNamed(a.AttributeClass, "Whizbang.Core.StreamIdAttribute"))) {
         var type = property.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
           ? nullable.TypeArguments[0]
           : property.Type;
-        return TypeNameUtilities.IsNamed(type, "System.Guid") ? property.Name : null;
+        return TypeNameUtilities.IsNamed(type, "System.Guid") || _isWhizbangId(type) ? property.Name : null;
       }
     }
 
     return null;
   }
+
+  /// <summary>Whether the type is a <c>[WhizbangId]</c>, whose stored form the runtime registers.</summary>
+  private static bool _isWhizbangId(ITypeSymbol type) =>
+    type.GetAttributes().Any(static a => TypeNameUtilities.IsNamed(a.AttributeClass, "Whizbang.Core.WhizbangIdAttribute"));
 
   /// <summary>
   /// The declared indexes a query against this model could actually reach.
@@ -4399,7 +4405,7 @@ internal sealed record DbContextInfo(
 /// <param name="TableStorage">The table's storage options from <c>[PerspectiveTableStorage]</c>, if any</param>
 /// <param name="PerspectiveClrTypeName">The perspective's CLR type name (<c>Outer+Perspective</c>): the name its work rows carry</param>
 /// <param name="ModelCopy">For a Split class model with an <c>init</c>-only promoted field, how the hydrators copy it; null otherwise</param>
-/// <param name="StreamIdPropertyName">The model's <c>Guid</c> <c>[StreamId]</c> property, registered so a filter on it can use the primary key (#2302); null otherwise</param>
+/// <param name="StreamIdPropertyName">The model's <c>Guid</c> or <c>[WhizbangId]</c> <c>[StreamId]</c> property, registered so a filter on it can use the primary key (#2302, #3107); null otherwise</param>
 internal sealed record PerspectiveModelInfo(
     string PerspectiveClassName,
     string ModelTypeName,
@@ -4455,7 +4461,7 @@ internal sealed record PerspectiveModelInfo(
 /// <param name="TableStorage">The table's storage options from <c>[PerspectiveTableStorage]</c>, if any</param>
 /// <param name="PerspectiveClrTypeName">The perspective's CLR type name (<c>Outer+Perspective</c>): the name its work rows carry</param>
 /// <param name="ModelCopy">For a Split class model with an <c>init</c>-only promoted field, how the hydrators copy it; null otherwise</param>
-/// <param name="StreamIdPropertyName">The model's <c>Guid</c> <c>[StreamId]</c> property, registered so a filter on it can use the primary key (#2302); null otherwise</param>
+/// <param name="StreamIdPropertyName">The model's <c>Guid</c> or <c>[WhizbangId]</c> <c>[StreamId]</c> property, registered so a filter on it can use the primary key (#2302, #3107); null otherwise</param>
 internal sealed record PerspectiveModelCandidate(
     string PerspectiveClassName,
     string ModelTypeName,

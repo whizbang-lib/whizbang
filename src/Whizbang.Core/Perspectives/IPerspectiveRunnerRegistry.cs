@@ -90,4 +90,21 @@ public sealed record PerspectiveRegistrationInfo(
   /// <docs>fundamentals/perspectives/perspectives-with-actions#purge-stays-purged</docs>
   /// <tests>tests/Whizbang.Generators.Tests/PerspectiveRegistryUnconditionalPurgeTests.cs</tests>
   public IReadOnlyList<string> UnconditionalPurgeEventTypes { get; init; } = [];
+
+  /// <summary>
+  /// The declaring assembly/service name recorded for this perspective's <c>wh_message_associations</c> entries,
+  /// computed by the source generator (#3021). Empty when registered manually without an explicit service name.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/registry</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/PerspectiveRunnerRegistryTurnkeyTests.cs:Generator_EmitsServiceNameAndKeepsNoRewindFloor_OnRegistrationInfoAsync</tests>
+  public string ServiceName { get; init; } = "";
+
+  /// <summary>
+  /// True when the perspective applies only <see cref="EphemeralAttribute"/> events and is not marked
+  /// <see cref="Attributes.KeepEphemeralRewindFloorAttribute"/>, so the schema initializer registers a
+  /// <see cref="EphemeralRewindFloor.NO_FLOOR_ASSOCIATION_TYPE"/> marker alongside its event associations (#2295, #3021).
+  /// </summary>
+  /// <docs>fundamentals/events/ephemeral-events#snapshots-follow-what-a-read-model-consumes</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/PerspectiveRunnerRegistryTurnkeyTests.cs:Generator_EmitsServiceNameAndKeepsNoRewindFloor_OnRegistrationInfoAsync</tests>
+  public bool KeepsNoRewindFloor { get; init; }
 }

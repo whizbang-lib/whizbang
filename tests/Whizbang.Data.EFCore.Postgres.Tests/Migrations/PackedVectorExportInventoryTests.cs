@@ -100,6 +100,9 @@ public partial class PackedVectorExportInventoryTests {
     ["src/Whizbang.Data.Postgres/OrphanedLifecycleEventsSql.cs"] = (1, Use.InProcess, "reads metadata to reconcile lifecycle events"),
     ["src/Whizbang.Data.Postgres/PostgresFanoutChildRefiler.cs"] = (1, Use.InProcess,
       "deserializes typed only to read the stream id; the body is not passed on"),
+    ["src/Whizbang.Data.Postgres/DataProtection/PostgresSubjectErasureStore.cs"] = (2, Use.InProcess,
+      "#3089: an eager re-encryption reads a body as stored, re-seals only its protected values and writes it back as it read it, "
+      + "packed vectors untouched; nothing leaves the process"),
     ["src/Whizbang.Data.Postgres/DataProtection/RestoredSubjectIds.cs"] = (1, Use.InProcess,
       "reads a restored event's subject id members, never a vector, to name its subjects again (#2980)"),
     ["src/Whizbang.Data.Postgres/PostgresObjectArchiveStore.cs"] = (3, Use.StorageCopy,

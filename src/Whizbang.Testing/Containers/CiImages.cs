@@ -33,6 +33,9 @@ public static class CiImages {
   /// <summary>RabbitMQ 3.13 with the management plugin: the shared RabbitMQ fixture.</summary>
   public const string RABBITMQ = "rabbitmq:3.13-management-alpine";
 
+  /// <summary>Lowkey Vault, an Azure Key Vault emulator: the central service's Key Vault backend tests (#3065).</summary>
+  public const string LOWKEY_VAULT = "nagyesta/lowkey-vault:7.3.145";
+
   /// <summary>
   /// The name to pull <paramref name="image"/> by: its mirror copy when
   /// <see cref="PREFIX_VARIABLE"/> is set, the image itself otherwise.

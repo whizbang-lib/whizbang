@@ -238,7 +238,7 @@
       "reason": "Ephemeral events and data protection: reaping and erasure state; their effect on history is what the event store and the purge records already show.",
       "tables": [
         "wh_ephemeral_blockers", "wh_ephemeral_reap_scan_cursors", "wh_ephemeral_type_grace", "wh_event_destruction_hold",
-        "wh_subject_erasure_cursor", "wh_subject_erasure_tombstones"
+        "wh_subject_erasure_cursor", "wh_subject_erasure_tombstones", "wh_subject_key_reencryptions"
       ]
     }
   ]

@@ -31,6 +31,9 @@ public static class CentralEndpoints {
   private const string OPERATION_INDEX_KEYS = "index-keys";
   private const string OPERATION_ERASURE_SEQUENCE = "erasure-sequence";
   private const string OPERATION_ERASURES = "erasures";
+  private const string OPERATION_VERSIONS = "versions";
+  private const string OPERATION_ROTATE = "rotate";
+  private const string OPERATION_RETIRE_VERSIONS = "retire-versions";
 
   /// <summary>The most erasures one feed read returns, whatever is asked.</summary>
   internal const int MAX_ERASURES_PER_READ = 1000;
@@ -43,6 +46,7 @@ public static class CentralEndpoints {
   private const string TOKEN_REFUSED = "token_refused";
   private const string ISSUER_UNAVAILABLE = "issuer_unavailable";
   private const string REFUSED = "refused";
+  private const string UNREADABLE_KEY = "unreadable_key";
   private const string ISSUED = "issued";
   private const string OK = "ok";
 
@@ -77,6 +81,17 @@ public static class CentralEndpoints {
     group.MapPost(CentralRoutes.DESTROY, _keys(OPERATION_DESTROY, [CentralGrants.KEYS_DESTROY],
       static http => _readAsync(http, CentralJsonContext.Default.SelectorRequest), CentralJsonContext.Default.RefsResponse,
       _destroyAsync, static (r, head) => r with { ErasureSequence = head }, static r => !r.DryRun));
+    // #3009: the same three operations for a selector that carries an age bound, on routes of their own (see
+    // CentralRoutes): the key database applies the bound, and a central service without these routes refuses the call.
+    group.MapPost(CentralRoutes.GET_AGED, _keys(OPERATION_GET, [CentralGrants.KEYS_READ],
+      static http => _readAsync(http, CentralJsonContext.Default.GetRequest), CentralJsonContext.Default.KeysResponse,
+      _getAsync, static (r, head) => r with { ErasureSequence = head }));
+    group.MapPost(CentralRoutes.DESCRIBE_AGED, _keys(OPERATION_DESCRIBE, [CentralGrants.KEYS_DESCRIBE],
+      static http => _readAsync(http, CentralJsonContext.Default.SelectorRequest), CentralJsonContext.Default.RefsResponse,
+      _describeAsync, static (r, head) => r with { ErasureSequence = head }));
+    group.MapPost(CentralRoutes.DESTROY_AGED, _keys(OPERATION_DESTROY, [CentralGrants.KEYS_DESTROY],
+      static http => _readAsync(http, CentralJsonContext.Default.SelectorRequest), CentralJsonContext.Default.RefsResponse,
+      _destroyAsync, static (r, head) => r with { ErasureSequence = head }, static r => !r.DryRun));
     group.MapPost(CentralRoutes.INDEX_KEYS, _keys(OPERATION_INDEX_KEYS, [CentralGrants.KEYS_READ],
       static http => _readAsync(http, CentralJsonContext.Default.IndexKeysRequest), CentralJsonContext.Default.IndexKeysResponse,
       _indexKeysAsync, static (r, head) => r with { ErasureSequence = head }));
@@ -87,6 +102,17 @@ public static class CentralEndpoints {
       static (_, _, _, _) => ValueTask.FromResult((new ErasureSequenceResponse(0), 0)), static (r, head) => r with { ErasureSequence = head }));
     group.MapGet(CentralRoutes.ERASURES, _keys(OPERATION_ERASURES, [CentralGrants.KEYS_READ],
       _readFeedQueryAsync, CentralJsonContext.Default.ErasuresResponse, _erasuresAsync, static (r, head) => r with { ErasureSequence = head }));
+    // #3089: key versions. Reading every version is a read; rotating and retiring answer a suspected compromise and are
+    // writes, so they need keys:destroy and follow the operating mode's rule for writes.
+    group.MapPost(CentralRoutes.VERSIONS, _keys(OPERATION_VERSIONS, [CentralGrants.KEYS_READ],
+      static http => _readAsync(http, CentralJsonContext.Default.KeyRefsRequest), CentralJsonContext.Default.KeyVersionsResponse,
+      _versionsAsync, static (r, head) => r with { ErasureSequence = head }));
+    group.MapPost(CentralRoutes.ROTATE, _keys(OPERATION_ROTATE, [CentralGrants.KEYS_DESTROY],
+      static http => _readAsync(http, CentralJsonContext.Default.KeyRefsRequest), CentralJsonContext.Default.KeysResponse,
+      _rotateAsync, static (r, head) => r with { ErasureSequence = head }, static _ => true));
+    group.MapPost(CentralRoutes.RETIRE_VERSIONS, _keys(OPERATION_RETIRE_VERSIONS, [CentralGrants.KEYS_DESTROY],
+      static http => _readAsync(http, CentralJsonContext.Default.RetireVersionsRequest), CentralJsonContext.Default.VersionsResponse,
+      _retireVersionsAsync, static (r, head) => r with { ErasureSequence = head }, static r => !r.DryRun));
     return group;
   }
 
@@ -116,6 +142,30 @@ public static class CentralEndpoints {
     group.MapPost("/external-identities", _mapIdentityAsync);
     group.MapDelete("/external-identities", _unmapIdentityAsync);
     group.MapGet("/destroys", _destroysAsync);
+    return group;
+  }
+
+  /// <summary>
+  /// Maps the operator's backend migration under <paramref name="pattern"/> (default <c>/whizbang/central/key-migration</c>,
+  /// #3065): <c>GET</c> is the dry run (the backend keys are wrapped under, the backends still read, and how many keys are
+  /// not yet under it), and <c>POST</c> re-wraps one bounded batch (body <c>{"max":1000,"after":{...}}</c>, the
+  /// <c>next</c> of the previous answer) and answers the same report. <c>whizbang central migrate-keys</c> calls them until
+  /// nothing is left. They rewrite every key's wrap, so map them behind the authorization the application chooses
+  /// (<c>.RequireAuthorization(...)</c> on the returned group), as the enrollment endpoints are.
+  /// </summary>
+  /// <param name="endpoints">The route builder.</param>
+  /// <param name="pattern">The routes' prefix.</param>
+  /// <returns>The routes' group, for authorization.</returns>
+  /// <exception cref="InvalidOperationException">The central service is not registered (<c>AddWhizbangCentral</c>).</exception>
+  public static RouteGroupBuilder MapWhizbangCentralKeyMigration(this IEndpointRouteBuilder endpoints, string pattern = CentralRoutes.KEY_MIGRATION) {
+    ArgumentNullException.ThrowIfNull(endpoints);
+    ArgumentException.ThrowIfNullOrEmpty(pattern);
+    _ = endpoints.ServiceProvider.GetService<CentralServer>()
+      ?? throw new InvalidOperationException("MapWhizbangCentralKeyMigration needs the central service: call AddWhizbangCentral() first.");
+    endpoints.ServiceProvider.GetService<WhizbangAvailabilityExemptions>()?.Add(pattern);
+    var group = endpoints.MapGroup(pattern);
+    group.MapGet(string.Empty, _migrationStatusAsync);
+    group.MapPost(string.Empty, _migrateAsync);
     return group;
   }
 
@@ -152,41 +202,69 @@ public static class CentralEndpoints {
   }
 
   private static async ValueTask<(KeysResponse, int)> _getOrCreateAsync(CentralServer server, CentralCaller caller, KeyRefsRequest request, CancellationToken cancellationToken) {
-    var keys = await server.Store.GetOrCreateManyAsync([.. request.Refs.Select(static r => r.ToRef())], cancellationToken).ConfigureAwait(false);
+    var keys = await server.Backend.GetOrCreateManyAsync([.. request.Refs.Select(static r => r.ToRef())], cancellationToken).ConfigureAwait(false);
     return (_keysResponse(keys), keys.Count);
   }
 
   private static async ValueTask<(KeysResponse, int)> _getAsync(CentralServer server, CentralCaller caller, GetRequest request, CancellationToken cancellationToken) {
     IReadOnlyDictionary<SubjectKeyRef, SubjectKey> keys = request switch {
-      { Refs: { } refs, Selector: null } => await server.Store.GetManyAsync([.. refs.Select(static r => r.ToRef())], cancellationToken).ConfigureAwait(false),
-      { Refs: null, Selector: { } selector } => await server.Store.GetManyAsync(_closed(selector), cancellationToken).ConfigureAwait(false),
+      { Refs: { } refs, Selector: null } => await server.Backend.GetManyAsync([.. refs.Select(static r => r.ToRef())], cancellationToken).ConfigureAwait(false),
+      { Refs: null, Selector: { } selector } => await server.Backend.GetManyAsync(_closed(selector), cancellationToken).ConfigureAwait(false),
       _ => throw new ArgumentException("A get names either refs or a selector."),
     };
     return (_keysResponse(keys), keys.Count);
   }
 
   private static async ValueTask<(RefsResponse, int)> _describeAsync(CentralServer server, CentralCaller caller, SelectorRequest request, CancellationToken cancellationToken) {
-    var refs = await server.Store.DescribeAsync(request.Selector.ToSelector(), cancellationToken).ConfigureAwait(false);
+    var refs = await server.Backend.DescribeAsync(request.Selector.ToSelector(), cancellationToken).ConfigureAwait(false);
     return (new RefsResponse([.. refs.Select(KeyRefWire.From)]), refs.Count);
   }
 
   private static async ValueTask<(RefsResponse, int)> _destroyAsync(CentralServer server, CentralCaller caller, SelectorRequest request, CancellationToken cancellationToken) {
     var selector = _closed(request.Selector);
     if (request.DryRun) {
-      var preview = await server.Store.DestroyManyAsync(selector, dryRun: true, cancellationToken).ConfigureAwait(false);
+      var preview = await server.Backend.PreviewDestroyAsync(selector, cancellationToken).ConfigureAwait(false);
       return (new RefsResponse([.. preview.Select(KeyRefWire.From)]), 0);
     }
     var audit = await server.Directory.BeginDestroyAsync(caller, selector, cancellationToken).ConfigureAwait(false);
     // The destroy names its audit record in the erasure it appends, in the destroy's own transaction, so the record and
     // the feed cannot disagree: a record whose completion below is lost still reads its removed keys from the feed.
-    var removed = await server.Destroyer.DestroyAsync(selector, audit, cancellationToken).ConfigureAwait(false);
+    var removed = await server.Backend.DestroyAsync(selector, audit, cancellationToken).ConfigureAwait(false);
     await server.Directory.CompleteDestroyAsync(audit, removed, cancellationToken).ConfigureAwait(false);
     CentralLog.Destroyed(server.Logger, removed.Count, caller.Service, caller.Identity, audit);
+    if (removed.Count > 0) {
+      // #3066: after the commit, never before; not tied to the caller's request, and a failure never fails the destroy.
+      await server.Notifier.AnnounceAsync(CancellationToken.None).ConfigureAwait(false);
+    }
     return (new RefsResponse([.. removed.Select(KeyRefWire.From)]), removed.Count);
   }
 
+  private static async ValueTask<(KeyVersionsResponse, int)> _versionsAsync(CentralServer server, CentralCaller caller, KeyRefsRequest request,
+      CancellationToken cancellationToken) {
+    var keys = await server.Backend.GetKeyVersionsAsync([.. request.Refs.Select(static r => r.ToRef())], cancellationToken).ConfigureAwait(false);
+    return (new KeyVersionsResponse([.. keys.Select(static k => new KeyVersionsWire(KeyRefWire.From(k.Key), [.. k.Value.Select(VersionedKeyWire.From)]))]),
+      keys.Sum(static k => k.Value.Count));
+  }
+
+  private static async ValueTask<(KeysResponse, int)> _rotateAsync(CentralServer server, CentralCaller caller, KeyRefsRequest request,
+      CancellationToken cancellationToken) {
+    var rotated = await server.Backend.RotateManyAsync([.. request.Refs.Select(static r => r.ToRef())], cancellationToken).ConfigureAwait(false);
+    CentralLog.Rotated(server.Logger, rotated.Count, caller.Service, caller.Identity);
+    return (_keysResponse(rotated), rotated.Count);
+  }
+
+  private static async ValueTask<(VersionsResponse, int)> _retireVersionsAsync(CentralServer server, CentralCaller caller, RetireVersionsRequest request,
+      CancellationToken cancellationToken) {
+    var retired = await server.Backend.RetireVersionsAsync([.. request.Versions.Select(static v => v.ToVersion())], request.DryRun, cancellationToken)
+      .ConfigureAwait(false);
+    if (!request.DryRun) {
+      CentralLog.VersionsRetired(server.Logger, retired.Count, caller.Service, caller.Identity);
+    }
+    return (new VersionsResponse([.. retired.Select(KeyVersionWire.From)]), retired.Count);
+  }
+
   private static async ValueTask<(ErasuresResponse, int)> _erasuresAsync(CentralServer server, CentralCaller caller, FeedQuery query, CancellationToken cancellationToken) {
-    var erasures = await server.Store.ReadErasuresAsync(query.After, query.Max, cancellationToken).ConfigureAwait(false);
+    var erasures = await server.Backend.ReadErasuresAsync(query.After, query.Max, cancellationToken).ConfigureAwait(false);
     return (new ErasuresResponse([.. erasures.Select(ErasureWire.From)], 0), erasures.Sum(static e => e.Removed.Count));
   }
 
@@ -206,7 +284,7 @@ public static class CentralEndpoints {
   }
 
   private static async ValueTask<(IndexKeysResponse, int)> _indexKeysAsync(CentralServer server, CentralCaller caller, IndexKeysRequest request, CancellationToken cancellationToken) {
-    var keys = await server.Store.GetOrCreateIndexKeysAsync(
+    var keys = await server.Backend.GetOrCreateIndexKeysAsync(
       [.. request.Slices.Select(static s => new ProtectedIndexSlice(s.Class, s.Purpose))], cancellationToken).ConfigureAwait(false);
     return (new IndexKeysResponse([.. keys.Select(static k =>
       new IndexKeyWire(new IndexSliceWire(k.Key.DataClass, k.Key.Purpose), k.Value.DekId, k.Value.Version, k.Value.Material.ToArray()))]), keys.Count);
@@ -261,7 +339,7 @@ public static class CentralEndpoints {
       }
       try {
         var (response, keys) = await handle(server, caller, request, http.RequestAborted).ConfigureAwait(false);
-        var head = await server.Store.GetErasureSequenceAsync(http.RequestAborted).ConfigureAwait(false);
+        var head = await server.Backend.GetErasureSequenceAsync(http.RequestAborted).ConfigureAwait(false);
         server.Metrics.Request(caller.Service, operation, OK, keys);
         await _writeAsync(http, StatusCodes.Status200OK, withHead(response, head), responseInfo).ConfigureAwait(false);
       } catch (ArgumentException ex) {
@@ -326,6 +404,34 @@ public static class CentralEndpoints {
       listed.Add(DestroyRecordWire.From(record));
     }
     await _writeAsync(http, StatusCodes.Status200OK, listed, CentralServerJsonContext.Default.ListDestroyRecordWire).ConfigureAwait(false);
+  }
+
+  private static async Task _migrationStatusAsync(HttpContext http) {
+    var report = await http.RequestServices.GetRequiredService<CentralKeyMigration>().StatusAsync(http.RequestAborted).ConfigureAwait(false);
+    await _writeAsync(http, StatusCodes.Status200OK, report, CentralServerJsonContext.Default.KeyMigrationReport).ConfigureAwait(false);
+  }
+
+  private static async Task _migrateAsync(HttpContext http) {
+    var request = await _readAsync(http, CentralServerJsonContext.Default.KeyMigrationRequest).ConfigureAwait(false);
+    if (request is null) {
+      return;
+    }
+    var max = request.Max ?? CentralKeyMigration.DEFAULT_BATCH;
+    if (max <= 0) {
+      await _errorAsync(http, StatusCodes.Status400BadRequest, BAD_REQUEST, "Name a batch of one key or more (max).").ConfigureAwait(false);
+      return;
+    }
+    var server = _server(http);
+    try {
+      var report = await http.RequestServices.GetRequiredService<CentralKeyMigration>()
+        .MigrateAsync(Math.Min(max, CentralKeyMigration.MAX_BATCH), request.After?.ToRef(), http.RequestAborted).ConfigureAwait(false);
+      CentralLog.KeysRewrapped(server.Logger, report.Migrated, report.KeyEncryptionKeyId, report.Remaining);
+      await _writeAsync(http, StatusCodes.Status200OK, report, CentralServerJsonContext.Default.KeyMigrationReport).ConfigureAwait(false);
+    } catch (System.Security.Cryptography.CryptographicException ex) {
+      CentralLog.KeyUnreadable(server.Logger, ex);
+      await _errorAsync(http, StatusCodes.Status409Conflict, UNREADABLE_KEY, $"A key could not be unwrapped by any configured key backend: {ex.Message} "
+        + "Configure the backend that wrapped it (it stays readable beside the one keys are wrapped under) and run the migration again.").ConfigureAwait(false);
+    }
   }
 
   private static CentralServer _server(HttpContext http) => http.RequestServices.GetRequiredService<CentralServer>();

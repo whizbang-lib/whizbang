@@ -92,6 +92,25 @@ public class PostgresSubjectErasureStoreTests {
     await Assert.That(afterNamed).DoesNotContain("alice@example.test").And.Contains("\"version\":2");
   }
 
+  /// <summary>
+  /// #3089: a re-encryption's audit record keeps the selector's class and purpose labels (a class's default key as an empty
+  /// purpose) and its counts, never a subject id.
+  /// </summary>
+  [Test]
+  [Timeout(180_000)]
+  public async Task AReencryptionRecord_KeepsTheSelectorsLabelsAndCounts_NeverASubjectAsync(CancellationToken cancellationToken) {
+    await using var databases = await ProtectedDrainDatabases.CreateAsync();
+    var store = new PostgresSubjectErasureStore(_opener(databases.ConnectionString), "public");
+    var at = new DateTimeOffset(2026, 12, 12, 9, 0, 0, TimeSpan.Zero);
+
+    await store.RecordAsync(new SubjectKeyReencryptionRecord(Guid.CreateVersion7(), null, [DataClass.Health], [null, "Care"], 2, 3, 4, 5, 1, 0, 2,
+      at, at.AddMinutes(1)), cancellationToken);
+    var record = await databases.TextOfAsync("wh_subject_key_reencryptions", cancellationToken);
+
+    await Assert.That(record).Contains("\"selector_purposes\":[\"\",\"Care\"]").And.Contains("\"selector_subject_count\":null")
+      .And.Contains("\"events_reencrypted\":3").And.Contains("\"versions_retired\":2");
+  }
+
   private static Func<CancellationToken, ValueTask<NpgsqlConnection>> _opener(string connectionString) => async ct => {
     var connection = new NpgsqlConnection(connectionString);
     await connection.OpenAsync(ct);

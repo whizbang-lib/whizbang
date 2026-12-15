@@ -131,7 +131,8 @@ public sealed class OperatingModeTransportGuard : ITransport, ITransportWithReco
       ReadOnlyMemory<byte>? preSerializedBytes = null, CancellationToken cancellationToken = default) {
     // #2713: an operating-mode control message on the control topic passes the messaging Hold, judged by its payload's
     // own type; anything else on that topic, or that message anywhere else, is relayed like any other.
-    if (_isControlTopic(destination) && _isControlMessage(envelope, envelopeType)) {
+    // #3066: likewise an erasure notice on the erasure topic, which only wakes the erasure follower.
+    if (_isControlPlaneMessage(destination, envelope, envelopeType)) {
       await _requireControlPlaneAsync(cancellationToken).ConfigureAwait(false);
     } else {
       await _requireAsync(OperatingCapabilities.MESSAGING_RELAY, cancellationToken).ConfigureAwait(false);
@@ -206,11 +207,17 @@ public sealed class OperatingModeTransportGuard : ITransport, ITransportWithReco
     }
   }
 
-  private static bool _isControlMessage(IMessageEnvelope? envelope, string? envelopeType) =>
-    envelope is not null && Fleet.OperatingModeControlTopic.IsControlMessage(envelope, envelopeType);
+  // A message the Hold lets through: the payload's own type must belong to the Whizbang-owned topic it is published on.
+  private static bool _isControlPlaneMessage(TransportDestination destination, IMessageEnvelope? envelope, string? envelopeType) =>
+    envelope is not null && destination.Address switch {
+      Fleet.OperatingModeControlTopic.NAME => Fleet.OperatingModeControlTopic.IsControlMessage(envelope, envelopeType),
+      DataProtection.SubjectErasureTopic.NAME => DataProtection.SubjectErasureTopic.IsNotice(envelope, envelopeType),
+      _ => false,
+    };
 
+  // The Whizbang-owned topics consumed while messaging is held (#2713, #3066).
   private static bool _isControlTopic(TransportDestination destination) =>
-    string.Equals(destination.Address, Fleet.OperatingModeControlTopic.NAME, StringComparison.Ordinal);
+    destination.Address is Fleet.OperatingModeControlTopic.NAME or DataProtection.SubjectErasureTopic.NAME;
 
   /// <summary>
   /// Requires the control plane (#2713): resolves the state first, then refuses only when the broker belongs to another

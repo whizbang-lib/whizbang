@@ -309,14 +309,6 @@ public class MessageTagDiscoveryGenerator : IIncrementalGenerator {
     sb.AppendLine();
     sb.AppendLine("namespace Whizbang.Core.Generated;");
     sb.AppendLine();
-    sb.AppendLine("// Tag payload builders serialize an ad-hoc property bag (Dictionary<string, object?>) for");
-    sb.AppendLine("// notification-facing hook payloads — the one shape a JsonSerializerContext cannot pre-compute.");
-    sb.AppendLine("// The lambdas reference every extracted property statically, so the members survive trimming;");
-    sb.AppendLine("// only the last-mile object-bag serialize call is unprovable to the analyzer. Same pattern every");
-    sb.AppendLine("// consumer assembly already ships; suppressed so trim-analyzed assemblies compile identically.");
-    sb.AppendLine("#pragma warning disable IL2026 // RequiresUnreferencedCode: JsonSerializer.SerializeToElement over the property bag");
-    sb.AppendLine("#pragma warning disable IL3050 // RequiresDynamicCode: same call, AOT flavor");
-    sb.AppendLine();
     sb.AppendLine(XML_DOC_SUMMARY_OPEN);
     sb.AppendLine("/// Auto-generated registry of message types with tag attributes.");
     sb.AppendLine("/// Implements <see cref=\"IMessageTagRegistry\"/> for AOT-compatible tag discovery.");
@@ -526,13 +518,20 @@ public class MessageTagDiscoveryGenerator : IIncrementalGenerator {
     }
 
     if (!string.IsNullOrEmpty(tag.ExtraJson)) {
-      sb.AppendLine($"      ExtraJson = \"\"\"{_escapeString(tag.ExtraJson!)}\"\"\",");
+      // A C# literal of the JSON: escaped quotes inside a raw """...""" literal stay backslashes, which made
+      // every ExtraJson with a quote unparseable at runtime (#3101).
+      sb.AppendLine($"      ExtraJson = {SymbolDisplay.FormatLiteral(tag.ExtraJson!, quote: true)},");
     }
 
-    // Generate PayloadBuilder
+    // Generate PayloadBuilder. TagPayloadWriter writes each value by its runtime type through the registered
+    // contexts, so the builder needs no reflection and builds under native AOT (#3101).
     sb.AppendLine("      PayloadBuilder = msg => {");
     sb.AppendLine($"        var e = ({tag.TypeFullName})msg;");
-    sb.AppendLine("        var dict = new Dictionary<string, object?>();");
+    if (string.IsNullOrEmpty(tag.ExtraJson)) {
+      sb.AppendLine("        using var payload = new TagPayloadWriter();");
+    } else {
+      sb.AppendLine($"        using var payload = new TagPayloadWriter({SymbolDisplay.FormatLiteral(tag.ExtraJson!, quote: true)});");
+    }
 
     // Extract exactly the Properties declared on the attribute. When Properties is null
     // (not specified), fall back to all public properties on the type; when it's an
@@ -543,22 +542,12 @@ public class MessageTagDiscoveryGenerator : IIncrementalGenerator {
 #pragma warning disable S3267
     foreach (var prop in propsToExtract) {
       if (tag.TypeProperties.Contains(prop)) {
-        sb.AppendLine($"        dict[\"{prop}\"] = e.{prop};");
+        sb.AppendLine($"        payload.Write(\"{prop}\", e.{prop});");
       }
     }
 #pragma warning restore S3267
 
-    // Merge extra JSON if present
-    if (!string.IsNullOrEmpty(tag.ExtraJson)) {
-      var extraJson = _escapeString(tag.ExtraJson!);
-      sb.AppendLine($"        // Merge extra JSON: {extraJson}");
-      sb.AppendLine($"        using var extra = JsonDocument.Parse(\"\"\"{extraJson}\"\"\");");
-      sb.AppendLine("        foreach (var prop in extra.RootElement.EnumerateObject()) {");
-      sb.AppendLine("          dict[prop.Name] = prop.Value.Clone();");
-      sb.AppendLine("        }");
-    }
-
-    sb.AppendLine("        return JsonSerializer.SerializeToElement(dict);");
+    sb.AppendLine("        return payload.ToElement();");
     sb.AppendLine("      },");
 
     // Generate AttributeFactory — include any extra named arguments declared on the

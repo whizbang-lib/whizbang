@@ -79,6 +79,10 @@ All dependencies use permissive open-source licenses compatible with MIT:
 **License**: MIT
 **Source**: https://github.com/Azure/azure-sdk-for-net
 
+**Azure.Security.KeyVault.Keys** (Whizbang.Central.AzureKeyVault)
+**License**: MIT
+**Source**: https://github.com/Azure/azure-sdk-for-net
+
 **RabbitMQ.Client**
 **License**: Apache License 2.0
 **Source**: https://github.com/rabbitmq/rabbitmq-dotnet-client

@@ -228,6 +228,29 @@ public class CollectiveSettersRewriterTests {
     await Assert.That(assignments[0].JsonValue).IsEqualTo($$"""{"Value":"{{id.Value}}"}""");
   }
 
+  [Test]
+  public async Task CollectAssignments_StrongIdComparisonAndSetterOnSameModel_AreBothAcceptedAsync() {
+    using var form = StrongIdDocumentForms.ScopeTo(uuidString: true);
+    var id = TestOrderId.New();
+    Expression<Action<ICollectiveSetters<OrderComparisonModel>>> source =
+      s => s.SetProperty(o => o.OrderId, id)
+           .SetProperty(o => o.IsActive, o => o.OrderId == id);
+
+    var assignments = CollectiveSettersRewriter.CollectAssignments(source);
+
+    await Assert.That(assignments.Count).IsEqualTo(2);
+    await Assert.That(assignments[0].PathName).IsEqualTo("OrderId");
+    await Assert.That(assignments[0].JsonValue).IsEqualTo($"\"{id.Value}\"");
+    await Assert.That(assignments[1].Comparison).IsNotNull();
+    await Assert.That(assignments[1].Comparison!.ComparedProperty).IsEqualTo("OrderId");
+    await Assert.That(assignments[1].Comparison!.ComparesStrongIds).IsTrue();
+  }
+
+  private sealed class OrderComparisonModel {
+    public TestOrderId OrderId { get; }
+    public bool IsActive { get; }
+  }
+
   private sealed class OrderModel {
     public TestOrderId OrderId { get; }
   }

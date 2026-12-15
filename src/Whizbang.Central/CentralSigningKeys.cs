@@ -39,7 +39,7 @@ internal sealed class CentralSigningKeys(ICentralDirectory directory, IMessageBo
         signing = _newest()!;
       }
       if (_current?.KeyId != signing.KeyId) {
-        var material = await wrapper.UnwrapAsync(signing.WrappedPrivateKey, signing.KekId, _associatedData(signing.KeyId), cancellationToken)
+        var material = await wrapper.UnwrapAsync(signing.WrappedPrivateKey, signing.KekId, AssociatedData(signing.KeyId), cancellationToken)
           .ConfigureAwait(false);
         var key = ECDsa.Create();
         key.ImportPkcs8PrivateKey(material.Span, out _);
@@ -92,7 +92,7 @@ internal sealed class CentralSigningKeys(ICentralDirectory directory, IMessageBo
     var keyId = ((Guid)TrackedGuid.New()).ToString("N");
     var privateKey = key.ExportPkcs8PrivateKey();
     try {
-      var wrapped = await wrapper.WrapAsync(privateKey, _associatedData(keyId), cancellationToken).ConfigureAwait(false);
+      var wrapped = await wrapper.WrapAsync(privateKey, AssociatedData(keyId), cancellationToken).ConfigureAwait(false);
       return new SigningKeyRecord(keyId, wrapped.ToArray(), wrapper.KeyId, key.ExportSubjectPublicKeyInfo(), now);
     } finally {
       CryptographicOperations.ZeroMemory(privateKey);
@@ -105,5 +105,6 @@ internal sealed class CentralSigningKeys(ICentralDirectory directory, IMessageBo
     return CompactJwt.PublicJwk(key, record.KeyId);
   }
 
-  private static byte[] _associatedData(string keyId) => Encoding.UTF8.GetBytes($"{WRAP_CONTEXT}|{keyId}");
+  /// <summary>What a signing key's wrap binds: its key id, so a wrapped key moved to another id does not unwrap.</summary>
+  internal static byte[] AssociatedData(string keyId) => Encoding.UTF8.GetBytes($"{WRAP_CONTEXT}|{keyId}");
 }

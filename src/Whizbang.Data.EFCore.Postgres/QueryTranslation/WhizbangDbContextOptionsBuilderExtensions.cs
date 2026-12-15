@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query;
 using Whizbang.Data.EFCore.Postgres.QueryTranslation.Containment;
@@ -44,6 +45,8 @@ public static class WhizbangDbContextOptionsBuilderExtensions {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UnifiedQuerySyntaxTests.cs:Query_WhereOnPhysicalField_UsesColumnNotJsonbAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UnifiedQuerySyntaxTests.cs:Query_MixedPhysicalAndJsonb_BothTranslateCorrectlyAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UnifiedQuerySyntaxTests.cs:Query_NonPhysicalField_StillUsesJsonbAsync</tests>
+  // EF Core's ReplaceService takes the type unannotated: keeps its constructor in a trimmed or native AOT build.
+  [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(ContainmentParameterProcessorFactory))]
   public static DbContextOptionsBuilder UseWhizbangPhysicalFields(
       this DbContextOptionsBuilder optionsBuilder) {
 

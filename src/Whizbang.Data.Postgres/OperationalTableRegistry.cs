@@ -295,6 +295,8 @@ public static class OperationalTableRegistry {
     _state("wh_subject_erasure_cursor", "one row: the last erasure feed sequence this service cascaded (#2980)"),
     _state("wh_subject_erasure_tombstones",
       "erasures: one audit row per erasure this service cascaded, kept as its record that the erasure reached it (#2980)"),
+    _state("wh_subject_key_reencryptions",
+      "re-encryptions: one audit row per eager re-encryption this service ran, kept as its record that the data was re-sealed (#3089)"),
     _state("wh_subscription_backfills",
       "owners and types: one paced backfill each; a finished row is the already-done marker, never removed (#2360)"),
     _state("wh_superseded_events", "work in flight: removed when reaped"),

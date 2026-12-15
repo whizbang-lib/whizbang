@@ -27,3 +27,6 @@ edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a72
 # A pooler before 1.26, which refuses a search_path startup parameter it neither ignores nor tracks, as Azure Database
 # for PostgreSQL's built-in PgBouncer does (CoordinationThroughPoolerTests, #2947).
 edoburu/pgbouncer:v1.25.1-p0@sha256:4a8371e79d6627e74f553d0aaa8e4c5ace20e30034fb296e569b71c89c99e108
+
+# An Azure Key Vault emulator for the central service's Key Vault backend (LowkeyVault, Whizbang.Central.Integration.Tests, #3065).
+nagyesta/lowkey-vault:7.3.145@sha256:6b07778b862e21c642005ff69ecccf3a47ffcf49c4ad9dab35be6eaef7798ee9

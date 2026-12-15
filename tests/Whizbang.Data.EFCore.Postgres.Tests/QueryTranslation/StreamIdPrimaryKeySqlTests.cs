@@ -9,6 +9,7 @@ using TUnit.Core;
 using Whizbang.Core;
 using Whizbang.Core.Lenses;
 using Whizbang.Core.Perspectives;
+using Whizbang.Data.EFCore.Postgres.Functions;
 using Whizbang.Data.EFCore.Postgres.QueryTranslation;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
@@ -536,5 +537,279 @@ public class StreamIdPrimaryKeySqlTests {
     var sql = db.Set<PerspectiveRow<UnregisteredModel>>().Where(r => r.Data.UnregisteredId == id).ToQueryString();
 
     await Assert.That(sql).DoesNotContain("w.id = @");
+  }
+
+  // ========================================
+  // A strongly-typed stream id (#3097)
+  // ========================================
+
+  private const string KEY_EQUALITY = "w.id = @";
+  private const string KEY_IN_SET = "w.id::uuid = ANY (";
+  private const string DOCUMENT_ORDER_ID = "'OrderId'";
+  private const string ROW_ID = "w.id";
+  private const string SELECT_ROW_ID = "SELECT w.id";
+
+  // A strongly-typed id takes a UUIDv7 only.
+  private static readonly Guid _typedProbeId = new("018f2a6e-0000-7000-8000-000000000001");
+  private static readonly Guid _typedOtherId = new("018f2a6e-0000-7000-8000-000000000002");
+
+  /// <summary>A model whose stream id is a strongly-typed id, as the docs recommend.</summary>
+  [SuppressIndexAdvisory("this model exists to compile queries, never to run them")]
+  public class TypedOrderModel {
+    [StreamId]
+    public TestOrderId OrderId { get; init; }
+
+    public string Title { get; init; } = string.Empty;
+
+    public TestOrderId ParentId { get; init; }
+  }
+
+  /// <summary>A model whose strongly-typed stream id is nullable, so a document can hold none.</summary>
+  [SuppressIndexAdvisory("this model exists to compile queries, never to run them")]
+  public class TypedDraftModel {
+    [StreamId]
+    public TestOrderId? DraftId { get; init; }
+
+    public string Title { get; init; } = string.Empty;
+  }
+
+  /// <summary>The strongly-typed models mapped as a generated context maps them: the ids are uuid scalars (#2518).</summary>
+  private sealed class TypedOrderDbContext(DbContextOptions<TypedOrderDbContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) {
+      modelBuilder.Entity<PerspectiveRow<TypedOrderModel>>(entity => OrderDbContextMapping.MapRow(entity, "wh_per_typed_order"));
+      modelBuilder.Entity<PerspectiveRow<TypedDraftModel>>(entity => OrderDbContextMapping.MapRow(entity, "wh_per_typed_draft"));
+      global::Whizbang.Data.EFCore.Postgres.Perspectives.WhizbangIdConvention.Apply(modelBuilder, this);
+    }
+  }
+
+  private static class OrderDbContextMapping {
+    internal static void MapRow<TModel>(Microsoft.EntityFrameworkCore.Metadata.Builders.EntityTypeBuilder<PerspectiveRow<TModel>> entity, string table)
+        where TModel : class {
+      entity.ToTable(table);
+      entity.HasKey(e => e.Id);
+      entity.Property(e => e.Id).HasColumnName("id");
+      entity.ComplexProperty(e => e.Data, d => d.ToJson("data"));
+      entity.ComplexProperty(e => e.Metadata, m => m.ToJson("metadata"));
+      entity.ComplexProperty(e => e.Scope, s => {
+        s.ToJson("scope");
+        s.ComplexCollection(p => p.Extensions, ex => ex.HasJsonPropertyName("ex"));
+      });
+      entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired();
+      entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").IsRequired();
+      entity.Property(e => e.Version).HasColumnName("version").IsRequired();
+    }
+  }
+
+  private static readonly DbContextOptions<TypedOrderDbContext> _typedOptions =
+    new DbContextOptionsBuilder<TypedOrderDbContext>()
+      // UseWhizbangFunctions, as every generated context: it registers the strong-id mapping and its rewrites.
+      .UseNpgsql(UNUSED_CONNECTION, npgsql => npgsql.UseWhizbangFunctions())
+      .UseWhizbangPhysicalFields()
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+      .Options;
+
+  private static TypedOrderDbContext _newTypedContext() {
+    StreamIdRegistry.Register<TypedOrderModel>(nameof(TypedOrderModel.OrderId));
+    StreamIdRegistry.Register<TypedDraftModel>(nameof(TypedDraftModel.DraftId));
+    return new TypedOrderDbContext(_typedOptions);
+  }
+
+  private static string _typedRowSql(Func<IQueryable<PerspectiveRow<TypedOrderModel>>, IQueryable<PerspectiveRow<TypedOrderModel>>> shape) {
+    using var db = _newTypedContext();
+    return shape(db.Set<PerspectiveRow<TypedOrderModel>>()).ToQueryString();
+  }
+
+  private static string _typedSql(Func<IQueryable<TypedOrderModel>, IQueryable<TypedOrderModel>> shape) {
+    using var db = _newTypedContext();
+    return shape(db.Set<PerspectiveRow<TypedOrderModel>>().Select(r => r.Data)).ToQueryString();
+  }
+
+  private static string _typedDraftSql(Func<IQueryable<TypedDraftModel>, IQueryable<TypedDraftModel>> shape) {
+    using var db = _newTypedContext();
+    return shape(db.Set<PerspectiveRow<TypedDraftModel>>().Select(r => r.Data)).ToQueryString();
+  }
+
+  /// <summary>A row-form equality on a strongly-typed stream id is answered by the primary key, through the id's Guid.</summary>
+  [Test]
+  public async Task StrongId_RowForm_StreamIdEquality_AddsPrimaryKeyAsync() {
+    var id = TestOrderId.From(_typedProbeId);
+    var sql = _typedRowSql(rows => rows.Where(r => r.Data.OrderId == id));
+
+    await Assert.That(sql).Contains(KEY_EQUALITY);
+  }
+
+  /// <summary>The value may be on either side of the equality.</summary>
+  [Test]
+  public async Task StrongId_RowForm_ValueOnTheLeft_AddsPrimaryKeyAsync() {
+    var id = TestOrderId.From(_typedProbeId);
+    var sql = _typedRowSql(rows => rows.Where(r => id == r.Data.OrderId));
+
+    await Assert.That(sql).Contains(KEY_EQUALITY);
+  }
+
+  /// <summary>
+  /// The shape a GraphQL list field with filtering produces (#3097): the repository projects and orders, and the filter
+  /// on the projected model names the id through the type's factory. Both reach the primary key.
+  /// </summary>
+  [Test]
+  public async Task StrongId_ProjectedForm_AfterOrderBy_AddsPrimaryKeyAsync() {
+    var guid = _typedProbeId;
+    var sql = _typedSql(models => models.OrderBy(x => x.OrderId).Where(x => x.OrderId == TestOrderId.From(guid)));
+
+    await Assert.That(sql).Contains(KEY_EQUALITY);
+    await Assert.That(sql).Contains("ORDER BY w.id");
+  }
+
+  /// <summary>The document test is kept beside the key, so a document in either stored form is still tested as before.</summary>
+  [Test]
+  public async Task StrongId_ProjectedForm_KeepsTheDocumentPredicateAsync() {
+    var id = TestOrderId.From(_typedProbeId);
+    var sql = _typedSql(models => models.Where(x => x.OrderId == id));
+
+    await Assert.That(sql).Contains(KEY_EQUALITY);
+    await Assert.That(sql).Contains(DOCUMENT_ORDER_ID);
+  }
+
+  /// <summary>
+  /// A set of strongly-typed stream ids is answered by the primary key, read as the id type: a cast of the uuid to uuid,
+  /// which PostgreSQL drops when it parses the query (the integration tests plan it on the key).
+  /// </summary>
+  [Test]
+  public async Task StrongId_ProjectedForm_StreamIdContains_AddsPrimaryKeyAsync() {
+    var ids = new List<TestOrderId> { TestOrderId.From(_typedProbeId), TestOrderId.From(_typedOtherId) };
+    var sql = _typedSql(models => models.Where(x => ids.Contains(x.OrderId)));
+
+    await Assert.That(sql).Contains(KEY_IN_SET);
+  }
+
+  /// <summary>A set held in an array is answered too.</summary>
+  [Test]
+  public async Task StrongId_ProjectedForm_StreamIdInAnArray_AddsPrimaryKeyAsync() {
+    var ids = new[] { TestOrderId.From(_typedProbeId), TestOrderId.From(_typedOtherId) };
+    var sql = _typedSql(models => models.Where(x => ids.Contains(x.OrderId)));
+
+    await Assert.That(sql).Contains(KEY_IN_SET);
+  }
+
+  /// <summary>A projection of a strongly-typed stream id reads the row's id, as the id type, and not the document.</summary>
+  [Test]
+  public async Task StrongId_ProjectedSelect_StreamId_ReadsTheRowIdAsync() {
+    await using var db = _newTypedContext();
+    var sql = db.Set<PerspectiveRow<TypedOrderModel>>().Select(r => r.Data).Select(x => new { x.OrderId, x.Title }).ToQueryString();
+
+    await Assert.That(sql).Contains(SELECT_ROW_ID);
+    await Assert.That(sql).DoesNotContain(DOCUMENT_ORDER_ID);
+  }
+
+  /// <summary>
+  /// A sort on a strongly-typed stream id orders by the primary key, read as the id type: a cast of the uuid to uuid,
+  /// which PostgreSQL drops when it parses the query, so the key's index can supply the order.
+  /// </summary>
+  [Test]
+  public async Task StrongId_ProjectedOrderBy_StreamId_OrdersByTheRowIdAsync() {
+    var sql = _typedSql(models => models.OrderBy(x => x.Title).ThenByDescending(x => x.OrderId));
+
+    await Assert.That(sql).Contains("w.id::uuid DESC");
+    await Assert.That(sql).DoesNotContain(DOCUMENT_ORDER_ID);
+  }
+
+  /// <summary>A nullable strongly-typed stream id read from a row reads its id: a row always has one.</summary>
+  [Test]
+  public async Task StrongId_NullableStreamId_Select_ReadsTheRowIdAsync() {
+    await using var db = _newTypedContext();
+    var sql = db.Set<PerspectiveRow<TypedDraftModel>>().Select(r => r.Data).Select(x => x.DraftId).ToQueryString();
+
+    await Assert.That(sql).Contains(SELECT_ROW_ID);
+    await Assert.That(sql).DoesNotContain("'DraftId'");
+  }
+
+  /// <summary>Another strongly-typed member of the model is no stream id, and keeps reading the document.</summary>
+  [Test]
+  public async Task StrongId_AnotherStrongIdMember_IsLeftAloneAsync() {
+    var id = TestOrderId.From(_typedProbeId);
+    var sql = _typedSql(models => models.Where(x => x.ParentId == id).OrderBy(x => x.ParentId));
+
+    await Assert.That(sql).DoesNotContain(ROW_ID);
+  }
+
+  /// <summary>An equality under OR is left alone, as for a Guid stream id.</summary>
+  [Test]
+  public async Task StrongId_StreamIdUnderOr_IsLeftAloneAsync() {
+    var id = TestOrderId.From(_typedProbeId);
+    var sql = _typedSql(models => models.Where(x => x.OrderId == id || x.Title == "a"));
+
+    await Assert.That(sql).DoesNotContain(KEY_EQUALITY);
+  }
+
+  /// <summary>The stream id compared with another member of the same row names no single row, so nothing is added.</summary>
+  [Test]
+  public async Task StrongId_StreamIdComparedWithAnotherMember_IsLeftAloneAsync() {
+    var sql = _typedSql(models => models.Where(x => x.OrderId == x.ParentId));
+
+    await Assert.That(sql).DoesNotContain("w.id =");
+  }
+
+  /// <summary>A set that is a query of its own is tested for the row's id too, read as the id type.</summary>
+  [Test]
+  public async Task StrongId_ContainsOverASubquery_AddsPrimaryKeyAsync() {
+    await using var db = _newTypedContext();
+    var others = db.Set<PerspectiveRow<TypedOrderModel>>();
+    var sql = db.Set<PerspectiveRow<TypedOrderModel>>().Select(r => r.Data)
+      .Where(x => others.Where(o => o.Data.Title == "a").Select(o => o.Data.ParentId).Contains(x.OrderId))
+      .ToQueryString();
+
+    await Assert.That(sql).Contains("w.id::uuid IN (");
+  }
+
+  /// <summary>
+  /// A strongly-typed stream id compared with an id read from another row, in a correlated subquery, is answered by the
+  /// key too: the other row's id is converted to its Guid in SQL.
+  /// </summary>
+  [Test]
+  public async Task StrongId_ComparedWithAnIdFromAnotherRow_AddsPrimaryKeyAsync() {
+    await using var db = _newTypedContext();
+    var others = db.Set<PerspectiveRow<TypedOrderModel>>();
+    var query = db.Set<PerspectiveRow<TypedOrderModel>>()
+      .Where(r => others.Where(o => o.Data.OrderId == r.Data.ParentId).Select(o => o.Data.Title).Any());
+
+    var rewritten = new StreamIdPrimaryKeyRewriter().Visit(query.Expression).ToString();
+
+    await Assert.That(rewritten).Contains("o.Id == Convert(r.Data.ParentId");
+    await Assert.That(rewritten).Contains("o.Data.OrderId == r.Data.ParentId");
+  }
+
+  /// <summary>A nullable strongly-typed stream id compared with a value that is not null is answered by the primary key.</summary>
+  [Test]
+  public async Task StrongId_NullableStreamId_EqualsAValue_AddsPrimaryKeyAsync() {
+    TestOrderId? id = TestOrderId.From(_typedProbeId);
+    var sql = _typedDraftSql(models => models.Where(x => x.DraftId == id));
+
+    await Assert.That(sql).Contains(KEY_EQUALITY);
+  }
+
+  /// <summary>The primary key is never null, so a comparison with null keeps finding the documents with no stream id.</summary>
+  [Test]
+  public async Task StrongId_NullableStreamId_EqualsNull_IsLeftAloneAsync() {
+    var sql = _typedDraftSql(models => models.Where(x => x.DraftId == null));
+
+    await Assert.That(sql).DoesNotContain(ROW_ID);
+  }
+
+  /// <summary>A captured value that happens to be null is settled from the parameter, and the key is dropped.</summary>
+  [Test]
+  public async Task StrongId_NullableStreamId_EqualsANullVariable_IsLeftAloneAsync() {
+    TestOrderId? id = null;
+    var sql = _typedDraftSql(models => models.Where(x => x.DraftId == id));
+
+    await Assert.That(sql).DoesNotContain(ROW_ID);
+  }
+
+  /// <summary>A set of nullable strongly-typed ids can hold null, so it stays a document search.</summary>
+  [Test]
+  public async Task StrongId_NullableStreamId_InASetThatCanHoldNull_IsLeftAloneAsync() {
+    var ids = new List<TestOrderId?> { TestOrderId.From(_typedProbeId), null };
+    var sql = _typedDraftSql(models => models.Where(x => ids.Contains(x.DraftId)));
+
+    await Assert.That(sql).DoesNotContain(ROW_ID);
   }
 }

@@ -47,6 +47,13 @@ internal sealed class ArmingClock(bool flowsExecutionContext = false)
     } while (armed != due);
   }
 
+  /// <summary>
+  /// Completes once any timer is armed, returning the due time it was armed with. Bounded only by
+  /// <paramref name="cancellationToken"/>.
+  /// </summary>
+  public ValueTask<TimeSpan> WaitForNextArmedAsync(CancellationToken cancellationToken) =>
+    _armed.Reader.ReadAsync(cancellationToken);
+
   /// <summary>Every due time armed so far and not yet consumed by <see cref="WaitForArmedAsync"/>.</summary>
   public IReadOnlyList<TimeSpan> DrainArmed() {
     var armed = new List<TimeSpan>();

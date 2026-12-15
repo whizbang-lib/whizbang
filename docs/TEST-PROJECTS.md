@@ -181,7 +181,7 @@ despite the name, a unit project),
 | `Whizbang.Data.EFCore.Postgres.Tests` | Postgres;Docker;Data | PostgreSQL (five shards) |
 | `Whizbang.Data.Dapper.Postgres.Tests` | Postgres;Docker;Data | PostgreSQL |
 | `Whizbang.Data.Postgres.DataProtection.Integration.Tests` | Postgres;Docker;Data | PostgreSQL (its own leg): live drains of protected events, kept out of the shared projects because a protected event read there stops their hosts from starting without a key store (#2918, as #2900) |
-| `Whizbang.Central.Integration.Tests` | Postgres;Docker;Data | PostgreSQL (its own leg): the central service over a real key database, its directory tables, and services calling it in both hosting shapes (#2852) |
+| `Whizbang.Central.Integration.Tests` | Postgres;Docker;Data | PostgreSQL (its own leg): the central service over a real key database, its directory tables, and services calling it in both hosting shapes (#2852); its Azure Key Vault backend against a Key Vault emulator (Lowkey Vault) in a container, and backend migration (#3065) |
 | `Whizbang.Transports.RabbitMQ.Integration.Tests` | RabbitMQ;Docker;Messaging | RabbitMQ |
 | `ECommerce.RabbitMQ.Integration.Tests` | RabbitMQ;Docker;Messaging;ECommerce | RabbitMQ |
 | `ECommerce.Lifecycle.Integration.Tests` | RabbitMQ;Docker;Lifecycle | RabbitMQ |

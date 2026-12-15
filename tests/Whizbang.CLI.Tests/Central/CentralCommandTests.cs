@@ -159,4 +159,67 @@ public class CentralCommandTests {
     await Assert.That(helpOutput).Contains("whizbang central keygen");
     await Assert.That(noneOutput).Contains("Subcommands:");
   }
+
+  // #3065: whizbang central migrate-keys.
+  private static string _report(long migrated, long remaining, long total, string? next, bool dryRun = false, string sources = """["key-database"]""") =>
+    $$"""{"backend":"azure-key-vault","sources":{{sources}},"keyEncryptionKeyId":"vault:azure-key-vault:k","total":{{total}},"remaining":{{remaining}},"migrated":{{migrated}},{{(next is null ? "" : $"\"next\":{next},")}}"dryRun":{{(dryRun ? "true" : "false")}}}""";
+
+  [Test]
+  public async Task MigrateKeys_PostsBatchesUntilNothingIsLeft_EachStartingAtThePreviousNext_AndPrintsProgressAsync() {
+    const string NEXT = """{"subject":"0193b0a0-0000-7000-8000-000000000001","class":"PersonalData","purpose":""}""";
+    var answers = new Queue<string>([_report(10, 5, 15, NEXT), _report(5, 0, 15, null)]);
+    var handler = new Recorder((_, _) => _json(HttpStatusCode.OK, answers.Dequeue()));
+
+    var (exit, output, _) = await _runAsync(["migrate-keys", "--url", "https://central.test", "--batch-size", "500", "--bearer", "op-token"], handler);
+    using var first = JsonDocument.Parse(handler.Requests[0].Body);
+    using var second = JsonDocument.Parse(handler.Requests[1].Body);
+
+    await Assert.That(exit).IsEqualTo(CentralCommand.EXIT_OK);
+    await Assert.That(handler.Requests.Count).IsEqualTo(2);
+    await Assert.That(handler.Requests.All(static r => r.Method == HttpMethod.Post && r.Uri == "https://central.test/whizbang/central/key-migration")).IsTrue();
+    await Assert.That(handler.Requests[0].Authorization).IsEqualTo("Bearer op-token");
+    await Assert.That(first.RootElement.GetProperty("max").GetInt32()).IsEqualTo(500);
+    await Assert.That(first.RootElement.TryGetProperty("after", out _)).IsFalse();
+    await Assert.That(second.RootElement.GetProperty("after").GetProperty("subject").GetString()).IsEqualTo("0193b0a0-0000-7000-8000-000000000001");
+    await Assert.That(output).Contains("Re-wrapped 10 keys: 5 of 15 left.");
+    await Assert.That(output).Contains("Re-wrapped 5 keys: 0 of 15 left.");
+    await Assert.That(output).Contains("Every key is wrapped under azure-key-vault");
+    await Assert.That(output).Contains("key-database");
+  }
+
+  [Test]
+  public async Task MigrateKeys_DryRun_ReadsTheStatus_AndChangesNothingAsync() {
+    var handler = new Recorder((_, _) => _json(HttpStatusCode.OK, _report(0, 7, 9, null, dryRun: true, sources: "[]")));
+
+    var (exit, output, _) = await _runAsync(["migrate-keys", "--url", "https://central.test", "--dry-run", "--path", "/ops/keys/"], handler);
+    var sent = handler.Requests.Single();
+
+    await Assert.That(exit).IsEqualTo(CentralCommand.EXIT_OK);
+    await Assert.That(sent.Method).IsEqualTo(HttpMethod.Get);
+    await Assert.That(sent.Uri).IsEqualTo("https://central.test/ops/keys");
+    await Assert.That(output).Contains("7 of 9 keys are not yet wrapped under azure-key-vault");
+    await Assert.That(output).Contains("still read: none");
+    await Assert.That(output).Contains("Nothing was changed.");
+  }
+
+  [Test]
+  public async Task MigrateKeys_StartsAnotherPassWhileKeysRemain_AndFailsWhenAPassReWrapsNothingAsync() {
+    var answers = new Queue<string>([_report(3, 2, 5, null), _report(0, 2, 5, null)]);
+    var handler = new Recorder((_, _) => _json(HttpStatusCode.OK, answers.Dequeue()));
+    var refused = new Recorder(static (_, _) => _json(HttpStatusCode.Conflict, """{"error":"unreadable_key","message":"no backend unwraps retired-kek"}"""));
+
+    var (exit, _, error) = await _runAsync(["migrate-keys", "--url", "https://central.test"], handler);
+    var (refusedExit, _, refusedError) = await _runAsync(["migrate-keys", "--url", "https://central.test"], refused);
+    var (badSize, _, badSizeError) = await _runAsync(["migrate-keys", "--url", "https://central.test", "--batch-size", "none"]);
+    using var second = JsonDocument.Parse(handler.Requests[1].Body);
+
+    await Assert.That(exit).IsEqualTo(CentralCommand.EXIT_FAILED);
+    await Assert.That(second.RootElement.TryGetProperty("after", out _)).IsFalse().Because("a pass that reached the end starts again at the beginning");
+    await Assert.That(second.RootElement.GetProperty("max").GetInt32()).IsEqualTo(1000);
+    await Assert.That(error).Contains("2 keys remain");
+    await Assert.That(refusedExit).IsEqualTo(CentralCommand.EXIT_FAILED);
+    await Assert.That(refusedError).Contains("retired-kek");
+    await Assert.That(badSize).IsEqualTo(CentralCommand.EXIT_FAILED);
+    await Assert.That(badSizeError).Contains("--batch-size");
+  }
 }

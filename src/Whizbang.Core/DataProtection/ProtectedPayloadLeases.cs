@@ -318,6 +318,17 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
     return lease[reference];
   }
 
+  /// <summary>
+  /// The version <paramref name="version"/> of the key <paramref name="reference"/> names, with the id
+  /// <paramref name="dekId"/> (#3089): what a sealed document value pins. <see langword="null"/> when the store no longer
+  /// holds it, or holds the key anew under another id.
+  /// </summary>
+  internal SubjectKey? KeyForRead(SubjectKeyRef reference, Guid dekId, int version) {
+    using var lease = _waitFor(_documentCache().AcquireAsync([reference]));
+    // #3089: the exact version the value pins; a key held anew under another id was destroyed, so it reads as erased.
+    return lease.FindKey(dekId, version);
+  }
+
   /// <summary>The key <paramref name="reference"/> names, created on first use, for a document writer.</summary>
   internal SubjectKey KeyForWrite(SubjectKeyRef reference) {
     using var lease = _waitFor(_documentCache().AcquireOrCreateAsync([reference]));

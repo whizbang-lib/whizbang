@@ -293,6 +293,7 @@ public partial class CoordinationSourceGuardTests {
     var consumers = _csharpSources().Where(f => _hostedWorker().IsMatch(f.Value) && _subscribes().IsMatch(f.Value))
       .Select(f => f.Key).Order(StringComparer.Ordinal).ToList();
     await Assert.That(consumers).IsEquivalentTo([
+      "src/Whizbang.Central.Client/SubjectErasureNoticeWorker.cs",
       "src/Whizbang.Core/Addressing/AddressedDeliveryWorker.cs",
       "src/Whizbang.Core/OperatingMode/Fleet/OperatingModeControlTopicTransport.cs",
       "src/Whizbang.Core/Workers/ServiceBusConsumerWorker.cs",

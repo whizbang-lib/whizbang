@@ -237,15 +237,15 @@ public class ClaimWorkerAcquisitionBoundsTests {
       InboxStreamIds = [inbox],
       PerspectiveStreamIds = [perspective],
     };
-    var clock = new FakeTimeProvider();
+    var clock = new ArmingClock();
     var coord = new ScriptedCoordinator(_ => batch) { OnClaim = _ => clock.Advance(TimeSpan.FromSeconds(10)) };
     using var harness = _startWorker(coord, new ClaimWorkerOptions {
       PollingIntervalMilliseconds = 20,
       PollingMaxIntervalMilliseconds = 60,
     }, timeProvider: clock);
 
-    await coord.WaitForReleaseAsync(TimeSpan.FromSeconds(10));
-    await coord.WaitForCallsAsync(14, TimeSpan.FromSeconds(10));
+    await _driveClockUntilAsync(clock, coord.WaitForReleaseAsync(TimeSpan.FromSeconds(10)), TimeSpan.FromSeconds(10));
+    await _driveClockUntilAsync(clock, coord.WaitForCallsAsync(14, TimeSpan.FromSeconds(10)), TimeSpan.FromSeconds(10));
 
     await Assert.That(coord.ReleasedInboxStreams).IsEquivalentTo([inbox]);
     await Assert.That(coord.ReleasedPerspectiveStreams).IsEquivalentTo([perspective]);
@@ -267,14 +267,14 @@ public class ClaimWorkerAcquisitionBoundsTests {
     };
     var perspectiveDrain = new PerspectiveDrainChannel();
     perspectiveDrain.MarkDraining(TrackedGuid.New().Value);
-    var clock = new FakeTimeProvider();
+    var clock = new ArmingClock();
     var coord = new ScriptedCoordinator(_ => batch) { OnClaim = _ => clock.Advance(TimeSpan.FromSeconds(10)) };
     using var harness = _startWorker(coord, new ClaimWorkerOptions {
-      PollingIntervalMilliseconds = 20,
-      PollingMaxIntervalMilliseconds = 60,
+      PollingIntervalMilliseconds = 60_000,
+      PollingMaxIntervalMilliseconds = 60_000,
     }, perspectiveDrainChannel: perspectiveDrain, timeProvider: clock);
 
-    await coord.WaitForReleaseAsync(TimeSpan.FromSeconds(10));
+    await _driveClockUntilAsync(clock, coord.WaitForReleaseAsync(TimeSpan.FromSeconds(10)), TimeSpan.FromSeconds(10));
 
     await Assert.That(coord.ReleasedInboxStreams).IsEquivalentTo([inbox]);
     await Assert.That(coord.ReleasedPerspectiveStreams).IsEmpty()
@@ -286,14 +286,14 @@ public class ClaimWorkerAcquisitionBoundsTests {
     var batch = _batchOfInboxStreams(2);
     var writer = new InboxChannelWriter();
     await writer.WriteAsync(_inboxWork());
-    var clock = new FakeTimeProvider();
+    var clock = new ArmingClock();
     var coord = new ScriptedCoordinator(_ => batch) { OnClaim = _ => clock.Advance(TimeSpan.FromSeconds(10)) };
     using var harness = _startWorker(coord, new ClaimWorkerOptions {
       PollingIntervalMilliseconds = 20,
       PollingMaxIntervalMilliseconds = 60,
     }, timeProvider: clock, inboxChannel: writer);
 
-    await coord.WaitForCallsAsync(16, TimeSpan.FromSeconds(10));
+    await _driveClockUntilAsync(clock, coord.WaitForCallsAsync(16, TimeSpan.FromSeconds(10)), TimeSpan.FromSeconds(10));
 
     await Assert.That(coord.ReleaseCalls).IsEqualTo(0)
       .Because("a row fetched into the working set is being dispatched; the inbox consumers are not idle");
@@ -302,15 +302,15 @@ public class ClaimWorkerAcquisitionBoundsTests {
   [Test]
   public async Task RepeatedReoffer_DoesNotReleaseBeforeTheConsumersWereIdleForTheIdleTimeAsync() {
     var batch = _batchOfInboxStreams(2);
-    var clock = new FakeTimeProvider();
+    var clock = new ArmingClock();
     var coord = new ScriptedCoordinator(_ => batch) { OnClaim = _ => clock.Advance(TimeSpan.FromSeconds(1)) };
     using var harness = _startWorker(coord, new ClaimWorkerOptions {
-      PollingIntervalMilliseconds = 20,
-      PollingMaxIntervalMilliseconds = 60,
+      PollingIntervalMilliseconds = 1,
+      PollingMaxIntervalMilliseconds = 1,
     }, timeProvider: clock);
 
-    // Idle from the first repeat (claim 2); at a second a claim, 30 s have passed at claim 32.
-    await coord.WaitForCallsAsync(30, TimeSpan.FromSeconds(10));
+    // Idle from the first repeat (claim 2); at a second a claim (plus 2 ms/claim polling), 30 s have not passed by claim 30.
+    await _driveClockUntilAsync(clock, coord.WaitForCallsAsync(30, TimeSpan.FromSeconds(10)), TimeSpan.FromSeconds(10));
 
     await Assert.That(coord.ReleaseCalls).IsEqualTo(0)
       .Because("re-offers while a drain is in progress are normal; releasing early would hand back work that was about "
@@ -324,7 +324,7 @@ public class ClaimWorkerAcquisitionBoundsTests {
     var second = _batchOfInboxStreams(2);
     // Ten seconds a claim: the first run releases at claim 5, the second (fresh at claim 11) at claim 15.
     const int boundary = 10;
-    var clock = new FakeTimeProvider();
+    var clock = new ArmingClock();
     var coord = new ScriptedCoordinator(call => call <= boundary ? first : second) {
       OnClaim = _ => clock.Advance(TimeSpan.FromSeconds(10)),
     };
@@ -333,7 +333,7 @@ public class ClaimWorkerAcquisitionBoundsTests {
       PollingMaxIntervalMilliseconds = 60,
     }, timeProvider: clock);
 
-    await coord.WaitForCallsAsync(boundary + 8, TimeSpan.FromSeconds(15));
+    await _driveClockUntilAsync(clock, coord.WaitForCallsAsync(boundary + 8, TimeSpan.FromSeconds(15)), TimeSpan.FromSeconds(15));
 
     await Assert.That(coord.ReleaseCalls).IsEqualTo(2)
       .Because("the streak belongs to a work set; a new work set that also stalls is a new stall");
@@ -342,7 +342,7 @@ public class ClaimWorkerAcquisitionBoundsTests {
   [Test]
   public async Task RepeatedReoffer_StoreWithoutTheRelease_KeepsClaimingAsync() {
     var batch = _batchOfInboxStreams(1);
-    var clock = new FakeTimeProvider();
+    var clock = new ArmingClock();
     var coord = new ScriptedCoordinator(_ => batch) {
       ReleaseThrowsNotImplemented = true,
       OnClaim = _ => clock.Advance(TimeSpan.FromSeconds(10)),
@@ -352,7 +352,7 @@ public class ClaimWorkerAcquisitionBoundsTests {
       PollingMaxIntervalMilliseconds = 60,
     }, timeProvider: clock);
 
-    await coord.WaitForCallsAsync(12, TimeSpan.FromSeconds(10));
+    await _driveClockUntilAsync(clock, coord.WaitForCallsAsync(12, TimeSpan.FromSeconds(10)), TimeSpan.FromSeconds(10));
 
     await Assert.That(coord.ReleaseCalls).IsGreaterThanOrEqualTo(1)
       .Because("the worker asked; the store declined");
@@ -364,15 +364,16 @@ public class ClaimWorkerAcquisitionBoundsTests {
 
   [Test]
   public async Task ARepeatStreak_WithNoTimePassing_ReleasesNothingAsync() {
-    // Self-wakes drive repeats many times a second; the clock does not move, so no consumer has been idle for long.
+    // Only 1 ms polling ticks advance between repeats (well under the 30 s idle threshold), so no consumer has been idle for long.
     var batch = _batchOfInboxStreams(2);
+    var clock = new ArmingClock();
     var coord = new ScriptedCoordinator(_ => batch);
     using var harness = _startWorker(coord, new ClaimWorkerOptions {
-      PollingIntervalMilliseconds = 20,
-      PollingMaxIntervalMilliseconds = 60,
-    }, timeProvider: new FakeTimeProvider());
+      PollingIntervalMilliseconds = 1,
+      PollingMaxIntervalMilliseconds = 1,
+    }, timeProvider: clock);
 
-    await coord.WaitForCallsAsync(16, TimeSpan.FromSeconds(10));
+    await _driveClockUntilAsync(clock, coord.WaitForCallsAsync(16, TimeSpan.FromSeconds(10)), TimeSpan.FromSeconds(10));
 
     await Assert.That(coord.ReleaseCalls).IsEqualTo(0)
       .Because("fifteen re-offers in no time at all are ordinary drain latency, not a stuck instance; counting claims "
@@ -382,15 +383,15 @@ public class ClaimWorkerAcquisitionBoundsTests {
   [Test]
   public async Task AnIdleConsumer_PastTheIdleTime_ReleasesOnce_InLegacyModeAsync() {
     var batch = _batchOfInboxStreams(2);
-    var clock = new FakeTimeProvider();
+    var clock = new ArmingClock();
     var coord = new ScriptedCoordinator(_ => batch) { OnClaim = _ => clock.Advance(TimeSpan.FromSeconds(10)) };
     using var harness = _startWorker(coord, new ClaimWorkerOptions {
       PollingIntervalMilliseconds = 20,
       PollingMaxIntervalMilliseconds = 60,
     }, timeProvider: clock);
 
-    await coord.WaitForReleaseAsync(TimeSpan.FromSeconds(10));
-    await coord.WaitForCallsAsync(12, TimeSpan.FromSeconds(10));
+    await _driveClockUntilAsync(clock, coord.WaitForReleaseAsync(TimeSpan.FromSeconds(10)), TimeSpan.FromSeconds(10));
+    await _driveClockUntilAsync(clock, coord.WaitForCallsAsync(12, TimeSpan.FromSeconds(10)), TimeSpan.FromSeconds(10));
 
     await Assert.That(coord.ReleasedAtCall).IsEqualTo(5)
       .Because("the consumers were idle from the first repeat (claim 2) and the release follows the claim at which that "
@@ -410,14 +411,14 @@ public class ClaimWorkerAcquisitionBoundsTests {
       // The epoch of the stream's partition: present only when the service owns partitions by map.
       StreamEpochs = new Dictionary<Guid, long> { [stream] = 3 },
     };
-    var clock = new FakeTimeProvider();
+    var clock = new ArmingClock();
     var coord = new ScriptedCoordinator(_ => batch) { OnClaim = _ => clock.Advance(TimeSpan.FromSeconds(10)) };
     using var harness = _startWorker(coord, new ClaimWorkerOptions {
       PollingIntervalMilliseconds = 20,
       PollingMaxIntervalMilliseconds = 60,
     }, timeProvider: clock);
 
-    await coord.WaitForCallsAsync(16, TimeSpan.FromSeconds(10));
+    await _driveClockUntilAsync(clock, coord.WaitForCallsAsync(16, TimeSpan.FromSeconds(10)), TimeSpan.FromSeconds(10));
 
     await Assert.That(coord.ReleaseCalls).IsEqualTo(0)
       .Because("with ownership by map only the partition's owner may take the rows, which is the releaser: a release "
@@ -429,14 +430,14 @@ public class ClaimWorkerAcquisitionBoundsTests {
     var batch = _batchOfInboxStreams(2);
     var inboxDrain = new FakeInboxDrainChannel();
     inboxDrain.MarkDraining(TrackedGuid.New().Value);
-    var clock = new FakeTimeProvider();
+    var clock = new ArmingClock();
     var coord = new ScriptedCoordinator(_ => batch) { OnClaim = _ => clock.Advance(TimeSpan.FromSeconds(10)) };
     using var harness = _startWorker(coord, new ClaimWorkerOptions {
       PollingIntervalMilliseconds = 20,
       PollingMaxIntervalMilliseconds = 60,
     }, inboxDrainChannel: inboxDrain, timeProvider: clock);
 
-    await coord.WaitForCallsAsync(16, TimeSpan.FromSeconds(10));
+    await _driveClockUntilAsync(clock, coord.WaitForCallsAsync(16, TimeSpan.FromSeconds(10)), TimeSpan.FromSeconds(10));
 
     await Assert.That(coord.ReleaseCalls).IsEqualTo(0)
       .Because("the inbox drain is busy with another stream, so these are queued behind it, not stuck: a release would "
@@ -449,7 +450,7 @@ public class ClaimWorkerAcquisitionBoundsTests {
   public async Task Claim_ThatTakesFarLongerThanTheLearnedNorm_NarrowsTheWindowAsync() {
     // Clean batches grow the window; the clock advances 50 ms per claim so a norm is learned, then one
     // claim takes 5 s. The window must come back narrower even though that batch was clean.
-    var clock = new FakeTimeProvider();
+    var clock = new ArmingClock();
     var coord = new ScriptedCoordinator(_ => _batchOfInboxRows(100)) {
       OnClaim = call => clock.Advance(call == 7 ? TimeSpan.FromSeconds(5) : TimeSpan.FromMilliseconds(50)),
     };
@@ -462,7 +463,7 @@ public class ClaimWorkerAcquisitionBoundsTests {
       AdaptiveOutstandingBudget = false,
     }, timeProvider: clock);
 
-    await coord.WaitForCallsAsync(9, TimeSpan.FromSeconds(10));
+    await _driveClockUntilAsync(clock, coord.WaitForCallsAsync(9, TimeSpan.FromSeconds(10)), TimeSpan.FromSeconds(10));
 
     var before = coord.Requests[6].MaxStreams;
     var after = coord.Requests[7].MaxStreams;
@@ -474,7 +475,7 @@ public class ClaimWorkerAcquisitionBoundsTests {
   [Test]
   public async Task ReleaseCanceledByShutdown_EndsTheLoopWithoutTreatingItAsAFailureAsync() {
     var batch = _batchOfInboxStreams(2);
-    var clock = new FakeTimeProvider();
+    var clock = new ArmingClock();
     var coord = new ScriptedCoordinator(_ => batch) { OnClaim = _ => clock.Advance(TimeSpan.FromSeconds(10)) };
     WorkerHarness? harness = null;
     coord.OnRelease = () => {
@@ -487,7 +488,7 @@ public class ClaimWorkerAcquisitionBoundsTests {
     }, timeProvider: clock);
     using var _ = harness;
 
-    await coord.WaitForReleaseAsync(TimeSpan.FromSeconds(10));
+    await _driveClockUntilAsync(clock, coord.WaitForReleaseAsync(TimeSpan.FromSeconds(10)), TimeSpan.FromSeconds(10));
     await harness.Worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(10));
 
     await Assert.That(coord.ReleaseCalls).IsEqualTo(1);
@@ -778,6 +779,23 @@ public class ClaimWorkerAcquisitionBoundsTests {
       ids.Add(TrackedGuid.New().Value);
     }
     return new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [], InboxStreamIds = ids };
+  }
+
+  private static async Task _driveClockUntilAsync(ArmingClock clock, Task target, TimeSpan timeout) {
+    using var cts = new CancellationTokenSource(timeout);
+    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+    var pump = Task.Run(async () => {
+      while (!target.IsCompleted && !linked.Token.IsCancellationRequested) {
+        var due = await clock.WaitForNextArmedAsync(linked.Token);
+        clock.Advance(due);
+      }
+    }, linked.Token);
+    try {
+      await target.WaitAsync(cts.Token);
+    } finally {
+      await linked.CancelAsync();
+      await pump.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    }
   }
 
   private static WorkerHarness _startWorker(
