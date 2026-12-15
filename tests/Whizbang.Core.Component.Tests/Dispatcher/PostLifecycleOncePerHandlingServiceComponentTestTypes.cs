@@ -169,5 +169,13 @@ public sealed class PlPerspectiveRegistry : IPerspectiveRunnerRegistry {
   public IPerspectiveRunner? GetRunner(string perspectiveName, IServiceProvider serviceProvider) => null;
   public IReadOnlyList<PerspectiveRegistrationInfo> GetRegisteredPerspectives() => [];
   public IReadOnlySet<LifecycleStage> LifecycleStagesWithReceptors { get; } = new HashSet<LifecycleStage>();
-  public IReadOnlyList<Type> GetEventTypes() => [typeof(PlProjectedEvent)];
+  private int _eventTypeReads;
+
+  /// <summary>How many times the dispatcher has read the event types a perspective here applies.</summary>
+  public int EventTypeReads => Volatile.Read(ref _eventTypeReads);
+
+  public IReadOnlyList<Type> GetEventTypes() {
+    Interlocked.Increment(ref _eventTypeReads);
+    return [typeof(PlProjectedEvent)];
+  }
 }
