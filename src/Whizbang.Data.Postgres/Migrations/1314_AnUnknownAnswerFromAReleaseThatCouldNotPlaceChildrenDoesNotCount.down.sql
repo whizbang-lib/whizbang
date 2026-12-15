@@ -24,7 +24,7 @@ DELETE FROM __SCHEMA__.wh_settings WHERE setting_key = 'origin_position_unable_a
 
 SELECT __SCHEMA__.drop_all_overloads('wh_record_origin_answers_ids');
 -- <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs:Fill_AnAnswerWithStreamVersions_RecordsItsOriginOnce_AndOnlyThenAreItsChildrenAskedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs:Fill_AnAnswerAtTheLevelThatNamesIds_RecordsItsOriginOnce_AndOnlyThenAreItsChildrenAskedAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_record_origin_answers_ids(p_origin UUID, p_now TIMESTAMPTZ, p_answered UUID[])
 RETURNS VOID AS $$
   INSERT INTO __SCHEMA__.wh_origin_answers_ids (origin_service_id, recorded_at)
