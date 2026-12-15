@@ -65,6 +65,24 @@ public class CollectiveModelRegistrationStartupStepTests {
   }
 
   [Test]
+  public async Task AHostThatFoldsTheModels_WithEveryHandlerRemoved_RetiresThem_AndKeepsTheirKeysAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    var before = await h.ScalarAsync<string>(MODELS, ("a", _name<StampAccount>()), ("l", _name<StampLedger>()));
+    // The next release: the same perspectives, no collective handler.
+    var services = new ServiceCollection();
+    services.AddSingleton(h.Services.GetRequiredService<Whizbang.Data.Postgres.PostgresArchiveConnection>());
+    services.AddSingleton(h.Services.GetRequiredService<Whizbang.Core.Perspectives.IPerspectiveRunnerRegistry>());
+    await using var release = services.BuildServiceProvider();
+
+    var report = await new CollectiveModelRegistrationStartupStep(release).ExecuteAsync(CancellationToken.None);
+
+    await Assert.That(report.Reason).StartsWith("0 collective model(s) declared: 0 registered,");
+    await Assert.That(await h.ScalarAsync<string>(MODELS, ("a", _name<StampAccount>()), ("l", _name<StampLedger>())))
+      .IsEqualTo(before!.Replace(":true", ":false", StringComparison.Ordinal))
+      .Because("both are folded here and no handler names them: retired, each keeping its key");
+  }
+
+  [Test]
   public async Task AHostWithNoCollectivesAndNoPerspectives_ReachesNoDatabaseAsync() {
     // No connection is registered: reaching the database would throw.
     await using var services = new ServiceCollection().BuildServiceProvider();

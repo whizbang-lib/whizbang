@@ -486,6 +486,11 @@ public static class PostgresDriverExtensions {
         // <docs>data/event-store#packed-vectors-no-longer-read</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Singleton<global::Whizbang.Core.Startup.IStartupStep, StoredVectorReadersStartupStep>(
           StoredVectorReadersStartupStep.FromServices));
+        // TURNKEY: #3028: each model a collective handler names is registered when the host starts, before any eviction
+        // of this build, so an eviction records an absence only for a model a collective covers.
+        // <docs>fundamentals/messaging/collective-events#absences</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Singleton<global::Whizbang.Core.Startup.IStartupStep, global::Whizbang.Data.Postgres.Collective.CollectiveModelRegistrationStartupStep>(
+          static sp => new global::Whizbang.Data.Postgres.Collective.CollectiveModelRegistrationStartupStep(sp)));
         // TURNKEY: the maintenance step that converts audit records written before the pointer default (#1588) to the
         // pointer form (#2326), keeping the bodies of [AuditEvent(IncludeBody = true)] types, under the maintainer duty.
         // <docs>fundamentals/events/system-events#audit-body</docs>

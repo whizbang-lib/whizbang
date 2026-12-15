@@ -727,6 +727,9 @@ public static class ServiceCollectionExtensions {
     // #2625: before an instance becomes ready, it must still read every vector path its stored bodies hold packed.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<global::Whizbang.Core.Startup.IStartupStep, StoredVectorReadersStartupStep>(
       StoredVectorReadersStartupStep.FromServices));
+    // #3028: each model a collective handler names is registered when the host starts, before any eviction of this build.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<global::Whizbang.Core.Startup.IStartupStep, global::Whizbang.Data.Postgres.Collective.CollectiveModelRegistrationStartupStep>(
+      static sp => new global::Whizbang.Data.Postgres.Collective.CollectiveModelRegistrationStartupStep(sp)));
     // #2326: the maintenance step that converts audit records written before the pointer default to the pointer form.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, AuditBodyConversionStep>(
       AuditBodyConversionStep.FromServices));

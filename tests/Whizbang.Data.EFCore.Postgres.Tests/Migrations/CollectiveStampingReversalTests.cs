@@ -9,17 +9,21 @@ using TUnit.Core;
 namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 
 /// <summary>
-/// 1352 and 1353 are reversible (#3028): their reverse scripts, run newest first, drop every table, sequence, column and
+/// 1352 to 1355 are reversible (#3028): their reverse scripts, run newest first, drop every table, sequence, column and
 /// function they added, and put each function they redefined back to a body that no longer reads what they added, so a
 /// release before stamping runs against the rolled-back schema.
 /// </summary>
 /// <docs>operations/infrastructure/migrations#how-a-migration-is-reversed</docs>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1352_ACollectiveApplyStampsTheRecordsItReaches.down.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1353_ACollectiveApplyCatchesUpARecordThatWasAway.down.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1354_ACollectiveModelIsRegisteredWhenItsHostStarts.down.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1355_CollectiveHistoryChangesReadTheSharedRules.down.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard3")]
 public class CollectiveStampingReversalTests : EFCoreTestBase {
   private static readonly string[] _reverseScripts = [
+    "1355_CollectiveHistoryChangesReadTheSharedRules",
+    "1354_ACollectiveModelIsRegisteredWhenItsHostStarts",
     "1353_ACollectiveApplyCatchesUpARecordThatWasAway",
     "1352_ACollectiveApplyStampsTheRecordsItReaches",
   ];
@@ -58,6 +62,7 @@ public class CollectiveStampingReversalTests : EFCoreTestBase {
         .IsEqualTo(0L).Because($"{table}.{column}");
     }
     foreach (var added in new[] { "_wh_collective_depart", "_wh_collective_return", "_wh_collective_depart_archived", "wh_collective_absence_prunable", "wh_collective_model_key",
+        "wh_register_collective_models",
         "_wh_collective_flag_return", "_wh_collective_return_archived",
         "_wh_collective_stamps_when_applied" }) {
       await Assert.That(await _countAsync(conn, "SELECT count(*) FROM pg_proc WHERE proname = $1", added)).IsEqualTo(0L).Because(added);
@@ -80,7 +85,7 @@ public class CollectiveStampingReversalTests : EFCoreTestBase {
     "SELECT COALESCE(string_agg(n.nspname || '.' || p.proname || '/' || p.pronargs || ': ' || r.names, '; '), '') "
     + "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
     + "CROSS JOIN LATERAL (SELECT string_agg(d.name, ',') AS names FROM unnest(ARRAY['history_changed_at', 'catch_up_pending', "
-    + "'wh_collective_stamps', 'stamp_mark', '_wh_collective_depart', '_wh_collective_return', 'wh_collective_absences']) AS d(name) "
+    + "'wh_collective_stamps', 'stamp_mark', 'retired_at', '_wh_collective_depart', '_wh_collective_return', 'wh_collective_absences']) AS d(name) "
     + "WHERE position(d.name in p.prosrc) > 0) r "
     + "WHERE p.proname = $1 AND r.names IS NOT NULL";
 

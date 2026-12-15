@@ -129,11 +129,12 @@ public class CollectiveModelRegistrationSqlTests : EFCoreTestBase {
   }
 
   private static async Task _arrangeAsync(NpgsqlConnection conn) {
-    await using (var create = new NpgsqlCommand($@"
+    await using (var create = new NpgsqlCommand($"""
       CREATE TABLE {TABLE} (
         id UUID NOT NULL PRIMARY KEY,
         data JSONB NOT NULL, metadata JSONB NOT NULL, scope JSONB NOT NULL,
-        created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, version INTEGER NOT NULL)", conn)) {
+        created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, version INTEGER NOT NULL)
+      """, conn)) {
       await create.ExecuteNonQueryAsync();
     }
     await using var reconcile = new NpgsqlCommand("SELECT * FROM reconcile_perspective_registry(@p::jsonb, @svc)", conn);
@@ -147,13 +148,14 @@ public class CollectiveModelRegistrationSqlTests : EFCoreTestBase {
   private static async Task<Guid> _seedFoldedRecordAsync(NpgsqlConnection conn) {
     var record = TrackedGuid.New().Value;
     var eventId = TrackedGuid.New().Value;
-    await using var cmd = new NpgsqlCommand($@"
+    await using var cmd = new NpgsqlCommand($$"""
       INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, scope, version, commit_sequence, flags, created_at)
-      VALUES (@e, @r, @r, 'TestAggregate', @t, '{{""t"":""tenant-a""}}'::jsonb, 1, nextval('wh_commit_seq'), 0, NOW());
-      INSERT INTO {TABLE} (id, data, metadata, scope, created_at, updated_at, version)
-      VALUES (@r, '{{}}'::jsonb, '{{}}'::jsonb, '{{}}'::jsonb, NOW(), NOW(), 1);
+      VALUES (@e, @r, @r, 'TestAggregate', @t, '{"t":"tenant-a"}'::jsonb, 1, nextval('wh_commit_seq'), 0, NOW());
+      INSERT INTO {{TABLE}} (id, data, metadata, scope, created_at, updated_at, version)
+      VALUES (@r, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, NOW(), NOW(), 1);
       INSERT INTO wh_perspective_cursors (stream_id, perspective_name, last_event_id, status, processed_at)
-      VALUES (@r, @p, @e, 0, NOW());", conn);
+      VALUES (@r, @p, @e, 0, NOW());
+      """, conn);
     cmd.Parameters.AddWithValue("e", eventId);
     cmd.Parameters.AddWithValue("r", record);
     cmd.Parameters.AddWithValue("t", EVENT_TYPE);
