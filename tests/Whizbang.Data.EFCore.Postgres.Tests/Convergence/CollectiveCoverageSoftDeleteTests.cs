@@ -127,7 +127,7 @@ public class CollectiveCoverageSoftDeleteTests {
     await h.DrainRewindsAsync();
     await h.FoldAsync(a, credit7);
 
-    await Assert.That(unfinished).IsEqualTo(true).Because("the re-decision deferred the reset for the deleted record, on its open absence");
+    await Assert.That(unfinished).IsTrue().Because("the re-decision deferred the reset for the deleted record, on its open absence");
     await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("7").Because("the reset folds after the undelete, then the credit");
     await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, reset))).IsEquivalentTo(new[] { reopened })
       .Because("the catch-up anchors at the undelete event");
