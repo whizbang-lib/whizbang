@@ -3,6 +3,7 @@
 
 using Npgsql;
 using NpgsqlTypes;
+using Whizbang.Core.Perspectives;
 
 namespace Whizbang.Data.Postgres.Collective;
 
@@ -26,6 +27,18 @@ internal sealed record CollectiveStampFold(
   /// treatment (H43).
   /// </summary>
   public short Coverage { get; init; }
+
+  /// <summary>The apply's recorded fingerprints (#3028 addendum A.5); each null where it recorded none.</summary>
+  public CollectiveRecordedFingerprints Fingerprints { get; init; } = CollectiveRecordedFingerprints.None;
+}
+
+/// <summary>The fingerprints an apply recorded (#3028 addendum A.5): its options, predicate and SET list; each null where none.</summary>
+/// <param name="Options">SHA-256 of the semantic resolved options.</param>
+/// <param name="Predicate">SHA-256 of the rendered WHERE and its values.</param>
+/// <param name="Setters">SHA-256 of the rendered SET list and its values.</param>
+internal sealed record CollectiveRecordedFingerprints(byte[]? Options, byte[]? Predicate, byte[]? Setters) {
+  /// <summary>None recorded.</summary>
+  public static CollectiveRecordedFingerprints None { get; } = new(null, null, null);
 }
 
 /// <summary>
@@ -53,7 +66,15 @@ internal sealed record CollectiveStampRead(
   /// replay that passes it decides the applies that passed the row while it was away.
   /// </summary>
   public IReadOnlyList<(long AbsenceId, Guid ReturnEventId)> Returns { get; init; } = [];
+
+  /// <summary>
+  /// The applies a recapture decides again on this row (#3028 addendum A.6), each with the soft-deleted treatment of its
+  /// target options: read from an open recapture pass whose delta has passed the row, so a flagged rewind decides them
+  /// again under the target. Empty when none.
+  /// </summary>
+  public IReadOnlyDictionary<long, SoftDeletedRowTreatment> Recaptured { get; init; } = new Dictionary<long, SoftDeletedRowTreatment>();
 }
+
 
 /// <summary>An apply that passed a record while it was away, pending at its return (#3028 A.7).</summary>
 /// <param name="ApplyId">The apply's id.</param>
@@ -85,6 +106,9 @@ internal sealed record CollectiveStampQuery(
 internal sealed record CollectiveMarker(long ApplyId, Guid CollectiveId, string EntryKey, long CommitSequence) {
   /// <summary>The coverage the apply recorded (#3028 addendum A.4), bit-packed.</summary>
   public short Coverage { get; init; }
+
+  /// <summary>Whether the apply left a stamp on the row, hot or archived: only an apply read by its id (a recapture's) can have one.</summary>
+  public bool Stamped { get; init; }
 }
 
 /// <summary>One page of a row's markers (#3028 I3), in commit order, after <see cref="After"/>.</summary>
@@ -95,7 +119,13 @@ internal sealed record CollectiveMarker(long ApplyId, Guid CollectiveId, string 
 /// <param name="After">The last marker of the previous page, by commit sequence and apply, or null for the first page.</param>
 /// <param name="Limit">The page size.</param>
 internal sealed record CollectiveMarkerQuery(
-  string Model, Guid Row, string? Tenant, long AfterCommitSequence, (long CommitSequence, long ApplyId)? After, int Limit);
+  string Model, Guid Row, string? Tenant, long AfterCommitSequence, (long CommitSequence, long ApplyId)? After, int Limit) {
+  /// <summary>
+  /// Only these applies, whether or not they left a stamp on the row and wherever they were committed (a recapture's or the
+  /// legacy settling pass's); null reads the row's markers after <see cref="AfterCommitSequence"/>.
+  /// </summary>
+  public IReadOnlyList<long>? ApplyIds { get; init; }
+}
 
 /// <summary>
 /// The reads a replay and a snapshot make of a row's collective stamps (#3028): the stamps to fold, with the stamped
@@ -105,11 +135,12 @@ internal sealed record CollectiveMarkerQuery(
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2077:Formatting SQL queries is security-sensitive", Justification = "Only the schema identifier is formatted in, quoted by PgIdentifier; every value is a bound parameter.")]
 internal static class CollectiveStamps {
   /// <summary>
-  /// The read of one row's stamps and of the stamped applies among <c>@ids</c>: one statement, four kinds of row. A
+  /// The read of one row's stamps and of the stamped applies among <c>@ids</c>: one statement, six kinds of row. A
   /// stamp's apply record is joined by its id; a stamp of an apply that is no longer stamped (partial, #3028 E13) is the
-  /// rule before stamping's, and a stamp whose record is gone comes back with no collective. The fourth is where the
-  /// row's history changed, read from its cursor while its rewind flag is set (I3), so a rewind learns it with no
-  /// statement of its own; one a cleared flag left behind is not read.
+  /// rule before stamping's, and a stamp whose record is gone comes back with no collective. Then whether stamping is in
+  /// force; where the row's history changed, read from its cursor while its rewind flag is set (I3), so a rewind learns
+  /// it with no statement of its own (one a cleared flag left behind is not read); the row's absences that returned and
+  /// are still catching up (A.7); and the applies an open recapture decides again on the row (A.6).
   /// </summary>
   internal static string ReadSql(string? schema) {
     var stamps = _bothTables(schema);
@@ -118,20 +149,30 @@ internal static class CollectiveStamps {
     var inForce = PgIdentifier.Qualify(schema, "_wh_collective_stamping_in_force");
     var cursors = PgIdentifier.Qualify(schema, "wh_perspective_cursors");
     var absences = PgIdentifier.Qualify(schema, "wh_collective_absences");
+    var recaptures = PgIdentifier.Qualify(schema, "wh_collective_recaptures");
+    var recaptured = PgIdentifier.Qualify(schema, "wh_collective_recapture_applies");
+    const string NO_FINGERPRINTS = ", NULL::smallint, NULL::bytea, NULL::bytea, NULL::bytea ";
     return "SELECT 0 AS kind, s.apply_id, p.event_id, p.entry_key, s.seq, s.anchor_event_id, s.anchor_commit_sequence, p.tenant, "
-      + "COALESCE(p.coverage, 0)::smallint AS coverage "
+      + "COALESCE(p.coverage, 0)::smallint AS coverage, p.options_fp, p.predicate_fp, p.setters_fp "
       + $"FROM {stamps} s JOIN {models} m ON m.model_key = s.model_key LEFT JOIN {progress} p ON p.apply_id = s.apply_id "
       + "WHERE m.model_name = @model AND s.row_id = @row AND (@after::bigint IS NULL OR s.seq > @after::bigint) "
       + "AND (p.apply_id IS NULL OR p.stamped) "
-      + "UNION ALL SELECT 1, NULL, p.event_id, p.entry_key, NULL, NULL, NULL, NULL, NULL "
+      + "UNION ALL SELECT 1, NULL, p.event_id, p.entry_key, NULL, NULL, NULL, NULL" + NO_FINGERPRINTS
       + $"FROM {progress} p WHERE p.event_id = ANY(@ids) AND p.stamped "
-      + $"UNION ALL SELECT 2, NULL, NULL, NULL, NULL, NULL, NULL, CASE WHEN {inForce}() THEN 'in force' END, NULL "
-      + "UNION ALL SELECT 4, a.absence_id, a.return_event_id, NULL, NULL, NULL, NULL, NULL, NULL "
+      + $"UNION ALL SELECT 2, NULL, NULL, NULL, NULL, NULL, NULL, CASE WHEN {inForce}() THEN 'in force' END" + NO_FINGERPRINTS
+      // #3028 A.7: the row's absences that returned and are not caught up yet, each at the event it returned at.
+      + "UNION ALL SELECT 4, a.absence_id, a.return_event_id, NULL, NULL, NULL, NULL, NULL" + NO_FINGERPRINTS
       + $"FROM {absences} a WHERE a.model_name = @model AND a.row_id = @row "
       + "AND a.returned_mark IS NOT NULL AND a.caught_up_at IS NULL "
-      + "UNION ALL SELECT 3, NULL, c.history_changed_at, NULL, NULL, NULL, NULL, NULL, NULL "
+      + "UNION ALL SELECT 3, NULL, c.history_changed_at, NULL, NULL, NULL, NULL, NULL" + NO_FINGERPRINTS
       + $"FROM {cursors} c WHERE c.stream_id = @row AND c.perspective_name = @perspective AND c.history_changed_at IS NOT NULL "
       + "AND (c.status & 32) <> 0 "
+      // #3028 addendum A.6: the applies an open recapture decides again on this row, once its delta has passed the row; only
+      // a rewind (which names its perspective) decides them, never a rebuild.
+      + "UNION ALL SELECT 5, a.apply_id, NULL, NULL, NULL, NULL, NULL, NULL, a.target_coverage, NULL, NULL, NULL "
+      + $"FROM {recaptures} r JOIN {recaptured} a ON a.pass_id = r.pass_id JOIN {models} m ON m.model_key = r.model_key "
+      + "WHERE @perspective::text IS NOT NULL AND m.model_name = @model AND r.finished_at IS NULL "
+      + "AND (r.delta_done_at IS NOT NULL OR @row <= r.cursor_row_id) "
       + "ORDER BY 1, 5";
   }
 
@@ -152,6 +193,7 @@ internal static class CollectiveStamps {
     command.Parameters.Add(new NpgsqlParameter("perspective", NpgsqlDbType.Text) { Value = (object?)query.Perspective ?? DBNull.Value });
     var stamps = new List<CollectiveStampFold>();
     var stamped = new HashSet<(Guid, string)>();
+    var recaptured = new Dictionary<long, SoftDeletedRowTreatment>();
     var inForce = false;
     Guid? changedAt = null;
     var returns = new List<(long, Guid)>();
@@ -168,6 +210,10 @@ internal static class CollectiveStamps {
             await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(6),
             await reader.IsDBNullAsync(7, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(7)) {
             Coverage = reader.GetInt16(8),
+            Fingerprints = new CollectiveRecordedFingerprints(
+              reader.GetValue(9) as byte[],
+              reader.GetValue(10) as byte[],
+              reader.GetValue(11) as byte[]),
           });
           break;
         case 1:
@@ -179,12 +225,15 @@ internal static class CollectiveStamps {
         case 3:
           changedAt = reader.GetGuid(2);
           break;
-        default:
+        case 4:
           returns.Add((reader.GetInt64(1), reader.GetGuid(2)));
+          break;
+        default:
+          recaptured[reader.GetInt64(1)] = CollectiveCoverageBits.SoftDeletedRows(reader.GetInt16(8));
           break;
       }
     }
-    return new CollectiveStampRead(stamps, stamped, inForce) { HistoryChangedAt = changedAt, Returns = returns };
+    return new CollectiveStampRead(stamps, stamped, inForce) { HistoryChangedAt = changedAt, Returns = returns, Recaptured = recaptured };
   }
 
   /// <summary>
@@ -199,14 +248,21 @@ internal static class CollectiveStamps {
     var events = PgIdentifier.Qualify(schema, "wh_event_store");
     var archive = PgIdentifier.Qualify(schema, "wh_event_archive");
     var archived = PgIdentifier.Qualify(schema, "wh_collective_stamps_archive");
-    return "SELECT p.apply_id, p.event_id, p.entry_key, c.cs, COALESCE(p.coverage, 0)::smallint "
+    // #3028 addendum A.6, D5: an apply named by its id (a recapture's, or one the legacy settling pass settles) is read
+    // whether or not it is stamped or left a stamp on the row, hot or archived (D4), wherever it was committed; it is still
+    // read only in the row's tenant and only when it completed.
+    return "SELECT p.apply_id, p.event_id, p.entry_key, c.cs, COALESCE(p.coverage, 0)::smallint, "
+      + $"(EXISTS (SELECT 1 FROM {stamps} s WHERE s.model_key = p.model_key AND s.row_id = @row AND s.apply_id = p.apply_id) "
+      + $"OR EXISTS (SELECT 1 FROM {archived} s WHERE s.model_key = p.model_key AND s.row_id = @row AND s.apply_id = p.apply_id)) AS stamped "
       + $"FROM {progress} p JOIN {models} m ON m.model_key = p.model_key "
       + $"CROSS JOIN LATERAL (SELECT COALESCE((SELECT e.commit_sequence FROM {events} e WHERE e.event_id = p.event_id), "
       + $"(SELECT a.commit_sequence FROM {archive} a WHERE a.event_id = p.event_id)) AS cs) c "
-      + "WHERE m.model_name = @model AND p.tenant IS NOT DISTINCT FROM @tenant AND p.stamped AND p.completed AND NOT p.abandoned "
-      + "AND c.cs > @after_cs AND (@page_cs::bigint IS NULL OR (c.cs, p.apply_id) > (@page_cs::bigint, @page_apply::bigint)) "
+      + "WHERE m.model_name = @model AND p.tenant IS NOT DISTINCT FROM @tenant AND p.completed AND NOT p.abandoned "
+      + "AND (@page_cs::bigint IS NULL OR (c.cs, p.apply_id) > (@page_cs::bigint, @page_apply::bigint)) "
+      + "AND CASE WHEN @applies::bigint[] IS NULL THEN p.stamped AND c.cs > @after_cs "
       + $"AND NOT EXISTS (SELECT 1 FROM {stamps} s WHERE s.model_key = p.model_key AND s.row_id = @row AND s.apply_id = p.apply_id) "
       + $"AND NOT EXISTS (SELECT 1 FROM {archived} s WHERE s.model_key = p.model_key AND s.row_id = @row AND s.apply_id = p.apply_id) "
+      + "ELSE p.apply_id = ANY(@applies::bigint[]) AND c.cs IS NOT NULL END "
       + "ORDER BY c.cs, p.apply_id LIMIT @limit";
   }
 
@@ -227,11 +283,15 @@ internal static class CollectiveStamps {
     command.Parameters.Add(new NpgsqlParameter("page_cs", NpgsqlDbType.Bigint) { Value = (object?)query.After?.CommitSequence ?? DBNull.Value });
     command.Parameters.Add(new NpgsqlParameter("page_apply", NpgsqlDbType.Bigint) { Value = (object?)query.After?.ApplyId ?? DBNull.Value });
     command.Parameters.Add(new NpgsqlParameter("limit", NpgsqlDbType.Integer) { Value = query.Limit });
+    command.Parameters.Add(new NpgsqlParameter("applies", NpgsqlDbType.Array | NpgsqlDbType.Bigint) {
+      Value = query.ApplyIds is { } applies ? applies.ToArray() : DBNull.Value,
+    });
     var markers = new List<CollectiveMarker>();
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       markers.Add(new CollectiveMarker(reader.GetInt64(0), reader.GetGuid(1), reader.GetString(2), reader.GetInt64(3)) {
         Coverage = reader.GetInt16(4),
+        Stamped = reader.GetBoolean(5),
       });
     }
     return markers;

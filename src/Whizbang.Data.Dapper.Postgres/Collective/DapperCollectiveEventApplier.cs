@@ -101,35 +101,12 @@ public static class DapperCollectiveEventApplier<TModel> where TModel : class {
 
     using var _ = resolver.EnterContext(evt.Scope);
 
-    // The query context lets the handler's Where reference sibling perspectives; the Dapper filter compiler
-    // resolves their table names through it and emits a correlated EXISTS.
-    var query = new DapperCollectiveQuery(siblingTables);
-    if (entry.Invoker(handlerInstance, evt, query) is not ICollectiveSpec<TModel> spec) {
-      throw new InvalidOperationException(
-        $"Handler {TypeNameFormatter.DisplayName(entry.HandlerType)}.{entry.MethodName} returned null or a non-{nameof(ICollectiveSpec<>)}<{TypeNameFormatter.ForLog(typeof(TModel))}> instance.");
-    }
-
-    // Resolve the apply-hook plan (store columns incl. the default updated_at/version stamping, model-field
-    // setters, and cohort-WHERE modifiers) once for this apply. One ApplyTimestamp is shared across every batch.
-    var hookPlan = CollectiveApplyHookPlanner.ResolveForEvent<TModel>(hookRegistry, evt);
-
-    var setClause = DapperCollectiveSpecCompiler<TModel>.Compile(
-      spec, DapperCollectiveEventApplierJson.Options, parameterPrefix: "set",
-      hookSetters: hookPlan.ModelFieldSetters, removedFields: hookPlan.RemovedModelFields);
-
-    // Compose the effective WHERE. The resolver's scope envelope is ALWAYS computed and always binds (D0
-    // safety on shared multi-tenant tables): Framework AND-composes it with the optional handler Where —
-    // Custom AND-composes it with the mandatory handler cohort Where. A hook can refine (AndWhere) or replace
-    // (ReplaceWhere) the cohort, but the scope envelope still binds — a hook never escapes its scope.
-    var scopeFilter = resolver.ScopeFilter<TModel>(evt.Scope);
-    var effectiveWhere = CollectiveWhereComposer.Compose(entry.ScopeHandling, scopeFilter, hookPlan.ComposeCohort(spec.Where));
-    var whereClause = CollectivePredicateSqlCompiler<TModel>.Compile(
-      effectiveWhere, parameterPrefix: "where", outerTableName: tableName);
+    var (spec, hookPlan, setClause, whereClause) = _render(entry, handlerInstance, evt, resolver, tableName, siblingTables, hookRegistry);
 
     // #3028 addendum A.3: the options this apply runs with, resolved once, field by field, and recorded on the apply.
     var resolved = options.Resolve(entry, spec.Options);
     var effectiveOptions = options with { BatchSize = resolved.BatchSize, StatementTimeoutSeconds = resolved.StatementTimeoutSeconds };
-    var setList = setClause.SqlFragment + hookPlan.RenderStoreColumnSetTail(CollectiveApplyProgress.APPLIED_AT_SQL);
+    var setList = _setList(setClause, hookPlan);
     var recording = CollectiveApplyRecording.Of(evt, resolved);
     var record = CollectiveApplyProgress.Parameters(new CollectiveApplyRecord(
       TypeNameFormatter.FormatClrTypeName(typeof(TModel)), recording.Tenant, recording.Options,
@@ -317,6 +294,76 @@ public static class DapperCollectiveEventApplier<TModel> where TModel : class {
   // The cohort predicate, kept to the live record when the apply leaves soft-deleted records alone (#3028 A.1).
   private static string _withLiveOnly(string where, string liveOnly) =>
     liveOnly.Length == 0 ? where : "(" + where + ")" + liveOnly;
+
+  /// <summary>
+  /// The fingerprints of the predicate and the <c>SET</c> list <see cref="ApplyAsync"/> would record for
+  /// <paramref name="evt"/> today (#3028 addendum A.5): rendered as the apply renders them, nothing run.
+  /// </summary>
+  /// <param name="entry">The handler's apply entry.</param>
+  /// <param name="handlerInstance">The handler.</param>
+  /// <param name="evt">The stored collective.</param>
+  /// <param name="resolver">The resolver of the collective's scope kind.</param>
+  /// <param name="tableName">The perspective table.</param>
+  /// <param name="siblingTables">The sibling perspectives' tables a predicate may read.</param>
+  /// <param name="hookRegistry">The apply hooks, or null for none.</param>
+  /// <returns>The fingerprints.</returns>
+  /// <docs>fundamentals/messaging/collective-events#when-the-code-or-the-defaults-change</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Collective/DapperCollectiveApplyProgressTests.cs:TheRenderedFingerprints_EqualTheOnesTheApplyRecordedAsync</tests>
+  public static CollectiveSpecFingerprints Fingerprint(
+      CollectiveApplyEntry entry, object handlerInstance, ICollectiveEvent evt, ICollectiveScopeResolver resolver, string tableName,
+      IReadOnlyDictionary<Type, string> siblingTables, CollectiveApplyHookRegistry? hookRegistry = null) {
+    ArgumentNullException.ThrowIfNull(entry);
+    ArgumentNullException.ThrowIfNull(handlerInstance);
+    ArgumentNullException.ThrowIfNull(evt);
+    ArgumentNullException.ThrowIfNull(resolver);
+    ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+    ArgumentNullException.ThrowIfNull(siblingTables);
+    using var _ = resolver.EnterContext(evt.Scope);
+    var (_, hookPlan, setClause, whereClause) = _render(entry, handlerInstance, evt, resolver, tableName, siblingTables, hookRegistry);
+    return new CollectiveSpecFingerprints(
+      CollectiveFingerprint.Of(whereClause.SqlFragment, whereClause.Parameters),
+      CollectiveFingerprint.Of(_setList(setClause, hookPlan), setClause.Parameters));
+  }
+
+  // The full SET list: the setters, then the store columns the hooks write.
+  private static string _setList(DapperCollectiveSpecCompiler<TModel>.CompiledSetClause setClause, CollectiveApplyHookPlan<TModel> hookPlan) =>
+    setClause.SqlFragment + hookPlan.RenderStoreColumnSetTail(CollectiveApplyProgress.APPLIED_AT_SQL);
+
+  /// <summary>
+  /// The handler's spec, the hook plan, and the compiled <c>SET</c> clause and predicate: one rendering, shared by the
+  /// apply and its fingerprints. Runs inside the scope context the caller entered.
+  /// </summary>
+  private static (ICollectiveSpec<TModel> Spec, CollectiveApplyHookPlan<TModel> HookPlan,
+      DapperCollectiveSpecCompiler<TModel>.CompiledSetClause SetClause, CollectivePredicateSqlCompiler<TModel>.CompiledWhereClause WhereClause) _render(
+      CollectiveApplyEntry entry, object handlerInstance, ICollectiveEvent evt, ICollectiveScopeResolver resolver, string tableName,
+      IReadOnlyDictionary<Type, string> siblingTables, CollectiveApplyHookRegistry? hookRegistry) {
+    // The query context lets the handler's Where reference sibling perspectives; the Dapper filter compiler
+    // resolves their table names through it and emits a correlated EXISTS.
+    var query = new DapperCollectiveQuery(siblingTables);
+    if (entry.Invoker(handlerInstance, evt, query) is not ICollectiveSpec<TModel> spec) {
+      throw new InvalidOperationException(
+        $"Handler {TypeNameFormatter.DisplayName(entry.HandlerType)}.{entry.MethodName} returned null or a non-{nameof(ICollectiveSpec<>)}<{TypeNameFormatter.ForLog(typeof(TModel))}> instance.");
+    }
+
+    // Resolve the apply-hook plan (store columns incl. the default updated_at/version stamping, model-field
+    // setters, and cohort-WHERE modifiers) once for this apply. One ApplyTimestamp is shared across every batch.
+    var hookPlan = CollectiveApplyHookPlanner.ResolveForEvent<TModel>(hookRegistry, evt);
+
+    var setClause = DapperCollectiveSpecCompiler<TModel>.Compile(
+      spec, DapperCollectiveEventApplierJson.Options, parameterPrefix: "set",
+      hookSetters: hookPlan.ModelFieldSetters, removedFields: hookPlan.RemovedModelFields);
+
+    // Compose the effective WHERE. The resolver's scope envelope is ALWAYS computed and always binds (D0
+    // safety on shared multi-tenant tables): Framework AND-composes it with the optional handler Where —
+    // Custom AND-composes it with the mandatory handler cohort Where. A hook can refine (AndWhere) or replace
+    // (ReplaceWhere) the cohort, but the scope envelope still binds — a hook never escapes its scope.
+    var scopeFilter = resolver.ScopeFilter<TModel>(evt.Scope);
+    var effectiveWhere = CollectiveWhereComposer.Compose(entry.ScopeHandling, scopeFilter, hookPlan.ComposeCohort(spec.Where));
+    var whereClause = CollectivePredicateSqlCompiler<TModel>.Compile(
+      effectiveWhere, parameterPrefix: "where", outerTableName: tableName);
+
+    return (spec, hookPlan, setClause, whereClause);
+  }
 }
 
 /// <summary>

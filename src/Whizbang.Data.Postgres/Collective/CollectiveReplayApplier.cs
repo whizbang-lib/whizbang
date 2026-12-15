@@ -74,6 +74,9 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
   private readonly int _maxCatchUp;
   private readonly Func<string, Guid, Guid?, CancellationToken, Task<long>>? _stampMark;
   private readonly Func<IReadOnlyList<Guid>, CancellationToken, Task<IReadOnlyDictionary<Guid, Guid>>>? _collectiveStreams;
+  private readonly CollectiveDefaults _defaults;
+  // #3028 addendum A.5: the applies this process compared with today's code and defaults; null compares none.
+  private readonly CollectiveFingerprintChecks? _fingerprintChecks;
 
   // #3028: the handlers whose applies of a merged collective are stamped, by the event instance the replay folds. The rule
   // before stamping folds the collective's other handlers only; the stamps fold these.
@@ -261,6 +264,8 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     _collectiveStreamTypes = [.. entries.Select(e => TypeNameFormatter.FormatClrTypeName(e.EventType)).Distinct(StringComparer.Ordinal)];
     // #3048: the scope's replay keeps each collective's compiled spec, up to the host's capacity.
     var defaults = services.GetService<CollectiveDefaults>() ?? CollectiveDefaults.BuiltIn();
+    _defaults = defaults;
+    _fingerprintChecks = services.GetService<CollectiveFingerprintChecks>();
     var capacity = defaults.ReplaySpecCacheCapacity;
     _redecisionWarnThreshold = defaults.RedecisionWarnThreshold;
     _maxCatchUp = Math.Max(1, defaults.MaxCatchUpAppliesPerRewind);
@@ -398,6 +403,8 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     var orderedCollectives = legacyCollectives.OrderBy(static e => e.MessageId.Value.ToString("D"), StringComparer.Ordinal).ToList();
     _putSharedStreamsInCommitOrder(orderedCollectives, legacy, positions);
     var folds = await _stampedFoldsAsync(modelType, streamEvents, start, stamping, allCollectives, cancellationToken).ConfigureAwait(false);
+    // #3028 addendum A.5: each stamped apply is compared with today's code and defaults once per process, and reported.
+    await _compareFingerprintsAsync(modelType, folds, cancellationToken).ConfigureAwait(false);
     // #3028 I3: a history change decides again the applies whose cut is at or after it; the others fold as recorded.
     var placed = await _decisionsAsync(modelType, streamEvents, start, stamping, folds, allCollectives, cancellationToken).ConfigureAwait(false);
     // #3028 A.7: the applies that passed the row while it was away fold at its return point.
@@ -610,6 +617,13 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
         start.PerspectiveName),
       cancellationToken)
       .ConfigureAwait(false);
+    // #3028 D5: the applies the legacy settling pass settles leave the rule before stamping; the pass decides each again at
+    // its commit-order cut instead, as a stamped apply's marker.
+    if (CollectiveRedecisionScope.For(TypeNameFormatter.FormatClrTypeName(modelType)) is { Legacy: true } legacy) {
+      var settled = new HashSet<(Guid CollectiveId, string EntryKey)>(read.StampedApplies);
+      settled.UnionWith(legacy.Applies.Values.Select(static t => (t.CollectiveId, t.EntryKey)));
+      read = read with { StampedApplies = settled };
+    }
     foreach (var collective in collectives) {
       var keys = _modelEntryKeys(modelType, collective.Payload.GetType());
       var stamped = keys.Where(k => read.StampedApplies.Contains((collective.MessageId.Value, k))).ToHashSet(StringComparer.Ordinal);
@@ -1213,7 +1227,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
 
   // A collective apply reaching replay is guaranteed self-referential by WHIZ106, so it never queries siblings.
   // If one does, fail loudly rather than silently produce a wrong rebuild.
-  private sealed class NoReplayQuery : ICollectiveQuery {
+  internal sealed class NoReplayQuery : ICollectiveQuery {
     public static readonly NoReplayQuery Instance = new();
     public IQueryable<PerspectiveRow<TOther>> Of<TOther>() where TOther : class =>
       throw new NotSupportedException(

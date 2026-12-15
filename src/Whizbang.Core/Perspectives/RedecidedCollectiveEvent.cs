@@ -75,10 +75,11 @@ internal sealed class RedecidedCollectiveEvent : ICollectiveEvent {
   public Guid CollectiveEventId { get; init; }
 
   /// <summary>
-  /// What the apply recorded for a soft-deleted record (#3028 addendum A.1, bits 0 and 1 of its coverage). A decision at a
-  /// cut where the record is deleted follows it (H43): under <see cref="SoftDeletedRowTreatment.Defer"/> or
-  /// <see cref="SoftDeletedRowTreatment.Skip"/> the apply does not reach the record, and under Defer it is pending at the
-  /// record's undelete. An apply that recorded none applies in place, as applies did before coverage was recorded.
+  /// What the apply recorded for a soft-deleted record (#3028 addendum A.1, bits 0 and 1 of its coverage), or a recapture's
+  /// target for it (addendum A.6). A decision at a cut where the record is deleted follows it (H43): under
+  /// <see cref="SoftDeletedRowTreatment.Defer"/> or <see cref="SoftDeletedRowTreatment.Skip"/> the apply does not reach the
+  /// record, and under Defer it is pending at the record's undelete. An apply that recorded none applies in place, as
+  /// applies did before coverage was recorded.
   /// </summary>
   public SoftDeletedRowTreatment SoftDeletedRows { get; init; } = SoftDeletedRowTreatment.Apply;
 

@@ -168,6 +168,41 @@ public sealed record CollectiveDefaults {
   public int StampPruneMaxBatchesPerCycle { get; set; } = 50;
 
   /// <summary>
+  /// How many records one page of a recapture's delta replays and compares (#3028 addendum A.6, bounds row 15). The pass
+  /// holds one page at a time and commits its flags, counts and cursor with each page. Default 1000. Must be positive.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#recapturing-recorded-decisions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRecaptureTests.cs:TheDelta_HoldsOnePageAtATime_AndResumesAtItsCursorAsync</tests>
+  public int RecaptureBatchSize { get; set; } = 1000;
+
+  /// <summary>
+  /// How many pages of a recapture's delta, or of the legacy settling pass, one cycle runs before it returns (#3028
+  /// addendum section B, rows 5 and 15). The pass resumes at its stored cursor on the next cycle. Default 50. Must be
+  /// positive.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#recapturing-recorded-decisions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRecaptureTests.cs:TheDelta_HoldsOnePageAtATime_AndResumesAtItsCursorAsync</tests>
+  public int MaxBatchesPerCycle { get; set; } = 50;
+
+  /// <summary>
+  /// How many applies one process remembers having compared with today's code and defaults (#3028 addendum A.5, bounds
+  /// row 13): each apply is compared once per process, the first time a replay folds it. Past this many the memory starts
+  /// again, so an apply may be compared, and reported, once more. Default 65536; zero compares on every fold.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#when-the-code-or-the-defaults-change</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveFingerprintTests.cs:ARebuildOfManyRows_ComparesEachApplyOnceAsync</tests>
+  public int FingerprintCheckCapacity { get; set; } = 65536;
+
+  /// <summary>
+  /// The most recorded applies the startup drift report counts under one changed handler or default (#3028 addendum A.5,
+  /// bounds row 14): one capped count each, reported as "at least" this many when it reaches the cap. Default 10000. Must
+  /// be positive.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#when-the-code-or-the-defaults-change</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveFingerprintTests.cs:AChangedHandler_IsReportedOnce_WithACappedCountAsync</tests>
+  public int DriftReportCountCap { get; set; } = 10000;
+
+  /// <summary>
   /// The framework default policy, a new instance on every call. A method, not a property: the configuration binder binds
   /// a type's properties, so a shared default reachable as one could be changed by a key under
   /// <c>Whizbang:Collectives:Default</c>, and the binder recursed into it.
@@ -260,6 +295,16 @@ public sealed record CollectiveDefaults {
     if (StampPruneMaxBatchesPerCycle < 1) {
       throw new InvalidOperationException(
         $"{SECTION}:StampPruneMaxBatchesPerCycle must be at least 1, was {StampPruneMaxBatchesPerCycle}.");
+    }
+    _requirePositive(RecaptureBatchSize, nameof(RecaptureBatchSize));
+    _requirePositive(MaxBatchesPerCycle, nameof(MaxBatchesPerCycle));
+    _requirePositive(DriftReportCountCap, nameof(DriftReportCountCap));
+  }
+
+  // A bound of a background pass: zero or less would stall the pass or count nothing.
+  private static void _requirePositive(int value, string name) {
+    if (value < 1) {
+      throw new InvalidOperationException($"{SECTION}:{name} must be at least 1, was {value}.");
     }
   }
 }

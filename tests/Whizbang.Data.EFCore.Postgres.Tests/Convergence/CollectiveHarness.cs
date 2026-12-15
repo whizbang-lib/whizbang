@@ -883,9 +883,25 @@ internal static class CollectivePhases {
     _ = await new PostgresStreamPurger(harness.OpenConnectionAsync).PurgeAsync(request);
   }
 
-  /// <summary>P7: the one-time legacy settling pass (#3028 D5), as a dry run that counts or as the pass that settles.</summary>
-  public static Task<long> SettleLegacyAsync(CollectiveHarness harness, bool dryRun) =>
-    throw new NotImplementedException("#3028 P7: legacy settling does not exist yet.");
+  /// <summary>
+  /// P7: the one-time legacy settling pass (#3028 D5), through the registered <see cref="ICollectiveLegacySettling"/>: a dry
+  /// run returns the records whose stored value differs from the settled one, the pass the records it settled.
+  /// </summary>
+  public static async Task<long> SettleLegacyAsync(CollectiveHarness harness, bool dryRun) {
+    var result = await harness.Services.GetRequiredService<ICollectiveLegacySettling>().SettleAsync(typeof(StampAccount), dryRun);
+    return dryRun ? result.Differing : result.SettledRows;
+  }
+
+  /// <summary>
+  /// Makes every recorded apply one an earlier release recorded (#3028 I6): no stamps, and no stamping state, model, tenant,
+  /// options or fingerprints on its record.
+  /// </summary>
+  public static async Task MakeLegacyAsync(CollectiveHarness harness) {
+    await harness.ExecuteAsync("DELETE FROM wh_collective_stamps");
+    await harness.ExecuteAsync(
+      "UPDATE wh_collective_apply_progress SET stamped = FALSE, stamps = 0, stamped_through_id = NULL, model_key = NULL, tenant = NULL, "
+      + "coverage = NULL, options = NULL, options_fp = NULL, predicate_fp = NULL, setters_fp = NULL");
+  }
 
   /// <summary>P6: the recapture of <paramref name="applies"/> (#3028 addendum A.6), through the registered <see cref="ICollectiveRecapture"/>.</summary>
   public static Task<CollectiveRecaptureResult> RecaptureAsync(

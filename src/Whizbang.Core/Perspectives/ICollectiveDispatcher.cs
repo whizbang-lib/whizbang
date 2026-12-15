@@ -48,6 +48,24 @@ public interface ICollectiveDispatcher {
     object dbContextOrSession,
     Func<CancellationToken, ValueTask>? onBatchApplied = null,
     CancellationToken cancellationToken = default);
+
+  /// <summary>
+  /// The fingerprints of the predicate and <c>SET</c> list <paramref name="entry"/>'s handler renders for
+  /// <paramref name="evt"/> today (#3028 addendum A.5), through the executor and resolver <see cref="DispatchAsync"/> would
+  /// use, without applying anything. Null when the driver cannot render them; the default.
+  /// </summary>
+  /// <param name="entry">The handler's apply entry.</param>
+  /// <param name="evt">The stored collective.</param>
+  /// <param name="dbContextOrSession">The driver's session.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The fingerprints, or null.</returns>
+  /// <docs>fundamentals/messaging/collective-events#when-the-code-or-the-defaults-change</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveFingerprintTests.cs</tests>
+  Task<CollectiveSpecFingerprints?> FingerprintAsync(
+    CollectiveApplyEntry entry,
+    ICollectiveEvent evt,
+    object dbContextOrSession,
+    CancellationToken cancellationToken = default) => Task.FromResult<CollectiveSpecFingerprints?>(null);
 }
 
 /// <summary>

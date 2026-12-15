@@ -25,24 +25,95 @@ public sealed partial class CollectiveReplayApplier {
       Type modelType, IReadOnlyList<MessageEnvelope<IEvent>> streamEvents, CollectiveReplayStart start, CollectiveStampRead stamping,
       List<StampedFold> folds, List<MessageEnvelope<IEvent>> read, CancellationToken cancellationToken) {
     var ordered = folds.OrderBy(static f => f.Stamp.Seq).ToList();
-    if (stamping.HistoryChangedAt is not Guid changedAt) {
+    // #3028 addendum A.6, D5: the applies a recapture or the legacy settling pass decides again on this row, under their
+    // targets, wherever their cut is.
+    var targets = _redecisionTargets(modelType, stamping);
+    var historyChanged = stamping.HistoryChangedAt is Guid;
+    if (!historyChanged && targets.Count == 0) {
       return ordered.ConvertAll(static f => new PlacedFold(f.After, _asStampedFold(f), f.Stamp.ApplyId));
     }
-    var from = _indexOf(streamEvents, changedAt);
-    var placed = new List<PlacedFold>(ordered.Count);
-    foreach (var fold in ordered) {
-      var anchorGone = fold.Stamp.AnchorEventId is not Guid anchor
-        || (anchor != start.AfterEventId && _indexOf(streamEvents, anchor) is null);
-      placed.Add(from is int index && fold.After < index && !anchorGone
-        ? new PlacedFold(fold.After, _asStampedFold(fold), fold.Stamp.ApplyId)
-        : new PlacedFold(fold.After, _asRedecided(
-          fold.Collective, fold.Stamp.EntryKey!, fold.Stamp.ApplyId, _anchorAt(fold.After, streamEvents, start), wasReached: true,
-          fold.Stamp.Coverage), fold.Stamp.ApplyId));
+    int? from = stamping.HistoryChangedAt is Guid changedAt ? _indexOf(streamEvents, changedAt) : null;
+    var placed = ordered.ConvertAll(fold => _placeStamp(fold, streamEvents, start, targets, historyChanged ? from ?? -1 : null));
+    if (historyChanged) {
+      placed.AddRange(await _markerDecisionsAsync(
+        modelType, streamEvents, start, new MarkerRead(from ?? 0, null, targets, Legacy: false), read, cancellationToken).ConfigureAwait(false));
     }
-    placed.AddRange(await _markerDecisionsAsync(modelType, streamEvents, start, from ?? 0, read, cancellationToken).ConfigureAwait(false));
+    var decided = placed.Select(static p => p.Envelope.Payload).OfType<RedecidedCollectiveEvent>().Select(static r => r.ApplyId)
+      .Concat(ordered.Select(static f => f.Stamp.ApplyId)).ToHashSet();
+    var remaining = targets.Keys.Where(id => !decided.Contains(id)).ToList();
+    if (remaining.Count > 0) {
+      placed.AddRange(await _markerDecisionsAsync(
+        modelType, streamEvents, start, new MarkerRead(0, remaining, targets, _isLegacy(modelType)), read, cancellationToken)
+        .ConfigureAwait(false));
+    }
     _recordRedecisions(modelType, start, placed.Count(static p => p.Envelope.Payload is RedecidedCollectiveEvent));
     return placed;
   }
+
+  /// <summary>
+  /// Where one stamp folds: as recorded, or decided again at its cut. It is decided again when a recapture or the legacy
+  /// settling pass targets its apply, or when the history changed at or before its cut (<paramref name="changedFrom"/>, the
+  /// index of the first event the change touched, -1 when the replay does not fold that event; null when nothing changed),
+  /// or when the replay no longer folds its anchor after a change.
+  /// </summary>
+  private static PlacedFold _placeStamp(
+      StampedFold fold, IReadOnlyList<MessageEnvelope<IEvent>> streamEvents, CollectiveReplayStart start,
+      Dictionary<long, SoftDeletedRowTreatment> targets, int? changedFrom) {
+    var stamp = fold.Stamp;
+    var targeted = targets.TryGetValue(stamp.ApplyId, out var target);
+    if (!targeted && _keepsRecorded(fold, streamEvents, start, changedFrom)) {
+      return new PlacedFold(fold.After, _asStampedFold(fold), stamp.ApplyId);
+    }
+    var soft = targeted ? target : CollectiveCoverageBits.SoftDeletedRows(stamp.Coverage);
+    return new PlacedFold(fold.After, _asRedecided(
+      new RedecidedApply(fold.Collective, stamp.EntryKey!, stamp.ApplyId, WasReached: true, soft), _anchorAt(fold.After, streamEvents, start)),
+      stamp.ApplyId);
+  }
+
+  // Whether a stamp no request targets folds as recorded: nothing changed, or the change is after its cut and its anchor is
+  // still folded.
+  private static bool _keepsRecorded(
+      StampedFold fold, IReadOnlyList<MessageEnvelope<IEvent>> streamEvents, CollectiveReplayStart start, int? changedFrom) {
+    if (changedFrom is not int from) {
+      return true;
+    }
+    var anchorGone = fold.Stamp.AnchorEventId is not Guid anchor
+      || (anchor != start.AfterEventId && _indexOf(streamEvents, anchor) is null);
+    return from >= 0 && fold.After < from && !anchorGone;
+  }
+
+  /// <summary>One apply decided again: the collective, the handler, the apply, its recorded decision and its treatment.</summary>
+  private readonly record struct RedecidedApply(
+    MessageEnvelope<IEvent> Collective, string EntryKey, long ApplyId, bool WasReached, SoftDeletedRowTreatment SoftDeletedRows);
+
+  /// <summary>
+  /// The applies a recapture or the legacy settling pass decides again on the row being replayed (#3028 addendum A.6, D5),
+  /// each with the soft-deleted treatment its decision is made under: those an open recapture whose delta has passed the
+  /// row names (read with the row's stamps), and those this flow's request names.
+  /// </summary>
+  private static Dictionary<long, SoftDeletedRowTreatment> _redecisionTargets(Type modelType, CollectiveStampRead stamping) {
+    var targets = new Dictionary<long, SoftDeletedRowTreatment>(stamping.Recaptured);
+    if (CollectiveRedecisionScope.For(TypeNameFormatter.FormatClrTypeName(modelType)) is { } request) {
+      foreach (var (applyId, target) in request.Applies) {
+        targets[applyId] = target.SoftDeletedRows;
+      }
+    }
+    return targets;
+  }
+
+  // Whether this flow's request for the model names applies recorded before stamping (the legacy settling pass).
+  private static bool _isLegacy(Type modelType) =>
+    CollectiveRedecisionScope.For(TypeNameFormatter.FormatClrTypeName(modelType)) is { Legacy: true };
+
+  /// <summary>
+  /// Which markers <see cref="_markerDecisionsAsync"/> reads: those whose commit-order cut is at or after the stream event at
+  /// <paramref name="From"/>, or, when <paramref name="ApplyIds"/> names them, those applies wherever they were committed.
+  /// </summary>
+  /// <param name="From">The index of the first stream event a history change touched.</param>
+  /// <param name="ApplyIds">The applies to read by id, or null.</param>
+  /// <param name="Targets">The applies decided again under a target, with its soft-deleted treatment.</param>
+  /// <param name="Legacy">Whether the applies named are recorded before stamping, so a stamp one left counts as reached.</param>
+  private sealed record MarkerRead(int From, IReadOnlyList<long>? ApplyIds, IReadOnlyDictionary<long, SoftDeletedRowTreatment> Targets, bool Legacy);
 
   /// <summary>
   /// Records how many applies this rewind decides again, and warns, naming the row, when they pass the threshold: the
@@ -61,14 +132,15 @@ public sealed partial class CollectiveReplayApplier {
   static partial void LogManyRedecisions(Microsoft.Extensions.Logging.ILogger logger, int count, string modelName, Guid? rowId, int threshold);
 
   /// <summary>
-  /// The row's markers whose commit-order cut is at or after the stream event at <paramref name="from"/>, each decided
-  /// again there (#3028 E1b). Only an apply committed after the earliest commit sequence from there on can have its cut
-  /// there, so only those are read, a page at a time.
+  /// The row's markers <paramref name="which"/> names, each decided again at its commit-order cut: those whose cut is at or
+  /// after the first event a history change touched (#3028 E1b), of which only an apply committed after the earliest commit
+  /// sequence from there on can have its cut there, so only those are read; or the applies a request names, by id. Read a
+  /// page at a time.
   /// </summary>
   private async Task<List<PlacedFold>> _markerDecisionsAsync(
-      Type modelType, IReadOnlyList<MessageEnvelope<IEvent>> streamEvents, CollectiveReplayStart start, int from,
+      Type modelType, IReadOnlyList<MessageEnvelope<IEvent>> streamEvents, CollectiveReplayStart start, MarkerRead which,
       List<MessageEnvelope<IEvent>> read, CancellationToken cancellationToken) {
-    var earliest = streamEvents.Skip(from).Min(static e => e.LocalCommitSequence);
+    var earliest = which.ApplyIds is null ? streamEvents.Skip(which.From).Min(static e => e.LocalCommitSequence) : long.MinValue;
     // A change point is read only for a replay that names its row, so the row is known here.
     if (_markers is null || earliest is not long after) {
       return [];
@@ -78,7 +150,8 @@ public sealed partial class CollectiveReplayApplier {
     var markers = new List<CollectiveMarker>();
     (long, long)? last = null;
     while (true) {
-      var page = await _markers(new CollectiveMarkerQuery(model, row, start.TenantId, after, last, _markerPage), cancellationToken)
+      var page = await _markers(new CollectiveMarkerQuery(model, row, start.TenantId, after, last, _markerPage) { ApplyIds = which.ApplyIds },
+          cancellationToken)
         .ConfigureAwait(false);
       markers.AddRange(page);
       if (page.Count < _markerPage) {
@@ -86,6 +159,9 @@ public sealed partial class CollectiveReplayApplier {
       }
       last = (page[^1].CommitSequence, page[^1].ApplyId);
     }
+    // A recaptured apply's stamp that the replay does not fold is held by where the replay starts, so it is not decided
+    // again here; a legacy apply's stamp is an earlier settling attempt's, and the decision is made again over it.
+    markers.RemoveAll(m => m.Stamped && !which.Legacy);
     if (markers.Count == 0) {
       return [];
     }
@@ -95,8 +171,9 @@ public sealed partial class CollectiveReplayApplier {
       .ConfigureAwait(false);
     return [.. markers.Where(m => collectives.ContainsKey(m.CollectiveId)).Select(m => {
       var cut = _afterCommitted(streamEvents, m.CommitSequence);
+      var soft = which.Targets.TryGetValue(m.ApplyId, out var target) ? target : CollectiveCoverageBits.SoftDeletedRows(m.Coverage);
       return new PlacedFold(cut, _asRedecided(
-        collectives[m.CollectiveId], m.EntryKey, m.ApplyId, _anchorAt(cut, streamEvents, start), wasReached: false, m.Coverage),
+        new RedecidedApply(collectives[m.CollectiveId], m.EntryKey, m.ApplyId, m.Stamped, soft), _anchorAt(cut, streamEvents, start)),
         m.ApplyId);
     })];
   }
@@ -112,11 +189,12 @@ public sealed partial class CollectiveReplayApplier {
   }
 
   // A decision made again at its cut: the collective it names, wrapped with the apply, the anchor at the cut (the stream
-  // event there, or the start's event before every one) and the apply's recorded coverage, under an id of its own, at the
-  // collective's commit position.
+  // event there, or the start's event before every one), the soft-deleted treatment it is decided under (its recorded
+  // coverage's, or a recapture's target) and, for a catch-up, its absence, under an id of its own, at the collective's
+  // commit position. A record soft deleted at the cut is reached only under Apply: the runner sees to that (H43).
   private static MessageEnvelope<IEvent> _asRedecided(
-      MessageEnvelope<IEvent> collective, string entryKey, long applyId, (Guid? EventId, long? CommitSequence) anchorAt, bool wasReached,
-      short coverage, (long Id, bool Closes)? absence = null) {
+      RedecidedApply apply, (Guid? EventId, long? CommitSequence) anchorAt, (long Id, bool Closes)? absence = null) {
+    var (collective, entryKey, applyId, wasReached, softDeletedRows) = apply;
     var (anchor, anchorSequence) = anchorAt;
     return new MessageEnvelope<IEvent> {
       MessageId = global::Whizbang.Core.ValueObjects.MessageId.From(_decisionId(collective.MessageId.Value, applyId)),
@@ -124,7 +202,7 @@ public sealed partial class CollectiveReplayApplier {
         AbsenceId = absence?.Id,
         ClosesAbsence = absence?.Closes == true,
         CollectiveEventId = collective.MessageId.Value,
-        SoftDeletedRows = _softDeletedRowsOf(coverage),
+        SoftDeletedRows = softDeletedRows,
       },
       Hops = [],
       DispatchContext = collective.DispatchContext,
@@ -133,15 +211,6 @@ public sealed partial class CollectiveReplayApplier {
       LocalStreamVersion = collective.LocalStreamVersion,
     };
   }
-
-  // What an apply recorded for soft-deleted records: bits 0 and 1 of its coverage (ResolvedCollectiveOptions.Coverage). An
-  // apply that recorded none (coverage 0) applies in place, as every apply did before coverage was recorded.
-  private static SoftDeletedRowTreatment _softDeletedRowsOf(short coverage) =>
-    (SoftDeletedRowTreatment)(coverage & 3) switch {
-      SoftDeletedRowTreatment.Defer => SoftDeletedRowTreatment.Defer,
-      SoftDeletedRowTreatment.Skip => SoftDeletedRowTreatment.Skip,
-      _ => SoftDeletedRowTreatment.Apply,
-    };
 
   // The anchor at a cut: the stream event there, or the start's event before every one.
   private static (Guid? EventId, long? CommitSequence) _anchorAt(

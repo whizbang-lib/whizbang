@@ -140,6 +140,8 @@ public static class CollectiveEventsEFCoreExtensions {
       sp.GetService<Whizbang.Data.Postgres.PostgresArchiveConnection>(),
       // #2621: a rebuild or rewind of a row a fan-out targets folds the foreign events its key reaches.
       sp.GetPerspectiveFanOutEntries()));
+    // #3028 addendum A.5, A.6: recorded applies compared with today's code and defaults, and decided again on request.
+    services.AddCollectiveRecapture(handPassed);
     return services;
   }
 

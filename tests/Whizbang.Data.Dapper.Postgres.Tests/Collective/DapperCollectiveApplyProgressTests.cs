@@ -88,6 +88,45 @@ public class DapperCollectiveApplyProgressTests : PostgresTestBase {
     await Assert.That(await _versionsAsync()).IsEquivalentTo(new long[] { 2, 2, 2, 2, 2 });
   }
 
+  // #3028 addendum A.5: the executor renders, without running anything, the predicate and SET fingerprints the apply recorded.
+  [Test]
+  public async Task TheRenderedFingerprints_EqualTheOnesTheApplyRecordedAsync() {
+    await _seedAsync(2);
+    var eventId = Guid.NewGuid();
+    _ = await _executor(_batchesOfTwo).ApplyAsync(
+      _archiveEntry(), new ArchivePerspective(), _event(), new TenantCollectiveScopeResolver(), ConnectionFactory, eventId);
+    using var conn = await ConnectionFactory.CreateConnectionAsync();
+    var recorded = await conn.QuerySingleAsync<(byte[] Predicate, byte[] Setters)>(
+      "SELECT predicate_fp, setters_fp FROM wh_collective_apply_progress WHERE event_id = @eventId", new { eventId });
+
+    var rendered = await _executor(_batchesOfTwo).FingerprintAsync(
+      _archiveEntry(), new ArchivePerspective(), _event(), new TenantCollectiveScopeResolver(), ConnectionFactory);
+
+    await Assert.That(rendered!.Predicate).IsEquivalentTo(recorded.Predicate);
+    await Assert.That(rendered.Setters).IsEquivalentTo(recorded.Setters);
+  }
+
+  [Test]
+  public async Task TheFingerprint_RefusesNullArgumentsAsync() {
+    var entry = _archiveEntry();
+    var handler = new ArchivePerspective();
+    var evt = _event();
+    var resolver = new TenantCollectiveScopeResolver();
+
+    await Assert.That(() => DapperCollectiveEventApplier<JobModel>.Fingerprint(null!, handler, evt, resolver, TABLE, _noSiblings))
+      .Throws<ArgumentNullException>();
+    await Assert.That(() => DapperCollectiveEventApplier<JobModel>.Fingerprint(entry, null!, evt, resolver, TABLE, _noSiblings))
+      .Throws<ArgumentNullException>();
+    await Assert.That(() => DapperCollectiveEventApplier<JobModel>.Fingerprint(entry, handler, null!, resolver, TABLE, _noSiblings))
+      .Throws<ArgumentNullException>();
+    await Assert.That(() => DapperCollectiveEventApplier<JobModel>.Fingerprint(entry, handler, evt, null!, TABLE, _noSiblings))
+      .Throws<ArgumentNullException>();
+    await Assert.That(() => DapperCollectiveEventApplier<JobModel>.Fingerprint(entry, handler, evt, resolver, " ", _noSiblings))
+      .Throws<ArgumentException>();
+    await Assert.That(() => DapperCollectiveEventApplier<JobModel>.Fingerprint(entry, handler, evt, resolver, TABLE, null!))
+      .Throws<ArgumentNullException>();
+  }
+
   [Test]
   public async Task AFinishedApply_AppliedAgain_ChangesNoRowAsync() {
     await _seedAsync(5);

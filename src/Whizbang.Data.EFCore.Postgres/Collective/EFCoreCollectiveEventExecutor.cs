@@ -59,4 +59,16 @@ public sealed class EFCoreCollectiveEventExecutor<TModel>(
       entry, handlerInstance, evt, resolver, dbContext,
       collectiveEventId, _options, _hookRegistry, onBatchApplied, cancellationToken);
   }
+  /// <inheritdoc/>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveFingerprintTests.cs:TheRenderedFingerprints_EqualTheOnesTheApplyRecordedAsync</tests>
+  public Task<CollectiveSpecFingerprints?> FingerprintAsync(
+      CollectiveApplyEntry entry,
+      object handlerInstance,
+      ICollectiveEvent evt,
+      ICollectiveScopeResolver resolver,
+      object dbContextOrSession,
+      CancellationToken cancellationToken = default) =>
+    dbContextOrSession is DbContext dbContext
+      ? CollectiveEventApplier<TModel>.FingerprintAsync(entry, handlerInstance, evt, resolver, dbContext, _hookRegistry, cancellationToken)
+      : Task.FromResult<CollectiveSpecFingerprints?>(null);
 }

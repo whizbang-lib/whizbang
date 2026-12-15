@@ -46,8 +46,9 @@ public sealed partial class CollectiveReplayApplier {
       for (var i = 0; i < reachable.Count; i++) {
         var apply = reachable[i];
         placed.Add(new PlacedFold(at, _asRedecided(
-          collectives[apply.CollectiveId], apply.EntryKey, apply.ApplyId, _anchorAt(at, streamEvents, start), wasReached: false,
-          apply.Coverage, (absenceId, done && i == reachable.Count - 1)), apply.ApplyId));
+          new RedecidedApply(collectives[apply.CollectiveId], apply.EntryKey, apply.ApplyId, WasReached: false,
+            CollectiveCoverageBits.SoftDeletedRows(apply.Coverage)),
+          _anchorAt(at, streamEvents, start), (absenceId, done && i == reachable.Count - 1)), apply.ApplyId));
       }
     }
     return placed;

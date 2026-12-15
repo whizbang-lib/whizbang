@@ -153,4 +153,37 @@ public static class CollectiveEventApplier<TModel> where TModel : class {
       onBatchApplied: onBatchApplied,
       cancellationToken: cancellationToken).ConfigureAwait(false);
   }
+  /// <summary>
+  /// The fingerprints of the predicate and the <c>SET</c> list <see cref="ApplyAsync"/> would record for
+  /// <paramref name="evt"/> today (#3028 addendum A.5): the handler invoked, the hooks resolved and the cohort composed as
+  /// the apply composes them, rendered by <see cref="EFCoreCollectiveAdapter{TModel}.FingerprintsAsync"/>, nothing run.
+  /// </summary>
+  /// <param name="entry">The handler's apply entry.</param>
+  /// <param name="handlerInstance">The handler.</param>
+  /// <param name="evt">The stored collective.</param>
+  /// <param name="resolver">The resolver of the collective's scope kind.</param>
+  /// <param name="dbContext">The context that holds the perspective table.</param>
+  /// <param name="hookRegistry">The apply hooks, or null for none.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The fingerprints, or null when the handler returns no spec of this model.</returns>
+  /// <docs>fundamentals/messaging/collective-events#when-the-code-or-the-defaults-change</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveFingerprintTests.cs:TheRenderedFingerprints_EqualTheOnesTheApplyRecordedAsync</tests>
+  public static async Task<CollectiveSpecFingerprints?> FingerprintAsync(
+      CollectiveApplyEntry entry, object handlerInstance, ICollectiveEvent evt, ICollectiveScopeResolver resolver, DbContext dbContext,
+      CollectiveApplyHookRegistry? hookRegistry = null, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(entry);
+    ArgumentNullException.ThrowIfNull(handlerInstance);
+    ArgumentNullException.ThrowIfNull(evt);
+    ArgumentNullException.ThrowIfNull(resolver);
+    ArgumentNullException.ThrowIfNull(dbContext);
+    using var _ = resolver.EnterContext(evt.Scope);
+    if (entry.Invoker(handlerInstance, evt, new EFCoreCollectiveQuery(dbContext)) is not ICollectiveSpec<TModel> spec) {
+      return null;
+    }
+    var hookPlan = CollectiveApplyHookPlanner.ResolveForEvent<TModel>(hookRegistry, evt);
+    var effectiveWhere = CollectiveWhereComposer.Compose(
+      entry.ScopeHandling, resolver.ScopeFilter<TModel>(evt.Scope), hookPlan.ComposeCohort(spec.Where));
+    return await EFCoreCollectiveAdapter<TModel>.FingerprintsAsync(dbContext, spec, effectiveWhere, hookPlan, cancellationToken)
+      .ConfigureAwait(false);
+  }
 }
