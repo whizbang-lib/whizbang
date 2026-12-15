@@ -970,6 +970,22 @@ public class WorkCoordinatorDefaultsTests {
     await Assert.That(written).IsFalse().Because("an engine with no ledger keeps no tally, and the caller keeps its counts");
   }
 
+  /// <summary>
+  /// #3087: on an engine without the epoch substrate the cycle's first closure answers the -1 sentinel, which closes
+  /// nothing and ends the cycle's closures; the heal has nothing to drain either. The cycle reports zero, never the
+  /// sentinel, so a host counting sealed epochs counts none.
+  /// </summary>
+  [Test]
+  public async Task DigestEpochClosureCycle_WithoutProviderSupport_ClosesNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var closed = await coordinator.CloseDigestEpochCycleAsync(60, 64, epochWidth: null);
+
+    await Assert.That(closed).IsEqualTo(0);
+    await Assert.That(await coordinator.HealQueuedDigestEpochsAsync()).IsEqualTo(-1)
+      .Because("no substrate is no heal, and a zero would read as an empty queue");
+  }
+
   [Test]
   public async Task GetIntegrityLedgerTallyAsync_WithoutProviderSupport_ReportsNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Npgsql;
 using TUnit.Assertions;
@@ -462,6 +463,53 @@ public class DigestEpochSqlTests : EFCoreTestBase {
       .Because("one budget slot exists and the lane that has waited LONGEST must take it — "
              + "a frontier frozen for days while other lanes close every cycle was the "
              + "observed starvation");
+  }
+
+  /// <summary>
+  /// #3087: the maintenance cycle closes one epoch per statement, so a statement whose budget is spent stops there: it
+  /// visits no further lane (no frontier pinned, no settled maximum read), and the next statement takes the lane that has
+  /// waited longest. Four epochs due across two lanes close in four statements, and a fifth closes nothing.
+  /// </summary>
+  [Test]
+  public async Task CloseDigestEpochs_ABudgetOfOne_ClosesOneEpoch_AndVisitsNoLaneAfterItAsync() {
+    await using var conn = await _openAsync();
+    await _setWidthAsync(conn, 100);
+    var first = Guid.NewGuid();
+    var second = Guid.NewGuid();
+    foreach (var lane in new[] { first, second }) {
+      // Settled maximum 250: epochs 0 and 1 of each lane are due.
+      foreach (var seq in new long[] { 5, 150, 250 }) {
+        await _seedReceivedAsync(conn, lane, Guid.NewGuid(), Guid.NewGuid(), "Contracts.EpochProbe", seq, settled: true);
+      }
+    }
+
+    var closed = await _closeAsync(conn, maxEpochs: 1);
+
+    await Assert.That(closed).IsEqualTo(1);
+    await Assert.That(await _frontierCountAsync(conn, first, second)).IsEqualTo(1L)
+      .Because("the statement's one epoch was closed on the first lane it visited, so it visited no lane after it");
+
+    List<int> rest = [];
+    for (var call = 0; call < 4; call++) {
+      rest.Add(await _closeAsync(conn, maxEpochs: 1));
+    }
+
+    await Assert.That(rest).IsEquivalentTo([1, 1, 1, 0], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("each statement closes at most one epoch, and the one after the last closes nothing");
+    await Assert.That(await _frontierCountAsync(conn, first, second, closedThrough: 1)).IsEqualTo(2L);
+  }
+
+  /// <summary>The frontier rows of <paramref name="a"/> and <paramref name="b"/>, closed through at least
+  /// <paramref name="closedThrough"/>.</summary>
+  private static async Task<long> _frontierCountAsync(NpgsqlConnection conn, Guid a, Guid b, long closedThrough = -1) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = """
+      SELECT count(*) FROM wh_digest_epoch_frontiers
+      WHERE origin_service_id = ANY(@lanes) AND closed_through_epoch >= @through
+      """;
+    cmd.Parameters.AddWithValue("lanes", new[] { a, b });
+    cmd.Parameters.AddWithValue("through", closedThrough);
+    return (long)(await cmd.ExecuteScalarAsync())!;
   }
 
   [Test]

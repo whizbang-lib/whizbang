@@ -649,12 +649,14 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
 
   /// <summary>
   /// #3010: the maintenance cycle's digest-epoch closure on one store (<c>MaintenanceWorker</c>, migration 092), through the
-  /// store's coordinator with the configured cap and no settle window. Returns the epochs closed.
+  /// cycle the worker runs (<see cref="DigestEpochClosureCycle"/>, #3087: one epoch per statement up to the configured cap,
+  /// then the heal queue once) with no settle window. The store's width setting is the scenario's, so none is written.
+  /// Returns the epochs closed.
   /// </summary>
   public async Task<int> CloseDigestEpochsAsync(TwoServiceStore store) {
     await using var ctx = new WorkCoordinationDbContext(store.Options);
     return await new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, _json)
-      .CloseDigestEpochsAsync(0, Options.Sealing.MaxClosuresPerCycle, CancellationToken.None);
+      .CloseDigestEpochCycleAsync(0, Options.Sealing.MaxClosuresPerCycle, epochWidth: null, CancellationToken.None);
   }
 
   /// <summary>

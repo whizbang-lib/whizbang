@@ -3724,6 +3724,20 @@ public interface IWorkCoordinator {
     CloseDigestEpochsAsync(settleSeconds, maxEpochs, cancellationToken);
 
   /// <summary>
+  /// #3087: re-checks the next batch of queued sealed received epochs (migration 593's heal queue), refolding those that
+  /// drifted, with the store's <c>integrity_epoch_heal_per_cycle</c> budget (default 8). Its own statement, run once per
+  /// maintenance cycle beside the cycle's closures (<see cref="DigestEpochClosureCycle"/>), so the closures, one epoch per
+  /// statement, never carry the heal's refolds. Default: nothing to heal, for engines without the substrate.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Epochs refolded, or <c>-1</c> for engines without the substrate.</returns>
+  /// <docs>resilience/stream-integrity#healing-epochs-that-drifted</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealedEpochLateWriteSqlTests.cs:Closing_HealsTheQueue_WithTheConfiguredBudget_BesideTheEpochsItClosesAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:DigestEpochClosureCycle_WithoutProviderSupport_ClosesNothingAsync</tests>
+  Task<int> HealQueuedDigestEpochsAsync(CancellationToken cancellationToken = default) =>
+    Task.FromResult(-1);
+
+  /// <summary>
   /// #2363: whether a cut (a truncate, close the books, an archive, an end-of-life cut) waits until the history it removes
   /// is sealed here, and, for this service's own history, until every consumer reported having verified it. Written to
   /// the store's <c>integrity_cut_waits_for_seal</c> and <c>integrity_cut_waits_for_consumers</c> settings, only when

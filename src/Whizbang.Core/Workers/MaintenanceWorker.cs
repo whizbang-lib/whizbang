@@ -686,7 +686,8 @@ public sealed partial class MaintenanceWorker(
       if (!integrity.Sealing.Enabled) {
         return;
       }
-      var closed = await coordinator.CloseDigestEpochsAsync(
+      // #3087: one epoch per statement, up to the cycle's cap, and the heal queue drained once beside them.
+      var closed = await coordinator.CloseDigestEpochCycleAsync(
         integrity.AuditSettleWindowMinutes * 60, integrity.Sealing.MaxClosuresPerCycle, integrity.Sealing.EpochWidth, ct);
       if (closed > 0) {
         metrics?.EpochsSealed.Add(closed);
