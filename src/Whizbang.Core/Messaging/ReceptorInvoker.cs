@@ -328,7 +328,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     }
 
     if (receptors.Count == 0) {
-      await _handleNoReceptorsRegisteredAsync(message, messageType, stage, envelope, scopeForTags, (context as LifecycleExecutionContext)?.Changes).ConfigureAwait(false);
+      await _handleNoReceptorsRegisteredAsync(message, messageType, stage, envelope, scopeForTags, context, (context as LifecycleExecutionContext)?.Changes).ConfigureAwait(false);
       return;
     }
 
@@ -359,7 +359,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     }
 
     // Process message tags after all receptors complete at the current lifecycle stage
-    await _processTagsAsync(message, messageType, stage, scopeForTags, (context as LifecycleExecutionContext)?.Changes).ConfigureAwait(false);
+    await _processTagsAsync(message, messageType, stage, scopeForTags, context, (context as LifecycleExecutionContext)?.Changes).ConfigureAwait(false);
   }
 
   /// <summary>At an event's PostLifecycle, releases the locks it ends (7.2); nothing at any other stage.</summary>
@@ -575,6 +575,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       LifecycleStage stage,
       IMessageEnvelope envelope,
       IScopeContext? scopeForTags,
+      ILifecycleContext? context,
       Tags.MessageChanges? changes) {
     _ensureLogger();
     if (_logger?.IsEnabled(LogLevel.Debug) == true) {
@@ -582,7 +583,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       ReceptorInvokerLog.NoReceptorsRegistered(_logger, stage, TypeNameFormatter.ForLog(messageType), envelope.MessageId.Value);
 #pragma warning restore CA1873
     }
-    await _processTagsAsync(message, messageType, stage, scopeForTags, changes).ConfigureAwait(false);
+    await _processTagsAsync(message, messageType, stage, scopeForTags, context, changes).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -1256,12 +1257,23 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   /// or gating. Receptors remain the correct place for side effects that must complete
   /// before the next stage fires.
   /// </remarks>
+  /// <docs>fundamentals/messages/message-tags#when-tag-processing-is-skipped</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorSuppressionTests.cs:InvokeAsync_ReplayOrRebuild_NoReceptorsRegistered_AlreadyProcessedEvent_SuppressesTagProcessingAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorSuppressionTests.cs:InvokeAsync_ReplayOrRebuild_AlwaysFireReceptor_AlreadyProcessedEvent_SuppressesTagProcessingAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorSuppressionTests.cs:InvokeAsync_ReplayMode_NewLateEvent_ProcessesTagHooksOnceAsync</tests>
   private ValueTask _processTagsAsync(
       object message,
       Type messageType,
       LifecycleStage stage,
       IScopeContext? scope,
+      ILifecycleContext? context,
       Tags.MessageChanges? changes) {
+    // Already-processed events re-traversed during Replay or Rebuild must not re-fire side-effect tag hooks;
+    // brand-new late arrivals (IsNewEvent == true) still run their tag hooks once (#3129).
+    if (context is { IsReplay: true, IsNewEvent: false }) {
+      return ValueTask.CompletedTask;
+    }
+
     var tagProcessor = _scopedProvider.GetService<IMessageTagProcessor>();
     if (tagProcessor is null) {
       return ValueTask.CompletedTask;

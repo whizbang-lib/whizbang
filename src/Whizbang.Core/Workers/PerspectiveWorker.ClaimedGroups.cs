@@ -204,14 +204,16 @@ public partial class PerspectiveWorker {
     _markAffinityPhase(streamId, perspectiveName, "load-processed");
     var processedEvents = await _loadAndLogProcessedEventsAsync(group, result, ct).ConfigureAwait(false);
 
+    IReadOnlyDictionary<Guid, bool>? isNewByEventId = null;
     if (processingMode == ProcessingMode.Replay) {
-      await _addReplayedEventsAsync(group, processedEvents, ct).ConfigureAwait(false);
+      isNewByEventId = await _addReplayedEventsAsync(group, processedEvents, ct).ConfigureAwait(false);
     }
 
     foreach (var envelope in processedEvents) {
       var id = envelope.MessageId.Value;
+      var isNew = _isNewEvent(isNewByEventId, id);
       batch.ProcessedEvents.TryAdd(id, (envelope, streamId));
-      batch.IsNewByEventId.AddOrUpdate(id, true, (_, _) => true);
+      RecordBatchIsNew(batch.IsNewByEventId, id, isNew);
     }
 
     _markAffinityPhase(streamId, perspectiveName, "report");
@@ -220,7 +222,7 @@ public partial class PerspectiveWorker {
     _markAffinityPhase(streamId, perspectiveName, "post-lifecycle");
     await _invokePostPerspectiveLifecycleAsync(
       processedEvents, group.ReceptorInvoker, group.StreamContext, result,
-      new PostPerspectiveLifecycleOptions(group.EnableLifecycleSpans, processingMode), ct).ConfigureAwait(false);
+      new PostPerspectiveLifecycleOptions(group.EnableLifecycleSpans, processingMode, isNewByEventId), ct).ConfigureAwait(false);
     _bufferCompletionsAndUpdateCache(group.Work, processedEvents, group.LifecycleCoordinator, perspectiveName);
 
     if (processedEvents.Count > 0) {
@@ -238,12 +240,27 @@ public partial class PerspectiveWorker {
   }
 
   /// <summary>
+  /// Merges per-perspective <c>isNew</c> status into the batch-wide map: an event stays new if any
+  /// perspective in the batch newly processed it, and records <see langword="false"/> when every
+  /// perspective replayed it (#3129).
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathReplayTests.cs:RecordBatchIsNew_PreservesTrueAcrossPerspectivesAndFalseWhenAllReplayedAsync</tests>
+  internal static void RecordBatchIsNew(ConcurrentDictionary<Guid, bool> batchIsNewByEventId, Guid eventId, bool isNew) =>
+    batchIsNewByEventId.AddOrUpdate(
+      eventId,
+      static (_, incoming) => incoming,
+      static (_, existing, incoming) => existing || incoming,
+      isNew);
+
+  /// <summary>
   /// A rewound group's processed events also hold the events below the pre-rewind cursor. The range read covers only
   /// the events above it; the rewind trigger and any other late arrivals that accumulated during the rewind window live
   /// in the perspective work queue, and <see cref="IPerspectiveReplayReader"/> is the authoritative source for that
   /// "is_new" set. When none is registered, the narrow trigger-only lookup keeps existing deployments working.
   /// </summary>
-  private async Task _addReplayedEventsAsync(ClaimedGroup group, List<MessageEnvelope<IEvent>> processedEvents, CancellationToken ct) {
+  private async Task<IReadOnlyDictionary<Guid, bool>?> _addReplayedEventsAsync(
+      ClaimedGroup group, List<MessageEnvelope<IEvent>> processedEvents, CancellationToken ct) {
     var streamId = group.StreamId;
     var perspectiveName = group.PerspectiveName;
     // Replay is returned only for a checkpoint that carries a rewind trigger
@@ -253,15 +270,21 @@ public partial class PerspectiveWorker {
     if (replayReader is not null && _eventTypeProvider.IsAvailable) {
       var eventTypes = _eventTypeProvider.GetEventTypes();
       var seen = processedEvents.Select(e => e.MessageId.Value).ToHashSet();
+      var isNewByEventId = new Dictionary<Guid, bool>();
       await foreach (var annotated in replayReader.ReadReplayEventsAsync(
           streamId, perspectiveName, fromVersionExclusive: 0, eventTypes, ct).ConfigureAwait(false)) {
-        if (annotated.IsNew && seen.Add(annotated.Envelope.MessageId.Value)) {
+        var eventId = annotated.Envelope.MessageId.Value;
+        isNewByEventId[eventId] = annotated.IsNew;
+        if (annotated.IsNew && seen.Add(eventId)) {
           processedEvents.Insert(0, annotated.Envelope);
         }
       }
-    } else if (group.EventStore is not null
-               && _eventTypeProvider.IsAvailable
-               && !processedEvents.Any(e => e.MessageId.Value == triggerId)) {
+      return isNewByEventId;
+    }
+
+    if (group.EventStore is not null
+        && _eventTypeProvider.IsAvailable
+        && !processedEvents.Any(e => e.MessageId.Value == triggerId)) {
       var envelopesUpToTrigger = await group.EventStore.GetEventsBetweenPolymorphicAsync(
         streamId,
         afterEventId: null,
@@ -274,6 +297,7 @@ public partial class PerspectiveWorker {
         processedEvents.Insert(0, triggerEnvelope);
       }
     }
+    return null;
   }
 
   /// <summary>
