@@ -1,6 +1,7 @@
 # Central service, minimal 1.0 version: the shared subject key store
 
-Status: **reviewed** (owner answers 2026-12-06; no open questions). C1 complete (see C1 status). Prerequisite S0 of `plans/subject-data-protection.md`.
+Status: **complete** (2026-12-15). C1 #2983, C2 #3094 and C3 #3092 shipped; archived. The rest of #1474 stays post-1.0.
+Prerequisite S0 of `plans/archive/subject-data-protection.md`.
 Issues: #2852 (this work), #2850 (subject-scoped data protection), #1474 (the central service in general).
 
 ## Goal
