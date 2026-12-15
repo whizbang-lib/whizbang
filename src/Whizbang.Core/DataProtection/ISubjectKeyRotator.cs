@@ -144,7 +144,7 @@ public sealed record SubjectKeyReencryption(
 /// <docs>fundamentals/security/subject-data-protection#eager-re-encryption</docs>
 /// <tests>tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests/KeyRotationTests.cs</tests>
 public sealed record SubjectKeyReencryptionRecord(
-  Guid RunId, int? SubjectCount, IReadOnlyList<string>? Classes, IReadOnlyList<string?>? Purposes, int Keys, int Events, int Rows,
+  Guid RunId, int? SubjectCount, IReadOnlyCollection<string>? Classes, IReadOnlyCollection<string?>? Purposes, int Keys, int Events, int Rows,
   int Snapshots, int Unreadable, int Erased, int VersionsRetired, DateTimeOffset StartedAt, DateTimeOffset CompletedAt);
 
 /// <summary>

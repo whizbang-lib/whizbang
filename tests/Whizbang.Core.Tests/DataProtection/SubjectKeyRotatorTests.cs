@@ -242,7 +242,7 @@ public class SubjectKeyRotatorTests {
         ChangeBeforeReplace--;
         // A concurrent write: the same value, sealed again by a writer still on the earlier version.
         var node = JsonNode.Parse(Json[document.Id])!;
-        node["Concurrent"] = true;
+        node["Writes"] = (node["Writes"]?.GetValue<int>() ?? 0) + 1;
         Json[document.Id] = node.ToJsonString();
       }
       if (Json[document.Id] != document.Json) {

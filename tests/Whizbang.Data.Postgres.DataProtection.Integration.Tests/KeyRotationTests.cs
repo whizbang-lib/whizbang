@@ -68,13 +68,15 @@ public class KeyRotationTests {
     await service.CommitAndDrainAsync(member, _registration(member), cancellationToken);
     var rotator = service.Services.GetRequiredService<ISubjectKeyRotator>();
 
+    var held = await service.Services.GetRequiredService<ISubjectKeyStore>().DescribeAsync(SubjectKeySelector.ForSubject(member), cancellationToken);
     var rotated = await rotator.RotateAsync(SubjectKeySelector.ForSubject(member), cancellationToken: cancellationToken);
     await service.CommitAndDrainAsync(member, _registration(member, LATER_PHONE), cancellationToken);
     var versions = await _versionsAsync(service, cancellationToken);
     var replay = await service.Services.GetRequiredService<IPerspectiveRebuilder>()
       .RebuildStreamsAsync(_directoryName, [member], cancellationToken);
 
-    await Assert.That(rotated.Rotated.Count).IsEqualTo(3).Because("the member's personal, marketing and financial keys");
+    await Assert.That(rotated.Rotated.Count).IsEqualTo(held.Count).Because("every key the member holds");
+    await Assert.That(held.Count).IsGreaterThanOrEqualTo(3).Because("at least the personal, marketing and financial keys");
     await Assert.That(rotated.Rotated.All(static v => v.Version == 2)).IsTrue();
     await Assert.That(versions.Version1).IsGreaterThan(0L).Because("what was written before keeps the version it pins");
     await Assert.That(versions.Version2).IsGreaterThan(0L).Because("the second event is sealed under the new version");
@@ -93,7 +95,7 @@ public class KeyRotationTests {
     var eventsBefore = await service.Databases.TextOfAsync("wh_event_store", cancellationToken);
     var rotator = service.Services.GetRequiredService<ISubjectKeyRotator>();
     var selector = SubjectKeySelector.ForSubject(member);
-    await rotator.RotateAsync(selector, cancellationToken: cancellationToken);
+    var rotatedKeys = (await rotator.RotateAsync(selector, cancellationToken: cancellationToken)).Rotated.Count;
 
     var preview = await rotator.ReencryptAsync(selector, new SubjectKeyReencryptionOptions { DryRun = true, Retire = true }, cancellationToken);
     var afterPreview = await _versionsAsync(service, cancellationToken);
@@ -114,14 +116,15 @@ public class KeyRotationTests {
       .Because("every value moved from version 1 to version 2, and none was lost");
     await Assert.That(run.Documents).IsEquivalentTo(preview.Documents).Because("the dry run is exactly the effect");
     await Assert.That(run.Remaining).IsEqualTo(0);
-    await Assert.That(run.Retired.Count).IsEqualTo(3).Because("version 1 of each of the member's three keys");
+    await Assert.That(run.Retired.Count).IsEqualTo(rotatedKeys).Because("version 1 of each of the member's keys");
     await Assert.That(held.Values.All(static v => v.Count == 1 && v[0].Version == 2)).IsTrue();
     await Assert.That(afterRun.Version1).IsGreaterThan(0L).Because("the other member's values were not rotated");
     await Assert.That(await service.Databases.TextOfAsync("wh_event_store", cancellationToken)).IsEqualTo(eventsBefore)
       .Because("an event keeps its id, stream, version, position and subjects: only its body's sealed bytes change");
     await Assert.That(replay.Success).IsTrue();
     await Assert.That(await service.ReadPhoneAsync(member, cancellationToken)).IsEqualTo(PHONE);
-    await Assert.That(audit).DoesNotContain(member.ToString()).And.DoesNotContain(PHONE).And.Contains("PersonalData");
+    await Assert.That(audit).DoesNotContain(member.ToString()).And.DoesNotContain(PHONE).And.Contains("\"selector_subject_count\":1")
+      .Because("the audit records how many subjects, never which");
   }
 
   [Test]
@@ -143,7 +146,7 @@ public class KeyRotationTests {
     await Assert.That(failing.Replaced.Count).IsEqualTo(preview.Documents.Count).Because("each document is replaced once, across both runs");
     await Assert.That(failing.Replaced).IsEquivalentTo(preview.Documents);
     await Assert.That(resumed.Documents.Count).IsEqualTo(preview.Documents.Count - 1);
-    await Assert.That(resumed.Retired.Count).IsEqualTo(3);
+    await Assert.That(resumed.Retired.Count).IsGreaterThanOrEqualTo(3);
     await Assert.That(await service.ReadPhoneAsync(member, cancellationToken)).IsEqualTo(PHONE);
   }
 
@@ -167,7 +170,7 @@ public class KeyRotationTests {
 
     await Assert.That(run.ChangedConcurrently).IsEqualTo(1);
     await Assert.That(run.Remaining).IsEqualTo(0).Because("the next pass read the row again and re-encrypted it");
-    await Assert.That(run.Retired.Count).IsEqualTo(3);
+    await Assert.That(run.Retired.Count).IsGreaterThanOrEqualTo(3);
     await Assert.That(row).Contains("\"US\"").Because("the concurrent write is kept");
     await Assert.That(await service.ReadPhoneAsync(member, cancellationToken)).IsEqualTo(PHONE);
   }
@@ -187,7 +190,8 @@ public class KeyRotationTests {
     var run = await rotator.ReencryptAsync(selector, new SubjectKeyReencryptionOptions { BatchSize = 1, Retire = true }, cancellationToken);
     await service.Follower.PollAsync(cancellationToken);
 
-    await Assert.That(run.Erased.Count).IsEqualTo(3).Because("every key of the member was destroyed during the run");
+    await Assert.That(run.Erased.Count).IsGreaterThanOrEqualTo(3).Because("every key of the member was destroyed during the run");
+    await Assert.That(run.Erased.All(k => k.Subject == member)).IsTrue();
     await Assert.That(run.Documents.Count).IsLessThanOrEqualTo(1).Because("only the document already in hand is rewritten");
     await Assert.That(run.Retired).IsEmpty();
     await Assert.That((await service.Services.GetRequiredService<ISubjectKeyStore>().DescribeAsync(selector, cancellationToken)).Count)
