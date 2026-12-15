@@ -180,7 +180,7 @@ public sealed class PostgresSubjectErasureStore(
     return await _documentsAsync(
       $"SELECT es.event_id, NULL::uuid, eb.event_data::text FROM {_prefix}wh_event_store es "
       + $"JOIN {_prefix}wh_event_body eb ON eb.event_id = es.event_id "
-      + "WHERE es.subject_ids IS NOT NULL AND es.subject_ids && $1 ORDER BY es.event_id",
+      + "WHERE es.subject_ids IS NOT NULL AND es.subject_ids && $1",
       [_uuids(subjects)], SealedDocumentKind.Event, EVENTS, cancellationToken).ConfigureAwait(false);
   }
 
@@ -191,7 +191,7 @@ public sealed class PostgresSubjectErasureStore(
     ArgumentNullException.ThrowIfNull(subjects);
     // The rows the erasure cascade would find: keyed by a located stream, or naming a subject in their own subject index.
     return await _documentsAsync(
-      $"SELECT id, NULL::uuid, data::text FROM {_table(table)} WHERE id = ANY($1) OR (subject_ids IS NOT NULL AND subject_ids && $2) ORDER BY id",
+      $"SELECT id, NULL::uuid, data::text FROM {_table(table)} WHERE id = ANY($1) OR (subject_ids IS NOT NULL AND subject_ids && $2)",
       [_uuids(streams), _uuids(subjects)], SealedDocumentKind.Row, table, cancellationToken).ConfigureAwait(false);
   }
 
@@ -201,7 +201,7 @@ public sealed class PostgresSubjectErasureStore(
     ArgumentNullException.ThrowIfNull(streams);
     return await _documentsAsync(
       $"SELECT stream_id, snapshot_event_id, snapshot_data::text FROM {_prefix}wh_perspective_snapshots "
-      + "WHERE stream_id = ANY($1) AND perspective_name = $2 ORDER BY stream_id, snapshot_event_id",
+      + "WHERE stream_id = ANY($1) AND perspective_name = $2",
       [_uuids(streams), new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = perspectiveName }],
       SealedDocumentKind.Snapshot, perspectiveName, cancellationToken).ConfigureAwait(false);
   }
