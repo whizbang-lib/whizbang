@@ -243,8 +243,9 @@ public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling
 
   /// <summary>
   /// Moves the page's stamps filed under the placeholder life (the life a record written before life ids carries) to the real
-  /// life the settling rewind recorded in the record's metadata (#3028), in one statement per table: a stamp the rewind
-  /// already wrote under the real life wins, and its placeholder copy goes. The tables are the perspectives' rows of
+  /// life the settling rewind recorded in the record's metadata (#3028), in one statement per table, the hot stamps and those
+  /// kept beside the archive (D4) alike: a stamp the rewind already wrote under the real life, in either table, wins, and
+  /// its placeholder copy goes. The tables are the perspectives' rows of
   /// <c>wh_perspective_registry</c>; a perspective it does not list keeps its placeholder stamps, which a replay folds all the same.
   /// </summary>
   private async Task _moveToRealLivesAsync(string model, List<string> perspectives, List<Guid> rows, CancellationToken cancellationToken) {
@@ -261,26 +262,36 @@ public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling
         tables.Add(reader.GetString(0));
       }
     }
-    var stamps = _table("wh_collective_stamps");
+    var hot = _table("wh_collective_stamps");
+    var archived = _table("wh_collective_stamps_archive");
     var models = _table("wh_collective_models");
     foreach (var table in tables) {
-      await using var command = new WhizbangNpgsqlCommand(
-        $"WITH lives AS (SELECT t.id AS row_id, (t.metadata->>'LifeId')::uuid AS life_id FROM {PgIdentifier.Qualify(_database.Schema, table)} t "
-        + "WHERE t.id = ANY(@row_ids) AND NULLIF(t.metadata->>'LifeId', '') IS NOT NULL "
-        + "AND COALESCE((to_jsonb(t)->>'deleted_id')::uuid, @placeholder) = @placeholder), "
-        + $"m AS (SELECT model_key FROM {models} WHERE model_name = @model_name), "
-        + $"moved AS (UPDATE {stamps} s SET life_id = l.life_id FROM lives l, m WHERE s.model_key = m.model_key AND s.row_id = l.row_id "
-        + $"AND s.life_id = @placeholder AND NOT EXISTS (SELECT 1 FROM {stamps} t WHERE t.model_key = s.model_key AND t.row_id = s.row_id "
-        + "AND t.apply_id = s.apply_id AND t.life_id = l.life_id) RETURNING 1) "
-        + $"DELETE FROM {stamps} s USING lives l, m WHERE s.model_key = m.model_key AND s.row_id = l.row_id AND s.life_id = @placeholder "
-        + $"AND EXISTS (SELECT 1 FROM {stamps} t WHERE t.model_key = s.model_key AND t.row_id = s.row_id AND t.apply_id = s.apply_id "
-        + "AND t.life_id = l.life_id)", connection);
-      command.Parameters.Add(new NpgsqlParameter("row_ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = rows.ToArray() });
-      command.Parameters.Add(new NpgsqlParameter("placeholder", NpgsqlDbType.Uuid) { Value = Guid.Empty });
-      command.Parameters.Add(new NpgsqlParameter("model_name", NpgsqlDbType.Text) { Value = model });
-      await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      // #3028 D4: the hot stamps first, then those kept beside the archive, each against both tables, so a record keeps one
+      // stamp of an apply wherever it is kept (a replay reads both, so two would fold twice).
+      foreach (var stamps in new[] { hot, archived }) {
+        await using var command = new WhizbangNpgsqlCommand(
+          $"WITH lives AS (SELECT t.id AS row_id, (t.metadata->>'LifeId')::uuid AS life_id FROM {PgIdentifier.Qualify(_database.Schema, table)} t "
+          + "WHERE t.id = ANY(@row_ids) AND NULLIF(t.metadata->>'LifeId', '') IS NOT NULL "
+          + "AND COALESCE((to_jsonb(t)->>'deleted_id')::uuid, @placeholder) = @placeholder), "
+          + $"m AS (SELECT model_key FROM {models} WHERE model_name = @model_name), "
+          + $"moved AS (UPDATE {stamps} s SET life_id = l.life_id FROM lives l, m WHERE s.model_key = m.model_key AND s.row_id = l.row_id "
+          + $"AND s.life_id = @placeholder AND NOT {_realLifeStamp(hot, archived)} RETURNING 1) "
+          + $"DELETE FROM {stamps} s USING lives l, m WHERE s.model_key = m.model_key AND s.row_id = l.row_id AND s.life_id = @placeholder "
+          + $"AND {_realLifeStamp(hot, archived)}", connection);
+        command.Parameters.Add(new NpgsqlParameter("row_ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = rows.ToArray() });
+        command.Parameters.Add(new NpgsqlParameter("placeholder", NpgsqlDbType.Uuid) { Value = Guid.Empty });
+        command.Parameters.Add(new NpgsqlParameter("model_name", NpgsqlDbType.Text) { Value = model });
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      }
     }
   }
+
+  // Whether the record already has a stamp of the apply under its real life, hot or kept beside the archive.
+  private static string _realLifeStamp(string hot, string archived) =>
+    $"(EXISTS (SELECT 1 FROM {hot} t WHERE t.model_key = s.model_key AND t.row_id = s.row_id AND t.apply_id = s.apply_id "
+    + "AND t.life_id = l.life_id) "
+    + $"OR EXISTS (SELECT 1 FROM {archived} t WHERE t.model_key = s.model_key AND t.row_id = s.row_id AND t.apply_id = s.apply_id "
+    + "AND t.life_id = l.life_id))";
 
   /// <summary>The next page of the model's records after <paramref name="after"/>, in id order.</summary>
   private async Task<List<Guid>> _pageAsync(IReadOnlyList<string> perspectives, Guid? after, CancellationToken cancellationToken) {
