@@ -60,7 +60,7 @@
 --               (archived_through_version), 105 (wh_settings)
 -- Objects: ix_collective_stamps_apply, wh_collective_apply_progress.collective_stream_id,
 --          _wh_collective_apply_progress_stream, wh_collective_apply_progress_stream,
---          ix_collective_apply_progress_stream, _wh_collective_apply_awaits_return,
+--          ix_collective_apply_progress_stream, _wh_collective_apply_holds_stamps, _wh_collective_apply_awaits_return,
 --          _wh_prune_collective_absences_of_stream, wh_collective_stream_dependents,
 --          wh_collective_retention_losses, wh_record_collective_retention_losses, wh_delete_collective_stamps_of_streams,
 --          _wh_collective_stamp_floor, _wh_prune_collective_stamps_of_stream, wh_prune_collective_stamps,
@@ -138,6 +138,22 @@ COMMENT ON FUNCTION __SCHEMA__._wh_collective_apply_awaits_return(BIGINT, INTEGE
   'Issue #3028 (P5): EXTENSION POINT. Whether an open absence of the model may still need the apply at its record''s '
   'return. False until phase 4 redefines it with the absences.';
 
+SELECT __SCHEMA__.drop_all_overloads('_wh_collective_apply_holds_stamps');
+
+-- Whether a stamp still names the apply: one read of the stamps' apply index (ix_collective_stamps_apply), never the
+-- stamps count on the apply record, which is an upper bound. The gate (wh_collective_stream_dependents), the apply-record
+-- sweep (reap_unbounded_ledgers) and the stamp gauges (wh_collective_stamp_stats) all ask it, so a later migration that
+-- keeps stamps in another table too (1361, beside the archive) redefines this one function.
+-- <docs>fundamentals/messaging/collective-events#a-collective-stream-keeps-its-history</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveApplyRecordSweepTests.cs:TheSweep_ProbesForRealStamps_NeverTrustingTheCountAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_collective_apply_holds_stamps(p_apply_id BIGINT)
+RETURNS BOOLEAN AS $$
+  SELECT EXISTS (SELECT 1 FROM __SCHEMA__.wh_collective_stamps s WHERE s.apply_id = p_apply_id);
+$$ LANGUAGE sql STABLE;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_collective_apply_holds_stamps(BIGINT) IS
+  'Issue #3028 (P5): whether a stamp still names the apply, by the stamps'' apply index.';
+
 SELECT __SCHEMA__.drop_all_overloads('wh_collective_stream_dependents');
 
 -- The applies of the collectives stored on p_stream_ids that still need their payload (#3028 D8, #3031): one that holds a
@@ -160,7 +176,7 @@ RETURNS TABLE(
   SELECT d.collective_stream_id, d.apply_id, d.event_id, d.entry_key, d.tenant, d.holds_stamps, d.awaited, d.unfinished
   FROM (
     SELECT p.collective_stream_id, p.apply_id, p.event_id, p.entry_key, p.tenant,
-           EXISTS (SELECT 1 FROM __SCHEMA__.wh_collective_stamps s WHERE s.apply_id = p.apply_id) AS holds_stamps,
+           __SCHEMA__._wh_collective_apply_holds_stamps(p.apply_id) AS holds_stamps,
            __SCHEMA__._wh_collective_apply_awaits_return(p.apply_id, p.model_key, p.event_id) AS awaited,
            (p.stamped AND NOT p.completed) AS unfinished
     FROM __SCHEMA__.wh_collective_apply_progress p
@@ -473,7 +489,7 @@ RETURNS TABLE(
     (SELECT GREATEST(c.reltuples, 0)::BIGINT FROM pg_class c WHERE c.oid = to_regclass('__SCHEMA__.wh_collective_stamps')),
     (SELECT p.applied_at FROM __SCHEMA__.wh_collective_apply_progress p
      WHERE p.stamps > 0
-       AND EXISTS (SELECT 1 FROM __SCHEMA__.wh_collective_stamps s WHERE s.apply_id = p.apply_id)
+       AND __SCHEMA__._wh_collective_apply_holds_stamps(p.apply_id)
      ORDER BY p.apply_id
      LIMIT 1);
 $$ LANGUAGE sql STABLE;
@@ -733,7 +749,7 @@ BEGIN
           AND p.applied_at < NOW() - (v_progress_days * INTERVAL '1 day')
           -- 1360 (#3028 E30): never a record a stamp still names, probed by the stamp's apply (an index read), whatever its
           -- stamps count says; nor one an open absence of its model may still need at the row's return.
-          AND NOT EXISTS (SELECT 1 FROM __SCHEMA__.wh_collective_stamps s WHERE s.apply_id = p.apply_id)
+          AND NOT __SCHEMA__._wh_collective_apply_holds_stamps(p.apply_id)
           AND NOT __SCHEMA__._wh_collective_apply_awaits_return(p.apply_id, p.model_key, p.event_id)
           AND NOT EXISTS (
             SELECT 1 FROM __SCHEMA__.wh_collective_apply_progress a

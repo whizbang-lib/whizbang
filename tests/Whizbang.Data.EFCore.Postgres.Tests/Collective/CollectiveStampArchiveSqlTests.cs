@@ -60,7 +60,10 @@ public class CollectiveStampArchiveSqlTests : EFCoreTestBase {
       ANALYZE wh_collective_stamps_archive;
       """, ("m", model));
 
-    var plan = await sql.ScalarAsync<string>("EXPLAIN (FORMAT JSON) SELECT _wh_collective_apply_holds_stamps(30000)");
+    // The probe exactly as the database holds it, the apply id given: a call of the function is planned at run time, inside it.
+    var body = await sql.ScalarAsync<string>("SELECT prosrc FROM pg_proc WHERE proname = '_wh_collective_apply_holds_stamps'");
+    var probe = body.Trim().TrimEnd(';').Replace("p_apply_id", "30000", StringComparison.Ordinal);
+    var plan = await sql.ScalarAsync<string>("EXPLAIN (FORMAT JSON) " + probe);
 
     await Assert.That(plan).Contains("ix_collective_stamps_apply").And.Contains("ix_collective_stamps_archive_apply")
       .Because("the gate, the sweep guard and the prune ask whether an apply holds a stamp, hot or archived, by one index read each");

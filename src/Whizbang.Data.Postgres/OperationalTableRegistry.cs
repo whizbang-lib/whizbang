@@ -89,6 +89,8 @@ public static class OperationalTableRegistry {
       "operator decisions: one row per apply a forced purge of a collective's stream took (#3028 D8); rare, kept as the loss report"),
     _state("wh_collective_stamps",
       "records and collective applies: one row per record an apply reached, kept to the record's replay floor (#3028)"),
+    _state("wh_collective_stamps_archive",
+      "archived history: the stamps anchored in it, moved there by the archive write; kept to the record's replay floor, and deleted with the archive once the floor has passed them (#3028 D4)"),
     _state("wh_consumed_types", "consumed types"),
     _state("wh_consumer_directory",
       "one row per service and kind (consumed; authored unused until #2059) in the fleet, replaced in place by a newer generation; only a retirement removes a row, never silence (#2847)"),

@@ -86,7 +86,7 @@ internal static class CollectiveStamps {
   /// statement of its own; one a cleared flag left behind is not read.
   /// </summary>
   internal static string ReadSql(string? schema) {
-    var stamps = PgIdentifier.Qualify(schema, "wh_collective_stamps");
+    var stamps = _bothTables(schema);
     var models = PgIdentifier.Qualify(schema, "wh_collective_models");
     var progress = PgIdentifier.Qualify(schema, "wh_collective_apply_progress");
     var inForce = PgIdentifier.Qualify(schema, "_wh_collective_stamping_in_force");
@@ -161,6 +161,7 @@ internal static class CollectiveStamps {
     var progress = PgIdentifier.Qualify(schema, "wh_collective_apply_progress");
     var events = PgIdentifier.Qualify(schema, "wh_event_store");
     var archive = PgIdentifier.Qualify(schema, "wh_event_archive");
+    var archived = PgIdentifier.Qualify(schema, "wh_collective_stamps_archive");
     return "SELECT p.apply_id, p.event_id, p.entry_key, c.cs "
       + $"FROM {progress} p JOIN {models} m ON m.model_key = p.model_key "
       + $"CROSS JOIN LATERAL (SELECT COALESCE((SELECT e.commit_sequence FROM {events} e WHERE e.event_id = p.event_id), "
@@ -168,6 +169,7 @@ internal static class CollectiveStamps {
       + "WHERE m.model_name = @model AND p.tenant IS NOT DISTINCT FROM @tenant AND p.stamped AND p.completed AND NOT p.abandoned "
       + "AND c.cs > @after_cs AND (@page_cs::bigint IS NULL OR (c.cs, p.apply_id) > (@page_cs::bigint, @page_apply::bigint)) "
       + $"AND NOT EXISTS (SELECT 1 FROM {stamps} s WHERE s.model_key = p.model_key AND s.row_id = @row AND s.apply_id = p.apply_id) "
+      + $"AND NOT EXISTS (SELECT 1 FROM {archived} s WHERE s.model_key = p.model_key AND s.row_id = @row AND s.apply_id = p.apply_id) "
       + "ORDER BY c.cs, p.apply_id LIMIT @limit";
   }
 
@@ -201,7 +203,7 @@ internal static class CollectiveStamps {
   /// with no stamp.
   /// </summary>
   internal static string MarkSql(string? schema) =>
-    $"SELECT COALESCE(max(s.seq), 0) FROM {PgIdentifier.Qualify(schema, "wh_collective_stamps")} s "
+    $"SELECT COALESCE(max(s.seq), 0) FROM {_bothTables(schema)} s "
     + $"JOIN {PgIdentifier.Qualify(schema, "wh_collective_models")} m ON m.model_key = s.model_key "
     + "WHERE m.model_name = @model AND s.row_id = @row AND (@last::uuid IS NULL OR s.anchor_event_id IS DISTINCT FROM @last::uuid)";
 
@@ -233,13 +235,15 @@ internal static class CollectiveStamps {
   /// <param name="id">The record's parameter.</param>
   /// <param name="model">The parameter bound to the model's CLR name, as its stamps record it.</param>
   /// <param name="hold">The purge's hold predicate, or null.</param>
+  /// <param name="archived">The stamps kept beside the archive (#3028 D4) rather than the hot ones; a purge runs both.</param>
   /// <returns>The statement.</returns>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveStampingRetentionTests.cs:H24_ErasureOfAStampedStream_RemovesItsStampsAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Collective/DapperCollectivePurgeStampsTests.cs:APurge_RemovesTheRecordsStamps_AndUnderAStaleFenceRemovesNothingAsync</tests>
-  internal static string PurgeSql(string store, string id, string model, string? hold) {
+  internal static string PurgeSql(string store, string id, string model, string? hold, bool archived = false) {
     var dot = store.LastIndexOf('.');
     var schema = dot < 0 ? "" : store[..(dot + 1)];
-    return $"DELETE FROM {schema}wh_collective_stamps s USING {schema}wh_collective_models m "
+    var table = archived ? "wh_collective_stamps_archive" : "wh_collective_stamps";
+    return $"DELETE FROM {schema}{table} s USING {schema}wh_collective_models m "
       + $"WHERE m.model_name = {model} AND s.model_key = m.model_key AND s.row_id = {id}"
       + (hold is null ? "" : " AND " + hold);
   }
@@ -268,6 +272,47 @@ internal static class CollectiveStamps {
       streams[reader.GetGuid(0)] = reader.GetGuid(1);
     }
     return streams;
+  }
+
+  /// <summary>
+  /// A row's stamps wherever they are kept (#3028 D4): the hot table and, for the stamps whose anchor is archived, the table
+  /// beside the archive. Each is read by its own primary key, the row's quals pushed into both halves.
+  /// </summary>
+  private static string _bothTables(string? schema) =>
+    "(SELECT model_key, row_id, life_id, apply_id, seq, anchor_event_id, anchor_commit_sequence FROM "
+    + PgIdentifier.Qualify(schema, "wh_collective_stamps")
+    + " UNION ALL SELECT model_key, row_id, life_id, apply_id, seq, anchor_event_id, anchor_commit_sequence FROM "
+    + PgIdentifier.Qualify(schema, "wh_collective_stamps_archive") + ")";
+
+  /// <summary>The forced losses among <c>@applies</c> (<c>wh_report_forced_collective_losses</c>).</summary>
+  internal static string ForcedLossesSql(string? schema) =>
+    "SELECT apply_id, collective_id, entry_key, tenant, reported_now FROM "
+    + PgIdentifier.Qualify(schema, "wh_report_forced_collective_losses") + "(@applies)";
+
+  /// <summary>
+  /// The applies among <paramref name="applyIds"/> whose collective's stream an operator purged anyway (#3028 D8, the owner's
+  /// decision 2): each loss as the forced purge's report names it, and whether this read reported it first, so one replay
+  /// in the fleet alerts and counts it.
+  /// </summary>
+  /// <param name="database">The service's database.</param>
+  /// <param name="applyIds">The applies whose collective a replay cannot read.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The forced losses among them.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectivePayloadLossTests.cs:AStampedCollectiveWhoseStreamWasForcedAway_IsLeftOut_RecordedOnceNamingIt_AlertedAndCounted_AndTheRebuildReportsItAsync</tests>
+  internal static async Task<IReadOnlyList<CollectiveLossRow>> ForcedLossesAsync(
+      PostgresArchiveConnection database, IReadOnlyList<long> applyIds, CancellationToken cancellationToken) {
+    await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(ForcedLossesSql(database.Schema), connection);
+    command.Parameters.Add(new NpgsqlParameter("applies", NpgsqlDbType.Array | NpgsqlDbType.Bigint) { Value = applyIds.ToArray() });
+    var losses = new List<CollectiveLossRow>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      losses.Add(new CollectiveLossRow(
+        reader.GetInt64(0), reader.GetGuid(1), reader.GetString(2),
+        await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(3),
+        reader.GetBoolean(4)));
+    }
+    return losses;
   }
 
   private static async Task<Guid?> _guidAsync(System.Data.Common.DbDataReader reader, int ordinal, CancellationToken cancellationToken) =>

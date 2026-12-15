@@ -66,6 +66,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
   private readonly Func<CollectiveMarkerQuery, CancellationToken, Task<IReadOnlyList<CollectiveMarker>>>? _markers;
   private readonly int _markerPage;
   private readonly Func<CollectiveLossQuery, CancellationToken, Task<IReadOnlyList<CollectiveLossRow>>>? _losses;
+  private readonly Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<CollectiveLossRow>>>? _forcedLosses;
   private readonly ILogger _logger;
   private readonly int _redecisionWarnThreshold;
   private readonly Func<string, Guid, Guid?, CancellationToken, Task<long>>? _stampMark;
@@ -191,6 +192,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
       Stamps = (query, ct) => CollectiveStamps.ReadAsync(archive, query, ct),
       Markers = (query, ct) => CollectiveStamps.MarkersAsync(archive, query, ct),
       Losses = (query, ct) => CollectiveLosses.RecordAsync(archive, query, ct),
+      ForcedLosses = (applies, ct) => CollectiveStamps.ForcedLossesAsync(archive, applies, ct),
       StampMark = (model, row, lastEventId, ct) => CollectiveStamps.MarkAsync(archive, model, row, lastEventId, ct),
       CollectiveStreams = (collectiveIds, ct) => CollectiveStamps.StreamsAsync(archive, collectiveIds, ct),
     };
@@ -230,6 +232,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     _markers = sources.Markers;
     _markerPage = sources.MarkerPage;
     _losses = sources.Losses;
+    _forcedLosses = sources.ForcedLosses;
     _stampMark = sources.StampMark;
     _collectiveStreams = sources.CollectiveStreams;
     ArgumentNullException.ThrowIfNull(entries);
@@ -662,12 +665,16 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
         $"A replay of {TypeNameFormatter.DisplayName(modelType)} row {start.RowId} needs the stamps of apply {string.Join(", ", lostRecords)}, "
         + "whose apply record is gone, so it cannot tell which collective they fold (#3031). The row is left as it was.");
     }
-    var collectives = await _referencedCollectivesAsync(
-      modelType, [.. chosen.Select(static c => (c.Stamp.CollectiveId!.Value, c.Stamp.Tenant))], read, start, cancellationToken)
+    var (collectives, missing) = await _referencedCollectivesAsync(
+      [.. chosen.Select(static c => (c.Stamp.CollectiveId!.Value, c.Stamp.Tenant))], read, modelType, cancellationToken)
       .ConfigureAwait(false);
+    await _leaveOutForcedLossesAsync(modelType, start, missing,
+      [.. chosen.Select(static c => (c.Stamp.CollectiveId!.Value, c.Stamp.ApplyId))], cancellationToken).ConfigureAwait(false);
     var folds = new List<StampedFold>(chosen.Count);
     foreach (var (stamp, after) in chosen) {
-      var collective = collectives[stamp.CollectiveId!.Value];
+      if (!collectives.TryGetValue(stamp.CollectiveId!.Value, out var collective)) {
+        continue;
+      }
       folds.Add(new StampedFold(stamp, collective,
         after ?? _afterCommitted(streamEvents, stamp.AnchorCommitSequence ?? collective.LocalCommitSequence)));
     }
@@ -713,11 +720,11 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
 
   /// <summary>
   /// The collectives <paramref name="stamps"/> name (#3028 referenced-payload reads): those the merge read already, the
-  /// rest read by id from the hot store, then from the archives of their apply's tenant. One that is nowhere is lost, and
-  /// the replay fails naming it rather than folding the row without it (#3031).
+  /// rest read by id from the hot store, then from the archives of their apply's tenant; and those that are nowhere, which
+  /// the caller leaves out when a forced purge recorded the loss and otherwise fails on, naming them (#3031).
   /// </summary>
-  private async Task<Dictionary<Guid, MessageEnvelope<IEvent>>> _referencedCollectivesAsync(
-      Type modelType, List<(Guid CollectiveId, string? Tenant)> stamps, List<MessageEnvelope<IEvent>> read, CollectiveReplayStart start,
+  private async Task<(Dictionary<Guid, MessageEnvelope<IEvent>> Found, List<Guid> Missing)> _referencedCollectivesAsync(
+      List<(Guid CollectiveId, string? Tenant)> stamps, List<MessageEnvelope<IEvent>> read, Type modelType,
       CancellationToken cancellationToken) {
     var found = new Dictionary<Guid, MessageEnvelope<IEvent>>();
     var wanted = stamps.Select(static s => s.CollectiveId).ToHashSet();
@@ -738,14 +745,31 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
       }
       missing.RemoveAll(found.ContainsKey);
     }
-    if (missing.Count > 0) {
+    _rememberIds([.. found.Values]);
+    return (found, missing);
+  }
+
+  /// <summary>
+  /// The collectives a replay folds but cannot read (#3031): those whose stream an operator purged anyway are left out and
+  /// reported, as a lost legacy collective is (#3028 D8, the owner's decision 2); any other fails the replay, naming it, and
+  /// the row is left as it was rather than rebuilt without it.
+  /// </summary>
+  private async Task _leaveOutForcedLossesAsync(
+      Type modelType, CollectiveReplayStart start, List<Guid> missing, List<(Guid CollectiveId, long ApplyId)> applies,
+      CancellationToken cancellationToken) {
+    if (missing.Count == 0) {
+      return;
+    }
+    var forced = await _forcedLossesAsync(
+      modelType, [.. applies.Where(a => missing.Contains(a.CollectiveId)).Select(static a => a.ApplyId).Distinct()], cancellationToken)
+      .ConfigureAwait(false);
+    var unread = missing.Where(id => !forced.Contains(id)).ToList();
+    if (unread.Count > 0) {
       throw new InvalidOperationException(
-        $"A replay of {TypeNameFormatter.DisplayName(modelType)} row {start.RowId} folds collective {string.Join(", ", missing)}, which "
+        $"A replay of {TypeNameFormatter.DisplayName(modelType)} row {start.RowId} folds collective {string.Join(", ", unread)}, which "
         + "reached the row live, but its event can no longer be read: its stream was purged or its archive deleted (#3031). The row "
         + "is left as it was rather than rebuilt without it.");
     }
-    _rememberIds([.. found.Values]);
-    return found;
   }
 
   /// <summary>Reads <paramref name="streamIds"/> and keeps the collectives of <paramref name="wanted"/> they hold.</summary>
@@ -1148,6 +1172,12 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
 
     /// <summary>Finds and records the collectives applied before stamping that no replay can read (#3031); null finds none.</summary>
     public Func<CollectiveLossQuery, CancellationToken, Task<IReadOnlyList<CollectiveLossRow>>>? Losses { get; init; }
+
+    /// <summary>
+    /// Finds the forced losses among the given applies: a collective whose stream an operator purged anyway (#3028 D8, the
+    /// owner's decision 2); null finds none, so a replay that cannot read a stamped collective fails naming it.
+    /// </summary>
+    public Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<CollectiveLossRow>>>? ForcedLosses { get; init; }
 
     /// <summary>How many markers one read returns (#3028 section 5: pages of 1,000).</summary>
     public int MarkerPage { get; init; } = 1000;

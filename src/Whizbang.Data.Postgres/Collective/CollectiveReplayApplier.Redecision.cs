@@ -88,12 +88,14 @@ public sealed partial class CollectiveReplayApplier {
     if (markers.Count == 0) {
       return [];
     }
-    var collectives = await _referencedCollectivesAsync(
-      modelType, [.. markers.Select(m => (m.CollectiveId, start.TenantId))], read, start, cancellationToken).ConfigureAwait(false);
-    return markers.ConvertAll(m => {
+    var (collectives, missing) = await _referencedCollectivesAsync(
+      [.. markers.Select(m => (m.CollectiveId, start.TenantId))], read, modelType, cancellationToken).ConfigureAwait(false);
+    await _leaveOutForcedLossesAsync(modelType, start, missing, [.. markers.Select(static m => (m.CollectiveId, m.ApplyId))], cancellationToken)
+      .ConfigureAwait(false);
+    return [.. markers.Where(m => collectives.ContainsKey(m.CollectiveId)).Select(m => {
       var cut = _afterCommitted(streamEvents, m.CommitSequence);
       return new PlacedFold(cut, _asRedecided(collectives[m.CollectiveId], m.EntryKey, m.ApplyId, cut, streamEvents, start, wasReached: false));
-    });
+    })];
   }
 
   /// <summary>The index of the stream event <paramref name="eventId"/>, or null when the replay does not fold it.</summary>

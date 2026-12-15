@@ -290,9 +290,11 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
     // #2788: a strict perspective's purge lands only while its cursor holds the generation the worker read.
     var fence = PerspectiveCursorFences.For(streamId);
     var hold = fence is null ? null : _hold("@p_id");
-    // #3028 (A.1, E17): the record's collective stamps, every life, go in the same statement, under the same hold.
+    // #3028 (A.1, E17): the record's collective stamps, every life, hot or archived (D4), go in the same statement, under
+    // the same hold.
     var sql = "WITH wb_archived AS (" + PerspectiveLifeSql.PurgeArchivedSql(_store, "@p_id", "@p_store", hold) + "), "
-      + "wb_stamps AS (" + CollectiveStamps.PurgeSql(_store, "@p_id", "@p_model", hold) + ") "
+      + "wb_stamps AS (" + CollectiveStamps.PurgeSql(_store, "@p_id", "@p_model", hold) + "), "
+      + "wb_stamps_archive AS (" + CollectiveStamps.PurgeSql(_store, "@p_id", "@p_model", hold, archived: true) + ") "
       + $"DELETE FROM {_table} WHERE id = @p_id" + (hold is null ? "" : " AND " + hold);
     await using var cmd = new WhizbangNpgsqlCommand(sql, conn);
     cmd.Parameters.AddWithValue("p_id", streamId);

@@ -55,21 +55,29 @@ public sealed partial class PostgresTableArchiveStore(
   public async Task<ArchiveWriteResult> WriteAsync(ArchiveBatch batch, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(batch);
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
-    await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT archive_status, events_archived, last_version, origin_generation FROM {_prefix}wh_archive_stream($1, $2, $3)",
-      connection);
-    command.Parameters.AddWithValue(batch.StreamId);
-    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)batch.ThroughVersion ?? DBNull.Value });
-    command.Parameters.AddWithValue(Locator.ToString());
-    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-    await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-    var status = reader.GetString(0);
-    var result = new ArchiveWriteResult(
-      status,
-      reader.GetInt64(1),
-      await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(2),
-      string.Equals(status, ArchiveStatus.ARCHIVED, StringComparison.Ordinal) ? Locator : null,
-      reader.GetInt64(3));
+    await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+    ArchiveWriteResult result;
+    await using (var command = new WhizbangNpgsqlCommand(
+        $"SELECT archive_status, events_archived, last_version, origin_generation FROM {_prefix}wh_archive_stream($1, $2, $3)",
+        connection, transaction)) {
+      command.Parameters.AddWithValue(batch.StreamId);
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)batch.ThroughVersion ?? DBNull.Value });
+      command.Parameters.AddWithValue(Locator.ToString());
+      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+      var status = reader.GetString(0);
+      result = new ArchiveWriteResult(
+        status,
+        reader.GetInt64(1),
+        await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(2),
+        string.Equals(status, ArchiveStatus.ARCHIVED, StringComparison.Ordinal) ? Locator : null,
+        reader.GetInt64(3));
+    }
+    // #3028 D4: the stamps anchored in the history just archived leave with it, in the same transaction.
+    if (result.Locator is not null) {
+      _ = await Collective.CollectiveStampArchive.MoveAsync(connection, transaction, _prefix, batch.StreamId, cancellationToken).ConfigureAwait(false);
+    }
+    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     LogWrite(_logger, batch.StreamId, batch.ThroughVersion, result.Status, result.EventsArchived, result.OriginGeneration);
     return result;
   }
