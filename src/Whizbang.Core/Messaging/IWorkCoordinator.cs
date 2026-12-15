@@ -3725,6 +3725,32 @@ public interface IWorkCoordinator {
     CloseDigestEpochsAsync(settleSeconds, maxEpochs, cancellationToken);
 
   /// <summary>
+  /// #3087: one closure statement of a maintenance cycle (<see cref="DigestEpochClosureCycle"/>): closes up to
+  /// <paramref name="maxEpochs"/> epochs, where an epoch found blocked by an unsettled event counts against the budget as
+  /// the read it is, never visits a lane in <paramref name="skipLanes"/>, and reports the lanes it found blocked so the
+  /// cycle's later statements skip them. With a width, the width is written first, as
+  /// <see cref="CloseDigestEpochsAsync(int, int, long, CancellationToken)"/> writes it. Default: the call without the skip
+  /// list, reporting no blocked lane, for engines without the substrate.
+  /// </summary>
+  /// <param name="settleSeconds">The settle window, which must equal the audit's.</param>
+  /// <param name="maxEpochs">Cap on epochs read this call, closed or found blocked.</param>
+  /// <param name="epochWidth">The width a lane met for the first time is pinned at; null writes none.</param>
+  /// <param name="skipLanes">Lanes the cycle's earlier statements found blocked.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The epochs closed and the lanes found blocked.</returns>
+  /// <docs>resilience/stream-integrity#sealing</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DigestEpochSqlTests.cs:Coordinator_ACycle_ReadsABlockedLaneOnce_ClosesTheOthers_AndTheNextCycleReadsItAgainAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:DigestEpochClosureCycle_WithoutProviderSupport_ClosesNothingAsync</tests>
+  async Task<DigestEpochClosure> CloseDigestEpochsAsync(
+      int settleSeconds, int maxEpochs, long? epochWidth, IReadOnlyCollection<Guid> skipLanes,
+      CancellationToken cancellationToken = default) {
+    var closed = epochWidth is { } width
+      ? await CloseDigestEpochsAsync(settleSeconds, maxEpochs, width, cancellationToken).ConfigureAwait(false)
+      : await CloseDigestEpochsAsync(settleSeconds, maxEpochs, cancellationToken).ConfigureAwait(false);
+    return new DigestEpochClosure(closed, []);
+  }
+
+  /// <summary>
   /// #3087: re-checks the next batch of queued sealed received epochs (migration 593's heal queue), refolding those that
   /// drifted, with the store's <c>integrity_epoch_heal_per_cycle</c> budget (default 8). Its own statement, run once per
   /// maintenance cycle beside the cycle's closures (<see cref="DigestEpochClosureCycle"/>), so the closures, one epoch per

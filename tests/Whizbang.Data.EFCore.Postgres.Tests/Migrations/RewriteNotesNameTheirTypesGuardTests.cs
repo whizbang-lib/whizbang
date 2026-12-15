@@ -41,7 +41,8 @@ public partial class RewriteNotesNameTheirTypesGuardTests {
     // The folds: the events did not change; the stored fold is recomputed from them, and a window above the sealed end is
     // answered from the events.
     ["_wh_refold_epoch_if_drifted"] = "a fold heal: it refolds a sealed epoch whose stored fold drifted from its events",
-    ["close_digest_epochs"] = "seals new epochs, and heals a received epoch's drifted fold",
+    // 1337 (#3087): close_digest_epochs' body, which no longer heals; close_digest_epochs is a wrapper that writes nothing.
+    ["wh_close_digest_epochs"] = "seals new epochs, changing no stored event",
     ["wh_recheck_digest_epochs"] = "a fold heal: it re-checks sealed epochs against their events",
     // Other origins' lanes only.
     ["_wh_integrity_move_origins"] = "moves events between received lanes: its callers move only events held under another origin, to an owner that is not this service",

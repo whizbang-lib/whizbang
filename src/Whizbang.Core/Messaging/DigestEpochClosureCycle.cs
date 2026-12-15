@@ -6,16 +6,18 @@ namespace Whizbang.Core.Messaging;
 /// <summary>
 /// #3087: one maintenance cycle's digest-epoch closure, the one path every host takes (the maintenance worker, and any
 /// harness that drives a cycle). It closes one epoch per statement, up to the cycle's cap
-/// (<see cref="SealingOptions.MaxClosuresPerCycle"/>), so a statement's work is one epoch's fold however far behind a
-/// store is; it stops at the first statement that closes nothing; and it drains the drifted-epoch heal queue once, beside
-/// the closures, never inside each of them.
+/// (<see cref="SealingOptions.MaxClosuresPerCycle"/>), so a statement's work is one epoch's read however far behind a
+/// store is: an epoch it closes, or one it finds blocked by an unsettled event. A lane found blocked is skipped by the
+/// cycle's later statements, so it is read once per cycle. The cycle stops at the first statement that neither closes nor
+/// finds anything, and drains the drifted-epoch heal queue once, beside the closures, never inside each of them.
 /// </summary>
 /// <docs>resilience/stream-integrity#sealing</docs>
 public static class DigestEpochClosureCycle {
   /// <summary>
   /// Runs one cycle's closure on <paramref name="coordinator"/>: up to <paramref name="maxClosures"/> calls of
-  /// <see cref="IWorkCoordinator.CloseDigestEpochsAsync(int, int, CancellationToken)"/> with a budget of one epoch each,
-  /// stopping at the first that closes nothing, then <see cref="IWorkCoordinator.HealQueuedDigestEpochsAsync"/> once.
+  /// <see cref="IWorkCoordinator.CloseDigestEpochsAsync(int, int, long?, IReadOnlyCollection{Guid}, CancellationToken)"/>
+  /// with a budget of one epoch each and the lanes the earlier calls found blocked, stopping at the first that neither
+  /// closes nor finds a lane blocked, then <see cref="IWorkCoordinator.HealQueuedDigestEpochsAsync"/> once.
   /// </summary>
   /// <param name="coordinator">The store's coordinator.</param>
   /// <param name="settleSeconds">The settle window, which must equal the audit's.</param>
@@ -27,6 +29,8 @@ public static class DigestEpochClosureCycle {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerEpochClosureTests.cs:MaintenanceCycle_ClosesOneEpochPerCall_UpToItsCapAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerEpochClosureTests.cs:MaintenanceCycle_StopsAtTheFirstCallThatClosesNothingAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerEpochClosureTests.cs:MaintenanceCycle_HealsOnce_BesideItsClosuresAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerEpochClosureTests.cs:MaintenanceCycle_ReadsABlockedLaneOnce_ClosesTheOthers_AndTheNextCycleReadsItAgainAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DigestEpochSqlTests.cs:Coordinator_ACycle_ReadsABlockedLaneOnce_ClosesTheOthers_AndTheNextCycleReadsItAgainAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:DigestEpochClosureCycle_WithoutProviderSupport_ClosesNothingAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealedEpochLateWriteSqlTests.cs:ACycle_ThatClosesSeveralEpochs_HealsOnce_WithItsBudgetAsync</tests>
   public static async Task<int> CloseDigestEpochCycleAsync(
@@ -34,16 +38,19 @@ public static class DigestEpochClosureCycle {
       CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(coordinator);
     var total = 0;
+    // The lanes this cycle's statements found blocked: each is read once per cycle, never stored, so the next cycle
+    // reads it again.
+    List<Guid> blocked = [];
     for (var call = 0; call < maxClosures; call++) {
       // The width is written once, with the cycle's first closure; the rest close under it.
-      var closed = call == 0 && epochWidth is { } width
-        ? await coordinator.CloseDigestEpochsAsync(settleSeconds, 1, width, cancellationToken).ConfigureAwait(false)
-        : await coordinator.CloseDigestEpochsAsync(settleSeconds, 1, cancellationToken).ConfigureAwait(false);
-      // Nothing closed (or -1, an engine without the substrate): nothing more is due this cycle.
-      if (closed <= 0) {
+      var closure = await coordinator.CloseDigestEpochsAsync(
+        settleSeconds, 1, call == 0 ? epochWidth : null, blocked, cancellationToken).ConfigureAwait(false);
+      blocked.AddRange(closure.BlockedLanes);
+      // Neither closed (0, or -1 for an engine without the substrate) nor found a lane blocked: nothing more is due.
+      if (closure.Closed <= 0 && closure.BlockedLanes.Count == 0) {
         break;
       }
-      total += closed;
+      total += Math.Max(closure.Closed, 0);
     }
     _ = await coordinator.HealQueuedDigestEpochsAsync(cancellationToken).ConfigureAwait(false);
     return total;

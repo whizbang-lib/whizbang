@@ -8,6 +8,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
 
 namespace Whizbang.Core.Tests.Workers;
@@ -93,7 +94,49 @@ public class MaintenanceWorkerEpochClosureTests {
     public Task<PerspectiveCursorInfo?> GetPerspectiveCursorAsync(Guid streamId, string perspectiveName, CancellationToken cancellationToken = default) => Task.FromResult<PerspectiveCursorInfo?>(null);
   }
 
-  private static MaintenanceWorker _build(ClosureCoordinator coord, StreamIntegrityOptions? integrity,
+  /// <summary>
+  /// #3087: a store with one lane blocked by an unsettled event, which every statement that visits it reads, and
+  /// <see cref="Due"/> epochs due on other lanes. A statement reads one epoch: the blocked lane's, when it is not skipped
+  /// (it sorts first, having waited longest), else the next due epoch.
+  /// </summary>
+  private sealed class BlockedLaneCoordinator(Guid blocked) : IWorkCoordinator {
+    public int Due { get; set; }
+    /// <summary>Each statement's skip list, as it was passed.</summary>
+    public List<Guid[]> Skips { get; } = [];
+    public int BlockedReads { get; private set; }
+    public int Heals { get; private set; }
+
+    public Task<DigestEpochClosure> CloseDigestEpochsAsync(
+        int settleSeconds, int maxEpochs, long? epochWidth, IReadOnlyCollection<Guid> skipLanes,
+        CancellationToken cancellationToken = default) {
+      Skips.Add([.. skipLanes]);
+      if (!skipLanes.Contains(blocked)) {
+        BlockedReads++;
+        return Task.FromResult(new DigestEpochClosure(0, [blocked]));
+      }
+      var closed = Math.Min(maxEpochs, Due);
+      Due -= closed;
+      return Task.FromResult(new DigestEpochClosure(closed, []));
+    }
+
+    public Task<int> HealQueuedDigestEpochsAsync(CancellationToken cancellationToken = default) {
+      Heals++;
+      return Task.FromResult(0);
+    }
+
+    public Task<IReadOnlyList<MaintenanceResult>> PerformMaintenanceAsync(CancellationToken cancellationToken = default)
+      => Task.FromResult<IReadOnlyList<MaintenanceResult>>([]);
+
+    public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task DeregisterInstanceAsync(Guid instanceId, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task<WorkCoordinatorStatistics> GatherStatisticsAsync(CancellationToken cancellationToken = default) => Task.FromResult(new WorkCoordinatorStatistics());
+    public Task StoreInboxMessagesAsync(InboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task ReportPerspectiveCompletionAsync(PerspectiveCursorCompletion completion, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task ReportPerspectiveFailureAsync(PerspectiveCursorFailure failure, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task<PerspectiveCursorInfo?> GetPerspectiveCursorAsync(Guid streamId, string perspectiveName, CancellationToken cancellationToken = default) => Task.FromResult<PerspectiveCursorInfo?>(null);
+  }
+
+  private static MaintenanceWorker _build(IWorkCoordinator coord, StreamIntegrityOptions? integrity,
       Whizbang.Core.Observability.StreamIntegrityMetrics? metrics = null) {
     var services = new ServiceCollection();
     if (metrics is not null) {
@@ -194,6 +237,35 @@ public class MaintenanceWorkerEpochClosureTests {
     await Assert.That(coord.Statements[^1]).IsEqualTo("heal").Because("the heal runs after the cycle's closures");
     await Assert.That(idle.Statements.Count(s => s == "heal")).IsEqualTo(1)
       .Because("the heal has its own budget: a cycle with nothing to close still drains it");
+  }
+
+  /// <summary>
+  /// #3087: a lane blocked by an unsettled event is read once per cycle. The statement that finds it blocked reports it,
+  /// that read being its one epoch; the cycle's later statements skip it and close the other lanes' epochs; the next
+  /// cycle starts with no skip list, so it reads the lane once again.
+  /// </summary>
+  [Test]
+  public async Task MaintenanceCycle_ReadsABlockedLaneOnce_ClosesTheOthers_AndTheNextCycleReadsItAgainAsync() {
+    var blocked = TrackedGuid.New().Value;
+    var coord = new BlockedLaneCoordinator(blocked) { Due = 3 };
+    var worker = _build(coord, new StreamIntegrityOptions { Sealing = { MaxClosuresPerCycle = 12 } });
+
+    await worker.RunMaintenanceOnceAsync(CancellationToken.None);
+
+    await Assert.That(coord.BlockedReads).IsEqualTo(1).Because("the blocked lane is read once, by the first statement");
+    await Assert.That(coord.Due).IsEqualTo(0).Because("the other lanes' epochs still close");
+    await Assert.That(coord.Skips.Select(s => s.Length)).IsEquivalentTo([0, 1, 1, 1, 1],
+        TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("each later statement skips the lane, and the cycle ends at the first statement that neither closed nor found");
+    await Assert.That(coord.Skips[1]).IsEquivalentTo([blocked]);
+    await Assert.That(coord.Heals).IsEqualTo(1);
+
+    coord.Due = 1;
+    await worker.RunMaintenanceOnceAsync(CancellationToken.None);
+
+    await Assert.That(coord.BlockedReads).IsEqualTo(2).Because("the next cycle tries the blocked lane again, once");
+    await Assert.That(coord.Skips[5]).IsEmpty().Because("the skip list lives for one cycle, in memory, and nothing persists it");
+    await Assert.That(coord.Due).IsEqualTo(0);
   }
 
   [Test]
