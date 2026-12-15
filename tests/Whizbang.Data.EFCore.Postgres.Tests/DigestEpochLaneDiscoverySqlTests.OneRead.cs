@@ -56,7 +56,41 @@ public partial class DigestEpochLaneDiscoverySqlTests {
   [Test]
   public async Task CloseDigestEpochs_OnAConsumer_ReadsEachEpochOnce_ReceivedAndLocalAsync() {
     await using var conn = await _openAsync();
-    await _execAsync(conn, $"""
+    await _seedConsumerShapeAsync(conn);
+    // The received lane's settled maximum is WIDE + PAST (epoch 1), the local lane's 2 * (WIDE + PAST) (epoch 2).
+    (string Lane, long Epoch)[] due = [(LANE_A, 0), (ZERO, 0), (ZERO, 1)];
+
+    await _assertClosureReadsEachEpochOnceAsync(conn, due);
+  }
+
+  /// <summary>
+  /// Each epoch is read through its range's index, never by a pass over the table, even where its range is a large share of
+  /// a small table: the read takes every row of the range, counted by the fold or not, and without the counting rule in its
+  /// WHERE the planner costed a pass over this consumer's table (its local epochs' ranges hold the received events too) as
+  /// cheaper, so each epoch's read would have grown with the table.
+  /// </summary>
+  [Test]
+  public async Task CloseDigestEpochs_OnAConsumer_ReadsEachEpochByItsRange_NotAPassOverTheTableAsync() {
+    await using var conn = await _openAsync();
+    await _seedConsumerShapeAsync(conn);
+    var (pass, _) = await _storeReadsOfAsync(conn, "SELECT sum(octet_length(scope::text)) FROM wh_event_store");
+
+    var (closure, _) = await _storeReadsOfAsync(conn, "SELECT close_digest_epochs(NOW(), 3600, 1000)");
+
+    var closed = await _frontierClosedThroughAsync(conn);
+    await Assert.That((closed[ZERO], closed[LANE_A])).IsEqualTo((1L, 0L))
+      .Because("precondition: the local lane's two due epochs and the received lane's one closed");
+    Console.WriteLine($"close_digest_epochs: {closure} store blocks for three epochs; one pass over the table {pass}");
+    // Through their ranges: the two local epochs hold the table between them (one pass), and the received epoch's events
+    // sit on every page of it (one more). A pass over the table for each of the three reads three.
+    await Assert.That(closure).IsLessThan(pass * 9 / 4)
+      .Because($"three epochs read through their ranges read about two passes ({pass} blocks each); a pass over the "
+        + $"table for each reads three. It read {closure}.");
+  }
+
+  /// <summary>A consumer's shape: a received lane and a local lane whose positions interleave, one event of each in turn.</summary>
+  private static Task _seedConsumerShapeAsync(NpgsqlConnection conn) =>
+    _execAsync(conn, $"""
       INSERT INTO wh_digest_epoch_frontiers (origin_service_id, closed_through_epoch, epoch_width, updated_at)
       VALUES ('{ZERO}'::uuid, -1, {WIDE}, NOW() - INTERVAL '1 day'),
              ('{LANE_A}'::uuid, -1, {WIDE}, NOW() - INTERVAL '1 day');
@@ -70,11 +104,6 @@ public partial class DigestEpochLaneDiscoverySqlTests {
             FROM generate_series(1, {WIDE + PAST}) n CROSS JOIN generate_series(0, 1) local) g;
       ANALYZE wh_event_store;
       """);
-    // The received lane's settled maximum is WIDE + PAST (epoch 1), the local lane's 2 * (WIDE + PAST) (epoch 2).
-    (string Lane, long Epoch)[] due = [(LANE_A, 0), (ZERO, 0), (ZERO, 1)];
-
-    await _assertClosureReadsEachEpochOnceAsync(conn, due);
-  }
 
   private static async Task _assertClosureReadsEachEpochOnceAsync(NpgsqlConnection conn, (string Lane, long Epoch)[] due) {
     long folds = 0;
