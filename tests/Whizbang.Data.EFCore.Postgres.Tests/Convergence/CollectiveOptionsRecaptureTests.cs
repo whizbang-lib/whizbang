@@ -165,9 +165,9 @@ public class CollectiveOptionsRecaptureTests {
 
     await Assert.That(result.Added).IsEqualTo(2L);
     await Assert.That((await h.LivesAsync(rows[0])).Single().Data).Contains("\"Balance\": 0");
-    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(rows[0], reset))).IsEquivalentTo(new[] { closed })
+    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(rows[0], reset))).IsEquivalentTo([closed])
       .Because("a present record is added at its commit-order cut: after the close, the last event before the reset");
-    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(rows[1], reset))).IsEquivalentTo(new[] { events[1][^1] })
+    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(rows[1], reset))).IsEquivalentTo([events[1][^1]])
       .Because("a record that was away is added at the point it left");
     var verdict = await h.VerdictAsync(rows);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
