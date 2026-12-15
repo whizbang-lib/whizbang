@@ -456,6 +456,39 @@ public class CollectiveReplayRunnerTests {
       .Because("an apply that reaches the row after this write anchors at the event it wrote, and the snapshot does not hold it");
   }
 
+  // #3028 H38: a write that makes the record where there was none checks whether it is a record coming back to its table
+  // (evicted or dropped), and only for a model collectives reach; a write that updates the record checks nothing.
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task AWriteThatMakesTheRecord_ChecksForItsReturn_OnlyForAModelWithCollectivesAsync(bool namesCollectives) {
+    AbsentRows? rows = null;
+    var harness = new Harness(new FakeCollectiveApplier { NamesCollectives = namesCollectives }, store: r => rows = new AbsentRows(r));
+    var userId = TrackedGuid.New().Value;
+
+    await harness.ApplyAsync(userId, new PermissionsSet { UserId = userId, Revision = 1, Permissions = "read" });
+    await harness.ApplyAsync(userId, new PermissionsSet { UserId = userId, Revision = 2, Permissions = "write" });
+
+    var (made, updated) = (rows!.Absences[0], rows.Absences[^1]);
+    await Assert.That(made?.Recreates == true).IsEqualTo(namesCollectives)
+      .Because("a model collectives reach checks for a return when its record is made; another has nothing to catch up");
+    await Assert.That(made?.ModelName).IsEqualTo(namesCollectives ? typeof(PermissionSetModel).FullName : null);
+    await Assert.That(updated).IsNull().Because("a write that updates the record pays nothing");
+  }
+
+  // #3028 H38: a rewind that makes the record again (an evicted record woken) checks for its return in its own write.
+  [Test]
+  public async Task ARewindThatMakesTheRecord_ChecksForItsReturnAsync() {
+    AbsentRows? rows = null;
+    var harness = new Harness(new FakeCollectiveApplier(), store: r => rows = new AbsentRows(r));
+    var userId = TrackedGuid.New().Value;
+    await harness.AppendAsync(userId, new PermissionsSet { UserId = userId, Revision = 1, Permissions = "read" });
+
+    _ = await harness.RewindAsync(userId);
+
+    await Assert.That(rows!.Absences.Single()?.Recreates).IsEqualTo(true);
+  }
+
   [Test]
   public async Task ALiveSnapshot_OfAModelWithNoCollectives_AsksNoStampMark_AndRecordsNoneAsync() {
     var applier = new FakeCollectiveApplier { NamesCollectives = false };
@@ -1234,6 +1267,43 @@ public class CollectiveReplayRunnerTests {
       Task.FromResult(sequences.TryGetValue(eventId, out var sequence) ? sequence : (long?)null);
   }
 
+  /// <summary>
+  /// The in-memory rows, reporting a missing row as absent, as a Postgres store reads one, and recording the absence change
+  /// each write carries (#3028 A.7).
+  /// </summary>
+  private sealed class AbsentRows(InMemoryRows<PermissionSetModel> inner) : IPerspectiveStore<PermissionSetModel> {
+    public List<CollectiveRowAbsenceChange?> Absences { get; } = [];
+
+    public Task<PerspectiveApplyRead> ReadForApplyAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+      Task.FromResult(new PerspectiveApplyRead(inner.Has(streamId) ? PerspectiveRowVersion.Of(1) : PerspectiveRowVersion.Absent, null, null));
+
+    public Task<PermissionSetModel?> GetByStreamIdAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+      inner.GetByStreamIdAsync(streamId, cancellationToken);
+
+    public Task UpsertAsync(Guid streamId, PermissionSetModel model, CancellationToken cancellationToken = default) {
+      Absences.Add(CollectiveRowAbsences.For(streamId));
+      return inner.UpsertAsync(streamId, model, cancellationToken);
+    }
+
+    public Task UpsertWithPhysicalFieldsAsync(Guid streamId, PermissionSetModel model, IDictionary<string, object?> physicalFieldValues, Whizbang.Core.Lenses.PerspectiveScope? scope = null, CancellationToken cancellationToken = default) {
+      Absences.Add(CollectiveRowAbsences.For(streamId));
+      return inner.UpsertWithPhysicalFieldsAsync(streamId, model, physicalFieldValues, scope, cancellationToken);
+    }
+
+    public Task<PermissionSetModel?> GetByPartitionKeyAsync<TPartitionKey>(TPartitionKey partitionKey, CancellationToken cancellationToken = default) where TPartitionKey : notnull =>
+      inner.GetByPartitionKeyAsync(partitionKey, cancellationToken);
+
+    public Task UpsertByPartitionKeyAsync<TPartitionKey>(TPartitionKey partitionKey, PermissionSetModel model, CancellationToken cancellationToken = default) where TPartitionKey : notnull =>
+      inner.UpsertByPartitionKeyAsync(partitionKey, model, cancellationToken);
+
+    public Task FlushAsync(CancellationToken cancellationToken = default) => inner.FlushAsync(cancellationToken);
+
+    public Task PurgeAsync(Guid streamId, CancellationToken cancellationToken = default) => inner.PurgeAsync(streamId, cancellationToken);
+
+    public Task PurgeByPartitionKeyAsync<TPartitionKey>(TPartitionKey partitionKey, CancellationToken cancellationToken = default) where TPartitionKey : notnull =>
+      inner.PurgeByPartitionKeyAsync(partitionKey, cancellationToken);
+  }
+
   /// <summary>The in-memory rows, reporting each row present under one tenant, as a Postgres store reads a row's scope.</summary>
   private sealed class TenantRows(InMemoryRows<PermissionSetModel> inner, string tenant) : IPerspectiveStore<PermissionSetModel> {
     public Task<PerspectiveApplyRead> ReadForApplyAsync(Guid streamId, CancellationToken cancellationToken = default) =>
@@ -1278,7 +1348,8 @@ public class CollectiveReplayRunnerTests {
         IPerspectiveSnapshotStore? snapshots = null,
         PerspectiveSnapshotOptions? snapshotOptions = null,
         ICollectiveSnapshotFence? fence = null,
-        string? rowTenant = null) {
+        string? rowTenant = null,
+        Func<InMemoryRows<PermissionSetModel>, IPerspectiveStore<PermissionSetModel>>? store = null) {
       var services = new ServiceCollection();
       services.AddLogging();
       services.AddSingleton<FoldedPermissionsPerspective>();
@@ -1294,7 +1365,7 @@ public class CollectiveReplayRunnerTests {
       }
       Snapshots = snapshots as RecordingSnapshots ?? new RecordingSnapshots();
       PerspectiveName = runnerTypeName == OVERWRITE_RUNNER ? nameof(OverwritePermissionsPerspective) : nameof(FoldedPermissionsPerspective);
-      IPerspectiveStore<PermissionSetModel> rows = rowTenant is null ? Rows : new TenantRows(Rows, rowTenant);
+      IPerspectiveStore<PermissionSetModel> rows = store?.Invoke(Rows) ?? (rowTenant is null ? Rows : new TenantRows(Rows, rowTenant));
       Runner = GeneratedRunners.Create(
         runnerTypeName, services.BuildServiceProvider(), new SequencedEvents(Events, Sequences), rows, snapshots,
         Options.Create(snapshotOptions ?? new PerspectiveSnapshotOptions { Enabled = false }), collectiveReplayApplier: applier);
