@@ -112,6 +112,31 @@ public class CollectiveOptionsRecaptureTests {
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
   }
+  // H56, A.6 with A.7, evicted: an apply caught up at an evicted record's return is decided again at that return under the
+  // target's evicted treatment; Skip drops it, and the record keeps no residue of its setters.
+  [Test]
+  public async Task H56_Evicted_ReDecideOn_TheCaughtUpApplyIsDropped_UnderTheTargetsSkipAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    var (a, events) = await h.OpenCreditedAsync(100m);
+    await h.FoldAsync(a, events);
+    await h.EvictAsync(a);
+    var bonus = await h.AppendCollectiveAsync(new StampBonus { Scope = CollectiveHarness.Scope(), Amount = 10m });
+    await h.ApplyAsync(bonus);
+    var credit5 = await h.AppendAsync(a, new StampCredited(a, 5m));
+    await h.FoldAsync(a, credit5);
+    await h.DrainRewindsAsync();
+
+    await h.ReconfigureAsync(s => s.AddCollectiveDefaults(d => d.EvictedRows = AbsentRowTreatment.Skip));
+    var result = await CollectivePhases.RecaptureAsync(h, [bonus], dryRun: false);
+    await h.DrainRewindsAsync();
+
+    await Assert.That(result.Dropped).IsEqualTo(1L).Because("the record was evicted when the bonus passed it, and Skip leaves it out");
+    await Assert.That(await h.FieldAsync(a, "Bonus")).IsEqualTo("0");
+    await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("105").Because("only the bonus is dropped");
+    var verdict = await h.VerdictAsync(a);
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+  }
+
 
   // H57, A.6: options widen coverage. A present soft-deleted record is added at its commit-order cut; a record that was
   // away is added at its absence's return point.
