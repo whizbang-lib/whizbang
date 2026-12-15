@@ -107,12 +107,12 @@ public sealed class SubjectKeyDatabaseOptions {
     if (RetiredKeyEncryptionKeys.Count == 0) {
       return new LocalAesKeyWrapper(KeyEncryptionKeyId, current);
     }
-    return new RotatingAesKeyWrapper(new AesKeyEncryptionKey(KeyEncryptionKeyId, current), RetiredKeyEncryptionKeys.Select(static retired =>
+    return new RotatingAesKeyWrapper(new AesKeyEncryptionKey(KeyEncryptionKeyId, current), [.. RetiredKeyEncryptionKeys.Select(static retired =>
       new AesKeyEncryptionKey(retired.Id, Convert.FromBase64String(string.IsNullOrWhiteSpace(retired.Key?.Reveal())
         ? throw new InvalidOperationException(
           $"The retired key encryption key '{retired.Id}' ({SECTION}:RetiredKeyEncryptionKeys) has no key: keep it configured with its "
           + "32 bytes in base64 until the re-wrap reports no key under it.")
-        : retired.Key.Reveal()))).ToList());
+        : retired.Key.Reveal())))]);
   }
 }
 

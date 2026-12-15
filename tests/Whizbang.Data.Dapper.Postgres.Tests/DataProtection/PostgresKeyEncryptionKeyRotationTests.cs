@@ -139,7 +139,7 @@ public class PostgresKeyEncryptionKeyRotationTests {
   public async Task AnIndexKeyAloneUnderARetiredKeyEncryptionKey_IsFoundToo_AndARetiredKeyStillConfiguredIsProbedAsync() {
     await using (var first = _underFirst()) {
       await first.EnsureSchemaAsync();
-      await first.GetOrCreateIndexKeysAsync([new ProtectedIndexSlice(DataClass.PersonalData, null)]);
+      await first.GetOrCreateIndexKeysAsync([new ProtectedIndexSlice(DataClass.PersonalData, "Contact")]);
     }
 
     await using (var rotating = _rotating()) {

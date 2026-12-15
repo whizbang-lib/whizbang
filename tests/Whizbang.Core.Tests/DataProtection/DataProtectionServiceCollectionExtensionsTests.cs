@@ -177,7 +177,10 @@ public class DataProtectionServiceCollectionExtensionsTests {
   public async Task TheCacheTtl_IsReadFromConfiguration_OrDefaultsAsync() {
     var configured = new ServiceCollection();
     configured.AddSingleton<IConfiguration>(new ConfigurationBuilder()
-      .AddInMemoryCollection(new Dictionary<string, string?> { ["Whizbang:DataProtection:KeyCache:Ttl"] = "00:00:42" }).Build());
+      .AddInMemoryCollection(new Dictionary<string, string?> {
+        ["Whizbang:DataProtection:KeyCache:Ttl"] = "00:00:42",
+        ["Whizbang:DataProtection:KeyCache:MaxAge"] = "00:20:00",
+      }).Build());
     configured.AddWhizbangSubjectKeyStore(_ => new FakeSubjectKeyStore());
     var bare = new ServiceCollection();
     bare.AddWhizbangSubjectKeyStore(_ => new FakeSubjectKeyStore());
@@ -186,6 +189,9 @@ public class DataProtectionServiceCollectionExtensionsTests {
 
     await Assert.That(withTtl.GetRequiredService<IOptions<SubjectKeyCacheOptions>>().Value.Ttl).IsEqualTo(TimeSpan.FromSeconds(42));
     await Assert.That(withoutConfiguration.GetRequiredService<IOptions<SubjectKeyCacheOptions>>().Value.Ttl).IsEqualTo(TimeSpan.FromMinutes(5));
+    await Assert.That(withTtl.GetRequiredService<IOptions<SubjectKeyCacheOptions>>().Value.MaxAge).IsEqualTo(TimeSpan.FromMinutes(20))
+      .Because("#3089: the maximum age binds beside the TTL");
+    await Assert.That(withoutConfiguration.GetRequiredService<IOptions<SubjectKeyCacheOptions>>().Value.MaxAge).IsEqualTo(TimeSpan.FromMinutes(15));
   }
 
   [Test]

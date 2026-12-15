@@ -71,15 +71,15 @@ public class KeyRotationTests {
     var held = await service.Services.GetRequiredService<ISubjectKeyStore>().DescribeAsync(SubjectKeySelector.ForSubject(member), cancellationToken);
     var rotated = await rotator.RotateAsync(SubjectKeySelector.ForSubject(member), cancellationToken: cancellationToken);
     await service.CommitAndDrainAsync(member, _registration(member, LATER_PHONE), cancellationToken);
-    var versions = await _versionsAsync(service, cancellationToken);
+    var (Version1, Version2) = await _versionsAsync(service, cancellationToken);
     var replay = await service.Services.GetRequiredService<IPerspectiveRebuilder>()
       .RebuildStreamsAsync(_directoryName, [member], cancellationToken);
 
     await Assert.That(rotated.Rotated.Count).IsEqualTo(held.Count).Because("every key the member holds");
     await Assert.That(held.Count).IsGreaterThanOrEqualTo(3).Because("at least the personal, marketing and financial keys");
     await Assert.That(rotated.Rotated.All(static v => v.Version == 2)).IsTrue();
-    await Assert.That(versions.Version1).IsGreaterThan(0L).Because("what was written before keeps the version it pins");
-    await Assert.That(versions.Version2).IsGreaterThan(0L).Because("the second event is sealed under the new version");
+    await Assert.That(Version1).IsGreaterThan(0L).Because("what was written before keeps the version it pins");
+    await Assert.That(Version2).IsGreaterThan(0L).Because("the second event is sealed under the new version");
     await Assert.That(replay.Success).IsTrue().Because("events under both versions replay");
     await Assert.That(await service.ReadPhoneAsync(member, cancellationToken)).IsEqualTo(LATER_PHONE);
   }
@@ -98,7 +98,7 @@ public class KeyRotationTests {
     var rotatedKeys = (await rotator.RotateAsync(selector, cancellationToken: cancellationToken)).Rotated.Count;
 
     var preview = await rotator.ReencryptAsync(selector, new SubjectKeyReencryptionOptions { DryRun = true, Retire = true }, cancellationToken);
-    var afterPreview = await _versionsAsync(service, cancellationToken);
+    var (Version1, Version2) = await _versionsAsync(service, cancellationToken);
     var run = await rotator.ReencryptAsync(selector, new SubjectKeyReencryptionOptions { Retire = true }, cancellationToken);
     var afterRun = await _versionsAsync(service, cancellationToken);
     var keys = service.Services.GetRequiredService<ISubjectKeyStore>();
@@ -110,9 +110,9 @@ public class KeyRotationTests {
     await Assert.That(preview.Documents.Select(static d => d.Kind)).IsEquivalentTo(
       [SealedDocumentKind.Event, SealedDocumentKind.Row, SealedDocumentKind.Snapshot])
       .Because("the member's event, its sealed directory entry and that entry's snapshot; the contact card is plaintext");
-    await Assert.That(afterPreview.Version2).IsEqualTo(0L).Because("a dry run changes nothing");
+    await Assert.That(Version2).IsEqualTo(0L).Because("a dry run changes nothing");
     await Assert.That(afterRun.Version2).IsGreaterThan(0L);
-    await Assert.That(afterRun.Version2).IsEqualTo(afterPreview.Version1 - afterRun.Version1)
+    await Assert.That(afterRun.Version2).IsEqualTo(Version1 - afterRun.Version1)
       .Because("every value moved from version 1 to version 2, and none was lost");
     await Assert.That(run.Documents).IsEquivalentTo(preview.Documents).Because("the dry run is exactly the effect");
     await Assert.That(run.Remaining).IsEqualTo(0);

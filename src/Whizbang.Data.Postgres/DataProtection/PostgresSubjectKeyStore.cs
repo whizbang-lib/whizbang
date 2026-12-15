@@ -498,7 +498,8 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     await using (var command = _dataSource.CreateWhizbangCommand(
       $"SELECT {VERSION_COLUMNS} FROM {_table} t WHERE t.kek_id = $1 OR $1 = ANY(t.previous_kek_ids) LIMIT 1")) {
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = kekId });
-      if ((await _readVersionsAsync(command, identity, cancellationToken).ConfigureAwait(false)).Count > 0) {
+      var versions = await _readVersionsAsync(command, identity, cancellationToken).ConfigureAwait(false);
+      if (versions.Count > 0) {
         return;
       }
     }
@@ -579,25 +580,25 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
             AND previous_versions IS NOT DISTINCT FROM $7
           """);
         update.Parameters.AddRange(new NpgsqlParameter[] {
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = row.Stored.Subject },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = row.Stored.DataClass },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = row.Stored.Purpose ?? string.Empty },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = row.DekId },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = row.Version },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = row.KekId },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = (object?)row.Previous ?? DBNull.Value },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = identity.Store(row.Subject) },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = (object?)identity.Seal(row.Subject) ?? DBNull.Value },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)identity.PepperId ?? DBNull.Value },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = rewrap },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = Wrapper.KeyId },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = Wrapper.WrapAlgorithm },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = row.Previous is null ? DBNull.Value : previousRewraps },
-            new NpgsqlParameter {
+            new() { NpgsqlDbType = NpgsqlDbType.Uuid, Value = row.Stored.Subject },
+            new() { NpgsqlDbType = NpgsqlDbType.Text, Value = row.Stored.DataClass },
+            new() { NpgsqlDbType = NpgsqlDbType.Text, Value = row.Stored.Purpose ?? string.Empty },
+            new() { NpgsqlDbType = NpgsqlDbType.Uuid, Value = row.DekId },
+            new() { NpgsqlDbType = NpgsqlDbType.Integer, Value = row.Version },
+            new() { NpgsqlDbType = NpgsqlDbType.Text, Value = row.KekId },
+            new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = (object?)row.Previous ?? DBNull.Value },
+            new() { NpgsqlDbType = NpgsqlDbType.Uuid, Value = identity.Store(row.Subject) },
+            new() { NpgsqlDbType = NpgsqlDbType.Bytea, Value = (object?)identity.Seal(row.Subject) ?? DBNull.Value },
+            new() { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)identity.PepperId ?? DBNull.Value },
+            new() { NpgsqlDbType = NpgsqlDbType.Bytea, Value = rewrap },
+            new() { NpgsqlDbType = NpgsqlDbType.Text, Value = Wrapper.KeyId },
+            new() { NpgsqlDbType = NpgsqlDbType.Text, Value = Wrapper.WrapAlgorithm },
+            new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = row.Previous is null ? DBNull.Value : previousRewraps },
+            new() {
               NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
               Value = row.Previous is null ? DBNull.Value : Enumerable.Repeat(Wrapper.KeyId, previous.Length).ToArray(),
             },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = _time.GetUtcNow().UtcDateTime },
+            new() { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = _time.GetUtcNow().UtcDateTime },
         });
         rewrapped += await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       }
@@ -782,15 +783,15 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
           WHERE subject_id = $1 AND data_class = $2 AND purpose = $3 AND dek_id = $4 AND key_version = $5
           """);
       update.Parameters.AddRange(new NpgsqlParameter[] {
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = row.Stored.Subject },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = row.Stored.DataClass },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = row.Stored.Purpose ?? string.Empty },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = row.DekId },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = row.Version },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = wrapped },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = Wrapper.KeyId },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = Wrapper.WrapAlgorithm },
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = now },
+            new() { NpgsqlDbType = NpgsqlDbType.Uuid, Value = row.Stored.Subject },
+            new() { NpgsqlDbType = NpgsqlDbType.Text, Value = row.Stored.DataClass },
+            new() { NpgsqlDbType = NpgsqlDbType.Text, Value = row.Stored.Purpose ?? string.Empty },
+            new() { NpgsqlDbType = NpgsqlDbType.Uuid, Value = row.DekId },
+            new() { NpgsqlDbType = NpgsqlDbType.Integer, Value = row.Version },
+            new() { NpgsqlDbType = NpgsqlDbType.Bytea, Value = wrapped },
+            new() { NpgsqlDbType = NpgsqlDbType.Text, Value = Wrapper.KeyId },
+            new() { NpgsqlDbType = NpgsqlDbType.Text, Value = Wrapper.WrapAlgorithm },
+            new() { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = now },
         });
       await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -826,13 +827,13 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       }
     }
     List<SubjectKeyVersion> removed = [];
-    foreach (var row in rows) {
-      var retire = asked[row.Key];
-      var keep = Enumerable.Range(0, row.Previous.Length).Where(i => !retire.Contains(row.Previous[i])).ToArray();
-      if (keep.Length == row.Previous.Length) {
+    foreach (var (Stored, Key, Previous, Wrapped, KekIds, Created) in rows) {
+      var retire = asked[Key];
+      var keep = Enumerable.Range(0, Previous.Length).Where(i => !retire.Contains(Previous[i])).ToArray();
+      if (keep.Length == Previous.Length) {
         continue;
       }
-      removed.AddRange(row.Previous.Where(retire.Contains).Select(v => new SubjectKeyVersion(row.Key, v)));
+      removed.AddRange(Previous.Where(retire.Contains).Select(v => new SubjectKeyVersion(Key, v)));
       if (dryRun) {
         continue;
       }
@@ -841,15 +842,15 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
         WHERE subject_id = $1 AND data_class = $2 AND purpose = $3 AND previous_versions = $4
         """);
       update.Parameters.AddRange(new NpgsqlParameter[] {
-          new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = row.Stored.Subject },
-          new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = row.Stored.DataClass },
-          new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = row.Stored.Purpose ?? string.Empty },
-          new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = row.Previous },
+          new() { NpgsqlDbType = NpgsqlDbType.Uuid, Value = Stored.Subject },
+          new() { NpgsqlDbType = NpgsqlDbType.Text, Value = Stored.DataClass },
+          new() { NpgsqlDbType = NpgsqlDbType.Text, Value = Stored.Purpose ?? string.Empty },
+          new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = Previous },
           // No earlier version left: NULL, as a key never rotated.
-          new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = keep.Length == 0 ? DBNull.Value : keep.Select(i => row.Previous[i]).ToArray() },
-          new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = keep.Length == 0 ? DBNull.Value : keep.Select(i => row.Wrapped[i]).ToArray() },
-          new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = keep.Length == 0 ? DBNull.Value : keep.Select(i => row.KekIds[i]).ToArray() },
-          new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, Value = keep.Length == 0 ? DBNull.Value : keep.Select(i => row.Created[i]).ToArray() },
+          new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = keep.Length == 0 ? DBNull.Value : keep.Select(i => Previous[i]).ToArray() },
+          new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = keep.Length == 0 ? DBNull.Value : keep.Select(i => Wrapped[i]).ToArray() },
+          new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = keep.Length == 0 ? DBNull.Value : keep.Select(i => KekIds[i]).ToArray() },
+          new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, Value = keep.Length == 0 ? DBNull.Value : keep.Select(i => Created[i]).ToArray() },
       });
       await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }

@@ -168,6 +168,20 @@ public class SubjectKeyRotatorTests {
   }
 
   [Test]
+  public async Task ASelectorNamingNoSubject_IsRecordedWithoutASubjectCount_AndItsClassesAndPurposesAsync() {
+    using var harness = new Harness();
+    var key = await harness.SealedEventAsync(Guid.CreateVersion7(), "a");
+    await harness.RotateAsync(key);
+    var selector = new SubjectKeySelector { Classes = [DataClass.PersonalData], Purposes = [null] };
+
+    var run = await harness.Rotator.ReencryptAsync(selector);
+
+    await Assert.That(run.Documents.Count).IsEqualTo(1);
+    await Assert.That(harness.Documents.Records.Single().SubjectCount).IsNull();
+    await Assert.That(harness.Documents.Records.Single().Classes!.Single()).IsEqualTo(DataClass.PersonalData);
+  }
+
+  [Test]
   public async Task AVersionTheStoreNoLongerKeeps_IsCountedUnreadable_AndLeftAsItIsAsync() {
     using var harness = new Harness();
     var key = await harness.SealedEventAsync(Guid.CreateVersion7(), "a");
