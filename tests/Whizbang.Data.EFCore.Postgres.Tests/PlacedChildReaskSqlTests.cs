@@ -19,6 +19,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// most three times; once its id is recorded the stream's identity row is released so the audit compares it again.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1305_APlacedChildWithoutItsOriginsIdIsAskedForItAgain.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1344_ALegacyChildWithoutItsFlagIsAskedInAnUnresolvedStream.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/OriginPositionStore.cs</code-under-test>
 /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
 [Category("Integration")]
