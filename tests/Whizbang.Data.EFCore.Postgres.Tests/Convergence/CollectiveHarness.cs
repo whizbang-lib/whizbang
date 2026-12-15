@@ -200,18 +200,23 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
   /// Drives the commit-order stamper until <paramref name="eventId"/> carries its commit sequence, so each event appended
   /// is stamped before the next exists and commit order is the order the scenario appends in, every run. The stamper
   /// stamps only rows past the cluster's visibility horizon, which an open transaction of any database on the server can
-  /// hold back, so one call can leave the event unstamped; this waits on that exact condition, and fails naming the event
-  /// rather than let a scenario run on an order it did not set.
+  /// hold back, so one step can leave the event unstamped. Each step is one call of the stamper, which reports whether this
+  /// event is stamped; there is no wait between steps. The 30 seconds are a hang guard only: past them it fails naming the
+  /// event rather than let a scenario run on an order it did not set.
   /// </summary>
   public async Task StampedAsync(Guid eventId) {
-    for (var attempt = 0; attempt < 600; attempt++) {
+    var guard = System.Diagnostics.Stopwatch.StartNew();
+    // One step: a stamper call, then the event's stamp read in a statement of its own (a statement does not see the
+    // stamps its own function call wrote).
+    while (true) {
       await ExecuteAsync("SELECT stamp_pending_commit_sequences()");
       if (await ScalarAsync<bool>("SELECT commit_sequence IS NOT NULL FROM wh_event_store WHERE event_id = @e", ("e", eventId))) {
         return;
       }
-      await Task.Delay(50);
+      if (guard.Elapsed > TimeSpan.FromSeconds(30)) {
+        throw new InvalidOperationException($"Event {eventId} was not stamped within 30 seconds; the stamper's horizon never passed it.");
+      }
     }
-    throw new InvalidOperationException($"Event {eventId} was not stamped within 30 seconds; the stamper's horizon never passed it.");
   }
 
   /// <summary>An account opened and credited, stored in that order; the events in stream order.</summary>
