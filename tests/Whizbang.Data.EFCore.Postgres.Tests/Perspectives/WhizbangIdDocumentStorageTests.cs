@@ -150,10 +150,37 @@ public class WhizbangIdDocumentStorageTests {
     }
   }
 
+  /// <summary>The list model mapped as a scalar <c>jsonb</c> column with <see cref="PerspectiveDocumentSerialization.ConverterFor{T}"/> (#3096).</summary>
+  private sealed class PolymorphicListContext(DbContextOptions options) : ListContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+      modelBuilder.Entity<ListRow>(entity => {
+        entity.ToTable("wh_per_probe_list");
+        entity.HasKey(e => e.Id);
+        entity.Property(e => e.Id).HasColumnName("id");
+        entity.Property(e => e.Data).HasColumnName("data").HasColumnType("jsonb")
+          .HasConversion(PerspectiveDocumentSerialization.ConverterFor<ListDocument>());
+      });
+  }
+
   private sealed class StructuralContext(DbContextOptions options) : ProbeContext(options);
 
   /// <summary>The same model on a context carrying the Whizbang options extension, as every perspective context does.</summary>
   private sealed class WhizbangContext(DbContextOptions options) : ProbeContext(options);
+
+  /// <summary>
+  /// The same model mapped as a scalar <c>jsonb</c> column with <see cref="PerspectiveDocumentSerialization.ConverterFor{T}"/>,
+  /// the mapping generated for a perspective model with polymorphic members (#3096).
+  /// </summary>
+  private sealed class PolymorphicWhizbangContext(DbContextOptions options) : ProbeContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+      modelBuilder.Entity<ProbeRow>(entity => {
+        entity.ToTable("wh_per_probe");
+        entity.HasKey(e => e.Id);
+        entity.Property(e => e.Id).HasColumnName("id");
+        entity.Property(e => e.Data).HasColumnName("data").HasColumnType("jsonb")
+          .HasConversion(PerspectiveDocumentSerialization.ConverterFor<ProbeDocument>());
+      });
+  }
 
   /// <summary>
   /// The same model on a context without the extension that calls <see cref="WhizbangIdConvention.Apply"/>, as every
@@ -293,7 +320,10 @@ public class WhizbangIdDocumentStorageTests {
   }
 
   private T _context<T>(Func<DbContextOptions, T> create, SqlCapture? capture = null) where T : DbContext {
-    var whizbang = typeof(T) == typeof(WhizbangContext) || typeof(T) == typeof(WhizbangListContext);
+    var whizbang = typeof(T) == typeof(WhizbangContext)
+      || typeof(T) == typeof(WhizbangListContext)
+      || typeof(T) == typeof(PolymorphicWhizbangContext)
+      || typeof(T) == typeof(PolymorphicListContext);
     var builder = new DbContextOptionsBuilder();
     if (capture is not null) {
       builder.AddInterceptors(capture);
@@ -658,6 +688,16 @@ public class WhizbangIdDocumentStorageTests {
     await Assert.That(await rows.Where(r => r.Data.Shipment.Carrier.CarrierId == carrierId).Select(r => r.Id).ToListAsync()).IsEquivalentTo([old.Id]);
     await Assert.That(await rows.Where(r => r.Data.Lines.Any(l => l.LineId == lineId)).Select(r => r.Id).ToListAsync()).IsEquivalentTo([old.Id]);
     await Assert.That(await rows.Where(r => r.Id == old.Id).Select(r => r.Data.ParentId).SingleAsync()).IsEqualTo(parent);
+
+    // Polymorphic perspective mapping (scalar jsonb column with ValueConverter) (#3096).
+    await using var polyDb = _context(o => new PolymorphicWhizbangContext(o));
+    var polyRows = polyDb.Rows.AsNoTracking();
+    await Assert.That(await polyRows.Where(r => r.Data.OrderId == orderId).Select(r => r.Id).ToListAsync()).IsEquivalentTo([old.Id]);
+    await Assert.That(await polyRows.Where(r => r.Data.ParentId == parent).Select(r => r.Id).ToListAsync()).IsEquivalentTo([old.Id]);
+    await Assert.That(await polyRows.Where(r => wanted.Contains(r.Data.OrderId)).Select(r => r.Id).ToListAsync()).IsEquivalentTo([old.Id]);
+    await Assert.That(await polyRows.Where(r => r.Data.Shipment.Carrier.CarrierId == carrierId).Select(r => r.Id).ToListAsync()).IsEquivalentTo([old.Id]);
+    await Assert.That(await polyRows.Where(r => r.Id == old.Id).Select(r => r.Data.ParentId).SingleAsync()).IsEqualTo(parent);
+    await Assert.That(await polyRows.Where(r => r.Id == old.Id).Select(r => r.Data.OrderId).SingleAsync()).IsEqualTo(orderId);
   }
 
   /// <summary>
@@ -1270,5 +1310,121 @@ public class WhizbangIdDocumentStorageTests {
     var reread = await db.Rows.AsNoTracking().Where(r => r.Id == row.Id).Select(r => new { r.Data.OrderId, r.Data.ParentId }).SingleAsync();
     await Assert.That(reread.OrderId).IsEqualTo(order);
     await Assert.That(reread.ParentId).IsNull();
+  }
+
+  /// <summary>
+  /// Ordering by an id on a polymorphic (scalar-jsonb) mapping sorts by the uuid in either stored form, ascending and
+  /// descending, with nulls last ascending and first descending (#3096).
+  /// </summary>
+  [Test]
+  public async Task Polymorphic_OrderingByAnIdSortsRowsInEitherStoredFormAsync() {
+    using var form = StrongIdDocumentForms.ScopeTo(uuidString: true);
+    var (lowOrder, middleOrder, highOrder) = (TestOrderId.New(), TestOrderId.New(), TestOrderId.New());
+    var (lowParent, highParent) = (TestOrderId.New(), TestOrderId.New());
+    var old = _row(lowOrder, lowParent, TestOrderId.New());
+    var orphan = _row(middleOrder, null, TestOrderId.New());
+    var current = _row(highOrder, highParent, TestOrderId.New());
+    await using (var structural = _context(o => new StructuralContext(o))) {
+      structural.Rows.Add(old);
+      await structural.SaveChangesAsync();
+    }
+    await using var db = _context(o => new PolymorphicWhizbangContext(o));
+    db.Rows.AddRange(orphan, current);
+    await db.SaveChangesAsync();
+    var rows = db.Rows.AsNoTracking();
+
+    var byOrder = await rows.OrderBy(r => r.Data.OrderId).Select(r => r.Id).ToListAsync();
+    var byOrderDescending = await rows.OrderByDescending(r => r.Data.OrderId).Select(r => r.Id).ToListAsync();
+    var byParent = await rows.OrderBy(r => r.Data.ParentId).Select(r => r.Id).ToListAsync();
+    var byParentDescending = await rows.OrderByDescending(r => r.Data.ParentId).Select(r => r.Id).ToListAsync();
+
+    await Assert.That(byOrder).IsEquivalentTo([old.Id, orphan.Id, current.Id], CollectionOrdering.Matching);
+    await Assert.That(byOrderDescending).IsEquivalentTo([current.Id, orphan.Id, old.Id], CollectionOrdering.Matching);
+    await Assert.That(byParent).IsEquivalentTo([old.Id, current.Id, orphan.Id], CollectionOrdering.Matching);
+    await Assert.That(byParentDescending).IsEquivalentTo([orphan.Id, current.Id, old.Id], CollectionOrdering.Matching);
+  }
+
+  /// <summary>
+  /// A nullable id compared with null on a polymorphic (scalar-jsonb) mapping translates and matches whether the row
+  /// holds the object form, the UUID string, or null (#3096).
+  /// </summary>
+  [Test]
+  public async Task Polymorphic_NullableIdComparedWithNullTranslatesAndMatchesAsync() {
+    using var form = StrongIdDocumentForms.ScopeTo(uuidString: true);
+    var parentId = TestOrderId.New();
+    var oldWithParent = _row(TestOrderId.New(), parentId, TestOrderId.New());
+    await using (var structural = _context(o => new StructuralContext(o))) {
+      structural.Rows.Add(oldWithParent);
+      await structural.SaveChangesAsync();
+    }
+    await using var db = _context(o => new PolymorphicWhizbangContext(o));
+    var withoutParent = _row(TestOrderId.New(), null, TestOrderId.New());
+    db.Rows.Add(withoutParent);
+    await db.SaveChangesAsync();
+    TestOrderId? none = null;
+    TestOrderId? some = parentId;
+
+    var isNull = await db.Rows.AsNoTracking().Where(r => r.Data.ParentId == null).Select(r => r.Id).ToListAsync();
+    var isNotNull = await db.Rows.AsNoTracking().Where(r => r.Data.ParentId != null).Select(r => r.Id).ToListAsync();
+    var equalsNullVariable = await db.Rows.AsNoTracking().Where(r => r.Data.ParentId == none).Select(r => r.Id).ToListAsync();
+    var equalsVariable = await db.Rows.AsNoTracking().Where(r => r.Data.ParentId == some).Select(r => r.Id).ToListAsync();
+
+    await Assert.That(isNull).IsEquivalentTo([withoutParent.Id]);
+    await Assert.That(isNotNull).IsEquivalentTo([oldWithParent.Id]);
+    await Assert.That(equalsNullVariable).IsEquivalentTo([withoutParent.Id]);
+    await Assert.That(equalsVariable).IsEquivalentTo([oldWithParent.Id]);
+  }
+
+  /// <summary>
+  /// An indexed element inside a collection of ids still in the object form is found on a polymorphic (scalar-jsonb) mapping (#3096).
+  /// </summary>
+  [Test]
+  public async Task Polymorphic_IndexedElementAndFullDocumentMaterializationReadEitherFormAsync() {
+    var wanted = TestOrderId.New();
+    var rowId = Guid.CreateVersion7();
+    var scalarRowId = Guid.CreateVersion7();
+    await using (var connection = await _dataSource!.OpenConnectionAsync()) {
+      await using (var insertOld = new NpgsqlCommand("INSERT INTO wh_per_probe_list (id, data) VALUES (@id, CAST(@data AS jsonb))", connection)) {
+        insertOld.Parameters.AddWithValue("id", rowId);
+        insertOld.Parameters.AddWithValue("data", $$"""{"OrderIds": [{"Value": "{{wanted.Value}}"}]}""");
+        await insertOld.ExecuteNonQueryAsync();
+      }
+      await using var insertNew = new NpgsqlCommand("INSERT INTO wh_per_probe_list (id, data) VALUES (@id, CAST(@data AS jsonb))", connection);
+      insertNew.Parameters.AddWithValue("id", scalarRowId);
+      insertNew.Parameters.AddWithValue("data", $$"""{"OrderIds": ["{{wanted.Value}}"]}""");
+      await insertNew.ExecuteNonQueryAsync();
+    }
+    await using var db = _context(o => new PolymorphicListContext(o));
+
+    var matched = await db.Rows.AsNoTracking().Where(r => r.Data.OrderIds[0] == wanted).Select(r => r.Id).ToListAsync();
+    var docs = await db.Rows.AsNoTracking().Where(r => r.Data.OrderIds[0] == wanted).Select(r => r.Data).ToListAsync();
+
+    await Assert.That(matched).IsEquivalentTo([rowId, scalarRowId]);
+    await Assert.That(docs.All(d => d.OrderIds[0] == wanted)).IsTrue();
+  }
+
+  /// <summary>
+  /// ExecuteDelete with an id predicate on a polymorphic (scalar-jsonb) mapping deletes rows in either stored form (#3096).
+  /// </summary>
+  [Test]
+  public async Task Polymorphic_ExecuteDeleteWithAnIdPredicateMatchesBothFormsAsync() {
+    using var form = StrongIdDocumentForms.ScopeTo(uuidString: true);
+    var (oldOrder, currentOrder) = (TestOrderId.New(), TestOrderId.New());
+    var old = _row(oldOrder, null, TestOrderId.New());
+    var current = _row(currentOrder, null, TestOrderId.New());
+    var kept = _row(TestOrderId.New(), null, TestOrderId.New());
+    await using (var structural = _context(o => new StructuralContext(o))) {
+      structural.Rows.Add(old);
+      await structural.SaveChangesAsync();
+    }
+    await using var db = _context(o => new PolymorphicWhizbangContext(o));
+    db.Rows.AddRange(current, kept);
+    await db.SaveChangesAsync();
+    var wanted = new[] { oldOrder, currentOrder };
+
+    var deleted = await db.Rows.Where(r => wanted.Contains(r.Data.OrderId)).ExecuteDeleteAsync();
+
+    await Assert.That(deleted).IsEqualTo(2);
+    await Assert.That(await db.Rows.AsNoTracking().Select(r => r.Id).ToListAsync()).IsEquivalentTo([kept.Id]);
   }
 }

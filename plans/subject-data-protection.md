@@ -318,6 +318,39 @@ seam. Decisions (details in `plans/central-service.md`, C3 status):
 ### S6. Key rotation
 KEK rotation (re-wrap), DEK lazy versioning, eager re-encrypt for a compromised DEK via the erasure locator.
 
+### S6 status (#3089, `feat/3089-key-rotation`)
+Built; decisions:
+- **KEK rotation is the S5 re-wrap, not a second mechanism.** A configured KEK change keeps the old one under
+  `RetiredKeyEncryptionKeys` (read, never wrapped under) and runs `RewrapAsync` / `migrate-keys`; what S6 added is the
+  status by KEK (`ByKeyEncryptionKey`, the report's `byKeyEncryptionKey`) and the retire guard: the key database's startup
+  step and the central service's readiness unwrap one key under each non-current KEK and refuse to start
+  (`SubjectKeyEncryptionKeyRetiredException`) when none configured can, so a KEK is never retired with keys under it.
+- **A new Key Vault key version re-wraps the vault-held keys, not every data key.** The vault already wraps one in-process
+  key per vault key (S5); the migration re-wraps that key (and the vault-held pepper) under the vault key's current version
+  (`ICentralKeyVault.GetCurrentKeyVersionAsync`), and the report counts those still under an earlier version, so the
+  earlier version can be disabled. A per-version in-process key, which would re-wrap every data key on each vault version,
+  was not built: `IMessageBodyKeyWrapper.KeyId` is synchronous, so the key id a wrap records could not be pinned to the
+  version that made it without a race that could label a key under a version the status then reports retired. Owner may
+  revisit.
+- **Versions live on the key's row** (`previous_versions`, `previous_wrapped`, `previous_kek_ids`, `previous_created_at`,
+  `version_created_at` in `wh_subjects`, added by `EnsureSchemaAsync`): a destroy removes every version with the row, a
+  re-wrap and a pseudonymization conversion move them with it, and the primary key and every `ON CONFLICT` stay as they
+  were. A key keeps its id across versions; the envelope pins `ver`, and the field cipher already binds both.
+- **`ISubjectKeyStore` gains three last members** (`GetKeyVersionsAsync` defaulting to the current version, which is every
+  version a one-version provider holds; `RotateManyAsync` and `RetireVersionsAsync` refusing), the `SupportsCreatedBefore`
+  precedent: a provider that forgets them refuses rotation rather than lose a version. `SubjectKeyStoreContractTests`
+  holds every provider to them.
+- **Cross-process freshness is a cache maximum age** (`KeyCache:MaxAge`, default 15 minutes), not a new signal: a hot key
+  is fetched again once older, so a rotation reaches every process within it, and an eager re-encryption retires only once
+  that long has passed since the rotation and a pass found nothing.
+- **Stored events are re-encrypted in place.** Only the body's sealed bytes change (`wh_event_body.event_data`,
+  compare-and-swap on the JSON read); the event's row, position and subjects are untouched and digests hash identities,
+  so integrity is unaffected, the rule S3's in-place redaction follows. The documents are found by the erasure locator
+  (event `subject_ids`, each protected read model's own `subject_ids`, those rows' snapshots); a sealed value describes
+  itself, so no type is consulted.
+- **Each service re-encrypts its own database; retirement is explicit** (`Retire`), so in a multi-service deployment it is
+  asked of the last service only. Audit: `wh_subject_key_reencryptions` (migration 1310).
+
 ## Open questions (GitHub issues labeled `question` when they block a slice)
 
 - Subject id pseudonymization in the key store: built in S5 (#3065) as an opt-in key database setting.

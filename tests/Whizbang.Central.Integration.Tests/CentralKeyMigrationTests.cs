@@ -131,8 +131,8 @@ public class CentralKeyMigrationTests {
     await Assert.That(erasures[0].Removed).IsEquivalentTo([refs[0]]);
     await Assert.That(erasures[1].Removed).IsEquivalentTo([refs[3]]);
     await Assert.That(rest.Remaining).IsEqualTo(0L);
-    await Assert.That(rest.Total).IsEqualTo(7L)
-      .Because("two subject keys, the signing key the client's token needed, and the two erasures and their audit records");
+    await Assert.That(rest.Total).IsEqualTo(8L)
+      .Because("two subject keys, the signing key the client's token needed, the two erasures and their audit records, and the key the vault holds");
     await Assert.That(held.Keys).IsEquivalentTo([refs[1], refs[2]]).Because("an erased key is in neither backend");
     await Assert.That(await database.CountAsync("wh_subjects")).IsEqualTo(2L);
   }
@@ -161,7 +161,7 @@ public class CentralKeyMigrationTests {
     await Assert.That(idleReport.Migrated).IsEqualTo(0L);
     await Assert.That(idleReport.Next.HasValue).IsFalse();
     await Assert.That(createdUnder).IsEqualTo(VAULT_KEK);
-    await Assert.That(status.Total).IsEqualTo(4L);
+    await Assert.That(status.Total).IsEqualTo(5L).Because("four subject keys and the key the vault holds (#3089)");
     await Assert.That(status.Remaining).IsEqualTo(2L).Because("the new key is under the vault already");
     await Assert.That(rest.Migrated).IsEqualTo(2L);
     await Assert.That(rest.Remaining).IsEqualTo(0L);
@@ -268,6 +268,10 @@ internal sealed class MigrationHost : IAsyncDisposable {
 
   internal async Task<MigrationReport> StatusAsync() =>
     (await Http.GetFromJsonAsync<MigrationReport>(CentralRoutes.KEY_MIGRATION, _json))!;
+
+  /// <summary>The dry run as the endpoint answers it, every member included (#3089).</summary>
+  internal async Task<JsonElement> StatusJsonAsync() =>
+    await Http.GetFromJsonAsync<JsonElement>(CentralRoutes.KEY_MIGRATION, _json);
 
   internal async Task<MigrationReport> MigrateAsync(int max, JsonElement? after) {
     using var response = await Http.PostAsJsonAsync(CentralRoutes.KEY_MIGRATION, new { max, after }, _json);

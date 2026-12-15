@@ -43,6 +43,14 @@ public sealed class SubjectKey {
   /// <summary>The key material.</summary>
   public ReadOnlyMemory<byte> Material { get; }
 
+  /// <summary>
+  /// When this version became current (#3089): the key's creation for its first version, its rotation for a later one;
+  /// <see langword="null"/> when the store did not say. An eager re-encryption waits for every process to have stopped
+  /// sealing under the version before it retires it.
+  /// </summary>
+  /// <docs>fundamentals/security/subject-data-protection#data-key-versions</docs>
+  public DateTimeOffset? CreatedAt { get; init; }
+
   /// <summary>Creates a new random key with a new id, at version 1.</summary>
   /// <returns>The key.</returns>
   public static SubjectKey CreateRandom() =>

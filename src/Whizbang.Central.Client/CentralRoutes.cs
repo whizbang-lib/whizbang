@@ -20,6 +20,11 @@ internal static class CentralRoutes {
   internal const string DESCRIBE_AGED = KEYS + "/aged/describe";
   internal const string DESTROY_AGED = KEYS + "/aged/destroy";
   internal const string INDEX_KEYS = KEYS + "/index-keys";
+  // #3089: key versions. A central service that predates them answers "not found"; a client asks for earlier versions only
+  // of a key past its first, which only a central service that rotates can have made.
+  internal const string VERSIONS = KEYS + "/versions";
+  internal const string ROTATE = KEYS + "/rotate";
+  internal const string RETIRE_VERSIONS = KEYS + "/versions/retire";
   internal const string ERASURE_SEQUENCE = KEYS + "/erasures/sequence";
   internal const string ERASURES = KEYS + "/erasures";
   internal const string ENROLLMENT = ROOT + "/enrollment";

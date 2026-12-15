@@ -214,9 +214,9 @@ public class MessageTagDiscoveryGeneratorTests {
   }
 
   /// <summary>
-  /// The generated merge parses the extra JSON into a document it disposes, so a tag with extra JSON does not
-  /// strand the document's pooled buffers on every message it is applied to (#1679). The merged values are
-  /// cloned out of the document first, so they stay valid after it is disposed.
+  /// The generated builder hands the extra JSON to a payload writer it disposes, so a tag with extra JSON does not
+  /// strand the parsed document's pooled buffers on every message it is applied to (#1679). The writer copies the
+  /// merged values into the payload before it is disposed.
   /// </summary>
   [Test]
   [RequiresAssemblyFiles]
@@ -234,8 +234,37 @@ public class MessageTagDiscoveryGeneratorTests {
     var result = GeneratorTestHelper.RunGenerator<MessageTagDiscoveryGenerator>(source);
 
     var code = GeneratorTestHelper.GetGeneratedSource(result, "MessageTagRegistry.g.cs");
-    await Assert.That(code).Contains("using var extra = JsonDocument.Parse(");
-    await Assert.That(code).Contains("dict[prop.Name] = prop.Value.Clone();");
+    await Assert.That(code).Contains("using var payload = new TagPayloadWriter(\"{\\\"source\\\": \\\"api\\\"}\");");
+  }
+
+  /// <summary>
+  /// The builder writes each property through <c>TagPayloadWriter</c>, which serializes by the registered
+  /// contexts, not an object bag handed to <c>JsonSerializer.SerializeToElement</c>: the bag's values are typed
+  /// <c>object</c>, so the serializer could only find their types by reflection, which native AOT does not
+  /// have. Nothing is suppressed either, so a builder that reaches for reflection again warns (#3101).
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task Generator_PayloadBuilder_WritesThroughThePayloadWriterNotAnObjectBagAsync() {
+    const string source = """
+            using System;
+            using Whizbang.Core.Attributes;
+
+            namespace TestApp;
+
+            [SignalTag(Tag = "orders")]
+            public record OrderPlacedEvent(Guid OrderId, string Name);
+            """;
+
+    var result = GeneratorTestHelper.RunGenerator<MessageTagDiscoveryGenerator>(source);
+
+    var code = GeneratorTestHelper.GetGeneratedSource(result, "MessageTagRegistry.g.cs");
+    await Assert.That(code).Contains("using var payload = new TagPayloadWriter();");
+    await Assert.That(code).Contains("payload.Write(\"OrderId\", e.OrderId);");
+    await Assert.That(code).Contains("return payload.ToElement();");
+    await Assert.That(code).DoesNotContain("SerializeToElement");
+    await Assert.That(code).DoesNotContain("Dictionary<string, object?>");
+    await Assert.That(code).DoesNotContain("#pragma warning disable IL");
   }
 
   /// <summary>
@@ -732,9 +761,9 @@ public class MessageTagDiscoveryGeneratorTests {
     await Assert.That(code).IsNotNull();
     await Assert.That(code).Contains("TabCreatedEvent");
     // No field assignments inside the payload builder
-    await Assert.That(code).DoesNotContain("dict[\"TabId\"]");
-    await Assert.That(code).DoesNotContain("dict[\"Name\"]");
-    await Assert.That(code).DoesNotContain("dict[\"Route\"]");
+    await Assert.That(code).DoesNotContain("payload.Write(\"TabId\",");
+    await Assert.That(code).DoesNotContain("payload.Write(\"Name\",");
+    await Assert.That(code).DoesNotContain("payload.Write(\"Route\",");
   }
 
   /// <summary>
@@ -758,8 +787,8 @@ public class MessageTagDiscoveryGeneratorTests {
 
     var code = GeneratorTestHelper.GetGeneratedSource(result, "MessageTagRegistry.g.cs");
     await Assert.That(code).IsNotNull();
-    await Assert.That(code).Contains("dict[\"Id\"]");
-    await Assert.That(code).Contains("dict[\"Name\"]");
+    await Assert.That(code).Contains("payload.Write(\"Id\",");
+    await Assert.That(code).Contains("payload.Write(\"Name\",");
   }
 
   /// <summary>
@@ -784,9 +813,9 @@ public class MessageTagDiscoveryGeneratorTests {
     var code = GeneratorTestHelper.GetGeneratedSource(result, "MessageTagRegistry.g.cs");
     await Assert.That(code).IsNotNull();
     await Assert.That(code).Contains("PaymentProcessedEvent");
-    await Assert.That(code).Contains("dict[\"PaymentId\"]");
-    await Assert.That(code).DoesNotContain("dict[\"Amount\"]");
-    await Assert.That(code).DoesNotContain("dict[\"InternalNote\"]");
+    await Assert.That(code).Contains("payload.Write(\"PaymentId\",");
+    await Assert.That(code).DoesNotContain("payload.Write(\"Amount\",");
+    await Assert.That(code).DoesNotContain("payload.Write(\"InternalNote\",");
     await Assert.That(code).DoesNotContain("__event");
   }
 

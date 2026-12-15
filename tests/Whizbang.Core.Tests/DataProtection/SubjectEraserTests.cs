@@ -67,6 +67,30 @@ public class SubjectEraserTests {
   }
 
   [Test]
+  public async Task TheAnnouncer_IsToldOnceAfterARealErasureCommitted_NeverForADryRunOrAnErasureThatRemovedNothingAsync() {
+    // #3066: the central service tells every service about an erasure it made in process; the announcer is told only
+    // once the store has removed the keys and appended the erasure.
+    var store = await _storeAsync();
+    var announcer = new RecordingAnnouncer(store);
+    var eraser = new SubjectEraser(store, null, null) { Announcer = announcer };
+
+    await eraser.EraseSubjectAsync(_bob, dryRun: true);
+    await eraser.EraseSubjectAsync(Guid.CreateVersion7());
+    await eraser.EraseSubjectAsync(_bob);
+    var withoutAnnouncer = await new SubjectEraser(store, null, null).EraseSubjectAsync(_alice);
+
+    await Assert.That(announcer.HeadsSeen).IsEquivalentTo([1L]).Because("told once, after the erasure was in the feed");
+    await Assert.That(withoutAnnouncer.Keys).Count().IsEqualTo(3);
+  }
+
+  private sealed class RecordingAnnouncer(FakeSubjectKeyStore store) : ISubjectErasureAnnouncer {
+    public List<long> HeadsSeen { get; } = [];
+
+    public async ValueTask AnnounceAsync(CancellationToken cancellationToken = default) =>
+      HeadsSeen.Add(await store.GetErasureSequenceAsync(cancellationToken));
+  }
+
+  [Test]
   public async Task AnErasureThatRemovesNothing_RingsNoOne_AndLocatesNothingAsync() {
     var store = await _storeAsync();
     var bus = new RecordingSignalBus();

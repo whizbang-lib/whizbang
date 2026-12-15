@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 
 namespace Whizbang.Core.Perspectives;
 
@@ -21,6 +22,7 @@ public sealed record PerspectiveDocumentModel(string Table, Type Model);
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveDocumentModelsTests.cs</tests>
 public static class PerspectiveDocumentModels {
   private static readonly ConcurrentDictionary<string, Type> _models = new(StringComparer.Ordinal);
+  private static readonly ConcurrentDictionary<Type, string> _tables = new();
 
   /// <summary>
   /// Registers the model <paramref name="table"/> stores, replacing any registered before. Called from generated
@@ -32,6 +34,20 @@ public static class PerspectiveDocumentModels {
     ArgumentException.ThrowIfNullOrEmpty(table);
     ArgumentNullException.ThrowIfNull(model);
     _models[table] = model;
+    _tables[model] = table;
+  }
+
+  /// <summary>
+  /// Attempts to find the perspective table registered for <paramref name="model"/> (#3021).
+  /// </summary>
+  /// <param name="model">The perspective model type.</param>
+  /// <param name="table">When this method returns, contains the table name if found; otherwise null.</param>
+  /// <returns><c>true</c> if a table was registered for <paramref name="model"/>; otherwise <c>false</c>.</returns>
+  /// <docs>fundamentals/perspectives/stored-form-migrations#declared-names</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveDocumentModelsTests.cs:TryGetTable_WhenRegistered_ReturnsTrueAndTableAsync</tests>
+  public static bool TryGetTable(Type model, [NotNullWhen(true)] out string? table) {
+    ArgumentNullException.ThrowIfNull(model);
+    return _tables.TryGetValue(model, out table);
   }
 
   /// <summary>Every registered table and its model, as a new snapshot on each call.</summary>

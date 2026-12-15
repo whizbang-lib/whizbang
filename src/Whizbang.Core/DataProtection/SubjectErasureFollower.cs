@@ -106,7 +106,7 @@ public sealed partial class SubjectErasureFollower(
     try {
       try {
         var head = await _store.GetErasureSequenceAsync(cancellationToken).ConfigureAwait(false);
-        _raiseHeadSeen(head);
+        _settleHeadSeen(head);
         await _evictAsync(head, cancellationToken).ConfigureAwait(false);
         long? cursor = null;
         if (_ledger is not null) {
@@ -130,8 +130,10 @@ public sealed partial class SubjectErasureFollower(
   /// <summary>
   /// Tells the follower the feed's head is at least <paramref name="sequence"/> (#2852): a key store that reports its head
   /// with each answer, such as the central service, calls this, so an erasure is pulled at once instead of at the next
-  /// poll. A head above any this follower has seen wakes it; one it already knows, or an older one, does nothing. The
-  /// poll stays the fallback: a service that never calls this still follows the feed.
+  /// poll, and so does the central service's broker notification (<see cref="SubjectErasureNotice"/>, #3066). A head above
+  /// any this follower has seen wakes it; one it already knows, or an older one, does nothing. Each poll then settles on
+  /// the head the feed itself reports, so a head the feed does not have never silences a later one. The poll stays the
+  /// fallback: a service that never calls this still follows the feed.
   /// </summary>
   /// <param name="sequence">The head the key store reported.</param>
   /// <returns>Whether the follower was woken.</returns>
@@ -223,6 +225,14 @@ public sealed partial class SubjectErasureFollower(
         await claim.CompleteAsync(erasure, outcome, cancellationToken).ConfigureAwait(false);
         _cascading = null;
       }
+    }
+  }
+
+  // #3066: the head the feed itself reported is what the follower knows from now on, even when a notification named a
+  // higher one the feed does not have: the next real head above it must still wake the follower.
+  private void _settleHeadSeen(long head) {
+    lock (_headGate) {
+      _headSeen = head;
     }
   }
 

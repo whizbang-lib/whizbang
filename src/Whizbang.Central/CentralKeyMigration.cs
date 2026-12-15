@@ -36,6 +36,8 @@ internal sealed class CentralKeyMigration(PostgresSubjectKeyStore keys, Postgres
     // The pass reached the end of the keys: the signing keys, one per rotation period, go with it.
     if (batch.Next is null) {
       migrated += await directory.RewrapSigningKeysAsync(protection.Wrapper, cancellationToken).ConfigureAwait(false);
+      // #3089: and the keys the vault holds, under its key's current version, so an earlier version can be disabled.
+      migrated += await _rewrapVaultKeysAsync(cancellationToken).ConfigureAwait(false);
       // #3065: and the destroy audit's records, into the form the key database stores subject ids in now.
       migrated += await directory.RestoreAuditAsync(max, cancellationToken).ConfigureAwait(false);
     }
@@ -46,10 +48,53 @@ internal sealed class CentralKeyMigration(PostgresSubjectKeyStore keys, Postgres
     var status = await keys.GetRewrapStatusAsync(cancellationToken).ConfigureAwait(false);
     var (signing, signingRemaining) = await directory.SigningKeyWrapsAsync(status.KeyEncryptionKeyId, cancellationToken).ConfigureAwait(false);
     var (audit, auditRemaining) = await directory.AuditFormsAsync(status.PepperId, cancellationToken).ConfigureAwait(false);
+    // #3089: every key by the key encryption key it is under, the signing keys included.
+    var byKek = new Dictionary<string, long>(status.ByKeyEncryptionKey, StringComparer.Ordinal);
+    foreach (var (kekId, count) in await directory.SigningKeysByKeyEncryptionKeyAsync(cancellationToken).ConfigureAwait(false)) {
+      byKek[kekId] = byKek.GetValueOrDefault(kekId) + count;
+    }
+    var (vaultVersion, vaultKeys, vaultRemaining) = await _vaultKeysAsync(cancellationToken).ConfigureAwait(false);
     return new KeyMigrationReport(protection.Backend, protection.Sources, status.KeyEncryptionKeyId,
-      status.Keys + status.IndexKeys + signing + status.Erasures + audit,
-      status.KeysRemaining + status.IndexKeysRemaining + signingRemaining + status.ErasuresRemaining + auditRemaining, migrated,
-      next is { } last ? KeyRefWire.From(last) : null, dryRun);
+      status.Keys + status.IndexKeys + signing + status.Erasures + audit + vaultKeys,
+      status.KeysRemaining + status.IndexKeysRemaining + signingRemaining + status.ErasuresRemaining + auditRemaining + vaultRemaining, migrated,
+      next is { } last ? KeyRefWire.From(last) : null, dryRun) {
+      ByKeyEncryptionKey = byKek,
+      VaultKeyVersion = vaultVersion,
+      VaultKeysRemaining = vaultRemaining,
+    };
+  }
+
+  // The vault key's current version, the keys the vault holds, and how many are under an earlier version (#3089).
+  private async ValueTask<(string? Version, long Keys, long Remaining)> _vaultKeysAsync(CancellationToken cancellationToken) {
+    if (protection.Vault is not { } vault) {
+      return (null, 0, 0);
+    }
+    var current = await vault.GetCurrentKeyVersionAsync(cancellationToken).ConfigureAwait(false);
+    var held = await protection.Catalog!.ListAsync(cancellationToken).ConfigureAwait(false);
+    return (current, held.Count, held.Count(k => !string.Equals(k.Key.KeyVersion, current, StringComparison.Ordinal)));
+  }
+
+  // Re-wraps every key the vault holds that is under an earlier version of its key, under the current one (#3089). The
+  // key itself is unchanged, so nothing it wraps is touched.
+  private async ValueTask<long> _rewrapVaultKeysAsync(CancellationToken cancellationToken) {
+    if (protection.Vault is not { } vault) {
+      return 0;
+    }
+    var current = await vault.GetCurrentKeyVersionAsync(cancellationToken).ConfigureAwait(false);
+    long rewrapped = 0;
+    foreach (var (keyId, wrapped) in await protection.Catalog!.ListAsync(cancellationToken).ConfigureAwait(false)) {
+      if (string.Equals(wrapped.KeyVersion, current, StringComparison.Ordinal)) {
+        continue;
+      }
+      var material = (await vault.UnwrapKeyAsync(wrapped, cancellationToken).ConfigureAwait(false)).ToArray();
+      try {
+        var rewrap = await vault.WrapKeyAsync(material, cancellationToken).ConfigureAwait(false);
+        rewrapped += await protection.Catalog.ReplaceAsync(keyId, wrapped, rewrap, cancellationToken).ConfigureAwait(false) ? 1 : 0;
+      } finally {
+        System.Security.Cryptography.CryptographicOperations.ZeroMemory(material);
+      }
+    }
+    return rewrapped;
   }
 }
 
@@ -62,4 +107,13 @@ internal sealed record KeyMigrationRequest(int? Max, KeyRefWire? After);
 /// reached the end).
 /// </summary>
 internal sealed record KeyMigrationReport(string Backend, IReadOnlyList<string> Sources, string KeyEncryptionKeyId, long Total, long Remaining,
-  long Migrated, KeyRefWire? Next, bool DryRun);
+  long Migrated, KeyRefWire? Next, bool DryRun) {
+  /// <summary>How many keys each key encryption key wraps (#3089): subject keys, every version, index keys and signing keys.</summary>
+  public IReadOnlyDictionary<string, long> ByKeyEncryptionKey { get; init; } = new Dictionary<string, long>(StringComparer.Ordinal);
+
+  /// <summary>The vault key's current version, or <see langword="null"/> with no vault (#3089).</summary>
+  public string? VaultKeyVersion { get; init; }
+
+  /// <summary>The keys the vault holds that are wrapped under an earlier version of its key (#3089).</summary>
+  public long VaultKeysRemaining { get; init; }
+}

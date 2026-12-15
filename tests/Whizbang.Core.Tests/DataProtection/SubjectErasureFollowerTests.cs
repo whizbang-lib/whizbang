@@ -71,6 +71,29 @@ public class SubjectErasureFollowerTests {
   }
 
   [Test]
+  public async Task AHeadAboveTheFeed_NeverAdvancesThePollPastTheFeed_AndDoesNotSilenceTheNextRealHeadAsync() {
+    // #3066: a notice can name a sequence the feed does not have yet (or one no feed ever had). It wakes the follower,
+    // which pulls the feed as it always does and goes no further than the feed; and once the poll has read the real
+    // head, the next head above it wakes the follower again.
+    var rig = _rig();
+    var first = await _erasedElsewhereAsync(rig);
+
+    var woke = rig.Follower.SequenceSeen(50);
+    var progress = await rig.Follower.PollAsync();
+    var second = await _erasedElsewhereAsync(rig);
+    var nextRealHead = rig.Follower.SequenceSeen(2);
+    var after = await rig.Follower.PollAsync();
+
+    await Assert.That(woke).IsTrue();
+    await Assert.That(progress).IsEqualTo(new SubjectErasureFollowerProgress(1, 1, 1)).Because("the feed's head is 1, whatever was announced");
+    await Assert.That(rig.Cascade.Cascaded.Select(e => e.Sequence)).IsEquivalentTo([1L, 2L]);
+    await Assert.That(nextRealHead).IsTrue().Because("the poll read head 1, so head 2 is news");
+    await Assert.That(after).IsEqualTo(new SubjectErasureFollowerProgress(2, 2, 2));
+    await Assert.That(await _cachedAsync(rig, first)).IsFalse();
+    await Assert.That(await _cachedAsync(rig, second)).IsFalse();
+  }
+
+  [Test]
   public async Task APoll_DropsEveryNewErasuresKeysFromTheCache_PageByPageAsync() {
     var rig = _rig(ledger: false);
     var keys = new List<SubjectKeyRef>();

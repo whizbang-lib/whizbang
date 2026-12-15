@@ -154,4 +154,104 @@ public class SubjectKeyCacheTests {
     await Assert.That(async () => await cache.AcquireOrCreateAsync(null!)).Throws<ArgumentNullException>();
     await Assert.That(() => cache.Revoke(null!)).Throws<ArgumentNullException>();
   }
+
+  /// <summary>
+  /// #3089: a rotated key is held at every version its store keeps. Writes seal under the current version; a read opens
+  /// each value with the exact version its envelope pins, so values sealed before the rotation still read. A key never
+  /// rotated costs no extra store call.
+  /// </summary>
+  [Test]
+  public async Task ARotatedKey_IsHeldAtEveryVersion_WritesTakeTheCurrentOne_AndReadsFindTheVersionAnEnvelopePinsAsync() {
+    var (cache, store, _) = _cache();
+    var first = (await store.GetOrCreateManyAsync([_personal]))[_personal];
+    await store.GetOrCreateManyAsync([_financial]);
+    var second = (await store.RotateManyAsync([_personal]))[_personal];
+
+    await using var read = await cache.AcquireAsync([_personal, _financial]);
+    var callsAfterRead = store.VersionCalls;
+    cache.Forget([_personal, _financial]);
+    await using var write = await cache.AcquireOrCreateAsync([_personal, _financial]);
+
+    await Assert.That(second.Version).IsEqualTo(2);
+    await Assert.That(second.DekId).IsEqualTo(first.DekId).Because("a key keeps its id across versions; the envelope pins the version");
+    await Assert.That(read[_personal]).IsSameReferenceAs(second);
+    await Assert.That(write[_personal]!.Version).IsEqualTo(2).Because("new writes use the current version");
+    await Assert.That(read.FindKey(first.DekId, 1)!.Material.ToArray()).IsEquivalentTo(first.Material.ToArray());
+    await Assert.That(read.FindKey(first.DekId, 2)).IsSameReferenceAs(second);
+    await Assert.That(write.FindKey(first.DekId, 1)).IsNotNull().Because("a write's lease reads every version too");
+    await Assert.That(read.FindKey(first.DekId, 3)).IsNull();
+    await Assert.That(read.FindKey(Guid.CreateVersion7(), 1)).IsNull();
+    await Assert.That(read.FindByDekId(first.DekId)).IsSameReferenceAs(second);
+    await Assert.That(callsAfterRead).IsEqualTo(1).Because("only the rotated key's versions are asked for");
+    await Assert.That(store.VersionCalls).IsEqualTo(2);
+  }
+
+  /// <summary>
+  /// #3089: revocation is per version. Retiring a version drops it alone, from every lease holding it; an erasure drops
+  /// every version of the key at once.
+  /// </summary>
+  [Test]
+  public async Task RetiringAVersion_DropsItAlone_AndAnErasureDropsEveryVersionAsync() {
+    var (cache, store, _) = _cache();
+    var first = (await store.GetOrCreateManyAsync([_personal]))[_personal];
+    await store.RotateManyAsync([_personal]);
+    await store.RotateManyAsync([_personal]);
+    await using var lease = await cache.AcquireAsync([_personal]);
+
+    cache.RevokeVersions([new SubjectKeyVersion(_personal, 1), new SubjectKeyVersion(_financial, 1)]);
+    var afterRetire = (lease.FindKey(first.DekId, 1), lease.FindKey(first.DekId, 2), lease[_personal]);
+    cache.Revoke([_personal]);
+
+    await Assert.That(afterRetire.Item1).IsNull();
+    await Assert.That(afterRetire.Item2).IsNotNull();
+    await Assert.That(afterRetire.Item3!.Version).IsEqualTo(3);
+    await Assert.That(lease.FindKey(first.DekId, 2)).IsNull().Because("an erasure destroys every version");
+    await Assert.That(lease.FindKey(first.DekId, 3)).IsNull();
+    await Assert.That(lease[_personal]).IsNull();
+    await Assert.That(() => cache.RevokeVersions(null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => cache.Forget(null!)).Throws<ArgumentNullException>();
+  }
+
+  /// <summary>
+  /// #3089: forgetting a key after a rotation leaves every lease that holds it as it was, and the next acquire fetches the
+  /// new current version.
+  /// </summary>
+  [Test]
+  public async Task Forget_LeavesHeldLeasesAlone_AndTheNextAcquireFetchesTheNewVersionAsync() {
+    var (cache, store, _) = _cache();
+    await store.GetOrCreateManyAsync([_personal]);
+    await using var before = await cache.AcquireAsync([_personal]);
+    await store.RotateManyAsync([_personal]);
+
+    cache.Forget([_personal, _financial]);
+    await using var after = await cache.AcquireAsync([_personal]);
+
+    await Assert.That(before[_personal]!.Version).IsEqualTo(1);
+    await Assert.That(after[_personal]!.Version).IsEqualTo(2);
+  }
+
+  /// <summary>
+  /// #3089: a key in constant use is still fetched again once it is older than the maximum age, so a rotation made by
+  /// another process reaches this one within it, however hot the key.
+  /// </summary>
+  [Test]
+  public async Task AKeyInConstantUse_IsFetchedAgain_OnceOlderThanTheMaximumAgeAsync() {
+    var store = new FakeSubjectKeyStore();
+    var clock = new FakeTimeProvider();
+    var cache = new SubjectKeyCache(store, Options.Create(new SubjectKeyCacheOptions { Ttl = _ttl, MaxAge = TimeSpan.FromMinutes(10) }), clock);
+    await store.GetOrCreateManyAsync([_personal]);
+    await using var held = await cache.AcquireAsync([_personal]);
+    await store.RotateManyAsync([_personal]);
+
+    clock.Advance(TimeSpan.FromMinutes(10) - TimeSpan.FromSeconds(1));
+    await using var hit = await cache.AcquireAsync([_personal]);
+    clock.Advance(TimeSpan.FromSeconds(1));
+    await using var refreshed = await cache.AcquireAsync([_personal]);
+
+    await Assert.That(new SubjectKeyCacheOptions().MaxAge).IsEqualTo(TimeSpan.FromMinutes(15));
+    await Assert.That(hit[_personal]!.Version).IsEqualTo(1).Because("younger than the maximum age, it is a hit");
+    await Assert.That(refreshed[_personal]!.Version).IsEqualTo(2);
+    await Assert.That(held[_personal]!.Version).IsEqualTo(1).Because("a lease keeps the keys it was given");
+    await Assert.That(cache.Count).IsEqualTo(1);
+  }
 }

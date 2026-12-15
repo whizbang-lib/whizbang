@@ -73,6 +73,25 @@ public class ProtectedFieldConverterTests {
     }
   }
 
+  /// <summary>#3089: a message sealed before its keys were rotated reads with the version each envelope pins.</summary>
+  [Test]
+  public async Task Read_OfAMessageSealedUnderAnEarlierVersion_OpensWithTheVersionItPinsAsync() {
+    var (cache, store) = await _cacheAsync();
+    string json;
+    await using (var lease = await cache.AcquireAsync(ProtectedTypes.WriteRefsOf(_customer))) {
+      json = _write(lease, _customer);
+    }
+    cache.Forget([.. (await store.RotateManyAsync(ProtectedTypes.WriteRefsOf(_customer))).Keys]);
+
+    await using var rotated = await cache.AcquireAsync(ProtectedTypes.WriteRefsOf(_customer));
+    var read = _read<Customer>(rotated, json);
+    var rewritten = _write(rotated, _customer);
+
+    using var document = JsonDocument.Parse(rewritten);
+    await Assert.That(read).IsEqualTo(_customer);
+    await Assert.That(document.RootElement.GetProperty("Name").GetProperty("ver").GetInt32()).IsEqualTo(2);
+  }
+
   [Test]
   public async Task Write_SealsEveryProtectedMember_AndLeavesTheRestReadableAsync() {
     var (cache, _) = await _cacheAsync();

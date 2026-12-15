@@ -17,9 +17,10 @@ namespace Whizbang.Central;
 internal sealed class CentralKeyProtection {
   internal CentralKeyProtection(SubjectKeyDatabaseOptions keyDatabase, WhizbangCentralOptions options, ICentralKeyVault? vault,
       ICentralVaultKeyCatalog? catalog, TimeProvider timeProvider) {
-    var local = keyDatabase.KeyWrapper ?? (string.IsNullOrWhiteSpace(keyDatabase.KeyEncryptionKey?.Reveal())
-      ? null
-      : new LocalAesKeyWrapper(keyDatabase.KeyEncryptionKeyId, Convert.FromBase64String(keyDatabase.KeyEncryptionKey.Reveal())));
+    // #3089: the key database's own key encryption key, with every retired one still read.
+    var local = keyDatabase.CreateKeyWrapper();
+    Vault = vault;
+    Catalog = catalog;
     Dictionary<string, IMessageBodyKeyWrapper> configured = new(StringComparer.Ordinal);
     if (vault is not null) {
       configured[vault.Name] = new VaultKeyWrapper(vault, catalog!, options.VaultKeyLifetime, timeProvider);
@@ -49,6 +50,12 @@ internal sealed class CentralKeyProtection {
     Wrapper = sources.Count == 0 ? target : new FallbackKeyWrapper(target, configured[sources[0]]);
   }
 
+  /// <summary>The registered vault, or <see langword="null"/> (#3089).</summary>
+  internal ICentralKeyVault? Vault { get; }
+
+  /// <summary>Where the keys the vault wraps are stored, or <see langword="null"/> with no vault (#3089).</summary>
+  internal ICentralVaultKeyCatalog? Catalog { get; }
+
   /// <summary>The backend new keys are wrapped under.</summary>
   internal string Backend { get; }
 
@@ -70,6 +77,12 @@ internal interface ICentralVaultKeyCatalog {
 
   /// <summary>Stores <paramref name="key"/> as <paramref name="keyId"/> unless one is stored already; returns the one stored.</summary>
   ValueTask<CentralVaultWrappedKey> AddIfAbsentAsync(string keyId, CentralVaultWrappedKey key, CancellationToken cancellationToken);
+
+  /// <summary>Every vault-wrapped key stored (#3089): few, one per vault key and purpose.</summary>
+  ValueTask<IReadOnlyList<(string KeyId, CentralVaultWrappedKey Key)>> ListAsync(CancellationToken cancellationToken);
+
+  /// <summary>Replaces the key stored as <paramref name="keyId"/> when it is still <paramref name="expected"/> (#3089).</summary>
+  ValueTask<bool> ReplaceAsync(string keyId, CentralVaultWrappedKey expected, CentralVaultWrappedKey replacement, CancellationToken cancellationToken);
 }
 
 /// <summary>

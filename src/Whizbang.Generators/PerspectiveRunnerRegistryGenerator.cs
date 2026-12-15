@@ -165,6 +165,12 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
     // The runtime format matches TypeNameFormatter.Format() -- critical for _isEventWithoutPerspectives.
     var (eventTypes, eventTypesCodeGen) = _extractEventTypes(singleStreamInterfaces, globalInterfaces);
 
+    ITypeSymbol[] appliedEvents = [
+      .. singleStreamInterfaces.SelectMany(i => i.TypeArguments.Skip(1))
+        .Concat(globalInterfaces.SelectMany(i => i.TypeArguments.Skip(2)))
+        .Distinct<ITypeSymbol>(SymbolEqualityComparer.Default)
+    ];
+
     return new PerspectiveRegistryInfo(
         ClassName: className,
         SimpleName: simpleName,
@@ -178,7 +184,8 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
         MixedStreamPairs: _mixedStreamPairs(singleStreamInterfaces, globalInterfaces),
         UnconditionalPurges: _unconditionalPurges(classSymbol, singleStreamInterfaces, globalInterfaces),
         // #3013: a keyed perspective's rows are keyed by the stream and a row key, so it has no fold on read of one row.
-        IsSingleStream: globalInterfaces.Count == 0 && KeyedModelDiscovery.KeyedModelsOf(classSymbol).Count == 0
+        IsSingleStream: globalInterfaces.Count == 0 && KeyedModelDiscovery.KeyedModelsOf(classSymbol).Count == 0,
+        KeepsNoRewindFloor: EphemeralConsumption.KeepsNoRewindFloor(classSymbol, appliedEvents)
     );
   }
 
@@ -297,7 +304,7 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
     var source = new StringBuilder();
 
     _appendFileHeader(source, namespaceName);
-    _appendRegistryClass(source, perspectives, collectiveEventTypes);
+    _appendRegistryClass(source, perspectives, collectiveEventTypes, assemblyName);
     _appendExtensionsClass(source, perspectives);
     _appendModuleInitializerClass(source, perspectives.Length, assemblyName);
 
@@ -355,7 +362,7 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
   /// <summary>
   /// Appends the PerspectiveRunnerRegistry class with GetRunner, GetRegisteredPerspectives, and GetEventTypes.
   /// </summary>
-  private static void _appendRegistryClass(StringBuilder source, ImmutableArray<PerspectiveRegistryInfo> perspectives, ImmutableArray<string?> collectiveEventTypes) {
+  private static void _appendRegistryClass(StringBuilder source, ImmutableArray<PerspectiveRegistryInfo> perspectives, ImmutableArray<string?> collectiveEventTypes, string assemblyName) {
     source.AppendLine("/// <summary>");
     source.AppendLine($"/// Auto-generated registry for {perspectives.Length} perspective runner(s).");
     source.AppendLine("/// Provides zero-reflection lookup for PerspectiveWorker (AOT-compatible).");
@@ -394,7 +401,7 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
       source.AppendLine($"      \"{perspective.ClassName}\",");
       source.AppendLine($"      \"{perspective.ModelType}\",");
       source.AppendLine($"      [{eventTypesArray}]");
-      source.AppendLine(_initializer(perspective));
+      source.AppendLine(_initializer(perspective, assemblyName));
     }
     source.AppendLine("  ];");
     source.AppendLine();
@@ -444,8 +451,10 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
   /// The close of one registration with its object initializer: the mixing opt-in (#2250), the stream allowance and the
   /// mixed pairs it applies (#2255), and the event types whose Apply can only purge (#2314), each only when set.
   /// </summary>
-  private static string _initializer(PerspectiveRegistryInfo perspective) {
-    var members = new List<string>(4);
+  private static string _initializer(PerspectiveRegistryInfo perspective, string assemblyName) {
+    var members = new List<string>(6) {
+      $"ServiceName = \"{assemblyName}\"",
+    };
     if (perspective.AllowsMixed) {
       members.Add("AllowsMixedEphemeralAndSourced = true");
     }
@@ -458,7 +467,10 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
     if (perspective.UnconditionalPurges is { } purges) {
       members.Add($"UnconditionalPurgeEventTypes = [{string.Join(", ", purges.Select(static p => $"\"{p}\""))}]");
     }
-    return members.Count == 0 ? "    )," : $"    ) {{ {string.Join(", ", members)} }},";
+    if (perspective.KeepsNoRewindFloor) {
+      members.Add("KeepsNoRewindFloor = true");
+    }
+    return $"    ) {{ {string.Join(", ", members)} }},";
   }
 
   /// <summary>
@@ -490,6 +502,9 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
     foreach (var perspective in perspectives.OrderBy(p => p.SimpleName, StringComparer.Ordinal)) {
       source.AppendLine($"    services.AddScoped<{perspective.ClassName}>();");
       source.AppendLine($"    services.AddScoped<{perspective.RunnerName}>();");
+    }
+    foreach (var modelType in perspectives.Select(static p => p.ModelType).Distinct(StringComparer.Ordinal).OrderBy(static m => m, StringComparer.Ordinal)) {
+      source.AppendLine($"    global::Whizbang.Core.Perspectives.PerspectiveStoreServiceCollectionExtensions.TryAddPerspectiveStore<{modelType}>(services);");
     }
     _appendStreamModelRegistrations(source, perspectives);
 
@@ -602,5 +617,6 @@ internal sealed record PerspectiveRegistryInfo(
     bool AllowsMixedStreams = false,
     EquatableArray<string>? MixedStreamPairs = null,
     EquatableArray<string>? UnconditionalPurges = null,
-    bool IsSingleStream = true
+    bool IsSingleStream = true,
+    bool KeepsNoRewindFloor = false
 );

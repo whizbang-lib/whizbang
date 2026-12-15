@@ -40,6 +40,7 @@ namespace Whizbang.Data.EFCore.Postgres.Perspectives;
 /// <docs>fundamentals/identity/whizbang-ids#stored-form</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/WhizbangIdDocumentStorageTests.cs:Whizbang_EveryIdQueryFindsARowStillInTheObjectFormAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/WhizbangIdDocumentStorageTests.cs:Whizbang_ContainsOverAListOfIdsFindsElementsStillInTheObjectFormAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamIdPrimaryKeyIntegrationTests.cs:StrongId_NonStreamIdInACorrelatedCollection_ReadsEitherStoredFormAsync</tests>
 [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
   Justification = "Reading a stored id in either form means rewriting the expressions Entity Framework and the provider " +
     "produced: the record set function and the containment operator have no public expression types.")]
@@ -72,6 +73,15 @@ internal sealed class StrongIdToleranceRewriter(
         json.Type,
         mapping),
 
+      SqlUnaryExpression {
+        OperatorType: ExpressionType.Convert,
+        TypeMapping: WhizbangIdTypeMapping mapping,
+        Operand: PgJsonTraversalExpression traversal
+      } cast => _eitherForm(_traversalAsText(traversal), cast.Type, mapping),
+
+      PgJsonTraversalExpression { TypeMapping: WhizbangIdTypeMapping mapping } traversal =>
+        _eitherForm(_traversalAsText(traversal), traversal.Type, mapping),
+
       PgTableValuedFunctionExpression { ColumnInfos: { } columns } recordSet
         when columns.Any(c => c.TypeMapping is WhizbangIdTypeMapping) => _readIdsAsText(recordSet, columns),
 
@@ -80,7 +90,7 @@ internal sealed class StrongIdToleranceRewriter(
 
       PgBinaryExpression { OperatorType: PgExpressionType.Contains } contains
         when contains.Left.TypeMapping?.ElementTypeMapping is WhizbangIdTypeMapping
-          && contains.Right is SqlFunctionExpression { Name: "to_jsonb", Arguments: [var id] } => _eitherElementForm(contains, id),
+          && contains.Right is SqlFunctionExpression { Name: "to_jsonb", Arguments: [_] } asJson => _eitherElementForm(contains, asJson),
 
       _ => base.VisitExtension(node),
     };
@@ -119,6 +129,14 @@ internal sealed class StrongIdToleranceRewriter(
       "uuid", [guidText], nullable: true, argumentsPropagateNullability: [false], idType, mapping);
   }
 
+  private PgJsonTraversalExpression _traversalAsText(PgJsonTraversalExpression traversal) =>
+    new(
+      (SqlExpression)Visit(traversal.Expression),
+      [.. traversal.Path.Select(p => (SqlExpression)Visit(p))],
+      returnsText: true,
+      typeof(string),
+      text);
+
   /// <summary>The record set with each id column read as text, remembered so the columns that read it follow.</summary>
   private PgTableValuedFunctionExpression _readIdsAsText(
       PgTableValuedFunctionExpression recordSet, IReadOnlyList<PgTableValuedFunctionExpression.ColumnInfo> columns) {
@@ -137,8 +155,15 @@ internal sealed class StrongIdToleranceRewriter(
   /// <c>ids @&gt; to_jsonb(@id)</c> or the same test for the object holding it:
   /// <c>ids @&gt; jsonb_build_array(jsonb_build_object('Value', @id))</c>.
   /// </summary>
-  private SqlBinaryExpression _eitherElementForm(PgBinaryExpression contains, SqlExpression id) {
+  /// <remarks>
+  /// The id tested for is rewritten too: a parameter is unchanged, and an id read out of another document (a correlated
+  /// collection, <c>r.Data.Ids.Contains(o.Data.OrderId)</c>) is read in either form, so a row still holding it in the
+  /// object form does not fail the cast (#3100).
+  /// </remarks>
+  private SqlBinaryExpression _eitherElementForm(PgBinaryExpression contains, SqlFunctionExpression asJson) {
     var left = (SqlExpression)Visit(contains.Left);
+    var right = (SqlFunctionExpression)Visit(asJson);
+    var id = right.Arguments![0];
     var asObject = new SqlFunctionExpression(
       "jsonb_build_array",
       [new SqlFunctionExpression(
@@ -154,7 +179,7 @@ internal sealed class StrongIdToleranceRewriter(
       jsonb);
     return new SqlBinaryExpression(
       ExpressionType.OrElse,
-      contains.Update(left, contains.Right),
+      contains.Update(left, right),
       new PgBinaryExpression(PgExpressionType.Contains, left, asObject, typeof(bool), boolean),
       typeof(bool),
       boolean);

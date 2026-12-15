@@ -16,6 +16,8 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Central.Client;
 using Whizbang.Core.DataProtection;
+using Whizbang.Core.OperatingMode;
+using Whizbang.Core.Transports;
 
 namespace Whizbang.Central.Integration.Tests;
 
@@ -292,6 +294,53 @@ public class CentralServiceTests {
     // In process: the application's store is the key database itself, and it registers no client to reach it over HTTP.
     await Assert.That(application.Services.GetRequiredService<ISubjectKeyStore>()).IsNotTypeOf<CentralSubjectKeyStore>();
     await Assert.That(application.Services.GetService<ICentralTokenSource>()).IsNull();
+  }
+
+  [Test]
+  public async Task AnIdleService_LearnsOfAnErasureThroughTheBrokerPushAlone_OverARealKeyDatabaseAsync() {
+    // #3066: the service makes no key call after its first poll and its poll interval never elapses on the shared fake
+    // clock, so only the central service's notification, published after the destroy committed, can wake its follower.
+    await using var database = await KeyDatabase.CreateAsync();
+    var broker = new InProcessTransport();
+    await using var central = await _centralAsync(database, services => services.AddWhizbangTransport(_ => broker));
+    var erasures = new Component.Tests.ServiceErasures();
+    var (billing, _) = await _enrolledAsync(central, "billing", more: services => {
+      services.AddWhizbangTransport(_ => broker);
+      erasures.Register(services);
+    });
+    var (privacy, _) = await _enrolledAsync(central, "privacy", [CentralGrants.KEYS_DESTROY]);
+    await using var b = billing;
+    await using var p = privacy;
+    var subject = Guid.CreateVersion7();
+    var personal = new SubjectKeyRef(subject, "PersonalData");
+    await billing.GetRequiredService<ISubjectKeyStore>().GetOrCreateManyAsync([personal]);
+    var follower = billing.GetRequiredService<SubjectErasureFollower>();
+    var worker = billing.GetRequiredService<SubjectErasureNoticeWorker>();
+    var firstPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    follower.Polled += _ => firstPoll.TrySetResult();
+    // A poll that fails is retried only at the poll interval, which never passes here: it fails the test at once instead.
+    var pollFailed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    follower.PollFailed += ex => pollFailed.TrySetException(ex);
+    await follower.StartAsync(CancellationToken.None);
+    await worker.StartAsync(CancellationToken.None);
+    SubjectErasure cascaded;
+    try {
+      await firstPoll.Task;
+      await worker.WhenSubscribed;
+
+      await privacy.GetRequiredService<ISubjectKeyStore>().DestroyAllAsync(subject);
+      var cascading = erasures.CascadedAsync(1);
+      await await Task.WhenAny(cascading, pollFailed.Task);
+      cascaded = await cascading;
+    } finally {
+      await follower.StopAsync(CancellationToken.None);
+      await worker.StopAsync(CancellationToken.None);
+    }
+
+    await Assert.That(cascaded.Removed).IsEquivalentTo([personal]);
+    await Assert.That(central.Services.GetRequiredService<TimeProvider>().GetUtcNow()).IsEqualTo(_start).Because("no poll interval passed");
+    await Assert.That(central.Services.GetRequiredService<SubjectDataProtectionMetrics>().NoticesPublished).IsEqualTo(1L);
+    await Assert.That(billing.GetRequiredService<SubjectDataProtectionMetrics>().NoticesReceived).IsEqualTo(1L);
   }
 
   /// <summary>A cloud identity whose tokens the trusted issuer signs: RS256, for the configured audience.</summary>

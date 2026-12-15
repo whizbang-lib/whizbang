@@ -11,7 +11,7 @@ namespace Whizbang.Data.Postgres.DataProtection;
 /// The erasure cascade's work in a service's own Postgres database (#2980), shared by both drivers: the stream locator over
 /// the event store's subject index, the ledger (the cursor into the key store's erasure feed, the claim and the audit
 /// tombstones, migration 1176, each naming why its erasure ran, migration 1306), and the row-level steps on perspective
-/// tables and snapshots.
+/// tables and snapshots; and an eager re-encryption's documents and audit (#3089, migration 1310), found the same way.
 /// </summary>
 /// <remarks>
 /// The claim is a row lock on the cursor (<c>FOR UPDATE SKIP LOCKED</c>) held by an open transaction: exactly one
@@ -27,7 +27,7 @@ namespace Whizbang.Data.Postgres.DataProtection;
   Justification = "Only identifiers are formatted in: the schema prefix, quoted, and perspective table names read from the generated registry and checked as bare identifiers. Every value is a bound parameter.")]
 public sealed class PostgresSubjectErasureStore(
     Func<CancellationToken, ValueTask<NpgsqlConnection>> openConnection, string? schema = null, TimeProvider? timeProvider = null)
-  : ISubjectStreamLocator, ISubjectErasureLedger, ISubjectErasureRows {
+  : ISubjectErasureLedger, ISubjectErasureRows, ISubjectKeyReencryptionStore {
   private readonly Func<CancellationToken, ValueTask<NpgsqlConnection>> _open =
     openConnection ?? throw new ArgumentNullException(nameof(openConnection));
   private readonly string _prefix = schema is null ? string.Empty : SqlText.Identifier(schema) + ".";
@@ -169,6 +169,115 @@ public sealed class PostgresSubjectErasureStore(
       }
     }
     return changed.Count;
+  }
+
+  private const string EVENTS = "wh_event_store";
+
+  /// <inheritdoc />
+  public async ValueTask<IReadOnlyList<SealedDocument>> ReadEventsAsync(IReadOnlyCollection<Guid> subjects, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(subjects);
+    // && on the partial GIN index idx_event_store_subject_ids (932), as the locator reads it; the body is the event's.
+    return await _documentsAsync(
+      $"SELECT es.event_id, NULL::uuid, eb.event_data::text FROM {_prefix}wh_event_store es "
+      + $"JOIN {_prefix}wh_event_body eb ON eb.event_id = es.event_id "
+      + "WHERE es.subject_ids IS NOT NULL AND es.subject_ids && $1",
+      [_uuids(subjects)], SealedDocumentKind.Event, EVENTS, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  public async ValueTask<IReadOnlyList<SealedDocument>> ReadRowsAsync(
+      string table, IReadOnlyCollection<Guid> streams, IReadOnlyCollection<Guid> subjects, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(streams);
+    ArgumentNullException.ThrowIfNull(subjects);
+    // The rows the erasure cascade would find: keyed by a located stream, or naming a subject in their own subject index.
+    return await _documentsAsync(
+      $"SELECT id, NULL::uuid, data::text FROM {_table(table)} WHERE id = ANY($1) OR (subject_ids IS NOT NULL AND subject_ids && $2)",
+      [_uuids(streams), _uuids(subjects)], SealedDocumentKind.Row, table, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  public async ValueTask<IReadOnlyList<SealedDocument>> ReadSnapshotsAsync(
+      string perspectiveName, IReadOnlyCollection<Guid> streams, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(streams);
+    return await _documentsAsync(
+      $"SELECT stream_id, snapshot_event_id, snapshot_data::text FROM {_prefix}wh_perspective_snapshots "
+      + "WHERE stream_id = ANY($1) AND perspective_name = $2",
+      [_uuids(streams), new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = perspectiveName }],
+      SealedDocumentKind.Snapshot, perspectiveName, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>
+  /// An event's body is rewritten in place: its row in <c>wh_event_store</c> (id, stream, version, position, subjects) is not
+  /// touched, and stream digests hash identities, not payloads, so no digest changes. A row keeps its version: its values
+  /// read the same. Each replace compares the stored JSON with what was read, so a concurrent write is never overwritten.
+  /// </remarks>
+  public async ValueTask<bool> ReplaceAsync(SealedDocument document, string json, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(document);
+    ArgumentNullException.ThrowIfNull(json);
+    var id = document.Id;
+    var (sql, extra) = id.Kind switch {
+      SealedDocumentKind.Event => ($"UPDATE {_prefix}wh_event_body SET event_data = $2::jsonb WHERE event_id = $1 AND event_data = $3::jsonb",
+        (NpgsqlParameter?)null),
+      SealedDocumentKind.Row => ($"UPDATE {_table(id.Container)} SET data = $2::jsonb WHERE id = $1 AND data = $3::jsonb", null),
+      _ => ($"UPDATE {_prefix}wh_perspective_snapshots SET snapshot_data = $2::jsonb "
+        + "WHERE stream_id = $1 AND snapshot_data = $3::jsonb AND perspective_name = $4 AND snapshot_event_id = $5",
+        new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = id.Container }),
+    };
+    List<NpgsqlParameter> parameters = [
+      new() { NpgsqlDbType = NpgsqlDbType.Uuid, Value = id.Id },
+      new() { NpgsqlDbType = NpgsqlDbType.Text, Value = json },
+      new() { NpgsqlDbType = NpgsqlDbType.Text, Value = document.Json },
+    ];
+    if (extra is not null) {
+      parameters.Add(extra);
+      parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = id.SnapshotEventId!.Value });
+    }
+    return await _executeAsync(sql, [.. parameters], cancellationToken).ConfigureAwait(false) == 1;
+  }
+
+  /// <inheritdoc />
+  public async ValueTask RecordAsync(SubjectKeyReencryptionRecord record, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(record);
+    // No personal data: how many subjects the selector named (never which), the class and purpose labels, the counts.
+    await _executeAsync($"""
+      INSERT INTO {_prefix}wh_subject_key_reencryptions
+        (run_id, selector_subject_count, selector_classes, selector_purposes, keys_reencrypted, events_reencrypted, rows_reencrypted,
+         snapshots_reencrypted, values_unreadable, keys_erased, versions_retired, started_at, completed_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+      """, [
+      new() { NpgsqlDbType = NpgsqlDbType.Uuid, Value = record.RunId },
+      new() { NpgsqlDbType = NpgsqlDbType.Integer, Value = (object?)record.SubjectCount ?? DBNull.Value },
+      new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = (object?)record.Classes?.ToArray() ?? DBNull.Value },
+      new() {
+        NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
+        Value = (object?)record.Purposes?.Select(static p => p ?? string.Empty).ToArray() ?? DBNull.Value,
+      },
+      new() { NpgsqlDbType = NpgsqlDbType.Integer, Value = record.Keys },
+      new() { NpgsqlDbType = NpgsqlDbType.Integer, Value = record.Events },
+      new() { NpgsqlDbType = NpgsqlDbType.Integer, Value = record.Rows },
+      new() { NpgsqlDbType = NpgsqlDbType.Integer, Value = record.Snapshots },
+      new() { NpgsqlDbType = NpgsqlDbType.Integer, Value = record.Unreadable },
+      new() { NpgsqlDbType = NpgsqlDbType.Integer, Value = record.Erased },
+      new() { NpgsqlDbType = NpgsqlDbType.Integer, Value = record.VersionsRetired },
+      new() { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = record.StartedAt.UtcDateTime },
+      new() { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = record.CompletedAt.UtcDateTime },
+    ], cancellationToken).ConfigureAwait(false);
+  }
+
+  // Each document a query reads: its id, a snapshot's event (NULL otherwise) and its JSON.
+  private async ValueTask<IReadOnlyList<SealedDocument>> _documentsAsync(string sql, NpgsqlParameter[] parameters, SealedDocumentKind kind,
+      string container, CancellationToken cancellationToken) {
+    await using var connection = await _open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(sql, connection);
+    command.Parameters.AddRange(parameters);
+    List<SealedDocument> documents = [];
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      documents.Add(new SealedDocument(
+        new SealedDocumentId(kind, container, reader.GetGuid(0), reader.IsDBNull(1) ? null : reader.GetGuid(1)), reader.GetString(2)));
+    }
+    return documents;
   }
 
   private string _table(string table) => _prefix + PgIdentifier.RequireBare(table, nameof(table));

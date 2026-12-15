@@ -168,6 +168,9 @@ internal sealed class ProtectedDrainDatabases : IAsyncDisposable {
     services.AddSingleton<ISubjectStreamLocator>(erasureStore);
     services.AddSingleton<ISubjectErasureLedger>(erasureStore);
     services.AddSingleton<ISubjectErasureRows>(erasureStore);
+    // #3089: the re-encryption's documents, from the same store, wrapped by a test that registers a wrapper.
+    services.AddSingleton<ISubjectKeyReencryptionStore>(sp =>
+      sp.GetService<Func<ISubjectKeyReencryptionStore, ISubjectKeyReencryptionStore>>() is { } wrap ? wrap(erasureStore) : erasureStore);
     // #3009: the temporal engine's schedules and the named locks in this service's database, and the pending scheduled
     // erasures read back from the schedules, as both drivers register them.
     var notifications = Options.Create(new WhizbangNotificationOptions { DirectConnectionString = _service.ConnectionString });

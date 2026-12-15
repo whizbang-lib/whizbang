@@ -41,6 +41,12 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [JsonSerializable(typeof(FullLinqSupportTests.CustomerOrder))]
 [JsonSerializable(typeof(FullLinqSupportTests.Address))]
 [JsonSerializable(typeof(Perspectives.WhizbangIdDocumentStorageTests.ProbeDocument))]
+[JsonSerializable(typeof(Perspectives.WhizbangIdDocumentStorageTests.ListDocument))]
+[JsonSerializable(typeof(Perspectives.StrongIdPolymorphicBaseModel))]
+[JsonSerializable(typeof(Perspectives.StrongIdPolymorphicDerivedModel))]
+[JsonSerializable(typeof(Perspectives.StrongIdPolymorphicDetail))]
+[JsonSerializable(typeof(Perspectives.StrongIdPolymorphicDerivedDetail))]
+[JsonSerializable(typeof(Perspectives.StrongIdPolymorphicContainerModel))]
 [JsonSerializable(typeof(Perspectives.StrongIdRewritePromoted))]
 // Values a collective sets on physical fields serialize with the persistence profile, like any document value.
 [JsonSerializable(typeof(Collective.CollectivePhysicalColumnIntegrationTests.TicketKind))]
@@ -51,6 +57,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [JsonSerializable(typeof(float[]))]
 [JsonSerializable(typeof(FullLinqSupportTests.OrderItem))]
 [JsonSerializable(typeof(Collective.CollectiveDispatcherEFCoreIntegrationTests.CellsModel))]
+[JsonSerializable(typeof(Collective.CollectiveDispatcherEFCoreIntegrationTests.PolymorphicStrongIdModel))]
 // The shared vector fixtures' read models (#2629), mapped by hand rather than generated.
 [JsonSerializable(typeof(Perspectives.SharedVectorDocument))]
 [JsonSerializable(typeof(Perspectives.InlineVectorDocument))]

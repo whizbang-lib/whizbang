@@ -260,6 +260,32 @@ public class SubjectDataProtectionMetricsTests {
     await Assert.That(async () => await cascade.CascadeAsync(null!)).Throws<ArgumentNullException>();
   }
 
+  [Test]
+  public async Task ErasureNotices_PublishedFailedAndReceived_ExistAtZero_AndCountAsync() {
+    // #3066: the broker push for erasures, counted where it is published (the central service) and received (every service).
+    using var factory = new TestMeterFactory();
+    var metrics = new SubjectDataProtectionMetrics(factory);
+    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
+    var atZero = (
+      _value(helper, SubjectDataProtectionMetrics.NOTICES_PUBLISHED),
+      _value(helper, SubjectDataProtectionMetrics.NOTICE_PUBLISH_FAILURES),
+      _value(helper, SubjectDataProtectionMetrics.NOTICES_RECEIVED));
+
+    metrics.CountNoticePublished();
+    metrics.CountNoticePublished();
+    metrics.CountNoticePublishFailed();
+    metrics.CountNoticeReceived();
+    metrics.CountNoticeReceived();
+    metrics.CountNoticeReceived();
+    using var after = new MetricAssertionHelper(factory.CreatedMeters[0]);
+
+    await Assert.That(atZero).IsEqualTo((0d, 0d, 0d));
+    await Assert.That(_value(after, SubjectDataProtectionMetrics.NOTICES_PUBLISHED)).IsEqualTo(2);
+    await Assert.That(_value(after, SubjectDataProtectionMetrics.NOTICE_PUBLISH_FAILURES)).IsEqualTo(1);
+    await Assert.That(_value(after, SubjectDataProtectionMetrics.NOTICES_RECEIVED)).IsEqualTo(3);
+    await Assert.That((metrics.NoticesPublished, metrics.NoticePublishFailures, metrics.NoticesReceived)).IsEqualTo((2L, 1L, 3L));
+  }
+
   // The meter the provider's own factory created for subject data protection: other tests' meters are never read.
   private static System.Diagnostics.Metrics.Meter _meterOf(ServiceProvider provider) =>
     provider.GetRequiredService<SubjectDataProtectionMetrics>().Meter;
@@ -285,5 +311,36 @@ public class SubjectDataProtectionMetricsTests {
 
     public ValueTask<int> RedactSnapshotsAsync(string perspectiveName, IReadOnlyCollection<Guid> streams, IReadOnlyList<ProtectedMemberRedaction> redactions, CancellationToken cancellationToken = default) =>
       ValueTask.FromResult(0);
+  }
+
+  /// <summary>
+  /// #3089: keys re-wrapped, data-key versions made and documents re-encrypted (by kind) are counted, and the age of the
+  /// oldest key encryption key wrap in use is read on the clock, zero until measured or when nothing is held.
+  /// </summary>
+  [Test]
+  public async Task Rotation_IsCounted_AndTheOldestWrapsAge_IsReadOnTheClockAsync() {
+    using var factory = new TestMeterFactory();
+    var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(new DateTimeOffset(2026, 12, 12, 9, 0, 0, TimeSpan.Zero));
+    var metrics = new SubjectDataProtectionMetrics(factory, clock);
+    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
+    var unmeasured = _value(helper, SubjectDataProtectionMetrics.KEK_OLDEST_AGE);
+
+    metrics.CountRewrapped(3);
+    metrics.CountVersionsCreated(2);
+    metrics.CountReencrypted(SealedDocumentKind.Row, 4);
+    metrics.CountReencrypted(SealedDocumentKind.Event, 1);
+    metrics.RecordOldestWrap(clock.GetUtcNow() - TimeSpan.FromDays(10));
+    var measured = _value(helper, SubjectDataProtectionMetrics.KEK_OLDEST_AGE);
+    metrics.RecordOldestWrap(null);
+
+    await Assert.That(unmeasured).IsEqualTo(0);
+    await Assert.That(_value(helper, SubjectDataProtectionMetrics.KEYS_REWRAPPED)).IsEqualTo(3);
+    await Assert.That(_value(helper, SubjectDataProtectionMetrics.KEY_VERSIONS_CREATED)).IsEqualTo(2);
+    await Assert.That(_value(helper, SubjectDataProtectionMetrics.DOCUMENTS_REENCRYPTED, ("kind", "row"))).IsEqualTo(4);
+    await Assert.That(_value(helper, SubjectDataProtectionMetrics.DOCUMENTS_REENCRYPTED, ("kind", "event"))).IsEqualTo(1);
+    await Assert.That(_value(helper, SubjectDataProtectionMetrics.DOCUMENTS_REENCRYPTED, ("kind", "snapshot"))).IsEqualTo(0);
+    await Assert.That(measured).IsEqualTo(TimeSpan.FromDays(10).TotalSeconds);
+    await Assert.That(_value(helper, SubjectDataProtectionMetrics.KEK_OLDEST_AGE)).IsEqualTo(0).Because("nothing is held");
+    await Assert.That(metrics.OldestWrapAt).IsNull();
   }
 }
