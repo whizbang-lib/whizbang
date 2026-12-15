@@ -88,6 +88,9 @@ public class RedefinedFunctionsCarryEveryBranchTests {
     ["_wh_note_origin_rewrite_types"] = "_wh_note_origin_rewrite_range",
     // 1250 (#3046): the range refold with the types the caller changed, under a name of its own (no overload).
     ["_wh_refold_epochs_covering"] = "_wh_refold_epochs_covering_types",
+    // 1329 (#3087): the epoch fold reads its range once and can say the range is unsettled, under a name of its own
+    // (214's and 216's COMMENT ON name _wh_epoch_buckets without its arguments, so it cannot take an overload).
+    ["_wh_epoch_buckets"] = "_wh_read_epoch_buckets",
     // 1251 (#3024): the floor guard is the ranges guard with one range from the floor.
     ["wh_integrity_seal_guard"] = "wh_integrity_seal_guard_ranges",
     // 1203 (#2994): the re-sequence apply, which takes the rule its caller planned by; the wrapper is the call of an

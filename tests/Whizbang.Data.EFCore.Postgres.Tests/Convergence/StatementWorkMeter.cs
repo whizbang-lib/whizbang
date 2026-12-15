@@ -41,10 +41,14 @@ internal sealed class StatementWorkMeter : ConvergenceCapability {
 
   /// <summary>
   /// The fixed part of one closure call, in buffers: finding its lanes and their settled maxima (a few index probes
-  /// each), the epoch's bucket rows and frontier, the heal queue's first rows, and the catalog pages a session reads
-  /// to plan the function's statements on its first call.
+  /// each), the epoch's bucket rows and frontier, the heal queue's first rows, and the catalog pages a session reads to
+  /// plan the closure's statements on its first call (<c>pg_stat_statements</c> counts them with the statement). Measured
+  /// at production volume (#3087): an origin's first closure of a 100,000-event epoch read about 2,100 buffers beyond
+  /// its table and index pages, most of them catalog pages, as a session that falls behind the invalidation queue reads
+  /// about 1,570 (#1916). The constant leaves room for that and no more: a second epoch's fold, or a second read of the
+  /// one epoch, is still over the bound.
   /// </summary>
-  internal const long EPOCH_CLOSING_OVERHEAD = 1_000;
+  internal const long EPOCH_CLOSING_OVERHEAD = 2_500;
 
   /// <summary>The epoch width the closure uses when no store setting names one (its own default).</summary>
   private const long DEFAULT_EPOCH_WIDTH = 100_000;
@@ -89,10 +93,8 @@ internal sealed class StatementWorkMeter : ConvergenceCapability {
 
   /// <summary>The bound for <paramref name="statement"/> on <paramref name="store"/>: one epoch's fold for the
   /// epoch-closing statement, one lane pass for every other.</summary>
-  internal static long BoundFor(string statement, StoreSize store) {
-    _ = statement;
-    return store.Pages;
-  }
+  internal static long BoundFor(string statement, StoreSize store) =>
+    statement.Contains(EPOCH_CLOSING_STATEMENT, StringComparison.Ordinal) ? EpochBound(store) : store.Pages;
 
   /// <summary>One epoch's fold on <paramref name="store"/>: the epoch width times its buffers per event, rounded up,
   /// plus <see cref="EPOCH_CLOSING_OVERHEAD"/>.</summary>

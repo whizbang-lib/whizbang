@@ -41,9 +41,10 @@ public partial class PlacedChildOriginIdReadGuardTests {
   /// The folds that hash an event id over a window of origin positions, found by machine (each latest definition hashing an
   /// event id with <c>_wh_digest_lane</c>, less the stored-digest writers and the unsequenced, carried and verified-placement
   /// folds, none of which holds a placed child at its position) and named here so a fold that stops reading the helper fails.
+  /// The epoch fold's body is <c>_wh_read_epoch_buckets</c> since 1329 (#3087); <c>_wh_epoch_buckets</c> returns what it reads.
   /// </summary>
   private static readonly string[] _windowedFolds = [
-    "_wh_epoch_buckets", "compute_type_digests_epoch", "compute_type_digests_epoch_window",
+    "_wh_read_epoch_buckets", "compute_type_digests_epoch", "compute_type_digests_epoch_window",
     "wh_compute_stream_digests_window", "wh_compute_stream_digests_window_streams",
   ];
 

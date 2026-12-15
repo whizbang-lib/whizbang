@@ -219,6 +219,29 @@ public class DigestEpochSqlTests : EFCoreTestBase {
       .Because("an unsettled event inside the range means the fold would be incomplete — the epoch must wait");
   }
 
+  /// <summary>
+  /// #3087: the fold now answers the redelivery guard from its own read of the range, and the guard still asks about
+  /// every event in it, not only the ones the fold counts: a fresh ephemeral event on the local lane holds its epoch open
+  /// as it did when the question was asked apart.
+  /// </summary>
+  [Test]
+  public async Task CloseDigestEpochs_AFreshEventTheFoldDoesNotCount_StillBlocksItsEpochAsync() {
+    await using var conn = await _openAsync();
+    await _setWidthAsync(conn, 100);
+    var stream = Guid.NewGuid();
+
+    await _seedLocalAsync(conn, stream, Guid.NewGuid(), "Contracts.EpochProbe", 5, settled: true);
+    await _seedLocalAsync(conn, stream, Guid.NewGuid(), "Contracts.EpochProbe", 50, settled: false, flags: 8); // fresh, not counted
+    await _seedLocalAsync(conn, stream, Guid.NewGuid(), "Contracts.EpochProbe", 150, settled: true);
+
+    var closed = await _closeAsync(conn);
+
+    await Assert.That(closed).IsEqualTo(0)
+      .Because("the epoch holding the fresh event is the lane's first, and the frontier is contiguous");
+    await Assert.That(await _epochRowAsync(conn, ZERO, "", "Contracts.EpochProbe", 0)).IsNull()
+      .Because("an unsettled event in the range holds the epoch open whether or not the fold counts it");
+  }
+
   [Test]
   public async Task CloseDigestEpochs_EphemeralAndAtMostOnce_ExcludedFromFoldAsync() {
     // Regression lock for the proposal's open question 3, settled by reading the emit chain:

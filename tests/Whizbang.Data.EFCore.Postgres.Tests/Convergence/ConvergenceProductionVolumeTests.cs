@@ -15,10 +15,11 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
 /// lane of 100,000 events in 10,000 streams, the consumer writes a lane of its own as large, and the whole engine runs to its
 /// fixed point. The assertion is on the work each statement does, never on the wall clock: a statement whose call touches
 /// at least one pass over its store's event table in shared buffers (<see cref="StatementWorkMeter"/>) is a finding,
-/// however fast the machine ran it. The production command timeout (30 seconds) and a 10-second lock timeout stay on both
-/// stores only as a backstop that must never fire: a step that fails twice in a row, whether a statement ran past the
-/// timeout or waited on a lock, is a liveness finding (<see cref="LivenessFinding.MaintenanceStepFailed"/>). The pair must
-/// seal.
+/// however fast the machine ran it; closing digest epochs, which must read every event of the epoch it closes, is held to
+/// one epoch's fold instead (<see cref="StatementWorkMeter.EpochBound"/>). The production command timeout (30 seconds)
+/// and a 10-second lock timeout stay on both stores only as a backstop that must never fire: a step that fails twice in a
+/// row, whether a statement ran past the timeout or waited on a lock, is a liveness finding
+/// (<see cref="LivenessFinding.MaintenanceStepFailed"/>). The pair must seal.
 /// </summary>
 /// <docs>resilience/integrity-convergence-harness#the-production-volume-cell</docs>
 [Category("Integration")]
@@ -46,8 +47,9 @@ public class ConvergenceProductionVolumeTests : EFCoreTestBase {
     var result = await ConvergenceRunner.RunAsync(pair, new ConvergenceRunOptions(Capabilities: [meter]));
 
     await Assert.That(meter.Findings).IsEmpty()
-      .Because($"no statement may read a pass over its store's event table per call (bounds {string.Join(", ", meter.Bounds)}):\n"
-        + string.Join("\n", meter.Findings));
+      .Because("no statement may read a pass over its store's event table per call (bounds "
+        + $"{string.Join(", ", meter.Bounds)}), and closing digest epochs no more than one epoch's fold (bounds "
+        + $"{string.Join(", ", meter.EpochBounds)}):\n" + string.Join("\n", meter.Findings));
     await Assert.That(result.Verdict.Liveness & LivenessFinding.MaintenanceStepFailed).IsEqualTo(LivenessFinding.None)
       .Because($"the timeouts are a backstop: no step may fail on one at this volume\n{result.Report}");
     await Assert.That(result.Verdict).IsEqualTo(ConvergenceVerdict.Converges).Because(result.Report);
