@@ -17,6 +17,7 @@ using Whizbang.Core.Notifications;
 using Whizbang.Core.Notifications.AppSignals;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Signals;
+using Whizbang.Data.Dapper.Postgres.Tests;
 using Whizbang.Data.EFCore.Postgres.Tests.Generated;
 using Whizbang.Data.Postgres.Notifications;
 
@@ -40,12 +41,13 @@ public class AppSignalTransactionalPublishTests : EFCoreTestBase {
   private const string SENTINEL = "sentinel";
 
   /// <summary>
-  /// The whole of a TransactionScope test. One run in a merge queue hung for the 30 minute default with nothing to say
-  /// where; a bound this size fails a hang while the shard still has work to do.
+  /// The whole of a transaction test. A TransactionScope test once hung for the 30 minute default (#2270), and a DbContext
+  /// transaction test for the 5 minute default (#3124), each with nothing to say where; a bound this size fails a hang
+  /// while the shard still has work to do.
   /// </summary>
   private const int TEST_BOUND_MS = 120_000;
 
-  /// <summary>The longest one step of a TransactionScope test may take before it fails, naming the step.</summary>
+  /// <summary>The longest one step of a transaction test may take before it fails, naming the step.</summary>
   private static readonly TimeSpan _stepBound = TimeSpan.FromSeconds(45);
 
   /// <summary>Awaits <paramref name="work"/>, failing with the step's name if it is not done within the step bound.</summary>
@@ -64,6 +66,17 @@ public class AppSignalTransactionalPublishTests : EFCoreTestBase {
     } catch (TimeoutException ex) {
       throw new TimeoutException($"Step '{step}' did not finish within {_stepBound.TotalSeconds:0} s.", ex);
     }
+  }
+
+  /// <summary>
+  /// Disposes <paramref name="resource"/> as a step of its own, so a disposal that hangs names itself instead of running
+  /// into the test's timeout.
+  /// </summary>
+  private static StepBoundDisposal _disposeAsStep(string step, IAsyncDisposable resource) => new(step, resource);
+
+  /// <summary>An <see cref="IAsyncDisposable"/> whose disposal is bounded as one step; see <see cref="_disposeAsStep"/>.</summary>
+  private sealed class StepBoundDisposal(string step, IAsyncDisposable resource) : IAsyncDisposable {
+    public async ValueTask DisposeAsync() => await _stepAsync(step, resource.DisposeAsync().AsTask());
   }
 
   private sealed class SingletonPublisher(IAppSignalChannel channel) {
@@ -111,57 +124,77 @@ public class AppSignalTransactionalPublishTests : EFCoreTestBase {
   }
 
   [Test]
+  [Timeout(TEST_BOUND_MS)]
   public async Task InsideADbContextTransaction_IsHeardOnlyAfterCommitAsync(CancellationToken cancellationToken) {
-    await using var probe = await AppSignalNotifyProbe.ListenAsync(ConnectionString, TOPIC, cancellationToken);
+    var probe = await _stepAsync("open the listening probe",
+      AppSignalNotifyProbe.ListenAsync(ConnectionString, TOPIC, cancellationToken));
+    await using var probeDisposal = _disposeAsStep("dispose the listening probe", probe);
     using var transport = _transport();
-    await using var provider = _host(transport);
-    await using var scope = provider.CreateAsyncScope();
+    var provider = _host(transport);
+    await using var providerDisposal = _disposeAsStep("dispose the service provider", provider);
+    var scope = provider.CreateAsyncScope();
+    await using var scopeDisposal = _disposeAsStep("dispose the scope", scope);
     var db = scope.ServiceProvider.GetRequiredService<WorkCoordinationDbContext>();
-    await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+    var tx = await _stepAsync("begin the DbContext transaction", db.Database.BeginTransactionAsync(cancellationToken));
+    await using var txDisposal = _disposeAsStep("dispose the DbContext transaction", tx);
 
-    await scope.ServiceProvider.GetRequiredService<IAppSignalChannel>().PublishAsync(TOPIC, "inside", cancellationToken);
-    await probe.SendSentinelAsync(SENTINEL, cancellationToken);
+    await _stepAsync("publish inside the transaction",
+      scope.ServiceProvider.GetRequiredService<IAppSignalChannel>().PublishAsync(TOPIC, "inside", cancellationToken));
+    await _stepAsync("send the sentinel", probe.SendSentinelAsync(SENTINEL, cancellationToken));
 
     await Assert.That(await probe.NextAsync(cancellationToken)).IsEqualTo(SENTINEL)
       .Because("a subscriber must hear nothing before the caller commits, or it re-reads the old state and misses the change");
-    await tx.CommitAsync(cancellationToken);
+    await _stepAsync("commit the transaction", tx.CommitAsync(cancellationToken));
     await Assert.That(await probe.NextAsync(cancellationToken)).IsEqualTo("inside");
   }
 
   [Test]
+  [Timeout(TEST_BOUND_MS)]
   public async Task InsideARolledBackDbContextTransaction_IsNeverHeardAsync(CancellationToken cancellationToken) {
-    await using var probe = await AppSignalNotifyProbe.ListenAsync(ConnectionString, TOPIC, cancellationToken);
+    var probe = await _stepAsync("open the listening probe",
+      AppSignalNotifyProbe.ListenAsync(ConnectionString, TOPIC, cancellationToken));
+    await using var probeDisposal = _disposeAsStep("dispose the listening probe", probe);
     using var transport = _transport();
-    await using var provider = _host(transport);
-    await using var scope = provider.CreateAsyncScope();
+    var provider = _host(transport);
+    await using var providerDisposal = _disposeAsStep("dispose the service provider", provider);
+    var scope = provider.CreateAsyncScope();
+    await using var scopeDisposal = _disposeAsStep("dispose the scope", scope);
     var db = scope.ServiceProvider.GetRequiredService<WorkCoordinationDbContext>();
-    await using (var tx = await db.Database.BeginTransactionAsync(cancellationToken)) {
-      await scope.ServiceProvider.GetRequiredService<IAppSignalChannel>().PublishAsync(TOPIC, "rolled-back", cancellationToken);
-      await tx.RollbackAsync(cancellationToken);
+    var tx = await _stepAsync("begin the DbContext transaction", db.Database.BeginTransactionAsync(cancellationToken));
+    await using (_disposeAsStep("dispose the DbContext transaction", tx)) {
+      await _stepAsync("publish inside the transaction",
+        scope.ServiceProvider.GetRequiredService<IAppSignalChannel>().PublishAsync(TOPIC, "rolled-back", cancellationToken));
+      await _stepAsync("roll the transaction back", tx.RollbackAsync(cancellationToken));
     }
 
-    await probe.SendSentinelAsync(SENTINEL, cancellationToken);
+    await _stepAsync("send the sentinel", probe.SendSentinelAsync(SENTINEL, cancellationToken));
 
     await Assert.That(await probe.NextAsync(cancellationToken)).IsEqualTo(SENTINEL)
       .Because("a change that rolled back must not announce itself");
   }
 
   [Test]
+  [Timeout(TEST_BOUND_MS)]
   public async Task ASavepointRolledBack_DropsItsNotification_AndTheRestCommitAsync(CancellationToken cancellationToken) {
-    await using var probe = await AppSignalNotifyProbe.ListenAsync(ConnectionString, TOPIC, cancellationToken);
+    var probe = await _stepAsync("open the listening probe",
+      AppSignalNotifyProbe.ListenAsync(ConnectionString, TOPIC, cancellationToken));
+    await using var probeDisposal = _disposeAsStep("dispose the listening probe", probe);
     using var transport = _transport();
-    await using var provider = _host(transport);
-    await using var scope = provider.CreateAsyncScope();
+    var provider = _host(transport);
+    await using var providerDisposal = _disposeAsStep("dispose the service provider", provider);
+    var scope = provider.CreateAsyncScope();
+    await using var scopeDisposal = _disposeAsStep("dispose the scope", scope);
     var db = scope.ServiceProvider.GetRequiredService<WorkCoordinationDbContext>();
     var channel = scope.ServiceProvider.GetRequiredService<IAppSignalChannel>();
-    await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+    var tx = await _stepAsync("begin the DbContext transaction", db.Database.BeginTransactionAsync(cancellationToken));
+    await using var txDisposal = _disposeAsStep("dispose the DbContext transaction", tx);
 
-    await channel.PublishAsync(TOPIC, "kept", cancellationToken);
-    await tx.CreateSavepointAsync("partial", cancellationToken);
-    await channel.PublishAsync(TOPIC, "dropped", cancellationToken);
-    await tx.RollbackToSavepointAsync("partial", cancellationToken);
-    await tx.CommitAsync(cancellationToken);
-    await probe.SendSentinelAsync(SENTINEL, cancellationToken);
+    await _stepAsync("publish the kept payload", channel.PublishAsync(TOPIC, "kept", cancellationToken));
+    await _stepAsync("create the savepoint", tx.CreateSavepointAsync("partial", cancellationToken));
+    await _stepAsync("publish the dropped payload", channel.PublishAsync(TOPIC, "dropped", cancellationToken));
+    await _stepAsync("roll back to the savepoint", tx.RollbackToSavepointAsync("partial", cancellationToken));
+    await _stepAsync("commit the transaction", tx.CommitAsync(cancellationToken));
+    await _stepAsync("send the sentinel", probe.SendSentinelAsync(SENTINEL, cancellationToken));
 
     await Assert.That(await probe.NextAsync(cancellationToken)).IsEqualTo("kept");
     await Assert.That(await probe.NextAsync(cancellationToken)).IsEqualTo(SENTINEL)
@@ -169,22 +202,28 @@ public class AppSignalTransactionalPublishTests : EFCoreTestBase {
   }
 
   [Test]
+  [Timeout(TEST_BOUND_MS)]
   public async Task SeveralPublishesInOneTransaction_OnePerDistinctPayload_IdenticalOnesCollapseAsync(CancellationToken cancellationToken) {
     // PostgreSQL delivers a notification once per distinct channel and payload within one transaction: two identical
     // publishes inside it reach a subscriber once, at commit; distinct payloads each arrive, in publish order.
-    await using var probe = await AppSignalNotifyProbe.ListenAsync(ConnectionString, TOPIC, cancellationToken);
+    var probe = await _stepAsync("open the listening probe",
+      AppSignalNotifyProbe.ListenAsync(ConnectionString, TOPIC, cancellationToken));
+    await using var probeDisposal = _disposeAsStep("dispose the listening probe", probe);
     using var transport = _transport();
-    await using var provider = _host(transport);
-    await using var scope = provider.CreateAsyncScope();
+    var provider = _host(transport);
+    await using var providerDisposal = _disposeAsStep("dispose the service provider", provider);
+    var scope = provider.CreateAsyncScope();
+    await using var scopeDisposal = _disposeAsStep("dispose the scope", scope);
     var db = scope.ServiceProvider.GetRequiredService<WorkCoordinationDbContext>();
     var channel = scope.ServiceProvider.GetRequiredService<IAppSignalChannel>();
-    await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+    var tx = await _stepAsync("begin the DbContext transaction", db.Database.BeginTransactionAsync(cancellationToken));
+    await using var txDisposal = _disposeAsStep("dispose the DbContext transaction", tx);
 
-    await channel.PublishAsync(TOPIC, "same", cancellationToken);
-    await channel.PublishAsync(TOPIC, "same", cancellationToken);
-    await channel.PublishAsync(TOPIC, "other", cancellationToken);
-    await tx.CommitAsync(cancellationToken);
-    await probe.SendSentinelAsync(SENTINEL, cancellationToken);
+    await _stepAsync("publish the first identical payload", channel.PublishAsync(TOPIC, "same", cancellationToken));
+    await _stepAsync("publish the second identical payload", channel.PublishAsync(TOPIC, "same", cancellationToken));
+    await _stepAsync("publish the distinct payload", channel.PublishAsync(TOPIC, "other", cancellationToken));
+    await _stepAsync("commit the transaction", tx.CommitAsync(cancellationToken));
+    await _stepAsync("send the sentinel", probe.SendSentinelAsync(SENTINEL, cancellationToken));
 
     await Assert.That(await probe.NextAsync(cancellationToken)).IsEqualTo("same");
     await Assert.That(await probe.NextAsync(cancellationToken)).IsEqualTo("other");
@@ -205,29 +244,38 @@ public class AppSignalTransactionalPublishTests : EFCoreTestBase {
   }
 
   [Test]
+  [Timeout(TEST_BOUND_MS)]
   public async Task FromTheRootOrASingleton_IsHeardAtOnce_WhileAScopeHoldsATransactionAsync(CancellationToken cancellationToken) {
-    await using var probe = await AppSignalNotifyProbe.ListenAsync(ConnectionString, TOPIC, cancellationToken);
+    var probe = await _stepAsync("open the listening probe",
+      AppSignalNotifyProbe.ListenAsync(ConnectionString, TOPIC, cancellationToken));
+    await using var probeDisposal = _disposeAsStep("dispose the listening probe", probe);
     using var transport = _transport();
-    await using var provider = _host(transport, static s => s.AddSingleton<SingletonPublisher>());
-    await using var scope = provider.CreateAsyncScope();
+    var provider = _host(transport, static s => s.AddSingleton<SingletonPublisher>());
+    await using var providerDisposal = _disposeAsStep("dispose the service provider", provider);
+    var scope = provider.CreateAsyncScope();
+    await using var scopeDisposal = _disposeAsStep("dispose the scope", scope);
     var db = scope.ServiceProvider.GetRequiredService<WorkCoordinationDbContext>();
-    await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+    var tx = await _stepAsync("begin the DbContext transaction", db.Database.BeginTransactionAsync(cancellationToken));
+    await using var txDisposal = _disposeAsStep("dispose the DbContext transaction", tx);
 
-    await provider.GetRequiredService<IAppSignalChannel>().PublishAsync(TOPIC, "root", cancellationToken);
+    await _stepAsync("publish from the root",
+      provider.GetRequiredService<IAppSignalChannel>().PublishAsync(TOPIC, "root", cancellationToken));
     await Assert.That(await probe.NextAsync(cancellationToken)).IsEqualTo("root")
       .Because("the root has no scope, so its publish is not tied to any scope's transaction");
 
-    await scope.ServiceProvider.GetRequiredService<SingletonPublisher>().Channel.PublishAsync(TOPIC, "singleton", cancellationToken);
+    await _stepAsync("publish from the singleton",
+      scope.ServiceProvider.GetRequiredService<SingletonPublisher>().Channel.PublishAsync(TOPIC, "singleton", cancellationToken));
     await Assert.That(await probe.NextAsync(cancellationToken)).IsEqualTo("singleton")
       .Because("a singleton's channel is the root's, even when the singleton is first resolved inside the scope");
-    await tx.RollbackAsync(cancellationToken);
+    await _stepAsync("roll the transaction back", tx.RollbackAsync(cancellationToken));
   }
 
   [Test]
   [Timeout(TEST_BOUND_MS)]
   public async Task InsideATransactionScope_OnEFCore_IsHeardOnlyAfterCommitAsync(CancellationToken cancellationToken) {
-    await using var probe = await _stepAsync("open the listening probe",
+    var probe = await _stepAsync("open the listening probe",
       AppSignalNotifyProbe.ListenAsync(ConnectionString, TOPIC, cancellationToken));
+    await using var probeDisposal = _disposeAsStep("dispose the listening probe", probe);
     using var transport = _transport();
     await using var provider = _host(transport);
     await using var scope = provider.CreateAsyncScope();
@@ -252,8 +300,9 @@ public class AppSignalTransactionalPublishTests : EFCoreTestBase {
   [Test]
   [Timeout(TEST_BOUND_MS)]
   public async Task InsideARolledBackTransactionScope_OnEFCore_IsNeverHeardAsync(CancellationToken cancellationToken) {
-    await using var probe = await _stepAsync("open the listening probe",
+    var probe = await _stepAsync("open the listening probe",
       AppSignalNotifyProbe.ListenAsync(ConnectionString, TOPIC, cancellationToken));
+    await using var probeDisposal = _disposeAsStep("dispose the listening probe", probe);
     using var transport = _transport();
     var settled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
     transport.DeferredTopicSettled = (_, delivered) => settled.TrySetResult(delivered);
@@ -347,43 +396,58 @@ public class AppSignalTransactionalPublishTests : EFCoreTestBase {
   }
 
   [Test]
+  [Timeout(TEST_BOUND_MS)]
   public async Task AnOversizePayload_InsideADbContextTransaction_FailsThePublishAndTheTransactionAsync(CancellationToken cancellationToken) {
     // Sent inside the caller's transaction, a payload PostgreSQL rejects (8000 bytes or more) is rejected by the statement
     // that runs in that transaction, so it aborts it: the publish throws, and the caller's own work in that transaction is
     // lost even if it goes on to commit. Nothing is delivered.
-    await using var probe = await AppSignalNotifyProbe.ListenAsync(ConnectionString, TOPIC, cancellationToken);
+    var probe = await _stepAsync("open the listening probe",
+      AppSignalNotifyProbe.ListenAsync(ConnectionString, TOPIC, cancellationToken));
+    await using var probeDisposal = _disposeAsStep("dispose the listening probe", probe);
     using var transport = _transport();
-    await using var provider = _host(transport);
-    await using (var setup = new NpgsqlConnection(ConnectionString)) {
-      await setup.OpenAsync(cancellationToken);
-      await using var create = new NpgsqlCommand("CREATE TABLE app_signal_oversize_work (id int PRIMARY KEY)", setup);
-      _ = await create.ExecuteNonQueryAsync(cancellationToken);
-    }
-    await using var scope = provider.CreateAsyncScope();
+    var provider = _host(transport);
+    await using var providerDisposal = _disposeAsStep("dispose the service provider", provider);
+    await _stepAsync("create the work table", _createOversizeWorkTableAsync(cancellationToken));
+    var scope = provider.CreateAsyncScope();
+    await using var scopeDisposal = _disposeAsStep("dispose the scope", scope);
     var db = scope.ServiceProvider.GetRequiredService<WorkCoordinationDbContext>();
-    await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
-    _ = await db.Database.ExecuteSqlRawAsync("INSERT INTO app_signal_oversize_work (id) VALUES (1)", cancellationToken);
+    var tx = await _stepAsync("begin the DbContext transaction", db.Database.BeginTransactionAsync(cancellationToken));
+    await using var txDisposal = _disposeAsStep("dispose the DbContext transaction", tx);
+    _ = await _stepAsync("insert the caller's work",
+      db.Database.ExecuteSqlRawAsync("INSERT INTO app_signal_oversize_work (id) VALUES (1)", cancellationToken));
 
     var oversize = new string('x', 8000);
     var thrown = await Assert.That(async () =>
-        await scope.ServiceProvider.GetRequiredService<IAppSignalChannel>().PublishAsync(TOPIC, oversize, cancellationToken))
+        await _stepAsync("publish the oversize payload",
+          scope.ServiceProvider.GetRequiredService<IAppSignalChannel>().PublishAsync(TOPIC, oversize, cancellationToken)))
       .Throws<PostgresException>();
     await Assert.That(thrown!.SqlState).IsEqualTo(PostgresErrorCodes.InvalidParameterValue)
       .Because("PostgreSQL rejects a NOTIFY payload of 8000 bytes or more");
-    var next = await Assert.That(async () => await db.Database.ExecuteSqlRawAsync("SELECT 1", cancellationToken))
+    var next = await Assert.That(async () =>
+        await _stepAsync("run a statement in the aborted transaction", db.Database.ExecuteSqlRawAsync("SELECT 1", cancellationToken)))
       .Throws<PostgresException>();
     await Assert.That(next!.SqlState).IsEqualTo(PostgresErrorCodes.InFailedSqlTransaction)
       .Because("the rejected statement aborted the caller's transaction");
-    await tx.CommitAsync(cancellationToken);
+    await _stepAsync("commit the aborted transaction", tx.CommitAsync(cancellationToken));
 
-    await using (var check = new NpgsqlConnection(ConnectionString)) {
-      await check.OpenAsync(cancellationToken);
-      await using var count = new NpgsqlCommand("SELECT count(*) FROM app_signal_oversize_work", check);
-      await Assert.That((long)(await count.ExecuteScalarAsync(cancellationToken))!).IsEqualTo(0L)
-        .Because("a commit of an aborted transaction rolls it back, so the caller's work in it is lost");
-    }
-    await probe.SendSentinelAsync(SENTINEL, cancellationToken);
+    await Assert.That(await _stepAsync("count the caller's work", _countOversizeWorkAsync(cancellationToken))).IsEqualTo(0L)
+      .Because("a commit of an aborted transaction rolls it back, so the caller's work in it is lost");
+    await _stepAsync("send the sentinel", probe.SendSentinelAsync(SENTINEL, cancellationToken));
     await Assert.That(await probe.NextAsync(cancellationToken)).IsEqualTo(SENTINEL)
       .Because("the rejected notification was never sent");
+  }
+
+  private async Task _createOversizeWorkTableAsync(CancellationToken cancellationToken) {
+    await using var setup = new NpgsqlConnection(ConnectionString);
+    await setup.OpenAsync(cancellationToken);
+    await using var create = new NpgsqlCommand("CREATE TABLE app_signal_oversize_work (id int PRIMARY KEY)", setup);
+    _ = await create.ExecuteNonQueryAsync(cancellationToken);
+  }
+
+  private async Task<long> _countOversizeWorkAsync(CancellationToken cancellationToken) {
+    await using var check = new NpgsqlConnection(ConnectionString);
+    await check.OpenAsync(cancellationToken);
+    await using var count = new NpgsqlCommand("SELECT count(*) FROM app_signal_oversize_work", check);
+    return (long)(await count.ExecuteScalarAsync(cancellationToken))!;
   }
 }
