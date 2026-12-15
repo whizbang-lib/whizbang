@@ -29,6 +29,9 @@ internal sealed class CentralServer {
 
   internal required CentralMetrics Metrics { get; init; }
 
+  /// <summary>Publishes the feed's new head on the broker after a destroy commits (#3066); publishes nothing without a transport.</summary>
+  internal required CentralErasureNotifier Notifier { get; init; }
+
   /// <summary>
   /// The operating state (registered with the central service's infrastructure clients): a destroy is a write, and follows
   /// the mode's rule for writes.

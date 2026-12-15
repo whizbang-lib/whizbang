@@ -21,7 +21,9 @@ public static class CentralClientServiceCollectionExtensions {
   /// <c>Whizbang:Central:Client</c>, then applies <paramref name="configure"/>; registers <see cref="CentralSubjectKeyStore"/>
   /// as the service's <see cref="ISubjectKeyStore"/> (with the key cache over it), the <see cref="ICentralTokenSource"/>, the
   /// <c>whizbang-central</c> health check and the <c>CentralKeyStore</c> startup step. The erasure feed's head that every
-  /// key response carries wakes the service's <see cref="SubjectErasureFollower"/>, so an erasure is pulled at once. The HTTP client is Whizbang
+  /// key response carries wakes the service's <see cref="SubjectErasureFollower"/>, so an erasure is pulled at once; with a
+  /// transport registered, so does the central service's erasure notification on the broker (#3066), which reaches a
+  /// service that makes no key calls. The HTTP client is Whizbang
   /// infrastructure: no operating mode holds it, since a service that processes anything needs its keys.
   /// </summary>
   /// <remarks>
@@ -66,6 +68,8 @@ public static class CentralClientServiceCollectionExtensions {
       new CentralSubjectKeyStore(sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<ICentralTokenSource>()) {
         ErasureSequenceSeen = sequence => sp.GetRequiredService<SubjectErasureFollower>().SequenceSeen(sequence),
       });
+    // #3066: with a transport registered, the central service's erasure notices wake the follower at once.
+    SubjectErasureNoticeWorker.Register(services);
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IStartupStep, CentralKeyStoreStartupStep>(static sp =>
       new CentralKeyStoreStartupStep(sp.GetRequiredService<ICentralTokenSource>(), sp.GetRequiredService<CentralClientOptions>())));
     services.AddHealthChecks().Add(new HealthCheckRegistration(CentralServiceHealthCheck.NAME,

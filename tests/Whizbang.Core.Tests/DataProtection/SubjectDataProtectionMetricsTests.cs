@@ -260,6 +260,32 @@ public class SubjectDataProtectionMetricsTests {
     await Assert.That(async () => await cascade.CascadeAsync(null!)).Throws<ArgumentNullException>();
   }
 
+  [Test]
+  public async Task ErasureNotices_PublishedFailedAndReceived_ExistAtZero_AndCountAsync() {
+    // #3066: the broker push for erasures, counted where it is published (the central service) and received (every service).
+    using var factory = new TestMeterFactory();
+    var metrics = new SubjectDataProtectionMetrics(factory);
+    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
+    var atZero = (
+      _value(helper, SubjectDataProtectionMetrics.NOTICES_PUBLISHED),
+      _value(helper, SubjectDataProtectionMetrics.NOTICE_PUBLISH_FAILURES),
+      _value(helper, SubjectDataProtectionMetrics.NOTICES_RECEIVED));
+
+    metrics.CountNoticePublished();
+    metrics.CountNoticePublished();
+    metrics.CountNoticePublishFailed();
+    metrics.CountNoticeReceived();
+    metrics.CountNoticeReceived();
+    metrics.CountNoticeReceived();
+    using var after = new MetricAssertionHelper(factory.CreatedMeters[0]);
+
+    await Assert.That(atZero).IsEqualTo((0d, 0d, 0d));
+    await Assert.That(_value(after, SubjectDataProtectionMetrics.NOTICES_PUBLISHED)).IsEqualTo(2);
+    await Assert.That(_value(after, SubjectDataProtectionMetrics.NOTICE_PUBLISH_FAILURES)).IsEqualTo(1);
+    await Assert.That(_value(after, SubjectDataProtectionMetrics.NOTICES_RECEIVED)).IsEqualTo(3);
+    await Assert.That((metrics.NoticesPublished, metrics.NoticePublishFailures, metrics.NoticesReceived)).IsEqualTo((2L, 1L, 3L));
+  }
+
   // The meter the provider's own factory created for subject data protection: other tests' meters are never read.
   private static System.Diagnostics.Metrics.Meter _meterOf(ServiceProvider provider) =>
     provider.GetRequiredService<SubjectDataProtectionMetrics>().Meter;

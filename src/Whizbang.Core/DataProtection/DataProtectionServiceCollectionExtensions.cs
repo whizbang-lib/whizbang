@@ -122,7 +122,10 @@ public static class DataProtectionServiceCollectionExtensions {
     services.TryAddSingleton(sp => Options.Create(SubjectErasureFollowerOptions.Read(sp.GetService<IConfiguration>())));
     services.TryAddSingleton<ISubjectEraser>(sp => new SubjectEraser(
       sp.GetRequiredService<ISubjectKeyStore>(), sp.GetService<ISubjectStreamLocator>(), sp.GetService<Signals.ISignalBus>(),
-      sp.GetRequiredService<SubjectDataProtectionMetrics>()));
+      sp.GetRequiredService<SubjectDataProtectionMetrics>()) {
+      // #3066: the central service registers one, so an erasure it makes in process reaches every service at once.
+      Announcer = sp.GetService<ISubjectErasureAnnouncer>(),
+    });
     services.TryAddSingleton<ISubjectErasureCascade>(sp => new SubjectErasureCascade(
       sp.GetRequiredService<ISubjectStreamLocator>(), sp.GetRequiredService<ISubjectErasureRows>(),
       sp.GetRequiredService<IServiceScopeFactory>(),

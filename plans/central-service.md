@@ -197,7 +197,32 @@ Decisions made while building C1:
   service out of its load balancer while cached keys still work. Readiness at startup is the `CentralKeyStore` step,
   which gets a token.
 
-- **C2.** Broker push for erasure notifications.
+- **C2.** Broker push for erasure notifications (#3066).
+### C2 status (2026-12-12, `feat/3066-erasure-push`)
+
+Built. After a destroy commits, the central service publishes `SubjectErasureNotice` (the feed's head and nothing else)
+on `whizbang.subject-erasure`; every service with the client, and the central service's own instances, subscribe once
+per service and call `SubjectErasureFollower.SequenceSeen`. Decisions made while building C2:
+- **Its own topic, the control topic's rules.** Not a message on the operating-mode control topic: the notice and its
+  topic live in Core (`SubjectErasureTopic`), published directly on the transport in one fixed broker session, one
+  subscription per service. The transport guard exempts it from the messaging Hold exactly as it exempts the control
+  topic (the payload's own type must be a notice; a foreign broker closes it), because a notice only wakes the follower,
+  whose key calls are infrastructure every mode allows (the 2026-12-06 operating-mode decision). The notice is
+  registered as control-plane, so it is never dead-lettered.
+- **The JSON is written by hand** (`{"sequence":n}`): one number, no serializer context, no message registration.
+- **Published after the commit, from the endpoint and from the service's own eraser.** The endpoint publishes after the
+  destroy's audit is completed, only when keys were removed, with no request token. An erasure the service holding the
+  role makes in process goes through `ISubjectEraser`, which now tells an optional `ISubjectErasureAnnouncer` (the
+  central service registers its notifier as one). Nothing is hooked inside the key database code.
+- **A failed publish is logged and counted, never thrown**: the destroy has committed, and the feed is the safety net.
+- **The follower settles on the head the feed reports after each poll** (it used to only raise it): a notice naming a
+  sequence the feed does not have (a replica behind, or a stray publisher) would otherwise have silenced every later
+  real head up to that number.
+- **Metrics on the `Whizbang.DataProtection` meter** (notices published, publish failures, notices received), beside the
+  erasure series, so a dashboard reads the whole erasure path from one meter.
+- **The service name** for the subscription is the registered `IServiceInstanceProvider`'s, or `unnamed`, as the
+  operating-mode control topic does.
+
 - **C3 (with data-protection S5).** Azure Key Vault backend.
 
 ### C3 status (2026-12-12, `feat/3065-key-vault-backend`, #3065)

@@ -62,6 +62,15 @@ public sealed class SubjectDataProtectionMetrics {
 
   /// <summary>Synchronous document reads or writes that had to wait for the key store.</summary>
   public const string KEY_FETCH_WAITS = "whizbang.data_protection.key_fetch.waits";
+
+  /// <summary>Erasure notifications the central service published on the broker after a destroy (#3066).</summary>
+  public const string NOTICES_PUBLISHED = "whizbang.data_protection.erasure.notices_published";
+
+  /// <summary>Erasure notifications the central service could not publish; the feed and polling still reach every service.</summary>
+  public const string NOTICE_PUBLISH_FAILURES = "whizbang.data_protection.erasure.notice_publish_failures";
+
+  /// <summary>Erasure notifications this service received from the broker, each of which only wakes its follower.</summary>
+  public const string NOTICES_RECEIVED = "whizbang.data_protection.erasure.notices_received";
 #pragma warning restore CA1707
 
   private static readonly SubjectErasureLevel[] _levels = Enum.GetValues<SubjectErasureLevel>();
@@ -75,6 +84,9 @@ public sealed class SubjectDataProtectionMetrics {
   private long _snapshots;
   private long _hashes;
   private long _lag;
+  private long _noticesPublished;
+  private long _noticePublishFailures;
+  private long _noticesReceived;
   private long _stalledSinceTicks = NOT_STALLED;
   private Func<(long Hits, long Misses)> _keyCache = static () => (0, 0);
   private Func<long> _keyFetchWaits = static () => 0;
@@ -114,6 +126,12 @@ public sealed class SubjectDataProtectionMetrics {
       description: "Keys an acquire had to ask the subject key store for");
     _ = Meter.CreateObservableCounter(KEY_FETCH_WAITS, () => _keyFetchWaits(), unit: "{wait}",
       description: "Synchronous document reads or writes that had to wait for the subject key store");
+    _ = Meter.CreateObservableCounter(NOTICES_PUBLISHED, () => NoticesPublished, unit: "{notice}",
+      description: "Erasure notifications the central service published on the broker after a destroy");
+    _ = Meter.CreateObservableCounter(NOTICE_PUBLISH_FAILURES, () => NoticePublishFailures, unit: "{notice}",
+      description: "Erasure notifications the central service could not publish; the feed and polling still reach every service");
+    _ = Meter.CreateObservableCounter(NOTICES_RECEIVED, () => NoticesReceived, unit: "{notice}",
+      description: "Erasure notifications this service received, each of which only wakes its erasure follower");
   }
 
   /// <summary>The meter the instruments are on.</summary>
@@ -188,6 +206,24 @@ public sealed class SubjectDataProtectionMetrics {
   /// <summary>Reads the synchronous key fetches that had to wait from <paramref name="read"/>.</summary>
   /// <param name="read">The count.</param>
   public void ObserveKeyFetchWaits(Func<long> read) => _keyFetchWaits = read ?? throw new ArgumentNullException(nameof(read));
+
+  /// <summary>Erasure notifications published so far.</summary>
+  public long NoticesPublished => Interlocked.Read(ref _noticesPublished);
+
+  /// <summary>Erasure notifications that could not be published so far.</summary>
+  public long NoticePublishFailures => Interlocked.Read(ref _noticePublishFailures);
+
+  /// <summary>Erasure notifications received so far.</summary>
+  public long NoticesReceived => Interlocked.Read(ref _noticesReceived);
+
+  /// <summary>Counts one erasure notification published on the broker.</summary>
+  public void CountNoticePublished() => Interlocked.Increment(ref _noticesPublished);
+
+  /// <summary>Counts one erasure notification that could not be published.</summary>
+  public void CountNoticePublishFailed() => Interlocked.Increment(ref _noticePublishFailures);
+
+  /// <summary>Counts one erasure notification received from the broker.</summary>
+  public void CountNoticeReceived() => Interlocked.Increment(ref _noticesReceived);
 
   private static int _slot(SubjectErasureLevel level, SubjectErasureOrigin origin) => ((int)level * _origins.Length) + (int)origin;
 

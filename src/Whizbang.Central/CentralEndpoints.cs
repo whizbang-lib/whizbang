@@ -218,6 +218,10 @@ public static class CentralEndpoints {
     var removed = await server.Backend.DestroyAsync(selector, audit, cancellationToken).ConfigureAwait(false);
     await server.Directory.CompleteDestroyAsync(audit, removed, cancellationToken).ConfigureAwait(false);
     CentralLog.Destroyed(server.Logger, removed.Count, caller.Service, caller.Identity, audit);
+    if (removed.Count > 0) {
+      // #3066: after the commit, never before; not tied to the caller's request, and a failure never fails the destroy.
+      await server.Notifier.AnnounceAsync(CancellationToken.None).ConfigureAwait(false);
+    }
     return (new RefsResponse([.. removed.Select(KeyRefWire.From)]), removed.Count);
   }
 
