@@ -679,8 +679,9 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
     };
     var sql = life is { } moving ? _lifeSql(moving, insert, qualifiedTable, row, hasExpiry, expected, holdPredicate) : liveSql;
     // #3028 I3: a rewind that decided collectives again writes the decisions in the row's own statement, only when the row
-    // write lands. A write that moves a record between lives carries none: the record's stamps stay on its life.
-    var decisions = life is null ? Whizbang.Core.Perspectives.CollectiveRowDecisions.For(write.StreamId) : null;
+    // write lands. A write that moves a record between lives carries them too: the record's life id is stable across a
+    // delete, so the decisions name the life its stamps are on (addendum A.6: a recapture that drops a soft-deleted record).
+    var decisions = Whizbang.Core.Perspectives.CollectiveRowDecisions.For(write.StreamId);
     if (decisions is not null) {
       // The row's own table is mapped, or the write above could not have been rendered.
       var schema = context.Model.FindEntityType(typeof(PerspectiveRow<TModel>))!.GetSchema();

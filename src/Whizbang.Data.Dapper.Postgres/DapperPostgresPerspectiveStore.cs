@@ -348,12 +348,12 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
 
   /// <summary>
   /// The row write, with the decisions a rewind made again on the row when it carries them (#3028 I3): written in the
-  /// row's own statement, only when the row write lands. A write that moves a record between lives carries none: the
-  /// record's stamps stay on its life.
+  /// row's own statement, only when the row write lands. A write that moves a record between lives carries them too: the
+  /// record's life id is stable across a delete, so its stamps stay on its life and the decisions name that life
+  /// (#3028 addendum A.6: a recapture that drops a soft-deleted record rewinds it into its deleted life).
   /// </summary>
-  private (string Sql, CollectiveRowDecisionSet? Decisions) _withDecisions(
-      string sql, Guid id, PerspectiveLifeWrite? life, PerspectiveLifeKeyShape shape) {
-    if (life is not null || CollectiveRowDecisions.For(id) is not { } decisions) {
+  private (string Sql, CollectiveRowDecisionSet? Decisions) _withDecisions(string sql, Guid id, PerspectiveLifeKeyShape shape) {
+    if (CollectiveRowDecisions.For(id) is not { } decisions) {
       return (sql, null);
     }
     var lives = CollectiveApplyStamping.For(schema: null, shape != PerspectiveLifeKeyShape.NoLives, _table).LifeExpression;
@@ -482,7 +482,7 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
         """,
     };
     var sql = life is { } moving ? _lifeSql(moving, insert, forceUpdateScope, physicalUpdate, expectedVersion, heldUpdate) : liveSql;
-    var (written, decisions) = _withDecisions(sql, id, life, shape);
+    var (written, decisions) = _withDecisions(sql, id, shape);
     sql = written;
 
     await using var cmd = new WhizbangNpgsqlCommand(sql, conn);
