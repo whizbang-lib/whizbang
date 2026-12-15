@@ -26,7 +26,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <para>
 /// The rule 172 enforces: tables in the order <c>wh_outbox</c> then <c>wh_active_streams</c>, outbox
 /// rows in <c>(stream_id, created_at, message_id)</c> order and ledger rows in <c>stream_id</c> order,
-/// and a statement that has no need to wait (the continuation) never waits. The first tests pin each
+/// and a statement that has no need to wait (the continuation) skips a locked row. Skipping is not a
+/// promise never to wait (PostgreSQL 17 can still wait in a narrow race, #2845), so a skipping
+/// statement takes its rows in the same order, in one pass (1340, <c>OnePass</c> below). The first tests pin each
 /// statement's order deterministically: another session holds the FIRST row in that order, the
 /// statement is started, and once the server reports it waiting on a lock the test reads which of
 /// the other rows it already holds. Taken in order, it holds none of them. The last test runs every
@@ -35,22 +37,24 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// </remarks>
 /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/172_OutboxLockOrder.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1340_OutboxClaimsAndContinuationsLockInOnePass.sql</code-under-test>
 [Category("Shard2")]
-public class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
+public partial class OutboxStreamRunDeadlockSqlTests : EFCoreTestBase {
 
   private static readonly TimeSpan _signalDeadline = TimeSpan.FromSeconds(30);
 
   private const string OUTBOX = "wh_outbox";
   private const string LEDGER = "wh_active_streams";
 
-  // --- the continuation never waits ----------------------------------------------------------------
+  // --- the continuation skips a held ledger row ----------------------------------------------------
 
   [Test]
   public async Task ContinueOutboxStreams_WhileAnotherSessionHoldsTheStreamLedger_NeverWaitsAsync() {
     // The continuation's ledger write only moves last_activity_at, which the session holding the row
     // (the claim refreshing it, the lease renewal) is writing anyway. It skips a locked row rather
-    // than waiting for it, so while it runs it waits on nothing and cannot be part of a cycle.
-    // lock_timeout turns "waited" into an error; the ledger rows stay locked for the whole call, so
+    // than waiting for it. (Skipping is not a promise never to wait: PostgreSQL 17 can still wait in a
+    // narrow race, #2845, which is why the continuation also takes its rows in the one order, in one
+    // pass; see OnePass.) lock_timeout turns "waited" into an error; the ledger rows stay locked for the whole call, so
     // the outcome does not depend on timing.
     var instance = Guid.CreateVersion7();
     var streams = new[] { Guid.NewGuid(), Guid.NewGuid() };

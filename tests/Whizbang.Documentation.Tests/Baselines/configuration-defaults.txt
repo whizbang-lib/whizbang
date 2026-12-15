@@ -476,6 +476,7 @@ Whizbang:Workers:Claim:MinOutstandingInboxRows=100
 Whizbang:Workers:Claim:MinStreamsPerBatch=25
 Whizbang:Workers:Claim:NotifyDrainLingerSeconds=8
 Whizbang:Workers:Claim:NotifyHealthyPollingIntervalMilliseconds=5000
+Whizbang:Workers:Claim:OutboxHeadOverfetch=3
 Whizbang:Workers:Claim:OutboxRunLength=100
 Whizbang:Workers:Claim:OutstandingBudgetSafetyFactor=0.5
 Whizbang:Workers:Claim:PartitionCount=10000

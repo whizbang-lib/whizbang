@@ -1120,6 +1120,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
       DrainStores = true,
       // #3007: the share of the acquisition's bound fresh and re-taken rows each get while both have rows.
       MinimumWorkShare = _options.MinimumWorkShare,
+      // #2845: candidate outbox heads per head, so a claimer that loses a stream to a concurrent claim takes the next one.
+      OutboxHeadOverfetch = Math.Max(1, _options.OutboxHeadOverfetch),
     }, ct);
     var claimElapsed = _time.GetElapsedTime(claimStarted);
     _perspectiveMetrics?.ClaimDuration.Record(claimElapsed.TotalMilliseconds);
@@ -1707,6 +1709,23 @@ public sealed class ClaimWorkerOptions {
   /// </remarks>
   /// <docs>fundamentals/work-coordinator/configuration-reference</docs>
   public int OutboxRunLength { get; set; } = 100;
+
+  /// <summary>The default <see cref="OutboxHeadOverfetch"/>: three candidates per head.</summary>
+  public const int DEFAULT_OUTBOX_HEAD_OVERFETCH = 3;
+
+  /// <summary>
+  /// How many candidate outbox heads a claim reads for each head it may take (#2845). Default 3; below 1 is 1.
+  /// </summary>
+  /// <remarks>
+  /// The oldest pending rows choose which outbox streams move. Claimers whose windows overlap (instances that see no live
+  /// peer, in the legacy partition mode) choose the same oldest streams, so each claim takes a stream by a transaction-scoped
+  /// token first, oldest first; a claim that finds a stream's token held by a concurrent claim skips it and takes the next
+  /// candidate, so it does not come back short. This is how many candidates there are to move on to: a claim reads this many
+  /// times its heads, within the window it already reads. In map mode only a partition's owner claims its rows, so no
+  /// token is taken and the extra candidates are not read.
+  /// </remarks>
+  /// <docs>fundamentals/work-coordinator/configuration-reference</docs>
+  public int OutboxHeadOverfetch { get; set; } = DEFAULT_OUTBOX_HEAD_OVERFETCH;
 
   /// <summary>
   /// Ceiling on the outbox rows this instance may hold claimed and unpublished. Default 10000. Sizes the

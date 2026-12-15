@@ -788,6 +788,7 @@ Whizbang:Workers:Claim:MinOutstandingInboxRows
 Whizbang:Workers:Claim:MinStreamsPerBatch
 Whizbang:Workers:Claim:NotifyDrainLingerSeconds
 Whizbang:Workers:Claim:NotifyHealthyPollingIntervalMilliseconds
+Whizbang:Workers:Claim:OutboxHeadOverfetch
 Whizbang:Workers:Claim:OutboxRunLength
 Whizbang:Workers:Claim:OutstandingBudgetSafetyFactor
 Whizbang:Workers:Claim:PartitionCount
