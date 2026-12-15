@@ -90,6 +90,9 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
   /// <summary>Creates the database (a copy of the run's migrated template) and the services.</summary>
   /// <param name="configure">Further registrations, such as <see cref="CollectiveDefaults"/> or a batch size.</param>
   public static async Task<CollectiveHarness> CreateAsync(Action<IServiceCollection>? configure = null) {
+    // The account's records can be evicted (H38), as a model with a row cap's can: a fold that finds its record missing
+    // reads the stream's history as a wake and folds it whole. The cap is never reached; the harness evicts by hand.
+    PerspectiveRowCapRegistry.Register(typeof(StampAccount), int.MaxValue, scopeKey: null);
     await Whizbang.Testing.Containers.SharedPostgresContainer.InitializeAsync();
     var database = await EFCoreSchemaTemplate.CreateDatabaseAsync("cst");
     var connectionString = new NpgsqlConnectionStringBuilder(database.ConnectionString) {
@@ -341,19 +344,35 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
   /// </summary>
   /// <returns>How many rewinds ran.</returns>
   public async Task<int> DrainRewindsAsync() {
-    var flagged = new List<(Guid Stream, string Perspective, Guid Trigger)>();
+    var flagged = new List<(Guid Stream, string Perspective, Guid Trigger, bool Parked)>();
     await using (var connection = await _dataSource.OpenConnectionAsync()) {
+      // A cursor an archive parked (a new generation resumes from it) is flagged where it is parked, and the worker that
+      // resumes from it (wh_perspective_resume_cursors) rewinds first, then writes its own live cursor (#3028 H36).
       await using var command = new NpgsqlCommand(
-        "SELECT stream_id, perspective_name, rewind_trigger_event_id FROM wh_perspective_cursors "
-        + "WHERE (status & 32) <> 0 AND rewind_trigger_event_id IS NOT NULL AND perspective_name = ANY(@p)", connection);
+        "SELECT stream_id, perspective_name, rewind_trigger_event_id, FALSE FROM wh_perspective_cursors "
+        + "WHERE (status & 32) <> 0 AND rewind_trigger_event_id IS NOT NULL AND perspective_name = ANY(@p) "
+        + "UNION ALL SELECT p.stream_id, p.perspective_name, (p.cursor_row ->> 'rewind_trigger_event_id')::uuid, TRUE "
+        + "FROM wh_event_archive_cursors p JOIN wh_stream_lifecycle l ON l.stream_id = p.stream_id AND l.state = 'Active' "
+        + "WHERE ((p.cursor_row ->> 'status')::int & 32) <> 0 AND p.cursor_row ->> 'rewind_trigger_event_id' IS NOT NULL "
+        + "AND p.perspective_name = ANY(@p) AND NOT EXISTS (SELECT 1 FROM wh_perspective_cursors c "
+        + "WHERE c.stream_id = p.stream_id AND c.perspective_name = p.perspective_name)", connection);
       command.Parameters.AddWithValue("p", new[] { ACCOUNTS, LEDGERS });
       await using var reader = await command.ExecuteReaderAsync();
       while (await reader.ReadAsync()) {
-        flagged.Add((reader.GetGuid(0), reader.GetString(1), reader.GetGuid(2)));
+        flagged.Add((reader.GetGuid(0), reader.GetString(1), reader.GetGuid(2), reader.GetBoolean(3)));
       }
     }
-    foreach (var (stream, perspective, trigger) in flagged) {
-      await RewindAsync(stream, trigger, perspective);
+    foreach (var (stream, perspective, trigger, parked) in flagged) {
+      var completion = await RewindAsync(stream, trigger, perspective);
+      if (parked) {
+        // As the worker's completion does: the run's own live cursor, where the rewind folded through.
+        _cursors[(stream, perspective)] = completion.LastEventId;
+        await ExecuteAsync(
+          "INSERT INTO wh_perspective_cursors (stream_id, perspective_name, last_event_id, status, processed_at) "
+          + "VALUES (@s, @p, @e, 0, NOW()) ON CONFLICT (stream_id, perspective_name) DO NOTHING",
+          ("s", stream), ("p", perspective), ("e", completion.LastEventId));
+        continue;
+      }
       await ExecuteAsync(
         // As a completion does: a catch-up still pending keeps the flag and its trigger (#3028 A.7).
         "UPDATE wh_perspective_cursors SET status = CASE WHEN catch_up_pending THEN status ELSE status & ~32 END, "
@@ -365,9 +384,9 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
   }
 
   /// <summary>Rewinds a perspective's record from the latest snapshot before <paramref name="trigger"/>, as a flagged rewind does.</summary>
-  public async Task RewindAsync(Guid stream, Guid trigger, string perspective = ACCOUNTS) {
+  public async Task<PerspectiveCursorCompletion> RewindAsync(Guid stream, Guid trigger, string perspective = ACCOUNTS) {
     await using var scope = Services.CreateAsyncScope();
-    _ = await _runner(scope.ServiceProvider, perspective).RewindAndRunAsync(stream, perspective, trigger, CancellationToken.None);
+    return await _runner(scope.ServiceProvider, perspective).RewindAndRunAsync(stream, perspective, trigger, CancellationToken.None);
   }
 
   /// <summary>
@@ -458,14 +477,20 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
   /// the table from.
   /// </summary>
   public async Task SetRowPolicyAsync(ArchivedStreamRowPolicy policy, string perspective = ACCOUNTS) {
-    var table = perspective == ACCOUNTS ? AccountTable : LedgerTable;
-    var model = perspective == ACCOUNTS ? typeof(StampAccount).FullName : typeof(StampLedger).FullName;
-    await ExecuteAsync("SELECT * FROM reconcile_perspective_registry(@p::jsonb, @svc)",
-      ("p", $$"""[{"ClrTypeName":"{{model}}","TableName":"{{table}}","SchemaJson":{},"SchemaHash":"h","ServiceName":"stamping","PerspectiveName":"{{perspective}}"}]"""),
-      ("svc", "stamping"));
+    await _registerAsync(perspective);
     await using var connection = await _dataSource.OpenConnectionAsync();
     await RetentionSettingsWriter.WriteAsync(connection, "wh_settings", [ArchivedStreamRowPolicies.SettingFor([
       new KeyValuePair<string, ArchivedStreamRowPolicy>(perspective, policy)])], CancellationToken.None);
+  }
+
+  // The registry row a host writes at startup for the perspective's table, which the archive and eviction steps read the
+  // table's perspectives and model from.
+  private Task _registerAsync(string perspective) {
+    var table = perspective == ACCOUNTS ? AccountTable : LedgerTable;
+    var model = perspective == ACCOUNTS ? typeof(StampAccount).FullName : typeof(StampLedger).FullName;
+    return ExecuteAsync("SELECT * FROM reconcile_perspective_registry(@p::jsonb, @svc)",
+      ("p", $$"""[{"ClrTypeName":"{{model}}","TableName":"{{table}}","SchemaJson":{},"SchemaHash":"h","ServiceName":"stamping","PerspectiveName":"{{perspective}}"}]"""),
+      ("svc", "stamping"));
   }
 
   /// <summary>Sets what an append to an archived stream of <paramref name="stream"/>'s type does.</summary>
@@ -479,6 +504,7 @@ internal sealed class CollectiveHarness : IAsyncDisposable {
   /// cursors, and every snapshot but the latest, which the wake rebuilds it from).
   /// </summary>
   public async Task EvictAsync(Guid stream) {
+    await _registerAsync(ACCOUNTS);
     await ExecuteAsync($"DELETE FROM {AccountTable} WHERE id = @s", ("s", stream));
     await ExecuteAsync("SELECT _wh_evict_perspective_row_companions(@t, ARRAY[@s]::uuid[])", ("t", AccountTable), ("s", stream));
     _cursors.Remove((stream, ACCOUNTS));
