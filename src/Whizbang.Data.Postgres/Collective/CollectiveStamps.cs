@@ -376,8 +376,11 @@ internal static class CollectiveStamps {
   /// was unfinished then, and at or before the return; that passed the record while it was away, left no stamp on it, and
   /// were not decided by an earlier catch-up. In apply order, at most <c>@limit</c>. A stamp of the apply on the record,
   /// hot or archived with its anchor (#3028 D4), says it reached the record; an apply whose collective an operator forced
-  /// away (D8) is not pending.
+  /// away (D8) is not pending. A collective the stamper has not reached yet (no commit sequence) counts as after the departure.
+  /// The catch-up decides the pending applies in apply order (H44), so an unstamped one takes its place by its apply, as a
+  /// stamped one does.
   /// </summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampsSqlTests.cs:Pending_TakesAnApplyWhoseCollectiveTheStamperHasNotReachedAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampsSqlTests.cs:Pending_LeavesOutAnApplyWhosePayloadWasForcedAwayAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampsSqlTests.cs:Pending_LeavesOutAnApplyThatStampedTheRecord_HotOrArchivedAsync</tests>
   internal static string PendingSql(string? schema) {
@@ -394,7 +397,9 @@ internal static class CollectiveStamps {
       + $"(SELECT ar.commit_sequence FROM {archive} ar WHERE ar.event_id = p.event_id)) AS cs) c "
       + "WHERE a.absence_id = @absence AND p.stamped AND (p.tenant = a.tenant OR p.tenant IS NULL) "
       + "AND ((p.coverage >> (CASE a.kind WHEN 1 THEN 0 WHEN 4 THEN 4 ELSE 2 END)) & 3) = 2 "
-      + "AND (c.cs > a.left_mark OR p.event_id = ANY(a.unfinished)) AND (c.cs IS NULL OR c.cs <= a.returned_mark) "
+      // A collective the stamper has not reached yet has no commit sequence: it can only be newer than the departure (one that
+      // reached the record before it left left a stamp), so it counts as after it, never passed over.
+      + "AND (c.cs IS NULL OR c.cs > a.left_mark OR p.event_id = ANY(a.unfinished)) AND (c.cs IS NULL OR c.cs <= a.returned_mark) "
       + "AND (p.completed OR p.through_id >= a.row_id) "
       // #3028 D8: a collective an operator forced away is left out of every replay, so the return does not wait on it.
       + "AND p.payload_lost_at IS NULL "

@@ -50,9 +50,12 @@ SELECT __SCHEMA__.drop_all_overloads('_wh_collective_apply_awaits_return');
 -- catch-up at the return decides each stamped apply that defers the absence's state (soft deleted: coverage bits 0-1;
 -- archived or dropped: 2-3; evicted: 4-5), in the record's tenant or of none, whose collective committed after the record
 -- left or was in flight then; an absence that returned keeps needing those at or before its return until its catch-up
--- has passed them. Probed by the open absences' left_mark, their unfinished list, and the few absences still catching up.
+-- has passed them. A collective the commit-order stamper has not reached yet (no commit sequence) can only be newer than
+-- the departure, so it counts as after it. Probed by the open absences' left_mark, their unfinished list, and the few
+-- absences still catching up.
 -- <docs>fundamentals/messaging/collective-events#a-collective-stream-keeps-its-history</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRetentionGateTests.cs:AnAbsence_AwaitsAnApply_OnlyWhileTheRecordsReturnMayStillCatchItUpAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRetentionGateTests.cs:AnAbsence_AwaitsAnApplyWhoseCollectiveTheStamperHasNotReachedAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveApplyRecordSweepTests.cs:ARecordWithStampsOrAnOpenAbsence_IsNotSweptAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRetentionGateTests.cs:APurge_WithLiveStampsOrOpenAbsences_IsRefusedAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__._wh_collective_apply_awaits_return(p_apply_id BIGINT, p_model_key INTEGER, p_event_id UUID)
@@ -75,9 +78,13 @@ RETURNS BOOLEAN AS $$
       SELECT a.kind, a.tenant FROM __SCHEMA__.wh_collective_absences a
       WHERE a.returned_mark IS NULL AND a.unfinished @> ARRAY[p_event_id] AND a.model_name = ap.model_name
       UNION ALL
+      -- A collective the stamper has not reached yet can only be newer than any departure: every open absence of the model.
+      SELECT a.kind, a.tenant FROM __SCHEMA__.wh_collective_absences a
+      WHERE ap.cs IS NULL AND a.model_name = ap.model_name AND a.returned_mark IS NULL
+      UNION ALL
       SELECT a.kind, a.tenant FROM __SCHEMA__.wh_collective_absences a
       WHERE a.returned_mark IS NOT NULL AND a.caught_up_at IS NULL AND a.model_name = ap.model_name
-        AND (a.left_mark < ap.cs OR p_event_id = ANY(a.unfinished))
+        AND (ap.cs IS NULL OR a.left_mark < ap.cs OR p_event_id = ANY(a.unfinished))
         AND (ap.cs IS NULL OR ap.cs <= a.returned_mark)
         AND (a.caught_up_through IS NULL OR a.caught_up_through < p_apply_id)
     ) a
