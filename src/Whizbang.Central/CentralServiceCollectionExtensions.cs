@@ -78,7 +78,7 @@ public static class CentralServiceCollectionExtensions {
       foreach (var retired in options.RetiredSubjectPeppers) {
         built.RetiredSubjectPeppers.Add(retired);
       }
-      return new PostgresSubjectKeyStore(built, sp.GetService<TimeProvider>());
+      return SubjectKeyDatabaseServiceCollectionExtensions.Metered(new PostgresSubjectKeyStore(built, sp.GetService<TimeProvider>()), sp);
     }));
     services.AddSingleton(sp => {
       var options = WhizbangCentralOptions.Read(sp.GetService<IConfiguration>());

@@ -150,6 +150,9 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       ALTER TABLE {_table} ADD COLUMN IF NOT EXISTS previous_wrapped BYTEA[] NULL;
       ALTER TABLE {_table} ADD COLUMN IF NOT EXISTS previous_kek_ids TEXT[] NULL;
       ALTER TABLE {_table} ADD COLUMN IF NOT EXISTS previous_created_at TIMESTAMPTZ[] NULL;
+      -- #3089: when a key was last wrapped (NULL: at its creation), so the age of the oldest wrap in use is measured.
+      ALTER TABLE {_table} ADD COLUMN IF NOT EXISTS wrapped_at TIMESTAMPTZ NULL;
+      ALTER TABLE {_indexTable} ADD COLUMN IF NOT EXISTS wrapped_at TIMESTAMPTZ NULL;
       """);
     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     _schemaEnsured.TrySetResult();
@@ -254,8 +257,8 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     ArgumentNullException.ThrowIfNull(slices);
     List<ProtectedIndexSlice> wanted = [.. slices.Distinct()];
     await using (var command = _dataSource.CreateWhizbangCommand($"""
-      INSERT INTO {_indexTable} (data_class, purpose, dek_id, key_version, wrapped_key, kek_id, wrap_algorithm)
-      SELECT * FROM unnest($1::text[], $2::text[], $3::uuid[], $4::integer[], $5::bytea[], $6::text[], $7::text[])
+      INSERT INTO {_indexTable} (data_class, purpose, dek_id, key_version, wrapped_key, kek_id, wrap_algorithm, created_at)
+      SELECT k.*, $8 FROM unnest($1::text[], $2::text[], $3::uuid[], $4::integer[], $5::bytea[], $6::text[], $7::text[]) AS k
       ON CONFLICT (data_class, purpose) DO NOTHING
       """)) {
       var keys = new SubjectKey[wanted.Count];
@@ -272,6 +275,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = wrapped });
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = Enumerable.Repeat(Wrapper.KeyId, wanted.Count).ToArray() });
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = Enumerable.Repeat(Wrapper.WrapAlgorithm, wanted.Count).ToArray() });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = _time.GetUtcNow().UtcDateTime });
       await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
     // Read back what is stored: a concurrent writer's keys, and keys created before, win.
@@ -429,7 +433,25 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     foreach (var (kekId, keys) in await _keysByKeyEncryptionKeyAsync(cancellationToken).ConfigureAwait(false)) {
       byKek[kekId] = keys;
     }
+    await _observeOldestWrapAsync(cancellationToken).ConfigureAwait(false);
     return status with { ByKeyEncryptionKey = byKek };
+  }
+
+  /// <summary>Told how many keys each re-wrap batch re-wrapped (#3089): the service's meters.</summary>
+  internal Action<long>? KeysRewrapped { get; set; }
+
+  /// <summary>Told when the oldest key still held was wrapped, or that none is (#3089): the service's meters.</summary>
+  internal Action<DateTimeOffset?>? OldestWrapObserved { get; set; }
+
+  // The oldest wrap of any subject key (its versions are wrapped with it) or index key, when someone is told.
+  private async Task _observeOldestWrapAsync(CancellationToken cancellationToken) {
+    if (OldestWrapObserved is not { } observed) {
+      return;
+    }
+    await using var command = _dataSource.CreateWhizbangCommand(
+      $"SELECT min(w) FROM (SELECT COALESCE(wrapped_at, created_at) AS w FROM {_table} UNION ALL SELECT COALESCE(wrapped_at, created_at) FROM {_indexTable}) k");
+    var oldest = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+    observed(oldest is DateTime at ? new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)) : null);
   }
 
   /// <summary>
@@ -444,6 +466,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/PostgresKeyEncryptionKeyRotationTests.cs</tests>
   public async Task VerifyKeyEncryptionKeysAsync(CancellationToken cancellationToken = default) {
     var identity = await IdentityAsync(cancellationToken).ConfigureAwait(false);
+    await _observeOldestWrapAsync(cancellationToken).ConfigureAwait(false);
     foreach (var (kekId, keys) in await _keysByKeyEncryptionKeyAsync(cancellationToken).ConfigureAwait(false)) {
       if (kekId == Wrapper.KeyId) {
         continue;
@@ -551,7 +574,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
         }
         await using var update = _dataSource.CreateWhizbangCommand($"""
           UPDATE {_table} SET subject_id = $8, sealed_subject = $9, pepper_id = $10, wrapped_key = $11, kek_id = $12, wrap_algorithm = $13,
-            previous_wrapped = $14, previous_kek_ids = $15
+            previous_wrapped = $14, previous_kek_ids = $15, wrapped_at = $16
           WHERE subject_id = $1 AND data_class = $2 AND purpose = $3 AND dek_id = $4 AND key_version = $5 AND kek_id = $6
             AND previous_versions IS NOT DISTINCT FROM $7
           """);
@@ -574,17 +597,20 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
               NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
               Value = row.Previous is null ? DBNull.Value : Enumerable.Repeat(Wrapper.KeyId, previous.Length).ToArray(),
             },
+            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = _time.GetUtcNow().UtcDateTime },
         });
         rewrapped += await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       }
     }
     if (rows.Count == max) {
+      KeysRewrapped?.Invoke(rewrapped);
       return new SubjectKeyRewrapBatch(rewrapped, rows[^1].Stored);
     }
     // The pass reached the end of the keys: the index keys, few, then the feed's entries go in what is left of the batch.
     var left = max - rows.Count;
     var indexKeys = await _rewrapIndexKeysAsync(left, cancellationToken).ConfigureAwait(false);
     var erasures = await _restoreErasuresAsync(identity, left - indexKeys, cancellationToken).ConfigureAwait(false);
+    KeysRewrapped?.Invoke(rewrapped + indexKeys);
     return new SubjectKeyRewrapBatch(rewrapped + indexKeys + erasures, null);
   }
 
@@ -642,7 +668,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       var associatedData = _indexAssociatedData(slice, dekId, version);
       var material = await Wrapper.UnwrapAsync(wrapped, kekId, associatedData, cancellationToken).ConfigureAwait(false);
       await using var update = _dataSource.CreateWhizbangCommand($"""
-        UPDATE {_indexTable} SET wrapped_key = $1, kek_id = $2, wrap_algorithm = $3
+        UPDATE {_indexTable} SET wrapped_key = $1, kek_id = $2, wrap_algorithm = $3, wrapped_at = $8
         WHERE data_class = $4 AND purpose = $5 AND dek_id = $6 AND kek_id = $7
         """);
       update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = (await Wrapper.WrapAsync(material, associatedData, cancellationToken).ConfigureAwait(false)).ToArray() });
@@ -652,6 +678,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = slice.Purpose ?? string.Empty });
       update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = dekId });
       update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = kekId });
+      update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = _time.GetUtcNow().UtcDateTime });
       rewrapped += await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
     return rewrapped;

@@ -46,7 +46,8 @@ public static class SubjectKeyDatabaseServiceCollectionExtensions {
       configure?.Invoke(options);
       return options;
     });
-    services.TryAddSingleton(sp => new PostgresSubjectKeyStore(sp.GetRequiredService<SubjectKeyDatabaseOptions>(), sp.GetService<TimeProvider>()));
+    services.TryAddSingleton(sp => Metered(
+      new PostgresSubjectKeyStore(sp.GetRequiredService<SubjectKeyDatabaseOptions>(), sp.GetService<TimeProvider>()), sp));
     // #3018: the follower's first poll waits until the startup step below has created the feed's tables.
     services.AddSingleton(sp =>
       new SubjectErasureFollowerPrerequisite(sp.GetRequiredService<PostgresSubjectKeyStore>().WhenSchemaEnsuredAsync));
@@ -54,5 +55,16 @@ public static class SubjectKeyDatabaseServiceCollectionExtensions {
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IStartupStep, SubjectKeyDatabaseStartupStep>(sp =>
       new SubjectKeyDatabaseStartupStep(sp.GetRequiredService<PostgresSubjectKeyStore>(), sp.GetService<PostgresArchiveConnection>())));
     return services;
+  }
+
+  /// <summary>
+  /// Wires <paramref name="store"/> to the service's data protection meters (#3089): the keys each re-wrap batch moves and
+  /// the age of the oldest wrap in use.
+  /// </summary>
+  internal static PostgresSubjectKeyStore Metered(PostgresSubjectKeyStore store, IServiceProvider services) {
+    var metrics = services.GetRequiredService<SubjectDataProtectionMetrics>();
+    store.KeysRewrapped = metrics.CountRewrapped;
+    store.OldestWrapObserved = metrics.RecordOldestWrap;
+    return store;
   }
 }

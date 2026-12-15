@@ -152,7 +152,7 @@ public sealed class SubjectDataProtectionMetrics {
     _ = Meter.CreateObservableCounter(NOTICES_RECEIVED, () => NoticesReceived, unit: "{notice}",
       description: "Erasure notifications this service received, each of which only wakes its erasure follower");
     _ = Meter.CreateObservableCounter(KEYS_REWRAPPED, () => KeysRewrapped, unit: "{key}",
-      description: "Keys re-wrapped under the current key encryption key by a key encryption key rotation or a backend migration");
+      description: "Subject keys (every version) and index keys re-wrapped under the current key encryption key by a rotation or a backend migration");
     _ = Meter.CreateObservableCounter(KEY_VERSIONS_CREATED, () => VersionsCreated, unit: "{version}",
       description: "New data-key versions made by rotating subject keys");
     _ = Meter.CreateObservableCounter(DOCUMENTS_REENCRYPTED, _observeReencrypted, unit: "{document}",
