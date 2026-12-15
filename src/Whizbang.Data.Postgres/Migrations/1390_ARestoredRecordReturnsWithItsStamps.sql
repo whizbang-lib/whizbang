@@ -11,18 +11,26 @@
 --              generation.
 --
 --                _wh_return_archived_collective_stamps   (new) moves a record's archived stamps back to the hot table
---                wh_restore_archived_stream   (last word 1321, copied whole) calls _wh_collective_return_archived and
---                                 _wh_return_archived_collective_stamps once the records are back
---                _wh_start_new_generations   (last word 1353, copied whole) calls _wh_return_archived_collective_stamps
---                                 after the return it already records
+--                _wh_collective_depart_unrecorded   (new) a returning record moved out before absences existed is
+--                                 recorded as having left at the stamping floor, so every stamped apply is pending
+--                _wh_collective_return_archived   (last word 1353, copied whole) returns a dropped record (kind 3) too,
+--                                 making the cursor the Drop policy deleted, flagged for the rewind that remakes the record
+--                wh_restore_archived_stream   (last word 1321, copied whole) calls _wh_collective_depart_unrecorded before
+--                                 the records go back, then _wh_collective_return_archived and
+--                                 _wh_return_archived_collective_stamps once they are back
+--                _wh_start_new_generations   (last word 1353, copied whole) calls _wh_collective_depart_unrecorded
+--                                 before the records go back and _wh_return_archived_collective_stamps after the return it
+--                                 already records
 --
 --              Cost: one keyed move of the record's archived stamps per restore or new generation, in its transaction.
 --
--- Reversal: reversible (the down file puts wh_restore_archived_stream back to 1321 and _wh_start_new_generations to
---           1353 and drops the helper; stamps already moved back stay in the hot table, which every read covers).
+-- Reversal: reversible (the down file puts wh_restore_archived_stream back to 1321, _wh_start_new_generations and
+--           _wh_collective_return_archived to 1353 and drops the helpers; stamps already moved back stay in the hot table,
+--           which every read covers, and absences recorded stay, as 1353's absences do).
 -- Dependencies: 1321 (wh_restore_archived_stream), 1353 (_wh_start_new_generations, _wh_collective_return_archived),
 --               1361 (wh_collective_stamps_archive)
--- Objects: _wh_return_archived_collective_stamps, wh_restore_archived_stream (last word 1321),
+-- Objects: _wh_return_archived_collective_stamps, _wh_collective_depart_unrecorded,
+--          _wh_collective_return_archived (last word 1353), wh_restore_archived_stream (last word 1321),
 --          _wh_start_new_generations (last word 1353)
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README
 --            rule 12).
@@ -59,6 +67,111 @@ $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__._wh_return_archived_collective_stamps(UUID) IS
   'Issue #3028 D4: moves a record''s stamps kept beside the archive back to the hot table when its records come back.';
+
+SELECT __SCHEMA__.drop_all_overloads('_wh_collective_depart_unrecorded');
+
+-- A record its archive moved out before absence records existed has none (#3028 addendum A.7): at its return it is
+-- recorded as having left at the stamping floor (left_mark 0, before every stamped apply), so every stamped apply that ran
+-- while it was away is pending at the return. Only a record of a registered, not retired, collective model, with no open
+-- absence; its tenant and life are the archived stream's, as a departure at the archive records them. Called with the
+-- stream's archived rows still in place, before they go back. Returns how many it recorded.
+-- <docs>fundamentals/messaging/collective-events#absences</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageAbsenceTests.cs:ARestoredRecordWithNoAbsence_ReturnsAsHavingLeftAtTheStampingFloorAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageAbsenceTests.cs:H49_RowArchivedBeforeTheUpgrade_RestoredAfterStampedApplies_LeftAtTheStampingFloorAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_collective_depart_unrecorded(p_stream_id UUID)
+RETURNS INTEGER AS $$
+DECLARE
+  v_count INTEGER;
+BEGIN
+  INSERT INTO __SCHEMA__.wh_collective_absences (model_name, row_id, life_id, kind, tenant, left_mark)
+  SELECT DISTINCT r.clr_type_name, p_stream_id,
+         COALESCE((SELECT a.event_id FROM __SCHEMA__.wh_event_archive a WHERE a.stream_id = p_stream_id ORDER BY a.version LIMIT 1),
+                  p_stream_id),
+         2::SMALLINT,
+         (SELECT l.tenant FROM __SCHEMA__.wh_stream_lifecycle l WHERE l.stream_id = p_stream_id),
+         0
+  FROM __SCHEMA__.wh_event_archive_rows ar
+  JOIN __SCHEMA__.wh_perspective_registry r ON r.table_name = ar.table_name
+  JOIN __SCHEMA__.wh_collective_models m ON m.model_name = r.clr_type_name AND m.retired_at IS NULL
+  WHERE ar.stream_id = p_stream_id
+    AND NOT EXISTS (
+      SELECT 1 FROM __SCHEMA__.wh_collective_absences x
+      WHERE x.model_name = r.clr_type_name AND x.row_id = p_stream_id AND x.returned_mark IS NULL);
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
+END;
+$$ LANGUAGE plpgsql;
+
+COMMENT ON FUNCTION __SCHEMA__._wh_collective_depart_unrecorded(UUID) IS
+  'Issue #3028 (A.7): records, for a returning stream''s archived records that have no absence (moved out before absences '
+  'existed), an absence that left at the stamping floor, so every stamped apply is pending at the return.';
+
+SELECT __SCHEMA__.drop_all_overloads('_wh_collective_return_archived');
+
+-- _wh_collective_return_archived: last word 1353, copied whole; 1390 returns a dropped record (kind 3) too, making its
+-- cursor again. The return of a stream's records whose archive moved them out of their tables and has put them back (#3028 addendum
+-- A.7, kind 2): each open absence returns at the event it left on (else the stream's last event, archived or stored),
+-- and the cursor of each of the record's perspectives is flagged for the catch-up. A live cursor is flagged as a return flags it; one the
+-- archive parked is flagged where it is parked (it names an archived event, which a live cursor cannot), and a perspective
+-- resuming from it (wh_perspective_resume_cursors) rewinds first. A record its table dropped (kind 3) is made again by
+-- its perspective's run, which records its return then (_wh_collective_return). Returns how many records returned.
+-- <docs>fundamentals/messaging/collective-events#absences</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampsSqlTests.cs:ReturnArchived_ReturnsTheMovedRecords_AtTheLastArchivedEvent_WithTheParkedCursorFlaggedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageAbsenceTests.cs:H36_NewGenerationAppend_PendingAppliesFoldBeforeTheNewEventAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageAbsenceTests.cs:ARestoreUnderDrop_ReturnsTheDroppedRecord_WithACursorFlaggedForItsCatchUpAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__._wh_collective_return_archived(p_stream_id UUID)
+RETURNS INTEGER AS $$
+DECLARE
+  v_event UUID;
+  v_names TEXT[];
+  v_absence RECORD;
+  v_count INTEGER := 0;
+BEGIN
+  -- The stream's last event: still in the archive for a new generation, back in the hot store after a restore. A record
+  -- returns at the event it left on, which is that event unless the absence recorded none.
+  SELECT x.event_id INTO v_event FROM (
+    (SELECT a.event_id, 0 AS pick FROM __SCHEMA__.wh_event_archive a WHERE a.stream_id = p_stream_id ORDER BY a.version DESC LIMIT 1)
+    UNION ALL
+    (SELECT e.event_id, 1 FROM __SCHEMA__.wh_event_store e WHERE e.stream_id = p_stream_id ORDER BY e.version DESC LIMIT 1)) x
+  ORDER BY x.pick LIMIT 1;
+  FOR v_absence IN
+    UPDATE __SCHEMA__.wh_collective_absences a
+    SET returned_mark = (SELECT COALESCE(max(e.commit_sequence), 0) FROM __SCHEMA__.wh_event_store e),
+        return_event_id = COALESCE(a.left_event_id, v_event)
+    WHERE a.row_id = p_stream_id AND a.returned_mark IS NULL AND a.kind IN (2, 3)
+      AND COALESCE(a.left_event_id, v_event) IS NOT NULL
+    RETURNING a.model_name, a.return_event_id
+  LOOP
+    v_count := v_count + 1;
+    SELECT array_agg(DISTINCT n.perspective_name) INTO v_names
+    FROM __SCHEMA__.wh_perspective_registry r
+    CROSS JOIN LATERAL unnest(r.perspective_names) AS n(perspective_name)
+    WHERE r.clr_type_name = v_absence.model_name;
+    -- 1390: every perspective of the model whose cursor is not parked is flagged where it is, and one whose cursor went
+    -- with a dropped record (Drop deletes the parked cursors) is made again at the return point.
+    PERFORM __SCHEMA__._wh_collective_flag_return(p_stream_id, n.perspective_name, v_absence.return_event_id)
+    FROM unnest(v_names) AS n(perspective_name)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM __SCHEMA__.wh_event_archive_cursors p
+      WHERE p.stream_id = p_stream_id AND p.perspective_name = n.perspective_name);
+    UPDATE __SCHEMA__.wh_event_archive_cursors p
+    SET cursor_row = p.cursor_row || jsonb_build_object(
+          'status', COALESCE((p.cursor_row ->> 'status')::INTEGER, 0) | 32,  -- RewindRequired flag (1 << 5)
+          'rewind_trigger_event_id', CASE
+            WHEN COALESCE((p.cursor_row ->> 'status')::INTEGER, 0) & 32 <> 0 AND p.cursor_row ->> 'rewind_trigger_event_id' IS NOT NULL
+              THEN p.cursor_row -> 'rewind_trigger_event_id'
+            ELSE to_jsonb(v_absence.return_event_id) END,
+          'rewind_flagged_at', NOW(),
+          'rewind_first_flagged_at', COALESCE(NULLIF(p.cursor_row -> 'rewind_first_flagged_at', 'null'::jsonb), to_jsonb(NOW())),
+          'catch_up_pending', TRUE)
+    WHERE p.stream_id = p_stream_id AND p.perspective_name = ANY(v_names)
+      AND NOT EXISTS (
+        SELECT 1 FROM __SCHEMA__.wh_perspective_cursors c
+        WHERE c.stream_id = p.stream_id AND c.perspective_name = p.perspective_name);
+  END LOOP;
+  RETURN v_count;
+END;
+$$ LANGUAGE plpgsql;
 
 -- wh_restore_archived_stream: last word 1321, copied whole, returning the records and their stamps.
 -- <docs>resilience/stream-integrity#one-digest-fold</docs>
@@ -209,6 +322,8 @@ BEGIN
   ON CONFLICT DO NOTHING;
 
   DELETE FROM __SCHEMA__.wh_event_archive_cursors p WHERE p.stream_id = p_stream_id;
+  -- 1390 (#3028 A.7): a record moved out before absences existed is recorded as having left at the stamping floor.
+  PERFORM __SCHEMA__._wh_collective_depart_unrecorded(p_stream_id);
   -- 299 (#1739): the perspective rows the archive moved out of their tables come back with the events.
   PERFORM __SCHEMA__._wh_restore_archived_stream_rows(p_stream_id);
   -- 1390 (#3028 A.7, D4): the records the archive moved out have returned, so what passed them while away is caught up
@@ -291,6 +406,8 @@ BEGIN
   -- 299 (#1739): a new generation continues the stream from where its perspectives stopped, so the rows the archive moved
   -- out of their tables are live again.
   FOREACH v_stream_id IN ARRAY v_started LOOP
+    -- 1390 (#3028 A.7): a record moved out before absences existed is recorded as having left at the stamping floor.
+    PERFORM __SCHEMA__._wh_collective_depart_unrecorded(v_stream_id);
     PERFORM __SCHEMA__._wh_restore_archived_stream_rows(v_stream_id);
     -- 1353 (#3028 A.7): and they have returned, so what passed them while away is caught up.
     PERFORM __SCHEMA__._wh_collective_return_archived(v_stream_id);
