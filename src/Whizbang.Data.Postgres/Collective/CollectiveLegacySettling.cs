@@ -175,7 +175,7 @@ public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       // An apply recorded before options is payload version 0, whose behavior with a soft-deleted record was Apply.
-      applies[reader.GetInt64(0)] = new CollectiveRedecisionTarget(reader.GetGuid(1), reader.GetString(2), SoftDeletedRowTreatment.Apply);
+      applies[reader.GetInt64(0)] = new CollectiveRedecisionTarget(reader.GetGuid(1), reader.GetString(2), CollectiveCoverageBits.LEGACY);
     }
     return applies;
   }

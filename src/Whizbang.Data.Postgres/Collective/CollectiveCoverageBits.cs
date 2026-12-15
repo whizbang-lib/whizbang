@@ -20,4 +20,21 @@ internal static class CollectiveCoverageBits {
   /// <returns>The treatment.</returns>
   public static SoftDeletedRowTreatment SoftDeletedRows(short? coverage) =>
     (coverage.GetValueOrDefault() & 3) is var bits and > 0 ? (SoftDeletedRowTreatment)bits : SoftDeletedRowTreatment.Apply;
+
+  /// <summary>
+  /// The coverage an apply recorded before coverage was (payload version 0): soft-deleted records applied in place, and no
+  /// treatment of a record away from its table, so a decision made under it is placed at its commit-order cut.
+  /// </summary>
+  public const short LEGACY = (short)SoftDeletedRowTreatment.Apply;
+
+  /// <summary>
+  /// What <paramref name="coverage"/> records for a record away from its table in the absence's state (#3028 addendum A.7):
+  /// archived or dropped (kinds 2 and 3, bits 2 and 3) or evicted (kind 4, bits 4 and 5). <see cref="AbsentRowTreatment.Defer"/>
+  /// or <see cref="AbsentRowTreatment.Skip"/>, or <see cref="AbsentRowTreatment.Inherit"/> where it recorded neither.
+  /// </summary>
+  /// <param name="coverage">The coverage.</param>
+  /// <param name="kind">The absence's kind.</param>
+  /// <returns>The treatment.</returns>
+  public static AbsentRowTreatment AbsentRows(short coverage, short kind) =>
+    (AbsentRowTreatment)((coverage >> (kind == 4 ? 4 : 2)) & 3);
 }

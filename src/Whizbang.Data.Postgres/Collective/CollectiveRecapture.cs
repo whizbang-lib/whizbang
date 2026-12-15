@@ -396,7 +396,7 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
 
   private static Dictionary<long, CollectiveRedecisionTarget> _requestApplies(List<ApplyRecord> records, Dictionary<long, ApplyTarget> targets) =>
     records.ToDictionary(static r => r.ApplyId, r => new CollectiveRedecisionTarget(
-      r.CollectiveId, r.EntryKey, CollectiveCoverageBits.SoftDeletedRows(targets[r.ApplyId].Coverage)));
+      r.CollectiveId, r.EntryKey, targets[r.ApplyId].Coverage));
 
   // ===== The pass =====
 
@@ -481,7 +481,7 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       applies[reader.GetInt64(0)] = new CollectiveRedecisionTarget(
-        reader.GetGuid(1), reader.GetString(2), CollectiveCoverageBits.SoftDeletedRows(reader.GetInt16(3)));
+        reader.GetGuid(1), reader.GetString(2), reader.GetInt16(3));
     }
     return new CollectiveRedecisionRequest(pass.Model, applies, Legacy: false);
   }

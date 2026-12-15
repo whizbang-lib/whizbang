@@ -25,7 +25,7 @@ public sealed partial class CollectiveReplayApplier {
       return placed;
     }
     foreach (var (absenceId, returnEventId) in stamping.Returns) {
-      var cut = returnEventId == start.AfterEventId ? -1 : _indexOf(streamEvents, returnEventId);
+      var cut = _cutAt(returnEventId, streamEvents, start);
       if (cut is not int at) {
         continue;
       }

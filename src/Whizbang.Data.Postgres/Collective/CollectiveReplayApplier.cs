@@ -71,6 +71,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
   private readonly int _redecisionWarnThreshold;
   private readonly Func<long, int, CancellationToken, Task<IReadOnlyList<CollectivePendingApply>>>? _pending;
   private readonly Func<long, Guid, string, CancellationToken, Task>? _closeAbsence;
+  private readonly Func<string, Guid, CancellationToken, Task<IReadOnlyList<CollectiveAbsenceEpisode>>>? _episodes;
   private readonly int _maxCatchUp;
   private readonly Func<string, Guid, Guid?, CancellationToken, Task<long>>? _stampMark;
   private readonly Func<IReadOnlyList<Guid>, CancellationToken, Task<IReadOnlyDictionary<Guid, Guid>>>? _collectiveStreams;
@@ -200,6 +201,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
       Losses = (query, ct) => CollectiveLosses.RecordAsync(archive, query, ct),
       Pending = (absenceId, limit, ct) => CollectiveStamps.PendingAsync(archive, absenceId, limit, ct),
       CloseAbsence = (absenceId, row, perspective, ct) => CollectiveStamps.CloseAsync(archive, absenceId, row, perspective, ct),
+      Episodes = (model, row, ct) => CollectiveStamps.EpisodesAsync(archive, model, row, ct),
       ForcedLosses = (applies, ct) => CollectiveStamps.ForcedLossesAsync(archive, applies, ct),
       StampMark = (model, row, lastEventId, ct) => CollectiveStamps.MarkAsync(archive, model, row, lastEventId, ct),
       CollectiveStreams = (collectiveIds, ct) => CollectiveStamps.StreamsAsync(archive, collectiveIds, ct),
@@ -242,6 +244,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     _losses = sources.Losses;
     _pending = sources.Pending;
     _closeAbsence = sources.CloseAbsence;
+    _episodes = sources.Episodes;
     _forcedLosses = sources.ForcedLosses;
     _stampMark = sources.StampMark;
     _collectiveStreams = sources.CollectiveStreams;
@@ -1205,6 +1208,12 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
 
     /// <summary>Closes an absence with nothing pending, releasing its cursor's catch-up (#3028 A.7); null closes none.</summary>
     public Func<long, Guid, string, CancellationToken, Task>? CloseAbsence { get; init; }
+
+    /// <summary>
+    /// Reads a record's episodes away from its table that ended in a return (#3028 A.7), so a recapture decides an apply that
+    /// passed it while away at the return; null reads none.
+    /// </summary>
+    internal Func<string, Guid, CancellationToken, Task<IReadOnlyList<CollectiveAbsenceEpisode>>>? Episodes { get; init; }
     /// <summary>
     /// Finds the forced losses among the given applies: a collective whose stream an operator purged anyway (#3028 D8, the
     /// owner's decision 2); null finds none, so a replay that cannot read a stamped collective fails naming it.

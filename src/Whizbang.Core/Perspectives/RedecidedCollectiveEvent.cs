@@ -92,6 +92,15 @@ internal sealed class RedecidedCollectiveEvent : ICollectiveEvent {
   /// <summary>The record's life at the cut, set when the replay folds it: the record its decision is written with.</summary>
   public Guid? LifeId { get; set; }
 
+  /// <summary>
+  /// Whether the record was away from its table (archived, dropped or evicted) when the apply passed it, and the treatment the
+  /// decision is made under never applies it to such a record (<see cref="AbsentRowTreatment.Skip"/>, #3028 addendum A.7): the
+  /// apply does not reach the record, whatever its predicate says.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#recapturing-recorded-decisions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveOptionsRecaptureTests.cs:H56_CoverageMismatch_ReDecideOn_RowsReDecided_AndTheRecordedOptionsReplacedAsync</tests>
+  public bool LeftOut { get; init; }
+
   /// <inheritdoc/>
   public CollectiveScope Scope => Collective.Scope;
 }

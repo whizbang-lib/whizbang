@@ -68,13 +68,59 @@ internal sealed record CollectiveStampRead(
   public IReadOnlyList<(long AbsenceId, Guid ReturnEventId)> Returns { get; init; } = [];
 
   /// <summary>
-  /// The applies a recapture decides again on this row (#3028 addendum A.6), each with the soft-deleted treatment of its
-  /// target options: read from an open recapture pass whose delta has passed the row, so a flagged rewind decides them
+  /// The applies a recapture decides again on this row (#3028 addendum A.6), each with the coverage of its target options: read from an open recapture pass whose delta has passed the row, so a flagged rewind decides them
   /// again under the target. Empty when none.
   /// </summary>
-  public IReadOnlyDictionary<long, SoftDeletedRowTreatment> Recaptured { get; init; } = new Dictionary<long, SoftDeletedRowTreatment>();
+  public IReadOnlyDictionary<long, short> Recaptured { get; init; } = new Dictionary<long, short>();
 }
 
+
+/// <summary>
+/// One episode a record spent away from its table and came back from (#3028 addendum A.7): archived or dropped (kinds 2 and
+/// 3) or evicted (4). A recapture decides an apply that passed the record while it was away at the return, under the target's
+/// treatment of that state.
+/// </summary>
+/// <param name="Kind">The absence's kind.</param>
+/// <param name="LeftMark">The commit-order position of collective events when the record left.</param>
+/// <param name="Unfinished">The collectives in flight when it left.</param>
+/// <param name="ReturnedMark">The commit-order position when it came back.</param>
+/// <param name="ReturnEventId">The event it came back at.</param>
+internal sealed record CollectiveAbsenceEpisode(short Kind, long LeftMark, IReadOnlyList<Guid> Unfinished, long ReturnedMark, Guid ReturnEventId) {
+  /// <summary>Whether the collective at <paramref name="commitSequence"/> passed the record while it was away.</summary>
+  /// <param name="collectiveId">The collective.</param>
+  /// <param name="commitSequence">Its commit sequence.</param>
+  /// <returns>True when it did.</returns>
+  public bool Covers(Guid collectiveId, long? commitSequence) =>
+    (commitSequence > LeftMark || Unfinished.Contains(collectiveId)) && commitSequence <= ReturnedMark;
+
+  /// <summary>
+  /// Where a decision made again under <paramref name="coverage"/> is placed (#3028 A.6, A.7): an apply that passed the record
+  /// while one of <paramref name="episodes"/> had it away is decided at that episode's return, or left out (not reached)
+  /// where the coverage skips that state; any other at <paramref name="cut"/>, as is one whose return the replay does not
+  /// fold.
+  /// </summary>
+  /// <param name="episodes">The record's episodes away that ended in a return.</param>
+  /// <param name="cut">The decision's commit-order cut.</param>
+  /// <param name="collectiveId">The apply's collective.</param>
+  /// <param name="commitSequence">The collective's commit sequence.</param>
+  /// <param name="coverage">The coverage the decision is made under.</param>
+  /// <param name="cutAt">The replay's cut at an event: after it, -1 before every one, or null when it does not fold it.</param>
+  /// <returns>The cut the decision is placed after, and whether it is left out.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveAbsenceEpisodeTests.cs</tests>
+  public static (int After, bool LeftOut) Place(
+      IReadOnlyList<CollectiveAbsenceEpisode> episodes, int cut, Guid collectiveId, long? commitSequence, short coverage,
+      Func<Guid, int?> cutAt) {
+    if (episodes.FirstOrDefault(e => e.Covers(collectiveId, commitSequence)) is not { } episode) {
+      return (cut, false);
+    }
+    var returned = cutAt(episode.ReturnEventId) ?? cut;
+    return CollectiveCoverageBits.AbsentRows(coverage, episode.Kind) switch {
+      AbsentRowTreatment.Skip => (returned, true),
+      AbsentRowTreatment.Defer => (returned, false),
+      _ => (cut, false),
+    };
+  }
+}
 
 /// <summary>An apply that passed a record while it was away, pending at its return (#3028 A.7).</summary>
 /// <param name="ApplyId">The apply's id.</param>
@@ -193,7 +239,7 @@ internal static class CollectiveStamps {
     command.Parameters.Add(new NpgsqlParameter("perspective", NpgsqlDbType.Text) { Value = (object?)query.Perspective ?? DBNull.Value });
     var stamps = new List<CollectiveStampFold>();
     var stamped = new HashSet<(Guid, string)>();
-    var recaptured = new Dictionary<long, SoftDeletedRowTreatment>();
+    var recaptured = new Dictionary<long, short>();
     var inForce = false;
     Guid? changedAt = null;
     var returns = new List<(long, Guid)>();
@@ -229,7 +275,7 @@ internal static class CollectiveStamps {
           returns.Add((reader.GetInt64(1), reader.GetGuid(2)));
           break;
         default:
-          recaptured[reader.GetInt64(1)] = CollectiveCoverageBits.SoftDeletedRows(reader.GetInt16(8));
+          recaptured[reader.GetInt64(1)] = reader.GetInt16(8);
           break;
       }
     }
@@ -404,6 +450,35 @@ internal static class CollectiveStamps {
     command.Parameters.Add(new NpgsqlParameter("row", NpgsqlDbType.Uuid) { Value = rowId });
     command.Parameters.Add(new NpgsqlParameter(nameof(perspective), NpgsqlDbType.Text) { Value = perspective });
     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>The row's episodes away from its table that ended in a return (#3028 A.7), in the order they ended.</summary>
+  internal static string EpisodesSql(string? schema) =>
+    "SELECT a.kind, a.left_mark, a.unfinished, a.returned_mark, a.return_event_id "
+    + $"FROM {PgIdentifier.Qualify(schema, "wh_collective_absences")} a "
+    + "WHERE a.model_name = @model AND a.row_id = @row AND a.kind IN (2, 3, 4) AND a.return_event_id IS NOT NULL "
+    + "ORDER BY a.returned_mark, a.absence_id";
+
+  /// <summary>Reads <paramref name="rowId"/>'s episodes away from its table that ended in a return (#3028 A.7).</summary>
+  /// <param name="database">The service's database.</param>
+  /// <param name="modelName">The model's CLR name.</param>
+  /// <param name="rowId">The record.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The episodes.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveOptionsRecaptureTests.cs:H56_CoverageMismatch_ReDecideOn_RowsReDecided_AndTheRecordedOptionsReplacedAsync</tests>
+  internal static async Task<IReadOnlyList<CollectiveAbsenceEpisode>> EpisodesAsync(
+      PostgresArchiveConnection database, string modelName, Guid rowId, CancellationToken cancellationToken) {
+    await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(EpisodesSql(database.Schema), connection);
+    command.Parameters.Add(new NpgsqlParameter("model", NpgsqlDbType.Text) { Value = modelName });
+    command.Parameters.Add(new NpgsqlParameter("row", NpgsqlDbType.Uuid) { Value = rowId });
+    var episodes = new List<CollectiveAbsenceEpisode>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      episodes.Add(new CollectiveAbsenceEpisode(
+        reader.GetInt16(0), reader.GetInt64(1), reader.GetFieldValue<Guid[]>(2), reader.GetInt64(3), reader.GetGuid(4)));
+    }
+    return episodes;
   }
 
   /// <summary>The stream of each of <c>@ids</c> the hot store holds.</summary>

@@ -27,11 +27,16 @@ public sealed partial class CollectiveReplayApplier {
     var ordered = folds.OrderBy(static f => f.Stamp.Seq).ToList();
     // #3028 addendum A.6, D5: the applies a recapture or the legacy settling pass decides again on this row, under their
     // targets, wherever their cut is.
-    var targets = _redecisionTargets(modelType, stamping);
+    var coverage = _redecisionTargets(modelType, stamping);
     var historyChanged = stamping.HistoryChangedAt is Guid;
-    if (!historyChanged && targets.Count == 0) {
+    if (!historyChanged && coverage.Count == 0) {
       return ordered.ConvertAll(static f => new PlacedFold(f.After, _asStampedFold(f), f.Stamp.ApplyId));
     }
+    // #3028 A.7: an apply a request decides again that passed the record while it was away is decided at the record's
+    // return, under the target's treatment of where it was; the record's absence rows say where those episodes were.
+    var targets = new DecisionTargets(coverage, coverage.Count > 0 && _episodes is not null
+      ? await _episodes(TypeNameFormatter.FormatClrTypeName(modelType), start.RowId.GetValueOrDefault(), cancellationToken).ConfigureAwait(false)
+      : []);
     int? from = stamping.HistoryChangedAt is Guid changedAt ? _indexOf(streamEvents, changedAt) : null;
     var placed = ordered.ConvertAll(fold => _placeStamp(fold, streamEvents, start, targets, historyChanged ? from ?? -1 : null));
     if (historyChanged) {
@@ -40,7 +45,7 @@ public sealed partial class CollectiveReplayApplier {
     }
     var decided = placed.Select(static p => p.Envelope.Payload).OfType<RedecidedCollectiveEvent>().Select(static r => r.ApplyId)
       .Concat(ordered.Select(static f => f.Stamp.ApplyId)).ToHashSet();
-    var remaining = targets.Keys.Where(id => !decided.Contains(id)).ToList();
+    var remaining = coverage.Keys.Where(id => !decided.Contains(id)).ToList();
     if (remaining.Count > 0) {
       placed.AddRange(await _markerDecisionsAsync(
         modelType, streamEvents, start, new MarkerRead(0, remaining, targets, _isLegacy(modelType)), read, cancellationToken)
@@ -58,15 +63,18 @@ public sealed partial class CollectiveReplayApplier {
   /// </summary>
   private static PlacedFold _placeStamp(
       StampedFold fold, IReadOnlyList<MessageEnvelope<IEvent>> streamEvents, CollectiveReplayStart start,
-      Dictionary<long, SoftDeletedRowTreatment> targets, int? changedFrom) {
+      DecisionTargets targets, int? changedFrom) {
     var stamp = fold.Stamp;
-    var targeted = targets.TryGetValue(stamp.ApplyId, out var target);
+    var targeted = targets.Coverage.TryGetValue(stamp.ApplyId, out var target);
     if (!targeted && _keepsRecorded(fold, streamEvents, start, changedFrom)) {
       return new PlacedFold(fold.After, _asStampedFold(fold), stamp.ApplyId);
     }
-    var soft = targeted ? target : CollectiveCoverageBits.SoftDeletedRows(stamp.Coverage);
-    return new PlacedFold(fold.After, _asRedecided(
-      new RedecidedApply(fold.Collective, stamp.EntryKey!, stamp.ApplyId, WasReached: true, soft), _anchorAt(fold.After, streamEvents, start)),
+    var coverage = targeted ? target : stamp.Coverage;
+    var (after, leftOut) = targets.Place(fold.After, fold.Collective.MessageId.Value, fold.Collective.LocalCommitSequence, coverage, streamEvents, start);
+    return new PlacedFold(after, _asRedecided(
+      new RedecidedApply(fold.Collective, stamp.EntryKey!, stamp.ApplyId, WasReached: true, CollectiveCoverageBits.SoftDeletedRows(coverage)) {
+        LeftOut = leftOut,
+      }, _anchorAt(after, streamEvents, start)),
       stamp.ApplyId);
   }
 
@@ -82,20 +90,41 @@ public sealed partial class CollectiveReplayApplier {
     return from >= 0 && fold.After < from && !anchorGone;
   }
 
-  /// <summary>One apply decided again: the collective, the handler, the apply, its recorded decision and its treatment.</summary>
+  /// <summary>
+  /// One apply decided again: the collective, the handler, the apply, its recorded decision and its treatment, and whether
+  /// the record was away under a treatment that leaves it out (<see cref="RedecidedCollectiveEvent.LeftOut"/>).
+  /// </summary>
   private readonly record struct RedecidedApply(
-    MessageEnvelope<IEvent> Collective, string EntryKey, long ApplyId, bool WasReached, SoftDeletedRowTreatment SoftDeletedRows);
+    MessageEnvelope<IEvent> Collective, string EntryKey, long ApplyId, bool WasReached, SoftDeletedRowTreatment SoftDeletedRows) {
+    public bool LeftOut { get; init; }
+  }
+
+  /// <summary>
+  /// What a request asks a replay to decide again (#3028 addendum A.6, A.7): each apply's coverage, and the record's episodes
+  /// away from its table that ended in a return.
+  /// </summary>
+  private sealed record DecisionTargets(IReadOnlyDictionary<long, short> Coverage, IReadOnlyList<CollectiveAbsenceEpisode> Episodes) {
+    /// <summary>
+    /// Where a targeted apply is decided: an apply that passed the record while it was archived, dropped or evicted is
+    /// decided at the record's return under <paramref name="coverage"/>'s treatment of that state, or left out (not reached)
+    /// under Skip; any other at <paramref name="cut"/>. A return the replay does not fold keeps the cut.
+    /// </summary>
+    public (int After, bool LeftOut) Place(
+        int cut, Guid collectiveId, long? commitSequence, short coverage, IReadOnlyList<MessageEnvelope<IEvent>> streamEvents,
+        CollectiveReplayStart start) =>
+      CollectiveAbsenceEpisode.Place(Episodes, cut, collectiveId, commitSequence, coverage, id => _cutAt(id, streamEvents, start));
+  }
 
   /// <summary>
   /// The applies a recapture or the legacy settling pass decides again on the row being replayed (#3028 addendum A.6, D5),
-  /// each with the soft-deleted treatment its decision is made under: those an open recapture whose delta has passed the
-  /// row names (read with the row's stamps), and those this flow's request names.
+  /// each with the coverage its decision is made under: those an open recapture whose delta has passed the row names (read
+  /// with the row's stamps), and those this flow's request names.
   /// </summary>
-  private static Dictionary<long, SoftDeletedRowTreatment> _redecisionTargets(Type modelType, CollectiveStampRead stamping) {
-    var targets = new Dictionary<long, SoftDeletedRowTreatment>(stamping.Recaptured);
+  private static Dictionary<long, short> _redecisionTargets(Type modelType, CollectiveStampRead stamping) {
+    var targets = new Dictionary<long, short>(stamping.Recaptured);
     if (CollectiveRedecisionScope.For(TypeNameFormatter.FormatClrTypeName(modelType)) is { } request) {
       foreach (var (applyId, target) in request.Applies) {
-        targets[applyId] = target.SoftDeletedRows;
+        targets[applyId] = target.Coverage;
       }
     }
     return targets;
@@ -111,9 +140,9 @@ public sealed partial class CollectiveReplayApplier {
   /// </summary>
   /// <param name="From">The index of the first stream event a history change touched.</param>
   /// <param name="ApplyIds">The applies to read by id, or null.</param>
-  /// <param name="Targets">The applies decided again under a target, with its soft-deleted treatment.</param>
+  /// <param name="Targets">The applies decided again under a target, with its coverage, and the record's episodes away.</param>
   /// <param name="Legacy">Whether the applies named are recorded before stamping, so a stamp one left counts as reached.</param>
-  private sealed record MarkerRead(int From, IReadOnlyList<long>? ApplyIds, IReadOnlyDictionary<long, SoftDeletedRowTreatment> Targets, bool Legacy);
+  private sealed record MarkerRead(int From, IReadOnlyList<long>? ApplyIds, DecisionTargets Targets, bool Legacy);
 
   /// <summary>
   /// Records how many applies this rewind decides again, and warns, naming the row, when they pass the threshold: the
@@ -171,12 +200,22 @@ public sealed partial class CollectiveReplayApplier {
       .ConfigureAwait(false);
     return [.. markers.Where(m => collectives.ContainsKey(m.CollectiveId)).Select(m => {
       var cut = _afterCommitted(streamEvents, m.CommitSequence);
-      var soft = which.Targets.TryGetValue(m.ApplyId, out var target) ? target : CollectiveCoverageBits.SoftDeletedRows(m.Coverage);
-      return new PlacedFold(cut, _asRedecided(
-        new RedecidedApply(collectives[m.CollectiveId], m.EntryKey, m.ApplyId, m.Stamped, soft), _anchorAt(cut, streamEvents, start)),
+      var coverage = which.Targets.Coverage.TryGetValue(m.ApplyId, out var target) ? target : m.Coverage;
+      var (after, leftOut) = which.Targets.Place(cut, m.CollectiveId, m.CommitSequence, coverage, streamEvents, start);
+      return new PlacedFold(after, _asRedecided(
+        new RedecidedApply(collectives[m.CollectiveId], m.EntryKey, m.ApplyId, m.Stamped, CollectiveCoverageBits.SoftDeletedRows(coverage)) {
+          LeftOut = leftOut,
+        }, _anchorAt(after, streamEvents, start)),
         m.ApplyId);
     })];
   }
+
+  /// <summary>
+  /// The replay's cut at <paramref name="eventId"/>: after that stream event, -1 at the start's own event (before every one),
+  /// or null when the replay does not fold it.
+  /// </summary>
+  private static int? _cutAt(Guid eventId, IReadOnlyList<MessageEnvelope<IEvent>> streamEvents, CollectiveReplayStart start) =>
+    eventId == start.AfterEventId ? -1 : _indexOf(streamEvents, eventId);
 
   /// <summary>The index of the stream event <paramref name="eventId"/>, or null when the replay does not fold it.</summary>
   private static int? _indexOf(IReadOnlyList<MessageEnvelope<IEvent>> streamEvents, Guid eventId) {
@@ -203,6 +242,7 @@ public sealed partial class CollectiveReplayApplier {
         ClosesAbsence = absence?.Closes == true,
         CollectiveEventId = collective.MessageId.Value,
         SoftDeletedRows = softDeletedRows,
+        LeftOut = apply.LeftOut,
       },
       Hops = [],
       DispatchContext = collective.DispatchContext,
@@ -240,6 +280,10 @@ public sealed partial class CollectiveReplayApplier {
     var collective = redecided.Collective;
     var eventType = collective.GetType();
     redecided.Reached = false;
+    // #3028 A.7: the record was away when the apply passed it, under a treatment that never applies it to the record.
+    if (redecided.LeftOut) {
+      return currentModel;
+    }
     for (var apply = 0; apply < _entries.Count; apply++) {
       var entry = _entries[apply];
       if (entry.ModelType != modelType || entry.EventType != eventType

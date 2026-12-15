@@ -7,12 +7,13 @@ namespace Whizbang.Data.Postgres.Collective;
 
 /// <summary>
 /// One apply a replay is asked to decide again on every row it replays (#3028 addendum A.6, D5): the collective and handler
-/// it ran, and the soft-deleted treatment the decision is made under.
+/// it ran, and the coverage the decision is made under (a record soft-deleted at the cut, or away from its table when the
+/// apply passed it, #3028 A.7).
 /// </summary>
 /// <param name="CollectiveId">The collective the apply ran.</param>
 /// <param name="EntryKey">The apply's handler.</param>
-/// <param name="SoftDeletedRows">The treatment of a record soft-deleted at the cut.</param>
-internal sealed record CollectiveRedecisionTarget(Guid CollectiveId, string EntryKey, SoftDeletedRowTreatment SoftDeletedRows);
+/// <param name="Coverage">The coverage, bit-packed as <see cref="ResolvedCollectiveOptions.Coverage"/>.</param>
+internal sealed record CollectiveRedecisionTarget(Guid CollectiveId, string EntryKey, short Coverage);
 
 /// <summary>
 /// What a recapture's delta or the legacy settling pass asks the replays in its flow to decide again (#3028 addendum A.6,
