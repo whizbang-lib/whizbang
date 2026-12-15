@@ -98,9 +98,11 @@ public class CollectiveCoverageAbsenceTests {
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
   }
 
-  // H37: an append to an archived stream restores it inline; the catch-up runs before the redriven write.
+  // H37: an append to an archived stream under AutoRestore restores it inline, in the awaited write's own call, and the
+  // write lands: never refused. The records the archive moved out return with the restore, and the catch-up runs before
+  // the appended credit folds.
   [Test]
-  public async Task H37_AutoRestoreAfterARefusedWrite_CatchesUpBeforeTheRedrivenWriteAsync() {
+  public async Task H37_AutoRestoreInline_CatchesUpBeforeTheAppendedWriteFoldsAsync() {
     await using var h = await CollectiveHarness.CreateAsync();
     await h.SetRowPolicyAsync(ArchivedStreamRowPolicy.Archive);
     var (a, events) = await h.OpenCreditedAsync(100m);
@@ -110,21 +112,13 @@ public class CollectiveCoverageAbsenceTests {
     var reset = await h.AppendCollectiveAsync(new StampReset { Scope = CollectiveHarness.Scope(), To = 0m });
     await h.ApplyAsync(reset);
 
-    // The write is refused and queues the stream's restore; the maintenance step restores it, and the write is redriven.
-    var credit5 = Guid.CreateVersion7();
-    var refused = false;
-    try {
-      await h.AppendAsync(a, new StampCredited(a, 5m), eventId: credit5);
-    } catch (StreamArchivedException) {
-      refused = true;
-      await h.RestoreAsync(a);
-      await h.AppendAsync(a, new StampCredited(a, 5m), eventId: credit5);
-    }
+    var credit5 = await h.AppendAsync(a, new StampCredited(a, 5m));
     await h.DrainRewindsAsync();
     await h.FoldAsync(a, credit5);
     await h.DrainRewindsAsync();
 
-    await Assert.That(refused).IsTrue().Because("the control: the write to the archived stream was refused and redriven");
+    await Assert.That(await h.ScalarAsync<long>("SELECT count(*) FROM wh_event_archive WHERE stream_id = @s", ("s", a))).IsEqualTo(0L)
+      .Because("the control: the append restored the stream inline, so nothing of it is left in the archive");
     await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("5").Because("the reset is caught up before the credit folds");
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());

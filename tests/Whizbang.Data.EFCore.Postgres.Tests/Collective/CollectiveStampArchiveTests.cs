@@ -134,4 +134,50 @@ public class CollectiveStampArchiveTests {
     await Assert.That(await h.StampSeqsInAsync("wh_collective_stamps_archive", a)).IsEquivalentTo([bonusSeq])
       .Because("wh_archive_stream moved the bonus's stamp with the prefix it archived, with no store to ask it");
   }
+
+  // #3028 A.7 and D4, phase 4 part 2: a restore puts back what the archive took. The records the archive moved out of their
+  // table return, each at the event it left on, with its cursor flagged for the catch-up; the stamps kept beside the
+  // archive come back to the hot table with the events they are anchored in.
+  [Test]
+  public async Task ARestore_ReturnsTheRecordsTheArchiveMovedOut_AndBringsTheirStampsBackHotAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    await h.SetRowPolicyAsync(ArchivedStreamRowPolicy.Archive);
+    var (a, events) = await h.OpenCreditedAsync(100m);
+    var bonus = await h.AppendCollectiveAsync(new StampBonus { Scope = CollectiveHarness.Scope(), Amount = 10m });
+    await h.FoldAsync(a, events);
+    await h.ApplyAsync(bonus);
+    var seq = (await h.StampsAsync(a, bonus)).Single().Seq;
+    await h.ArchiveWholeAsync(a);
+
+    await h.RestoreAsync(a);
+
+    await Assert.That(await h.AbsencesAsync(a, openOnly: true)).IsEqualTo(0L).Because("the restore returned the record");
+    await Assert.That(await h.ScalarAsync<bool>(
+        "SELECT bool_and(catch_up_pending) FROM wh_perspective_cursors WHERE stream_id = @s AND perspective_name = @p",
+        ("s", a), ("p", CollectiveHarness.ACCOUNTS))).IsTrue().Because("its cursor is flagged for the catch-up");
+    await Assert.That(await h.StampSeqsInAsync("wh_collective_stamps", a)).IsEquivalentTo([seq])
+      .Because("the stamp came back with the history it is anchored in");
+    await Assert.That(await h.StampSeqsInAsync("wh_collective_stamps_archive", a)).IsEmpty();
+  }
+
+  // #3028 D4, phase 4 part 2: a stream archived whole that an append starts a new generation of reads its archive as a
+  // prefix; the records the archive moved out come back, and their stamps with them, to the hot table.
+  [Test]
+  public async Task ANewGeneration_BringsTheArchivedStampsBackHotAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    await h.SetRowPolicyAsync(ArchivedStreamRowPolicy.Archive);
+    var (a, events) = await h.OpenCreditedAsync(100m);
+    var bonus = await h.AppendCollectiveAsync(new StampBonus { Scope = CollectiveHarness.Scope(), Amount = 10m });
+    await h.FoldAsync(a, events);
+    await h.ApplyAsync(bonus);
+    var seq = (await h.StampsAsync(a, bonus)).Single().Seq;
+    await h.SetAppendPolicyAsync(a, AppendToArchivedPolicy.NewGeneration);
+    await h.ArchiveWholeAsync(a);
+
+    _ = await h.AppendAsync(a, new StampCredited(a, 5m));
+
+    await Assert.That(await h.StampSeqsInAsync("wh_collective_stamps", a)).IsEquivalentTo([seq]);
+    await Assert.That(await h.StampSeqsInAsync("wh_collective_stamps_archive", a)).IsEmpty()
+      .Because("the new generation brought the record's stamps back with the record");
+  }
 }
