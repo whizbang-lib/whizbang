@@ -397,8 +397,8 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     var folds = await _stampedFoldsAsync(modelType, streamEvents, start, stamping, allCollectives, cancellationToken).ConfigureAwait(false);
     // #3028 I3: a history change decides again the applies whose cut is at or after it; the others fold as recorded.
     var placed = await _decisionsAsync(modelType, streamEvents, start, stamping, folds, allCollectives, cancellationToken).ConfigureAwait(false);
-    // #3028 A.7: the applies that passed the row while it was away fold at its return point, ahead of what folds there.
-    placed.InsertRange(0, await _catchUpsAsync(modelType, streamEvents, start, stamping, allCollectives, cancellationToken).ConfigureAwait(false));
+    // #3028 A.7: the applies that passed the row while it was away fold at its return point.
+    placed = _withCatchUps(placed, await _catchUpsAsync(modelType, streamEvents, start, stamping, allCollectives, cancellationToken).ConfigureAwait(false));
     if (orderedCollectives.Count == 0 && placed.Count == 0) {
       return streamEvents;
     }
@@ -789,8 +789,11 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     return placed;
   }
 
-  /// <summary>A fold the replay places after the stream event at <see cref="After"/> (-1 before every one).</summary>
-  private readonly record struct PlacedFold(int After, MessageEnvelope<IEvent> Envelope);
+  /// <summary>
+  /// A fold the replay places after the stream event at <see cref="After"/> (-1 before every one): a stamp or a decision
+  /// of the apply <see cref="ApplyId"/>.
+  /// </summary>
+  private readonly record struct PlacedFold(int After, MessageEnvelope<IEvent> Envelope, long ApplyId);
 
   // A stamp as the replay folds it: the collective it names, wrapped with the stamp, under an id of the stamp's own so a
   // second pass of the replay recognizes it, at the collective's commit position.

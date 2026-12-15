@@ -42,9 +42,22 @@ public sealed partial class CollectiveReplayApplier {
         var apply = taken[i];
         placed.Add(new PlacedFold(at, _asRedecided(
           collectives[apply.CollectiveId], apply.EntryKey, apply.ApplyId, _anchorAt(at, streamEvents, start), wasReached: false,
-          apply.Coverage, (absenceId, done && i == taken.Count - 1))));
+          apply.Coverage, (absenceId, done && i == taken.Count - 1)), apply.ApplyId));
       }
     }
     return placed;
+  }
+
+  /// <summary>
+  /// Puts the catch-ups among the folds at their return points (#3028 A.7): every apply decided at a return point folds
+  /// there in apply order, so a catch-up that a cap left for the next rewind continues after the ones an earlier rewind
+  /// stamped there, and the record reads the same however many rewinds caught it up (H44).
+  /// </summary>
+  private static List<PlacedFold> _withCatchUps(List<PlacedFold> placed, List<PlacedFold> catchUps) {
+    var returnPoints = catchUps.Select(static c => c.After).ToHashSet();
+    return [
+      .. placed.Where(f => !returnPoints.Contains(f.After)),
+      .. placed.Where(f => returnPoints.Contains(f.After)).Concat(catchUps).OrderBy(static f => f.ApplyId),
+    ];
   }
 }

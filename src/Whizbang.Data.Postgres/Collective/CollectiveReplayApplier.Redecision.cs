@@ -26,7 +26,7 @@ public sealed partial class CollectiveReplayApplier {
       List<StampedFold> folds, List<MessageEnvelope<IEvent>> read, CancellationToken cancellationToken) {
     var ordered = folds.OrderBy(static f => f.Stamp.Seq).ToList();
     if (stamping.HistoryChangedAt is not Guid changedAt) {
-      return ordered.ConvertAll(static f => new PlacedFold(f.After, _asStampedFold(f)));
+      return ordered.ConvertAll(static f => new PlacedFold(f.After, _asStampedFold(f), f.Stamp.ApplyId));
     }
     var from = _indexOf(streamEvents, changedAt);
     var placed = new List<PlacedFold>(ordered.Count);
@@ -34,10 +34,10 @@ public sealed partial class CollectiveReplayApplier {
       var anchorGone = fold.Stamp.AnchorEventId is not Guid anchor
         || (anchor != start.AfterEventId && _indexOf(streamEvents, anchor) is null);
       placed.Add(from is int index && fold.After < index && !anchorGone
-        ? new PlacedFold(fold.After, _asStampedFold(fold))
+        ? new PlacedFold(fold.After, _asStampedFold(fold), fold.Stamp.ApplyId)
         : new PlacedFold(fold.After, _asRedecided(
           fold.Collective, fold.Stamp.EntryKey!, fold.Stamp.ApplyId, _anchorAt(fold.After, streamEvents, start), wasReached: true,
-          fold.Stamp.Coverage)));
+          fold.Stamp.Coverage), fold.Stamp.ApplyId));
     }
     placed.AddRange(await _markerDecisionsAsync(modelType, streamEvents, start, from ?? 0, read, cancellationToken).ConfigureAwait(false));
     _recordRedecisions(modelType, start, placed.Count(static p => p.Envelope.Payload is RedecidedCollectiveEvent));
@@ -94,7 +94,8 @@ public sealed partial class CollectiveReplayApplier {
     return markers.ConvertAll(m => {
       var cut = _afterCommitted(streamEvents, m.CommitSequence);
       return new PlacedFold(cut, _asRedecided(
-        collectives[m.CollectiveId], m.EntryKey, m.ApplyId, _anchorAt(cut, streamEvents, start), wasReached: false, m.Coverage));
+        collectives[m.CollectiveId], m.EntryKey, m.ApplyId, _anchorAt(cut, streamEvents, start), wasReached: false, m.Coverage),
+        m.ApplyId);
     });
   }
 
