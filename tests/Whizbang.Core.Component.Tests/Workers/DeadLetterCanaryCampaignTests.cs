@@ -505,7 +505,8 @@ public sealed class DeadLetterCanaryCampaignTests {
   private static DeadLetterEntry _heldRow(MessageFailureReason reason, int attempts = 0) => new(
     DeadLetterId: Guid.CreateVersion7(), SourceTable: DeadLetterSourceTable.OUTBOX, SourceId: Guid.CreateVersion7(),
     StreamId: Guid.CreateVersion7(), MessageType: "Probe.Event", FailureReason: reason, AttemptsWhenDlq: 1,
-    DeadLetteredAt: DateTimeOffset.UtcNow, RecoveryStatus: DeadLetterRecoveryStatus.Pending, RecoveryAttempts: attempts,
+    DeadLetteredAt: new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero), RecoveryStatus: DeadLetterRecoveryStatus.Pending,
+    RecoveryAttempts: attempts,
     Generation: "build/9.9.9", ErrorFingerprint: "fp-aaa");
 
   /// <summary>

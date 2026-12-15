@@ -113,9 +113,9 @@ public class IdentityUnresolvedSettlementTests : EFCoreTestBase {
     await Assert.That(async () => await settlement.SettleAsync(valid with { MaxRows = IdentityUnresolvedSettlementRequest.MAX_ROWS + 1 }))
       .Throws<ArgumentException>();
     await Assert.That(async () => await settlement.SettleAsync(null!)).Throws<ArgumentNullException>();
-    await Assert.That(() => new PostgresIdentityUnresolvedSettlement(null!, TimeProvider.System, new ListLogger())).Throws<ArgumentNullException>();
+    await Assert.That(() => new PostgresIdentityUnresolvedSettlement(null!, new FakeTimeProvider(), new ListLogger())).Throws<ArgumentNullException>();
     await Assert.That(() => new PostgresIdentityUnresolvedSettlement(_connection(), null!, new ListLogger())).Throws<ArgumentNullException>();
-    await Assert.That(() => new PostgresIdentityUnresolvedSettlement(_connection(), TimeProvider.System, null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => new PostgresIdentityUnresolvedSettlement(_connection(), new FakeTimeProvider(), null!)).Throws<ArgumentNullException>();
     await Assert.That(await _textAsync("SELECT count(*)::text FROM wh_integrity_operator_settlements")).IsEqualTo("0")
       .Because("a refused call records nothing");
   }

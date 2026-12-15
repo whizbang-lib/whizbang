@@ -127,7 +127,9 @@ public partial class OriginPositionFillSqlTests {
 
   private Task<bool> _answersAsync(Guid origin, int answered, int unknown, StreamIntegrityOptions options) {
     return new OriginPositionStore(_connection()).RecordAnswersAsync(origin, answered, unknown,
-      options.OriginPositionFill.UnknownHeavyMinAnswers, options.OriginPositionFill.UnknownHeavyRatio, DateTimeOffset.UtcNow,
+      // The fill step's own clock (the services' FakeTimeProvider), so the sample and the step read one time.
+      options.OriginPositionFill.UnknownHeavyMinAnswers, options.OriginPositionFill.UnknownHeavyRatio,
+      new DateTimeOffset(2026, 11, 23, 12, 0, 0, TimeSpan.Zero),
       CancellationToken.None);
   }
 

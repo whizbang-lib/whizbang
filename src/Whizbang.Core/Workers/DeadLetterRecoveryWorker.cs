@@ -415,7 +415,7 @@ public partial class DeadLetterRecoveryWorker(
         // Issue #682: Pending with NOTHING outstanding and NOTHING counted means the
         // campaign's probe rows were destroyed (the retention purge can delete evidence
         // out from under a live campaign). Re-evaluating the same emptiness every scan
-        // waits forever — re-mint probes instead. BeginCanaryProbesAsync refreshes a
+        // waits forever, so the scan re-mints probes instead. BeginCanaryProbesAsync refreshes a
         // probe-less unresolved campaign from the surviving held rows.
         if (ownGeneration && verdict.ProbesOutstanding == 0 && verdict.ProbesSucceeded == 0 && verdict.ProbesFailed == 0) {
           var refreshed = await svc.BeginCanaryProbesAsync(

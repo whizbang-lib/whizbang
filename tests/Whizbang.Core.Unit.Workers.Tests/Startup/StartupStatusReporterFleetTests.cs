@@ -132,13 +132,16 @@ public class StartupStatusReporterFleetTests {
   /// #3087: the fleet section shows the integrity capability level each instance announces, and none for an instance of a
   /// release before it, so a rolling deploy shows which instances answer the integrity asks of the newest level.
   /// </summary>
+  // An arbitrary heartbeat time: the fleet section shows it as given, and nothing here reads it against a clock.
+  private static readonly DateTimeOffset _beatAt = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
+
   [Test]
   public async Task TheFleetSection_ShowsEachInstancesIntegrityLevel_AsItsSourceReadItAsync() {
     var current = Guid.Parse("01900000-0000-7000-8000-000000003087");
     var earlier = Guid.Parse("01900000-0000-7000-8000-000000003088");
     var source = new FixedFleetSource([
-      new FleetInstanceStatus(current, "svc", "h1", DateTimeOffset.UtcNow, []) { IntegrityLevel = 1 },
-      new FleetInstanceStatus(earlier, "svc", "h2", DateTimeOffset.UtcNow, []),
+      new FleetInstanceStatus(current, "svc", "h1", _beatAt, []) { IntegrityLevel = 1 },
+      new FleetInstanceStatus(earlier, "svc", "h2", _beatAt, []),
     ]);
 
     var report = await StartupStatusReporter.BuildAsync(
