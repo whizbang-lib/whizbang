@@ -23,6 +23,8 @@
     <InternalsVisibleTo Include="Whizbang.Data.EFCore.Postgres.Tests" />
     <InternalsVisibleTo Include="Whizbang.Data.Postgres.DataProtection.Integration.Tests" />
     <InternalsVisibleTo Include="Whizbang.Data.Dapper.Postgres.Tests" />
+    <!-- The wait bound (#3113) is asserted on its inputs, without a running test of the shape each case needs. -->
+    <InternalsVisibleTo Include="Whizbang.Testing.Tests" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />

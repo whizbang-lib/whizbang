@@ -30,4 +30,12 @@ public static class TestTimeouts {
   /// Scales a timeout value by the multiplier.
   /// </summary>
   public static TimeSpan Scale(TimeSpan timeout) => timeout * Multiplier;
+
+  internal static TimeSpan MinimumReserve => throw new NotImplementedException();
+
+  internal static TimeSpan Scale(TimeSpan timeout, TUnit.Core.TestContext? context) => throw new NotImplementedException();
+
+  internal static TimeSpan Bound(
+      TimeSpan wait, TimeSpan? testTimeout, DateTimeOffset? bodyStarted, DateTimeOffset? bodyEnded, DateTimeOffset now) =>
+    throw new NotImplementedException();
 }
