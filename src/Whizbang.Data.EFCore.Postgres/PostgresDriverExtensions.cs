@@ -276,6 +276,12 @@ public static class PostgresDriverExtensions {
             new FrameworkIndexBuildMaintenanceStep(
                 dbContextType,
                 sp.GetService<ILogger<FrameworkIndexBuildMaintenanceStep>>()));
+        // TURNKEY: the maintenance step that repairs digest buckets a restore before migration 1255 counted twice (#3072):
+        // it carries on the walk the upgrade started and repairs what it marked, bounded per cycle, with no operator step.
+        selector.Services.AddScoped<Whizbang.Core.Workers.IMaintenanceStep>(sp =>
+            new DoubledDigestBucketRepairMaintenanceStep(
+                dbContextType,
+                sp.GetService<ILogger<DoubledDigestBucketRepairMaintenanceStep>>()));
 
         // TURNKEY: Hosted service that runtime-registers RebuildPerspectiveCommandReceptor
         // with IReceptorRegistry at startup. Without this, dispatching RebuildPerspectiveCommand
@@ -555,6 +561,18 @@ public static class PostgresDriverExtensions {
         // <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, OriginPositionFillStep>(
           OriginPositionFillStep.FromServices));
+        // TURNKEY (#3067): this driver's receptors answer a position ask with the id a child placed by correspondence is held
+        // under, so the addressed-delivery hello announces it, and consumers ask its placed children for their ids.
+        // <docs>messaging/addressed-delivery#the-integrity-capability</docs>
+        selector.Services.TryAddSingleton(new global::Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement(
+          global::Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS));
+        // TURNKEY (#3087): the maintenance step that counts the live instances by the integrity level each heartbeat says,
+        // for the whizbang.stream_integrity.instances_by_level gauge.
+        // <docs>resilience/stream-integrity#integrity-instruments</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityLevelReportStep>(
+          IntegrityLevelReportStep.FromServices));
+        // TURNKEY (#3070, #3084): the notices the fill gives about an origin, each once per process.
+        selector.Services.TryAddSingleton<OriginNotices>();
         // TURNKEY: the maintenance step that settles, by verification, the received events an origin purged before it kept
         // positions (#2979): it proves their streams, asks the origin's digest of each epoch they belong to, and places them
         // only when the epoch verifies. Idle-gated and under the maintainer turn.
@@ -565,6 +583,9 @@ public static class PostgresDriverExtensions {
         // step that applies its queued requests in bounded batches under the maintainer duty, idle-gated.
         // <docs>resilience/integrity-exclusions</docs>
         selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.IIntegrityExclusions>(PostgresIntegrityExclusions.FromServices);
+        // TURNKEY: an operator's settlement of the identity-unresolved rows of an origin that will never name its
+        // children's ids (#3070): the API the operator endpoint calls. Never run by the framework itself.
+        selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.IIdentityUnresolvedSettlement>(PostgresIdentityUnresolvedSettlement.FromServices);
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityExclusionStep>(
           IntegrityExclusionStep.FromServices));
         // #1734: the scheduled disposition of sealed streams, on the same database as the archive store.

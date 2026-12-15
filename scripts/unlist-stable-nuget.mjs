@@ -25,6 +25,7 @@ import { gunzipSync } from 'zlib';
 
 const CANDIDATES = [
   'SoftwareExtravaganza.Whizbang.Central',
+  'SoftwareExtravaganza.Whizbang.Central.AzureKeyVault',
   'SoftwareExtravaganza.Whizbang.Central.Client',
   'SoftwareExtravaganza.Whizbang.CLI',
   'SoftwareExtravaganza.Whizbang.Core',

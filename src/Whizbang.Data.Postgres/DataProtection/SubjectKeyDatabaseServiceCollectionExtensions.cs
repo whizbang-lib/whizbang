@@ -31,14 +31,40 @@ public static class SubjectKeyDatabaseServiceCollectionExtensions {
         options.Schema = section["Schema"] ?? options.Schema;
         options.KeyEncryptionKey = section["KeyEncryptionKey"] ?? options.KeyEncryptionKey;
         options.KeyEncryptionKeyId = section["KeyEncryptionKeyId"] ?? options.KeyEncryptionKeyId;
+        // #3065: pseudonymized subject ids, and the pepper (a secret: never logged, never in the key database).
+        options.PseudonymizeSubjects = bool.TryParse(section["PseudonymizeSubjects"], out var pseudonymize) && pseudonymize;
+        options.SubjectPepper = section["SubjectPepper"] ?? options.SubjectPepper;
+        options.SubjectPepperId = section["SubjectPepperId"] ?? options.SubjectPepperId;
+        // #3089: key encryption keys a rotation retired, read until the re-wrap has moved every key off them.
+        foreach (var retired in section.GetSection("RetiredKeyEncryptionKeys").GetChildren()) {
+          options.RetiredKeyEncryptionKeys.Add(new RetiredKeyEncryptionKey { Id = retired["Id"] ?? string.Empty, Key = retired["Key"] });
+        }
+        foreach (var retired in section.GetSection("RetiredSubjectPeppers").GetChildren()) {
+          options.RetiredSubjectPeppers.Add(new RetiredSubjectPepper { Id = retired["Id"] ?? string.Empty, Pepper = retired["Pepper"] });
+        }
       }
       configure?.Invoke(options);
       return options;
     });
-    services.TryAddSingleton(sp => new PostgresSubjectKeyStore(sp.GetRequiredService<SubjectKeyDatabaseOptions>(), sp.GetService<TimeProvider>()));
+    services.TryAddSingleton(sp => Metered(
+      new PostgresSubjectKeyStore(sp.GetRequiredService<SubjectKeyDatabaseOptions>(), sp.GetService<TimeProvider>()), sp));
+    // #3018: the follower's first poll waits until the startup step below has created the feed's tables.
+    services.AddSingleton(sp =>
+      new SubjectErasureFollowerPrerequisite(sp.GetRequiredService<PostgresSubjectKeyStore>().WhenSchemaEnsuredAsync));
     services.AddWhizbangSubjectKeyStore(sp => sp.GetRequiredService<PostgresSubjectKeyStore>());
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IStartupStep, SubjectKeyDatabaseStartupStep>(sp =>
       new SubjectKeyDatabaseStartupStep(sp.GetRequiredService<PostgresSubjectKeyStore>(), sp.GetService<PostgresArchiveConnection>())));
     return services;
+  }
+
+  /// <summary>
+  /// Wires <paramref name="store"/> to the service's data protection meters (#3089): the keys each re-wrap batch moves and
+  /// the age of the oldest wrap in use.
+  /// </summary>
+  internal static PostgresSubjectKeyStore Metered(PostgresSubjectKeyStore store, IServiceProvider services) {
+    var metrics = services.GetRequiredService<SubjectDataProtectionMetrics>();
+    store.KeysRewrapped = metrics.CountRewrapped;
+    store.OldestWrapObserved = metrics.RecordOldestWrap;
+    return store;
   }
 }

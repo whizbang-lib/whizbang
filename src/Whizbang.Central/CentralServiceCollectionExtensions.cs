@@ -7,8 +7,10 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Whizbang.Central.Client;
 using Whizbang.Core.DataProtection;
+using Whizbang.Core.Observability;
 using Whizbang.Core.Offloads;
 using Whizbang.Core.OperatingMode;
+using Whizbang.Core.Transports;
 using Whizbang.Data.Postgres.DataProtection;
 
 namespace Whizbang.Central;
@@ -22,8 +24,9 @@ public static class CentralServiceCollectionExtensions {
   /// <c>Whizbang:Central</c>, then applies <paramref name="configure"/>; keeps keys in the separate key database
   /// (<c>AddWhizbangSubjectKeyDatabase</c>, configured from <c>Whizbang:DataProtection:KeyDatabase</c> and
   /// <paramref name="keyDatabase"/>), which is also this service's own <see cref="ISubjectKeyStore"/>, in process; and
-  /// registers the token issuer, the enrollment directory (<see cref="ICentralEnrollment"/>) and the metrics. Map the
-  /// endpoints with <c>MapWhizbangCentral()</c>.
+  /// registers the token issuer, the enrollment directory (<see cref="ICentralEnrollment"/>) and the metrics. With a
+  /// transport registered, every destroy that commits is announced on the broker (#3066), and the role's instances receive
+  /// the announcements like any service. Map the endpoints with <c>MapWhizbangCentral()</c>.
   /// </summary>
   /// <remarks>
   /// It composes into a dedicated host or into an application service, which then holds the role beside its own work. A
@@ -50,6 +53,33 @@ public static class CentralServiceCollectionExtensions {
     // logging is untouched and a bare service collection still logs.
     services.AddLogging();
     services.AddWhizbangSubjectKeyDatabase(keyDatabase);
+    // #3065: the key encryption key comes from the configured key backends (the key database's own, a registered vault),
+    // so the key database is built over the central service's choice of it, as are its signing keys.
+    services.TryAddSingleton<ICentralVaultKeyCatalog>(static sp => new PostgresCentralVaultKeys(
+      sp.GetRequiredService<SubjectKeyDatabaseOptions>(), sp.GetService<TimeProvider>() ?? TimeProvider.System));
+    services.TryAddSingleton(static sp => {
+      var vault = sp.GetService<ICentralKeyVault>();
+      return new CentralKeyProtection(sp.GetRequiredService<SubjectKeyDatabaseOptions>(), sp.GetRequiredService<WhizbangCentralOptions>(),
+        vault, vault is null ? null : sp.GetRequiredService<ICentralVaultKeyCatalog>(), sp.GetService<TimeProvider>() ?? TimeProvider.System);
+    });
+    services.Replace(ServiceDescriptor.Singleton(static sp => {
+      var options = sp.GetRequiredService<SubjectKeyDatabaseOptions>();
+      var protection = sp.GetRequiredService<CentralKeyProtection>();
+      var built = new SubjectKeyDatabaseOptions {
+        ConnectionString = options.ConnectionString,
+        Schema = options.Schema,
+        KeyEncryptionKeyId = options.KeyEncryptionKeyId,
+        KeyWrapper = protection.Wrapper,
+        PseudonymizeSubjects = options.PseudonymizeSubjects,
+        SubjectPepper = options.SubjectPepper,
+        SubjectPepperId = options.SubjectPepperId,
+        PepperSource = options.PepperSource ?? protection.PepperSource,
+      };
+      foreach (var retired in options.RetiredSubjectPeppers) {
+        built.RetiredSubjectPeppers.Add(retired);
+      }
+      return SubjectKeyDatabaseServiceCollectionExtensions.Metered(new PostgresSubjectKeyStore(built, sp.GetService<TimeProvider>()), sp);
+    }));
     services.AddSingleton(sp => {
       var options = WhizbangCentralOptions.Read(sp.GetService<IConfiguration>());
       configure?.Invoke(options);
@@ -62,7 +92,7 @@ public static class CentralServiceCollectionExtensions {
     services.TryAddSingleton<ICentralDirectory>(static sp => sp.GetRequiredService<PostgresCentralDirectory>());
     services.TryAddSingleton<ICentralEnrollment>(static sp => sp.GetRequiredService<ICentralDirectory>());
     services.TryAddSingleton(static sp => new CentralSigningKeys(
-      sp.GetRequiredService<ICentralDirectory>(), KeyWrapperOf(sp.GetRequiredService<SubjectKeyDatabaseOptions>()),
+      sp.GetRequiredService<ICentralDirectory>(), sp.GetRequiredService<CentralKeyProtection>().Wrapper,
       sp.GetRequiredService<WhizbangCentralOptions>(), sp.GetService<TimeProvider>() ?? TimeProvider.System));
     services.TryAddSingleton(static sp => new CentralTrustedIssuers(
       sp.GetRequiredService<WhizbangCentralOptions>(), sp.GetRequiredService<IHttpClientFactory>(), sp.GetService<TimeProvider>() ?? TimeProvider.System));
@@ -71,25 +101,35 @@ public static class CentralServiceCollectionExtensions {
       sp.GetRequiredService<WhizbangCentralOptions>(), sp.GetService<TimeProvider>() ?? TimeProvider.System));
     services.TryAddSingleton<ICentralKeyDestroyer>(static sp => new PostgresCentralKeyDestroyer(
       sp.GetRequiredService<PostgresSubjectKeyStore>(), sp.GetRequiredService<ISubjectKeyCache>()));
+    services.TryAddSingleton(static sp => new CentralKeyMigration(sp.GetRequiredService<PostgresSubjectKeyStore>(),
+      sp.GetRequiredService<PostgresCentralDirectory>(), sp.GetRequiredService<CentralKeyProtection>()));
+    services.TryAddSingleton<ICentralKeyBackend>(static sp => new KeyStoreCentralBackend(
+      sp.GetRequiredService<ISubjectKeyStore>(), sp.GetRequiredService<ICentralKeyDestroyer>()));
     services.TryAddSingleton(static sp => new CentralMetrics(sp.GetService<System.Diagnostics.Metrics.IMeterFactory>()));
+    // #3066: after a destroy commits, the feed's new head goes out on the broker when a transport is registered; the
+    // service's own eraser announces through it too, and the role's instances receive the notices like any service.
+    services.TryAddSingleton(static sp => new CentralErasureNotifier(
+      sp.GetService<ITransport>, sp.GetRequiredService<ISubjectKeyStore>(), sp.GetService<IServiceInstanceProvider>(),
+      sp.GetService<TimeProvider>() ?? TimeProvider.System, sp.GetRequiredService<SubjectDataProtectionMetrics>(),
+      sp.GetRequiredService<ILogger<CentralErasureNotifier>>()));
+    services.TryAddSingleton<ISubjectErasureAnnouncer>(static sp => sp.GetRequiredService<CentralErasureNotifier>());
+    SubjectErasureNoticeWorker.Register(services);
     services.TryAddSingleton(static sp => new CentralServer {
       Directory = sp.GetRequiredService<ICentralDirectory>(),
       Tokens = sp.GetRequiredService<CentralTokenService>(),
       SigningKeys = sp.GetRequiredService<CentralSigningKeys>(),
       Store = sp.GetRequiredService<ISubjectKeyStore>(),
       Destroyer = sp.GetRequiredService<ICentralKeyDestroyer>(),
+      Backend = sp.GetRequiredService<ICentralKeyBackend>(),
       Metrics = sp.GetRequiredService<CentralMetrics>(),
+      Notifier = sp.GetRequiredService<CentralErasureNotifier>(),
       OperatingState = sp.GetRequiredService<IOperatingState>(),
       Logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("Whizbang.Central"),
     });
     return services;
   }
 
-  /// <summary>The key database's key encryption key, which wraps the signing keys as it wraps every data key.</summary>
+  /// <summary>The key database's own key encryption key, with no vault registered: what wraps every key and the signing keys.</summary>
   internal static IMessageBodyKeyWrapper KeyWrapperOf(SubjectKeyDatabaseOptions options) =>
-    options.KeyWrapper ?? (string.IsNullOrWhiteSpace(options.KeyEncryptionKey?.Reveal())
-      ? throw new InvalidOperationException(
-        $"The central service has no key encryption key: set {SubjectKeyDatabaseOptions.SECTION}:KeyEncryptionKey (32 bytes in "
-        + "base64, from a secret store) or a KeyWrapper. Its signing keys are never stored unwrapped.")
-      : new LocalAesKeyWrapper(options.KeyEncryptionKeyId, Convert.FromBase64String(options.KeyEncryptionKey.Reveal())));
+    new CentralKeyProtection(options, new WhizbangCentralOptions(), vault: null, catalog: null, TimeProvider.System).Wrapper;
 }

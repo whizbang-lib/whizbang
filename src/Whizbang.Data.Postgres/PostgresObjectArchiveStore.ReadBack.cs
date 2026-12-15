@@ -18,12 +18,13 @@ public sealed partial class PostgresObjectArchiveStore {
   // The cursor before every key, where a pass starts.
   private static readonly IndexCursor _walkStart = new(Guid.Empty, long.MinValue);
 
-  // What an object still owes: its positions (800) or its carried events (908). 908's index has exactly this predicate.
-  private const string OWES_ANY = "(NOT m.positions_indexed OR NOT m.carried_indexed)";
+  // What an object still owes: its positions (800), its carried events (908), or its lines to a group whose removed rows
+  // are rebuilt from the archive (1320, #3074). 1320's index has exactly this predicate.
+  private const string OWES_ANY = "(NOT m.positions_indexed OR NOT m.carried_indexed OR m.removed_rebuild_owed)";
 
   // The manifest columns the walk reads, carried out of each branch so the batch is never joined back to the manifest.
   private const string WALK_COLUMNS = "m.stream_id, m.first_version, m.last_version, m.event_count, m.relative_path, " +
-    "m.byte_length, m.sha256, m.positions_indexed, m.carried_indexed, m.location_id";
+    "m.byte_length, m.sha256, m.positions_indexed, m.carried_indexed, m.location_id, m.removed_rebuild_owed";
 
   // One batch of the walk: $2 objects after the cursor ($3, $4), in key order. The objects homed in a configured location
   // come from an ordered range per location, each stopping at the batch size. An object held only as a copy can join the

@@ -80,6 +80,9 @@ public class ConfigurationKeyManifestTests {
       [$"Whizbang:Archive:AzureBlob:Replicas:{ConfigurationKeyRecorder.PLACEHOLDER}:ContainerName"] = "manifest-replica",
       // #2852: a trusted external issuer of the central service: the list index is the consumer's.
       [$"Whizbang:Central:TrustedIssuers:{ConfigurationKeyRecorder.PLACEHOLDER}:Issuer"] = "https://manifest.example",
+      // A retention policy (#3009): the list index is the consumer's, so it records as '*'.
+      [$"Whizbang:DataProtection:Retention:Policies:{ConfigurationKeyRecorder.PLACEHOLDER}:DataClass"] = "PersonalData",
+      [$"Whizbang:DataProtection:Retention:Policies:{ConfigurationKeyRecorder.PLACEHOLDER}:Period"] = "30.00:00:00",
     };
     foreach (var (key, value) in values ?? new Dictionary<string, string>()) {
       seeds[key] = value;
@@ -128,6 +131,8 @@ public class ConfigurationKeyManifestTests {
     // #2852: the central service, as a host that holds the role registers it (its client is composed apart below: one
     // service never registers both).
     Whizbang.Central.CentralServiceCollectionExtensions.AddWhizbangCentral(services);
+    // #3065: the central service's Azure Key Vault backend, as a host that keeps its key encryption key there registers it.
+    Whizbang.Central.AzureKeyVault.AzureKeyVaultCentralServiceCollectionExtensions.AddWhizbangCentralAzureKeyVault(services);
 
     await using var provider = services.BuildServiceProvider();
     foreach (var optionsType in _configuredOptionsTypes(services)) {
@@ -182,6 +187,9 @@ public class ConfigurationKeyManifestTests {
     // #2980: the erasure feed follower's options are read from configuration by a factory registered as IOptions<>.
     _tryResolve(() => provider.GetService<IOptions<Whizbang.Core.DataProtection.SubjectErasureFollowerOptions>>()?.Value,
       "SubjectErasureFollowerOptions");
+    // #3009: the retention sweep's options and policies are read from configuration by a factory registered as IOptions<>.
+    _tryResolve(() => provider.GetService<IOptions<Whizbang.Core.DataProtection.SubjectRetentionOptions>>()?.Value,
+      "SubjectRetentionOptions");
 
     // #2852: the central-service client, composed as a service that calls the central service registers it.
     var client = new ServiceCollection().AddSingleton<IConfiguration>(configuration);
@@ -292,6 +300,14 @@ public class ConfigurationKeyManifestTests {
     "Whizbang:Offloads:AzureBlob:*:ConnectionString",
     "Whizbang:Storage:AzureBlob:Archive:ConnectionString",
     "Whizbang:Storage:AzureBlob:Offloads:ConnectionString",
+    // #3065: the key database's settings are built by its registration's factory, not bound as options, so the harness
+    // cannot read them back: its connection string, its key encryption key, and the subject peppers.
+    "Whizbang:DataProtection:KeyDatabase:ConnectionString",
+    "Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey",
+    "Whizbang:DataProtection:KeyDatabase:SubjectPepper",
+    "Whizbang:DataProtection:KeyDatabase:RetiredSubjectPeppers:*:Pepper",
+    // #3089: a key encryption key a rotation retired, read by the same factory.
+    "Whizbang:DataProtection:KeyDatabase:RetiredKeyEncryptionKeys:*:Key",
   ];
 
   private const string SENTINEL = "sentinel:";

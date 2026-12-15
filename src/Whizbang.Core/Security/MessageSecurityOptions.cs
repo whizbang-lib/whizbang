@@ -58,6 +58,23 @@ public sealed class MessageSecurityOptions {
   public bool RequireContextForLocalDispatch { get; set; }
 
   /// <summary>
+  /// When true, a send handled nowhere in this process (it only goes to the outbox, for another service) is refused at the
+  /// caller, before anything is written, when the caller has no security context and <see cref="AllowAnonymous"/> is
+  /// false: every receiver under the same policy would refuse it for the missing context, and the error belongs with the
+  /// caller that can fix it (#3079). DEFAULT: TRUE.
+  /// </summary>
+  /// <remarks>
+  /// <para>Set it to false when the receivers establish the context another way, such as an extractor that reads a token
+  /// from the payload. A send also handled here keeps running without a context (<see cref="RequireContextForLocalDispatch"/>
+  /// governs that), and a receiver refuses its copy under its own policy. Control-plane messages, system events and
+  /// <see cref="ExemptMessageTypes"/> are never refused. It has no effect without message security registered.</para>
+  /// </remarks>
+  /// <docs>fundamentals/security/message-security#remote-sends</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ARemoteOnlySend_WithoutACallerContext_IsRefusedBeforeAnythingIsWrittenAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ARemoteOnlySend_WithoutACallerContext_IsSent_WhenNothingRequiresAContextAsync</tests>
+  public bool RefuseRemoteSendsWithoutContext { get; set; } = true;
+
+  /// <summary>
   /// When true, logs security context establishment for audit.
   /// DEFAULT: TRUE.
   /// </summary>

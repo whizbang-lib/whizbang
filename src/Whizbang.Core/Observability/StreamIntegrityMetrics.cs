@@ -373,11 +373,76 @@ public sealed class StreamIntegrityMetrics {
   public PassiveCounter<long> OriginPositionsEscalated { get; }
 
   /// <summary>
+  /// #3087: integrity answers that were not evidence, tagged by <c>kind</c>, the question the answer's level could not
+  /// answer (<c>composite_child_unknown</c>: a composite child answered unknown; <c>placed_child_ids</c>: a placed child's
+  /// re-ask). Such an answer counts toward nothing, and the question stays open.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-counts-only-for-the-questions-its-level-can-answer</docs>
+  public PassiveCounter<long> IncompatibleAnswers { get; }
+
+  /// <summary>
   /// #3016: integrity requests dropped before they were sent because the same request (same origin, same events, same
   /// kind) had already been sent in the same cycle, tagged by <c>kind</c>.
   /// </summary>
   /// <docs>resilience/stream-integrity#one-request-per-cycle</docs>
   public PassiveCounter<long> DuplicateRequestsDropped { get; }
+
+  /// <summary>
+  /// Round 11 (#3068): ask sources of the origin-position fill that failed in a cycle, tagged by <c>source</c>
+  /// (<see cref="OriginPositionFillSources"/>). A failed source costs that source the cycle: the fill's other sources and
+  /// its stream-version asks still run, and the step reports the failure to the maintenance cycle, which counts a step that
+  /// keeps failing (<c>whizbang.maintenance.task_failures</c>).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PlacedChildReask.cs:Step_APlacedChildAskThatFails_StillSendsTheWalksAndTheVersionAsks_AndCountsTheFailureAsync</tests>
+  public PassiveCounter<long> OriginPositionFillSourceFailures { get; }
+
+  /// <summary>
+  /// #3071, #3075: held-subset searches of one-epoch windows, one per (tenant, type) bucket searched, tagged by
+  /// <c>outcome</c> (<see cref="HeldSubsetOutcomes"/>): <c>placed</c>, or why nothing was.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_AHeldSubsetNothingPlaces_IsAMismatch_AndItsOutcomeIsCountedAsync</tests>
+  public PassiveCounter<long> HeldSubsetSearches { get; }
+
+  /// <summary>The outcomes of a held-subset search: the values of <see cref="HeldSubsetSearches"/>' <c>outcome</c> tag.</summary>
+  public static IReadOnlyList<string> HeldSubsetOutcomes { get; } =
+    ["placed", "no-match", "ambiguous", "candidates-over-cap", "subset-size-over-cap", "combinations-over-cap", "not-one-epoch", "no-deficit"];
+
+  /// <summary>
+  /// #3072: digest buckets the doubled-bucket repair took, one per bucket, tagged by <c>outcome</c>
+  /// (<see cref="DoubledDigestBucketOutcomes"/>): <c>repaired</c> (rewritten), <c>already-true</c> or <c>gone</c> (cleared,
+  /// nothing written), or a refusal (<see cref="DoubledDigestBucketRefusals"/>), which is never written.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-bucket-an-older-restore-counted-twice</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.DoubledBucketRepairStep.cs:TheStep_RepairsMarkedBuckets_ReportsEachAndGaugesWhatIsLeftAsync</tests>
+  public PassiveCounter<long> DoubledDigestBucketRepairs { get; }
+
+  /// <summary>The refusals of the doubled-bucket repair: the outcomes it reports and keeps marked, never writing the bucket.</summary>
+  public static IReadOnlyList<string> DoubledDigestBucketRefusals { get; } =
+    ["not-wholly-live", "unrecognized"];
+
+  /// <summary>Every outcome of the doubled-bucket repair: the values of <see cref="DoubledDigestBucketRepairs"/>' <c>outcome</c> tag.</summary>
+  public static IReadOnlyList<string> DoubledDigestBucketOutcomes { get; } =
+    ["repaired", "already-true", "gone", .. DoubledDigestBucketRefusals];
+
+  /// <summary>
+  /// #3074: groups the removed-row work took, one per group, tagged by <c>outcome</c> (<see cref="RemovedRowOutcomes"/>):
+  /// <c>given-back</c> or <c>rebuilt</c> (written), <c>undecided</c> (queued for the rebuild), <c>reading</c> (its objects
+  /// still to be read back), or <c>unbalanced</c> or <c>refused</c> (nothing written, kept and reported).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-removed-count-with-no-event-behind-it</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowStep.cs:TheStep_ChecksEveryGroupOnce_GivesBackRebuildsAndReportsAsync</tests>
+  public PassiveCounter<long> RemovedRowGiveBacks { get; }
+
+  /// <summary>Every outcome of the removed-row work: the values of <see cref="RemovedRowGiveBacks"/>' <c>outcome</c> tag.</summary>
+  public static IReadOnlyList<string> RemovedRowOutcomes { get; } =
+    ["given-back", "undecided", "unbalanced", "rebuilt", "reading", "refused"];
+
+  /// <summary>The ask sources of the origin-position fill, in the order a cycle asks them: the values of
+  /// <see cref="OriginPositionFillSourceFailures"/>' <c>source</c> tag.</summary>
+  public static IReadOnlyList<string> OriginPositionFillSources { get; } =
+    ["exclusions", "places", "placed-children", "walk", "stream-versions"];
 
   /// <summary>
   /// #2979: received events placed in an epoch by verification, their origin having purged them before it kept positions,
@@ -703,6 +768,33 @@ public sealed class StreamIntegrityMetrics {
     DuplicateRequestsDropped = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.duplicate_requests_dropped",
       description: "Integrity requests dropped before they were sent, as repeats of one sent in the same cycle; tagged by kind");
+    OriginPositionFillSourceFailures = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_position_fill_source_failures",
+      description: "Ask sources of the origin-position fill that failed in a cycle (the others still ran); tagged by source");
+    OriginPositionFillSourceFailures.Touch("source", OriginPositionFillSources);
+    HeldSubsetSearches = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.held_subset_searches",
+      description: "Held-subset searches of one-epoch windows, one per bucket searched; tagged by outcome (placed, or why nothing was)");
+    HeldSubsetSearches.Touch("outcome", HeldSubsetOutcomes);
+    DoubledDigestBucketRepairs = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.doubled_digest_bucket_repairs",
+      description: "Digest buckets a restore before migration 1255 counted twice, taken by the repair; tagged by outcome (repaired, already-true, gone, or why it was refused)");
+    DoubledDigestBucketRepairs.Touch("outcome", DoubledDigestBucketOutcomes);
+    RemovedRowGiveBacks = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.removed_row_give_backs",
+      description: "Groups the removed-row work took (#3074), one per group; tagged by outcome (given-back, rebuilt, undecided, reading, or why nothing was written)");
+    RemovedRowGiveBacks.Touch("outcome", RemovedRowOutcomes);
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.removed_row_findings",
+      _observeRemovedRowFindings,
+      description: "Groups whose removed counts have no event behind them (#3074), by shape: held-live (counted as removed while held) or unbalanced (not the sum of the carried parts)");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.doubled_digest_buckets",
+      _observeDoubledDigestBuckets,
+      description: "Digest buckets marked as counted twice by a restore before migration 1255 (#3072), by state: pending (waiting for the repair) or refused (kept marked, never written)");
+    IncompatibleAnswers = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.incompatible_answers",
+      description: "Integrity answers that were not evidence because the answering instance's level could not answer the question; tagged by kind: composite_child_unknown or placed_child_ids");
     OriginPositionsEscalated = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origin_positions_escalated",
       description: "Received events escalated to an operator, their origin having answered them unknown the resolution bound's number of times; tagged by origin");
@@ -710,6 +802,16 @@ public sealed class StreamIntegrityMetrics {
       "whizbang.stream_integrity.origin_positions_awaiting_operator",
       () => _perOrigin(_awaitingOperator),
       description: "Received events escalated to an operator and still unsettled (held without a position, not placed), per origin");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.identity_unresolved_buckets",
+      _observeIdentityUnresolved,
+      description: "Ledger rows of composite children held under legacy ids whose origin ids are not resolved yet (#3070), per origin "
+                   + "and announced (true when the origin names ids on request, false when it never announced it, so it is never asked)");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.instances_by_level",
+      _observeInstancesByLevel,
+      description: "Live instances of this service by the integrity capability level each announces in its heartbeat (#3087), "
+                   + "per level; an instance of a release before it announces none and counts as level 0");
     EventsPlacedByVerification = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.events_placed",
       description: "Received events placed in an epoch by verification, purged by their origin before it kept positions; tagged by origin");
@@ -796,6 +898,19 @@ public sealed class StreamIntegrityMetrics {
         return measurements;
       },
       description: "Per-origin verified watermark — the exclusive end of the highest window that audited clean and complete");
+
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.ledger_backpressure_open_rows",
+      () => {
+        var held = _ledger.Backpressure;
+        var measurements = new Measurement<long>[held.Count];
+        for (var i = 0; i < held.Count; i++) {
+          measurements[i] = new Measurement<long>(held[i].OpenRows,
+            new KeyValuePair<string, object?>(ORIGIN_SERVICE_ID_TAG, held[i].OriginServiceId.ToString()));
+        }
+        return measurements;
+      },
+      description: "Open ledger stream rows of each origin at the cap (#3083): while it reports, that origin's audit opens no new stream row, and the differences wait for rows to close");
 
     _ = meter.CreateObservableGauge(
       "whizbang.stream_integrity.unhealed_buckets",
@@ -1058,6 +1173,74 @@ public sealed class StreamIntegrityMetrics {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownBackoff.cs:Step_PublishesTheEventsAwaitingAnOperator_PerOriginAsync</tests>
   public void UpdateOriginPositionsAwaitingOperator(IReadOnlyList<(Guid OriginServiceId, long Awaiting)>? awaiting) =>
     _awaitingOperator = awaiting ?? [];
+
+  private volatile long[] _doubledDigestBuckets = [0, 0];   // pending, refused: replaced whole, so a reading is never torn
+
+  /// <summary>
+  /// #3072: publishes the marked doubled buckets left after a repair cycle: those waiting and those refused.
+  /// </summary>
+  /// <param name="pending">The marked buckets waiting for the repair.</param>
+  /// <param name="refused">The marked buckets the repair refused, kept for the report.</param>
+  /// <docs>resilience/stream-integrity#a-bucket-an-older-restore-counted-twice</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.DoubledBucketRepairStep.cs:TheStep_RepairsMarkedBuckets_ReportsEachAndGaugesWhatIsLeftAsync</tests>
+  public void UpdateDoubledDigestBuckets(long pending, long refused) =>
+    _doubledDigestBuckets = [pending, refused];
+
+  private Measurement<long>[] _observeDoubledDigestBuckets() {
+    var reading = _doubledDigestBuckets;
+    return [new Measurement<long>(reading[0], new KeyValuePair<string, object?>("state", "pending")),
+            new Measurement<long>(reading[1], new KeyValuePair<string, object?>("state", "refused"))];
+  }
+
+  private volatile long[] _removedRowFindings = [0, 0];   // held-live, unbalanced: replaced whole, so a reading is never torn
+
+  /// <summary>
+  /// #3074: publishes the groups whose removed counts have no event behind them, read after each removed-row cycle.
+  /// </summary>
+  /// <param name="heldLive">The groups counting as removed events the store holds.</param>
+  /// <param name="unbalanced">The groups whose removed rows are not the sum of their carried parts.</param>
+  /// <docs>resilience/stream-integrity#a-removed-count-with-no-event-behind-it</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowStep.cs:TheStep_ChecksEveryGroupOnce_GivesBackRebuildsAndReportsAsync</tests>
+  public void UpdateRemovedRowFindings(long heldLive, long unbalanced) =>
+    _removedRowFindings = [heldLive, unbalanced];
+
+  private Measurement<long>[] _observeRemovedRowFindings() {
+    var reading = _removedRowFindings;
+    return [new Measurement<long>(reading[0], new KeyValuePair<string, object?>("shape", "held-live")),
+            new Measurement<long>(reading[1], new KeyValuePair<string, object?>("shape", "unbalanced"))];
+  }
+
+  private volatile IReadOnlyList<IntegrityLevelInstances> _instancesByLevel = [];
+
+  /// <summary>
+  /// #3087: publishes how many live instances of this service announce each integrity capability level in their
+  /// heartbeat, read each maintenance cycle by the integrity level report.
+  /// </summary>
+  /// <param name="readings">One per level at least one live instance announces.</param>
+  /// <docs>resilience/stream-integrity#integrity-instruments</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/StreamIntegrityObservabilityMetricsTests.cs:InstancesByLevel_ReportsEachLevelItIsGiven_AndNothingBeforeAReadingAsync</tests>
+  public void UpdateInstancesByLevel(IReadOnlyList<IntegrityLevelInstances> readings) => _instancesByLevel = readings;
+
+  private IEnumerable<Measurement<long>> _observeInstancesByLevel() =>
+    _instancesByLevel.Select(r => new Measurement<long>(r.Instances,
+      new KeyValuePair<string, object?>("level", r.Level.ToString(System.Globalization.CultureInfo.InvariantCulture))));
+
+  private volatile IReadOnlyList<IdentityUnresolvedReading> _identityUnresolved = [];
+
+  /// <summary>
+  /// #3070: publishes, per origin, the unresolved identity rows this service holds (composite children placed under their
+  /// legacy ids whose origin ids the re-ask has not resolved yet), read each maintenance cycle by the position fill.
+  /// </summary>
+  /// <param name="readings">One per origin holding such rows.</param>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PlacedChildReask.cs:Step_CountsUnresolvedRowsByOrigin_AndWarnsOnceAboutAnOriginThatNeverAnnounced_PastTheAgeAsync</tests>
+  public void UpdateIdentityUnresolved(IReadOnlyList<IdentityUnresolvedReading> readings) =>
+    _identityUnresolved = readings;
+
+  private IEnumerable<Measurement<long>> _observeIdentityUnresolved() =>
+    _identityUnresolved.Select(r => new Measurement<long>(r.Buckets,
+      new KeyValuePair<string, object?>(ORIGIN_SERVICE_ID_TAG, r.OriginServiceId.ToString()),
+      new KeyValuePair<string, object?>("announced", r.NamesIds ? "true" : "false")));
 
   private static Measurement<long>[] _perOrigin(IReadOnlyList<(Guid OriginServiceId, long Count)> counts) {
     var measurements = new Measurement<long>[counts.Count];
@@ -1342,7 +1525,21 @@ public sealed record LedgerGaugeSnapshot {
   /// <summary>Per-origin verified watermarks (one gauge series each). Empty until the collector
   /// reads the seals — a tiny table it visits in the same breath as the ledger summary.</summary>
   public IReadOnlyList<OriginSeal> Seals { get; init; } = [];
+
+  /// <summary>
+  /// #3083: the origins whose open ledger rows are at the cap, whose audit opens no new stream row until rows close. Read
+  /// in the same breath as the seals.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-ledger-is-a-bounded-work-queue</docs>
+  public IReadOnlyList<LedgerBackpressure> Backpressure { get; init; } = [];
 }
+
+/// <summary>#3083: an origin under ledger backpressure, for the gauge and the alert.</summary>
+/// <param name="OriginServiceId">The origin.</param>
+/// <param name="Since">When its open stream rows reached the cap.</param>
+/// <param name="OpenRows">Its open stream rows.</param>
+/// <docs>resilience/stream-integrity#the-ledger-is-a-bounded-work-queue</docs>
+public sealed record LedgerBackpressure(Guid OriginServiceId, DateTimeOffset Since, long OpenRows);
 
 /// <summary>One origin's verified watermark, for the <c>sealed_through</c> gauge.</summary>
 /// <param name="OriginServiceId">The audited origin.</param>
@@ -1528,3 +1725,23 @@ public sealed record IntegritySealReading {
 /// <docs>resilience/stream-integrity#integrity-instruments</docs>
 public sealed record LaneSeal(
   Guid OriginServiceId, long SealedThrough, double AgeSeconds, long? OpenWindowEvents = null, bool OpenWindowCapped = false);
+
+/// <summary>
+/// #3070: one origin's unresolved identity rows: composite children a consumer placed under their legacy ids whose origin
+/// ids the placed-child re-ask has not resolved yet.
+/// </summary>
+/// <param name="OriginServiceId">The origin.</param>
+/// <param name="OriginServiceName">Its name, from its checkpoints; its id when none was recorded.</param>
+/// <param name="NamesIds">Whether it names its children's ids on request (it announced so, or answered as such a release
+/// does); when false it is never asked, and its rows hold its seal until it is upgraded.</param>
+/// <param name="Buckets">The unresolved ledger rows.</param>
+/// <param name="OldestLostAt">When the oldest of them was recorded.</param>
+/// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+public readonly record struct IdentityUnresolvedReading(
+  Guid OriginServiceId, string OriginServiceName, bool NamesIds, long Buckets, DateTimeOffset OldestLostAt);
+
+/// <summary>How many live instances of the service announce one integrity capability level in their heartbeat (#3087).</summary>
+/// <param name="Level">The level; an instance that announced none, or no whole number, counts as level 0.</param>
+/// <param name="Instances">The live instances announcing it.</param>
+/// <docs>resilience/stream-integrity#integrity-instruments</docs>
+public readonly record struct IntegrityLevelInstances(int Level, long Instances);

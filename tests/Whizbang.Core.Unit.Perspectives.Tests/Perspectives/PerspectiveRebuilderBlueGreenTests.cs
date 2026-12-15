@@ -448,7 +448,8 @@ public partial class PerspectiveRebuilderBlueGreenTests {
     public Fixture(
         FakeSwapper? swapper, BlueGreenRebuildOptions? options = null, FakeCollectives? collectives = null, bool withInfo = true,
         IDutyElector? elector = null, TimeProvider? time = null,
-        Microsoft.Extensions.Logging.ILogger<PerspectiveRebuilder>? logger = null, IPerspectiveCheckpointCompleter? completer = null) {
+        Microsoft.Extensions.Logging.ILogger<PerspectiveRebuilder>? logger = null, IPerspectiveCheckpointCompleter? completer = null,
+        IPerspectiveRebuildRequestHandler? requests = null) {
       Runner = new RecordingRunner();
       var services = new ServiceCollection();
       services.AddSingleton<IPerspectiveRunnerRegistry>(new Registry(Runner, withInfo));
@@ -470,6 +471,9 @@ public partial class PerspectiveRebuilderBlueGreenTests {
       }
       if (completer is not null) {
         services.AddSingleton(completer);
+      }
+      if (requests is not null) {
+        services.AddSingleton(requests);
       }
       var provider = services.BuildServiceProvider();
       Rebuilder = new PerspectiveRebuilder(provider.GetRequiredService<IServiceScopeFactory>(),
@@ -503,6 +507,9 @@ public partial class PerspectiveRebuilderBlueGreenTests {
     public PerspectiveRebuilder? Rebuilder { get; set; }
     public Type PerspectiveType => typeof(object);
 
+    /// <summary>#3103: streams whose replay fails, as a fold that throws does.</summary>
+    public HashSet<Guid> FailFor { get; } = [];
+
     /// <summary>The sink each replayed row is staged through while a staging load is begun, as a driver's store stages it.</summary>
     public IPerspectiveBulkLoadSink? Stage { get; set; }
 
@@ -531,6 +538,9 @@ public partial class PerspectiveRebuilderBlueGreenTests {
       var status = await Rebuilder!.GetRebuildStatusAsync(perspectiveName, cancellationToken);
       Runs.Add(new Run(streamId, PerspectiveTableRedirect.Resolve(TABLE), status!.Phase, status,
         PerspectiveStagingLoad.For(PerspectiveTableRedirect.Resolve(TABLE)) is not null));
+      if (FailFor.Contains(streamId)) {
+        throw new InvalidOperationException($"the fold of {streamId} failed");
+      }
       _stage(streamId);
       if (Runs.Count == 1) {
         OnFirstRun?.Invoke();
@@ -608,6 +618,11 @@ public partial class PerspectiveRebuilderBlueGreenTests {
 
     public Task DeleteRowsAsync(string table, IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken) {
       Deleted.Add([.. ids]);
+      return Task.CompletedTask;
+    }
+
+    public Task CopyRowsAsync(string fromTable, string toTable, IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken) {
+      Calls.Add($"copy {fromTable}->{toTable} [{string.Join(",", ids)}]");
       return Task.CompletedTask;
     }
 

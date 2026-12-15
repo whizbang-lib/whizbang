@@ -57,4 +57,31 @@ public class ConvergenceVerdictTests {
     await Assert.That(verdict).IsEqualTo(new ConvergenceVerdict(
       ConvergenceOutcome.Stopped, BlockerKind.LegacyChildPlacedUnderItsLegacyId, LivenessFinding.RepeatedAsk, false));
   }
+
+  private static ConvergenceVerdict _stoppedAt(BlockerKind kind) => new(ConvergenceOutcome.Stopped, kind, LivenessFinding.None, false);
+
+  /// <summary>
+  /// Round 11 (#3067): with both sides on this release, the origin names a placed child's id and the consumer asks for it,
+  /// so a stop at a legacy child placed under its own id is no accepted end, even for a capability that accepts a stop at
+  /// a named blocker. Only a run with an earlier release on one side may stop there.
+  /// </summary>
+  [Test]
+  public async Task AStopAtALegacyChildPlacedUnderItsLegacyId_IsAcceptedOnlyWithAnEarlierReleaseOnASideAsync() {
+    var stopped = _stoppedAt(BlockerKind.LegacyChildPlacedUnderItsLegacyId);
+
+    await Assert.That(new Tenants().Accepts(stopped)).IsFalse()
+      .Because("both sides run this release: the re-ask must resolve the child and the pair must seal");
+    await Assert.That(new EarlierReleasePeer("origin").Accepts(stopped)).IsTrue()
+      .Because("an earlier origin names no id, so the consumer cannot resolve the child");
+    await Assert.That(new EarlierReleasePeer("consumer").Accepts(stopped)).IsTrue()
+      .Because("an earlier consumer never learns that its origin names ids, so it never asks");
+  }
+
+  [Test]
+  public async Task AStopAtAnotherNamedBlocker_IsStillAccepted_AndAnUnexplainedOneNeverAsync() {
+    await Assert.That(new Tenants().Accepts(_stoppedAt(BlockerKind.NeverReceived))).IsTrue();
+    await Assert.That(new Tenants().Accepts(_stoppedAt(BlockerKind.Unexplained))).IsFalse();
+    await Assert.That(new EarlierReleasePeer("origin").Accepts(_stoppedAt(BlockerKind.Unexplained))).IsFalse();
+    await Assert.That(new Tenants().Accepts(ConvergenceVerdict.Converges)).IsTrue();
+  }
 }

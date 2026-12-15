@@ -721,6 +721,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
           }
         } else if (state.RowWrite == RowWriteKind.Upsert) {
           (write, heldRow) = await _prepareUpsertAsync(state, cancellationToken);
+        } else if (state.RowWrite == RowWriteKind.RemoveStale) {
+          // #3081: a rebuild's fold produced no model over a stored row; the row goes, with no purge marker.
+          write = _perspectiveStore.PreparePurge(streamId);
         }
         if (write is null && state.RowWrite != RowWriteKind.None) {
           // The store cannot write this row set-based: the per-pair path writes it, re-reading the row, so nothing
@@ -895,6 +898,12 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     Upsert,
     /// <summary>Write the records a delete, an undelete or a new life moved (#3063), each on its own life.</summary>
     Lives,
+    /// <summary>
+    /// Remove a stored row a rebuild's fold does not produce (#3081): no event produced a model, so the stream owes no row,
+    /// and the row is stale. No purge marker: no event deleted the record, and a later event that produces a model writes
+    /// the row again.
+    /// </summary>
+    RemoveStale,
   }
 
   /// <summary>
@@ -1188,7 +1197,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       UpdatedModel = currentModel,
       // True once Apply has contributed a concrete model OR the row came from DB.
       // When false at save time, updatedModel is only the scaffolded default and must not be written.
-      HasWrittenUpdate = modelLoadedFromDb,
+      // #3081: a rebuild re-derives the row from empty, so a stored row is not a model it produced: only an Apply that
+      // returns one is, and a fold with none removes the stored row (_noModelRowWrite) instead of writing the default.
+      HasWrittenUpdate = modelLoadedFromDb && !rebuilding,
       PendingPurge = startedPurged,  // True while the stream is purged: the row is (to be) removed
       Lives = startedDeleted is { } deleted
         ? global::Whizbang.Core.Perspectives.PerspectiveLifeLedger<TModel>.Deleted(
@@ -2175,7 +2186,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       state.ScopeWrite = _resolveScopeWrite(state.LastScope, state.ApplyRead, state.ModelLoadedFromDb, state.ScopeEventScope);
       state.RowWrite = movesLives ? RowWriteKind.Lives : RowWriteKind.Upsert;
     } else {
-      state.RowWrite = RowWriteKind.None;
+      state.RowWrite = _noModelRowWrite(state);
     }
   }
 
@@ -2189,6 +2200,13 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   private static bool _writesTheModel(bool hasWrittenUpdate, bool movesLives, bool endsDeleted) =>
       hasWrittenUpdate || (movesLives && endsDeleted);
 
+  /// <summary>
+  /// The row write of a batch in which no event produced a model (#3081): a rebuild folds the whole stream and is the
+  /// truth, so a stored row its fold does not produce is removed; a live batch folds onto the row and never judges it.
+  /// </summary>
+  private static RowWriteKind _noModelRowWrite(ApplyState state) =>
+    state.Rebuilding && state.ModelLoadedFromDb ? RowWriteKind.RemoveStale : RowWriteKind.None;
+
   /// <summary>Makes the row write <see cref="_beginRowWriteAsync"/> decided, one row at a time: the per-pair write.</summary>
   /// <returns>Whether the row was written or purged.</returns>
   private async Task<bool> _writeRowAsync(ApplyState state, CancellationToken cancellationToken) {
@@ -2201,6 +2219,15 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       await _perspectiveStore.PurgeAsync(streamId, cancellationToken);
       _logger.LogDebug(
           "Model purged for {PerspectiveName} stream {StreamId}",
+          perspectiveName,
+          streamId
+      );
+      return true;
+    }
+    if (state.RowWrite == RowWriteKind.RemoveStale) {
+      await _perspectiveStore.PurgeAsync(streamId, cancellationToken);
+      _logger.LogDebug(
+          "Rebuild of {PerspectiveName} removed the row of stream {StreamId}: its fold produces no model",
           perspectiveName,
           streamId
       );
@@ -2496,8 +2523,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       JsonDocument? modelAtLastEvent,
       CancellationToken cancellationToken) {
     if (state.RowWrite is not (RowWriteKind.Upsert or RowWriteKind.Lives)) {
-      // No event produced a model, so there was nothing to write (#2252); a purge reports nothing.
-      return (null, state.PendingPurge
+      // No event produced a model, so there was nothing to write (#2252); a purge, and a rebuild's removal of a stale row
+      // (#3081), report nothing: the row changed.
+      return (null, state.PendingPurge || state.RowWrite == RowWriteKind.RemoveStale
           ? global::Whizbang.Core.Perspectives.PerspectiveRowUnchangedReason.Unreported
           : global::Whizbang.Core.Perspectives.PerspectiveRowUnchangedReason.NoModel);
     }

@@ -90,6 +90,8 @@ internal static class IntegrityEntryPoints {
       "writes the lifecycle rows of streams stored before lifecycle rows were kept; archive refusals read them"),
     ["StreamDigestIdLaneBackfillMaintenanceStep"] = EntryPointClass.Settles(IntegrityEra.DigestsBeforeIdLanes, IntegrityMechanism.Folds,
       "fills the id lanes of stream digests folded before id lanes were kept"),
+    ["DoubledDigestBucketRepairMaintenanceStep"] = EntryPointClass.Settles(IntegrityEra.RestoredAfterRollOffUnderTheLegacyUncarry,
+      IntegrityMechanism.Folds, "recomputes digest buckets a restore before 1255 counted twice, and takes their events out of their epochs' removed part"),
 
     // ── move integrity state, not driven yet ──
     ["IntegrityDeliveryWorker"] = EntryPointClass.Wire(IntegrityMechanism.RepairAndRedelivery),
@@ -113,7 +115,8 @@ internal static class IntegrityEntryPoints {
       "deletes archive objects past their retention; needs an object store"),
 
     // ── not integrity ──
-    ["AddressedDeliveryWorker"] = EntryPointClass.NotIntegrity(WORK),
+    // #3067: its hello announces this service's integrity capability, which opens the placed-child re-ask of its consumers.
+    ["AddressedDeliveryWorker"] = EntryPointClass.Cycle(IntegrityMechanism.PositionFill),
     ["BacklogAgeWorker"] = EntryPointClass.NotIntegrity("measures backlog age for metrics"),
     ["ClaimWorker"] = EntryPointClass.NotIntegrity(WORK),
     ["CoalesceShipWorker"] = EntryPointClass.NotIntegrity(WORK),
@@ -194,6 +197,8 @@ internal static class IntegrityEntryPoints {
     ["ServiceBusConsumerWorker"] = EntryPointClass.NotIntegrity(WORK),
     ["TransportDeadLetterDrainWorker"] = EntryPointClass.NotIntegrity(WORK),
     ["EventTypeBytesSampler"] = EntryPointClass.NotIntegrity(METRICS),
+    // #3087: counts the live instances by the integrity level each heartbeat says, for a gauge; it reads the registry only.
+    ["IntegrityLevelReportStep"] = EntryPointClass.NotIntegrity(METRICS),
     ["NotifyDebounceStatsCollector"] = EntryPointClass.NotIntegrity(METRICS),
     ["PendingReclamationSampler"] = EntryPointClass.NotIntegrity(METRICS),
     ["TableStatisticsCollector"] = EntryPointClass.NotIntegrity(METRICS),
@@ -206,6 +211,10 @@ internal static class IntegrityEntryPoints {
     ["TypeDefinitionReconcilerHostedService"] = EntryPointClass.NotIntegrity(STORAGE),
     ["SubjectErasureFollower"] = EntryPointClass.NotIntegrity(
       "follows the key store's erasure feed and drops cached keys; ids, positions and digests are untouched"),
+    ["SubjectRetentionWorker"] = EntryPointClass.NotIntegrity(
+      "erases the subject keys a retention policy has aged out, through the key store; ids, positions and digests are untouched"),
+    ["ScheduledSubjectErasureReceptor"] = EntryPointClass.NotIntegrity(
+      "erases a subject's keys when its scheduled erasure fires, through the key store; ids, positions and digests are untouched"),
     ["PgCommitOrderStamperWorker"] = EntryPointClass.NotIntegrity(
       "the write path's stamper: it gives every event the position all mechanisms read; the harness stamps through the same "
       + "function at every write, so positions exist before any mechanism runs"),
@@ -229,6 +238,7 @@ internal static class IntegrityEntryPoints {
     ["RegistrationCollisionStartupValidator"] = EntryPointClass.NotIntegrity(HOST),
     ["RegistrationValidationStartup"] = EntryPointClass.NotIntegrity(HOST),
     ["ScheduledPrefixTruncateReceptorRegistrar"] = EntryPointClass.NotIntegrity(HOST),
+    ["ScheduledSubjectErasureReceptorRegistrar"] = EntryPointClass.NotIntegrity(HOST),
     ["ServiceAssemblyScopeStartupReporter"] = EntryPointClass.NotIntegrity(HOST),
     ["SignalBusHostedService"] = EntryPointClass.NotIntegrity(HOST),
     ["StartupReadyService"] = EntryPointClass.NotIntegrity(HOST),

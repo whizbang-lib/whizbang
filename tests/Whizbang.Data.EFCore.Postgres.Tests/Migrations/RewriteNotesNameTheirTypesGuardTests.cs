@@ -47,6 +47,7 @@ public partial class RewriteNotesNameTheirTypesGuardTests {
     ["_wh_integrity_move_origins"] = "moves events between received lanes: its callers move only events held under another origin, to an owner that is not this service",
     ["_wh_place_carried_events"] = "places received events a cut carried without a position (only received events are carried unplaced)",
     ["_wh_uncarry_restored"] = "its own refold is of received lanes: only received events are carried unplaced, and so placed",
+    ["_wh_uncarry_restored_by_bucket"] = "its own refold is of received lanes: only received events are carried unplaced, and so placed",
     ["wh_apply_origin_places"] = "moves a received copy's place to the one its origin answered",
     ["wh_resolve_double_counted_slot"] = "called with the origin a received bucket is compared against",
     ["wh_integrity_exclude"] = "changes received lanes only: an exclusion refuses this service's own events",

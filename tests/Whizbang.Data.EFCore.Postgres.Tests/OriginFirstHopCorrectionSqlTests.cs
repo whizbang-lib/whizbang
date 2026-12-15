@@ -28,7 +28,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>resilience/stream-integrity#the-first-hop-names-the-origin</docs>
 [Category("Integration")]
 [Category("Shard5")]
-public class OriginFirstHopCorrectionSqlTests : EFCoreTestBase {
+public partial class OriginFirstHopCorrectionSqlTests : EFCoreTestBase {
   private const string ORDERS_TYPE = "App.Contracts.Orders.Placed, App.Contracts";
   private const string TENANT = "tenant-a";
   private const string FINGERPRINT = "fingerprint-1";

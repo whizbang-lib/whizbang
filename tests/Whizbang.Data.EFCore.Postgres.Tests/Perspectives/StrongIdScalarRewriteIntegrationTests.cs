@@ -3,6 +3,7 @@
 
 using System.Collections.Immutable;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -68,6 +69,42 @@ public class StrongIdRewriteModel {
   public List<TestOrderId> RelatedIds { get; set; } = [];
   public Dictionary<string, TestOrderId> ByName { get; set; } = [];
   public Dictionary<TestOrderId, int> Counts { get; set; } = [];
+}
+
+/// <summary>Polymorphic base detail stored inside <see cref="StrongIdPolymorphicContainerModel"/> (#3096).</summary>
+[JsonPolymorphic]
+[JsonDerivedType(typeof(StrongIdPolymorphicDerivedDetail), nameof(StrongIdPolymorphicDerivedDetail))]
+public abstract class StrongIdPolymorphicDetail {
+  public TestOrderId BaseDetailId { get; set; }
+}
+
+/// <summary>Derived detail adding a strongly-typed id of its own (#3096).</summary>
+public sealed class StrongIdPolymorphicDerivedDetail : StrongIdPolymorphicDetail {
+  public TestOrderId DerivedDetailId { get; set; }
+}
+
+/// <summary>Concrete model carrying a polymorphic member (#3096).</summary>
+[SuppressIndexAdvisory("rewrite fixture; rows are seeded in the old form and read back raw")]
+public sealed class StrongIdPolymorphicContainerModel {
+  [StreamId]
+  public Guid Id { get; set; }
+  public TestOrderId OrderId { get; set; }
+  public StrongIdPolymorphicDetail Detail { get; set; } = null!;
+}
+
+/// <summary>Polymorphic root model whose derived type adds a strongly-typed id (#3096).</summary>
+[JsonPolymorphic]
+[JsonDerivedType(typeof(StrongIdPolymorphicDerivedModel), nameof(StrongIdPolymorphicDerivedModel))]
+[SuppressIndexAdvisory("rewrite fixture; rows are seeded in the old form and read back raw")]
+public abstract class StrongIdPolymorphicBaseModel {
+  [StreamId]
+  public Guid Id { get; set; }
+  public TestOrderId BaseOrderId { get; set; }
+}
+
+/// <summary>Derived root model adding a strongly-typed id of its own (#3096).</summary>
+public sealed class StrongIdPolymorphicDerivedModel : StrongIdPolymorphicBaseModel {
+  public TestOrderId DerivedOrderId { get; set; }
 }
 
 /// <summary>
@@ -918,6 +955,92 @@ public class StrongIdScalarRewriteIntegrationTests {
 
   private sealed class VersionedContext(DbContextOptions<VersionedContext> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) => _mapRow(modelBuilder);
+  }
+
+  private sealed class PolymorphicRewriteContext(DbContextOptions<PolymorphicRewriteContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) {
+      modelBuilder.Entity<PerspectiveRow<StrongIdPolymorphicContainerModel>>(entity => {
+        entity.ToTable("wh_per_strong_id_poly_container");
+        entity.HasKey(e => e.Id);
+        entity.Property(e => e.Id).HasColumnName("id");
+        entity.Property(e => e.Data).HasColumnName("data").HasColumnType("jsonb")
+          .HasConversion(PerspectiveDocumentSerialization.ConverterFor<StrongIdPolymorphicContainerModel>());
+        entity.Property(e => e.Metadata).HasColumnName("metadata").HasColumnType("jsonb")
+          .HasConversion(PerspectiveDocumentSerialization.ConverterFor<PerspectiveMetadata>());
+        entity.Property(e => e.Scope).HasColumnName("scope").HasColumnType("jsonb")
+          .HasConversion(PerspectiveDocumentSerialization.ConverterFor<PerspectiveScope>());
+        entity.Property(e => e.CreatedAt).HasColumnName("created_at");
+        entity.Property(e => e.UpdatedAt).HasColumnName("updated_at");
+        entity.Property(e => e.Version).HasColumnName("version");
+      });
+      modelBuilder.Entity<PerspectiveRow<StrongIdPolymorphicBaseModel>>(entity => {
+        entity.ToTable("wh_per_strong_id_poly_base");
+        entity.HasKey(e => e.Id);
+        entity.Property(e => e.Id).HasColumnName("id");
+        entity.Property(e => e.Data).HasColumnName("data").HasColumnType("jsonb")
+          .HasConversion(PerspectiveDocumentSerialization.ConverterFor<StrongIdPolymorphicBaseModel>());
+        entity.Property(e => e.Metadata).HasColumnName("metadata").HasColumnType("jsonb")
+          .HasConversion(PerspectiveDocumentSerialization.ConverterFor<PerspectiveMetadata>());
+        entity.Property(e => e.Scope).HasColumnName("scope").HasColumnType("jsonb")
+          .HasConversion(PerspectiveDocumentSerialization.ConverterFor<PerspectiveScope>());
+        entity.Property(e => e.CreatedAt).HasColumnName("created_at");
+        entity.Property(e => e.UpdatedAt).HasColumnName("updated_at");
+        entity.Property(e => e.Version).HasColumnName("version");
+      });
+    }
+  }
+
+  /// <summary>
+  /// A polymorphic perspective table mapped as scalar <c>jsonb</c> discovers and rewrites strongly-typed ids on both
+  /// the base type and derived polymorphic types (#3096).
+  /// </summary>
+  [Test]
+  public async Task APolymorphicModelsIds_IncludingDerivedTypeIds_AreDiscoveredAndRewrittenAsync() {
+    const string POLY_TABLE = "wh_per_strong_id_poly_container";
+    await _createTableAsync(POLY_TABLE);
+    var rowId = await _seedAsync($$$$"""
+      {"OrderId":{"Value":"{{{{_order}}}}"},"Detail":{"$type":"StrongIdPolymorphicDerivedDetail","BaseDetailId":{"Value":"{{{{_parent}}}}"},"DerivedDetailId":{"Value":"{{{{_line}}}}"}}}
+      """, table: POLY_TABLE);
+    await using var context = new PolymorphicRewriteContext(_options<PolymorphicRewriteContext>(_connectionString));
+    var containerPaths = StrongIdScalarRewrite.PathsOf(
+      context.Model.FindEntityType(typeof(PerspectiveRow<StrongIdPolymorphicContainerModel>))!,
+      PerspectiveDocumentSerialization.Options);
+    var basePaths = StrongIdScalarRewrite.PathsOf(
+      context.Model.FindEntityType(typeof(PerspectiveRow<StrongIdPolymorphicBaseModel>))!,
+      PerspectiveDocumentSerialization.Options);
+
+    await Assert.That(string.Join(" ", containerPaths.Select(p => p.ToString()).Order(StringComparer.Ordinal)))
+      .IsEqualTo("data:Detail.BaseDetailId data:Detail.DerivedDetailId data:OrderId");
+    await Assert.That(string.Join(" ", basePaths.Select(p => p.ToString()).Order(StringComparer.Ordinal)))
+      .IsEqualTo("data:BaseOrderId data:DerivedOrderId");
+
+    var containerTable = StrongIdScalarRewrite.ForModel(
+      context.Model, PerspectiveDocumentSerialization.Options, "public")
+      .Single(t => t.Table == POLY_TABLE);
+    var run = await _runAsync(rewrites: [(containerTable.Name, containerTable.Sql)]);
+
+    await Assert.That(run.Outcome).IsEqualTo(BatchedRewriteOutcome.Settled);
+    var stored = JsonElement.Parse(await _scalarAsync($"SELECT data::text FROM {POLY_TABLE} WHERE id = '{rowId}'"));
+    await Assert.That(stored.GetProperty("OrderId").GetString()).IsEqualTo(_order.ToString());
+    await Assert.That(stored.GetProperty("Detail").GetProperty("BaseDetailId").GetString()).IsEqualTo(_parent.ToString());
+    await Assert.That(stored.GetProperty("Detail").GetProperty("DerivedDetailId").GetString()).IsEqualTo(_line.ToString());
+  }
+
+  /// <summary>
+  /// <see cref="StrongIdPath"/> compares both its column and its segment sequence by value, so inherited paths visited
+  /// across polymorphic derived types deduplicate (#3096).
+  /// </summary>
+  [Test]
+  public async Task StrongIdPath_Equals_ComparesColumnAndSegmentsByValueAsync() {
+    var a = new StrongIdPath("data", ["Detail", "BaseDetailId"]);
+    var same = new StrongIdPath("data", ["Detail", "BaseDetailId"]);
+    var otherColumn = new StrongIdPath("promoted", ["Detail", "BaseDetailId"]);
+    var otherSegments = new StrongIdPath("data", ["Detail", "DerivedDetailId"]);
+
+    await Assert.That(a.Equals(same)).IsTrue();
+    await Assert.That(a.GetHashCode()).IsEqualTo(same.GetHashCode());
+    await Assert.That(a.Equals(otherColumn)).IsFalse();
+    await Assert.That(a.Equals(otherSegments)).IsFalse();
   }
 
   private static DbContextOptions<TContext> _options<TContext>(string connectionString) where TContext : DbContext =>

@@ -1631,6 +1631,30 @@ public interface IWorkCoordinator {
     CancellationToken cancellationToken = default) => GetPerspectiveCoverageGapsAsync(settleWindow, maxGaps, cancellationToken);
 
   /// <summary>
+  /// <see cref="GetPerspectiveCoverageGapsAsync(TimeSpan, int, PerspectiveCoverageGap?, CancellationToken)"/> with the
+  /// streams one query of the walk may visit (#3087). The walk still covers the store up to the report cap, but in queries
+  /// of at most <paramref name="maxStreamsPerQuery"/> streams each, the next starting after the last stream the previous one
+  /// visited, so no single statement's work grows with the store. The default ignores the bound and asks the unbounded
+  /// overload.
+  /// </summary>
+  /// <param name="settleWindow">Only events older than this count (in-flight work is not a gap).</param>
+  /// <param name="maxGaps">Hard bound on returned gaps.</param>
+  /// <param name="after">The last gap of the previous page (its stream and perspective), or null to start over.</param>
+  /// <param name="maxStreamsPerQuery">The streams one query of the walk visits; values below one are read as one.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Distinct (stream, perspective) gaps after <paramref name="after"/>, ordered by stream then perspective, at
+  /// most <paramref name="maxGaps"/> rows.</returns>
+  /// <docs>resilience/stream-integrity#phase-l-local-perspective-coverage-audit</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveCoverageGapWalkPageTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:GetPerspectiveCoverageGapsAsync_PagedWithoutProviderSupport_AsksTheResumedQueryAsync</tests>
+  Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(
+    TimeSpan settleWindow,
+    int maxGaps,
+    PerspectiveCoverageGap? after,
+    int maxStreamsPerQuery,
+    CancellationToken cancellationToken = default) => GetPerspectiveCoverageGapsAsync(settleWindow, maxGaps, after, cancellationToken);
+
+  /// <summary>
   /// Claims the current integrity-audit cycle for the calling instance — the same
   /// first-instance-wins discipline the schema initializer (advisory lock) and the deep-prune
   /// watermark (settings CAS) already apply to their one-per-service work. True: this instance
@@ -4232,6 +4256,33 @@ public interface IWorkCoordinator {
     Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
     int unknownAnswersBeforeResolution, TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
     Task.FromResult(0);
+
+  /// <summary>
+  /// #3071, #3075: for each bucket of a one-epoch window whose held events cover the deficit without all belonging there,
+  /// places the one subset of them whose size is the deficit and whose digest is the difference, by verification: the
+  /// epoch's fold here with it placed equals the origin's. A bucket holding more than <paramref name="maxCandidates"/>
+  /// candidates, a subset larger than three either way, more than <paramref name="maxCombinations"/> combinations, no match
+  /// or more than one places nothing, and the outcome says why. The default places nothing.
+  /// </summary>
+  /// <param name="originServiceId">The origin the events were received from.</param>
+  /// <param name="sinceSequence">The window's inclusive start.</param>
+  /// <param name="untilSequence">The window's exclusive end.</param>
+  /// <param name="originBuckets">The origin's (tenant, type) digests of the window for the buckets to search.</param>
+  /// <param name="unknownAnswersBeforeResolution">The unknown answers after which the origin can no longer position an event.</param>
+  /// <param name="settleWindow">Only events older than this count, matching the windowed folds.</param>
+  /// <param name="maxCandidates">The most held events of a bucket searched (<see cref="OriginPositionFillOptions.HeldSubsetMaxCandidates"/>).</param>
+  /// <param name="maxCombinations">The most combinations evaluated for a bucket (<see cref="OriginPositionFillOptions.HeldSubsetMaxCombinations"/>).</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>One outcome per bucket searched; empty when nothing was.</returns>
+  /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityPlaceHeldSubsetsInWindowAsync_WithoutProviderSupport_PlacesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Subset.cs</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The window, the origin's digests, the unknown-answer bound, the settle horizon and the two search caps: a request object would become public API in Core and would have to be versioned alongside the method.")]
+  Task<IReadOnlyList<HeldSubsetOutcome>> IntegrityPlaceHeldSubsetsInWindowAsync(
+    Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
+    int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<HeldSubsetOutcome>>([]);
 
   /// <summary>
   /// The consumer's verified watermark for an origin (#80-C): every sequence below it proved

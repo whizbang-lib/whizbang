@@ -29,7 +29,7 @@ public class HeartbeatRequestStoredFormLevelTests {
       .IsEquivalentTo([HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY,
         HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY,
         HeartbeatRequest.READ_CONTRACT_LEVEL_KEY, HeartbeatRequest.STREAM_ORDER_LEVEL_KEY, HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY,
-        HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL_KEY]);
+        HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL_KEY, HeartbeatRequest.INTEGRITY_LEVEL_KEY]);
     await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.STORED_FORM_LEVEL_KEY).GetInt32())
       .IsEqualTo(HeartbeatRequest.STORED_FORM_LEVEL);
   }
@@ -44,7 +44,7 @@ public class HeartbeatRequestStoredFormLevelTests {
     await Assert.That(json.RootElement.GetProperty("zone").GetString()).IsEqualTo("a");
     await Assert.That(json.RootElement.GetProperty(HeartbeatRequest.STORED_FORM_LEVEL_KEY).GetInt32())
       .IsEqualTo(HeartbeatRequest.STORED_FORM_LEVEL).Because("the marker says what this build reads; a caller cannot lower it");
-    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(9).Because("each marker is written once");
+    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(10).Because("each marker is written once");
   }
 
   [Test]
@@ -104,7 +104,7 @@ public class HeartbeatRequestStoredFormLevelTests {
       HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.STRONG_ID_DOCUMENT_FORM_KEY,
       HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.READ_CONTRACT_LEVEL_KEY,
       HeartbeatRequest.STREAM_ORDER_LEVEL_KEY, HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY,
-      HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL_KEY, "zone"])
+      HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL_KEY, HeartbeatRequest.INTEGRITY_LEVEL_KEY, "zone"])
       .Because("each marker is written once, beside the caller's keys");
   }
 
@@ -137,7 +137,8 @@ public class HeartbeatRequestStoredFormLevelTests {
     string[] markers = [HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY,
       HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY,
       HeartbeatRequest.STRONG_ID_DOCUMENT_FORM_KEY, HeartbeatRequest.READ_CONTRACT_LEVEL_KEY, HeartbeatRequest.STREAM_ORDER_LEVEL_KEY,
-      HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY, HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL_KEY];
+      HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY, HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL_KEY,
+      HeartbeatRequest.INTEGRITY_LEVEL_KEY];
     var lookalikes = markers.Select(m => "x" + m[1..]).ToArray();
     var given = new System.Text.Json.Nodes.JsonObject();
     foreach (var marker in markers) {
@@ -195,5 +196,35 @@ public class HeartbeatRequestStoredFormLevelTests {
       .Because("the collective stamping gate opens only once every live instance says level 1 or higher under this key (#3028)");
     await Assert.That(json.RootElement.EnumerateObject().Count(p => p.Name == HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL_KEY)).IsEqualTo(1)
       .Because("a caller cannot set or leave out the marker");
+  }
+
+  /// <summary>
+  /// #3087: the heartbeat says this instance's integrity capability level, the one its driver passes (the level
+  /// <see cref="Whizbang.Core.Addressing.IntegrityCapability.LevelOf"/> reads from the registered announcement), as this
+  /// release negotiates it. A caller's value for the key never survives, and without a level the instance says level 0.
+  /// </summary>
+  [Test]
+  public async Task IntegrityLevel_IsTheLevelTheDriverPasses_NegotiatedAndNeverTheCallersAsync() {
+    using var given = JsonDocument.Parse("""{"integrity_level":5}""");
+    var request = new HeartbeatRequest(_instance, "svc", "host", 1, Metadata: given.RootElement);
+
+    using var none = JsonDocument.Parse(request.MetadataJson());
+    using var names = JsonDocument.Parse(request.MetadataJson(0, writesUuidStrings: false,
+      Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS));
+    using var above = JsonDocument.Parse(request.MetadataJson(0, writesUuidStrings: false, 99));
+    using var below = JsonDocument.Parse(request.MetadataJson(0, writesUuidStrings: false, -3));
+
+    await Assert.That(none.RootElement.GetProperty("integrity_level").GetInt32())
+      .IsEqualTo(Whizbang.Core.Addressing.IntegrityCapability.NONE)
+      .Because("a driver that passes no level announces none, whatever the caller's metadata says");
+    await Assert.That(none.RootElement.EnumerateObject().Count(p => p.Name == HeartbeatRequest.INTEGRITY_LEVEL_KEY)).IsEqualTo(1);
+    await Assert.That(names.RootElement.GetProperty("integrity_level").GetInt32())
+      .IsEqualTo(Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS)
+      .Because("the level the driver registered is the one the heartbeat says, as the hello does");
+    await Assert.That(names.RootElement.EnumerateObject().Count(p => p.Name == HeartbeatRequest.INTEGRITY_LEVEL_KEY)).IsEqualTo(1);
+    await Assert.That(above.RootElement.GetProperty("integrity_level").GetInt32())
+      .IsEqualTo(Whizbang.Core.Addressing.IntegrityCapability.MAX).Because("never a level this release does not know");
+    await Assert.That(below.RootElement.GetProperty("integrity_level").GetInt32())
+      .IsEqualTo(Whizbang.Core.Addressing.IntegrityCapability.NONE).Because("never below none");
   }
 }

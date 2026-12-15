@@ -67,7 +67,7 @@ projections, broker copies, WAL, replicas and backups.
 - **Projection documents:** `PerspectiveDocumentSerialization` (Persistence profile); split-mode hydration
   `SplitModeChangeTrackerHydrator`.
 - **Placeholder:** `Disposition.CryptoShred`, refused everywhere (`StreamPrefixTruncator.cs:288`).
-- Next migration: 1177 (after S3). Diagnostics: next free ids from `diagnostic-ids.txt`.
+- Next migration: the next free number on develop (S4 took 1306 and 1307). Diagnostics: next free ids from `diagnostic-ids.txt`.
 
 ## Alignment with the event body locator plan (`plans/event-body-locator.md`)
 
@@ -240,22 +240,119 @@ across two services sharing a key store.
 - Next migration after S3: 1177.
 
 ### S3 status
-Shipped on `feat/2980-erasure-cascade`.
+Shipped in #2984 (#2980).
 
 ### S4. Scheduled, bulk and retention erasure; telemetry
 Per-(subject, class, purpose) schedules on the temporal engine, retention sweeps as bulk selector erasures, OTel
 meters (requests by level, keys destroyed, streams rebuilt, redactions, cache hit/miss).
 
+**S4 decisions (#3009, 2026-12-09):**
+- **One erase path, and the origin travels on the selector.** A scheduled erasure and a retention batch call
+  `ISubjectEraser.EraseManyAsync`, as an erasure asked for directly does. Why it ran (`SubjectErasureOrigin`: on demand,
+  scheduled, retention) is a member of `SubjectKeySelector`, not a parameter: the selector is what every key store
+  provider already records with a destroy and serves in its feed, so the origin reaches every service's tombstone
+  (migration 1306) and the meters through the path the erasure takes, with no signature of `ISubjectKeyStore` changed.
+  An erasure's level (subject, class, purpose, selector) is read from the selector's shape, so it needs no channel at
+  all.
+- **A scheduled erasure is a keyed one-shot schedule, and nothing is stored beside it.** One pending erasure per target
+  (subject, class, purpose): the schedule's key and id are derived from the target, so scheduling it again moves it.
+  Pending erasures are listed from `wh_schedules` itself, so a listed erasure is exactly one the engine will fire.
+  Reschedule is the engine's update (refused once the schedule has fired); cancel is its cancel. The occurrence is a
+  command on a control stream of its own, handled by a receptor in the shared Postgres assembly (a receptor cannot live
+  in Core), registered by both drivers.
+- **A key's age is its creation.** A retention policy is (data class, purpose, period); a key is erased once it was
+  created longer ago than the period. Creation is the only age true of everything the erasure removes; data written after
+  the erasure gets a new key and a new period. The key database dates `created_at` on the store's clock (as it dates an
+  erasure), and the bound is a new selector member, `CreatedBefore`, which the store applies and which is never an axis:
+  a selector with only an age is still open and refused. No member was added to `ISubjectKeyStore`.
+- **A policy covers exactly its purpose.** No purpose means the class's default key, as in `SubjectKeyRef`, not every
+  purpose of the class. One policy per (class, purpose).
+- **The sweep: bounded, previewed, one instance per service.** Each policy's keys are listed with `DescribeAsync` and
+  erased in batches of `BatchSize` subjects, each batch a selector naming class, purpose, subjects and the age bound. The
+  dry run asks the same question and takes no lock. The sweep holds a named session lock (#1390) in the service's
+  database; an instance that finds it held erases nothing. The lock is per service database, not per key store: two
+  services that both configure a policy for the same keys each ask, and the second finds the keys gone (a destroy is
+  idempotent). A lock per key store would need a lock in the key store, which no provider has.
+- **Meters are observable and need no change to the follower.** The cascade is counted by a decorator around whichever
+  `ISubjectErasureCascade` is registered, when a cascade completes; the lag is read from the follower's `Polled` signal;
+  cache hits and misses and blocking key fetches are read from counts the cache and the leases keep.
+- **An age bound fails closed.** A provider applies `CreatedBefore` only when it says so
+  (`ISubjectKeyStore.SupportsCreatedBefore`, the interface's last member, default `false`); the registered store refuses
+  an age-bound selector for any other provider before the provider is asked, and the sweeper asks the same before it
+  reads or locks. Chosen over a conformance test alone because forgetting then produces a refusal, not a dropped bound;
+  the contract test (`SubjectKeyStoreContractTests`) holds a provider that claims support to it. The central wire
+  carries the bound and the origin, on routes of their own (`/keys/aged/...`) so a central service that predates them
+  answers "not found" rather than drop the bound.
+- **Scheduled erasure depends on occurrence delivery (#3018), fixed in the same change.** A fired occurrence reached no
+  receptor in a hosted service: its envelope was written under keys no worker reads (migration 1307), and the outbox
+  drain passed over destination-less rows. The drain now receives an occurrence at `PreOutboxInline` (the stage the
+  schedule receptors already registered at), asks the pre-fire hook first, applies the schedule's run-as principal, and
+  leaves a failed occurrence uncompleted (bounded by the outbox attempt limit). The follower's first poll waits for the
+  key database's tables.
+- S4 took migrations 1306 and 1307.
+
+### S4 status
+Shipped on `feat/3009-scheduled-erasure`.
+
 ### S5. Central-service key backends (companion packages) and backend migration
 Backends behind the central service: Azure Key Vault first, then HashiCorp Vault and AWS KMS. Re-wrap
 migration between backends (key count bounded, data untouched, dual-read cutover); services see no change.
 
+### S5 status (#3065, `feat/3065-key-vault-backend`)
+Azure Key Vault and backend migration built; HashiCorp Vault and AWS KMS stay later companion packages behind the same
+seam. Decisions (details in `plans/central-service.md`, C3 status):
+- **The vault holds the key encryption key, not each key.** The key database keeps the catalog, the wrapped keys, the
+  erasure feed and the destroy audit for every backend, so a destroy is still one statement and the feed stays gap-free.
+- **Two-level wrap:** the vault wraps one key per vault key (`wh_central_vault_keys`), unwrapped once per instance and
+  `VaultKeyLifetime`; data keys are wrapped under it in process. The drain's batched reads cost no vault call.
+- **Migration re-wraps in place:** a key keeps its id, version, material and age; reads try the target, then the source.
+- **Pseudonymized subject ids (owner, folded into #3065), off by default:** the key database stores the first 128 bits of
+  `HMAC-SHA256(pepper, subject)` in the existing `subject_id` column (every lookup keeps its index) and the id sealed
+  beside it (AES-256-GCM, key derived from the pepper, random nonce; the value names its pepper). The feed keeps removed
+  and selector ids sealed; the central audit keeps its selector sealed and reads removed ids from the feed. The pepper is
+  configuration, code (`ISubjectPepperSource`), or the central service's vault (wrapped by the vault key, held in
+  `wh_central_vault_keys`, unwrapped once per lifetime). Conversion and pepper rotation are the backend migration; a key's
+  wrap binds the subject id, not its stored form, so nothing is re-wrapped for it. The subject id stays plain in event
+  scope: this compartmentalizes the key database, it does not hide subjects from the event store.
+
 ### S6. Key rotation
 KEK rotation (re-wrap), DEK lazy versioning, eager re-encrypt for a compromised DEK via the erasure locator.
 
+### S6 status (#3089, `feat/3089-key-rotation`)
+Built; decisions:
+- **KEK rotation is the S5 re-wrap, not a second mechanism.** A configured KEK change keeps the old one under
+  `RetiredKeyEncryptionKeys` (read, never wrapped under) and runs `RewrapAsync` / `migrate-keys`; what S6 added is the
+  status by KEK (`ByKeyEncryptionKey`, the report's `byKeyEncryptionKey`) and the retire guard: the key database's startup
+  step and the central service's readiness unwrap one key under each non-current KEK and refuse to start
+  (`SubjectKeyEncryptionKeyRetiredException`) when none configured can, so a KEK is never retired with keys under it.
+- **A new Key Vault key version re-wraps the vault-held keys, not every data key.** The vault already wraps one in-process
+  key per vault key (S5); the migration re-wraps that key (and the vault-held pepper) under the vault key's current version
+  (`ICentralKeyVault.GetCurrentKeyVersionAsync`), and the report counts those still under an earlier version, so the
+  earlier version can be disabled. A per-version in-process key, which would re-wrap every data key on each vault version,
+  was not built: `IMessageBodyKeyWrapper.KeyId` is synchronous, so the key id a wrap records could not be pinned to the
+  version that made it without a race that could label a key under a version the status then reports retired. Owner may
+  revisit.
+- **Versions live on the key's row** (`previous_versions`, `previous_wrapped`, `previous_kek_ids`, `previous_created_at`,
+  `version_created_at` in `wh_subjects`, added by `EnsureSchemaAsync`): a destroy removes every version with the row, a
+  re-wrap and a pseudonymization conversion move them with it, and the primary key and every `ON CONFLICT` stay as they
+  were. A key keeps its id across versions; the envelope pins `ver`, and the field cipher already binds both.
+- **`ISubjectKeyStore` gains three last members** (`GetKeyVersionsAsync` defaulting to the current version, which is every
+  version a one-version provider holds; `RotateManyAsync` and `RetireVersionsAsync` refusing), the `SupportsCreatedBefore`
+  precedent: a provider that forgets them refuses rotation rather than lose a version. `SubjectKeyStoreContractTests`
+  holds every provider to them.
+- **Cross-process freshness is a cache maximum age** (`KeyCache:MaxAge`, default 15 minutes), not a new signal: a hot key
+  is fetched again once older, so a rotation reaches every process within it, and an eager re-encryption retires only once
+  that long has passed since the rotation and a pass found nothing.
+- **Stored events are re-encrypted in place.** Only the body's sealed bytes change (`wh_event_body.event_data`,
+  compare-and-swap on the JSON read); the event's row, position and subjects are untouched and digests hash identities,
+  so integrity is unaffected, the rule S3's in-place redaction follows. The documents are found by the erasure locator
+  (event `subject_ids`, each protected read model's own `subject_ids`, those rows' snapshots); a sealed value describes
+  itself, so no type is consulted.
+- **Each service re-encrypts its own database; retirement is explicit** (`Retire`), so in a multi-service deployment it is
+  asked of the last service only. Audit: `wh_subject_key_reencryptions` (migration 1310).
+
 ## Open questions (GitHub issues labeled `question` when they block a slice)
 
-- Subject id pseudonymization in the key store (HMAC pepper, proposal section) stays an opt-in provider toggle.
-  Confirm it is not wanted in S1.
+- Subject id pseudonymization in the key store: built in S5 (#3065) as an opt-in key database setting.
 - Hashed indexes reveal equality between rows that share a value within a (class, purpose). Acceptable for the
   opted-in fields; documented.

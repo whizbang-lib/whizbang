@@ -42,10 +42,14 @@ public class EFCoreWorkCoordinator<TDbContext>(
   IServiceInstanceProvider? instanceProvider = null,
   Microsoft.Extensions.Options.IOptions<Whizbang.Core.Configuration.WhizbangCoreOptions>? coreOptions = null,
   Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering = null,
-  PartitionTenures? tenures = null
+  PartitionTenures? tenures = null,
+  Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement? integrity = null
 ) : IWorkCoordinator
   where TDbContext : DbContext {
 #pragma warning restore S107
+  // #3087: this instance's integrity capability level, from the one source the addressed-delivery hello reads; every beat
+  // says it.
+  private readonly int _integrityLevel = Whizbang.Core.Addressing.IntegrityCapability.LevelOf(integrity);
   // #2528: every outbox and inbox write checks its message ids before any SQL runs.
   private readonly Whizbang.Core.Validation.GuidOrderingValidator _guidOrdering =
     guidOrdering ?? Whizbang.Core.Validation.GuidOrderingValidator.Default;
@@ -425,7 +429,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     var database = await Whizbang.Data.Postgres.PostgresServerDatabase.ResolveAsync(conn, cancellationToken);
     string metadataJson;
     using (Whizbang.Core.Perspectives.WhizbangIdDocumentForm.WritingTo(database, schema)) {
-      metadataJson = request.MetadataJson(SharedVectorFields.ObservedSequence(store));
+      metadataJson = request.MetadataJson(SharedVectorFields.ObservedSequence(store),
+        Whizbang.Core.Perspectives.WhizbangIdDocumentForm.WritesUuidString, _integrityLevel);
     }
 
     await using var cmd = conn.CreateCoordinatorCommand();
@@ -3436,7 +3441,20 @@ public class EFCoreWorkCoordinator<TDbContext>(
             await sealsReader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : sealsReader.GetInt64(2)));
         }
       }
-      return snapshot with { Seals = seals };
+      // #3083: the origins under ledger backpressure, a handful of rows, in the same breath.
+      var backpressureTable = BuildSchemaQualifiedName(schema, "wh_integrity_ledger_backpressure");
+      await using var backpressureCmd = __scope.Connection.CreateCoordinatorCommand();
+#pragma warning disable S2077 // Schema-qualified table name built from a validated schema constant.
+      backpressureCmd.CommandText = $"SELECT origin_service_id, since, open_rows FROM {backpressureTable} ORDER BY origin_service_id";
+#pragma warning restore S2077
+      var backpressure = new List<Whizbang.Core.Observability.LedgerBackpressure>();
+      await using (var backpressureReader = await backpressureCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
+        while (await backpressureReader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+          backpressure.Add(new Whizbang.Core.Observability.LedgerBackpressure(backpressureReader.GetGuid(0),
+            backpressureReader.GetFieldValue<DateTimeOffset>(1), backpressureReader.GetInt64(2)));
+        }
+      }
+      return snapshot with { Seals = seals, Backpressure = backpressure };
     } catch (OperationCanceledException) {
       throw;
     } catch (Exception ex) {
@@ -4823,6 +4841,46 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken);
   }
 
+  /// <inheritdoc />
+  /// <remarks>One call of <c>wh_verified_placement_place_subset</c> (migration 1311), which searches, proves, places and
+  /// records each bucket in one transaction.</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_AHeldSubsetTheDifferenceNames_IsPlacedInTheEpoch_AndTheSealAdvancesAsync</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Implements IWorkCoordinator.IntegrityPlaceHeldSubsetsInWindowAsync, whose parameters are the window, the origin's digests, the bound, the settle horizon and the two caps.")]
+  public Task<IReadOnlyList<HeldSubsetOutcome>> IntegrityPlaceHeldSubsetsInWindowAsync(
+      Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
+      int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(originBuckets);
+    return _withCoordinatorCommandAsync<IReadOnlyList<HeldSubsetOutcome>>(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT scope_tenant, event_type, outcome, placed FROM {BuildSchemaQualifiedName(schema, "wh_verified_placement_place_subset")}" +
+        "(@p_origin, @p_since, @p_until, @p_tenants, @p_types, @p_lo, @p_hi, @p_counts, @p_bound, @p_settle, @p_candidates, @p_combinations, NOW())";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANTS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = originBuckets.Select(b => b.TenantScope ?? "").ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = originBuckets.Select(b => b.EventType).ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", originBuckets.Select(b => b.DigestLo).ToArray()));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", originBuckets.Select(b => b.DigestHi).ToArray()));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_counts", originBuckets.Select(b => b.EventCount).ToArray()));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_bound", unknownAnswersBeforeResolution));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, (int)settleWindow.TotalSeconds));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_candidates", maxCandidates));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_combinations", maxCombinations));
+      var outcomes = new List<HeldSubsetOutcome>();
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        outcomes.Add(new HeldSubsetOutcome(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3)));
+      }
+      return outcomes;
+    }, cancellationToken);
+  }
+
   /// <summary>
   /// #2102: the fold of the named streams' events held from the origin without its commit sequence, one row per
   /// (tenant, type, stream). Bounded by the chunk: the named streams' rows, found through the stream index.
@@ -5589,7 +5647,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       "c.source, c.work_id, c.work_stream_id, c.partition_number, c.destination, c.message_type, c.envelope_type, "
       + "c.message_data, c.metadata, c.status, c.attempts, c.is_newly_stored, c.is_orphaned, c.perspective_name, c.priority, "
       + "c.received_at",
-      $"{functionName}(@p_id, @p_svc, @p_host, @p_pid, @p_max, @p_part, @p_lease, @p_fresh, @p_rows, @p_steal, @p_persp, @p_idle_settled, @p_idle_trickle_after, @p_idle_trickle_slice, @p_idle_force_after, @p_outbox_rows, @p_outbox_run, @p_assignment_epoch, @p_assignment_revision, @p_alive_lock_held, @p_lifecycle_phase, @p_acquire_inbox, @p_derivation_scheme, @p_drain_stores, @p_minimum_share)",
+      $"{functionName}(@p_id, @p_svc, @p_host, @p_pid, @p_max, @p_part, @p_lease, @p_fresh, @p_rows, @p_steal, @p_persp, @p_idle_settled, @p_idle_trickle_after, @p_idle_trickle_slice, @p_idle_force_after, @p_outbox_rows, @p_outbox_run, @p_assignment_epoch, @p_assignment_revision, @p_alive_lock_held, @p_lifecycle_phase, @p_acquire_inbox, @p_derivation_scheme, @p_drain_stores, @p_minimum_share, @p_outbox_head_overfetch)",
       "@p_id", "@p_part");
     if (request.IncludeOutstanding) {
       // #635: the outstanding-budget counts ride the claim's round trip as a second result set,
@@ -5650,6 +5708,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     cmd.Parameters.Add(new NpgsqlParameter("p_drain_stores", NpgsqlTypes.NpgsqlDbType.Boolean) { Value = request.DrainStores });
     // 1232 (#3007): the share of the inbox acquisition's bound fresh and re-taken rows are each guaranteed while both have rows.
     cmd.Parameters.Add(new NpgsqlParameter("p_minimum_share", NpgsqlTypes.NpgsqlDbType.Double) { Value = request.MinimumWorkShare });
+    // 1340 (#2845): candidate outbox heads per head the acquisition may take.
+    cmd.Parameters.Add(new NpgsqlParameter("p_outbox_head_overfetch", NpgsqlTypes.NpgsqlDbType.Integer) { Value = request.OutboxHeadOverfetch });
 
     var rows = new List<WorkBatchRow>();
     OutstandingWork? outstanding = null;
@@ -6938,27 +6998,70 @@ public class EFCoreWorkCoordinator<TDbContext>(
     int maxGaps,
     PerspectiveCoverageGap? after,
     CancellationToken cancellationToken = default) =>
+    GetPerspectiveCoverageGapsAsync(settleWindow, maxGaps, after, PerspectiveCoverageGapSql.DEFAULT_STREAMS_PER_STATEMENT,
+      cancellationToken);
+
+  /// <inheritdoc />
+  public Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(
+    TimeSpan settleWindow,
+    int maxGaps,
+    PerspectiveCoverageGap? after,
+    int maxStreamsPerQuery,
+    CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync<IReadOnlyList<PerspectiveCoverageGap>>(async (cmd, schema) => {
       // A gap = settled non-ephemeral events + a registered perspective association + NO cursor for
       // that (stream, perspective) + no pending work item — the pipeline is not on it, and never was.
-      cmd.CommandText = PerspectiveCoverageGapSql.Build(schema);
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, $"{(int)settleWindow.TotalSeconds} seconds"));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX, Math.Max(1, maxGaps)));
-      // The empty uuid and the empty name order before every pair: a walk from the beginning.
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_after_stream", after?.StreamId ?? Guid.Empty));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_after_perspective", after?.PerspectiveName ?? string.Empty));
-
+      // #3087: each statement walks one page of streams; the next starts where it stopped, until the report cap is
+      // filled or the store is walked through, so no statement's work grows with the store.
+      var max = Math.Max(1, maxGaps);
       var results = new List<PerspectiveCoverageGap>();
-      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-      while (await reader.ReadAsync(cancellationToken)) {
-        results.Add(new PerspectiveCoverageGap {
-          StreamId = reader.GetGuid(0),
-          PerspectiveName = reader.GetString(1),
-          EventCount = reader.GetInt32(2)
-        });
+      // The empty uuid and the empty name order before every pair: a walk from the beginning.
+      var page = new CoverageWalkPage(settleWindow, Math.Max(1, maxStreamsPerQuery),
+        after?.StreamId ?? Guid.Empty, after?.PerspectiveName ?? string.Empty);
+      while (true) {
+        var next = await _readCoverageGapPageAsync(cmd, schema, page, max - results.Count, results, cancellationToken)
+          .ConfigureAwait(false);
+        if (results.Count >= max || next is not { } nextStream) {
+          return results;
+        }
+        // The next page starts at the first stream this one did not visit, with every perspective of it.
+        page = page with { AfterStream = nextStream, AfterPerspective = string.Empty };
       }
-      return results;
     }, cancellationToken);
+
+  /// <summary>One page of the coverage walk (#3087): its settle window, its stream cap, and the pair it starts after.</summary>
+  private readonly record struct CoverageWalkPage(TimeSpan SettleWindow, int MaxStreams, Guid AfterStream, string AfterPerspective);
+
+  /// <summary>
+  /// Runs one page of the coverage walk (#3087), adding its gaps to <paramref name="results"/>, and answers the stream the
+  /// next page starts at, or null when the page reached the end of the store or the report cap.
+  /// </summary>
+  private static async Task<Guid?> _readCoverageGapPageAsync(
+      System.Data.Common.DbCommand cmd, string schema, CoverageWalkPage page, int maxGaps,
+      List<PerspectiveCoverageGap> results, CancellationToken cancellationToken) {
+    cmd.CommandText = PerspectiveCoverageGapSql.Build(schema);
+    cmd.Parameters.Clear();
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SETTLE, $"{(int)page.SettleWindow.TotalSeconds} seconds"));
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX, maxGaps));
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_max_streams", page.MaxStreams));
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_after_stream", page.AfterStream));
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_after_perspective", page.AfterPerspective));
+
+    Guid? next = null;
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      if (await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false)) {
+        next = reader.GetGuid(0);
+        continue;
+      }
+      results.Add(new PerspectiveCoverageGap {
+        StreamId = reader.GetGuid(0),
+        PerspectiveName = reader.GetString(1),
+        EventCount = reader.GetInt32(2)
+      });
+    }
+    return next;
+  }
 
   /// <inheritdoc />
   public Task<IReadOnlyList<string>> GetOwnAuditedEventTypesAsync(CancellationToken cancellationToken = default) =>

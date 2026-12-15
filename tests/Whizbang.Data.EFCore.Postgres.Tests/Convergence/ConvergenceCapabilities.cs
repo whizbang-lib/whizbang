@@ -93,7 +93,17 @@ internal abstract class ConvergenceCapability {
   public bool Accepts(ConvergenceVerdict verdict) => Expectation == CapabilityExpectation.Converges
     ? verdict == ConvergenceVerdict.Converges
     : !verdict.SealedOverDifference && verdict.Liveness == LivenessFinding.None && verdict.Capability == CapabilityFinding.None
-      && verdict.FirstBlocker != BlockerKind.Unexplained;
+      && (verdict.FirstBlocker is not { } first || AcceptsAStopAt(first));
+
+  /// <summary>
+  /// For a capability that accepts a stop at a named blocker: the blockers it may stop at. Never
+  /// <see cref="BlockerKind.Unexplained"/>. Never <see cref="BlockerKind.LegacyChildPlacedUnderItsLegacyId"/> either, unless
+  /// a side runs an earlier release (#3067, round 11): with both sides on this one, the origin names a placed child's id
+  /// and the consumer asks for it (migrations 1305 and 1308), so the pair must seal past it. Accepting that stop hid a
+  /// re-ask that timed out, and one that never selected a child held alone under its composite's prefix.
+  /// </summary>
+  protected virtual bool AcceptsAStopAt(BlockerKind first) =>
+    first is not (BlockerKind.Unexplained or BlockerKind.LegacyChildPlacedUnderItsLegacyId);
 
   /// <inheritdoc />
   public override string ToString() => Name;
@@ -325,6 +335,12 @@ internal sealed class EarlierReleasePeer(string side) : ConvergenceCapability {
 
   /// <inheritdoc />
   public override CapabilityExpectation Expectation => CapabilityExpectation.ConvergesOrStopsNamed;
+
+  /// <summary>
+  /// An earlier release may stop at a child placed under its legacy id: as the origin it names no id, and as the consumer
+  /// it reads no stream versions, so it never learns that its origin names ids and never asks.
+  /// </summary>
+  protected override bool AcceptsAStopAt(BlockerKind first) => first != BlockerKind.Unexplained;
 
   /// <inheritdoc />
   public override async Task PrepareAsync(ConvergencePair pair) {

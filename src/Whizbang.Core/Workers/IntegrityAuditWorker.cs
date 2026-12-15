@@ -196,8 +196,9 @@ public sealed partial class IntegrityAuditWorker(
   /// operator, and the budget goes to the next gap.
   /// </remarks>
   /// <summary>
-  /// One page of the coverage walk (#2913): it reads every stream of the store, so it is heavy work under the server-wide
-  /// admission. Null when a busy server defers it to the next audit, which resumes where the last page ended.
+  /// One page of the coverage walk (#2913): it reads every stream of the store, in queries of
+  /// <see cref="StreamIntegrityOptions.MaxCoverageWalkStreamsPerQuery"/> streams each (#3087), so it is heavy work under the
+  /// server-wide admission. Null when a busy server defers it to the next audit, which resumes where the last page ended.
   /// </summary>
   private async Task<IReadOnlyList<PerspectiveCoverageGap>?> _walkCoverageAsync(
       IServiceProvider services, IWorkCoordinator coordinator, TimeSpan settle, int maxGapReports, CancellationToken cancellationToken) {
@@ -208,7 +209,8 @@ public sealed partial class IntegrityAuditWorker(
       return null;
     }
     await using (lease) {
-      return await coordinator.GetPerspectiveCoverageGapsAsync(settle, maxGapReports, _gapLedger.ResumeAfter, cancellationToken)
+      return await coordinator.GetPerspectiveCoverageGapsAsync(settle, maxGapReports, _gapLedger.ResumeAfter,
+          Math.Max(1, _options.MaxCoverageWalkStreamsPerQuery), cancellationToken)
         .ConfigureAwait(false);
     }
   }

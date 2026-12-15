@@ -143,4 +143,15 @@ public sealed record ClaimWorkRequest(
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerAcquisitionBoundsTests.cs:Claim_CarriesTheConfiguredMinimumWorkShareAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HeldSetFairShareClaimSqlTests.cs:ACoordinatorsClaim_PassesItsMinimumWorkShareAsync</tests>
   public double MinimumWorkShare { get; init; } = Whizbang.Core.Workers.ClaimWorkerOptions.DEFAULT_MINIMUM_WORK_SHARE;
+
+  /// <summary>
+  /// How many candidate outbox heads the claim reads for each head it may take (#2845), so a claimer that finds a stream
+  /// taken by a concurrent claim moves on to the next. Defaults to
+  /// <see cref="Whizbang.Core.Workers.ClaimWorkerOptions.DEFAULT_OUTBOX_HEAD_OVERFETCH"/>, as the store does for a caller
+  /// that passes none.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/claim-loop</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerAcquisitionBoundsTests.cs:Claim_CarriesTheConfiguredOutboxHeadOverfetchAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxHeadOverfetchClaimSqlTests.cs:ACoordinatorsClaim_PassesItsOutboxHeadOverfetchAsync</tests>
+  public int OutboxHeadOverfetch { get; init; } = Whizbang.Core.Workers.ClaimWorkerOptions.DEFAULT_OUTBOX_HEAD_OVERFETCH;
 }

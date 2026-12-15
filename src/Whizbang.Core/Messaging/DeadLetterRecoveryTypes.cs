@@ -396,6 +396,9 @@ public sealed class DeadLetterRecoveryOptions {
     // #2832: re-driving a message refused as a derived-id collision derives the same id and collides with the same stored
     // emission every time, so hold it for an operator.
     [MessageFailureReason.DerivedIdCollision] = new(HOLD_FOR_REVIEW, 0, TimeSpan.Zero, HoldForReviewAfterExhaustion: true),
+    // #3079: a receiver that requires a security context refuses a stored envelope that carries none the same way on every
+    // re-drive; the fix is at the sender or in the policy, so hold it for an operator rather than write a new row a retry.
+    [MessageFailureReason.SecurityContextRequired] = new(HOLD_FOR_REVIEW, 0, TimeSpan.Zero, HoldForReviewAfterExhaustion: true),
   };
 }
 

@@ -90,7 +90,7 @@ public static class ProtectedDocuments {
       return stored.Deserialize(info);
     }
     var envelope = ProtectedEnvelopeJson.Read(stored);
-    if (SubjectKeyLeaseScope.Current is { } frame && frame.Lease.FindByDekId(envelope.DekId) is { } held) {
+    if (SubjectKeyLeaseScope.Current is { } frame && frame.Lease.FindKey(envelope.DekId, envelope.KeyVersion) is { } held) {
       return JsonSerializer.Deserialize(frame.Cipher.Decrypt(held, envelope), info);
     }
     var leases = _leases.Value ?? throw _outsideThePipeline("read", TypeNameFormatter.DisplayName(typeof(T)) + " value");
@@ -98,7 +98,7 @@ public static class ProtectedDocuments {
       $"A sealed {TypeNameFormatter.DisplayName(typeof(T))} value in a perspective document names no key: it was sealed in a "
       + "message's form, which only the message's own reader can open.");
     // A key the store no longer holds, or holds anew under another id, was destroyed: the value is erased.
-    if (leases.KeyForRead(reference) is not { } key || key.DekId != envelope.DekId) {
+    if (leases.KeyForRead(reference, envelope.DekId, envelope.KeyVersion) is not { } key) {
       return default;
     }
     return JsonSerializer.Deserialize(leases.Cipher.Decrypt(key, envelope), info);

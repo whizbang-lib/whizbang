@@ -49,3 +49,18 @@ requests: `--grant keys:destroy`.
 
 The enrollment endpoints are mapped only in Development here. In production, map them behind the operator
 authentication the deployment uses, or not at all.
+
+## Keep the key encryption key in Azure Key Vault
+
+Reference `Whizbang.Central.AzureKeyVault`, register a `TokenCredential` for the host's identity (granted wrapKey and
+unwrapKey on an RSA key), and add `services.AddWhizbangCentralAzureKeyVault();` with
+`Whizbang__Central__AzureKeyVault__KeyId=https://<vault>.vault.azure.net/keys/<key>`. New keys are then wrapped under
+the vault's key; keys already in the database stay readable while `KeyEncryptionKey` is still set. Move them with
+
+```sh
+whizbang central migrate-keys --url http://localhost:5000 --dry-run
+whizbang central migrate-keys --url http://localhost:5000
+```
+
+and remove `KeyEncryptionKey` once the dry run reports nothing left. The migration endpoints, like enrollment, belong
+behind the operator authentication the deployment uses (`app.MapWhizbangCentralKeyMigration()`).

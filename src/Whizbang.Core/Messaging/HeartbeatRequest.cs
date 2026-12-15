@@ -182,6 +182,19 @@ public sealed record HeartbeatRequest(
   public const int PERSPECTIVE_LIVES_LEVEL = 1;
 
   /// <summary>
+  /// The key in the registry row's metadata that says this instance's integrity capability level (#3087): the level its
+  /// driver registered, as <see cref="Whizbang.Core.Addressing.IntegrityCapability.LevelOf"/> reads it, the same level its
+  /// addressed-delivery hello announces. A release before it writes none, which reads as
+  /// <see cref="Whizbang.Core.Addressing.IntegrityCapability.NONE"/>. Reported, never gated on: the fleet section of the
+  /// startup status shows it per instance, and <c>whizbang.stream_integrity.instances_by_level</c> counts the live instances
+  /// at each level.
+  /// </summary>
+  /// <docs>messaging/addressed-delivery#the-integrity-capability</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:IntegrityLevel_IsTheLevelTheDriverPasses_NegotiatedAndNeverTheCallersAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/HeartbeatMarkerGateGuardTests.cs:AReportedMarker_IsReadOnlyWhereDeclared_AndNeverGatedOnAsync</tests>
+  public const string INTEGRITY_LEVEL_KEY = "integrity_level";
+
+  /// <summary>
   /// The metadata key of the largest shared vector field state number this instance has read (#2631,
   /// <see cref="Whizbang.Core.Perspectives.SharedVectorFields.ObservedSequence"/>, which the driver passes to
   /// <see cref="MetadataJson(long)"/> for the store it beats in): a field turned off has its read view
@@ -219,6 +232,8 @@ public sealed record HeartbeatRequest(
   /// <see cref="STREAM_ORDER_LEVEL_KEY"/> set to <see cref="STREAM_ORDER_LEVEL"/> (#2994),
   /// <see cref="PERSPECTIVE_LIVES_LEVEL_KEY"/> set to <see cref="PERSPECTIVE_LIVES_LEVEL"/> (#3063),
   /// <see cref="COLLECTIVE_STAMPING_LEVEL_KEY"/> set to <see cref="COLLECTIVE_STAMPING_LEVEL"/> (#3028),
+  /// <see cref="INTEGRITY_LEVEL_KEY"/> set to <see cref="Whizbang.Core.Addressing.IntegrityCapability.NONE"/> (#3087; the
+  /// drivers pass their level through <see cref="MetadataJson(long, bool, int)"/>),
   /// <see cref="SHARED_VECTOR_FIELDS_OBSERVED_KEY"/> set to <paramref name="sharedVectorFieldsObserved"/> (#2631), and
   /// <see cref="STRONG_ID_DOCUMENT_FORM_KEY"/> when <paramref name="writesUuidStrings"/> (#2518): a driver whose store
   /// writes a strongly-typed id as its UUID string whatever the gate says (the Dapper driver) passes true. Every driver writes
@@ -232,7 +247,24 @@ public sealed record HeartbeatRequest(
   /// <docs>data/event-store#trim-gate</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStrongIdDocumentGateTests.cs:TheDapperHeartbeat_SaysItWritesTheUuidString_FromItsFirstBeatAsync</tests>
-  public string MetadataJson(long sharedVectorFieldsObserved, bool writesUuidStrings) {
+  public string MetadataJson(long sharedVectorFieldsObserved, bool writesUuidStrings) =>
+    MetadataJson(sharedVectorFieldsObserved, writesUuidStrings, Whizbang.Core.Addressing.IntegrityCapability.NONE);
+
+  /// <summary>
+  /// The metadata the heartbeat records for this instance (<see cref="MetadataJson(long, bool)"/>), with
+  /// <see cref="INTEGRITY_LEVEL_KEY"/> set to <paramref name="integrityLevel"/> as this release negotiates it (#3087). The
+  /// driver passes the level its host registered (<see cref="Whizbang.Core.Addressing.IntegrityCapability.LevelOf"/>), so
+  /// every beat it sends says it, whoever built the request; a caller's value for the key never survives.
+  /// </summary>
+  /// <param name="sharedVectorFieldsObserved">The largest shared vector field state number this instance read in the
+  /// store it beats in; zero, which holds back every drop, when it read none.</param>
+  /// <param name="writesUuidStrings">Whether this process writes strongly-typed ids as UUID strings.</param>
+  /// <param name="integrityLevel">This instance's integrity capability level.</param>
+  /// <returns>The metadata as JSON text.</returns>
+  /// <docs>messaging/addressed-delivery#the-integrity-capability</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:IntegrityLevel_IsTheLevelTheDriverPasses_NegotiatedAndNeverTheCallersAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLevelHeartbeatSqlTests.cs:ThePostgresDriver_BeatsAtTheLevelItRegistered_AndRegistersTheReportStepAsync</tests>
+  public string MetadataJson(long sharedVectorFieldsObserved, bool writesUuidStrings, int integrityLevel) {
     using var buffer = new System.IO.MemoryStream();
     using (var writer = new Utf8JsonWriter(buffer)) {
       writer.WriteStartObject();
@@ -241,7 +273,7 @@ public sealed record HeartbeatRequest(
                    .Where(p => p.Name is not (STORED_FORM_LEVEL_KEY or PARTITION_OWNERSHIP_LEVEL_KEY
                      or STRONG_ID_DOCUMENT_LEVEL_KEY or SHARED_VECTOR_FIELDS_OBSERVED_KEY or STRONG_ID_DOCUMENT_FORM_KEY
                      or READ_CONTRACT_LEVEL_KEY or STREAM_ORDER_LEVEL_KEY or PERSPECTIVE_LIVES_LEVEL_KEY
-                     or COLLECTIVE_STAMPING_LEVEL_KEY))) {
+                     or COLLECTIVE_STAMPING_LEVEL_KEY or INTEGRITY_LEVEL_KEY))) {
           property.WriteTo(writer);
         }
       }
@@ -252,6 +284,7 @@ public sealed record HeartbeatRequest(
       writer.WriteNumber(STREAM_ORDER_LEVEL_KEY, STREAM_ORDER_LEVEL);
       writer.WriteNumber(PERSPECTIVE_LIVES_LEVEL_KEY, PERSPECTIVE_LIVES_LEVEL);
       writer.WriteNumber(COLLECTIVE_STAMPING_LEVEL_KEY, COLLECTIVE_STAMPING_LEVEL);
+      writer.WriteNumber(INTEGRITY_LEVEL_KEY, Whizbang.Core.Addressing.IntegrityCapability.Negotiate(integrityLevel));
       writer.WriteNumber(SHARED_VECTOR_FIELDS_OBSERVED_KEY, sharedVectorFieldsObserved);
       if (writesUuidStrings) {
         writer.WriteString(STRONG_ID_DOCUMENT_FORM_KEY, STRONG_ID_DOCUMENT_FORM_UUID_STRING);

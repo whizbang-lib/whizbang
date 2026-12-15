@@ -372,7 +372,7 @@ internal static class PostgresStartupAssessment {
     var application = probe.LedgerApplication ? "v.application_version" : "NULL::text";
     var (kind, notStep) = probe.Owner
       ? ("m.owner IN ('perspective', 'association')", "m.owner <> 'step'")
-      : ("(m.file_name LIKE 'perspective:%' OR m.file_name LIKE 'app:%')", "m.file_name NOT LIKE 'step:%'");
+      : ("(m.file_name LIKE 'perspective:%' OR m.file_name LIKE 'app:%' OR m.file_name LIKE 'associations:%')", "m.file_name NOT LIKE 'step:%'");
     // #2122: how each change is reversed (386); nothing recorded is irreversible.
     var reversal = probe.Reversals ? "m.reversal" : "NULL::text";
     var script = probe.Reversals && withScripts ? "m.down_sql" : "NULL::text";

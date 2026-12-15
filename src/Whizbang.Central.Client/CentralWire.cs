@@ -22,12 +22,26 @@ internal sealed record KeyRefsRequest(IReadOnlyList<KeyRefWire> Refs);
 /// <summary>A get: by references, or by a selector (never both).</summary>
 internal sealed record GetRequest(IReadOnlyList<KeyRefWire>? Refs, SelectorWire? Selector);
 
-/// <summary>A selector on the wire; a <see langword="null"/> axis matches every value.</summary>
-internal sealed record SelectorWire(IReadOnlyList<Guid>? Subjects, IReadOnlyList<string>? Classes, IReadOnlyList<string?>? Purposes) {
+/// <summary>
+/// A selector on the wire; a <see langword="null"/> axis matches every value. <paramref name="CreatedBefore"/> (#3009)
+/// narrows it to keys created before a time, and <paramref name="Origin"/> names why an erasure runs (left out for one
+/// asked for directly). A request that carries <paramref name="CreatedBefore"/> is sent on the aged routes
+/// (<see cref="CentralRoutes.DESTROY_AGED"/> and its siblings), which only a central service that applies it serves.
+/// </summary>
+internal sealed record SelectorWire(
+    IReadOnlyList<Guid>? Subjects, IReadOnlyList<string>? Classes, IReadOnlyList<string?>? Purposes,
+    DateTimeOffset? CreatedBefore = null, string? Origin = null) {
   internal static SelectorWire From(SubjectKeySelector selector) =>
-    new(selector.Subjects?.ToList(), selector.Classes?.ToList(), selector.Purposes?.ToList());
+    new(selector.Subjects?.ToList(), selector.Classes?.ToList(), selector.Purposes?.ToList(), selector.CreatedBefore,
+      selector.Origin == SubjectErasureOrigin.OnDemand ? null : SubjectErasureOrigins.NameOf(selector.Origin));
 
-  internal SubjectKeySelector ToSelector() => new() { Subjects = Subjects, Classes = Classes, Purposes = Purposes };
+  internal SubjectKeySelector ToSelector() => new() {
+    Subjects = Subjects,
+    Classes = Classes,
+    Purposes = Purposes,
+    CreatedBefore = CreatedBefore,
+    Origin = SubjectErasureOrigins.Parse(Origin),
+  };
 }
 
 /// <summary>A get, describe or destroy by selector.</summary>
@@ -49,6 +63,32 @@ internal sealed record KeysResponse(IReadOnlyList<KeyWire> Keys, long ErasureSeq
 
 /// <summary>References found, or destroyed, and the feed's head.</summary>
 internal sealed record RefsResponse(IReadOnlyList<KeyRefWire> Refs, long ErasureSequence = 0) : IErasureSequenced;
+
+/// <summary>One version of a key: what a retirement names (#3089).</summary>
+internal sealed record KeyVersionWire(KeyRefWire Ref, int Version) {
+  internal static KeyVersionWire From(SubjectKeyVersion version) => new(KeyRefWire.From(version.Key), version.Version);
+
+  internal SubjectKeyVersion ToVersion() => new(Ref.ToRef(), Version);
+}
+
+/// <summary>One version of a key, unwrapped, and when it became current (#3089).</summary>
+internal sealed record VersionedKeyWire(Guid DekId, int Version, byte[] Material, DateTimeOffset? CreatedAt) {
+  internal static VersionedKeyWire From(SubjectKey key) => new(key.DekId, key.Version, key.Material.ToArray(), key.CreatedAt);
+
+  internal SubjectKey ToKey() => new(DekId, Version, Material) { CreatedAt = CreatedAt };
+}
+
+/// <summary>Every version of one key, oldest first (#3089).</summary>
+internal sealed record KeyVersionsWire(KeyRefWire Ref, IReadOnlyList<VersionedKeyWire> Versions);
+
+/// <summary>Every version of the keys asked for, and the feed's head (#3089).</summary>
+internal sealed record KeyVersionsResponse(IReadOnlyList<KeyVersionsWire> Keys, long ErasureSequence = 0) : IErasureSequenced;
+
+/// <summary>The versions to retire, or preview (#3089).</summary>
+internal sealed record RetireVersionsRequest(IReadOnlyList<KeyVersionWire> Versions, bool DryRun = false);
+
+/// <summary>The versions retired, or that would be, and the feed's head (#3089).</summary>
+internal sealed record VersionsResponse(IReadOnlyList<KeyVersionWire> Versions, long ErasureSequence = 0) : IErasureSequenced;
 
 /// <summary>One (class, purpose) an index key belongs to.</summary>
 internal sealed record IndexSliceWire(string Class, string? Purpose);
@@ -131,4 +171,7 @@ internal sealed record JwkWire(
 [JsonSerializable(typeof(JwksResponse))]
 [JsonSerializable(typeof(ErasureSequenceResponse))]
 [JsonSerializable(typeof(ErasuresResponse))]
+[JsonSerializable(typeof(KeyVersionsResponse))]
+[JsonSerializable(typeof(RetireVersionsRequest))]
+[JsonSerializable(typeof(VersionsResponse))]
 internal sealed partial class CentralJsonContext : JsonSerializerContext;

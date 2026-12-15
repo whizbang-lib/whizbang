@@ -270,6 +270,17 @@ public class WorkCoordinatorDefaultsTests {
       .Because("a provider that cannot resume answers from the start rather than not at all (#2719)");
   }
 
+  [Test]
+  public async Task GetPerspectiveCoverageGapsAsync_PagedWithoutProviderSupport_AsksTheResumedQueryAsync() {
+    var first = new PerspectiveCoverageGap { StreamId = TrackedGuid.New().Value, PerspectiveName = "P", EventCount = 1 };
+    IWorkCoordinator coordinator = new GapsFromTheStartCoordinator(first);
+
+    var result = await coordinator.GetPerspectiveCoverageGapsAsync(TimeSpan.Zero, 5, first, 10);
+
+    await Assert.That(result).IsEquivalentTo([first])
+      .Because("a provider that cannot page the walk by streams answers the query it has rather than not at all (#3087)");
+  }
+
   /// <summary>A provider that implements only the unresumed coverage-gap query.</summary>
   private sealed class GapsFromTheStartCoordinator(PerspectiveCoverageGap gap) : MinimalWorkCoordinator, IWorkCoordinator {
     Task<IReadOnlyList<PerspectiveCoverageGap>> IWorkCoordinator.GetPerspectiveCoverageGapsAsync(
@@ -1161,6 +1172,18 @@ public class WorkCoordinatorDefaultsTests {
 
     await Assert.That(marked).IsEmpty()
       .Because("an engine without a durable ledger records no loss, so nothing is reported and repair keeps asking (#3052)");
+  }
+
+  [Test]
+  public async Task IntegrityPlaceHeldSubsetsInWindowAsync_WithoutProviderSupport_PlacesNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var outcomes = await coordinator.IntegrityPlaceHeldSubsetsInWindowAsync(
+      Guid.Empty, 0, 10, [new StreamDigest { EventType = "Contracts.T", StreamId = Guid.Empty, DigestLo = 1, DigestHi = 2, EventCount = 1 }],
+      3, TimeSpan.Zero, 24, 4096);
+
+    await Assert.That(outcomes).IsEmpty()
+      .Because("a store that cannot search leaves the bucket a mismatch: nothing is placed without the proof (#3071, #3075)");
   }
 
   [Test]

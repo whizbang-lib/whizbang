@@ -222,6 +222,110 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
       .Because("an older copy of the same append stays held, so one restore never replays an append twice");
   }
 
+  // ===== A recovered append settles its older held copies (#3082) =====
+
+  /// <summary>
+  /// The deployed residue: an append refused for its restore while its first dead letter was held wrote a second row, the
+  /// restore made only the newest due, it recovered and the event was stored, and the older row stayed held for review
+  /// forever, counted as held work and re-driven by any manual release of the cohort.
+  /// </summary>
+  [Test]
+  public async Task ARecoveredAppend_SettlesItsOlderHeldDeadLettersAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    var stream = await _streamWithAWaitingAppendAsync(conn);
+    var newest = await _onlyDeadLetterIdAsync(conn, stream);
+    var older = await _olderCopyAsync(conn, newest, heldByOperator: false);
+
+    _ = await _store().RestoreAsync(stream);
+    var recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx);
+    await Assert.That(await recovery.RecoverAsync(newest)).IsTrue();
+    // The re-entered outbox row is published, which settles the newest copy Recovered (241).
+    await _executeAsync(conn,
+      "SELECT complete_outbox_published(ARRAY(SELECT source_id FROM wh_dead_letters WHERE dead_letter_id = @id))",
+      ("id", newest));
+    await Assert.That(await _deadLetterStateAsync(conn, newest)).IsEqualTo("3|0").Because("the newest copy recovered");
+
+    await Assert.That(await _hotVersionsAsync(conn, stream)).IsEquivalentTo([1L, 2L]).Because("the newest copy's append landed");
+    await Assert.That(await _deadLetterStateAsync(conn, older)).IsEqualTo("3|0")
+      .Because("the message an older copy holds was stored, so that copy is settled as superseded, not held forever");
+    await Assert.That(await _scalarAsync(conn,
+        "SELECT count(*) FROM wh_dead_letters WHERE dead_letter_id = @id AND recovered_at IS NOT NULL AND operator_notes LIKE '%' || @newest || '%'",
+        ("id", older), ("newest", newest.ToString()))).IsEqualTo(1L)
+      .Because("the settled copy names the dead letter whose recovery superseded it");
+  }
+
+  [Test]
+  public async Task AnOlderCopyAnOperatorHeld_StaysHeld_WhenANewerCopyRecoversAsync() {
+    await using var ctx = CreateDbContext();
+    await using var conn = await _openAsync();
+    var stream = await _streamWithAWaitingAppendAsync(conn);
+    var newest = await _onlyDeadLetterIdAsync(conn, stream);
+    var older = await _olderCopyAsync(conn, newest, heldByOperator: true);
+
+    _ = await _store().RestoreAsync(stream);
+    var recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx);
+    await Assert.That(await recovery.RecoverAsync(newest)).IsTrue();
+    // The re-entered outbox row is published, which settles the newest copy Recovered (241).
+    await _executeAsync(conn,
+      "SELECT complete_outbox_published(ARRAY(SELECT source_id FROM wh_dead_letters WHERE dead_letter_id = @id))",
+      ("id", newest));
+    await Assert.That(await _deadLetterStateAsync(conn, newest)).IsEqualTo("3|0").Because("the newest copy recovered");
+
+    await Assert.That(await _deadLetterStateAsync(conn, older)).IsEqualTo("2|2")
+      .Because("nothing automatic overrides an operator's hold (#2860)");
+  }
+
+  /// <summary>
+  /// Copies a version before 1330 left: the newer copy recovered before anything settled the older ones. The restore step
+  /// settles them each cycle, bounded, so the deployed residue clears after an upgrade with no operator step.
+  /// </summary>
+  [Test]
+  public async Task AHeldCopyWhoseNewerCopyRecoveredBeforeThisVersion_IsSettledByTheRestoreStepAsync() {
+    await using var conn = await _openAsync();
+    var stream = await _streamWithAWaitingAppendAsync(conn);
+    var newest = await _onlyDeadLetterIdAsync(conn, stream);
+    var older = await _olderCopyAsync(conn, newest, heldByOperator: false);
+    // Recovered as a version before 1330 left it, with the older copy still held.
+    await _executeAsync(conn, """
+      ALTER TABLE wh_dead_letters DISABLE TRIGGER USER;
+      UPDATE wh_dead_letters SET recovery_status = 3, recovered_at = NOW(), operator_disposition = 0 WHERE dead_letter_id = @id;
+      ALTER TABLE wh_dead_letters ENABLE TRIGGER USER;
+      """, ("id", newest));
+    await Assert.That(await _deadLetterStateAsync(conn, older)).IsEqualTo("2|2");
+
+    await _runRestoreStepAsync();
+
+    await Assert.That(await _deadLetterStateAsync(conn, older)).IsEqualTo("3|0");
+  }
+
+  [Test]
+  public async Task AHeldWaitingAppendWhoseEventIsStored_IsSettledByTheRestoreStep_AndOneWhoseEventIsNotStaysHeldAsync() {
+    await using var conn = await _openAsync();
+    var landed = await _streamWithAWaitingAppendAsync(conn);
+    var landedLetter = await _onlyDeadLetterIdAsync(conn, landed);
+    var waiting = await _streamWithAWaitingAppendAsync(conn);
+    var waitingLetter = await _onlyDeadLetterIdAsync(conn, waiting);
+    // The first append is in the store by another path (an operator's restore and redelivery), its dead letter still held.
+    _ = await _store().RestoreAsync(landed);
+    await _executeAsync(conn,
+      "UPDATE wh_dead_letters SET recovery_status = 2, operator_disposition = 2, next_recovery_at = NULL WHERE dead_letter_id = @id",
+      ("id", landedLetter));
+    await _executeAsync(conn, """
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, created_at)
+      SELECT dl.source_id, dl.stream_id, dl.stream_id, @type, @type,
+             (SELECT COALESCE(MAX(version), 0) + 1 FROM wh_event_store WHERE stream_id = dl.stream_id), NOW()
+      FROM wh_dead_letters dl WHERE dl.dead_letter_id = @id
+      """, ("id", landedLetter), ("type", STREAM_TYPE));
+
+    await _runRestoreStepAsync();
+
+    await Assert.That(await _deadLetterStateAsync(conn, landedLetter)).IsEqualTo("3|0")
+      .Because("its message is stored, so the dead letter has nothing left to recover");
+    await Assert.That(await _deadLetterStateAsync(conn, waitingLetter)).IsNotEqualTo("3|0")
+      .Because("an append that has not landed is never settled");
+  }
+
   // ===== A restore starts the waiting append's recovery budget again (#2860) =====
 
   /// <summary>
@@ -304,7 +408,6 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
   /// </summary>
   [Test]
   public async Task OnlyAWaitingAppendHeldByABudgetSpentBeforeItsRestore_IsDueAgain_OnceAsync() {
-    await using var ctx = CreateDbContext();
     await using var conn = await _openAsync();
     var triedSince = await _restoredAndHeldAsync(conn);
     await _executeAsync(conn, "UPDATE wh_dead_letters SET last_recovery_at = NOW() + INTERVAL '1 minute' WHERE dead_letter_id = @id",
@@ -344,11 +447,11 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
     await Assert.That(await _deadLetterStateAsync(conn, older)).IsEqualTo("2|0")
       .Because("an older copy of the same append stays held, so an append is never replayed twice");
 
-    // Tried and held again by the worker after the revival: the next cycle leaves it held.
-    var recovery = new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx);
-    await Assert.That(await recovery.RecoverAsync(revived)).IsTrue();
+    // Tried and held again by the worker after the revival (its replay refused, so its event was not stored): the next
+    // cycle leaves it held. A replay that stored the event would settle it instead (#3082).
     await _executeAsync(conn, """
-      UPDATE wh_dead_letters SET recovered_at = NULL, recovery_status = 2, next_recovery_at = NULL, recovery_attempts = 3
+      UPDATE wh_dead_letters SET recovered_at = NULL, recovery_status = 2, next_recovery_at = NULL, recovery_attempts = 3,
+                                 last_recovery_at = NOW() + INTERVAL '1 minute'
       WHERE dead_letter_id = @id
       """, ("id", revived));
     await _runRestoreStepAsync();
@@ -554,6 +657,21 @@ public class RestoredStreamAwaitingReplaySqlTests : EFCoreTestBase {
         ("s", stream));
       _ = await recovery.RecoverAsync(deadLetter);
     }
+  }
+
+  // A copy of the same waiting append an earlier refusal left, an hour older, held for review by the restore request (or
+  // by an operator), as a refusal while the first row was held wrote it.
+  private static async Task<Guid> _olderCopyAsync(NpgsqlConnection conn, Guid newest, bool heldByOperator) {
+    var older = (Guid)TrackedGuid.New();
+    await _executeAsync(conn, """
+      INSERT INTO wh_dead_letters
+        (dead_letter_id, source_table, source_id, stream_id, message_type, envelope, failure_reason, error_text,
+         attempts_when_dlq, dead_lettered_at, generation, recovery_status, operator_disposition, held_by_operator)
+      SELECT @older, source_table, source_id, stream_id, message_type, envelope, failure_reason, error_text,
+             attempts_when_dlq, dead_lettered_at - INTERVAL '1 hour', generation, 2, 2, @op
+      FROM wh_dead_letters WHERE dead_letter_id = @newest
+      """, ("older", older), ("newest", newest), ("op", heldByOperator));
+    return older;
   }
 
   private static async Task<DateTimeOffset> _databaseNowAsync(NpgsqlConnection conn) {

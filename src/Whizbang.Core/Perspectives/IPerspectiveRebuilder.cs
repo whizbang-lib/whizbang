@@ -168,8 +168,9 @@ public record RebuildResult(
   public int StreamsSkipped { get; init; }
 
   /// <summary>
-  /// How many streams folded to exactly the row already stored (#2252): the store wrote nothing because the read model
-  /// was already right. Each is counted in <see cref="StreamsProcessed"/> as rebuilt and verified, so the rows the
+  /// How many streams folded to exactly the row already stored (#2252), or folded to no model and so owe no row
+  /// (#3081): the store wrote nothing because the read model was already right. Each is counted in
+  /// <see cref="StreamsProcessed"/> as rebuilt and verified, so the rows the
   /// rebuild actually rewrote are <see cref="StreamsProcessed"/> minus this.
   /// </summary>
   /// <docs>fundamentals/perspectives/rebuild#reading-the-result</docs>
@@ -185,10 +186,16 @@ public record RebuildResult(
   public int StreamsWriteRefused { get; init; }
 
   /// <summary>
-  /// How many streams folded without any event producing a model, so there was nothing to write (#2252).
+  /// How many streams folded without any event producing a model and had no stored row, so there was nothing to write
+  /// (#2252). The perspective owes such a stream no row, so each is also counted in <see cref="StreamsProcessed"/> and
+  /// <see cref="StreamsAlreadyCorrect"/>: rebuilt and verified, never a failure (#3081). A stream whose fold produces no
+  /// model over a stored row has that stale row removed, and is counted rebuilt, not here.
   /// </summary>
   /// <docs>fundamentals/perspectives/rebuild#reading-the-result</docs>
-  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRebuilderUnchangedReasonTests.cs:RebuildStreamsAsync_AFoldThatProducedNoModel_FailsAndIsToldApartFromARefusalAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRebuilderUnchangedReasonTests.cs:RebuildOfAStreamWhoseFoldYieldsNoModel_SucceedsAsNoRowOwedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRebuilderUnchangedReasonTests.cs:RebuildStreamOfRunAsync_AFoldThatYieldsNoModel_SucceedsSoTheRunDoesNotRetryItAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RunnerBase/RunnerBaseLiveApplyTests.cs:ARebuildWhoseFoldYieldsNoModel_OverAStaleStoredRow_RemovesTheRow_AsARepairAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RunnerBase/RunnerBaseLiveApplyTests.cs:ARebuildWhoseFoldYieldsNoModel_WithNoStoredRow_IsAlreadyCorrectAsync</tests>
   public int StreamsWithoutModel { get; init; }
 
   /// <summary>

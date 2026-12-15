@@ -305,7 +305,8 @@ public class RedeliveryArchiveReadThroughTests {
     _ = archive.Hold(_s3, 1, 5, firstVersion: 1);
     var coordinator = new FakeCoordinator { Events = [_evt(_s1, 2, 2), _evt(_s2, 2, 4), _evt(_s3, 2, 6)] };
     var serializer = new CaptureSerializer();
-    await using var sp = _provider(coordinator, serializer, archive, new RedeliveryPumpOptions { MaxArchiveObjectsPerAnswer = 2 });
+    await using var sp = _provider(coordinator, serializer, archive,
+      new RedeliveryPumpOptions { MaxArchiveObjectsPerAnswer = 2, ArchiveBudgetsPerBackfillAnswer = 1 });
     var receptor = _receptor(sp);
     var backfill = TrackedGuid.New().Value;
 
@@ -323,6 +324,64 @@ public class RedeliveryArchiveReadThroughTests {
     await Assert.That(serializer.Composites.SelectMany(c => c.InnerCommitSequences!).Order()).IsEquivalentTo([(long?)1, 2, 3, 4, 5, 6])
       .Because("the next window reads on from where the first stopped");
     await Assert.That(second.HasMore).IsFalse();
+  }
+
+  /// <summary>
+  /// #3073 (owner's decision): a backfill window answer reads several of the archive read budgets an ordinary answer reads,
+  /// bounded by its own total of stored bytes, so a deficit many times one budget closes in a few windows instead of one
+  /// budget's worth per window; and no answer reads past its byte bound.
+  /// </summary>
+  [Test]
+  public async Task Window_ReadsSeveralArchiveBudgets_WithinItsByteBound_SoALargeDeficitClosesInFewWindowsAsync() {
+    var archive = new FakeArchive();
+    for (var i = 0; i < 64; i++) {
+      _ = archive.Hold(TrackedGuid.New().Value, 1, i + 1, firstVersion: 1, objectBytes: 10);
+    }
+    var coordinator = new FakeCoordinator();
+    var serializer = new CaptureSerializer();
+    await using var sp = _provider(coordinator, serializer, archive, new RedeliveryPumpOptions {
+      MaxArchiveObjectsPerAnswer = 2,
+      ArchiveBudgetsPerBackfillAnswer = 8,
+      MaxArchiveBytesPerBackfillAnswer = 1_000,
+    });
+    var receptor = _receptor(sp);
+    var backfill = TrackedGuid.New().Value;
+
+    var windows = 0;
+    var perWindow = new List<int>();
+    long? from = null;
+    var more = true;
+    while (more && windows < 100) {
+      var before = archive.ObjectsRead;
+      await receptor.HandleAsync(_window(backfill, from) with { BackfillWindow = ++windows });
+      var answer = serializer.Answers[^1].Payload;
+      perWindow.Add(archive.ObjectsRead - before);
+      (from, more) = (answer.StoppedAtCommitSequence, answer.HasMore);
+    }
+
+    await Assert.That(serializer.Composites.Sum(c => c.InnerCommitSequences!.Count)).IsEqualTo(64);
+    await Assert.That(windows).IsLessThanOrEqualTo(4)
+      .Because("each window reads eight budgets of two objects: sixty-four objects close in four windows, not thirty-two");
+    await Assert.That(perWindow.Max()).IsEqualTo(16).Because("eight budgets of two objects each");
+
+    // The byte bound binds first: objects of 300 stored bytes, a bound of 1,000.
+    var heavy = new FakeArchive();
+    for (var i = 0; i < 10; i++) {
+      _ = heavy.Hold(TrackedGuid.New().Value, 1, i + 1, firstVersion: 1, objectBytes: 300);
+    }
+    var heavySerializer = new CaptureSerializer();
+    await using var heavySp = _provider(new FakeCoordinator(), heavySerializer, heavy, new RedeliveryPumpOptions {
+      MaxArchiveObjectsPerAnswer = 2,
+      ArchiveBudgetsPerBackfillAnswer = 8,
+      MaxArchiveBytesPerBackfillAnswer = 1_000,
+    });
+
+    await _receptor(heavySp).HandleAsync(_window(TrackedGuid.New().Value, from: null));
+
+    await Assert.That(heavy.ObjectsRead * 300L).IsLessThanOrEqualTo(1_000L)
+      .Because("no answer reads past its total of stored bytes");
+    await Assert.That(heavy.ObjectsRead).IsEqualTo(3);
+    await Assert.That(heavySerializer.Answers[^1].Payload.HasMore).IsTrue();
   }
 
   [Test]

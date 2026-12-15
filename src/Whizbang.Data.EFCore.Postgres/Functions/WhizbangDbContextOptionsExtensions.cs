@@ -85,6 +85,8 @@ public static class WhizbangDbContextOptionsExtensions {
   /// </list>
   /// </remarks>
   /// <docs>fundamentals/identity/whizbang-ids#stored-form-switch</docs>
+  // EF Core's ReplaceService takes the type unannotated: keeps its constructor in a trimmed or native AOT build.
+  [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(ContainmentPostprocessorFactory))]
   public static NpgsqlDbContextOptionsBuilder UseWhizbangFunctions(
       this NpgsqlDbContextOptionsBuilder optionsBuilder) {
     ArgumentNullException.ThrowIfNull(optionsBuilder);

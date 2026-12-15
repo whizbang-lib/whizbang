@@ -6,6 +6,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Whizbang.Core;
+using Whizbang.Core.Addressing;
 using Whizbang.Core.Archival;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
@@ -76,6 +77,8 @@ public sealed partial class RequestOriginPositionsReceptor(
       Unknown = [.. lookups.Where(l => l.State == "unknown").Select(l => l.EventId)],
       // #2994: this release answers each position with its stream version.
       AnswersStreamVersions = true,
+      // #3087: this instance's level, from the one source its hello and heartbeat read.
+      IntegrityLevel = IntegrityCapability.LevelOf(services.GetService<IntegrityCapabilityAnnouncement>()),
     };
     var envelope = new MessageEnvelope<OriginPositionsAnswer> {
       Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
@@ -137,8 +140,22 @@ public sealed partial class OriginPositionsAnswerReceptor(
       };
     }
     var store = new OriginPositionStore(database);
-    message = await _resolveRepeatedUnknownAsync(services, store, message, now, cancellationToken).ConfigureAwait(false);
+    // #3086: the answer's share of unknowns joins its origin's recent sample; an origin that answers unknown for nearly
+    // everything is not caught up with, and its events are not escalated one by one (the fill step names it once).
+    var fill = (services.GetService<IOptions<StreamIntegrityOptions>>()?.Value ?? new StreamIntegrityOptions()).OriginPositionFill;
+    var unanswerable = await store.RecordAnswersAsync(message.OriginServiceId,
+      message.Positions.Count + message.NotYetStamped.Count + message.Unknown.Count, message.Unknown.Count,
+      fill.UnknownHeavyMinAnswers, fill.UnknownHeavyRatio, now, cancellationToken).ConfigureAwait(false);
+    // #3076: an earlier release's unknown answers about composite children are kept apart, never counted or filled.
+    var unable = await _setAsideUnableAnswersAsync(services, store, message, now, cancellationToken).ConfigureAwait(false);
+    if (unable.Count > 0) {
+      message = message with { Unknown = [.. message.Unknown.Where(id => !unable.Contains(id))] };
+    }
+    message = await _resolveRepeatedUnknownAsync(services, store, message, unanswerable, now, cancellationToken).ConfigureAwait(false);
     var result = await store.FillAsync(message, now, cancellationToken).ConfigureAwait(false);
+    if (result.PlacedChildReasksGivenBack > 0) {
+      _countIncompatible(services, INCOMPATIBLE_PLACED_CHILD_IDS);
+    }
     // #2867: a row this origin disowned goes to the known origin its first hop names, which is asked next.
     if (message.Unknown.Count > 0) {
       var returned = await store.ReturnDisownedAsync(message.OriginServiceId, message.Unknown, cancellationToken).ConfigureAwait(false);
@@ -196,6 +213,45 @@ public sealed partial class OriginPositionsAnswerReceptor(
   }
 
   /// <summary>
+  /// #3076, #3087: an answer from an instance below the level that places composite children
+  /// (<see cref="OriginPositionsAnswer.IntegrityLevel"/>) says a composite child is unknown because it cannot try, not
+  /// because the child cannot be placed: it is not evidence, counted in <c>incompatible_answers{kind=composite_child_unknown}</c>. Each such
+  /// child it answered unknown is recorded as an unable answer, which the unknown-answer bound and its backoff do not count,
+  /// and is left out of the answer that is resolved and filled. Once the origin answers as a release that can, its children
+  /// are asked again at once (<c>wh_record_origin_answers_ids</c>).
+  /// </summary>
+  /// <returns>The composite children set aside.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionUnknownSqlTests.cs</tests>
+  private async Task<IReadOnlySet<Guid>> _setAsideUnableAnswersAsync(IServiceProvider services,
+      OriginPositionStore store, OriginPositionsAnswer message, DateTimeOffset now, CancellationToken cancellationToken) {
+    if (message.IntegrityLevel >= IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS || message.Unknown.Count == 0) {
+      return _none;
+    }
+    var unable = await store.RecordUnableAnswersAsync(message.OriginServiceId, message.Unknown, now, cancellationToken).ConfigureAwait(false);
+    if (unable.Count > 0) {
+      LogUnableAnswersSetAside(logger, unable.Count, message.OriginServiceName, message.OriginServiceId);
+      _countIncompatible(services, INCOMPATIBLE_COMPOSITE_CHILD_UNKNOWN);
+    }
+    return unable;
+  }
+
+  // #3087: the questions an answer's level could not answer, as incompatible_answers counts them.
+  private const string INCOMPATIBLE_COMPOSITE_CHILD_UNKNOWN = "composite_child_unknown";
+  private const string INCOMPATIBLE_PLACED_CHILD_IDS = "placed_child_ids";
+
+  private static void _countIncompatible(IServiceProvider services, string kind) =>
+    services.GetService<StreamIntegrityMetrics>()?.IncompatibleAnswers.Add(1, new KeyValuePair<string, object?>("kind", kind));
+
+  private static readonly IReadOnlySet<Guid> _none = new HashSet<Guid>();
+
+  [LoggerMessage(EventId = 11, Level = LogLevel.Information,
+    Message = "{Count} composite child event(s) answered unknown by '{OriginServiceName}' ({OriginServiceId}), a release that " +
+              "cannot place composite children: not counted toward the unknown-answer bound, asked again at the recheck " +
+              "interval, and at once when it answers as a release that can (#3076)")]
+  static partial void LogUnableAnswersSetAside(ILogger logger, int count, string? originServiceName, Guid originServiceId);
+
+  /// <summary>
   /// #2818: before the answer is filled, counts its unknown answers against the events already recorded unknown and
   /// resolves each answered unknown <see cref="OriginPositionFillOptions.UnknownAnswersBeforeResolution"/> times: one whose
   /// stream holds the origin's copy is excluded by rule, and left out of the answer so the fill records nothing for it;
@@ -207,7 +263,7 @@ public sealed partial class OriginPositionsAnswerReceptor(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownResolution.cs</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionUnknownBackoffTests.cs</tests>
   private async Task<OriginPositionsAnswer> _resolveRepeatedUnknownAsync(
-      IServiceProvider services, OriginPositionStore store, OriginPositionsAnswer message, DateTimeOffset now,
+      IServiceProvider services, OriginPositionStore store, OriginPositionsAnswer message, bool unanswerable, DateTimeOffset now,
       CancellationToken cancellationToken) {
     if (message.Unknown.Count == 0) {
       return message;
@@ -221,8 +277,12 @@ public sealed partial class OriginPositionsAnswerReceptor(
     // the same event, on the backoff, report nothing new.
     var escalated = resolved.Count(r => !r.Excluded && r.Escalated);
     if (escalated > 0) {
-      LogUnknownAwaitingOperator(logger, escalated, message.OriginServiceName, message.OriginServiceId,
-        options.OriginPositionFill.UnknownAnswersBeforeResolution);
+      // #3086: an origin that answers unknown for nearly everything is named once by the fill step; its events are not
+      // escalated one by one. They are still counted, and the awaiting-operator gauge still holds them.
+      if (!unanswerable) {
+        LogUnknownAwaitingOperator(logger, escalated, message.OriginServiceName, message.OriginServiceId,
+          options.OriginPositionFill.UnknownAnswersBeforeResolution);
+      }
       services.GetService<StreamIntegrityMetrics>()?.OriginPositionsEscalated.Add(escalated,
         new KeyValuePair<string, object?>("origin", message.OriginServiceName ?? message.OriginServiceId.ToString()));
     }

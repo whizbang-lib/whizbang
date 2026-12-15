@@ -43,6 +43,15 @@ public sealed record FleetInstanceStatus(
   /// <summary>How many of the partitions the instance owns (#2595); null when <see cref="Assignment"/> is.</summary>
   /// <docs>operations/startup/startup-status#instance-assignments</docs>
   public int? OwnedPartitions { get; init; }
+
+  /// <summary>
+  /// The integrity capability level the instance announces in its heartbeat (#3087,
+  /// <see cref="Whizbang.Core.Messaging.HeartbeatRequest.INTEGRITY_LEVEL_KEY"/>); null when it announced none (a release
+  /// before it), which its peers read as <see cref="Whizbang.Core.Addressing.IntegrityCapability.NONE"/>.
+  /// </summary>
+  /// <docs>messaging/addressed-delivery#the-integrity-capability</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLevelHeartbeatSqlTests.cs:TheFleet_ShowsEachInstancesIntegrityLevel_AndNoneForOneThatAnnouncedNoneAsync</tests>
+  public int? IntegrityLevel { get; init; }
 }
 
 /// <summary>

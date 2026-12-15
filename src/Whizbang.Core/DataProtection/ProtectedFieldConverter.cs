@@ -34,7 +34,7 @@ public sealed class ProtectedFieldConverter<T>(ProtectedMember member, JsonTypeI
     var frame = SubjectKeyLeaseScope.Current ?? throw _noLease("read");
     var envelope = ProtectedEnvelopeJson.Read(element);
     // A key the lease does not hold was destroyed: the value is erased, and reads as the type's default.
-    if (frame.Lease.FindByDekId(envelope.DekId) is not { } key) {
+    if (frame.Lease.FindKey(envelope.DekId, envelope.KeyVersion) is not { } key) {
       return default;
     }
     return JsonSerializer.Deserialize(frame.Cipher.Decrypt(key, envelope), _inner);

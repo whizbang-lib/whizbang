@@ -96,6 +96,7 @@
     <Project Path="src/Whizbang.Storage.AzureBlob/Whizbang.Storage.AzureBlob.csproj" />
     <Project Path="src/Whizbang.Central.Client/Whizbang.Central.Client.csproj" />
     <Project Path="src/Whizbang.Central/Whizbang.Central.csproj" />
+    <Project Path="src/Whizbang.Central.AzureKeyVault/Whizbang.Central.AzureKeyVault.csproj" />
   </Folder>
   <Folder Name="/test-diagnostics/">
     <Project Path="test-diagnostics/DiagnosticsTest.csproj" />

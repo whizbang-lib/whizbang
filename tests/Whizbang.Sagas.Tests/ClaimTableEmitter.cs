@@ -192,6 +192,47 @@ internal sealed class ClaimTableEmitter(ClaimTable claims) : ISagaEventEmitter {
     return Task.FromResult<ClosedRunScan?>(new ClosedRunScan(unarmed, read.Count < window ? null : read[^1].Key));
   }
 
+  /// <summary>The runs whose reclaim trigger dead-lettered for good, held or permanently failed (#3077).</summary>
+  public HashSet<Guid> DeadLetteredTriggers { get; } = [];
+
+  /// <summary>Every release's saga names, in order (#3077).</summary>
+  public List<IReadOnlyCollection<string>> Releases { get; } = [];
+
+  /// <summary>When set, the release throws it.</summary>
+  public Exception? ReleaseFails { get; set; }
+
+  /// <summary>
+  /// Releases the reclaim claim of each closed run of a named saga whose trigger dead-lettered, as the driver does, and
+  /// names it with its closing event's tenant and entity; a run released is no longer dead-lettered.
+  /// </summary>
+  public Task<IReadOnlyList<UnarmedClosedRun>?> ReleaseDeadLetteredReclaimsAsync(
+      IReadOnlyCollection<string> sagaNames, int limit, int maxRearms, CancellationToken cancellationToken) {
+    lock (_lock) {
+      Releases.Add([.. sagaNames]);
+    }
+    if (ReleaseFails is { } fails) {
+      return Task.FromException<IReadOnlyList<UnarmedClosedRun>?>(fails);
+    }
+    if (CannotScan) {
+      return Task.FromResult<IReadOnlyList<UnarmedClosedRun>?>(null);
+    }
+    var released = new List<UnarmedClosedRun>();
+    foreach (var saga in sagaNames) {
+      foreach (var runId in DeadLetteredTriggers.ToList()) {
+        var reclaimKey = $"saga-reclaim:{saga}:{runId}";
+        var closed = Claims.Rows.FirstOrDefault(r => r.Key == $"saga-closed:{saga}:{runId}");
+        if (closed is null || !Claims.IsHeld(reclaimKey) || released.Count >= limit) {
+          continue;
+        }
+        _ = Claims.ReleaseAsync(reclaimKey, cancellationToken);
+        DeadLetteredTriggers.Remove(runId);
+        var (tenant, entity) = ClosingEvents.TryGetValue(runId, out var closing) ? closing : (null, Guid.Empty);
+        released.Add(new UnarmedClosedRun(saga, runId, closed.ClaimedAt, tenant, entity));
+      }
+    }
+    return Task.FromResult<IReadOnlyList<UnarmedClosedRun>?>(released);
+  }
+
   private void _record(IEvent eventData) {
     if (FailPublishing is { } failing && failing.IsInstanceOfType(eventData)) {
       throw new InvalidOperationException($"publishing {failing.Name} fails");

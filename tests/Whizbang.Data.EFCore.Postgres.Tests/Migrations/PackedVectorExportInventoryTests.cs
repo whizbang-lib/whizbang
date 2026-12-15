@@ -71,6 +71,8 @@ public partial class PackedVectorExportInventoryTests {
     ["wh_backfill_stream_lifecycle_batch"] = (Use.InProcess, "sizes the body for the lifecycle ledger"),
     ["_wh_record_ephemeral_blockers"] = (Use.InProcess, "reads whether a body exists, for ephemeral conversion"),
     ["wh_scan_closed_saga_runs"] = (Use.InProcess, "#2762: reads a closing event's entity id, in the database, to arm its run's reclaim"),
+    ["wh_release_dead_lettered_saga_reclaims"] = (Use.InProcess,
+      "#3077: reads a closing event's entity id, in the database, to arm again a run whose reclaim trigger dead-lettered"),
     ["wh_archive_stream"] = (Use.StorageCopy, "moves an archived stream's bodies to wh_event_archive in the stored form"),
     ["wh_truncate_stream_prefix"] = (Use.StorageCopy, "moves a truncated prefix's bodies to wh_event_archive in the stored form"),
     ["wh_origin_position_resolve_unknown"] = (Use.InProcess,
@@ -98,6 +100,9 @@ public partial class PackedVectorExportInventoryTests {
     ["src/Whizbang.Data.Postgres/OrphanedLifecycleEventsSql.cs"] = (1, Use.InProcess, "reads metadata to reconcile lifecycle events"),
     ["src/Whizbang.Data.Postgres/PostgresFanoutChildRefiler.cs"] = (1, Use.InProcess,
       "deserializes typed only to read the stream id; the body is not passed on"),
+    ["src/Whizbang.Data.Postgres/DataProtection/PostgresSubjectErasureStore.cs"] = (2, Use.InProcess,
+      "#3089: an eager re-encryption reads a body as stored, re-seals only its protected values and writes it back as it read it, "
+      + "packed vectors untouched; nothing leaves the process"),
     ["src/Whizbang.Data.Postgres/DataProtection/RestoredSubjectIds.cs"] = (1, Use.InProcess,
       "reads a restored event's subject id members, never a vector, to name its subjects again (#2980)"),
     ["src/Whizbang.Data.Postgres/PostgresObjectArchiveStore.cs"] = (3, Use.StorageCopy,

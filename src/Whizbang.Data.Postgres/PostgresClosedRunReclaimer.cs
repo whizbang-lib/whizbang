@@ -100,6 +100,39 @@ public sealed class PostgresClosedRunReclaimer(
     return new ClosedRunScan(unarmed, read < window ? null : last);
   }
 
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Sagas/ClosedRunReclaimTests.cs:Release_AClosedRunWhoseTriggerDeadLettered_IsNamedToBeArmedAgainInItsTenantAsync</tests>
+  public async Task<IReadOnlyList<UnarmedClosedRun>?> ReleaseDeadLetteredReclaimsAsync(
+      string triggerType, IReadOnlyCollection<string> sagaNames, string closingEventType, int limit, int maxRearms,
+      CancellationToken cancellationToken = default) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(triggerType);
+    ArgumentNullException.ThrowIfNull(sagaNames);
+    ArgumentException.ThrowIfNullOrWhiteSpace(closingEventType);
+    var prefix = schema is null ? string.Empty : SqlText.Identifier(schema) + ".";
+
+    await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
+    await using var call = new WhizbangNpgsqlCommand(
+      $"SELECT saga_name, run_id, closed_at, tenant_id, entity_id FROM {prefix}wh_release_dead_lettered_saga_reclaims($1, $2, $3, $4, $5)",
+      connection);
+    call.Parameters.Add(new NpgsqlParameter { Value = triggerType, NpgsqlDbType = NpgsqlDbType.Text });
+    call.Parameters.Add(new NpgsqlParameter { Value = sagaNames.ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text });
+    call.Parameters.Add(new NpgsqlParameter { Value = closingEventType, NpgsqlDbType = NpgsqlDbType.Text });
+    call.Parameters.Add(new NpgsqlParameter { Value = limit, NpgsqlDbType = NpgsqlDbType.Integer });
+    call.Parameters.Add(new NpgsqlParameter { Value = maxRearms, NpgsqlDbType = NpgsqlDbType.Integer });
+
+    var released = new List<UnarmedClosedRun>();
+    await using var reader = await call.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      released.Add(new UnarmedClosedRun(
+        reader.GetString(0),
+        reader.GetGuid(1),
+        reader.GetFieldValue<DateTimeOffset>(2),
+        await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(3),
+        await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? Guid.Empty : reader.GetGuid(4)));
+    }
+    return released;
+  }
+
   /// <summary>The disposition as the function names it.</summary>
   /// <param name="disposition">The disposition.</param>
   internal static string DispositionName(ClosedRunDisposition disposition) =>

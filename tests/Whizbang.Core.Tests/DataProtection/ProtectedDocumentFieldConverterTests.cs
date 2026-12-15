@@ -173,6 +173,33 @@ public class ProtectedDocumentFieldConverterTests {
     await Assert.That(read).IsEqualTo(_account with { Email = null, Score = 0 });
   }
 
+  /// <summary>
+  /// #3089: a document written before its key was rotated still reads, through the cache and through an entered lease, with
+  /// the version each value's envelope pins; a document written after uses the new version.
+  /// </summary>
+  [Test]
+  public async Task Read_OfAValueSealedUnderAnEarlierVersion_OpensWithTheVersionItPinsAsync() {
+    var (leases, store, cache) = _leases();
+    var before = await _writeAsync(leases, _account);
+    var refs = ProtectedTypes.ReadRefsFor(typeof(Account), [_subject]);
+    cache.Forget([.. (await store.RotateManyAsync(refs)).Keys]);
+    var after = await _writeAsync(leases, _account);
+    await using var held = await cache.AcquireAsync(refs);
+
+    var throughTheCache = await _readAsync<Account>(leases, before);
+    var throughALease = ProtectedFlow.Run(() => {
+      using (SubjectKeyLeaseScope.Enter(held, new AesGcmFieldCipher())) {
+        return JsonSerializer.Deserialize<Account>(before, _options);
+      }
+    });
+
+    using var written = JsonDocument.Parse(after);
+    await Assert.That(written.RootElement.GetProperty("Email").GetProperty("ver").GetInt32()).IsEqualTo(2);
+    await Assert.That(throughTheCache).IsEqualTo(_account);
+    await Assert.That(throughALease).IsEqualTo(_account);
+    await Assert.That(await _readAsync<Account>(leases, after)).IsEqualTo(_account);
+  }
+
   [Test]
   public async Task Read_UnderAnEnteredLeaseHoldingTheKey_OpensFromIt_WithoutAskingTheStoreAsync() {
     var (leases, store, cache) = _leases();

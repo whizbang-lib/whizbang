@@ -144,4 +144,76 @@ public interface ISubjectKeyStore {
   ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyAllAsync(
     Guid subject, bool dryRun = false, CancellationToken cancellationToken = default) =>
     DestroyManyAsync(SubjectKeySelector.ForSubject(subject), dryRun, cancellationToken);
+
+  /// <summary>
+  /// Whether this provider applies <see cref="SubjectKeySelector.CreatedBefore"/> in every selector operation
+  /// (<see cref="GetManyAsync(SubjectKeySelector, CancellationToken)"/>, <see cref="DescribeAsync"/> and
+  /// <see cref="DestroyManyAsync"/>, dry run included) (#3009). <see langword="false"/> unless the provider says
+  /// otherwise, so a provider written before the bound existed, or one that forgets it, is never handed an age-bound
+  /// selector: the store a service resolves refuses it with <see cref="NotSupportedException"/> and a retention sweep
+  /// does not run, rather than the bound being dropped and every key of the class and purpose erased. A provider that
+  /// returns <see langword="true"/> runs <c>SubjectKeyStoreContractTests</c> to prove it.
+  /// </summary>
+  /// <docs>fundamentals/security/subject-data-protection#an-age-bound-is-honored-or-refused</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyStoreAgeBoundTests.cs</tests>
+  bool SupportsCreatedBefore => false;
+
+  /// <summary>
+  /// Every version of each key in <paramref name="refs"/> that exists, oldest first, the current one last (#3089): what a
+  /// read needs, since a sealed value pins the version it was sealed under and a rotated key keeps its earlier versions
+  /// until they are retired. A destroyed or never-created key is absent. The default answers the current version alone,
+  /// which is every version a provider that never rotates holds.
+  /// </summary>
+  /// <param name="refs">The keys a read needs.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Each key's versions.</returns>
+  /// <docs>fundamentals/security/subject-data-protection#data-key-versions</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyStoreDefaultsTests.cs</tests>
+  async ValueTask<IReadOnlyDictionary<SubjectKeyRef, IReadOnlyList<SubjectKey>>> GetKeyVersionsAsync(
+      IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) =>
+    (await GetManyAsync(refs, cancellationToken).ConfigureAwait(false))
+      .ToDictionary(static pair => pair.Key, static pair => (IReadOnlyList<SubjectKey>)[pair.Value]);
+
+  /// <summary>
+  /// Rotates each key in <paramref name="refs"/> that exists (#3089): a new version, with new key material under the same
+  /// key id, becomes current, and the earlier versions are kept so every value sealed under them still opens. A key that
+  /// does not exist is not created. The key's age, which retention measures, is unchanged. A provider that keeps no
+  /// versions refuses.
+  /// </summary>
+  /// <param name="refs">The keys to rotate.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Each rotated key's new current version.</returns>
+  /// <exception cref="NotSupportedException">The provider keeps no key versions.</exception>
+  /// <docs>fundamentals/security/subject-data-protection#data-key-versions</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyStoreDefaultsTests.cs</tests>
+  ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> RotateManyAsync(
+      IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) =>
+    throw new NotSupportedException(SubjectKeyStoreVersions.Refusal(this, "rotates no keys"));
+
+  /// <summary>
+  /// Destroys the earlier versions named in <paramref name="versions"/> (#3089), physically, as a destroy removes a key:
+  /// what ends an eager re-encryption, once nothing is sealed under them any more. A key's current version is never retired
+  /// (an erasure removes it), and a version already gone is absent from the result, so retiring is idempotent. A dry run
+  /// returns exactly what would be removed. Retiring a version is not an erasure and appends nothing to the erasure feed.
+  /// A provider that keeps no versions refuses.
+  /// </summary>
+  /// <param name="versions">The versions to retire.</param>
+  /// <param name="dryRun">When <see langword="true"/>, returns what would be removed and removes nothing.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The versions removed, or that would be.</returns>
+  /// <exception cref="NotSupportedException">The provider keeps no key versions.</exception>
+  /// <docs>fundamentals/security/subject-data-protection#eager-re-encryption</docs>
+  /// <tests>tests/Whizbang.Core.Tests/DataProtection/SubjectKeyStoreDefaultsTests.cs</tests>
+  ValueTask<IReadOnlyList<SubjectKeyVersion>> RetireVersionsAsync(
+      IReadOnlyCollection<SubjectKeyVersion> versions, bool dryRun = false, CancellationToken cancellationToken = default) =>
+    throw new NotSupportedException(SubjectKeyStoreVersions.Refusal(this, "retires no key versions"));
+}
+
+/// <summary>What is said when a key store provider keeps no key versions (#3089).</summary>
+internal static class SubjectKeyStoreVersions {
+  /// <summary>The refusal naming <paramref name="provider"/> and what it does not do.</summary>
+  internal static string Refusal(ISubjectKeyStore provider, string what) =>
+    $"{TypeNameFormatter.DisplayName(provider.GetType())} {what}: it keeps one version of each key. Rotating a data key, "
+    + "and retiring its earlier versions after an eager re-encryption, need a key store that keeps versions, such as the "
+    + "key database or the central service.";
 }

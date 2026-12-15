@@ -86,6 +86,10 @@ public class ClosedRunReclaimTests : EFCoreTestBase {
   public Task Scan_ReadsTheClosedClaimIndex_NotTheClaimTableAsync() => ClosedRunReclaimScenarios.Scan_ReadsTheClosedClaimIndex_NotTheClaimTableAsync(ConnectionString);
 
   [Test]
+  public Task Release_AClosedRunWhoseTriggerDeadLettered_IsNamedToBeArmedAgainInItsTenantAsync() =>
+    ClosedRunReclaimScenarios.Release_AClosedRunWhoseTriggerDeadLettered_IsNamedToBeArmedAgainInItsTenantAsync(ConnectionString);
+
+  [Test]
   public Task Reclaim_UnknownDisposition_IsRefusedAsync() => ClosedRunReclaimScenarios.UnknownDisposition_IsRefusedAsync(ConnectionString);
 
   [Test]

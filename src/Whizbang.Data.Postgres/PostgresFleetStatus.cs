@@ -78,6 +78,16 @@ internal static class PostgresFleetStatus {
     _ => throw new InvalidOperationException($"wh_instance_assignments() named an assignment this release does not know: '{name}'"),
   };
 
+  /// <summary>
+  /// The integrity capability level an instance announced (#3087), as its metadata holds it: a whole number from 0, else
+  /// null (none announced, or a value this release cannot read as a level).
+  /// </summary>
+  /// <param name="announced">The value's text, or null.</param>
+  /// <returns>The level, or null.</returns>
+  internal static int? IntegrityLevelOf(string? announced) =>
+    int.TryParse(announced, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var level)
+      ? level : null;
+
   private static async Task<bool> _assignmentsExistAsync(NpgsqlConnection connection, string prefix, CancellationToken cancellationToken) {
     await using var cmd = connection.CreateWhizbangCommand();
     cmd.CommandText = "SELECT to_regprocedure(@fn) IS NOT NULL";
@@ -105,7 +115,10 @@ internal static class PostgresFleetStatus {
              -- handshake reads the fleet, ahead of this release's main pass.
              {prefix}wh_instance_is_live(i.instance_id) AS is_live,
              -- #2595: the instance's assignment, from the one derived function, once it exists.
-             {assignmentColumns}
+             {assignmentColumns},
+             -- #3087: the integrity capability level its heartbeat announces, when it announced one as a JSON number.
+             CASE WHEN jsonb_typeof(i.metadata -> '{Whizbang.Core.Messaging.HeartbeatRequest.INTEGRITY_LEVEL_KEY}') = 'number'
+                  THEN i.metadata ->> '{Whizbang.Core.Messaging.HeartbeatRequest.INTEGRITY_LEVEL_KEY}' END
       FROM {prefix}wh_service_instances i
       LEFT JOIN {prefix}wh_instance_evictions e ON e.instance_id = i.instance_id
       {assignmentJoin}
@@ -128,6 +141,7 @@ internal static class PostgresFleetStatus {
         reader.GetBoolean(8)) {
         Assignment = await reader.IsDBNullAsync(9, cancellationToken).ConfigureAwait(false) ? null : KindOf(reader.GetString(9)),
         OwnedPartitions = await reader.IsDBNullAsync(10, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt32(10),
+        IntegrityLevel = IntegrityLevelOf(await reader.IsDBNullAsync(11, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(11)),
       });
     }
     return rows;

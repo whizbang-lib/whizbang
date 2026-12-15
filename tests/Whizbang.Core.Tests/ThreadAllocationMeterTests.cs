@@ -50,6 +50,18 @@ public class ThreadAllocationMeterTests {
       .Because("this assembly's project turns tiered compilation off, so a method is never recompiled while a call is counted");
   }
 
+  // The meter's own first read of the thread's allocation count compiles the reader on this thread (on a build
+  // server, a test run alone, or the only allocation test of its process, failed for it). Read first inside the count, that
+  // compilation was charged to the call, so a call that allocates nothing failed as one whose path never settled.
+  [Test]
+  public async Task TheMetersOwnFirstRead_IsNeverInsideTheCount_SoItsCompilationIsNotChargedToTheCallAsync() {
+    var meter = new FakeRuntime { CompilesOnFirstRead = 1 };
+
+    var allocated = ThreadAllocationMeter.AllocatedBy(() => { }, TIMES, meter.Runtime);
+
+    await Assert.That(allocated).IsEqualTo(0L).Because("the reader is compiled before the count, never during it");
+  }
+
   // With tiered compilation on, the code a counted call runs is replaced while it runs (call counting, on-stack
   // replacement, the optimized recompile installed by a background thread), and the first run of the new code does
   // runtime work on the measuring thread that the warm calls never did. The meter refuses to count there at all.
@@ -153,7 +165,8 @@ public class ThreadAllocationMeterTests {
       .Throws<InvalidOperationException>()
       .WithMessageContaining("never settles");
     await Assert.That(calls).IsEqualTo(ThreadAllocationMeter.MAX_WARM_PASSES * TIMES);
-    await Assert.That(meter.Events.Contains("count")).IsFalse();
+    await Assert.That(meter.Events.Count(e => e == "count")).IsEqualTo(1)
+      .Because("only the meter's own first read, made before anything is counted");
   }
 
   // Another test running at the same time can run its own code on the measuring thread (a listener's callback for a
@@ -208,9 +221,9 @@ public class ThreadAllocationMeterTests {
       }
     }, 2, meter.Runtime);
 
-    string[] order = ["call", "call", "collect", "count", "call", "call", "count"];
+    string[] order = ["count", "call", "call", "collect", "count", "call", "call", "count"];
     await Assert.That(meter.Events).IsEquivalentTo(order)
-      .Because("a warm pass, the collection, then the counted calls between two readings of the meter");
+      .Because("the meter's first read, a warm pass, the collection, then the counted calls between two readings of the meter");
     await Assert.That(allocated).IsEqualTo(64L).Because("the first call after the collection rebuilt what it emptied");
   }
 
@@ -285,7 +298,7 @@ public class ThreadAllocationMeterTests {
 
     _ = ThreadAllocationMeter.ExtraAfterCollectionBy(() => meter.Events.Add("call"), meter.Runtime);
 
-    string[] order = ["call", "hold", "call", "count", "call", "count", "release", "collect", "count", "call", "count"];
+    string[] order = ["count", "call", "hold", "call", "count", "call", "count", "release", "collect", "count", "call", "count"];
     await Assert.That(meter.Events).IsEquivalentTo(order);
   }
 
@@ -315,7 +328,8 @@ public class ThreadAllocationMeterTests {
     await Assert.That(() => ThreadAllocationMeter.ExtraAfterCollectionBy(() => meter.Events.Add("call"), meter.Runtime))
       .Throws<InvalidOperationException>()
       .WithMessageContaining("would not hold collections off");
-    await Assert.That(meter.Events.Contains("count")).IsFalse();
+    await Assert.That(meter.Events.Count(e => e == "count")).IsEqualTo(1)
+      .Because("only the meter's own first read, made before anything is counted");
   }
 
   [Test]
@@ -441,6 +455,7 @@ public class ThreadAllocationMeterTests {
     private bool _valueHeld;
     private bool _holding;
     private bool _holdBroken;
+    private bool _read;
 
     public FakeRuntime() {
       Runtime = new MeterRuntime(
@@ -449,6 +464,10 @@ public class ThreadAllocationMeterTests {
         () => TieredCompilationOff,
         () => {
           Events.Add("count");
+          if (!_read) {
+            _read = true;
+            Compiled += CompilesOnFirstRead;
+          }
           return Allocated;
         },
         () => Compiled,
@@ -487,6 +506,10 @@ public class ThreadAllocationMeterTests {
     public bool HoldCollects { get; init; }
 
     public bool HoldRefused { get; init; }
+
+    /// <summary>Methods the runtime compiles on this thread the first time the allocation count is read, as the real one
+    /// compiles the reader on its first use.</summary>
+    public long CompilesOnFirstRead { get; init; }
 
     public long Allocated { get; set; }
 

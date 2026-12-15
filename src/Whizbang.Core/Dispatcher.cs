@@ -135,6 +135,57 @@ public abstract partial class Dispatcher(
     _throwIfLocalDispatchTypeNeedsContext(message.GetType());
   }
 
+  /// <summary>
+  /// Refuses a send handled nowhere in this process when the caller has no security context and the policy requires one
+  /// (#3079): message security is registered, <see cref="Security.MessageSecurityOptions.AllowAnonymous"/> is false and
+  /// <see cref="Security.MessageSecurityOptions.RefuseRemoteSendsWithoutContext"/> is true. Every receiver under that policy
+  /// would refuse it, so the caller is told instead. The scope the message would carry decides: the caller's context, the
+  /// ambient one, or the marker a control-plane message or an exempt type gets; a system event is never refused.
+  /// </summary>
+  /// <param name="messageType">The message's type.</param>
+  /// <param name="context">The message context the send runs under.</param>
+  /// <param name="writesOutbox">Whether the send writes an outbox copy for another service.</param>
+  /// <param name="hasLocalHandler">Whether this process has a handler for it.</param>
+  /// <param name="localRun">When the local handler runs, if at all.</param>
+  /// <exception cref="SecurityContextRequiredException">The send carries no context and one is required.</exception>
+  /// <docs>fundamentals/security/message-security#remote-sends</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ARemoteOnlySend_WithoutACallerContext_IsRefusedBeforeAnythingIsWrittenAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ARemoteOnlySend_WithACallerContext_IsSentAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ARemoteOnlySend_WithoutACallerContext_IsSent_WhenNothingRequiresAContextAsync</tests>
+  private void _throwIfRemoteOnlySendNeedsContext(
+      Type messageType, IMessageContext context, bool writesOutbox, bool hasLocalHandler, LocalRun localRun) {
+    var handledHere = hasLocalHandler && localRun != LocalRun.None;
+    if (!writesOutbox || handledHere || !_remoteSendRequiresContext || _getScopeDeltaForHop(context, messageType) is not null
+        || typeof(SystemEvents.ISystemEvent).IsAssignableFrom(messageType)) {
+      return;
+    }
+    throw new SecurityContextRequiredException(messageType,
+      $"Message type '{TypeNameFormatter.DisplayName(messageType)}' is sent to another service with no caller context, and this "
+      + "service's security policy requires one (MessageSecurityOptions.AllowAnonymous is false), so every receiver would refuse it. "
+      + "Send it with a context (AsSystem(), a tenant, or the caller's own), exempt the type, or set "
+      + "MessageSecurityOptions.RefuseRemoteSendsWithoutContext to false when the receivers establish the context from the payload.");
+  }
+
+  /// <summary>
+  /// The batch form of <see cref="_throwIfRemoteOnlySendNeedsContext"/> (#3079): a send batch is checked whole, before any
+  /// of its messages runs or is written, and refused whole when any message it sends is handled nowhere here and lacks a
+  /// required context, so nothing is left half sent. Only send batches: a published batch is not a send. Each decision
+  /// already says whether its message runs here, now or at its scheduled time.
+  /// </summary>
+  /// <docs>fundamentals/security/message-security#remote-sends</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ABatchWithARemoteOnlySend_WithoutACallerContext_IsRefusedWhole_BeforeAnythingRunsOrIsWrittenAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ATypedBatchOfRemoteOnlySends_WithoutACallerContext_IsRefusedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:APublishedBatch_WithoutACallerContext_IsNotASendAndRunsAsBeforeAsync</tests>
+  private void _throwIfABatchedRemoteOnlySendNeedsContext(DispatchPolicy callPolicy, Type[] types, DispatchDecision[] decisions) {
+    if (!ReferenceEquals(callPolicy, DispatchPolicies.SendMany)) {
+      return;
+    }
+    var context = MessageContext.Create(_cascadeContextFactory.NewRoot());
+    for (var i = 0; i < types.Length; i++) {
+      _throwIfRemoteOnlySendNeedsContext(types[i], context, decisions[i].WriteOutbox, hasLocalHandler: true, decisions[i].Local);
+    }
+  }
+
   /// <summary>The check of <see cref="_throwIfLocalDispatchNeedsContext{TMessage}"/>, for a caller that holds only the type.</summary>
   private void _throwIfLocalDispatchTypeNeedsContext(Type messageType) {
     if (!_localDispatchRequiresContext || ScopeContextAccessor.CurrentContext is not null) {
@@ -913,6 +964,11 @@ public abstract partial class Dispatcher(
   private readonly HashSet<Type>? _declaredUnscopedTypes = _messageSecurityOptions(serviceProvider)?.ExemptMessageTypes;
   // Whether a dispatch handled here must have a caller context (#1419); false, the default, trusts it
   private readonly bool _localDispatchRequiresContext = _messageSecurityOptions(serviceProvider)?.RequireContextForLocalDispatch ?? false;
+  // Whether a send handled nowhere here must carry a context (#3079): message security registered, anonymous refused,
+  // and the refusal not opted out of
+  private readonly bool _remoteSendRequiresContext =
+    _messageSecurityOptions(serviceProvider) is { AllowAnonymous: false, RefuseRemoteSendsWithoutContext: true }
+    && serviceProvider.GetService<Microsoft.Extensions.DependencyInjection.IServiceProviderIsService>()?.IsService(typeof(Security.IMessageSecurityContextProvider)) == true;
   // The types the application exempts from that requirement; empty when no security options are configured
   private readonly HashSet<Type> _localDispatchExemptTypes = _messageSecurityOptions(serviceProvider)?.ExemptMessageTypes ?? [];
 
@@ -942,6 +998,17 @@ public abstract partial class Dispatcher(
     _messageTagProcessor is not null
     && _coreOptions.EnableTagProcessing
     && _coreOptions.TagProcessingMode == TagProcessingMode.AfterReceptorCompletion;
+
+  /// <summary>
+  /// Whether tag processing can actually run after a receptor for <paramref name="messageType"/> (#3006).
+  /// When the built-in <see cref="Tags.MessageTagProcessor"/> is registered (the default), a message type with no
+  /// entries in <see cref="Tags.MessageTagRegistry"/> skips the traced path so void local invokes keep their fast path;
+  /// custom <see cref="Tags.IMessageTagProcessor"/> implementations are always invoked because they may act without
+  /// registry entries.
+  /// </summary>
+  private bool _processesTagsAfterReceptorFor(Type messageType) =>
+    _processesTagsAfterReceptor
+    && (_messageTagProcessor is not Tags.MessageTagProcessor || Tags.MessageTagRegistry.HasTagsFor(messageType));
   // Lifecycle coordinator - centralized stage transitions
   private readonly ILifecycleCoordinator? _lifecycleCoordinator = serviceProvider.GetService<ILifecycleCoordinator>();
   // Auto-populate processor - populates message properties from envelope context
@@ -1051,7 +1118,7 @@ public abstract partial class Dispatcher(
   /// <param name="cancellationToken">The dispatch's token.</param>
   private ValueTask _invokeLocalRunPostLifecycleAsync(object message, Type messageType, IMessageEnvelope? envelope,
       IMessageEnvelope? sourceEnvelope, MessageId? storedId, CancellationToken cancellationToken) {
-    if (!_hasPostLifecycleReceptors(messageType) && !_processesTagsAfterReceptor) {
+    if (!_hasPostLifecycleReceptors(messageType) && !_processesTagsAfterReceptorFor(messageType)) {
       return ValueTask.CompletedTask;
     }
     // Stored means a copy is written and something can write it: with no outbox registered the copy is
@@ -1305,6 +1372,22 @@ public abstract partial class Dispatcher(
     if (context is not null) {
       SyncContextAccessor.CurrentContext = context;
     }
+  }
+
+  /// <summary>Whether any local receptor for <paramref name="messageType"/> declares <c>[AwaitPerspectiveSync]</c>, without allocating.</summary>
+  private bool _hasSyncAttributes(Type messageType) {
+    if (_receptorRegistry is null) {
+      return false;
+    }
+    foreach (var stage in _localStages) {
+      var receptors = _receptorRegistry.GetReceptorsFor(messageType, stage);
+      for (var i = 0; i < receptors.Count; i++) {
+        if (receptors[i].SyncAttributes is { Count: > 0 }) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /// <summary>Every receptor registered at a local stage for a message type, each once.</summary>
@@ -1703,6 +1786,9 @@ public abstract partial class Dispatcher(
       // An event sent with a Local or EventStoreOnly route is stored without being sent (#1410 follow-up)
       var writeCopy = writeOutbox || (decision.WriteEventStoreOnly && ownsOutboxWrite);
       if (decision.Local != LocalRun.Now || invoker == null) {
+        // #3079: a send handled nowhere here, with no caller context under a policy that requires one, is refused before
+        // anything is written; a send also handled here (deferred to its scheduled time) keeps #1419's behavior.
+        _throwIfRemoteOnlySendNeedsContext(messageType, context, writeOutbox, hasLocalHandler: invoker != null, decision.Local);
         return writeCopy
           ? await _sendToOutboxViaScopeAsync(message, messageType, context, callerMemberName, callerFilePath, callerLineNumber, options,
               scheduledFor: decision.DeferUntil, localDeferred: decision.Local == LocalRun.AtScheduledTime, eventStoreOnly: !writeOutbox)
@@ -2037,7 +2123,7 @@ public abstract partial class Dispatcher(
     AutoGenerateStreamIdIfNeeded(message, messageType);
 
     // Check if receptor has [AwaitPerspectiveSync] attributes - requires async path
-    var hasSyncAttributes = _receptorRegistry is not null && _localReceptorsFor(messageType).Exists(r => r.SyncAttributes is { Count: > 0 });
+    var hasSyncAttributes = _hasSyncAttributes(messageType);
 
     // Check if there are ImmediateDetached or PostLifecycle receptors — if so, must go through async path
     var hasImmediateDetached = _hasImmediateDetachedReceptors(messageType);
@@ -2046,12 +2132,12 @@ public abstract partial class Dispatcher(
     // Try async receptor first (async takes precedence)
     var asyncInvoker = _lookupVoidReceptorInvoker(message, messageType);
     if (asyncInvoker != null) {
-      // If sync attributes, tracing, ImmediateDetached, or PostLifecycle exist, go through async path
-      if (_traceStore != null || hasSyncAttributes || hasImmediateDetached || hasPostLifecycle || _processesTagsAfterReceptor) {
+      // If sync attributes, tracing, ImmediateDetached, PostLifecycle, or tags exist, go through async path
+      if (_traceStore != null || hasSyncAttributes || hasImmediateDetached || hasPostLifecycle || _processesTagsAfterReceptorFor(messageType)) {
         return _localInvokeVoidWithSyncAndTracingAsync(message, messageType, context, asyncInvoker, callerMemberName, callerFilePath, callerLineNumber);
       }
 
-      // FAST PATH: Zero allocation when no tracing, sync attributes, ImmediateDetached, or PostLifecycle
+      // FAST PATH: Zero allocation when no tracing, sync attributes, ImmediateDetached, PostLifecycle, or tags
       // Invoke using delegate - zero reflection, strongly typed
       // Avoid async/await state machine allocation by returning task directly
       return asyncInvoker(message);
@@ -2060,8 +2146,8 @@ public abstract partial class Dispatcher(
     // Fallback to void sync receptor
     var syncInvoker = _lookupVoidSyncReceptorInvoker(message, messageType);
     if (syncInvoker != null) {
-      // If sync attributes, ImmediateDetached, or PostLifecycle exist, must go through async path
-      if (hasSyncAttributes || hasImmediateDetached || hasPostLifecycle || _processesTagsAfterReceptor) {
+      // If sync attributes, ImmediateDetached, PostLifecycle, or tags exist, must go through async path
+      if (hasSyncAttributes || hasImmediateDetached || hasPostLifecycle || _processesTagsAfterReceptorFor(messageType)) {
         return _localInvokeVoidSyncWithSyncCheckAsync(syncInvoker, message, messageType);
       }
       // Invoke synchronously - returns pre-completed ValueTask
@@ -2365,7 +2451,7 @@ public abstract partial class Dispatcher(
     AutoGenerateStreamIdIfNeeded(actualMessage, messageType);
 
     // Check if receptor has [AwaitPerspectiveSync] attributes - requires async path
-    var hasSyncAttributes = _receptorRegistry is not null && _localReceptorsFor(messageType).Exists(r => r.SyncAttributes is { Count: > 0 });
+    var hasSyncAttributes = _hasSyncAttributes(messageType);
 
     // Try async receptor first (async takes precedence); two or more local receptors all run (#1412)
     var asyncInvoker = _runnerAsVoid(messageType) ?? (GetVoidReceptorInvoker(actualMessage, messageType) is { } own ? _holdingVoid(own) : null);
@@ -2380,8 +2466,8 @@ public abstract partial class Dispatcher(
     // Fallback to void sync receptor
     var syncInvoker = GetVoidSyncReceptorInvoker(actualMessage, messageType);
     if (syncInvoker != null) {
-      // If sync attributes, ImmediateDetached, or PostLifecycle exist, must go through async path
-      if (hasSyncAttributes || hasImmediateDetached || hasPostLifecycle || _processesTagsAfterReceptor) {
+      // If sync attributes, ImmediateDetached, PostLifecycle, or tags exist, must go through async path
+      if (hasSyncAttributes || hasImmediateDetached || hasPostLifecycle || _processesTagsAfterReceptorFor(messageType)) {
         return _localInvokeVoidSyncWithSyncCheckAsync(syncInvoker, actualMessage, messageType);
       }
       // Invoke synchronously - returns pre-completed ValueTask
@@ -5179,6 +5265,8 @@ public abstract partial class Dispatcher(
       // Add hop with metadata and scope
       var hopMetadata = _createHopMetadata(eventData, eventType, sourceEnvelope);
       _addOutboxHop(jsonEnvelope, destination, hopMetadata, sourceEnvelope, eventType);
+      // #3078: an event only its publisher acts on is addressed to this service, so other services store it settled.
+      _addressToPublisher(jsonEnvelope, eventType);
 
       // Build and queue the outbox message
       // The stream its first hop names, or its message id: the rule the typed outbox path and every receiver use. The
@@ -5831,6 +5919,7 @@ public abstract partial class Dispatcher(
     foreach (var type in types) {
       _throwIfLocalDispatchTypeNeedsContext(type);
     }
+    _throwIfABatchedRemoteOnlySendNeedsContext(callPolicy, types, decisions);
 
     var batch = new BatchRun(messages, routes, types, decisions);
     var stopAtFirstFailure = options.BatchFailure == BatchFailureMode.Stop;
@@ -6615,6 +6704,28 @@ public abstract partial class Dispatcher(
   private static string _hopTopic(string? destination) => destination ?? "(event-store)";
 
   /// <summary>
+  /// Addresses an event only its publisher acts on (<see cref="ISelfAddressedEvent"/>) to this service (#3078), unless the
+  /// envelope already names a target or this service cannot name itself: a target it cannot name would make every
+  /// receiver, itself included, store the event settled.
+  /// </summary>
+  /// <docs>fundamentals/messaging/directed-messages#self-addressed-events</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/SelfAddressedEventComponentTests.cs:ASelfAddressedEvent_IsWrittenAddressedToThePublishingServiceAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/SelfAddressedEventComponentTests.cs:AnOrdinaryEvent_StaysABroadcastAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/SelfAddressedEventComponentTests.cs:ASelfAddressedEvent_OfAServiceThatDoesNotKnowItsName_StaysABroadcastAsync</tests>
+  private void _addressToPublisher<TMessage>(MessageEnvelope<TMessage> envelope, Type? payloadType) {
+    if (envelope.Target is null && payloadType is not null && typeof(ISelfAddressedEvent).IsAssignableFrom(payloadType)
+        && _ownServiceName is { } serviceName) {
+      envelope.Target = serviceName;
+    }
+  }
+
+  // This service's name for addressing, or null when it cannot name itself (#3078).
+  private string? _ownServiceName => _instanceProvider.ServiceName is { Length: > 0 } name
+      && !string.Equals(name, ServiceInstanceInfo.Unknown.ServiceName, StringComparison.Ordinal)
+    ? name
+    : null;
+
+  /// <summary>
   /// Creates an OutboxMessage for work coordinator pattern.
   /// Extracts stream_id from aggregate ID or falls back to message ID.
   /// Type information is preserved in the MessageEnvelope&lt;TMessage&gt; instance itself.
@@ -6641,6 +6752,9 @@ public abstract partial class Dispatcher(
     // QueuedAt is the time the message is written to the outbox (#1557): stamped on the copy this row
     // stores and sends, from the injected clock. A message with no QueuedAt property is returned as is.
     envelope.Payload = (TMessage)AutoPopulatePopulatorRegistry.PopulateQueued(envelope.Payload!, _timeProvider.GetUtcNow());
+
+    // #3078: an event only its publisher acts on is addressed to this service, so other services store it settled.
+    _addressToPublisher(envelope, payloadType);
 
     // The stream its first hop names, or its message id: read the way every receiver reads it, so a consumer stores
     // the message on the stream this producer stores it on (#1798).
@@ -7010,20 +7124,30 @@ public abstract partial class Dispatcher(
     return false;
   }
 
-  private VoidReceptorInvoker? _runnerAsVoid(Type messageType) =>
-    GetLocalReceptorRunner<object>(messageType, wantsAnswer: false) is { } runner
-      ? _holdingVoid(msg => new ValueTask(runner(msg, null, CancellationToken.None)))
-      : null;
+  private VoidReceptorInvoker? _runnerAsVoid(Type messageType) {
+    var runner = GetLocalReceptorRunner<object>(messageType, wantsAnswer: false);
+    return runner is null ? null : _wrapRunnerAsVoid(runner);
+  }
 
-  private ReceptorInvoker<TResult>? _runnerAsResult<TResult>(Type messageType) =>
-    GetLocalReceptorRunner<TResult>(messageType, wantsAnswer: true) is { } runner
-      ? _holdingResult<TResult>(async msg => (await runner(msg, null, CancellationToken.None).ConfigureAwait(false))!)
-      : null;
+  private VoidReceptorInvoker _wrapRunnerAsVoid(Func<object, IMessageEnvelope?, CancellationToken, Task<object?>> runner) =>
+    _holdingVoid(msg => new ValueTask(runner(msg, null, CancellationToken.None)));
+
+  private ReceptorInvoker<TResult>? _runnerAsResult<TResult>(Type messageType) {
+    var runner = GetLocalReceptorRunner<TResult>(messageType, wantsAnswer: true);
+    return runner is null ? null : _wrapRunnerAsResult(runner);
+  }
+
+  private ReceptorInvoker<TResult> _wrapRunnerAsResult<TResult>(Func<object, IMessageEnvelope?, CancellationToken, Task<TResult?>> runner) =>
+    _holdingResult<TResult>(async msg => (await runner(msg, null, CancellationToken.None).ConfigureAwait(false))!);
 
   // ============================================================
   // Held writes (#2653): every async local invoker the dispatcher obtains passes through one of these, so its
   // handler's outbox writes are held until it returns and a refusal drops them. A sync receptor's body has no
   // awaitable dispatch to queue through, so the sync invokers are not wrapped.
+  //
+  // Each wrapper builds its closure in a helper called only when _outboxRegistered is true (same for _runnerAs*
+  // above), because Roslyn otherwise hoists the display-class allocation into the outer method's entry block
+  // even when the fast branch returns early (#3006).
   // ============================================================
 
   /// <summary>
@@ -7034,36 +7158,39 @@ public abstract partial class Dispatcher(
   /// <docs>fundamentals/receptors/command-refusal#a-local-caller</docs>
   /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCommandRefusalTests.cs</tests>
   private ReceptorInvoker<TResult> _holdingResult<TResult>(ReceptorInvoker<TResult> inner) =>
-    !_outboxRegistered
-      ? inner
-      : msg => CommandRefusal.HoldingWritesAsync(
-        (Dispatcher: this, Inner: inner, Message: msg),
-        static s => s.Inner(s.Message),
-        static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, CancellationToken.None),
-        _heldHandlingOf(msg));
+    !_outboxRegistered ? inner : _wrapHoldingResult(inner);
+
+  private ReceptorInvoker<TResult> _wrapHoldingResult<TResult>(ReceptorInvoker<TResult> inner) =>
+    msg => CommandRefusal.HoldingWritesAsync(
+      (Dispatcher: this, Inner: inner, Message: msg),
+      static s => s.Inner(s.Message),
+      static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, CancellationToken.None),
+      _heldHandlingOf(msg));
 
   /// <inheritdoc cref="_holdingResult{TResult}(ReceptorInvoker{TResult})"/>
   private VoidReceptorInvoker _holdingVoid(VoidReceptorInvoker inner) =>
-    !_outboxRegistered
-      ? inner
-      : msg => new ValueTask(CommandRefusal.HoldingWritesAsync(
-        (Dispatcher: this, Inner: inner, Message: msg),
-        static async s => {
-          await s.Inner(s.Message).ConfigureAwait(false);
-          return true;
-        },
-        static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, CancellationToken.None),
-        _heldHandlingOf(msg)).AsTask());
+    !_outboxRegistered ? inner : _wrapHoldingVoid(inner);
+
+  private VoidReceptorInvoker _wrapHoldingVoid(VoidReceptorInvoker inner) =>
+    msg => new ValueTask(CommandRefusal.HoldingWritesAsync(
+      (Dispatcher: this, Inner: inner, Message: msg),
+      static async s => {
+        await s.Inner(s.Message).ConfigureAwait(false);
+        return true;
+      },
+      static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, CancellationToken.None),
+      _heldHandlingOf(msg)).AsTask());
 
   /// <inheritdoc cref="_holdingResult{TResult}(ReceptorInvoker{TResult})"/>
   private Func<object, ValueTask<object?>> _holdingAny(Func<object, ValueTask<object?>> inner) =>
-    !_outboxRegistered
-      ? inner
-      : msg => CommandRefusal.HoldingWritesAsync(
-        (Dispatcher: this, Inner: inner, Message: msg),
-        static s => s.Inner(s.Message),
-        static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, CancellationToken.None),
-        _heldHandlingOf(msg));
+    !_outboxRegistered ? inner : _wrapHoldingAny(inner);
+
+  private Func<object, ValueTask<object?>> _wrapHoldingAny(Func<object, ValueTask<object?>> inner) =>
+    msg => CommandRefusal.HoldingWritesAsync(
+      (Dispatcher: this, Inner: inner, Message: msg),
+      static s => s.Inner(s.Message),
+      static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, CancellationToken.None),
+      _heldHandlingOf(msg));
 
   /// <summary>
   /// The handling a local handler's hold is reported against (#2782): the message it handles. The receptor is named by
