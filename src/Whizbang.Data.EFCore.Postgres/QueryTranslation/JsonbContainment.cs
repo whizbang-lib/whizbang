@@ -712,6 +712,12 @@ public static class JsonbContainment {
 /// <docs>fundamentals/perspectives/jsonb-containment</docs>
 public static class JsonbContainmentModelExtensions {
   /// <summary>
+  /// The model annotation that opts a model into the containment rewrite. It is an annotation, not a registered
+  /// function, so it survives into a compiled model (#3105).
+  /// </summary>
+  public const string ANNOTATION_NAME = "Whizbang:JsonbContainment";
+
+  /// <summary>
   /// Registers every <see cref="JsonbContainment"/> overload with its SQL translation. Without this
   /// the rewriter stands down, so a model that has not opted in keeps the extraction form.
   /// </summary>
