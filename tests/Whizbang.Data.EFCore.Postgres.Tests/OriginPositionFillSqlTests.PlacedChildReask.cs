@@ -220,7 +220,7 @@ public partial class OriginPositionFillSqlTests {
   private static Task _failThePlacedChildAskAsync(NpgsqlConnection conn) => _execWithAsync(conn, """
     SELECT drop_all_overloads('wh_placed_child_reask_ask');
     CREATE FUNCTION wh_placed_child_reask_ask(p_batch INTEGER, p_recheck INTERVAL, p_now TIMESTAMPTZ, p_max_asks INTEGER DEFAULT 3,
-        p_max_read INTEGER DEFAULT 2000)
+        p_max_read INTEGER DEFAULT 2000, p_request_id UUID DEFAULT NULL)
       RETURNS TABLE(origin_service_id UUID, event_ids UUID[]) AS $$
       BEGIN
         RAISE EXCEPTION 'the placed-child ask ran past its command timeout';

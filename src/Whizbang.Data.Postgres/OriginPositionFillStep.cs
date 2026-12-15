@@ -310,7 +310,8 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
         RequesterService = wire.Requester,
         Topic = wire.Topic,
         EventIds = ask.EventIds,
-        RequestId = TrackedGuid.New(),
+        // #3087: a placed-child re-ask goes under the request its rows recorded; any other ask under one of its own.
+        RequestId = ask.RequestId ?? TrackedGuid.New(),
         TypeRenderings = wire.Catalog is null
           ? null
           : await wire.Store.TypeRenderingsAsync(ask.EventIds, wire.Catalog, cancellationToken).ConfigureAwait(false),

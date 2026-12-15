@@ -4,9 +4,11 @@
 using Npgsql;
 using NpgsqlTypes;
 using Whizbang.Core;
+using Whizbang.Core.Addressing;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
+using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Data.Postgres;
 
@@ -91,6 +93,13 @@ public sealed record OriginPositionFillResult(int Filled, int UnknownRecorded, i
   /// </summary>
   /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
   public int StreamVersionsFilled { get; init; }
+
+  /// <summary>
+  /// #3087: placed-child re-asks the answer answered from an instance below the level that names composite child ids: not
+  /// evidence, so their asks were given back and the question stays open.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-counts-only-for-the-questions-its-level-can-answer</docs>
+  public int PlacedChildReasksGivenBack { get; init; }
 }
 
 /// <summary>#3086: an origin judged to answer unknown for nearly everything.</summary>
@@ -327,16 +336,19 @@ public sealed class OriginPositionStore {
       CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT origin_service_id, event_ids FROM {_prefix}wh_placed_child_reask_ask($1, $2, $3, p_max_read => $4)", connection);
+      $"SELECT origin_service_id, event_ids FROM {_prefix}wh_placed_child_reask_ask($1, $2, $3, p_max_read => $4, p_request_id => $5)", connection);
+    // #3087: the request the batch is asked under, recorded on each asked child; only an answer to it settles them.
+    Guid requestId = TrackedGuid.New();
     command.Parameters.AddWithValue(batchSize);
     command.Parameters.AddWithValue(recheckAfter);
     command.Parameters.AddWithValue(now);
     command.Parameters.AddWithValue(maxRead);
+    command.Parameters.AddWithValue(requestId);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       return null;
     }
-    return new OriginPositionAsk(reader.GetGuid(0), reader.GetFieldValue<Guid[]>(1), LapEnded: false) { PlacementReask = true };
+    return new OriginPositionAsk(reader.GetGuid(0), reader.GetFieldValue<Guid[]>(1), LapEnded: false) { PlacementReask = true, RequestId = requestId };
   }
 
   /// <summary>
@@ -990,21 +1002,44 @@ public sealed class OriginPositionStore {
         reader.GetInt32(2), skipped.Count, skipped.FirstOrDefault());
     }
     await _recordOriginIdsAsync(connection, transaction, answer, fills, now, cancellationToken).ConfigureAwait(false);
-    if (answer.AnswersStreamVersions) {
-      // #3010: an origin that answers as this release does names its ids, so its placed children can be asked for them.
-      // Each placed child it answered, placed or not, is not asked again.
-      await using var answersIds = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_record_origin_answers_ids($1, $2, $3)", connection, transaction);
+    var givenBack = await _settlePlacedChildReasksAsync(connection, transaction, answer, now, cancellationToken).ConfigureAwait(false);
+    result = result with {
+      StreamVersionsFilled = await _fillStreamVersionsAsync(connection, transaction, answer, cancellationToken).ConfigureAwait(false),
+      PlacedChildReasksGivenBack = givenBack,
+    };
+    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    return result;
+  }
+
+  /// <summary>
+  /// #3010, #3087: what an answer settles of the placed-child re-asks. From an instance at the level that names composite
+  /// child ids, its origin is recorded as naming them (so its placed children can be asked), and each placed child it
+  /// answered under the request the child was asked under is not asked again (<c>wh_record_origin_answers_ids</c>). From an
+  /// instance below that level the answer is not evidence: the asks it answered are given back and stay open
+  /// (<c>wh_placed_child_reask_give_back</c>). Returns the re-asks given back.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-counts-only-for-the-questions-its-level-can-answer</docs>
+  private async Task<int> _settlePlacedChildReasksAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, OriginPositionsAnswer answer,
+      DateTimeOffset now, CancellationToken cancellationToken) {
+    if (answer.IntegrityLevel >= IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS) {
+      await using var answersIds = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_record_origin_answers_ids($1, $2, $3, $4)", connection, transaction);
       answersIds.Parameters.AddWithValue(answer.OriginServiceId);
       answersIds.Parameters.AddWithValue(now);
       answersIds.Parameters.Add(new NpgsqlParameter {
         NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
         Value = answer.Positions.Select(p => p.EventId).Concat(answer.Unknown).ToArray(),
       });
+      answersIds.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)answer.RequestId ?? DBNull.Value });
       _ = await answersIds.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+      return 0;
     }
-    result = result with { StreamVersionsFilled = await _fillStreamVersionsAsync(connection, transaction, answer, cancellationToken).ConfigureAwait(false) };
-    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-    return result;
+    if (answer.RequestId is not Guid request) {
+      return 0;
+    }
+    await using var giveBack = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_placed_child_reask_give_back($1, $2)", connection, transaction);
+    giveBack.Parameters.AddWithValue(answer.OriginServiceId);
+    giveBack.Parameters.AddWithValue(request);
+    return (int)(await giveBack.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
   /// <summary>
