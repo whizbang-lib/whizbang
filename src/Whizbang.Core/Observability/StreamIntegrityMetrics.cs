@@ -807,6 +807,11 @@ public sealed class StreamIntegrityMetrics {
       _observeIdentityUnresolved,
       description: "Ledger rows of composite children held under legacy ids whose origin ids are not resolved yet (#3070), per origin "
                    + "and announced (true when the origin names ids on request, false when it never announced it, so it is never asked)");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.instances_by_level",
+      _observeInstancesByLevel,
+      description: "Live instances of this service by the integrity capability level each announces in its heartbeat (#3087), "
+                   + "per level; an instance of a release before it announces none and counts as level 0");
     EventsPlacedByVerification = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.events_placed",
       description: "Received events placed in an epoch by verification, purged by their origin before it kept positions; tagged by origin");
@@ -1205,6 +1210,8 @@ public sealed class StreamIntegrityMetrics {
             new Measurement<long>(reading[1], new KeyValuePair<string, object?>("shape", "unbalanced"))];
   }
 
+  private volatile IReadOnlyList<IntegrityLevelInstances> _instancesByLevel = [];
+
   /// <summary>
   /// #3087: publishes how many live instances of this service announce each integrity capability level in their
   /// heartbeat, read each maintenance cycle by the integrity level report.
@@ -1212,11 +1219,11 @@ public sealed class StreamIntegrityMetrics {
   /// <param name="readings">One per level at least one live instance announces.</param>
   /// <docs>resilience/stream-integrity#integrity-instruments</docs>
   /// <tests>tests/Whizbang.Core.Tests/Observability/StreamIntegrityObservabilityMetricsTests.cs:InstancesByLevel_ReportsEachLevelItIsGiven_AndNothingBeforeAReadingAsync</tests>
-  public void UpdateInstancesByLevel(IReadOnlyList<IntegrityLevelInstances> readings) {
-    // RED (#3087): no gauge yet.
-    _ = readings;
-    _ = RepairsUnhealable;
-  }
+  public void UpdateInstancesByLevel(IReadOnlyList<IntegrityLevelInstances> readings) => _instancesByLevel = readings;
+
+  private IEnumerable<Measurement<long>> _observeInstancesByLevel() =>
+    _instancesByLevel.Select(r => new Measurement<long>(r.Instances,
+      new KeyValuePair<string, object?>("level", r.Level.ToString(System.Globalization.CultureInfo.InvariantCulture))));
 
   private volatile IReadOnlyList<IdentityUnresolvedReading> _identityUnresolved = [];
 

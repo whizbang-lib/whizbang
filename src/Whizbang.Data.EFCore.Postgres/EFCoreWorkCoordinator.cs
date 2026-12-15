@@ -42,10 +42,14 @@ public class EFCoreWorkCoordinator<TDbContext>(
   IServiceInstanceProvider? instanceProvider = null,
   Microsoft.Extensions.Options.IOptions<Whizbang.Core.Configuration.WhizbangCoreOptions>? coreOptions = null,
   Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering = null,
-  PartitionTenures? tenures = null
+  PartitionTenures? tenures = null,
+  Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement? integrity = null
 ) : IWorkCoordinator
   where TDbContext : DbContext {
 #pragma warning restore S107
+  // #3087: this instance's integrity capability level, from the one source the addressed-delivery hello reads; every beat
+  // says it.
+  private readonly int _integrityLevel = Whizbang.Core.Addressing.IntegrityCapability.LevelOf(integrity);
   // #2528: every outbox and inbox write checks its message ids before any SQL runs.
   private readonly Whizbang.Core.Validation.GuidOrderingValidator _guidOrdering =
     guidOrdering ?? Whizbang.Core.Validation.GuidOrderingValidator.Default;
@@ -425,7 +429,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     var database = await Whizbang.Data.Postgres.PostgresServerDatabase.ResolveAsync(conn, cancellationToken);
     string metadataJson;
     using (Whizbang.Core.Perspectives.WhizbangIdDocumentForm.WritingTo(database, schema)) {
-      metadataJson = request.MetadataJson(SharedVectorFields.ObservedSequence(store));
+      metadataJson = request.MetadataJson(SharedVectorFields.ObservedSequence(store),
+        Whizbang.Core.Perspectives.WhizbangIdDocumentForm.WritesUuidString, _integrityLevel);
     }
 
     await using var cmd = conn.CreateCoordinatorCommand();

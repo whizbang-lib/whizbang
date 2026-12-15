@@ -540,6 +540,11 @@ public static class PostgresDriverExtensions {
         // <docs>messaging/addressed-delivery#the-integrity-capability</docs>
         selector.Services.TryAddSingleton(new global::Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement(
           global::Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS));
+        // TURNKEY (#3087): the maintenance step that counts the live instances by the integrity level each heartbeat says,
+        // for the whizbang.stream_integrity.instances_by_level gauge.
+        // <docs>resilience/stream-integrity#integrity-instruments</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityLevelReportStep>(
+          IntegrityLevelReportStep.FromServices));
         // TURNKEY (#3070, #3084): the notices the fill gives about an origin, each once per process.
         selector.Services.TryAddSingleton<OriginNotices>();
         // TURNKEY: the maintenance step that settles, by verification, the received events an origin purged before it kept

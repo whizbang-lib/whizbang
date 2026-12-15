@@ -152,7 +152,9 @@ public static class StartupStatusReporter {
         rows.Add(new FleetStatusEntry(
           instance.InstanceId, instance.ServiceName, instance.HostName,
           Math.Max(0, (now - instance.LastHeartbeatAt).TotalSeconds),
-          instance.Capabilities, instance.LifecyclePhase, instance.LibraryVersion, instance.Evicted));
+          instance.Capabilities, instance.LifecyclePhase, instance.LibraryVersion, instance.Evicted) {
+          IntegrityLevel = instance.IntegrityLevel,
+        });
       }
       return new FleetStatusSection(Available: true, Reason: null, rows);
     } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {

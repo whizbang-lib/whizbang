@@ -189,6 +189,8 @@ internal static class IntegrityEntryPoints {
     ["ServiceBusConsumerWorker"] = EntryPointClass.NotIntegrity(WORK),
     ["TransportDeadLetterDrainWorker"] = EntryPointClass.NotIntegrity(WORK),
     ["EventTypeBytesSampler"] = EntryPointClass.NotIntegrity(METRICS),
+    // #3087: counts the live instances by the integrity level each heartbeat says, for a gauge; it reads the registry only.
+    ["IntegrityLevelReportStep"] = EntryPointClass.NotIntegrity(METRICS),
     ["NotifyDebounceStatsCollector"] = EntryPointClass.NotIntegrity(METRICS),
     ["PendingReclamationSampler"] = EntryPointClass.NotIntegrity(METRICS),
     ["TableStatisticsCollector"] = EntryPointClass.NotIntegrity(METRICS),

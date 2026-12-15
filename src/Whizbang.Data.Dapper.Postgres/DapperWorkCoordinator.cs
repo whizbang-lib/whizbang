@@ -41,9 +41,13 @@ public partial class DapperWorkCoordinator(
   string? schema = null,
   Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering = null,
   Whizbang.Core.Observability.WorkCoordinatorMetrics? metrics = null,
-  PartitionTenures? tenures = null
+  PartitionTenures? tenures = null,
+  Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement? integrity = null
 ) : IWorkCoordinator {
 #pragma warning restore S107
+  // #3087: this instance's integrity capability level, from the one source the addressed-delivery hello reads; every beat
+  // says it.
+  private readonly int _integrityLevel = Whizbang.Core.Addressing.IntegrityCapability.LevelOf(integrity);
   // #2556: the process's tenure ledger. Claims and fetches record into it; every write that commits a result names the
   // epoch its work was claimed under from it, so no worker has to carry the epoch.
   private readonly PartitionTenures? _tenures = tenures;
@@ -1264,7 +1268,7 @@ public partial class DapperWorkCoordinator(
     // #2631: with the largest shared vector field state number this instance read here, which the drop gate counts.
     var store = Whizbang.Core.Perspectives.SharedVectorFields.Store(__scope.Connection.Database, _schema);
     var metadataJson = request.MetadataJson(
-      Whizbang.Core.Perspectives.SharedVectorFields.ObservedSequence(store), _writesUuidStrings.Value);
+      Whizbang.Core.Perspectives.SharedVectorFields.ObservedSequence(store), _writesUuidStrings.Value, _integrityLevel);
     // record_heartbeat returns BOOLEAN (migration 106): false means this instance_id has been
     // tombstoned in wh_instance_evictions and the caller must stop heartbeating.
     // Migration 147: phase, version and the writer's stale threshold ride along; nulls keep the

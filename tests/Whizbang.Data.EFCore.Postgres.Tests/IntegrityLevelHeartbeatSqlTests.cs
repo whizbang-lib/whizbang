@@ -127,7 +127,7 @@ public class IntegrityLevelHeartbeatSqlTests : EFCoreTestBase {
     await using var services = new ServiceCollection().AddSingleton(_connection()).AddSingleton(metrics).BuildServiceProvider();
     var step = new IntegrityLevelReportStep();
 
-    var found = await step.ReportAsync(services, CancellationToken.None);
+    var found = await IntegrityLevelReportStep.ReportAsync(services, CancellationToken.None);
     listener.RecordObservableInstruments();
 
     await Assert.That(found).IsEquivalentTo([new IntegrityLevelInstances(0, 1), new IntegrityLevelInstances(1, 1)]);
@@ -153,11 +153,17 @@ public class IntegrityLevelHeartbeatSqlTests : EFCoreTestBase {
     await _seedAsync(("""{"integrity_level": 1}""", true));
     await using var services = new ServiceCollection().AddSingleton(_connection()).BuildServiceProvider();
 
-    var found = await IntegrityLevelReportStep.FromServices(services).ReportAsync(services, CancellationToken.None);
+    var step = IntegrityLevelReportStep.FromServices(services);
+    await step.RunAsync(services, CancellationToken.None);
+    var found = await IntegrityLevelReportStep.ReportAsync(services, CancellationToken.None);
 
     await Assert.That(found).IsEquivalentTo([new IntegrityLevelInstances(1, 1)]);
+    await using (var unnamed = new ServiceCollection().AddSingleton(_connection(schema: null)).BuildServiceProvider()) {
+      await Assert.That(await IntegrityLevelReportStep.ReportAsync(unnamed, CancellationToken.None)).IsEquivalentTo(found)
+        .Because("a connection that names no schema reads the function on its search path");
+    }
     await Assert.That(() => IntegrityLevelReportStep.FromServices(null!)).Throws<ArgumentNullException>();
-    await Assert.That(async () => await new IntegrityLevelReportStep().ReportAsync(null!, CancellationToken.None))
+    await Assert.That(async () => await IntegrityLevelReportStep.ReportAsync(null!, CancellationToken.None))
       .Throws<ArgumentNullException>();
     await Assert.That(async () => await new IntegrityLevelReportStep().RunAsync(null!)).Throws<ArgumentNullException>();
   }
@@ -231,12 +237,12 @@ public class IntegrityLevelHeartbeatSqlTests : EFCoreTestBase {
     return ids;
   }
 
-  private PostgresArchiveConnection _connection() =>
+  private PostgresArchiveConnection _connection(string? schema = "public") =>
     new(async ct => {
       var connection = new NpgsqlConnection(ConnectionString);
       await connection.OpenAsync(ct);
       return connection;
-    }, "public");
+    }, schema);
 
   private static MeterListener _listen(ServiceProvider meters, List<(string Level, long Instances)> measured) {
     var factory = meters.GetRequiredService<IMeterFactory>();
@@ -263,6 +269,8 @@ public class IntegrityLevelHeartbeatSqlTests : EFCoreTestBase {
     services.AddLogging();
     services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection([]).Build());
     services.AddSingleton<IServiceInstanceProvider, ServiceInstanceProvider>();
+    // What AddWhizbang registers in a host: the serializer options the work coordinator is built with.
+    services.AddSingleton(JsonContextRegistry.CreateCombinedOptions());
     // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<WorkCoordinationDbContext>().WithDriver.Postgres;
