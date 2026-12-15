@@ -6,6 +6,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Data.Postgres.Notifications;
+using Whizbang.Tests.PostgresNotifications;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -23,6 +24,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>fundamentals/workers/instance-liveness</docs>
 /// <code-under-test>src/Whizbang.Data.Postgres/Notifications/PgSharedNotifyConnection.cs</code-under-test>
 [Category("Shard1")]
+[CharacterizesNpgsqlWait("Npgsql's own timed wait is the subject: the keepalive rests on it returning false and leaving the session usable")]
 public class NpgsqlWaitTimeoutTests : EFCoreTestBase {
   private static readonly TimeSpan _shortTimeout = TimeSpan.FromMilliseconds(200);
   private static readonly TimeSpan _signalDeadline = TimeSpan.FromSeconds(15);
