@@ -81,6 +81,62 @@ public class CollectiveRetentionGateTests : EFCoreTestBase {
       .Because("each refusal is logged naming the applies, the dry run's too");
   }
 
+  // #3028 A.7 with D8: an absence awaits an apply while its record's return may still need it: open, with the collective
+  // committed after the record left or in flight then; or returned and still catching up below the apply. Only an apply
+  // that defers the absence's state (its recorded coverage) in the record's tenant, or one of no tenant, is caught up, so
+  // only such an apply is awaited.
+  [Test]
+  public async Task AnAbsence_AwaitsAnApply_OnlyWhileTheRecordsReturnMayStillCatchItUpAsync() {
+    var sql = new CollectiveRetentionSql(ConnectionString);
+    var model = await sql.ModelAsync();
+    var stream = Guid.CreateVersion7();
+    var (early, late, inFlight) = (await sql.EventAsync(stream, 1), await sql.EventAsync(stream, 2), await sql.EventAsync(stream, 3));
+    await sql.ExecuteAsync(
+      "UPDATE wh_event_store SET commit_sequence = CASE event_id WHEN @a THEN 5 WHEN @b THEN 20 ELSE 7 END WHERE stream_id = @s",
+      ("a", early), ("b", late), ("s", stream));
+    // Coverage: soft deleted in bits 0-1, archived in 2-3, evicted in 4-5; 2 defers, 3 skips.
+    var handler = 0;
+    // One handler each: an apply record is keyed by its collective and handler.
+    async Task<long> applyAsync(Guid collective, short coverage, string? tenant = "tenant-a") {
+      var apply = await sql.ApplyAsync(collective, model, entryKey: $"H.Bonus{++handler}:M");
+      await sql.ExecuteAsync("UPDATE wh_collective_apply_progress SET coverage = @c, tenant = NULLIF(@t, '') WHERE apply_id = @a",
+        ("c", coverage), ("t", tenant ?? ""), ("a", apply));
+      return apply;
+    }
+    var deferred = await applyAsync(late, 2);
+    var skipped = await applyAsync(late, 3);
+    var before = await applyAsync(early, 2);
+    var unfinished = await applyAsync(inFlight, 2);
+    var otherTenant = await applyAsync(late, 2, "tenant-b");
+    var noTenant = await applyAsync(late, 2, tenant: null);
+    var archivedOnly = await applyAsync(late, 2 << 2);
+    await sql.ExecuteAsync(
+      "INSERT INTO wh_collective_absences (model_name, row_id, life_id, kind, tenant, left_mark, unfinished) "
+      + "VALUES (@n, gen_random_uuid(), gen_random_uuid(), 1, 'tenant-a', 10, ARRAY[@u]::uuid[])",
+      ("n", CollectiveRetentionSql.MODEL), ("u", inFlight));
+
+    var awaitedWhileOpen = await _awaitedAsync(sql, model, deferred, skipped, before, unfinished, otherTenant, noTenant, archivedOnly);
+    // The record came back at 30, and its catch-up reached the deferred apply.
+    await sql.ExecuteAsync(
+      "UPDATE wh_collective_absences SET returned_mark = 30, caught_up_through = @d WHERE model_name = @n",
+      ("d", deferred), ("n", CollectiveRetentionSql.MODEL));
+    var awaitedCatchingUp = await _awaitedAsync(sql, model, deferred, noTenant);
+    await sql.ExecuteAsync("UPDATE wh_collective_absences SET caught_up_at = NOW() WHERE model_name = @n", ("n", CollectiveRetentionSql.MODEL));
+    var awaitedCaughtUp = await _awaitedAsync(sql, model, noTenant);
+
+    await Assert.That(awaitedWhileOpen).IsEquivalentTo([deferred, unfinished, noTenant])
+      .Because("deferred after the record left, or in flight then, in its tenant or none; a skip, an earlier collective, "
+        + "another tenant's apply and one deferring only archived records are not caught up");
+    await Assert.That(awaitedCatchingUp).IsEquivalentTo([noTenant]).Because("the catch-up has passed the deferred apply");
+    await Assert.That(awaitedCaughtUp).IsEmpty().Because("a caught-up absence awaits nothing");
+  }
+
+  private static Task<long[]> _awaitedAsync(CollectiveRetentionSql sql, int model, params long[] applies) =>
+    sql.ScalarAsync<long[]>(
+      "SELECT COALESCE(array_agg(p.apply_id ORDER BY p.apply_id) FILTER (WHERE _wh_collective_apply_awaits_return(p.apply_id, @m, p.event_id)), '{}') "
+      + "FROM wh_collective_apply_progress p WHERE p.apply_id = ANY(@a)",
+      ("m", model), ("a", applies));
+
   [Test]
   public async Task AStampedApplyStillRunning_HoldsItsStream_AndOneWhoseStampsAreGoneDoesNotAsync() {
     var sql = new CollectiveRetentionSql(ConnectionString);

@@ -233,6 +233,61 @@ public class CollectiveStampsSqlTests : EFCoreTestBase {
 
   // #3028 D14, E26: a per-backend cache hands interleaved blocks to two backends, so neither the stamps' order nor the
   // applies' (the order a catch-up advances through) would follow time.
+  // #3028 A.7 with D4: an apply that already stamped the record is not pending at its return, whichever table keeps the
+  // stamp: one archived with its anchor's history is the record's stamp as much as a hot one.
+  [Test]
+  public async Task Pending_LeavesOutAnApplyThatStampedTheRecord_HotOrArchivedAsync() {
+    var (row, life) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    var model = await _scalarAsync<int>("SELECT wh_collective_model_key(@m)", ("m", MODEL));
+    var (hot, archived, none) = (await _collectiveAsync(20), await _collectiveAsync(21), await _collectiveAsync(22));
+    // Each defers a soft-deleted record (coverage bits 0-1 = 2), so each passed the record while it was away.
+    var applies = new List<long>();
+    foreach (var collective in new[] { hot, archived, none }) {
+      applies.Add(await _scalarAsync<long>(
+        "INSERT INTO wh_collective_apply_progress (event_id, entry_key, through_id, completed, applied_at, stamped, tenant, model_key, coverage) "
+        + "VALUES (@e, 'H.Apply:M', NULL, true, now(), true, 'tenant-a', @m, 2) RETURNING apply_id",
+        ("e", collective), ("m", model)));
+    }
+    await _stampAsync(model, row, life, applies[0], anchor: null, anchorCommitSequence: null);
+    await _executeAsync(
+      "INSERT INTO wh_collective_stamps_archive (model_key, row_id, life_id, apply_id, seq) VALUES (@m, @r, @l, @a, nextval('wh_collective_stamp_seq'))",
+      ("m", model), ("r", row), ("l", life), ("a", applies[1]));
+    var absence = await _scalarAsync<long>(
+      "INSERT INTO wh_collective_absences (model_name, row_id, life_id, kind, tenant, left_mark, returned_mark) "
+      + "VALUES (@n, @r, @l, 1, 'tenant-a', 10, 30) RETURNING absence_id",
+      ("n", MODEL), ("r", row), ("l", life));
+
+    var pending = await CollectiveStamps.PendingAsync(_database(), absence, 10, CancellationToken.None);
+
+    await Assert.That(pending.Select(static p => p.ApplyId)).IsEquivalentTo([applies[2]])
+      .Because("the hot and the archived stamp each say the apply reached the record; only the third is caught up");
+  }
+
+  // #3028 A.7 with D8: an apply whose collective an operator purged anyway (payload_lost_at) is left out of every replay, so
+  // a return does not wait on it: it is not pending, and the absence can close.
+  [Test]
+  public async Task Pending_LeavesOutAnApplyWhosePayloadWasForcedAwayAsync() {
+    var (row, life) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    var model = await _scalarAsync<int>("SELECT wh_collective_model_key(@m)", ("m", MODEL));
+    var applies = new List<long>();
+    foreach (var collective in new[] { await _collectiveAsync(20), await _collectiveAsync(21) }) {
+      applies.Add(await _scalarAsync<long>(
+        "INSERT INTO wh_collective_apply_progress (event_id, entry_key, through_id, completed, applied_at, stamped, tenant, model_key, coverage) "
+        + "VALUES (@e, 'H.Apply:M', NULL, true, now(), true, 'tenant-a', @m, 2) RETURNING apply_id",
+        ("e", collective), ("m", model)));
+    }
+    await _executeAsync("UPDATE wh_collective_apply_progress SET payload_lost_at = now() WHERE apply_id = @a", ("a", applies[0]));
+    var absence = await _scalarAsync<long>(
+      "INSERT INTO wh_collective_absences (model_name, row_id, life_id, kind, tenant, left_mark, returned_mark) "
+      + "VALUES (@n, @r, @l, 1, 'tenant-a', 10, 30) RETURNING absence_id",
+      ("n", MODEL), ("r", row), ("l", life));
+
+    var pending = await CollectiveStamps.PendingAsync(_database(), absence, 10, CancellationToken.None);
+
+    await Assert.That(pending.Select(static p => p.ApplyId)).IsEquivalentTo([applies[1]])
+      .Because("the forced-away collective is left out, as every replay leaves it out");
+  }
+
   [Test]
   public async Task TheStampOrder_AndTheApplyIds_AreNumberedWithACacheOfOneAsync() {
     var caches = await _scalarAsync<long[]>(

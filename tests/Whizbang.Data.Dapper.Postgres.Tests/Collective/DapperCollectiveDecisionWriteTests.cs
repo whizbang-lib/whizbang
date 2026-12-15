@@ -77,6 +77,47 @@ public class DapperCollectiveDecisionWriteTests : PostgresTestBase {
       .Because("this perspective's snapshots after the start held the old decisions; the start's, those below it and another perspective's stay");
   }
 
+  // #3028 D4 with I3: a stamp archived with its anchor's history is decided again where it is kept. A decision of reached
+  // moves it to its new anchor under a new order in the archived stamps, leaving no second stamp in the hot table (a
+  // replay reads both, so a copy would fold twice) and no count raised; a decision of not reached deletes it there.
+  [Test]
+  public async Task AWriteCarryingDecisions_DecidesAnArchivedStampWhereItIsKept_WithNoHotCopyAsync() {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await _executeAsync(conn, $"CREATE TABLE IF NOT EXISTS {TABLE_NAME} (id UUID PRIMARY KEY, data JSONB NOT NULL, "
+      + "metadata JSONB NOT NULL DEFAULT '{}'::jsonb, scope JSONB NOT NULL DEFAULT '{}'::jsonb, "
+      + "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), version INT NOT NULL DEFAULT 1)");
+    var row = Guid.CreateVersion7();
+    var model = await _scalarAsync<int>(conn, "SELECT wh_collective_model_key($1)", MODEL);
+    var (kept, dropped) = (await _applyAsync(conn), await _applyAsync(conn));
+    await _executeAsync(conn,
+      "UPDATE wh_collective_apply_progress SET stamps = 1 WHERE apply_id = ANY($1)", new[] { kept, dropped });
+    await _executeAsync(conn,
+      "INSERT INTO wh_collective_stamps_archive (model_key, row_id, life_id, apply_id, seq, anchor_event_id) "
+      + "VALUES ($1, $2, $3, $4, nextval('wh_collective_stamp_seq'), NULL), ($1, $2, $3, $5, nextval('wh_collective_stamp_seq'), NULL)",
+      model, row, _noLife, kept, dropped);
+    var keptSeq = await _scalarAsync<long>(conn, "SELECT seq FROM wh_collective_stamps_archive WHERE apply_id = $1", kept);
+    var anchor = Guid.CreateVersion7();
+    var store = new DapperPostgresPerspectiveStore<DapperPostgresPerspectiveStoreTests.TestModel>(ConnectionString, TABLE_NAME, _jsonOptions());
+    var decisions = new CollectiveRowDecisionSet(MODEL, PERSPECTIVE, StartEventId: null, [
+      new CollectiveRowDecision(kept, Reached: true, WasReached: true, anchor, 11),
+      new CollectiveRowDecision(dropped, Reached: false, WasReached: true, null, null),
+    ]);
+
+    using (CollectiveRowDecisions.Begin(row, decisions)) {
+      await store.UpsertAsync(row, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "rewound" });
+    }
+
+    await Assert.That(await _scalarAsync<string>(conn,
+        "SELECT COALESCE(string_agg(apply_id || ':' || COALESCE((anchor_event_id = $2)::text, 'unanchored') || ':' || (seq > $3), ',' ORDER BY apply_id), 'none') "
+        + "FROM wh_collective_stamps_archive WHERE row_id = $1", row, anchor, keptSeq))
+      .IsEqualTo($"{kept}:true:true").Because("the kept stamp moved to its new anchor where it is kept; the dropped one is gone");
+    await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_collective_stamps WHERE row_id = $1", row))
+      .IsEqualTo(0L).Because("no second stamp of the apply is written to the hot table");
+    await Assert.That(await _scalarAsync<long>(conn, "SELECT stamps FROM wh_collective_apply_progress WHERE apply_id = $1", kept))
+      .IsEqualTo(1L).Because("the stamp is not a new one");
+  }
+
   [Test]
   public async Task AWriteCarryingNoDecisions_AndAnUnboundCommand_WriteTheRowAloneAsync() {
     await using var command = new NpgsqlCommand();

@@ -126,6 +126,44 @@ public class CollectiveStampPruneTests : EFCoreTestBase {
       .Because("asked once, for the stream, with the four of five the stamps left");
   }
 
+  // #3028 A.7 with D4: once a stream's history below its floor is gone, the absence records of its records that are closed
+  // and caught up, and whose return the floor (as a commit position) has passed, tell nothing more; the prune takes them,
+  // within its budget. An open absence, one still catching up, one the floor has not passed, and any absence of a stream
+  // that keeps its history stay.
+  [Test]
+  public async Task ThePrune_TakesTheClosedCaughtUpAbsencesTheFloorPassed_WithinItsBudgetAsync() {
+    var sql = new CollectiveRetentionSql(ConnectionString);
+    var (row, kept) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    await sql.LifecycleAsync(row);
+    await sql.LifecycleAsync(kept, archiveDeleted: false);
+    await sql.ExecuteAsync(
+      "INSERT INTO wh_perspective_snapshots (stream_id, perspective_name, snapshot_event_id, snapshot_data, sequence_number, "
+      + "snapshot_version, stamp_mark, snapshot_commit_sequence) VALUES (@s, @p, gen_random_uuid(), '{}'::jsonb, 5, 5, 0, 50)",
+      ("s", row), ("p", CollectiveRetentionSql.PERSPECTIVE));
+    var passed = new[] { await _absenceAsync(sql, row, returned: 40, caughtUp: true), await _absenceAsync(sql, row, returned: 50, caughtUp: true) };
+    var stays = new[] {
+      await _absenceAsync(sql, row, returned: 60, caughtUp: true),
+      await _absenceAsync(sql, row, returned: 30, caughtUp: false),
+      await _absenceAsync(sql, row, returned: null, caughtUp: false),
+      await _absenceAsync(sql, kept, returned: 10, caughtUp: true),
+    };
+
+    var first = await sql.ScalarAsync<long>("SELECT _wh_prune_collective_absences_of_stream(@s, 1)", ("s", row));
+    var rest = await sql.ScalarAsync<long>("SELECT _wh_prune_collective_absences_of_stream(@s, 10)", ("s", row));
+    var ofKept = await sql.ScalarAsync<long>("SELECT _wh_prune_collective_absences_of_stream(@s, 10)", ("s", kept));
+
+    await Assert.That((first, rest, ofKept)).IsEqualTo((1L, 1L, 0L))
+      .Because("one within the budget of one, then the other the floor passed; a stream keeping its history has no floor");
+    await Assert.That(await sql.ScalarAsync<long[]>("SELECT array_agg(absence_id ORDER BY absence_id) FROM wh_collective_absences WHERE absence_id = ANY(@ids)",
+        ("ids", passed.Concat(stays).ToArray()))).IsEquivalentTo(stays);
+  }
+
+  private static Task<long> _absenceAsync(CollectiveRetentionSql sql, Guid row, long? returned, bool caughtUp) =>
+    sql.ScalarAsync<long>(
+      "INSERT INTO wh_collective_absences (model_name, row_id, life_id, kind, left_mark, returned_mark, caught_up_at) "
+      + "VALUES ('Tests.StampedModel', @r, gen_random_uuid(), 1, 0, @ret, CASE WHEN @cu THEN NOW() END) RETURNING absence_id",
+      ("r", row), ("ret", (object?)returned ?? DBNull.Value), ("cu", caughtUp));
+
   [Test]
   public async Task AStreamThatKeepsItsHistory_HasNoFloor_SoNoStampIsPrunedAsync() {
     var sql = new CollectiveRetentionSql(ConnectionString);
