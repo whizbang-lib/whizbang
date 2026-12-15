@@ -27,7 +27,7 @@ public readonly record struct MisattributedOriginCorrectionResult(int Batches, l
   /// events an earlier release's lane return took for this service's own.
   /// </summary>
   /// <docs>resilience/stream-integrity#another-services-events-leave-the-local-lane-together</docs>
-  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MisattributedOriginCorrectionSqlTests.cs:Step_ReturnsAnotherServicesEventsFromTheLocalLane_OncePerOwnershipMapAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MisattributedOriginCorrectionSqlTests.cs:Step_ReturnsAnotherServicesEventsFromTheLocalLane_AndThenOnlyThoseWrittenSinceAsync</tests>
   public long ReturnedToWriters { get; init; }
 }
 
