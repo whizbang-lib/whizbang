@@ -3687,7 +3687,8 @@ public interface IWorkCoordinator {
   /// Advances the digest-epoch closure frontier (migration 092): folds every closable epoch —
   /// settled max beyond it AND no unsettled event inside its range — into immutable
   /// <c>wh_digest_epochs</c> bucket rows, up to <paramref name="maxEpochs"/> across all lanes.
-  /// Called from the maintenance cycle; the epoch substrate is inert without this.
+  /// Called from the maintenance cycle (<see cref="DigestEpochClosureCycle"/>, #3087: one epoch per call, up to the
+  /// cycle's cap); the epoch substrate is inert without this.
   /// </summary>
   /// <param name="settleSeconds">The settle window — MUST equal the audit's
   /// (<see cref="StreamIntegrityOptions.AuditSettleWindowMinutes"/> in seconds), or a seal could
@@ -3722,6 +3723,20 @@ public interface IWorkCoordinator {
   Task<int> CloseDigestEpochsAsync(
     int settleSeconds, int maxEpochs, long epochWidth, CancellationToken cancellationToken = default) =>
     CloseDigestEpochsAsync(settleSeconds, maxEpochs, cancellationToken);
+
+  /// <summary>
+  /// #3087: re-checks the next batch of queued sealed received epochs (migration 593's heal queue), refolding those that
+  /// drifted, with the store's <c>integrity_epoch_heal_per_cycle</c> budget (default 8). Its own statement, run once per
+  /// maintenance cycle beside the cycle's closures (<see cref="DigestEpochClosureCycle"/>), so the closures, one epoch per
+  /// statement, never carry the heal's refolds. Default: nothing to heal, for engines without the substrate.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Epochs refolded, or <c>-1</c> for engines without the substrate.</returns>
+  /// <docs>resilience/stream-integrity#healing-epochs-that-drifted</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealedEpochLateWriteSqlTests.cs:Closing_HealsTheQueue_WithTheConfiguredBudget_BesideTheEpochsItClosesAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:DigestEpochClosureCycle_WithoutProviderSupport_ClosesNothingAsync</tests>
+  Task<int> HealQueuedDigestEpochsAsync(CancellationToken cancellationToken = default) =>
+    Task.FromResult(-1);
 
   /// <summary>
   /// #2363: whether a cut (a truncate, close the books, an archive, an end-of-life cut) waits until the history it removes

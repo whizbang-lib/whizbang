@@ -9,6 +9,8 @@ using NpgsqlTypes;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Messaging;
+using Whizbang.Core.Serialization;
 using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
@@ -291,6 +293,10 @@ public class SealedEpochLateWriteSqlTests : EFCoreTestBase {
     await Assert.That(await _scalarAsync(conn, "SELECT count(*) FROM wh_digest_epoch_heal_queue")).IsEqualTo(0L);
   }
 
+  /// <summary>
+  /// The maintenance cycle drains the heal queue with the configured budget beside the epochs it closes (#3087: in its
+  /// own statement, once per cycle, after the closures).
+  /// </summary>
   [Test]
   public async Task Closing_HealsTheQueue_WithTheConfiguredBudget_BesideTheEpochsItClosesAsync() {
     await using var conn = await _openAsync();
@@ -300,15 +306,69 @@ public class SealedEpochLateWriteSqlTests : EFCoreTestBase {
     await _queueHealAsync(conn);
     await _setAsync(conn, "integrity_epoch_heal_per_cycle", "1");
 
-    var closed = await _scalarAsync(conn, "SELECT close_digest_epochs(NOW(), 3600, 100)");
+    var closed = await _closeACycleAsync(maxClosures: 100);
 
-    await Assert.That(closed).IsEqualTo(0L).Because("the closure count reports closures only; nothing new was settled");
+    await Assert.That(closed).IsEqualTo(0).Because("the closure count reports closures only; nothing new was settled");
     await Assert.That(await _foldIsFreshAsync(conn, origin, 0)).IsTrue();
     await Assert.That(await _foldIsFreshAsync(conn, origin, 1)).IsFalse().Because("one epoch per cycle, as configured");
     await Assert.That(await _scalarAsync(conn, "SELECT count(*) FROM wh_digest_epoch_heal_queue")).IsEqualTo(1L);
   }
 
+  /// <summary>
+  /// #3087: a closure statement closes epochs and nothing else. The heal is its cycle's, run once beside the closures: a
+  /// closure that drained the queue too would drain it once per statement, and a cycle closes one epoch per statement.
+  /// </summary>
+  [Test]
+  public async Task AClosureStatement_LeavesTheHealQueue_ToItsCycleAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    await _sealReceivedLaneAsync(conn, origin);
+    await _execAsync(conn, $"UPDATE wh_digest_epochs SET digest_lo = 666 WHERE origin_service_id = '{origin}'");
+    await _queueHealAsync(conn);
+
+    await _execAsync(conn, "SELECT close_digest_epochs(NOW(), 3600, 100)");
+
+    await Assert.That(await _scalarAsync(conn, "SELECT count(*) FROM wh_digest_epoch_heal_queue")).IsEqualTo(2L)
+      .Because("the statement closes epochs; the queue is drained by the cycle's own heal");
+    await Assert.That(await _foldIsFreshAsync(conn, origin, 0)).IsFalse();
+  }
+
+  /// <summary>
+  /// #3087: a cycle that closes several epochs, one per statement, drains the heal queue once, with its budget: never once
+  /// per closure statement.
+  /// </summary>
+  [Test]
+  public async Task ACycle_ThatClosesSeveralEpochs_HealsOnce_WithItsBudgetAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    await _sealReceivedLaneAsync(conn, origin);
+    await _execAsync(conn, $"UPDATE wh_digest_epochs SET digest_lo = 666 WHERE origin_service_id = '{origin}'");
+    await _queueHealAsync(conn);
+    await _setAsync(conn, "integrity_epoch_heal_per_cycle", "1");
+    // Settled events at 35 and 45 put the settled maximum in epoch 4: epochs 2 (holding 25) and 3 (holding 35) are due.
+    foreach (var seq in new long[] { 35, 45 }) {
+      await _insertAsync(conn, origin, seq, commitSequence: null, settled: true);
+    }
+
+    var closed = await _closeACycleAsync(maxClosures: 100);
+
+    await Assert.That(closed).IsEqualTo(2);
+    await Assert.That(await _storedCountAsync(conn, origin, 3)).IsEqualTo(1L).Because("both due epochs are sealed");
+    await Assert.That(await _scalarAsync(conn, "SELECT count(*) FROM wh_digest_epoch_heal_queue")).IsEqualTo(1L)
+      .Because("the cycle healed once, with its budget of one, however many statements closed its epochs");
+    await Assert.That(await _foldIsFreshAsync(conn, origin, 0)).IsTrue();
+    await Assert.That(await _foldIsFreshAsync(conn, origin, 1)).IsFalse();
+  }
+
   // ── helpers ──────────────────────────────────────────────────────────
+
+  /// <summary>One maintenance cycle's closure through the store's coordinator (<see cref="DigestEpochClosureCycle"/>),
+  /// the settle window an hour, the store's width setting left as the test set it.</summary>
+  private async Task<int> _closeACycleAsync(int maxClosures) {
+    await using var ctx = CreateDbContext();
+    var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, JsonContextRegistry.CreateCombinedOptions());
+    return await coordinator.CloseDigestEpochCycleAsync(3600, maxClosures, epochWidth: null);
+  }
 
   private async Task<NpgsqlConnection> _openAsync() {
     var conn = new NpgsqlConnection(ConnectionString);
