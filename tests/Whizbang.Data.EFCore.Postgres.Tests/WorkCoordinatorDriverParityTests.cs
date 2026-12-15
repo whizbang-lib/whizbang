@@ -50,6 +50,7 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.IntegrityWalkFromAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityRecordWalkStoppedAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.CloseDigestEpochsAsync)] = INTEGRITY,
+    [nameof(IWorkCoordinator.HealQueuedDigestEpochsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.CompleteIntegrityDeliveryAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.ComputeStreamDigestsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.ComputeStreamDigestsForChunkAsync)] = INTEGRITY,

@@ -4198,6 +4198,19 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  public Task<int> HealQueuedDigestEpochsAsync(CancellationToken cancellationToken = default) =>
+    _withCoordinatorCommandAsync(async (cmd, schema) => {
+      // #3087: the cycle's one heal, in its own statement beside its closures, with the store's budget (593's default 8).
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText =
+        $"SELECT h.epochs_refolded FROM {BuildSchemaQualifiedName(schema, "wh_heal_queued_digest_epochs")}(NOW(), " +
+        $"COALESCE((SELECT s.setting_value::int FROM {BuildSchemaQualifiedName(schema, SETTINGS_TABLE)} s " +
+        "WHERE s.setting_key = 'integrity_epoch_heal_per_cycle'), 8)) h";
+#pragma warning restore S2077
+      return ScalarResult.IntOrZero(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
+    }, cancellationToken);
+
+  /// <inheritdoc />
   public Task SetCutGatesAsync(bool waitForSeal, bool waitForConsumers, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
       // #2363: one statement for both settings, and a row is rewritten only when its value changed, so a maintenance
