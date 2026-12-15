@@ -2881,6 +2881,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   /// it again: a subscription deleted out of band is recreated (#2826).
   /// </summary>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusThrottleRecoveryTests.cs:Resubscribe_AfterTheEntityWasReportedMissing_ProvisionsItAgainAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusThrottleRecoveryTests.cs:Resubscribe_AfterAnEntityWasReportedMissing_ProvisionsOnlyThatEntityAgainAsync</tests>
   private void _forgetProvisioningOfMissingEntity(Exception error, TransportDestination destination) {
     if (error is not ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound }) {
       return;

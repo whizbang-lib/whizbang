@@ -166,6 +166,39 @@ public class AzureServiceBusThrottleRecoveryTests {
   }
 
   [Test]
+  public async Task Resubscribe_AfterAnEntityWasReportedMissing_ProvisionsOnlyThatEntityAgainAsync(CancellationToken cancellationToken) {
+    // #3122: the missing entity is matched by topic AND subscription. A subscription on the same topic and the same
+    // subscriber on another topic stay remembered, so re-subscribing them makes no admin calls.
+    var admin = new RecordingProvisioningAdminClient();
+    var client = new RaisableServiceBusClient();
+    await using var transport = _transport(client, admin, sessions: false);
+    var sameTopic = _destination(subscriber: "BillingService");
+    var otherTopic = _destination(topic: "throttle-invoices");
+    var missing = _destination();
+    (await transport.SubscribeBatchAsync((_, _) => Task.CompletedTask, sameTopic, new TransportBatchOptions(), cancellationToken)).Dispose();
+    (await transport.SubscribeBatchAsync((_, _) => Task.CompletedTask, otherTopic, new TransportBatchOptions(), cancellationToken)).Dispose();
+    var first = await transport.SubscribeBatchAsync((_, _) => Task.CompletedTask, missing, new TransportBatchOptions(), cancellationToken);
+    var (topic, subscription, _, _) = admin.CreatedSubscriptions[^1];
+    await Assert.That(admin.CreatedSubscriptions).Count().IsEqualTo(3).Because("precondition: each of the three is provisioned once");
+
+    admin.ExistingSubscriptions.Remove((topic, subscription));
+    await client.LastProcessor!.RaiseErrorAsync(_error(ServiceBusFailureReason.MessagingEntityNotFound));
+    first.Dispose();
+    var callsBeforeTheOthers = admin.ManagementOpCount;
+    (await transport.SubscribeBatchAsync((_, _) => Task.CompletedTask, sameTopic, new TransportBatchOptions(), cancellationToken)).Dispose();
+    (await transport.SubscribeBatchAsync((_, _) => Task.CompletedTask, otherTopic, new TransportBatchOptions(), cancellationToken)).Dispose();
+
+    await Assert.That(admin.ManagementOpCount).IsEqualTo(callsBeforeTheOthers)
+      .Because("only the entity reported missing is forgotten: the others are still known to be provisioned");
+
+    using var second = await transport.SubscribeBatchAsync((_, _) => Task.CompletedTask, missing, new TransportBatchOptions(), cancellationToken);
+
+    await Assert.That(admin.CreatedSubscriptions.Count(c => c.Topic == topic && c.Subscription == subscription)).IsEqualTo(2)
+      .Because("the entity reported missing is provisioned again on its next subscribe");
+    await Assert.That(admin.CreatedSubscriptions).Count().IsEqualTo(4);
+  }
+
+  [Test]
   public async Task Resubscribe_AfterARuleConvergenceFailed_ConvergesAgainAsync(CancellationToken cancellationToken) {
     var admin = new RecordingProvisioningAdminClient { CreateRuleException = new InvalidOperationException("throttled") };
     var client = new RaisableServiceBusClient();
@@ -270,8 +303,9 @@ public class AzureServiceBusThrottleRecoveryTests {
       timeProvider: new FakeTimeProvider(new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero)),
       acceptorMetrics: metrics);
 
-  private static TransportDestination _destination(string topic = TOPIC, (string Key, string Json)? metadata = null) {
-    var values = new Dictionary<string, JsonElement> { ["SubscriberName"] = _json("\"OrderService\"") };
+  private static TransportDestination _destination(
+      string topic = TOPIC, (string Key, string Json)? metadata = null, string subscriber = "OrderService") {
+    var values = new Dictionary<string, JsonElement> { ["SubscriberName"] = _json($"\"{subscriber}\"") };
     if (metadata is { } entry) {
       values[entry.Key] = _json(entry.Json);
     }

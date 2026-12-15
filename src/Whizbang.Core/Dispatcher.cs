@@ -1090,6 +1090,8 @@ public abstract partial class Dispatcher(
   /// The event types a perspective on this service applies, read once from the perspective registry. The
   /// perspective worker fires PostLifecycle for these once they are stored.
   /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/PostLifecycleOncePerHandlingServiceComponentTests.cs:ThePerspectiveEventTypes_AreReadFromTheRegistryOnce_ForEveryLaterDispatchAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/PostLifecycleOncePerHandlingServiceComponentTests.cs:APerspectiveRegistryDisposedAtShutdown_LeavesPostLifecycleToTheLocalRunAsync</tests>
   private HashSet<Type> _perspectiveEventTypes {
     get {
       if (_perspectiveEventTypesCache is not null) {

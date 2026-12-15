@@ -217,6 +217,20 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # A failed or timed-out sample test writes the hosts' recent log lines and a dump of the coordination tables to
+      # TestResults/<test>-diagnostics-<time>.log beside its module (#3113): the TRX keeps only the last megabyte of a
+      # test's output, which a broker error storm can fill on its own.
+      - name: Upload test failure diagnostics
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diagnostics-servicebus-${{ inputs.shard-name }}${{ env.FRAMEWORK_SUFFIX }}-${{ github.run_attempt }}
+          path: |
+            tests/**/TestResults/*-diagnostics-*.log
+            samples/**/TestResults/*-diagnostics-*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload TRX Results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

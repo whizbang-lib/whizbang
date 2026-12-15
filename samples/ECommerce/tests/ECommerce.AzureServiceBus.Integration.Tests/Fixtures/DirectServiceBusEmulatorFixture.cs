@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Diagnostics;
+using System.Security.Cryptography;
 using Whizbang.Testing.Containers;
 
 namespace ECommerce.Integration.Tests.Fixtures;
@@ -170,7 +171,11 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
   /// </summary>
   private async Task<bool> _isReusableAsync(CancellationToken cancellationToken) =>
     await _getContainerStateAsync($"whizbang-test-servicebus-{_port}", cancellationToken) == "running"
-    && ServiceBusEmulatorImages.IsCurrentSqlServer(await _inspectContainerAsync("{{.Config.Image}}", $"whizbang-test-mssql-{_port}", cancellationToken));
+    && ServiceBusEmulatorImages.IsCurrentSqlServer(await _inspectContainerAsync("{{.Config.Image}}", $"whizbang-test-mssql-{_port}", cancellationToken))
+    // #3118: and only when it runs this configuration: a container started from an earlier Config-Named.json lacks the
+    // entities added since, and its hosts' receive loops then spin on "entity not found".
+    && (await _inspectContainerAsync("{{json .Config.Labels}}", $"whizbang-test-servicebus-{_port}", cancellationToken) ?? "")
+      .Contains(_configFingerprint(), StringComparison.Ordinal);
 
   /// <summary>Removes the compose file after a failure (it is kept for a successful run's reuse).</summary>
   private void _deleteComposeFile() {
@@ -189,6 +194,14 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
     return ValueTask.CompletedTask;
   }
 
+  /// <summary>
+  /// The SHA-256 of the configuration the emulator is started with, recorded as a container label so a running
+  /// container is reused only for the same configuration (#3118).
+  /// </summary>
+  private string _configFingerprint() => _customConfigFile is null
+    ? "built-in"
+    : Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(_customConfigFile)));
+
   private string _generateDockerComposeContent() {
     var serviceBusSection = _customConfigFile != null
       ? $"""
@@ -197,6 +210,8 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
             image: {ServiceBusEmulatorImages.EMULATOR}
             ports:
               - "{_port}:5672"
+            labels:
+              whizbang.config-sha256: "{_configFingerprint()}"
             environment:
               - ACCEPT_EULA=Y
               - MSSQL_SA_PASSWORD=ServiceBus!Pass
@@ -214,6 +229,8 @@ public sealed class DirectServiceBusEmulatorFixture : IAsyncDisposable {
             image: {ServiceBusEmulatorImages.EMULATOR}
             ports:
               - "{_port}:5672"
+            labels:
+              whizbang.config-sha256: "{_configFingerprint()}"
             environment:
               - ACCEPT_EULA=Y
               - MSSQL_SA_PASSWORD=ServiceBus!Pass

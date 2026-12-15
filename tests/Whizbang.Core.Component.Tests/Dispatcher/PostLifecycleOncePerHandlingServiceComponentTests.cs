@@ -93,6 +93,25 @@ public class PostLifecycleOncePerHandlingServiceComponentTests {
   }
 
   [Test]
+  public async Task ThePerspectiveEventTypes_AreReadFromTheRegistryOnce_ForEveryLaterDispatchAsync() {
+    // The dispatcher reads the event types a perspective here applies once and keeps them: a second stored event takes
+    // its answer from the cache, so the registry is not asked again on every dispatch.
+    await using var provider = _buildProvider(withOutbox: true, withLifecycleCoordinator: false, withPerspective: true);
+    var dispatcher = provider.GetRequiredService<IDispatcher>();
+    var registry = (PlPerspectiveRegistry)provider.GetRequiredService<IPerspectiveRunnerRegistry>();
+    Guid first = Guid.CreateVersion7(), second = Guid.CreateVersion7();
+
+    await dispatcher.PublishAsync(new PlProjectedEvent(first));
+    await dispatcher.PublishAsync(new PlProjectedEvent(second));
+
+    await Assert.That(registry.EventTypeReads).IsEqualTo(1)
+      .Because("the second dispatch reads the cached event types, not the registry");
+    await Assert.That(PostLifecycleProbe.InlineCount(second)).IsEqualTo(0)
+      .Because("the cached answer still says a perspective here applies the event, so the worker fires PostLifecycle");
+    await Assert.That(PostLifecycleProbe.HandledCount(second)).IsEqualTo(1);
+  }
+
+  [Test]
   public async Task APerspectiveRegistryDisposedAtShutdown_LeavesPostLifecycleToTheLocalRunAsync() {
     // Shutdown disposed the provider: no perspective worker is left to fire PostLifecycle, so the local run does
     await using var provider = _buildProvider(withOutbox: true, withLifecycleCoordinator: false, withPerspective: false,
