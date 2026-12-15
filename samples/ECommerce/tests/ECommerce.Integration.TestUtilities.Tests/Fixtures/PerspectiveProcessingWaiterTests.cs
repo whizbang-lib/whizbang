@@ -120,6 +120,48 @@ public sealed class PerspectiveProcessingWaiterTests {
     await Assert.That(PerspectiveWorkerEventSource.Of(null)).IsNull();
   }
 
+  [Test]
+  public async Task CountedWait_EndedBeforeTheCountIsReached_ThrowsTimeout_NamingTheStreamsAndWhatEachPerspectiveAppliedAsync() {
+    // #3113: the counted wait used to end in the bare TimeoutException of Task.WaitAsync, which says nothing about what
+    // was missing. It names the streams, the count it reached and what each perspective applied there.
+    var source = new FakeSource();
+    var stream = Guid.CreateVersion7();
+    using var cts = new CancellationTokenSource();
+    var wait = PerspectiveProcessingWaiter.WaitForCountAsync([null, source], 3, [stream], cts.Token);
+    source.Report<InventoryPerspective>(stream, Guid.CreateVersion7(), Guid.CreateVersion7());
+    source.Report<CatalogPerspective>(Guid.CreateVersion7(), Guid.CreateVersion7());
+
+    await cts.CancelAsync();
+    var thrown = await Assert.That(async () => await wait).Throws<TimeoutException>();
+
+    await Assert.That(thrown!.Message).Contains("2 of 3");
+    await Assert.That(thrown.Message).Contains(stream.ToString());
+    await Assert.That(thrown.Message).Contains($"{_name<InventoryPerspective>()} 2");
+    await Assert.That(thrown.Message).DoesNotContain(_name<CatalogPerspective>())
+      .Because("an apply on another stream is not this wait's");
+    await Assert.That(source.SubscriberCount).IsEqualTo(0).Because("the wait unsubscribes when it gives up");
+  }
+
+  [Test]
+  public async Task CountedWait_ReachesItsCount_CompletesAndUnsubscribesAsync() {
+    var source = new FakeSource();
+    var stream = Guid.CreateVersion7();
+    var wait = PerspectiveProcessingWaiter.WaitForCountAsync([source], 3, [stream], CancellationToken.None);
+
+    source.Report<InventoryPerspective>(stream, Guid.CreateVersion7(), Guid.CreateVersion7());
+    await Assert.That(wait.IsCompleted).IsFalse();
+    source.Report<CatalogPerspective>(stream, Guid.CreateVersion7());
+
+    await wait;
+    await Assert.That(source.SubscriberCount).IsEqualTo(0);
+  }
+
+  [Test]
+  public async Task CountedWait_NoStreams_IsRefusedAsync() {
+    await Assert.That(() => PerspectiveProcessingWaiter.WaitForCountAsync([new FakeSource()], 1, [], CancellationToken.None))
+      .Throws<ArgumentException>();
+  }
+
   private static string _name<TPerspective>() =>
     TypeNameFormatter.TryFormatClrTypeName(typeof(TPerspective), out var name) ? name : throw new InvalidOperationException();
 

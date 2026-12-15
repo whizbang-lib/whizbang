@@ -82,6 +82,12 @@ public static class PerspectiveProcessingWaiter {
     }
   }
 
+  public static Task WaitForCountAsync(
+      IEnumerable<IPerspectiveEventProcessedSource?> sources,
+      int expectedCompletions,
+      IReadOnlyCollection<Guid> streamIds,
+      CancellationToken cancellationToken) => throw new NotImplementedException();
+
   /// <summary>
   /// Waits until, on every stream in <paramref name="streamIds"/>, every perspective in <paramref name="expectations"/>
   /// has applied at least its <see cref="PerspectiveApplyExpectation.EventsPerStream"/> distinct events (#2237).
