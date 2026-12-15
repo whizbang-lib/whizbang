@@ -40,7 +40,9 @@ public class CollectiveStampingSqlTests {
 
     await Assert.That(again).IsEqualTo(first);
     await Assert.That(other).IsNotEqualTo(first);
-    await Assert.That(await h.ScalarAsync<long>("SELECT count(*) FROM wh_collective_models")).IsEqualTo(2L);
+    // The harness registers its own models when it starts, as a host does; these two are the ones named here.
+    await Assert.That(await h.ScalarAsync<long>("SELECT count(*) FROM wh_collective_models WHERE model_name IN ('Model.A', 'Model.B')"))
+      .IsEqualTo(2L);
   }
 
   [Test]
