@@ -36,6 +36,7 @@ public class ConvergenceProductionVolumeTests : EFCoreTestBase {
       [ConvergenceEmit.TypeOf<EntryAppended>()]);
     var h = pair.Harness;
     await _seedSharedLaneAsync(h, ConvergenceEmit.TypeOf<EntryAppended>(), cancellationToken);
+    var blockedEpoch = await _blockAConsumerEpochAsync(h, cancellationToken);
     foreach (var store in new[] { h.Origin, h.Consumer }) {
       var database = new NpgsqlConnectionStringBuilder(store.ConnectionString).Database;
       await TwoServiceHarness.ExecuteAsync(store, $"ALTER DATABASE \"{database}\" SET statement_timeout = '30s'");
@@ -53,6 +54,56 @@ public class ConvergenceProductionVolumeTests : EFCoreTestBase {
     await Assert.That(result.Verdict.Liveness & LivenessFinding.MaintenanceStepFailed).IsEqualTo(LivenessFinding.None)
       .Because($"the timeouts are a backstop: no step may fail on one at this volume\n{result.Report}");
     await Assert.That(result.Verdict).IsEqualTo(ConvergenceVerdict.Converges).Because(result.Report);
+    await Assert.That(await _consumerLocalFrontierAsync(h)).IsEqualTo(blockedEpoch - 1)
+      .Because("the epochs before the blocked one closed, and the blocked one stayed open through the run, so every "
+        + "closure step read it under the meter");
+  }
+
+  /// <summary>
+  /// #3087: a lane blocked by an unsettled event, at volume. One of the consumer's own events in its last due local epoch
+  /// is made to arrive a day from now, so that epoch (a whole epoch of events to read) stays blocked through the run. The
+  /// received lane's frontier is seeded as the most recently advanced, so the closure visits the blocked local lane before
+  /// it while its epoch is still due: a statement that read the blocked epoch and then closed the received lane's would
+  /// read two epochs. The meter judges a step's mean per call, so the cell holds the blocked lane's reads under the
+  /// per-epoch bound at volume; that one statement reads one epoch is held by the closure's own tests. Returns the
+  /// blocked epoch.
+  /// </summary>
+  private static async Task<long> _blockAConsumerEpochAsync(TwoServiceHarness h, CancellationToken cancellationToken) {
+    await using var consumer = new NpgsqlConnection(h.Consumer.ConnectionString);
+    await consumer.OpenAsync(cancellationToken);
+    await using var block = new NpgsqlCommand("""
+      WITH p AS (
+        SELECT COALESCE((SELECT setting_value::bigint FROM wh_settings WHERE setting_key = 'integrity_epoch_width'), 100000) AS w,
+               (SELECT max(commit_sequence) FROM wh_event_store WHERE origin_service_id IS NULL) AS m
+      ), t AS (
+        SELECT e.event_id, e.commit_sequence / p.w AS epoch
+        FROM wh_event_store e, p
+        WHERE e.origin_service_id IS NULL AND e.commit_sequence / p.w = p.m / p.w - 1
+        ORDER BY e.commit_sequence
+        LIMIT 1
+      ), late AS (
+        UPDATE wh_event_store es SET created_at = NOW() + INTERVAL '1 day' FROM t WHERE es.event_id = t.event_id RETURNING t.epoch
+      ), received AS (
+        INSERT INTO wh_digest_epoch_frontiers (origin_service_id, closed_through_epoch, epoch_width, updated_at)
+        SELECT @origin, -1, p.w, NOW() + INTERVAL '1 hour' FROM p
+        RETURNING 1
+      )
+      SELECT late.epoch FROM late, received
+      """, consumer);
+    block.Parameters.AddWithValue("origin", h.OriginId);
+    var epoch = await block.ExecuteScalarAsync(cancellationToken);
+    await Assert.That(epoch).IsNotNull().Because("precondition: the consumer's last due local epoch holds an event of its own");
+    return (long)epoch!;
+  }
+
+  /// <summary>The consumer's local lane's closure frontier.</summary>
+  private static async Task<long> _consumerLocalFrontierAsync(TwoServiceHarness h) {
+    await using var consumer = new NpgsqlConnection(h.Consumer.ConnectionString);
+    await consumer.OpenAsync();
+    await using var read = new NpgsqlCommand(
+      "SELECT closed_through_epoch FROM wh_digest_epoch_frontiers WHERE origin_service_id = '00000000-0000-0000-0000-000000000000'",
+      consumer);
+    return (long)(await read.ExecuteScalarAsync())!;
   }
 
   /// <summary>
