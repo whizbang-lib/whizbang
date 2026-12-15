@@ -206,4 +206,29 @@ public class CollectiveCoverageSoftDeleteTests {
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
   }
+  // H44 on an undelete (bounds row 6): more deferred applies than one catch-up rewind folds. Each rewind continues after
+  // the ones an earlier rewind stamped at the undelete, in apply order, so the record reads as one catch-up would leave it.
+  [Test]
+  public async Task H44_MoreDeferredAppliesThanTheCap_CatchUpAfterTheUndeleteInSeveralRewinds_InApplyOrderAsync() {
+    await using var h = await CollectiveHarness.CreateAsync(s => s.AddCollectiveDefaults(d => d.MaxCatchUpAppliesPerRewind = 2));
+    var (a, events) = await h.OpenCreditedAsync(100m);
+    var closed = await h.AppendAsync(a, new StampClosed(a));
+    await h.FoldAsync(a, [.. events, closed]);
+    for (var i = 0; i < 5; i++) {
+      await h.ApplyAsync(await h.AppendCollectiveAsync(new StampResetDeferDeleted { Scope = CollectiveHarness.Scope(), To = i + 1 }));
+    }
+
+    var reopened = await h.AppendAsync(a, new StampReopened(a));
+    await h.FoldAsync(a, reopened);
+    var rewinds = 0;
+    while (await h.DrainRewindsAsync() is var ran && ran > 0) {
+      rewinds += ran;
+    }
+
+    await Assert.That(rewinds).IsEqualTo(3).Because("five deferred applies at two a rewind take three catch-up rewinds");
+    await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("5").Because("the resets fold in apply order, the last one last");
+    await Assert.That((await h.StampsAsync(a)).Count).IsEqualTo(5);
+    var verdict = await h.VerdictAsync(a);
+    await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
+  }
 }
