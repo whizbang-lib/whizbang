@@ -153,7 +153,7 @@ public class CollectiveStampingGateTests : EFCoreTestBase {
       Services = services,
       Trigger = MaintenanceRunTrigger.Interval,
       Admission = MaintenanceRunAdmission.Settled,
-      StartedAt = DateTimeOffset.UtcNow,
+      StartedAt = DateTimeOffset.UnixEpoch,
     });
 
     await Assert.That(step.Name).IsEqualTo("collective-stamping-gate");

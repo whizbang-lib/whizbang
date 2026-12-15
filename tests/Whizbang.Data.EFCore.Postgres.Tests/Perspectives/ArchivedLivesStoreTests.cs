@@ -35,7 +35,9 @@ public class ArchivedLivesStoreTests {
     await SoftDeleteStoreSqlTests._insertAsync(db, stream, first, _first, "first");
     await SoftDeleteStoreSqlTests._insertAsync(db, stream, second, _second, "second");
     await SoftDeleteStoreSqlTests._insertAsync(db, stream, _live, null, "live");
-    var before = DateTimeOffset.UtcNow.AddMinutes(-1);
+    // A minute before the archive, by the database's clock, which stamps archived_at.
+    var before = new DateTimeOffset(DateTime.SpecifyKind(
+      (await db.ScalarAsync<DateTime>("SELECT (now() - interval '1 minute') AT TIME ZONE 'UTC'")), DateTimeKind.Utc));
     await _archiveAsync(db);
 
     await using var services = db.Services();
@@ -90,7 +92,7 @@ public class ArchivedLivesStoreTests {
       """, ("d", deleting), ("id", archivedOnly));
     await SoftDeleteStoreSqlTests._insertAsync(db, both, Guid.CreateVersion7(), _first, "older, archived");
     await _archiveAsync(db);
-    await SoftDeleteStoreSqlTests._insertAsync(db, both, inTable, DateTimeOffset.UtcNow, "newer, in the table");
+    await SoftDeleteStoreSqlTests._insertAsync(db, both, inTable, _second, "newer, in the table");
 
     await using var services = db.Services();
     await using var scope = services.CreateAsyncScope();
@@ -121,7 +123,7 @@ public class ArchivedLivesStoreTests {
     await SoftDeleteStoreSqlTests._insertAsync(db, stream, archived, _first, "archived");
     await SoftDeleteStoreSqlTests._insertAsync(db, other, otherArchived, _first, "other");
     await _archiveAsync(db);
-    await SoftDeleteStoreSqlTests._insertAsync(db, stream, kept, DateTimeOffset.UtcNow, "kept");
+    await SoftDeleteStoreSqlTests._insertAsync(db, stream, kept, _second, "kept");
 
     await using var services = db.Services();
     await using var scope = services.CreateAsyncScope();

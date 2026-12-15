@@ -219,7 +219,7 @@ public class CollectiveFingerprintTests {
       Services = scope.ServiceProvider,
       Trigger = MaintenanceRunTrigger.Interval,
       Admission = MaintenanceRunAdmission.Settled,
-      StartedAt = DateTimeOffset.UtcNow,
+      StartedAt = DateTimeOffset.UnixEpoch,
     });
 
     await Assert.That(await h.ScalarAsync<string>("SELECT fingerprint FROM wh_collective_handler_fingerprints WHERE entry_key = ''"))

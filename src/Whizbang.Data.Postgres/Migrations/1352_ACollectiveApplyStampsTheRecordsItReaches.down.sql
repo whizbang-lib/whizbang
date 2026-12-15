@@ -72,6 +72,8 @@ DROP SEQUENCE IF EXISTS __SCHEMA__.wh_collective_stamp_seq;
 DROP INDEX IF EXISTS __SCHEMA__.ix_collective_apply_progress_model_tenant;
 DROP INDEX IF EXISTS __SCHEMA__.ux_collective_apply_progress_apply_id;
 
+-- RECLAIM: not required: wh_collective_apply_progress is small (finished records go after seven days) and is rewritten
+-- by its own churn.
 ALTER TABLE __SCHEMA__.wh_collective_apply_progress
   DROP COLUMN IF EXISTS stamped_through_id,
   DROP COLUMN IF EXISTS stamped,
@@ -85,9 +87,15 @@ ALTER TABLE __SCHEMA__.wh_collective_apply_progress
   DROP COLUMN IF EXISTS model_key,
   DROP COLUMN IF EXISTS apply_id;
 
+-- RECLAIM: not required: one nullable BIGINT per snapshot, and snapshots are replaced and pruned as their streams move on,
+-- so their own churn takes it; a database that keeps many old snapshots of idle streams can repack wh_perspective_snapshots
+-- after the rollback to reclaim it at once.
 ALTER TABLE __SCHEMA__.wh_perspective_snapshots DROP COLUMN IF EXISTS stamp_mark;
+-- RECLAIM: not required: NULL on nearly every cursor (set only while a rewind of a changed history is pending), and a
+-- NULL takes no bytes.
 ALTER TABLE __SCHEMA__.wh_perspective_cursors DROP COLUMN IF EXISTS history_changed_at;
 DROP INDEX IF EXISTS __SCHEMA__.ix_collective_apply_progress_unstamped;
+-- RECLAIM: not required: NULL on every apply record but a lost collective's, and the table is small.
 ALTER TABLE __SCHEMA__.wh_collective_apply_progress DROP COLUMN IF EXISTS payload_lost_at;
 
 DELETE FROM __SCHEMA__.wh_settings WHERE setting_key = 'collective_stamping';

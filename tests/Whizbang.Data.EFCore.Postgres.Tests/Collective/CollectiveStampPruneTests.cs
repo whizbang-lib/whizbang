@@ -255,7 +255,7 @@ public class CollectiveStampPruneTests : EFCoreTestBase {
       Services = services,
       Trigger = MaintenanceRunTrigger.Interval,
       Admission = MaintenanceRunAdmission.Settled,
-      StartedAt = DateTimeOffset.UtcNow,
+      StartedAt = DateTimeOffset.UnixEpoch,
     });
 
     await Assert.That(step.Name).IsEqualTo("collective-stamp-prune");
@@ -284,8 +284,9 @@ public class CollectiveStampPruneTests : EFCoreTestBase {
     await Assert.That(() => new CollectiveStampPruneStep(null!)).Throws<ArgumentNullException>();
   }
 
+  // A fixed clock: these prunes read no age, and the age test sets its own.
   private static CollectiveStampPruneStep _step() =>
-    new(NullLogger.Instance, TimeProvider.System);
+    new(NullLogger.Instance, new FakeTimeProvider(new DateTimeOffset(2026, 1, 31, 0, 0, 0, TimeSpan.Zero)));
 
   private static async Task<long?> _floorAsync(CollectiveRetentionSql sql, Guid stream) {
     var floor = await sql.ScalarAsync<object>("SELECT _wh_collective_stamp_floor(@s)", ("s", stream));

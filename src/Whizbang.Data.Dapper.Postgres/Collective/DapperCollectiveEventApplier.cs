@@ -354,9 +354,9 @@ public static class DapperCollectiveEventApplier<TModel> where TModel : class {
       hookSetters: hookPlan.ModelFieldSetters, removedFields: hookPlan.RemovedModelFields);
 
     // Compose the effective WHERE. The resolver's scope envelope is ALWAYS computed and always binds (D0
-    // safety on shared multi-tenant tables): Framework AND-composes it with the optional handler Where —
+    // safety on shared multi-tenant tables): Framework AND-composes it with the optional handler Where, and
     // Custom AND-composes it with the mandatory handler cohort Where. A hook can refine (AndWhere) or replace
-    // (ReplaceWhere) the cohort, but the scope envelope still binds — a hook never escapes its scope.
+    // (ReplaceWhere) the cohort, but the scope envelope still binds: a hook never escapes its scope.
     var scopeFilter = resolver.ScopeFilter<TModel>(evt.Scope);
     var effectiveWhere = CollectiveWhereComposer.Compose(entry.ScopeHandling, scopeFilter, hookPlan.ComposeCohort(spec.Where));
     var whereClause = CollectivePredicateSqlCompiler<TModel>.Compile(

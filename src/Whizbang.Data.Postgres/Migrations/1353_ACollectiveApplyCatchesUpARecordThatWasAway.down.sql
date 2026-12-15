@@ -9,6 +9,8 @@ DROP FUNCTION IF EXISTS __SCHEMA__._wh_collective_flag_return(UUID, TEXT, UUID);
 DROP FUNCTION IF EXISTS __SCHEMA__._wh_collective_return_archived(UUID);
 DROP FUNCTION IF EXISTS __SCHEMA__._wh_collective_depart(TEXT, UUID, UUID, SMALLINT, TEXT, UUID, BIGINT, TEXT[], UUID[]);
 DROP TABLE IF EXISTS __SCHEMA__.wh_collective_absences;
+-- RECLAIM: not required: one BOOLEAN per cursor, never written on a cursor no return flagged (the column was added
+-- without a rewrite, its default not stored), and cursors are rewritten by their own updates.
 ALTER TABLE __SCHEMA__.wh_perspective_cursors DROP COLUMN IF EXISTS catch_up_pending;
 
 CREATE OR REPLACE FUNCTION __SCHEMA__.update_perspective_cursors(

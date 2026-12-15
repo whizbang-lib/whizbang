@@ -101,6 +101,7 @@ COMMENT ON FUNCTION __SCHEMA__._wh_evict_perspective_row_companions(TEXT, UUID[]
   'floor and the latest tip snapshot are each kept. 854 (#2726): each removed cursor leaves an eviction record. '
   '1353 (#3028): each evicted record of a model a collective has reached records its departure (an absence, kind 4).';
 
+-- RECLAIM: not required: wh_collective_models holds one row per collective model.
 ALTER TABLE __SCHEMA__.wh_collective_models DROP COLUMN IF EXISTS retired_at;
 
 COMMENT ON TABLE __SCHEMA__.wh_collective_models IS

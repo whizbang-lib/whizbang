@@ -149,7 +149,7 @@ public class PerspectiveLifeKeyMigrationTests {
       Services = services,
       Trigger = MaintenanceRunTrigger.Interval,
       Admission = MaintenanceRunAdmission.Settled,
-      StartedAt = DateTimeOffset.UtcNow,
+      StartedAt = DateTimeOffset.UnixEpoch,
     });
 
     await Assert.That(step.Name).IsEqualTo("perspective-lives-gate");

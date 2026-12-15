@@ -100,8 +100,11 @@ public class DapperRowHistoryChangeGuardTests : PostgresTestBase {
 
   private const string VERSIONED_TABLE = "wh_per_dapper_history_change_versioned__store";
 
+  // Any fixed event time: the guard orders by commit sequence and event id, never by time.
+  private static readonly DateTime _at2026 = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
   private static PerspectiveMetadata _atEvent(Guid eventId) =>
-    new() { EventType = "Tests.Event", EventId = eventId.ToString(), Timestamp = DateTime.UtcNow };
+    new() { EventType = "Tests.Event", EventId = eventId.ToString(), Timestamp = _at2026 };
 
   private static async Task<string> _eventIdAsync(NpgsqlConnection conn, Guid row) {
     await using var command = new NpgsqlCommand(
@@ -113,7 +116,7 @@ public class DapperRowHistoryChangeGuardTests : PostgresTestBase {
   private static DapperPostgresPerspectiveStoreTests.TestModel _model(string name) => new() { Name = name };
 
   private static PerspectiveMetadata _at(long commitSequence) =>
-    new() { EventType = "Tests.Event", EventId = Guid.CreateVersion7().ToString(), Timestamp = DateTime.UtcNow, CommitSequence = commitSequence };
+    new() { EventType = "Tests.Event", EventId = Guid.CreateVersion7().ToString(), Timestamp = _at2026, CommitSequence = commitSequence };
 
   private static JsonSerializerOptions _jsonOptions() => new() {
     TypeInfoResolver = JsonTypeInfoResolver.Combine(
