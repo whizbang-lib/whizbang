@@ -131,6 +131,27 @@ public class CollectiveRetentionGateTests : EFCoreTestBase {
     await Assert.That(awaitedCaughtUp).IsEmpty().Because("a caught-up absence awaits nothing");
   }
 
+  // #3028 A.7: an absence awaits an apply whose collective the stamper has not reached yet, open or still catching up: the
+  // collective can only be newer than the departure, so its return may still catch it up.
+  [Test]
+  public async Task AnAbsence_AwaitsAnApplyWhoseCollectiveTheStamperHasNotReachedAsync() {
+    var sql = new CollectiveRetentionSql(ConnectionString);
+    var model = await sql.ModelAsync();
+    var unstamped = await sql.EventAsync(Guid.CreateVersion7(), 1);
+    var apply = await sql.ApplyAsync(unstamped, model);
+    await sql.ExecuteAsync("UPDATE wh_collective_apply_progress SET coverage = 2 WHERE apply_id = @a", ("a", apply));
+    await sql.ExecuteAsync(
+      "INSERT INTO wh_collective_absences (model_name, row_id, life_id, kind, tenant, left_mark) "
+      + "VALUES (@n, gen_random_uuid(), gen_random_uuid(), 1, 'tenant-a', 10)", ("n", CollectiveRetentionSql.MODEL));
+
+    var whileOpen = await _awaitedAsync(sql, model, apply);
+    await sql.ExecuteAsync("UPDATE wh_collective_absences SET returned_mark = 30 WHERE model_name = @n", ("n", CollectiveRetentionSql.MODEL));
+    var whileCatchingUp = await _awaitedAsync(sql, model, apply);
+
+    await Assert.That((whileOpen, whileCatchingUp)).IsEquivalentTo((new[] { apply }, new[] { apply }))
+      .Because("an unstamped collective counts as after the departure, open or catching up");
+  }
+
   private static Task<long[]> _awaitedAsync(CollectiveRetentionSql sql, int model, params long[] applies) =>
     sql.ScalarAsync<long[]>(
       "SELECT COALESCE(array_agg(p.apply_id ORDER BY p.apply_id) FILTER (WHERE _wh_collective_apply_awaits_return(p.apply_id, @m, p.event_id)), '{}') "

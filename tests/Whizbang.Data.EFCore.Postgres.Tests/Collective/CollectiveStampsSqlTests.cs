@@ -352,6 +352,31 @@ public class CollectiveStampsSqlTests : EFCoreTestBase {
       .Because("the apply above the departure's mark is caught up; the one that stamped the record is left out");
   }
 
+  // #3028 A.7: a collective the commit-order stamper has not reached when the record returns has no commit sequence yet. It can
+  // only be newer than the departure (one that reached the record before it left left a stamp), so it counts as after the
+  // departure and is pending, never passed over.
+  [Test]
+  public async Task Pending_TakesAnApplyWhoseCollectiveTheStamperHasNotReachedAsync() {
+    var (row, life, unstamped) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    var model = await _scalarAsync<int>("SELECT wh_collective_model_key(@m)", ("m", MODEL));
+    await _executeAsync(
+      "INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, commit_sequence) "
+      + "VALUES (@e, @s, @s, 'Collective', 'Tests.Bonus, Tests', 1, NULL)", ("e", unstamped), ("s", Guid.CreateVersion7()));
+    var apply = await _scalarAsync<long>(
+      "INSERT INTO wh_collective_apply_progress (event_id, entry_key, through_id, completed, applied_at, stamped, tenant, model_key, coverage) "
+      + "VALUES (@e, 'H.Apply:M', NULL, true, now(), true, 'tenant-a', @m, 2) RETURNING apply_id",
+      ("e", unstamped), ("m", model));
+    var absence = await _scalarAsync<long>(
+      "INSERT INTO wh_collective_absences (model_name, row_id, life_id, kind, tenant, left_mark, returned_mark) "
+      + "VALUES (@n, @r, @l, 1, 'tenant-a', 10, 30) RETURNING absence_id",
+      ("n", MODEL), ("r", row), ("l", life));
+
+    var pending = await CollectiveStamps.PendingAsync(_database(), absence, 10, CancellationToken.None);
+
+    await Assert.That(pending.Select(static p => p.ApplyId)).IsEquivalentTo([apply])
+      .Because("an unstamped collective counts as after the departure; its apply passed the record and left no stamp");
+  }
+
   [Test]
   public async Task TheStampOrder_AndTheApplyIds_AreNumberedWithACacheOfOneAsync() {
     var caches = await _scalarAsync<long[]>(

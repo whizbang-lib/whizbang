@@ -322,6 +322,27 @@ public class CollectiveCoverageAbsenceTests {
         ("s", a), ("p", CollectiveHarness.ACCOUNTS))).IsTrue();
   }
 
+  // A.7 under load: the commit-order stamper has not reached the reset when the record comes back (a stamper that lags is
+  // normal), so the reset has no commit sequence at the return. It can only be newer than the departure, and it is caught up.
+  [Test]
+  public async Task ACollectiveTheStamperHasNotReachedAtTheReturn_IsStillCaughtUpAsync() {
+    await using var h = await CollectiveHarness.CreateAsync();
+    await h.SetRowPolicyAsync(ArchivedStreamRowPolicy.Archive);
+    var (a, events) = await h.OpenCreditedAsync(100m);
+    await h.FoldAsync(a, events);
+    await h.ArchiveWholeAsync(a);
+    var reset = await h.AppendCollectiveAsync(new StampReset { Scope = CollectiveHarness.Scope(), To = 0m });
+    // As a stamper behind on its work leaves it: committed, applied, with no commit sequence yet.
+    await h.ExecuteAsync("UPDATE wh_event_store SET commit_sequence = NULL WHERE event_id = @e", ("e", reset));
+    await h.ApplyAsync(reset);
+
+    await h.ReturnAsync(a, ArchivedStreamRowPolicy.Archive);
+
+    await Assert.That(await h.ScalarAsync<bool>("SELECT commit_sequence IS NULL FROM wh_event_store WHERE event_id = @e", ("e", reset)))
+      .IsTrue().Because("the premise: the reset was still unstamped when the record returned");
+    await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("0").Because("the reset is caught up at the return all the same");
+  }
+
   // H49, A.7: a record archived before absence records existed is treated, on return, as having left at the stamping floor.
   [Test]
   public async Task H49_RowArchivedBeforeTheUpgrade_RestoredAfterStampedApplies_LeftAtTheStampingFloorAsync() {
