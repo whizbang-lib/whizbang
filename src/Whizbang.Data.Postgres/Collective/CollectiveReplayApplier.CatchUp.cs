@@ -38,17 +38,16 @@ public sealed partial class CollectiveReplayApplier {
       var done = pending.Count <= _maxCatchUp;
       var (collectives, missing) = await _referencedCollectivesAsync(
         [.. taken.Select(static p => (p.CollectiveId, p.Tenant))], read, modelType, cancellationToken).ConfigureAwait(false);
-      // #3028 D8: a collective an operator forced away is left out of the catch-up as of every replay, and reported.
+      // #3028 D8: a collective that cannot be read fails the replay naming it, unless an operator forced it away; the
+      // pending read leaves those out (payload_lost_at), and one forced away since is left out here, as every replay does.
       await _leaveOutForcedLossesAsync(modelType, start, missing, [.. taken.Select(static p => (p.CollectiveId, p.ApplyId))], cancellationToken)
         .ConfigureAwait(false);
-      for (var i = 0; i < taken.Count; i++) {
-        var apply = taken[i];
-        if (!collectives.TryGetValue(apply.CollectiveId, out var collective)) {
-          continue;
-        }
+      var reachable = taken.Where(p => collectives.ContainsKey(p.CollectiveId)).ToList();
+      for (var i = 0; i < reachable.Count; i++) {
+        var apply = reachable[i];
         placed.Add(new PlacedFold(at, _asRedecided(
-          collective, apply.EntryKey, apply.ApplyId, _anchorAt(at, streamEvents, start), wasReached: false,
-          apply.Coverage, (absenceId, done && i == taken.Count - 1)), apply.ApplyId));
+          collectives[apply.CollectiveId], apply.EntryKey, apply.ApplyId, _anchorAt(at, streamEvents, start), wasReached: false,
+          apply.Coverage, (absenceId, done && i == reachable.Count - 1)), apply.ApplyId));
       }
     }
     return placed;

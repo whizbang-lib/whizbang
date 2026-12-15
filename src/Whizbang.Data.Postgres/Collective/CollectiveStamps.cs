@@ -268,8 +268,12 @@ internal static class CollectiveStamps {
   /// The applies pending at an absence's return (#3028 A.7, Option C): stamped applies of the record's model and tenant,
   /// whose recorded coverage defers the state the record was in, whose collective committed after the departure's mark or
   /// was unfinished then, and at or before the return; that passed the record while it was away, left no stamp on it, and
-  /// were not decided by an earlier catch-up. In apply order, at most <c>@limit</c>.
+  /// were not decided by an earlier catch-up. In apply order, at most <c>@limit</c>. A stamp of the apply on the record,
+  /// hot or archived with its anchor (#3028 D4), says it reached the record; an apply whose collective an operator forced
+  /// away (D8) is not pending.
   /// </summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampsSqlTests.cs:Pending_LeavesOutAnApplyWhosePayloadWasForcedAwayAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampsSqlTests.cs:Pending_LeavesOutAnApplyThatStampedTheRecord_HotOrArchivedAsync</tests>
   internal static string PendingSql(string? schema) {
     var absences = PgIdentifier.Qualify(schema, "wh_collective_absences");
     var models = PgIdentifier.Qualify(schema, "wh_collective_models");
@@ -277,6 +281,7 @@ internal static class CollectiveStamps {
     var stamps = PgIdentifier.Qualify(schema, "wh_collective_stamps");
     var events = PgIdentifier.Qualify(schema, "wh_event_store");
     var archive = PgIdentifier.Qualify(schema, "wh_event_archive");
+    var archivedStamps = PgIdentifier.Qualify(schema, "wh_collective_stamps_archive");
     return "SELECT p.apply_id, p.event_id, p.entry_key, p.tenant, COALESCE(p.coverage, 0)::smallint "
       + $"FROM {absences} a JOIN {models} m ON m.model_name = a.model_name JOIN {progress} p ON p.model_key = m.model_key "
       + $"CROSS JOIN LATERAL (SELECT COALESCE((SELECT e.commit_sequence FROM {events} e WHERE e.event_id = p.event_id), "
@@ -285,8 +290,12 @@ internal static class CollectiveStamps {
       + "AND ((p.coverage >> (CASE a.kind WHEN 1 THEN 0 WHEN 4 THEN 4 ELSE 2 END)) & 3) = 2 "
       + "AND (c.cs > a.left_mark OR p.event_id = ANY(a.unfinished)) AND (c.cs IS NULL OR c.cs <= a.returned_mark) "
       + "AND (p.completed OR p.through_id >= a.row_id) "
+      // #3028 D8: a collective an operator forced away is left out of every replay, so the return does not wait on it.
+      + "AND p.payload_lost_at IS NULL "
       + "AND (a.caught_up_through IS NULL OR p.apply_id > a.caught_up_through) "
       + $"AND NOT EXISTS (SELECT 1 FROM {stamps} s WHERE s.model_key = m.model_key AND s.row_id = a.row_id AND s.apply_id = p.apply_id) "
+      // #3028 D4: a stamp archived with its anchor's history says the apply reached the record as much as a hot one.
+      + $"AND NOT EXISTS (SELECT 1 FROM {archivedStamps} s WHERE s.model_key = m.model_key AND s.row_id = a.row_id AND s.apply_id = p.apply_id) "
       + "ORDER BY p.apply_id LIMIT @limit";
   }
 
