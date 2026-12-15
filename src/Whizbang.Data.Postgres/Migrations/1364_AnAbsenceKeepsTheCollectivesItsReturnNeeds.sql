@@ -20,6 +20,8 @@
 --                                 that are closed and caught up and whose return the floor has passed
 --                                 (wh_collective_absence_prunable, with the floor as a commit position: the lowest
 --                                 snapshot_commit_sequence of the snapshots a replay can still start from)
+--                wh_collective_absences.returned_at   (new column) when the record came back: a collective archived
+--                                 before then committed before the return, whatever its commit sequence (D12)
 --                ix_collective_absences_open_left   (new) the open absences of a model by left_mark
 --                ix_collective_absences_open_unfinished   (new, GIN) the open absences by the collectives in flight when
 --                                 they left
@@ -28,13 +30,20 @@
 --              Cost: three partial indexes on wh_collective_absences, written when a record leaves, returns or finishes
 --              catching up (never on the apply's batch); the gate and the sweep probe them per apply.
 --
--- Reversal: reversible (the down file puts both functions back to 1360's extension points and drops the indexes).
+-- Reversal: reversible (the down file puts both functions back to 1360's extension points and drops the indexes and
+--           returned_at).
 -- Dependencies: 1353 (wh_collective_absences, wh_collective_absence_prunable), 1360 (the extension points,
 --               _wh_collective_stamp_floor), 1352 (wh_collective_apply_progress.coverage, tenant, stamped)
--- Objects: _wh_collective_apply_awaits_return (last word 1360), _wh_prune_collective_absences_of_stream (last word 1360),
+-- Objects: wh_collective_absences.returned_at, _wh_collective_apply_awaits_return (last word 1360),
+--          _wh_prune_collective_absences_of_stream (last word 1360),
 --          ix_collective_absences_open_left, ix_collective_absences_open_unfinished, ix_collective_absences_settled
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README
 --            rule 12).
+
+-- When the record came back (#3028 A.7, D12): a collective whose stream an archive took out of the hot store before then
+-- committed before the return, though its commit sequence may sit above the hot store's highest at the return
+-- (returned_mark), which the archive lowered. Set by the returns from 1390; null reads returned_mark alone.
+ALTER TABLE __SCHEMA__.wh_collective_absences ADD COLUMN IF NOT EXISTS returned_at TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS ix_collective_absences_open_left
   ON __SCHEMA__.wh_collective_absences (model_name, left_mark) WHERE returned_mark IS NULL;
@@ -60,7 +69,8 @@ RETURNS BOOLEAN AS $$
   WITH ap AS (
     SELECT p.tenant, COALESCE(p.coverage, 0)::INTEGER AS coverage, m.model_name,
            COALESCE((SELECT e.commit_sequence FROM __SCHEMA__.wh_event_store e WHERE e.event_id = p_event_id),
-                    (SELECT ar.commit_sequence FROM __SCHEMA__.wh_event_archive ar WHERE ar.event_id = p_event_id)) AS cs
+                    (SELECT ar.commit_sequence FROM __SCHEMA__.wh_event_archive ar WHERE ar.event_id = p_event_id)) AS cs,
+           (SELECT ar.archived_at FROM __SCHEMA__.wh_event_archive ar WHERE ar.event_id = p_event_id) AS archived_at
     FROM __SCHEMA__.wh_collective_apply_progress p
     JOIN __SCHEMA__.wh_collective_models m ON m.model_key = p_model_key
     WHERE p.apply_id = p_apply_id AND p.stamped
@@ -78,7 +88,7 @@ RETURNS BOOLEAN AS $$
       SELECT a.kind, a.tenant FROM __SCHEMA__.wh_collective_absences a
       WHERE a.returned_mark IS NOT NULL AND a.caught_up_at IS NULL AND a.model_name = ap.model_name
         AND (a.left_mark < ap.cs OR p_event_id = ANY(a.unfinished))
-        AND (ap.cs IS NULL OR ap.cs <= a.returned_mark)
+        AND (ap.cs IS NULL OR ap.cs <= a.returned_mark OR ap.archived_at <= a.returned_at)
         AND (a.caught_up_through IS NULL OR a.caught_up_through < p_apply_id)
     ) a
     WHERE (ap.tenant = a.tenant OR ap.tenant IS NULL)
