@@ -29,6 +29,7 @@ public class CollectiveStampingReversalTests : EFCoreTestBase {
     "complete_perspective_cursor_work", "update_perspective_cursors", "store_perspective_events", "_wh_emit_received_events",
     "wh_resequence_stream_by_rule", "_wh_hand_on_cursors", "wh_complete_rebuilt_cursor", "wh_complete_rebuilt_cursors",
     "wh_complete_held_rebuilt_cursors", "wh_collective_snapshot_fence", "wh_archive_stream", "wh_delete_stream_archive",
+    "_wh_start_new_generations", "_wh_evict_perspective_row_companions",
   ];
 
   [Test]
@@ -57,6 +58,7 @@ public class CollectiveStampingReversalTests : EFCoreTestBase {
         .IsEqualTo(0L).Because($"{table}.{column}");
     }
     foreach (var added in new[] { "_wh_collective_depart", "_wh_collective_return", "_wh_collective_depart_archived", "wh_collective_absence_prunable", "wh_collective_model_key",
+        "_wh_collective_flag_return", "_wh_collective_return_archived",
         "_wh_collective_stamps_when_applied" }) {
       await Assert.That(await _countAsync(conn, "SELECT count(*) FROM pg_proc WHERE proname = $1", added)).IsEqualTo(0L).Because(added);
     }
