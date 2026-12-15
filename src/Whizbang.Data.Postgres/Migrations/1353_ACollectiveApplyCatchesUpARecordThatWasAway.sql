@@ -404,6 +404,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+SELECT __SCHEMA__.drop_all_overloads('complete_perspective_cursor_work');
 -- complete_perspective_cursor_work: 1352's, keeping the flag of a record whose catch-up is pending.
 -- <docs>fundamentals/messaging/collective-events#absences</docs>
 CREATE OR REPLACE FUNCTION __SCHEMA__.complete_perspective_cursor_work(

@@ -2285,11 +2285,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
         ? global::Whizbang.Core.Perspectives.PerspectiveRowLife.Begin(streamId, moving.Life)
         : null;
     // #3028 A.7: a record that leaves the covered set, or comes back, records it in its own write.
-    var creates = write is null
-        ? state.RowVersion.State == global::Whizbang.Core.Perspectives.PerspectiveRowVersionState.Absent
-        : write.IsLive && write.Life.FromKey is null;
-    using var absence = (_absenceOf(state.ScopeWrite.Scope?.TenantId, perspectiveName, write, []) ?? _recreationOf(perspectiveName, creates))
-        is { } change
+    using var absence = _absenceOf(state.ScopeWrite.Scope?.TenantId, perspectiveName, write, []) is { } change
         ? global::Whizbang.Core.Perspectives.CollectiveRowAbsences.Begin(streamId, change)
         : null;
     return await SaveModelAndCheckpointAsync(
@@ -2341,8 +2337,11 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   }
 
   /// <summary>
-  /// The return check of a write that makes a record of a model with collectives where there was none (#3028 H38): a
+  /// The return check of a replay that makes a record of a model with collectives where there was none (#3028 H38): a
   /// record away from its table (archived, dropped or evicted) is back, at the event it left on. Null for any other write.
+  /// A record that left its table has history, so a fold that finds it missing wakes it through a replay
+  /// (<see cref="_resurrectEvictedRowAsync"/>), and only that replay's write checks; a live write that makes a record
+  /// makes a new one, and pays nothing.
   /// </summary>
   private global::Whizbang.Core.Perspectives.CollectiveRowAbsenceChange? _recreationOf(string perspectiveName, bool creates) {
     if (!creates || _collectiveReplayApplier is null) {

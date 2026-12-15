@@ -456,37 +456,38 @@ public class CollectiveReplayRunnerTests {
       .Because("an apply that reaches the row after this write anchors at the event it wrote, and the snapshot does not hold it");
   }
 
-  // #3028 H38: a write that makes the record where there was none checks whether it is a record coming back to its table
-  // (evicted or dropped), and only for a model collectives reach; a write that updates the record checks nothing.
+  // #3028 H38: a record that left its table has history, so a fold that finds it missing wakes it through a replay, and
+  // that replay's write checks whether it is a record coming back, only for a model collectives reach.
   [Test]
   [Arguments(true)]
   [Arguments(false)]
-  public async Task AWriteThatMakesTheRecord_ChecksForItsReturn_OnlyForAModelWithCollectivesAsync(bool namesCollectives) {
+  public async Task ARewindThatMakesTheRecord_ChecksForItsReturn_OnlyForAModelWithCollectivesAsync(bool namesCollectives) {
     AbsentRows? rows = null;
     var harness = new Harness(new FakeCollectiveApplier { NamesCollectives = namesCollectives }, store: r => rows = new AbsentRows(r));
-    var userId = TrackedGuid.New().Value;
-
-    await harness.ApplyAsync(userId, new PermissionsSet { UserId = userId, Revision = 1, Permissions = "read" });
-    await harness.ApplyAsync(userId, new PermissionsSet { UserId = userId, Revision = 2, Permissions = "write" });
-
-    var (made, updated) = (rows!.Absences[0], rows.Absences[^1]);
-    await Assert.That(made?.Recreates == true).IsEqualTo(namesCollectives)
-      .Because("a model collectives reach checks for a return when its record is made; another has nothing to catch up");
-    await Assert.That(made?.ModelName).IsEqualTo(namesCollectives ? typeof(PermissionSetModel).FullName : null);
-    await Assert.That(updated).IsNull().Because("a write that updates the record pays nothing");
-  }
-
-  // #3028 H38: a rewind that makes the record again (an evicted record woken) checks for its return in its own write.
-  [Test]
-  public async Task ARewindThatMakesTheRecord_ChecksForItsReturnAsync() {
-    AbsentRows? rows = null;
-    var harness = new Harness(new FakeCollectiveApplier(), store: r => rows = new AbsentRows(r));
     var userId = TrackedGuid.New().Value;
     await harness.AppendAsync(userId, new PermissionsSet { UserId = userId, Revision = 1, Permissions = "read" });
 
     _ = await harness.RewindAsync(userId);
 
-    await Assert.That(rows!.Absences.Single()?.Recreates).IsEqualTo(true);
+    var made = rows!.Absences.Single();
+    await Assert.That(made?.Recreates == true).IsEqualTo(namesCollectives)
+      .Because("a model collectives reach checks for a return when its record is made again; another has nothing to catch up");
+    await Assert.That(made?.ModelName).IsEqualTo(namesCollectives ? typeof(PermissionSetModel).FullName : null);
+  }
+
+  // #3028 H38: a live write that makes a record makes a new one (a record that had left would have woken through a
+  // replay), and a write that updates the record: neither checks for a return.
+  [Test]
+  public async Task ALiveWrite_ChecksForNoReturn_WhetherItMakesOrUpdatesTheRecordAsync() {
+    AbsentRows? rows = null;
+    var harness = new Harness(new FakeCollectiveApplier(), store: r => rows = new AbsentRows(r));
+    var userId = TrackedGuid.New().Value;
+
+    await harness.ApplyAsync(userId, new PermissionsSet { UserId = userId, Revision = 1, Permissions = "read" });
+    await harness.ApplyAsync(userId, new PermissionsSet { UserId = userId, Revision = 2, Permissions = "write" });
+
+    await Assert.That(rows!.Absences.Count).IsEqualTo(2).Because("the control: both writes reached the store");
+    await Assert.That(rows.Absences.All(static a => a is null)).IsTrue();
   }
 
   [Test]

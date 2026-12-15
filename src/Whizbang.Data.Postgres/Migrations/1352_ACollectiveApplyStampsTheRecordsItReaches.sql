@@ -1839,6 +1839,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+SELECT __SCHEMA__.drop_all_overloads('complete_perspective_cursor_work');
 -- complete_perspective_cursor_work: 1052's, plus the change point of a straggler the completion finds.
 -- <docs>fundamentals/messaging/collective-events#a-history-change-decides-again</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.cs:AStragglerFoundAtCompletion_RecordsWhereTheHistoryChangedAsync</tests>
