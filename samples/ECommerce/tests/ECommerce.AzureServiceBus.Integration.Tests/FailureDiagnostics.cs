@@ -17,7 +17,7 @@ public static class FailureDiagnostics {
   [AfterEvery(Test)]
   public static async Task WriteOnFailureAsync(TestContext context) {
     ArgumentNullException.ThrowIfNull(context);
-    if (context.Execution.Result?.State is not (TestState.Failed or TestState.Timeout or TestState.Cancelled)
+    if (context.Execution.Result?.State is not (TestState.Failed or TestState.Timeout or TestState.Cancelled) // review-checks:allow (TUnit names its enum member Cancelled)
         || SharedServiceBusFixtureSource.Current is not { } fixture) {
       return;
     }
