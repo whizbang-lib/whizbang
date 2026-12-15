@@ -148,8 +148,8 @@ public class CollectiveRetentionGateTests : EFCoreTestBase {
     await sql.ExecuteAsync("UPDATE wh_collective_absences SET returned_mark = 30 WHERE model_name = @n", ("n", CollectiveRetentionSql.MODEL));
     var whileCatchingUp = await _awaitedAsync(sql, model, apply);
 
-    await Assert.That((whileOpen, whileCatchingUp)).IsEquivalentTo((new[] { apply }, new[] { apply }))
-      .Because("an unstamped collective counts as after the departure, open or catching up");
+    await Assert.That(whileOpen).IsEquivalentTo([apply]).Because("an unstamped collective counts as after the departure");
+    await Assert.That(whileCatchingUp).IsEquivalentTo([apply]).Because("and still while the record is catching up");
   }
 
   private static Task<long[]> _awaitedAsync(CollectiveRetentionSql sql, int model, params long[] applies) =>
