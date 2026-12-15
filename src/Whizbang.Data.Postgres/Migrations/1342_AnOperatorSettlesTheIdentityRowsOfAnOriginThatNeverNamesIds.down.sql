@@ -1,8 +1,8 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Down migration for 1313_AnOperatorSettlesTheIdentityRowsOfAnOriginThatNeverNamesIds.sql (#3070): settled rows become
--- unresolved again, 1310's three functions come back, and the command, the audit table and the note column go.
+-- Down migration for 1342_AnOperatorSettlesTheIdentityRowsOfAnOriginThatNeverNamesIds.sql (#3070): settled rows become
+-- unresolved again, 1341's three functions come back, and the command, the audit table and the note column go.
 -- Objects: wh_integrity_ledger.lost_note, wh_integrity_operator_settlements, wh_integrity_settle_identity_unresolved,
 --          wh_integrity_record_settled_identity_differences, wh_integrity_window_mismatch_is_uncomparable,
 --          wh_integrity_release_identity_rows
@@ -16,7 +16,7 @@ DROP TABLE IF EXISTS __SCHEMA__.wh_integrity_operator_settlements;
 --          of those rows persist until they are healed or trimmed, which removes them.
 ALTER TABLE __SCHEMA__.wh_integrity_ledger DROP COLUMN IF EXISTS lost_note;
 
--- ── 1310's definitions, as they were ──
+-- ── 1341's definitions, as they were ──
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_record_settled_identity_differences');
 -- <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SettledIdentityDifferenceSqlTests.cs:Record_MarksOnlyARowReportedBeforeWithTheSameDigests_AsALossNoRepairChangesAsync</tests>
@@ -50,7 +50,7 @@ BEGIN
       window_parts_from = NULL, window_parts_until = NULL, window_parts_deficit = NULL,
       window_parts_origin_lo = NULL, window_parts_origin_hi = NULL, window_parts_local_lo = NULL,
       window_parts_local_hi = NULL, window_parts_unhealable_at = NULL,
-      -- 1310 (#3070): unresolved, not lost: the origin can still name the children's ids. Held exactly as a loss is.
+      -- 1341 (#3070): unresolved, not lost: the origin can still name the children's ids. Held exactly as a loss is.
       unhealable_at = p_now, lost_at = p_now, lost_reason = 'identity_unresolved'
   FROM given x
   WHERE l.origin_service_id = p_origin_service_id
@@ -74,10 +74,10 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_record_settled_identity_differences(UUID, TEXT[], TEXT[], UUID[], BIGINT[], BIGINT[], BIGINT[], BIGINT[], BIGINT, BIGINT, TIMESTAMPTZ) IS
-'1310 (#3070): as 1304 (#3010, #3054), recording identity_unresolved. Marks each given equal-count, different-fold stream bucket whose ledger row an earlier audit reported with exactly the same origin and local digests (neither a deficit nor a loss yet) as a difference no repair changes: unhealable and lost (lost_reason identity_unresolved, a loss once the re-ask spends its asks), with the window, as 1278 marks a stream the origin cannot compare. Returns the rows it marked (recorded_now) and the given rows an earlier call marked with the same digests.';
+'1341 (#3070): as 1304 (#3010, #3054), recording identity_unresolved. Marks each given equal-count, different-fold stream bucket whose ledger row an earlier audit reported with exactly the same origin and local digests (neither a deficit nor a loss yet) as a difference no repair changes: unhealable and lost (lost_reason identity_unresolved, a loss once the re-ask spends its asks), with the window, as 1278 marks a stream the origin cannot compare. Returns the rows it marked (recorded_now) and the given rows an earlier call marked with the same digests.';
 
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_window_mismatch_is_uncomparable');
--- ── wh_integrity_window_mismatch_is_uncomparable: 1305's, copied whole; 1310 reads unresolved identity rows too ──
+-- ── wh_integrity_window_mismatch_is_uncomparable: 1305's, copied whole; 1341 reads unresolved identity rows too ──
 -- <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UncomparableStreamSqlTests.cs:WindowMismatch_IsLearnedOnceTheDrillDownIsDone_AndForgottenWhenItChangesAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs:AnIdentityRow_ExplainsItsWindow_AsAnUncomparableRowDoesAsync</tests>
@@ -97,7 +97,7 @@ DECLARE
   v_learned __SCHEMA__.wh_integrity_uncomparable_windows%ROWTYPE;
 BEGIN
   -- 1305 (#3010): a stream recorded as a settled identity difference (1304) explains a window as one the origin cannot
-  -- compare does; 1310 (#3070): unresolved or lost.
+  -- compare does; 1341 (#3070): unresolved or lost.
   IF NOT EXISTS (
     SELECT 1 FROM __SCHEMA__.wh_integrity_ledger l
     WHERE l.origin_service_id = p_origin_service_id AND l.tenant_scope = v_tenant AND l.event_type = p_event_type
@@ -165,4 +165,4 @@ RETURNS INTEGER AS $$
 $$ LANGUAGE sql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_release_identity_rows(UUID, UUID[]) IS
-'1310 (#3070): as 1305 (#3010), removes the settled identity rows (lost_reason identity_unresolved, or identity) of the streams of the given events, once the fill recorded their origin ids: the audit compares those streams again.';
+'1341 (#3070): as 1305 (#3010), removes the settled identity rows (lost_reason identity_unresolved, or identity) of the streams of the given events, once the fill recorded their origin ids: the audit compares those streams again.';

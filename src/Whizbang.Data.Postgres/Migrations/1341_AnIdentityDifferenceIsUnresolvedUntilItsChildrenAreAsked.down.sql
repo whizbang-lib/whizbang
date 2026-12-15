@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Down migration for 1310_AnIdentityDifferenceIsUnresolvedUntilItsChildrenAreAsked.sql (#3070): restores 1304's record,
+-- Down migration for 1341_AnIdentityDifferenceIsUnresolvedUntilItsChildrenAreAsked.sql (#3070): restores 1304's record,
 -- 1305's window and release functions, 1309's re-ask and 406's gauges (each copied whole), drops the by-origin read,
 -- restores 1308's index, and turns unresolved rows back into identity rows.
 -- Objects: wh_integrity_record_settled_identity_differences, wh_integrity_window_mismatch_is_uncomparable,
@@ -10,7 +10,7 @@
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
 UPDATE __SCHEMA__.wh_integrity_ledger SET lost_reason = 'identity' WHERE lost_reason = 'identity_unresolved';
-DELETE FROM __SCHEMA__.wh_settings WHERE setting_key = 'identity_rows_unresolved_1310';
+DELETE FROM __SCHEMA__.wh_settings WHERE setting_key = 'identity_rows_unresolved_1341';
 DROP INDEX IF EXISTS __SCHEMA__.idx_integrity_ledger_identity_unresolved;
 CREATE INDEX IF NOT EXISTS idx_integrity_ledger_identity
   ON __SCHEMA__.wh_integrity_ledger (origin_service_id, stream_id)

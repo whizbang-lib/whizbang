@@ -149,7 +149,7 @@ public static class OperationalTableRegistry {
       "origins whose open ledger stream rows reached the cap: one row each, lifted by the trim once they drop below it (#3083, 1315)"),
     _rolling("wh_integrity_ledger_tally", OperationalCategory.MaintenanceRuns, "own retention: two progress windows"),
     _state("wh_integrity_operator_settlements",
-      "audit: one row per operator settlement of an origin's identity-unresolved rows (#3070, 1313); bounded by operator calls"),
+      "audit: one row per operator settlement of an origin's identity-unresolved rows (#3070, 1342); bounded by operator calls"),
     _state("wh_integrity_origin_correction", "one cursor per correction walk"),
     _rolling("wh_integrity_origin_rewrites", OperationalCategory.RewriteLog,
       "removed after the RewriteLog retention, oldest generation first, and capped at integrity_origin_rewrite_log_rows; the log start moves with it",

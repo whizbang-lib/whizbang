@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 1310_AnIdentityDifferenceIsUnresolvedUntilItsChildrenAreAsked.sql
+-- Migration: 1341_AnIdentityDifferenceIsUnresolvedUntilItsChildrenAreAsked.sql
 -- Date: 2026-12-12
 -- Description: A settled identity difference is identity unresolved, not a loss, until the placed-child re-ask spends its
 --              asks; then it is a recorded loss with its reason (#3070).
@@ -23,7 +23,7 @@
 --
 --                wh_integrity_ledger.lost_reason   'identity_unresolved' (new value); rows recorded 'identity' before this
 --                                 migration were never resolved either and become unresolved, once (setting
---                                 identity_rows_unresolved_1310).
+--                                 identity_rows_unresolved_1341).
 --                idx_integrity_ledger_identity_unresolved   (new) replaces 1308's index: the unresolved rows the re-ask reads.
 --                wh_integrity_record_settled_identity_differences   1304's, copied whole, recording identity_unresolved.
 --                wh_integrity_window_mismatch_is_uncomparable   1305's, copied whole, reading unresolved rows too.
@@ -49,10 +49,10 @@
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __SCHEMA__.wh_settings WHERE setting_key = 'identity_rows_unresolved_1310') THEN
+  IF NOT EXISTS (SELECT 1 FROM __SCHEMA__.wh_settings WHERE setting_key = 'identity_rows_unresolved_1341') THEN
     UPDATE __SCHEMA__.wh_integrity_ledger SET lost_reason = 'identity_unresolved' WHERE lost_reason = 'identity';
     INSERT INTO __SCHEMA__.wh_settings (setting_key, setting_value, value_type)
-    VALUES ('identity_rows_unresolved_1310', 'true', 'boolean');
+    VALUES ('identity_rows_unresolved_1341', 'true', 'boolean');
   END IF;
 END $$;
 
@@ -95,7 +95,7 @@ BEGIN
       window_parts_from = NULL, window_parts_until = NULL, window_parts_deficit = NULL,
       window_parts_origin_lo = NULL, window_parts_origin_hi = NULL, window_parts_local_lo = NULL,
       window_parts_local_hi = NULL, window_parts_unhealable_at = NULL,
-      -- 1310 (#3070): unresolved, not lost: the origin can still name the children's ids. Held exactly as a loss is.
+      -- 1341 (#3070): unresolved, not lost: the origin can still name the children's ids. Held exactly as a loss is.
       unhealable_at = p_now, lost_at = p_now, lost_reason = 'identity_unresolved'
   FROM given x
   WHERE l.origin_service_id = p_origin_service_id
@@ -119,11 +119,11 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_record_settled_identity_differences(UUID, TEXT[], TEXT[], UUID[], BIGINT[], BIGINT[], BIGINT[], BIGINT[], BIGINT, BIGINT, TIMESTAMPTZ) IS
-'1310 (#3070): as 1304 (#3010, #3054), recording identity_unresolved. Marks each given equal-count, different-fold stream bucket whose ledger row an earlier audit reported with exactly the same origin and local digests (neither a deficit nor a loss yet) as a difference no repair changes: unhealable and lost (lost_reason identity_unresolved, a loss once the re-ask spends its asks), with the window, as 1278 marks a stream the origin cannot compare. Returns the rows it marked (recorded_now) and the given rows an earlier call marked with the same digests.';
+'1341 (#3070): as 1304 (#3010, #3054), recording identity_unresolved. Marks each given equal-count, different-fold stream bucket whose ledger row an earlier audit reported with exactly the same origin and local digests (neither a deficit nor a loss yet) as a difference no repair changes: unhealable and lost (lost_reason identity_unresolved, a loss once the re-ask spends its asks), with the window, as 1278 marks a stream the origin cannot compare. Returns the rows it marked (recorded_now) and the given rows an earlier call marked with the same digests.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_window_mismatch_is_uncomparable');
--- ── wh_integrity_window_mismatch_is_uncomparable: 1305's, copied whole; 1310 reads unresolved identity rows too ──
+-- ── wh_integrity_window_mismatch_is_uncomparable: 1305's, copied whole; 1341 reads unresolved identity rows too ──
 -- <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UncomparableStreamSqlTests.cs:WindowMismatch_IsLearnedOnceTheDrillDownIsDone_AndForgottenWhenItChangesAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs:AnIdentityRow_ExplainsItsWindow_AsAnUncomparableRowDoesAsync</tests>
@@ -143,7 +143,7 @@ DECLARE
   v_learned __SCHEMA__.wh_integrity_uncomparable_windows%ROWTYPE;
 BEGIN
   -- 1305 (#3010): a stream recorded as a settled identity difference (1304) explains a window as one the origin cannot
-  -- compare does; 1310 (#3070): unresolved or lost.
+  -- compare does; 1341 (#3070): unresolved or lost.
   IF NOT EXISTS (
     SELECT 1 FROM __SCHEMA__.wh_integrity_ledger l
     WHERE l.origin_service_id = p_origin_service_id AND l.tenant_scope = v_tenant AND l.event_type = p_event_type
@@ -212,7 +212,7 @@ RETURNS INTEGER AS $$
 $$ LANGUAGE sql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_release_identity_rows(UUID, UUID[]) IS
-'1310 (#3070): as 1305 (#3010), removes the settled identity rows (lost_reason identity_unresolved, or identity) of the streams of the given events, once the fill recorded their origin ids: the audit compares those streams again.';
+'1341 (#3070): as 1305 (#3010), removes the settled identity rows (lost_reason identity_unresolved, or identity) of the streams of the given events, once the fill recorded their origin ids: the audit compares those streams again.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 SELECT __SCHEMA__.drop_all_overloads('wh_placed_child_reask_ask');
@@ -252,7 +252,7 @@ BEGIN
            CASE WHEN m.lost_at = d.lost_at THEN m.read_through END AS after_version
     FROM (SELECT l.origin_service_id, l.stream_id, max(l.lost_at) AS lost_at
           FROM __SCHEMA__.wh_integrity_ledger l
-          -- 1310 (#3070): only what is still unresolved; a recorded loss is asked no more.
+          -- 1341 (#3070): only what is still unresolved; a recorded loss is asked no more.
           WHERE l.lost_reason = 'identity_unresolved' AND l.lost_at IS NOT NULL AND l.stream_id <> __EMPTY_UUID__::uuid
           GROUP BY l.origin_service_id, l.stream_id) d
     LEFT JOIN __SCHEMA__.wh_placed_child_reask_streams m
@@ -295,7 +295,7 @@ BEGIN
     v_left := v_left - GREATEST(v_read, 1);
   END LOOP;
 
-  -- 1310 (#3070): an unresolved stream whose asks are spent becomes a recorded loss, with its reason: read to its end for
+  -- 1341 (#3070): an unresolved stream whose asks are spent becomes a recorded loss, with its reason: read to its end for
   -- the identity row it holds, of an origin that names ids, and no child of it from that origin with an ask to come or an
   -- answer still awaited (the last ask's wait not passed). An origin that never named ids is never asked, so nothing is
   -- spent: its rows stay unresolved, holding the seal. At most p_max_read streams a call, through their markers.
@@ -368,11 +368,11 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_placed_child_reask_ask(INTEGER, INTERVAL, TIMESTAMPTZ, INTEGER, INTEGER) IS
-'1310 (#3070): as 1309 (#3067), of unresolved identity rows only, recording a stream lost once its asks are spent. The next batch of one origin''s composite children (EventFlags.NoRebroadcast) held placed without an origin id, in streams recorded as a settled identity difference, of an origin that answered as a release naming ids does, or whose addressed-delivery hello announced it; each asked at most p_max_asks times, waiting p_recheck * 2^asks between asks. Each call reads at most p_max_read held events of the identity streams, through the stream index, going on where the last call stopped.';
+'1341 (#3070): as 1309 (#3067), of unresolved identity rows only, recording a stream lost once its asks are spent. The next batch of one origin''s composite children (EventFlags.NoRebroadcast) held placed without an origin id, in streams recorded as a settled identity difference, of an origin that answered as a release naming ids does, or whose addressed-delivery hello announced it; each asked at most p_max_asks times, waiting p_recheck * 2^asks between asks. Each call reads at most p_max_read held events of the identity streams, through the stream index, going on where the last call stopped.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_ledger_gauges');
--- 406's gauges, copied whole; 1310 (#3070) leaves unresolved identities out of the unhealable buckets.
+-- 406's gauges, copied whole; 1341 (#3070) leaves unresolved identities out of the unhealable buckets.
 -- <docs>resilience/stream-integrity#unhealed-buckets-by-kind</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerBucketKindGaugesSqlTests.cs:Summary_SplitsTheUnhealedBucketsByKind_AndTheKindsAddUpToTheTotalAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerBucketKindGaugesSqlTests.cs:Summary_OfAnEmptyLedger_ReadsZeroForEveryKindAsync</tests>
@@ -411,7 +411,7 @@ BEGIN
       COUNT(*) FILTER (WHERE x.answered_at IS NOT NULL)::BIGINT AS answered,
       COALESCE(SUM(x.deficit_events) FILTER (
         WHERE x.is_deficit AND x.unhealable_at IS NULL AND x.exhausted_at IS NULL), 0)::BIGINT AS deficit_events,
-      -- 1310 (#3070): an unresolved identity is counted apart (wh_integrity_identity_unresolved_by_origin).
+      -- 1341 (#3070): an unresolved identity is counted apart (wh_integrity_identity_unresolved_by_origin).
       COUNT(*) FILTER (WHERE x.unhealable_at IS NOT NULL AND x.lost_reason IS DISTINCT FROM 'identity_unresolved')::BIGINT AS unhealable,
       -- 406 (#2260): the kinds; whatever none of the three names is unknown.
       COUNT(*) FILTER (WHERE x.is_deficit)::BIGINT AS deficits,
@@ -429,7 +429,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_ledger_gauges(INTEGER) IS
-'Ledger as a gauge: unhealed buckets, how many have exhausted their repair budget, the age of the oldest, the buckets awaiting the answer to a request and those answered and waiting for the next comparison (320); the integrity deliveries waiting for the maintainer with the age of the oldest (#2035); the deficit events left to heal in buckets repair can still act on, and the unhealable buckets (373, #2203); and the unhealed buckets by kind: deficit, surplus, digest mismatch and unknown, which add up to the total (406, #2260). 1310 (#3070): the unhealable buckets leave out unresolved identities, counted apart.';
+'Ledger as a gauge: unhealed buckets, how many have exhausted their repair budget, the age of the oldest, the buckets awaiting the answer to a request and those answered and waiting for the next comparison (320); the integrity deliveries waiting for the maintainer with the age of the oldest (#2035); the deficit events left to heal in buckets repair can still act on, and the unhealable buckets (373, #2203); and the unhealed buckets by kind: deficit, surplus, digest mismatch and unknown, which add up to the total (406, #2260). 1341 (#3070): the unhealable buckets leave out unresolved identities, counted apart.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_identity_unresolved_by_origin');
@@ -449,4 +449,4 @@ RETURNS TABLE(origin_service_id UUID, origin_service_name TEXT, names_ids BOOLEA
 $$ LANGUAGE sql STABLE;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_identity_unresolved_by_origin() IS
-'1310 (#3070): the unresolved identity rows by origin: how many, the oldest, the origin''s name (its id when none was recorded), and whether it names its children''s ids (announced, or answered as such a release does).';
+'1341 (#3070): the unresolved identity rows by origin: how many, the oldest, the origin''s name (its id when none was recorded), and whether it names its children''s ids (announced, or answered as such a release does).';

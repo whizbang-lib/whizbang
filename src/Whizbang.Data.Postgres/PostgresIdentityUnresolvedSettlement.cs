@@ -11,7 +11,7 @@ using Whizbang.Core.Messaging;
 namespace Whizbang.Data.Postgres;
 
 /// <summary>
-/// <see cref="IIdentityUnresolvedSettlement"/> over the service's own Postgres store (#3070 follow-up, migration 1313), for
+/// <see cref="IIdentityUnresolvedSettlement"/> over the service's own Postgres store (#3070 follow-up, migration 1342), for
 /// both drivers: one call of <c>wh_integrity_settle_identity_unresolved</c>, which settles the rows, records the loss of
 /// each and audits the call in one transaction. Each call is logged at Warning, naming the origin, the operator and the
 /// reason.

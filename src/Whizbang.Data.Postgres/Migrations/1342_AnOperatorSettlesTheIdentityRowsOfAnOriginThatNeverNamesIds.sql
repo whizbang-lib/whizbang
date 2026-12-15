@@ -1,13 +1,13 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 1313_AnOperatorSettlesTheIdentityRowsOfAnOriginThatNeverNamesIds.sql
+-- Migration: 1342_AnOperatorSettlesTheIdentityRowsOfAnOriginThatNeverNamesIds.sql
 -- Date: 2026-12-12
 -- Description: An operator settles the identity-unresolved rows of an origin that will never name its children's ids,
 --              such as a retired service, through an explicit, audited, bounded command (#3070 follow-up, owner's
 --              decision).
 --
---              1310 keeps an identity difference unresolved, holding the seal, until the placed-child re-ask resolves it
+--              1341 keeps an identity difference unresolved, holding the seal, until the placed-child re-ask resolves it
 --              or spends its asks; an origin that never announced that it names ids is never asked, so its rows stay
 --              unresolved with no timeout, and the fill step names it to an operator (#3070). Nothing settles them
 --              automatically, by design. For an origin that will never upgrade, the operator now can:
@@ -16,19 +16,19 @@
 --                wh_integrity_operator_settlements   (new) one audit record per call: the origin, the reason, who asked,
 --                                 how many rows it settled, and when.
 --                wh_integrity_settle_identity_unresolved   (new) settles at most p_limit identity_unresolved rows of the
---                                 named origin after the cursor, in (stream, tenant, type) order through 1310's partial
+--                                 named origin after the cursor, in (stream, tenant, type) order through 1341's partial
 --                                 index: each becomes a recorded loss, lost_reason 'operator-settled', lost_at the call's
 --                                 time, lost_note who asked and why; the call is audited in the same transaction. It
 --                                 refuses a call with no origin, no reason, no one who asked, or no row to settle. Returns
 --                                 how many it settled, the last one's key (the next call's cursor) and what is left.
---                wh_integrity_record_settled_identity_differences   1310's, copied whole: an operator-settled row is
+--                wh_integrity_record_settled_identity_differences   1341's, copied whole: an operator-settled row is
 --                                 named again as a recorded row is, never marked again.
---                wh_integrity_window_mismatch_is_uncomparable   1310's, copied whole: an operator-settled row explains its
+--                wh_integrity_window_mismatch_is_uncomparable   1341's, copied whole: an operator-settled row explains its
 --                                 window as the loss it records.
---                wh_integrity_release_identity_rows   1310's, copied whole: an operator-settled row is released too, should
+--                wh_integrity_release_identity_rows   1341's, copied whole: an operator-settled row is released too, should
 --                                 the origin name the ids after all.
 --
---              The unhealable gauge (1310) leaves out only unresolved rows, so a settled row counts as the loss it is;
+--              The unhealable gauge (1341) leaves out only unresolved rows, so a settled row counts as the loss it is;
 --              wh_integrity_identity_unresolved_by_origin reads unresolved rows only, so a settled origin is no longer
 --              named to an operator.
 --
@@ -38,9 +38,9 @@
 --              gauges count it as unhealable, as this release does; its window check does not explain the window by it, so
 --              while it runs the type keeps drilling down, as it did while the row was unresolved.
 --
--- Reversal: reversible (the down file restores 1310's functions and drops the command, the audit table and the note
+-- Reversal: reversible (the down file restores 1341's functions and drops the command, the audit table and the note
 --           column; settled rows become unresolved again)
--- Dependencies: 1310 (identity_unresolved, idx_integrity_ledger_identity_unresolved, the three functions)
+-- Dependencies: 1341 (identity_unresolved, idx_integrity_ledger_identity_unresolved, the three functions)
 -- Objects: wh_integrity_ledger.lost_note, wh_integrity_operator_settlements, wh_integrity_settle_identity_unresolved,
 --          wh_integrity_record_settled_identity_differences, wh_integrity_window_mismatch_is_uncomparable,
 --          wh_integrity_release_identity_rows
@@ -50,7 +50,7 @@
 ALTER TABLE __SCHEMA__.wh_integrity_ledger ADD COLUMN IF NOT EXISTS lost_note TEXT NULL;
 
 COMMENT ON COLUMN __SCHEMA__.wh_integrity_ledger.lost_note IS
-  '1313 (#3070): on a row an operator settled (lost_reason operator-settled), who asked and why.';
+  '1342 (#3070): on a row an operator settled (lost_reason operator-settled), who asked and why.';
 
 CREATE TABLE IF NOT EXISTS __SCHEMA__.wh_integrity_operator_settlements (
   settlement_id     UUID        NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
@@ -65,7 +65,7 @@ CREATE INDEX IF NOT EXISTS idx_integrity_operator_settlements_origin
   ON __SCHEMA__.wh_integrity_operator_settlements (origin_service_id, settled_at);
 
 COMMENT ON TABLE __SCHEMA__.wh_integrity_operator_settlements IS
-  '1313 (#3070): the audit of operator settlements of identity-unresolved rows: one row per call, with the origin, the reason, who asked, how many rows it settled and when.';
+  '1342 (#3070): the audit of operator settlements of identity-unresolved rows: one row per call, with the origin, the reason, who asked, how many rows it settled and when.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_settle_identity_unresolved');
@@ -134,11 +134,11 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_settle_identity_unresolved(UUID, TEXT, TEXT, INTEGER, UUID, TEXT, TEXT, TIMESTAMPTZ) IS
-  '1313 (#3070): an operator''s settlement: at most p_limit identity_unresolved rows of the origin after the cursor become recorded losses (operator-settled, lost_at p_now, lost_note who asked and why), audited in wh_integrity_operator_settlements. Refuses a call with no origin, reason or requester. Returns how many it settled, the last one''s key and what is left. Never called by the framework itself.';
+  '1342 (#3070): an operator''s settlement: at most p_limit identity_unresolved rows of the origin after the cursor become recorded losses (operator-settled, lost_at p_now, lost_note who asked and why), audited in wh_integrity_operator_settlements. Refuses a call with no origin, reason or requester. Returns how many it settled, the last one''s key and what is left. Never called by the framework itself.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_record_settled_identity_differences');
--- ── wh_integrity_record_settled_identity_differences: 1310's, copied whole; 1313 names an operator-settled row again ──
+-- ── wh_integrity_record_settled_identity_differences: 1341's, copied whole; 1342 names an operator-settled row again ──
 -- <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SettledIdentityDifferenceSqlTests.cs:Record_MarksOnlyARowReportedBeforeWithTheSameDigests_AsALossNoRepairChangesAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IdentityUnresolvedSettlementTests.cs:ASettledRow_IsNamedAgainAsARecordedRowIs_NotMarkedAgainAsync</tests>
@@ -172,7 +172,7 @@ BEGIN
       window_parts_from = NULL, window_parts_until = NULL, window_parts_deficit = NULL,
       window_parts_origin_lo = NULL, window_parts_origin_hi = NULL, window_parts_local_lo = NULL,
       window_parts_local_hi = NULL, window_parts_unhealable_at = NULL,
-      -- 1310 (#3070): unresolved, not lost: the origin can still name the children's ids. Held exactly as a loss is.
+      -- 1341 (#3070): unresolved, not lost: the origin can still name the children's ids. Held exactly as a loss is.
       unhealable_at = p_now, lost_at = p_now, lost_reason = 'identity_unresolved'
   FROM given x
   WHERE l.origin_service_id = p_origin_service_id
@@ -196,11 +196,11 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_record_settled_identity_differences(UUID, TEXT[], TEXT[], UUID[], BIGINT[], BIGINT[], BIGINT[], BIGINT[], BIGINT, BIGINT, TIMESTAMPTZ) IS
-'1313 (#3070): an operator-settled row is named again as a recorded one is. 1310 (#3070): as 1304 (#3010, #3054), recording identity_unresolved. Marks each given equal-count, different-fold stream bucket whose ledger row an earlier audit reported with exactly the same origin and local digests (neither a deficit nor a loss yet) as a difference no repair changes: unhealable and lost (lost_reason identity_unresolved, a loss once the re-ask spends its asks), with the window, as 1278 marks a stream the origin cannot compare. Returns the rows it marked (recorded_now) and the given rows an earlier call marked with the same digests.';
+'1342 (#3070): an operator-settled row is named again as a recorded one is. 1341 (#3070): as 1304 (#3010, #3054), recording identity_unresolved. Marks each given equal-count, different-fold stream bucket whose ledger row an earlier audit reported with exactly the same origin and local digests (neither a deficit nor a loss yet) as a difference no repair changes: unhealable and lost (lost_reason identity_unresolved, a loss once the re-ask spends its asks), with the window, as 1278 marks a stream the origin cannot compare. Returns the rows it marked (recorded_now) and the given rows an earlier call marked with the same digests.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_window_mismatch_is_uncomparable');
--- ── wh_integrity_window_mismatch_is_uncomparable: 1310's, copied whole; 1313 reads operator-settled rows too ──
+-- ── wh_integrity_window_mismatch_is_uncomparable: 1341's, copied whole; 1342 reads operator-settled rows too ──
 -- <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IdentityUnresolvedSettlementTests.cs:ASettledRow_ExplainsItsWindowAsALossDoes_AndIsReleasedIfTheOriginNamesTheIdsAfterAllAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UncomparableStreamSqlTests.cs:WindowMismatch_IsLearnedOnceTheDrillDownIsDone_AndForgottenWhenItChangesAsync</tests>
@@ -221,7 +221,7 @@ DECLARE
   v_learned __SCHEMA__.wh_integrity_uncomparable_windows%ROWTYPE;
 BEGIN
   -- 1305 (#3010): a stream recorded as a settled identity difference (1304) explains a window as one the origin cannot
-  -- compare does; 1310 (#3070): unresolved or lost; 1313: or settled by an operator.
+  -- compare does; 1341 (#3070): unresolved or lost; 1342: or settled by an operator.
   IF NOT EXISTS (
     SELECT 1 FROM __SCHEMA__.wh_integrity_ledger l
     WHERE l.origin_service_id = p_origin_service_id AND l.tenant_scope = v_tenant AND l.event_type = p_event_type
@@ -276,7 +276,7 @@ $$ LANGUAGE plpgsql;
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_release_identity_rows');
--- ── wh_integrity_release_identity_rows: 1310's, copied whole; 1313 releases operator-settled rows too ──
+-- ── wh_integrity_release_identity_rows: 1341's, copied whole; 1342 releases operator-settled rows too ──
 -- <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IdentityUnresolvedSettlementTests.cs:ASettledRow_ExplainsItsWindowAsALossDoes_AndIsReleasedIfTheOriginNamesTheIdsAfterAllAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs:Release_RemovesOnlyTheIdentityRowsOfTheGivenEventsStreamsAsync</tests>
@@ -292,4 +292,4 @@ RETURNS INTEGER AS $$
 $$ LANGUAGE sql;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_release_identity_rows(UUID, UUID[]) IS
-'1313 (#3070): and operator-settled rows. 1310 (#3070): as 1305 (#3010), removes the settled identity rows (lost_reason identity_unresolved, or identity) of the streams of the given events, once the fill recorded their origin ids: the audit compares those streams again.';
+'1342 (#3070): and operator-settled rows. 1341 (#3070): as 1305 (#3010), removes the settled identity rows (lost_reason identity_unresolved, or identity) of the streams of the given events, once the fill recorded their origin ids: the audit compares those streams again.';
