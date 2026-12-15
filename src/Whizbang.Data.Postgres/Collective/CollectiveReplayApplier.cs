@@ -1234,6 +1234,34 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     Message = "{Count} collective stream(s) of tenant {TenantId} were archived whole and their archive deleted, so no replay can fold their collectives; rows rebuilt or rewound may lack them (#3031): {StreamIds}")]
   static partial void LogArchivesLost(ILogger logger, int count, string? tenantId, string streamIds);
 
+  [LoggerMessage(EventId = 3, Level = LogLevel.Warning,
+    Message = "A rewind of {ModelName} row {RowId} decides {Count} collective applies again after its history changed, past the warning threshold of {Threshold} (CollectiveDefaults.RedecisionWarnThreshold, #3028 I3)")]
+  static partial void LogManyRedecisions(ILogger logger, int count, string modelName, Guid? rowId, int threshold);
+
+  [LoggerMessage(EventId = 8, Level = LogLevel.Error,
+    Message = "Collective {CollectiveId} (apply {ApplyId}, handler {EntryKey}) of tenant {TenantId} can no longer be read: an operator purged its stream with ForceCollectiveLoss, and its loss report names it. Replays of {ModelName} leave it out, so the rows it reached, rebuilt or rewound, lack it (#3028 D8). This is its one alert")]
+  static partial void LogForcedCollectiveLost(ILogger logger, Guid collectiveId, long applyId, string entryKey, string? tenantId, string modelName);
+
+  [LoggerMessage(EventId = 2, Level = LogLevel.Error,
+    Message = "Collective {CollectiveId} (apply {ApplyId}, handler {EntryKey}) of tenant {TenantId} was applied before stamping and can no longer be read: its stream was archived and the archive deleted, or purged. Replays of {ModelName} leave it out, so rows rebuilt or rewound lack it (#3031). The loss is recorded on the apply; this is its one alert")]
+  static partial void LogCollectiveLost(ILogger logger, Guid collectiveId, long applyId, string entryKey, string? tenantId, string modelName);
+
+  [LoggerMessage(EventId = 4, Level = LogLevel.Information,
+    Message = "Collective apply {ApplyId} ({EntryKey}, collective {CollectiveId}) recorded options that today's defaults no longer resolve; replay keeps the recorded options. A recapture re-decides it (#3028 addendum A.5)")]
+  static partial void LogOptionsMismatch(ILogger logger, long applyId, string entryKey, Guid? collectiveId);
+
+  [LoggerMessage(EventId = 5, Level = LogLevel.Warning,
+    Message = "Collective apply {ApplyId} ({EntryKey}, collective {CollectiveId}) ran a predicate the handler no longer renders; its recorded decisions stand, and a history change re-decides with today's predicate. A recapture re-decides it (#3028 addendum A.5)")]
+  static partial void LogPredicateMismatch(ILogger logger, long applyId, string entryKey, Guid? collectiveId);
+
+  [LoggerMessage(EventId = 6, Level = LogLevel.Warning,
+    Message = "Collective apply {ApplyId} ({EntryKey}, collective {CollectiveId}) ran setters the handler no longer renders; a replay folds today's setters at the recorded anchors, so a rebuilt row can differ from its live row. Rebuild advised for {ModelName} (#3028 addendum A.5)")]
+  static partial void LogSettersMismatch(ILogger logger, long applyId, string entryKey, Guid? collectiveId, string modelName);
+
+  [LoggerMessage(EventId = 7, Level = LogLevel.Warning,
+    Message = "Could not compare collective apply {ApplyId} ({EntryKey}) with today's code and defaults; the replay goes on without the comparison (#3028 addendum A.5)")]
+  static partial void LogFingerprintCompareFailed(ILogger logger, Exception exception, long applyId, string entryKey);
+
   // A collective apply reaching replay is guaranteed self-referential by WHIZ106, so it never queries siblings.
   // If one does, fail loudly rather than silently produce a wrong rebuild.
   internal sealed class NoReplayQuery : ICollectiveQuery {
