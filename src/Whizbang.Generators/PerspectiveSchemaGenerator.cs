@@ -522,7 +522,8 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
           .Replace("__CLASS_NAME__", perspective.ClassName)
           .Replace("__ESTIMATED_SIZE__", perspective.EstimatedSizeBytes.ToString(CultureInfo.InvariantCulture))
           .Replace("__STORE_NAME__", perspective.StoreName)
-          .Replace("__TABLE_NAME__", perspective.TableName);
+          .Replace("__TABLE_NAME__", perspective.TableName)
+          .Replace("__LIVE_KEY__", LIVE_KEY_LITERAL);
 
       // Insert physical columns before closing parenthesis of CREATE TABLE
       if (!string.IsNullOrEmpty(physicalColumnsSql)) {
@@ -903,6 +904,9 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
 
   /// <summary>The live record's <c>deleted_id</c> (#3063): a unique physical field is unique among live records.</summary>
   private const string LIVE_KEY = "00000000-0000-0000-0000-000000000000";
+
+  /// <summary>The live record's <c>deleted_id</c> as a SQL literal, which the table snippet's <c>__LIVE_KEY__</c> names.</summary>
+  private const string LIVE_KEY_LITERAL = "'" + LIVE_KEY + "'";
 
   /// <summary>
   /// A physical field's B-tree index. A unique one (#3063) is unique among the live records, so a deleted record keeps

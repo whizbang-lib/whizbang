@@ -80,8 +80,8 @@ public sealed partial class CollectiveDriftReportStep : IMaintenanceStep {
     }
     current[DEFAULTS_KEY] = DefaultsFingerprint(defaults);
 
-    var table = PgIdentifier.Qualify(database.Schema, "wh_collective_handler_fingerprints");
-    var progress = PgIdentifier.Qualify(database.Schema, "wh_collective_apply_progress");
+    var table = PgIdentifier.Qualify(database.Schema, CollectiveTables.HANDLER_FINGERPRINTS);
+    var progress = PgIdentifier.Qualify(database.Schema, CollectiveTables.APPLY_PROGRESS);
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
     var stored = new Dictionary<string, string>(StringComparer.Ordinal);
     await using (var read = new WhizbangNpgsqlCommand($"SELECT entry_key, fingerprint FROM {table}", connection)) {

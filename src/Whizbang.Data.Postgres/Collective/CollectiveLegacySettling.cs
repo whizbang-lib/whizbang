@@ -44,6 +44,9 @@ namespace Whizbang.Data.Postgres.Collective;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveStampingRetentionTests.cs:H29_LegacyCollectiveAppliedBeforeTheFloor_SettledAfterADryRunCount_RowsAgreeAsync</tests>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2077:Formatting SQL queries is security-sensitive", Justification = "Only identifiers quoted by PgIdentifier are formatted in; every value is a bound parameter.")]
 public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling {
+  private const string MODEL_NAME_PARAMETER = "model_name";
+  private const string PASS_ID_PARAMETER = "pass_id";
+
   private readonly IServiceProvider _services;
   private readonly PostgresArchiveConnection _database;
   private readonly CollectiveDefaults _defaults;
@@ -93,8 +96,8 @@ public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling
     var open = new List<(long PassId, string Model)>();
     await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
       await using var command = new WhizbangNpgsqlCommand(
-        $"SELECT s.pass_id, m.model_name FROM {_table("wh_collective_legacy_settles")} s "
-        + $"JOIN {_table("wh_collective_models")} m ON m.model_key = s.model_key WHERE s.finished_at IS NULL ORDER BY s.pass_id", connection);
+        $"SELECT s.pass_id, m.model_name FROM {_table(CollectiveTables.LEGACY_SETTLES)} s "
+        + $"JOIN {_table(CollectiveTables.MODELS)} m ON m.model_key = s.model_key WHERE s.finished_at IS NULL ORDER BY s.pass_id", connection);
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
         open.Add((reader.GetInt64(0), reader.GetString(1)));
@@ -147,11 +150,11 @@ public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling
   private async Task _recordModelAndTenantAsync(string model, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"UPDATE {_table("wh_collective_apply_progress")} p SET model_key = {_table("wh_collective_model_key")}(@model_name), "
+      $"UPDATE {_table(CollectiveTables.APPLY_PROGRESS)} p SET model_key = {_table(CollectiveTables.MODEL_KEY_FUNCTION)}(@model_name), "
       + $"tenant = COALESCE(p.tenant, (SELECT e.scope->>'t' FROM {_table("wh_event_store")} e WHERE e.event_id = p.event_id), "
       + $"(SELECT a.scope->>'t' FROM {_table("wh_event_archive")} a WHERE a.event_id = p.event_id)) "
       + "WHERE NOT p.stamped AND p.model_key IS NULL AND right(p.entry_key, length(@model_name) + 1) = ':' || @model_name", connection);
-    command.Parameters.Add(new NpgsqlParameter("model_name", NpgsqlDbType.Text) { Value = model });
+    command.Parameters.Add(new NpgsqlParameter(MODEL_NAME_PARAMETER, NpgsqlDbType.Text) { Value = model });
     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 
@@ -163,11 +166,11 @@ public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling
       string model, IReadOnlyList<long>? captured, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT p.apply_id, p.event_id, p.entry_key FROM {_table("wh_collective_apply_progress")} p "
-      + $"JOIN {_table("wh_collective_models")} m ON m.model_key = p.model_key WHERE m.model_name = @model_name "
+      $"SELECT p.apply_id, p.event_id, p.entry_key FROM {_table(CollectiveTables.APPLY_PROGRESS)} p "
+      + $"JOIN {_table(CollectiveTables.MODELS)} m ON m.model_key = p.model_key WHERE m.model_name = @model_name "
       + "AND NOT p.stamped AND p.completed AND NOT p.abandoned AND p.payload_lost_at IS NULL "
       + "AND (@captured_ids::bigint[] IS NULL OR p.apply_id = ANY(@captured_ids::bigint[])) ORDER BY p.apply_id", connection);
-    command.Parameters.Add(new NpgsqlParameter("model_name", NpgsqlDbType.Text) { Value = model });
+    command.Parameters.Add(new NpgsqlParameter(MODEL_NAME_PARAMETER, NpgsqlDbType.Text) { Value = model });
     command.Parameters.Add(new NpgsqlParameter("captured_ids", NpgsqlDbType.Array | NpgsqlDbType.Bigint) {
       Value = captured is null ? DBNull.Value : captured.ToArray(),
     });
@@ -262,9 +265,9 @@ public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling
         tables.Add(reader.GetString(0));
       }
     }
-    var hot = _table("wh_collective_stamps");
-    var archived = _table("wh_collective_stamps_archive");
-    var models = _table("wh_collective_models");
+    var hot = _table(CollectiveTables.STAMPS);
+    var archived = _table(CollectiveTables.STAMPS_ARCHIVE);
+    var models = _table(CollectiveTables.MODELS);
     foreach (var table in tables) {
       // #3028 D4: the hot stamps first, then those kept beside the archive, each against both tables, so a record keeps one
       // stamp of an apply wherever it is kept (a replay reads both, so two would fold twice).
@@ -280,7 +283,7 @@ public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling
           + $"AND {_realLifeStamp(hot, archived)}", connection);
         command.Parameters.Add(new NpgsqlParameter("row_ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = rows.ToArray() });
         command.Parameters.Add(new NpgsqlParameter("placeholder", NpgsqlDbType.Uuid) { Value = Guid.Empty });
-        command.Parameters.Add(new NpgsqlParameter("model_name", NpgsqlDbType.Text) { Value = model });
+        command.Parameters.Add(new NpgsqlParameter(MODEL_NAME_PARAMETER, NpgsqlDbType.Text) { Value = model });
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       }
     }
@@ -315,16 +318,16 @@ public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling
 
   /// <summary>The model's open pass, or a new one capturing the model's completed legacy applies now.</summary>
   private async Task<SettlePass> _openPassAsync(string model, CancellationToken cancellationToken) {
-    var progress = _table("wh_collective_apply_progress");
+    var progress = _table(CollectiveTables.APPLY_PROGRESS);
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"WITH m AS (SELECT {_table("wh_collective_model_key")}(@model_name) AS model_key), "
-      + $"open AS (SELECT s.pass_id FROM {_table("wh_collective_legacy_settles")} s, m WHERE s.model_key = m.model_key AND s.finished_at IS NULL), "
-      + $"made AS (INSERT INTO {_table("wh_collective_legacy_settles")} (model_key, applies) SELECT m.model_key, "
+      $"WITH m AS (SELECT {_table(CollectiveTables.MODEL_KEY_FUNCTION)}(@model_name) AS model_key), "
+      + $"open AS (SELECT s.pass_id FROM {_table(CollectiveTables.LEGACY_SETTLES)} s, m WHERE s.model_key = m.model_key AND s.finished_at IS NULL), "
+      + $"made AS (INSERT INTO {_table(CollectiveTables.LEGACY_SETTLES)} (model_key, applies) SELECT m.model_key, "
       + $"ARRAY(SELECT p.apply_id FROM {progress} p WHERE p.model_key = m.model_key AND NOT p.stamped AND p.completed AND NOT p.abandoned "
       + "AND p.payload_lost_at IS NULL ORDER BY p.apply_id) FROM m WHERE NOT EXISTS (SELECT 1 FROM open) RETURNING pass_id) "
       + "SELECT COALESCE((SELECT pass_id FROM made), (SELECT pass_id FROM open))", connection);
-    command.Parameters.Add(new NpgsqlParameter("model_name", NpgsqlDbType.Text) { Value = model });
+    command.Parameters.Add(new NpgsqlParameter(MODEL_NAME_PARAMETER, NpgsqlDbType.Text) { Value = model });
     var passId = (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     return await _readPassAsync(passId, cancellationToken).ConfigureAwait(false);
   }
@@ -332,9 +335,9 @@ public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling
   private async Task<SettlePass> _readPassAsync(long passId, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT applies, cursor_row_id, settled_rows, finished_at IS NOT NULL FROM {_table("wh_collective_legacy_settles")} WHERE pass_id = @pass_id",
+      $"SELECT applies, cursor_row_id, settled_rows, finished_at IS NOT NULL FROM {_table(CollectiveTables.LEGACY_SETTLES)} WHERE pass_id = @pass_id",
       connection);
-    command.Parameters.Add(new NpgsqlParameter("pass_id", NpgsqlDbType.Bigint) { Value = passId });
+    command.Parameters.Add(new NpgsqlParameter(PASS_ID_PARAMETER, NpgsqlDbType.Bigint) { Value = passId });
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
     return new SettlePass(
@@ -352,12 +355,12 @@ public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling
     var last = rows.Count < _defaults.RecaptureBatchSize;
     await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
       await using var command = new WhizbangNpgsqlCommand(
-        $"WITH moved AS (UPDATE {_table("wh_collective_legacy_settles")} SET cursor_row_id = COALESCE(@to_row::uuid, cursor_row_id), "
+        $"WITH moved AS (UPDATE {_table(CollectiveTables.LEGACY_SETTLES)} SET cursor_row_id = COALESCE(@to_row::uuid, cursor_row_id), "
         + "settled_rows = settled_rows + @settled, finished_at = CASE WHEN @last THEN NOW() END "
         + "WHERE pass_id = @pass_id AND finished_at IS NULL AND cursor_row_id IS NOT DISTINCT FROM @from_row::uuid RETURNING applies) "
-        + $"UPDATE {_table("wh_collective_apply_progress")} p SET stamped = TRUE, stamped_through_id = p.through_id "
+        + $"UPDATE {_table(CollectiveTables.APPLY_PROGRESS)} p SET stamped = TRUE, stamped_through_id = p.through_id "
         + "FROM moved WHERE @last AND p.apply_id = ANY(moved.applies)", connection);
-      command.Parameters.Add(new NpgsqlParameter("pass_id", NpgsqlDbType.Bigint) { Value = pass.PassId });
+      command.Parameters.Add(new NpgsqlParameter(PASS_ID_PARAMETER, NpgsqlDbType.Bigint) { Value = pass.PassId });
       command.Parameters.Add(new NpgsqlParameter("from_row", NpgsqlDbType.Uuid) { Value = (object?)pass.Cursor ?? DBNull.Value });
       command.Parameters.Add(new NpgsqlParameter("to_row", NpgsqlDbType.Uuid) { Value = rows.Count > 0 ? rows[^1] : DBNull.Value });
       command.Parameters.Add(new NpgsqlParameter("settled", NpgsqlDbType.Bigint) { Value = (long)rows.Count });
@@ -374,7 +377,7 @@ public sealed partial class CollectiveLegacySettling : ICollectiveLegacySettling
   private async Task<long> _unsettledAsync(CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT count(*) FROM {_table("wh_collective_apply_progress")} WHERE NOT stamped AND completed AND NOT abandoned "
+      $"SELECT count(*) FROM {_table(CollectiveTables.APPLY_PROGRESS)} WHERE NOT stamped AND completed AND NOT abandoned "
       + "AND payload_lost_at IS NULL", connection);
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }

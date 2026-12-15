@@ -30,10 +30,10 @@ public static class CollectivePurgeSql {
   /// <returns>The expressions.</returns>
   public static string Ctes(string? schema, string rowIds) {
     ArgumentException.ThrowIfNullOrWhiteSpace(rowIds);
-    var stamps = PgIdentifier.Qualify(schema, "wh_collective_stamps");
-    var archivedStamps = PgIdentifier.Qualify(schema, "wh_collective_stamps_archive");
-    var models = PgIdentifier.Qualify(schema, "wh_collective_models");
-    var absences = PgIdentifier.Qualify(schema, "wh_collective_absences");
+    var stamps = PgIdentifier.Qualify(schema, CollectiveTables.STAMPS);
+    var archivedStamps = PgIdentifier.Qualify(schema, CollectiveTables.STAMPS_ARCHIVE);
+    var models = PgIdentifier.Qualify(schema, CollectiveTables.MODELS);
+    var absences = PgIdentifier.Qualify(schema, CollectiveTables.ABSENCES);
     return $"wc_stamps AS (DELETE FROM {stamps} s USING {models} m WHERE m.model_name = @{MODEL} AND s.model_key = m.model_key "
       + $"AND s.row_id {rowIds}), "
       + $"wc_stamps_archive AS (DELETE FROM {archivedStamps} s USING {models} m WHERE m.model_name = @{MODEL} "

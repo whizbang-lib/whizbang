@@ -49,6 +49,9 @@ namespace Whizbang.Data.Postgres.Collective;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveOptionsRecaptureTests.cs</tests>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2077:Formatting SQL queries is security-sensitive", Justification = "Only identifiers quoted by PgIdentifier are formatted in; every value is a bound parameter.")]
 public sealed partial class CollectiveRecapture : ICollectiveRecapture {
+  private const string MODEL_NAME_PARAMETER = "model_name";
+  private const string PASS_ID_PARAMETER = "pass_id";
+
   private readonly IServiceProvider _services;
   private readonly PostgresArchiveConnection _database;
   private readonly IReadOnlyList<CollectiveApplyEntry> _entries;
@@ -115,7 +118,7 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
     var open = new List<long>();
     await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
       await using var command = new WhizbangNpgsqlCommand(
-        $"SELECT pass_id FROM {_table("wh_collective_recaptures")} WHERE finished_at IS NULL ORDER BY pass_id", connection);
+        $"SELECT pass_id FROM {_table(CollectiveTables.RECAPTURES)} WHERE finished_at IS NULL ORDER BY pass_id", connection);
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
         open.Add(reader.GetInt64(0));
@@ -181,11 +184,11 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
   private async Task<List<ApplyRecord>> _appliesAsync(string model, IReadOnlyList<Guid>? collectiveIds, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT p.apply_id, p.event_id, p.entry_key, p.tenant, p.options::text, p.coverage FROM {_table("wh_collective_apply_progress")} p "
-      + $"JOIN {_table("wh_collective_models")} m ON m.model_key = p.model_key "
+      $"SELECT p.apply_id, p.event_id, p.entry_key, p.tenant, p.options::text, p.coverage FROM {_table(CollectiveTables.APPLY_PROGRESS)} p "
+      + $"JOIN {_table(CollectiveTables.MODELS)} m ON m.model_key = p.model_key "
       + "WHERE m.model_name = @model_name AND p.stamped AND p.completed AND NOT p.abandoned "
       + "AND (@ids::uuid[] IS NULL OR p.event_id = ANY(@ids::uuid[])) ORDER BY p.apply_id", connection);
-    command.Parameters.Add(new NpgsqlParameter("model_name", NpgsqlDbType.Text) { Value = model });
+    command.Parameters.Add(new NpgsqlParameter(MODEL_NAME_PARAMETER, NpgsqlDbType.Text) { Value = model });
     command.Parameters.Add(new NpgsqlParameter("ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) {
       Value = collectiveIds is null ? DBNull.Value : collectiveIds.ToArray(),
     });
@@ -409,18 +412,18 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"WITH m AS (SELECT {_table("wh_collective_model_key")}(@model_name) AS model_key), "
-      + $"open AS (SELECT r.pass_id, ARRAY(SELECT a.apply_id FROM {_table("wh_collective_recapture_applies")} a WHERE a.pass_id = r.pass_id "
-      + $"ORDER BY a.apply_id) AS applies FROM {_table("wh_collective_recaptures")} r, m WHERE r.model_key = m.model_key AND r.finished_at IS NULL FOR UPDATE OF r), "
-      + $"made AS (INSERT INTO {_table("wh_collective_recaptures")} (model_key) SELECT model_key FROM m WHERE NOT EXISTS (SELECT 1 FROM open) RETURNING pass_id), "
-      + $"targets AS (INSERT INTO {_table("wh_collective_recapture_applies")} "
+      $"WITH m AS (SELECT {_table(CollectiveTables.MODEL_KEY_FUNCTION)}(@model_name) AS model_key), "
+      + $"open AS (SELECT r.pass_id, ARRAY(SELECT a.apply_id FROM {_table(CollectiveTables.RECAPTURE_APPLIES)} a WHERE a.pass_id = r.pass_id "
+      + $"ORDER BY a.apply_id) AS applies FROM {_table(CollectiveTables.RECAPTURES)} r, m WHERE r.model_key = m.model_key AND r.finished_at IS NULL FOR UPDATE OF r), "
+      + $"made AS (INSERT INTO {_table(CollectiveTables.RECAPTURES)} (model_key) SELECT model_key FROM m WHERE NOT EXISTS (SELECT 1 FROM open) RETURNING pass_id), "
+      + $"targets AS (INSERT INTO {_table(CollectiveTables.RECAPTURE_APPLIES)} "
       + "(pass_id, apply_id, target_coverage, target_options, target_options_fp, target_predicate_fp, target_setters_fp) "
       + "SELECT made.pass_id, t.apply_id, t.coverage, t.options::jsonb, t.options_fp, NULLIF(t.predicate_fp, ''::bytea), NULLIF(t.setters_fp, ''::bytea) "
       + "FROM made CROSS JOIN unnest(@applies, @coverages, @options, @options_fps, @predicate_fps, @setters_fps) "
       + "AS t(apply_id, coverage, options, options_fp, predicate_fp, setters_fp) RETURNING 1) "
       + "SELECT COALESCE((SELECT pass_id FROM made), (SELECT pass_id FROM open)), (SELECT applies FROM open)", connection, transaction);
     var ordered = records.OrderBy(static r => r.ApplyId).ToList();
-    command.Parameters.Add(new NpgsqlParameter("model_name", NpgsqlDbType.Text) { Value = model });
+    command.Parameters.Add(new NpgsqlParameter(MODEL_NAME_PARAMETER, NpgsqlDbType.Text) { Value = model });
     command.Parameters.Add(new NpgsqlParameter("applies", NpgsqlDbType.Array | NpgsqlDbType.Bigint) { Value = ordered.ConvertAll(static r => r.ApplyId).ToArray() });
     command.Parameters.Add(new NpgsqlParameter("coverages", NpgsqlDbType.Array | NpgsqlDbType.Smallint) { Value = ordered.ConvertAll(r => targets[r.ApplyId].Coverage).ToArray() });
     command.Parameters.Add(new NpgsqlParameter("options", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = ordered.ConvertAll(r => targets[r.ApplyId].OptionsJson).ToArray() });
@@ -454,9 +457,9 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
     await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
       await using var command = new WhizbangNpgsqlCommand(
         "SELECT m.model_name, r.cursor_row_id, r.delta_done_at IS NOT NULL, r.finished_at IS NOT NULL, r.added, r.dropped, r.unchanged, r.frozen "
-        + $"FROM {_table("wh_collective_recaptures")} r JOIN {_table("wh_collective_models")} m ON m.model_key = r.model_key "
+        + $"FROM {_table(CollectiveTables.RECAPTURES)} r JOIN {_table(CollectiveTables.MODELS)} m ON m.model_key = r.model_key "
         + "WHERE r.pass_id = @pass_id", connection);
-      command.Parameters.Add(new NpgsqlParameter("pass_id", NpgsqlDbType.Bigint) { Value = passId });
+      command.Parameters.Add(new NpgsqlParameter(PASS_ID_PARAMETER, NpgsqlDbType.Bigint) { Value = passId });
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
         throw new InvalidOperationException($"Recapture pass {passId} does not exist.");
@@ -474,9 +477,9 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
   private async Task<CollectiveRedecisionRequest> _requestAsync(CollectiveRecapturePass pass, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT a.apply_id, p.event_id, p.entry_key, a.target_coverage FROM {_table("wh_collective_recapture_applies")} a "
-      + $"JOIN {_table("wh_collective_apply_progress")} p ON p.apply_id = a.apply_id WHERE a.pass_id = @pass_id", connection);
-    command.Parameters.Add(new NpgsqlParameter("pass_id", NpgsqlDbType.Bigint) { Value = pass.PassId });
+      $"SELECT a.apply_id, p.event_id, p.entry_key, a.target_coverage FROM {_table(CollectiveTables.RECAPTURE_APPLIES)} a "
+      + $"JOIN {_table(CollectiveTables.APPLY_PROGRESS)} p ON p.apply_id = a.apply_id WHERE a.pass_id = @pass_id", connection);
+    command.Parameters.Add(new NpgsqlParameter(PASS_ID_PARAMETER, NpgsqlDbType.Bigint) { Value = pass.PassId });
     var applies = new Dictionary<long, CollectiveRedecisionTarget>();
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
@@ -498,16 +501,16 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
     await using (var connection = await _database.Open(cancellationToken).ConfigureAwait(false)) {
       await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
       await using var command = new WhizbangNpgsqlCommand(
-        $"WITH moved AS (UPDATE {_table("wh_collective_recaptures")} SET cursor_row_id = COALESCE(@to::uuid, cursor_row_id), "
+        $"WITH moved AS (UPDATE {_table(CollectiveTables.RECAPTURES)} SET cursor_row_id = COALESCE(@to::uuid, cursor_row_id), "
         + "added = added + @a, dropped = dropped + @d, unchanged = unchanged + @u, frozen = frozen + @f, "
         + "delta_done_at = CASE WHEN @last THEN NOW() END "
         + "WHERE pass_id = @pass_id AND delta_done_at IS NULL AND cursor_row_id IS NOT DISTINCT FROM @from::uuid RETURNING pass_id), "
-        + $"took AS (UPDATE {_table("wh_collective_apply_progress")} p SET options = a.target_options, coverage = a.target_coverage, "
+        + $"took AS (UPDATE {_table(CollectiveTables.APPLY_PROGRESS)} p SET options = a.target_options, coverage = a.target_coverage, "
         + "options_fp = a.target_options_fp, predicate_fp = COALESCE(a.target_predicate_fp, p.predicate_fp), "
         + "setters_fp = COALESCE(a.target_setters_fp, p.setters_fp) "
-        + $"FROM {_table("wh_collective_recapture_applies")} a WHERE @last AND a.pass_id = (SELECT pass_id FROM moved) AND p.apply_id = a.apply_id RETURNING 1) "
+        + $"FROM {_table(CollectiveTables.RECAPTURE_APPLIES)} a WHERE @last AND a.pass_id = (SELECT pass_id FROM moved) AND p.apply_id = a.apply_id RETURNING 1) "
         + "SELECT EXISTS (SELECT 1 FROM moved), (SELECT count(*) FROM took)", connection, transaction);
-      command.Parameters.Add(new NpgsqlParameter("pass_id", NpgsqlDbType.Bigint) { Value = pass.PassId });
+      command.Parameters.Add(new NpgsqlParameter(PASS_ID_PARAMETER, NpgsqlDbType.Bigint) { Value = pass.PassId });
       command.Parameters.Add(new NpgsqlParameter("from", NpgsqlDbType.Uuid) { Value = (object?)pass.Cursor ?? DBNull.Value });
       command.Parameters.Add(new NpgsqlParameter("to", NpgsqlDbType.Uuid) { Value = rows.Count > 0 ? rows[^1] : DBNull.Value });
       command.Parameters.Add(new NpgsqlParameter("last", NpgsqlDbType.Boolean) { Value = last });
@@ -582,13 +585,13 @@ public sealed partial class CollectiveRecapture : ICollectiveRecapture {
   private async Task _tryFinishAsync(long? passId, string model, IReadOnlyList<string> perspectives, CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"UPDATE {_table("wh_collective_recaptures")} r SET finished_at = NOW() FROM {_table("wh_collective_models")} m "
+      $"UPDATE {_table(CollectiveTables.RECAPTURES)} r SET finished_at = NOW() FROM {_table(CollectiveTables.MODELS)} m "
       + "WHERE m.model_key = r.model_key AND m.model_name = @model_name AND (@pass_id::bigint IS NULL OR r.pass_id = @pass_id::bigint) "
       + "AND r.delta_done_at IS NOT NULL AND r.finished_at IS NULL "
       + $"AND NOT EXISTS (SELECT 1 FROM {_table("wh_perspective_cursors")} c WHERE c.perspective_name = ANY(@p) AND (c.status & 32) <> 0)",
       connection);
-    command.Parameters.Add(new NpgsqlParameter("pass_id", NpgsqlDbType.Bigint) { Value = (object?)passId ?? DBNull.Value });
-    command.Parameters.Add(new NpgsqlParameter("model_name", NpgsqlDbType.Text) { Value = model });
+    command.Parameters.Add(new NpgsqlParameter(PASS_ID_PARAMETER, NpgsqlDbType.Bigint) { Value = (object?)passId ?? DBNull.Value });
+    command.Parameters.Add(new NpgsqlParameter(MODEL_NAME_PARAMETER, NpgsqlDbType.Text) { Value = model });
     command.Parameters.Add(new NpgsqlParameter("p", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = perspectives.ToArray() });
     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }

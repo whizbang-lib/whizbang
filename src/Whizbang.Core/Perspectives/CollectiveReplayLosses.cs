@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Immutable;
+
 namespace Whizbang.Core.Perspectives;
 
 /// <summary>How a rebuild ended (<see cref="RebuildResult.Outcome"/>).</summary>
@@ -57,16 +59,16 @@ public static class CollectiveReplayLosses {
   public sealed class Recorder : IDisposable {
     private readonly Recorder? _outer;
     private readonly Lock _lock = new();
-    private readonly List<CollectiveLoss> _losses = [];
+    private ImmutableList<CollectiveLoss> _losses = [];
     private readonly HashSet<long> _applies = [];
 
     internal Recorder(Recorder? outer) => _outer = outer;
 
-    /// <summary>The losses collected.</summary>
+    /// <summary>The losses collected. A list once read does not change: a later loss is in the next read.</summary>
     public IReadOnlyList<CollectiveLoss> Losses {
       get {
         lock (_lock) {
-          return [.. _losses];
+          return _losses;
         }
       }
     }
@@ -75,7 +77,7 @@ public static class CollectiveReplayLosses {
     internal void Add(CollectiveLoss loss) {
       lock (_lock) {
         if (_applies.Add(loss.ApplyId)) {
-          _losses.Add(loss);
+          _losses = _losses.Add(loss);
         }
       }
       _outer?.Add(loss);

@@ -47,15 +47,15 @@ public static class CollectiveDecisionSql {
     ArgumentException.ThrowIfNullOrWhiteSpace(rowWrite);
     ArgumentException.ThrowIfNullOrWhiteSpace(lifeExpression);
     var id = "@" + PgIdentifier.RequireBare(idParameter, nameof(idParameter));
-    var stamps = PgIdentifier.Qualify(schema, "wh_collective_stamps");
-    var archivedStamps = PgIdentifier.Qualify(schema, "wh_collective_stamps_archive");
-    var models = PgIdentifier.Qualify(schema, "wh_collective_models");
-    var modelKey = PgIdentifier.Qualify(schema, "wh_collective_model_key");
-    var sequence = PgIdentifier.Qualify(schema, "wh_collective_stamp_seq");
-    var progress = PgIdentifier.Qualify(schema, "wh_collective_apply_progress");
+    var stamps = PgIdentifier.Qualify(schema, CollectiveTables.STAMPS);
+    var archivedStamps = PgIdentifier.Qualify(schema, CollectiveTables.STAMPS_ARCHIVE);
+    var models = PgIdentifier.Qualify(schema, CollectiveTables.MODELS);
+    var modelKey = PgIdentifier.Qualify(schema, CollectiveTables.MODEL_KEY_FUNCTION);
+    var sequence = PgIdentifier.Qualify(schema, CollectiveTables.STAMP_SEQUENCE);
+    var progress = PgIdentifier.Qualify(schema, CollectiveTables.APPLY_PROGRESS);
     var snapshots = PgIdentifier.Qualify(schema, "wh_perspective_snapshots");
     var events = PgIdentifier.Qualify(schema, "wh_event_store");
-    var absences = PgIdentifier.Qualify(schema, "wh_collective_absences");
+    var absences = PgIdentifier.Qualify(schema, CollectiveTables.ABSENCES);
     var cursors = PgIdentifier.Qualify(schema, "wh_perspective_cursors");
     return $"WITH wd_w AS ({rowWrite} RETURNING id, {lifeExpression} AS wd_life), "
       + $"wd_del AS (DELETE FROM {stamps} s USING {models} m WHERE m.model_name = @wd_model AND s.model_key = m.model_key "

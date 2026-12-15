@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Collections.Concurrent;
-
 namespace Whizbang.Core.Perspectives;
 
 /// <summary>One model's pre-upgrade deletion marker (#3063), as its generated runner registers it.</summary>
@@ -21,7 +19,9 @@ public sealed record PerspectiveSoftDeleteMarker(string PerspectiveName, Type Mo
 /// <docs>fundamentals/perspectives/perspectives-with-actions#upgrading-a-model-that-marked-itself-deleted</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/SoftDeleteConvergenceTests.cs:BackfillMarker_MovesThePreUpgradeDeletedRowsAside_AndConvergesWithARebuildAsync</tests>
 public static class PerspectiveSoftDeleteMarkers {
-  private static readonly ConcurrentDictionary<string, PerspectiveSoftDeleteMarker> _markers = new(StringComparer.Ordinal);
+  private static readonly Lock _lock = new();
+  private static readonly Dictionary<string, PerspectiveSoftDeleteMarker> _markers = new(StringComparer.Ordinal);
+  private static volatile PerspectiveSoftDeleteMarker[] _all = [];
 
   /// <summary>Registers a perspective's model marker. Called by generated code.</summary>
   /// <param name="perspectiveName">The perspective, by the name its table is registered under.</param>
@@ -32,9 +32,12 @@ public static class PerspectiveSoftDeleteMarkers {
     ArgumentException.ThrowIfNullOrEmpty(perspectiveName);
     ArgumentNullException.ThrowIfNull(modelType);
     ArgumentException.ThrowIfNullOrEmpty(jsonName);
-    _markers[perspectiveName] = new PerspectiveSoftDeleteMarker(perspectiveName, modelType, jsonName, isBool);
+    lock (_lock) {
+      _markers[perspectiveName] = new PerspectiveSoftDeleteMarker(perspectiveName, modelType, jsonName, isBool);
+      _all = [.. _markers.Values];
+    }
   }
 
-  /// <summary>Every registered marker.</summary>
-  public static IReadOnlyCollection<PerspectiveSoftDeleteMarker> All => [.. _markers.Values];
+  /// <summary>Every registered marker. A set once read does not change: a later registration is in the next read.</summary>
+  public static IReadOnlyCollection<PerspectiveSoftDeleteMarker> All => _all;
 }

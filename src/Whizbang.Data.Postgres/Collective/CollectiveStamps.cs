@@ -180,6 +180,8 @@ internal sealed record CollectiveMarkerQuery(
 /// <docs>fundamentals/messaging/collective-events#stamped-applies-on-replay</docs>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2077:Formatting SQL queries is security-sensitive", Justification = "Only the schema identifier is formatted in, quoted by PgIdentifier; every value is a bound parameter.")]
 internal static class CollectiveStamps {
+  private const string MODEL_PARAMETER = "model";
+
   /// <summary>
   /// The read of one row's stamps and of the stamped applies among <c>@ids</c>: one statement, six kinds of row. A
   /// stamp's apply record is joined by its id; a stamp of an apply that is no longer stamped (partial, #3028 E13) is the
@@ -190,13 +192,13 @@ internal static class CollectiveStamps {
   /// </summary>
   internal static string ReadSql(string? schema) {
     var stamps = _bothTables(schema);
-    var models = PgIdentifier.Qualify(schema, "wh_collective_models");
-    var progress = PgIdentifier.Qualify(schema, "wh_collective_apply_progress");
+    var models = PgIdentifier.Qualify(schema, CollectiveTables.MODELS);
+    var progress = PgIdentifier.Qualify(schema, CollectiveTables.APPLY_PROGRESS);
     var inForce = PgIdentifier.Qualify(schema, "_wh_collective_stamping_in_force");
     var cursors = PgIdentifier.Qualify(schema, "wh_perspective_cursors");
-    var absences = PgIdentifier.Qualify(schema, "wh_collective_absences");
-    var recaptures = PgIdentifier.Qualify(schema, "wh_collective_recaptures");
-    var recaptured = PgIdentifier.Qualify(schema, "wh_collective_recapture_applies");
+    var absences = PgIdentifier.Qualify(schema, CollectiveTables.ABSENCES);
+    var recaptures = PgIdentifier.Qualify(schema, CollectiveTables.RECAPTURES);
+    var recaptured = PgIdentifier.Qualify(schema, CollectiveTables.RECAPTURE_APPLIES);
     const string NO_FINGERPRINTS = ", NULL::smallint, NULL::bytea, NULL::bytea, NULL::bytea ";
     return "SELECT 0 AS kind, s.apply_id, p.event_id, p.entry_key, s.seq, s.anchor_event_id, s.anchor_commit_sequence, p.tenant, "
       + "COALESCE(p.coverage, 0)::smallint AS coverage, p.options_fp, p.predicate_fp, p.setters_fp "
@@ -232,7 +234,7 @@ internal static class CollectiveStamps {
       PostgresArchiveConnection database, CollectiveStampQuery query, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(ReadSql(database.Schema), connection);
-    command.Parameters.Add(new NpgsqlParameter("model", NpgsqlDbType.Text) { Value = query.Model });
+    command.Parameters.Add(new NpgsqlParameter(MODEL_PARAMETER, NpgsqlDbType.Text) { Value = query.Model });
     command.Parameters.Add(new NpgsqlParameter("row", NpgsqlDbType.Uuid) { Value = (object?)query.Row ?? DBNull.Value });
     command.Parameters.Add(new NpgsqlParameter("after", NpgsqlDbType.Bigint) { Value = (object?)query.AfterSeq ?? DBNull.Value });
     command.Parameters.Add(new NpgsqlParameter("ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = query.CollectiveIds.ToArray() });
@@ -288,12 +290,12 @@ internal static class CollectiveStamps {
   /// placed by its archived commit sequence.
   /// </summary>
   internal static string MarkersSql(string? schema) {
-    var stamps = PgIdentifier.Qualify(schema, "wh_collective_stamps");
-    var models = PgIdentifier.Qualify(schema, "wh_collective_models");
-    var progress = PgIdentifier.Qualify(schema, "wh_collective_apply_progress");
+    var stamps = PgIdentifier.Qualify(schema, CollectiveTables.STAMPS);
+    var models = PgIdentifier.Qualify(schema, CollectiveTables.MODELS);
+    var progress = PgIdentifier.Qualify(schema, CollectiveTables.APPLY_PROGRESS);
     var events = PgIdentifier.Qualify(schema, "wh_event_store");
     var archive = PgIdentifier.Qualify(schema, "wh_event_archive");
-    var archived = PgIdentifier.Qualify(schema, "wh_collective_stamps_archive");
+    var archived = PgIdentifier.Qualify(schema, CollectiveTables.STAMPS_ARCHIVE);
     // #3028 addendum A.6, D5: an apply named by its id (a recapture's, or one the legacy settling pass settles) is read
     // whether or not it is stamped or left a stamp on the row, hot or archived (D4), wherever it was committed; it is still
     // read only in the row's tenant and only when it completed.
@@ -322,7 +324,7 @@ internal static class CollectiveStamps {
       PostgresArchiveConnection database, CollectiveMarkerQuery query, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(MarkersSql(database.Schema), connection);
-    command.Parameters.Add(new NpgsqlParameter("model", NpgsqlDbType.Text) { Value = query.Model });
+    command.Parameters.Add(new NpgsqlParameter(MODEL_PARAMETER, NpgsqlDbType.Text) { Value = query.Model });
     command.Parameters.Add(new NpgsqlParameter("row", NpgsqlDbType.Uuid) { Value = query.Row });
     command.Parameters.Add(new NpgsqlParameter("tenant", NpgsqlDbType.Text) { Value = (object?)query.Tenant ?? DBNull.Value });
     command.Parameters.Add(new NpgsqlParameter("after_cs", NpgsqlDbType.Bigint) { Value = query.AfterCommitSequence });
@@ -349,7 +351,7 @@ internal static class CollectiveStamps {
   /// </summary>
   internal static string MarkSql(string? schema) =>
     $"SELECT COALESCE(max(s.seq), 0) FROM {_bothTables(schema)} s "
-    + $"JOIN {PgIdentifier.Qualify(schema, "wh_collective_models")} m ON m.model_key = s.model_key "
+    + $"JOIN {PgIdentifier.Qualify(schema, CollectiveTables.MODELS)} m ON m.model_key = s.model_key "
     + "WHERE m.model_name = @model AND s.row_id = @row AND (@last::uuid IS NULL OR s.anchor_event_id IS DISTINCT FROM @last::uuid)";
 
   /// <summary>Reads the stamp mark a snapshot of <paramref name="rowId"/> records.</summary>
@@ -364,7 +366,7 @@ internal static class CollectiveStamps {
       PostgresArchiveConnection database, string modelName, Guid rowId, Guid? lastEventId, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(MarkSql(database.Schema), connection);
-    command.Parameters.Add(new NpgsqlParameter("model", NpgsqlDbType.Text) { Value = modelName });
+    command.Parameters.Add(new NpgsqlParameter(MODEL_PARAMETER, NpgsqlDbType.Text) { Value = modelName });
     command.Parameters.Add(new NpgsqlParameter("row", NpgsqlDbType.Uuid) { Value = rowId });
     command.Parameters.Add(new NpgsqlParameter("last", NpgsqlDbType.Uuid) { Value = (object?)lastEventId ?? DBNull.Value });
     return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
@@ -384,13 +386,13 @@ internal static class CollectiveStamps {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampsSqlTests.cs:Pending_LeavesOutAnApplyWhosePayloadWasForcedAwayAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveStampsSqlTests.cs:Pending_LeavesOutAnApplyThatStampedTheRecord_HotOrArchivedAsync</tests>
   internal static string PendingSql(string? schema) {
-    var absences = PgIdentifier.Qualify(schema, "wh_collective_absences");
-    var models = PgIdentifier.Qualify(schema, "wh_collective_models");
-    var progress = PgIdentifier.Qualify(schema, "wh_collective_apply_progress");
-    var stamps = PgIdentifier.Qualify(schema, "wh_collective_stamps");
+    var absences = PgIdentifier.Qualify(schema, CollectiveTables.ABSENCES);
+    var models = PgIdentifier.Qualify(schema, CollectiveTables.MODELS);
+    var progress = PgIdentifier.Qualify(schema, CollectiveTables.APPLY_PROGRESS);
+    var stamps = PgIdentifier.Qualify(schema, CollectiveTables.STAMPS);
     var events = PgIdentifier.Qualify(schema, "wh_event_store");
     var archive = PgIdentifier.Qualify(schema, "wh_event_archive");
-    var archivedStamps = PgIdentifier.Qualify(schema, "wh_collective_stamps_archive");
+    var archivedStamps = PgIdentifier.Qualify(schema, CollectiveTables.STAMPS_ARCHIVE);
     return "SELECT p.apply_id, p.event_id, p.entry_key, p.tenant, COALESCE(p.coverage, 0)::smallint "
       + $"FROM {absences} a JOIN {models} m ON m.model_name = a.model_name JOIN {progress} p ON p.model_key = m.model_key "
       + $"CROSS JOIN LATERAL (SELECT COALESCE((SELECT e.commit_sequence FROM {events} e WHERE e.event_id = p.event_id), "
@@ -436,7 +438,7 @@ internal static class CollectiveStamps {
 
   /// <summary>Closes an absence that has nothing pending, and the catch-up its cursor kept flagged for it.</summary>
   internal static string CloseSql(string? schema) =>
-    $"UPDATE {PgIdentifier.Qualify(schema, "wh_collective_absences")} SET caught_up_at = NOW() WHERE absence_id = @absence; "
+    $"UPDATE {PgIdentifier.Qualify(schema, CollectiveTables.ABSENCES)} SET caught_up_at = NOW() WHERE absence_id = @absence; "
     + $"UPDATE {PgIdentifier.Qualify(schema, "wh_perspective_cursors")} SET catch_up_pending = FALSE "
     + "WHERE stream_id = @row AND perspective_name = @perspective";
 
@@ -460,7 +462,7 @@ internal static class CollectiveStamps {
   /// <summary>The row's episodes away from its table that ended in a return (#3028 A.7), in the order they ended.</summary>
   internal static string EpisodesSql(string? schema) =>
     "SELECT a.kind, a.left_mark, a.unfinished, a.returned_mark, a.return_event_id "
-    + $"FROM {PgIdentifier.Qualify(schema, "wh_collective_absences")} a "
+    + $"FROM {PgIdentifier.Qualify(schema, CollectiveTables.ABSENCES)} a "
     + "WHERE a.model_name = @model AND a.row_id = @row AND a.kind IN (2, 3, 4) AND a.return_event_id IS NOT NULL "
     + "ORDER BY a.returned_mark, a.absence_id";
 
@@ -475,7 +477,7 @@ internal static class CollectiveStamps {
       PostgresArchiveConnection database, string modelName, Guid rowId, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(EpisodesSql(database.Schema), connection);
-    command.Parameters.Add(new NpgsqlParameter("model", NpgsqlDbType.Text) { Value = modelName });
+    command.Parameters.Add(new NpgsqlParameter(MODEL_PARAMETER, NpgsqlDbType.Text) { Value = modelName });
     command.Parameters.Add(new NpgsqlParameter("row", NpgsqlDbType.Uuid) { Value = rowId });
     var episodes = new List<CollectiveAbsenceEpisode>();
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -518,9 +520,9 @@ internal static class CollectiveStamps {
   /// </summary>
   private static string _bothTables(string? schema) =>
     "(SELECT model_key, row_id, life_id, apply_id, seq, anchor_event_id, anchor_commit_sequence FROM "
-    + PgIdentifier.Qualify(schema, "wh_collective_stamps")
+    + PgIdentifier.Qualify(schema, CollectiveTables.STAMPS)
     + " UNION ALL SELECT model_key, row_id, life_id, apply_id, seq, anchor_event_id, anchor_commit_sequence FROM "
-    + PgIdentifier.Qualify(schema, "wh_collective_stamps_archive") + ")";
+    + PgIdentifier.Qualify(schema, CollectiveTables.STAMPS_ARCHIVE) + ")";
 
   /// <summary>The forced losses among <c>@applies</c> (<c>wh_report_forced_collective_losses</c>).</summary>
   internal static string ForcedLossesSql(string? schema) =>
