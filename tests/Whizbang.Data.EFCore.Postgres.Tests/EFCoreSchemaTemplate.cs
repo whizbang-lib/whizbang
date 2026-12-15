@@ -175,8 +175,9 @@ internal static partial class EFCoreSchemaTemplate {
     // The reverse scripts the ledger records beside each migration (#2122): a template migrated before a down file
     // changed holds the old one, and a rollback test would run it.
     var library = typeof(Whizbang.Data.Postgres.PostgresMigrationProvider).Assembly;
+    // Any fixed order makes the hash stable; the migrations' own order is the one every list of them uses.
     foreach (var resource in library.GetManifestResourceNames()
-        .Where(static r => r.EndsWith(".down.sql", StringComparison.Ordinal)).Order(StringComparer.Ordinal)) {
+        .Where(static r => r.EndsWith(".down.sql", StringComparison.Ordinal)).Order(Whizbang.Data.Postgres.MigrationFileOrder.Instance)) {
       using var reader = new StreamReader(library.GetManifestResourceStream(resource)!);
       add(resource);
       add(reader.ReadToEnd());
