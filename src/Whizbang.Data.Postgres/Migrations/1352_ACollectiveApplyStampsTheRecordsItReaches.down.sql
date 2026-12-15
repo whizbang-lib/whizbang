@@ -7,6 +7,19 @@
 
 -- The snapshot fence as 279 left it (copied whole), before the helper it no longer calls goes.
 SELECT __SCHEMA__.drop_all_overloads('wh_collective_snapshot_fence');
+-- <docs>fundamentals/perspectives/snapshots#collectives</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveSnapshotFenceSqlTests.cs:Fence_WithNoCollectiveOfTheRowInFlight_IsQuiet_AndMarksTheStoresHighestCommitSequenceAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveSnapshotFenceSqlTests.cs:Fence_WithACollectiveOfTheRowStillQueued_IsInFlightAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveSnapshotFenceSqlTests.cs:Fence_WithACollectiveOfTheRowCompleteButUnstamped_IsInFlightAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveSnapshotFenceSqlTests.cs:Fence_IgnoresAnotherTenantsCollectives_AndCollectivesOfOtherTypesAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveSnapshotFenceSqlTests.cs:Fence_OfARowWithNoTenant_SeesOnlyCollectivesWithNoTenantAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveSnapshotFenceSqlTests.cs:Fence_AfterAMark_IsInFlight_WhenACollectiveOfTheRowWasStampedPastItAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveSnapshotFenceSqlTests.cs:Fence_OfAnEmptyStore_IsQuiet_WithNoMarkAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveSnapshotFenceSqlTests.cs:Fence_WithACollectiveOfTheRowDeadLetteredPartway_IsInFlightAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveSnapshotFenceSqlTests.cs:Fence_AfterTheDeadLetterIsRecovered_AndTheApplyCompleted_IsQuietAgainAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveSnapshotFenceSqlTests.cs:Fence_AfterTheDeadLetterIsPurged_IsQuietAgainAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveSnapshotFenceSqlTests.cs:Fence_IgnoresAnAbandonedCollectiveOfAnotherTenantOrTypeAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/CollectiveReplayRebuildIntegrationTests.cs:Rewind_AfterRecoveryCompletedACollectiveDeadLetteredPartway_FoldsItIntoTheRowsTheRecoveryReachedAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_collective_snapshot_fence(
   p_tenant TEXT,
   p_event_types TEXT[],
@@ -102,6 +115,25 @@ DELETE FROM __SCHEMA__.wh_settings WHERE setting_key = 'collective_stamping';
 
 -- Phase 3: the history-changing paths go back to their definitions before 1352 (1201, 1143, 1203, 1052).
 
+-- <docs>fundamentals/event-store/origin-version-order#every-place-that-decides-a-position</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceiveOrderVersioningSqlTests.cs:OneClaim_ACreatingEventStampedAfterItsUpdate_IsStoredFirst_OnceRuleTwoIsInForceAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceiveOrderVersioningSqlTests.cs:OverManyArrangementsWithRetroactiveStamps_TheStoredOrderIsTheReplaysOrder_UnderEachRuleAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorOriginMarksSqlTests.VersionFirst.cs:UnderRuleTwo_TheMarks_DeclareWhenTheReplayNeedsIt_AndExactlyThatWhenEveryEventIsVersionedAsync</tests>
+-- <docs>fundamentals/events/superseding-events#each-lane-counts-its-own-copy</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MixedOriginSlotSqlTests.cs:ANewCopyAfterACutCarriedItsKey_IsNotCountedAgain_AndLaterCutsOfItMoveNothingAsync</tests>
+-- <docs>fundamentals/security/subject-data-protection#how-it-works</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DataProtection/ProtectedEventsEndToEndTests.cs:AProtectedEvent_IsStoredAndSentAsCiphertext_TaggedWithItsSubjects_AndAPerspectiveAppliesPlaintextAsync</tests>
+-- <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DataProtection/DapperProtectedEventsTests.cs:AnOutboxCopy_IsStoredTaggedWithTheSubjectsItsMetadataCarriesAsync</tests>
+-- <docs>fundamentals/perspectives/rewind#after-the-cursor-in-its-origins-order</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceiveOriginVersionSqlTests.cs:APositionedVersionedEvent_ArrivingAfterUnpositionedUnversionedOnesWithHigherIds_DeclaresWhatTheReplayNeedsAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceiveOriginVersionSqlTests.cs:TheMarks_DeclareWhenTheReplayNeedsIt_WithVersionsAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorOriginMarksSqlTests.cs:TheMarks_DeclareExactlyWhenTheReplayNeedsIt_AndAs898sWalkDoesAsync</tests>
+-- <docs>fundamentals/work-coordinator/partition-assignment#the-intake-owner</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntakeOwnerQueuesSqlTests.cs:TheInboxChain_InMapMode_QueuesPerspectiveWorkNamingThePartitionsOwnerAsync</tests>
+-- <docs>fundamentals/work-coordinator/per-stream-drain#a-waiting-event-is-not-charged</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DrainHeldBackSqlTests.cs:AnEventHeldBackForTheFirstTime_GivesBackTheAttemptItsClaimChargedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DrainHeldBackSqlTests.cs:AnEventAlreadyWaiting_IsNotRefundedAgain_HoweverOftenTheDrainFetchesItsStreamAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DrainHeldBackSqlTests.cs:AWaitingEvent_IsStoredAndFetchedOnceItsHeadIs_InStreamOrder_ItsStateClearedAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__._wh_emit_received_events(
   p_instance_id UUID,
   p_lease_expiry TIMESTAMPTZ,
@@ -1196,6 +1228,22 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- <docs>fundamentals/work-coordinator/partition-assignment#ownership-by-map</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveEventsPartitionSqlTests.cs:StorePerspectiveEvents_PopulatesPartitionNumberAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RecoveredWorkReentrySqlTests.cs:ARecoveredPerspectiveWorkRow_IsStoredInTheShapeTheEventStoreChainStoresItInAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RecoveredWorkReentrySqlTests.cs:ARecoveredPerspectiveEvent_BehindItsCursor_FlagsTheCursorForRewindAsync</tests>
+-- <docs>fundamentals/event-store/version-ordering#reads</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RecoveredWorkReentrySqlTests.cs:ARecoveredPerspectiveEvent_BehindItsCursorInStreamOrder_ThoughItsIdSortsAfter_FlagsTheRewindAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RecoveredWorkReentrySqlTests.cs:ARecoveredPerspectiveEvent_AheadOfItsCursorInStreamOrder_ThoughItsIdSortsBefore_IsNotARewindAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RecoveredPerspectiveDeadLetterApplyTests.cs:ARecoveredPerspectiveWorkRow_IsApplied_AndReadsRecoveredOnceAppliedAsync</tests>
+-- <docs>fundamentals/work-coordinator/partition-assignment#ownership-by-map</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OwnershipByMapStoreSqlTests.cs:StorePerspectiveEvents_InMapMode_LeasesToTheCallerOnlyOnAPartitionItOwnsAsync</tests>
+-- <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveWorkStreamVersionSqlTests.cs:ThePerspectiveWorkStore_QueuesAStoredEvent_AtItsVersion_AndAnUnknownOneWithoutAnyAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/QueuedPerspectiveWorkCarriesItsStreamVersionGuardTests.cs:EveryFunctionThatQueuesPerspectiveWork_WritesItsEventsStreamVersionAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/StreamOrderNeverByIdGuardTests.cs:NoStoreReceiveOrReplayFunction_OrdersAStreamById_InItsLatestDefinitionAsync</tests>
+-- <docs>fundamentals/work-coordinator/partition-assignment#the-intake-owner</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntakeOwnerQueuesSqlTests.cs:StorePerspectiveEvents_InMapMode_RecordsThePartitionsOwnerAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.store_perspective_events(
   p_events JSONB,
   p_instance_id UUID,
@@ -1383,6 +1431,19 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- <docs>operations/infrastructure/resequencing-received-streams#what-a-re-sequence-changes</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.cs:Resequence_ASingleOriginStoredOutOfOrder_IsStoredInTheOriginsOrderAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.cs:Resequence_RewindsEveryPerspectiveOfTheStreamFromItsStart_AndLeavesTheCollectiveSinkAloneAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.cs:Apply_AnAppendDuringTheRun_WaitsForIt_AndLandsAfterTheStreamsLastVersionAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.cs:Apply_APlanTheStreamNoLongerMatches_ChangesNothingAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.cs:Apply_APlanThatIsNotAPermutationOfItsVersions_IsRefusedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.cs:Apply_ACompletionThatRacesTheFlag_LeavesTheRewindAskedForAsync</tests>
+-- <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveWorkStreamVersionSqlTests.cs:TheResequence_MovesTheQueuedCopies_WithTheVersionsItRenumbersAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/QueuedPerspectiveWorkCarriesItsStreamVersionGuardTests.cs:EveryFunctionThatQueuesPerspectiveWork_WritesItsEventsStreamVersionAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/QueuedPerspectiveWorkCarriesItsStreamVersionGuardTests.cs:EveryFunctionThatRenumbersEvents_KeepsTheQueuedCopiesOfTheirVersionsAsync</tests>
+-- <docs>fundamentals/event-store/origin-version-order#the-rule-version</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.VersionFirst.cs:Apply_APlanMadeByAnotherRuleThanTheOneInForce_ChangesNothing_SoAMixedFleetStoresOneOrderAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_resequence_stream_by_rule(
   p_stream_id UUID,
   p_event_ids UUID[],
@@ -1496,6 +1557,26 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- <docs>fundamentals/perspectives/rewind#one-order-for-a-stream</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Cursors/PerspectiveCursorOneOrderSqlTests.cs:CompleteCursorWork_AnEarlierVersionThanTheCursor_LeavesTheCursorWhereItIsAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Cursors/PerspectiveCursorOneOrderSqlTests.cs:CompleteCursorWork_AReplayAtTheLastVersion_MovesTheCursorStoresItsFrontierAndClearsTheFlagAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Cursors/PerspectiveCursorOneOrderSqlTests.cs:CompleteCursorWork_APositionBelowTheTrigger_KeepsTheFlagAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Cursors/PerspectiveCursorOneOrderSqlTests.cs:CompleteCursorWork_APendingRowBelowTheCursorByVersion_IsFlagged_UnlessAReplayReadItAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Cursors/PerspectiveCursorOneOrderSqlTests.cs:CompleteCursorWork_AStreamWithNoCursor_GetsOneAtTheReportedEventAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Cursors/PerspectiveCursorOneOrderSqlTests.cs:CompleteCursorWork_AnEventTheStoreDoesNotHold_CreatesNoCursorAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Cursors/PerspectiveCursorOneOrderSqlTests.cs:CompleteCursor_AStreamWithNoCursor_GetsTheSameCursorOnTheImmediateAndTheBatchedPathAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveRewindLoopTests.cs:TwoServices_SupersededReap_Redelivery_AndRewind_TogetherConverge_WithNoLoopAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveRewindLoopTests.cs:AStuckCursorOnTheHighestIdAtTheLowestVersion_ConvergesAfterOneRewind_AndARequeuedCopyIsNotRewoundAsync</tests>
+-- <docs>fundamentals/perspectives/rewind#cursor-generation</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorGenerationSqlTests.cs:AnInstantCompletion_WithAStaleGeneration_LeavesTheNewerRewindAndThePosition_ACurrentOneIsWrittenAsync</tests>
+-- <docs>fundamentals/perspectives/rewind#origin-marks</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorOriginMarksSqlTests.cs:AnInstantCompletion_RecordsTheMarksTooAsync</tests>
+-- <docs>fundamentals/perspectives/rewind#after-the-cursor-in-its-origins-order</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorOriginMarksSqlTests.FollowsOriginOrder.cs:AnInstantCompletion_APendingRowBelowTheCursorThatFollowsItInItsOriginsOrder_IsNoStragglerAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorOriginMarksSqlTests.FollowsOriginOrder.cs:AnInstantCompletion_APendingRowBeforeAnAppliedEventOfItsOrigin_IsAStragglerAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorOriginMarksSqlTests.FollowsOriginOrder.cs:AnInstantCompletion_APendingRowBelowACursorOnAnotherOrigin_IsAStragglerAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveRewindLoopTests.InversionByOriginPosition.cs:AnEventAfterTheCursorByOriginPosition_StoredWithALowerLocalSequence_IsAppliedWithoutARewindAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveRewindLoopTests.InversionByOriginPosition.cs:AnEventBeforeTheCursorByOriginPosition_StoredWithALowerLocalSequence_IsRewoundAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.complete_perspective_cursor_work(
   p_stream_id UUID,
   p_perspective_name TEXT,
@@ -1716,6 +1797,10 @@ $$ LANGUAGE plpgsql;
 
 -- Phase 3: the rebuild cursor writes go back to 273, 556 and 906.
 
+-- <docs>fundamentals/perspectives/rebuild#archived-data</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedStreamRebuildSqlTests.cs:Completer_TheCursorOfAStreamArchivedWhole_IsParked_AndTheRestoreBringsItBackAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedStreamRebuildSqlTests.cs:Completer_TheCursorOfAHotStream_IsWrittenLive_AndNothingIsParkedAsync</tests>
+-- <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperArchivedStreamRebuildTests.cs:Completer_TheCursorOfAStreamArchivedWhole_IsParked_AndTheRestoreBringsItBackAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_complete_rebuilt_cursor(
   p_stream_id UUID,
   p_perspective_name TEXT,
@@ -1764,6 +1849,9 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- <docs>fundamentals/perspectives/rebuild#batched-reads</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedStreamRebuildSqlTests.cs:Completer_WritesEveryCursorOfAFlush_WithOneStatement_ParkedAndLiveAlikeAsync</tests>
+-- <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperArchivedStreamRebuildTests.cs:Completer_WritesEveryCursorOfAFlush_WithOneStatement_ParkedAndLiveAlikeAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_complete_rebuilt_cursors(
   p_stream_ids UUID[],
   p_perspective_names TEXT[],
@@ -1833,6 +1921,9 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- <docs>fundamentals/perspectives/rewind#order-guarantee</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StrictOrderRebuildHoldSqlTests.cs:Completing_WritesEachCursorStillHeld_AndReleasesIt_ALapsedOneIsNotWrittenAsync</tests>
+-- <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStrictRebuildHoldTests.cs:AHold_IsSeenByTheCursorReads_AndTheRebuildsCursorWriteReleasesItAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_complete_held_rebuilt_cursors(
   p_stream_ids UUID[],
   p_perspective_names TEXT[],
@@ -1914,6 +2005,15 @@ $$;
 
 -- Phase 3: the removal hand-on goes back to 538.
 
+-- <docs>fundamentals/events/superseding-events#the-reaper</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SupersedingEventReaperSqlTests.cs:Reap_ACursorOnTheOlderCopy_WhoseNewerCopyItsPerspectiveApplied_MovesOnToIt_AndTheOlderIsReapedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SupersedingEventReaperSqlTests.cs:Reap_ACursorOnTheOlderCopy_WhoseNewerCopyIsStillPending_StaysAndKeepsItAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SupersedingEventReaperSqlTests.cs:Reap_ACursorFlaggedForARewind_IsLeftToTheRewindAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SupersedingEventReaperSqlTests.cs:Reap_ACursorOnAnOlderCopyStoredAboveTheNewest_MovesBackToTheNewest_AndTheOlderIsReapedAsync</tests>
+-- <docs>fundamentals/events/retired-event-types#cursors-and-snapshots</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RetiredEventTypePurgeSqlTests.cs:Retire_ACursorOnARetiredEvent_StepsBackToTheEventBeforeIt_AndTheStreamIsPurgedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RetiredEventTypePurgeSqlTests.cs:Retire_ACursorWithNoEarlierEventToStepBackTo_KeepsTheStreamWaitingAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RetiredEventTypePurgeSqlTests.cs:Retire_ACursorWithOtherWorkPendingBeforeIt_KeepsTheStreamWaitingAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__._wh_hand_on_cursors(p_leaving UUID[], p_streams UUID[], p_newest_copy BOOLEAN)
 RETURNS INTEGER AS $$
 DECLARE

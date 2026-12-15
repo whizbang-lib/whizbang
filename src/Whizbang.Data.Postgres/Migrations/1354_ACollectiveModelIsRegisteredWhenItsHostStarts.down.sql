@@ -6,6 +6,10 @@
 
 DROP FUNCTION IF EXISTS __SCHEMA__.wh_register_collective_models(TEXT[], TEXT[]);
 
+-- <docs>fundamentals/messaging/collective-events#absences</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveCoverageAbsenceTests.cs:H38_EvictedRowWokenByAnEvent_CaughtUpBeforeTheWakingEvent_OrNotAsync</tests>
+-- <docs>fundamentals/perspectives/row-retention#what-an-eviction-removes</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EvictedRowCoverageSqlTests.cs</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__._wh_evict_perspective_row_companions(
   p_table_name TEXT,
   p_row_ids UUID[])

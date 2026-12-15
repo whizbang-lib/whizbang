@@ -3,6 +3,8 @@
 
 -- Reverses 1355: both functions go back to 1352's.
 
+-- <docs>fundamentals/messaging/collective-events#a-history-change-decides-again</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReconcileRewindDeclarationSqlTests.cs:AReceivedEventStoredBehindItsCursor_RecordsWhereTheHistoryChanged_TheEarliestWhileTheFlagIsSetAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__._wh_emit_received_events(
   p_instance_id UUID,
   p_lease_expiry TIMESTAMPTZ,
@@ -1107,6 +1109,11 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- <docs>fundamentals/messaging/collective-events#a-history-change-decides-again</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RetiredEventTypePurgeSqlTests.cs:Retire_ACursorOnARetiredEvent_StepsBackToTheEventBeforeIt_AndTheStreamIsPurgedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SupersedingEventReaperSqlTests.cs:Reap_ACursorOnAnOlderCopyStoredAboveTheNewest_MovesBackToTheNewest_AndTheOlderIsReapedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SupersedingEventReaperSqlTests.cs:Reap_ACursorOnTheOlderCopy_WhoseNewerCopyItsPerspectiveApplied_MovesOnToIt_AndTheOlderIsReapedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveStampingConvergenceTests.cs:H07_RewriteRemovesTheAnchor_ReDecidesAtTheCommitOrderCutOfTheAnchorAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__._wh_hand_on_cursors(p_leaving UUID[], p_streams UUID[], p_newest_copy BOOLEAN)
 RETURNS INTEGER AS $$
 DECLARE
