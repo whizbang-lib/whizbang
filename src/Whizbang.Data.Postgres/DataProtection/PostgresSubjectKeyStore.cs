@@ -290,7 +290,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
         var purpose = reader.GetString(1);
-        rows.Add((new ProtectedIndexSlice(reader.GetString(0), purpose.Length == 0 ? null : purpose),
+        rows.Add((_slice(reader.GetString(0), purpose),
           reader.GetGuid(2), reader.GetInt32(3), (byte[])reader[4], reader.GetString(5)));
       }
     }
@@ -495,13 +495,9 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
   // Unwraps one key under <paramref name="kekId"/>: every version of a subject key one of whose versions is under it,
   // else an index key.
   private async Task _probeAsync(string kekId, SubjectIdentity identity, CancellationToken cancellationToken) {
-    await using (var command = _dataSource.CreateWhizbangCommand(
-      $"SELECT {VERSION_COLUMNS} FROM {_table} t WHERE t.kek_id = $1 OR $1 = ANY(t.previous_kek_ids) LIMIT 1")) {
-      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = kekId });
-      var versions = await _readVersionsAsync(command, identity, cancellationToken).ConfigureAwait(false);
-      if (versions.Count > 0) {
-        return;
-      }
+    var versions = await _subjectKeyUnderAsync(kekId, identity, cancellationToken).ConfigureAwait(false);
+    if (versions.Count > 0) {
+      return;
     }
     await using var index = _dataSource.CreateWhizbangCommand(
       $"SELECT data_class, purpose, dek_id, key_version, wrapped_key FROM {_indexTable} WHERE kek_id = $1 LIMIT 1");
@@ -509,10 +505,22 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
     await using var reader = await index.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
     var purpose = reader.GetString(1);
-    await Wrapper.UnwrapAsync((byte[])reader[4], kekId,
-      _indexAssociatedData(new ProtectedIndexSlice(reader.GetString(0), purpose.Length == 0 ? null : purpose), reader.GetGuid(2), reader.GetInt32(3)),
+    await Wrapper.UnwrapAsync((byte[])reader[4], kekId, _indexAssociatedData(_slice(reader.GetString(0), purpose), reader.GetGuid(2), reader.GetInt32(3)),
       cancellationToken).ConfigureAwait(false);
   }
+
+  // Every version of one subject key with a version under <paramref name="kekId"/>, unwrapped; empty when none is.
+  private async Task<Dictionary<SubjectKeyRef, List<SubjectKey>>> _subjectKeyUnderAsync(string kekId, SubjectIdentity identity,
+      CancellationToken cancellationToken) {
+    await using var command = _dataSource.CreateWhizbangCommand(
+      $"SELECT {VERSION_COLUMNS} FROM {_table} t WHERE t.kek_id = $1 OR $1 = ANY(t.previous_kek_ids) LIMIT 1");
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = kekId });
+    return await _readVersionsAsync(command, identity, cancellationToken).ConfigureAwait(false);
+  }
+
+  // An index key's (class, purpose) as stored: no purpose is stored as ''.
+  private static ProtectedIndexSlice _slice(string dataClass, string purpose) => new(dataClass, purpose.Length == 0 ? null : purpose);
+
 
   /// <summary>
   /// Re-wraps at most <paramref name="max"/> keys that are under another key encryption key under the current one, and
@@ -660,7 +668,7 @@ public sealed class PostgresSubjectKeyStore : ISubjectKeyStore, IAsyncDisposable
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
         var purpose = reader.GetString(1);
-        rows.Add((new ProtectedIndexSlice(reader.GetString(0), purpose.Length == 0 ? null : purpose),
+        rows.Add((_slice(reader.GetString(0), purpose),
           reader.GetGuid(2), reader.GetInt32(3), (byte[])reader[4], reader.GetString(5)));
       }
     }
