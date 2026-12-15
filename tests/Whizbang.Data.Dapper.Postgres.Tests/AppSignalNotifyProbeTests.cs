@@ -31,11 +31,16 @@ public class AppSignalNotifyProbeTests : PostgresTestBase {
     }, cancellationToken);
     await waiting.Task.WaitAsync(cancellationToken);
 
+    // The bound fails a hang instead of hanging the run; a probe that stops finishes far inside it.
     var disposal = probe.DisposeAsync().AsTask();
-    var finished = await Task.WhenAny(disposal, Task.Delay(_disposeBound, cancellationToken)) == disposal;
+    try {
+      await disposal.WaitAsync(_disposeBound, cancellationToken);
+    } catch (TimeoutException ex) {
+      throw new TimeoutException(
+        $"Disposing the probe did not end its wait within {_disposeBound.TotalSeconds:0} s.", ex);
+    }
 
-    await Assert.That(finished).IsTrue()
+    await Assert.That(disposal.IsCompletedSuccessfully).IsTrue()
       .Because("disposing the probe must end its wait even when the wait never sees the cancellation");
-    await disposal;
   }
 }

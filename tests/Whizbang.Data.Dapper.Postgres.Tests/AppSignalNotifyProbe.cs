@@ -17,7 +17,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// inside the scope under test would otherwise be held back until that scope commits, and prove nothing.
 /// </para>
 /// <para>
-/// Disposal does not rely on cancelling the pump's wait alone (#3124). Npgsql 10.0.1's wait checks its token and then
+/// Disposal does not rely on canceling the pump's wait alone (#3124). Npgsql 10.0.1's wait checks its token and then
 /// re-arms the read's own cancellation source, and re-arming discards a cancel delivered in between, so the wait can go
 /// on reading an idle socket. The probe also listens on a stop channel of its own, and disposal sends a notification on
 /// it from another connection once the cancel is requested: the notification reaches the probe's connection whether its
