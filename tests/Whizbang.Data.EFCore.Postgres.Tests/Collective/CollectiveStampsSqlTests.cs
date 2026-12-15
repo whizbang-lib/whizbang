@@ -162,6 +162,45 @@ public class CollectiveStampsSqlTests : EFCoreTestBase {
     await Assert.That(restored).IsEqualTo("2:null").Because("the parked cursor comes back; a missing flag reads as no catch-up");
   }
 
+  // #3028 A.7 (H36, and part 2's restore): a stream's archived records that are back return at its last archived event.
+  // The parked cursor of the record's perspective comes back live, flagged for the catch-up; a dropped record's absence
+  // (kind 3) waits for its perspective's run to make the record again; a stream with nothing archived returns none.
+  [Test]
+  public async Task ReturnArchived_ReturnsTheMovedRecords_AtTheLastArchivedEvent_WithTheParkedCursorBackAndFlaggedAsync() {
+    var stream = Guid.CreateVersion7();
+    var (first, last, parkedAt) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    const string PERSPECTIVE = "Tests.ReturnedPerspective";
+    await _executeAsync("SELECT * FROM reconcile_perspective_registry(@p::jsonb, @svc)",
+      ("p", $$"""[{"ClrTypeName":"{{MODEL}}","TableName":"wh_per_returned","SchemaJson":{},"SchemaHash":"h","ServiceName":"returning","PerspectiveName":"{{PERSPECTIVE}}"}]"""),
+      ("svc", "returning"));
+    await _executeAsync(
+      "INSERT INTO wh_event_archive (event_id, stream_id, event_type, version) VALUES (@a, @s, 'T', 1), (@b, @s, 'T', 2)",
+      ("a", first), ("b", last), ("s", stream));
+    await _executeAsync(
+      "INSERT INTO wh_collective_absences (model_name, row_id, life_id, kind, left_mark) VALUES (@m, @s, @s, 2, 0), ('Tests.Dropped', @s, @s, 3, 0)",
+      ("m", MODEL), ("s", stream));
+    await _executeAsync(
+      "INSERT INTO wh_event_archive_cursors (stream_id, perspective_name, cursor_row) VALUES (@s, @p, jsonb_build_object("
+      + "'stream_id', @s, 'perspective_name', @p, 'last_event_id', @e, 'status', 2, 'processed_at', now()))",
+      ("s", stream), ("p", PERSPECTIVE), ("e", parkedAt));
+
+    var returned = await _scalarAsync<int>("SELECT _wh_collective_return_archived(@s)", ("s", stream));
+    var none = await _scalarAsync<int>("SELECT _wh_collective_return_archived(@s)", ("s", Guid.CreateVersion7()));
+
+    await Assert.That((returned, none)).IsEqualTo((1, 0));
+    await Assert.That(await _scalarAsync<string>(
+        "SELECT string_agg(kind || ':' || COALESCE((return_event_id = @l)::text, 'open'), ',' ORDER BY kind) FROM wh_collective_absences WHERE row_id = @s",
+        ("l", last), ("s", stream)))
+      .IsEqualTo("2:true,3:open").Because("the moved record returns at the stream's last archived event; the dropped one waits");
+    await Assert.That(await _scalarAsync<string>(
+        "SELECT (status & 32)::text || ':' || catch_up_pending || ':' || (rewind_trigger_event_id = @l) || ':' || (last_event_id = @e) "
+        + "FROM wh_perspective_cursors WHERE stream_id = @s AND perspective_name = @p",
+        ("l", last), ("e", parkedAt), ("s", stream), ("p", PERSPECTIVE)))
+      .IsEqualTo("32:true:true:true").Because("the parked cursor comes back as it was, flagged for the catch-up");
+    await Assert.That(await _scalarAsync<long>("SELECT count(*) FROM wh_event_archive_cursors WHERE stream_id = @s", ("s", stream)))
+      .IsEqualTo(0L).Because("a live cursor stands in for it now");
+  }
+
   // #3028 D14, E26: a per-backend cache hands interleaved blocks to two backends, so neither the stamps' order nor the
   // applies' (the order a catch-up advances through) would follow time.
   [Test]
