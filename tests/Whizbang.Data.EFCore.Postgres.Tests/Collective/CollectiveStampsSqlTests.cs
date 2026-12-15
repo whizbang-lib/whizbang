@@ -296,7 +296,11 @@ public class CollectiveStampsSqlTests : EFCoreTestBase {
   public async Task AReturn_IsMarkedWhereCommitOrderStands_SoACollectiveArchivedBeforeItIsPendingAsync() {
     var (row, life) = (Guid.CreateVersion7(), Guid.CreateVersion7());
     var model = await _scalarAsync<int>("SELECT wh_collective_model_key(@m)", ("m", MODEL));
-    // Committed in commit order, then archived whole: its sequence is the commit order's newest, and no hot row holds it.
+    // Committed in commit order, then archived whole: its sequence is the commit order's newest, above every hot row's, and no
+    // hot row holds it.
+    _ = await _scalarAsync<long>(
+      "SELECT setval('wh_commit_seq', GREATEST((SELECT COALESCE(max(commit_sequence), 0) FROM wh_event_store), "
+      + "(SELECT last_value FROM wh_commit_seq)) + 1)");
     var archived = await _collectiveAsync(await _scalarAsync<long>("SELECT nextval('wh_commit_seq')"), archived: true);
     var apply = await _scalarAsync<long>(
       "INSERT INTO wh_collective_apply_progress (event_id, entry_key, through_id, completed, applied_at, stamped, tenant, model_key, coverage) "

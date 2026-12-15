@@ -87,7 +87,7 @@ public class CollectiveOptionsRecaptureTests {
     // The host's metrics, as a host registers them, so the mismatch is counted where the listener reads it.
     await h.ReconfigureAsync(s => s.AddMetrics().AddSingleton<WhizbangMetrics>().AddSingleton<PerspectiveMetrics>()
       .AddCollectiveDefaults(d => d.ArchivedRows = AbsentRowTreatment.Skip));
-    using var mismatches = new MismatchListener();
+    using var mismatches = new MismatchListener(h);
     await h.RebuildAsync(a);
 
     await Assert.That(await h.FieldAsync(a, "Bonus")).IsEqualTo("10").Because("the recorded Defer decided the catch-up, and stands");
@@ -296,30 +296,39 @@ public class CollectiveOptionsRecaptureTests {
       .IsEqualTo(0L).Because("a dry run flags nothing");
   }
 
-  /// <summary>Collects the kinds of <c>whizbang.collective.apply.fingerprint_mismatch</c> recorded while it listens.</summary>
+  /// <summary>
+  /// One host's <c>whizbang.collective.apply.fingerprint_mismatch</c> kinds, read as a collector reads them: the counter is
+  /// observable (PassiveCounter), so its totals are asked for when read, and only this host's instrument is listened to.
+  /// </summary>
   private sealed class MismatchListener : IDisposable {
     private readonly MeterListener _listener = new();
-    private readonly Lock _gate = new();
+    private readonly HashSet<string> _kinds = [];
 
-    public MismatchListener() {
+    public MismatchListener(CollectiveHarness h) {
+      var counter = h.Services.GetRequiredService<PerspectiveMetrics>().CollectiveFingerprintMismatches.Instrument;
       _listener.InstrumentPublished = (instrument, listener) => {
-        if (instrument.Name == "whizbang.collective.apply.fingerprint_mismatch") {
+        if (ReferenceEquals(instrument, counter)) {
           listener.EnableMeasurementEvents(instrument);
         }
       };
-      _listener.SetMeasurementEventCallback<long>((_, _, tags, _) => {
+      _listener.SetMeasurementEventCallback<long>((_, value, tags, _) => {
         foreach (var tag in tags) {
-          if (tag.Key == "kind" && tag.Value is string kind) {
-            lock (_gate) {
-              Kinds.Add(kind);
-            }
+          if (tag.Key == "kind" && tag.Value is string kind && value > 0) {
+            _kinds.Add(kind);
           }
         }
       });
       _listener.Start();
     }
 
-    public List<string> Kinds { get; } = [];
+    /// <summary>The kinds counted so far.</summary>
+    public IReadOnlyCollection<string> Kinds {
+      get {
+        _kinds.Clear();
+        _listener.RecordObservableInstruments();
+        return [.. _kinds];
+      }
+    }
 
     public void Dispose() => _listener.Dispose();
   }
