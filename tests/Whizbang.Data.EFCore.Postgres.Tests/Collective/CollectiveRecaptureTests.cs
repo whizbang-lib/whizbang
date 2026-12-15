@@ -282,28 +282,28 @@ public class CollectiveRecaptureTests {
       typeof(StampAccount), typeof(StampFlagWithLedger), typeof(StampSiblingHandler), "Probe", CollectiveScopeHandling.Framework,
       CollectiveSpecKind.Linq, invoker);
 
-    var eager = CollectiveSiblingReads.Inspect(entry(static (_, _, q) => {
+    var (eagerOptions, eagerReason) = CollectiveSiblingReads.Inspect(entry(static (_, _, q) => {
       var ledgers = q.Of<StampLedger>();
       return new CollectiveSpec<StampAccount>(s => s.SetProperty(a => a.Flagged, true)) { Where = r => ledgers.Any(l => l.Id == r.Id) };
     }), new StampSiblingHandler(), collective);
-    var noWhere = CollectiveSiblingReads.Inspect(entry(static (_, _, _) =>
+    var (_, noWhereReason) = CollectiveSiblingReads.Inspect(entry(static (_, _, _) =>
       new CollectiveSpec<StampAccount>(s => s.SetProperty(a => a.Flagged, true))), new StampSiblingHandler(), collective);
-    var ownWhere = CollectiveSiblingReads.Inspect(entry(static (_, _, _) =>
+    var (ownWhereOptions, ownWhereReason) = CollectiveSiblingReads.Inspect(entry(static (_, _, _) =>
       new CollectiveSpec<StampAccount>(s => s.SetProperty(a => a.Flagged, true)) { Where = r => r.Data.Priority == "High" }),
       new StampSiblingHandler(), collective);
-    var notASpec = CollectiveSiblingReads.Inspect(entry(static (_, _, _) => "not a spec"), new StampSiblingHandler(), collective);
+    var (notASpecOptions, notASpecReason) = CollectiveSiblingReads.Inspect(entry(static (_, _, _) => "not a spec"), new StampSiblingHandler(), collective);
 
-    await Assert.That(eager.Reason).IsEqualTo(CollectiveSiblingReads.WHILE_BUILDING);
-    await Assert.That(eager.Options).IsNull();
-    await Assert.That(ownWhere.Options).IsSameReferenceAs(CollectiveApplyOptions.Inherit);
-    await Assert.That(notASpec.Options).IsNull().Because("what the handler built is no spec, so it carries no options");
+    await Assert.That(eagerReason).IsEqualTo(CollectiveSiblingReads.WHILE_BUILDING);
+    await Assert.That(eagerOptions).IsNull();
+    await Assert.That(ownWhereOptions).IsSameReferenceAs(CollectiveApplyOptions.Inherit);
+    await Assert.That(notASpecOptions).IsNull().Because("what the handler built is no spec, so it carries no options");
     await Assert.That(CollectiveCoverageBits.SoftDeletedRows(null)).IsEqualTo(SoftDeletedRowTreatment.Apply)
       .Because("an apply that recorded no coverage is payload version 0, whose behavior was Apply");
     await Assert.That(CollectiveCoverageBits.SoftDeletedRows(0)).IsEqualTo(SoftDeletedRowTreatment.Apply);
     await Assert.That(CollectiveCoverageBits.SoftDeletedRows(2 | (3 << 2))).IsEqualTo(SoftDeletedRowTreatment.Defer);
-    await Assert.That(noWhere.Reason).IsNull();
-    await Assert.That(ownWhere.Reason).IsNull().Because("a predicate that reads only its own row is decided again");
-    await Assert.That(notASpec.Reason).IsNull();
+    await Assert.That(noWhereReason).IsNull();
+    await Assert.That(ownWhereReason).IsNull().Because("a predicate that reads only its own row is decided again");
+    await Assert.That(notASpecReason).IsNull();
     await Assert.That(() => CollectiveSiblingReads.Inspect(
         entry(static (_, _, _) => throw new NotSupportedException("the handler's own failure")), new StampSiblingHandler(), collective))
       .Throws<NotSupportedException>().Because("a handler's own failure is not a sibling read, and is not swallowed");
@@ -365,6 +365,28 @@ public class CollectiveRecaptureTests {
       .Throws<InvalidOperationException>().Because("a pass that does not exist cannot be moved on");
     await Assert.That(await recapture.ContinueOpenPassesAsync()).IsEqualTo(0);
     await Assert.That(await new CollectiveLegacySettling(bare, database).ContinueOpenPassesAsync()).IsEqualTo(0);
+  }
+
+  [Test]
+  public async Task AHistoryChange_DecidesAStampAgain_AndARecaptureOfAnotherApply_KeepsItAsRecordedAsync() {
+    var (h, rows, flag) = await _flaggedAsync();
+    await using var owned = h;
+    var events = await h.StreamOrderAsync(rows[0]);
+    StampRelease.FlagPriority = "High";
+    var other = await h.AppendCollectiveAsync(new StampFlagByPriority { Scope = CollectiveHarness.Scope() });
+    await h.ApplyAsync(other);
+    var before = (await h.StampsAsync(rows[0], flag)).Single();
+
+    // A history change at the stream's first event decides the flag's stamp again, on the same history: it still reaches.
+    await CollectivePhases.HistoryChangedAsync(h, rows[0], events[0]);
+    // A recapture of the other apply only: the flag's stamp is not its to decide, and folds as recorded.
+    StampRelease.FlagPriority = "Low";
+    _ = await _recapture(h).RunAsync(typeof(StampAccount), [other], dryRun: false);
+    _ = await h.DrainRewindsAsync();
+
+    await Assert.That((await h.StampsAsync(rows[0], flag)).Single().Anchor).IsEqualTo(before.Anchor);
+    await Assert.That(await h.StampsAsync(rows[0], other)).IsEmpty().Because("the other apply was decided again, and dropped");
+    await Assert.That(await h.FieldAsync(rows[0], "Flagged")).IsEqualTo("true").Because("the flag's recorded stamp still folds");
   }
 
   [Test]
