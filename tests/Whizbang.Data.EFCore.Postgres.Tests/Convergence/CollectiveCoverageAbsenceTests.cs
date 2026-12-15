@@ -48,7 +48,7 @@ public class CollectiveCoverageAbsenceTests {
     await Assert.That(openWhileAway).IsEqualTo(1L).Because("one absence record while away, whatever the applies since");
     var stamps = await h.StampsAsync(a);
     await Assert.That(stamps.Select(s => s.CollectiveId).ToList()).IsEquivalentTo(applies, TUnit.Assertions.Enums.CollectionOrdering.Matching);
-    await Assert.That(CollectiveHarness.Anchors(stamps).Distinct().ToList()).IsEquivalentTo(new[] { events[^1] })
+    await Assert.That(CollectiveHarness.Anchors(stamps).Distinct().ToList()).IsEquivalentTo([events[^1]])
       .Because("every catch-up stamp anchors at the event the record left on");
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
@@ -93,7 +93,7 @@ public class CollectiveCoverageAbsenceTests {
     await h.DrainRewindsAsync();
 
     await Assert.That(await h.FieldAsync(a, "Balance")).IsEqualTo("5").Because("the reset folds before the new generation's credit");
-    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, reset))).IsEquivalentTo(new[] { events[^1] });
+    await Assert.That(CollectiveHarness.Anchors(await h.StampsAsync(a, reset))).IsEquivalentTo([events[^1]]);
     var verdict = await h.VerdictAsync(a);
     await Assert.That(verdict.Converges).IsTrue().Because(verdict.ToString());
   }
@@ -354,9 +354,9 @@ public class CollectiveCoverageAbsenceTests {
 
     var optOuts = new[] { typeof(CollectiveApplyForAttribute), typeof(CollectiveDefaults), typeof(CollectiveApplyOptions), typeof(ResolvedCollectiveOptions) }
       .SelectMany(t => t.GetProperties().Select(p => $"{t.Name}.{p.Name}"))
-      .Where(n => n.Contains("Stamp", StringComparison.OrdinalIgnoreCase) || n.Contains("OptOut", StringComparison.OrdinalIgnoreCase))
       // The stamp prune's bounds (#3028 D4) size the work that keeps stamps bounded; neither turns stamping off.
-      .Where(n => !n.Contains(".StampPrune", StringComparison.Ordinal))
+      .Where(n => (n.Contains("Stamp", StringComparison.OrdinalIgnoreCase) || n.Contains("OptOut", StringComparison.OrdinalIgnoreCase))
+        && !n.Contains(".StampPrune", StringComparison.Ordinal))
       .ToList();
 
     await Assert.That(optOuts).IsEmpty().Because("stamping is always on (D15)");
