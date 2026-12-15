@@ -1739,7 +1739,7 @@ public partial class DapperWorkCoordinator(
           prefix + "claim_work(@Id, @Svc, @Host, @Pid, @Max, @Part, @Lease, @Fresh, @Rows, @Steal, @Persp, "
           + "p_assignment_epoch => @AssignmentEpoch, p_assignment_revision => @AssignmentRevision, p_alive_lock_held => @AliveLockHeld, "
           + "p_lifecycle_phase => @LifecyclePhase, p_acquire_inbox => @AcquireInbox, p_derivation_scheme => @DerivationScheme, "
-          + "p_drain_stores => @DrainStores, p_minimum_share => @MinimumWorkShare)",
+          + "p_drain_stores => @DrainStores, p_minimum_share => @MinimumWorkShare, p_outbox_head_overfetch => @OutboxHeadOverfetch)",
           "@Id", "@Part", epochColumn: "PartitionEpoch", partitionColumn: "TenurePartition"),
         new {
           Id = request.InstanceId,
@@ -1769,6 +1769,8 @@ public partial class DapperWorkCoordinator(
           request.DrainStores,
           // 1232 (#3007): the share of the inbox acquisition's bound fresh and re-taken rows are each guaranteed.
           request.MinimumWorkShare,
+          // 1340 (#3104): how many candidate rows per outbox stream head the claim reads, as the host configured.
+          request.OutboxHeadOverfetch,
         },
         commandTimeout: CoordinatorCommandTimeout.SECONDS);
     } finally {
