@@ -83,6 +83,9 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
         ALTER TABLE {_schema}.wh_central_destroy_audit ADD COLUMN IF NOT EXISTS pepper_id TEXT NULL;
         """);
       await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      // #3089: a key encryption key retired while keys, or a signing key, are still under it stops the service here.
+      await _keys.VerifyKeyEncryptionKeysAsync(cancellationToken).ConfigureAwait(false);
+      await _verifySigningKeysAsync(cancellationToken).ConfigureAwait(false);
       _ready = true;
     } finally {
       _readyGate.Release();
@@ -263,6 +266,45 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
       """);
     _add(command, key.KeyId, key.WrappedPrivateKey, key.KekId, key.PublicKey, key.CreatedAt, dueBefore);
     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>How many signing keys each key encryption key wraps (#3089).</summary>
+  internal async ValueTask<IReadOnlyList<(string KekId, long Keys)>> SigningKeysByKeyEncryptionKeyAsync(CancellationToken cancellationToken) {
+    await using var command = _dataSource.CreateCommand(
+      $"SELECT kek_id, count(*) FROM {_schema}.wh_central_signing_keys GROUP BY kek_id ORDER BY kek_id");
+    List<(string KekId, long Keys)> found = [];
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      found.Add((reader.GetString(0), reader.GetInt64(1)));
+    }
+    return found;
+  }
+
+  // Unwraps one signing key under each key encryption key other than the current one (#3089): one no configured key
+  // unwraps was retired too early, and the service refuses to start rather than fail to sign later.
+  private async ValueTask _verifySigningKeysAsync(CancellationToken cancellationToken) {
+    var wrapper = _keys.Wrapper;
+    foreach (var (kekId, count) in await SigningKeysByKeyEncryptionKeyAsync(cancellationToken).ConfigureAwait(false)) {
+      if (kekId == wrapper.KeyId) {
+        continue;
+      }
+      await using var command = _dataSource.CreateCommand(
+        $"SELECT key_id, wrapped_private_key FROM {_schema}.wh_central_signing_keys WHERE kek_id = $1 ORDER BY key_id LIMIT 1");
+      _add(command, kekId);
+      string keyId;
+      byte[] wrapped;
+      await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
+        await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+        keyId = reader.GetString(0);
+        wrapped = (byte[])reader[1];
+      }
+      try {
+        var privateKey = (await wrapper.UnwrapAsync(wrapped, kekId, CentralSigningKeys.AssociatedData(keyId), cancellationToken).ConfigureAwait(false)).ToArray();
+        System.Security.Cryptography.CryptographicOperations.ZeroMemory(privateKey);
+      } catch (System.Security.Cryptography.CryptographicException unwrapFailed) {
+        throw new SubjectKeyEncryptionKeyRetiredException(kekId, count, unwrapFailed);
+      }
+    }
   }
 
   /// <summary>How many signing keys there are, and how many are wrapped under another key than <paramref name="kekId"/> (#3065).</summary>

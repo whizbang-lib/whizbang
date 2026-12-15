@@ -9,6 +9,7 @@ Whizbang:BodyOffload:Cipher:RetiredKeys:*:KeyEncryptionKey
 Whizbang:Database:DirectConnectionString
 Whizbang:DataProtection:KeyDatabase:ConnectionString
 Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey
+Whizbang:DataProtection:KeyDatabase:RetiredKeyEncryptionKeys:*:Key
 Whizbang:DataProtection:KeyDatabase:RetiredSubjectPeppers:*:Pepper
 Whizbang:DataProtection:KeyDatabase:SubjectPepper
 Whizbang:Offloads:AzureBlob:*:ConnectionString

@@ -306,6 +306,8 @@ public class ConfigurationKeyManifestTests {
     "Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey",
     "Whizbang:DataProtection:KeyDatabase:SubjectPepper",
     "Whizbang:DataProtection:KeyDatabase:RetiredSubjectPeppers:*:Pepper",
+    // #3089: a key encryption key a rotation retired, read by the same factory.
+    "Whizbang:DataProtection:KeyDatabase:RetiredKeyEncryptionKeys:*:Key",
   ];
 
   private const string SENTINEL = "sentinel:";

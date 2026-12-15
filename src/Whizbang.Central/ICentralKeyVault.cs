@@ -26,6 +26,16 @@ public interface ICentralKeyVault {
   /// </summary>
   string KeyName { get; }
 
+  /// <summary>
+  /// The vault key's current version, as a wrap records it (#3089): what the keys the vault holds are re-wrapped under when
+  /// the vault key is rotated, so its earlier version can be disabled.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The exact current version (for Azure Key Vault, the versioned key identifier).</returns>
+  /// <docs>fundamentals/security/central-service#key-rotation</docs>
+  /// <tests>tests/Whizbang.Central.Integration.Tests/CentralKeyRotationTests.cs</tests>
+  ValueTask<string> GetCurrentKeyVersionAsync(CancellationToken cancellationToken);
+
   /// <summary>Wraps <paramref name="key"/> under the vault key's current version.</summary>
   /// <param name="key">The key to wrap (32 bytes).</param>
   /// <param name="cancellationToken">Cancellation token.</param>

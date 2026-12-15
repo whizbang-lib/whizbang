@@ -91,6 +91,26 @@ public class AzureKeyVaultCentralTests {
     await Assert.That((await pinned.UnwrapKeyAsync(wrapped, CancellationToken.None)).ToArray()).IsEquivalentTo(material);
   }
 
+  [Test]
+  public async Task ANewKeyVersion_BecomesTheCurrentVersion_AndWhatTheOldOneWrappedStillUnwrapsAsync() {
+    var key = await LowkeyVault.CreateKeyAsync();
+    var vault = _vault(key);
+    var material = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+    var before = await vault.GetCurrentKeyVersionAsync(CancellationToken.None);
+    var wrapped = await vault.WrapKeyAsync(material, CancellationToken.None);
+
+    await LowkeyVault.RotateKeyAsync(key);
+    var after = await vault.GetCurrentKeyVersionAsync(CancellationToken.None);
+    var rewrapped = await vault.WrapKeyAsync(material, CancellationToken.None);
+    var pinned = await _vault(new Uri(before)).GetCurrentKeyVersionAsync(CancellationToken.None);
+
+    await Assert.That(wrapped.KeyVersion).IsEqualTo(before);
+    await Assert.That(after).IsNotEqualTo(before).And.StartsWith(key.AbsoluteUri + "/");
+    await Assert.That(rewrapped.KeyVersion).IsEqualTo(after).Because("a wrap takes the current version");
+    await Assert.That(pinned).IsEqualTo(before).Because("a key named with its version stays on it");
+    await Assert.That((await vault.UnwrapKeyAsync(wrapped, CancellationToken.None)).ToArray()).IsEquivalentTo(material);
+  }
+
   private static ICentralKeyVault _vault(Uri key) {
     var services = new ServiceCollection();
     services.AddSingleton(LowkeyVault.Credential);
@@ -156,6 +176,8 @@ internal sealed class CountingVault(ICentralKeyVault inner) : ICentralKeyVault {
   public string Name => inner.Name;
 
   public string KeyName => inner.KeyName;
+
+  public ValueTask<string> GetCurrentKeyVersionAsync(CancellationToken cancellationToken) => inner.GetCurrentKeyVersionAsync(cancellationToken);
 
   public ValueTask<CentralVaultWrappedKey> WrapKeyAsync(ReadOnlyMemory<byte> key, CancellationToken cancellationToken) {
     Interlocked.Increment(ref _calls);

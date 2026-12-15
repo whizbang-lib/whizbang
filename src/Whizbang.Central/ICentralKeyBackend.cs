@@ -52,6 +52,15 @@ internal interface ICentralKeyBackend {
 
   /// <summary>The erasure feed after <paramref name="afterSequence"/>, at most <paramref name="max"/>.</summary>
   ValueTask<IReadOnlyList<SubjectErasure>> ReadErasuresAsync(long afterSequence, int max, CancellationToken cancellationToken);
+
+  /// <summary>Every version of each key in <paramref name="refs"/> that exists (#3089).</summary>
+  ValueTask<IReadOnlyDictionary<SubjectKeyRef, IReadOnlyList<SubjectKey>>> GetKeyVersionsAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken);
+
+  /// <summary>A new current version of each key in <paramref name="refs"/> that exists (#3089).</summary>
+  ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> RotateManyAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken);
+
+  /// <summary>Destroys the named earlier versions, or previews it (#3089).</summary>
+  ValueTask<IReadOnlyList<SubjectKeyVersion>> RetireVersionsAsync(IReadOnlyCollection<SubjectKeyVersion> versions, bool dryRun, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -85,4 +94,13 @@ internal sealed class KeyStoreCentralBackend(ISubjectKeyStore store, ICentralKey
 
   public ValueTask<IReadOnlyList<SubjectErasure>> ReadErasuresAsync(long afterSequence, int max, CancellationToken cancellationToken) =>
     store.ReadErasuresAsync(afterSequence, max, cancellationToken);
+
+  public ValueTask<IReadOnlyDictionary<SubjectKeyRef, IReadOnlyList<SubjectKey>>> GetKeyVersionsAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken) =>
+    store.GetKeyVersionsAsync(refs, cancellationToken);
+
+  public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> RotateManyAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken) =>
+    store.RotateManyAsync(refs, cancellationToken);
+
+  public ValueTask<IReadOnlyList<SubjectKeyVersion>> RetireVersionsAsync(IReadOnlyCollection<SubjectKeyVersion> versions, bool dryRun, CancellationToken cancellationToken) =>
+    store.RetireVersionsAsync(versions, dryRun, cancellationToken);
 }

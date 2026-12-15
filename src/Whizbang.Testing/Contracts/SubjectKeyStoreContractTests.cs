@@ -35,6 +35,12 @@ public abstract class SubjectKeyStoreContractTests {
   /// <summary>The time on the clock the store dates keys on.</summary>
   protected abstract DateTimeOffset Now { get; }
 
+  /// <summary>
+  /// Whether the provider keeps key versions (#3089): rotates keys and retires earlier versions. <see langword="true"/>
+  /// unless a provider says it keeps one version of each key, which it then refuses to rotate.
+  /// </summary>
+  protected virtual bool KeepsKeyVersions => true;
+
   // Whether the keys are exactly the expected ones, in any order (no structural comparison: this assembly is AOT-checked).
   private static bool _same(IEnumerable<SubjectKeyRef> actual, params SubjectKeyRef[] expected) {
     List<SubjectKeyRef> found = [.. actual];
@@ -90,5 +96,57 @@ public abstract class SubjectKeyStoreContractTests {
       .Because("a key created at the bound or after it is younger, and stays");
     await Assert.That(entry.Selector.CreatedBefore).IsEqualTo(bound);
     await Assert.That(entry.Selector.Origin).IsEqualTo(SubjectErasureOrigin.Retention);
+  }
+
+  /// <summary>
+  /// #3089: a provider that keeps key versions makes a new current version on a rotation, under the same key id, and keeps
+  /// the earlier ones readable through a batched read; retiring an earlier version destroys it alone, its dry run exactly
+  /// so, never the current one; an erasure destroys every version; a rotation never creates a key. A provider that keeps
+  /// one version answers reads with it and refuses to rotate or retire.
+  /// </summary>
+  /// <returns>A task.</returns>
+  [Test]
+  public async Task ARotatedKey_KeepsEveryVersionReadable_RetiringOneDestroysItAlone_AndAnErasureDestroysThemAllAsync() {
+    var provider = await CreateStoreAsync();
+    var services = new ServiceCollection();
+    services.AddWhizbangSubjectKeyStore(_ => provider);
+    await using var host = services.BuildServiceProvider();
+    var store = host.GetRequiredService<ISubjectKeyStore>();
+    SubjectKeyRef key = new((Guid)TrackedGuid.New(), DATA_CLASS);
+    SubjectKeyRef never = new((Guid)TrackedGuid.New(), DATA_CLASS);
+    var created = (await store.GetOrCreateManyAsync([key]))[key];
+
+    if (!KeepsKeyVersions) {
+      await Assert.That((await store.GetKeyVersionsAsync([key]))[key].Single().Material.Span.SequenceEqual(created.Material.Span)).IsTrue();
+      await Assert.That(async () => await store.RotateManyAsync([key])).Throws<NotSupportedException>();
+      await Assert.That(async () => await store.RetireVersionsAsync([new SubjectKeyVersion(key, 1)])).Throws<NotSupportedException>();
+      return;
+    }
+
+    var rotated = await store.RotateManyAsync([key, never]);
+    var current = (await store.GetManyAsync([key]))[key];
+    var versions = (await store.GetKeyVersionsAsync([key, never]));
+    var preview = await store.RetireVersionsAsync([new SubjectKeyVersion(key, 1), new SubjectKeyVersion(key, 2)], dryRun: true);
+    var afterPreview = (await store.GetKeyVersionsAsync([key]))[key].Count;
+    var retired = await store.RetireVersionsAsync([new SubjectKeyVersion(key, 1), new SubjectKeyVersion(key, 2)]);
+    var afterRetire = (await store.GetKeyVersionsAsync([key]))[key];
+    await store.RotateManyAsync([key]);
+    await store.DestroyAllAsync(key.Subject);
+    var afterErasure = await store.GetKeyVersionsAsync([key]);
+
+    await Assert.That(rotated.Keys.Single()).IsEqualTo(key).Because("a rotation never creates a key");
+    await Assert.That(rotated[key].Version).IsEqualTo(2);
+    await Assert.That(rotated[key].DekId).IsEqualTo(created.DekId);
+    await Assert.That(current.Version).IsEqualTo(2);
+    await Assert.That(current.Material.Span.SequenceEqual(rotated[key].Material.Span)).IsTrue();
+    await Assert.That(versions.Keys.Single()).IsEqualTo(key);
+    await Assert.That(string.Join(",", versions[key].Select(static k => k.Version))).IsEqualTo("1,2");
+    await Assert.That(versions[key][0].Material.Span.SequenceEqual(created.Material.Span)).IsTrue();
+    await Assert.That(preview.Single()).IsEqualTo(new SubjectKeyVersion(key, 1)).Because("the current version is never retired");
+    await Assert.That(afterPreview).IsEqualTo(2).Because("a dry run changes nothing");
+    await Assert.That(retired.Single()).IsEqualTo(preview.Single());
+    await Assert.That(afterRetire.Single().Version).IsEqualTo(2);
+    await Assert.That(afterErasure.Count).IsEqualTo(0).Because("an erasure destroys every version");
+    await Assert.That((await store.GetKeyVersionsAsync([])).Count).IsEqualTo(0);
   }
 }

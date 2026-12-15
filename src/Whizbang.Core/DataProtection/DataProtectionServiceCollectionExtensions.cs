@@ -49,6 +49,7 @@ public static class DataProtectionServiceCollectionExtensions {
       return leases;
     }));
     _addErasure(services);
+    _addRotation(services);
     _addScheduling(services);
     _addRetention(services);
     return services;
@@ -89,6 +90,16 @@ public static class DataProtectionServiceCollectionExtensions {
     services.TryAddSingleton(sp => new SubjectDataProtectionMetrics(
       sp.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>(), sp.GetService<TimeProvider>()));
   }
+
+  // #3089: key rotation and eager re-encryption, over the storage driver's documents when one is registered.
+  private static void _addRotation(IServiceCollection services) =>
+    services.TryAddSingleton<ISubjectKeyRotator>(sp => new SubjectKeyRotator(
+      sp.GetRequiredService<ISubjectKeyStore>(), sp.GetRequiredService<IFieldCipher>(),
+      sp.GetRequiredService<IOptions<SubjectKeyCacheOptions>>().Value.MaxAge,
+      sp.GetService<ISubjectKeyReencryptionStore>(), sp.GetRequiredService<IServiceScopeFactory>(),
+      sp.GetRequiredService<SubjectDataProtectionMetrics>(), sp.GetService<TimeProvider>()) {
+      Logger = sp.GetService<Microsoft.Extensions.Logging.ILogger<SubjectKeyRotator>>() ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<SubjectKeyRotator>.Instance,
+    });
 
   // #3009: scheduled erasure, over the temporal engine a storage driver registers. Without one the scheduler says so.
   private static void _addScheduling(IServiceCollection services) =>
@@ -181,6 +192,9 @@ public static class DataProtectionServiceCollectionExtensions {
     if (configuration?[$"{SubjectKeyCacheOptions.SECTION}:Ttl"] is { } ttl) {
       options.Ttl = TimeSpan.Parse(ttl, System.Globalization.CultureInfo.InvariantCulture);
     }
+    if (configuration?[$"{SubjectKeyCacheOptions.SECTION}:MaxAge"] is { } maxAge) {
+      options.MaxAge = TimeSpan.Parse(maxAge, System.Globalization.CultureInfo.InvariantCulture);
+    }
     return options;
   }
 
@@ -228,6 +242,28 @@ internal sealed class LocallyRevokingSubjectKeyStore(ISubjectKeyStore inner, ISu
   public ValueTask<IReadOnlyDictionary<ProtectedIndexSlice, SubjectKey>> GetOrCreateIndexKeysAsync(
       IReadOnlyCollection<ProtectedIndexSlice> slices, CancellationToken cancellationToken = default) =>
     inner.GetOrCreateIndexKeysAsync(slices, cancellationToken);
+
+  public ValueTask<IReadOnlyDictionary<SubjectKeyRef, IReadOnlyList<SubjectKey>>> GetKeyVersionsAsync(
+      IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) =>
+    inner.GetKeyVersionsAsync(refs, cancellationToken);
+
+  // #3089: the next write in this instance seals under the new version at once; other instances within the cache's MaxAge.
+  public async ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> RotateManyAsync(
+      IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) {
+    var rotated = await inner.RotateManyAsync(refs, cancellationToken).ConfigureAwait(false);
+    cache.Forget([.. rotated.Keys]);
+    return rotated;
+  }
+
+  // #3089: a retired version is dropped from this instance's cache at once, as a destroyed key is.
+  public async ValueTask<IReadOnlyList<SubjectKeyVersion>> RetireVersionsAsync(
+      IReadOnlyCollection<SubjectKeyVersion> versions, bool dryRun = false, CancellationToken cancellationToken = default) {
+    var retired = await inner.RetireVersionsAsync(versions, dryRun, cancellationToken).ConfigureAwait(false);
+    if (!dryRun) {
+      cache.RevokeVersions(retired);
+    }
+    return retired;
+  }
 
   public async ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyManyAsync(SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default) {
     var removed = await inner.DestroyManyAsync(_honored(selector), dryRun, cancellationToken).ConfigureAwait(false);

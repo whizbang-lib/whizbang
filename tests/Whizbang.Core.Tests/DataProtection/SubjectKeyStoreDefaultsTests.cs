@@ -60,6 +60,50 @@ public class SubjectKeyStoreDefaultsTests {
   }
 
   /// <summary>A store that implements only the required operations.</summary>
+  /// <summary>
+  /// #3089: a provider that keeps one version of each key answers every version a read needs with the current one, and
+  /// refuses to rotate or retire, naming itself and what it lacks.
+  /// </summary>
+  [Test]
+  public async Task AProviderThatKeepsOneVersion_ReadsItsCurrentVersion_AndRefusesRotationAndRetirementAsync() {
+    var fake = new FakeSubjectKeyStore();
+    ISubjectKeyStore store = new OneVersion(fake);
+    var reference = new SubjectKeyRef(_subject, DataClass.PersonalData);
+    var created = await store.GetOrCreateAsync(reference);
+
+    var versions = await store.GetKeyVersionsAsync([reference, new SubjectKeyRef(_subject, DataClass.Health)]);
+
+    await Assert.That(versions.Keys).IsEquivalentTo([reference]);
+    await Assert.That(versions[reference].Single()).IsSameReferenceAs(created);
+    await Assert.That(async () => await store.RotateManyAsync([reference])).Throws<NotSupportedException>()
+      .WithMessageContaining("OneVersion rotates no keys");
+    await Assert.That(async () => await store.RetireVersionsAsync([new SubjectKeyVersion(reference, 1)])).Throws<NotSupportedException>()
+      .WithMessageContaining("OneVersion retires no key versions");
+  }
+
+  // The bulk operations only, over a store that holds keys: what a provider written before versions looks like.
+  private sealed class OneVersion(FakeSubjectKeyStore inner) : ISubjectKeyStore {
+    public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetOrCreateManyAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) =>
+      inner.GetOrCreateManyAsync(refs, cancellationToken);
+
+    public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetManyAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) =>
+      inner.GetManyAsync(refs, cancellationToken);
+
+    public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetManyAsync(SubjectKeySelector selector, CancellationToken cancellationToken = default) =>
+      inner.GetManyAsync(selector, cancellationToken);
+
+    public ValueTask<IReadOnlyList<SubjectKeyRef>> DescribeAsync(SubjectKeySelector selector, CancellationToken cancellationToken = default) =>
+      inner.DescribeAsync(selector, cancellationToken);
+
+    public ValueTask<IReadOnlyList<SubjectKeyRef>> DestroyManyAsync(SubjectKeySelector selector, bool dryRun = false, CancellationToken cancellationToken = default) =>
+      inner.DestroyManyAsync(selector, dryRun, cancellationToken);
+
+    public ValueTask<long> GetErasureSequenceAsync(CancellationToken cancellationToken = default) => inner.GetErasureSequenceAsync(cancellationToken);
+
+    public ValueTask<IReadOnlyList<SubjectErasure>> ReadErasuresAsync(long afterSequence, int max, CancellationToken cancellationToken = default) =>
+      inner.ReadErasuresAsync(afterSequence, max, cancellationToken);
+  }
+
   private sealed class NoIndexKeys : ISubjectKeyStore {
     public ValueTask<IReadOnlyDictionary<SubjectKeyRef, SubjectKey>> GetOrCreateManyAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) =>
       throw new NotSupportedException();

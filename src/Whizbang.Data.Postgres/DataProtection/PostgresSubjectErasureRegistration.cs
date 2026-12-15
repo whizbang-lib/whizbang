@@ -31,6 +31,8 @@ internal static class PostgresSubjectErasureRegistration {
     services.TryAddSingleton<ISubjectStreamLocator>(static sp => sp.GetRequiredService<PostgresSubjectErasureStore>());
     services.TryAddSingleton<ISubjectErasureLedger>(static sp => sp.GetRequiredService<PostgresSubjectErasureStore>());
     services.TryAddSingleton<ISubjectErasureRows>(static sp => sp.GetRequiredService<PostgresSubjectErasureStore>());
+    // #3089: an eager re-encryption's documents and audit, found as the cascade finds what it clears.
+    services.TryAddSingleton<ISubjectKeyReencryptionStore>(static sp => sp.GetRequiredService<PostgresSubjectErasureStore>());
     // #3009: scheduled erasure. The pending ones are read back from the temporal engine's schedules, and a fired
     // occurrence reaches the receptor that erases through the service's eraser.
     services.TryAddSingleton<IPendingSubjectErasureCatalog>(static sp => {

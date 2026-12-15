@@ -94,6 +94,45 @@ public class SubjectKeyDatabaseRegistrationTests {
     await Assert.That(() => new PostgresSubjectKeyStore(null!)).Throws<ArgumentNullException>();
   }
 
+  /// <summary>
+  /// #3089: a rotated key encryption key keeps its predecessor configured as retired, bound from configuration like the
+  /// current one, so every key wrapped under it still reads until the re-wrap has moved it.
+  /// </summary>
+  [Test]
+  public async Task RetiredKeyEncryptionKeys_BindFromConfiguration_BesideTheCurrentOneAsync() {
+    var retired = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+    await using var provider = _provider(new() {
+      ["Whizbang:DataProtection:KeyDatabase:ConnectionString"] = "Host=keys.invalid;Database=keys",
+      ["Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey"] = _kek,
+      ["Whizbang:DataProtection:KeyDatabase:KeyEncryptionKeyId"] = "kek-2",
+      ["Whizbang:DataProtection:KeyDatabase:RetiredKeyEncryptionKeys:0:Id"] = "kek-1",
+      ["Whizbang:DataProtection:KeyDatabase:RetiredKeyEncryptionKeys:0:Key"] = retired,
+      ["Whizbang:DataProtection:KeyDatabase:RetiredKeyEncryptionKeys:1:Key"] = retired,
+    });
+
+    var options = provider.GetRequiredService<SubjectKeyDatabaseOptions>();
+
+    await Assert.That(options.RetiredKeyEncryptionKeys.Count).IsEqualTo(2);
+    await Assert.That(options.RetiredKeyEncryptionKeys[0].Id).IsEqualTo("kek-1");
+    await Assert.That(options.RetiredKeyEncryptionKeys[0].Key!.Reveal()).IsEqualTo(retired);
+    await Assert.That(options.RetiredKeyEncryptionKeys[1].Id).IsEqualTo(string.Empty).Because("a retired key named by no id binds as such, and is refused");
+    await Assert.That(() => provider.GetRequiredService<PostgresSubjectKeyStore>()).Throws<ArgumentException>();
+  }
+
+  [Test]
+  public async Task TheRetiredKeyRefusal_NamesTheKeyAndTheCount_AndCarriesItsCauseAsync() {
+    var cause = new InvalidOperationException("cause");
+    var refusal = new SubjectKeyEncryptionKeyRetiredException("kek-1", 3, cause);
+
+    await Assert.That(refusal.KeyEncryptionKeyId).IsEqualTo("kek-1");
+    await Assert.That(refusal.Keys).IsEqualTo(3L);
+    await Assert.That(refusal.Message).Contains("3 key(s)");
+    await Assert.That(refusal.InnerException).IsSameReferenceAs(cause);
+    await Assert.That(new SubjectKeyEncryptionKeyRetiredException().Message).IsNotNull();
+    await Assert.That(new SubjectKeyEncryptionKeyRetiredException("named").Message).IsEqualTo("named");
+    await Assert.That(new SubjectKeyEncryptionKeyRetiredException("named", cause).InnerException).IsSameReferenceAs(cause);
+  }
+
   [Test]
   public async Task TheRefusal_CarriesItsMessageAndCauseAsync() {
     var cause = new InvalidOperationException("cause");

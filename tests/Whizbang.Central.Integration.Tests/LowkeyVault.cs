@@ -48,6 +48,17 @@ internal static class LowkeyVault {
     return new Uri(vault, "keys/" + name);
   }
 
+  /// <summary>Makes a new version of <paramref name="key"/> current, as rotating it in Key Vault does (#3089).</summary>
+  internal static async Task RotateKeyAsync(Uri key) {
+    var keys = new KeyClient(await _startAsync(), Credential, Options(new KeyClientOptions { DisableChallengeResourceVerification = true }));
+    var options = new CreateRsaKeyOptions(key.Segments[^1].TrimEnd('/')) { KeySize = 2048 };
+    options.KeyOperations.Add(KeyOperation.WrapKey);
+    options.KeyOperations.Add(KeyOperation.UnwrapKey);
+    options.KeyOperations.Add(KeyOperation.Encrypt);
+    options.KeyOperations.Add(KeyOperation.Decrypt);
+    await keys.CreateRsaKeyAsync(options);
+  }
+
   /// <summary>The names of every key in the emulator's vault.</summary>
   internal static async Task<List<string>> KeyNamesAsync() {
     var keys = new KeyClient(await _startAsync(), Credential, Options(new KeyClientOptions { DisableChallengeResourceVerification = true }));
