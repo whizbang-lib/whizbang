@@ -23,7 +23,10 @@ namespace Whizbang.Core.Tags;
 /// <para>
 /// Each value is written by its runtime type, as the bag's <c>object</c> values were. Primitives go straight
 /// to the writer; anything else is serialized through the <see cref="JsonTypeInfo"/> the registered contexts
-/// generate for it. Nothing is discovered by reflection, so the payload builds under native AOT, where the
+/// generate for it. When no context describes the runtime type, the property's declared type is used: a
+/// collection expression or a LINQ query assigned to an <c>IReadOnlyList&lt;T&gt;</c> or <c>IEnumerable&lt;T&gt;</c>
+/// member holds a type only the compiler or the runtime names, and the message's context describes the member's
+/// declared type. Nothing is discovered by reflection, so the payload builds under native AOT, where the
 /// bag's <c>JsonSerializer.SerializeToElement</c> had no type metadata to use (#3101).
 /// </para>
 /// <para>
@@ -68,10 +71,11 @@ public sealed class TagPayloadWriter : IDisposable {
   /// <summary>
   /// Writes one extracted property.
   /// </summary>
+  /// <typeparam name="T">The property's declared type, used when no context describes the value's runtime type.</typeparam>
   /// <param name="name">The property's C# name, which is the payload key.</param>
   /// <param name="value">The property's value, written by its runtime type.</param>
-  /// <exception cref="InvalidOperationException">No registered context describes the value's type.</exception>
-  public void Write(string name, object? value) {
+  /// <exception cref="InvalidOperationException">No registered context describes the value's runtime or declared type.</exception>
+  public void Write<T>(string name, T value) {
     ArgumentNullException.ThrowIfNull(name);
     // A name listed twice is one key, as it was in the bag.
     if (!_written.Add(name)) {
@@ -115,13 +119,14 @@ public sealed class TagPayloadWriter : IDisposable {
   /// <summary>
   /// Writes <paramref name="value"/> as the serializer's defaults write a value of its runtime type.
   /// </summary>
+  /// <typeparam name="T">The value's declared type, used when no context describes its runtime type.</typeparam>
   /// <param name="writer">The writer, positioned where a value goes.</param>
   /// <param name="value">The value.</param>
-  /// <exception cref="InvalidOperationException">No registered context describes the value's type.</exception>
-  public static void WriteValue(Utf8JsonWriter writer, object? value) {
+  /// <exception cref="InvalidOperationException">No registered context describes the value's runtime or declared type.</exception>
+  public static void WriteValue<T>(Utf8JsonWriter writer, T value) {
     ArgumentNullException.ThrowIfNull(writer);
     if (!_tryWritePrimitive(writer, value)) {
-      _writeThroughContexts(writer, value!);
+      _writeThroughContexts(writer, value!, typeof(T));
     }
   }
 
@@ -146,15 +151,23 @@ public sealed class TagPayloadWriter : IDisposable {
       case char c: writer.WriteStringValue([c]); return true;
       case DateTime dt: writer.WriteStringValue(dt); return true;
       case DateTimeOffset dto: writer.WriteStringValue(dto); return true;
+      case Uri uri: writer.WriteStringValue(uri.OriginalString); return true;
       case JsonElement element: element.WriteTo(writer); return true;
       default: return false;
     }
   }
 
-  private static void _writeThroughContexts(Utf8JsonWriter writer, object value) {
+  private static void _writeThroughContexts(Utf8JsonWriter writer, object value, Type declaredType) {
     var type = value.GetType();
     if (_options.TryGetTypeInfo(type, out var typeInfo)) {
       JsonSerializer.Serialize(writer, value, typeInfo);
+      return;
+    }
+
+    // A runtime type no context can describe (the compiler's type for a collection expression, a LINQ iterator)
+    // is written as its declared type, which the message's context describes.
+    if (declaredType != typeof(object) && _options.TryGetTypeInfo(declaredType, out var declaredInfo)) {
+      JsonSerializer.Serialize(writer, value, declaredInfo);
       return;
     }
 

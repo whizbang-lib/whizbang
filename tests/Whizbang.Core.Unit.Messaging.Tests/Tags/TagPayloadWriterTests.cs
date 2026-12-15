@@ -140,6 +140,32 @@ public class TagPayloadWriterTests {
       .IsEqualTo("\"0193c6a1-7d2e-7b4f-9a10-0000000000cc\"");
   }
 
+  /// <summary>
+  /// A member declared as a collection interface holds a type no context describes: the compiler's own type for
+  /// a collection expression, or a LINQ iterator. The bag wrote both as arrays, and so does the payload, through
+  /// the declared type's info. A <see cref="Uri"/> is its original string, as the serializer writes it.
+  /// </summary>
+  [Test]
+  public async Task PayloadBuilder_DeclaredCollectionInterfaceAndUri_WritesTheBytesTheObjectBagWroteAsync() {
+    var source = new List<int> { 1, 2, 3 };
+    var message = new TagPayloadDeclaredTypesEvent {
+      Id = Guid.Parse("0193c6a1-7d2e-7b4f-9a10-000000000003"),
+      Names = ["a", "b"],
+      Evens = source.Where(i => i % 2 == 1).Select(i => i * 10),
+      Link = new Uri("https://example.com/a?b=c d"),
+    };
+    var bag = new Dictionary<string, object?> {
+      ["Id"] = message.Id,
+      ["Names"] = message.Names,
+      ["Evens"] = message.Evens,
+      ["Link"] = message.Link,
+    };
+
+    var payload = _payload(message, "tag-payload-declared-types");
+
+    await Assert.That(payload.GetRawText()).IsEqualTo(JsonSerializer.SerializeToElement(bag).GetRawText());
+  }
+
   [Test]
   public async Task PayloadBuilder_ExtraJson_ReplacesInPlaceAndAppendsTheRestAsTheBagDidAsync() {
     var message = new TagPayloadExtraEvent { Name = "n", Count = 1, Skipped = "s" };
@@ -181,9 +207,27 @@ public class TagPayloadWriterTests {
   }
 
   [Test]
+  public async Task WriteValue_Uri_WritesWhatTheSerializerWritesAsync() {
+    var value = new Uri("/relative/path?q=1", UriKind.Relative);
+
+    await Assert.That(_writeValue(value)).IsEqualTo(JsonSerializer.Serialize<object>(value));
+  }
+
+  [Test]
   public async Task WriteValue_TypeNoContextDescribes_ThrowsNamingTheTypeAsync() {
     var thrown = await Assert.That(() => _writeValue(new TagPayloadUnregisteredShape()))
       .Throws<InvalidOperationException>();
+
+    await Assert.That(thrown!.Message).Contains(nameof(TagPayloadUnregisteredShape));
+  }
+
+  [Test]
+  public async Task WriteValue_DeclaredTypeNoContextDescribesEither_ThrowsNamingTheTypeAsync() {
+    var thrown = await Assert.That(() => {
+      var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+      using var writer = new Utf8JsonWriter(buffer);
+      TagPayloadWriter.WriteValue(writer, new TagPayloadUnregisteredShape());
+    }).Throws<InvalidOperationException>();
 
     await Assert.That(thrown!.Message).Contains(nameof(TagPayloadUnregisteredShape));
   }
@@ -350,6 +394,20 @@ public enum TagPayloadUnregisteredULong : ulong {
 public enum TagPayloadUnregisteredUInt : uint {
   /// <summary>Past int.</summary>
   Max = uint.MaxValue,
+}
+
+/// <summary>A tagged message whose members are declared as collection interfaces and a <see cref="Uri"/>.</summary>
+[SignalTag(Tag = "tag-payload-declared-types")]
+public sealed record TagPayloadDeclaredTypesEvent : IEvent {
+  /// <summary>The stream id.</summary>
+  [StreamId]
+  public Guid Id { get; init; }
+  /// <summary>A list interface, set from a collection expression.</summary>
+  public IReadOnlyList<string> Names { get; init; } = [];
+  /// <summary>A sequence interface, set from a LINQ query.</summary>
+  public IEnumerable<int> Evens { get; init; } = [];
+  /// <summary>A URI.</summary>
+  public Uri? Link { get; init; }
 }
 
 /// <summary>A class no message carries, so no context describes it.</summary>
