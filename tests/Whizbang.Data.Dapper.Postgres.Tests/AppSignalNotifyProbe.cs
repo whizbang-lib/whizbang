@@ -21,17 +21,27 @@ internal sealed class AppSignalNotifyProbe : IAsyncDisposable {
   private readonly string _channel;
   private readonly Channel<string> _received = Channel.CreateUnbounded<string>();
   private readonly CancellationTokenSource _stop = new();
+  private readonly Func<NpgsqlConnection, CancellationToken, Task> _waitAsync;
   private Task _pump = Task.CompletedTask;
 
-  private AppSignalNotifyProbe(string connectionString, string topic) {
+  private AppSignalNotifyProbe(string connectionString, string topic, Func<NpgsqlConnection, CancellationToken, Task> waitAsync) {
     _connectionString = new NpgsqlConnectionStringBuilder(connectionString) { Enlist = false }.ConnectionString;
     _channel = "wh_app_" + topic;
     _connection = new NpgsqlConnection(_connectionString);
+    _waitAsync = waitAsync;
   }
 
   /// <summary>Opens the probe and completes once its LISTEN is in force.</summary>
-  public static async Task<AppSignalNotifyProbe> ListenAsync(string connectionString, string topic, CancellationToken cancellationToken) {
-    var probe = new AppSignalNotifyProbe(connectionString, topic);
+  public static Task<AppSignalNotifyProbe> ListenAsync(string connectionString, string topic, CancellationToken cancellationToken) =>
+    ListenAsync(connectionString, topic, static (connection, token) => connection.WaitAsync(token), cancellationToken);
+
+  /// <summary>
+  /// Opens the probe with <paramref name="waitAsync"/> as the wait its pump parks on between messages, so a test can hand it
+  /// a wait that never sees its cancellation, the way Npgsql's sometimes does not.
+  /// </summary>
+  public static async Task<AppSignalNotifyProbe> ListenAsync(
+      string connectionString, string topic, Func<NpgsqlConnection, CancellationToken, Task> waitAsync, CancellationToken cancellationToken) {
+    var probe = new AppSignalNotifyProbe(connectionString, topic, waitAsync);
     await probe._connection.OpenAsync(cancellationToken);
     probe._connection.Notification += (_, e) => {
       if (e.Channel == probe._channel) {
@@ -63,7 +73,7 @@ internal sealed class AppSignalNotifyProbe : IAsyncDisposable {
     try {
       while (!_stop.IsCancellationRequested) {
         // Notifications are raised only while the connection reads from the wire.
-        await _connection.WaitAsync(_stop.Token);
+        await _waitAsync(_connection, _stop.Token);
       }
     } catch (OperationCanceledException) {
       // Stopped by DisposeAsync.
