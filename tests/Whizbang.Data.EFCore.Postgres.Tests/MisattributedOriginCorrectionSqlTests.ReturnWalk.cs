@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using TUnit.Assertions;
@@ -94,20 +95,34 @@ public partial class MisattributedOriginCorrectionSqlTests {
     var lane = await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_event_store");
     var pages = await StatementWorkProbe.EventTablePagesAsync(conn);
     var options = new StreamIntegrityOptions { ReattributionBatchSize = WALK_BATCH, MaxReattributionBatchesPerPass = 1 };
-    var services = _services(options);
+    // The step's sessions come from a data source of the test's own, as a running service's sessions outlive a schema
+    // initialization in another process. A pool clear in this process (any schema initialization in the suite calls
+    // NpgsqlConnection.ClearAllPools()) reaches only the pools connection strings make, so the calls measured below run on
+    // the session the first call planned, and the bound counts the walk's reads, never a new session's one-time catalog
+    // and plan loading (about 490 buffers for a page, 1,400 for a first move).
+    await using var sessions = NpgsqlDataSource.Create(ConnectionString);
+    var backends = new ConcurrentBag<int>();
+    var services = _services(options, connection: _sessionsOf(sessions, backends));
     var step = new MisattributedOriginCorrectionStep(NullLogger.Instance);
     var calls = (int)((lane + WALK_BATCH - 1) / WALK_BATCH);
-    long returned = 0;
+    // The first call plans the walk's statements on the step's session and reads the lane's first page; the cell runs warm.
+    var returned = (await step.CorrectAsync(services, CancellationToken.None)).ReturnedToWriters;
+    var planned = backends.ToHashSet();
+    backends.Clear();
 
     var statements = await StatementWorkProbe.MeasureAsync(conn, async () => {
-      for (var cycle = 0; cycle < calls; cycle++) {
-        // Every pooled session in the process gone, as a schema initialization anywhere in the process leaves them.
+      for (var cycle = 1; cycle < calls; cycle++) {
+        // Every pooled session the process's connection strings made gone, as a schema initialization anywhere in the
+        // process leaves them.
         NpgsqlConnection.ClearAllPools();
         returned += (await step.CorrectAsync(services, CancellationToken.None)).ReturnedToWriters;
       }
     });
 
+    await Assert.That(backends.ToHashSet().IsSubsetOf(planned)).IsTrue()
+      .Because("precondition: every measured call ran on a session the first call planned, whatever cleared the process's pools");
     var page = statements.Single(s => s.Query.Contains(RETURN_PAGE_STATEMENT, StringComparison.Ordinal));
+    Console.WriteLine($"return page: {page.BuffersPerCall} buffers per call over {page.Calls} calls, bound {pages}");
     await Assert.That(page.BuffersPerCall).IsLessThan(pages)
       .Because($"every call of the walk reads one page, never a pass over the event table ({pages} pages)");
     await Assert.That(await _returnCursorAsync(conn))
@@ -186,6 +201,14 @@ public partial class MisattributedOriginCorrectionSqlTests {
       ANALYZE wh_event_store;
       ANALYZE wh_event_body;
       """, ("every", (long)every));
+
+  /// <summary>The step's sessions from <paramref name="sessions"/>, each one's backend process recorded in <paramref name="backends"/>.</summary>
+  private static PostgresArchiveConnection _sessionsOf(NpgsqlDataSource sessions, ConcurrentBag<int> backends) =>
+    new(async ct => {
+      var connection = await sessions.OpenConnectionAsync(ct);
+      backends.Add(connection.ProcessID);
+      return connection;
+    }, "public");
 
   /// <summary>The commit sequence the return walk's persisted key stands at (0 before its first call).</summary>
   private static Task<long> _returnCursorAsync(NpgsqlConnection conn) =>
