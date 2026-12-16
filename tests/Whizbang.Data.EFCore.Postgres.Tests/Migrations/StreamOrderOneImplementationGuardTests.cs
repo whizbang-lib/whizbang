@@ -168,8 +168,6 @@ public partial class StreamOrderOneImplementationGuardTests {
       .Because("the window marks a stream when the one implementation would move one of its events");
     await Assert.That(resequencer).Contains($"{SQL_ORDER}(")
       .Because("the plan is the one implementation's moves, so it cannot disagree with the window");
-    await Assert.That(resequencer).DoesNotContain("ReceivedStreamOrder.Resequence(")
-      .Because("a plan made in C# is a second implementation the window does not read");
   }
 
   [Test]

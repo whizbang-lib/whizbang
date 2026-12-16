@@ -519,7 +519,7 @@ public partial class ReceivedStreamResequenceSqlTests : EFCoreTestBase {
           new(fresh[idOrder[2]], versions[2], _originA), new(fresh[idOrder[3]], versions[3], _originA, 2),
           new(fresh[idOrder[4]], versions[4])];
         await _seedAsync(conn, stream, seeds);
-        var planned = ReceivedStreamOrder.Resequence([.. seeds.Select(s => new StoredStreamEvent(s.Id, s.Version, s.Origin ?? Guid.Empty, s.Sequence ?? 0))], StreamOrderRule.SequenceFirst);
+        var planned = ReplayOrderMoves.Of([.. seeds.Select(s => new StoredStreamEvent(s.Id, s.Version, s.Origin ?? Guid.Empty, s.Sequence ?? 0))], StreamOrderRule.SequenceFirst);
         expected[stream] = planned.Count > 0;
       }
     }

@@ -46,7 +46,7 @@ public partial class ReceivedStreamResequenceSqlTests {
     StoredStreamEvent[] stored = [
       new(created, 1, _originA, 306_060) { OriginStreamVersion = 1 },
       new(update, 2, _originA, 298_355) { OriginStreamVersion = 49 }];
-    var plan = ReceivedStreamOrder.Resequence(stored, StreamOrderRule.SequenceFirst);
+    var plan = ReplayOrderMoves.Of(stored, StreamOrderRule.SequenceFirst);
     string outcome;
     await using (var tx = await conn.BeginTransactionAsync()) {
       outcome = await _applyAsync(conn, tx, stream, [.. plan.Select(m => m.EventId)],

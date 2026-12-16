@@ -50,7 +50,7 @@ public partial class FanOutLateApplyRewindSqlTests {
   /// another, with and without positions and versions, ids minted anywhere), each followed by an event applied late, and
   /// one row that took an own event between every two of them. The row is rewound from its own event just before the
   /// earliest-committed applied fan-out from the producer that the replay folds after the late one, and not at all when
-  /// none does: the expectation is <see cref="ReceivedStreamOrder"/>'s order of the same read.
+  /// none does: the expectation is <see cref="ReplayEventOrder"/>'s order of the same read.
   /// </summary>
   [Test]
   [Arguments(false)]
@@ -129,7 +129,7 @@ public partial class FanOutLateApplyRewindSqlTests {
       + $"origin_stream_version = {version} WHERE event_id = '{eventId}'");
   }
 
-  // Each key-stream event of the folded types at the version the replay's order deals it into (ReceivedStreamOrder).
+  // Each key-stream event of the folded types at the version the replay's order deals it into (ReplayEventOrder).
   private async Task<Dictionary<Guid, long>> _replayOrderAsync(Guid customer, StreamOrderRule rule) {
     var folded = new[] { typeof(FanOutReplayCustomerRenamed), typeof(FanOutReplayOrderShipped) }
       .Select(Whizbang.Core.TypeNameFormatter.Format).ToArray();
@@ -149,7 +149,7 @@ public partial class FanOutLateApplyRewindSqlTests {
       }
     }
     var ordered = stream.ToDictionary(e => e.EventId, e => e.Version);
-    foreach (var move in ReceivedStreamOrder.Resequence(stream, rule)) {
+    foreach (var move in ReplayOrderMoves.Of(stream, rule)) {
       ordered[move.EventId] = move.ToVersion;
     }
     return ordered;

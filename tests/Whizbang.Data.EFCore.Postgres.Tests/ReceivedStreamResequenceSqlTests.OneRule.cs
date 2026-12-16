@@ -14,8 +14,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <summary>
 /// #3132: a received stream's order is decided by one implementation in each language. The window that marks a stream
 /// for the re-sequence and the plan that re-sequences it both read <c>wh_received_stream_order</c>, so a stream is marked
-/// exactly when the plan would move one of its events; the replay's order in C# (<see cref="ReplayEventOrder"/>, which
-/// <see cref="ReceivedStreamOrder"/> deals through) is held to the SQL by a property test over generated streams. Before,
+/// exactly when the plan would move one of its events; the replay's order in C# (<see cref="ReplayEventOrder"/>) is held
+/// to the SQL by a property test over generated streams. Before,
 /// the window marked a rule 1 stream whose ids ran against their commit order, which the plan never moves: a derived id
 /// keeps its cause's timestamp, so such a stream was marked on every pass, for good.
 /// </summary>
@@ -103,9 +103,9 @@ public partial class ReceivedStreamResequenceSqlTests {
     await _seedGeneratedAsync(conn, streams);
 
     foreach (var rule in new[] { StreamOrderRule.SequenceFirst, StreamOrderRule.VersionFirst }) {
-      var expected = streams.ToDictionary(s => s.Key, s => ReceivedStreamOrder.Resequence(s.Value, rule));
+      var expected = streams.ToDictionary(s => s.Key, s => ReplayOrderMoves.Of(s.Value, rule));
       var planned = await _sqlPlansAsync(conn, [.. streams.Keys], rule);
-      var expectedOfA = streams.ToDictionary(s => s.Key, s => ReceivedStreamOrder.Resequence([.. s.Value.Where(e => _typeOf(e.EventId) == TYPE_A)], rule));
+      var expectedOfA = streams.ToDictionary(s => s.Key, s => ReplayOrderMoves.Of([.. s.Value.Where(e => _typeOf(e.EventId) == TYPE_A)], rule));
       var plannedOfA = await _sqlPlansAsync(conn, [.. streams.Keys], rule, [TYPE_A]);
       if (rule == StreamOrderRule.VersionFirst) {
         await _ruleTwoAsync(conn);
@@ -167,10 +167,16 @@ public partial class ReceivedStreamResequenceSqlTests {
     return stream;
   }
 
+  // A UUIDv7 from the seeded generator alone: a millisecond anywhere in a fixed range (so ids sort anywhere against their
+  // commit order), the version and variant bits, and random bits.
   private static Guid _generatedId(Random rng) {
-    var bytes = new byte[16];
-    rng.NextBytes(bytes);
-    return new Guid(bytes);
+    var millisecond = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds() + rng.Next(0, 10_000_000);
+    var random = new byte[11];
+    rng.NextBytes(random);
+    var hex = millisecond.ToString("x12", System.Globalization.CultureInfo.InvariantCulture)
+      + "7" + Convert.ToHexString(random, 0, 2)[1..]
+      + "89ab"[random[2] & 3] + Convert.ToHexString(random, 3, 8)[1..];
+    return Guid.ParseExact(hex, "N");
   }
 
   private static async Task _seedGeneratedAsync(NpgsqlConnection conn, Dictionary<Guid, List<StoredStreamEvent>> streams) {

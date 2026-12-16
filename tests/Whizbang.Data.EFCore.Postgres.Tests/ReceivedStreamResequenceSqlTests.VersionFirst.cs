@@ -73,7 +73,7 @@ public partial class ReceivedStreamResequenceSqlTests {
         var fresh = _ids(4);
         var seeds = template.Select((t, i) => new Versioned(fresh[i], versions[i], t.Sequence, t.OriginVersion)).ToArray();
         await _seedVersionedAsync(conn, stream, _originA, seeds);
-        var planned = ReceivedStreamOrder.Resequence(
+        var planned = ReplayOrderMoves.Of(
           [.. seeds.Select(s => new StoredStreamEvent(s.Id, s.Version, _originA, s.Sequence ?? 0) { OriginStreamVersion = s.OriginVersion })],
           StreamOrderRule.VersionFirst);
         expected[stream] = (planned.Count > 0, pure);
@@ -118,7 +118,7 @@ public partial class ReceivedStreamResequenceSqlTests {
     // Rule 1 in force: the earlier release and this release plan the same (nothing to move), and a plan this release
     // would make by rule 2 is refused.
     var thisReleaseUnderRuleOne = await _resequencer().ResequenceAsync(_request());
-    var earlierReleasePlanUnderRuleOne = ReceivedStreamOrder.Resequence(stored, StreamOrderRule.SequenceFirst);
+    var earlierReleasePlanUnderRuleOne = ReplayOrderMoves.Of(stored, StreamOrderRule.SequenceFirst);
     var ahead = await _applyByRuleAsync(conn, stream, [created, update], [2, 1], [1, 2], rule: 2);
     var orderUnderRuleOne = await _orderAsync(conn, stream);
 
@@ -130,7 +130,7 @@ public partial class ReceivedStreamResequenceSqlTests {
     StoredStreamEvent[] nowStored = [
       new(created, 1, _originA, 306_060) { OriginStreamVersion = 1 },
       new(update, 2, _originA, 298_355) { OriginStreamVersion = 49 }];
-    var earlierPlan = ReceivedStreamOrder.Resequence(nowStored, StreamOrderRule.SequenceFirst);
+    var earlierPlan = ReplayOrderMoves.Of(nowStored, StreamOrderRule.SequenceFirst);
     string behind;
     await using (var tx = await conn.BeginTransactionAsync()) {
       behind = await _applyAsync(conn, tx, stream, [.. earlierPlan.Select(m => m.EventId)],
