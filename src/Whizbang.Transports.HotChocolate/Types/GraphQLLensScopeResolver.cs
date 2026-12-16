@@ -18,11 +18,6 @@ namespace Whizbang.Transports.HotChocolate;
 /// <docs>apis/graphql/lens-integration#scope</docs>
 /// <tests>tests/Whizbang.Transports.HotChocolate.Tests/Unit/GraphQLLensScopeResolverTests.cs</tests>
 public static class GraphQLLensScopeResolver {
-  /// <summary>
-  /// The schema context-data key under which <see cref="HotChocolateWhizbangExtensions.AddWhizbangLenses(global::HotChocolate.Execution.Configuration.IRequestExecutorBuilder, Action{WhizbangGraphQLOptions})"/>
-  /// publishes its <see cref="WhizbangGraphQLOptions"/> to the generated lens types.
-  /// </summary>
-  public const string OPTIONS_CONTEXT_KEY = "Whizbang.Transports.HotChocolate.WhizbangGraphQLOptions";
 
   /// <summary>
   /// Resolves the scope a lens exposes.
@@ -87,7 +82,5 @@ public static class GraphQLLensScopeResolver {
   /// published to the schema, or the defaults when none were published.
   /// </summary>
   internal static WhizbangGraphQLOptions GetOptions(IDescriptorContext context) =>
-      context.ContextData.TryGetValue(OPTIONS_CONTEXT_KEY, out var value) && value is WhizbangGraphQLOptions options
-          ? options
-          : new WhizbangGraphQLOptions();
+      context.Features.Get<WhizbangGraphQLOptions>() ?? new WhizbangGraphQLOptions();
 }

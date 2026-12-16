@@ -52,8 +52,8 @@ internal sealed class WhizbangIdFilterHandler : QueryableOperationHandlerBase {
   /// </summary>
   public override bool CanHandle(
       ITypeCompletionContext context,
-      IFilterInputTypeDefinition typeDefinition,
-      IFilterFieldDefinition fieldDefinition) => false;
+      IFilterInputTypeConfiguration typeConfiguration,
+      IFilterFieldConfiguration fieldConfiguration) => false;
 
   /// <inheritdoc />
   public override Expression HandleOperation(
@@ -67,14 +67,36 @@ internal sealed class WhizbangIdFilterHandler : QueryableOperationHandlerBase {
   /// <param name="id">The parsed id, or null.</param>
   /// <returns>The equality.</returns>
   internal static Expression IdEquals(Expression property, object? id) =>
-    FilterExpressionBuilder.Equals(property, id);
+    Expression.Equal(property, _parameter(id, property.Type));
 
   /// <summary>Whether the property differs from the id.</summary>
   /// <param name="property">The id property.</param>
   /// <param name="id">The parsed id, or null.</param>
   /// <returns>The inequality.</returns>
   internal static Expression IdNotEquals(Expression property, object? id) =>
-    FilterExpressionBuilder.NotEquals(property, id);
+    Expression.NotEqual(property, _parameter(id, property.Type));
+
+  /// <summary>
+  /// The id as a value a query provider parameterizes: a member of a constant, converted to the property's type.
+  /// HotChocolate's FilterExpressionBuilder does the same through ExpressionParameter&lt;T&gt;, closed with
+  /// MakeGenericMethod, which native AOT cannot run for a struct id (#3142); the holder here is not generic.
+  /// </summary>
+  private static Expression _parameter(object? id, Type type) =>
+    id is null
+      ? Expression.Constant(null, type)
+      : Expression.Convert(Expression.Field(Expression.Constant(new IdHolder(id)), IdHolder.ValueField), type);
+
+  /// <summary>Holds a filter's id, so the id reaches the expression as a member of a constant.</summary>
+  /// <param name="value">The boxed id.</param>
+  private sealed class IdHolder(object value) {
+    /// <summary>The <see cref="Value"/> field, read once.</summary>
+    internal static readonly System.Reflection.FieldInfo ValueField = typeof(IdHolder).GetField(nameof(Value))!;
+
+    /// <summary>The boxed id.</summary>
+#pragma warning disable S1104, CA1051 // a field, not a property: the expression reads it with Expression.Field
+    public readonly object Value = value;
+#pragma warning restore S1104, CA1051
+  }
 
   /// <summary>
   /// Whether the property equals any of the ids: one equality per id joined as a balanced tree, or false for none.

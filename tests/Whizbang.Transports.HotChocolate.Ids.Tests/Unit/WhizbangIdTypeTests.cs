@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json;
 using HotChocolate.Language;
 using HotChocolate.Types;
 using TUnit.Assertions;
@@ -31,170 +32,133 @@ public class WhizbangIdTypeTests {
   }
 
   [Test]
-  public async Task IsInstanceOfType_TakesStringsAndNullOnlyAsync() {
-    var scalar = _orderIdType();
-
-    await Assert.That(scalar.IsInstanceOfType(new StringValueNode("x"))).IsTrue();
-    await Assert.That(scalar.IsInstanceOfType(NullValueNode.Default)).IsTrue();
-    await Assert.That(scalar.IsInstanceOfType(new IntValueNode(1))).IsFalse();
+  public async Task Scalar_IsWrittenAsAStringAsync() {
+    await Assert.That(_orderIdType().SerializationType).IsEqualTo(ScalarSerializationType.String);
   }
 
   [Test]
-  public async Task ParseLiteral_WithNull_ReturnsNullAsync() {
-    await Assert.That(_orderIdType().ParseLiteral(NullValueNode.Default)).IsNull();
+  public async Task IsValueCompatible_TakesStringLiteralsOnlyAsync() {
+    var scalar = _orderIdType();
+
+    await Assert.That(scalar.IsValueCompatible(new StringValueNode("x"))).IsTrue();
+    await Assert.That(scalar.IsValueCompatible(new IntValueNode(1))).IsFalse();
   }
 
   [Test]
-  public async Task ParseLiteral_WithANonString_ThrowsSerializationExceptionAsync() {
+  public async Task CoerceInputLiteral_ReadsTheIdFromAUuidStringAsync() {
+    var id = GraphQLOrderId.New();
+
+    var read = _orderIdType().CoerceInputLiteral(new StringValueNode(id.Value.ToString()));
+
+    await Assert.That(read).IsEqualTo(id);
+  }
+
+  [Test]
+  public async Task CoerceInputLiteral_WithANonString_ThrowsLeafCoercionExceptionAsync() {
     var scalar = _orderIdType();
 
-    await Assert.That(() => scalar.ParseLiteral(new IntValueNode(1)))
-      .Throws<SerializationException>()
+    var thrown = await Assert.That(() => scalar.CoerceInputLiteral(new IntValueNode(1)))
+      .Throws<LeafCoercionException>()
+      .WithMessageContaining("takes a UUID string");
+    await Assert.That(thrown!.Errors[0].Code).IsEqualTo(WhizbangIdType.INVALID_ID_CODE);
+  }
+
+  [Test]
+  public async Task CoerceInputLiteral_WithANonUuid_ThrowsLeafCoercionExceptionAsync() {
+    var scalar = _orderIdType();
+
+    await Assert.That(() => scalar.CoerceInputLiteral(new StringValueNode("not-a-uuid")))
+      .Throws<LeafCoercionException>()
+      .WithMessageContaining("it is not a UUID");
+  }
+
+  [Test]
+  public async Task CoerceInputValue_ReadsTheIdFromAJsonStringAsync() {
+    var id = GraphQLOrderId.New();
+
+    var read = _orderIdType().CoerceInputValue(_json($"\"{id.Value}\""), null!);
+
+    await Assert.That(read).IsEqualTo(id);
+  }
+
+  [Test]
+  public async Task CoerceInputValue_WithANonString_ThrowsLeafCoercionExceptionAsync() {
+    var scalar = _orderIdType();
+
+    await Assert.That(() => scalar.CoerceInputValue(_json("42"), null!))
+      .Throws<LeafCoercionException>()
       .WithMessageContaining("takes a UUID string");
   }
 
   [Test]
-  public async Task ParseValue_WritesTheIdOrNullAsync() {
-    var scalar = _orderIdType();
+  public async Task ValueToLiteral_WritesTheIdAsAUuidStringAsync() {
     var id = GraphQLOrderId.New();
 
-    var written = scalar.ParseValue(id);
+    var written = _orderIdType().ValueToLiteral(id);
 
     await Assert.That(((StringValueNode)written).Value).IsEqualTo(id.Value.ToString());
-    await Assert.That(scalar.ParseValue(null)).IsEqualTo(NullValueNode.Default);
   }
 
   [Test]
-  public async Task ParseValue_WithAnotherIdType_ThrowsSerializationExceptionAsync() {
+  public async Task ValueToLiteral_WithAnotherIdType_ThrowsLeafCoercionExceptionAsync() {
     var scalar = _orderIdType();
 
-    await Assert.That(() => scalar.ParseValue(GraphQLExternalUserId.New()))
-      .Throws<SerializationException>()
+    await Assert.That(() => scalar.ValueToLiteral(GraphQLExternalUserId.New()))
+      .Throws<LeafCoercionException>()
       .WithMessageContaining("cannot write this value");
   }
 
   [Test]
-  public async Task ParseValue_WithANonId_ThrowsSerializationExceptionAsync() {
+  public async Task ValueToLiteral_WithANonId_ThrowsLeafCoercionExceptionAsync() {
     var scalar = _orderIdType();
 
-    await Assert.That(() => scalar.ParseValue(Guid.CreateVersion7()))
-      .Throws<SerializationException>()
+    await Assert.That(() => scalar.ValueToLiteral(Guid.CreateVersion7()))
+      .Throws<LeafCoercionException>()
       .WithMessageContaining("cannot write this value");
   }
 
   [Test]
-  public async Task TrySerializeAndTryDeserialize_WithAnotherIdType_RefuseItAsync() {
-    var scalar = _orderIdType();
-    var otherId = GraphQLExternalUserId.New();
-
-    var wrote = scalar.TrySerialize(otherId, out var written);
-    var read = scalar.TryDeserialize(otherId, out var readValue);
-
-    await Assert.That(wrote).IsFalse();
-    await Assert.That(written).IsNull();
-    await Assert.That(read).IsFalse();
-    await Assert.That(readValue).IsNull();
-  }
-
-  [Test]
-  public async Task ParseResult_TakesAStringOrTheIdAsync() {
-    var scalar = _orderIdType();
-    var id = GraphQLOrderId.New();
-
-    var fromString = scalar.ParseResult(id.Value.ToString());
-    var fromId = scalar.ParseResult(id);
-
-    await Assert.That(((StringValueNode)fromString).Value).IsEqualTo(id.Value.ToString());
-    await Assert.That(((StringValueNode)fromId).Value).IsEqualTo(id.Value.ToString());
-  }
-
-  [Test]
-  public async Task TrySerialize_WritesTheIdOrNullAndRefusesAnythingElseAsync() {
-    var scalar = _orderIdType();
-    var id = GraphQLOrderId.New();
-
-    var wroteId = scalar.TrySerialize(id, out var written);
-    var wroteNull = scalar.TrySerialize(null, out var writtenNull);
-    var wroteOther = scalar.TrySerialize(id.Value, out var writtenOther);
-
-    await Assert.That(wroteId).IsTrue();
-    await Assert.That(written).IsEqualTo(id.Value.ToString());
-    await Assert.That(wroteNull).IsTrue();
-    await Assert.That(writtenNull).IsNull();
-    await Assert.That(wroteOther).IsFalse();
-    await Assert.That(writtenOther).IsNull();
-  }
-
-  [Test]
-  public async Task TryDeserialize_ReadsAStringNullOrTheIdAndRefusesAnythingElseAsync() {
-    var scalar = _orderIdType();
-    var id = GraphQLOrderId.New();
-
-    var readString = scalar.TryDeserialize(id.Value.ToString(), out var fromString);
-    var readNull = scalar.TryDeserialize(null, out var fromNull);
-    var readId = scalar.TryDeserialize(id, out var fromId);
-    var readOther = scalar.TryDeserialize(42, out var fromOther);
-
-    await Assert.That(readString).IsTrue();
-    await Assert.That(fromString).IsEqualTo(id);
-    await Assert.That(readNull).IsTrue();
-    await Assert.That(fromNull).IsNull();
-    await Assert.That(readId).IsTrue();
-    await Assert.That(fromId).IsEqualTo(id);
-    await Assert.That(readOther).IsFalse();
-    await Assert.That(fromOther).IsNull();
-  }
-
-  [Test]
-  public async Task TryDeserialize_WithAGuidTheIdRefuses_ThrowsWithTheReasonAsync() {
+  public async Task CoerceInputValue_WithAGuidTheIdRefuses_ThrowsWithTheReasonAsync() {
     var scalar = _orderIdType();
 
-    await Assert.That(() => scalar.TryDeserialize("3f2504e0-4f89-41d3-9a0c-0305e82c3301", out _))
-      .Throws<SerializationException>()
+    await Assert.That(() => scalar.CoerceInputValue(_json("\"3f2504e0-4f89-41d3-9a0c-0305e82c3301\""), null!))
+      .Throws<LeafCoercionException>()
       .WithMessageContaining("GraphQLOrderId requires UUIDv7");
   }
 
-  /// <summary>The scalar of an id with a version allow-list reads a listed version (#2516).</summary>
   [Test]
-  public async Task TryDeserialize_OnAnAllowListId_ReadsAListedVersionAsync() {
+  public async Task CoerceInputLiteral_OnAnAllowListId_ReadsAListedVersionAsync() {
     var scalar = new WhizbangIdType(
       typeof(GraphQLConnectorId), WhizbangIdProviderRegistry.GetGuidConversions()[typeof(GraphQLConnectorId)]);
     const string v5 = "886313e1-3b8a-5372-9b90-0c9aee199e5d";
 
-    var read = scalar.TryDeserialize(v5, out var value);
+    var value = scalar.CoerceInputLiteral(new StringValueNode(v5));
 
-    await Assert.That(read).IsTrue();
     await Assert.That(value).IsEqualTo(GraphQLConnectorId.From(Guid.Parse(v5)));
   }
 
-  /// <summary>
-  /// The scalar of an id that grandfathers a value reads it, and refuses a value it does not name and the empty Guid
-  /// as the rule says (#2517).
-  /// </summary>
   [Test]
-  public async Task TryDeserialize_OnAGrandfatheringId_ReadsTheSeededValue_AndRefusesOthersAsync() {
+  public async Task CoerceInputLiteral_OnAGrandfatheringId_ReadsTheSeededValue_AndRefusesOthersAsync() {
     var scalar = new WhizbangIdType(
       typeof(GraphQLSeededId), WhizbangIdProviderRegistry.GetGuidConversions()[typeof(GraphQLSeededId)]);
 
-    var read = scalar.TryDeserialize(GraphQLSeededId.SeededV4.ToString(), out var value);
+    var value = scalar.CoerceInputLiteral(new StringValueNode(GraphQLSeededId.SeededV4.ToString()));
 
-    await Assert.That(read).IsTrue();
     await Assert.That(value).IsEqualTo(GraphQLSeededId.From(GraphQLSeededId.SeededV4));
-    await Assert.That(() => scalar.TryDeserialize("6ba7b810-9dad-41d1-80b4-00c04fd430c8", out _))
-      .Throws<SerializationException>()
+    await Assert.That(() => scalar.CoerceInputLiteral(new StringValueNode("6ba7b810-9dad-41d1-80b4-00c04fd430c8")))
+      .Throws<LeafCoercionException>()
       .WithMessageContaining("GraphQLSeededId requires UUIDv7 but received version 4");
-    await Assert.That(() => scalar.TryDeserialize(Guid.Empty.ToString(), out _))
-      .Throws<SerializationException>();
+    await Assert.That(() => scalar.CoerceInputLiteral(new StringValueNode(Guid.Empty.ToString())))
+      .Throws<LeafCoercionException>();
   }
 
-  /// <summary>...and refuses an unlisted one, naming the accepted versions (#2516).</summary>
   [Test]
-  public async Task TryDeserialize_OnAnAllowListId_RefusesAnUnlistedVersionNamingTheListAsync() {
+  public async Task CoerceInputLiteral_OnAnAllowListId_RefusesAnUnlistedVersionNamingTheListAsync() {
     var scalar = new WhizbangIdType(
       typeof(GraphQLConnectorId), WhizbangIdProviderRegistry.GetGuidConversions()[typeof(GraphQLConnectorId)]);
 
-    await Assert.That(() => scalar.TryDeserialize("3f2504e0-4f89-41d3-9a0c-0305e82c3301", out _))
-      .Throws<SerializationException>()
+    await Assert.That(() => scalar.CoerceInputLiteral(new StringValueNode("3f2504e0-4f89-41d3-9a0c-0305e82c3301")))
+      .Throws<LeafCoercionException>()
       .WithMessageContaining("GraphQLConnectorId requires UUIDv5 or UUIDv7 (RFC 9562 variant) but received version 4");
   }
 
@@ -213,6 +177,11 @@ public class WhizbangIdTypeTests {
     var reason = WhizbangIdType.ReasonOf(exception);
 
     await Assert.That(reason).IsEqualTo(exception.Message);
+  }
+
+  private static JsonElement _json(string text) {
+    using var document = JsonDocument.Parse(text);
+    return document.RootElement.Clone();
   }
 
   private static ArgumentException _refused(int version) =>

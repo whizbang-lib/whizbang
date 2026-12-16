@@ -269,7 +269,7 @@ public sealed class ScopedGraphQLTestServer : IAsyncDisposable {
   /// <summary>
   /// Gets the schema for inspection.
   /// </summary>
-  public ISchema Schema => _executor.Schema;
+  public Schema Schema => (Schema)_executor.Schema;
 
   public async ValueTask DisposeAsync() {
     await _serviceProvider.DisposeAsync();
