@@ -422,7 +422,7 @@ public static class GeneratorTestHelper {
   public static (GeneratorDriverRunResult Result, Compilation Output) RunGeneratorsWithFullReferences(
       IReadOnlyList<IIncrementalGenerator> generators,
       string source,
-      string assemblyName = "TestAssembly",
+      string? assemblyName = "TestAssembly",
       IEnumerable<MetadataReference>? additionalReferences = null) {
     ArgumentNullException.ThrowIfNull(generators);
     var references = _fullFrameworkReferences();
