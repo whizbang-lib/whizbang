@@ -241,7 +241,7 @@ public class HeartbeatRequestStoredFormLevelTests {
       HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY, HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL_KEY, HeartbeatRequest.INTEGRITY_LEVEL_KEY];
     // Each written key with its first, middle or last character changed: the caller's own keys, of the same length.
     var nearMisses = written.SelectMany(key => new[] { 0, key.Length / 2, key.Length - 1 }
-      .Select(at => string.Concat(key.AsSpan(0, at), "Z", key.AsSpan(at + 1)))).Distinct().ToArray();
+      .Select(at => $"{key[..at]}Z{key[(at + 1)..]}")).Distinct().ToArray();
     var given = new Dictionary<string, int>(StringComparer.Ordinal);
     foreach (var key in written.Concat(nearMisses)) {
       given[key] = -7;
