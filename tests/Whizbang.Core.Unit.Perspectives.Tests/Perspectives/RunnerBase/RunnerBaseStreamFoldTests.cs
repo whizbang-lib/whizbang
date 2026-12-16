@@ -231,6 +231,18 @@ public class RunnerBaseStreamFoldTests {
   }
 
   [Test]
+  public async Task FoldAsync_ASoftDeleteWithNoModelOnANewStream_LeavesNoRecordAsync() {
+    var harness = new RbHarness();
+    _ = harness.Add(harness.Marked("d"));
+    _ = harness.Add(harness.Marked("e"));
+    harness.Runner.Apply = (_, _) => (null, ModelAction.Delete);
+
+    var model = await _fold(harness).FoldAsync(harness.StreamId, []);
+
+    await Assert.That(model).IsNull().Because("a delete with nothing to keep leaves no record, deleted or live");
+  }
+
+  [Test]
   public async Task FoldAsync_ASoftDeleteWithAModel_ReadsNoModel_ThenAnUndeleteReadsItAsync() {
     var harness = new RbHarness();
     _ = harness.Add(harness.Marked("d"));

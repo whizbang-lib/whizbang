@@ -82,6 +82,18 @@ public class SoftDeleteRetentionTests {
       .Because("an attribute that names no time takes the consumer's");
   }
 
+  // The generator reads the attribute from source and registers what it says (PerspectiveRunnerGenerator); built at run
+  // time it says the same: the retention it was given, and no archive time of its own unless one is named.
+  [Test]
+  public async Task TheAttribute_SaysTheRetentionItWasGiven_AndNoArchiveTimeUnlessNamedAsync() {
+    var declared = new DeletedLivesAttribute(DeletedLivesRetention.ArchiveSeparately);
+    var timed = new DeletedLivesAttribute(DeletedLivesRetention.ArchiveSeparately) { ArchiveAfterDays = 7 };
+
+    await Assert.That(declared.Retention).IsEqualTo(DeletedLivesRetention.ArchiveSeparately);
+    await Assert.That(declared.ArchiveAfterDays).IsEqualTo(-1).Because("a negative time takes the consumer's");
+    await Assert.That(timed.ArchiveAfterDays).IsEqualTo(7);
+  }
+
   [Test]
   public async Task ADeclaration_IsFoundByTheModelsStoredTypeName_AndAnyOtherNameTakesTheConsumersAsync() {
     var consumer = new PerspectiveSoftDeleteOptions {

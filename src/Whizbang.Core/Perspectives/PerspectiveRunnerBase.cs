@@ -872,13 +872,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// <summary>The row a write-behind batch holds once <paramref name="state"/>'s write is prepared (#2247).</summary>
   private static HeldRow _heldRowOf(ApplyState state, byte[] model) {
     var checkpoint = _checkpointOf(state);
-    var metadata = new global::Whizbang.Core.Lenses.PerspectiveMetadata {
-      EventId = checkpoint.EventId.ToString("D"),
-      EventType = checkpoint.EventType,
-      Timestamp = checkpoint.EventAt,
-      CommitSequence = checkpoint.CommitSequence,
-      LifeId = checkpoint.LifeId?.ToString("D"),
-    };
+    var metadata = checkpoint.ToMetadata();
     // The row's scope once the write lands: the scope written on an insert or a scope change, else the stored one.
     var scope = state.RowVersion.State == global::Whizbang.Core.Perspectives.PerspectiveRowVersionState.Absent
         || state.ScopeWrite.ForceUpdate
@@ -3042,7 +3036,26 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
 
   /// <summary>The checkpoint a row write records: the last applied event's id, type, commit sequence and time.</summary>
   internal readonly record struct RowCheckpoint(
-      Guid EventId, string EventType, long? CommitSequence, DateTime EventAt, Guid? LifeId = null);
+      Guid EventId, string EventType, long? CommitSequence, DateTime EventAt, Guid? LifeId = null) {
+    /// <summary>
+    /// The metadata a row written at this checkpoint records, whether the write lands now or a write-behind batch holds it
+    /// (#2247): the last applied event's identity and commit sequence, and the record's life. The runner reads it back on
+    /// the next run (ReadForApplyAsync, or GetMetadataByStreamIdAsync) to filter out already-applied events (idempotency
+    /// across worker crashes between row upsert and cursor advance). CommitSequence is the load-bearing field for that
+    /// filter: UUIDv7 event ids can invert under concurrent emission, so an event-id-only comparison silently drops a
+    /// late-delivered event with a smaller id but a larger commit sequence; when both sides carry one, the filter prefers it.
+    /// </summary>
+    public global::Whizbang.Core.Lenses.PerspectiveMetadata ToMetadata() {
+      var (checkpointEventId, checkpointEventType, checkpointCommitSequence, checkpointEventAt, checkpointLifeId) = this;
+      return new() {
+        EventId = checkpointEventId.ToString("D"),
+        EventType = checkpointEventType,
+        Timestamp = checkpointEventAt,
+        CommitSequence = checkpointCommitSequence,
+        LifeId = checkpointLifeId?.ToString("D"),
+      };
+    }
+  }
 
   /// <summary>The life a replay starts with (#3028): the stored record's when it starts from a snapshot, else none yet.</summary>
   private static Guid? _replayStartLifeId(bool fromSnapshot, global::Whizbang.Core.Perspectives.PerspectiveApplyRead applyRead) =>
@@ -3185,21 +3198,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       bool rowExists,
       IReadOnlyList<global::Whizbang.Core.Observability.MessageEnvelope<global::Whizbang.Core.IEvent>> folded,
       CancellationToken cancellationToken) {
-    var (checkpointEventId, checkpointEventType, checkpointCommitSequence, checkpointEventAt, checkpointLifeId) = checkpoint;
-    // Build metadata that captures the last applied event's identity AND commit_sequence.
-    // The runner reads metadata back on the next run (ReadForApplyAsync, or GetMetadataByStreamIdAsync) to filter
-    // out already-applied events (idempotency across worker crashes between row upsert and
-    // cursor advance). CommitSequence is the load-bearing field for that filter: UUIDv7
-    // event_ids can invert under concurrent emission, so event_id-only comparison silently
-    // drops late-delivered events with smaller event_id but larger commit_sequence (a
-    // production bug). When commit_sequence is available on both sides, the filter prefers it.
-    var metadata = new global::Whizbang.Core.Lenses.PerspectiveMetadata {
-      EventId = checkpointEventId.ToString("D"),
-      EventType = checkpointEventType,
-      Timestamp = checkpointEventAt,
-      CommitSequence = checkpointCommitSequence,
-      LifeId = checkpointLifeId?.ToString("D"),
-    };
+    var metadata = checkpoint.ToMetadata();
 
     // A row this write may insert is dated at the first event folded into it (#2154), not at the write's own time, which
     // is the last folded event's and goes to updated_at; or at its stream's recorded start once the stream no longer holds

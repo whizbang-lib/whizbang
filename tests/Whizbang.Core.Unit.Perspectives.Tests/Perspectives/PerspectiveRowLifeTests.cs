@@ -57,4 +57,23 @@ public class PerspectiveRowLifeTests {
     await Assert.That(newLife.Inserts).IsTrue();
     await Assert.That(newLife.LeavesDeleted).IsFalse();
   }
+
+  // The standard exception constructors name no table or stream: a caller that builds one without them still reads a
+  // table of "" and an empty stream, never null.
+  [Test]
+  public async Task AKeyPendingException_BuiltWithoutATable_NamesNone_AndKeepsItsMessageAndCauseAsync() {
+    var cause = new InvalidOperationException("cause");
+
+    var plain = new PerspectiveLivesKeyPendingException();
+    var withMessage = new PerspectiveLivesKeyPendingException("held");
+    var withCause = new PerspectiveLivesKeyPendingException("held", cause);
+
+    await Assert.That(plain.Message).Contains("(id, deleted_id)");
+    await Assert.That(withMessage.Message).IsEqualTo("held");
+    await Assert.That(withCause.InnerException).IsSameReferenceAs(cause);
+    foreach (var held in new[] { plain, withMessage, withCause }) {
+      await Assert.That(held.Table).IsEqualTo(string.Empty);
+      await Assert.That(held.StreamId).IsEqualTo(Guid.Empty);
+    }
+  }
 }

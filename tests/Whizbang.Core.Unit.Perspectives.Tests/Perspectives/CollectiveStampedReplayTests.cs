@@ -660,6 +660,41 @@ public class CollectiveStampedReplayTests {
       .Because("another replay recorded it, and alerted it then");
   }
 
+  [Test]
+  public async Task ALossRecordedNow_IsCountedOnce_WhenMetricsAreRegisteredAsync() {
+    var setup = new Setup();
+    var e1 = _event(0x10, 10);
+    setup.LostRows.Add(new CollectiveLossRow(1, Guid.CreateVersion7(), Setup.Entry(Setup.FIRST).EntryKey, TENANT, RecordedNow: true));
+    setup.LostRows.Add(new CollectiveLossRow(2, Guid.CreateVersion7(), Setup.Entry(Setup.FIRST).EntryKey, TENANT, RecordedNow: false));
+    var meters = new TestMeterFactory();
+    var metrics = new PerspectiveMetrics(new WhizbangMetrics(meters));
+    using var recorded = new MetricAssertionHelper(meters.CreatedMeters[0]);
+    var applier = setup.Applier(configure: s => s.AddSingleton(metrics));
+
+    using var losses = CollectiveReplayLosses.Begin();
+    _ = await applier.InterleaveAfterAsync(typeof(Model), [e1], _fromStart(), CancellationToken.None);
+
+    await Assert.That(recorded.GetByName("whizbang.perspective.collective_replay.collectives_lost").Sum(static m => m.Value))
+      .IsEqualTo(1d).Because("only the loss this read recorded is counted; another replay counted the other");
+  }
+
+  // #3028 A.7: an absence that returned at an event the replay passes is caught up right after it; one that returned at the
+  // start's own event, before every folded one; one that returned at an event this replay does not fold is left to the
+  // replay that does. With nothing pending, each caught up is closed.
+  [Test]
+  public async Task AReturnedAbsence_IsCaughtUpAtTheStartsOwnEventOrAPassedOne_AndOneTheReplayDoesNotFoldIsLeftAsync() {
+    var setup = new Setup();
+    var (snapshotAt, e2) = (_event(0x05, 5), _event(0x20, 20));
+    setup.Returns.Add((1, snapshotAt.MessageId.Value));
+    setup.Returns.Add((2, e2.MessageId.Value));
+    setup.Returns.Add((3, Guid.CreateVersion7()));
+
+    _ = await setup.Applier().InterleaveAfterAsync(typeof(Model), [e2], _from(snapshotAt, stampMark: 0), CancellationToken.None);
+
+    await Assert.That(setup.Closed).IsEquivalentTo([1L, 2L], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the start's own event and a folded one are this replay's to catch up; another event is not");
+  }
+
   // ===== Helpers =====
 
   /// <summary>Every line logged at Warning or above.</summary>
@@ -876,6 +911,7 @@ public class CollectiveStampedReplayTests {
       return Task.FromResult(query.Row == _row && query.Model == TypeNameFormatter.FormatClrTypeName(typeof(Model))
         ? new CollectiveStampRead([.. _stamps.Where(s => query.AfterSeq is not long mark || s.Seq > mark)], _stampedApplies, StampingInForce) {
           HistoryChangedAt = HistoryChangedAt,
+          Returns = Returns,
         }
         : CollectiveStampRead.None);
     }
@@ -884,6 +920,12 @@ public class CollectiveStampedReplayTests {
       MarkAsked = (model, row, last);
       return Task.FromResult(42L);
     }
+
+    /// <summary>The row's absences that returned, each at the event it returned at (#3028 A.7).</summary>
+    public List<(long AbsenceId, Guid ReturnEventId)> Returns { get; } = [];
+
+    /// <summary>The absences a catch-up closed, having nothing pending.</summary>
+    public List<long> Closed { get; } = [];
 
     public List<CollectiveLossRow> LostRows { get; } = [];
 
@@ -908,6 +950,11 @@ public class CollectiveStampedReplayTests {
         Losses = stamps ? (_, _) => _readLosses() : null,
         MarkerPage = MarkerPage,
         StampMark = stamps ? (model, row, last, _) => _readMark(model, row, last) : null,
+        Pending = (_, _, _) => Task.FromResult<IReadOnlyList<CollectivePendingApply>>([]),
+        CloseAbsence = (absence, _, _, _) => {
+          Closed.Add(absence);
+          return Task.CompletedTask;
+        },
         CollectiveStreams = stamps
           ? (ids, _) => Task.FromResult<IReadOnlyDictionary<Guid, Guid>>(
             ids.Where(_hot.ContainsKey).ToDictionary(id => id, id => _hot[id]))
