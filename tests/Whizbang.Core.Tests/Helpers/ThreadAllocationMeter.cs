@@ -193,6 +193,9 @@ internal static class ThreadAllocationMeter {
         "the same time can run its own code on this thread (an ActivityListener or MeterListener callback for a source " +
         "the call writes to) or force a collection, and that would be counted against the call.");
     }
+    // The compiled-method count is read inside the allocation window; its reader's first call, which compiles it and
+    // may allocate doing so, is made here, outside every window (#3140).
+    _ = runtime.CompiledMethods();
   }
 
   /// <summary>How many warm passes the meter makes, at most, before it gives up on a call whose path never settles.</summary>
@@ -218,14 +221,19 @@ internal static class ThreadAllocationMeter {
       "call's path never settles and no count of it would hold only its own allocations.");
   }
 
+  // The two windows nest: allocations are read outside the compiled-method reads, so the compile window holds the counted
+  // calls and nothing else, and the allocation window holds those calls and two reads of the compiled-method count, made
+  // once already by _ready. The first read of the thread's allocations in a process compiles its reader; it is made
+  // before either window opens, so that compile is in neither (#3140: under `dotnet test` nothing in the process had
+  // read them before, and the compile landed between the compiled-method reads, once per test process).
   private static long _count(Action call, int times, MeterRuntime runtime) {
-    var compiled = runtime.CompiledMethods();
     var before = runtime.AllocatedBytes();
+    var compiled = runtime.CompiledMethods();
     for (var i = 0; i < times; i++) {
       call();
     }
-    var allocated = runtime.AllocatedBytes() - before;
     compiled = runtime.CompiledMethods() - compiled;
+    var allocated = runtime.AllocatedBytes() - before;
     if (compiled != 0) {
       throw new InvalidOperationException(
         $"{compiled} method(s) were compiled on this thread while the call was counted, so the warm-up did not run the " +
