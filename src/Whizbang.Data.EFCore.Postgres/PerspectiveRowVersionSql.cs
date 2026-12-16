@@ -77,13 +77,24 @@ internal static class PerspectiveRowVersionSql {
     return PgIdentifier.QualifyPrefix(schema) + PgIdentifier.Quote(table);
   }
 
-  private static (string? Schema, string Table) _mapped<TModel>(DbContext context) where TModel : class {
+  /// <summary>
+  /// The live table a write to <paramref name="namedTable"/> keeps its soft-deleted records beside and keys them by
+  /// (#3063): the table the context maps <c>PerspectiveRow&lt;TModel&gt;</c> to, which a blue-green rebuild's shadow
+  /// table shares, or the named table itself when the context maps none. The atomic upsert writes a table by its name,
+  /// so a context need not map the row at all, and with no mapping the named table is the only store there is.
+  /// </summary>
+  internal static string StoreTable<TModel>(DbContext context, string namedTable) where TModel : class =>
+    _tryMapped<TModel>(context) is var (schema, table)
+      ? PgIdentifier.QualifyPrefix(schema) + PgIdentifier.Quote(table)
+      : namedTable;
+
+  private static (string? Schema, string Table) _mapped<TModel>(DbContext context) where TModel : class =>
+    _tryMapped<TModel>(context) ?? throw new InvalidOperationException(
+      $"PerspectiveRow<{TypeNameFormatter.ForLog(typeof(TModel))}> is not mapped to a table in {TypeNameFormatter.ForLog(context.GetType())}, so its row version cannot be read.");
+
+  private static (string? Schema, string Table)? _tryMapped<TModel>(DbContext context) where TModel : class {
     var entityType = context.Model.FindEntityType(typeof(PerspectiveRow<TModel>));
-    if (entityType is null || PerspectiveRowTables.TableOf(entityType) is not { } table) {
-      throw new InvalidOperationException(
-        $"PerspectiveRow<{TypeNameFormatter.ForLog(typeof(TModel))}> is not mapped to a table in {TypeNameFormatter.ForLog(context.GetType())}, so its row version cannot be read.");
-    }
-    return (entityType.GetSchema(), table);
+    return entityType is not null && PerspectiveRowTables.TableOf(entityType) is { } table ? (entityType.GetSchema(), table) : null;
   }
 
   /// <summary>

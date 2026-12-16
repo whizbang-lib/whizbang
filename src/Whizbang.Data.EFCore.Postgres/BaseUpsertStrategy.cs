@@ -645,7 +645,7 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
     // back from the archive rather than started anew, because a rebuild replays the same Undelete onto the same record, so
     // the live result and the rebuild's agree.
     await Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.RestoreArchivedAsync(
-      npgsql, transaction, qualifiedTable, PerspectiveRowVersionSql.MappedTable<TModel>(context), write.StreamId, life, cancellationToken);
+      npgsql, transaction, qualifiedTable, PerspectiveRowVersionSql.StoreTable<TModel>(context, qualifiedTable), write.StreamId, life, cancellationToken);
     var live = Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeys.LivePredicate(shape, qualifiedTable + ".");
     var conflictTarget = Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeys.ConflictTarget(shape);
     var lifeColumns = life is null ? "" : ", deleted_id, deleted_at";
