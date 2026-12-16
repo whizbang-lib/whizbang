@@ -15,7 +15,7 @@ regression baseline on today's LINQ path, then the shared member SQL and the gen
 | Study `HotChocolate.Data.MongoDb` 16.8.2 (filter, sort, projection, paging providers) | done |
 | Design note (this file) | done |
 | Owner answers Q1 to Q10 | decided 2026-12-16: Q1-Q5 and Q7-Q10 as recommended; Q6 reversed (see "Owner decisions") |
-| PR 1, step A: regression baseline on the LINQ path (every member kind, schema and results) | in progress |
+| PR 1, step A: regression baseline on the LINQ path (every member kind, schema and results) | done: 191 tests green, schema pinned; findings below |
 | PR 1, step B: `PerspectiveMemberSql` extracted, collective SQL byte-for-byte unchanged | not started |
 | PR 1, step C: generated `PerspectiveQueryMembers<TModel>` | not started |
 | PR 2: the provider, passing the same baseline with identical schema and results | not started |
@@ -39,6 +39,11 @@ regression baseline on today's LINQ path, then the shared member SQL and the gen
   is left out only when it has no filtering today **and** supporting it needs an owner decision.
 - The LINQ-versus-SQL comparison (schema and results) is the regression guard for the whole switch, and covers every
   lens in the samples and in the transport's tests, not only new cases.
+- **Clarified the same day:** a result that changes because today's behavior is wrong is fixed without waiting, and
+  recorded as an intentional difference in the baseline comparison (the case, the old result, the new result, why the
+  old one was wrong) and in the changelog. Existing functionality stopping is never accepted: a filter or sort field
+  that exists today disappearing, an operation that works today becoming unsupported or erroring, or a query that
+  returns correct results today returning different ones. Those are blockers to fix.
 - PR 1 is the baseline, the shared member SQL extraction (with proof the collective compiler's SQL is byte-for-byte
   unchanged) and the generated member map. PR 2 is the provider. The native proof waits for bundle 3.
 
@@ -325,9 +330,51 @@ nothing (turnkey).
    filter nodes and list-quantifier depth (for example 50 and 2) failing with a GraphQL error, configurable in
    `WhizbangGraphQLOptions`; (b) rely on HotChocolate's cost analysis and the database statement timeout.
    **Recommendation: (a)**, as a cheap guard on top of (b).
+11. **`char` members** (new, from the baseline). Today a `char` member stops the service's GraphQL schema from building.
+    (a) Map `char` to a one-character string scalar with string operations, stored and compared as the collective
+    compiler already does (`character(1)`); (b) leave it unsupported. **Recommendation: (a)**, in PR 2.
+12. **Subtype members of abstract members** (new). Today only the base type's members are offered. (a) Offer each
+    subtype's members under a per-subtype field (`shape: { asCircle: { radius: { gt: 1 } } }`), translated to the stored
+    discriminator plus the member; (b) keep base members only. **Recommendation: (b) in PR 2** (identical schema), (a)
+    as a follow-up issue if wanted, since it changes the schema.
+13. **Vector distance ordering through GraphQL** (new). Today GraphQL offers a vector only as a list of floats.
+    (a) Add a distance ordering argument (pgvector operators) to lenses over models with a vector; (b) keep today's
+    surface. **Recommendation: (b) in PR 2**, (a) as a follow-up issue.
 10. **One PR or two.** (a) Everything in one PR as the issue says; (b) P1 and P2 (the extraction and the generated map,
     useful on their own) first, the provider second. **Recommendation: (b)**: the extraction touches the collective
     hot-path compiler, and reviewing it apart from a new feature makes "changed nothing" easy to verify.
+
+## What the baseline found (PR 1, step A)
+
+`tests/Whizbang.Transports.HotChocolate.Postgres.Integration.Tests`: a service started once through the turnkey EF Core
+registration, every row written by the perspective worker from an event published as a caller in the row's tenant (the
+only writer of promoted columns and sealed members), the generated lens fields over every member kind, 186 cases with
+answers worked out by hand from the seed with C# semantics, the full schema pinned in `Baseline/Schema/baseline.graphql`,
+and paging and projection tests. 180 cases answer correctly today; the other six are intentional differences.
+
+| Member kind | Today (schema) | Today (results) | For the SQL provider |
+|---|---|---|---|
+| Every scalar (string, int, long, short, byte, uint, decimal, double, float, bool, Guid, DateTime, DateTimeOffset, DateOnly, TimeOnly, TimeSpan), nullable forms, enums, strong ids | full operation set | correct, including null semantics (`neq` keeps nulls, `ngt` keeps nulls, `in` with null) and PostgreSQL's ordering (nulls last, collation order for text) | identical |
+| `char` | **schema build fails for the whole service** ("The type of the member Grade ... is unknown"), pinned in `UnsupportedMemberKindBaselineTests` | n/a | no filtering today; supporting it is an owner decision (Q11) |
+| Nested objects, optional nested objects | full | correct (a missing optional object reads as null: `neq` keeps it) | identical |
+| Lists of scalars and of objects | `all`/`none`/`some`/`any` | correct | identical |
+| Dictionaries | offered as a list of key/value pairs | **every key or value filter errors** in HotChocolate's own expression builder | intentional difference: make them work through jsonb key access |
+| Abstract (polymorphic) members | the base type's members only; subtypes' members not offered; sorting by base members | a single abstract member works; **a filter on a list of them errors** (EF Core cannot look into the opaque document) | intentional difference for the list; offering subtype members is an owner decision (Q12) |
+| Vectors (`float[]` with `[VectorField]`) | a list of floats (`some`/`all`/`none`/`any` with float operations); no distance ordering | correct | identical; distance ordering through GraphQL is an owner decision (Q13) |
+| Physical columns (Extracted and Split) | as the member's type | correct | identical |
+| Protected, plaintext storage | full | correct | identical |
+| Protected, sealed | **offered in filter and sort inputs** | a filter or sort on it is refused (an error) | keep the fields (no field may disappear) and keep refusing at translation; the design note's "omit at schema time" is withdrawn |
+| Protected, sealed and indexed | offered | **the hashed `eq`/`in` lookup errors** (its hash parameter fails to evaluate) | intentional difference: make the hashed lookup work |
+| Protected, projection | n/a | **a sealed member selected through a lens field returns the envelope stored in the row** (ciphertext, key ids and, for an indexed member, its lookup hash), not its value | intentional difference: return the opened value; a security review item (the lookup hash leaves the database) |
+| The transport tests' lenses and the samples' models | as generated | correct (paging, `MaxPageSize`, filter-only lens refuses `order`) | identical |
+
+Also found:
+
+- A generated lens field extends the host's query type, so a host with no query type of its own fails to build its
+  schema. The baseline declares one; making the registration add it is a turnkey follow-up.
+- `IPerspectiveStore<T>.UpsertAsync` on a model with promoted fields leaves the promoted columns NULL (only the worker
+  fills them), so filters on those fields find nothing for rows written that way. Not in this issue; a follow-up to
+  confirm whether it is a defect or an unsupported use.
 
 ## Risks found while planning PR 1
 
