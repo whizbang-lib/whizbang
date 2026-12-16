@@ -161,11 +161,10 @@
   </ItemGroup>
 
   <!-- AOT Compatibility Settings (Production Code Only) -->
-  <!-- TEMP: Excluding Whizbang.Core while completing Phases 4-5 (JSON + Dispatcher) -->
   <!-- Exclude all source generator projects (netstandard2.0) - they run at compile-time, not runtime -->
   <!-- Exclude test and benchmark projects - they may use reflection for test infrastructure -->
   <!-- Only apply to .NET 8.0+ targets (AOT is not supported on netstandard2.0) -->
-  <PropertyGroup Condition="'$(IsTestProject)' != 'true' and !$(MSBuildProjectName.Contains('Generators')) and !$(MSBuildProjectName.Contains('.Tests')) and !$(MSBuildProjectName.Contains('Benchmarks')) and '$(MSBuildProjectName)' != 'Whizbang.Core' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">
+  <PropertyGroup Condition="'$(IsTestProject)' != 'true' and !$(MSBuildProjectName.Contains('Generators')) and !$(MSBuildProjectName.Contains('.Tests')) and !$(MSBuildProjectName.Contains('Benchmarks')) and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">
     <!-- Enable AOT analyzers to detect reflection and trim incompatibilities -->
     <IsAotCompatible>true</IsAotCompatible>
     <EnableAotAnalyzer>true</EnableAotAnalyzer>
@@ -175,7 +174,8 @@
     <!-- IL2026: RequiresUnreferencedCode usage -->
     <!-- IL2046: RequiresUnreferencedCode mismatch in implementations -->
     <!-- IL2075: DynamicallyAccessedMembers mismatch -->
-    <WarningsAsErrors>$(WarningsAsErrors);IL2026;IL2046;IL2075</WarningsAsErrors>
+    <!-- IL3050: RequiresDynamicCode usage (MakeGenericMethod and friends) -->
+    <WarningsAsErrors>$(WarningsAsErrors);IL2026;IL2046;IL2075;IL3050</WarningsAsErrors>
   </PropertyGroup>
 
   <!-- CA2263 (prefer the generic overload) is off while net10.0 is a release target (#2135). .NET 11 added
