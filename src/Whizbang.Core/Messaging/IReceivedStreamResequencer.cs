@@ -7,7 +7,8 @@ namespace Whizbang.Core.Messaging;
 
 /// <summary>
 /// The operator repair for received streams stored out of their origin's order (#1629): stores each origin's events in
-/// that origin's order, in the versions those events already hold, and rewinds the stream's perspectives from its start.
+/// that origin's order, in the versions those events already hold, and rewinds the stream's perspectives from the first
+/// event it moved (#3134), keeping the snapshots below it.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -112,8 +113,10 @@ public enum ResequenceSkipReason {
 /// <summary>A stream re-sequenced (or, in a dry run, that would be).</summary>
 /// <param name="StreamId">The stream.</param>
 /// <param name="Moves">Each event whose version changed, from and to.</param>
-/// <param name="PerspectivesRewound">Perspectives whose cursor on the stream was flagged to replay it from its start.</param>
-/// <param name="SnapshotsRemoved">The stream's snapshots removed, each a fold in the old order.</param>
+/// <param name="PerspectivesRewound">Perspectives whose cursor on the stream was flagged to replay it from the first event
+/// the re-sequence moved (#3134).</param>
+/// <param name="SnapshotsRemoved">The stream's snapshots removed: those at the first moved version or above, each a fold
+/// in the old order (#3134). The snapshots below it fold what the replay still folds there, and are kept.</param>
 /// <docs>operations/infrastructure/resequencing-received-streams#what-a-re-sequence-changes</docs>
 public sealed record StreamResequence(Guid StreamId, IReadOnlyList<ResequencedEvent> Moves, int PerspectivesRewound, int SnapshotsRemoved);
 
