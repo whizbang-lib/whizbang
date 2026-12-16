@@ -176,12 +176,23 @@ public abstract class DapperSequenceProviderBase : ISequenceProvider {
   }
 
   /// <summary>
+  /// The statement every provider statement runs as (#3150): a plain ADO.NET command on <paramref name="connection"/>. A
+  /// driver overrides it to run its statements as its own command.
+  /// </summary>
+  /// <param name="connection">The open connection.</param>
+  /// <param name="sql">The statement.</param>
+  /// <param name="transaction">The transaction it runs in, if any.</param>
+  /// <returns>The statement, with nothing bound.</returns>
+  /// <tests>tests/Whizbang.Data.Tests/DapperSequenceProviderTests.cs</tests>
+  protected virtual DbStatement CreateStatement(IDbConnection connection, string sql, IDbTransaction? transaction = null) =>
+    DbStatement.On(connection, sql, transaction);
+
+  /// <summary>
   /// Runs <see cref="GetUpdateSequenceSql"/> in <paramref name="transaction"/>, binding <c>@SequenceKey</c> and <c>@Now</c>.
   /// </summary>
   /// <remarks>
-  /// The default runs through <see cref="Executor"/>, which maps by reflection at run time. A driver whose stores run
-  /// under native AOT overrides this and the other statement members with calls whose mapping its build generates
-  /// (#3136).
+  /// Runs as a <see cref="CreateStatement"/> statement, never through <see cref="Executor"/>, whose generic,
+  /// reflection-mapped calls native AOT cannot run (#3136, #3150).
   /// </remarks>
   /// <param name="connection">The open connection.</param>
   /// <param name="transaction">The transaction the increment runs in.</param>
@@ -190,15 +201,17 @@ public abstract class DapperSequenceProviderBase : ISequenceProvider {
   /// <param name="now">The time the statement records.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The incremented value, or null when the sequence does not exist.</returns>
-  protected virtual Task<long?> ExecuteUpdateSequenceAsync(
-      IDbConnection connection, IDbTransaction transaction, string sql, string sequenceKey, DateTimeOffset now, CancellationToken cancellationToken) =>
-    Executor.ExecuteScalarAsync<long?>(connection, sql, new { SequenceKey = sequenceKey, Now = now }, transaction, cancellationToken);
+  protected virtual async Task<long?> ExecuteUpdateSequenceAsync(
+      IDbConnection connection, IDbTransaction transaction, string sql, string sequenceKey, DateTimeOffset now, CancellationToken cancellationToken) {
+    await using var statement = CreateStatement(connection, sql, transaction).Bind(SEQUENCE_KEY_PARAMETER, sequenceKey).Bind(NOW_PARAMETER, now);
+    return await statement.ScalarInt64Async(cancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>
   /// Runs <see cref="GetInsertOrUpdateSequenceSql"/> in <paramref name="transaction"/>, binding <c>@SequenceKey</c> and
   /// <c>@Now</c>.
   /// </summary>
-  /// <remarks>The default runs through <see cref="Executor"/>; see <see cref="ExecuteUpdateSequenceAsync"/> (#3136).</remarks>
+  /// <remarks>Runs as a <see cref="CreateStatement"/> statement; see <see cref="ExecuteUpdateSequenceAsync"/> (#3150).</remarks>
   /// <param name="connection">The open connection.</param>
   /// <param name="transaction">The transaction the insert runs in.</param>
   /// <param name="sql">The statement.</param>
@@ -206,22 +219,26 @@ public abstract class DapperSequenceProviderBase : ISequenceProvider {
   /// <param name="now">The time the statement records.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The sequence's value.</returns>
-  protected virtual Task<long> ExecuteInsertSequenceAsync(
-      IDbConnection connection, IDbTransaction transaction, string sql, string sequenceKey, DateTimeOffset now, CancellationToken cancellationToken) =>
-    Executor.ExecuteScalarAsync<long>(connection, sql, new { SequenceKey = sequenceKey, Now = now }, transaction, cancellationToken);
+  protected virtual async Task<long> ExecuteInsertSequenceAsync(
+      IDbConnection connection, IDbTransaction transaction, string sql, string sequenceKey, DateTimeOffset now, CancellationToken cancellationToken) {
+    await using var statement = CreateStatement(connection, sql, transaction).Bind(SEQUENCE_KEY_PARAMETER, sequenceKey).Bind(NOW_PARAMETER, now);
+    return Convert.ToInt64(await statement.ScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
+  }
 
   /// <summary>Runs <see cref="GetCurrentSequenceSql"/>, binding <c>@SequenceKey</c>.</summary>
-  /// <remarks>The default runs through <see cref="Executor"/>; see <see cref="ExecuteUpdateSequenceAsync"/> (#3136).</remarks>
+  /// <remarks>Runs as a <see cref="CreateStatement"/> statement; see <see cref="ExecuteUpdateSequenceAsync"/> (#3150).</remarks>
   /// <param name="connection">The open connection.</param>
   /// <param name="sql">The statement.</param>
   /// <param name="sequenceKey">The sequence.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The current value, or null when the sequence does not exist.</returns>
-  protected virtual Task<long?> QueryCurrentSequenceAsync(IDbConnection connection, string sql, string sequenceKey, CancellationToken cancellationToken) =>
-    Executor.ExecuteScalarAsync<long?>(connection, sql, new { SequenceKey = sequenceKey }, cancellationToken: cancellationToken);
+  protected virtual async Task<long?> QueryCurrentSequenceAsync(IDbConnection connection, string sql, string sequenceKey, CancellationToken cancellationToken) {
+    await using var statement = CreateStatement(connection, sql).Bind(SEQUENCE_KEY_PARAMETER, sequenceKey);
+    return await statement.ScalarInt64Async(cancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>Runs <see cref="GetResetSequenceSql"/>, binding <c>@SequenceKey</c>, <c>@NewValue</c> and <c>@Now</c>.</summary>
-  /// <remarks>The default runs through <see cref="Executor"/>; see <see cref="ExecuteUpdateSequenceAsync"/> (#3136).</remarks>
+  /// <remarks>Runs as a <see cref="CreateStatement"/> statement; see <see cref="ExecuteUpdateSequenceAsync"/> (#3150).</remarks>
   /// <param name="connection">The open connection.</param>
   /// <param name="sql">The statement.</param>
   /// <param name="sequenceKey">The sequence.</param>
@@ -229,7 +246,16 @@ public abstract class DapperSequenceProviderBase : ISequenceProvider {
   /// <param name="now">The time the statement records.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>A task that completes when the statement has run.</returns>
-  protected virtual Task ExecuteResetSequenceAsync(
-      IDbConnection connection, string sql, string sequenceKey, long newValue, DateTimeOffset now, CancellationToken cancellationToken) =>
-    Executor.ExecuteAsync(connection, sql, new { SequenceKey = sequenceKey, NewValue = newValue, Now = now }, cancellationToken: cancellationToken);
+  protected virtual async Task ExecuteResetSequenceAsync(
+      IDbConnection connection, string sql, string sequenceKey, long newValue, DateTimeOffset now, CancellationToken cancellationToken) {
+    await using var statement = CreateStatement(connection, sql)
+      .Bind(SEQUENCE_KEY_PARAMETER, sequenceKey).Bind("NewValue", newValue).Bind(NOW_PARAMETER, now);
+    await statement.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>The SQL parameter every statement binds the sequence key to.</summary>
+  private const string SEQUENCE_KEY_PARAMETER = "SequenceKey";
+
+  /// <summary>The SQL parameter the writing statements bind the current time to.</summary>
+  private const string NOW_PARAMETER = "Now";
 }

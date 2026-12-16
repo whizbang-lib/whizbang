@@ -266,11 +266,24 @@ public abstract class DapperEventStoreBase : IEventStore {
   }
 
   /// <summary>
+  /// The statement every store statement runs as (#3150): a plain ADO.NET command on <paramref name="connection"/>. A
+  /// driver overrides it to run its statements as its own command.
+  /// </summary>
+  /// <param name="connection">The open connection.</param>
+  /// <param name="sql">The statement.</param>
+  /// <param name="transaction">The transaction it runs in, if any.</param>
+  /// <returns>The statement, with nothing bound.</returns>
+  /// <tests>tests/Whizbang.Data.Tests/DapperEventStoreBaseTests.cs</tests>
+  protected virtual DbStatement CreateStatement(IDbConnection connection, string sql, IDbTransaction? transaction = null) =>
+    DbStatement.On(connection, sql, transaction);
+
+  /// <summary>
   /// Runs <see cref="GetEventsBetweenSql"/>, binding <c>@StreamId</c>, <c>@AfterEventId</c> and <c>@UpToEventId</c>.
   /// </summary>
   /// <remarks>
-  /// The default runs through <see cref="Executor"/>, which maps by reflection at run time. A driver whose stores run
-  /// under native AOT overrides it with a call whose mapping its build generates (#3136).
+  /// Runs as a <see cref="CreateStatement"/> statement, never through <see cref="Executor"/>, whose generic,
+  /// reflection-mapped calls native AOT cannot run (#3136, #3150). Each column is read by name, ignoring case, as Dapper
+  /// read it; a column the statement does not select leaves its member at its default.
   /// </remarks>
   /// <param name="connection">The open connection.</param>
   /// <param name="sql">The statement.</param>
@@ -279,21 +292,39 @@ public abstract class DapperEventStoreBase : IEventStore {
   /// <param name="upToEventId">The inclusive upper bound.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The rows, in the statement's order.</returns>
-  protected virtual Task<IReadOnlyList<EventRow>> QueryEventsBetweenAsync(
-      IDbConnection connection, string sql, Guid streamId, Guid? afterEventId, Guid upToEventId, CancellationToken cancellationToken) =>
-    Executor.QueryAsync<EventRow>(
-      connection, sql, new { StreamId = streamId, AfterEventId = afterEventId, UpToEventId = upToEventId },
-      cancellationToken: cancellationToken);
+  protected virtual async Task<IReadOnlyList<EventRow>> QueryEventsBetweenAsync(
+      IDbConnection connection, string sql, Guid streamId, Guid? afterEventId, Guid upToEventId, CancellationToken cancellationToken) {
+    await using var statement = CreateStatement(connection, sql)
+      .Bind("StreamId", streamId).Bind("AfterEventId", afterEventId).Bind("UpToEventId", upToEventId);
+    return await statement.QueryAsync(_readEventRow, cancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>Runs <see cref="GetLastSequenceSql"/>, binding <c>@StreamId</c>.</summary>
-  /// <remarks>The default runs through <see cref="Executor"/>; see <see cref="QueryEventsBetweenAsync"/> (#3136).</remarks>
+  /// <remarks>Runs as a <see cref="CreateStatement"/> statement; see <see cref="QueryEventsBetweenAsync"/> (#3150).</remarks>
   /// <param name="connection">The open connection.</param>
   /// <param name="sql">The statement.</param>
   /// <param name="streamId">The stream.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The stream's last sequence, or null when it has none.</returns>
-  protected virtual Task<long?> QueryLastSequenceAsync(IDbConnection connection, string sql, Guid streamId, CancellationToken cancellationToken) =>
-    Executor.ExecuteScalarAsync<long?>(connection, sql, new { StreamId = streamId }, cancellationToken: cancellationToken);
+  protected virtual async Task<long?> QueryLastSequenceAsync(IDbConnection connection, string sql, Guid streamId, CancellationToken cancellationToken) {
+    await using var statement = CreateStatement(connection, sql).Bind("StreamId", streamId);
+    return await statement.ScalarInt64Async(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>Reads an event row as the store's reads select it, by column name as Dapper did.</summary>
+  private static EventRow _readEventRow(DbStatementRow row) =>
+    new() {
+      EventId = row.GetGuid("EventId"),
+      EventType = row.GetString("EventType", string.Empty)!,
+      EventData = row.GetString("EventData", string.Empty)!,
+      Metadata = row.GetString("Metadata", string.Empty)!,
+      Scope = row.GetString("Scope"),
+      Version = row.GetInt64("Version"),
+      IsFirstInStream = row.GetBoolean("IsFirstInStream"),
+      OriginServiceId = row.GetGuid("OriginServiceId"),
+      OriginCommitSequence = row.GetInt64("OriginCommitSequence"),
+      OriginStreamVersion = row.GetInt64("OriginStreamVersion"),
+    };
 
   /// <summary>
   /// Attempts to deserialize a single row into a polymorphic MessageEnvelope.

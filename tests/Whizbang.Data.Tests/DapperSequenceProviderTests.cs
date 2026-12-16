@@ -27,7 +27,7 @@ public sealed class DapperSequenceProviderTests : SequenceProviderContractTests 
   }
 
   protected override ISequenceProvider CreateProvider() {
-    return new DapperSqliteSequenceProvider(_testBase.ConnectionFactory, _testBase.Executor);
+    return new DapperSqliteSequenceProvider(_testBase.ConnectionFactory, new RefusingDbExecutor());
   }
 
   private sealed class TestFixture : DapperTestBase;

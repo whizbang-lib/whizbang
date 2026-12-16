@@ -184,13 +184,24 @@ public abstract class DapperRequestResponseStoreBase : IRequestResponseStore {
   }
 
   /// <summary>
+  /// The statement every store statement runs as (#3150): a plain ADO.NET command on <paramref name="connection"/>. A
+  /// driver overrides it to run its statements as its own command.
+  /// </summary>
+  /// <param name="connection">The open connection.</param>
+  /// <param name="sql">The statement.</param>
+  /// <param name="transaction">The transaction it runs in, if any.</param>
+  /// <returns>The statement, with nothing bound.</returns>
+  /// <tests>tests/Whizbang.Data.Tests/DapperRequestResponseStoreTests.cs</tests>
+  protected virtual DbStatement CreateStatement(IDbConnection connection, string sql, IDbTransaction? transaction = null) =>
+    DbStatement.On(connection, sql, transaction);
+
+  /// <summary>
   /// Runs <see cref="GetSaveRequestSql"/>, binding <c>@CorrelationId</c>, <c>@RequestId</c>, <c>@ExpiresAt</c> and
   /// <c>@CreatedAt</c>.
   /// </summary>
   /// <remarks>
-  /// The default runs through <see cref="Executor"/>, which maps by reflection at run time. A driver whose stores run
-  /// under native AOT overrides this and the other statement members with calls whose mapping its build generates
-  /// (#3136).
+  /// Runs as a <see cref="CreateStatement"/> statement, never through <see cref="Executor"/>, whose generic,
+  /// reflection-mapped calls native AOT cannot run (#3136, #3150).
   /// </remarks>
   /// <param name="connection">The open connection.</param>
   /// <param name="sql">The statement.</param>
@@ -200,46 +211,60 @@ public abstract class DapperRequestResponseStoreBase : IRequestResponseStore {
   /// <param name="createdAt">When the request was saved.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>A task that completes when the statement has run.</returns>
-  protected virtual Task ExecuteSaveRequestAsync(
+  protected virtual async Task ExecuteSaveRequestAsync(
       IDbConnection connection, string sql, Guid correlationId, Guid requestId, DateTimeOffset expiresAt, DateTimeOffset createdAt,
-      CancellationToken cancellationToken) =>
-    Executor.ExecuteAsync(
-      connection, sql,
-      new { CorrelationId = correlationId, RequestId = requestId, ExpiresAt = expiresAt, CreatedAt = createdAt },
-      cancellationToken: cancellationToken);
+      CancellationToken cancellationToken) {
+    await using var statement = CreateStatement(connection, sql)
+      .Bind(CORRELATION_ID_PARAMETER, correlationId).Bind("RequestId", requestId).Bind("ExpiresAt", expiresAt).Bind("CreatedAt", createdAt);
+    await statement.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>Runs <see cref="GetWaitForResponseSql"/>, binding <c>@CorrelationId</c>.</summary>
-  /// <remarks>The default runs through <see cref="Executor"/>; see <see cref="ExecuteSaveRequestAsync"/> (#3136).</remarks>
+  /// <remarks>
+  /// Runs as a <see cref="CreateStatement"/> statement; see <see cref="ExecuteSaveRequestAsync"/> (#3150). Refuses more
+  /// than one row, as Dapper's <c>QuerySingleOrDefault</c> did.
+  /// </remarks>
   /// <param name="connection">The open connection.</param>
   /// <param name="sql">The statement.</param>
   /// <param name="correlationId">The request's correlation id.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The request's row, or null when there is none.</returns>
-  protected virtual Task<RequestResponseRow?> QueryRequestAsync(IDbConnection connection, string sql, Guid correlationId, CancellationToken cancellationToken) =>
-    Executor.QuerySingleOrDefaultAsync<RequestResponseRow>(connection, sql, new { CorrelationId = correlationId }, cancellationToken: cancellationToken);
+  protected virtual async Task<RequestResponseRow?> QueryRequestAsync(IDbConnection connection, string sql, Guid correlationId, CancellationToken cancellationToken) {
+    await using var statement = CreateStatement(connection, sql).Bind(CORRELATION_ID_PARAMETER, correlationId);
+    var rows = await statement.QueryAsync(
+      static row => new RequestResponseRow { ResponseEnvelope = row.GetString("ResponseEnvelope"), ExpiresAt = row.GetDateTimeOffset("ExpiresAt") },
+      cancellationToken).ConfigureAwait(false);
+    return rows.SingleOrDefault();
+  }
 
   /// <summary>Runs <see cref="GetSaveResponseSql"/>, binding <c>@CorrelationId</c> and <c>@ResponseEnvelope</c>.</summary>
-  /// <remarks>The default runs through <see cref="Executor"/>; see <see cref="ExecuteSaveRequestAsync"/> (#3136).</remarks>
+  /// <remarks>Runs as a <see cref="CreateStatement"/> statement; see <see cref="ExecuteSaveRequestAsync"/> (#3150).</remarks>
   /// <param name="connection">The open connection.</param>
   /// <param name="sql">The statement.</param>
   /// <param name="correlationId">The request's correlation id.</param>
   /// <param name="responseEnvelope">The serialized response.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>A task that completes when the statement has run.</returns>
-  protected virtual Task ExecuteSaveResponseAsync(
-      IDbConnection connection, string sql, Guid correlationId, string responseEnvelope, CancellationToken cancellationToken) =>
-    Executor.ExecuteAsync(
-      connection, sql, new { CorrelationId = correlationId, ResponseEnvelope = responseEnvelope }, cancellationToken: cancellationToken);
+  protected virtual async Task ExecuteSaveResponseAsync(
+      IDbConnection connection, string sql, Guid correlationId, string responseEnvelope, CancellationToken cancellationToken) {
+    await using var statement = CreateStatement(connection, sql).Bind(CORRELATION_ID_PARAMETER, correlationId).Bind("ResponseEnvelope", responseEnvelope);
+    await statement.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>Runs <see cref="GetCleanupExpiredSql"/>, binding <c>@Now</c>.</summary>
-  /// <remarks>The default runs through <see cref="Executor"/>; see <see cref="ExecuteSaveRequestAsync"/> (#3136).</remarks>
+  /// <remarks>Runs as a <see cref="CreateStatement"/> statement; see <see cref="ExecuteSaveRequestAsync"/> (#3150).</remarks>
   /// <param name="connection">The open connection.</param>
   /// <param name="sql">The statement.</param>
   /// <param name="now">The time requests expire against.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>A task that completes when the statement has run.</returns>
-  protected virtual Task ExecuteCleanupExpiredAsync(IDbConnection connection, string sql, DateTimeOffset now, CancellationToken cancellationToken) =>
-    Executor.ExecuteAsync(connection, sql, new { Now = now }, cancellationToken: cancellationToken);
+  protected virtual async Task ExecuteCleanupExpiredAsync(IDbConnection connection, string sql, DateTimeOffset now, CancellationToken cancellationToken) {
+    await using var statement = CreateStatement(connection, sql).Bind("Now", now);
+    await statement.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>The SQL parameter the statements bind a request's correlation id to.</summary>
+  private const string CORRELATION_ID_PARAMETER = "CorrelationId";
 
   /// <summary>
   /// Internal row structure for Dapper mapping.

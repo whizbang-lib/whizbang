@@ -202,7 +202,7 @@ public sealed class DapperSqliteEventStoreCoverageTests {
   private DapperSqliteEventStore _createEventStore(JsonSerializerOptions jsonOptions) {
     return new DapperSqliteEventStore(
       _testBase.ConnectionFactory,
-      _testBase.Executor,
+      new RefusingDbExecutor(),
       jsonOptions,
       new PolicyEngine());
   }

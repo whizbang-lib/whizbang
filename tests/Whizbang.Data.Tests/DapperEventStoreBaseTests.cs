@@ -479,7 +479,7 @@ public sealed class DapperEventStoreBaseTests {
       )";
     await command.ExecuteNonQueryAsync();
 
-    return new ThreeColumnEventStore(_testBase.ConnectionFactory, _testBase.Executor, _jsonOptions);
+    return new ThreeColumnEventStore(_testBase.ConnectionFactory, new RefusingDbExecutor(), _jsonOptions);
   }
 
   private async Task _seedRowAsync(
