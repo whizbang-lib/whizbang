@@ -286,6 +286,18 @@ internal static class IntegrityEraMatrix {
       No("the checkpoint counts events; it reads no digest"), unpositioned[0], unpositioned[1], unpositioned[2],
       No("the fill asks by event; it reads no digest"), unpositioned[3], unpositioned[4]);
 
+    // #3163: every mechanism the whole engine runs meets the sibling in one run, which must pin the pair at it, named.
+    var sibling = T(P + "Convergence/ConvergenceSiblingIdTests.cs:"
+      + nameof(ConvergenceSiblingIdTests.ASiblingIdAtTheOriginsPosition_WithoutASiblingMatch_PinsThePairAtIt_AndSealsOverNothingAsync));
+    const string positioned = "the sibling is held with the origin's position, which it ";
+    row(IntegrityEra.ReceivedUnderASiblingId,
+      sibling,
+      No("the checkpoint counts the origin's positions; the sibling sits at one, so it is counted as the origin counts it"),
+      sibling, sibling, sibling,
+      No(positioned + "received with, so the fill never asks for it"),
+      No(positioned + "received with; placement acts only on events held without one"),
+      sibling);
+
     return rows;
   }
 }

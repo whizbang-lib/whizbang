@@ -163,6 +163,23 @@ public class IntegrityEraMatrixGuardTests {
                "KNOWN_GAPS, and a new gap must be a deliberate change to it");
   }
 
+  [Test]
+  public async Task EveryKnownRedShape_IsAShapeTheMatrixRuns_AndItsReasonNamesTheIssueTrackingItAsync() {
+    var shapes = ConvergenceMatrixSlice.Shapes().Select(s => s()).ToHashSet(StringComparer.Ordinal);
+    const string tracked = "; tracked in #";
+    static bool namesAnIssue(string reason) {
+      var at = reason.LastIndexOf(tracked, StringComparison.Ordinal);
+      var issue = at < 0 ? "" : reason[(at + tracked.Length)..];
+      return issue.Length > 0 && issue.All(char.IsAsciiDigit);
+    }
+    var problems = ConvergenceKnownRed.Shapes
+      .Where(r => !shapes.Contains(r.Key) || !r.Value.StartsWith("RED: ", StringComparison.Ordinal) || !namesAnIssue(r.Value))
+      .Select(r => $"{r.Key}: a known-red shape is one the matrix runs, and its reason reads 'RED: <what>; tracked in #<issue>'")
+      .ToList();
+
+    await Assert.That(problems.Count).IsEqualTo(0).Because(string.Join("\n", problems));
+  }
+
   /// <summary>The repository's root: the directory above the test's output that holds the solution file.</summary>
   internal static string RepositoryRoot() {
     for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent) {

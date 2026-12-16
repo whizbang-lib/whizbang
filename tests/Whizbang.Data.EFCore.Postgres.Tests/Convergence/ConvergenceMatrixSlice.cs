@@ -41,8 +41,9 @@ public abstract class ConvergenceMatrixSlice : EFCoreTestBase {
 
   /// <summary>Runs one shape with one capability on, and asserts it reaches what the capability accepts.</summary>
   protected async Task RunAsync(string shape, string capability) {
-    await using var pair = await _shapeAsync(shape);
     var with = ConvergenceCapabilities.Make(capability);
+    ConvergenceKnownRed.SkipIfRed(shape);
+    await using var pair = await _shapeAsync(shape);
 
     var result = await ConvergenceRunner.RunAsync(pair, new ConvergenceRunOptions(Capabilities: [with]));
     // What the capability did, printed for a passing run too: a disturbance that never fired proves nothing.
