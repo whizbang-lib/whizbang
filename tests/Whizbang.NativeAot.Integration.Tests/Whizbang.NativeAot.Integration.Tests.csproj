@@ -70,6 +70,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The inbox-recording coordinator the Core worker tests share (#3137: a received envelope stored natively). -->
+    <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/NoOpWorkCoordinator.cs" Link="Shared/Workers/NoOpWorkCoordinator.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../../src/Whizbang.Core/Whizbang.Core.csproj" />
     <ProjectReference Include="../../src/Whizbang.Generators/Whizbang.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
