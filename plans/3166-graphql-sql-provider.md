@@ -3,8 +3,8 @@
 Branch `feat/3166-graphql-sql-provider`, from `aot3/3142-hc16` (`4e3662fbe`: the transport on HotChocolate 16, its own
 fields source-generated).
 
-Status: phase 1 (this design note) written 2026-12-16. Implementation waits on the owner's answers to the open
-questions at the end.
+Status: design note written 2026-12-16; owner decisions recorded the same day (below). PR 1 in progress: the
+regression baseline on today's LINQ path, then the shared member SQL and the generated member map.
 
 ## Progress
 
@@ -14,8 +14,33 @@ questions at the end.
 | Find the SQL Whizbang already builds for perspective members (below, "What is reused") | done |
 | Study `HotChocolate.Data.MongoDb` 16.8.2 (filter, sort, projection, paging providers) | done |
 | Design note (this file) | done |
-| Owner answers Q1 to Q10 | open |
-| Implementation phases P1 to P7 | not started |
+| Owner answers Q1 to Q10 | decided 2026-12-16: Q1-Q5 and Q7-Q10 as recommended; Q6 reversed (see "Owner decisions") |
+| PR 1, step A: regression baseline on the LINQ path (every member kind, schema and results) | in progress |
+| PR 1, step B: `PerspectiveMemberSql` extracted, collective SQL byte-for-byte unchanged | not started |
+| PR 1, step C: generated `PerspectiveQueryMembers<TModel>` | not started |
+| PR 2: the provider, passing the same baseline with identical schema and results | not started |
+| Native proof (phase 6) | waits on bundle 3 (`feat/aot-wave3`: native GraphQL host, packaged rooting) |
+
+## Owner decisions (2026-12-16)
+
+- Q1 to Q5 and Q7 to Q10: the recommendation on each. New package `Whizbang.Transports.HotChocolate.Postgres`; a
+  generated member map; offset cursors now; row-part projection; a missing key reads as the declared default (with a
+  changelog entry); SQLite stays on LINQ, JIT-only; every generated lens field moves to the SQL provider with no
+  opt-out; a configurable cost cap; two PRs.
+- **Q6 reversed.** No member kind may lose filtering or sorting it has today. Before any provider code, a regression
+  baseline on today's LINQ path pins, for every member kind (each scalar type, enums, strong ids, nested objects, lists
+  of scalars and of objects, dictionaries, abstract and polymorphic members, vectors, physical and document members,
+  protected members), what the generated filter and sort input types contain and what a representative query returns.
+  The SQL provider must pass the same tests with the identical schema and identical results, except where today's
+  result is wrong, which is reported and decided with the owner before it changes.
+- Each kind gets a SQL translation: dictionaries through jsonb key access, polymorphic members through the stored type
+  discriminator and the subtype's fields, vectors through whatever Whizbang exposes today. Where HotChocolate generates
+  no filter field for a kind today, the baseline records it, and adding support is brought back to the owner. A kind
+  is left out only when it has no filtering today **and** supporting it needs an owner decision.
+- The LINQ-versus-SQL comparison (schema and results) is the regression guard for the whole switch, and covers every
+  lens in the samples and in the transport's tests, not only new cases.
+- PR 1 is the baseline, the shared member SQL extraction (with proof the collective compiler's SQL is byte-for-byte
+  unchanged) and the generated member map. PR 2 is the provider. The native proof waits for bundle 3.
 
 ## Where this starts
 
@@ -132,7 +157,7 @@ parameter with an explicit `NpgsqlDbType`.
 | Protected member, indexed | `eq`, `neq`, `in`, `nin` rewritten to `jsonb_extract_path_text(data, 'M', 'h') = @hash` (`= ANY(@hashes)`), hash computed with `ProtectedIndex.Hash`/`HashAll` | the member's hash index | The plaintext never reaches the database |
 | Protected member, sealed | not in the filter or sort input type at all | n/a | See "Scope and guard" |
 | Null semantics overall | A comparison with a NULL read is false, as a lifted comparison is in C#; under a negated operation the comparison is coalesced to false first so `ngt: 5` matches a null (the collective compiler's rule); a member with a declared default reads an absent key as that default (#1044) | | Q5 asks whether to keep the default rule (recommended) |
-| Dictionaries, polymorphic abstract members, vectors, computed members | not mapped | | Schema-time error naming the member, or omitted from the generated filter type (Q6) |
+| Dictionaries, polymorphic abstract members, vectors | jsonb key access; the stored type discriminator plus the subtype's fields; what Whizbang exposes for vectors today | | Pinned first by the baseline; nothing that works today is dropped (owner, Q6) |
 
 ## Scope and the protected-member guard: applied by the provider, never by the query author
 
@@ -289,7 +314,8 @@ nothing (turnkey).
    hosts and goes in the changelog.
 6. **Members the SQL map cannot describe** (dictionaries, abstract polymorphic members, vectors, computed members).
    (a) Leave them out of the generated filter and sort types, with a build-time info diagnostic; (b) a build-time error
-   on the lens. **Recommendation: (a)**: an error would block a lens over a model that is otherwise fully filterable.
+   on the lens. **Recommendation: (a)**. **Owner: reversed.** Nothing that filters or sorts today may be dropped; each
+   kind gets a translation (see "Owner decisions").
 7. **SQLite driver.** (a) The SQL provider is Postgres-only; SQLite hosts keep the queryable convention (JIT-only);
    (b) a SQLite dialect of the member SQL. **Recommendation: (a)**: no SQLite host targets native AOT today.
 8. **Switching JIT hosts now** (D10 applied to GraphQL). (a) Every generated lens field moves to the SQL provider in
@@ -302,6 +328,16 @@ nothing (turnkey).
 10. **One PR or two.** (a) Everything in one PR as the issue says; (b) P1 and P2 (the extraction and the generated map,
     useful on their own) first, the provider second. **Recommendation: (b)**: the extraction touches the collective
     hot-path compiler, and reviewing it apart from a new feature makes "changed nothing" easy to verify.
+
+## Risks found while planning PR 1
+
+- **Convention scope and type names.** A named HotChocolate convention scope can change the generated filter and sort
+  type names, which would break "identical schema". PR 2 must either keep the default scope or prove the names are
+  unchanged; the schema baseline is what catches it.
+- **The samples' GraphQL fields are hand-written LINQ resolvers** (`CatalogQueries` in the ECommerce BFF returns
+  `ILensQuery<T>.DefaultScope.Query` projected to the model, with a `DeletedAt == null` default filter), not generated
+  lens fields. The generated-field switch does not reach them; moving them needs a lens-level default predicate, an
+  owner question for PR 2. The baseline covers lenses over the samples' models so the comparison includes them.
 
 ## Traps noted while designing
 
