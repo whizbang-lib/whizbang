@@ -12,8 +12,8 @@ namespace Whizbang.Data.Postgres;
 /// <summary>
 /// The Postgres <see cref="IReceivedStreamResequencer"/> (#1629): walks the store a window of streams at a time with
 /// <c>wh_received_stream_order_window</c> (migration 555), plans each out-of-order stream with
-/// <see cref="ReceivedStreamOrder"/>, the replay's own rule, and applies the plan with <c>wh_resequence_stream_by_rule</c>, which
-/// also rewinds the stream's perspectives from its start.
+/// <c>wh_received_stream_order</c>, the one SQL implementation of the replay's rule that the window marks a stream by
+/// (#3132), and applies the plan with <c>wh_resequence_stream_by_rule</c>, which also rewinds the stream's perspectives.
 /// </summary>
 /// <remarks>
 /// A batch is one transaction: it tries the streams' locks (<c>wh_try_lock_streams</c>, never waiting), reads the
@@ -250,38 +250,33 @@ public sealed partial class PostgresReceivedStreamResequencer(
     return cap <= 0 || (declared + rewinds > cap && !first);
   }
 
-  /// <summary>The plan of each stream that needs one, from one read of the streams' events.</summary>
+  /// <summary>
+  /// The plan of each stream that needs one: the moves of the one order, <c>wh_received_stream_order</c> (#3132), the
+  /// function the window marks a stream by. A stream is therefore planned exactly when the window would mark it, and a
+  /// stream the window marks is one the plan moves.
+  /// </summary>
   private async Task<Dictionary<Guid, IReadOnlyList<ResequencedEvent>>> _plansAsync(
       NpgsqlConnection connection, NpgsqlTransaction? transaction, Guid[] streams, StreamOrderRule rule,
       CancellationToken cancellationToken) {
-    var events = new Dictionary<Guid, List<StoredStreamEvent>>();
+    var plans = new Dictionary<Guid, List<ResequencedEvent>>();
     if (streams.Length > 0) {
       await using var read = new WhizbangNpgsqlCommand(
-        "SELECT stream_id, event_id, version, COALESCE(origin_service_id, '00000000-0000-0000-0000-000000000000'::uuid), "
-        + $"COALESCE(origin_commit_sequence, 0), origin_stream_version FROM {_prefix}wh_event_store WHERE stream_id = ANY($1) "
-        + "ORDER BY stream_id, version",
+        "SELECT s.stream_id, o.event_id, o.stored_version, o.ordered_version FROM unnest($1) AS s(stream_id) "
+        + $"CROSS JOIN LATERAL {_prefix}wh_received_stream_order(s.stream_id, $2) o "
+        + "WHERE o.ordered_version <> o.stored_version ORDER BY s.stream_id, o.ordered_version",
         connection, transaction);
       read.Parameters.Add(new NpgsqlParameter { Value = streams, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
+      read.Parameters.AddWithValue(rule == StreamOrderRule.VersionFirst);
       await using var reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
         var stream = reader.GetGuid(0);
-        if (!events.TryGetValue(stream, out var list)) {
-          events[stream] = list = [];
+        if (!plans.TryGetValue(stream, out var moves)) {
+          plans[stream] = moves = [];
         }
-        // #2800: the origin stream version places an event received before its stamp, as the receive chain stored it.
-        list.Add(new StoredStreamEvent(reader.GetGuid(1), reader.GetInt32(2), reader.GetGuid(3), reader.GetInt64(4)) {
-          OriginStreamVersion = await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(5),
-        });
+        moves.Add(new ResequencedEvent(reader.GetGuid(1), reader.GetInt64(2), reader.GetInt64(3)));
       }
     }
-    var plans = new Dictionary<Guid, IReadOnlyList<ResequencedEvent>>();
-    foreach (var (stream, list) in events) {
-      var moves = ReceivedStreamOrder.Resequence(list, rule);
-      if (moves.Count > 0) {
-        plans[stream] = moves;
-      }
-    }
-    return plans;
+    return plans.ToDictionary(p => p.Key, p => (IReadOnlyList<ResequencedEvent>)p.Value);
   }
 
   [LoggerMessage(Level = LogLevel.Information,

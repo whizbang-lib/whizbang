@@ -1,0 +1,304 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Text.RegularExpressions;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using Whizbang.Data.Postgres;
+
+namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
+
+/// <summary>
+/// #3132: a received stream's order by its origins is decided by one implementation in each language:
+/// <c>wh_received_stream_order</c> in SQL and <c>ReplayEventOrder</c> in C#. The re-sequence window once asked its own
+/// question (an id above the next one's) while the plan answered another (the origin's commit order), so a stream the plan
+/// left in place was marked on every pass. This reads every function's latest definition and the C# that orders a stream,
+/// and fails on any other site that decides that order inline: a neighbor inversion read with <c>lag</c> or <c>lead</c>,
+/// a ranking by an origin's position, or two events' origin positions compared.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The sites are found by what they do, so a new one is covered without being listed. A site that predates the one
+/// implementation and decides something else, or decides one arriving event's place on a path where reading its whole
+/// stream is not affordable, is allowed only by its exact text and its reason; an allowance that no longer matches fails,
+/// so the list cannot go stale.
+/// </para>
+/// <para>
+/// The two implementations are held to each other by
+/// <c>ReceivedStreamResequenceSqlTests.TheOrder_InSqlAndInCSharp_AgreeOverGeneratedStreams_UnderBothRulesAsync</c>.
+/// </para>
+/// </remarks>
+/// <docs>operations/infrastructure/resequencing-received-streams#the-order</docs>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1391_TheResequenceWindowAsksTheOrderItself.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Perspectives/ReplayEventOrder.cs</code-under-test>
+[Category("Migrations")]
+[Category("Shard3")]
+public partial class StreamOrderOneImplementationGuardTests {
+  /// <summary>The one SQL implementation of a received stream's order.</summary>
+  private const string SQL_ORDER = "wh_received_stream_order";
+
+  /// <summary>The one C# implementation, which every C# path that orders a stream by its origins deals through.</summary>
+  private const string CSHARP_ORDER = "ReplayEventOrder.cs";
+
+  // An origin position: a column, or a variable or parameter holding one (#3135 audit: 1205 compared against those).
+  private const string POSITION = "(?:origin_commit_sequence|origin_stream_version|v_origin_sequence|v_origin_version|p_origin_sequence|p_other_origin_sequence|p_origin_version)";
+  private const string CSHARP_POSITION = "(?:Source|Origin)(?:CommitSequence|StreamVersion)";
+
+  // A neighbor's origin position or id read to find an inversion.
+  [GeneratedRegex(@"\b(?:lag|lead)\s*\([^)]*?\b(?:origin_commit_sequence|origin_stream_version|event_id|message_id)\b",
+    RegexOptions.IgnoreCase)]
+  private static partial Regex NeighborRead();
+
+  // Events ranked or walked by an origin's position.
+  [GeneratedRegex(@"\bORDER BY\s+[^;)]*?\borigin_(?:commit_sequence|stream_version)\b", RegexOptions.IgnoreCase)]
+  private static partial Regex RankedByPosition();
+
+  // Two events' origin positions compared.
+  [GeneratedRegex(@"\b" + POSITION + @"\w*\s*[<>]=?\s*[\w.(]*?\b" + POSITION + @"\b", RegexOptions.IgnoreCase)]
+  private static partial Regex PositionsCompared();
+
+  // A position and an id compared as one row value, (position, id) > (position, id): a pairwise placement.
+  [GeneratedRegex(@"\(\s*[\w.]*" + POSITION + @"\s*,\s*[\w.]*(?:event_id|message_id)\s*\)\s*[<>]", RegexOptions.IgnoreCase)]
+  private static partial Regex PositionAndIdCompared();
+
+  // C#: a sort keyed on an origin's position, two of them compared, or one handed over as a sort key.
+  [GeneratedRegex(@"\b(?:OrderBy|OrderByDescending|ThenBy|ThenByDescending|MinBy|MaxBy)\s*\([^;]*?\b" + CSHARP_POSITION + @"\b"
+    + @"|\b" + CSHARP_POSITION + @"\s*[<>]=?\s*\w+\." + CSHARP_POSITION + @"\b"
+    + @"|\bstatic\s+\w+\s*=>\s*\w+\." + CSHARP_POSITION + @"\b"
+    + @"|\b(?:OrderBy|OrderByDescending|ThenBy|ThenByDescending)\s*\(\s*(?:originSequence|originVersion)\b"
+    + @"|\b(?:lag|lead)\s*\([^)]*?\b(?:origin_commit_sequence|origin_stream_version|event_id|message_id)\b"
+    // #3135 audit: an id read out of a row's JSON and compared as text in SQL a driver builds.
+    + @"|->>\s*'(?:EventId|MessageId)'\s*\)?\s*[<>]",
+    RegexOptions.IgnoreCase)]
+  private static partial Regex CSharpOrders();
+
+  [GeneratedRegex(@"--[^\r\n]*")]
+  private static partial Regex LineComment();
+
+  /// <summary>SQL sites allowed by exact text: the function, the text, and why it is not a second order.</summary>
+  private static readonly (string Function, string Text, string Reason)[] _allowedSql = [
+    ("_wh_emit_received_events", "se.origin_stream_version < applied.origin_stream_version",
+      "the receive chain judges one arriving event against the events its perspectives already applied, on the inbox "
+      + "path, where reading the whole stream per event is not affordable; it follows the same rule (1201, 1202)"),
+    ("_wh_emit_received_events", "se.origin_commit_sequence < applied.origin_commit_sequence",
+      "the same judgement, by the commit sequences where either event carries no version"),
+    ("_wh_emit_received_events", "o.origin_stream_version > se.origin_stream_version",
+      "the receive chain places one arriving event before the first stored event of its origin it precedes"),
+    ("_wh_emit_received_events", "o.origin_commit_sequence > se.origin_commit_sequence",
+      "the same placement, by the commit sequences where either event carries no version"),
+    ("wh_origin_version_ask", "ORDER BY es.origin_commit_sequence LIMIT v_bound",
+      "a keyset walk over one origin's events across every stream: a page boundary, never a stream's order"),
+    ("wh_origin_version_ask_among", "ORDER BY es.origin_commit_sequence LIMIT v_bound",
+      "the same keyset walk, among the origins asked"),
+    ("wh_refile_events", "ORDER BY es.origin_commit_sequence NULLS LAST",
+      "orders fan-out children moved from several streams onto one by the only position they share; the re-sequence "
+      + "then stores the target stream by the one order"),
+    ("_wh_supersedes", "p_origin_sequence > p_other_origin_sequence",
+      "which copy of a superseding key is the newer: given no versions, and read by the integrity lanes; converting it is "
+      + "tracked apart (OriginVersionBeforeSequenceGuardTests allows it for the same reason)"),
+    ("wh_rewind_fan_out_rows_applied_late", "es.origin_stream_version > v_origin_version",
+      "#3132 scope addition: brought onto the one order in the next change (1393); this allowance goes with it"),
+    ("wh_rewind_fan_out_rows_applied_late", "(es.origin_stream_version, es.event_id) > (v_origin_version",
+      "the same"),
+    ("wh_rewind_fan_out_rows_applied_late", "(es.origin_commit_sequence, es.event_id) > (v_origin_sequence",
+      "the same"),
+    ("wh_verified_placement_candidates", "ELSE n.origin_stream_version",
+      "finds the stored neighbors of one event being verified, by the version or origin version it carries: a lookup, "
+      + "never a stream's order"),
+  ];
+
+  /// <summary>C# sites allowed by exact text: the file, the text, and why it is not a second order.</summary>
+  private static readonly (string File, string Text, string Reason)[] _allowedCSharp = [
+    ("LastInReplayOrder.cs", "_lastVersioned, static e => e.SourceStreamVersion.GetValueOrDefault())",
+      "the last event in ReplayEventOrder's order, found without materializing the stream; held to ReplayEventOrder by "
+      + "LastInReplayOrderVersionFirstTests.OverManyRandomStreams_WhenItNamesAnEvent_ItIsTheOneAFullReplayFoldsLastAsync"),
+    ("LastInReplayOrder.cs", "_byOrigin, static e => e.SourceCommitSequence)",
+      "the same incremental last event, under rule 1"),
+    ("PerspectiveRowVersionCommands.cs", "{incoming}->>'EventId' >= hc.history_changed_at::text",
+      "a row's event ids compared as text in SQL the driver builds: filed as #3153 and fixed there, not here"),
+    ("PerspectiveRowVersionCommands.cs", "{incoming}->>'EventId' >= {qualifiedTable}.metadata->>'EventId'",
+      "the same, #3153"),
+    ("RebuildRowRouting.cs", "candidate.SourceCommitSequence < current.SourceCommitSequence",
+      "merges several streams of one origin onto one row: a commit sequence is a position across streams, and each "
+      + "stream was ordered by ReplayEventOrder before the merge"),
+  ];
+
+  [Test]
+  public async Task NoSqlFunction_DecidesAReceivedStreamsOrderInline_OutsideTheOneImplementationAsync() {
+    var functions = _latestDefinitions(_migrations(_migrationsDirectory()));
+    await Assert.That(functions.Keys).Contains(SQL_ORDER).Because("precondition: the one implementation is defined");
+    await Assert.That(functions.Keys).Contains("_wh_emit_received_events")
+      .Because("precondition: the receive chain is among the functions read");
+
+    var findings = _sqlFindings(functions);
+    var offenders = findings.Where(f => !_allowedSql.Any(a => a.Function == f.Function && f.Text.Contains(a.Text, StringComparison.Ordinal)))
+      .Select(f => $"{f.Function}: {f.Text}").ToList();
+    var stale = _allowedSql.Where(a => !findings.Any(f => f.Function == a.Function && f.Text.Contains(a.Text, StringComparison.Ordinal)))
+      .Select(a => $"{a.Function}: {a.Text}").ToList();
+
+    await Assert.That(offenders).IsEmpty()
+      .Because($"these decide a received stream's order inline; read {SQL_ORDER} instead: " + string.Join(" | ", offenders));
+    await Assert.That(stale).IsEmpty()
+      .Because("these allowances match nothing any more; remove them: " + string.Join(" | ", stale));
+  }
+
+  [Test]
+  public async Task TheWindowAndThePlan_BothReadTheOneImplementationAsync() {
+    var functions = _latestDefinitions(_migrations(_migrationsDirectory()));
+    var resequencer = await File.ReadAllTextAsync(
+      Path.Combine(_repositoryRoot(), "src", "Whizbang.Data.Postgres", "PostgresReceivedStreamResequencer.cs"));
+
+    await Assert.That(functions["wh_received_stream_order_window"]).Contains($"{SQL_ORDER}(")
+      .Because("the window marks a stream when the one implementation would move one of its events");
+    await Assert.That(resequencer).Contains($"{SQL_ORDER}(")
+      .Because("the plan is the one implementation's moves, so it cannot disagree with the window");
+    await Assert.That(resequencer).DoesNotContain("ReceivedStreamOrder.Resequence(")
+      .Because("a plan made in C# is a second implementation the window does not read");
+  }
+
+  [Test]
+  public async Task NoCSharpPath_OrdersAStreamByItsOrigins_OutsideTheOneImplementationAsync() {
+    var root = _repositoryRoot();
+    string[] trees = [
+      "src/Whizbang.Core/Workers", "src/Whizbang.Core/Perspectives", "src/Whizbang.Core/Messaging",
+      "src/Whizbang.Data.Postgres", "src/Whizbang.Data.EFCore.Postgres", "src/Whizbang.Data.Dapper.Postgres",
+      "src/Whizbang.Data.Dapper.Custom", "src/Whizbang.Data.Dapper.Sqlite", "src/Whizbang.Core/Archival",
+    ];
+    var files = trees.SelectMany(t => Directory.EnumerateFiles(Path.Combine(root, t), "*.cs", SearchOption.AllDirectories))
+      .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+        && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+      .ToList();
+    await Assert.That(files.Select(Path.GetFileName)).Contains(CSHARP_ORDER)
+      .Because("precondition: the scan reads the replay order, or it is not reading what it guards");
+
+    var findings = new List<(string File, string Text)>();
+    foreach (var file in files.Where(f => Path.GetFileName(f) != CSHARP_ORDER)) {
+      findings.AddRange(_csharpFindings(Path.GetFileName(file), await File.ReadAllLinesAsync(file)));
+    }
+    var offenders = findings.Where(f => !_allowedCSharp.Any(a => a.File == f.File && f.Text.Contains(a.Text, StringComparison.Ordinal)))
+      .Select(f => $"{f.File}: {f.Text}").ToList();
+    var stale = _allowedCSharp.Where(a => !findings.Any(f => f.File == a.File && f.Text.Contains(a.Text, StringComparison.Ordinal)))
+      .Select(a => $"{a.File}: {a.Text}").ToList();
+
+    await Assert.That(offenders).IsEmpty()
+      .Because($"these order a stream by its origins outside {CSHARP_ORDER}; deal through it: " + string.Join(" | ", offenders));
+    await Assert.That(stale).IsEmpty()
+      .Because("these allowances match nothing any more; remove them: " + string.Join(" | ", stale));
+  }
+
+  [Test]
+  public async Task TheGuard_FlagsEachWayOfDecidingTheOrderInline_AndPassesTheOneImplementationAsync() {
+    var functions = _latestDefinitions([
+      ("001_a.sql", """
+        CREATE OR REPLACE FUNCTION __SCHEMA__.wh_inversion_by_id(p_stream UUID) RETURNS BOOLEAN AS $$
+          -- lag(es.event_id) in a comment is not code
+          SELECT bool_or(x.prev_id > x.event_id)
+          FROM (SELECT es.event_id, lag(es.event_id) OVER (ORDER BY es.version) AS prev_id FROM __SCHEMA__.wh_event_store es) x
+        $$ LANGUAGE sql;
+        CREATE OR REPLACE FUNCTION __SCHEMA__.wh_ranks_by_sequence(p_stream UUID) RETURNS void AS $$
+        BEGIN
+          PERFORM row_number() OVER (ORDER BY es.origin_commit_sequence) FROM __SCHEMA__.wh_event_store es;
+        END;
+        $$ LANGUAGE plpgsql;
+        CREATE OR REPLACE FUNCTION __SCHEMA__.wh_compares_versions(p_stream UUID) RETURNS void AS $$
+        BEGIN
+          PERFORM 1 FROM __SCHEMA__.wh_event_store a, __SCHEMA__.wh_event_store b
+          WHERE a.origin_stream_version > b.origin_stream_version;
+        END;
+        $$ LANGUAGE plpgsql;
+        CREATE OR REPLACE FUNCTION __SCHEMA__.wh_places_one_against_another(p_event UUID) RETURNS void AS $$
+        DECLARE
+          v_origin_sequence BIGINT;
+        BEGIN
+          PERFORM 1 FROM __SCHEMA__.wh_event_store es
+          WHERE (es.origin_commit_sequence, es.event_id) > (v_origin_sequence, p_event);
+        END;
+        $$ LANGUAGE plpgsql;
+        CREATE OR REPLACE FUNCTION __SCHEMA__.wh_reads_the_order(p_stream UUID) RETURNS BOOLEAN AS $$
+          SELECT EXISTS (SELECT 1 FROM __SCHEMA__.wh_received_stream_order(p_stream, TRUE) o
+                         WHERE o.ordered_version <> o.stored_version)
+        $$ LANGUAGE sql;
+        CREATE OR REPLACE FUNCTION __SCHEMA__.wh_received_stream_order(p_stream UUID, p_rule BOOLEAN) RETURNS void AS $$
+        BEGIN
+          PERFORM row_number() OVER (ORDER BY es.origin_commit_sequence) FROM __SCHEMA__.wh_event_store es;
+        END;
+        $$ LANGUAGE plpgsql;
+        """),
+    ]);
+    string[] csharp = [
+      "var a = events.OrderBy(e => e.SourceCommitSequence).ToList();",
+      "var b = x.OriginStreamVersion > y.OriginStreamVersion;",
+      "_best = _atLeast(envelope, _best, static e => e.SourceStreamVersion) ? envelope : _best;",
+      "var c = items.OrderBy(originVersion).ToList();",
+      "const string Sql = \"SELECT lag(es.event_id) OVER (ORDER BY es.version) FROM wh_event_store es\";",
+      "var e = $\"{incoming}->>'EventId' >= {table}.metadata->>'EventId'\";",
+      "// events.OrderBy(e => e.SourceCommitSequence) is how a comment reads",
+      "var d = events.OrderBy(e => e.LocalStreamVersion).ToList();",
+    ];
+
+    var sqlFlagged = _sqlFindings(functions).Select(f => f.Function).Distinct().Order(StringComparer.Ordinal).ToList();
+    var csharpFlagged = _csharpFindings("Probe.cs", csharp).Select(f => f.Text).ToList();
+
+    await Assert.That(sqlFlagged).IsEquivalentTo(
+      ["wh_compares_versions", "wh_inversion_by_id", "wh_places_one_against_another", "wh_ranks_by_sequence"])
+      .Because("a neighbor inversion, a ranking by an origin position, two positions compared and a position and an id "
+        + "compared as one row value against a variable are each flagged; a function that reads the one implementation, "
+        + "the implementation itself and a comment are not");
+    await Assert.That(csharpFlagged).IsEquivalentTo([csharp[0], csharp[1], csharp[2], csharp[3], csharp[4], csharp[5]],
+      TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("a sort on an origin position, two compared, one handed over as a key, a delegate sort key, a neighbor "
+        + "read in SQL text and ids compared as JSON text are each flagged; a sort by the local version and a comment are not");
+  }
+
+  private sealed record Finding(string Function, string Text);
+
+  private static List<Finding> _sqlFindings(Dictionary<string, string> functions) {
+    var findings = new List<Finding>();
+    foreach (var (function, body) in functions.Where(f => f.Key != SQL_ORDER)) {
+      foreach (var pattern in new[] { NeighborRead(), RankedByPosition(), PositionsCompared(), PositionAndIdCompared() }) {
+        foreach (Match match in pattern.Matches(body)) {
+          var start = Math.Max(0, match.Index - 40);
+          var end = Math.Min(body.Length, match.Index + match.Length + 40);
+          findings.Add(new Finding(function, body[start..end]));
+        }
+      }
+    }
+    return findings;
+  }
+
+  private static IEnumerable<(string File, string Text)> _csharpFindings(string file, IReadOnlyList<string> lines) {
+    foreach (var line in lines) {
+      var trimmed = line.TrimStart();
+      if (!trimmed.StartsWith("//", StringComparison.Ordinal) && !trimmed.StartsWith('*') && CSharpOrders().IsMatch(line)) {
+        yield return (file, trimmed);
+      }
+    }
+  }
+
+  private static Dictionary<string, string> _latestDefinitions(IEnumerable<(string Name, string Sql)> migrations) =>
+    MigrationFunctionBodies.LastWord(migrations.Select(m => (m.Name, LineComment().Replace(m.Sql, ""))))
+      .ToDictionary(f => f.Key, f => f.Value.NormalizedBody, StringComparer.Ordinal);
+
+  // The up migrations only: a .down.sql restores an earlier word and is never the latest definition.
+  private static IEnumerable<(string Name, string Sql)> _migrations(string directory) =>
+    Directory.EnumerateFiles(directory, "*.sql")
+      .Where(f => !f.EndsWith(".down.sql", StringComparison.Ordinal))
+      .Order(MigrationFileOrder.Instance)
+      .Select(f => (Path.GetFileName(f), File.ReadAllText(f)));
+
+  private static string _migrationsDirectory() =>
+    Path.Combine(_repositoryRoot(), "src", "Whizbang.Data.Postgres", "Migrations");
+
+  /// <summary>The repository root, found by walking up to the directory holding <c>src</c> and <c>tests</c>.</summary>
+  private static string _repositoryRoot() {
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null
+        && !(Directory.Exists(Path.Combine(dir.FullName, "src"))
+          && Directory.Exists(Path.Combine(dir.FullName, "tests")))) {
+      dir = dir.Parent;
+    }
+    return dir?.FullName
+      ?? throw new InvalidOperationException("could not find the repository root, so the guard cannot scan what it guards");
+  }
+}

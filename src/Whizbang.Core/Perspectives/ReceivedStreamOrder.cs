@@ -41,8 +41,14 @@ public sealed record ResequencedEvent(Guid EventId, long FromVersion, long ToVer
 /// the field events it initializes). Replay folds origin order within each origin's slots (<see cref="ReplayEventOrder"/>),
 /// but everything that reads a stream by version (a store read from a version, a rewind floor, a superseding comparison
 /// without origin sequences, a driver whose reads carry no origin) still sees the stored order. The re-sequence stores
-/// the order a replay folds, using the replay's own rule, so the two can never disagree: after it, folding the stream in
-/// version order and folding it in replay order are the same fold.
+/// the order a replay folds, so after it, folding the stream in version order and folding it in replay order are the
+/// same fold.
+/// </para>
+/// <para>
+/// This is the rule's C# rendering, dealt through <see cref="ReplayEventOrder"/>. The Postgres re-sequence plans with the
+/// rule's one SQL implementation, <c>wh_received_stream_order</c>, which its window marks a stream by too, so a marked
+/// stream is always one the plan moves (#3132); a property test over generated streams holds this method and that
+/// function to the same moves.
 /// </para>
 /// <para>
 /// The versions are only permuted, never added or removed: the set a stream holds, its first and last version and its

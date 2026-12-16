@@ -99,8 +99,10 @@ public static class ReplayEventOrder {
   /// <summary>
   /// Deals each origin's items, in the origin's order, into the places that origin holds in <paramref name="local"/>
   /// (#2257, #2379, #2800). Items whose origin is <see cref="Guid.Empty"/> (local) keep their places, and so does the
-  /// interleaving of different origins. The one rule a replay folds by and the received-stream re-sequence (#1629)
-  /// stores by, so the two can never disagree.
+  /// interleaving of different origins. The one C# implementation of a stream's order by its origins: a replay folds by
+  /// it, and the received-stream re-sequence (#1629) stores by its SQL twin, <c>wh_received_stream_order</c>, which a
+  /// property test holds to it (#3132). No other C# path orders a stream by its origins
+  /// (<c>StreamOrderOneImplementationGuardTests</c>).
   /// </summary>
   /// <typeparam name="T">An event, or a stored row standing for one.</typeparam>
   /// <param name="local">The items in local order. Written in place and returned.</param>
