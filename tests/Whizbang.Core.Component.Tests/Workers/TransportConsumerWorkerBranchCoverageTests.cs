@@ -240,7 +240,7 @@ public class TransportConsumerWorkerBranchCoverageTests {
     var envelope = new MessageEnvelope<BranchNullablePayload> {
       MessageId = MessageId.New(),
       Payload = new BranchNullablePayload("runtime-typed"),
-      Hops = [new MessageHop { Type = HopType.Current, Timestamp = DateTimeOffset.UtcNow, ServiceInstance = ServiceInstanceInfo.Unknown }],
+      Hops = [new MessageHop { Type = HopType.Current, Timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), ServiceInstance = ServiceInstanceInfo.Unknown }],
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local }
     };
 
