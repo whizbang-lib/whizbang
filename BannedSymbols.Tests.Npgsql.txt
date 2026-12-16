@@ -1,0 +1,6 @@
+M:Npgsql.NpgsqlConnection.Wait; A test waits for a notification through PgNotificationWait.TryWaitAsync or ExpectAsync (#3126): Npgsql 10.0.1 can lose the cancel of its wait (#3124) and hang the test to the run's timeout
+M:Npgsql.NpgsqlConnection.Wait(System.Int32); A test waits for a notification through PgNotificationWait.TryWaitAsync or ExpectAsync (#3126)
+M:Npgsql.NpgsqlConnection.Wait(System.TimeSpan); A test waits for a notification through PgNotificationWait.TryWaitAsync or ExpectAsync (#3126)
+M:Npgsql.NpgsqlConnection.WaitAsync(System.Threading.CancellationToken); A test waits for a notification through PgNotificationWait.TryWaitAsync or ExpectAsync (#3126): Npgsql 10.0.1 can lose this cancel (#3124) and hang the test to the run's timeout
+M:Npgsql.NpgsqlConnection.WaitAsync(System.Int32,System.Threading.CancellationToken); A test waits for a notification through PgNotificationWait.TryWaitAsync or ExpectAsync (#3126)
+M:Npgsql.NpgsqlConnection.WaitAsync(System.TimeSpan,System.Threading.CancellationToken); A test waits for a notification through PgNotificationWait.TryWaitAsync or ExpectAsync (#3126)

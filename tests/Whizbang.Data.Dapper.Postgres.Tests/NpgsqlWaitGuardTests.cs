@@ -19,8 +19,17 @@ namespace Whizbang.Tests.PostgresNotifications;
 /// <see cref="CharacterizesNpgsqlWaitAttribute"/>.
 /// </summary>
 /// <remarks>
+/// <para>
+/// The compile-time rule is RS0030: every test project bans the wait (<c>BannedSymbols.Tests.Npgsql.txt</c>). This test
+/// stays as the runtime proof because the analyzer's exception is a <c>#pragma warning disable RS0030</c>, which any file
+/// can add without review of why; here an exception exists only as the helper itself or a class that carries
+/// <see cref="CharacterizesNpgsqlWaitAttribute"/> with its reason. It also reads the compiled assembly, so it fails if
+/// the banned-symbols file is ever unwired from these projects.
+/// </para>
+/// <para>
 /// Shared by the Dapper and EF Core Postgres test projects, which hold every LISTEN test. The shard category places it in
 /// the EF Core project's CI slices; the Dapper project runs unsharded and ignores it.
+/// </para>
 /// </remarks>
 [Category("Shard1")]
 public class NpgsqlWaitGuardTests {
