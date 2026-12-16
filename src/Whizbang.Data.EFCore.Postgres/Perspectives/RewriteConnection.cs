@@ -31,4 +31,10 @@ internal static class RewriteConnection {
     var laneString = lane.ConnectionString;
     return (laneString, () => lane.CloneWith(laneString));
   }
+
+  /// <summary>The schema a context's framework tables live in: its outbox's, or <c>public</c>.</summary>
+  internal static string SchemaOf(DbContext context) {
+    var schema = context.Model.FindEntityType(typeof(Whizbang.Core.Messaging.OutboxRecord))?.GetSchema();
+    return string.IsNullOrWhiteSpace(schema) ? "public" : schema;
+  }
 }

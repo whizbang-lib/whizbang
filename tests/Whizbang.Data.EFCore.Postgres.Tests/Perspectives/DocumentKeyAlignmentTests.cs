@@ -139,6 +139,24 @@ public class DocumentKeyAlignmentTests {
       .Because("a swap is not a collision: each member lands on the key the other left");
   }
 
+  [Test]
+  [NotInParallel("JsonContextRegistry")]
+  public async Task AModelsOptions_AreRebuiltWhenThePersistenceProfileIs_SoALateRegistrationIsSeenAsync() {
+    var model = DocumentKeyFixtures.Model(_aligned);
+    var before = DocumentKeyAgreement.DocumentOptionsFor(model);
+
+    // An assembly registering its contexts late moves the registry's generation, and the profile is rebuilt.
+    Whizbang.Core.Serialization.JsonContextRegistry.RegisterContext(
+      System.Text.Json.Serialization.Metadata.JsonTypeInfoResolver.Combine(), priority: int.MinValue,
+      profile: Whizbang.Core.Serialization.SerializationProfile.Persistence);
+    var after = DocumentKeyAgreement.DocumentOptionsFor(model);
+
+    await Assert.That(after).IsNotSameReferenceAs(before);
+    await Assert.That(DocumentKeyAgreement.DocumentOptionsFor(model)).IsSameReferenceAs(after);
+    await Assert.That(after.GetTypeInfo(typeof(KeyModel)).Properties.Select(p => p.Name).ToList())
+      .IsEquivalentTo(["Title", "nt", "inr", "Address", "lns"]);
+  }
+
   // The startup check rides the options extension every generated context carries.
   private sealed class RefusingContext(DbContextOptions<RefusingContext> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) => DocumentKeyFixtures.Renamed(modelBuilder);

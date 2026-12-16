@@ -224,9 +224,12 @@ public static class DocumentKeyAgreement {
     var aligned = new JsonSerializerOptions(profile) {
       TypeInfoResolver = profile.TypeInfoResolver!.WithAddedModifier(info => {
         if (renames.TryGetValue(info.Type, out var keys)) {
-          foreach (var property in info.Properties) {
-            if (keys.TryGetValue(property.Name, out var key)) {
-              property.Name = key;
+          // Indexed rather than foreach: the list is an interface, whose enumerator would be allocated on every
+          // resolution of the type, and the atomic upsert resolves its document's root type on every write.
+          var properties = info.Properties;
+          for (var i = 0; i < properties.Count; i++) {
+            if (keys.TryGetValue(properties[i].Name, out var key)) {
+              properties[i].Name = key;
             }
           }
         }
@@ -285,8 +288,8 @@ public static class DocumentKeyAgreement {
   private static void _compare(
       Walk walk, JsonTypeInfo info, Type declaringType, ImmutableArray<string> parent, string path,
       IReadOnlyPropertyBase member, string modelKey) {
-    var memberInfo = (MemberInfo?)member.PropertyInfo ?? member.FieldInfo;
-    if (SerializerKeyOf(info, memberInfo, member.Name) is { } serializerKey) {
+    // A member mapped from a field has no property; its key is then matched by its own name.
+    if (SerializerKeyOf(info, member.PropertyInfo, member.Name) is { } serializerKey) {
       walk.Found.Add(new DocumentKeyMismatch(
         walk.RowType, walk.Column, _join(path, member.Name), declaringType, parent, modelKey, serializerKey));
     }

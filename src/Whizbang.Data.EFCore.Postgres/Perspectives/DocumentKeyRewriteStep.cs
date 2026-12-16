@@ -6,9 +6,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Npgsql;
-using Whizbang.Core;
-using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
@@ -58,8 +55,7 @@ public sealed class DocumentKeyRewriteStep(
 
   private async Task _runStepAsync(IServiceProvider services, CancellationToken cancellationToken) {
     var context = (DbContext)services.GetRequiredService(DbContextType);
-    var schema = context.Model.FindEntityType(typeof(OutboxRecord))?.GetSchema();
-    schema = string.IsNullOrWhiteSpace(schema) ? "public" : schema;
+    var schema = RewriteConnection.SchemaOf(context);
     var rewrites = DocumentKeyRewrite.ForModel(context.Model, schema).Select(t => (t.Name, t.Sql)).ToList();
     if (rewrites.Count == 0) {
       _settled.TryAdd(DbContextType, true);

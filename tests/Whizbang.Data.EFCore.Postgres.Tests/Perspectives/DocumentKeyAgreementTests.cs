@@ -120,4 +120,53 @@ public class DocumentKeyAgreementTests {
     await Assert.That(exception.Message).Contains("UseWhizbangDocumentKeyAlignment(DocumentKeyAlignment.AlignWithModel)", StringComparison.Ordinal);
     await Assert.That(exception.Message).Contains("HasJsonPropertyName", StringComparison.Ordinal);
   }
+
+  [Test]
+  public async Task ANestedTypeTheSerializerDescribesAsAValue_OrNotAtAll_IsNotJudgedBelowAsync() {
+    // KeyInner is not described and KeyAddress is a value (a converter of its own): neither has members to compare, so
+    // only the members of the types that are objects are judged.
+    var options = new JsonSerializerOptions { TypeInfoResolver = new PartialResolver() };
+    var model = DocumentKeyFixtures.Model(DocumentKeyFixtures.Renamed);
+
+    var mismatches = DocumentKeyAgreement.MismatchesOf(model, options);
+
+    await Assert.That(_lines(mismatches)).IsEqualTo(string.Join(" | ",
+      "data:Address model=Address serializer=adr",
+      "data:Inner model=inr serializer=Inner",
+      "data:Lines model=lns serializer=Lines",
+      "data:Lines.Package model=Package serializer=pkg"));
+  }
+
+  private sealed class PartialResolver : System.Text.Json.Serialization.Metadata.IJsonTypeInfoResolver {
+    public System.Text.Json.Serialization.Metadata.JsonTypeInfo? GetTypeInfo(Type type, JsonSerializerOptions options) {
+      if (type == typeof(KeyInner)) {
+        return null;
+      }
+      if (type == typeof(KeyAddress)) {
+        return System.Text.Json.Serialization.Metadata.JsonMetadataServices.CreateValueInfo<KeyAddress>(options, new AddressAsText());
+      }
+      return ((System.Text.Json.Serialization.Metadata.IJsonTypeInfoResolver)DocumentKeyFixtureJsonContext.Default).GetTypeInfo(type, options);
+    }
+  }
+
+  private sealed class AddressAsText : System.Text.Json.Serialization.JsonConverter<KeyAddress> {
+    public override KeyAddress Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+      new() { Street = reader.GetString() ?? string.Empty };
+
+    public override void Write(Utf8JsonWriter writer, KeyAddress value, JsonSerializerOptions options) =>
+      writer.WriteStringValue(value.Street);
+  }
+
+  [Test]
+  public async Task AMemberEntityFrameworkHoldsNoPropertyFor_IsMatchedByItsOwnNameAsync() {
+    var info = DocumentKeyFixtures.WithoutProviders().GetTypeInfo(typeof(KeyModel));
+
+    await Assert.That(DocumentKeyAgreement.SerializerKeyOf(info, null, "Title")).IsEqualTo("Title");
+    await Assert.That(DocumentKeyAgreement.SerializerKeyOf(info, null, "Missing")).IsNull();
+  }
+
+  [Test]
+  public async Task TheException_RequiresItsMembersAsync() {
+    await Assert.That(() => new DocumentKeyMismatchException(null!)).Throws<ArgumentNullException>();
+  }
 }

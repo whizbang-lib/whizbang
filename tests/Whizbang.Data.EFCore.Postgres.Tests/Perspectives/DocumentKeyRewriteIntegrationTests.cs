@@ -61,6 +61,23 @@ public class DocumentKeyRewriteIntegrationTests {
     }
   }
 
+  /// <summary>The model mapped to a view only: no table to rewrite.</summary>
+  private sealed class ViewContext(DbContextOptions<ViewContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) {
+      DocumentKeyFixtures.Renamed(modelBuilder);
+      modelBuilder.Entity<PerspectiveRow<KeyModel>>().ToTable((string?)null).ToView("v_key_model");
+      modelBuilder.UseWhizbangDocumentKeyAlignment(DocumentKeyAlignment.AlignWithModel);
+    }
+  }
+
+  /// <summary>The model again, for the held step's test.</summary>
+  private sealed class HeldStepContext(DbContextOptions<HeldStepContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) {
+      DocumentKeyFixtures.Renamed(modelBuilder);
+      modelBuilder.UseWhizbangDocumentKeyAlignment(DocumentKeyAlignment.AlignWithModel);
+    }
+  }
+
   /// <summary>A context whose writers agree: nothing to move.</summary>
   private sealed class AgreedContext(DbContextOptions<AgreedContext> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) {
@@ -411,5 +428,46 @@ public class DocumentKeyRewriteIntegrationTests {
     await step.RunAsync(scope.ServiceProvider, CancellationToken.None);
 
     await Assert.That(() => new DocumentKeyRewriteStep(null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task AModelMappedToNoTable_GetsNoRewriteAsync() {
+    await using var context = _context<ViewContext>();
+
+    await Assert.That(DocumentKeyRewrite.ForModel(context.Model, "public")).IsEmpty()
+      .Because("the rewrite updates a table; a row mapped to a view alone has none");
+  }
+
+  [Test]
+  public async Task TheMaintenanceStep_WaitsWhileAnotherReleaseIsLive_ThenSettles_RecordingTheReleaseThatMovedAsync() {
+    foreach (var (_, sql) in WorkCoordinationDbContextSchemaExtensions.GetBootstrapScripts()) {
+      await _executeAsync(sql);
+    }
+    await _createTableAsync();
+    await _seedAsync(_serializerForm(), _key(1));
+    var other = Guid.CreateVersion7();
+    await _executeAsync($"SELECT public.register_instance_heartbeat('{other}', 'svc', 'old-host', 1, '{{\"Version\":\"1.0.0\"}}'::jsonb, now(), now() + interval '60 seconds')");
+    var services = new ServiceCollection();
+    var connectionString = _connectionString;
+    services.AddScoped(_ => _context<HeldStepContext>(connectionString));
+    services.AddSingleton<ILibraryVersionProvider>(new LibraryVersionProvider("2.0.0"));
+    services.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(Guid.CreateVersion7(), "svc", "host", 1));
+    await using var provider = services.BuildServiceProvider();
+    var step = new DocumentKeyRewriteStep(typeof(HeldStepContext), timeProvider: new FakeTimeProvider());
+
+    await using (var scope = provider.CreateAsyncScope()) {
+      await step.RunAsync(scope.ServiceProvider, CancellationToken.None);
+    }
+    await Assert.That(await _scalarAsync($"SELECT count(*) FROM {TABLE} WHERE data ? 'Inner'")).IsEqualTo("1")
+      .Because("an instance of another release may still write the serializer's keys, so nothing is moved yet");
+
+    await _executeAsync($"DELETE FROM wh_service_instances WHERE instance_id = '{other}'");
+    await using (var scope = provider.CreateAsyncScope()) {
+      await step.RunAsync(scope.ServiceProvider, CancellationToken.None);
+    }
+
+    await Assert.That(await _scalarAsync($"SELECT count(*) FROM {TABLE} WHERE data ? 'Inner'")).IsEqualTo("0");
+    await Assert.That(await _scalarAsync("SELECT count(*) FROM wh_stored_form_migrations WHERE name LIKE 'document-key:%' AND settled_at IS NOT NULL"))
+      .IsEqualTo("1");
   }
 }
