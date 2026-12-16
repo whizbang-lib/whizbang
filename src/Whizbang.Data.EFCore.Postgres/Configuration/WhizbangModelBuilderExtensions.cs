@@ -64,7 +64,7 @@ static file class WhizbangInfrastructureModel {
       entity.Property(e => e.Metadata).HasColumnName(COLUMN_NAME_METADATA).HasColumnType(COLUMN_TYPE_JSONB).IsRequired()
         .HasConversion(InfrastructureDocumentSerialization.ConverterFor<EnvelopeMetadata>());
       entity.Property(e => e.Scope).HasColumnName("scope").HasColumnType(COLUMN_TYPE_JSONB)
-        .HasConversion(InfrastructureDocumentSerialization.ConverterFor<PerspectiveScope?>());
+        .HasConversion(InfrastructureDocumentSerialization.OptionalConverterFor<PerspectiveScope>());
       entity.Property(e => e.ReceivedAt).HasColumnName("received_at").IsRequired();
       entity.Property(e => e.StreamId).HasColumnName(COLUMN_NAME_STREAM_ID);
 
@@ -103,7 +103,7 @@ static file class WhizbangInfrastructureModel {
       entity.Property(e => e.Metadata).HasColumnName(COLUMN_NAME_METADATA).HasColumnType(COLUMN_TYPE_JSONB).IsRequired()
         .HasConversion(InfrastructureDocumentSerialization.ConverterFor<EnvelopeMetadata>());
       entity.Property(e => e.Scope).HasColumnName("scope").HasColumnType(COLUMN_TYPE_JSONB)
-        .HasConversion(InfrastructureDocumentSerialization.ConverterFor<PerspectiveScope?>());
+        .HasConversion(InfrastructureDocumentSerialization.OptionalConverterFor<PerspectiveScope>());
       entity.Property(e => e.StatusFlags).HasColumnName("status").IsRequired();
       entity.Property(e => e.Attempts).HasColumnName("attempts");
       entity.Property(e => e.Error).HasColumnName("error");
@@ -187,7 +187,7 @@ static file class WhizbangInfrastructureModel {
       entity.Property(e => e.StartedAt).HasColumnName("started_at").IsRequired();
       entity.Property(e => e.LastHeartbeatAt).HasColumnName("last_heartbeat_at").IsRequired();
       entity.Property(e => e.Metadata).HasColumnName(COLUMN_NAME_METADATA).HasColumnType(COLUMN_TYPE_JSONB)
-        .HasConversion(InfrastructureDocumentSerialization.ConverterFor<ServiceInstanceMetadata?>());
+        .HasConversion(InfrastructureDocumentSerialization.OptionalConverterFor<ServiceInstanceMetadata>());
 
       entity.HasIndex(e => new { e.ServiceName, e.LastHeartbeatAt });
       entity.HasIndex(e => e.LastHeartbeatAt);

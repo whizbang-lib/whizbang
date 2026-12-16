@@ -53,19 +53,31 @@ public static class InfrastructureDocumentSerialization {
   /// <summary>A converter for a document column of type <typeparamref name="T"/>.</summary>
   /// <typeparam name="T">The document's type.</typeparam>
   /// <returns>The converter.</returns>
-  public static ValueConverter<T, string> ConverterFor<T>() where T : class? =>
+  public static ValueConverter<T, string> ConverterFor<T>() where T : class =>
     new(document => Serialize(document), stored => Deserialize<T>(stored));
 
-  /// <summary>A converter for an optional document column of type <typeparamref name="T"/>.</summary>
+  /// <summary>
+  /// A converter for an optional document column of type <typeparamref name="T"/>: the JSON value <c>null</c> reads as
+  /// no document, as Npgsql's dynamic JSON read it. A row can hold it: an inbox or outbox scope written without one.
+  /// </summary>
   /// <typeparam name="T">The document's type.</typeparam>
   /// <returns>The converter.</returns>
-  public static ValueConverter<T?, string> OptionalConverterFor<T>() where T : class => ConverterFor<T?>();
+  public static ValueConverter<T?, string> OptionalConverterFor<T>() where T : class =>
+    // Entity Framework writes SQL NULL for a null document and never hands it to a converter.
+    new(document => Serialize(document!), stored => DeserializeOptional<T>(stored));
+
+  /// <summary>Reads an optional document from its stored text; the JSON value <c>null</c> is no document.</summary>
+  /// <typeparam name="T">The document's type.</typeparam>
+  /// <param name="stored">The JSON text.</param>
+  /// <returns>The document, or null.</returns>
+  public static T? DeserializeOptional<T>(string stored) where T : class =>
+    JsonSerializer.Deserialize(stored, _typeInfo<T>());
 
   /// <summary>Serializes a document to its stored text.</summary>
   /// <typeparam name="T">The document's type.</typeparam>
   /// <param name="document">The document.</param>
   /// <returns>The JSON text.</returns>
-  public static string Serialize<T>(T document) where T : class? =>
+  public static string Serialize<T>(T document) where T : class =>
     JsonSerializer.Serialize(document, _typeInfo<T>());
 
   /// <summary>Reads a document from its stored text.</summary>
@@ -73,7 +85,7 @@ public static class InfrastructureDocumentSerialization {
   /// <param name="stored">The JSON text.</param>
   /// <returns>The document.</returns>
   /// <exception cref="JsonException">The stored text is JSON <c>null</c>, which no document is.</exception>
-  public static T Deserialize<T>(string stored) where T : class? =>
+  public static T Deserialize<T>(string stored) where T : class =>
     JsonSerializer.Deserialize(stored, _typeInfo<T>())
       ?? throw new JsonException($"A stored {TypeNameFormatter.ForLog(typeof(T))} document was null, which no document is");
 
