@@ -658,6 +658,32 @@ public class BaseUpsertStrategyCoverageIntegrationTests : EFCoreTestBase {
       .Throws<PerspectiveRowConflictException>().Because("the refused write is explained from the named table, live record or not");
   }
 
+  // The atomic write falls back to the Entity Framework path when Npgsql cannot write a value, and catches only the exception
+  // Npgsql reports that with: an InvalidCastException, whose inner NotSupportedException (a jsonb value it cannot serialize)
+  // never reaches the catch on its own. If Npgsql ever threw it bare, this fails, and the catch must take it again.
+  [Test]
+  public async Task Npgsql_ReportsAValueItCannotWrite_AsAnInvalidCastException_NeverABareNotSupportedExceptionAsync() {
+    async Task<Exception?> writeAsync(NpgsqlParameter parameter) {
+      await using var connection = new NpgsqlConnection(ConnectionString);
+      await connection.OpenAsync();
+      await using var command = new NpgsqlCommand("SELECT @p IS NULL", connection);
+      command.Parameters.Add(parameter);
+      try {
+        await command.ExecuteScalarAsync();
+        return null;
+      } catch (Exception ex) {
+        return ex;
+      }
+    }
+
+    var untyped = await writeAsync(new NpgsqlParameter("p", new { Unwritable = 1 }));
+    var jsonb = await writeAsync(new NpgsqlParameter("p", NpgsqlTypes.NpgsqlDbType.Jsonb) { Value = new { Unwritable = 1 } });
+
+    await Assert.That(untyped).IsTypeOf<InvalidCastException>();
+    await Assert.That(jsonb).IsTypeOf<InvalidCastException>();
+    await Assert.That(jsonb!.InnerException).IsTypeOf<NotSupportedException>();
+  }
+
   private static UnmappedDbContext _unmappedContext(string connectionString) =>
     // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     new(new DbContextOptionsBuilder<UnmappedDbContext>().UseNpgsql(connectionString)

@@ -772,10 +772,12 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
     } catch (PostgresException ex) when (Whizbang.Data.Postgres.Perspectives.PerspectiveCursorFenceSql.IsMoved(ex)) {
       // #2788: the cursor moved on since the worker read it; the write landed nowhere, and the worker redoes the stream.
       throw new PerspectiveCursorMovedException(write.StreamId, cursorFence!.Value.PerspectiveName, ex);
-    } catch (Exception ex) when (life is null && ex is InvalidCastException or NotSupportedException or System.Text.Json.JsonException) {
+    } catch (Exception ex) when (life is null && ex is InvalidCastException or System.Text.Json.JsonException) {
       // The atomic path couldn't serialize or bind this row — e.g. a CLR type Npgsql can't map to its
       // column (a WhizbangId physical-field value bound to a uuid column), or a model the persistence
-      // union can serialize but Npgsql can't parameterize. Defer to the legacy SELECT-then-INSERT path,
+      // union can serialize but Npgsql can't parameterize. Npgsql reports every value it cannot write as an
+      // InvalidCastException, its NotSupportedException only the inner one (BaseUpsertStrategyCoverageTests pins
+      // that), so no NotSupportedException reaches here. Defer to the legacy SELECT-then-INSERT path,
       // whose EF value converters handle those CLR↔column mappings. INSERT … ON CONFLICT is a single
       // atomic statement, so a throw here means nothing was committed — falling back is safe (no
       // double-write). The atomic path stays a best-effort optimization.

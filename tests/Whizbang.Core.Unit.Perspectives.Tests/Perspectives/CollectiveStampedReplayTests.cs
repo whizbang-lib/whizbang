@@ -171,7 +171,8 @@ public class CollectiveStampedReplayTests {
     var e1 = _event(0x10, 10);
     var lost = setup.Collective(0x15, 15, listed: false, hot: false);
     setup.Stamp(lost, Setup.FIRST, seq: 1, anchor: e1);
-    var applier = setup.Applier();
+    // A service with no forced-loss source has no purge to leave it out for.
+    var applier = setup.Applier(forcedLosses: false);
 
     var thrown = await Assert.That(async () =>
         await applier.InterleaveAfterAsync(typeof(Model), [e1], _fromStart(), CancellationToken.None))
@@ -695,6 +696,32 @@ public class CollectiveStampedReplayTests {
       .Because("the start's own event and a folded one are this replay's to catch up; another event is not");
   }
 
+  // #3028 D8: a stamped collective an operator purged anyway is left out of the replay rather than failing it, reported to
+  // the flow's collection, and counted by the read that reported it first, whether or not metrics are registered.
+  [Test]
+  public async Task AStampedCollectiveForcedAway_IsLeftOut_ReportedAndCounted_WithOrWithoutMetricsAsync() {
+    var setup = new Setup();
+    var e1 = _event(0x10, 10);
+    var lost = setup.Collective(0x15, 15, listed: false, hot: false);
+    setup.Stamp(lost, Setup.FIRST, seq: 1, anchor: e1);
+    setup.ForcedRows.Add(new CollectiveLossRow(100, lost.MessageId.Value, Setup.Entry(Setup.FIRST).EntryKey, TENANT, RecordedNow: true));
+    var meters = new TestMeterFactory();
+    var metrics = new PerspectiveMetrics(new WhizbangMetrics(meters));
+    using var recorded = new MetricAssertionHelper(meters.CreatedMeters[0]);
+
+    using var losses = CollectiveReplayLosses.Begin();
+    var counted = await setup.Applier(configure: s => s.AddSingleton(metrics))
+      .InterleaveAfterAsync(typeof(Model), [e1], _fromStart(), CancellationToken.None);
+    var uncounted = await setup.Applier().InterleaveAfterAsync(typeof(Model), [e1], _fromStart(), CancellationToken.None);
+
+    await Assert.That(_shape(counted)).IsEquivalentTo(["e:10"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the forced-away collective is left out, not folded and not failing the replay");
+    await Assert.That(_shape(uncounted)).IsEquivalentTo(["e:10"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(losses.Losses.Select(static l => l.ApplyId)).Contains(100L);
+    await Assert.That(recorded.GetByName("whizbang.perspective.collective_replay.collectives_lost").Sum(static m => m.Value))
+      .IsEqualTo(1d).Because("the replay with metrics counted the loss it reported; the one without has nothing to count on");
+  }
+
   // ===== Helpers =====
 
   /// <summary>Every line logged at Warning or above.</summary>
@@ -927,6 +954,9 @@ public class CollectiveStampedReplayTests {
     /// <summary>The absences a catch-up closed, having nothing pending.</summary>
     public List<long> Closed { get; } = [];
 
+    /// <summary>The applies whose collective's stream an operator purged anyway (#3028 D8).</summary>
+    public List<CollectiveLossRow> ForcedRows { get; } = [];
+
     public List<CollectiveLossRow> LostRows { get; } = [];
 
     public int LossReads { get; private set; }
@@ -936,7 +966,8 @@ public class CollectiveStampedReplayTests {
       return Task.FromResult<IReadOnlyList<CollectiveLossRow>>(LostRows);
     }
 
-    public CollectiveReplayApplier Applier(bool stamps = true, Action<IServiceCollection>? configure = null, bool markers = true) {
+    public CollectiveReplayApplier Applier(
+        bool stamps = true, Action<IServiceCollection>? configure = null, bool markers = true, bool forcedLosses = true) {
       var collection = new ServiceCollection().AddSingleton(new FirstHandler()).AddSingleton(new SecondHandler());
       configure?.Invoke(collection);
       var services = collection.BuildServiceProvider();
@@ -950,6 +981,9 @@ public class CollectiveStampedReplayTests {
         Losses = stamps ? (_, _) => _readLosses() : null,
         MarkerPage = MarkerPage,
         StampMark = stamps ? (model, row, last, _) => _readMark(model, row, last) : null,
+        ForcedLosses = forcedLosses
+          ? (ids, _) => Task.FromResult<IReadOnlyList<CollectiveLossRow>>([.. ForcedRows.Where(r => ids.Contains(r.ApplyId))])
+          : null,
         Pending = (_, _, _) => Task.FromResult<IReadOnlyList<CollectivePendingApply>>([]),
         CloseAbsence = (absence, _, _, _) => {
           Closed.Add(absence);

@@ -210,14 +210,17 @@ public class SplitPhysicalFieldReloadTests : EFCoreTestBase {
     await Assert.That((archived!.Model.Status, archived.Model.Priority)).IsEqualTo(("closed", 4));
   }
 
-  // A lens over a Split model tracks the rows it reads, deleted ones included: the store's reads of the live record let go of
-  // a held live row only, never mistaking the stream's deleted record for it.
+  // A lens over a Split model tracks the rows it reads, deleted ones and other streams' included: the store's reads of the
+  // live record let go of that stream's held live row only, never mistaking its deleted record or another stream's for it.
   [Test]
   public async Task AStreamsTrackedDeletedRecord_IsNotTheLiveRowTheStoreReadsAsync() {
     var streamId = Guid.CreateVersion7();
+    var otherStream = Guid.CreateVersion7();
     var eventStore = new InMemoryEventStore();
     await _appendAsync(eventStore, streamId, new SplitReloadStatusSetEvent { StreamId = streamId, Status = "open", Priority = 2 });
     await _runAsync(eventStore, streamId, null, expectedEvents: 1);
+    await _appendAsync(eventStore, otherStream, new SplitReloadStatusSetEvent { StreamId = otherStream, Status = "other", Priority = 3 });
+    await _runAsync(eventStore, otherStream, null, expectedEvents: 1);
     await _executeAsync($"""
       INSERT INTO {TABLE_NAME}
       SELECT (jsonb_populate_record(NULL::{TABLE_NAME}, to_jsonb(t)
@@ -231,7 +234,7 @@ public class SplitPhysicalFieldReloadTests : EFCoreTestBase {
     var live = await store.GetByStreamIdAsync(streamId);
     var many = await store.ReadForApplyManyAsync([streamId]);
 
-    await Assert.That(tracked.Count).IsEqualTo(2).Because("the lens tracked the live record and the deleted one");
+    await Assert.That(tracked.Count).IsEqualTo(3).Because("the lens tracked the stream's live and deleted records, and another stream's");
     await Assert.That(live!.Status).IsEqualTo("open");
     await Assert.That(many![streamId].Model!.Status).IsEqualTo("open");
   }

@@ -773,7 +773,8 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     }
     // #3063: a perspective whose Apply can return an action, or whose model declares a pre-upgrade deletion marker, can
     // leave a stream with a deleted record and no live one, so its missing-row read asks for the deleted record.
-    if (perspective.EventReturnTypes?.Any(static r => r.ReturnType == ApplyReturnType.ApplyResult) == true
+    // The runner generator resolves a return type for every routed event (_resolveDispatches), so the list is always set.
+    if (perspective.EventReturnTypes!.Any(static r => r.ReturnType == ApplyReturnType.ApplyResult)
         || perspective.SoftDeleteMarkerJsonName is not null) {
       lines.Add("KeepsLives = true,");
     }
