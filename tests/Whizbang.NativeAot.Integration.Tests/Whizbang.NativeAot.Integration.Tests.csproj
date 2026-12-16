@@ -33,7 +33,8 @@
     <EnableAotAnalyzer>true</EnableAotAnalyzer>
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
     <!-- A call that needs runtime code generation, or reflection the trimmer cannot see, fails the build of this
-         project, not only its run (IL3050 is a warning in the library build). -->
+         project, not only its run. The library build makes the same codes errors; this project is a test project, which
+         the library setting skips, and ILC reports what the libraries' own analyzers cannot see (#3137). -->
     <WarningsAsErrors>$(WarningsAsErrors);IL2026;IL2046;IL2075;IL3050</WarningsAsErrors>
     <!-- ILC reports each warning in a library once per call site, not once per library. -->
     <TrimmerSingleWarn>false</TrimmerSingleWarn>
