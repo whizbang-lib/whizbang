@@ -24,6 +24,9 @@ namespace Whizbang.Data.Dapper.Postgres;
 /// <tests>src/Whizbang.Testing/Contracts/SequenceProviderContractTests.cs:GetNextAsync_ManyCalls_ShouldNeverSkipOrDuplicateAsync</tests>
 /// <tests>src/Whizbang.Testing/Contracts/SequenceProviderContractTests.cs:CancellationToken_WhenCanceled_ShouldThrowAsync</tests>
 public class DapperPostgresSequenceProvider(IDbConnectionFactory connectionFactory, IDbExecutor executor) : DapperSequenceProviderBase(connectionFactory, executor) {
+  /// <summary>The SQL parameter name every statement binds the sequence key to.</summary>
+  private const string SEQUENCE_KEY_PARAMETER = "SequenceKey";
+
   /// <summary>
   /// Returns the PostgreSQL-specific SQL for updating a sequence value atomically using RETURNING.
   /// </summary>
@@ -81,7 +84,7 @@ public class DapperPostgresSequenceProvider(IDbConnectionFactory connectionFacto
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresSequenceProviderTests.cs</tests>
   protected override async Task<long?> ExecuteUpdateSequenceAsync(
       IDbConnection connection, IDbTransaction transaction, string sql, string sequenceKey, DateTimeOffset now, CancellationToken cancellationToken) {
-    await using var statement = PostgresStatement.On(connection, sql, transaction).Bind("SequenceKey", sequenceKey).Bind("Now", now);
+    await using var statement = PostgresStatement.On(connection, sql, transaction).Bind(SEQUENCE_KEY_PARAMETER, sequenceKey).Bind("Now", now);
     return await statement.ScalarInt64Async(cancellationToken).ConfigureAwait(false);
   }
 
@@ -89,14 +92,14 @@ public class DapperPostgresSequenceProvider(IDbConnectionFactory connectionFacto
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresSequenceProviderTests.cs</tests>
   protected override async Task<long> ExecuteInsertSequenceAsync(
       IDbConnection connection, IDbTransaction transaction, string sql, string sequenceKey, DateTimeOffset now, CancellationToken cancellationToken) {
-    await using var statement = PostgresStatement.On(connection, sql, transaction).Bind("SequenceKey", sequenceKey).Bind("Now", now);
+    await using var statement = PostgresStatement.On(connection, sql, transaction).Bind(SEQUENCE_KEY_PARAMETER, sequenceKey).Bind("Now", now);
     return Convert.ToInt64(await statement.ScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
   }
 
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresSequenceProviderTests.cs</tests>
   protected override async Task<long?> QueryCurrentSequenceAsync(IDbConnection connection, string sql, string sequenceKey, CancellationToken cancellationToken) {
-    await using var statement = PostgresStatement.On(connection, sql).Bind("SequenceKey", sequenceKey);
+    await using var statement = PostgresStatement.On(connection, sql).Bind(SEQUENCE_KEY_PARAMETER, sequenceKey);
     return await statement.ScalarInt64Async(cancellationToken).ConfigureAwait(false);
   }
 
@@ -104,7 +107,7 @@ public class DapperPostgresSequenceProvider(IDbConnectionFactory connectionFacto
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresSequenceProviderTests.cs</tests>
   protected override async Task ExecuteResetSequenceAsync(
       IDbConnection connection, string sql, string sequenceKey, long newValue, DateTimeOffset now, CancellationToken cancellationToken) {
-    await using var statement = PostgresStatement.On(connection, sql).Bind("SequenceKey", sequenceKey).Bind("NewValue", newValue).Bind("Now", now);
+    await using var statement = PostgresStatement.On(connection, sql).Bind(SEQUENCE_KEY_PARAMETER, sequenceKey).Bind("NewValue", newValue).Bind("Now", now);
     await statement.ExecuteAsync(cancellationToken).ConfigureAwait(false);
   }
 }

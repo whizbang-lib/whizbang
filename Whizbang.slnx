@@ -38,6 +38,7 @@
     <Project Path="samples/ECommerce/ECommerce.UI/ECommerce.UI.csproj" />
   </Folder>
   <Folder Name="/samples/ECommerce/tests/">
+    <Project Path="samples/ECommerce/tests/ECommerce.BFF.API.Component.Tests/ECommerce.BFF.API.Component.Tests.csproj" />
     <Project Path="samples/ECommerce/tests/ECommerce.BFF.API.Tests/ECommerce.BFF.API.Tests.csproj" />
     <Project Path="samples/ECommerce/tests/ECommerce.InMemory.Integration.Tests/ECommerce.InMemory.Integration.Tests.csproj" />
     <Project Path="samples/ECommerce/tests/ECommerce.AzureServiceBus.Integration.Tests/ECommerce.AzureServiceBus.Integration.Tests.csproj" />

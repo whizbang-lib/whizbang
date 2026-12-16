@@ -7,7 +7,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
-namespace ECommerce.BFF.API.Tests;
+namespace ECommerce.BFF.API.Component.Tests;
 
 /// <summary>
 /// The BFF starts (#3143, #3144): its registrations, the same method Program.cs calls, build under the container
