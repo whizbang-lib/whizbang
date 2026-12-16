@@ -73,21 +73,9 @@ public sealed class StrongIdScalarRewriteStep(
     var schema = context.Model.FindEntityType(typeof(OutboxRecord))?.GetSchema();
     schema = string.IsNullOrWhiteSpace(schema) ? "public" : schema;
 
-    // The rewrite writes as the role startup migrations use, when one is configured. Otherwise, on the maintenance lane
-    // (#2910), each connection it opens is a clone of the lane slot's (named for the slot, unpooled, with its
-    // credentials, which an open connection's string no longer carries); off the lane, the context's own string.
-    var initConnectionString = SchemaInitConnection.For(services, DbContextType);
-    var lane = initConnectionString is null ? PostgresArchiveConnection.LaneConnectionOf(services) : null;
-    string connectionString;
-    Func<NpgsqlConnection> open;
-    if (lane is null) {
-      connectionString = initConnectionString ?? context.Database.GetConnectionString()
-        ?? throw new InvalidOperationException($"{TypeNameFormatter.SimpleName(DbContextType)} has no connection string to rewrite with.");
-      open = () => new NpgsqlConnection(connectionString);
-    } else {
-      connectionString = lane.ConnectionString;
-      open = () => lane.CloneWith(connectionString);
-    }
+    // The rewrite writes as the role startup migrations use, when one is configured; otherwise on the maintenance lane's
+    // connection, or the context's own string (RewriteConnection).
+    var (connectionString, open) = RewriteConnection.For(services, DbContextType, context);
 
     StrongIdDocumentGateAnswer gate;
     await using (var connection = open()) {
@@ -99,7 +87,7 @@ public sealed class StrongIdScalarRewriteStep(
       return;
     }
 
-    var rewrites = StrongIdScalarRewrite.ForModel(context.Model, PerspectiveDocumentSerialization.Options, schema)
+    var rewrites = StrongIdScalarRewrite.ForModel(context.Model, DocumentKeyAgreement.DocumentOptionsFor(context.Model), schema)
       .Select(t => (t.Name, t.Sql)).ToList();
     var libraryVersion = services.GetService<ILibraryVersionProvider>()?.LibraryVersion;
     var applier = libraryVersion is null
