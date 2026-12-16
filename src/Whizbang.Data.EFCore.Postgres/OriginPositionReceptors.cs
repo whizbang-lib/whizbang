@@ -113,6 +113,7 @@ public sealed partial class RequestOriginPositionsReceptor(
 /// </summary>
 /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillE2ETests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs:AnswerReceptor_AnOldCopysAnswerToAPlacedChildReask_IsCountedAsIncompatible_AndTheAskStaysOpenAsync</tests>
 public sealed partial class OriginPositionsAnswerReceptor(
     IServiceScopeFactory scopeFactory,
     ILogger<OriginPositionsAnswerReceptor> logger) : IReceptor<OriginPositionsAnswer> {

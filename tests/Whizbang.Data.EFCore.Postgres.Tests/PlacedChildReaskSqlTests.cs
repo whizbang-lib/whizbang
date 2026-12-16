@@ -1,13 +1,17 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Data.Postgres;
 
@@ -584,6 +588,68 @@ public class PlacedChildReaskSqlTests : EFCoreTestBase {
       ("ids", children))).IsEqualTo(2L).Because("the new copy's answer names both ids, and they are recorded");
     await Assert.That(await store.AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0.AddDays(40), CancellationToken.None)).IsNull()
       .Because("a child whose id is recorded is asked no more");
+  }
+
+  /// <summary>
+  /// #3087: an old copy's answer to a placed-child re-ask, received through the answer receptor, is counted in
+  /// <c>incompatible_answers{kind=placed_child_ids}</c> once per answer, as the composite-child unknowns of such a copy are,
+  /// and the asks it answered are given back: the question stays open and is asked again at its interval.
+  /// </summary>
+  [Test]
+  public async Task AnswerReceptor_AnOldCopysAnswerToAPlacedChildReask_IsCountedAsIncompatible_AndTheAskStaysOpenAsync() {
+    await using var conn = await _openAsync();
+    var (origin, stream) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var children = _children(2);
+    await _heldAsync(conn, children[0], stream, origin, 21, 1);
+    await _heldAsync(conn, children[1], stream, origin, 22, 2);
+    await _identityRowAsync(conn, origin, stream);
+    await _announcedAsync(conn, origin, knownAs: "origin-svc", announcedAs: "origin-svc", level: 1);
+    var store = _store();
+    var ask = await store.AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0, CancellationToken.None);
+    await using var meters = new ServiceCollection().AddMetrics().BuildServiceProvider();
+    var factory = meters.GetRequiredService<IMeterFactory>();
+    var incompatible = new List<(long Value, object? Kind)>();
+    using var listener = new MeterListener {
+      InstrumentPublished = (instrument, l) => {
+        if (instrument.Meter.Scope == factory && instrument.Name == "whizbang.stream_integrity.incompatible_answers") {
+          l.EnableMeasurementEvents(instrument);
+        }
+      },
+    };
+    listener.SetMeasurementEventCallback<long>((_, value, tags, _) => {
+      foreach (var tag in tags) {
+        if (tag.Key == "kind") {
+          incompatible.Add((value, tag.Value));
+        }
+      }
+    });
+    listener.Start();
+    var metrics = new StreamIntegrityMetrics(new WhizbangMetrics(meterFactory: factory));
+    await using var services = new ServiceCollection()
+      .AddSingleton(new PostgresArchiveConnection(async ct => {
+        var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync(ct);
+        return connection;
+      }, "public"))
+      .AddSingleton(metrics)
+      .BuildServiceProvider();
+    var receptor = new OriginPositionsAnswerReceptor(services.GetRequiredService<IServiceScopeFactory>(),
+      NullLogger<OriginPositionsAnswerReceptor>.Instance);
+
+    // The old copy answers as an earlier release does: positions, no origin ids, and no level.
+    await receptor.HandleAsync(new OriginPositionsAnswer {
+      OriginServiceId = origin,
+      OriginServiceName = "origin-svc",
+      RequestId = ask!.RequestId,
+      Positions = [new OriginPosition(children[0], 21), new OriginPosition(children[1], 22)],
+    });
+
+    listener.RecordObservableInstruments();
+    await Assert.That(incompatible).IsEquivalentTo(new (long, object?)[] { (1L, "placed_child_ids") })
+      .Because("the answer to a question its level cannot answer is counted once, by its kind");
+    var again = await store.AskPlacedChildrenAsync(10, TimeSpan.FromDays(1), _t0.AddDays(1), CancellationToken.None);
+    await Assert.That(again).IsNotNull().Because("the asks the old copy answered were given back, so the question stays open");
+    await Assert.That(again!.EventIds).IsEquivalentTo(children);
   }
 
   /// <summary>
