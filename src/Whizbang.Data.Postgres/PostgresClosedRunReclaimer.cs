@@ -102,6 +102,7 @@ public sealed class PostgresClosedRunReclaimer(
 
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Sagas/ClosedRunReclaimTests.cs:Release_AClosedRunWhoseTriggerDeadLettered_IsNamedToBeArmedAgainInItsTenantAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Sagas/ClosedRunReclaimTests.cs:Release_ARunWithNoClosingEvent_IsNamedWithNoTenantAndTheEmptyEntity_ThroughTheSchemaAsync</tests>
   public async Task<IReadOnlyList<UnarmedClosedRun>?> ReleaseDeadLetteredReclaimsAsync(
       string triggerType, IReadOnlyCollection<string> sagaNames, string closingEventType, int limit, int maxRearms,
       CancellationToken cancellationToken = default) {

@@ -90,6 +90,10 @@ public class ClosedRunReclaimTests : EFCoreTestBase {
     ClosedRunReclaimScenarios.Release_AClosedRunWhoseTriggerDeadLettered_IsNamedToBeArmedAgainInItsTenantAsync(ConnectionString);
 
   [Test]
+  public Task Release_ARunWithNoClosingEvent_IsNamedWithNoTenantAndTheEmptyEntity_ThroughTheSchemaAsync() =>
+    ClosedRunReclaimScenarios.Release_ARunWithNoClosingEvent_IsNamedWithNoTenantAndTheEmptyEntity_ThroughTheSchemaAsync(ConnectionString);
+
+  [Test]
   public Task Reclaim_UnknownDisposition_IsRefusedAsync() => ClosedRunReclaimScenarios.UnknownDisposition_IsRefusedAsync(ConnectionString);
 
   [Test]

@@ -498,6 +498,26 @@ internal static class ClosedRunReclaimScenarios {
       .IsEqualTo(1L).Because("a saga this host does not run is left for the host that does");
   }
 
+  /// <summary>
+  /// #3077: a stranded run whose closing event the hot store no longer holds, and whose stream the ledger does not keep,
+  /// is still released and named to be armed again, with no tenant and the empty entity, as the scan names such a run; a
+  /// reclaimer given the service's schema calls the function in that schema.
+  /// </summary>
+  public static async Task Release_ARunWithNoClosingEvent_IsNamedWithNoTenantAndTheEmptyEntity_ThroughTheSchemaAsync(string connectionString) {
+    await using var conn = await _openAsync(connectionString);
+    var run = Guid.CreateVersion7();
+    await _claimAsync(conn, $"saga-closed:{SAGA_NAME}:{run}", TimeSpan.FromDays(2));
+    await _claimAsync(conn, $"saga-reclaim:{SAGA_NAME}:{run}", TimeSpan.FromDays(2));
+    var closedAt = await _claimedAtAsync(conn, $"saga-closed:{SAGA_NAME}:{run}");
+    await _triggerDeadLetterAsync(conn, run, status: 2);
+
+    var released = await new PostgresClosedRunReclaimer(ct => _openAsync(connectionString, ct), schema: "public")
+      .ReleaseDeadLetteredReclaimsAsync(TRIGGER_TYPE, [SAGA_NAME], CLOSING_TYPE, limit: 100, maxRearms: 3);
+
+    await Assert.That(released).IsEquivalentTo([new UnarmedClosedRun(SAGA_NAME, run, closedAt, null, Guid.Empty)])
+      .Because("a run whose closing event and ledger entry are gone has no tenant to arm it in, and no entity");
+  }
+
   // A closed run whose reclaim was armed: its closing event in tenant-a, its closed claim two days old, its reclaim claim.
   private static async Task<Guid> _closedArmedRunAsync(NpgsqlConnection conn, string saga, Guid entity) {
     var run = Guid.CreateVersion7();
