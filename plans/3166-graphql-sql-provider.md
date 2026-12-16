@@ -16,8 +16,8 @@ regression baseline on today's LINQ path, then the shared member SQL and the gen
 | Design note (this file) | done |
 | Owner answers Q1 to Q10 | decided 2026-12-16: Q1-Q5 and Q7-Q10 as recommended; Q6 reversed (see "Owner decisions") |
 | PR 1, step A: regression baseline on the LINQ path (every member kind, schema and results) | done: 191 tests green, schema pinned; findings below |
-| PR 1, step B: `PerspectiveMemberSql` extracted, collective SQL byte-for-byte unchanged | not started |
-| PR 1, step C: generated `PerspectiveQueryMembers<TModel>` | not started |
+| PR 1, step B: `PerspectiveMemberSql` extracted, collective SQL byte-for-byte unchanged | done: golden corpus (95 predicates, SQL, parameters with types, index candidates, refusals) pinned on the old code and unchanged after; Dapper 2357/2357 |
+| PR 1, step C: generated member map (`PerspectiveQueryMemberRegistry`, `PerspectiveQueryMemberGenerator`) | in progress |
 | PR 2: the provider, passing the same baseline with identical schema and results | not started |
 | Native proof (phase 6) | waits on bundle 3 (`feat/aot-wave3`: native GraphQL host, packaged rooting) |
 
