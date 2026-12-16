@@ -458,6 +458,7 @@
       "SoftwareExtravaganza.Whizbang.Data.Dapper.Postgres": {
         "type": "Project",
         "dependencies": {
+          "Dapper.AOT": "[1.1.0, )",
           "Microsoft.Extensions.Diagnostics.HealthChecks": "[10.0.16, )",
           "Npgsql": "[10.0.1, )",
           "SoftwareExtravaganza.Whizbang.Data.Dapper.Custom": "[0.100.0-local.111, )",
@@ -492,6 +493,12 @@
         "requested": "[2.1.89, )",
         "resolved": "2.1.89",
         "contentHash": "1VjFE664wnxvuhlgP8kS4PeFFF4jqD3VkbIHW6Zlc52zuibgcz5ICnIHcQXlTp6pURpPNGLV0ZpNe5x9KePJnA=="
+      },
+      "Dapper.AOT": {
+        "type": "CentralTransitive",
+        "requested": "[1.1.0, )",
+        "resolved": "1.1.0",
+        "contentHash": "xcvzWs28jBBmQk4VB9fmTbIN3AztSb3KwuUXoWZJfcl5YtKnrN3N+GvXOOLkzZbNKGIcq0tQLch7pWPKUsjSyQ=="
       },
       "Microsoft.Data.Sqlite": {
         "type": "CentralTransitive",
@@ -975,6 +982,7 @@
       "SoftwareExtravaganza.Whizbang.Data.Dapper.Postgres": {
         "type": "Project",
         "dependencies": {
+          "Dapper.AOT": "[1.1.0, )",
           "Microsoft.Extensions.Diagnostics.HealthChecks": "[11.0.0, )",
           "Npgsql": "[10.0.1, )",
           "SoftwareExtravaganza.Whizbang.Data.Dapper.Custom": "[0.100.0-local.111, )",
@@ -1009,6 +1017,12 @@
         "requested": "[2.1.89, )",
         "resolved": "2.1.89",
         "contentHash": "1VjFE664wnxvuhlgP8kS4PeFFF4jqD3VkbIHW6Zlc52zuibgcz5ICnIHcQXlTp6pURpPNGLV0ZpNe5x9KePJnA=="
+      },
+      "Dapper.AOT": {
+        "type": "CentralTransitive",
+        "requested": "[1.1.0, )",
+        "resolved": "1.1.0",
+        "contentHash": "xcvzWs28jBBmQk4VB9fmTbIN3AztSb3KwuUXoWZJfcl5YtKnrN3N+GvXOOLkzZbNKGIcq0tQLch7pWPKUsjSyQ=="
       },
       "Microsoft.Data.Sqlite": {
         "type": "CentralTransitive",

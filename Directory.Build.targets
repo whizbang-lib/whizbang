@@ -253,4 +253,18 @@
     <Error Condition="'$(DebugType)' != 'embedded'"
            Text="$(MSBuildProjectName) is merged by ILRepack, so it must set DebugType to embedded (it is '$(DebugType)'): a separate symbol file puts ILRepack's per-run temp path into the assembly, and two builds of one commit then differ (#2484)." />
   </Target>
+  <!--
+    Dapper.AOT's generator and analyzer run only where a project asks for them (#3136). Whizbang.Data.Dapper.Postgres
+    references Dapper.AOT for the library its generated code calls, with PrivateAssets="analyzers", which keeps the
+    analyzer out of a package consumer (the nuspec dependency excludes it). A project reference does not honor that for
+    a transitive package's analyzer, so every project referencing the driver in this repository got the analyzer too,
+    and its own Dapper calls (tests use Dapper's runtime mapper freely) failed the build with DAP diagnostics. A project
+    whose Dapper calls Dapper.AOT should generate sets WhizbangDapperAot to true.
+  -->
+  <Target Name="WhizbangRemoveTransitiveDapperAotAnalyzer" AfterTargets="ResolveLockFileAnalyzers" BeforeTargets="CoreCompile" Condition="'$(WhizbangDapperAot)' != 'true'">
+    <ItemGroup>
+      <Analyzer Remove="@(Analyzer)" Condition="$([System.String]::Copy('%(Analyzer.Identity)').Replace('\', '/').ToLowerInvariant().Contains('/dapper.aot/'))" />
+    </ItemGroup>
+  </Target>
+
 </Project>
