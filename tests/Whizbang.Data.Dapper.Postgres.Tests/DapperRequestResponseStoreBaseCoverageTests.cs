@@ -8,7 +8,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using Whizbang.Core.Data;
 using Whizbang.Core.ValueObjects;
-using Whizbang.Data.Dapper.Postgres;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 
@@ -17,16 +16,28 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// branches the contract-test suite and the integration suites never reach: the closed-connection open
 /// path, the non-generic AOT guard, the "row not found" and pre-canceled-token early returns, and the
 /// plain-<see cref="OperationCanceledException"/> catch clause (distinct from the
-/// <see cref="TaskCanceledException"/> one). Every test here drives
-/// <see cref="DapperPostgresRequestResponseStore"/> — a concrete subclass reachable transitively through
-/// this project's reference to Whizbang.Data.Dapper.Postgres — against hand-rolled
-/// <see cref="IDbConnectionFactory"/>/<see cref="IDbExecutor"/> fakes, never a real database.
+/// <see cref="TaskCanceledException"/> one). Every test here drives a subclass that keeps the base's own
+/// statement members (<see cref="BaseStatementsStore"/>: the PostgreSQL store overrides them, #3136), so
+/// they run through hand-rolled <see cref="IDbConnectionFactory"/>/<see cref="IDbExecutor"/> fakes, never a
+/// real database.
 /// </summary>
 public class DapperRequestResponseStoreBaseCoverageTests {
 
   private sealed record TestMessage;
 
   // ── Fakes ────────────────────────────────────────────────────────────────
+
+  /// <summary>
+  /// The base store with its own statement members, which run through <see cref="IDbExecutor"/>; the
+  /// PostgreSQL store overrides them (#3136), so it no longer reaches the executor these tests fake.
+  /// </summary>
+  private sealed class BaseStatementsStore(IDbConnectionFactory connectionFactory, IDbExecutor executor, JsonSerializerOptions jsonOptions)
+      : Whizbang.Data.Dapper.Custom.DapperRequestResponseStoreBase(connectionFactory, executor, jsonOptions) {
+    protected override string GetSaveRequestSql() => "save request";
+    protected override string GetWaitForResponseSql() => "wait for response";
+    protected override string GetSaveResponseSql() => "save response";
+    protected override string GetCleanupExpiredSql() => "cleanup expired";
+  }
 
   /// <summary>Minimal <see cref="IDbConnection"/> that tracks whether/how many times it was opened.</summary>
   private sealed class FakeConnection : IDbConnection {
@@ -121,7 +132,7 @@ public class DapperRequestResponseStoreBaseCoverageTests {
     // opens a connection the factory hands back closed, per IDbConnectionFactory's own contract that
     // opening is the caller's responsibility.
     var connection = new FakeConnection();
-    var store = new DapperPostgresRequestResponseStore(
+    var store = new BaseStatementsStore(
       new SingleConnectionFactory(connection), new FakeExecutor(), new JsonSerializerOptions());
 
     var result = await store.WaitForResponseAsync<TestMessage>(CorrelationId.New());
@@ -142,7 +153,7 @@ public class DapperRequestResponseStoreBaseCoverageTests {
     // token was already canceled before the very first attempt would still pay for a connection
     // acquisition and a query whose result could never be used — wasted work on a request that was
     // already abandoned.
-    var store = new DapperPostgresRequestResponseStore(
+    var store = new BaseStatementsStore(
       new ThrowingConnectionFactory(), new FakeExecutor(), new JsonSerializerOptions());
     using var cts = new CancellationTokenSource();
     await cts.CancelAsync();
@@ -163,7 +174,7 @@ public class DapperRequestResponseStoreBaseCoverageTests {
     // path other than Task's own cancellation machinery (a driver throwing it directly, for example)
     // would escape as an unhandled exception instead of resolving to null like every other
     // cancellation shape the contract promises.
-    var store = new DapperPostgresRequestResponseStore(
+    var store = new BaseStatementsStore(
       new OperationCanceledConnectionFactory(), new FakeExecutor(), new JsonSerializerOptions());
 
     var result = await store.WaitForResponseAsync<TestMessage>(CorrelationId.New());
@@ -181,7 +192,7 @@ public class DapperRequestResponseStoreBaseCoverageTests {
     // into silently returning null (or attempting a reflection-based deserialization), a caller who
     // reached it by mistake would get a confusing failure far from its actual cause instead of being
     // pointed straight at the generic overload.
-    var store = new DapperPostgresRequestResponseStore(
+    var store = new BaseStatementsStore(
       new ThrowingConnectionFactory(), new FakeExecutor(), new JsonSerializerOptions());
 
     await Assert.That(() => store.WaitForResponseAsync(CorrelationId.New()))
