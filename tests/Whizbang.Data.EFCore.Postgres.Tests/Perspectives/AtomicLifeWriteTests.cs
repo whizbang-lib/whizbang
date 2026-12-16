@@ -62,7 +62,7 @@ public class AtomicLifeWriteTests {
       using (PerspectiveRowLife.Begin(stream, new PerspectiveLifeWrite(_live, deleting, DateTimeOffset.UnixEpoch))) {
         await new PostgresUpsertStrategy().UpsertPerspectiveRowAsync(
           context, LivesDatabase.ORDER_TABLE, stream, new LivesOrder { OrderId = stream, Name = "deleted" },
-          new PerspectiveMetadata { EventType = "Deleted", EventId = deleting.ToString("D"), Timestamp = DateTime.UtcNow },
+          new PerspectiveMetadata { EventType = "Deleted", EventId = deleting.ToString("D"), Timestamp = DateTime.UnixEpoch },
           new PerspectiveScope { TenantId = "tenant-moved" }, forceUpdateScope: true, PerspectiveRowVersion.Unchecked);
       }
     } finally {
@@ -111,7 +111,7 @@ public class AtomicLifeWriteTests {
       .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
     await new PostgresUpsertStrategy().UpsertPerspectiveRowAsync(
       context, table, id, new LivesOrder { OrderId = id, Name = name },
-      new PerspectiveMetadata { EventType = "Changed", EventId = Guid.CreateVersion7().ToString(), Timestamp = DateTime.UtcNow },
+      new PerspectiveMetadata { EventType = "Changed", EventId = Guid.CreateVersion7().ToString(), Timestamp = DateTime.UnixEpoch },
       new PerspectiveScope());
   }
 }

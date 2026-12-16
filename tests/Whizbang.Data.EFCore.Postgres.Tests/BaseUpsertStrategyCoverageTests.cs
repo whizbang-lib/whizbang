@@ -653,7 +653,7 @@ public class BaseUpsertStrategyCoverageIntegrationTests : EFCoreTestBase {
 
     await Assert.That(async () => await new PostgresUpsertStrategy().UpsertPerspectiveRowAsync(
         context, WIDGET_TABLE, row, new UpsertCoverageWidgetModel { Id = row, Name = "second" },
-        new PerspectiveMetadata { EventType = "WidgetRenamed", EventId = Guid.CreateVersion7().ToString(), Timestamp = DateTime.UtcNow },
+        new PerspectiveMetadata { EventType = "WidgetRenamed", EventId = Guid.CreateVersion7().ToString(), Timestamp = DateTime.UnixEpoch },
         new PerspectiveScope(), forceUpdateScope: false, stale))
       .Throws<PerspectiveRowConflictException>().Because("the refused write is explained from the named table, live record or not");
   }
@@ -668,7 +668,7 @@ public class BaseUpsertStrategyCoverageIntegrationTests : EFCoreTestBase {
     await using var context = _unmappedContext(connectionString);
     await new PostgresUpsertStrategy().UpsertPerspectiveRowAsync(
       context, table, id, model,
-      new PerspectiveMetadata { EventType = "Changed", EventId = Guid.CreateVersion7().ToString(), Timestamp = DateTime.UtcNow },
+      new PerspectiveMetadata { EventType = "Changed", EventId = Guid.CreateVersion7().ToString(), Timestamp = DateTime.UnixEpoch },
       new PerspectiveScope());
   }
 
