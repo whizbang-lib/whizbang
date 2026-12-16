@@ -12,6 +12,7 @@ using Whizbang.Core.Notifications;
 using Whizbang.Core.OperatingMode;
 using Whizbang.Data.Postgres.Notifications;
 using Whizbang.Data.Postgres.OperatingMode;
+using Whizbang.Tests.PostgresNotifications;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -292,9 +293,6 @@ public class OperatingStateSqlTests : EFCoreTestBase {
     await Assert.That(() => new PgOperatingStateStore(Options.Create(new WhizbangNotificationOptions()), null!)).Throws<ArgumentNullException>();
   }
 
-  private static async Task _awaitAsync(NpgsqlConnection listener, CancellationToken ct) {
-    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-    deadline.CancelAfter(_signalDeadline);
-    await listener.WaitAsync(deadline.Token);
-  }
+  private static Task _awaitAsync(NpgsqlConnection listener, CancellationToken ct) =>
+    PgNotificationWait.ExpectAsync(listener, _signalDeadline, "the operating-state change's notification", ct);
 }

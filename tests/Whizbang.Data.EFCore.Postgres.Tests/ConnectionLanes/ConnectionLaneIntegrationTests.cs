@@ -13,6 +13,7 @@ using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres.Notifications;
+using Whizbang.Tests.PostgresNotifications;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.ConnectionLanes;
 
@@ -111,14 +112,14 @@ public class ConnectionLaneIntegrationTests : EFCoreTestBase {
       await using (var send = await signalLane.OpenConnectionAsync(cancellationToken)) {
         await _notifyAsync(send, channel, "signal-send", cancellationToken);
       }
-      await listen.WaitAsync(cancellationToken);
+      _ = await PgNotificationWait.ExpectAsync(listen, TimeSpan.FromSeconds(15), "the signal lane's send", cancellationToken);
 
       // A doorbell rides the caller's own connection (DoorbellRinger), never a lane.
       await using (var caller = new NpgsqlConnection(ConnectionString)) {
         await caller.OpenAsync(cancellationToken);
         await _notifyAsync(caller, channel, "doorbell", cancellationToken);
       }
-      await listen.WaitAsync(cancellationToken);
+      _ = await PgNotificationWait.ExpectAsync(listen, TimeSpan.FromSeconds(15), "the doorbell", cancellationToken);
 
       await Assert.That(heard).Count().IsEqualTo(2);
       await Assert.That(heard).Contains("signal-send");

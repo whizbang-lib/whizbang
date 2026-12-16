@@ -12,6 +12,7 @@ using Whizbang.Core.MultiStream;
 using Whizbang.Core.Notifications;
 using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres.MultiStream;
+using Whizbang.Tests.PostgresNotifications;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.MultiStream;
 
@@ -84,9 +85,8 @@ public class MultiStreamCommandStoreSqlTests : EFCoreTestBase {
     var run = _run(Guid.CreateVersion7());
 
     _ = await store.RecordRunAsync(run, CancellationToken.None);
-    using (var deadline = new CancellationTokenSource(_signalDeadline)) {
-      await listener.WaitAsync(deadline.Token);
-    }
+    _ = await PgNotificationWait.ExpectAsync(
+      listener, _signalDeadline, "the new run's wake on the multi-stream work channel", CancellationToken.None);
 
     await Assert.That(payload).IsEqualTo(run.RunId.ToString());
   }
