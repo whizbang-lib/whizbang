@@ -363,7 +363,9 @@ dotnet build -c Release
 
 The analyzers miss reflection behind an unannotated third-party API and anything that fails only when run, and every
 test suite runs on the JIT, where reflection works. `tests/Whizbang.NativeAot.Integration.Tests` (#3121) is published
-with `PublishAot` and run as a native executable by `.github/workflows/native-aot.yml`, against a real PostgreSQL. A
+with `PublishAot` and run as a native executable by `Test · Native AOT` in `.github/workflows/ci.yml`, against a real
+PostgreSQL. It is a required check for every change that touches a path in `.github/native-aot-paths.txt` (a file
+the host compiles from outside its folder must be listed there; a Pester test reads the project file to check). A
 path a consumer service runs natively belongs there: dispatch, receptors, tag payloads, the combined JSON options, and
 the drivers once each can be compiled by ILC (the `WhizbangNativeAotDapper` and `WhizbangNativeAotEFCore` switches in
 its project file). A JIT test cannot show that something works without reflection, so do not name one
@@ -407,8 +409,11 @@ publish. Write every Dapper call in a shape it supports:
 
 ### Publish-Time Verification
 
-CI publishes every runnable sample with native AOT on Linux (`.github/workflows/samples-aot.yml`, #3117) and fails
-on any publish error or IL2xxx/IL3xxx warning. Run the same check locally (Linux, with `clang` and `zlib1g-dev`):
+CI publishes every runnable sample with native AOT on Linux every night on `develop`
+(`.github/workflows/samples-aot.yml`, #3117) and fails on any publish error or IL2xxx/IL3xxx warning. It is not run
+on pull requests (about 45 minutes); a failing night opens, or rewrites, one issue labeled `ci-nightly` with the run
+link and the samples table, and the first passing night closes it. Dispatch the workflow on a branch to check a change
+before it merges. Run the same check locally (Linux, with `clang` and `zlib1g-dev`):
 
 ```bash
 pwsh .github/scripts/Publish-SamplesAot.ps1

@@ -121,7 +121,14 @@ job fails it on every path. The rules are `.github/scripts/Test-CiResult.ps1`, t
 | fast-forward | a queue run over a tree its PR run covered (`ff-validated`) | `ff-validated` succeeded (it already required the PR run green, Quality included) |
 | reused | a develop push (`queue-validated`) | `Build · Verify rebuild matches the tested build` and `Report · Republish the tested run's coverage` green, plus `Build · Compile` unless the change detector found no code (a docs-only merge builds nothing) |
 | docs-only | a push or PR whose change detector found only inert paths | `Plan · Detect changes` succeeded and said so |
-| pr-fast | a pull request into `develop` (#2070) | `Build · Compile`, `Build · Analyzers`, `Test · Unit` and `Test · Component` green; the integration suites, Quality and pack run in the merge queue and may be skipped here |
+| pr-fast | a pull request into `develop` (#2070) | `Build · Compile`, `Build · Analyzers`, `Test · Unit` and `Test · Component` green, and `Test · Native AOT` when the change reaches it (below); the integration suites, Quality and pack run in the merge queue and may be skipped here |
+
+**The native AOT host is required when the change reaches it** (#3121). `Test · Native AOT` publishes
+`tests/Whizbang.NativeAot.Integration.Tests` as a native executable and runs it against PostgreSQL. `Plan · Detect
+changes` answers `native-aot` from `.github/native-aot-paths.txt`: when no changed file is listed there, the job is
+skipped and the gate counts the skip as a pass, so an unrelated change is not held up; when one is (and in the merge
+queue, on a dispatch, on a release-branch push, or when the diff cannot be read), it must be green. A failed run fails
+the gate on every path. The hotfix publish requires it too, and a failed run stops the alpha publish.
 
 **A release-branch push always builds and packs** (#1208). Its run is the one the stable publish
 promotes packages from and the release PR takes coverage from, so `Plan · Detect changes` treats every
@@ -130,7 +137,7 @@ promotes packages from and the release PR takes coverage from, so `Plan · Detec
 nothing (a second PR for the same fix) took the docs-only shape: the run reused the tested results,
 built and packed nothing, and left the release PR's Quality with no coverage and the publish with no
 packages.
-| tested here | everything else | build, `Build · Analyzers`, all six suites and Quality green; **a skip fails** (Quality may skip only on a Dependabot PR). In the merge queue, Quality is `Analyze · Quality (queue)`, one leg per pull request in the group |
+| tested here | everything else | build, `Build · Analyzers`, all six suites and Quality green, and `Test · Native AOT` when the change reaches it (below); **a skip fails** (Quality may skip only on a Dependabot PR). In the merge queue, Quality is `Analyze · Quality (queue)`, one leg per pull request in the group |
 
 **Each change is tested once** (#2070). A pull request into `develop` runs the fast gates: formatting,
 `Build · Compile`, `Build · Analyzers`, the unit and component suites, and the review and pull-request

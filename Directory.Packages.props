@@ -96,6 +96,9 @@
     <PackageVersion Include="Roslynator.Formatting.Analyzers" Version="4.15.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="$(WhizbangRoslynLatestVersion)" Condition="'$(WhizbangRoslynBaseline)' != 'true'" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="$(WhizbangRoslynBaselineVersion)" Condition="'$(WhizbangRoslynBaseline)' == 'true'" />
+    <!-- #3105: Microsoft.EntityFrameworkCore.Design asks for the MSBuild workspace of an exact, older Roslyn; held at the
+         Roslyn the rest of the repository resolves, so the two agree (NU1608). Test projects only. -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.Workspaces.MSBuild" Version="$(WhizbangRoslynLatestVersion)" />
     <!-- Security pin: SSH.NET arrives transitively (Testcontainers). 2025.1.0 carries
          GHSA-q939-rpr3-3284 (high); pin the patched release. Remove once the transitive
          chain flows a patched SSH.NET on its own. -->
@@ -103,6 +106,7 @@
     <PackageVersion Include="System.Text.Json" Version="10.0.16" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <PackageVersion Include="Microsoft.EntityFrameworkCore" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.16" />
     <PackageVersion Include="Microsoft.EntityFrameworkCore.InMemory" Version="10.0.16" />
     <PackageVersion Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16" />
     <PackageVersion Include="Microsoft.EntityFrameworkCore.Tasks" Version="10.0.16" />

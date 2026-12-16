@@ -3,9 +3,9 @@
   <!--
     The native AOT test host (#3121). Every other suite runs on the JIT, where reflection works, so a path that needs
     reflection passes there and fails only in a published consumer service (#3101 tag payloads, #3115 trimmed
-    constructors). This project is published as a native executable and run that way in CI
-    (.github/workflows/native-aot.yml), so the same paths are exercised the way a consumer that publishes with
-    PublishAot runs them.
+    constructors). This project is published as a native executable and run that way in CI (Test · Native AOT in
+    .github/workflows/ci.yml, whenever a change touches .github/native-aot-paths.txt), so the same paths are exercised
+    the way a consumer that publishes with PublishAot runs them.
 
     PublishAot is set here, never as -p:PublishAot on the command line: a global property reaches every referenced
     project, the netstandard2.0 source generators included, and fails them with NETSDK1207.

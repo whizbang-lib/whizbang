@@ -86,6 +86,18 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   public static bool IsMultiLensQueryParameterCandidate(SyntaxNode node) =>
       node is ParameterSyntax { Type: GenericNameSyntax { Identifier.ValueText: "ILensQuery", TypeArgumentList.Arguments.Count: >= 2 } };
 
+  /// <summary>
+  /// Syntax predicate: admits a constructor parameter (of an explicit or a primary constructor) typed by the generic name
+  /// ILensQuery with one type argument, the request WHIZ403 checks against the perspectives (#3143).
+  /// </summary>
+  /// <remarks>Public so the build-cost guard can run it over ordinary code (#1650).</remarks>
+  /// <tests>tests/Whizbang.Generators.Tests/BuildCost/NarrowedCandidatePredicateTests.cs:IsLensQueryConstructorParameterCandidate_NeedsAConstructorParameterOfASingleModelLensQueryAsync</tests>
+  public static bool IsLensQueryConstructorParameterCandidate(SyntaxNode node) =>
+      node is ParameterSyntax {
+        Type: GenericNameSyntax { Identifier.ValueText: "ILensQuery", TypeArgumentList.Arguments.Count: 1 },
+        Parent: ParameterListSyntax { Parent: ConstructorDeclarationSyntax or TypeDeclarationSyntax }
+      };
+
   public void Initialize(IncrementalGeneratorInitializationContext context) {
     // Generate marker file to confirm generator is running
     context.RegisterPostInitializationOutput(ctx => {
@@ -121,6 +133,12 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     var multiLensQueries = context.SyntaxProvider.CreateSyntaxProvider(
         predicate: static (node, _) => IsMultiLensQueryParameterCandidate(node),
         transform: static (ctx, ct) => _extractMultiLensQueryInfo(ctx, ct)
+    ).Where(static info => info is not null);
+
+    // #3143: constructors asking for ILensQuery<T>, checked against the models the perspectives register (WHIZ403)
+    var lensQueryRequests = context.SyntaxProvider.CreateSyntaxProvider(
+        predicate: static (node, _) => IsLensQueryConstructorParameterCandidate(node),
+        transform: static (ctx, ct) => _extractLensQueryRequest(ctx, ct)
     ).Where(static info => info is not null);
 
     // Discover the app's custom stored-form migrations (IStoredFormMigration<TModel>)
@@ -237,6 +255,15 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
           }
         }
     );
+
+    // #3143: WHIZ403 for a lens query over a model no perspective of the project's DbContexts registers.
+    context.RegisterSourceOutput(
+        perspectives.Collect().Combine(dbContextClasses.Collect()).Combine(lensQueryRequests.Collect()),
+        static (ctx, data) => ReportLensQueriesWithoutPerspective(
+            ctx.ReportDiagnostic,
+            [.. data.Left.Left.OfType<PerspectiveModelInfo>()],
+            [.. data.Left.Right.OfType<DbContextInfo>()],
+            [.. data.Right.OfType<LensQueryRequestInfo>()]));
 
     // #3013: the typed lookups of each keyed model, by stream and by full key, on the keyed store and on a lens.
     context.RegisterSourceOutput(
@@ -1332,6 +1359,62 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         IsReadOnly: property.SetMethod is null,
         IsSharedVector: VectorFieldDiscovery.IsShared(attribute)
     );
+  }
+
+  /// <summary>
+  /// The model a constructor parameter asks a single-model <c>ILensQuery&lt;T&gt;</c> for (#3143), or null when the parameter
+  /// is not Whizbang's lens query or its model is a type parameter (the closing type decides that one).
+  /// </summary>
+  /// <tests>tests/Whizbang.Generators.Tests/LensQueryWithoutPerspectiveTests.cs:GenericModelOrMethodParameter_ReportsNothingAsync</tests>
+  private static LensQueryRequestInfo? _extractLensQueryRequest(GeneratorSyntaxContext context, CancellationToken ct) {
+    var parameterSyntax = (ParameterSyntax)context.Node;
+    // The predicate admitted only a generic name ILensQuery<T>, so the name always matches: what remains is whether it
+    // is Whizbang's interface (a class, or an interface of another namespace, is not) over a known, closed model.
+    if (context.SemanticModel.GetTypeInfo(parameterSyntax.Type!, ct).Type is not INamedTypeSymbol { TypeKind: TypeKind.Interface } type
+        || !TypeNameUtilities.IsNamed(TypeNameUtilities.NamespaceOf(type), "Whizbang.Core.Lenses")
+        || type.TypeArguments[0] is ITypeParameterSymbol or IErrorTypeSymbol) {
+      return null;
+    }
+    var model = type.TypeArguments[0];
+    var consumer = parameterSyntax.FirstAncestorOrSelf<TypeDeclarationSyntax>()!;
+    var consumerSymbol = context.SemanticModel.GetDeclaredSymbol(consumer, ct)!;
+    return new LensQueryRequestInfo(
+        TypeNameUtilities.FullyQualified(model),
+        TypeNameUtilities.FullyQualified(consumerSymbol).Replace(PLACEHOLDER_GLOBAL, ""),
+        TypeNameUtilities.FullyQualified(model).Replace(PLACEHOLDER_GLOBAL, ""),
+        parameterSyntax.GetLocation());
+  }
+
+  /// <summary>
+  /// Reports WHIZ403 for each lens query request whose model no perspective of the project's DbContexts registers
+  /// (#3143). A project with no DbContext registers no lens query, so its requests are answered elsewhere and nothing is
+  /// reported.
+  /// </summary>
+  /// <param name="report">Where diagnostics go.</param>
+  /// <param name="perspectives">The project's perspectives.</param>
+  /// <param name="dbContexts">The project's DbContexts.</param>
+  /// <param name="requests">The constructor parameters asking for a single-model lens query.</param>
+  /// <tests>tests/Whizbang.Generators.Tests/LensQueryWithoutPerspectiveTests.cs:PrimaryConstructor_LensQueryForAModelNoPerspectiveProduces_ReportsWHIZ403Async</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/LensQueryWithoutPerspectiveTests.cs:LensQueryForAModelOnlyAnUnmatchedPerspectiveProduces_ReportsWHIZ403Async</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/LensQueryWithoutPerspectiveTests.cs:ProjectWithNoDbContext_ReportsNothingAsync</tests>
+  internal static void ReportLensQueriesWithoutPerspective(
+      Action<Diagnostic> report,
+      ImmutableArray<PerspectiveModelInfo> perspectives,
+      ImmutableArray<DbContextInfo> dbContexts,
+      ImmutableArray<LensQueryRequestInfo> requests) {
+    if (dbContexts.IsEmpty || requests.IsEmpty) {
+      return;
+    }
+    var registered = new HashSet<string>(
+        perspectives.Where(p => dbContexts.Any(d => _matchesDbContext(p, d))).Select(static p => p.ModelTypeName),
+        StringComparer.Ordinal);
+    foreach (var request in requests.Where(r => !registered.Contains(r.ModelTypeName))) {
+      report(Diagnostic.Create(
+          DiagnosticDescriptors.LensQueryModelHasNoPerspective,
+          request.Location,
+          request.ConsumerDisplayName,
+          request.ModelDisplayName));
+    }
   }
 
   /// <summary>
@@ -2586,7 +2669,6 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       sb.AppendLine();
       sb.AppendLine("      var dataSourceBuilder = new NpgsqlDataSourceBuilder(connectionString);");
       sb.AppendLine("      dataSourceBuilder.ConfigureJsonOptions(global::Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());");
-      sb.AppendLine("      dataSourceBuilder.EnableDynamicJson();");
       if (hasVectorFields) {
         sb.AppendLine();
         sb.AppendLine("      // Auto-configured: pgvector support required for [VectorField] columns");
@@ -2728,7 +2810,6 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     sb.AppendLine();
     sb.AppendLine("        var dataSourceBuilder = new Npgsql.NpgsqlDataSourceBuilder(connectionString);");
     sb.AppendLine("        dataSourceBuilder.ConfigureJsonOptions(global::Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());");
-    sb.AppendLine("        dataSourceBuilder.EnableDynamicJson();");
     if (hasVectorFields) {
       sb.AppendLine();
       sb.AppendLine("        // Auto-configured: pgvector support required for [VectorField] columns");
@@ -2800,7 +2881,6 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     sb.AppendLine("        var initDsBuilder = new Npgsql.NpgsqlDataSourceBuilder(initConnStr);");
     sb.AppendLine("        var jsonOptions = global::Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions();");
     sb.AppendLine("        initDsBuilder.ConfigureJsonOptions(jsonOptions);");
-    sb.AppendLine("        initDsBuilder.EnableDynamicJson();");
     if (hasVectorFields) {
       sb.AppendLine("        initDsBuilder.UseVector();");
     }
@@ -2933,16 +3013,22 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
 
       // Get assembly name for service identification
       var assemblyName = compilation.AssemblyName ?? "Unknown";
+      // Where EFCorePerspectiveAssociationGenerator puts the associations: its own fallback for an unnamed assembly,
+      // which is not the service name's.
+      var associationsNamespace = $"{compilation.AssemblyName ?? "Whizbang.Core"}.Generated";
 
       // Replace REGISTER_ASSOCIATIONS region with call to RegisterPerspectiveAssociationsAsync
       // Only generate the call if this DbContext has matching perspectives (otherwise the extension method won't exist)
       string registerAssociationsCode;
       string associationsHashExpr;
       if (matchingPerspectives.Count > 0) {
-        registerAssociationsCode = $"await dbContext.RegisterPerspectiveAssociationsAsync(\"{dbContext.Schema}\", \"{assemblyName}\", logger, cancellationToken, _collectiveEventTypes.Value, _fanOutEventTypes.Value);";
+        // Called through its class, fully qualified: the associations are generated into <assembly name>.Generated and
+        // this extension into <context namespace>.Generated, so an unqualified extension call resolves only for a
+        // context declared in the assembly-name namespace, and any other failed to compile (CS1061, #3105).
+        registerAssociationsCode = $"await global::{associationsNamespace}.EFCorePerspectiveAssociationExtensions.RegisterPerspectiveAssociationsAsync(dbContext, \"{dbContext.Schema}\", \"{assemblyName}\", logger, cancellationToken, _collectiveEventTypes.Value, _fanOutEventTypes.Value);";
         // Reference the AssociationsHash constant emitted by EFCorePerspectiveAssociationGenerator
         // in this same assembly. Using the generated const avoids recomputing the hash here.
-        associationsHashExpr = $"global::{assemblyName}.Generated.EFCorePerspectiveAssociationExtensions.AssociationsHash";
+        associationsHashExpr = $"global::{associationsNamespace}.EFCorePerspectiveAssociationExtensions.AssociationsHash";
       } else {
         registerAssociationsCode = "// No perspectives found for this DbContext - skipping association registration";
         // Empty hash disables the associations-drift flag for DbContexts that own no perspectives.
@@ -4508,6 +4594,19 @@ internal sealed record StoredFormMigrationClassInfo(
     int Order = 0,
     bool OrderStated = false,
     Location? Location = null);
+
+/// <summary>
+/// A constructor parameter asking for a single-model <c>ILensQuery&lt;T&gt;</c> (#3143).
+/// </summary>
+/// <param name="ModelTypeName">The model, fully qualified with <c>global::</c>, matched against the perspectives' models.</param>
+/// <param name="ConsumerDisplayName">The class that asks, as the diagnostic names it.</param>
+/// <param name="ModelDisplayName">The model, as the diagnostic names it.</param>
+/// <param name="Location">The parameter; WHIZ403 is reported there.</param>
+internal sealed record LensQueryRequestInfo(
+    string ModelTypeName,
+    string ConsumerDisplayName,
+    string ModelDisplayName,
+    Location Location);
 
 /// <summary>
 /// Information about a discovered multi-model ILensQuery constructor parameter.

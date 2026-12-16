@@ -557,6 +557,9 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
       inventoryConsumerOptions.Destinations.Add(destination);
     }
     builder.Services.AddSingleton(inventoryConsumerOptions);
+    // WHIZ502: this fixture hosts the consumer with test doubles (a permissive receptor query, default routing,
+    // its own channel writer) in place of the registered ones, which AddTransportConsumer builds the worker from.
+#pragma warning disable WHIZ502
     builder.Services.AddWhizbangWorker(StartupStage.AcceptingCommands, sp =>
       new TransportConsumerWorker(
         transport: sp.GetRequiredService<ITransport>(),
@@ -577,6 +580,7 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
         eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
         controlClass: Options.Create(new ControlClassOptions()))
     );
+#pragma warning restore WHIZ502
 
     // Register TaskCompletionSource<ProductCreatedEvent> for DistributeStageTestReceptor
     builder.Services.AddSingleton(new TaskCompletionSource<ECommerce.Contracts.Events.ProductCreatedEvent>(TaskCreationOptions.RunContinuationsAsynchronously));
@@ -745,6 +749,9 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
       consumerOptions.Destinations.Add(destination);
     }
     builder.Services.AddSingleton(consumerOptions);
+    // WHIZ502: this fixture hosts the consumer with test doubles (a permissive receptor query, default routing,
+    // its own channel writer) in place of the registered ones, which AddTransportConsumer builds the worker from.
+#pragma warning disable WHIZ502
     builder.Services.AddWhizbangWorker(StartupStage.AcceptingCommands, sp =>
       new TransportConsumerWorker(
         transport: sp.GetRequiredService<ITransport>(),
@@ -765,6 +772,7 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
         eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
         controlClass: Options.Create(new ControlClassOptions()))
     );
+#pragma warning restore WHIZ502
 
     // Register TaskCompletionSource<ProductCreatedEvent> for DistributeStageTestReceptor
     builder.Services.AddSingleton(new TaskCompletionSource<ECommerce.Contracts.Events.ProductCreatedEvent>(TaskCreationOptions.RunContinuationsAsynchronously));

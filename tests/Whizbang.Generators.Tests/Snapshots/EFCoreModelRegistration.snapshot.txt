@@ -573,7 +573,6 @@ public static class GeneratedModelRegistration {
 
         var dataSourceBuilder = new Npgsql.NpgsqlDataSourceBuilder(connectionString);
         dataSourceBuilder.ConfigureJsonOptions(global::Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());
-        dataSourceBuilder.EnableDynamicJson();
 
         // Auto-configured: pgvector support required for [VectorField] columns
         dataSourceBuilder.UseVector();
@@ -656,7 +655,6 @@ public static class GeneratedModelRegistration {
         var initDsBuilder = new Npgsql.NpgsqlDataSourceBuilder(initConnStr);
         var jsonOptions = global::Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions();
         initDsBuilder.ConfigureJsonOptions(jsonOptions);
-        initDsBuilder.EnableDynamicJson();
         initDsBuilder.UseVector();
         await using var initDataSource = initDsBuilder.Build();
         var initOptionsBuilder = new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<global::TestApp.TestDbContext>();

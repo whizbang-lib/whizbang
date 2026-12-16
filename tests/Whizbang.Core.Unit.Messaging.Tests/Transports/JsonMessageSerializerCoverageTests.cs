@@ -346,7 +346,7 @@ public class JsonMessageSerializerCoverageTests {
     var hasCorrelationId = options.Converters.Any(c => c is CorrelationIdConverter);
     var hasMetadata = options.Converters.Any(c =>
         c.CanConvert(typeof(IReadOnlyDictionary<string, JsonElement>)));
-    var hasEnum = options.Converters.Any(c => c is JsonStringEnumConverter);
+    var hasEnum = options.Converters.Any(c => c.CanConvert(typeof(DispatchModes))) && options.Converters.Any(c => c.CanConvert(typeof(MessageSource)));
 
     await Assert.That(hasMessageId).IsTrue();
     await Assert.That(hasCorrelationId).IsTrue();
@@ -371,7 +371,7 @@ public class JsonMessageSerializerCoverageTests {
     var hasCorrelationId = options.Converters.Any(c => c is CorrelationIdConverter);
     var hasMetadata = options.Converters.Any(c =>
         c.CanConvert(typeof(IReadOnlyDictionary<string, JsonElement>)));
-    var hasEnum = options.Converters.Any(c => c is JsonStringEnumConverter);
+    var hasEnum = options.Converters.Any(c => c.CanConvert(typeof(DispatchModes))) && options.Converters.Any(c => c.CanConvert(typeof(MessageSource)));
 
     await Assert.That(messageIdCount).IsEqualTo(1);
     await Assert.That(hasCorrelationId).IsTrue();
@@ -395,7 +395,7 @@ public class JsonMessageSerializerCoverageTests {
     var hasMessageId = options.Converters.Any(c => c is MessageIdConverter);
     var hasMetadata = options.Converters.Any(c =>
         c.CanConvert(typeof(IReadOnlyDictionary<string, JsonElement>)));
-    var hasEnum = options.Converters.Any(c => c is JsonStringEnumConverter);
+    var hasEnum = options.Converters.Any(c => c.CanConvert(typeof(DispatchModes))) && options.Converters.Any(c => c.CanConvert(typeof(MessageSource)));
 
     await Assert.That(correlationIdCount).IsEqualTo(1);
     await Assert.That(hasMessageId).IsTrue();
@@ -609,7 +609,7 @@ public class JsonMessageSerializerCoverageTests {
         c.CanConvert(typeof(IReadOnlyDictionary<string, JsonElement>)));
     var hasMessageId = options.Converters.Any(c => c is MessageIdConverter);
     var hasCorrelationId = options.Converters.Any(c => c is CorrelationIdConverter);
-    var hasEnum = options.Converters.Any(c => c is JsonStringEnumConverter);
+    var hasEnum = options.Converters.Any(c => c.CanConvert(typeof(DispatchModes))) && options.Converters.Any(c => c.CanConvert(typeof(MessageSource)));
 
     await Assert.That(metadataCount).IsEqualTo(1);
     await Assert.That(hasMessageId).IsTrue();

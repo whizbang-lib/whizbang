@@ -100,7 +100,7 @@ public class JsonMessageSerializerTests {
     // Assert - Required converters should be added
     var hasMessageIdConverter = options.Converters.Any(c => c is MessageIdConverter);
     var hasCorrelationIdConverter = options.Converters.Any(c => c is CorrelationIdConverter);
-    var hasEnumConverter = options.Converters.Any(c => c is JsonStringEnumConverter);
+    var hasEnumConverter = options.Converters.Any(c => c.CanConvert(typeof(DispatchModes))) && options.Converters.Any(c => c.CanConvert(typeof(MessageSource)));
 
     await Assert.That(hasMessageIdConverter).IsTrue();
     await Assert.That(hasCorrelationIdConverter).IsTrue();

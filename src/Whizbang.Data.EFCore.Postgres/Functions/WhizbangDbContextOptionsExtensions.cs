@@ -124,6 +124,10 @@ public static class WhizbangDbContextOptionsExtensions {
       coreOptionsBuilder.AddInterceptors(ServerDatabaseNameInterceptor.Instance);
     }
 
+    // #3105: the jsonb containment markers are translated by a service rather than by functions in the model, which
+    // native AOT's compiled model cannot carry. Added once, whichever switch asks first.
+    QueryTranslation.JsonbContainmentOptionsExtension.AddTo(coreOptionsBuilder);
+
     // Add our custom method call translator plugin to the existing collection
     // This preserves Npgsql's built-in translators while adding our own
     return _update(optionsBuilder, static existing => existing ?? new WhizbangOptionsExtension());

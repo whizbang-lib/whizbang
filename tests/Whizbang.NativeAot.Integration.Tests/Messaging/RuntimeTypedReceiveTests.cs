@@ -32,6 +32,7 @@ namespace Whizbang.NativeAot.Integration.Tests.Messaging;
 /// <code-under-test>src/Whizbang.Core/Messaging/MultiPassMessageTypeBinder.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Messaging/EnvelopeSerializer.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Workers/TransportConsumerWorker.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Transports/JsonMessageSerializer.cs</code-under-test>
 public class RuntimeTypedReceiveTests {
   private static readonly TimeSpan _wait = TimeSpan.FromSeconds(30);
 
@@ -102,11 +103,29 @@ public class RuntimeTypedReceiveTests {
     await Assert.That(stored.Envelope.Payload.GetProperty("Customer").GetString()).IsEqualTo("customer-received");
   }
 
-  private static MessageEnvelope<NativeOrderPlaced> _envelope(NativeOrderPlaced payload) => new() {
+  [Test]
+  public async Task JsonMessageSerializer_RoundTripsAnEnvelope_WithItsEnumsByNameAsync() {
+    // The envelope's enums are written by name through closed converters, not the non-generic one native AOT cannot
+    // guarantee (#3137).
+    var serializer = new JsonMessageSerializer(JsonContextRegistry.CreateCombinedOptions());
+    var envelope = _envelope(
+      new NativeOrderPlaced(Guid.CreateVersion7(), "customer-wire", 3m),
+      new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox });
+
+    var bytes = await serializer.SerializeAsync(envelope);
+    var back = (MessageEnvelope<NativeOrderPlaced>)await serializer.DeserializeAsync<NativeOrderPlaced>(bytes);
+
+    await Assert.That(System.Text.Encoding.UTF8.GetString(bytes)).Contains("\"dc\":{\"m\":\"Outbox\",\"s\":\"Outbox\"");
+    await Assert.That(back.Payload).IsEqualTo(envelope.Payload);
+    await Assert.That(back.DispatchContext.Mode).IsEqualTo(DispatchModes.Outbox);
+    await Assert.That(back.DispatchContext.Source).IsEqualTo(MessageSource.Outbox);
+  }
+
+  private static MessageEnvelope<NativeOrderPlaced> _envelope(NativeOrderPlaced payload, MessageDispatchContext? dispatchContext = null) => new() {
     MessageId = MessageId.New(),
     Payload = payload,
     Hops = [new MessageHop { Type = HopType.Current, Timestamp = DateTimeOffset.UtcNow, ServiceInstance = ServiceInstanceInfo.Unknown }],
-    DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+    DispatchContext = dispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
   };
 
   private static TransportConsumerWorker _buildWorker(ITransport transport, IServiceProvider provider) {

@@ -4,7 +4,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Reflection;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions.Internal;
@@ -28,8 +27,8 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// <para>
 /// The methods are never called. Each returns <see cref="string"/> as a stand-in for jsonb, which is
 /// a type Entity Framework can map for a function's result; the translations produce jsonb. They are
-/// registered by <see cref="JsonbContainmentModelExtensions.UseWhizbangJsonbContainment"/>, which every
-/// generated context already calls.
+/// translated by <see cref="JsonbContainmentTranslatorPlugin"/>, which the Whizbang options switches add to every
+/// generated context.
 /// </para>
 /// <para>
 /// <strong>Trimming and native AOT.</strong> Every <see cref="MethodInfo"/> is captured from a
@@ -121,6 +120,9 @@ public static class JsonbDocument {
     _stringValue, _guidValue, _boolValue, _byteValue, _shortValue, _intValue, _longValue, _decimalValue,
   ];
 
+  /// <summary>Every <see cref="Value(string)"/> overload, each translated by <see cref="EmitValue"/>.</summary>
+  internal static IReadOnlyList<MethodInfo> ValueOverloads => _values;
+
   /// <summary>
   /// The <see cref="Value(string)"/> overload for a value of this type, or null when the type's stored
   /// form and PostgreSQL's <c>to_jsonb</c> rendering of it are not guaranteed to agree.
@@ -192,18 +194,6 @@ public static class JsonbDocument {
       "the containment translation already relies on; jsonb concatenation has no public expression type.")]
   internal static SqlExpression EmitMerge(IReadOnlyList<SqlExpression> args) =>
     new PgUnknownBinaryExpression(args[0], args[1], "||", typeof(string), _jsonb);
-
-  /// <summary>Registers every marker's translation.</summary>
-  /// <param name="modelBuilder">The model being built.</param>
-  internal static void Register(ModelBuilder modelBuilder) {
-    foreach (var overload in _values) {
-      modelBuilder.HasDbFunction(overload).HasTranslation(EmitValue);
-    }
-
-    modelBuilder.HasDbFunction(MemberMethod).HasTranslation(EmitMember);
-    modelBuilder.HasDbFunction(ArrayMethod).HasTranslation(EmitArray);
-    modelBuilder.HasDbFunction(MergeMethod).HasTranslation(EmitMerge);
-  }
 
   private static readonly bool[] _one = [false];
   private static readonly bool[] _two = [false, false];

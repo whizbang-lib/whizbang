@@ -187,3 +187,40 @@ Describe 'the summary' {
     $text | Should -Match '- a fails'
   }
 }
+
+# The samples publish takes about 45 minutes, so it runs nightly on develop rather than on every pull request, and a
+# failing night alerts through one ci-nightly issue (Update-NightlyFailureIssue.ps1) instead of a red run nobody sees.
+Describe 'samples-aot.yml runs nightly and alerts' {
+  BeforeAll {
+    $script:Workflow = Get-Content -Raw (Join-Path $Root '.github' 'workflows' 'samples-aot.yml')
+    $script:Triggers = [regex]::Match($Workflow, '(?ms)^on:\s*\n(.*?)^\S').Groups[1].Value
+  }
+
+  It 'is triggered by a schedule and by dispatch' {
+    $Triggers | Should -Match '(?m)^  schedule:\s*\n\s+- cron:'
+    $Triggers | Should -Match '(?m)^  workflow_dispatch:'
+  }
+
+  It 'is not triggered by <event>, which would put the 45-minute publish back on every change' -ForEach @(
+      @{ event = 'pull_request' }, @{ event = 'push' }, @{ event = 'merge_group' }) {
+    $Triggers | Should -Not -Match "(?m)^  ${event}:"
+  }
+
+  It 'still holds the samples to the known-failures list, through the publish script' {
+    $Workflow | Should -Match '\./\.github/scripts/Publish-SamplesAot\.ps1'
+  }
+
+  It 'writes the samples table where the alert job reads it' {
+    $Workflow | Should -Match 'Publish-SamplesAot\.ps1 -SummaryPath artifacts/samples-aot-logs/summary\.md'
+    $Workflow | Should -Match '-ReportPath samples-aot-logs/summary\.md'
+  }
+
+  It 'alerts through the nightly failure issue, on develop only, with write access to issues alone' {
+    $alert = [regex]::Match($Workflow, '(?ms)^  alert:\s*\n(.*)').Groups[1].Value
+    $alert | Should -Match '\./\.github/scripts/Update-NightlyFailureIssue\.ps1'
+    $alert | Should -Match "github\.ref == 'refs/heads/develop'"
+    $alert | Should -Match 'issues: write'
+    $alert | Should -Match "needs\.publish\.result == 'failure'"
+    $alert | Should -Match "needs\.publish\.result == 'success'"
+  }
+}

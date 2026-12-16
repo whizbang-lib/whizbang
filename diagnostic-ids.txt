@@ -199,8 +199,10 @@ WHIZ309 | active | Whizbang.Generators | Collective predicate filters an unindex
 WHIZ400 | active | Whizbang.Data.EFCore.Postgres.Generators | Invalid type argument for ILensQuery
 WHIZ401 | active | Whizbang.Data.EFCore.Postgres.Generators | Multi-model ILensQuery references unknown perspective model
 WHIZ402 | active | Whizbang.Data.EFCore.Postgres.Generators | Multi-model ILensQuery auto-detected
+WHIZ403 | active | Whizbang.Data.EFCore.Postgres.Generators | ILensQuery requested for a model no perspective produces
 WHIZ500 | active | Whizbang.Generators | Hand-constructed service omits an injectable dependency
 WHIZ501 | active | Whizbang.Generators | Optional injected dependency
+WHIZ502 | active | Whizbang.Generators | Transport consumer worker hosted outside AddTransportConsumer
 WHIZ600 | active | Directory.Build.targets | A test project declares no WhizbangTestTags
 WHIZ601 | active | Directory.Build.targets | A test project declares no WhizbangTestType
 WHIZ602 | active | Directory.Build.targets | A test project declares a WhizbangTestType no runner knows

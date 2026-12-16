@@ -100,20 +100,118 @@ Describe 'Plan · Detect changes answers on every event (#2602)' {
     } finally {
       Remove-Item Env:EVENT, Env:PR_BASE, Env:PR_HEAD, Env:BEFORE, Env:GITHUB_OUTPUT, Env:GITHUB_REF -ErrorAction SilentlyContinue
     }
-    Get-Content -LiteralPath $outputFile | Should -Be @('code=true')
+    Get-Content -LiteralPath $outputFile | Should -Be @('code=true', 'native-aot=true')
+  }
+
+  It 'publishes the native-aot answer as a job output' {
+    (Get-JobLines $CiLines 'changes') -join "`n" | Should -Match "native-aot: \$\{\{ steps\.filter\.outputs\.native-aot \}\}"
+  }
+}
+
+# The native AOT host (#3121) is a required suite of ci.yml, path-filtered: it runs when the change reaches a path its
+# build or run reads and is otherwise skipped, which the gate counts as a pass (Test-CiResult.ps1). The filter step is
+# run here as a script, the way the GitHub runner runs it, with the two path scripts stood in for.
+Describe 'Plan · Detect changes answers native-aot (#3121)' {
+  BeforeAll {
+    $script:Step = (Get-ChangeFilterStep).Script
+    function script:Invoke-Filter([string]$Event, [string]$Ref = 'refs/heads/feature', [int]$InertExit = 1, [int]$NativeAotExit = 0) {
+      $dir = Join-Path $TestDrive ([guid]::NewGuid())
+      New-Item -ItemType Directory -Path (Join-Path $dir '.github' 'scripts') -Force | Out-Null
+      Set-Content -LiteralPath (Join-Path $dir '.github' 'scripts' 'Test-InertDiff.ps1') -Value "exit $InertExit"
+      Set-Content -LiteralPath (Join-Path $dir '.github' 'scripts' 'Test-DiffTouchesPathList.ps1') -Value "exit $NativeAotExit"
+      $scriptFile = Join-Path $dir 'filter.sh'
+      $outputFile = Join-Path $dir 'output.txt'
+      Set-Content -LiteralPath $scriptFile -Value $Step
+      New-Item -ItemType File -Path $outputFile -Force | Out-Null
+      $env:EVENT = $Event; $env:PR_BASE = 'base'; $env:PR_HEAD = 'head'; $env:BEFORE = 'before'
+      $env:GITHUB_OUTPUT = $outputFile; $env:GITHUB_REF = $Ref; $env:GITHUB_SHA = 'sha'
+      Push-Location $dir
+      try {
+        bash $scriptFile | Out-Null
+        $LASTEXITCODE | Should -Be 0
+      } finally {
+        Pop-Location
+        Remove-Item Env:EVENT, Env:PR_BASE, Env:PR_HEAD, Env:BEFORE, Env:GITHUB_OUTPUT, Env:GITHUB_REF, Env:GITHUB_SHA -ErrorAction SilentlyContinue
+      }
+      return @(Get-Content -LiteralPath $outputFile)
+    }
+  }
+
+  It 'answers native-aot=true when the change touches the native AOT paths' {
+    Invoke-Filter -Event pull_request -NativeAotExit 0 | Should -Be @('code=true', 'native-aot=true')
+  }
+
+  It 'answers native-aot=false when the change is code that does not reach the host' {
+    Invoke-Filter -Event pull_request -NativeAotExit 1 | Should -Be @('code=true', 'native-aot=false')
+  }
+
+  It 'answers native-aot=false for a docs-only change' {
+    Invoke-Filter -Event push -InertExit 0 | Should -Be @('code=false', 'native-aot=false')
+  }
+
+  It 'answers native-aot=true on a release-branch push, whatever changed' {
+    Invoke-Filter -Event push -Ref 'refs/heads/release/v1.2.3' -NativeAotExit 1 | Should -Be @('code=true', 'native-aot=true')
+  }
+}
+
+Describe 'Test · Native AOT is a ci.yml suite the gate counts (#3121)' {
+  BeforeAll {
+    $script:Jobs = Get-CiJobs
+    $script:JobText = (Get-JobLines $CiLines 'native-aot') -join "`n"
+  }
+
+  It 'runs only when the change detector says the change reaches it' {
+    $Jobs['native-aot'].Needs | Should -Contain 'changes'
+    $Jobs['native-aot'].If | Should -Match "needs\.changes\.outputs\.native-aot == 'true'"
+  }
+
+  It 'stands down where another run already covered the tree: <job>' -ForEach @(
+      @{ job = 'queue-validated'; condition = "needs\.queue-validated\.outputs\.validated != 'true'" },
+      @{ job = 'ff-validated'; condition = "needs\.ff-validated\.outputs\.skip != 'true'" },
+      @{ job = 'release-pr'; condition = "needs\.release-pr\.outputs\.skip != 'true'" }) {
+    $Jobs['native-aot'].Needs | Should -Contain $job
+    $Jobs['native-aot'].If | Should -Match $condition
+  }
+
+  It 'is in the needs of <consumer>' -ForEach @(
+      @{ consumer = 'ci-result' }, @{ consumer = 'prerelease-publish' }, @{ consumer = 'release-publish' }, @{ consumer = 'notify-cancelled' }) {  # review-checks:allow: notify-cancelled is the ci.yml job id
+    $Jobs[$consumer].Needs | Should -Contain 'native-aot'
+  }
+
+  It 'must have passed for a hotfix to publish from a release branch, where it always runs' {
+    $Jobs['release-publish'].If | Should -Match "needs\.native-aot\.result == 'success'"
+  }
+
+  It 'keeps <what>' -ForEach @(
+      @{ what = 'the name the gate and the branch rules read'; pattern = 'name: Test · Native AOT' },
+      @{ what = 'the native toolchain install'; pattern = 'apt-get install --yes --no-install-recommends clang zlib1g-dev' },
+      @{ what = 'PostgreSQL from the CI image mirror'; pattern = 'uses: \./\.github/actions/use-ci-image-mirror' },
+      @{ what = 'the mirror prefix on the PostgreSQL image'; pattern = 'TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX' },
+      @{ what = 'the floor on collected tests'; pattern = '--minimum-expected-tests \d+' },
+      @{ what = 'the TRX upload'; pattern = 'name: trx-native-aot-' },
+      @{ what = 'the image drift guard'; pattern = 'Test-CiImagePulls\.ps1' }) {
+    $JobText | Should -Match $pattern
+  }
+
+  It 'is the only workflow that runs the native AOT host, so no pull request runs it twice' {
+    $runners = @(Get-ChildItem (Join-Path $Root '.github' 'workflows') -Filter '*.yml' |
+        Where-Object { (Get-Content -Raw $_.FullName) -match 'dotnet publish tests/Whizbang\.NativeAot\.Integration\.Tests' } |
+        ForEach-Object Name)
+    $runners | Should -Be @('ci.yml')
   }
 }
 
 Describe 'Every job gated on the change filter honors a fast-forward (#2602)' {
   BeforeAll {
     $script:Jobs = Get-CiJobs
-    $script:CodeGated = @($Jobs.Keys | Where-Object { $Jobs[$_].If -match 'needs\.changes\.outputs\.code' })
+    $script:CodeGated = @($Jobs.Keys | Where-Object { $Jobs[$_].If -match 'needs\.changes\.outputs\.(code|native-aot)' })
   }
 
   It 'finds the code-gated jobs, so the rule below is not vacuous' {
     $CodeGated | Should -Contain 'build'
     $CodeGated | Should -Contain 'analyzers'
     $CodeGated | Should -Contain 'compile-net10'
+    $CodeGated | Should -Contain 'native-aot'
   }
 
   It 'stands each one down when the queue reuses the pull request run for the same tree' {
