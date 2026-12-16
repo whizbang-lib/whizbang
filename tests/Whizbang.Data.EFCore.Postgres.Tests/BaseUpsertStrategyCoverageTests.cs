@@ -658,6 +658,28 @@ public class BaseUpsertStrategyCoverageIntegrationTests : EFCoreTestBase {
       .Throws<PerspectiveRowConflictException>().Because("the refused write is explained from the named table, live record or not");
   }
 
+  // A write that moves a record between lives (#3063) never falls back to the Entity Framework path, which cannot write a
+  // life: its failure, here a move onto a key another record holds, is the database's own error, raised as it is.
+  [Test]
+  public async Task ALifeWriteThatFails_IsRaisedAsTheDatabasesError_NeverFallenBackFromAsync() {
+    await using var db = await Perspectives.LivesDatabase.CreateAsync("cov_life_fail");
+    var stream = Guid.CreateVersion7();
+    var deleting = Guid.CreateVersion7();
+    await Perspectives.SoftDeleteStoreSqlTests._insertAsync(db, stream, PerspectiveLives.LiveKey, null, "live");
+    await Perspectives.SoftDeleteStoreSqlTests._insertAsync(db, stream, deleting, DateTimeOffset.UnixEpoch, "deleted");
+    await using var context = db.Context();
+
+    PostgresException? moved;
+    using (PerspectiveRowLife.Begin(stream, new PerspectiveLifeWrite(PerspectiveLives.LiveKey, deleting, DateTimeOffset.UnixEpoch))) {
+      moved = await Assert.ThrowsAsync<PostgresException>(() => new PostgresUpsertStrategy().UpsertPerspectiveRowAsync(
+        context, Perspectives.LivesDatabase.ORDER_TABLE, stream, new LivesOrder { OrderId = stream, Name = "moved" },
+        new PerspectiveMetadata { EventType = "Deleted", EventId = deleting.ToString("D"), Timestamp = DateTime.UnixEpoch },
+        new PerspectiveScope()));
+    }
+
+    await Assert.That(moved!.SqlState).IsEqualTo(PostgresErrorCodes.UniqueViolation);
+  }
+
   // The atomic write falls back to the Entity Framework path when Npgsql cannot write a value, and catches only the exception
   // Npgsql reports that with: an InvalidCastException, whose inner NotSupportedException (a jsonb value it cannot serialize)
   // never reaches the catch on its own. If Npgsql ever threw it bare, this fails, and the catch must take it again.

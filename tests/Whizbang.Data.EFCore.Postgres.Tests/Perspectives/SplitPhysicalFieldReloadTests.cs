@@ -210,34 +210,44 @@ public class SplitPhysicalFieldReloadTests : EFCoreTestBase {
     await Assert.That((archived!.Model.Status, archived.Model.Priority)).IsEqualTo(("closed", 4));
   }
 
-  // A lens over a Split model tracks the rows it reads, deleted ones and other streams' included: the store's reads of the
-  // live record let go of that stream's held live row only, never mistaking its deleted record or another stream's for it.
+  // A Split model's rows are detached once hydrated, so the context holds one only while a write of it is pending. The
+  // store's reads of a stream's live record let go of that stream's held, unchanged live row only: a pending row of another
+  // stream, or a pending deleted record of the same stream, is neither it nor let go.
   [Test]
-  public async Task AStreamsTrackedDeletedRecord_IsNotTheLiveRowTheStoreReadsAsync() {
+  public async Task TheStoresLiveReads_PassOverAHeldRowOfAnotherStream_AndAHeldDeletedRecordAsync() {
     var streamId = Guid.CreateVersion7();
-    var otherStream = Guid.CreateVersion7();
     var eventStore = new InMemoryEventStore();
     await _appendAsync(eventStore, streamId, new SplitReloadStatusSetEvent { StreamId = streamId, Status = "open", Priority = 2 });
     await _runAsync(eventStore, streamId, null, expectedEvents: 1);
-    await _appendAsync(eventStore, otherStream, new SplitReloadStatusSetEvent { StreamId = otherStream, Status = "other", Priority = 3 });
-    await _runAsync(eventStore, otherStream, null, expectedEvents: 1);
-    await _executeAsync($"""
-      INSERT INTO {TABLE_NAME}
-      SELECT (jsonb_populate_record(NULL::{TABLE_NAME}, to_jsonb(t)
-        || jsonb_build_object('deleted_id', '{Guid.CreateVersion7()}', 'deleted_at', '1970-01-02T00:00:00Z', 'status', 'gone'))).*
-      FROM {TABLE_NAME} t WHERE t.id = '{streamId}'
-      """);
 
-    await using var context = CreateDbContext();
-    var tracked = await new EFCorePostgresLensQuery<SplitReloadModel>(context, TABLE_NAME).DefaultScope.IncludeDeleted().Query.ToListAsync();
-    IPerspectiveStore<SplitReloadModel> store = new EFCorePostgresPerspectiveStore<SplitReloadModel>(context, TABLE_NAME);
-    var live = await store.GetByStreamIdAsync(streamId);
-    var many = await store.ReadForApplyManyAsync([streamId]);
+    foreach (var read in new[] { "by stream", "batched" }) {
+      await using var context = CreateDbContext();
+      var set = context.Set<PerspectiveRow<SplitReloadModel>>();
+      set.Add(_pendingRow(Guid.CreateVersion7(), deletedId: null));
+      set.Add(_pendingRow(streamId, deletedId: Guid.CreateVersion7()));
+      IPerspectiveStore<SplitReloadModel> store = new EFCorePostgresPerspectiveStore<SplitReloadModel>(context, TABLE_NAME);
 
-    await Assert.That(tracked.Count).IsEqualTo(3).Because("the lens tracked the stream's live and deleted records, and another stream's");
-    await Assert.That(live!.Status).IsEqualTo("open");
-    await Assert.That(many![streamId].Model!.Status).IsEqualTo("open");
+      var status = read == "by stream"
+        ? (await store.GetByStreamIdAsync(streamId))!.Status
+        : (await store.ReadForApplyManyAsync([streamId]))![streamId].Model!.Status;
+
+      await Assert.That(status).IsEqualTo("open").Because($"the {read} read reads the stored live record");
+      await Assert.That(set.Local.Count(r => context.Entry(r).State == EntityState.Added)).IsEqualTo(2)
+        .Because("the pending rows are not the live row it lets go of");
+    }
   }
+
+  private static PerspectiveRow<SplitReloadModel> _pendingRow(Guid id, Guid? deletedId) => new() {
+    Id = id,
+    Data = new SplitReloadModel { Status = "pending", Priority = 1 },
+    Metadata = new PerspectiveMetadata { EventType = "Pending", EventId = Guid.CreateVersion7().ToString(), Timestamp = DateTime.UnixEpoch },
+    Scope = new PerspectiveScope(),
+    CreatedAt = DateTime.UnixEpoch,
+    UpdatedAt = DateTime.UnixEpoch,
+    Version = 1,
+    DeletedId = deletedId,
+    DeletedAt = deletedId is null ? null : DateTimeOffset.UnixEpoch,
+  };
 
   private async Task _executeAsync(string sql) {
     await using var connection = new NpgsqlConnection(ConnectionString);
