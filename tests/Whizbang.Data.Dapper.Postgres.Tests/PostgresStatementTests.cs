@@ -8,25 +8,14 @@ using TUnit.Core;
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 
 /// <summary>
-/// The statement the PostgreSQL stores run their own SQL through, cancellably, without Dapper (#3136). It must bind and
-/// read exactly as Dapper did for them: a value only when the statement names it, a NULL that still has a type, and a
-/// row by column name ignoring case, a missing column or a NULL leaving the member as it was.
+/// The statement the PostgreSQL stores run their own SQL through, cancellably, without Dapper (#3136): a
+/// <see cref="Whizbang.Data.Dapper.Custom.DbStatement"/> on the framework's command (#3150). It must bind and read
+/// exactly as Dapper did for them on PostgreSQL: a NULL that still has a type, each type round-tripped, and a row by
+/// column name ignoring case, a missing column or a NULL leaving the member as it was.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/PostgresStatement.cs</code-under-test>
 [Category("Integration")]
 public class PostgresStatementTests : PostgresTestBase {
-  [Test]
-  [Arguments("SELECT @Id", "Id", true)]
-  [Arguments("SELECT @id::uuid", "Id", true)]
-  [Arguments("WHERE x = @Id AND y = 1", "Id", true)]
-  [Arguments("WHERE x = ANY(@Ids)", "Id", false)]
-  [Arguments("WHERE x = @Id_2", "Id", false)]
-  [Arguments("WHERE x = @Ids OR y = @Id", "Id", true)]
-  [Arguments("SELECT 1", "Id", false)]
-  public async Task Names_AParameter_OnlyWhereNoLongerNameContinuesItAsync(string sql, string name, bool named) {
-    await Assert.That(PostgresStatement.Names(sql, name)).IsEqualTo(named);
-  }
-
   [Test]
   public async Task Bind_ANullUuid_KeepsItsTypeAsync() {
     // Untyped, a NULL compared with IS NULL is "could not determine data type of parameter"; Dapper typed it.
@@ -46,8 +35,8 @@ public class PostgresStatementTests : PostgresTestBase {
       .Bind("G", id).Bind("N", (Guid?)id).Bind("L", long.MaxValue).Bind("I", 42).Bind("S", "text").Bind("NullText", (string?)null).Bind("At", at);
 
     var rows = await statement.QueryAsync(static row => (
-      G: row.Guid("G"), N: row.Guid("n"), L: row.Int64("L"), I: row.Int64("I"), S: row.String("S"), NullText: row.String("nt", "kept"),
-      At: row.DateTimeOffset("At")), CancellationToken.None);
+      G: row.GetGuid("G"), N: row.GetGuid("n"), L: row.GetInt64("L"), I: row.GetInt64("I"), S: row.GetString("S"), NullText: row.GetString("nt", "kept"),
+      At: row.GetDateTimeOffset("At")), CancellationToken.None);
 
     await Assert.That(rows.Count).IsEqualTo(1);
     await Assert.That(rows[0].G).IsEqualTo(id);
@@ -65,8 +54,8 @@ public class PostgresStatementTests : PostgresTestBase {
     await using var statement = PostgresStatement.On(connection, "SELECT 1 AS present");
 
     var rows = await statement.QueryAsync(static row => (
-      Guid: row.Guid("Absent"), Text: row.String("Absent", "kept"), Number: row.Int64("Absent", -1), Flag: row.Boolean("Absent", true),
-      At: row.DateTimeOffset("Absent"), Present: row.Int64("PRESENT")), CancellationToken.None);
+      Guid: row.GetGuid("Absent"), Text: row.GetString("Absent", "kept"), Number: row.GetInt64("Absent", -1), Flag: row.GetBoolean("Absent", true),
+      At: row.GetDateTimeOffset("Absent"), Present: row.GetInt64("PRESENT")), CancellationToken.None);
 
     await Assert.That(rows[0].Guid).IsNull();
     await Assert.That(rows[0].Text).IsEqualTo("kept");
@@ -82,7 +71,7 @@ public class PostgresStatementTests : PostgresTestBase {
     await using var statement = PostgresStatement.On(connection,
       "SELECT x.t, x.b FROM (VALUES ('first', true), (NULL, false)) AS x(t, b)");
 
-    var rows = await statement.QueryAsync(static row => (First: row.First(), Flag: row.Boolean("b", true)), CancellationToken.None);
+    var rows = await statement.QueryAsync(static row => (First: row.GetFirst(), Flag: row.GetBoolean("b", true)), CancellationToken.None);
 
     await Assert.That(rows.Count).IsEqualTo(2);
     await Assert.That(rows[0]).IsEqualTo(("first", true));

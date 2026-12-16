@@ -296,7 +296,7 @@ public abstract class DapperEventStoreBase : IEventStore {
       IDbConnection connection, string sql, Guid streamId, Guid? afterEventId, Guid upToEventId, CancellationToken cancellationToken) {
     await using var statement = CreateStatement(connection, sql)
       .Bind("StreamId", streamId).Bind("AfterEventId", afterEventId).Bind("UpToEventId", upToEventId);
-    return await statement.QueryAsync(_readEventRow, cancellationToken).ConfigureAwait(false);
+    return await statement.QueryAsync(ReadEventRow, cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>Runs <see cref="GetLastSequenceSql"/>, binding <c>@StreamId</c>.</summary>
@@ -311,9 +311,16 @@ public abstract class DapperEventStoreBase : IEventStore {
     return await statement.ScalarInt64Async(cancellationToken).ConfigureAwait(false);
   }
 
-  /// <summary>Reads an event row as the store's reads select it, by column name as Dapper did.</summary>
-  private static EventRow _readEventRow(DbStatementRow row) =>
-    new() {
+  /// <summary>
+  /// Reads an event row as the store's reads select it, by column name as Dapper did: a column the read does not select
+  /// leaves its member at its default.
+  /// </summary>
+  /// <param name="row">The current row.</param>
+  /// <returns>The row.</returns>
+  /// <tests>tests/Whizbang.Data.Tests/DapperEventStoreBaseTests.cs:ReadEventRow_RequiresARowAsync</tests>
+  protected static EventRow ReadEventRow(DbStatementRow row) {
+    ArgumentNullException.ThrowIfNull(row);
+    return new() {
       EventId = row.GetGuid("EventId"),
       EventType = row.GetString("EventType", string.Empty)!,
       EventData = row.GetString("EventData", string.Empty)!,
@@ -325,6 +332,7 @@ public abstract class DapperEventStoreBase : IEventStore {
       OriginCommitSequence = row.GetInt64("OriginCommitSequence"),
       OriginStreamVersion = row.GetInt64("OriginStreamVersion"),
     };
+  }
 
   /// <summary>
   /// Attempts to deserialize a single row into a polymorphic MessageEnvelope.

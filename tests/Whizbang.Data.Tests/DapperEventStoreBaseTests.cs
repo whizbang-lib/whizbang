@@ -52,6 +52,26 @@ public sealed class DapperEventStoreBaseTests {
   }
 
   // ========================================
+  // STATEMENTS (#3150)
+  // ========================================
+
+  [Test]
+  public async Task ReadEventRow_RequiresARowAsync() {
+    await Assert.That(() => ThreeColumnEventStore.ReadEventRowForTest(null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task GetEventsBetweenAsync_RunsAsTheStatementTheDerivedStoreCreatesAsync() {
+    // CreateStatement is the one place a driver chooses its command (the PostgreSQL driver's attributed one); a base
+    // statement that bypassed it would run on a command the driver never chose.
+    var store = await _createStoreAsync();
+
+    await store.GetEventsBetweenAsync<TestEvent>(Guid.NewGuid(), afterEventId: null, upToEventId: Guid.Empty);
+
+    await Assert.That(store.StatementsCreated).IsEqualTo(1);
+  }
+
+  // ========================================
   // CONSTRUCTOR GUARDS
   // ========================================
 
@@ -558,6 +578,16 @@ public sealed class DapperEventStoreBaseTests {
     : DapperEventStoreBase(connectionFactory, executor, jsonOptions) {
 
     public static void EnsureOpenForTest(IDbConnection connection) => EnsureConnectionOpen(connection);
+
+    public static void ReadEventRowForTest(DbStatementRow row) => ReadEventRow(row);
+
+    // Counts the statements the base creates: a derived store chooses its command here (#3150).
+    protected override DbStatement CreateStatement(IDbConnection connection, string sql, IDbTransaction? transaction = null) {
+      StatementsCreated++;
+      return base.CreateStatement(connection, sql, transaction);
+    }
+
+    public int StatementsCreated { get; private set; }
 
     protected override string GetEventsBetweenSql() => @"
       SELECT event_type AS EventType, event_data AS EventData, metadata AS Metadata, scope AS Scope

@@ -102,7 +102,7 @@ public partial class DapperPostgresEventStore(
 
     List<EventRow> rows;
     await using (var statement = PostgresStatement.On(connection, GetReadSql()).Bind(STREAM_ID_PARAMETER, streamId).Bind("FromSequence", fromSequence)) {
-      rows = await statement.QueryAsync(_eventRow, cancellationToken);
+      rows = await statement.QueryAsync(ReadEventRow, cancellationToken);
     }
 
     foreach (var row in rows) {
@@ -127,7 +127,7 @@ public partial class DapperPostgresEventStore(
 
     List<EventRow> rows;
     await using (var statement = PostgresStatement.On(connection, sql).Bind(STREAM_ID_PARAMETER, streamId).Bind("FromEventId", fromEventId)) {
-      rows = await statement.QueryAsync(_eventRow, cancellationToken);
+      rows = await statement.QueryAsync(ReadEventRow, cancellationToken);
     }
 
     foreach (var row in rows) {
@@ -166,7 +166,7 @@ public partial class DapperPostgresEventStore(
 
     List<EventRow> rows;
     await using (var statement = PostgresStatement.On(connection, sql).Bind(STREAM_ID_PARAMETER, streamId).Bind("FromEventId", fromEventId)) {
-      rows = await statement.QueryAsync(_eventRow, cancellationToken);
+      rows = await statement.QueryAsync(ReadEventRow, cancellationToken);
     }
 
     foreach (var row in rows) {
@@ -299,7 +299,7 @@ public partial class DapperPostgresEventStore(
     EnsureConnectionOpen(connection);
     await using var statement = PostgresStatement.On(connection, Whizbang.Data.Postgres.ArchivedStreamHistorySql.EventTypesBefore(string.Empty))
       .Bind(STREAM_ID_PARAMETER, streamId).Bind("BeforeEventId", beforeEventId);
-    var storedTypes = await statement.QueryAsync(static row => row.First(), cancellationToken);
+    var storedTypes = await statement.QueryAsync(static row => row.GetFirst(), cancellationToken);
     return Whizbang.Data.Postgres.ArchivedStreamHistorySql.AnyHandledOrArchived(storedTypes, eventTypes);
   }
 
@@ -393,8 +393,8 @@ public partial class DapperPostgresEventStore(
   /// <summary>
   /// Binds the append statement's values.
   /// </summary>
-  private static PostgresStatement _bindAppend<TMessage>(
-    PostgresStatement statement,
+  private static DbStatement _bindAppend<TMessage>(
+    DbStatement statement,
     Guid streamId,
     MessageEnvelope<TMessage> envelope,
     JsonbPersistenceModel jsonb,

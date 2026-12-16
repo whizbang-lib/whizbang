@@ -17,9 +17,8 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// path, the non-generic AOT guard, the "row not found" and pre-canceled-token early returns, and the
 /// plain-<see cref="OperationCanceledException"/> catch clause (distinct from the
 /// <see cref="TaskCanceledException"/> one). Every test here drives a subclass that keeps the base's own
-/// statement members (<see cref="BaseStatementsStore"/>: the PostgreSQL store overrides them, #3136), so
-/// they run through hand-rolled <see cref="IDbConnectionFactory"/>/<see cref="IDbExecutor"/> fakes, never a
-/// real database.
+/// connection handling (<see cref="BaseStatementsStore"/>), over hand-rolled <see cref="IDbConnectionFactory"/>
+/// fakes, never a real database.
 /// </summary>
 public class DapperRequestResponseStoreBaseCoverageTests {
 
@@ -28,8 +27,8 @@ public class DapperRequestResponseStoreBaseCoverageTests {
   // ── Fakes ────────────────────────────────────────────────────────────────
 
   /// <summary>
-  /// The base store with its own statement members, which run through <see cref="IDbExecutor"/>; the
-  /// PostgreSQL store overrides them (#3136), so it no longer reaches the executor these tests fake.
+  /// The base store over a fake connection: its read of a request finds no row, without a database (its statements run
+  /// as plain commands since #3150, which a fake connection cannot run).
   /// </summary>
   private sealed class BaseStatementsStore(IDbConnectionFactory connectionFactory, IDbExecutor executor, JsonSerializerOptions jsonOptions)
       : Whizbang.Data.Dapper.Custom.DapperRequestResponseStoreBase(connectionFactory, executor, jsonOptions) {
@@ -37,6 +36,9 @@ public class DapperRequestResponseStoreBaseCoverageTests {
     protected override string GetWaitForResponseSql() => "wait for response";
     protected override string GetSaveResponseSql() => "save response";
     protected override string GetCleanupExpiredSql() => "cleanup expired";
+
+    protected override Task<RequestResponseRow?> QueryRequestAsync(IDbConnection connection, string sql, Guid correlationId, CancellationToken cancellationToken) =>
+      Task.FromResult<RequestResponseRow?>(null);
   }
 
   /// <summary>Minimal <see cref="IDbConnection"/> that tracks whether/how many times it was opened.</summary>
