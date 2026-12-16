@@ -1,0 +1,97 @@
+# Copyright (c) whizbang-lib contributors.
+# SPDX-License-Identifier: MIT
+
+name: Samples with native AOT
+
+# Publishes every runnable sample with native AOT on Linux (#3117), so a change that breaks native AOT (a reflection
+# call in the library, a [RequiresUnreferencedCode] or [RequiresDynamicCode] API in generated code, a dependency that
+# is not trim-safe) fails the pull request instead of being found by a consumer.
+#
+# .github/scripts/Publish-SamplesAot.ps1 publishes each sample with PublishAot set on the sample projects (never as a
+# global property, which would reach the netstandard2.0 source generators) and fails on any publish error or IL2xxx /
+# IL3xxx warning; the samples' sample-wide suppressions of those warnings are gone, so each warning is real. Samples
+# that cannot pass yet are listed in .github/samples-aot-known-failures.txt with the issue that owns them; a listed
+# sample that starts passing also fails the job, so the list only shrinks.
+#
+# Publish only: the ECommerce services need PostgreSQL and a message broker to start, the central service a key
+# database, and the other samples are libraries with no host, so none of the binaries is run here.
+
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - 'samples/**'
+      - 'src/**'
+      - 'Directory.Build.props'
+      - 'Directory.Build.targets'
+      - 'Directory.Packages.props'
+      - 'global.json'
+      - '.github/actions/setup-dotnet-retry/**'
+      - '.github/scripts/Install-DotnetSdk.ps1'
+      - '.github/scripts/Publish-SamplesAot.ps1'
+      - '.github/samples-aot-known-failures.txt'
+      - '.github/workflows/samples-aot.yml'
+  push:
+    branches: [develop]
+    paths:
+      - 'samples/**'
+      - 'src/**'
+      - 'Directory.Build.props'
+      - 'Directory.Build.targets'
+      - 'Directory.Packages.props'
+      - 'global.json'
+      - '.github/actions/setup-dotnet-retry/**'
+      - '.github/scripts/Install-DotnetSdk.ps1'
+      - '.github/scripts/Publish-SamplesAot.ps1'
+      - '.github/samples-aot-known-failures.txt'
+      - '.github/workflows/samples-aot.yml'
+  workflow_dispatch:
+
+# The repository default is read-only; stated here so no job can silently gain more.
+permissions:
+  contents: read
+
+# A newer push to the same pull request supersedes the running publish.
+concurrency:
+  group: samples-aot-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  publish:
+    name: Build · Samples with native AOT
+    runs-on: ubuntu-latest
+    # 90: each ECommerce service takes about six minutes to compile natively on six cores, and there are ten samples.
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup .NET
+        uses: ./.github/actions/setup-dotnet-retry
+        with:
+          dotnet-version: '11.0.x'
+
+      # The native linker: ILC compiles to an object file and clang links it, against zlib.
+      - name: Install the native toolchain
+        run: |
+          if ! command -v clang >/dev/null || ! dpkg -s zlib1g-dev >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+          fi
+          clang --version
+
+      - name: Publish the samples with native AOT
+        shell: pwsh
+        run: ./.github/scripts/Publish-SamplesAot.ps1 -SummaryPath $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload the publish logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: samples-aot-logs
+          path: artifacts/samples-aot-logs/
+          retention-days: 14

@@ -1,0 +1,16 @@
+# Samples that cannot publish with native AOT yet (#3117), one per line: <project> #<issue> [#<issue>...] <reason>,
+# naming every issue that stands in the way. .github/scripts/Publish-SamplesAot.ps1 fails the samples-aot job when a
+# sample fails and is not listed here, and when a listed sample publishes cleanly, so this list only shrinks. Remove a
+# line in the change that fixes the last of its causes.
+#
+# Every ECommerce service also reaches two reflection sites in Whizbang.Core that the native compiler reports
+# (TransportConsumerWorker serializes a typed envelope through MakeGenericMethod, IL3050; MultiPassMessageTypeBinder
+# resolves type names with Type.GetType and Assembly.GetType, IL2057/IL2026). Those are not part of #3105 and have no
+# issue yet; name it on these lines once it exists.
+
+samples/ECommerce/ECommerce.OrderService.API/ECommerce.OrderService.API.csproj  #3105  EF Core path (sample DbContext constructor, generated EnableDynamicJson, EFCoreEventStore expressions, EF Core and Npgsql EF assemblies); Whizbang.Core reflection (see above); FastEndpoints, its NSwag Swagger and HotChocolate are not trim-safe (no issue yet)
+samples/ECommerce/ECommerce.InventoryWorker/ECommerce.InventoryWorker.csproj  #3105  EF Core path (sample DbContext constructor, generated EnableDynamicJson, EFCoreEventStore expressions, EF Core and Npgsql EF assemblies); Whizbang.Core reflection (see above)
+samples/ECommerce/ECommerce.NotificationWorker/ECommerce.NotificationWorker.csproj  #3105  EF Core path (sample DbContext constructor, generated EnableDynamicJson, EFCoreEventStore expressions, EF Core and Npgsql EF assemblies); Whizbang.Core reflection (see above)
+samples/ECommerce/ECommerce.PaymentWorker/ECommerce.PaymentWorker.csproj  #3105  EF Core path (sample DbContext constructor, generated EnableDynamicJson, EFCoreEventStore expressions, EF Core and Npgsql EF assemblies); Whizbang.Core reflection (see above)
+samples/ECommerce/ECommerce.ShippingWorker/ECommerce.ShippingWorker.csproj  #3105  EF Core path (sample DbContext constructor, generated EnableDynamicJson, EFCoreEventStore expressions, EF Core and Npgsql EF assemblies); Whizbang.Core reflection (see above)
+samples/ECommerce/ECommerce.BFF.API/ECommerce.BFF.API.csproj  #3105  EF Core's publish-time dbcontext optimize cannot create BffDbContext; EF Core path (sample DbContext constructor, generated EnableDynamicJson, EFCoreEventStore expressions, EF Core and Npgsql EF assemblies); Whizbang.Core reflection (see above); FastEndpoints, its NSwag Swagger and HotChocolate are likely not trim-safe either (not reached yet)

@@ -11,4 +11,12 @@
          for registrations that stand in for the container in shipping code. -->
     <NoWarn>$(NoWarn);WHIZ500</NoWarn>
   </PropertyGroup>
+  <!-- Native AOT publish of the samples (#3117). CI's samples-aot workflow publishes every runnable sample with
+       -p:WhizbangSamplesPublishAot=true, never -p:PublishAot=true: a global PublishAot reaches every project the
+       sample references, the netstandard2.0 source generators among them, and fails there (NETSDK1207). Set here,
+       PublishAot stays on the sample projects. Off by default, so an ordinary build and the committed lock files
+       do not carry the native compiler packages. -->
+  <PropertyGroup Condition="'$(WhizbangSamplesPublishAot)' == 'true'">
+    <PublishAot>true</PublishAot>
+  </PropertyGroup>
 </Project>
