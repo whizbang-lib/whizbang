@@ -54,7 +54,9 @@
       type handler with Dapper (SqlMapper.AddTypeHandler), which throws NotSupportedException under native AOT. Turn
       it on when the driver no longer depends on Dapper's runtime mapper.
     - WhizbangNativeAotEFCore: the EF Core driver. Off until #3105 makes its stores run under native AOT; turn it on in
-      the same change.
+      the same change. With it on today the build stops on IL2026 and IL3050 from two places: the generated model
+      registration's NpgsqlDataSourceBuilder.EnableDynamicJson calls, and EF Core's own DbContext constructor, which
+      every consumer's context calls.
   -->
   <PropertyGroup>
     <WhizbangNativeAotDapper Condition="'$(WhizbangNativeAotDapper)' == ''">false</WhizbangNativeAotDapper>

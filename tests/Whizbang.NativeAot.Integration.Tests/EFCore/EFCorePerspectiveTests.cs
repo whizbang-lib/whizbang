@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -16,7 +15,7 @@ using Whizbang.Core.Perspectives;
 using Whizbang.Core.Perspectives.Sync;
 using Whizbang.Core.Security;
 using Whizbang.Core.Startup;
-using Whizbang.Data.EFCore.Custom;
+using Whizbang.Core.Workers;
 using Whizbang.Data.EFCore.Postgres;
 using Whizbang.NativeAot.Integration.Tests.Infrastructure;
 
@@ -51,11 +50,6 @@ public sealed class NativeInvoicePerspective : IPerspectiveFor<NativeInvoiceMode
 
   public NativeInvoiceModel Apply(NativeInvoiceModel currentData, NativeInvoicePaid @event) =>
     currentData with { PaidWith = @event.Reference };
-}
-
-/// <summary>The application's context, as a consumer declares it; the generator adds the Whizbang tables.</summary>
-[WhizbangDbContext(Schema = "public")]
-public partial class NativeAotDbContext(DbContextOptions<NativeAotDbContext> options) : DbContext(options) {
 }
 
 /// <summary>
