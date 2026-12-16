@@ -262,8 +262,8 @@ public class DocumentKeyAlignmentTests {
     // gives a nested object, an object inside a collection element and the scope's extensions the serializer's key.
     await using var context = new AttributeContext(_options<AttributeContext>());
     var row = context.Model.FindEntityType(typeof(PerspectiveRow<KeyModel>))!;
-    var data = row.FindComplexProperty(nameof(PerspectiveRow<KeyModel>.Data))!.ComplexType;
-    var scope = row.FindComplexProperty(nameof(PerspectiveRow<KeyModel>.Scope))!.ComplexType;
+    var data = row.FindComplexProperty(nameof(PerspectiveRow<>.Data))!.ComplexType;
+    var scope = row.FindComplexProperty(nameof(PerspectiveRow<>.Scope))!.ComplexType;
 
     await Assert.That(data.FindComplexProperty(nameof(KeyModel.Address))!.GetJsonPropertyName()).IsEqualTo("adr");
     await Assert.That(data.FindComplexProperty(nameof(KeyModel.Lines))!.ComplexType
@@ -279,7 +279,7 @@ public class DocumentKeyAlignmentTests {
   public async Task AnExplicitRename_WinsOverTheAttributeAsync() {
     await using var context = new ExplicitRenameContext(_options<ExplicitRenameContext>());
     var data = context.Model.FindEntityType(typeof(PerspectiveRow<KeyModel>))!
-      .FindComplexProperty(nameof(PerspectiveRow<KeyModel>.Data))!.ComplexType;
+      .FindComplexProperty(nameof(PerspectiveRow<>.Data))!.ComplexType;
 
     await Assert.That(data.FindComplexProperty(nameof(KeyModel.Address))!.GetJsonPropertyName()).IsEqualTo("where");
     await Assert.That(data.FindComplexProperty(nameof(KeyModel.Lines))!.ComplexType
@@ -290,7 +290,7 @@ public class DocumentKeyAlignmentTests {
   public async Task ANestedObjectMappedFromAField_KeepsItsOwnName_TheSerializerDoesNotWriteFieldsAsync() {
     await using var context = new FieldContext(_options<FieldContext>());
     var box = context.Model.FindEntityType(typeof(PerspectiveRow<KeyFieldModel>))!
-      .FindComplexProperty(nameof(PerspectiveRow<KeyFieldModel>.Data))!.ComplexType
+      .FindComplexProperty(nameof(PerspectiveRow<>.Data))!.ComplexType
       .FindComplexProperty(nameof(KeyFieldModel.Box))!;
 
     await Assert.That(box.FieldInfo).IsNotNull();
