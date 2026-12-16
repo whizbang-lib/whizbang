@@ -16,12 +16,17 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 /// topic's fleet requests reach every service) runs here, so nothing it sends or declares reaches another suite.
 /// </summary>
 internal sealed class RabbitMqTestVirtualHost : IAsyncDisposable {
+  /// <summary>The most times a write the broker answered with a 5xx is confirmed and made again.</summary>
+  internal const int MAX_ATTEMPTS = 3;
+
   private readonly HttpClient _management;
   private readonly string _name;
+  private readonly TextWriter _log;
 
-  private RabbitMqTestVirtualHost(HttpClient management, string name, string connectionString) {
+  private RabbitMqTestVirtualHost(HttpClient management, string name, string connectionString, TextWriter log) {
     _management = management;
     _name = name;
+    _log = log;
     ConnectionString = connectionString;
   }
 
@@ -33,37 +38,79 @@ internal sealed class RabbitMqTestVirtualHost : IAsyncDisposable {
   public static async Task<RabbitMqTestVirtualHost> CreateAsync(string name, CancellationToken cancellationToken) {
     var broker = new Uri(SharedRabbitMqContainer.ConnectionString);
     var management = new HttpClient { BaseAddress = SharedRabbitMqContainer.ManagementApiUri };
+    management.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic",
+      Convert.ToBase64String(Encoding.ASCII.GetBytes(Uri.UnescapeDataString(broker.UserInfo))));
+    return await CreateAsync(management, broker, name, cancellationToken);
+  }
+
+  /// <summary>The same, through <paramref name="management"/>, which the virtual host then owns and disposes; what
+  /// disposing could not delete is written to <paramref name="log"/> (the console unless given).</summary>
+  internal static async Task<RabbitMqTestVirtualHost> CreateAsync(
+      HttpClient management, Uri broker, string name, CancellationToken cancellationToken, TextWriter? log = null) {
     try {
-      management.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic",
-        Convert.ToBase64String(Encoding.ASCII.GetBytes(Uri.UnescapeDataString(broker.UserInfo))));
       var path = Uri.EscapeDataString(name);
-      using (var created = await management.PutAsync($"/api/vhosts/{path}", content: null, cancellationToken)) {
-        created.EnsureSuccessStatusCode();
-      }
       var user = Uri.EscapeDataString(Uri.UnescapeDataString(broker.UserInfo.Split(':')[0]));
-      using var permissions = new StringContent("""{"configure":".*","write":".*","read":".*"}""", Encoding.UTF8, "application/json");
-      using (var granted = await management.PutAsync($"/api/permissions/{path}/{user}", permissions, cancellationToken)) {
-        granted.EnsureSuccessStatusCode();
+      var vhost = $"/api/vhosts/{path}";
+      var created = await _writeConfirmedAsync(management, () => management.PutAsync(vhost, content: null, cancellationToken),
+        vhost, wantPresent: true, cancellationToken);
+      if (created is not null) {
+        throw new InvalidOperationException($"Creating virtual host {name} failed: {created}");
       }
-      return new RabbitMqTestVirtualHost(management, name, new UriBuilder(broker) { Path = "/" + path }.Uri.ToString());
+      var grant = $"/api/permissions/{path}/{user}";
+      var granted = await _writeConfirmedAsync(management, () => management.PutAsync(grant, _everything(), cancellationToken),
+        grant, wantPresent: true, cancellationToken);
+      if (granted is not null) {
+        throw new InvalidOperationException($"Granting the broker's user everything in virtual host {name} failed: {granted}");
+      }
+      return new RabbitMqTestVirtualHost(management, name, new UriBuilder(broker) { Path = "/" + path }.Uri.ToString(), log ?? Console.Out);
     } catch {
       management.Dispose();
       throw;
     }
   }
 
-  /// <summary>Deletes the virtual host. A failure is written with the host's name, so a leftover is traceable; it is not
-  /// thrown, so disposing never masks the result of the test that just ran.</summary>
+  /// <summary>Deletes the virtual host. A failure is written with the host's name and the broker's answer, so a leftover
+  /// is traceable; it is not thrown, so disposing never masks the result of the test that just ran.</summary>
   public async ValueTask DisposeAsync() {
     try {
-      using var deleted = await _management.DeleteAsync($"/api/vhosts/{Uri.EscapeDataString(_name)}");
-      if (!deleted.IsSuccessStatusCode && deleted.StatusCode != HttpStatusCode.NotFound) {
-        Console.WriteLine($"[RabbitMqTestVirtualHost] Deleting virtual host {_name} answered {(int)deleted.StatusCode}; it is left on the broker");
+      var vhost = $"/api/vhosts/{Uri.EscapeDataString(_name)}";
+      var deleted = await _writeConfirmedAsync(_management, () => _management.DeleteAsync(vhost), vhost, wantPresent: false,
+        CancellationToken.None);
+      if (deleted is not null) {
+        await _log.WriteLineAsync($"[RabbitMqTestVirtualHost] Deleting virtual host {_name} failed: {deleted}; it is left on the broker");
       }
     } catch (HttpRequestException ex) {
-      Console.WriteLine($"[RabbitMqTestVirtualHost] Deleting virtual host {_name} failed ({ex.Message}); it is left on the broker");
+      await _log.WriteLineAsync($"[RabbitMqTestVirtualHost] Deleting virtual host {_name} failed ({ex.Message}); it is left on the broker");
     } finally {
       _management.Dispose();
     }
   }
+
+  // The management API can answer a 5xx while it is busy, and the write may have happened anyway (#3141). So a 5xx is
+  // never trusted either way: the resource is read back and the write made again only when the broker does not hold the
+  // wanted result. Nothing waits between attempts: each decision is made on what the broker holds when it is read, not on
+  // how long has passed. Any other failure is final at once. Null on success; otherwise the broker's last answer.
+  private static async Task<string?> _writeConfirmedAsync(
+      HttpClient management, Func<Task<HttpResponseMessage>> write, string readBack, bool wantPresent,
+      CancellationToken cancellationToken) {
+    var last = "";
+    for (var attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      using var answer = await write();
+      if (answer.IsSuccessStatusCode || (!wantPresent && answer.StatusCode == HttpStatusCode.NotFound)) {
+        return null;
+      }
+      last = $"{(int)answer.StatusCode} {answer.ReasonPhrase}: {await answer.Content.ReadAsStringAsync(cancellationToken)}";
+      if ((int)answer.StatusCode < 500) {
+        return last;
+      }
+      using var held = await management.GetAsync(readBack, cancellationToken);
+      if (held.IsSuccessStatusCode == wantPresent && (held.IsSuccessStatusCode || held.StatusCode == HttpStatusCode.NotFound)) {
+        return null;
+      }
+    }
+    return $"{last} (after {MAX_ATTEMPTS} attempts)";
+  }
+
+  private static StringContent _everything() =>
+    new("""{"configure":".*","write":".*","read":".*"}""", Encoding.UTF8, "application/json");
 }

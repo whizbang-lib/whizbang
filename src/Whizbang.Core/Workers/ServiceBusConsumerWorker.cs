@@ -836,11 +836,9 @@ public partial class ServiceBusConsumerWorker(
       // Strongly-typed envelope - need to serialize it to JsonElement form for storage
       var serializer = _envelopeSerializer;
 
-      // Call generic SerializeEnvelope method via reflection (necessary because payload type is only known at runtime)
-      var genericEnvelopeMethod = typeof(IEnvelopeSerializer).GetMethod(nameof(IEnvelopeSerializer.SerializeEnvelope));
-      var boundMethod = genericEnvelopeMethod!.MakeGenericMethod(payloadType);
-      var serialized = (SerializedEnvelope)boundMethod.Invoke(serializer, [envelope])!;
-      jsonEnvelope = serialized.JsonEnvelope;
+      // The payload's type is known only at run time: the untyped member writes it under that type, with no
+      // SerializeEnvelope<T> built for it by reflection, which native AOT cannot guarantee (#3137).
+      jsonEnvelope = serializer.SerializeEnvelope(envelope).JsonEnvelope;
 
       // NOTE: We use envelopeTypeFromTransport instead of serialized.EnvelopeType
       // because the transport's metadata is authoritative

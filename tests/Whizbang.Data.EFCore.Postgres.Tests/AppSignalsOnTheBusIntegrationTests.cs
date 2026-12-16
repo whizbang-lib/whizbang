@@ -12,6 +12,7 @@ using Whizbang.Core.Notifications;
 using Whizbang.Core.Notifications.AppSignals;
 using Whizbang.Core.Signals;
 using Whizbang.Data.Postgres.Notifications;
+using Whizbang.Tests.PostgresNotifications;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -59,11 +60,9 @@ public class AppSignalsOnTheBusIntegrationTests : EFCoreTestBase {
     var pubChannel = _newChannel();
     await pubChannel.PublishAsync(topic, payload);
 
-    // Notifications dispatch on the listener's connection only when it reads from the wire.
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-    var pump = listenerConn.WaitAsync(cts.Token);
-    _ = await Task.WhenAny(receivedPayload.Task, Task.Delay(TimeSpan.FromSeconds(15)));
-    await _stopPumpAsync(cts, pump);
+    // Notifications dispatch on the listener's connection only while it reads from the wire.
+    _ = await PgNotificationWait.TryWaitAsync(
+      listenerConn, TimeSpan.FromSeconds(15), CancellationToken.None, match: args => args.Channel == channel);
 
     await Assert.That(receivedPayload.Task.IsCompleted).IsTrue()
       .Because("the bus must emit pg_notify on the wh_app_<topic> channel reachable from any LISTENing connection");
@@ -81,12 +80,6 @@ public class AppSignalsOnTheBusIntegrationTests : EFCoreTestBase {
 
     await using var listenerConn = new NpgsqlConnection(ConnectionString);
     await listenerConn.OpenAsync();
-    var firstReceived = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-    listenerConn.Notification += (_, args) => {
-      if (args.Channel == channel) {
-        firstReceived.TrySetResult(args.Payload);
-      }
-    };
     await using (var listenCmd = listenerConn.CreateCommand()) {
       listenCmd.CommandText = $"LISTEN {channel}";
       await listenCmd.ExecuteNonQueryAsync();
@@ -102,10 +95,9 @@ public class AppSignalsOnTheBusIntegrationTests : EFCoreTestBase {
     // payload would be the one latched here.
     await _newChannel().PublishAsync(topic, sentinel);
 
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-    var pump = listenerConn.WaitAsync(cts.Token);   // pump: notifications dispatch only while reading
-    var received = await firstReceived.Task.WaitAsync(TimeSpan.FromSeconds(15), cts.Token);
-    await _stopPumpAsync(cts, pump);
+    // Notifications dispatch on the listener's connection only while it reads from the wire.
+    var received = (await PgNotificationWait.ExpectAsync(listenerConn, TimeSpan.FromSeconds(15),
+      $"the sentinel on {channel}", CancellationToken.None, match: args => args.Channel == channel)).Payload;
 
     await Assert.That(received).IsEqualTo(sentinel)
       .Because("a channel with no connection string must drop the publish, not emit it through "
@@ -177,18 +169,5 @@ public class AppSignalsOnTheBusIntegrationTests : EFCoreTestBase {
     var resB = await b.Task.WaitAsync(TimeSpan.FromSeconds(15), cancellationToken);
     await Assert.That(resA).IsEqualTo("fanout-payload");
     await Assert.That(resB).IsEqualTo("fanout-payload");
-  }
-
-  /// <summary>
-  /// Ends the listener's read pump before the connection is disposed: disposing a connection while its wait is still
-  /// reading fails with "the connection is already in state 'Waiting'".
-  /// </summary>
-  private static async Task _stopPumpAsync(CancellationTokenSource cts, Task pump) {
-    await cts.CancelAsync();
-    try {
-      await pump;
-    } catch (OperationCanceledException) {
-      // the cancellation is how the pump ends
-    }
   }
 }

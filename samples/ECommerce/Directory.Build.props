@@ -31,10 +31,9 @@
     <EnableAotAnalyzer>true</EnableAotAnalyzer>
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
 
-    <!-- Don't treat AOT warnings as errors for samples (EF Core InMemory limitations) -->
-    <!-- Suppress IL warnings from EF Core InMemory and configuration binding -->
-    <!-- <WarningsAsErrors>$(WarningsAsErrors);IL2026;IL2046;IL2075;IL3050</WarningsAsErrors> -->
-    <NoWarn>$(NoWarn);IL2026;IL3050;IL2057</NoWarn>
+    <!-- No sample-wide suppression of the trim and AOT warnings (#3117): a sample service is what a consumer copies,
+         and CI publishes it with native AOT every night (samples-aot.yml), so its warnings are real. One that cannot be fixed yet
+         is suppressed at its site, naming its issue. -->
 
     <!-- Transport Provider Selection for Multi-Transport Support -->
     <!-- Usage: dotnet build /p:TransportProvider=RabbitMQ -->
@@ -42,6 +41,21 @@
     <DefineConstants Condition="'$(TransportProvider)' == ''">AZURESERVICEBUS</DefineConstants>
     <DefineConstants Condition="'$(TransportProvider)' == 'RabbitMQ'">RABBITMQ</DefineConstants>
     <DefineConstants Condition="'$(TransportProvider)' == 'AzureServiceBus'">AZURESERVICEBUS</DefineConstants>
+  </PropertyGroup>
+
+  <!-- Native AOT publish of the samples (#3117). CI's samples-aot workflow publishes every runnable sample with
+       -p:WhizbangSamplesPublishAot=true, never -p:PublishAot=true: a global PublishAot reaches every project the
+       sample references, the netstandard2.0 source generators among them, and fails there (NETSDK1207). Set here,
+       PublishAot stays on the sample projects. Off by default, so an ordinary build and the committed lock files
+       do not carry the native compiler packages. -->
+  <PropertyGroup Condition="'$(WhizbangSamplesPublishAot)' == 'true'">
+    <PublishAot>true</PublishAot>
+  </PropertyGroup>
+
+  <!-- Test projects are never published with native AOT, and test infrastructure may use reflection on purpose
+       (Npgsql's EnableDynamicJson, EF Core's design-time paths), so the trim and AOT warnings stay off there. -->
+  <PropertyGroup Condition="$(MSBuildProjectName.Contains('Test'))">
+    <NoWarn>$(NoWarn);IL2026;IL3050;IL2057</NoWarn>
   </PropertyGroup>
 
   <!-- Hang dumps (#2402) and crash dumps (#2446), as in the root Directory.Build.props: every test module a suite

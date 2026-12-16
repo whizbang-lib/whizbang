@@ -1,0 +1,141 @@
+# Copyright (c) whizbang-lib contributors.
+# SPDX-License-Identifier: MIT
+
+name: Samples with native AOT
+
+# Publishes every runnable sample with native AOT on Linux (#3117), so a change that breaks native AOT (a reflection
+# call in the library, a [RequiresUnreferencedCode] or [RequiresDynamicCode] API in generated code, a dependency that
+# is not trim-safe) is found within a day instead of by a consumer.
+#
+# .github/scripts/Publish-SamplesAot.ps1 publishes each sample with PublishAot set on the sample projects (never as a
+# global property, which would reach the netstandard2.0 source generators) and fails on any publish error or IL2xxx /
+# IL3xxx warning; the samples' sample-wide suppressions of those warnings are gone, so each warning is real. Samples
+# that cannot pass yet are listed in .github/samples-aot-known-failures.txt with the issue that owns them; a listed
+# sample that starts passing also fails the job, so the list only shrinks.
+#
+# Publish only: the ECommerce services need PostgreSQL and a message broker to start, the central service a key
+# database, and the other samples are libraries with no host, so none of the binaries is run here.
+#
+# Nightly on develop, not per pull request: ten native compiles take about 45 minutes, too long for every change, and
+# the library's own native AOT paths are already a required check on every pull request (Test · Native AOT in ci.yml).
+# Nobody watches a nightly run, so it reports itself: a failing run opens (or rewrites) one issue labeled ci-nightly
+# with the run link and the samples table, and the first passing run closes it
+# (.github/scripts/Update-NightlyFailureIssue.ps1). Run it on demand from a branch to check a change before it merges;
+# only a run on develop touches the issue.
+
+on:
+  schedule:
+    - cron: '23 6 * * *'   # every night, 02:23 EDT / 01:23 EST
+  workflow_dispatch:
+
+# The repository default is read-only; stated here so no job can silently gain more.
+permissions:
+  contents: read
+
+# One run per branch at a time; a newer one waits rather than cancels, so every night's verdict reaches the issue.
+concurrency:
+  group: samples-aot-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  publish:
+    name: Build · Samples with native AOT
+    runs-on: ubuntu-latest
+    # 90: each ECommerce service takes about six minutes to compile natively on six cores, and there are ten samples.
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup .NET
+        uses: ./.github/actions/setup-dotnet-retry
+        with:
+          dotnet-version: '11.0.x'
+
+      # The native linker: ILC compiles to an object file and clang links it, against zlib.
+      - name: Install the native toolchain
+        run: |
+          if ! command -v clang >/dev/null || ! dpkg -s zlib1g-dev >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+          fi
+          clang --version
+
+      # The samples table is written beside the logs, so the alert job can put it in the issue, and then into the
+      # step summary.
+      - name: Publish the samples with native AOT
+        shell: pwsh
+        run: ./.github/scripts/Publish-SamplesAot.ps1 -SummaryPath artifacts/samples-aot-logs/summary.md
+
+      - name: Show the samples table
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f artifacts/samples-aot-logs/summary.md ]; then
+            cat artifacts/samples-aot-logs/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the publish logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: samples-aot-logs
+          path: artifacts/samples-aot-logs/
+          retention-days: 14
+
+  # Opens or rewrites the one ci-nightly issue when the publish fails and closes it when the publish passes. Only a run
+  # on develop (the nightly one, or a dispatch there): a run on a branch checks that branch and says nothing about
+  # develop. A canceled run says nothing either, and leaves the issue alone.
+  alert:
+    name: Report · Nightly failure issue
+    needs: [publish]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/develop' && (needs.publish.result == 'failure' || needs.publish.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write   # the ci-nightly issue, and its label
+    steps:
+      - name: Checkout the pipeline scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+
+      # Absent when the publish job failed before it uploaded anything; the issue then says the run wrote no report.
+      # A bounded first attempt and one retry, as every download is (#2784). A failed retry fails this job, but the
+      # issue step below still runs, so the failure is reported either way.
+      - name: Download the samples table
+        id: download-report
+        if: needs.publish.result == 'failure'
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: samples-aot-logs
+          path: samples-aot-logs
+
+      - name: Download the samples table (retry)
+        if: steps.download-report.outcome == 'failure'
+        timeout-minutes: 3
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: samples-aot-logs
+          path: samples-aot-logs
+
+      - name: Open, update or close the nightly issue
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTCOME: ${{ needs.publish.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: >-
+          ./.github/scripts/Update-NightlyFailureIssue.ps1
+          -Title 'Nightly: samples fail to publish with native AOT'
+          -Outcome "$env:OUTCOME" -Workflow 'Samples with native AOT' -RunUrl "$env:RUN_URL"
+          -ReportPath samples-aot-logs/summary.md
+          -Resolution 'fix the sample, the generated code or the library so it publishes without the warning, or, when a sample cannot pass yet, list it in `.github/samples-aot-known-failures.txt` with the issue that owns it. A sample marked as now publishing must come off that list.'

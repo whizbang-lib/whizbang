@@ -93,6 +93,40 @@ public class ThreadAllocationMeterTests {
       .WithMessageContaining("1 method(s) were compiled");
   }
 
+  // The count reads the thread's allocations and its compiled-method count around the calls. The first read of either in
+  // the process compiles the reader, and only the run host decides whether something in the process read it before:
+  // under `dotnet test` nothing had, so the first allocation read compiled inside the count and the meter failed as
+  // "1 method(s) were compiled" with nothing wrong with the call, once per test process (#3140). Each reader's first
+  // call is made outside the window it would spoil, whatever ran before.
+  [Test]
+  public async Task TheFirstReadOfTheThreadsAllocations_CompilesOutsideTheCountAsync() {
+    var meter = new FakeRuntime { FirstAllocationReadCompiles = true };
+
+    var allocated = ThreadAllocationMeter.AllocatedBy(() => meter.Allocated += 8, TIMES, meter.Runtime);
+
+    await Assert.That(allocated).IsEqualTo(8L * TIMES)
+      .Because("compiling the meter's own reader is not a method the counted calls compiled");
+  }
+
+  [Test]
+  public async Task TheFirstReadOfTheThreadsAllocations_CompilesOutsideACountWithoutWarmCallsAsync() {
+    var meter = new FakeRuntime { FirstAllocationReadCompiles = true };
+
+    var allocated = ThreadAllocationMeter.Count(() => meter.Allocated += 16, meter.Runtime);
+
+    await Assert.That(allocated).IsEqualTo(16L);
+  }
+
+  [Test]
+  public async Task TheFirstReadOfTheCompiledMethodCount_AllocatesOutsideTheCountAsync() {
+    var meter = new FakeRuntime { FirstCompiledReadAllocates = true };
+
+    var allocated = ThreadAllocationMeter.Count(() => meter.Allocated += 16, meter.Runtime);
+
+    await Assert.That(allocated).IsEqualTo(16L)
+      .Because("what compiling the meter's own reader allocates is not what the call allocated");
+  }
+
   // What the warm passes compile and allocate is what they are for, and is not counted against the call.
   [Test]
   public async Task WhatTheWarmPassesCompileAndAllocate_IsNotCountedAsync() {
@@ -452,7 +486,12 @@ public class ThreadAllocationMeterTests {
   private sealed class FakeRuntime {
     public const long VALUE_BYTES = 64;
 
+    /// <summary>What compiling a reader allocates on the thread, in a test of a reader's first call.</summary>
+    public const long READER_COMPILE_BYTES = 512;
+
     private bool _valueHeld;
+    private bool _allocationReadCompiled;
+    private bool _compiledReadAllocated;
     private bool _holding;
     private bool _holdBroken;
     private bool _read;
@@ -464,13 +503,23 @@ public class ThreadAllocationMeterTests {
         () => TieredCompilationOff,
         () => {
           Events.Add("count");
+          if (FirstAllocationReadCompiles && !_allocationReadCompiled) {
+            _allocationReadCompiled = true;
+            Compiled++;
+          }
           if (!_read) {
             _read = true;
             Compiled += CompilesOnFirstRead;
           }
           return Allocated;
         },
-        () => Compiled,
+        () => {
+          if (FirstCompiledReadAllocates && !_compiledReadAllocated) {
+            _compiledReadAllocated = true;
+            Allocated += READER_COMPILE_BYTES;
+          }
+          return Compiled;
+        },
         () => {
           Events.Add("collect");
           _valueHeld = false;
@@ -506,6 +555,15 @@ public class ThreadAllocationMeterTests {
     public bool HoldCollects { get; init; }
 
     public bool HoldRefused { get; init; }
+
+    /// <summary>
+    /// The first read of the thread's allocations compiles the reader, as on a runtime where nothing in the process read
+    /// them before (#3140): the compile happens when the read is called, before it answers.
+    /// </summary>
+    public bool FirstAllocationReadCompiles { get; init; }
+
+    /// <summary>The first read of the thread's compiled-method count compiles the reader, and compiling allocates.</summary>
+    public bool FirstCompiledReadAllocates { get; init; }
 
     /// <summary>Methods the runtime compiles on this thread the first time the allocation count is read, as the real one
     /// compiles the reader on its first use.</summary>

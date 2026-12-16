@@ -6,9 +6,13 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Data.Postgres.Notifications;
+using Whizbang.Tests.PostgresNotifications;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
+// Npgsql's own timed wait is this class's subject (#2155), so it calls the wait the test projects ban (#3126). The
+// [CharacterizesNpgsqlWait] attribute below exempts it from the IL guard for the same reason.
+#pragma warning disable RS0030
 /// <summary>
 /// The Npgsql behavior the shared LISTEN connection's keepalive rests on (#2155): a wait given a
 /// finite timeout returns false when it elapses, and leaves the connection open and usable, so the
@@ -23,6 +27,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>fundamentals/workers/instance-liveness</docs>
 /// <code-under-test>src/Whizbang.Data.Postgres/Notifications/PgSharedNotifyConnection.cs</code-under-test>
 [Category("Shard1")]
+[CharacterizesNpgsqlWait("Npgsql's own timed wait is the subject: the keepalive rests on it returning false and leaving the session usable")]
 public class NpgsqlWaitTimeoutTests : EFCoreTestBase {
   private static readonly TimeSpan _shortTimeout = TimeSpan.FromMilliseconds(200);
   private static readonly TimeSpan _signalDeadline = TimeSpan.FromSeconds(15);
@@ -77,3 +82,4 @@ public class NpgsqlWaitTimeoutTests : EFCoreTestBase {
     await Assert.That(payload).IsEqualTo("after-timeout");
   }
 }
+#pragma warning restore RS0030

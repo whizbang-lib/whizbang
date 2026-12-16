@@ -316,7 +316,7 @@ public class KeyedPerspectiveRunnerGeneratorTests {
   [Test]
   [RequiresAssemblyFiles]
   public async Task Generator_ACompilationWithNoAssemblyName_GeneratesIntoTheCoreNamespaceAsync() {
-    var (result, _) = GeneratorTestHelper.RunGeneratorsWithFullReferences([new KeyedPerspectiveRunnerGenerator()], ASSIGNMENTS, null!);
+    var (result, _) = GeneratorTestHelper.RunGeneratorsWithFullReferences([new KeyedPerspectiveRunnerGenerator()], ASSIGNMENTS, null);
 
     await Assert.That(GeneratorTestHelper.GetRequiredGeneratedSource(result, RUNNER)).Contains("namespace Whizbang.Core.Generated;");
   }

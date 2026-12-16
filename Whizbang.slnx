@@ -116,6 +116,7 @@
     <Project Path="tests/Whizbang.Core.Unit.Messaging.Tests/Whizbang.Core.Unit.Messaging.Tests.csproj" />
     <Project Path="tests/Whizbang.Core.Unit.Perspectives.Tests/Whizbang.Core.Unit.Perspectives.Tests.csproj" />
     <Project Path="tests/Whizbang.Core.Unit.Workers.Tests/Whizbang.Core.Unit.Workers.Tests.csproj" />
+    <Project Path="tests/Whizbang.Data.EFCore.Postgres.CompiledModel.Tests/Whizbang.Data.EFCore.Postgres.CompiledModel.Tests.csproj" />
     <Project Path="tests/Whizbang.Data.EFCore.Postgres.ConventionIds.Fixtures/Whizbang.Data.EFCore.Postgres.ConventionIds.Fixtures.csproj" />
     <Project Path="tests/Whizbang.Data.EFCore.Postgres.Ids.Fixtures/Whizbang.Data.EFCore.Postgres.Ids.Fixtures.csproj" />
     <Project Path="tests/Whizbang.Data.EFCore.Postgres.Tests/Whizbang.Data.EFCore.Postgres.Tests.csproj" />
@@ -139,6 +140,7 @@
     <Project Path="tests/Whizbang.Migrate.Tests/Whizbang.Migrate.Tests.csproj" />
     <Project Path="tests/Whizbang.Migrate.Component.Tests/Whizbang.Migrate.Component.Tests.csproj" />
     <Project Path="tests/Whizbang.Observability.Tests/Whizbang.Observability.Tests.csproj" />
+    <Project Path="tests/Whizbang.NativeAot.Integration.Tests/Whizbang.NativeAot.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.Observability.Component.Tests/Whizbang.Observability.Component.Tests.csproj" />
     <Project Path="tests/Whizbang.Partitioning.Tests/Whizbang.Partitioning.Tests.csproj" />
     <Project Path="tests/Whizbang.Partitioning.Component.Tests/Whizbang.Partitioning.Component.Tests.csproj" />

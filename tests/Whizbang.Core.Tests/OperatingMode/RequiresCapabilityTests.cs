@@ -52,7 +52,7 @@ public class RequiresCapabilityTests {
   }
 
   [Test]
-  public async Task RequiresCapability_IsRecordedByTheGenerator_NoReflectionAsync() {
+  public async Task RequiresCapability_IsRecordedByTheGeneratorAsync() {
     await Assert.That(RequiredCapabilities.Of(typeof(SendsInvoiceEmail))).IsEqualTo("billing.email");
     await Assert.That(RequiredCapabilities.Of(typeof(SendsNothing))).IsNull();
     await Assert.That(() => RequiredCapabilities.Of(null!)).Throws<ArgumentNullException>();

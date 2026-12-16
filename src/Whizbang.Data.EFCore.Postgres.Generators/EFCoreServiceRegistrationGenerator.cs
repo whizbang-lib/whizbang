@@ -2586,7 +2586,6 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       sb.AppendLine();
       sb.AppendLine("      var dataSourceBuilder = new NpgsqlDataSourceBuilder(connectionString);");
       sb.AppendLine("      dataSourceBuilder.ConfigureJsonOptions(global::Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());");
-      sb.AppendLine("      dataSourceBuilder.EnableDynamicJson();");
       if (hasVectorFields) {
         sb.AppendLine();
         sb.AppendLine("      // Auto-configured: pgvector support required for [VectorField] columns");
@@ -2728,7 +2727,6 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     sb.AppendLine();
     sb.AppendLine("        var dataSourceBuilder = new Npgsql.NpgsqlDataSourceBuilder(connectionString);");
     sb.AppendLine("        dataSourceBuilder.ConfigureJsonOptions(global::Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());");
-    sb.AppendLine("        dataSourceBuilder.EnableDynamicJson();");
     if (hasVectorFields) {
       sb.AppendLine();
       sb.AppendLine("        // Auto-configured: pgvector support required for [VectorField] columns");
@@ -2800,7 +2798,6 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     sb.AppendLine("        var initDsBuilder = new Npgsql.NpgsqlDataSourceBuilder(initConnStr);");
     sb.AppendLine("        var jsonOptions = global::Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions();");
     sb.AppendLine("        initDsBuilder.ConfigureJsonOptions(jsonOptions);");
-    sb.AppendLine("        initDsBuilder.EnableDynamicJson();");
     if (hasVectorFields) {
       sb.AppendLine("        initDsBuilder.UseVector();");
     }
@@ -2933,16 +2930,22 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
 
       // Get assembly name for service identification
       var assemblyName = compilation.AssemblyName ?? "Unknown";
+      // Where EFCorePerspectiveAssociationGenerator puts the associations: its own fallback for an unnamed assembly,
+      // which is not the service name's.
+      var associationsNamespace = $"{compilation.AssemblyName ?? "Whizbang.Core"}.Generated";
 
       // Replace REGISTER_ASSOCIATIONS region with call to RegisterPerspectiveAssociationsAsync
       // Only generate the call if this DbContext has matching perspectives (otherwise the extension method won't exist)
       string registerAssociationsCode;
       string associationsHashExpr;
       if (matchingPerspectives.Count > 0) {
-        registerAssociationsCode = $"await dbContext.RegisterPerspectiveAssociationsAsync(\"{dbContext.Schema}\", \"{assemblyName}\", logger, cancellationToken, _collectiveEventTypes.Value, _fanOutEventTypes.Value);";
+        // Called through its class, fully qualified: the associations are generated into <assembly name>.Generated and
+        // this extension into <context namespace>.Generated, so an unqualified extension call resolves only for a
+        // context declared in the assembly-name namespace, and any other failed to compile (CS1061, #3105).
+        registerAssociationsCode = $"await global::{associationsNamespace}.EFCorePerspectiveAssociationExtensions.RegisterPerspectiveAssociationsAsync(dbContext, \"{dbContext.Schema}\", \"{assemblyName}\", logger, cancellationToken, _collectiveEventTypes.Value, _fanOutEventTypes.Value);";
         // Reference the AssociationsHash constant emitted by EFCorePerspectiveAssociationGenerator
         // in this same assembly. Using the generated const avoids recomputing the hash here.
-        associationsHashExpr = $"global::{assemblyName}.Generated.EFCorePerspectiveAssociationExtensions.AssociationsHash";
+        associationsHashExpr = $"global::{associationsNamespace}.EFCorePerspectiveAssociationExtensions.AssociationsHash";
       } else {
         registerAssociationsCode = "// No perspectives found for this DbContext - skipping association registration";
         // Empty hash disables the associations-drift flag for DbContexts that own no perspectives.

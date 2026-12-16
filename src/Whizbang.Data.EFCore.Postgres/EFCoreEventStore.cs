@@ -20,6 +20,7 @@ using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Security;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Data.EFCore.Postgres.Configuration;
 using Whizbang.Data.EFCore.Postgres.Serialization;
 using Whizbang.Data.Postgres;
 
@@ -162,9 +163,10 @@ public sealed class EFCoreEventStore<TDbContext>(
       }
     }
 
-    // Envelope metadata is bound as the same POCO EF Core's jsonb mapping wrote, so the stored
-    // document is produced by the same serializer as before (the data source's JSON options).
-    var metadata = EFCoreEventStoreRows.MetadataOf(envelope);
+    // Envelope metadata is serialized with the options the data source is configured with, the default profile of the
+    // registry, so the stored document is the one the column's converter reads. Bound as text, not as the object:
+    // binding the object needs Npgsql's dynamic JSON, which native AOT cannot run (#3105).
+    var metadata = InfrastructureDocumentSerialization.Serialize(EFCoreEventStoreRows.MetadataOf(envelope));
 
     // The append used to ride SaveChangesAsync, which also flushed whatever else the shared, scoped
     // context was tracking. Callers may depend on that, so pending changes are still saved first.

@@ -32,7 +32,7 @@ public sealed class RequiresCapabilityAttribute(string capability) : Attribute {
 /// initialization (#2714): read by the receptor interceptor, never found by reflection.
 /// </summary>
 /// <docs>operations/operating-mode/app-hooks#requires-capability</docs>
-/// <tests>tests/Whizbang.Core.Tests/OperatingMode/RequiresCapabilityTests.cs:RequiresCapability_IsRecordedByTheGenerator_NoReflectionAsync</tests>
+/// <tests>tests/Whizbang.Core.Tests/OperatingMode/RequiresCapabilityTests.cs:RequiresCapability_IsRecordedByTheGeneratorAsync</tests>
 public static class RequiredCapabilities {
   private static readonly ConcurrentDictionary<Type, string> _byReceptor = new();
 

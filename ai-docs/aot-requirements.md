@@ -359,20 +359,54 @@ dotnet build -c Release
 
 ---
 
-### Publish-Time Verification
+### Run-Time Verification: the native AOT test host
+
+The analyzers miss reflection behind an unannotated third-party API and anything that fails only when run, and every
+test suite runs on the JIT, where reflection works. `tests/Whizbang.NativeAot.Integration.Tests` (#3121) is published
+with `PublishAot` and run as a native executable by `Test · Native AOT` in `.github/workflows/ci.yml`, against a real
+PostgreSQL. It is a required check for every change that touches a path in `.github/native-aot-paths.txt` (a file
+the host compiles from outside its folder must be listed there; a Pester test reads the project file to check). A
+path a consumer service runs natively belongs there: dispatch, receptors, tag payloads, the combined JSON options, and
+the drivers once each can be compiled by ILC (the `WhizbangNativeAotDapper` and `WhizbangNativeAotEFCore` switches in
+its project file). A JIT test cannot show that something works without reflection, so do not name one
+`..._IsAotCompatible` or `..._NoReflection`.
 
 ```bash
-# Publish as native AOT (library projects)
-dotnet publish -c Release -r linux-x64
+# Publish and run it (Linux needs clang and zlib1g-dev). PublishAot is set in the project: never pass
+# -p:PublishAot, which reaches the netstandard2.0 generators and fails them (NETSDK1207).
+dotnet publish tests/Whizbang.NativeAot.Integration.Tests -c Release -f net11.0 -r linux-x64 -o artifacts/native-aot
+WHIZBANG_NATIVEAOT_POSTGRES='Host=localhost;Port=5432;Database=postgres;Username=postgres;Password=postgres' \
+  artifacts/native-aot/Whizbang.NativeAot.Integration.Tests
+```
 
-# Publish as native AOT (sample projects)
-cd samples/ECommerce/ECommerce.OrderService.API
-dotnet publish -c Release -r linux-x64
+### Publish-Time Verification
+
+CI publishes every runnable sample with native AOT on Linux every night on `develop`
+(`.github/workflows/samples-aot.yml`, #3117) and fails on any publish error or IL2xxx/IL3xxx warning. It is not run
+on pull requests (about 45 minutes); a failing night opens, or rewrites, one issue labeled `ci-nightly` with the run
+link and the samples table, and the first passing night closes it. Dispatch the workflow on a branch to check a change
+before it merges. Run the same check locally (Linux, with `clang` and `zlib1g-dev`):
+
+```bash
+pwsh .github/scripts/Publish-SamplesAot.ps1
+
+# Or one sample. Ask for AOT through WhizbangSamplesPublishAot, never -p:PublishAot=true: a global PublishAot
+# reaches the netstandard2.0 source generators the sample references and fails there (NETSDK1207).
+# -f: the standalone samples restore for net10.0 and net11.0, so a publish names one (NETSDK1129).
+dotnet publish samples/CentralService/CentralService.Sample.csproj -c Release -f net11.0 -r linux-x64 \
+  -p:WhizbangSamplesPublishAot=true
 
 # Verify binary is native (not managed)
-file bin/Release/net10.0/linux-x64/publish/ECommerce.OrderService.API
+file samples/CentralService/bin/Release/net11.0/linux-x64/publish/CentralService.Sample
 # Should show: "ELF 64-bit LSB executable" (not "PE32")
 ```
+
+- A library sample (no host of its own) is published as a native shared library with its assembly rooted
+  (`samples/Directory.Build.targets`), so the native compiler reads all of it rather than nothing.
+- A sample that cannot pass yet is listed in `.github/samples-aot-known-failures.txt` with the issue that owns it.
+  The job also fails when a listed sample starts passing, so remove its line in the change that fixes it.
+- An `MSB4057: The target "_PrepareTrimConfiguration" does not exist` error means a `KnownILLinkPack` pin older than
+  the SDK major; every pin must match the root `Directory.Build.targets` (`ILLinkPackPin.Tests.ps1`).
 
 ---
 

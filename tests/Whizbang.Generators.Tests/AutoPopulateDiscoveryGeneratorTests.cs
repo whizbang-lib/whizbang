@@ -481,11 +481,13 @@ public class AutoPopulateDiscoveryGeneratorTests {
   // ============================================================================
 
   /// <summary>
-  /// Test that generated code is AOT-compatible (no reflection).
+  /// The generated registry calls none of the reflection APIs by name.
   /// </summary>
+  /// <remarks>A scan of the generated text for the reflection APIs it must not call. It cannot see reflection behind a
+  /// library call (#3101 passed it); the native AOT host runs the generated code (tests/Whizbang.NativeAot.Integration.Tests, #3121).</remarks>
   [Test]
   [RequiresAssemblyFiles]
-  public async Task Generator_OutputIsAotCompatible_NoReflectionAsync() {
+  public async Task Generator_Output_NamesNoReflectionApisAsync() {
     // Arrange
     const string source = """
             using System;

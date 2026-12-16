@@ -456,6 +456,7 @@ $WhizbangTestTypes = [ordered]@{
     Integration = @{ Modes = @('Integration', 'AiIntegrations'); InAll = $true }
     Benchmark   = @{ Modes = @(); InAll = $false; RunBy = 'BenchmarkDotNet: dotnet run -c Release in the benchmark project' }
     Soak        = @{ Modes = @(); InAll = $false; RunBy = 'scripts/Run-Soak.ps1' }
+    NativeAot   = @{ Modes = @(); InAll = $false; RunBy = 'Test · Native AOT in .github/workflows/ci.yml: published with PublishAot and run as a native executable' }
 }
 
 # Derive settings from Mode

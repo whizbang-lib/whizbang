@@ -3,6 +3,7 @@
 
 using System.Threading.Channels;
 using Npgsql;
+using Whizbang.Tests.PostgresNotifications;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 
@@ -17,18 +18,14 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// inside the scope under test would otherwise be held back until that scope commits, and prove nothing.
 /// </para>
 /// <para>
-/// Disposal does not rely on canceling the pump's wait alone (#3124). Npgsql 10.0.1's wait checks its token and then
-/// re-arms the read's own cancellation source, and re-arming discards a cancel delivered in between, so the wait can go
-/// on reading an idle socket. The probe also listens on a stop channel of its own, and disposal sends a notification on
-/// it from another connection once the cancel is requested: the notification reaches the probe's connection whether its
-/// wait is reading, about to read or has just returned, and the pump sees the cancel on its next check.
+/// Disposal does not rely on canceling the pump's wait alone (#3124): the pump waits through
+/// <see cref="PgNotificationWait"/>, which wakes the connection with a notification of its own when the wait is canceled.
 /// </para>
 /// </remarks>
 internal sealed class AppSignalNotifyProbe : IAsyncDisposable {
   private readonly NpgsqlConnection _connection;
   private readonly string _connectionString;
   private readonly string _channel;
-  private string _stopChannel = "";
   private readonly Channel<string> _received = Channel.CreateUnbounded<string>();
   private readonly CancellationTokenSource _stop = new();
   private readonly Func<NpgsqlConnection, CancellationToken, Task> _waitAsync;
@@ -43,7 +40,7 @@ internal sealed class AppSignalNotifyProbe : IAsyncDisposable {
 
   /// <summary>Opens the probe and completes once its LISTEN is in force.</summary>
   public static Task<AppSignalNotifyProbe> ListenAsync(string connectionString, string topic, CancellationToken cancellationToken) =>
-    ListenAsync(connectionString, topic, static (connection, token) => connection.WaitAsync(token), cancellationToken);
+    ListenAsync(connectionString, topic, PgNotificationWait.NpgsqlWaitAsync, cancellationToken);
 
   /// <summary>
   /// Opens the probe with <paramref name="waitAsync"/> as the wait its pump parks on between messages, so a test can hand it
@@ -58,9 +55,7 @@ internal sealed class AppSignalNotifyProbe : IAsyncDisposable {
         probe._received.Writer.TryWrite(e.Payload);
       }
     };
-    // The backend's process id is unique among the server's live sessions, so no other probe hears this one's stop.
-    probe._stopChannel = "wh_probe_stop_" + probe._connection.ProcessID.ToString(System.Globalization.CultureInfo.InvariantCulture);
-    await using (var listen = new NpgsqlCommand($"LISTEN \"{probe._channel}\"; LISTEN \"{probe._stopChannel}\"", probe._connection)) {
+    await using (var listen = new NpgsqlCommand($"LISTEN \"{probe._channel}\"", probe._connection)) {
       await listen.ExecuteNonQueryAsync(cancellationToken);
     }
     probe._pump = probe._pumpAsync();
@@ -72,15 +67,11 @@ internal sealed class AppSignalNotifyProbe : IAsyncDisposable {
     await _received.Reader.ReadAsync(cancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(15), cancellationToken);
 
   /// <summary>Sends <paramref name="payload"/> on the channel from a connection outside any transaction.</summary>
-  public Task SendSentinelAsync(string payload, CancellationToken cancellationToken) =>
-    _notifyAsync(_channel, payload, cancellationToken);
-
-  /// <summary>Sends <paramref name="payload"/> on <paramref name="channel"/> from a connection outside any transaction.</summary>
-  private async Task _notifyAsync(string channel, string payload, CancellationToken cancellationToken) {
+  public async Task SendSentinelAsync(string payload, CancellationToken cancellationToken) {
     await using var connection = new NpgsqlConnection(_connectionString);
     await connection.OpenAsync(cancellationToken);
     await using var notify = new NpgsqlCommand("SELECT pg_notify(@channel, @payload)", connection);
-    notify.Parameters.AddWithValue(nameof(channel), channel);
+    notify.Parameters.AddWithValue("channel", _channel);
     notify.Parameters.AddWithValue(nameof(payload), payload);
     _ = await notify.ExecuteScalarAsync(cancellationToken);
   }
@@ -89,7 +80,7 @@ internal sealed class AppSignalNotifyProbe : IAsyncDisposable {
     try {
       while (!_stop.IsCancellationRequested) {
         // Notifications are raised only while the connection reads from the wire.
-        await _waitAsync(_connection, _stop.Token);
+        _ = await PgNotificationWait.TryWaitAsync(_connection, Timeout.InfiniteTimeSpan, _waitAsync, _stop.Token);
       }
     } catch (OperationCanceledException) {
       // Stopped by DisposeAsync.
@@ -99,8 +90,6 @@ internal sealed class AppSignalNotifyProbe : IAsyncDisposable {
   /// <inheritdoc />
   public async ValueTask DisposeAsync() {
     await _stop.CancelAsync();
-    // Wakes a wait that missed the cancel; see the remarks.
-    await _notifyAsync(_stopChannel, "stop", CancellationToken.None);
     await _pump;
     await _connection.DisposeAsync();
     _stop.Dispose();

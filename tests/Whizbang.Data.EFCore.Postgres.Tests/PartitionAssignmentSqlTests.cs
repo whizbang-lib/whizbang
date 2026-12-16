@@ -14,6 +14,7 @@ using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres.Notifications;
 
 using Whizbang.Data.Postgres.TestSupport;
+using Whizbang.Tests.PostgresNotifications;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -43,9 +44,8 @@ public class PartitionAssignmentSqlTests : EFCoreTestBase {
 
     var revision = await _publishAsync(conn, assigner, epoch, [assigner, peer]);
     // The signal: the server delivers the announcement to this session. Bounded, never a wait in itself.
-    using (var deadline = new CancellationTokenSource(_signalDeadline)) {
-      await listener.WaitAsync(deadline.Token);
-    }
+    _ = await PgNotificationWait.ExpectAsync(
+      listener, _signalDeadline, "the partition assignment's announcement", CancellationToken.None);
 
     await Assert.That(revision).IsEqualTo(1);
     await Assert.That(payload).IsEqualTo($"{epoch}:1");

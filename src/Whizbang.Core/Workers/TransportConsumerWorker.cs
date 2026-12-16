@@ -1555,11 +1555,9 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       // Required: an unregistered serializer throws InvalidOperationException naming the type.
       var serializer = scopeServiceProvider.GetRequiredService<IEnvelopeSerializer>();
 
-      // Call generic SerializeEnvelope method via reflection
-      var genericMethod = typeof(IEnvelopeSerializer).GetMethod(nameof(IEnvelopeSerializer.SerializeEnvelope));
-      var boundMethod = genericMethod!.MakeGenericMethod(payloadType);
-      var serialized = (SerializedEnvelope)boundMethod.Invoke(serializer, [envelope])!;
-      jsonEnvelope = serialized.JsonEnvelope;
+      // The payload's type is known only at run time: the untyped member writes it under that type, with no
+      // SerializeEnvelope<T> built for it by reflection, which native AOT cannot guarantee (#3137).
+      jsonEnvelope = serializer.SerializeEnvelope(envelope).JsonEnvelope;
     }
 
     // The event catalog decides by name (reliable for a JsonElement payload); the payload's marker is the

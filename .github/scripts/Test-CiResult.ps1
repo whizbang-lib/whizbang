@@ -24,14 +24,18 @@
                     Build, verify-rebuild and reupload-reports must all be green; build is not required
                     when the change detector found no code (a docs-only merge builds nothing).
       docs-only     a push or PR whose change detector found only inert paths.
-      pr-fast       a pull request into develop (#2070): build, the analyzers and the unit and component
-                    suites must be green. The integration suites, Quality and pack run once, in the merge
+      pr-fast       a pull request into develop (#2070): build, the analyzers, the unit and component
+                    suites, and the native AOT host when the change reaches it, must be green. The integration suites, Quality and pack run once, in the merge
                     queue, which every change into develop passes through, and may be skipped here.
-      tested here   anything else: build, the analyzers, every suite and Quality must be green. A skip
-                    fails. Compile builds with the analyzers off (#2068), so Build - Analyzers is the
+      tested here   anything else: build, the analyzers, every suite, Quality, and the native AOT host when
+                    the change reaches it, must be green. A skip fails. Compile builds with the analyzers off (#2068), so Build - Analyzers is the
                     only job that enforces them; every other path proves a run where it went green.
                     In the merge queue the quality gate is queue-quality, one leg per pull request in
                     the group (#2070), in place of quality.
+
+    The native AOT host (Test - Native AOT, #3121) runs only when the change reaches a path its build or run
+    reads: Plan - Detect changes answers native-aot from .github/native-aot-paths.txt. When it answers false the
+    host is skipped and the skip counts as a pass, so an unrelated change is not blocked by it.
 
     On every path, any failed or canceled job fails the gate. A push to a release branch must also have
     built and packed, whatever path it took (#1208): that run is the one the stable publish promotes
@@ -83,6 +87,10 @@ $ErrorActionPreference = 'Stop'
 # round) reads as "missing", which fails every path that requires it: loud, not silent.
 $script:Suites = @('unit-tests', 'component-tests', 'postgres-integration', 'inmemory-integration', 'rabbitmq-integration',
     'servicebus-integration', 'azureblob-integration', 'general-integration')
+
+# The native AOT host (#3121): not one of the suites above (it collects no coverage and Quality does not wait for it),
+# and path-filtered, so it is required only when the change reaches it.
+$script:NativeAotJob = 'native-aot'
 
 # The gate job's name in the run a release PR yields to. Same workflow, so the same name.
 $script:GateJobName = "Gate $([char]0x00B7) CI result"   # the middle dot, kept ASCII-only in source
@@ -144,6 +152,16 @@ function Get-CiVerdict {
     if ($result -ne 'success' -and $result -notin @('failure', 'cancelled')) { $problems.Add("$job is $result, but $why") }
   }
 
+  # The native AOT host runs only when the change reaches a path its build or run reads (the change detector's
+  # native-aot answer, from .github/native-aot-paths.txt). Unaffected, its skip is a pass, so an unrelated change is
+  # not blocked; affected, or with no answer at all, it must be green. Only this run's own paths ask: a reused,
+  # fast-forward or yielded run stands on a run whose gate already required it.
+  $requireNativeAot = {
+    if ((Get-NeedOutput -Needs $NeedsTable -Job 'changes' -Name 'native-aot') -ne 'false') {
+      & $require $script:NativeAotJob 'the change reaches the native AOT host'
+    }
+  }
+
   switch ($path) {
     'yielded' {
       $run = Get-NeedOutput -Needs $NeedsTable -Job 'release-pr' -Name 'coverage-run-id'
@@ -169,6 +187,7 @@ function Get-CiVerdict {
     'pr-fast' {
       $why = 'a pull request into develop runs the fast gates itself'
       foreach ($job in @('build', 'analyzers', 'unit-tests', 'component-tests')) { & $require $job $why }
+      & $requireNativeAot
     }
     default {
       $why = 'nothing proves this tree was tested anywhere else'
@@ -181,6 +200,7 @@ function Get-CiVerdict {
       } elseif (-not ($EventName -eq 'pull_request' -and $Actor -eq 'dependabot[bot]')) {
         & $require 'quality' $why
       }
+      & $requireNativeAot
     }
   }
 

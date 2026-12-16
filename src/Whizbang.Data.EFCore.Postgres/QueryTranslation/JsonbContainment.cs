@@ -28,8 +28,8 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// </para>
 /// <para>
 /// These methods are never called. They exist so a rewritten expression tree has something for EF
-/// Core to translate, and each is registered with <c>HasDbFunction(...).HasTranslation(...)</c> by
-/// <see cref="JsonbContainmentModelExtensions.UseWhizbangJsonbContainment"/>. One overload per CLR
+/// Core to translate, and each is translated by <see cref="JsonbContainmentTranslatorPlugin"/>; a model opts into the
+/// rewrite with <see cref="JsonbContainmentModelExtensions.UseWhizbangJsonbContainment"/>. One overload per CLR
 /// type is required because EF Core needs a closed method with mappable parameter types; an open
 /// generic cannot be registered.
 /// </para>
@@ -712,25 +712,30 @@ public static class JsonbContainment {
 /// <docs>fundamentals/perspectives/jsonb-containment</docs>
 public static class JsonbContainmentModelExtensions {
   /// <summary>
-  /// Registers every <see cref="JsonbContainment"/> overload with its SQL translation. Without this
-  /// the rewriter stands down, so a model that has not opted in keeps the extraction form.
+  /// The model annotation that opts a model into the containment rewrite. It is an annotation, not a registered
+  /// function, so it survives into a compiled model (#3105).
+  /// </summary>
+  public const string ANNOTATION_NAME = "Whizbang:JsonbContainment";
+
+  /// <summary>
+  /// Opts the model into the containment rewrite. Without this the rewriter stands down, so a model that has not
+  /// opted in keeps the extraction form. The markers' SQL translation is a context service added by the Whizbang
+  /// options switches, not part of the model, so the model can be compiled.
   /// </summary>
   /// <param name="modelBuilder">The model being configured.</param>
   /// <returns>The same builder, for chaining.</returns>
   public static ModelBuilder UseWhizbangJsonbContainment(this ModelBuilder modelBuilder) {
     ArgumentNullException.ThrowIfNull(modelBuilder);
 
-    foreach (var overload in JsonbContainment.Overloads) {
-      modelBuilder.HasDbFunction(overload).HasTranslation(JsonbContainment.Emit);
-    }
-
-    foreach (var overload in JsonbContainment.SetOverloads) {
-      modelBuilder.HasDbFunction(overload).HasTranslation(JsonbContainment.EmitSet);
-    }
-
-    // The document builders a filter on a promoted jsonb column is compiled into.
-    JsonbDocument.Register(modelBuilder);
-
-    return modelBuilder;
+    // An annotation and not a registered function (#3105): a function with a custom translation stops
+    // `dotnet ef dbcontext optimize` from generating a compiled model, which native AOT requires. The translation is a
+    // service, JsonbContainmentTranslatorPlugin, added by UseWhizbangFunctions and UseWhizbangPhysicalFields.
+    return modelBuilder.HasAnnotation(ANNOTATION_NAME, true);
   }
+
+  /// <summary>Whether a model has opted into the containment rewrite.</summary>
+  /// <param name="model">The model being queried.</param>
+  /// <returns>True when <see cref="UseWhizbangJsonbContainment"/> configured it.</returns>
+  internal static bool IsOptedIn(Microsoft.EntityFrameworkCore.Metadata.IReadOnlyModel model) =>
+    model.FindAnnotation(ANNOTATION_NAME)?.Value is true;
 }

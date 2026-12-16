@@ -65,6 +65,10 @@ public static class WhizbangDbContextOptionsBuilderExtensions {
     // depends on the candidate values and those are not known until the command is built.
     optionsBuilder.ReplaceService<IRelationalParameterBasedSqlProcessorFactory, ContainmentParameterProcessorFactory>();
 
+    // The markers the containment rewrite plants are translated by a service, not by functions in the model, so the
+    // model can be compiled for native AOT (#3105).
+    JsonbContainmentOptionsExtension.AddTo(optionsBuilder);
+
 
     return optionsBuilder;
   }

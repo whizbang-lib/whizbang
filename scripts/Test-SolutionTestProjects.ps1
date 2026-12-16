@@ -27,7 +27,7 @@ $ErrorActionPreference = 'Stop'
 
 # Every type the test runners know (Directory.Build.targets <WhizbangKnownTestTypes>). Adding one means
 # teaching every reader; .github/scripts/Test-WhizbangTestType.ps1 checks that each one knows it.
-$KnownTestTypes = @('Unit', 'Component', 'Integration', 'Benchmark', 'Soak')
+$KnownTestTypes = @('Unit', 'Component', 'Integration', 'Benchmark', 'Soak', 'NativeAot')
 
 # Path relative to the repository root -> why it is not in the solution.
 $Excluded = @{

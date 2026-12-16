@@ -59,7 +59,7 @@ public sealed class JsonbContainmentRewriter(IModel? model) : ExpressionVisitor 
     // Both acting would compile a filter twice.
     && JsonbContainmentSwitch.RewritesExpressionTree
     && ProviderCapabilities.ContainmentRewriteRequired
-    && _model.FindDbFunction(JsonbContainment.Overloads[0]) is not null;
+    && JsonbContainmentModelExtensions.IsOptedIn(_model);
 
   private int _negationDepth;
   private int _predicateDepth;

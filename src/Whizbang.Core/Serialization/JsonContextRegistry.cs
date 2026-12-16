@@ -17,7 +17,7 @@ namespace Whizbang.Core.Serialization;
 /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:RegisterConverter_WithConverterInstance_AddsToConverterCollectionAsync</tests>
 /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:RegisterConverter_WithNull_ThrowsArgumentNullExceptionAsync</tests>
 /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_WithRegisteredConverters_IncludesConvertersInOptionsAsync</tests>
-/// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_IsAOTCompatible_NoReflectionAsync</tests>
+/// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_HasATypeInfoResolverAsync</tests>
 /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:RegisteredConverters_AreInstantiatedAtCompileTime_NotRuntimeAsync</tests>
 /// Registry for automatically collecting JsonSerializerContext instances from all loaded assemblies.
 /// Uses ModuleInitializer pattern to allow libraries to self-register their contexts.
@@ -149,6 +149,11 @@ public static class JsonContextRegistry {
   // registration drops the copy under _typeNameGate and the next lookup rebuilds it (#1756).
   private static FrozenDictionary<string, (Type type, IJsonTypeInfoResolver resolver)>? _typeNameSnapshot;
   private static readonly Lock _typeNameGate = new();
+
+  // The same registrations keyed by the type's full name alone (the name with its assembly part cut off), for the
+  // type binder's assembly-rename pass (#3137). A full name two different types share maps to null: ambiguous.
+  // Dropped with _typeNameSnapshot on every registration and rebuilt on the next lookup.
+  private static FrozenDictionary<string, Type?>? _fullNameSnapshot;
 
   /// <summary>
   /// Registers a JsonSerializerContext resolver.
@@ -295,7 +300,8 @@ public static class JsonContextRegistry {
   /// to ensure infrastructure types (MessageHop, MessageId) take precedence.
   /// </summary>
   /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_WithRegisteredConverters_IncludesConvertersInOptionsAsync</tests>
-  /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_IsAOTCompatible_NoReflectionAsync</tests>
+  /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_HasATypeInfoResolverAsync</tests>
+  /// <tests>tests/Whizbang.NativeAot.Integration.Tests/Json/CombinedJsonOptionsTests.cs:CombinedOptions_RoundTripAMessageOfThisAssembly_WithoutReflectionAsync</tests>
   /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:RegisteredConverters_AreInstantiatedAtCompileTime_NotRuntimeAsync</tests>
   /// <returns>JsonSerializerOptions with all registered contexts</returns>
   public static JsonSerializerOptions CreateCombinedOptions() =>
@@ -518,6 +524,7 @@ public static class JsonContextRegistry {
     lock (_typeNameGate) {
       _typeNameMappings[normalizedName] = (type, resolver);
       Volatile.Write(ref _typeNameSnapshot, null);
+      Volatile.Write(ref _fullNameSnapshot, null);
     }
   }
 
@@ -578,6 +585,37 @@ public static class JsonContextRegistry {
     }
     type = entry.type;
     return true;
+  }
+
+  /// <summary>
+  /// The one registered type whose name, with its assembly part cut off, is <paramref name="fullName"/>: what the type
+  /// binder looks up when a sender's assembly name matches no registration (an assembly rename). No reflection: only
+  /// names a generated JSON context registered are searched.
+  /// </summary>
+  /// <param name="fullName">A type's full name with no assembly part (<c>Namespace.Type</c>, generic arguments kept).</param>
+  /// <param name="type">The registered type, or null when none, or more than one different type, has that full name.</param>
+  /// <returns>True when exactly one type is registered under that full name.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/MultiPassMessageTypeBinderTests.cs:Bind_AssemblyNameWrong_HitsPass3Async</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/MultiPassMessageTypeBinderTests.cs:Bind_AFullNameTwoRegisteredTypesShare_IsAMissAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/MultiPassMessageTypeBinderTests.cs:Bind_ANameRegisteredAfterAnEarlierLookup_IsFoundByPass3Async</tests>
+  internal static bool TryGetTypeByFullName(string fullName, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Type? type) {
+    var index = Volatile.Read(ref _fullNameSnapshot) ?? _freezeFullNames();
+    index.TryGetValue(fullName, out type);
+    return type is not null;
+  }
+
+  // Rebuilt under the gate, as _freezeTypeNames is, so it holds every registration completed before it
+  private static FrozenDictionary<string, Type?> _freezeFullNames() {
+    lock (_typeNameGate) {
+      var byFullName = new Dictionary<string, Type?>(StringComparer.Ordinal);
+      foreach (var (name, entry) in _typeNameMappings) {
+        var fullName = Messaging.EventTypeMatchingHelper.ExtractTypeFullName(name);
+        byFullName[fullName] = byFullName.TryGetValue(fullName, out var seen) && seen != entry.type ? null : entry.type;
+      }
+      var snapshot = byFullName.ToFrozenDictionary(StringComparer.Ordinal);
+      Volatile.Write(ref _fullNameSnapshot, snapshot);
+      return snapshot;
+    }
   }
 
   /// <summary>
