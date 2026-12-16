@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (c) whizbang-lib contributors.
+     SPDX-License-Identifier: MIT -->
+<!-- upstream-workaround: ChilliCream/graphql-platform#10566
+     WORKAROUND, to be removed once https://github.com/ChilliCream/graphql-platform/issues/10566 is fixed.
+     Roots the whole HotChocolate.AspNetCore pipeline assembly, which declares schema type interceptors, for a trimmed or
+     native AOT publish that serves GraphQL over HTTP, so the native binary is bigger. Added by
+     SoftwareExtravaganza.Whizbang.Transports.HotChocolate.targets only when the publish resolves that assembly. -->
+<linker>
+  <assembly fullname="HotChocolate.AspNetCore.Pipeline" preserve="all" />
+</linker>

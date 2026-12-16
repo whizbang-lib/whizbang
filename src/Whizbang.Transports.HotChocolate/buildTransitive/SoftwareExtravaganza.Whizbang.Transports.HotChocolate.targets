@@ -1,0 +1,44 @@
+<Project>
+  <!-- Copyright (c) whizbang-lib contributors.
+       SPDX-License-Identifier: MIT -->
+  <!-- upstream-workaround: ChilliCream/graphql-platform#10566
+       WORKAROUND, to be removed once https://github.com/ChilliCream/graphql-platform/issues/10566 is fixed.
+
+       HotChocolate 16 creates its schema type interceptors from Type values it keeps without trimming annotations, and
+       reads the members of its own input, output, filtering, sorting and paging types by reflection, so a trimmed or
+       native AOT publish drops what schema creation needs and the schema fails to build ("A suitable constructor for
+       type 'HotChocolate.Fetching.DataLoaderRootFieldTypeInterceptor' could not be located"). Until HotChocolate
+       annotates those paths, an application that publishes with PublishAot or PublishTrimmed gets the descriptors
+       below, which root WHOLE HotChocolate and GreenDonut assemblies (HotChocolate.Data among them: its filter type
+       interceptor fails the same way), and the application's own assembly whole too, because HotChocolate reads the
+       members of the application's GraphQL types by reflection (a sort or filter input type of a trimmed class loses its
+       fields). Nothing in them is trimmed, so the native binary is noticeably bigger than it would otherwise be.
+
+       Set WhizbangRootHotChocolateAssemblies to false to leave all of it out (for instance once the application roots
+       what it needs itself), or WhizbangRootApplicationAssembly to false to keep the HotChocolate roots and root the
+       application's GraphQL types another way (a TrimmerRootDescriptor of its own, or the types in a separate assembly
+       it roots). The list of upstream workarounds, and the weekly check that says when one can go, is in
+       .github/upstream-workarounds.txt in the Whizbang repository. -->
+  <PropertyGroup>
+    <WhizbangRootHotChocolateAssemblies Condition="'$(WhizbangRootHotChocolateAssemblies)' == ''">true</WhizbangRootHotChocolateAssemblies>
+    <WhizbangRootApplicationAssembly Condition="'$(WhizbangRootApplicationAssembly)' == ''">true</WhizbangRootApplicationAssembly>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(WhizbangRootHotChocolateAssemblies)' == 'true' and ('$(PublishAot)' == 'true' or '$(PublishTrimmed)' == 'true')">
+    <TrimmerRootDescriptor Include="$(MSBuildThisFileDirectory)Whizbang.Transports.HotChocolate.ILLink.xml" />
+    <TrimmerRootAssembly Include="$(AssemblyName)" Condition="'$(WhizbangRootApplicationAssembly)' == 'true'" />
+  </ItemGroup>
+
+  <!-- HotChocolate.AspNetCore, which serves GraphQL over HTTP, is the application's choice (the transport does not
+       reference it), so its pipeline assembly is rooted only when the publish resolves it. A descriptor naming an
+       assembly the publish does not have would only produce a warning. -->
+  <Target Name="WhizbangRootHotChocolateAspNetCore"
+          BeforeTargets="PrepareForPublish"
+          DependsOnTargets="ResolveAssemblyReferences"
+          Condition="'$(WhizbangRootHotChocolateAssemblies)' == 'true' and ('$(PublishAot)' == 'true' or '$(PublishTrimmed)' == 'true')">
+    <ItemGroup>
+      <TrimmerRootDescriptor Include="$(MSBuildThisFileDirectory)Whizbang.Transports.HotChocolate.AspNetCore.ILLink.xml"
+                             Condition="'@(ReferencePath->WithMetadataValue('Filename', 'HotChocolate.AspNetCore.Pipeline'))' != ''" />
+    </ItemGroup>
+  </Target>
+</Project>
