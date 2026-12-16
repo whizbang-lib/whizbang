@@ -180,6 +180,69 @@ public class SplitPhysicalFieldReloadTests : EFCoreTestBase {
     await Assert.That(archived[0].Model.Note).IsEqualTo("kept");
   }
 
+  // #3063: a Split model's deleted record still in the table is read with its promoted fields from its columns; the reads
+  // join the caller's transaction, and a stream whose records were all archived is read from the archive in it too.
+  [Test]
+  public async Task ReadLatestDeletedLife_OfASplitModel_InTheTableOrArchived_HasThePromotedFields_InTheCallersTransactionAsync() {
+    var streamId = Guid.CreateVersion7();
+    var eventStore = new InMemoryEventStore();
+    await _appendAsync(eventStore, streamId, new SplitReloadStatusSetEvent { StreamId = streamId, Status = "closed", Priority = 4 });
+    await _runAsync(eventStore, streamId, null, expectedEvents: 1);
+    var deleting = Guid.CreateVersion7();
+    await _executeAsync($"UPDATE {TABLE_NAME} SET deleted_id = '{deleting}', deleted_at = '1970-01-02T00:00:00Z' WHERE id = '{streamId}'");
+
+    await using var context = CreateDbContext();
+    IPerspectiveStore<SplitReloadModel> store = new EFCorePostgresPerspectiveStore<SplitReloadModel>(context, TABLE_NAME);
+    await using var transaction = await context.Database.BeginTransactionAsync();
+    var inTable = await store.ReadLatestDeletedLifeAsync(streamId);
+    var among = await store.DeletedAmongAsync([streamId]);
+    await transaction.CommitAsync();
+    await _executeAsync($"SELECT wh_archive_deleted_lives('{TABLE_NAME}', interval '1 day', 10)");
+    await using var archiving = await context.Database.BeginTransactionAsync();
+    var archived = await store.ReadLatestDeletedLifeAsync(streamId);
+    await store.RemoveDeletedLivesAsync(streamId, [deleting]);
+    await archiving.CommitAsync();
+
+    await Assert.That(inTable!.DeletedId).IsEqualTo(deleting);
+    await Assert.That((inTable.Model.Status, inTable.Model.Priority)).IsEqualTo(("closed", 4))
+      .Because("a Split field lives only in its column, which the deleted record keeps");
+    await Assert.That(among).IsEquivalentTo([streamId]);
+    await Assert.That((archived!.Model.Status, archived.Model.Priority)).IsEqualTo(("closed", 4));
+  }
+
+  // A lens over a Split model tracks the rows it reads, deleted ones included: the store's reads of the live record let go of
+  // a held live row only, never mistaking the stream's deleted record for it.
+  [Test]
+  public async Task AStreamsTrackedDeletedRecord_IsNotTheLiveRowTheStoreReadsAsync() {
+    var streamId = Guid.CreateVersion7();
+    var eventStore = new InMemoryEventStore();
+    await _appendAsync(eventStore, streamId, new SplitReloadStatusSetEvent { StreamId = streamId, Status = "open", Priority = 2 });
+    await _runAsync(eventStore, streamId, null, expectedEvents: 1);
+    await _executeAsync($"""
+      INSERT INTO {TABLE_NAME}
+      SELECT (jsonb_populate_record(NULL::{TABLE_NAME}, to_jsonb(t)
+        || jsonb_build_object('deleted_id', '{Guid.CreateVersion7()}', 'deleted_at', '1970-01-02T00:00:00Z', 'status', 'gone'))).*
+      FROM {TABLE_NAME} t WHERE t.id = '{streamId}'
+      """);
+
+    await using var context = CreateDbContext();
+    var tracked = await new EFCorePostgresLensQuery<SplitReloadModel>(context, TABLE_NAME).DefaultScope.IncludeDeleted().Query.ToListAsync();
+    IPerspectiveStore<SplitReloadModel> store = new EFCorePostgresPerspectiveStore<SplitReloadModel>(context, TABLE_NAME);
+    var live = await store.GetByStreamIdAsync(streamId);
+    var many = await store.ReadForApplyManyAsync([streamId]);
+
+    await Assert.That(tracked.Count).IsEqualTo(2).Because("the lens tracked the live record and the deleted one");
+    await Assert.That(live!.Status).IsEqualTo("open");
+    await Assert.That(many![streamId].Model!.Status).IsEqualTo("open");
+  }
+
+  private async Task _executeAsync(string sql) {
+    await using var connection = new NpgsqlConnection(ConnectionString);
+    await connection.OpenAsync();
+    await using var command = new NpgsqlCommand(sql, connection);
+    await command.ExecuteNonQueryAsync();
+  }
+
   private async Task<Guid> _seedAsync(string status, int priority) {
     var streamId = Guid.CreateVersion7();
     var eventStore = new InMemoryEventStore();

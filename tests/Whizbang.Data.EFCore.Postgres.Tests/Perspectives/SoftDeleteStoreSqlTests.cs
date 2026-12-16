@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using TUnit.Assertions;
@@ -65,6 +67,37 @@ public class SoftDeleteStoreSqlTests {
     await Assert.That(lives[0].Data).Contains("updated");
     await Assert.That(lives[1].DeletedId).IsEqualTo(deleting);
     await Assert.That(lives[1].Data).Contains("deleted").Because("the deleted record is not the upsert's to change");
+  }
+
+  // A store reads a stream's deleted records only where it keeps them: not while a blue-green rebuild redirects the flow to
+  // a shadow table (the rebuild fills it on its own), and not at all over a context that maps no lives or a provider that
+  // is not PostgreSQL, where a removal is a no-op.
+  [Test]
+  public async Task AStoreThatReadsNoLives_ReadsNoDeletedRecord_AndRemovesNoneAsync() {
+    await using var db = await LivesDatabase.CreateAsync("lives_none");
+    var stream = Guid.CreateVersion7();
+    await _insertAsync(db, stream, Guid.CreateVersion7(), DateTimeOffset.UnixEpoch, "deleted");
+    await using var context = db.Context();
+    IPerspectiveStore<LivesOrder> store = new EFCorePostgresPerspectiveStore<LivesOrder>(context, LivesDatabase.ORDER_TABLE);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    await using var inMemory = new TestDbContext(new DbContextOptionsBuilder<TestDbContext>()
+      .UseInMemoryDatabase(Guid.CreateVersion7().ToString())
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
+    IPerspectiveStore<TestModel> noLives = new EFCorePostgresPerspectiveStore<TestModel>(inMemory, "test_perspective");
+
+    PerspectiveStoredLife<LivesOrder>? redirectedRead;
+    IReadOnlySet<Guid>? redirectedAmong;
+    using (PerspectiveTableRedirect.Begin(LivesDatabase.ORDER_TABLE, LivesDatabase.ORDER_TABLE + "_shadow")) {
+      redirectedRead = await store.ReadLatestDeletedLifeAsync(stream);
+      redirectedAmong = await store.DeletedAmongAsync([stream]);
+    }
+    await noLives.RemoveDeletedLivesAsync(stream, null);
+
+    await Assert.That(redirectedRead).IsNull();
+    await Assert.That(redirectedAmong).IsNull().Because("a store that reads no lives cannot answer for a batch");
+    await Assert.That(await noLives.ReadLatestDeletedLifeAsync(stream)).IsNull();
+    await Assert.That(await noLives.DeletedAmongAsync([stream])).IsNull();
+    await Assert.That(await store.ReadLatestDeletedLifeAsync(stream)).IsNotNull().Because("outside the redirect the record is read");
   }
 
   [Test]

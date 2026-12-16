@@ -264,6 +264,44 @@ public class CollectiveStampsSqlTests : EFCoreTestBase {
       .Because("the hot and the archived stamp each say the apply reached the record; only the third is caught up");
   }
 
+  // An apply recorded with no tenant (a collective scoped to no tenant) is pending at any tenant's record's return, and is
+  // read back with no tenant.
+  [Test]
+  public async Task Pending_ReadsAnApplyWithNoTenant_WithNoTenantAsync() {
+    var (row, life) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    var model = await _scalarAsync<int>("SELECT wh_collective_model_key(@m)", ("m", MODEL));
+    var apply = await _scalarAsync<long>(
+      "INSERT INTO wh_collective_apply_progress (event_id, entry_key, through_id, completed, applied_at, stamped, tenant, model_key, coverage) "
+      + "VALUES (@e, 'H.Apply:M', NULL, true, now(), true, NULL, @m, 2) RETURNING apply_id",
+      ("e", await _collectiveAsync(20)), ("m", model));
+    var absence = await _scalarAsync<long>(
+      "INSERT INTO wh_collective_absences (model_name, row_id, life_id, kind, tenant, left_mark, returned_mark) "
+      + "VALUES (@n, @r, @l, 1, 'tenant-a', 10, 30) RETURNING absence_id",
+      ("n", MODEL), ("r", row), ("l", life));
+
+    var pending = await CollectiveStamps.PendingAsync(_database(), absence, 10, CancellationToken.None);
+
+    await Assert.That(pending.Select(static p => (p.ApplyId, p.Tenant))).IsEquivalentTo([(apply, (string?)null)]);
+  }
+
+  // #3028 D8: a forced loss is read back with the tenant its apply recorded, or none.
+  [Test]
+  public async Task ForcedLosses_AreReadWithTheirTenant_OrNoneAsync() {
+    var (tenanted, untenanted) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    foreach (var (applyId, collective, tenant) in new[] { (9001L, tenanted, (string?)"tenant-a"), (9002L, untenanted, null) }) {
+      await _executeAsync(
+        "INSERT INTO wh_collective_retention_losses (operation, requested_by, reason, stream_id, apply_id, collective_id, entry_key, tenant, "
+        + "held_stamps, awaited, unfinished) VALUES ('purge', 'ops', 'test', @s, @a, @c, 'H.Apply:M', @t, true, false, false)",
+        ("s", Guid.CreateVersion7()), ("a", applyId), ("c", collective), ("t", (object?)tenant ?? DBNull.Value));
+    }
+
+    var losses = await CollectiveStamps.ForcedLossesAsync(_database(), [9001L, 9002L], CancellationToken.None);
+
+    await Assert.That(losses.Select(static l => (l.ApplyId, l.Tenant, l.RecordedNow))).IsEquivalentTo([
+      (9001L, (string?)"tenant-a", true), (9002L, (string?)null, true),
+    ], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+  }
+
   // #3028 A.7 with D8: an apply whose collective an operator purged anyway (payload_lost_at) is left out of every replay, so
   // a return does not wait on it: it is not pending, and the absence can close.
   [Test]

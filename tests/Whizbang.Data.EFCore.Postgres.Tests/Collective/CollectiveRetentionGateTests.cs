@@ -45,6 +45,26 @@ public class CollectiveRetentionGateTests : EFCoreTestBase {
     await Assert.That(await _streamOfAsync(sql, unknownApply)).IsNull().Because("a collective stored nowhere names no stream");
   }
 
+  // A stream's dependents are read with the tenant each apply recorded, or none.
+  [Test]
+  public async Task AStreamsDependents_AreReadWithTheirTenant_OrNoneAsync() {
+    var sql = new CollectiveRetentionSql(ConnectionString);
+    var model = await sql.ModelAsync();
+    var (stream, events) = await sql.SeedStreamAsync(2);
+    var tenanted = await sql.ApplyAsync(events[0], model, stamps: 1);
+    var untenanted = await sql.ApplyAsync(events[1], model, stamps: 1);
+    await sql.ExecuteAsync("UPDATE wh_collective_apply_progress SET tenant = NULL WHERE apply_id = @a", ("a", untenanted));
+    _ = await sql.StampAsync(model, Guid.CreateVersion7(), tenanted);
+    _ = await sql.StampAsync(model, Guid.CreateVersion7(), untenanted);
+    await using var connection = await sql.OpenAsync();
+
+    var dependents = await Whizbang.Data.Postgres.Collective.CollectiveStreamRetention.DependentsAsync(
+      connection, null, string.Empty, [stream], CancellationToken.None);
+
+    await Assert.That(dependents.Select(static d => (d.ApplyId, d.Tenant)).OrderBy(static d => d.ApplyId).ToList())
+      .IsEquivalentTo([(tenanted, (string?)"tenant-a"), (untenanted, (string?)null)], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+  }
+
   [Test]
   public async Task APurge_WithLiveStampsOrOpenAbsences_IsRefusedAsync() {
     var sql = new CollectiveRetentionSql(ConnectionString);
