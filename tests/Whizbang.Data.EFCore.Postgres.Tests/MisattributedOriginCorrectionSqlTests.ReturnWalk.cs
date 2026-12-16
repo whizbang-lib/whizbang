@@ -101,6 +101,8 @@ public partial class MisattributedOriginCorrectionSqlTests {
 
     var statements = await StatementWorkProbe.MeasureAsync(conn, async () => {
       for (var cycle = 0; cycle < calls; cycle++) {
+        // Every pooled session in the process gone, as a schema initialization anywhere in the process leaves them.
+        NpgsqlConnection.ClearAllPools();
         returned += (await step.CorrectAsync(services, CancellationToken.None)).ReturnedToWriters;
       }
     });
