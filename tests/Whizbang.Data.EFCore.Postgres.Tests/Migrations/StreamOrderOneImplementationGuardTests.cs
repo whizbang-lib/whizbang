@@ -58,6 +58,10 @@ public partial class StreamOrderOneImplementationGuardTests {
   [GeneratedRegex(@"\b" + POSITION + @"\w*\s*[<>]=?\s*[\w.(]*?\b" + POSITION + @"\b", RegexOptions.IgnoreCase)]
   private static partial Regex PositionsCompared();
 
+  // Two ids compared as positions, in any function (#3135 audit: the id guard reads a roster and missed 455 and 761).
+  [GeneratedRegex(@"[\w.]*\b(?:event_id|message_id)\s*[<>]=?\s*[\w.]*?(?:event_id|message_id|after_id)\b", RegexOptions.IgnoreCase)]
+  private static partial Regex IdsCompared();
+
   // A position and an id compared as one row value, (position, id) > (position, id): a pairwise placement.
   [GeneratedRegex(@"\(\s*[\w.]*" + POSITION + @"\s*,\s*[\w.]*(?:event_id|message_id)\s*\)\s*[<>]", RegexOptions.IgnoreCase)]
   private static partial Regex PositionAndIdCompared();
@@ -80,13 +84,30 @@ public partial class StreamOrderOneImplementationGuardTests {
   private static readonly (string Function, string Text, string Reason)[] _allowedSql = [
     ("_wh_emit_received_events", "se.origin_stream_version < applied.origin_stream_version",
       "the receive chain judges one arriving event against the events its perspectives already applied, on the inbox "
-      + "path, where reading the whole stream per event is not affordable; it follows the same rule (1201, 1202)"),
+      + "path, from the cursor's origin marks, where reading the whole stream per event is not affordable. The #3135 "
+      + "audit found these tests over-flag (an extra rewind) when commit sequences are inverted and never under-flag; "
+      + "bringing them onto the one order is left as a follow-up of #3132"),
     ("_wh_emit_received_events", "se.origin_commit_sequence < applied.origin_commit_sequence",
       "the same judgement, by the commit sequences where either event carries no version"),
     ("_wh_emit_received_events", "o.origin_stream_version > se.origin_stream_version",
       "the receive chain places one arriving event before the first stored event of its origin it precedes"),
     ("_wh_emit_received_events", "o.origin_commit_sequence > se.origin_commit_sequence",
       "the same placement, by the commit sequences where either event carries no version"),
+    ("_wh_emit_received_events", "p.message_id > k.message_id",
+      "the receive placement's last resort for an event without an origin position, after the positions and versions "
+      + "(StreamOrderNeverByIdGuardTests allows it for the same reason)"),
+    ("_wh_emit_received_events", "p.message_id > r.message_id", "the same, under rule 2"),
+    ("_wh_emit_received_events", "o.event_id > se.event_id", "the same, for the straggler judgement"),
+    ("claim_orphaned_perspective_events", "earlier.event_id < pe.event_id",
+      "the transitional claim query kept until the stream-order indexes are built (StreamOrderNeverByIdGuardTests)"),
+    ("wh_continue_outbox_streams", "o.message_id <= ow.o_after_id",
+      "an outbox continuation's lease boundary: the rows this instance leased in this pass, up to the id it claimed "
+      + "through; it decides no received stream's order"),
+    ("wh_rewind_row_fan_outs_missed", "es.event_id > k.after_id",
+      "committed after a row took a key, across streams: the commit sequence first and the id only for an unstamped "
+      + "start, CollectiveReplayStart's fallback; never a stream's order by its origins"),
+    ("wh_settle_id_ordered_rewind_flags", "te.event_id < c.last_event_id",
+      "recognizes the flags the retired id-order rule raised, so it reads the id as that rule did, to settle them"),
     ("wh_origin_version_ask", "ORDER BY es.origin_commit_sequence LIMIT v_bound",
       "a keyset walk over one origin's events across every stream: a page boundary, never a stream's order"),
     ("wh_origin_version_ask_among", "ORDER BY es.origin_commit_sequence LIMIT v_bound",
@@ -97,12 +118,6 @@ public partial class StreamOrderOneImplementationGuardTests {
     ("_wh_supersedes", "p_origin_sequence > p_other_origin_sequence",
       "which copy of a superseding key is the newer: given no versions, and read by the integrity lanes; converting it is "
       + "tracked apart (OriginVersionBeforeSequenceGuardTests allows it for the same reason)"),
-    ("wh_rewind_fan_out_rows_applied_late", "es.origin_stream_version > v_origin_version",
-      "#3132 scope addition: brought onto the one order in the next change (1393); this allowance goes with it"),
-    ("wh_rewind_fan_out_rows_applied_late", "(es.origin_stream_version, es.event_id) > (v_origin_version",
-      "the same"),
-    ("wh_rewind_fan_out_rows_applied_late", "(es.origin_commit_sequence, es.event_id) > (v_origin_sequence",
-      "the same"),
     ("wh_verified_placement_candidates", "ELSE n.origin_stream_version",
       "finds the stored neighbors of one event being verified, by the version or origin version it carries: a lookup, "
       + "never a stream's order"),
@@ -215,6 +230,11 @@ public partial class StreamOrderOneImplementationGuardTests {
           WHERE (es.origin_commit_sequence, es.event_id) > (v_origin_sequence, p_event);
         END;
         $$ LANGUAGE plpgsql;
+        CREATE OR REPLACE FUNCTION __SCHEMA__.wh_compares_ids(p_after UUID) RETURNS void AS $$
+        BEGIN
+          PERFORM 1 FROM __SCHEMA__.wh_event_store es, __SCHEMA__.wh_event_store o WHERE o.event_id > es.event_id;
+        END;
+        $$ LANGUAGE plpgsql;
         CREATE OR REPLACE FUNCTION __SCHEMA__.wh_reads_the_order(p_stream UUID) RETURNS BOOLEAN AS $$
           SELECT EXISTS (SELECT 1 FROM __SCHEMA__.wh_received_stream_order(p_stream, TRUE) o
                          WHERE o.ordered_version <> o.stored_version)
@@ -241,9 +261,9 @@ public partial class StreamOrderOneImplementationGuardTests {
     var csharpFlagged = _csharpFindings("Probe.cs", csharp).Select(f => f.Text).ToList();
 
     await Assert.That(sqlFlagged).IsEquivalentTo(
-      ["wh_compares_versions", "wh_inversion_by_id", "wh_places_one_against_another", "wh_ranks_by_sequence"])
+      ["wh_compares_ids", "wh_compares_versions", "wh_inversion_by_id", "wh_places_one_against_another", "wh_ranks_by_sequence"])
       .Because("a neighbor inversion, a ranking by an origin position, two positions compared and a position and an id "
-        + "compared as one row value against a variable are each flagged; a function that reads the one implementation, "
+        + "compared as one row value against a variable, and two ids compared, are each flagged; a function that reads the one implementation, "
         + "the implementation itself and a comment are not");
     await Assert.That(csharpFlagged).IsEquivalentTo([csharp[0], csharp[1], csharp[2], csharp[3], csharp[4], csharp[5]],
       TUnit.Assertions.Enums.CollectionOrdering.Matching)
@@ -256,7 +276,7 @@ public partial class StreamOrderOneImplementationGuardTests {
   private static List<Finding> _sqlFindings(Dictionary<string, string> functions) {
     var findings = new List<Finding>();
     foreach (var (function, body) in functions.Where(f => f.Key != SQL_ORDER)) {
-      foreach (var pattern in new[] { NeighborRead(), RankedByPosition(), PositionsCompared(), PositionAndIdCompared() }) {
+      foreach (var pattern in new[] { NeighborRead(), RankedByPosition(), PositionsCompared(), PositionAndIdCompared(), IdsCompared() }) {
         foreach (Match match in pattern.Matches(body)) {
           var start = Math.Max(0, match.Index - 40);
           var end = Math.Min(body.Length, match.Index + match.Length + 40);

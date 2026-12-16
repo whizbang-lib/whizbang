@@ -25,7 +25,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [Category("Integration")]
 [Category("CollectiveEvents")]
 [Category("Shard3")]
-public class FanOutLateApplyRewindSqlTests : EFCoreTestBase {
+public partial class FanOutLateApplyRewindSqlTests : EFCoreTestBase {
   private const string PERSPECTIVE = "Whizbang.Data.EFCore.Postgres.Tests.Perspectives.FanOutReplayOrderPerspective";
   private const string TENANT = "tenant-late-fan-out";
 
