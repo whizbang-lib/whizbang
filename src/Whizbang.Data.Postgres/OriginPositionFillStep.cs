@@ -467,6 +467,8 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
   /// asks ran, so neither moved while it kept failing. A source that throws is logged by name with its exception, counted,
   /// and answers nothing; cancellation is shutdown and propagates.
   /// </summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PlacedChildReask.cs:Step_APlacedChildAskThatFails_StillSendsTheWalksAndTheVersionAsks_AndCountsTheFailureAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PlacedChildReask.cs:Step_ShutdownDuringAnAsk_EndsTheCycle_AndIsNoSourceFailureAsync</tests>
   private sealed class SourceFailures(ILogger logger, StreamIntegrityMetrics? metrics) {
     /// <summary>The sources that failed this cycle, in the order they failed.</summary>
     public List<string> Failed { get; } = [];

@@ -135,19 +135,26 @@ public partial class OriginPositionFillSqlTests {
     var failures = new List<long>();
     using var listener = _listen(meters, ("whizbang.stream_integrity.origin_position_fill_source_failures", failures));
     var metrics = new StreamIntegrityMetrics(new WhizbangMetrics(meterFactory: meters.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
-    await using var services = _services(new StreamIntegrityOptions(), transport, _tracker(origin), metrics, clock: new StoppingClock());
+    var clock = new StoppingClock();
+    await using var services = _services(new StreamIntegrityOptions(), transport, _tracker(origin), metrics, clock: clock);
 
     Task<OriginPositionFillCycle> fill() => new OriginPositionFillStep(NullLogger.Instance).FillAsync(services, CancellationToken.None);
 
     await Assert.That(fill).Throws<OperationCanceledException>().Because("shutdown propagates out of the cycle");
+    await Assert.That(clock.Reads).IsEqualTo(2)
+      .Because("precondition: the cycle read the clock once before its sources, and the first source's ask was canceled");
     listener.RecordObservableInstruments();
     await Assert.That(failures.Sum()).IsEqualTo(0L).Because("a cancellation is no source failure");
     await Assert.That(transport.Published).IsEmpty().Because("no source after the first is asked once the host stops");
   }
 
-  // A clock read while the host stops: the first source's ask is canceled as it starts.
+  // A clock the host stops behind: the cycle's own read before its sources (the unannounced-origin check) answers, and the
+  // next, which the first source's ask makes as it starts, is canceled.
   private sealed class StoppingClock : TimeProvider {
-    public override DateTimeOffset GetUtcNow() => throw new OperationCanceledException("the host is stopping");
+    public int Reads { get; private set; }
+
+    public override DateTimeOffset GetUtcNow() =>
+      ++Reads == 1 ? new DateTimeOffset(2026, 11, 23, 12, 0, 0, TimeSpan.Zero) : throw new OperationCanceledException("the host is stopping");
   }
 
   /// <summary>
