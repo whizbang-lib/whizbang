@@ -1,7 +1,9 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Data;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using Npgsql;
 
 namespace Whizbang.Tests.PostgresNotifications;
@@ -49,31 +51,20 @@ internal static class PgNotificationWait {
   public static async Task<NpgsqlNotificationEventArgs?> TryWaitAsync(
       NpgsqlConnection listener, TimeSpan deadline, Func<NpgsqlConnection, CancellationToken, Task> waitAsync,
       CancellationToken cancellationToken, Func<NpgsqlNotificationEventArgs, bool>? match = null) {
-    // The backend's process id is unique among the server's live sessions, so no other wait hears this one's wake.
-    var wakeChannel = "wh_test_wake_" + listener.ProcessID.ToString(CultureInfo.InvariantCulture);
-    // A wake an earlier wait sent can still be unread on the connection; only this wait's own ends it.
-    var wakeToken = Guid.NewGuid().ToString("N");
-    NpgsqlNotificationEventArgs? matched = null;
-    var woken = false;
-    void onNotification(object sender, NpgsqlNotificationEventArgs e) {
-      if (e.Channel == wakeChannel) {
-        woken |= e.Payload == wakeToken;
-      } else if (matched is null && (match?.Invoke(e) ?? true)) {
-        matched = e;
-      }
+    var listening = _listening.GetValue(listener, static _ => new Listening());
+    if (listening.Claim(match) is { } earlier) {
+      return earlier;
     }
-
-    using var expiry = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-    var wake = Task.CompletedTask;
-    // Subscribed before the LISTEN below: a notification already on the wire is raised while that command reads.
-    listener.Notification += onNotification;
+    // A wake an earlier wait sent can still be unread on the connection; only this wait's own ends it.
+    var waiter = new Waiter(Guid.NewGuid().ToString("N"), match);
+    listening.Current = waiter;
     try {
-      await using (var listen = new NpgsqlCommand($"LISTEN \"{wakeChannel}\"", listener)) {
-        await listen.ExecuteNonQueryAsync(cancellationToken);
-      }
-      await using (expiry.Token.Register(() => wake = _wakeAsync(listener, wakeChannel, wakeToken))) {
+      await listening.EnsureListeningAsync(listener, cancellationToken);
+      using var expiry = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+      var wake = Task.CompletedTask;
+      await using (expiry.Token.Register(() => wake = _wakeAsync(listener, listening.WakeChannel, waiter.Token))) {
         expiry.CancelAfter(deadline);
-        while (matched is null && !woken) {
+        while (waiter.Matched is null && !waiter.Woken) {
           try {
             await waitAsync(listener, expiry.Token);
           } catch (OperationCanceledException) when (expiry.IsCancellationRequested) {
@@ -85,13 +76,85 @@ internal static class PgNotificationWait {
       // Surfaces a wake that failed to send.
       await wake;
     } finally {
-      listener.Notification -= onNotification;
+      listening.Current = null;
     }
-    if (matched is not null) {
+    if (waiter.Matched is { } matched) {
       return matched;
     }
     cancellationToken.ThrowIfCancellationRequested();
     return null;
+  }
+
+  private static readonly ConditionalWeakTable<NpgsqlConnection, Listening> _listening = [];
+
+  /// <summary>One wait in progress: what it accepts, and what ended it.</summary>
+  private sealed class Waiter(string token, Func<NpgsqlNotificationEventArgs, bool>? match) {
+    public string Token { get; } = token;
+    public Func<NpgsqlNotificationEventArgs, bool>? Match { get; } = match;
+    public NpgsqlNotificationEventArgs? Matched { get; set; }
+    public bool Woken { get; set; }
+  }
+
+  /// <summary>
+  /// What the helper keeps for one connection: its wake channel, and the notifications a wait read beyond the one it
+  /// returned. Npgsql's wait hands over one notification per call and leaves the rest for the next, but the LISTEN this
+  /// helper sends reads every notification already on the wire; keeping the extra ones gives each later wait the one
+  /// Npgsql's own wait would have.
+  /// </summary>
+  private sealed class Listening {
+    private readonly List<NpgsqlNotificationEventArgs> _unclaimed = [];
+    private bool _isListening;
+    private bool _subscribed;
+
+    public string WakeChannel { get; private set; } = "";
+    public Waiter? Current { get; set; }
+
+    /// <summary>Takes the earliest kept notification <paramref name="match"/> accepts.</summary>
+    public NpgsqlNotificationEventArgs? Claim(Func<NpgsqlNotificationEventArgs, bool>? match) {
+      var index = _unclaimed.FindIndex(e => match?.Invoke(e) ?? true);
+      if (index < 0) {
+        return null;
+      }
+      var claimed = _unclaimed[index];
+      _unclaimed.RemoveAt(index);
+      return claimed;
+    }
+
+    /// <summary>
+    /// LISTENs on the wake channel once per open: closing the connection ends its LISTENs, and a pooled session is reset
+    /// with them discarded even when it reopens on the same server process.
+    /// </summary>
+    public async Task EnsureListeningAsync(NpgsqlConnection listener, CancellationToken cancellationToken) {
+      if (!_subscribed) {
+        // Subscribed before the LISTEN: a notification already on the wire is raised while that command reads.
+        listener.Notification += _onNotification;
+        listener.StateChange += (_, change) => _isListening &= change.CurrentState != ConnectionState.Closed;
+        _subscribed = true;
+      }
+      if (_isListening) {
+        return;
+      }
+      // The backend's process id is unique among the server's live sessions, so no other wait hears this one's wake.
+      WakeChannel = "wh_test_wake_" + listener.ProcessID.ToString(CultureInfo.InvariantCulture);
+      await using (var listen = new NpgsqlCommand($"LISTEN \"{WakeChannel}\"", listener)) {
+        await listen.ExecuteNonQueryAsync(cancellationToken);
+      }
+      _isListening = true;
+    }
+
+    private void _onNotification(object sender, NpgsqlNotificationEventArgs e) {
+      if (Current is not { } waiter) {
+        // Read outside a wait, by the test's own command: Npgsql's wait would not have handed it over either.
+        return;
+      }
+      if (e.Channel == WakeChannel) {
+        waiter.Woken |= e.Payload == waiter.Token;
+      } else if (waiter.Matched is not null) {
+        _unclaimed.Add(e);
+      } else if (waiter.Match?.Invoke(e) ?? true) {
+        waiter.Matched = e;
+      }
+    }
   }
 
   /// <summary>
@@ -138,8 +201,8 @@ internal static class PgNotificationWait {
   /// A wait that never sees its cancellation: what Npgsql's wait does when it loses a cancel (#3124), made certain
   /// instead of rare, for tests that prove a wait still ends.
   /// </summary>
-  public static Task WaitIgnoringCancellationAsync(NpgsqlConnection connection, CancellationToken cancellationToken) =>
-    connection.WaitAsync(CancellationToken.None);
+  public static Task<bool> WaitIgnoringCancellationAsync(NpgsqlConnection connection, CancellationToken cancellationToken) =>
+    connection.WaitAsync(Timeout.InfiniteTimeSpan, CancellationToken.None);
 }
 
 /// <summary>

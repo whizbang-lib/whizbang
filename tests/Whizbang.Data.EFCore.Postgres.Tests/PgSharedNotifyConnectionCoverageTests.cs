@@ -13,6 +13,7 @@ using TUnit.Core;
 using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 using Whizbang.Data.Postgres.Notifications;
+using Whizbang.Tests.PostgresNotifications;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -208,7 +209,7 @@ public class PgSharedNotifyConnectionCoverageTests : EFCoreTestBase {
       TaskCreationOptions.RunContinuationsAsynchronously);
     // A wait that ignores its token: the missed cancellation, made certain instead of rare.
     gate.WaitForMessageAsync = (conn, _, _) => {
-      var wait = conn.WaitAsync(Timeout.InfiniteTimeSpan, CancellationToken.None);
+      var wait = PgNotificationWait.WaitIgnoringCancellationAsync(conn, CancellationToken.None);
       parked.TrySetResult((conn, wait));
       return wait;
     };

@@ -8,6 +8,7 @@ using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Serialization;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Tests.PostgresNotifications;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -442,9 +443,9 @@ public class RoleAssignmentSqlTests : EFCoreTestBase {
     }
 
     await _releaseAsync(a, vote.Epoch, cancellationToken);
-    var delivered = await listener.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+    var delivered = await PgNotificationWait.TryWaitAsync(listener, TimeSpan.FromSeconds(30), cancellationToken);
 
-    await Assert.That(delivered).IsTrue().Because("the release commits its NOTIFY with it");
+    await Assert.That(delivered).IsNotNull().Because("the release commits its NOTIFY with it");
     await Assert.That(payload).IsEqualTo(ROLE);
   }
 
