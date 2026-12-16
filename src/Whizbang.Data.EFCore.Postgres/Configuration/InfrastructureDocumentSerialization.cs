@@ -56,6 +56,11 @@ public static class InfrastructureDocumentSerialization {
   public static ValueConverter<T, string> ConverterFor<T>() where T : class? =>
     new(document => Serialize(document), stored => Deserialize<T>(stored));
 
+  /// <summary>A converter for an optional document column of type <typeparamref name="T"/>.</summary>
+  /// <typeparam name="T">The document's type.</typeparam>
+  /// <returns>The converter.</returns>
+  public static ValueConverter<T?, string> OptionalConverterFor<T>() where T : class => ConverterFor<T?>();
+
   /// <summary>Serializes a document to its stored text.</summary>
   /// <typeparam name="T">The document's type.</typeparam>
   /// <param name="document">The document.</param>

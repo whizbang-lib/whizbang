@@ -6,6 +6,7 @@ using System.Text.Json.Serialization.Metadata;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Lenses;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Serialization;
 using Whizbang.Data.EFCore.Postgres.Configuration;
@@ -57,6 +58,28 @@ public class InfrastructureDocumentSerializationTests {
     await Assert.That(() => InfrastructureDocumentSerialization.Deserialize<ServiceInstanceMetadata>("null"))
       .Throws<JsonException>()
       .WithMessageContaining("ServiceInstanceMetadata");
+  }
+
+  /// <summary>
+  /// An optional document a row stores as the JSON value <c>null</c> (an inbox or outbox scope written without one)
+  /// reads back as no document, as Npgsql's dynamic JSON read it, rather than failing the whole row.
+  /// </summary>
+  [Test]
+  public async Task OptionalConverter_JsonNull_ReadsAsNoDocumentAsync() {
+    var converter = InfrastructureDocumentSerialization.OptionalConverterFor<PerspectiveScope>();
+
+    await Assert.That(converter.ConvertFromProvider("null")).IsNull();
+  }
+
+  /// <summary>An optional document that is present reads and writes like a required one.</summary>
+  [Test]
+  public async Task OptionalConverter_RoundTripsAPresentDocumentAsync() {
+    var converter = InfrastructureDocumentSerialization.OptionalConverterFor<PerspectiveScope>();
+
+    var stored = (string)converter.ConvertToProvider(new PerspectiveScope { TenantId = "tenant-1" })!;
+    var read = (PerspectiveScope?)converter.ConvertFromProvider(stored);
+
+    await Assert.That(read!.TenantId).IsEqualTo("tenant-1");
   }
 
   /// <summary>
