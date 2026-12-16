@@ -27,8 +27,11 @@ against the ECommerce BFF's `BffDbContext`). Two rules keep it that way:
 
 **No dynamic JSON.** The generated registration no longer calls `NpgsqlDataSourceBuilder.EnableDynamicJson()`
 (`[RequiresDynamicCode]`, IL2026/IL3050 in every consumer, and not runnable under native AOT). A framework document in
-a `jsonb` column is either a value converter over the source-generated options (`InfrastructureDocumentSerialization`,
-the wire's default profile) or complex JSON (`ComplexProperty(...).ToJson()`) when a query reads its members. A raw
+a `jsonb` column is a value converter over the source-generated options (`InfrastructureDocumentSerialization`,
+the wire's default profile; `OptionalConverterFor<T>` where JSON `null` is stored), which reads exactly what Npgsql's
+dynamic JSON read, so rows other writers stored still read. Not complex JSON: EF Core Relational 10.0.0 materializes an
+empty complex collection as null (dotnet/efcore#38625) and the event store's scope-restore paths failed on it. A query
+that needs a member of a converted column reads it through a translator marker (`StoredScopeMember`, `scope ->> 't'`). A raw
 `NpgsqlParameter` of type `Jsonb` is bound to JSON text, never to an object. The EF Core test base builds its data
 source the same way, so a regression shows up as `Type 'X' required dynamic JSON serialization`.
 
