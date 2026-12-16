@@ -522,6 +522,9 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
       }
     ));
     builder.Services.AddSingleton(consumerOptions);
+    // WHIZ502: this fixture hosts the consumer with test doubles (a permissive receptor query, default routing,
+    // its own channel writer) in place of the registered ones, which AddTransportConsumer builds the worker from.
+#pragma warning disable WHIZ502
     builder.Services.AddWhizbangWorker(StartupStage.AcceptingCommands, sp =>
       new TransportConsumerWorker(
         transport: sp.GetRequiredService<ITransport>(),
@@ -542,6 +545,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
         eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
         controlClass: Options.Create(new ControlClassOptions()))
     );
+#pragma warning restore WHIZ502
 
     // Logging
     builder.Services.AddLogging(logging => {
@@ -687,6 +691,9 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
       }
     ));
     builder.Services.AddSingleton(consumerOptions);
+    // WHIZ502: this fixture hosts the consumer with test doubles (a permissive receptor query, default routing,
+    // its own channel writer) in place of the registered ones, which AddTransportConsumer builds the worker from.
+#pragma warning disable WHIZ502
     builder.Services.AddWhizbangWorker(StartupStage.AcceptingCommands, sp =>
       new TransportConsumerWorker(
         transport: sp.GetRequiredService<ITransport>(),
@@ -707,6 +714,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
         eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
         controlClass: Options.Create(new ControlClassOptions()))
     );
+#pragma warning restore WHIZ502
 
     // Logging
     builder.Services.AddLogging(logging => {

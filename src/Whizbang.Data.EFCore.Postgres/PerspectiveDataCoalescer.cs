@@ -52,10 +52,13 @@ namespace Whizbang.Data.EFCore.Postgres;
 /// <see href="https://github.com/dotnet/efcore/pull/39014">dotnet/efcore#39014</see>, which targets <c>main</c>
 /// (EF Core 12); backports to <c>release/11.0</c> and <c>release/10.0</c> are requested there and can only be opened
 /// by the EF team. A fixed release will carry the opt-out switch <c>Microsoft.EntityFrameworkCore.Issue38625</c>.
+/// Still live on EF Core 10.0.16, which the library pins (#3139): that release fixed a different defect, a renamed
+/// nested complex property read under its C# name, which is why the framework's scope extensions (stored as
+/// <c>ex</c>) read back null on 10.0.0 and a tracked save over them threw. A JSON-absent collection still reads null.
 /// <em>Removal checklist:</em> (1) bump <c>Microsoft.EntityFrameworkCore</c> to a release that contains the fix;
-/// (2) run <c>OrderSchemaEvolutionComplexTypeTests</c>: the raw-EF characterization tests (Tests 4 and 5) assert the
-/// defect and go red once EF Core is fixed; (3) delete this class, the generator region, and every call site
-/// (grep <c>WORKAROUND(dotnet/efcore#38625)</c>); (4) flip Tests 4 and 5 to assert the fixed behavior.
+/// (2) run <c>OrderSchemaEvolutionComplexTypeTests</c>: the raw-EF characterization test (Test 4) asserts the
+/// defect and goes red once EF Core is fixed; (3) delete this class, the generator region, and every call site
+/// (grep <c>WORKAROUND(dotnet/efcore#38625)</c>); (4) flip Test 4 to assert the fixed behavior.
 /// </para>
 /// </remarks>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OrderSchemaEvolutionComplexTypeTests.cs</tests>

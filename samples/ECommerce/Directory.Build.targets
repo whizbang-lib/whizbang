@@ -11,6 +11,38 @@
     <KnownILLinkPack Update="Microsoft.NET.ILLink.Tasks" ILLinkPackVersion="11.0.0" />
   </ItemGroup>
 
+  <!-- The API services reach Microsoft.AspNetCore.OpenApi through FastEndpoints.OpenApi (#3138). Its XML comment source
+       generator copies /// comments into the OpenAPI document, and the code it writes suppresses two trim warnings with
+       UnconditionalSuppressMessage, which BannedSymbols.txt bans here (RS0030). An .editorconfig section does not
+       reach generated sources, so the generator is left out, the opt-out ASP.NET Core documents. These projects
+       produce no documentation file, so there are no comments for it to copy, and the endpoints describe
+       themselves through FastEndpoints' Summary(). -->
+  <Target Name="RemoveOpenApiXmlCommentGenerator" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <Analyzer Remove="@(Analyzer)" Condition="'%(Filename)' == 'Microsoft.AspNetCore.OpenApi.SourceGenerators'" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The API services ship their OpenAPI document as a file when published with native AOT (#3138): the app runs once
+       on the JIT with export-openapi-docs=true, FastEndpoints.OpenApi writes wwwroot/openapi/<name>.json and the app
+       exits (ExportOpenApiDocsAndExitAsync in Program.cs), and the file is copied into the publish output.
+       FastEndpoints.OpenApi has a target for this (ExportOpenApiDocs), which these projects do not use, for two
+       reasons. It runs before PrepareForILLink, which a native AOT publish on the .NET 11 SDK never runs, so it
+       silently exports nothing. And it rebuilds the project with a global OutputPath, which every referenced project
+       inherits, so the Roslyn-baseline and latest builds of the Whizbang generators overwrite each other and fail to
+       compile. This runs the assembly the publish has just built instead, in Production so the run is the same on
+       every machine, and fails the publish when the export fails. -->
+  <Target Name="ExportOpenApiDocsBeforeNativeAot" BeforeTargets="PrepareForPublish"
+          Condition="'$(PublishAot)' == 'true' and '$(ExportOpenApiDocsOnPublish)' == 'true'">
+    <Exec Command="dotnet exec &quot;$(TargetPath)&quot; --export-openapi-docs true"
+          WorkingDirectory="$(MSBuildProjectDirectory)"
+          EnvironmentVariables="DOTNET_ENVIRONMENT=Production;ASPNETCORE_ENVIRONMENT=Production" />
+    <ItemGroup>
+      <_ExportedOpenApiDoc Include="$(MSBuildProjectDirectory)/wwwroot/openapi/**/*.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_ExportedOpenApiDoc)" DestinationFolder="$(PublishDir)wwwroot/openapi/%(RecursiveDir)" />
+  </Target>
+
   <!-- Extract individual project registry -->
   <Target Name="ExtractMessageRegistry" AfterTargets="Build">
     <PropertyGroup>

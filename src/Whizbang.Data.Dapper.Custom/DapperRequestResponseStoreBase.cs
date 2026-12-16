@@ -89,16 +89,7 @@ public abstract class DapperRequestResponseStoreBase : IRequestResponseStore {
     var sql = GetSaveRequestSql();
     var expiresAt = DateTimeOffset.UtcNow + timeout;
 
-    await Executor.ExecuteAsync(
-      connection,
-      sql,
-      new {
-        CorrelationId = correlationId.Value,
-        RequestId = requestId.Value,
-        ExpiresAt = expiresAt,
-        CreatedAt = DateTimeOffset.UtcNow
-      },
-      cancellationToken: cancellationToken);
+    await ExecuteSaveRequestAsync(connection, sql, correlationId.Value, requestId.Value, expiresAt, DateTimeOffset.UtcNow, cancellationToken);
   }
 
   /// <summary>
@@ -125,11 +116,7 @@ public abstract class DapperRequestResponseStoreBase : IRequestResponseStore {
 
         var sql = GetWaitForResponseSql();
 
-        var row = await Executor.QuerySingleOrDefaultAsync<RequestResponseRow>(
-          connection,
-          sql,
-          new { CorrelationId = correlationId.Value },
-          cancellationToken: cancellationToken);
+        var row = await QueryRequestAsync(connection, sql, correlationId.Value, cancellationToken);
 
         if (row == null) {
           // Request not found - may have been cleaned up
@@ -180,14 +167,7 @@ public abstract class DapperRequestResponseStoreBase : IRequestResponseStore {
     var json = JsonSerializer.Serialize(response, typeInfo);
     var sql = GetSaveResponseSql();
 
-    await Executor.ExecuteAsync(
-      connection,
-      sql,
-      new {
-        CorrelationId = correlationId.Value,
-        ResponseEnvelope = json
-      },
-      cancellationToken: cancellationToken);
+    await ExecuteSaveResponseAsync(connection, sql, correlationId.Value, json, cancellationToken);
   }
 
   /// <summary>
@@ -200,12 +180,66 @@ public abstract class DapperRequestResponseStoreBase : IRequestResponseStore {
 
     var sql = GetCleanupExpiredSql();
 
-    await Executor.ExecuteAsync(
-      connection,
-      sql,
-      new { Now = DateTimeOffset.UtcNow },
-      cancellationToken: cancellationToken);
+    await ExecuteCleanupExpiredAsync(connection, sql, DateTimeOffset.UtcNow, cancellationToken);
   }
+
+  /// <summary>
+  /// Runs <see cref="GetSaveRequestSql"/>, binding <c>@CorrelationId</c>, <c>@RequestId</c>, <c>@ExpiresAt</c> and
+  /// <c>@CreatedAt</c>.
+  /// </summary>
+  /// <remarks>
+  /// The default runs through <see cref="Executor"/>, which maps by reflection at run time. A driver whose stores run
+  /// under native AOT overrides this and the other statement members with calls whose mapping its build generates
+  /// (#3136).
+  /// </remarks>
+  /// <param name="connection">The open connection.</param>
+  /// <param name="sql">The statement.</param>
+  /// <param name="correlationId">The request's correlation id.</param>
+  /// <param name="requestId">The request's message id.</param>
+  /// <param name="expiresAt">When the request expires.</param>
+  /// <param name="createdAt">When the request was saved.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the statement has run.</returns>
+  protected virtual Task ExecuteSaveRequestAsync(
+      IDbConnection connection, string sql, Guid correlationId, Guid requestId, DateTimeOffset expiresAt, DateTimeOffset createdAt,
+      CancellationToken cancellationToken) =>
+    Executor.ExecuteAsync(
+      connection, sql,
+      new { CorrelationId = correlationId, RequestId = requestId, ExpiresAt = expiresAt, CreatedAt = createdAt },
+      cancellationToken: cancellationToken);
+
+  /// <summary>Runs <see cref="GetWaitForResponseSql"/>, binding <c>@CorrelationId</c>.</summary>
+  /// <remarks>The default runs through <see cref="Executor"/>; see <see cref="ExecuteSaveRequestAsync"/> (#3136).</remarks>
+  /// <param name="connection">The open connection.</param>
+  /// <param name="sql">The statement.</param>
+  /// <param name="correlationId">The request's correlation id.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The request's row, or null when there is none.</returns>
+  protected virtual Task<RequestResponseRow?> QueryRequestAsync(IDbConnection connection, string sql, Guid correlationId, CancellationToken cancellationToken) =>
+    Executor.QuerySingleOrDefaultAsync<RequestResponseRow>(connection, sql, new { CorrelationId = correlationId }, cancellationToken: cancellationToken);
+
+  /// <summary>Runs <see cref="GetSaveResponseSql"/>, binding <c>@CorrelationId</c> and <c>@ResponseEnvelope</c>.</summary>
+  /// <remarks>The default runs through <see cref="Executor"/>; see <see cref="ExecuteSaveRequestAsync"/> (#3136).</remarks>
+  /// <param name="connection">The open connection.</param>
+  /// <param name="sql">The statement.</param>
+  /// <param name="correlationId">The request's correlation id.</param>
+  /// <param name="responseEnvelope">The serialized response.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the statement has run.</returns>
+  protected virtual Task ExecuteSaveResponseAsync(
+      IDbConnection connection, string sql, Guid correlationId, string responseEnvelope, CancellationToken cancellationToken) =>
+    Executor.ExecuteAsync(
+      connection, sql, new { CorrelationId = correlationId, ResponseEnvelope = responseEnvelope }, cancellationToken: cancellationToken);
+
+  /// <summary>Runs <see cref="GetCleanupExpiredSql"/>, binding <c>@Now</c>.</summary>
+  /// <remarks>The default runs through <see cref="Executor"/>; see <see cref="ExecuteSaveRequestAsync"/> (#3136).</remarks>
+  /// <param name="connection">The open connection.</param>
+  /// <param name="sql">The statement.</param>
+  /// <param name="now">The time requests expire against.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the statement has run.</returns>
+  protected virtual Task ExecuteCleanupExpiredAsync(IDbConnection connection, string sql, DateTimeOffset now, CancellationToken cancellationToken) =>
+    Executor.ExecuteAsync(connection, sql, new { Now = now }, cancellationToken: cancellationToken);
 
   /// <summary>
   /// Internal row structure for Dapper mapping.

@@ -60,6 +60,9 @@
       <PrivateAssets>all</PrivateAssets>
     </PackageVersion>
     <PackageVersion Include="Dapper" Version="2.1.89" />
+    <!-- Apache-2.0. Dapper's build-time source generator (#3136): it replaces Dapper's runtime mapper, which emits IL at
+         run time and cannot run under native AOT, with code generated at each call site. -->
+    <PackageVersion Include="Dapper.AOT" Version="1.1.0" />
     <PackageVersion Include="FastEndpoints" Version="7.2.0" />
     <PackageVersion Include="FastEndpoints.Swagger" Version="7.2.0" />
     <PackageVersion Include="FsCheck" Version="3.4.0" />
@@ -79,9 +82,6 @@
          10.0.16 is the patched servicing release. Consumed via direct PackageReferences in the projects
          that resolve it. Remove once Aspire.Hosting asks for a patched version. -->
     <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
-    <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="10.0.16" />
-    <!-- Transitively pinned to patch GHSA-v5pm-xwqc-g5wc (CVE-2026-49451): Microsoft.AspNetCore.OpenApi 10.0.2 pulls Microsoft.OpenApi 2.0.0, which is vulnerable. 2.7.5 is the first patched 2.x release. -->
-    <PackageVersion Include="Microsoft.OpenApi" Version="2.13.0" />
     <!-- 5.9.0 is what Microsoft.CodeAnalysis.CSharp 5.12.0 asks for; lower would be a downgrade at restore (#2989). -->
     <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.9.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="4.14.0" />

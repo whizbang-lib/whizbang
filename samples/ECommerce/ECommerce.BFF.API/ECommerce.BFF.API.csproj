@@ -6,6 +6,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
     <CompilerGeneratedFilesOutputPath>$(MSBuildProjectDirectory)/.whizbang/cache</CompilerGeneratedFilesOutputPath>
+    <!-- Native AOT (#3138). FastEndpoints' serializer contexts are generated into Generated/FastEndpoints and committed,
+         as FastEndpoints asks: regenerate them after changing an endpoint's request or response types with
+         dotnet build -p:GenerateSerializerContexts=true. A native AOT publish runs the app once on the JIT to export the
+         OpenAPI document to wwwroot/openapi and ships it there (ExportOpenApiDocsBeforeNativeAot in
+         Directory.Build.targets). -->
+    <GeneratorCliVersion>9.0.0</GeneratorCliVersion>
+    <ExportOpenApiDocsOnPublish>true</ExportOpenApiDocsOnPublish>
     <!-- Sample code: suppress Guid analyzer warnings (production code should use TrackedGuid) -->
     <NoWarn>$(NoWarn);WHIZ055;WHIZ056</NoWarn>
 
@@ -38,15 +45,23 @@
 
   <ItemGroup>
     <PackageReference Include="FastEndpoints" />
+    <PackageReference Include="FastEndpoints.Generator" PrivateAssets="all" />
     <!-- Security pin: Microsoft.Bcl.Cryptography arrives transitively via Aspire.Hosting. 10.0.15 carries
          GHSA-jhxf-6qff-p2jg (high); pin the patched release. Remove once Aspire.Hosting flows it. -->
     <PackageReference Include="Microsoft.Bcl.Cryptography" />
-    <PackageReference Include="FastEndpoints.Swagger" />
+    <PackageReference Include="FastEndpoints.OpenApi" />
     <PackageReference Include="HotChocolate.AspNetCore" />
     <PackageReference Include="HotChocolate.Data" />
+    <PackageReference Include="HotChocolate.Types.Analyzers" PrivateAssets="all" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Tasks" />
     <PackageReference Include="RabbitMQ.Client" />
+  </ItemGroup>
+
+  <!-- HotChocolate 16 under native AOT needs its type interceptors and this service's GraphQL types rooted (#3138,
+       ChilliCream/graphql-platform#10566); see the file. -->
+  <ItemGroup>
+    <TrimmerRootDescriptor Include="HotChocolate.ILLink.xml" />
   </ItemGroup>
 
 </Project>

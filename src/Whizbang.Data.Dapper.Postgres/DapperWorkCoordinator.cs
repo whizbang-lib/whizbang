@@ -102,9 +102,13 @@ public partial class DapperWorkCoordinator(
     var prefix = await _prefixAsync(connection, cancellationToken);
     // #2958: the release queues a doorbell for each live owner of what it released; rung after the call commits.
     using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
-    await connection.ExecuteAsync(
-      new CommandDefinition(
-        $"SELECT {prefix}deregister_instance(@instanceId)", new { instanceId }, commandTimeout: CoordinatorCommandTimeout.SECONDS, cancellationToken: cancellationToken));
+    // #3136: a command of its own, not Dapper: the call is cancellable and its SQL carries the schema, which Dapper.AOT
+    // cannot generate together.
+    await using (var deregister = __scope.Connection.CreateCoordinatorCommand()) {
+      deregister.CommandText = $"SELECT {prefix}deregister_instance(@instanceId)";
+      deregister.Parameters.AddWithValue(nameof(instanceId), instanceId);
+      await deregister.ExecuteNonQueryAsync(cancellationToken);
+    }
     await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
   }
 
@@ -114,19 +118,16 @@ public partial class DapperWorkCoordinator(
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var connection = __scope.Attributed;
     var prefix = await _prefixAsync(connection, cancellationToken);
-    // Selected in the function's own column order and mapped positionally, matching the recompute
-    // query below. Dapper binds ValueTuple members by POSITION, not by name, so the order of this
-    // SELECT is what matters here — renaming the columns would not break it, but reordering them
-    // silently would, and the result (counts landing in the wrong fields) would still look like a
-    // plausible number rather than an error.
-    var (inbox_rows, outbox_rows, perspective_rows) = await connection.QuerySingleAsync<(long inbox_rows, long outbox_rows, long perspective_rows)>(
-      $"SELECT inbox_rows, outbox_rows, perspective_rows FROM {prefix}count_outstanding_work(@instanceId)",
+    // #3136: read into a named row, bound by column name: Dapper.AOT generates no reader for a tuple result, and a
+    // tuple bound by position put counts in the wrong fields if the SELECT were ever reordered.
+    var counts = await connection.QuerySingleAsync<OutstandingWorkRow>(
+      $"SELECT inbox_rows AS InboxRows, outbox_rows AS OutboxRows, perspective_rows AS PerspectiveRows FROM {prefix}count_outstanding_work(@instanceId)",
       new { instanceId },
       commandTimeout: CoordinatorCommandTimeout.SECONDS);
     return new OutstandingWork {
-      InboxRows = inbox_rows,
-      OutboxRows = outbox_rows,
-      PerspectiveRows = perspective_rows
+      InboxRows = counts.InboxRows,
+      OutboxRows = counts.OutboxRows,
+      PerspectiveRows = counts.PerspectiveRows
     };
   }
 
@@ -151,12 +152,13 @@ public partial class DapperWorkCoordinator(
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var connection = __scope.Attributed;
     var prefix = await _prefixAsync(connection, cancellationToken);
-    var rows = (await connection.QueryAsync<(string table_name, long rows_recomputed)>(
-      $"SELECT table_name, rows_recomputed FROM {prefix}recompute_partition_numbers(@partitionCount)",
+    // #3136: a named row, not a tuple, which Dapper.AOT generates no reader for.
+    var rows = (await connection.QueryAsync<RecomputedRow>(
+      $"SELECT table_name AS TableName, rows_recomputed AS RowsRecomputed FROM {prefix}recompute_partition_numbers(@partitionCount)",
       new { partitionCount },
       commandTimeout: CoordinatorCommandTimeout.SECONDS)).ToList();
 
-    long get(string table) => rows.FirstOrDefault(r => r.table_name == table).rows_recomputed;
+    long get(string table) => rows.Where(r => r.TableName == table).Select(r => r.RowsRecomputed).FirstOrDefault();
     return new PartitionRecomputeResult {
       InboxRowsRecomputed = get("wh_inbox"),
       OutboxRowsRecomputed = get("wh_outbox"),
@@ -237,7 +239,7 @@ public partial class DapperWorkCoordinator(
           new { messages = json, now, partitionCount },
           commandTimeout: CoordinatorCommandTimeout.SECONDS);
       }
-      projection = await connection.ExecuteScalarAsync<string>(
+      projection = await connection.ExecuteScalarAsync<string?>(
         Whizbang.Data.Postgres.InboxRedeliveryObservationSql.ObservationQuery(prefix),
         new { observedIds },
         commandTimeout: CoordinatorCommandTimeout.SECONDS);
@@ -284,7 +286,7 @@ public partial class DapperWorkCoordinator(
           commandTimeout: CoordinatorCommandTimeout.SECONDS);
       }
       if (readObservations) {
-        projection = await connection.ExecuteScalarAsync<string>(
+        projection = await connection.ExecuteScalarAsync<string?>(
           Whizbang.Data.Postgres.InboxRedeliveryObservationSql.ObservationQuery(prefix),
           new { observedIds },
           commandTimeout: CoordinatorCommandTimeout.SECONDS);
@@ -898,7 +900,9 @@ public partial class DapperWorkCoordinator(
     StreamPosition = r.stream_position,
   };
 
-  private sealed class OutboxBatchRowDto {
+  // The rows the coordinator reads are internal, not private: Dapper.AOT generates their readers outside this class
+  // (#3136).
+  internal sealed class OutboxBatchRowDto {
     public Guid message_id { get; set; }
     public Guid? stream_id { get; set; }
     public string? destination { get; set; }
@@ -927,7 +931,7 @@ public partial class DapperWorkCoordinator(
     public long? origin_stream_version { get; set; }
   }
 
-  private sealed class InboxBatchRowDto {
+  internal sealed class InboxBatchRowDto {
     public Guid message_id { get; set; }
     public Guid? stream_id { get; set; }
     public string handler_name { get; set; } = string.Empty;
@@ -947,7 +951,7 @@ public partial class DapperWorkCoordinator(
     public short derivation_scheme { get; set; }
   }
 
-  private sealed class PendingPerspectiveEventDto {
+  internal sealed class PendingPerspectiveEventDto {
     public Guid out_event_work_id { get; set; }
     public Guid out_event_id { get; set; }
     // Dapper hydrates this from the LEFT-JOINed wh_event_store.commit_sequence column at
@@ -958,7 +962,7 @@ public partial class DapperWorkCoordinator(
     public long? out_commit_sequence { get; set; }
   }
 
-  private sealed class EventBodyRowDto {
+  internal sealed class EventBodyRowDto {
     public Guid out_stream_id { get; set; }
     public Guid out_event_id { get; set; }
     public string out_event_type { get; set; } = string.Empty;
@@ -1145,12 +1149,17 @@ public partial class DapperWorkCoordinator(
 
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var prefix = await _prefixAsync(__scope.Connection, cancellationToken);
-    var rows = await __scope.Attributed.QueryAsync<Guid>(new CommandDefinition(
-      $"SELECT DISTINCT stream_id FROM {prefix}wh_event_store WHERE stream_id = ANY(@ids) AND (flags & 24) <> 0",
-      new { ids = streamIds as Guid[] ?? [.. streamIds] },
-      commandTimeout: CoordinatorCommandTimeout.SECONDS,
-      cancellationToken: cancellationToken));
-    return [.. rows];
+    // #3136: a command of its own, not Dapper: the call is cancellable and its SQL carries the schema, which Dapper.AOT
+    // cannot generate together.
+    await using var flagged = __scope.Connection.CreateCoordinatorCommand();
+    flagged.CommandText = $"SELECT DISTINCT stream_id FROM {prefix}wh_event_store WHERE stream_id = ANY(@ids) AND (flags & 24) <> 0";
+    flagged.Parameters.AddWithValue("ids", streamIds as Guid[] ?? [.. streamIds]);
+    var rows = new List<Guid>();
+    await using var reader = await flagged.ExecuteReaderAsync(cancellationToken);
+    while (await reader.ReadAsync(cancellationToken)) {
+      rows.Add(reader.GetGuid(0));
+    }
+    return rows;
   }
 
   private const string TYPE_NAME_MATCH = "AND EXISTS (SELECT 1 FROM unnest(@type_names) AS t(name) WHERE strpos(r.message_type, t.name) > 0)";
@@ -1558,13 +1567,16 @@ public partial class DapperWorkCoordinator(
     using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
     var idArray = ids is Guid[] arr ? arr : [.. ids];
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
-    var connection = __scope.Attributed;
-    var prefix = await _prefixAsync(connection, cancellationToken);
+    var prefix = await _prefixAsync(__scope.Connection, cancellationToken);
+    // #3136: a command of its own, not Dapper: Dapper.AOT generates no call for an array result.
+    await using var renew = __scope.Connection.CreateCoordinatorCommand();
+    renew.CommandText = $"SELECT {prefix}wh_renew_held_leases(@Category, @InstanceId, @Ids, @LeaseSeconds)";
+    renew.Parameters.AddWithValue("Category", category.ToSqlCategory());
+    renew.Parameters.AddWithValue("InstanceId", instanceId);
+    renew.Parameters.AddWithValue("Ids", idArray);
+    renew.Parameters.AddWithValue("LeaseSeconds", leaseSeconds);
     // The function returns an empty array, never NULL, so the result is always a uuid[].
-    return (await connection.ExecuteScalarAsync<Guid[]>(
-      $"SELECT {prefix}wh_renew_held_leases(@Category, @InstanceId, @Ids, @LeaseSeconds)",
-      new { Category = category.ToSqlCategory(), InstanceId = instanceId, Ids = idArray, LeaseSeconds = leaseSeconds },
-      commandTimeout: CoordinatorCommandTimeout.SECONDS))!;
+    return (Guid[])(await renew.ExecuteScalarAsync(cancellationToken))!;
   }
 
   /// <inheritdoc />
@@ -1699,7 +1711,7 @@ public partial class DapperWorkCoordinator(
       (Whizbang.Core.Perspectives.Sync.AppliedEventState)row.State, row.EventId);
   }
 
-  private sealed record AppliedStatusRow(Guid? EventId, short State);
+  internal sealed record AppliedStatusRow(Guid? EventId, short State);
 
   /// <inheritdoc />
   public async Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) {
@@ -1882,13 +1894,17 @@ public partial class DapperWorkCoordinator(
   private static string _jsonEscape(string s) =>
     s.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
 
-  private sealed record HandoverRow(int Partition, long Epoch, Guid NextOwner);
+  internal sealed record HandoverRow(int Partition, long Epoch, Guid NextOwner);
 
-  private sealed record LeaveRow(int Owned, int OtherLiveCandidates);
+  internal sealed record OutstandingWorkRow(long InboxRows, long OutboxRows, long PerspectiveRows);
 
-  private sealed record HandlerBatchRow(Guid HandlerId, bool Success, string? ErrorMessage, int Tier);
-  private sealed record SyncInquiryRow(Guid InquiryId, Guid StreamId, int PendingCount, int ProcessedCount);
-  private sealed record ClaimWorkRow(string Source, Guid? WorkId, Guid? StreamId, long? PartitionEpoch, int? TenurePartition);
+  internal sealed record RecomputedRow(string TableName, long RowsRecomputed);
+
+  internal sealed record LeaveRow(int Owned, int OtherLiveCandidates);
+
+  internal sealed record HandlerBatchRow(Guid HandlerId, bool Success, string? ErrorMessage, int Tier);
+  internal sealed record SyncInquiryRow(Guid InquiryId, Guid StreamId, int PendingCount, int ProcessedCount);
+  internal sealed record ClaimWorkRow(string Source, Guid? WorkId, Guid? StreamId, long? PartitionEpoch, int? TenurePartition);
 
   #endregion
 }

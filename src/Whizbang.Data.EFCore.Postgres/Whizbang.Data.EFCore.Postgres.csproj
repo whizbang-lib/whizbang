@@ -12,6 +12,11 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <!-- #3139: referenced directly so every consumer resolves the pinned patch (Directory.Packages.props), not the
+         provider's floor (10.0.0). Both patches store a renamed nested complex property under its declared JSON name,
+         but 10.0.0 read it back and built containment queries under its C# name, so what a query named depended on
+         the consumer's resolved patch. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
     <PackageReference Include="Pgvector.EntityFrameworkCore" />
   </ItemGroup>
