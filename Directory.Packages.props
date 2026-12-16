@@ -60,6 +60,9 @@
       <PrivateAssets>all</PrivateAssets>
     </PackageVersion>
     <PackageVersion Include="Dapper" Version="2.1.89" />
+    <!-- Apache-2.0. Dapper's build-time source generator (#3136): it replaces Dapper's runtime mapper, which emits IL at
+         run time and cannot run under native AOT, with code generated at each call site. -->
+    <PackageVersion Include="Dapper.AOT" Version="1.1.0" />
     <PackageVersion Include="FastEndpoints" Version="7.2.0" />
     <PackageVersion Include="FastEndpoints.Swagger" Version="7.2.0" />
     <PackageVersion Include="FsCheck" Version="3.4.0" />

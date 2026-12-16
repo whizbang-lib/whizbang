@@ -30,7 +30,8 @@ public sealed class DapperPostgresSequenceProviderTests : SequenceProviderContra
   }
 
   protected override ISequenceProvider CreateProvider() {
-    return new DapperPostgresSequenceProvider(_testBase.ConnectionFactory, _testBase.Executor);
+    // #3136: an executor that fails every call, so a statement that still reached it fails here, not in a native service.
+    return new DapperPostgresSequenceProvider(_testBase.ConnectionFactory, new RefusingDbExecutor());
   }
 
   private sealed class TestFixture : PostgresTestBase;

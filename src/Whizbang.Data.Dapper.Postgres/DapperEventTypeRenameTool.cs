@@ -61,11 +61,10 @@ public sealed class DapperEventTypeRenameTool : IEventTypeRenameTool {
     }
 
     var registryRows = await connection.QueryAsync<RegistryRow>(
-      new CommandDefinition(
-        @"SELECT pinned_id::text AS PinnedId, clr_type_name AS ClrTypeName
-          FROM wh_message_type_registry
-          WHERE pinned_id IS NOT NULL",
-        cancellationToken: cancellationToken));
+      @"SELECT pinned_id::text AS PinnedId, clr_type_name AS ClrTypeName
+        FROM wh_message_type_registry
+        WHERE pinned_id IS NOT NULL",
+      new { cancellationToken });
 
     var pending = new List<PendingRename>();
     foreach (var row in registryRows) {
@@ -107,6 +106,8 @@ public sealed class DapperEventTypeRenameTool : IEventTypeRenameTool {
     }
 
     using var connection = await _connectionFactory.CreateConnectionAsync(cancellationToken);
+    // #3136: the updates run as PostgresStatements: Dapper.AOT refuses a transaction whose connection is not the very
+    // connection the call names, and the driver's connection is the attributed wrapper around the transaction's.
     await using var transaction = await ((System.Data.Common.DbConnection)connection).BeginTransactionAsync(cancellationToken);
 
     var totalRowsAffected = 0;
@@ -116,65 +117,49 @@ public sealed class DapperEventTypeRenameTool : IEventTypeRenameTool {
       // event_type holds the stored form (Ns.Type, Assembly), not the bare CLR name a rename carries (#2265): match the
       // rows stored under the old name with any assembly, and write the target type's stored form, as the append path
       // writes it. A target the catalog does not carry has no type to format, so its rows keep the assembly they had.
-      var eventTypeAffected = await connection.ExecuteAsync(
-        new CommandDefinition(
-          @"UPDATE wh_event_store
-            SET event_type = COALESCE(@NewStored, @New || substr(event_type, length(@Old) + 1))
-            WHERE event_type = @Old OR starts_with(event_type, @Old || ', ')",
-          new { New = rename.NewClrTypeName, NewStored = _storedNameOf(rename), Old = rename.OldClrTypeName },
-          transaction: transaction,
-          cancellationToken: cancellationToken));
+      var eventTypeAffected = await _renameAsync(
+        connection, transaction,
+        @"UPDATE wh_event_store
+          SET event_type = COALESCE(@NewStored, @New || substr(event_type, length(@Old) + 1))
+          WHERE event_type = @Old OR starts_with(event_type, @Old || ', ')",
+        rename, cancellationToken);
 
-      var aggregateTypeAffected = await connection.ExecuteAsync(
-        new CommandDefinition(
-          "UPDATE wh_event_store SET aggregate_type = @New WHERE aggregate_type = @Old",
-          new { New = rename.NewClrTypeName, Old = rename.OldClrTypeName },
-          transaction: transaction,
-          cancellationToken: cancellationToken));
+      var aggregateTypeAffected = await _renameAsync(
+        connection, transaction,
+        "UPDATE wh_event_store SET aggregate_type = @New WHERE aggregate_type = @Old",
+        rename, cancellationToken);
 
-      var inboxAffected = await connection.ExecuteAsync(
-        new CommandDefinition(
-          "UPDATE wh_inbox SET message_type = @New WHERE message_type = @Old",
-          new { New = rename.NewClrTypeName, Old = rename.OldClrTypeName },
-          transaction: transaction,
-          cancellationToken: cancellationToken));
+      var inboxAffected = await _renameAsync(
+        connection, transaction,
+        "UPDATE wh_inbox SET message_type = @New WHERE message_type = @Old",
+        rename, cancellationToken);
 
-      var outboxMessageAffected = await connection.ExecuteAsync(
-        new CommandDefinition(
-          "UPDATE wh_outbox SET message_type = @New WHERE message_type = @Old",
-          new { New = rename.NewClrTypeName, Old = rename.OldClrTypeName },
-          transaction: transaction,
-          cancellationToken: cancellationToken));
+      var outboxMessageAffected = await _renameAsync(
+        connection, transaction,
+        "UPDATE wh_outbox SET message_type = @New WHERE message_type = @Old",
+        rename, cancellationToken);
 
-      var outboxEnvelopeAffected = await connection.ExecuteAsync(
-        new CommandDefinition(
-          "UPDATE wh_outbox SET envelope_type = @New WHERE envelope_type = @Old",
-          new { New = rename.NewClrTypeName, Old = rename.OldClrTypeName },
-          transaction: transaction,
-          cancellationToken: cancellationToken));
+      var outboxEnvelopeAffected = await _renameAsync(
+        connection, transaction,
+        "UPDATE wh_outbox SET envelope_type = @New WHERE envelope_type = @Old",
+        rename, cancellationToken);
 
-      var associationsAffected = await connection.ExecuteAsync(
-        new CommandDefinition(
-          "UPDATE wh_message_associations SET message_type = @New WHERE message_type = @Old",
-          new { New = rename.NewClrTypeName, Old = rename.OldClrTypeName },
-          transaction: transaction,
-          cancellationToken: cancellationToken));
+      var associationsAffected = await _renameAsync(
+        connection, transaction,
+        "UPDATE wh_message_associations SET message_type = @New WHERE message_type = @Old",
+        rename, cancellationToken);
 
-      var perspectiveRegistryAffected = await connection.ExecuteAsync(
-        new CommandDefinition(
-          "UPDATE wh_perspective_registry SET clr_type_name = @New WHERE clr_type_name = @Old",
-          new { New = rename.NewClrTypeName, Old = rename.OldClrTypeName },
-          transaction: transaction,
-          cancellationToken: cancellationToken));
+      var perspectiveRegistryAffected = await _renameAsync(
+        connection, transaction,
+        "UPDATE wh_perspective_registry SET clr_type_name = @New WHERE clr_type_name = @Old",
+        rename, cancellationToken);
 
-      var typeRegistryAffected = await connection.ExecuteAsync(
-        new CommandDefinition(
-          @"UPDATE wh_message_type_registry
-            SET clr_type_name = @New, updated_at = NOW()
-            WHERE clr_type_name = @Old",
-          new { New = rename.NewClrTypeName, Old = rename.OldClrTypeName },
-          transaction: transaction,
-          cancellationToken: cancellationToken));
+      var typeRegistryAffected = await _renameAsync(
+        connection, transaction,
+        @"UPDATE wh_message_type_registry
+          SET clr_type_name = @New, updated_at = NOW()
+          WHERE clr_type_name = @Old",
+        rename, cancellationToken);
 
       var renameTotal = eventTypeAffected + aggregateTypeAffected + inboxAffected
         + outboxMessageAffected + outboxEnvelopeAffected + associationsAffected
@@ -199,6 +184,18 @@ public sealed class DapperEventTypeRenameTool : IEventTypeRenameTool {
   }
 
   /// <summary>
+  /// Runs one of a rename's updates in its transaction, binding <c>@New</c>, <c>@Old</c> and, where the update names it,
+  /// <c>@NewStored</c> (#3136).
+  /// </summary>
+  private async Task<int> _renameAsync(
+      System.Data.IDbConnection connection, System.Data.Common.DbTransaction transaction, string sql, PendingRename rename,
+      CancellationToken cancellationToken) {
+    await using var statement = PostgresStatement.On(connection, sql, transaction)
+      .Bind("New", rename.NewClrTypeName).Bind("NewStored", _storedNameOf(rename)).Bind("Old", rename.OldClrTypeName);
+    return await statement.ExecuteAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
   /// The stored form (<see cref="TypeNameFormatter.Format"/>) of a rename's target type, from the catalog entry of its
   /// pinned id, or of its new name for a manual rename; null when the catalog carries neither.
   /// </summary>
@@ -212,5 +209,5 @@ public sealed class DapperEventTypeRenameTool : IEventTypeRenameTool {
     return target is null ? null : TypeNameFormatter.Format(target.Type);
   }
 
-  private sealed record RegistryRow(string? PinnedId, string ClrTypeName);
+  internal sealed record RegistryRow(string? PinnedId, string ClrTypeName);
 }

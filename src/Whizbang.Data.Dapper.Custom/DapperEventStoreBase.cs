@@ -202,14 +202,7 @@ public abstract class DapperEventStoreBase : IEventStore {
     using var connection = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
     EnsureConnectionOpen(connection);
 
-    var sql = GetEventsBetweenSql();
-    var parameters = new {
-      StreamId = streamId,
-      AfterEventId = afterEventId,
-      UpToEventId = upToEventId
-    };
-
-    var rows = await Executor.QueryAsync<EventRow>(connection, sql, parameters, cancellationToken: cancellationToken);
+    var rows = await QueryEventsBetweenAsync(connection, GetEventsBetweenSql(), streamId, afterEventId, upToEventId, cancellationToken);
     var envelopes = new List<MessageEnvelope<TMessage>>();
 
     var eventTypeInfo = JsonOptions.GetTypeInfo(typeof(TMessage));
@@ -242,14 +235,7 @@ public abstract class DapperEventStoreBase : IEventStore {
     using var connection = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
     EnsureConnectionOpen(connection);
 
-    var sql = GetEventsBetweenSql();
-    var parameters = new {
-      StreamId = streamId,
-      AfterEventId = afterEventId,
-      UpToEventId = upToEventId
-    };
-
-    var rows = await Executor.QueryAsync<EventRow>(connection, sql, parameters, cancellationToken: cancellationToken);
+    var rows = await QueryEventsBetweenAsync(connection, GetEventsBetweenSql(), streamId, afterEventId, upToEventId, cancellationToken);
     var envelopes = new List<MessageEnvelope<IEvent>>();
 
     // Build type lookup dictionary for fast O(1) lookups (AOT-compatible)
@@ -274,16 +260,40 @@ public abstract class DapperEventStoreBase : IEventStore {
     using var connection = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
     EnsureConnectionOpen(connection);
 
-    var sql = GetLastSequenceSql();
-
-    var lastSequence = await Executor.ExecuteScalarAsync<long?>(
-      connection,
-      sql,
-      new { StreamId = streamId },
-      cancellationToken: cancellationToken);
+    var lastSequence = await QueryLastSequenceAsync(connection, GetLastSequenceSql(), streamId, cancellationToken);
 
     return lastSequence ?? -1;
   }
+
+  /// <summary>
+  /// Runs <see cref="GetEventsBetweenSql"/>, binding <c>@StreamId</c>, <c>@AfterEventId</c> and <c>@UpToEventId</c>.
+  /// </summary>
+  /// <remarks>
+  /// The default runs through <see cref="Executor"/>, which maps by reflection at run time. A driver whose stores run
+  /// under native AOT overrides it with a call whose mapping its build generates (#3136).
+  /// </remarks>
+  /// <param name="connection">The open connection.</param>
+  /// <param name="sql">The statement.</param>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="afterEventId">The exclusive lower bound, or null to read from the stream's start.</param>
+  /// <param name="upToEventId">The inclusive upper bound.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The rows, in the statement's order.</returns>
+  protected virtual Task<IReadOnlyList<EventRow>> QueryEventsBetweenAsync(
+      IDbConnection connection, string sql, Guid streamId, Guid? afterEventId, Guid upToEventId, CancellationToken cancellationToken) =>
+    Executor.QueryAsync<EventRow>(
+      connection, sql, new { StreamId = streamId, AfterEventId = afterEventId, UpToEventId = upToEventId },
+      cancellationToken: cancellationToken);
+
+  /// <summary>Runs <see cref="GetLastSequenceSql"/>, binding <c>@StreamId</c>.</summary>
+  /// <remarks>The default runs through <see cref="Executor"/>; see <see cref="QueryEventsBetweenAsync"/> (#3136).</remarks>
+  /// <param name="connection">The open connection.</param>
+  /// <param name="sql">The statement.</param>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The stream's last sequence, or null when it has none.</returns>
+  protected virtual Task<long?> QueryLastSequenceAsync(IDbConnection connection, string sql, Guid streamId, CancellationToken cancellationToken) =>
+    Executor.ExecuteScalarAsync<long?>(connection, sql, new { StreamId = streamId }, cancellationToken: cancellationToken);
 
   /// <summary>
   /// Attempts to deserialize a single row into a polymorphic MessageEnvelope.

@@ -52,10 +52,8 @@ public sealed class DapperMessageTypeRegistryPopulator : IMessageTypeRegistryPop
     using var connection = await _connectionFactory.CreateConnectionAsync(cancellationToken);
 
     var rows = await connection.QueryAsync<ReconcileRow>(
-      new CommandDefinition(
-        "SELECT o_action AS Action, o_pinned_id AS PinnedId, o_clr_type_name AS ClrTypeName, o_stored_clr_type_name AS StoredClrTypeName FROM reconcile_message_type_registry(@Entries::jsonb)",
-        new { Entries = MessageTypeRegistryJson.Serialize(entries) },
-        cancellationToken: cancellationToken));
+      "SELECT o_action AS Action, o_pinned_id AS PinnedId, o_clr_type_name AS ClrTypeName, o_stored_clr_type_name AS StoredClrTypeName FROM reconcile_message_type_registry(@Entries::jsonb)",
+      new { Entries = MessageTypeRegistryJson.Serialize(entries), cancellationToken });
 
     var inserted = 0;
     var updated = 0;
@@ -97,5 +95,5 @@ public sealed class DapperMessageTypeRegistryPopulator : IMessageTypeRegistryPop
     _metrics?.Record(renamed, drifted);
   }
 
-  private sealed record ReconcileRow(string Action, Guid? PinnedId, string ClrTypeName, string? StoredClrTypeName);
+  internal sealed record ReconcileRow(string Action, Guid? PinnedId, string ClrTypeName, string? StoredClrTypeName);
 }
