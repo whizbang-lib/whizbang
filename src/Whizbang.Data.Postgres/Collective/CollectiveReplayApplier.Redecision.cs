@@ -14,6 +14,8 @@ namespace Whizbang.Data.Postgres.Collective;
 /// the change point is decided again at its cut, on the new history.
 /// </summary>
 public sealed partial class CollectiveReplayApplier {
+  private const string DECISION_FOLD_PREFIX = "whizbang.collective-decision-fold.v1";
+
   /// <summary>
   /// The row's decisions this replay folds, each placed after the stream event at its cut (#3028 I1, I3). Without a change
   /// point every stamp folds as recorded. With one, a stamp whose cut is at or after it, or whose anchor the replay no
@@ -255,17 +257,12 @@ public sealed partial class CollectiveReplayApplier {
       ? (streamEvents[cut].MessageId.Value, streamEvents[cut].LocalCommitSequence)
       : (start.AfterEventId, start.AfterCommitSequence);
 
-  // The decision's id: its collective's id with the apply's id mixed into its first eight bytes, unique per apply, and
-  // apart from a stamp's id, which mixes the stamp's order into the last eight.
-  private static Guid _decisionId(Guid collectiveId, long applyId) {
-    Span<byte> bytes = stackalloc byte[16];
-    collectiveId.TryWriteBytes(bytes);
-    var apply = BitConverter.GetBytes(applyId);
-    for (var i = 0; i < 8; i++) {
-      bytes[i] ^= apply[i];
-    }
-    return new Guid(bytes);
-  }
+  // The decision's id, a message id the runner folds once across the replay's passes: derived at its collective's
+  // position (a UUIDv7, the framework's derived layout), from the collective and the apply, under a prefix apart from a
+  // stamp's, so every pass derives the same and no stamp shares it.
+  private static Guid _decisionId(Guid collectiveId, long applyId) =>
+    DerivedIdentity.AtTheSamePosition(collectiveId, string.Concat(
+      DECISION_FOLD_PREFIX, "\n", collectiveId.ToString("N"), "\n", applyId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
 
   /// <summary>
   /// Decides one apply again on one row (#3028 I3): the handler's predicate, evaluated on the row as the replay folded it at

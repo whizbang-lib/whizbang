@@ -385,6 +385,43 @@ public class CollectiveStampedReplayTests {
     await Assert.That(setup.StampQueries[0].Perspective).IsEqualTo(PERSPECTIVE).Because("the change point is the cursor's");
   }
 
+  // A stamp or a decision folds as an envelope of its own, whose id the runner keeps to fold it once across the replay's
+  // passes. It is a message id, so it is a UUIDv7 at its collective's position (the framework's derived layout), never
+  // the collective's id with bits flipped: flipping the first bytes moved a decision's id to another millisecond.
+  [Test]
+  public async Task AStampAndADecision_FoldUnderV7IdsDerivedAtTheirCollectivesPosition_TheSameOnEveryPassAsync() {
+    var setup = new Setup();
+    var (e1, e2, e3) = (_event(0x10, 10), _event(0x20, 20), _event(0x30, 30));
+    var before = setup.Collective(0x15, 15);
+    setup.Stamp(before, Setup.FIRST, seq: 1, anchor: e1);
+    var after = setup.Collective(0x35, 35);
+    setup.Stamp(after, Setup.FIRST, seq: 2, anchor: e3);
+    setup.HistoryChangedAt = e2.MessageId.Value;
+
+    var first = await setup.Applier().InterleaveAfterAsync(typeof(Model), [e1, e2, e3], _fromStart(), CancellationToken.None);
+    var second = await setup.Applier().InterleaveAfterAsync(typeof(Model), [e1, e2, e3], _fromStart(), CancellationToken.None);
+
+    await Assert.That(_shape(first)).IsEquivalentTo(["e:10", "s:1", "e:20", "e:30", "r:200"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    var (stampId, decisionId) = (first[1].MessageId.Value, first[4].MessageId.Value);
+    foreach (var (id, collective) in new[] { (stampId, before.MessageId.Value), (decisionId, after.MessageId.Value) }) {
+      var bytes = id.ToByteArray(bigEndian: true);
+      await Assert.That(bytes[6] >> 4).IsEqualTo(7).Because("a fold's id is a message id, so it is version 7");
+      await Assert.That(bytes[8] & 0xC0).IsEqualTo(0x80).Because("with the RFC 9562 variant");
+      await Assert.That(_position(id)).IsEquivalentTo(_position(collective), TUnit.Assertions.Enums.CollectionOrdering.Matching)
+        .Because("it sorts where its collective does: the same millisecond, counter and ordinal");
+      await Assert.That(id).IsNotEqualTo(collective).Because("it is an id of its own, apart from its collective's");
+    }
+    await Assert.That((second[1].MessageId.Value, second[4].MessageId.Value)).IsEqualTo((stampId, decisionId))
+      .Because("a second pass derives the same ids, so the runner folds each once");
+  }
+
+  // The first 92 bits of an id: its millisecond, its generator's counter and its ordinal.
+  private static byte[] _position(Guid id) {
+    var bytes = id.ToByteArray(bigEndian: true)[..12];
+    bytes[11] &= 0xF0;
+    return bytes;
+  }
+
   [Test]
   public async Task ARedecision_FoldsTheSettersWhenThePredicateMatchesAtTheCut_ElseNothing_AndRecordsWhichAsync() {
     var setup = new Setup();

@@ -52,6 +52,7 @@ namespace Whizbang.Data.Postgres.Collective;
 /// <docs>fundamentals/messaging/collective-events</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/CollectiveReplayRebuildIntegrationTests.cs:Rebuild_FoldsCollectiveEvent_OnlyIntoTheTargetRowAsync</tests>
 public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
+  private const string STAMP_FOLD_PREFIX = "whizbang.collective-stamp-fold.v1";
   private readonly IReadOnlyList<CollectiveApplyEntry> _entries;
   private readonly IServiceProvider _services;
   private readonly IEventStore _eventStore;
@@ -848,15 +849,12 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     LocalStreamVersion = fold.Collective.LocalStreamVersion,
   };
 
-  // The stamp's id: its collective's id with the stamp's order mixed into its last eight bytes, unique per stamp.
+  // The stamp's id, a message id the runner folds once across the replay's passes: derived at its collective's position
+  // (a UUIDv7, the framework's derived layout), from the collective and the stamp's order, so every pass derives the same.
   private static Guid _stampId(CollectiveStampFold stamp) {
-    Span<byte> bytes = stackalloc byte[16];
-    stamp.CollectiveId!.Value.TryWriteBytes(bytes);
-    var seq = BitConverter.GetBytes(stamp.Seq);
-    for (var i = 0; i < 8; i++) {
-      bytes[8 + i] ^= seq[i];
-    }
-    return new Guid(bytes);
+    var collective = stamp.CollectiveId!.Value;
+    return DerivedIdentity.AtTheSamePosition(collective, string.Concat(
+      STAMP_FOLD_PREFIX, "\n", collective.ToString("N"), "\n", stamp.Seq.ToString(System.Globalization.CultureInfo.InvariantCulture)));
   }
 
   /// <summary>
