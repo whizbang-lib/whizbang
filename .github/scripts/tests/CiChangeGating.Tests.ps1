@@ -193,6 +193,26 @@ Describe 'Test · Native AOT is a ci.yml suite the gate counts (#3121)' {
     $JobText | Should -Match $pattern
   }
 
+  # The mirror action sets the prefix with a trailing slash, the Testcontainers convention; joining it with another
+  # slash gave "ci-mirror//pgvector/..." and docker refused the reference (first PR run of #3145).
+  It 'joins the mirror prefix to the PostgreSQL image into a valid reference, with prefix "<prefix>"' -ForEach @(
+      @{ prefix = 'ghcr.io/whizbang-lib/ci-mirror/'; expected = 'ghcr.io/whizbang-lib/ci-mirror/pgvector/pgvector:pg17' },
+      @{ prefix = 'ghcr.io/whizbang-lib/ci-mirror'; expected = 'ghcr.io/whizbang-lib/ci-mirror/pgvector/pgvector:pg17' },
+      @{ prefix = ''; expected = 'pgvector/pgvector:pg17' }) {
+    $lines = @($JobText -split "`n" | Where-Object { $_ -match '^\s*(image="\$POSTGRES_IMAGE"|if \[ -n "\$\{TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX)' } |
+        ForEach-Object { $_.Trim() })
+    $lines.Count | Should -Be 2 -Because 'the step builds the image reference in exactly these two lines'
+    $script = ($lines + 'printf %s "$image"') -join "`n"
+    $env:POSTGRES_IMAGE = 'pgvector/pgvector:pg17'
+    $env:TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX = $prefix
+    try {
+      $actual = bash -c $script
+    } finally {
+      Remove-Item Env:POSTGRES_IMAGE, Env:TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX -ErrorAction SilentlyContinue
+    }
+    $actual | Should -Be $expected
+  }
+
   It 'is the only workflow that runs the native AOT host, so no pull request runs it twice' {
     $runners = @(Get-ChildItem (Join-Path $Root '.github' 'workflows') -Filter '*.yml' |
         Where-Object { (Get-Content -Raw $_.FullName) -match 'dotnet publish tests/Whizbang\.NativeAot\.Integration\.Tests' } |
