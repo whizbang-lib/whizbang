@@ -134,13 +134,14 @@ internal static class DiagnosticDescriptors {
   );
 
   /// <summary>
-  /// WHIZ403: Warning - a constructor asks for <c>ILensQuery&lt;T&gt;</c> for a model no perspective produces (#3143).
+  /// WHIZ403: Error - a constructor asks for <c>ILensQuery&lt;T&gt;</c> for a model no perspective produces (#3143).
   /// </summary>
   /// <remarks>
   /// The generator registers <c>ILensQuery&lt;T&gt;</c> only for the models of its DbContexts' perspectives, so such a
-  /// request compiled cleanly and failed at startup, when the container could not build the class that asked. A warning,
-  /// as WHIZ401 is, because a referenced project's own registration can answer the request; the build treats warnings
-  /// as errors, so it is still a red build where nothing else answers it.
+  /// request compiled cleanly and failed at startup, when the container could not build the class that asked. An error,
+  /// because a warning does not stop a project that does not treat warnings as errors from shipping the startup failure.
+  /// A project with no DbContext is not checked; where a referenced project's own registration answers the request,
+  /// suppress it at that parameter.
   /// </remarks>
   /// <docs>operations/diagnostics/whiz403</docs>
   /// <tests>tests/Whizbang.Generators.Tests/LensQueryWithoutPerspectiveTests.cs:PrimaryConstructor_LensQueryForAModelNoPerspectiveProduces_ReportsWHIZ403Async</tests>
@@ -150,7 +151,7 @@ internal static class DiagnosticDescriptors {
       title: "ILensQuery requested for a model no perspective produces",
       messageFormat: "'{0}' asks for ILensQuery<{1}>, but no perspective of a DbContext in this project produces '{1}', so nothing registers it and '{0}' cannot be resolved at startup. Add a perspective (IPerspectiveFor<{1}, ...>), or register ILensQuery<{1}> where it is produced.",
       category: CATEGORY,
-      defaultSeverity: DiagnosticSeverity.Warning,
+      defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true,
       description: "ILensQuery<T> is registered for the model of each perspective that belongs to one of the project's DbContexts. A constructor that asks for a lens query over any other type compiles, and the service that asks fails at startup: in Development when the container validates, otherwise when it is first resolved (for an endpoint, when the endpoints are mapped)."
   );

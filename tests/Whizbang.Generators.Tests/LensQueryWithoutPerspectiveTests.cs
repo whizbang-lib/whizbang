@@ -70,7 +70,8 @@ public class LensQueryWithoutPerspectiveTests {
 
     var whiz403 = result.Diagnostics.Where(d => d.Id == "WHIZ403").ToList();
     await Assert.That(whiz403).Count().IsEqualTo(1);
-    await Assert.That(whiz403[0].Severity).IsEqualTo(DiagnosticSeverity.Warning);
+    await Assert.That(whiz403[0].Severity).IsEqualTo(DiagnosticSeverity.Error)
+      .Because("a warning does not stop a project that does not treat warnings as errors from shipping the startup failure");
     await Assert.That(whiz403[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture))
       .Contains("Shop.OrderLens").And.Contains("Shop.OrderReadModel");
     await Assert.That(whiz403[0].Location.IsInSource).IsTrue()
