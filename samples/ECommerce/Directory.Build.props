@@ -32,7 +32,7 @@
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
 
     <!-- No sample-wide suppression of the trim and AOT warnings (#3117): a sample service is what a consumer copies,
-         and CI publishes it with native AOT (samples-aot.yml), so its warnings are real. One that cannot be fixed yet
+         and CI publishes it with native AOT every night (samples-aot.yml), so its warnings are real. One that cannot be fixed yet
          is suppressed at its site, naming its issue. -->
 
     <!-- Transport Provider Selection for Multi-Transport Support -->

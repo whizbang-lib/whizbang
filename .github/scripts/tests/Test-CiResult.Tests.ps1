@@ -10,10 +10,10 @@ BeforeAll {
   function Get-GreenNeed {
     $needs = @{}
     foreach ($job in @('changes', 'format', 'build', 'analyzers', 'unit-tests', 'component-tests', 'postgres-integration', 'inmemory-integration',
-        'rabbitmq-integration', 'servicebus-integration', 'azureblob-integration', 'general-integration', 'quality', 'pack')) {
+        'rabbitmq-integration', 'servicebus-integration', 'azureblob-integration', 'general-integration', 'native-aot', 'quality', 'pack')) {
       $needs[$job] = @{ result = 'success'; outputs = @{} }
     }
-    $needs['changes'].outputs = @{ code = 'true' }
+    $needs['changes'].outputs = @{ code = 'true'; 'native-aot' = 'true' }
     foreach ($job in @('release-pr', 'ff-validated', 'queue-validated', 'verify-rebuild', 'reupload-reports', 'queue-quality')) {
       $needs[$job] = @{ result = 'skipped'; outputs = @{} }
     }
@@ -312,5 +312,77 @@ Describe 'release-branch push (#1208)' {
     $p['release-pr'] = @{ result = 'success'; outputs = @{ skip = 'true'; 'coverage-run-id' = '123' } }
     Skip-Job $p (@('format', 'build', 'pack') + $AllSuites)
     (Get-CiVerdict -NeedsTable $p -EventName pull_request -Ref 'refs/pull/1205/merge' -CoveringGate success).Pass | Should -BeTrue
+  }
+}
+
+Describe 'Test · Native AOT: required when the change reaches it, skipped as a pass when it does not' {
+  # The native AOT host runs only when a change touches a path its build or run reads (.github/native-aot-paths.txt,
+  # answered by Plan · Detect changes as native-aot). Unaffected, it is skipped and the gate reads that as a pass, so
+  # an unrelated pull request is not blocked; affected, a skip has nothing proving the host ran and fails.
+  It 'fails the <path> path when the change reaches the native AOT host and it did not run' -ForEach @(
+      @{ path = 'tested here'; event = 'pull_request'; base = 'main' },
+      @{ path = 'tested here'; event = 'merge_group'; base = '' },
+      @{ path = 'tested here'; event = 'push'; base = '' },
+      @{ path = 'pr-fast'; event = 'pull_request'; base = 'develop' }) {
+    $n = Get-GreenNeed; Skip-Job $n @('native-aot')
+    if ($event -eq 'merge_group') { Skip-Job $n @('quality'); $n['queue-quality'].result = 'success' }
+    $v = Get-CiVerdict -NeedsTable $n -EventName $event -BaseRef $base -Actor someone
+    $v.Path | Should -Be $path
+    $v.Pass | Should -BeFalse
+    $v.Problems | Should -Contain 'native-aot is skipped, but the change reaches the native AOT host'
+  }
+
+  It 'passes the <path> path when the change does not reach the native AOT host and it was skipped' -ForEach @(
+      @{ path = 'tested here'; event = 'pull_request'; base = 'main' },
+      @{ path = 'pr-fast'; event = 'pull_request'; base = 'develop' }) {
+    $n = Get-GreenNeed; Skip-Job $n @('native-aot'); $n['changes'].outputs['native-aot'] = 'false'
+    $v = Get-CiVerdict -NeedsTable $n -EventName $event -BaseRef $base -Actor someone
+    $v.Path | Should -Be $path
+    $v.Pass | Should -BeTrue
+  }
+
+  It 'requires it when the change detector gave no answer, failing toward running' {
+    $n = Get-GreenNeed; Skip-Job $n @('native-aot'); $n['changes'].outputs.Remove('native-aot')
+    (Get-CiVerdict -NeedsTable $n -EventName pull_request -BaseRef develop).Pass | Should -BeFalse
+  }
+
+  It 'fails when it is missing from the needs while the change reaches it (renamed in the workflow only)' {
+    $n = Get-GreenNeed; $n.Remove('native-aot')
+    $v = Get-CiVerdict -NeedsTable $n -EventName pull_request -BaseRef develop
+    $v.Pass | Should -BeFalse
+    $v.Problems | Should -Contain 'native-aot is missing, but the change reaches the native AOT host'
+  }
+
+  It 'fails on a failed native AOT run even when the change did not reach it' {
+    $n = Get-GreenNeed; $n['native-aot'].result = 'failure'; $n['changes'].outputs['native-aot'] = 'false'
+    (Get-CiVerdict -NeedsTable $n -EventName pull_request -BaseRef develop).Problems | Should -Be @('native-aot failure')
+  }
+
+  It 'passes a skipped run on the <path> path, where another run already covered the tree' -ForEach @(
+      @{ path = 'reused' }, @{ path = 'fast-forward' }, @{ path = 'yielded' }, @{ path = 'docs-only' }) {
+    $n = Get-GreenNeed; Skip-Job $n @('native-aot')
+    $event = 'push'; $gate = ''
+    switch ($path) {
+      'reused' {
+        $n['queue-validated'] = @{ result = 'success'; outputs = @{ validated = 'true' } }
+        $n['verify-rebuild'].result = 'success'; $n['reupload-reports'].result = 'success'
+      }
+      'fast-forward' { $n['ff-validated'] = @{ result = 'success'; outputs = @{ skip = 'true' } }; $event = 'merge_group' }
+      'yielded' {
+        $n['release-pr'] = @{ result = 'success'; outputs = @{ skip = 'true'; 'coverage-run-id' = '123' } }
+        $event = 'pull_request'; $gate = 'success'
+      }
+      'docs-only' { $n['changes'].outputs = @{ code = 'false'; 'native-aot' = 'false' } }
+    }
+    $v = Get-CiVerdict -NeedsTable $n -EventName $event -CoveringGate $gate
+    $v.Path | Should -Be $path
+    $v.Pass | Should -BeTrue
+  }
+
+  It 'is required on a release-branch push, whose change detector always answers native-aot=true' {
+    $n = Get-GreenNeed; Skip-Job $n @('native-aot')
+    $v = Get-CiVerdict -NeedsTable $n -EventName push -Ref 'refs/heads/release/v1.2.3'
+    $v.Pass | Should -BeFalse
+    $v.Problems | Should -Contain 'native-aot is skipped, but the change reaches the native AOT host'
   }
 }

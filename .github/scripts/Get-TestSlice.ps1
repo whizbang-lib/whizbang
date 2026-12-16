@@ -70,7 +70,7 @@ $script:Suites = [ordered]@{
 $script:UnslicedTypes = [ordered]@{
   Benchmark = 'not run in CI (BenchmarkDotNet, on demand)'
   Soak      = 'not run in CI (scripts/Run-Soak.ps1, on demand)'
-  NativeAot = 'run as a native executable by .github/workflows/native-aot.yml, never on the JIT'
+  NativeAot = 'run as a native executable by Test · Native AOT in .github/workflows/ci.yml, never on the JIT'
 }
 
 # The projects in the solution of a type (and carrying a tag, when one is given), as repository-relative
