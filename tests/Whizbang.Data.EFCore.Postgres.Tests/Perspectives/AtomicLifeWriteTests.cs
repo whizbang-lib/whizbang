@@ -49,7 +49,7 @@ public class AtomicLifeWriteTests {
   }
 
   [Test]
-  [NotInParallel(TTL_KEY)]
+  [NotInParallel(TTL_KEY)]   // registers a TTL for LivesOrder in the process-wide PerspectiveTtlRegistry, which other tests read
   public async Task AMove_WritesTheRowsExpiry_AndTheScopeWhenAskedAsync() {
     await using var db = await LivesDatabase.CreateAsync("life_move");
     await db.ExecuteAsync($"ALTER TABLE {LivesDatabase.ORDER_TABLE} ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ");

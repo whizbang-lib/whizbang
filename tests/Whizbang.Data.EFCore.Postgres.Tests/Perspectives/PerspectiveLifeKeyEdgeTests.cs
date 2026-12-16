@@ -86,7 +86,7 @@ public class PerspectiveLifeKeyEdgeTests {
   }
 
   [Test]
-  [NotInParallel(nameof(PerspectiveSoftDeleteMarkers))]
+  [NotInParallel(nameof(PerspectiveSoftDeleteMarkers))]   // registers soft-delete markers in the process-wide PerspectiveSoftDeleteMarkers registry
   public async Task TheBackfill_MovesWhatAFlagMarksDeleted_AndLeavesATableThatKeepsNoLivesAsync() {
     await using var db = await LivesDatabase.CreateAsync("key_flags");
     var (flagged, kept, plain) = await _seedFlagsAsync(db);
@@ -103,7 +103,7 @@ public class PerspectiveLifeKeyEdgeTests {
   }
 
   [Test]
-  [NotInParallel(nameof(PerspectiveSoftDeleteMarkers))]
+  [NotInParallel(nameof(PerspectiveSoftDeleteMarkers))]   // registers soft-delete markers in the process-wide PerspectiveSoftDeleteMarkers registry
   public async Task TheBackfillStep_WaitsForTheLivesGate_ThenBackfillsAsync() {
     await using var db = await LivesDatabase.CreateAsync("key_flag_gate", openLivesGate: false);
     var (flagged, _, _) = await _seedFlagsAsync(db);
