@@ -422,8 +422,9 @@ Describe 'The committed manifest and its consumers' {
     $job | Should -Match 'packages: read'
     $job | Should -Match 'uses: \./\.github/actions/use-ci-image-mirror'
     $job | Should -Match 'TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX'
-    $job.IndexOf('use-ci-image-mirror') | Should -BeLessThan $job.IndexOf('docker run')
-    $image = [regex]::Match($job, 'image="(fsfe/reuse:[^@"]+)@').Groups[1].Value
+    $job.IndexOf('use-ci-image-mirror') | Should -BeLessThan $job.IndexOf('docker pull')
+    $job | Should -Match 'docker run --rm --pull never '
+    $image = [regex]::Match($job, 'ref="(fsfe/reuse:[^@"]+)@sha256:').Groups[1].Value
     $image | Should -Not -BeNullOrEmpty
     $Listed | Should -Contain $image
   }
