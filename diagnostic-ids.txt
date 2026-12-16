@@ -202,6 +202,7 @@ WHIZ402 | active | Whizbang.Data.EFCore.Postgres.Generators | Multi-model ILensQ
 WHIZ403 | active | Whizbang.Data.EFCore.Postgres.Generators | ILensQuery requested for a model no perspective produces
 WHIZ500 | active | Whizbang.Generators | Hand-constructed service omits an injectable dependency
 WHIZ501 | active | Whizbang.Generators | Optional injected dependency
+WHIZ502 | active | Whizbang.Generators | Transport consumer worker hosted outside AddTransportConsumer
 WHIZ600 | active | Directory.Build.targets | A test project declares no WhizbangTestTags
 WHIZ601 | active | Directory.Build.targets | A test project declares no WhizbangTestType
 WHIZ602 | active | Directory.Build.targets | A test project declares a WhizbangTestType no runner knows

@@ -1634,6 +1634,27 @@ public static class DiagnosticDescriptors {
   );
 
   /// <summary>
+  /// WHIZ502: Error - a registration hosts the transport consumer worker outside <c>AddTransportConsumer</c> (#3144).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz502</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/TransportConsumerHostingAnalyzerTests.cs:AddWhizbangWorker_OfTheConsumer_IsReportedAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/TransportConsumerHostingAnalyzerTests.cs:AddWhizbangWorker_WithAFactoryThatBuildsTheConsumer_IsReportedOnceAsync</tests>
+  /// <remarks>
+  /// <c>AddTransportConsumer</c> is the one registration that brings what the worker depends on; a host that registers
+  /// the worker itself failed container validation on the first dependency it lacked, or ran without health, readiness
+  /// and broker filtering once it registered just enough. An error, because no correct host needs the other path.
+  /// </remarks>
+  public static readonly DiagnosticDescriptor TransportConsumerHostedByHand = new(
+      id: "WHIZ502",
+      title: "Transport consumer worker hosted outside AddTransportConsumer",
+      messageFormat: "'{0}' is registered by '{1}', which skips what it depends on (its resilience and processing options, receptor invoker, inbox channel, broker filtering, health checks and readiness). Call AddTransportConsumer() to consume the destinations routing derives, or AddTransportConsumer([destinations]) to consume the ones this host names.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "The transport consumer worker is hosted by AddTransportConsumer, which registers everything it needs. Registering it any other way, by type argument, a factory that builds it, or typeof, leaves the host to fail container validation on the first missing dependency, or to run without health checks, readiness and broker filtering."
+  );
+
+  /// <summary>
   /// WHIZ015: Warning - a message type is generic, so the generators skip it.
   /// </summary>
   /// <docs>operations/diagnostics/whiz015</docs>

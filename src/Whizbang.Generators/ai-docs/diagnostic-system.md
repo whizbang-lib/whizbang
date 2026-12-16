@@ -200,7 +200,7 @@ description: "A receptor implementation was discovered and will be registered."
 | WHIZ200-202 | Perspective model shape: opaque storage, circular references |
 | WHIZ300-309 | Perspective model consistency and indexes |
 | WHIZ400-403 | Lens queries (EF Core) |
-| WHIZ500-501 | Dependency injection |
+| WHIZ500-502 | Dependency injection |
 | WHIZ600-605 | Repository-internal checks, never shipped: MSBuild test-project checks, test analyzers, repository analyzers |
 | WHIZ701-703 | EF Core generator notices |
 | WHIZ801-833 | Perspective storage: vector and physical fields, model shapes, identifier lengths, stored-form migrations |
