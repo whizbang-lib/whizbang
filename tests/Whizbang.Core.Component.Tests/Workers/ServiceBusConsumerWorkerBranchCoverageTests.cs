@@ -265,12 +265,44 @@ public class ServiceBusConsumerWorkerBranchCoverageTests {
     };
     await transport.Deliver(new TransportMessage(envelope, JSON_ENVELOPE_TYPE)).WaitAsync(_signalTimeout);
 
-    await Assert.That(serializer.BoundTypes.Select(t => t.FullName)).IsEquivalentTo([typeof(object).FullName])
-      .Because("with no payload to inspect, the envelope is serialized under the object type rather than failing");
+    await Assert.That(serializer.UntypedMessageIds).IsEquivalentTo([messageId])
+      .Because("with no payload to inspect, the envelope is still handed to the serializer rather than failing");
     await Assert.That(strategy.CapturedInboxMessages.Count).IsEqualTo(1);
     await Assert.That(strategy.CapturedInboxMessages[0].MessageId).IsEqualTo(messageId.Value);
     await Assert.That(strategy.CapturedInboxMessages[0].IsEvent).IsFalse()
       .Because("a null payload is not an event when no event-type provider says otherwise");
+
+    await worker.StopAsync(CancellationToken.None);
+  }
+
+  // ========================================
+  // Runtime-typed serialization (#3137)
+  // ========================================
+
+  [Test]
+  public async Task HandleMessage_TypedEnvelope_IsSerializedThroughTheUntypedMemberAsync() {
+    // The payload's type is known only at run time: the worker hands the envelope to the untyped member rather than
+    // build SerializeEnvelope<T> for it by reflection, which native AOT cannot guarantee.
+    var transport = new CapturingTransport();
+    var strategy = new SignalingStrategy();
+    var messageId = MessageId.New();
+    var streamId = Guid.CreateVersion7();
+    var serializer = new RecordingEnvelopeSerializer(_jsonEnvelope(messageId, streamId, traceParent: null));
+    var worker = _createWorker(transport, strategy, envelopeSerializer: serializer, allowAnonymous: true);
+    await _startAsync(worker);
+
+    var envelope = new MessageEnvelope<object> {
+      MessageId = messageId,
+      Payload = "a runtime-typed payload",
+      Hops = _hops(streamId, traceParent: null),
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local }
+    };
+    await transport.Deliver(new TransportMessage(envelope, JSON_ENVELOPE_TYPE)).WaitAsync(_signalTimeout);
+
+    await Assert.That(serializer.UntypedMessageIds).IsEquivalentTo([messageId]);
+    await Assert.That(serializer.BoundTypes).IsEmpty()
+      .Because("no typed member is bound for a type the worker learned at run time");
+    await Assert.That(strategy.CapturedInboxMessages.Count).IsEqualTo(1);
 
     await worker.StopAsync(CancellationToken.None);
   }
@@ -504,9 +536,26 @@ public class ServiceBusConsumerWorkerBranchCoverageTests {
       }
     }
 
+    private readonly List<MessageId> _untyped = [];
+
+    public IReadOnlyList<MessageId> UntypedMessageIds {
+      get {
+        lock (_gate) {
+          return [.. _untyped];
+        }
+      }
+    }
+
     public SerializedEnvelope SerializeEnvelope<TMessage>(IMessageEnvelope<TMessage> envelope) {
       lock (_gate) {
         _boundTypes.Add(typeof(TMessage));
+      }
+      return new SerializedEnvelope(envelopeToReturn, JSON_ENVELOPE_TYPE, "Whizbang.Core.Tests.Workers.SbcGapTestEvent, Whizbang.Core.Component.Tests");
+    }
+
+    public SerializedEnvelope SerializeEnvelope(IMessageEnvelope envelope) {
+      lock (_gate) {
+        _untyped.Add(envelope.MessageId);
       }
       return new SerializedEnvelope(envelopeToReturn, JSON_ENVELOPE_TYPE, "Whizbang.Core.Tests.Workers.SbcGapTestEvent, Whizbang.Core.Component.Tests");
     }

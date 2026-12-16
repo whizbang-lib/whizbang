@@ -84,7 +84,14 @@ public class JsonMessageSerializer : IMessageSerializer {
 
     // Add JsonStringEnumConverter if not present
     if (!options.Converters.Any(c => c is JsonStringEnumConverter)) {
+      // OPEN (#3137): not native AOT safe. The non-generic converter builds a converter per enum at run time, so under
+      // native AOT an enum whose converter was not compiled fails to serialize. Keeping enums as names without it
+      // needs a generated JsonStringEnumConverter<TEnum> per enum; dropping it writes enums as numbers, which a peer
+      // on the current version cannot read. Which one is a wire-format decision, so the warning is held here only,
+      // and IL3050 is an error everywhere else. Nothing in Whizbang constructs this serializer from options.
+#pragma warning disable IL3050
       options.Converters.Add(new JsonStringEnumConverter());
+#pragma warning restore IL3050
     }
   }
 
