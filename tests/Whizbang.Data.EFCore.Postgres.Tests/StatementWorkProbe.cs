@@ -1,30 +1,37 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Concurrent;
+using System.Text.Json;
 using Npgsql;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
-/// #3087: the work each statement does per call while a test's body runs, read from <c>pg_stat_statements</c> the way the
-/// production-volume cell's meter reads it (<c>Convergence/StatementWorkMeter.cs</c>): the shared buffers a call touched
-/// (hit or read), a count the database keeps for every completed statement whatever the machine's load, nested statements
-/// included. A test seeds a lane large enough that one batch is a small part of it and asserts a call's buffers stay below
-/// the cell's bound, one pass over the event table (<see cref="EventTablePagesAsync"/>).
+/// #3087: the work a statement does, metered by its own plan. A metered session explains every statement it runs
+/// (auto_explain with ANALYZE and BUFFERS, set on that session alone), and the meter adds up the shared buffers each plan
+/// node over a table or an index touched itself, its children's subtracted, across the statement and the statements it
+/// runs. A test seeds a lane large enough that one batch is a small part of it and asserts a call's reads stay below the
+/// production-volume cell's bound, one pass over the event table (<see cref="EventTablePagesAsync"/>).
 /// </summary>
+/// <remarks>
+/// Not <c>pg_stat_statements</c>: its buffers also count what a session spends reloading the catalog entries and plans
+/// an invalidation dropped, which a shared server's other databases (a suite creates and drops one per test) cause on
+/// every idle session, and its view is reset and its entries evicted by other tests on the same server. Planning and
+/// catalog reads are in no plan node, so the plan's reads are the statement's reads whatever the server does around it.
+/// </remarks>
 internal static class StatementWorkProbe {
-  private const string SNAPSHOT = """
-    SELECT s.queryid, s.calls, s.shared_blks_hit + s.shared_blks_read, s.query
-    FROM pg_stat_statements s
-    WHERE s.dbid = (SELECT d.oid FROM pg_database d WHERE d.datname = current_database())
-      AND s.toplevel AND s.query NOT LIKE '%pg_stat_statements%'
+  private const string EXPLAIN_EVERY_STATEMENT = """
+    LOAD 'auto_explain';
+    SET auto_explain.log_min_duration = 0;
+    SET auto_explain.log_analyze = on;
+    SET auto_explain.log_buffers = on;
+    SET auto_explain.log_timing = off;
+    SET auto_explain.log_nested_statements = on;
+    SET auto_explain.log_format = 'json';
+    SET auto_explain.log_level = 'notice';
     """;
-
-  /// <summary>One statement's calls during the measured body and the mean buffers each call touched.</summary>
-  /// <param name="Query">The statement, as the view normalized it.</param>
-  /// <param name="Calls">Its calls during the body.</param>
-  /// <param name="BuffersPerCall">The mean shared buffers (hit or read) per call.</param>
-  internal sealed record Statement(string Query, long Calls, long BuffersPerCall);
 
   /// <summary>The cell's bound: one pass over the database's event table, in buffers.</summary>
   public static async Task<long> EventTablePagesAsync(NpgsqlConnection connection) {
@@ -33,36 +40,83 @@ internal static class StatementWorkProbe {
     return (long)(await command.ExecuteScalarAsync())!;
   }
 
-  /// <summary>Runs <paramref name="body"/> and returns every statement the connection's database completed meanwhile.</summary>
-  public static async Task<IReadOnlyList<Statement>> MeasureAsync(NpgsqlConnection connection, Func<Task> body) {
-    await using (var extension = new NpgsqlCommand("CREATE EXTENSION IF NOT EXISTS pg_stat_statements", connection)) {
-      _ = await extension.ExecuteNonQueryAsync();
-    }
-    var before = await _snapshotAsync(connection);
-    await body();
-    var after = await _snapshotAsync(connection);
-    var statements = new List<Statement>();
-    foreach (var (query, (calls, buffers, text)) in after) {
-      var (callsBefore, buffersBefore, _) = before.GetValueOrDefault(query);
-      if (calls < callsBefore) {
-        // The view was reset meanwhile (another suite on the shared server called pg_stat_statements_reset()): what it
-        // counts now was counted since the reset, inside the body.
-        (callsBefore, buffersBefore) = (0, 0);
-      }
-      if (calls > callsBefore) {
-        statements.Add(new Statement(text, calls - callsBefore, (buffers - buffersBefore) / (calls - callsBefore)));
-      }
-    }
-    return statements;
+  /// <summary>
+  /// Meters <paramref name="connection"/>, a test's own, for the rest of its life: every statement the session runs is
+  /// explained, and <see cref="Meter.Take"/> answers what the statements since the last take read.
+  /// </summary>
+  public static async Task<Meter> AttachAsync(NpgsqlConnection connection) {
+    var meter = new Meter();
+    await _explainEveryStatementAsync(connection, CancellationToken.None);
+    connection.Notice += meter.OnNotice;
+    return meter;
   }
 
-  private static async Task<Dictionary<long, (long Calls, long Buffers, string Text)>> _snapshotAsync(NpgsqlConnection connection) {
-    await using var read = new NpgsqlCommand(SNAPSHOT, connection);
-    var snapshot = new Dictionary<long, (long Calls, long Buffers, string Text)>();
-    await using var reader = await read.ExecuteReaderAsync();
-    while (await reader.ReadAsync()) {
-      snapshot[reader.GetInt64(0)] = (reader.GetInt64(1), reader.GetInt64(2), reader.GetString(3));
+  /// <summary>
+  /// Sessions from <paramref name="sessions"/>, a data source of the test's own, each explaining the statements it runs
+  /// (a pooled session's settings are reset when it goes back to the pool): a session on which a statement containing
+  /// <paramref name="marker"/> ran adds what all its statements read to <paramref name="reads"/> when it is closed.
+  /// </summary>
+  public static PostgresArchiveConnection MeteredSessions(NpgsqlDataSource sessions, string marker, ConcurrentQueue<long> reads) =>
+    new(async ct => {
+      var connection = await sessions.OpenConnectionAsync(ct);
+      var meter = new Meter(marker);
+      connection.Notice += meter.OnNotice;
+      connection.StateChange += (_, e) => {
+        if (e.CurrentState == System.Data.ConnectionState.Closed && meter.SawMarker) {
+          reads.Enqueue(meter.Take());
+        }
+      };
+      await _explainEveryStatementAsync(connection, ct);
+      return connection;
+    }, "public");
+
+  /// <summary>The shared buffers the nodes over a table or an index in <paramref name="node"/>'s plan touched themselves.</summary>
+  internal static long RelationBuffers(JsonElement node) {
+    long children = 0;
+    long total = 0;
+    if (node.TryGetProperty("Plans", out var plans)) {
+      foreach (var child in plans.EnumerateArray()) {
+        children += _buffers(child);
+        total += RelationBuffers(child);
+      }
     }
-    return snapshot;
+    var overARelation = node.TryGetProperty("Relation Name", out _) || node.TryGetProperty("Index Name", out _);
+    return overARelation ? total + Math.Max(0, _buffers(node) - children) : total;
+  }
+
+  private static long _buffers(JsonElement node) =>
+    (node.TryGetProperty("Shared Hit Blocks", out var hit) ? hit.GetInt64() : 0)
+    + (node.TryGetProperty("Shared Read Blocks", out var read) ? read.GetInt64() : 0);
+
+  private static async Task _explainEveryStatementAsync(NpgsqlConnection connection, CancellationToken cancellationToken) {
+    await using var explain = new NpgsqlCommand(EXPLAIN_EVERY_STATEMENT, connection);
+    _ = await explain.ExecuteNonQueryAsync(cancellationToken);
+  }
+
+  /// <summary>What a metered session's statements read since the last take.</summary>
+  internal sealed class Meter(string? marker = null) {
+    private long _read;
+
+    /// <summary>Whether a statement containing the meter's marker ran on the session.</summary>
+    public bool SawMarker { get; private set; }
+
+    /// <summary>The buffers read since the last take, and starts counting again.</summary>
+    public long Take() => Interlocked.Exchange(ref _read, 0);
+
+    internal void OnNotice(object? sender, NpgsqlNoticeEventArgs e) {
+      var text = e.Notice.MessageText;
+      var at = text.IndexOf('{', StringComparison.Ordinal);
+      if (at < 0) {
+        return;
+      }
+      using var explained = JsonDocument.Parse(text[at..]);
+      if (!explained.RootElement.TryGetProperty("Plan", out var plan)) {
+        return;
+      }
+      _ = Interlocked.Add(ref _read, RelationBuffers(plan));
+      if (marker is not null && explained.RootElement.GetProperty("Query Text").GetString()!.Contains(marker, StringComparison.Ordinal)) {
+        SawMarker = true;
+      }
+    }
   }
 }

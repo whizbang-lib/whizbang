@@ -35,28 +35,25 @@ public partial class WrittenHereOriginRestorationSqlTests {
       ANALYZE wh_origin_position_unknown;
       """, ("origin", _billing));
     var pages = await StatementWorkProbe.EventTablePagesAsync(conn);
-    await _restoreNextBatchAsync(conn);   // the session's first call plans its statements; the cell runs warm
+    var meter = await StatementWorkProbe.AttachAsync(conn);
 
-    var statements = await StatementWorkProbe.MeasureAsync(conn, async () => {
-      for (var batch = 0; batch < 3; batch++) {
-        await _restoreNextBatchAsync(conn);
-      }
-    });
+    // Each batch's window, then its restore, metered on its own.
+    var restores = new List<long>();
+    for (var batch = 0; batch < 4; batch++) {
+      var (after, through) = await _windowAsync(conn, _ordersName, VOLUME_BATCH);
+      _ = meter.Take();
+      _ = await _restoreAsync(conn, after, through, _ordersName);
+      restores.Add(meter.Take());
+    }
 
-    var restore = statements.Single(s => s.Query.Contains("wh_restore_written_here_origins(", StringComparison.Ordinal));
-    Console.WriteLine($"wh_restore_written_here_origins: {restore.BuffersPerCall} buffers per call over {restore.Calls} calls, bound {pages}");
-    await Assert.That(restore.Calls).IsEqualTo(3L).Because("precondition: three batches of received rows were walked");
-    await Assert.That(restore.BuffersPerCall).IsLessThan(pages)
-      .Because($"one call reads its batch of {VOLUME_BATCH} rows, never a pass over the event table ({pages} pages)");
-    await Assert.That(restore.BuffersPerCall).IsLessThan((long)VOLUME_BATCH)
+    Console.WriteLine($"wh_restore_written_here_origins: at most {restores.Max()} buffers a call over {restores.Count} calls, bound {pages}");
+    await Assert.That(restores.Min()).IsGreaterThan(0L).Because("precondition: every restore was metered");
+    await Assert.That(restores.Max()).IsLessThan(pages)
+      .Because($"each call reads its batch of {VOLUME_BATCH} rows, never a pass over the event table ({pages} pages)");
+    await Assert.That(restores.Max()).IsLessThan((long)VOLUME_BATCH)
       .Because("fewer buffers than the batch has rows: no row is looked up on its own");
     await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_event_store WHERE origin_service_id = $1", _billing))
       .IsEqualTo((long)VOLUME_ROWS).Because("nothing proves a received row was written here, so every one stays");
-  }
-
-  private static async Task _restoreNextBatchAsync(NpgsqlConnection conn) {
-    var (after, through) = await _windowAsync(conn, _ordersName, VOLUME_BATCH);
-    _ = await _restoreAsync(conn, after, through, _ordersName);
   }
 
   // Rows written straight to the store in commit order, ten to a stream: received from origin with its positions, or local.

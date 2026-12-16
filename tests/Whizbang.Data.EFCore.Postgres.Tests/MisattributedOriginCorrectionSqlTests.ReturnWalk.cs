@@ -19,7 +19,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// persisted resume key, evaluates the page's first hops together, and at the lane's end parks at the high-water, after
 /// which a call reads only the rows written since. At production volume (the volume cell) one call read ten batches of
 /// the lane and looked up each local row's first hop on its own, about 800,000 buffers per call against a bound of one
-/// pass over the event table.
+/// pass over the event table. Each call is metered by its own plan (<see cref="StatementWorkProbe"/>).
 /// </summary>
 public partial class MisattributedOriginCorrectionSqlTests {
   private const string RETURN_CURSOR_KEY = "integrity_returned_to_writers_cursor";
@@ -38,20 +38,22 @@ public partial class MisattributedOriginCorrectionSqlTests {
     await _writtenHereBodiesAsync(conn, every: 20);
     var pages = await StatementWorkProbe.EventTablePagesAsync(conn);
     var options = new StreamIntegrityOptions { MaxReattributionBatchesPerPass = 1 };
-    var services = _services(options);
+    await using var elsewhere = await _openAsync();
+    await using var sessions = NpgsqlDataSource.Create(ConnectionString);
+    var reads = new ConcurrentQueue<long>();
+    var services = _services(options, connection: StatementWorkProbe.MeteredSessions(sessions, RETURN_PAGE_STATEMENT, reads));
     var step = new MisattributedOriginCorrectionStep(NullLogger.Instance);
-    _ = await step.CorrectAsync(services, CancellationToken.None);   // the session's first call plans its statements
 
-    var statements = await StatementWorkProbe.MeasureAsync(conn, async () => {
-      for (var cycle = 0; cycle < 3; cycle++) {
-        _ = await step.CorrectAsync(services, CancellationToken.None);
-      }
-    });
+    for (var cycle = 0; cycle < 4; cycle++) {
+      NpgsqlConnection.ClearAllPools();
+      await _churnTheCatalogAsync(elsewhere);
+      _ = await step.CorrectAsync(services, CancellationToken.None);
+    }
 
-    var page = statements.Single(s => s.Query.Contains(RETURN_PAGE_STATEMENT, StringComparison.Ordinal));
-    Console.WriteLine($"return page: {page.BuffersPerCall} buffers per call over {page.Calls} calls, bound {pages}");
-    await Assert.That(page.BuffersPerCall).IsLessThan(pages)
-      .Because($"one call reads one page of the lane and its first hops together, never a pass over the event table ({pages} pages)");
+    await Assert.That(reads.Count).IsEqualTo(4).Because("precondition: every call of the walk was metered");
+    Console.WriteLine($"return walk: at most {reads.Max()} buffers a call over {reads.Count} calls, bound {pages}");
+    await Assert.That(reads.Max()).IsLessThan(pages)
+      .Because($"each call reads one page of the lane and its first hops together, never a pass over the event table ({pages} pages)");
     await Assert.That(await _returnCursorAsync(conn)).IsEqualTo(await _sequenceAtAsync(conn, 4 * options.ReattributionBatchSize))
       .Because("each call reads one batch of the commit order and the key moves by exactly that page");
     await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_event_store WHERE origin_service_id IS NULL"))
@@ -85,56 +87,45 @@ public partial class MisattributedOriginCorrectionSqlTests {
   [Test]
   public async Task ReturnWalk_AMisattributedRowAnywhereInTheLane_IsReturnedWithinOnePassOfPagesAsync() {
     await using var conn = await _openAsync();
-    await using var elsewhere = await _openAsync();
-    await _claimAsync(conn, "app.contracts.orders", _orders, "orders-svc");
-    var stream = TrackedGuid.New().Value;
-    var atStart = await _storeWrittenByAsync(conn, stream, 1, "orders-svc");
-    await _seedLaneAsync(conn, ORDERS_TYPE, origin: null, 10_000);
-    var inTheMiddle = await _storeWrittenByAsync(conn, stream, 2, "orders-svc");
-    await _seedLaneAsync(conn, ORDERS_TYPE, origin: null, 10_000);
-    var atTheEnd = await _storeWrittenByAsync(conn, stream, 3, "orders-svc");
-    var lane = await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_event_store");
-    var pages = await StatementWorkProbe.EventTablePagesAsync(conn);
-    var options = new StreamIntegrityOptions { ReattributionBatchSize = WALK_BATCH, MaxReattributionBatchesPerPass = 1 };
-    // The step's sessions come from a data source of the test's own, as a running service's sessions outlive a schema
-    // initialization in another process. A pool clear in this process (any schema initialization in the suite calls
-    // NpgsqlConnection.ClearAllPools()) reaches only the pools connection strings make, so the calls measured below run on
-    // the session the first call planned, and the bound counts the walk's reads, never a new session's one-time catalog
-    // and plan loading (about 490 buffers for a page, 1,400 for a first move).
-    await using var sessions = NpgsqlDataSource.Create(ConnectionString);
-    var backends = new ConcurrentBag<int>();
-    var services = _services(options, connection: _sessionsOf(sessions, backends));
-    var step = new MisattributedOriginCorrectionStep(NullLogger.Instance);
-    var calls = (int)((lane + WALK_BATCH - 1) / WALK_BATCH);
-    // The first call plans the walk's statements on the step's session and reads the lane's first page; the cell runs warm.
-    var returned = (await step.CorrectAsync(services, CancellationToken.None)).ReturnedToWriters;
-    var planned = backends.ToHashSet();
-    backends.Clear();
+    var (atStart, inTheMiddle, atTheEnd) = await _laneWithThreeMisattributedRowsAsync(conn);
 
-    var statements = await StatementWorkProbe.MeasureAsync(conn, async () => {
-      for (var cycle = 1; cycle < calls; cycle++) {
-        // Every pooled session the process's connection strings made gone, as a schema initialization anywhere in the
-        // process leaves them.
-        NpgsqlConnection.ClearAllPools();
-        await _churnTheCatalogAsync(elsewhere);
-        returned += (await step.CorrectAsync(services, CancellationToken.None)).ReturnedToWriters;
-      }
-    });
+    var walk = await _walkTheLaneAsync(conn);
 
-    await Assert.That(backends.ToHashSet().IsSubsetOf(planned)).IsTrue()
-      .Because("precondition: every measured call ran on a session the first call planned, whatever cleared the process's pools");
-    var page = statements.Single(s => s.Query.Contains(RETURN_PAGE_STATEMENT, StringComparison.Ordinal));
-    Console.WriteLine($"return page: {page.BuffersPerCall} buffers per call over {page.Calls} calls, bound {pages}");
-    await Assert.That(page.BuffersPerCall).IsLessThan(pages)
-      .Because($"every call of the walk reads one page, never a pass over the event table ({pages} pages)");
+    await Assert.That(walk.Reads.Count).IsEqualTo(walk.Calls).Because("precondition: every call of the walk was metered");
+    Console.WriteLine($"return walk: at most {walk.Reads.Max()} buffers a call over {walk.Calls} calls, bound {walk.Pages}");
+    await Assert.That(walk.Reads.Max()).IsLessThan(walk.Pages)
+      .Because($"every call of the walk reads one page, never a pass over the event table ({walk.Pages} pages)");
     await Assert.That(await _returnCursorAsync(conn))
       .IsEqualTo(await _scalarAsync<long>(conn, "SELECT max(commit_sequence) FROM wh_event_store"))
-      .Because($"{calls} pages of {WALK_BATCH}, one per cycle, read the lane through");
-    await Assert.That(returned).IsEqualTo(3L).Because($"a lane of {lane} rows is walked in {calls} pages of {WALK_BATCH}");
+      .Because($"{walk.Calls} pages of {WALK_BATCH}, one per cycle, read the lane through");
+    await Assert.That(walk.Returned).IsEqualTo(3L).Because($"the lane is walked in {walk.Calls} pages of {WALK_BATCH}");
     foreach (var id in new[] { atStart, inTheMiddle, atTheEnd }) {
       await Assert.That((await _originOfAsync(conn, id)).Origin).IsEqualTo(_orders)
         .Because("its first hop names orders, which wrote it, wherever it stands in the lane");
     }
+  }
+
+  /// <summary>
+  /// The meter sees a walk that reads a pass over the table: with the resume key no longer a condition the commit
+  /// sequence index can start from (its page still in commit order, its key a filter), a call reads the lane from its
+  /// start up to its page, and the last calls read about the whole table. Proves the bound above fails a walk that really
+  /// regresses, and not only on the meter's own terms.
+  /// </summary>
+  [Test]
+  public async Task ReturnWalk_AWalkWhoseKeyIsNotAnIndexCondition_IsMeteredReadingAPassOverTheTableAsync() {
+    await using var conn = await _openAsync();
+    _ = await _laneWithThreeMisattributedRowsAsync(conn);
+    var definition = await _scalarAsync<string>(conn,
+      "SELECT pg_get_functiondef('wh_integrity_return_to_writers_page(text[], integer, integer, text)'::regprocedure)");
+    const string KEYSET = "WHERE es.commit_sequence > v_after";
+    await Assert.That(definition).Contains(KEYSET).Because("precondition: the walk reads its page after the kept key");
+    await _executeAsync(conn, definition.Replace(KEYSET, "WHERE es.commit_sequence + 0 > v_after", StringComparison.Ordinal));
+
+    var walk = await _walkTheLaneAsync(conn);
+
+    await Assert.That(walk.Reads.Count).IsEqualTo(walk.Calls).Because("precondition: every call of the walk was metered");
+    await Assert.That(walk.Reads.Max()).IsGreaterThanOrEqualTo(walk.Pages)
+      .Because("a walk that reads the lane from its start each call reads a pass over the table by its last pages");
   }
 
   [Test]
@@ -220,13 +211,50 @@ public partial class MisattributedOriginCorrectionSqlTests {
       END $$;
       """);
 
-  /// <summary>The step's sessions from <paramref name="sessions"/>, each one's backend process recorded in <paramref name="backends"/>.</summary>
-  private static PostgresArchiveConnection _sessionsOf(NpgsqlDataSource sessions, ConcurrentBag<int> backends) =>
-    new(async ct => {
-      var connection = await sessions.OpenConnectionAsync(ct);
-      backends.Add(connection.ProcessID);
-      return connection;
-    }, "public");
+  /// <summary>
+  /// A lane of 20,000 local rows of a type another service owns, three of which orders wrote (at its start, in its
+  /// middle and at its end), each with a first hop naming orders.
+  /// </summary>
+  private static async Task<(Guid AtStart, Guid InTheMiddle, Guid AtTheEnd)> _laneWithThreeMisattributedRowsAsync(NpgsqlConnection conn) {
+    await _claimAsync(conn, "app.contracts.orders", _orders, "orders-svc");
+    var stream = TrackedGuid.New().Value;
+    var atStart = await _storeWrittenByAsync(conn, stream, 1, "orders-svc");
+    await _seedLaneAsync(conn, ORDERS_TYPE, origin: null, 10_000);
+    var inTheMiddle = await _storeWrittenByAsync(conn, stream, 2, "orders-svc");
+    await _seedLaneAsync(conn, ORDERS_TYPE, origin: null, 10_000);
+    var atTheEnd = await _storeWrittenByAsync(conn, stream, 3, "orders-svc");
+    return (atStart, inTheMiddle, atTheEnd);
+  }
+
+  /// <summary>What a walk of the lane read: the bound, its calls, the rows it returned, and each call's metered reads.</summary>
+  private sealed record LaneWalk(long Pages, int Calls, long Returned, IReadOnlyList<long> Reads);
+
+  /// <summary>
+  /// Walks the lane through, one page per cycle, as the maintenance cycle drives the step, and meters each call of the
+  /// walk by its own plan: the shared buffers each of its statements' nodes over a relation touched itself (its children's
+  /// subtracted). Planning, the catalog reads a session makes to reload what an invalidation dropped, and the work of other
+  /// sessions are in no plan node, so the meter counts the walk's reads and nothing a shared server adds around them.
+  /// Before each cycle the process's pools are cleared and another session churns the catalog, as a suite's schema
+  /// initializations and per-test databases do, so the meter is shown to hold under both.
+  /// </summary>
+  private async Task<LaneWalk> _walkTheLaneAsync(NpgsqlConnection conn) {
+    await using var elsewhere = await _openAsync();
+    var lane = await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_event_store");
+    var pages = await StatementWorkProbe.EventTablePagesAsync(conn);
+    var options = new StreamIntegrityOptions { ReattributionBatchSize = WALK_BATCH, MaxReattributionBatchesPerPass = 1 };
+    await using var sessions = NpgsqlDataSource.Create(ConnectionString);
+    var reads = new ConcurrentQueue<long>();
+    var services = _services(options, connection: StatementWorkProbe.MeteredSessions(sessions, RETURN_PAGE_STATEMENT, reads));
+    var step = new MisattributedOriginCorrectionStep(NullLogger.Instance);
+    var calls = (int)((lane + WALK_BATCH - 1) / WALK_BATCH);
+    long returned = 0;
+    for (var cycle = 0; cycle < calls; cycle++) {
+      NpgsqlConnection.ClearAllPools();
+      await _churnTheCatalogAsync(elsewhere);
+      returned += (await step.CorrectAsync(services, CancellationToken.None)).ReturnedToWriters;
+    }
+    return new LaneWalk(pages, calls, returned, [.. reads]);
+  }
 
   /// <summary>The commit sequence the return walk's persisted key stands at (0 before its first call).</summary>
   private static Task<long> _returnCursorAsync(NpgsqlConnection conn) =>

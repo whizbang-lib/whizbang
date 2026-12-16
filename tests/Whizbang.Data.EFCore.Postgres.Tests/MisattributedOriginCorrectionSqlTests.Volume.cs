@@ -40,20 +40,23 @@ public partial class MisattributedOriginCorrectionSqlTests {
       ANALYZE wh_origin_position_unknown;
       """, ("origin", _relay));
     var pages = await StatementWorkProbe.EventTablePagesAsync(conn);
-    await _correctNextBatchAsync(conn);   // the session's first call plans its statements; the cell runs warm
+    var meter = await StatementWorkProbe.AttachAsync(conn);
 
-    var statements = await StatementWorkProbe.MeasureAsync(conn, async () => {
-      for (var batch = 0; batch < 3; batch++) {
-        await _correctNextBatchAsync(conn);
-      }
-    });
+    // One window and its correction, as the step runs them, with the received type's owner as the step's map names it;
+    // each correction metered on its own.
+    var corrections = new List<long>();
+    for (var batch = 0; batch < 4; batch++) {
+      var (after, through, _) = await _windowAsync(conn, FINGERPRINT, VOLUME_BATCH);
+      _ = meter.Take();
+      _ = await _correctAsync(conn, after, through, (ORDERS_TYPE, _orders));
+      corrections.Add(meter.Take());
+    }
 
-    var correct = statements.Single(s => s.Query.Contains("wh_integrity_correct_origins(", StringComparison.Ordinal));
-    Console.WriteLine($"wh_integrity_correct_origins: {correct.BuffersPerCall} buffers per call over {correct.Calls} calls, bound {pages}");
-    await Assert.That(correct.Calls).IsEqualTo(3L).Because("precondition: three batches of received rows were corrected");
-    await Assert.That(correct.BuffersPerCall).IsLessThan(pages)
-      .Because($"one call reads its batch of {VOLUME_BATCH} rows, never a pass over the event table ({pages} pages)");
-    await Assert.That(correct.BuffersPerCall).IsLessThan((long)VOLUME_BATCH)
+    Console.WriteLine($"wh_integrity_correct_origins: at most {corrections.Max()} buffers a call over {corrections.Count} calls, bound {pages}");
+    await Assert.That(corrections.Min()).IsGreaterThan(0L).Because("precondition: every correction was metered");
+    await Assert.That(corrections.Max()).IsLessThan(pages)
+      .Because($"each call reads its batch of {VOLUME_BATCH} rows, never a pass over the event table ({pages} pages)");
+    await Assert.That(corrections.Max()).IsLessThan((long)VOLUME_BATCH)
       .Because("fewer buffers than the batch has rows: no row is looked up on its own");
     await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_event_store WHERE origin_service_id = $1", _orders))
       .IsEqualTo((long)VOLUME_ROWS).Because("every received row of a type its origin owns stands");
@@ -73,25 +76,17 @@ public partial class MisattributedOriginCorrectionSqlTests {
       ANALYZE wh_event_store;
       """);
     var pages = await StatementWorkProbe.EventTablePagesAsync(conn);
-    _ = await MisattributedOriginCorrectionStep.LocalLaneTypesAsync(conn, string.Empty, CancellationToken.None);
+    var meter = await StatementWorkProbe.AttachAsync(conn);
 
-    List<string> types = [];
-    var statements = await StatementWorkProbe.MeasureAsync(conn, async () =>
-      types = await MisattributedOriginCorrectionStep.LocalLaneTypesAsync(conn, string.Empty, CancellationToken.None));
+    var types = await MisattributedOriginCorrectionStep.LocalLaneTypesAsync(conn, string.Empty, CancellationToken.None);
+    var read = meter.Take();
 
-    Console.WriteLine($"local lane types: {statements.Select(s => s.BuffersPerCall).DefaultIfEmpty().Max()} buffers per call at most, bound {pages}");
+    Console.WriteLine($"local lane types: {read} buffers, bound {pages}");
     await Assert.That(types).Contains(ORDERS_TYPE).Because("a local row of the type is in the lane");
     await Assert.That(types).Contains(ownType);
-    await Assert.That(statements).IsNotEmpty().Because("precondition: the read was measured");
-    await Assert.That(statements.Max(s => s.BuffersPerCall)).IsLessThan(pages)
-      .Because($"the lane's types are read from an index, never a pass over the event table ({pages} pages): "
-        + string.Join("; ", statements.Select(s => $"{s.BuffersPerCall} {s.Query}")));
-  }
-
-  // One window and its correction, as the step runs them, with the received type's owner as the step's map names it.
-  private static async Task _correctNextBatchAsync(NpgsqlConnection conn) {
-    var (after, through, _) = await _windowAsync(conn, FINGERPRINT, VOLUME_BATCH);
-    _ = await _correctAsync(conn, after, through, (ORDERS_TYPE, _orders));
+    await Assert.That(read).IsGreaterThan(0L).Because("precondition: the read was metered");
+    await Assert.That(read).IsLessThan(pages)
+      .Because($"the lane's types are read from an index, never a pass over the event table ({pages} pages)");
   }
 
   // Rows written straight to the store in commit order, ten to a stream: received from origin with its positions, or local.
