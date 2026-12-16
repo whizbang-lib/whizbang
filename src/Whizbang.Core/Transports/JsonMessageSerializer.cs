@@ -82,16 +82,22 @@ public class JsonMessageSerializer : IMessageSerializer {
       options.Converters.Add(new MetadataConverter());
     }
 
-    // Add JsonStringEnumConverter if not present
-    if (!options.Converters.Any(c => c is JsonStringEnumConverter)) {
-      // OPEN (#3137): not native AOT safe. The non-generic converter builds a converter per enum at run time, so under
-      // native AOT an enum whose converter was not compiled fails to serialize. Keeping enums as names without it
-      // needs a generated JsonStringEnumConverter<TEnum> per enum; dropping it writes enums as numbers, which a peer
-      // on the current version cannot read. Which one is a wire-format decision, so the warning is held here only,
-      // and IL3050 is an error everywhere else. Nothing in Whizbang constructs this serializer from options.
-#pragma warning disable IL3050
-      options.Converters.Add(new JsonStringEnumConverter());
-#pragma warning restore IL3050
+    // The envelope's enums are written by name, each through its own closed converter, which native AOT compiles
+    // ahead of time; the non-generic JsonStringEnumConverter this replaces built one per enum at run time (#3137). These
+    // are exactly the enums the envelope's types reach whose metadata the options' converters reach, so the bytes are
+    // the ones the non-generic converter wrote (JsonMessageSerializerWireFormatTests walks the envelope to keep it so).
+    // A message's own enums are described by its generated context, which no options converter reaches: they were, and
+    // stay, numbers.
+    _addStringEnumConverter<Whizbang.Core.Dispatch.DispatchModes>(options);
+    _addStringEnumConverter<Messaging.MessageSource>(options);
+    _addStringEnumConverter<Messaging.EventFlags>(options);
+    _addStringEnumConverter<Messaging.LifecycleStage>(options);
+    _addStringEnumConverter<Whizbang.Core.Security.ScopeProp>(options);
+  }
+
+  private static void _addStringEnumConverter<TEnum>(JsonSerializerOptions options) where TEnum : struct, Enum {
+    if (!_hasConverter<TEnum>(options)) {
+      options.Converters.Add(new JsonStringEnumConverter<TEnum>());
     }
   }
 
