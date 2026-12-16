@@ -117,8 +117,14 @@ Describe 'the known failures list' {
     $known = @(ConvertFrom-KnownFailure -Line @('# comment', '', 'samples/A/A.csproj  #3105  EF Core is not AOT ready yet'))
     $known.Count | Should -Be 1
     $known[0].Project | Should -Be 'samples/A/A.csproj'
-    $known[0].Issue | Should -Be 3105
+    $known[0].Issue | Should -Be @(3105)
     $known[0].Reason | Should -Be 'EF Core is not AOT ready yet'
+  }
+
+  It 'reads every issue an entry names, when more than one stands in the way' {
+    $known = @(ConvertFrom-KnownFailure -Line @('samples/A/A.csproj #3105 #3200 EF Core; reflection in the binder'))
+    $known[0].Issue | Should -Be @(3105, 3200)
+    $known[0].Reason | Should -Be 'EF Core; reflection in the binder'
   }
 
   It 'refuses an entry that names no issue' {
@@ -138,7 +144,7 @@ Describe 'the known failures list' {
 
 Describe 'comparing the publishes with the known failures' {
   BeforeAll {
-    $script:Known = @([pscustomobject]@{ Project = 'k'; Issue = 3105; Reason = 'r' })
+    $script:Known = @([pscustomobject]@{ Project = 'k'; Issue = @(3105, 3200); Reason = 'r' })
   }
 
   It 'has no problem when every sample passes and none is listed' {
@@ -158,7 +164,7 @@ Describe 'comparing the publishes with the known failures' {
   It 'reports a listed sample that now passes, so the list shrinks' {
     $problems = @(Compare-SampleVerdict -Verdict @(New-Verdict 'k' $true) -KnownFailure $Known)
     $problems.Count | Should -Be 1
-    $problems[0] | Should -BeLike 'k*now publishes*#3105*'
+    $problems[0] | Should -BeLike 'k*now publishes*#3105, #3200*'
   }
 
   It 'reports a listed sample that was not published' {
@@ -170,9 +176,9 @@ Describe 'comparing the publishes with the known failures' {
 Describe 'the summary' {
   It 'shows each sample with its result and its findings' {
     $text = Format-SampleSummary -Verdict @((New-Verdict 'samples/a.csproj' $true), (New-Verdict 'samples/k.csproj' $false @('warning IL3050: z'))) `
-      -KnownFailure @([pscustomobject]@{ Project = 'samples/k.csproj'; Issue = 3105; Reason = 'r' }) -Problem @()
+      -KnownFailure @([pscustomobject]@{ Project = 'samples/k.csproj'; Issue = @(3105, 3200); Reason = 'r' }) -Problem @()
     $text | Should -Match '\| `samples/a.csproj` \| publishes \|'
-    $text | Should -Match '\| `samples/k.csproj` \| known failure \(#3105\) \|'
+    $text | Should -Match '\| `samples/k.csproj` \| known failure \(#3105, #3200\) \|'
     $text | Should -Match 'warning IL3050: z'
   }
 

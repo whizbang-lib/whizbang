@@ -116,14 +116,20 @@ function Get-SampleVerdict([string]$Project, [int]$ExitCode, [bool]$NativeOutput
   return [pscustomobject]@{ Project = $Project; Passed = ($findings.Count -eq 0); Findings = $findings.ToArray() }
 }
 
-# One entry per line: <project> #<issue> <reason>. Blank lines and # comments are skipped.
+# One entry per line: <project> #<issue> [#<issue>...] <reason>, naming every issue that stands in the way. Blank
+# lines and # comments are skipped.
 function ConvertFrom-KnownFailure([string[]]$Line) {
   foreach ($entry in @($Line | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })) {
-    if ($entry -notmatch '^(?<project>\S+)\s+#(?<issue>\d+)\s+(?<reason>\S.*)$') {
+    if ($entry -notmatch '^(?<project>\S+)\s+(?<issues>#\d+(\s+#\d+)*)\s+(?<reason>[^#\s].*)$') {
       throw "Known failure '$entry' names no issue and reason: write <project> #<issue> <reason>."
     }
-    [pscustomobject]@{ Project = $Matches.project; Issue = [int]$Matches.issue; Reason = $Matches.reason.Trim() }
+    $issues = [int[]]@($Matches.issues -split '\s+' | ForEach-Object { $_.TrimStart('#') })
+    [pscustomobject]@{ Project = $Matches.project; Issue = $issues; Reason = $Matches.reason.Trim() }
   }
+}
+
+function Format-IssueList([int[]]$Issue) {
+  return (@($Issue | ForEach-Object { "#$_" }) -join ', ')
 }
 
 function Read-KnownFailure {
@@ -139,7 +145,7 @@ function Compare-SampleVerdict([object[]]$Verdict, [object[]]$KnownFailure) {
       "$($v.Project) fails native AOT publish: $(@($v.Findings)[0])"
     }
     elseif ($v.Passed -and $known.Count -gt 0) {
-      "$($v.Project) now publishes with native AOT; remove it from .github/samples-aot-known-failures.txt (#$($known[0].Issue))"
+      "$($v.Project) now publishes with native AOT; remove it from .github/samples-aot-known-failures.txt ($(Format-IssueList $known[0].Issue))"
     }
   }
   foreach ($k in $KnownFailure) {
@@ -157,7 +163,7 @@ function Format-SampleSummary([object[]]$Verdict, [object[]]$KnownFailure, [stri
   [void]$sb.AppendLine('|---|---|')
   foreach ($v in $Verdict) {
     $known = @($KnownFailure | Where-Object Project -EQ $v.Project)
-    $result = if ($v.Passed) { 'publishes' } elseif ($known.Count) { "known failure (#$($known[0].Issue))" } else { '**fails**' }
+    $result = if ($v.Passed) { 'publishes' } elseif ($known.Count) { "known failure ($(Format-IssueList $known[0].Issue))" } else { '**fails**' }
     [void]$sb.AppendLine("| ``$($v.Project)`` | $result |")
   }
   if ($Problem) {
