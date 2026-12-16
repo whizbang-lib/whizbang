@@ -193,9 +193,10 @@ public partial class DapperPostgresEventStore(
   /// and the body into <c>wh_event_body</c>, and returns the version it assigned.
   /// </summary>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresEventStore.RetryTests.cs:AppendAsync_ParallelAppendsToOneStream_AllSucceedWithVersionsZeroToNMinusOneAsync</tests>
+  /// <remarks>The aggregate id is the stream id, so the statement passes <c>@StreamId</c> for both.</remarks>
   protected override string GetAppendSql() => @"
     SELECT wh_append_event(
-      @EventId, @StreamId, @AggregateId, @AggregateType, @EventType,
+      @EventId, @StreamId, @StreamId, @AggregateType, @EventType,
       @EventData::jsonb, @Metadata::jsonb, @Scope::jsonb, @CreatedAt, @Flags)";
 
   /// <summary>
@@ -398,7 +399,6 @@ public partial class DapperPostgresEventStore(
     statement
       .Bind("EventId", envelope.MessageId.Value)
       .Bind("StreamId", streamId)
-      .Bind("AggregateId", streamId)
       // CLR full type name (no assembly, '+'-nested) via the shared formatter — identical to the
       // EF Core store and matchable by IEventTypeRenameTool's clr_type_name UPDATE. Previously this
       // wrote the bare simple name (typeof(TMessage).Name), diverging from EF Core and the rename tool.
