@@ -87,6 +87,9 @@ internal sealed class JsonbContainmentTranslator(ISqlExpressionFactory sqlExpres
     emitters[JsonbDocument.ArrayMethod] = JsonbDocument.EmitArray;
     emitters[JsonbDocument.MergeMethod] = JsonbDocument.EmitMerge;
 
+    // A member of the event store's converted scope column (#3105), for the filterable event store query.
+    emitters[StoredScopeMember.TextMethod] = StoredScopeMember.EmitText;
+
     return emitters.ToFrozenDictionary();
   }
 }
