@@ -131,96 +131,7 @@ public static class TransportConsumerBuilderExtensions {
       this WhizbangBuilder builder,
       Action<TransportConsumerConfiguration>? configure = null) {
     ArgumentNullException.ThrowIfNull(builder);
-    // The consumer worker's collaborators are required; a pipeline composed without AddWhizbang gets the defaults.
-    builder.Services.TryAddWhizbangDefaults();
-
-    // Apply custom configuration if provided
-    var config = new TransportConsumerConfiguration();
-    configure?.Invoke(config);
-
-    // Capture configuration in closures for factory patterns
-    var additionalDestinations = config.AdditionalDestinations.ToList();
-    var resilienceOptions = config.ResilienceOptions;
-
-    // Register SubscriptionResilienceOptions as singleton, bound from the transport's
-    // Whizbang:Transports:<transport>:SubscriptionResilience section over the code values (#1012)
-    builder.Services.AddSingleton(sp => TransportConsumerOptionsBinder.Bind(sp, resilienceOptions));
-
-    // Register TransportConsumerOptions as singleton using factory pattern (AOT-safe)
-    // The factory resolves dependencies at runtime and populates destinations
-    builder.Services.AddSingleton(sp => _buildConsumerOptions(sp, additionalDestinations));
-
-    // Manifest-driven DARK provisioning wiring (topology arc phase 5): make the
-    // TopologyManifest resolvable so TransportConsumerWorker can provision every entity the
-    // strategies name — built from the registered strategies + registry + catalog at first
-    // resolve. TryAdd: harmless when AddTransportSubscriptionBuilder already registered one.
-    TransportSubscriptionBuilderExtensions.TryAddTopologyManifest(builder.Services, _getServiceName);
-
-    // Register OrderedStreamProcessor (required by TransportConsumerWorker)
-    builder.Services.TryAddSingleton<OrderedStreamProcessor>();
-
-    // Register IEventCascader for cascading messages returned from receptors
-    // Uses IServiceProvider to lazily resolve IDispatcher (avoids circular dependency:
-    // IDispatcher → IReceptorInvoker → IEventCascader → IDispatcher)
-    builder.Services.TryAddSingleton<IEventCascader>(sp => new DispatcherEventCascader(
-        sp, sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<DispatcherEventCascader>>()));
-
-    // Register IReceptorInvoker as scoped (required by TransportConsumerWorker)
-    // Uses TryAdd to avoid overwriting if AddWhizbangReceptorRegistry() was already called
-    // Scoped registration follows industry patterns (MediatR, MassTransit) - workers
-    // create a scope per message and resolve the invoker from that scope.
-    builder.Services.TryAddScoped<IReceptorInvoker>(sp => {
-      // Try to get the generated registry (if AddWhizbangReceptorRegistry was called)
-      var registry = sp.GetService<IReceptorRegistry>();
-      if (registry is not null) {
-        var eventCascader = sp.GetService<IEventCascader>();
-        var syncAwaiter = sp.GetService<IPerspectiveSyncAwaiter>();
-        return new ReceptorInvoker(registry, sp, eventCascader, syncAwaiter);
-      }
-
-      // Fallback: return a no-op invoker if no registry is available
-      return new NullReceptorInvoker();
-    });
-
-    // Register MessageProcessingOptions and TransportBatchOptions (consumer can override by
-    // registering before this), bound from the transport's section over the code values (#1012)
-    TransportConsumerOptionsBinder.AddBound(builder.Services, () => new MessageProcessingOptions(), TransportConsumerOptionsBinder.Bind);
-    TransportConsumerOptionsBinder.AddBound(builder.Services, () => new TransportBatchOptions(), TransportConsumerOptionsBinder.Bind);
-
-    // Register inbox channel for routing claimed inbox work to publisher worker
-    builder.Services.TryAddSingleton<IInboxChannelWriter, InboxChannelWriter>();
-
-
-    // Register TransportConsumerWorker as hosted service (always with resilience). Singleton +
-    // hosted forward so the SAME instance is also visible as a readiness contributor — Ready
-    // composes its SubscriptionsReady signal, which previously existed but nothing consumed.
-    // Self-contained: this worker requires the instance identity, so the extension that
-    // registers it must guarantee the identity exists rather than assume a fuller composition.
-    builder.Services.AddWhizbangInstanceIdentity();
-    _addConsumerWorker(builder.Services);
-
-    // Phase H step 3 deleted WorkCoordinatorPublisherWorker. ClaimWorker +
-    // OutboxDrainWorker + InboxDrainWorker + OutboxCompletionFlushWorker +
-    // PerspectiveCompletionFlushWorker + HeartbeatWorker now cover what the legacy
-    // monolith did; registration moved to AddWhizbangWorkers. Develop's re-registration
-    // here was dropped by the merge.
-
-    // Register health check for subscription monitoring
-    builder.Services.AddHealthChecks()
-      .Add(new Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckRegistration(
-        HEALTH_CHECK_NAME,
-        sp => {
-          var worker = sp.GetService<TransportConsumerWorker>();
-          var states = worker?.SubscriptionStates
-            ?? new Dictionary<TransportDestination, SubscriptionState>();
-          return new SubscriptionHealthCheck(states);
-        },
-        failureStatus: Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Degraded,
-        tags: ["transport", HEALTH_CHECK_NAME]));
-
-    // #2835: broker filtering, bound from Whizbang:Transports:<transport>:BrokerFiltering, and its health check.
-    _addBrokerFiltering(builder.Services);
-
+    _addTransportConsumer(builder.Services, configure, explicitDestinations: null);
     return builder;
   }
 
@@ -251,8 +162,99 @@ public static class TransportConsumerBuilderExtensions {
       this WhizbangPerspectiveBuilder builder,
       Action<TransportConsumerConfiguration>? configure = null) {
     ArgumentNullException.ThrowIfNull(builder);
+    _addTransportConsumer(builder.Services, configure, explicitDestinations: null);
+    return builder;
+  }
+
+  /// <summary>
+  /// Registers <see cref="TransportConsumerWorker"/> subscribed to exactly the <paramref name="destinations"/> this host
+  /// names, with everything the routed form wires (#3144).
+  /// </summary>
+  /// <param name="builder">The <see cref="WhizbangBuilder"/> to configure.</param>
+  /// <param name="destinations">The destinations to consume, in order; at least one. Copied when registered.</param>
+  /// <param name="configure">Optional resilience options and additional destinations, appended after these.</param>
+  /// <returns>The builder for method chaining.</returns>
+  /// <exception cref="ArgumentNullException"><paramref name="builder"/> or <paramref name="destinations"/> is null.</exception>
+  /// <exception cref="ArgumentException"><paramref name="destinations"/> names none.</exception>
+  /// <remarks>
+  /// <para>
+  /// For a host whose broker entities are named by hand rather than derived from routing. Nothing is derived: no inbox,
+  /// no event subscription and no topology provisioning from <see cref="RoutingOptions"/>, so <see cref="WithRouting"/>
+  /// is not required (a host that publishes calls it for its outbox all the same). The rest is what the routed form
+  /// registers: the resilience, processing and batch options bound from configuration, the cascader and receptor
+  /// invoker, the inbox channel, broker filtering and its health check, the subscription health check, and the worker
+  /// hosted at its startup stage and counted in readiness.
+  /// </para>
+  /// <para>
+  /// Hosting the worker any other way is WHIZ502.
+  /// </para>
+  /// </remarks>
+  /// <example>
+  /// <code>
+  /// services.AddWhizbang()
+  ///     .AddTransportConsumer([
+  ///         new TransportDestination("orders", "sub-reporting-orders"),
+  ///         new TransportDestination("payments", "sub-reporting-payments"),
+  ///     ]);
+  /// </code>
+  /// </example>
+  /// <docs>messaging/transports/transport-consumer#explicit-destinations</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TransportConsumerExplicitDestinationsTests.cs:ExplicitDestinations_SubscribesToExactlyThoseEvenWithRoutingConfiguredAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TransportConsumerExplicitDestinationsTests.cs:ExplicitDestinations_WiresEverythingTheWorkerNeeds_UnderContainerValidationAsync</tests>
+  public static WhizbangBuilder AddTransportConsumer(
+      this WhizbangBuilder builder,
+      IEnumerable<TransportDestination> destinations,
+      Action<TransportConsumerConfiguration>? configure = null) {
+    ArgumentNullException.ThrowIfNull(builder);
+    _addTransportConsumer(builder.Services, configure, _named(destinations));
+    return builder;
+  }
+
+  /// <summary>
+  /// Registers <see cref="TransportConsumerWorker"/> subscribed to exactly the <paramref name="destinations"/> this host
+  /// names, at the end of a chain that includes <c>WithEFCore&lt;T&gt;().WithDriver.Postgres</c> (#3144).
+  /// </summary>
+  /// <param name="builder">The <see cref="WhizbangPerspectiveBuilder"/> to configure.</param>
+  /// <param name="destinations">The destinations to consume, in order; at least one. Copied when registered.</param>
+  /// <param name="configure">Optional resilience options and additional destinations, appended after these.</param>
+  /// <returns>The builder for method chaining.</returns>
+  /// <exception cref="ArgumentNullException"><paramref name="builder"/> or <paramref name="destinations"/> is null.</exception>
+  /// <exception cref="ArgumentException"><paramref name="destinations"/> names none.</exception>
+  /// <docs>messaging/transports/transport-consumer#explicit-destinations</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TransportConsumerExplicitDestinationsTests.cs:ExplicitDestinations_PerspectiveBuilder_SubscribesToExactlyThoseAndHostsTheWorkerAsync</tests>
+  public static WhizbangPerspectiveBuilder AddTransportConsumer(
+      this WhizbangPerspectiveBuilder builder,
+      IEnumerable<TransportDestination> destinations,
+      Action<TransportConsumerConfiguration>? configure = null) {
+    ArgumentNullException.ThrowIfNull(builder);
+    _addTransportConsumer(builder.Services, configure, _named(destinations));
+    return builder;
+  }
+
+  /// <summary>The named destinations, copied; refuses none, which would subscribe to nothing.</summary>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TransportConsumerExplicitDestinationsTests.cs:ExplicitDestinations_NullOrEmpty_IsRefusedAtRegistrationAsync</tests>
+  private static List<TransportDestination> _named(IEnumerable<TransportDestination> destinations) {
+    ArgumentNullException.ThrowIfNull(destinations);
+    var named = destinations.ToList();
+    if (named.Count == 0) {
+      throw new ArgumentException(
+        "Name at least one destination: a transport consumer with none subscribes to nothing. "
+        + "To derive the destinations from routing, call AddTransportConsumer() after WithRouting(...).",
+        nameof(destinations));
+    }
+    return named;
+  }
+
+  /// <summary>
+  /// Everything a transport consumer needs, for both forms: destinations derived from routing when
+  /// <paramref name="explicitDestinations"/> is null, exactly those otherwise.
+  /// </summary>
+  private static void _addTransportConsumer(
+      IServiceCollection services,
+      Action<TransportConsumerConfiguration>? configure,
+      List<TransportDestination>? explicitDestinations) {
     // The consumer worker's collaborators are required; a pipeline composed without AddWhizbang gets the defaults.
-    builder.Services.TryAddWhizbangDefaults();
+    services.TryAddWhizbangDefaults();
 
     // Apply custom configuration if provided
     var config = new TransportConsumerConfiguration();
@@ -264,31 +266,44 @@ public static class TransportConsumerBuilderExtensions {
 
     // Register SubscriptionResilienceOptions as singleton, bound from the transport's
     // Whizbang:Transports:<transport>:SubscriptionResilience section over the code values (#1012)
-    builder.Services.AddSingleton(sp => TransportConsumerOptionsBinder.Bind(sp, resilienceOptions));
+    services.AddSingleton(sp => TransportConsumerOptionsBinder.Bind(sp, resilienceOptions));
 
-    // Register TransportConsumerOptions as singleton using factory pattern (AOT-safe)
-    builder.Services.AddSingleton(sp => _buildConsumerOptions(sp, additionalDestinations));
+    if (explicitDestinations is null) {
+      // Register TransportConsumerOptions as singleton using factory pattern (AOT-safe)
+      // The factory resolves dependencies at runtime and populates destinations
+      services.AddSingleton(sp => _buildConsumerOptions(sp, additionalDestinations));
 
-    // Manifest-driven DARK provisioning wiring (topology arc phase 5): make the
-    // TopologyManifest resolvable so TransportConsumerWorker can provision every entity the
-    // strategies name — built from the registered strategies + registry + catalog at first
-    // resolve. TryAdd: harmless when AddTransportSubscriptionBuilder already registered one.
-    TransportSubscriptionBuilderExtensions.TryAddTopologyManifest(builder.Services, _getServiceName);
+      // Manifest-driven DARK provisioning wiring (topology arc phase 5): make the
+      // TopologyManifest resolvable so TransportConsumerWorker can provision every entity the
+      // strategies name — built from the registered strategies + registry + catalog at first
+      // resolve. TryAdd: harmless when AddTransportSubscriptionBuilder already registered one.
+      TransportSubscriptionBuilderExtensions.TryAddTopologyManifest(services, _getServiceName);
+    } else {
+      // #3144: exactly the destinations the host named, then the additional and the configured ones. No topology
+      // manifest: it names the entities routing derives, and provisioning those for a host that subscribes to none of
+      // them would leave broker subscriptions collecting messages nobody reads.
+      services.AddSingleton(sp => {
+        var options = new TransportConsumerOptions();
+        options.Destinations.AddRange(explicitDestinations);
+        options.Destinations.AddRange(additionalDestinations);
+        return TransportConsumerOptionsBinder.Bind(sp, options);
+      });
+    }
 
     // Register OrderedStreamProcessor (required by TransportConsumerWorker)
-    builder.Services.TryAddSingleton<OrderedStreamProcessor>();
+    services.TryAddSingleton<OrderedStreamProcessor>();
 
     // Register IEventCascader for cascading messages returned from receptors
     // Uses IServiceProvider to lazily resolve IDispatcher (avoids circular dependency:
     // IDispatcher → IReceptorInvoker → IEventCascader → IDispatcher)
-    builder.Services.TryAddSingleton<IEventCascader>(sp => new DispatcherEventCascader(
+    services.TryAddSingleton<IEventCascader>(sp => new DispatcherEventCascader(
         sp, sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<DispatcherEventCascader>>()));
 
     // Register IReceptorInvoker as scoped (required by TransportConsumerWorker)
     // Uses TryAdd to avoid overwriting if AddWhizbangReceptorRegistry() was already called
     // Scoped registration follows industry patterns (MediatR, MassTransit) - workers
     // create a scope per message and resolve the invoker from that scope.
-    builder.Services.TryAddScoped<IReceptorInvoker>(sp => {
+    services.TryAddScoped<IReceptorInvoker>(sp => {
       // Try to get the generated registry (if AddWhizbangReceptorRegistry was called)
       var registry = sp.GetService<IReceptorRegistry>();
       if (registry is not null) {
@@ -303,11 +318,11 @@ public static class TransportConsumerBuilderExtensions {
 
     // Register MessageProcessingOptions and TransportBatchOptions (consumer can override by
     // registering before this), bound from the transport's section over the code values (#1012)
-    TransportConsumerOptionsBinder.AddBound(builder.Services, () => new MessageProcessingOptions(), TransportConsumerOptionsBinder.Bind);
-    TransportConsumerOptionsBinder.AddBound(builder.Services, () => new TransportBatchOptions(), TransportConsumerOptionsBinder.Bind);
+    TransportConsumerOptionsBinder.AddBound(services, () => new MessageProcessingOptions(), TransportConsumerOptionsBinder.Bind);
+    TransportConsumerOptionsBinder.AddBound(services, () => new TransportBatchOptions(), TransportConsumerOptionsBinder.Bind);
 
     // Register inbox channel for routing claimed inbox work to publisher worker
-    builder.Services.TryAddSingleton<IInboxChannelWriter, InboxChannelWriter>();
+    services.TryAddSingleton<IInboxChannelWriter, InboxChannelWriter>();
 
 
     // Register TransportConsumerWorker as hosted service (always with resilience). Singleton +
@@ -315,8 +330,8 @@ public static class TransportConsumerBuilderExtensions {
     // composes its SubscriptionsReady signal, which previously existed but nothing consumed.
     // Self-contained: this worker requires the instance identity, so the extension that
     // registers it must guarantee the identity exists rather than assume a fuller composition.
-    builder.Services.AddWhizbangInstanceIdentity();
-    _addConsumerWorker(builder.Services);
+    services.AddWhizbangInstanceIdentity();
+    _addConsumerWorker(services);
 
     // Phase H step 3 deleted WorkCoordinatorPublisherWorker. ClaimWorker +
     // OutboxDrainWorker + InboxDrainWorker + OutboxCompletionFlushWorker +
@@ -325,7 +340,7 @@ public static class TransportConsumerBuilderExtensions {
     // here was dropped by the merge.
 
     // Register health check for subscription monitoring
-    builder.Services.AddHealthChecks()
+    services.AddHealthChecks()
       .Add(new Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckRegistration(
         HEALTH_CHECK_NAME,
         sp => {
@@ -338,9 +353,8 @@ public static class TransportConsumerBuilderExtensions {
         tags: ["transport", HEALTH_CHECK_NAME]));
 
     // #2835: broker filtering, bound from Whizbang:Transports:<transport>:BrokerFiltering, and its health check.
-    _addBrokerFiltering(builder.Services);
+    _addBrokerFiltering(services);
 
-    return builder;
   }
 
   /// <summary>
