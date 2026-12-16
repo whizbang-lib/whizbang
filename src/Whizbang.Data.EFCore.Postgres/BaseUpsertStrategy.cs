@@ -684,8 +684,9 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
     // #3028 A.7: a write that moves the record between lives records its departure from the covered set, or its return;
     // one that writes a deleted record a replay deferred an apply for records that too (H43).
     var absence = Whizbang.Core.Perspectives.CollectiveRowAbsences.For(write.StreamId);
-    // The row's own table is mapped, or the write above could not have been rendered.
-    var schema = context.Model.FindEntityType(typeof(PerspectiveRow<TModel>))!.GetSchema();
+    // The schema the context maps the row to, or none when it maps none: the atomic path writes a table by its name, so the
+    // decision and absence tables then resolve through the search path, as the row's table does.
+    var schema = context.Model.FindEntityType(typeof(PerspectiveRow<TModel>))?.GetSchema();
     if (decisions is not null) {
       sql = Whizbang.Data.Postgres.Collective.CollectiveDecisionSql.Wrap(
         sql, schema,
