@@ -527,7 +527,7 @@ public partial class EnvelopeSerializerTests {
     await Assert.That(result.MessageType).IsEqualTo(TypeNameFormatter.AssemblyQualifiedName(typeof(EnvelopeTestMsg)));
     await Assert.That(result.EnvelopeType).IsEqualTo(EnvelopeTypeNameHelper.Format(result.MessageType));
     await Assert.That(result.JsonEnvelope.MessageId).IsEqualTo(msgId);
-    await Assert.That(result.JsonEnvelope.Payload.GetProperty("Value").GetString()).IsEqualTo("untyped");
+    await Assert.That(result.JsonEnvelope.Payload.GetProperty("value").GetString()).IsEqualTo("untyped");
     await Assert.That(result.JsonEnvelope.Priority).IsEqualTo(42);
   }
 
@@ -544,7 +544,7 @@ public partial class EnvelopeSerializerTests {
     var result = serializer.SerializeEnvelope(envelope);
 
     await Assert.That(result.MessageType).IsEqualTo(TypeNameFormatter.AssemblyQualifiedName(typeof(EnvelopeTestStructMsg)));
-    await Assert.That(result.JsonEnvelope.Payload.GetProperty("Count").GetInt32()).IsEqualTo(7);
+    await Assert.That(result.JsonEnvelope.Payload.GetProperty("count").GetInt32()).IsEqualTo(7);
   }
 
   [Test]
