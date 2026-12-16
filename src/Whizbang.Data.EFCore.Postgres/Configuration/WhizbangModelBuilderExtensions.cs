@@ -140,14 +140,12 @@ static file class WhizbangInfrastructureModel {
       // inline-body providers (SQLite/Dapper-SQLite) but are unmapped here.
       entity.Ignore(e => e.EventData);
       entity.Ignore(e => e.Metadata);
-      // Complex JSON, as a perspective row maps the same type, rather than a value converter: the filterable event
-      // store query reads members of it (r.Scope.TenantId), which a converted column cannot translate. Entity Framework
-      // reads and writes it by the type's own [JsonPropertyName] names, the names the event store functions store, and
-      // needs no dynamic JSON to do it (#3105).
-      entity.ComplexProperty(e => e.Scope, s => {
-        s.ToJson("scope");
-        s.ComplexCollection(p => p.Extensions, ex => ex.HasJsonPropertyName("ex"));
-      });
+      // A value converter over the data source's own serializer options, the way the column was always read: a row the
+      // Dapper driver, the event store functions or an earlier release wrote reads exactly as before, on any EF Core
+      // patch (complex JSON did not: EF Core Relational 10.0.0 materializes its empty Extensions as null). A query
+      // reads a member through StoredScopeMember (#3105).
+      entity.Property(e => e.Scope).HasColumnName("scope").HasColumnType(COLUMN_TYPE_JSONB)
+        .HasConversion(InfrastructureDocumentSerialization.OptionalConverterFor<PerspectiveScope>());
       entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired();
       // Slice 26.
       entity.Property(e => e.CommitSequence).HasColumnName("commit_sequence");
