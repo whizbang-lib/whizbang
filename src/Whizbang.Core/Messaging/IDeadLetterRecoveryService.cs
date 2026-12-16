@@ -143,6 +143,7 @@ public interface IDeadLetterRecoveryService {
   /// <returns>How many rows were settled; 0 from a store that cannot do it.</returns>
   /// <docs>operations/dead-letter-queue/operator-api</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DlqCanaryCampaignSqlTests.cs:GiveUpHeldCohort_SettlesOnlyItsHeldRows_WithTheNoteAsync</tests>
+  /// <tests>tests/Whizbang.Hosting.AspNet.Component.Tests/DeadLetterOperatorEndpointsCoverageTests.cs:PostCohortGiveUp_ThroughAStoreThatCannotSettleACohort_ReportsNothingSettledAsync</tests>
   Task<int> GiveUpHeldCohortAsync(string fingerprint, string note, CancellationToken ct = default) => Task.FromResult(0);
 
   /// <summary>
@@ -191,6 +192,7 @@ public interface IDeadLetterRecoveryService {
   /// <returns>Whether the campaign was Pending and is now abandoned; false from a store that cannot close one.</returns>
   /// <docs>operations/dead-letter-queue/canary-recovery</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DlqCanaryCampaignSqlTests.cs:AbandoningACampaign_ClosesIt_AndKeepsOneAbandonedCampaignPerCohortAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/DeadLetterRecoveryWorkerTests.cs:AStoreThatCannotListOrCloseCampaigns_ListsNone_AndClosesNoneAsync</tests>
   Task<bool> AbandonCampaignAsync(string fingerprint, string generation, CancellationToken ct = default) =>
     Task.FromResult(false);
 
