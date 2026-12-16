@@ -1368,9 +1368,9 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// <tests>tests/Whizbang.Generators.Tests/LensQueryWithoutPerspectiveTests.cs:GenericModelOrMethodParameter_ReportsNothingAsync</tests>
   private static LensQueryRequestInfo? _extractLensQueryRequest(GeneratorSyntaxContext context, CancellationToken ct) {
     var parameterSyntax = (ParameterSyntax)context.Node;
-    if (context.SemanticModel.GetTypeInfo(parameterSyntax.Type!, ct).Type is not INamedTypeSymbol type
-        || type.TypeKind != TypeKind.Interface
-        || !TypeNameUtilities.SimpleName(type).Equals("ILensQuery", StringComparison.Ordinal)
+    // The predicate admitted only a generic name ILensQuery<T>, so the name always matches: what remains is whether it
+    // is Whizbang's interface (a class, or an interface of another namespace, is not) over a known, closed model.
+    if (context.SemanticModel.GetTypeInfo(parameterSyntax.Type!, ct).Type is not INamedTypeSymbol { TypeKind: TypeKind.Interface } type
         || !TypeNameUtilities.IsNamed(TypeNameUtilities.NamespaceOf(type), "Whizbang.Core.Lenses")
         || type.TypeArguments[0] is ITypeParameterSymbol or IErrorTypeSymbol) {
       return null;

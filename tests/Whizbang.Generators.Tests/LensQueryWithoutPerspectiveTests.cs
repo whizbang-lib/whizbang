@@ -199,6 +199,47 @@ public class LensQueryWithoutPerspectiveTests {
   }
 
   /// <summary>
+  /// Only Whizbang's lens query is checked: a model that does not compile is the compiler's to report, and a type of
+  /// another namespace that happens to be named ILensQuery (an interface or a class) is not a lens query.
+  /// </summary>
+  [Test]
+  public async Task UndefinedModelOrALookAlikeILensQuery_ReportsNothingAsync() {
+    var source = """
+      using Microsoft.EntityFrameworkCore;
+      using Whizbang.Data.EFCore.Custom;
+
+      namespace Shop {
+        using Whizbang.Core.Lenses;
+
+        public record OrderReadModel { public string Status { get; init; } = ""; }
+
+        [WhizbangDbContext(Schema = "bff")]
+        public class ShopDbContext : DbContext {
+          public ShopDbContext(DbContextOptions<ShopDbContext> options) : base(options) { }
+        }
+
+        public class BrokenLens(ILensQuery<NoSuchModel> query) {
+          public object Query => query;
+        }
+      }
+
+      namespace Other {
+        public interface ILensQuery<T> { }
+        public class Holder(ILensQuery<Shop.OrderReadModel> query) { public object Query => query; }
+      }
+
+      namespace Other2 {
+        public class ILensQuery<T> { }
+        public class Holder(ILensQuery<Shop.OrderReadModel> query) { public object Query => query; }
+      }
+      """;
+
+    var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(source);
+
+    await Assert.That(result.Diagnostics.Where(d => d.Id == "WHIZ403")).IsEmpty();
+  }
+
+  /// <summary>
   /// A multi-model lens query over an unknown model is WHIZ401's; WHIZ403 is the single-model request and does not
   /// report it a second time.
   /// </summary>
