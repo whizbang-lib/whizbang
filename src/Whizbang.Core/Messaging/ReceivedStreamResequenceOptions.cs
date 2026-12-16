@@ -63,6 +63,26 @@ public sealed class ReceivedStreamResequenceOptions {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedStreamResequenceStepTests.cs:ADeclareMode_PassesTheCapOnRewinds_AndResumesWhereItStoppedAsync</tests>
   public int MaxRewindsPerPass { get; set; } = DEFAULT_MAX_REWINDS_PER_PASS;
 
+  /// <summary>The default <see cref="MaxRepeatsWithoutNewEvents"/>.</summary>
+  public const int DEFAULT_MAX_REPEATS_WITHOUT_NEW_EVENTS = 1;
+
+  /// <summary>
+  /// The convergence guard's bound (<c>...:MaxRepeatsWithoutNewEvents</c>, default
+  /// <see cref="DEFAULT_MAX_REPEATS_WITHOUT_NEW_EVENTS"/>, #3133): the most times in a row a pass re-sequences a stream
+  /// with no new received event since its previous re-sequence. A stream re-sequenced once settles, so one that comes back
+  /// without a new received event is a stream that never settles, and each lap would rewind its perspectives again. The
+  /// first repeat is allowed (a change of the stream order rule can move a settled stream once more), counted
+  /// (<c>whizbang.perspective.received_stream_resequence.repeats</c>) and logged as a warning naming the stream; a stream
+  /// that comes back past the bound is held: counted (<c>whizbang.perspective.received_stream_resequence.held</c>),
+  /// named in a warning the first time, left in its stored order and not rewound, until a new received event reaches it.
+  /// A local event, such as one a replay appends, does not count. Zero holds a stream the first time it comes back. At
+  /// least 0. An operator's run (<see cref="IReceivedStreamResequencer"/> with no bound) is never held.
+  /// </summary>
+  /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedStreamResequenceStepTests.Guard.cs:TheDefaults_HoldAStreamThatComesBackAfterOneRepeatWithoutNewReceivedEventsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedStreamResequenceStepTests.Guard.cs:AHeldStream_IsCountedEveryPass_AndWarnedOnceWhenItIsFirstHeldAsync</tests>
+  public int MaxRepeatsWithoutNewEvents { get; set; } = DEFAULT_MAX_REPEATS_WITHOUT_NEW_EVENTS;
+
   /// <summary>
   /// Registers the options, bound from <see cref="SECTION"/> when the host has configuration, and their validator,
   /// checked at host start. Safe to call more than once.
@@ -123,6 +143,10 @@ public sealed class ReceivedStreamResequenceOptionsValidator : IValidateOptions<
     if (options.MaxStreamsPerCycle < 1) {
       failures.Add($"{ReceivedStreamResequenceOptions.SECTION}:MaxStreamsPerCycle must be at least 1 (was {options.MaxStreamsPerCycle}); "
         + "a bound below one examines no stream.");
+    }
+    if (options.MaxRepeatsWithoutNewEvents < 0) {
+      failures.Add($"{ReceivedStreamResequenceOptions.SECTION}:MaxRepeatsWithoutNewEvents must be at least 0 (was "
+        + $"{options.MaxRepeatsWithoutNewEvents}); zero holds a stream the first time it comes back without a new received event.");
     }
     return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
   }
