@@ -278,6 +278,9 @@ public class BaseUpsertStrategyCoverageIntegrationTests : EFCoreTestBase {
 
   private const string WIDGET_TABLE = "wh_per_upsert_coverage_widget__store";
 
+  // The widget model's name as the collective tables key it.
+  private static readonly string _widgetModel = TypeNameFormatter.FormatClrTypeName(typeof(UpsertCoverageWidgetModel));
+
   [After(Test)]
   public Task ResetProcessWideStateAsync() {
     PerspectiveTtlRegistry.Register(typeof(UpsertCoverageWidgetModel), -1);
@@ -567,6 +570,122 @@ public class BaseUpsertStrategyCoverageIntegrationTests : EFCoreTestBase {
 
     await Assert.That(name).IsEqualTo("Unmapped");
     await Assert.That(refId).IsEqualTo(reference);
+  }
+
+  // The branches of the atomic write that a scope in flight turns on (#3028 decisions and absences, #3063 lives, #928
+  // versions) take the table by name too, so each still writes through a context that maps no row. With no mapping
+  // there is no EF schema, and the framework tables they touch resolve through the search path, as the row's table does.
+  [Test]
+  public async Task Upsert_ThroughAContextThatDoesNotMapTheRow_WritesTheDecisionsItCarriesAsync() {
+    await _createWidgetTableAsync();
+    var row = Guid.CreateVersion7();
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    var model = await _scalarAsync<int>(conn, "SELECT wh_collective_model_key($1)", _widgetModel);
+    var apply = await _scalarAsync<long>(conn,
+      "INSERT INTO wh_collective_apply_progress (event_id, entry_key, completed, applied_at, stamped) "
+      + "VALUES ($1, 'H.Apply:M', true, now(), true) RETURNING apply_id", Guid.CreateVersion7());
+    await _executeAsync(conn,
+      "INSERT INTO wh_collective_stamps (model_key, row_id, life_id, apply_id, anchor_event_id) VALUES ($1, $2, $3, $4, NULL)",
+      model, row, Guid.Empty, apply);
+    var decisions = new CollectiveRowDecisionSet(_widgetModel, "Tests.UnmappedPerspective", null, [
+      new CollectiveRowDecision(apply, Reached: false, WasReached: true, null, null),
+    ]);
+
+    using (CollectiveRowDecisions.Begin(row, decisions)) {
+      await _upsertThroughUnmappedContextAsync(ConnectionString, WIDGET_TABLE, row, new UpsertCoverageWidgetModel { Id = row, Name = "decided" });
+    }
+
+    await Assert.That(await _scalarAsync<string>(conn, $"SELECT data->>'Name' FROM {WIDGET_TABLE} WHERE id = $1", row)).IsEqualTo("decided");
+    await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_collective_stamps WHERE apply_id = $1", apply))
+      .IsEqualTo(0L).Because("the decision of not reached rode in the row's statement and deleted the apply's stamp");
+  }
+
+  [Test]
+  public async Task Upsert_ThroughAContextThatDoesNotMapTheRow_RecordsTheAbsenceItCarriesAsync() {
+    await _createWidgetTableAsync();
+    var row = Guid.CreateVersion7();
+    var left = Guid.CreateVersion7();
+    var change = new CollectiveRowAbsenceChange(_widgetModel, ["Tests.Collective"], "Tests.UnmappedPerspective") {
+      Departure = new CollectiveAbsenceDeparture(CollectiveAbsenceKind.SoftDeleted, Guid.Empty, "tenant-a", left, null),
+    };
+
+    using (CollectiveRowAbsences.Begin(row, change)) {
+      await _upsertThroughUnmappedContextAsync(ConnectionString, WIDGET_TABLE, row, new UpsertCoverageWidgetModel { Id = row, Name = "deleted" });
+    }
+
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await Assert.That(await _scalarAsync<string>(conn, $"SELECT data->>'Name' FROM {WIDGET_TABLE} WHERE id = $1", row)).IsEqualTo("deleted");
+    await Assert.That(await _scalarAsync<string>(conn,
+        "SELECT kind || ':' || (left_event_id = $2) || ':' || tenant FROM wh_collective_absences WHERE row_id = $1 AND returned_mark IS NULL",
+        row, left))
+      .IsEqualTo("1:true:tenant-a").Because("the record's departure was recorded in the row's statement");
+  }
+
+  [Test]
+  public async Task Upsert_ThroughAContextThatDoesNotMapTheRow_PutsAnArchivedRecordBack_UnderTheNamedTableAsync() {
+    await using var db = await Perspectives.LivesDatabase.CreateAsync("unmap_undel");
+    var stream = Guid.CreateVersion7();
+    var deleting = Guid.CreateVersion7();
+    await Perspectives.SoftDeleteStoreSqlTests._insertAsync(db, stream, deleting, DateTimeOffset.UnixEpoch.AddDays(1), "archived");
+    await db.ExecuteAsync("SELECT wh_archive_deleted_lives(@t, interval '1 day', 1000)", ("t", Perspectives.LivesDatabase.ORDER_TABLE));
+
+    using (PerspectiveRowLife.Begin(stream, new PerspectiveLifeWrite(deleting, PerspectiveLives.LiveKey, null))) {
+      await _upsertThroughUnmappedContextAsync(db.ConnectionString, Perspectives.LivesDatabase.ORDER_TABLE, stream,
+        new LivesOrder { OrderId = stream, Name = "restored", Changes = 2 });
+    }
+
+    var lives = await db.LivesAsync(Perspectives.LivesDatabase.ORDER_TABLE, stream);
+    await Assert.That(lives.Count).IsEqualTo(1);
+    await Assert.That(lives[0].DeletedId).IsEqualTo(PerspectiveLives.LiveKey).Because("the undelete put the archived record back, then moved it");
+    await Assert.That(await db.ScalarAsync<long>("SELECT count(*) FROM wh_perspective_archived_lives WHERE stream_id = @id", ("id", stream)))
+      .IsEqualTo(0L).Because("with no mapping, the named table is the store the record was archived under");
+  }
+
+  [Test]
+  public async Task Upsert_ThroughAContextThatDoesNotMapTheRow_OnAVersionTheRowNoLongerHas_IsRefusedAsAConflictAsync() {
+    await _createWidgetTableAsync();
+    var row = Guid.CreateVersion7();
+    await _upsertThroughUnmappedContextAsync(ConnectionString, WIDGET_TABLE, row, new UpsertCoverageWidgetModel { Id = row, Name = "first" });
+    await using var context = _unmappedContext(ConnectionString);
+    var stale = PerspectiveRowVersion.Of(1);
+
+    await Assert.That(async () => await new PostgresUpsertStrategy().UpsertPerspectiveRowAsync(
+        context, WIDGET_TABLE, row, new UpsertCoverageWidgetModel { Id = row, Name = "second" },
+        new PerspectiveMetadata { EventType = "WidgetRenamed", EventId = Guid.CreateVersion7().ToString(), Timestamp = DateTime.UtcNow },
+        new PerspectiveScope(), forceUpdateScope: false, stale))
+      .Throws<PerspectiveRowConflictException>().Because("the refused write is explained from the named table, live record or not");
+  }
+
+  private static UnmappedDbContext _unmappedContext(string connectionString) =>
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    new(new DbContextOptionsBuilder<UnmappedDbContext>().UseNpgsql(connectionString)
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
+
+  private static async Task _upsertThroughUnmappedContextAsync<TModel>(string connectionString, string table, Guid id, TModel model)
+      where TModel : class {
+    await using var context = _unmappedContext(connectionString);
+    await new PostgresUpsertStrategy().UpsertPerspectiveRowAsync(
+      context, table, id, model,
+      new PerspectiveMetadata { EventType = "Changed", EventId = Guid.CreateVersion7().ToString(), Timestamp = DateTime.UtcNow },
+      new PerspectiveScope());
+  }
+
+  private static async Task _executeAsync(NpgsqlConnection conn, string sql, params object[] args) {
+    await using var command = new NpgsqlCommand(sql, conn);
+    foreach (var arg in args) {
+      command.Parameters.Add(new NpgsqlParameter { Value = arg });
+    }
+    await command.ExecuteNonQueryAsync();
+  }
+
+  private static async Task<T> _scalarAsync<T>(NpgsqlConnection conn, string sql, params object[] args) {
+    await using var command = new NpgsqlCommand(sql, conn);
+    foreach (var arg in args) {
+      command.Parameters.Add(new NpgsqlParameter { Value = arg });
+    }
+    return (T)(await command.ExecuteScalarAsync())!;
   }
 
   // If the atomic path stopped binding the expires_at parameter for a TTL-registered model, a TtlRow
