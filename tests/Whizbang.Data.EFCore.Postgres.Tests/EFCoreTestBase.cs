@@ -119,14 +119,14 @@ public abstract class EFCoreTestBase {
   /// <remarks>
   /// One place, so the template is migrated through exactly the JSON, vector and function configuration a test's
   /// context has: a template built under different options could record a different schema than a test would.
-  /// <c>ConfigureJsonOptions</c> comes before <c>EnableDynamicJson</c> (Npgsql #5562); the combined options carry the
-  /// source-generated converters of every registered context, the framework's and the tests'.
+  /// The combined options carry the source-generated converters of every registered context, the framework's and the
+  /// tests'. No <c>EnableDynamicJson</c>, as in the generated registration (#3105): it is reflection-based and cannot
+  /// run under native AOT, so a test that needed it would be testing a configuration no service runs.
   /// </remarks>
   internal static (NpgsqlDataSource DataSource, DbContextOptions<WorkCoordinationDbContext> Options) CreateContextOptions(
       string connectionString) {
     var dataSourceBuilder = new NpgsqlDataSourceBuilder(connectionString);
     dataSourceBuilder.ConfigureJsonOptions(JsonContextRegistry.CreateCombinedOptions());
-    dataSourceBuilder.EnableDynamicJson();
     dataSourceBuilder.UseVector();
     var dataSource = dataSourceBuilder.Build();
 

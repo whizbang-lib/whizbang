@@ -2630,9 +2630,11 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
     await Assert.That(schemaExtensions).IsNotNull();
     var sourceText = schemaExtensions!.SourceText.ToString();
 
-    // The generated code should call dbContext.RegisterPerspectiveAssociationsAsync(...)
-    // This only happens when perspectives are detected and matched to the DbContext
-    await Assert.That(sourceText).Contains("await dbContext.RegisterPerspectiveAssociationsAsync(");
+    // The generated code calls RegisterPerspectiveAssociationsAsync through its class, fully qualified, because the
+    // associations are generated into <assembly name>.Generated and this file into <context namespace>.Generated
+    // (#3105). This only happens when perspectives are detected and matched to the DbContext.
+    await Assert.That(sourceText).Contains(
+      "await global::TestAssembly.Generated.EFCorePerspectiveAssociationExtensions.RegisterPerspectiveAssociationsAsync(dbContext, ");
   }
 
   /// <summary>

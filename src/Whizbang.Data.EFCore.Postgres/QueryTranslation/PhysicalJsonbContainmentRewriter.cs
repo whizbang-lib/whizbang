@@ -62,7 +62,7 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 public sealed class PhysicalJsonbContainmentRewriter(IModel? model) : ExpressionVisitor {
   private readonly IModel? _model = model;
 
-  private bool _enabled => _model?.FindDbFunction(JsonbDocument.MemberMethod) is not null;
+  private bool _enabled => _model is not null && JsonbContainmentModelExtensions.IsOptedIn(_model);
 
   private int _predicateDepth;
 

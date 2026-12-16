@@ -4,6 +4,68 @@
 **EF Core Version**: 10.0
 **Status**: Experimental
 
+## Where Whizbang stands (#3105, December 2026)
+
+**Compiled model: works.** `dotnet ef dbcontext optimize` generates a compiled model for a generated Whizbang
+context (proven in-process by `tests/Whizbang.Data.EFCore.Postgres.CompiledModel.Tests/CompiledModelGenerationTests.cs` and
+against the ECommerce BFF's `BffDbContext`). Two rules keep it that way:
+
+- **Never register a function with `HasDbFunction(...).HasTranslation(...)`.** A compiled model cannot carry the
+  translation delegate and `optimize` refuses the whole model. Translate a marker method with an
+  `IMethodCallTranslatorPlugin` registered by an options extension (see `JsonbContainmentTranslatorPlugin`), give
+  each argument its default type mapping first, and exempt the marker from client evaluation with an
+  `IEvaluatableExpressionFilterPlugin`, which is what a registered function got for free. A model-level opt-in is a
+  model annotation: annotations survive into the compiled model.
+- **A value converter a compiled model re-creates must call public members.** The compiled model is generated into
+  the consumer's assembly, so `ConverterFor<T>()` helpers and what their lambdas call are public
+  (`PerspectiveDocumentSerialization`, `InfrastructureDocumentSerialization`).
+- **Keep `Microsoft.EntityFrameworkCore.Design` out of `Whizbang.Data.EFCore.Postgres.Tests`.** It lifts
+  `Microsoft.EntityFrameworkCore.Relational` from 10.0.0, the version the library resolves through the Npgsql provider,
+  to 10.0.16, and EF behavior differs between them (the JSON key of a renamed nested complex property, and two EF
+  defects the library works around). The compiled-model tests live in
+  `tests/Whizbang.Data.EFCore.Postgres.CompiledModel.Tests` for that reason.
+
+**No dynamic JSON.** The generated registration no longer calls `NpgsqlDataSourceBuilder.EnableDynamicJson()`
+(`[RequiresDynamicCode]`, IL2026/IL3050 in every consumer, and not runnable under native AOT). A framework document in
+a `jsonb` column is either a value converter over the source-generated options (`InfrastructureDocumentSerialization`,
+the wire's default profile) or complex JSON (`ComplexProperty(...).ToJson()`) when a query reads its members. A raw
+`NpgsqlParameter` of type `Jsonb` is bound to JSON text, never to an object. The EF Core test base builds its data
+source the same way, so a regression shows up as `Type 'X' required dynamic JSON serialization`.
+
+**Precompiled queries: not solved, and not solvable inside the library as it is built today.** EF's precompiler
+(`QueryLocator` in EF.Design) intercepts only a single fluent LINQ chain, rooted at a `DbContext` expression, in the
+syntax trees of the project `optimize` runs on. Under native AOT any other query throws `QueryNotPrecompiled`
+(`QueryCompiler.ExecuteCore`). So:
+
+- every LINQ query compiled into `Whizbang.Data.EFCore.Postgres.dll` is outside the consumer's project and is never
+  intercepted; and many are generic over the perspective model, so they could not be precompiled in the library either;
+- a lens query is composed on `ILensQuery<T>.Query`, an `IQueryable` returned from a method, which EF reports as
+  `DynamicQueryNotSupported`; a GraphQL filter builds its expression at run time and can never be precompiled;
+- `ProtectedQueryCompiler` rewrites queries in `ExtractParameters`, which a precompiled query never calls, and the
+  rewrite reads ambient run-time state; `JsonbContainmentSwitch` is also run-time state a build-time compile would fix.
+
+Making the query path AOT-ready means moving library-owned queries into code the Whizbang generators emit into the
+consumer's project, as concrete fluent chains, and resolving the lens, GraphQL and protected-document points above.
+Those are design decisions recorded on #3105, not mechanical fixes. `EF.CompileAsyncQuery` skips the native AOT
+guard (it compiles the shaper with `Expression.Compile()`, interpreted under AOT), but EF does not support that, so it
+is not a workaround to reach for.
+
+**Warnings that remain, and why none is suppressed.**
+
+- `DbContext(DbContextOptions)`: EF Core puts `[RequiresUnreferencedCode]` and `[RequiresDynamicCode]` on both
+  `DbContext` constructors unconditionally, and every context must call one, so each consumer context warns IL2026
+  and IL3050. It can only be suppressed or moved, never fixed. A suppression is honest only for a context that runs on a
+  compiled model with every query precompiled, which a Whizbang context cannot do yet (above), so it would hide a real
+  `QueryNotPrecompiled` failure. Whether and where to suppress (each context, the generated registration, or a
+  Whizbang base context) is an open decision on #3105.
+- Library LINQ projections (for example `EFCoreEventStore`'s `select new EventRow { ... }` and
+  `Select(e => new { ... })`) compile to `Expression.Bind`/`Expression.New` calls that warn. Silencing them changes
+  nothing: under native AOT the same queries throw `QueryNotPrecompiled`. They go with the precompilation work.
+- IL2104/IL3053 from the EF Core, EF Core Relational and Npgsql EF assemblies. EF's own page says publishing "reports
+  a number of trimming and NativeAOT warnings... This is expected given the current experimental state of NativeAOT
+  support; the final, non-experimental feature will report no warnings." It does not call them safe and gives no
+  suppression, so there is no justification to suppress them on.
+
 ## Overview
 
 EF Core 10 has **limited AOT support** through precompiled queries and compiled models. However, **many EF Core features remain incompatible with Native AOT**, particularly around migrations and schema management.
