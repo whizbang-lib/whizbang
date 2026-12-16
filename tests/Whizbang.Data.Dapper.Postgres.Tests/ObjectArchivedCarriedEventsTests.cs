@@ -313,6 +313,54 @@ public class ObjectArchivedCarriedEventsTests : PostgresTestBase {
     await Assert.That(await conn.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_archive_manifest WHERE removed_rebuild_owed")).IsEqualTo(0L);
   }
 
+  /// <summary>
+  /// #3074: an object read back for a rebuild holds every event of its stream, this service's own among the received ones.
+  /// Each line goes to the rebuild at the position its removal sits at, a received event's origin position or a local
+  /// event's commit sequence; the received group is rebuilt as the archive holds it, and the local lane, which no rebuild
+  /// was queued for, is left as it was.
+  /// </summary>
+  [Test]
+  public async Task Rebuild_AnObjectThatAlsoHoldsThisServicesOwnEvent_RebuildsOnlyTheQueuedGroupAsync() {
+    await using var conn = await _openAsync();
+    var origin = (Guid)TrackedGuid.New();
+    var (archived, held) = ((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New());
+    await conn.ExecuteAsync("""
+      INSERT INTO wh_settings (setting_key, setting_value, value_type, description) VALUES ('integrity_epoch_width', '10', 'integer', 'test')
+      ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value
+      """);
+    _ = await _receiveAsync(conn, origin, archived, [1]);
+    var local = (Guid)TrackedGuid.New();
+    await conn.ExecuteAsync("""
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, commit_sequence, created_at, scope)
+      VALUES (@local, @archived, @archived, 'Carried', @type, 2, nextval('wh_commit_seq'), NOW() - INTERVAL '1 hour', '{}'::jsonb);
+      INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES (@local, '{}'::jsonb, '{}'::jsonb);
+      """, new { local, archived, type = TYPE });
+    var coordinator = _coordinator(_objects());
+    _ = await coordinator.WriteAsync(ArchiveBatch.WholeStream(archived));
+    var archivedRow = await _removedRowsAsync(conn, origin);
+    var localRows = await _removedRowsAsync(conn, Guid.Empty);
+    var ghost = await _receiveAsync(conn, origin, held, [5]);
+    await conn.ExecuteAsync("""
+      INSERT INTO wh_digest_epoch_removed (origin_service_id, scope_tenant, event_type, epoch_id, removed_lo, removed_hi, removed_count, updated_at)
+      VALUES (@origin, '', @type, -1, _wh_digest_lane(@ghost, 0), _wh_digest_lane(@ghost, 1), 1, NOW());
+      INSERT INTO wh_unreturned_removed_events (origin_service_id, scope_tenant, event_type, digest_id, event_id, stream_id, recorded_at)
+      VALUES (@origin, '', @type, @ghost, @ghost, @held, NOW());
+      """, new { origin, type = TYPE, ghost = ghost[0], held });
+
+    _ = await conn.QueryAsync<string>("SELECT outcome FROM wh_give_back_unreturned_removed(10, NOW())");
+    var first = await conn.QueryAsync<string>("SELECT outcome FROM wh_rebuild_removed_rows(10, NOW())");
+    var read = await coordinator.IndexArchivedPositionsAsync(maxObjects: 10);
+    var second = await conn.QueryAsync<string>("SELECT outcome FROM wh_rebuild_removed_rows(10, NOW())");
+
+    await Assert.That(first).IsEquivalentTo(["reading"]).Because("precondition: the group's archive is an object, read back");
+    await Assert.That(read).IsEqualTo(1).Because("the object holding both events is read back once");
+    await Assert.That(second).IsEquivalentTo(["rebuilt"]);
+    await Assert.That(await _removedRowsAsync(conn, origin)).IsEqualTo(archivedRow)
+      .Because("the received group is rebuilt as the archive holds it");
+    await Assert.That(await _removedRowsAsync(conn, Guid.Empty)).IsEqualTo(localRows)
+      .Because("the local event's line names a group no rebuild was queued for, so the local lane is left as it was");
+  }
+
   // ===== helpers =====
 
   private PostgresArchiveConnection _database() => new(async ct => {
