@@ -487,3 +487,9 @@ test-slice-*.txt
 
 # Generated .whizbang/ ledgers in test projects are build output; only library projects commit theirs (#2676).
 tests/**/.whizbang/
+
+# FastEndpoints in the ECommerce API samples (#3138): the OpenAPI document a native AOT publish exports, and the local
+# tool manifest its serializer-context generator installs into when run with -p:GenerateSerializerContexts=true.
+samples/ECommerce/*/wwwroot/openapi/
+samples/ECommerce/*/.config/dotnet-tools.json
+samples/ECommerce/*/Generated/FastEndpoints/.fastendpoints-generator-cache
