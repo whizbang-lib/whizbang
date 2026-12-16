@@ -309,6 +309,28 @@ public class AsbAcceptorOrphanedReceiverTests {
   }
 
   [Test]
+  public async Task Recycle_DuringAnUnavailableEntityRetry_WaitsForTheRetryToEndAsync() {
+    var (transport, client, time, _) = _createRecyclingTransport();
+    await transport.InitializeAsync();
+    await _subscribeBatchAsync(transport);
+    var processor = client.LastSessionProcessor!;
+    await _burstToEightAsync(client);
+    var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    processor.Stopped += () => stopped.TrySetResult();
+
+    // The retry waits on the transport's clock, whose timers never fire here, so it stays in progress (#3118).
+    await processor.RaiseErrorAsync(new ProcessErrorEventArgs(
+      new ServiceBusException("missing", ServiceBusFailureReason.MessagingEntityNotFound),
+      ServiceBusErrorSource.AcceptSession, "unit-test.servicebus.windows.net", "inbox", CancellationToken.None));
+    await stopped.Task;
+    await _stepDownTwiceAsync(transport, time);
+
+    await Assert.That(client.CreatedSessionProcessors.Count).IsEqualTo(1)
+      .Because("a replacement started mid-retry would spin on the missing entity the retry is holding back from");
+    await transport.DisposeAsync();
+  }
+
+  [Test]
   public async Task Recycle_BudgetZero_NeverRecyclesAsync() {
     var (transport, client, time, _) = _createRecyclingTransport(budget: 0);
     await transport.InitializeAsync();
