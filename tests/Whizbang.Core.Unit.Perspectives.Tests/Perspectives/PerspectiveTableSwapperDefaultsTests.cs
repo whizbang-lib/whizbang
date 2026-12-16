@@ -36,6 +36,19 @@ public class PerspectiveTableSwapperDefaultsTests {
     await Assert.That(swapper.Calls).IsEmpty().Because("with nothing deferred there is nothing to build, whatever it is handed");
   }
 
+  /// <summary>
+  /// #3103: a swapper that cannot copy rows refuses, so a blue-green rebuild with a stream it failed to replay fails before
+  /// its swap and leaves the live table as it was, rather than swap in a table missing that stream's row.
+  /// </summary>
+  [Test]
+  public async Task CopyRows_OnASwapperThatCannotCopy_RefusesAndTouchesNoTableAsync() {
+    var swapper = new SwapperWithoutDeferral();
+
+    await Assert.That(async () => await ((IPerspectiveTableSwapper)swapper).CopyRowsAsync(
+      "wh_per_test", SHADOW, [Guid.NewGuid()], CancellationToken.None)).Throws<NotSupportedException>();
+    await Assert.That(swapper.Calls).IsEmpty();
+  }
+
   /// <summary>A swapper that implements only the members every driver must, and records each call to them.</summary>
   private sealed class SwapperWithoutDeferral : IPerspectiveTableSwapper {
     public List<string> Calls { get; } = [];

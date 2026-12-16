@@ -66,7 +66,8 @@ public class AddressedDeliveryHandshakeTests {
 
   private static Svc _service(
       string name, string[] types, FakeTimeProvider? time = null, AddressedDeliveryOptions? options = null,
-      InMemoryConsumerDirectoryStore? store = null, RecordingSignalBus? signals = null, Guid? instanceId = null) {
+      InMemoryConsumerDirectoryStore? store = null, RecordingSignalBus? signals = null, Guid? instanceId = null,
+      int? integrityLevel = null) {
     time ??= new FakeTimeProvider(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
     options ??= new AddressedDeliveryOptions();
     store ??= new InMemoryConsumerDirectoryStore(time);
@@ -78,7 +79,8 @@ public class AddressedDeliveryHandshakeTests {
     var box = new System.Runtime.CompilerServices.StrongBox<KeepSet>(KeepSet.Create(types, []));
     var handshake = new AddressedDeliveryHandshake(directory, store, wire,
       new ServiceInstanceProvider(instanceId ?? Guid.NewGuid(), name, "host", 1), () => box.Value!, signals,
-      Options.Create(options), time, metrics, NullLogger<AddressedDeliveryHandshake>.Instance);
+      Options.Create(options), time, metrics, NullLogger<AddressedDeliveryHandshake>.Instance,
+      integrityLevel is { } level ? new IntegrityCapabilityAnnouncement(level) : null);
     return new Svc {
       Name = name,
       Handshake = handshake,
@@ -497,6 +499,8 @@ public class AddressedDeliveryHandshakeTests {
       FailLoads ? throw new InvalidOperationException("the database is unavailable") : inner.LoadAsync(cancellationToken);
 
     public Task<bool> RetireAsync(string serviceName, CancellationToken cancellationToken) => inner.RetireAsync(serviceName, cancellationToken);
+    public Task RecordIntegrityLevelAsync(string serviceName, int level, CancellationToken cancellationToken) =>
+      inner.RecordIntegrityLevelAsync(serviceName, level, cancellationToken);
   }
 
   /// <summary>Counts warnings.</summary>
@@ -536,5 +540,76 @@ public class AddressedDeliveryHandshakeTests {
     using var handshake = make(-1);
     await Assert.That(async () => await handshake.HandleAsync(null!, CancellationToken.None)).Throws<ArgumentNullException>();
     await Assert.That(async () => await handshake.RetireAsync(" ", CancellationToken.None)).Throws<ArgumentException>();
+  }
+
+  // ── #3067: the integrity capability rides the hello ───────────────────────────────────────────────────────────
+
+  /// <summary>
+  /// A service announces, in its hello and in each reply to one, the integrity capability its driver registered: level 1,
+  /// "names composite child ids on request". A service whose driver registered none announces nothing (level 0).
+  /// </summary>
+  [Test]
+  public async Task Hello_AndHere_CarryTheIntegrityLevelTheServiceRegistered_AndNoneWithoutARegistrationAsync() {
+    var orders = _service("Orders", [_placed], integrityLevel: IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS);
+    var billing = _service("Billing", [_shipped]);
+    orders.Wire.Peers.Add(billing);
+    billing.Wire.Peers.Add(orders);
+
+    await orders.Handshake.AnnounceAsync(to: null, CancellationToken.None);
+
+    await Assert.That(orders.Wire.Of<AddressedDeliveryHello>().Single().IntegrityLevel).IsEqualTo(IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS);
+    await Assert.That(billing.Wire.Of<AddressedDeliveryHere>()[0].IntegrityLevel).IsEqualTo(IntegrityCapability.NONE)
+      .Because("a service whose driver registered no capability announces none");
+  }
+
+  /// <summary>
+  /// The receiver records each sender's announced level, as it understands it: a hello or a reply, the latest one heard,
+  /// clamped to the highest level this release knows. A message without the field (an older release) records none, so its
+  /// origin is never asked for ids.
+  /// </summary>
+  [Test]
+  public async Task AHelloOrAReply_RecordsTheSendersLevel_TheLatestHeard_AndAMissingOneAsNoneAsync() {
+    var consumer = _service("Consumer", [_placed]);
+    var stream = AddressedDeliveryControlTopic.StreamFor("Origin");
+
+    await consumer.Handshake.HandleAsync(new AddressedDeliveryHello {
+      StreamId = stream,
+      Sender = "Origin",
+      KeepSetHash = "h1",
+      IntegrityLevel = IntegrityCapability.MAX + 4,
+    }, CancellationToken.None);
+    var clamped = consumer.Store.IntegrityLevelOf("Origin");
+    await consumer.Handshake.HandleAsync(new AddressedDeliveryHere {
+      StreamId = stream,
+      Sender = "Origin",
+      Recipient = "Consumer",
+      KeepSetHash = "h1",
+    }, CancellationToken.None);
+    var older = consumer.Store.IntegrityLevelOf("origin");
+
+    await Assert.That(clamped).IsEqualTo(IntegrityCapability.MAX).Because("a level above what this release knows reads as the highest it knows");
+    await Assert.That(older).IsEqualTo(IntegrityCapability.NONE)
+      .Because("the latest heard wins, and a reply without the field is an older copy's: not announced");
+    await Assert.That(consumer.Store.IntegrityLevelOf("never-heard")).IsEqualTo(IntegrityCapability.NONE);
+  }
+
+  [Test]
+  public async Task IntegrityCapability_Negotiate_ClampsToWhatThisReleaseKnowsAsync() {
+    await Assert.That(IntegrityCapability.Negotiate(-1)).IsEqualTo(IntegrityCapability.NONE);
+    await Assert.That(IntegrityCapability.Negotiate(0)).IsEqualTo(IntegrityCapability.NONE);
+    await Assert.That(IntegrityCapability.Negotiate(1)).IsEqualTo(IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS);
+    await Assert.That(IntegrityCapability.Negotiate(int.MaxValue)).IsEqualTo(IntegrityCapability.MAX);
+  }
+
+  /// <summary>
+  /// #3087: the one source of this instance's level, read the same way by the hello, the answers it sends and its
+  /// heartbeat: the level its driver registered, negotiated; none without a registration.
+  /// </summary>
+  [Test]
+  public async Task IntegrityCapability_LevelOf_IsTheRegisteredLevelNegotiated_AndNoneWithoutOneAsync() {
+    await Assert.That(IntegrityCapability.LevelOf(null)).IsEqualTo(IntegrityCapability.NONE);
+    await Assert.That(IntegrityCapability.LevelOf(new IntegrityCapabilityAnnouncement(IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS)))
+      .IsEqualTo(IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS);
+    await Assert.That(IntegrityCapability.LevelOf(new IntegrityCapabilityAnnouncement(int.MaxValue))).IsEqualTo(IntegrityCapability.MAX);
   }
 }

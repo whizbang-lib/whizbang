@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -9,7 +10,9 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Lifecycle;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
 using Whizbang.Core.Tests.Helpers;
+using Whizbang.Core.Tests.Observability;
 using Whizbang.Core.Workers;
 
 namespace Whizbang.Core.Tests.Workers;
@@ -115,10 +118,11 @@ public class MaintenanceWorkerTaskIsolationTests {
   }
 
   private static (MaintenanceWorker Worker, CapturingLogger<MaintenanceWorker> Logger) _build(
-      FailingCoordinator coordinator, List<string> log, bool withHook = false, int lifecycleRetentionDays = 7) {
+      FailingCoordinator coordinator, List<string> log, bool withHook = false, int lifecycleRetentionDays = 7,
+      IMaintenanceStep? step = null, MaintenanceMetrics? metrics = null, IReadOnlyDictionary<string, string?>? configuration = null) {
     var services = new ServiceCollection();
     services.AddSingleton<IWorkCoordinator>(coordinator);
-    services.AddSingleton<IMaintenanceStep>(new Step(log));
+    services.AddSingleton(step ?? new Step(log));
     services.AddSingleton(Options.Create(new InboxDispatchWorkerOptions { MaxInboxAttempts = 5 }));
     services.AddSingleton<Whizbang.Core.Perspectives.IPerspectiveRunnerRegistry>(new EmptyRunnerRegistry());
     if (withHook) {
@@ -126,14 +130,14 @@ public class MaintenanceWorkerTaskIsolationTests {
     }
     var sp = services.BuildServiceProvider();
     var logger = new CapturingLogger<MaintenanceWorker>();
-    var worker = new MaintenanceWorker(
-      sp.GetRequiredService<IServiceScopeFactory>(),
-      Options.Create(new MaintenanceWorkerOptions {
-        IntervalMinutes = 1,
-        ConcludeExhaustedInboxRows = true,
-        LifecycleCompletionRetentionDays = lifecycleRetentionDays,
-      }),
-      logger);
+    var options = new MaintenanceWorkerOptions {
+      IntervalMinutes = 1,
+      ConcludeExhaustedInboxRows = true,
+      LifecycleCompletionRetentionDays = lifecycleRetentionDays,
+    };
+    // Bound as the host binds Whizbang:Workers:Maintenance, so a test sets a key the way an operator does.
+    new ConfigurationBuilder().AddInMemoryCollection(configuration).Build().Bind(options);
+    var worker = new MaintenanceWorker(sp.GetRequiredService<IServiceScopeFactory>(), Options.Create(options), logger, metrics);
     return (worker, logger);
   }
 
@@ -257,5 +261,121 @@ public class MaintenanceWorkerTaskIsolationTests {
     await Assert.That(async () => await worker.RunMaintenanceOnceAsync(cts.Token)).Throws<OperationCanceledException>()
       .Because("shutdown is not a task failure: it propagates instead of being logged and skipped past");
     await Assert.That(log).DoesNotContain("perform_maintenance");
+  }
+
+  // ── round 11: a task or step that fails cycle after cycle is counted and reported ─────────────────────────────
+
+  private const string FLAKY = "flaky-step";
+
+  /// <summary>A registered step that throws on the passes <see cref="Fails"/> names (1-based) and runs on the others.</summary>
+  private sealed class FlakyStep : IMaintenanceStep {
+    private int _pass;
+    public HashSet<int> Fails { get; } = [];
+    public string Name => FLAKY;
+    public Task RunAsync(MaintenanceRunContext context) =>
+      Fails.Contains(++_pass) ? Task.FromException(new TimeoutException("the step's statement ran past its command timeout")) : Task.CompletedTask;
+  }
+
+  private static double _failuresOf(MetricAssertionHelper helper, string task) =>
+    helper.GetByName("whizbang.maintenance.task_failures").Where(m => Equals(m.Tags.GetValueOrDefault("task"), task)).Sum(m => m.Value);
+
+  private static List<string> _repeatedly(CapturingLogger<MaintenanceWorker> logger, string task) =>
+    [.. logger.Snapshot().Where(e => e.Level == LogLevel.Error && e.Message.Contains(task, StringComparison.Ordinal)
+                                     && e.Message.Contains("cycles in a row", StringComparison.Ordinal)).Select(e => e.Message)];
+
+  /// <summary>
+  /// A step that fails every cycle was a warning per cycle and nothing more: the placed-child re-ask timed out cycle after
+  /// cycle and only a log search showed it. Each failure is now counted by name, and the failure that makes the configured
+  /// number in a row (Whizbang:Workers:Maintenance:FailedCyclesBeforeError, 3 by default) is reported once, as an error.
+  /// </summary>
+  [Test]
+  public async Task AStepFailingCycleAfterCycle_IsCountedEachCycle_AndReportedOnceAtTheConfiguredRunAsync() {
+    var log = new List<string>();
+    var step = new FlakyStep();
+    step.Fails.UnionWith([1, 2, 3, 4]);
+    using var factory = new TestMeterFactory();
+    var metrics = new MaintenanceMetrics(new WhizbangMetrics(factory));
+    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
+    var (worker, logger) = _build(new FailingCoordinator(log), log, step: step, metrics: metrics);
+
+    var reported = new List<int>();
+    for (var pass = 0; pass < 4; pass++) {
+      await worker.RunMaintenanceOnceAsync(CancellationToken.None);
+      reported.Add(_repeatedly(logger, FLAKY).Count);
+    }
+
+    await Assert.That(_failuresOf(helper, FLAKY)).IsEqualTo(4d).Because("each failed cycle is counted by the step's name");
+    await Assert.That(reported).IsEquivalentTo([0, 0, 1, 1], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the third failure in a row is reported as an error, once; the warnings per cycle go on");
+    await Assert.That(_repeatedly(logger, FLAKY)[0]).Contains("3");
+  }
+
+  [Test]
+  public async Task AStepThatRecovers_ReportsItsRecovery_AndAFreshRunCountsFromOneAsync() {
+    var log = new List<string>();
+    var step = new FlakyStep();
+    // A reported run (1, 2), a recovery (3), a run too short to report (4) ended by a pass (5), and a fresh reported run.
+    step.Fails.UnionWith([1, 2, 4, 6, 7]);
+    using var factory = new TestMeterFactory();
+    var metrics = new MaintenanceMetrics(new WhizbangMetrics(factory));
+    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
+    var (worker, logger) = _build(new FailingCoordinator(log), log, step: step, metrics: metrics,
+      configuration: new Dictionary<string, string?> { ["FailedCyclesBeforeError"] = "2" });
+
+    var inARow = new List<double>();
+    for (var pass = 0; pass < 7; pass++) {
+      await worker.RunMaintenanceOnceAsync(CancellationToken.None);
+      inARow.Add(helper.GetByName("whizbang.maintenance.consecutive_failures")
+        .Where(m => Equals(m.Tags.GetValueOrDefault("task"), FLAKY)).Sum(m => m.Value));
+    }
+
+    await Assert.That(_repeatedly(logger, FLAKY).Count).IsEqualTo(2)
+      .Because("at the configured two: once for the run of passes 1 and 2, once for the fresh run of passes 6 and 7");
+    await Assert.That(logger.Snapshot().Count(e => e.Level == LogLevel.Information && e.Message.Contains(FLAKY, StringComparison.Ordinal)
+                                                   && e.Message.Contains("recovered", StringComparison.Ordinal)))
+      .IsEqualTo(1).Because("only the run that was reported says it recovered; the single failure of pass 4 was never reported");
+    await Assert.That(inARow).IsEquivalentTo([1d, 2, 0, 1, 0, 1, 2], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the gauge carries the run each pass ends in, and reads zero once the step ran again");
+  }
+
+  /// <summary>
+  /// A worker with no maintenance metrics (a host that registers none) still reports a run of failures and the recovery
+  /// that ends it, in its log; nothing is counted, and the recovery does not depend on a meter being there.
+  /// </summary>
+  [Test]
+  public async Task AStepThatRecovers_WithNoMetrics_StillReportsItsRecoveryAsync() {
+    var log = new List<string>();
+    var step = new FlakyStep();
+    step.Fails.UnionWith([1, 2]);
+    var (worker, logger) = _build(new FailingCoordinator(log), log, step: step,
+      configuration: new Dictionary<string, string?> { ["FailedCyclesBeforeError"] = "2" });
+
+    for (var pass = 0; pass < 3; pass++) {
+      await worker.RunMaintenanceOnceAsync(CancellationToken.None);
+    }
+
+    await Assert.That(_repeatedly(logger, FLAKY).Count).IsEqualTo(1).Because("the run of passes 1 and 2 is reported at the configured two");
+    await Assert.That(logger.Snapshot().Count(e => e.Level == LogLevel.Information && e.Message.Contains(FLAKY, StringComparison.Ordinal)
+                                                   && e.Message.Contains("recovered", StringComparison.Ordinal)))
+      .IsEqualTo(1).Because("the pass that ran again says the reported run recovered, with or without a meter");
+  }
+
+  [Test]
+  public async Task ABuiltInTaskFailingCycleAfterCycle_IsReportedByItsNameAsync() {
+    var log = new List<string>();
+    var coordinator = new FailingCoordinator(log);
+    coordinator.Throws.Add("perform_maintenance");
+    using var factory = new TestMeterFactory();
+    var metrics = new MaintenanceMetrics(new WhizbangMetrics(factory));
+    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
+    var (worker, logger) = _build(coordinator, log, metrics: metrics);
+
+    for (var pass = 0; pass < 3; pass++) {
+      await worker.RunMaintenanceOnceAsync(CancellationToken.None);
+    }
+
+    await Assert.That(_repeatedly(logger, "perform_maintenance").Count).IsEqualTo(1);
+    await Assert.That(_failuresOf(helper, "perform_maintenance")).IsEqualTo(3d);
+    await Assert.That(_failuresOf(helper, "registered-step")).IsEqualTo(0d).Because("a task that ran is not counted");
   }
 }

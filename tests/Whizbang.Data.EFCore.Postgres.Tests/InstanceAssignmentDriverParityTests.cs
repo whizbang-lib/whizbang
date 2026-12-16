@@ -257,7 +257,7 @@ public class InstanceAssignmentDriverParityTests : EFCoreTestBase {
 
   private static List<string> _describe(IEnumerable<FleetInstanceStatus> rows) =>
     [.. rows.Select(r => $"{r.InstanceId} {r.ServiceName} {r.HostName} live={r.IsLive} evicted={r.Evicted} "
-      + $"caps=[{string.Join(',', r.Capabilities)}] {r.Assignment} {r.OwnedPartitions} {r.LibraryVersion} {r.LifecyclePhase}")];
+      + $"caps=[{string.Join(',', r.Capabilities)}] {r.Assignment} {r.OwnedPartitions} {r.LibraryVersion} {r.LifecyclePhase} level={r.IntegrityLevel}")];
 
   private static List<string> _describe(IEnumerable<InstanceAssignment> rows) =>
     [.. rows.Select(a => $"{a.InstanceId} {a.ServiceName} {a.HostName} {a.Kind} eligible={a.Eligible} live={a.IsLive} "

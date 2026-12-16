@@ -190,6 +190,29 @@ public class RunnerBasePrepareCompleteTests {
     await Assert.That(completion.UnchangedReason).IsEqualTo(PerspectiveRowUnchangedReason.NoModel);
   }
 
+  /// <summary>#3081: the set-based write of a rebuild removes a stale row the fold does not produce, as the per-pair write does.</summary>
+  [Test]
+  public async Task ARebuildBatchThatProducesNoModel_OverAStaleRow_PreparesItsRemoval_AndCompletesChangedAsync() {
+    var harness = new RbHarness();
+    harness.Rows.Prepares = true;
+    var markers = new RbMarkers();
+    harness.Services.AddSingleton<IPerspectivePurgeMarkerStore>(markers);
+    harness.Runner.Apply = (_, _) => (null, ModelAction.None);
+    var marked = harness.Add(harness.Marked("a"));
+    harness.Rows.Seed(harness.StreamId, new RbModel { Id = harness.StreamId, Marks = "stale" });
+
+    PerspectiveCursorCompletion? completion = null;
+    await Rb.WithModeAsync(ProcessingMode.Rebuild, async () => {
+      var prepared = await harness.Runner.PrepareAsync(harness.StreamId, RbHarness.NAME, null, [marked], null);
+      await Assert.That(prepared.Write!.Operation).IsEqualTo(PerspectiveWriteOperation.Purge);
+      completion = await harness.Runner.CompleteAsync(prepared, harness.Rows.ApplyPrepared(prepared.Write!));
+    });
+
+    await Assert.That(harness.Rows.Has(harness.StreamId)).IsFalse();
+    await Assert.That(completion!.RowChanged).IsTrue();
+    await Assert.That(markers.Marked).IsEmpty();
+  }
+
   [Test]
   public async Task AnEmptyBatch_PreparesNothing_AndCompletesWithNoStatusAsync() {
     var harness = new RbHarness();

@@ -56,6 +56,23 @@ public interface IPerspectiveTableSwapper {
   /// <returns>The name the previous table was kept under, or null when it was dropped.</returns>
   Task<string?> SwapAsync(PerspectiveTableSwap swap, Func<CancellationToken, Task> underWriteLock, CancellationToken cancellationToken);
 
+  /// <summary>
+  /// #3103: copies the rows with the given ids from <paramref name="fromTable"/> into <paramref name="toTable"/>, replacing
+  /// any row <paramref name="toTable"/> holds for them: a blue-green rebuild keeps the live row of each stream it failed to
+  /// replay, inside its swap, so the swap never drops it. The default refuses, so a rebuild on a swapper that cannot copy
+  /// fails before its swap and leaves the live table as it was.
+  /// </summary>
+  /// <param name="fromTable">The table the rows are read from: the live table.</param>
+  /// <param name="toTable">The table the rows are written to: the shadow table.</param>
+  /// <param name="ids">The rows' ids.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveTableSwapperDefaultsTests.cs:CopyRows_OnASwapperThatCannotCopy_RefusesAndTouchesNoTableAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/PostgresPerspectiveTableSwapperTests.cs:CopyRows_PutsTheNamedStreamsLiveRowsIntoTheShadow_ReplacingWhatItHeldAsync</tests>
+  Task CopyRowsAsync(string fromTable, string toTable, IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken) =>
+    throw new NotSupportedException(
+      $"This table swapper cannot copy rows from {fromTable} to {toTable}, so a blue-green rebuild with streams it failed to " +
+      "replay cannot keep their rows and is not swapped in.");
+
   /// <summary>Drops <paramref name="table"/> when it exists: a shadow table a failed rebuild leaves.</summary>
   Task DropAsync(string table, CancellationToken cancellationToken);
 

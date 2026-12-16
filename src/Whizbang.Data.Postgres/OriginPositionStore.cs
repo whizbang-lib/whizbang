@@ -4,8 +4,11 @@
 using Npgsql;
 using NpgsqlTypes;
 using Whizbang.Core;
+using Whizbang.Core.Addressing;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
+using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Data.Postgres;
 
@@ -20,6 +23,14 @@ public sealed record OriginPositionAsk(Guid OriginServiceId, IReadOnlyList<Guid>
   /// </summary>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   public int PassedUnknown { get; init; }
+
+  /// <summary>
+  /// #3087: the request a placed-child re-ask is asked under, recorded on each asked child's re-ask row; the ask is sent
+  /// with it, and only an answer to it settles those rows. Null for the other asks, which are sent under a request id of
+  /// their own.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  public Guid? RequestId { get; init; }
 
   /// <summary>
   /// #2862: rows the batch read past without asking because no integrity digest counts them (an exempt type, an ephemeral
@@ -82,7 +93,23 @@ public sealed record OriginPositionFillResult(int Filled, int UnknownRecorded, i
   /// </summary>
   /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
   public int StreamVersionsFilled { get; init; }
+
+  /// <summary>
+  /// #3087: placed-child re-asks the answer answered from an instance below the level that names composite child ids: not
+  /// evidence, so their asks were given back and the question stays open.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-counts-only-for-the-questions-its-level-can-answer</docs>
+  public int PlacedChildReasksGivenBack { get; init; }
 }
+
+/// <summary>#3086: an origin judged to answer unknown for nearly everything.</summary>
+/// <param name="OriginServiceId">The origin.</param>
+/// <param name="Answered">Its recent answered count.</param>
+/// <param name="Unknown">How many of them were unknown.</param>
+/// <param name="Since">Since when it is judged so.</param>
+/// <param name="FirstReport">Whether this read is the first to report it.</param>
+/// <docs>resilience/stream-integrity#an-origin-that-answers-unknown-for-nearly-everything</docs>
+public readonly record struct UnknownHeavyOrigin(Guid OriginServiceId, long Answered, long Unknown, DateTimeOffset Since, bool FirstReport);
 
 /// <summary>
 /// #2818: an event its origin answered unknown at least the resolution bound's number of times: excluded from integrity by
@@ -273,11 +300,11 @@ public sealed class OriginPositionStore {
   }
 
   /// <summary>
-  /// #3010: takes the next batch of one origin's held events (an origin that answered as this release does, with stream
-  /// versions), in streams recorded as a settled identity difference, that
-  /// share their composite prefix with another held event and have no origin id recorded (<c>wh_placed_child_reask_ask</c>):
-  /// children placed under their legacy ids while a release that kept no origin id ran on either side. Each is asked at
-  /// most three times, the wait doubling from <paramref name="recheckAfter"/>.
+  /// #3067: takes the next batch of one origin's composite children (an origin that answered as this release does, with
+  /// stream versions) held placed under their legacy ids with no origin id recorded, in streams recorded as a settled
+  /// identity difference (<c>wh_placed_child_reask_ask</c>): children placed while a release that kept no origin id ran on
+  /// either side. Each is asked at most three times, the wait doubling from <paramref name="recheckAfter"/>. Reads at most
+  /// <see cref="OriginPositionFillOptions.DEFAULT_PLACED_CHILD_REASK_MAX_ROWS_READ"/> held events.
   /// </summary>
   /// <param name="batchSize">The most events the batch names.</param>
   /// <param name="recheckAfter">The wait after the first ask; it doubles after each.</param>
@@ -286,47 +313,109 @@ public sealed class OriginPositionStore {
   /// <returns>The batch, marked as a placement re-ask, or null when none is due.</returns>
   /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs</tests>
-  public async Task<OriginPositionAsk?> AskPlacedChildrenAsync(int batchSize, TimeSpan recheckAfter, DateTimeOffset now,
+  public Task<OriginPositionAsk?> AskPlacedChildrenAsync(int batchSize, TimeSpan recheckAfter, DateTimeOffset now,
+      CancellationToken cancellationToken) =>
+    AskPlacedChildrenAsync(batchSize, OriginPositionFillOptions.DEFAULT_PLACED_CHILD_REASK_MAX_ROWS_READ, recheckAfter, now,
+      cancellationToken);
+
+  /// <summary>
+  /// #3067: as <see cref="AskPlacedChildrenAsync(int, TimeSpan, DateTimeOffset, CancellationToken)"/>, reading at most
+  /// <paramref name="maxRead"/> held events of the identity streams to find the children (1308): a composite child is one
+  /// a composite's fan-out stamped (<see cref="EventFlags.NoRebroadcast"/>), read through the stream index, and the next
+  /// ask goes on where this one stopped.
+  /// </summary>
+  /// <param name="batchSize">The most events the batch names.</param>
+  /// <param name="maxRead">The most held events the ask reads (<see cref="OriginPositionFillOptions.PlacedChildReaskMaxRowsRead"/>).</param>
+  /// <param name="recheckAfter">The wait after the first ask; it doubles after each.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The batch, marked as a placement re-ask, or null when none is due.</returns>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PlacedChildReask.cs:Step_AsksThePlacedChildrenOfAnIdentityStream_WithTheHeldSetOfTheirOwnPrefix_AndOnceAsync</tests>
+  public async Task<OriginPositionAsk?> AskPlacedChildrenAsync(int batchSize, int maxRead, TimeSpan recheckAfter, DateTimeOffset now,
       CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT origin_service_id, event_ids FROM {_prefix}wh_placed_child_reask_ask($1, $2, $3)", connection);
+      $"SELECT origin_service_id, event_ids FROM {_prefix}wh_placed_child_reask_ask($1, $2, $3, p_max_read => $4, p_request_id => $5)", connection);
+    // #3087: the request the batch is asked under, recorded on each asked child; only an answer to it settles them.
+    Guid requestId = TrackedGuid.New();
     command.Parameters.AddWithValue(batchSize);
     command.Parameters.AddWithValue(recheckAfter);
     command.Parameters.AddWithValue(now);
+    command.Parameters.AddWithValue(maxRead);
+    command.Parameters.AddWithValue(requestId);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       return null;
     }
-    return new OriginPositionAsk(reader.GetGuid(0), reader.GetFieldValue<Guid[]>(1), LapEnded: false) { PlacementReask = true };
+    return new OriginPositionAsk(reader.GetGuid(0), reader.GetFieldValue<Guid[]>(1), LapEnded: false) { PlacementReask = true, RequestId = requestId };
   }
 
   /// <summary>
   /// #2994: takes the next batch of one origin's received events that hold a commit sequence and no origin stream version
-  /// (<c>wh_origin_version_ask</c>), advancing that origin's walk past the rows it read. Nothing while stream order rule 1
+  /// (<c>wh_origin_version_ask_among</c>), advancing that origin's walk past the rows it read. Nothing while stream order rule 1
   /// is in force.
   /// </summary>
   /// <param name="batchSize">The most events the batch names.</param>
   /// <param name="maxRead">The most rows the batch reads: it reads past the rows that already hold a version.</param>
   /// <param name="now">The clock.</param>
   /// <param name="cancellationToken">Cancellation.</param>
-  /// <returns>The batch, or null when nothing is asked: rule 1 is in force, no origin is held, or the origin whose turn
-  /// it is has no event left without a version among the rows read.</returns>
+  /// <returns>The batch; one with no events when the rows it read all hold a version (#3084: the lane is not read through,
+  /// so the caller goes on); or null when nothing is left to read: rule 1 is in force, or no origin has a row after its
+  /// walk's position.</returns>
   /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:Ask_NamesTheReceivedEventsThatHoldASequenceAndNoVersion_InTheOriginsOrder_AndAdvancesPastWhatItReadAsync</tests>
-  public async Task<OriginPositionAsk?> AskVersionsAsync(int batchSize, int maxRead, DateTimeOffset now, CancellationToken cancellationToken) {
+  public Task<OriginPositionAsk?> AskVersionsAsync(int batchSize, int maxRead, DateTimeOffset now, CancellationToken cancellationToken) =>
+    AskVersionsAsync(batchSize, maxRead, now, origins: null, cancellationToken);
+
+  /// <summary>
+  /// #3084: as <see cref="AskVersionsAsync(int, int, DateTimeOffset, CancellationToken)"/>, taking only an origin in
+  /// <paramref name="origins"/>, those the caller can send to, so an origin it cannot ask is never counted as asked.
+  /// </summary>
+  /// <param name="batchSize">The most events the batch names.</param>
+  /// <param name="maxRead">The most rows the batch reads.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="origins">The origins the caller can ask; null for every origin.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The batch, empty when it read only versioned rows, or null when nothing is left to read.</returns>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:StreamVersions_AnOriginWithNoRequestTopic_IsNotCountedAsAskedAsync</tests>
+  public async Task<OriginPositionAsk?> AskVersionsAsync(int batchSize, int maxRead, DateTimeOffset now, IReadOnlyCollection<Guid>? origins,
+      CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT origin_service_id, event_ids FROM {_prefix}wh_origin_version_ask($1, $2, $3)", connection);
+      $"SELECT origin_service_id, event_ids FROM {_prefix}wh_origin_version_ask_among($1, $2, $3, $4)", connection);
     command.Parameters.AddWithValue(batchSize);
     command.Parameters.AddWithValue(maxRead);
     command.Parameters.AddWithValue(now);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = (object?)origins?.ToArray() ?? DBNull.Value });
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       return null;
     }
-    var ids = reader.GetFieldValue<Guid[]>(1);
-    return ids.Length == 0 ? null : new OriginPositionAsk(reader.GetGuid(0), ids, LapEnded: false);
+    return new OriginPositionAsk(reader.GetGuid(0), reader.GetFieldValue<Guid[]>(1), LapEnded: false);
+  }
+
+  /// <summary>
+  /// #3084: the origins the version walk holds events without a version from that are not in <paramref name="origins"/>,
+  /// those the caller can send to (<c>wh_origin_version_unaskable</c>).
+  /// </summary>
+  /// <param name="origins">The origins the caller can ask.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The origins it cannot ask, in id order.</returns>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:StreamVersions_AnOriginWithNoRequestTopic_IsNotCountedAsAskedAsync</tests>
+  public async Task<IReadOnlyList<Guid>> UnaskableVersionOriginsAsync(IReadOnlyCollection<Guid> origins, CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(origins);
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT origin_service_id FROM {_prefix}wh_origin_version_unaskable($1)", connection);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = origins.ToArray() });
+    var unaskable = new List<Guid>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      unaskable.Add(reader.GetGuid(0));
+    }
+    return unaskable;
   }
 
   /// <summary>
@@ -372,6 +461,87 @@ public sealed class OriginPositionStore {
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = places.Select(p => p.Place).ToArray() });
     command.Parameters.AddWithValue(now);
     return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
+  }
+
+  /// <summary>
+  /// #3076: records an unknown answer from an origin release that cannot place composite children (one that answers without
+  /// stream versions), for each of <paramref name="unknown"/> that is a composite child held from
+  /// <paramref name="originServiceId"/> without its position (<c>wh_origin_position_record_unable_answers</c>): one more
+  /// unable answer, which the unknown-answer bound and its backoff do not count. The caller leaves the events it returns out
+  /// of the answer it resolves and fills, so they are never counted there either.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="unknown">The events it answered unknown.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The composite children it recorded.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionUnknownSqlTests.cs:AnUnknownAnsweredByAReleaseThatCouldNotPlaceChildren_IsAskedAgainNow_UnderTheCycleBudgetAsync</tests>
+  public async Task<IReadOnlySet<Guid>> RecordUnableAnswersAsync(Guid originServiceId, IReadOnlyList<Guid> unknown, DateTimeOffset now,
+      CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(unknown);
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT * FROM {_prefix}wh_origin_position_record_unable_answers($1, $2, $3)", connection);
+    command.Parameters.AddWithValue(originServiceId);
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = unknown.ToArray() });
+    command.Parameters.AddWithValue(now);
+    var recorded = new HashSet<Guid>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      _ = recorded.Add(reader.GetGuid(0));
+    }
+    return recorded;
+  }
+
+  /// <summary>
+  /// #3086: adds one positions answer's counts to its origin's recent sample (<c>wh_origin_position_record_answers</c>) and
+  /// answers whether the origin answers unknown for nearly everything: at least <paramref name="minAnswers"/> recent
+  /// answers, at least <paramref name="ratio"/> of them unknown.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="answered">The events the answer named.</param>
+  /// <param name="unknown">How many of them it answered unknown.</param>
+  /// <param name="minAnswers">The fewest recent answers the share is judged over.</param>
+  /// <param name="ratio">The unknown share that judges the origin.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>Whether the origin now answers unknown for nearly everything.</returns>
+  /// <docs>resilience/stream-integrity#an-origin-that-answers-unknown-for-nearly-everything</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownHeavy.cs:UnknownShare_IsJudgedOnlyPastTheMinimum_AndOverARecentSampleAsync</tests>
+  public async Task<bool> RecordAnswersAsync(Guid originServiceId, int answered, int unknown, int minAnswers, double ratio,
+      DateTimeOffset now, CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT {_prefix}wh_origin_position_record_answers($1, $2, $3, $4, $5, $6)", connection);
+    command.Parameters.AddWithValue(originServiceId);
+    command.Parameters.AddWithValue(answered);
+    command.Parameters.AddWithValue(unknown);
+    command.Parameters.AddWithValue(minAnswers);
+    command.Parameters.AddWithValue(ratio);
+    command.Parameters.AddWithValue(now);
+    return (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
+
+  /// <summary>
+  /// #3086: the origins judged to answer unknown for nearly everything (<c>wh_origin_position_unknown_heavy</c>), each with
+  /// its recent counts, since when, and whether this read is the first to report it (fleet-wide, once per judgment).
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The origins, in id order.</returns>
+  /// <docs>resilience/stream-integrity#an-origin-that-answers-unknown-for-nearly-everything</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownHeavy.cs:CatchUp_AnOriginThatAnswersUnknownForNearlyEverything_DropsToTheOrdinaryRateAndIsReportedAsync</tests>
+  public async Task<IReadOnlyList<UnknownHeavyOrigin>> UnknownHeavyAsync(CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT origin_service_id, answered, unknown, heavy_since, first_report FROM {_prefix}wh_origin_position_unknown_heavy()", connection);
+    var heavy = new List<UnknownHeavyOrigin>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      heavy.Add(new UnknownHeavyOrigin(reader.GetGuid(0), reader.GetInt64(1), reader.GetInt64(2),
+        reader.GetFieldValue<DateTimeOffset>(3), reader.GetBoolean(4)));
+    }
+    return heavy;
   }
 
   /// <summary>
@@ -832,21 +1002,44 @@ public sealed class OriginPositionStore {
         reader.GetInt32(2), skipped.Count, skipped.FirstOrDefault());
     }
     await _recordOriginIdsAsync(connection, transaction, answer, fills, now, cancellationToken).ConfigureAwait(false);
-    if (answer.AnswersStreamVersions) {
-      // #3010: an origin that answers as this release does names its ids, so its placed children can be asked for them.
-      // Each placed child it answered, placed or not, is not asked again.
-      await using var answersIds = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_record_origin_answers_ids($1, $2, $3)", connection, transaction);
+    var givenBack = await _settlePlacedChildReasksAsync(connection, transaction, answer, now, cancellationToken).ConfigureAwait(false);
+    result = result with {
+      StreamVersionsFilled = await _fillStreamVersionsAsync(connection, transaction, answer, cancellationToken).ConfigureAwait(false),
+      PlacedChildReasksGivenBack = givenBack,
+    };
+    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    return result;
+  }
+
+  /// <summary>
+  /// #3010, #3087: what an answer settles of the placed-child re-asks. From an instance at the level that names composite
+  /// child ids, its origin is recorded as naming them (so its placed children can be asked), and each placed child it
+  /// answered under the request the child was asked under is not asked again (<c>wh_record_origin_answers_ids</c>). From an
+  /// instance below that level the answer is not evidence: the asks it answered are given back and stay open
+  /// (<c>wh_placed_child_reask_give_back</c>). Returns the re-asks given back.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-counts-only-for-the-questions-its-level-can-answer</docs>
+  private async Task<int> _settlePlacedChildReasksAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, OriginPositionsAnswer answer,
+      DateTimeOffset now, CancellationToken cancellationToken) {
+    if (answer.IntegrityLevel >= IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS) {
+      await using var answersIds = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_record_origin_answers_ids($1, $2, $3, $4)", connection, transaction);
       answersIds.Parameters.AddWithValue(answer.OriginServiceId);
       answersIds.Parameters.AddWithValue(now);
       answersIds.Parameters.Add(new NpgsqlParameter {
         NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
         Value = answer.Positions.Select(p => p.EventId).Concat(answer.Unknown).ToArray(),
       });
+      answersIds.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)answer.RequestId ?? DBNull.Value });
       _ = await answersIds.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+      return 0;
     }
-    result = result with { StreamVersionsFilled = await _fillStreamVersionsAsync(connection, transaction, answer, cancellationToken).ConfigureAwait(false) };
-    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-    return result;
+    if (answer.RequestId is not Guid request) {
+      return 0;
+    }
+    await using var giveBack = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_placed_child_reask_give_back($1, $2)", connection, transaction);
+    giveBack.Parameters.AddWithValue(answer.OriginServiceId);
+    giveBack.Parameters.AddWithValue(request);
+    return (int)(await giveBack.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
   /// <summary>
@@ -957,6 +1150,28 @@ public sealed class OriginPositionStore {
       counts.Add((reader.GetGuid(0), reader.GetInt64(1)));
     }
     return counts;
+  }
+
+  /// <summary>
+  /// #3070: per origin, the unresolved identity rows (<c>wh_integrity_identity_unresolved_by_origin</c>): composite children
+  /// placed under their legacy ids whose origin ids the re-ask has not resolved yet, and whether the origin names ids.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>One reading per origin holding such rows.</returns>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PlacedChildReask.cs:Step_CountsUnresolvedRowsByOrigin_AndWarnsOnceAboutAnOriginThatNeverAnnounced_PastTheAgeAsync</tests>
+  public async Task<IReadOnlyList<IdentityUnresolvedReading>> IdentityUnresolvedAsync(CancellationToken cancellationToken) {
+    await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT origin_service_id, origin_service_name, names_ids, buckets, oldest_lost_at FROM {_prefix}wh_integrity_identity_unresolved_by_origin()",
+      connection);
+    var readings = new List<IdentityUnresolvedReading>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      readings.Add(new IdentityUnresolvedReading(reader.GetGuid(0), reader.GetString(1), reader.GetBoolean(2),
+        reader.GetInt64(3), reader.GetFieldValue<DateTimeOffset>(4)));
+    }
+    return readings;
   }
 
   /// <summary>Per origin, the eligible received events still held without a position (<c>wh_origin_positions_unfilled</c>).</summary>

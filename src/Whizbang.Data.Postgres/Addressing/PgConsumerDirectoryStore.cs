@@ -117,6 +117,18 @@ public sealed class PgConsumerDirectoryStore : IConsumerDirectoryStore {
   }
 
   /// <inheritdoc />
+  /// <remarks>#3067: kept in <c>wh_service_integrity_capabilities</c> (migration 1309) under the name as the handshake
+  /// normalizes it, where the placed-child re-ask reads it for the origin of that name.</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs:Ask_AnAnnouncementRecordedByTheDirectoryStore_SurvivesARestartAsync</tests>
+  public async Task RecordIntegrityLevelAsync(string serviceName, int level, CancellationToken cancellationToken) {
+    await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT wh_record_service_integrity_level(@service_name, @level, now())", conn);
+    cmd.Parameters.AddWithValue(SERVICE_NAME_PARAMETER, Whizbang.Core.Routing.CommandInboxNaming.NormalizeServiceName(serviceName));
+    cmd.Parameters.AddWithValue(nameof(level), level);
+    _ = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
   public async Task<HeldHashComparison> NoteHeardAsync(
       string serviceName, string kind, string keepSetHash, int protocolLevel, CancellationToken cancellationToken) {
     await using var conn = await _openAsync(cancellationToken).ConfigureAwait(false);

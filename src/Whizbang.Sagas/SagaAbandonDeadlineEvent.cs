@@ -28,7 +28,7 @@ namespace Whizbang.Sagas;
 /// <tests>tests/Whizbang.Sagas.Tests/SagaAbandonmentTests.cs:Deadline_ArmedOnceAcrossRedeliveredInitiationAsync</tests>
 /// <tests>tests/Whizbang.Sagas.Tests/SagaAbandonmentTests.cs:AbandonmentEvents_RoundTripThroughTheFrameworkContextAsync</tests>
 [PinnedId("e84b1bfc-4e54-4728-90e3-10bfd34e9c13")]
-public class SagaAbandonDeadlineEvent : SagaEventBase, ISagaEvent {
+public class SagaAbandonDeadlineEvent : SagaEventBase, ISagaEvent, Whizbang.Core.Messaging.ISelfAddressedEvent {
 
   /// <summary>The name of the saga the run belongs to.</summary>
   public string SagaName { get; set; } = string.Empty;

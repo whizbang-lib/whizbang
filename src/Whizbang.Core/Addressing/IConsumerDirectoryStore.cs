@@ -148,4 +148,15 @@ public interface IConsumerDirectoryStore {
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>True when there was one.</returns>
   Task<bool> RetireAsync(string serviceName, CancellationToken cancellationToken);
+
+  /// <summary>
+  /// #3067: records the integrity capability <paramref name="serviceName"/> announced in its latest hello or reply
+  /// (<see cref="IntegrityCapability"/>), already negotiated; the latest heard replaces the one before. Kept where the
+  /// service keeps its directory, so it survives a restart and is read without waiting for another hello.
+  /// </summary>
+  /// <param name="serviceName">The announcing service, as it names itself.</param>
+  /// <param name="level">The level, <see cref="IntegrityCapability.NONE"/> when it announced nothing.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task.</returns>
+  Task RecordIntegrityLevelAsync(string serviceName, int level, CancellationToken cancellationToken);
 }

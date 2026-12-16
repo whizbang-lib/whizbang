@@ -37,6 +37,12 @@ public enum PerspectivePerPairReason {
 
   /// <summary>The store could not prepare the write (another provider, or a model or column it cannot write set-based).</summary>
   WriteNotPreparable = 5,
+
+  /// <summary>
+  /// The stream has a deleted record and no live one, or the batch moves a record between lives (#3063): the per-pair
+  /// path writes each record on its own life.
+  /// </summary>
+  DeletedStream = 6,
 }
 
 /// <summary>

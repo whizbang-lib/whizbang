@@ -20,7 +20,7 @@ namespace Whizbang.Data.Dapper.Postgres.Collective;
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Collective/DapperFanOutApplyTests.cs:ARename_UpdatesTheCustomersOrders_AndLeavesAnotherCustomersAloneAsync</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Collective/DapperFanOutApplyTests.cs:TheFactory_GivesTheExecutorTheHostsLogger_WhenTheHostRegistersLoggingAsync</tests>
 public sealed class DapperCollectiveExecutorFactory(
-    DapperCollectiveTableRegistry tables, CollectiveApplyOptions? options, ILoggerFactory? loggerFactory,
+    DapperCollectiveTableRegistry tables, CollectiveDefaults? options, ILoggerFactory? loggerFactory,
     CollectiveApplyHookRegistry? hooks) : ICollectiveExecutorFactory {
   /// <inheritdoc />
   public ICollectiveEventExecutor Create<TModel>(string tableName) where TModel : class {

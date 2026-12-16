@@ -39,7 +39,7 @@ public class CollectiveApplyProgressEFCoreTests : EFCoreTestBase {
     "Whizbang.Data.EFCore.Postgres.Tests.Collective.CollectiveApplyProgressEFCoreTests+ArchivePerspective.Archive:Whizbang.Data.EFCore.Postgres.Tests.Collective.CollectiveApplyProgressEFCoreTests+JobModel";
 
   // Five rows in batches of two: three batches, the last one short.
-  private static readonly CollectiveApplyOptions _batchesOfTwo = new() { BatchSize = 2 };
+  private static readonly CollectiveDefaults _batchesOfTwo = new() { BatchSize = 2 };
 
   private NpgsqlDataSource? _jsonSource;
 

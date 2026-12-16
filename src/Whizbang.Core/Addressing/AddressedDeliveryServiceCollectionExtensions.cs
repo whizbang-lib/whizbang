@@ -57,7 +57,9 @@ internal static class AddressedDeliveryServiceCollectionExtensions {
       sp.GetRequiredService<IOptions<AddressedDeliveryOptions>>(),
       _time(sp),
       sp.GetRequiredService<AddressedDeliveryMetrics>(),
-      sp.GetService<ILogger<AddressedDeliveryHandshake>>() ?? NullLogger<AddressedDeliveryHandshake>.Instance));
+      sp.GetService<ILogger<AddressedDeliveryHandshake>>() ?? NullLogger<AddressedDeliveryHandshake>.Instance,
+      // #3067: the capability the driver registered, announced in the hello.
+      sp.GetService<IntegrityCapabilityAnnouncement>()));
     services.TryAddSingleton<IAddressedDeliveryFleet>(static sp => sp.GetRequiredService<AddressedDeliveryHandshake>());
     services.TryAddSingleton(static sp => new AddressedDeliveryWorker(
       sp.GetRequiredService<AddressedDeliveryHandshake>(),

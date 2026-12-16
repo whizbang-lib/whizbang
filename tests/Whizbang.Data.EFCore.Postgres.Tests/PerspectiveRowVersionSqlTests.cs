@@ -91,6 +91,33 @@ public class PerspectiveRowVersionSqlTests {
       .Because("a view has no row versions to guard a write with");
   }
 
+  // The atomic upsert takes its table by name, so a context that does not map the row still writes it (#3063 kept that):
+  // the store a soft-deleted record is archived beside is the mapped live table when there is one, else the named table.
+  [Test]
+  public async Task StoreTable_WhenThePerspectiveIsMapped_IsTheMappedLiveTable_NotTheNamedOneAsync() {
+    await using var context = new ServiceSchemaContext(_npgsql<ServiceSchemaContext>());
+
+    await Assert.That(PerspectiveRowVersionSql.StoreTable<Model>(context, "\"inventory\".\"wh_per_model_shadow\""))
+      .IsEqualTo("\"inventory\".\"wh_per_model\"")
+      .Because("a write to a rebuild's shadow table still archives and restores under the live table's name");
+  }
+
+  [Test]
+  public async Task StoreTable_WhenThePerspectiveIsNotMapped_IsTheNamedTableAsync() {
+    await using var context = new EmptyContext(_npgsql<EmptyContext>());
+
+    await Assert.That(PerspectiveRowVersionSql.StoreTable<Model>(context, "wh_per_widget")).IsEqualTo("wh_per_widget")
+      .Because("with no mapping, the table the write names is the only store there is");
+  }
+
+  [Test]
+  public async Task StoreTable_WhenThePerspectiveIsMappedToAView_IsTheNamedTableAsync() {
+    await using var context = new ViewContext(_npgsql<ViewContext>());
+
+    await Assert.That(PerspectiveRowVersionSql.StoreTable<Model>(context, "wh_per_model")).IsEqualTo("wh_per_model")
+      .Because("a view is not a table the records are kept in");
+  }
+
   [Test]
   public async Task Supports_OnlyThePostgresProviderAsync() {
     await using var npgsql = new EmptyContext(_npgsql<EmptyContext>());

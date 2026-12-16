@@ -56,7 +56,7 @@ public class CollectiveEventApplierCoverageTests {
     await using var ctx = _newCtx();
 
     await Assert.That(() => CollectiveEventApplier<JobModel>.ApplyAsync(
-        entry, new Handler(), evt, resolver, ctx, Guid.NewGuid(), CollectiveApplyOptions.Default))
+        entry, new Handler(), evt, resolver, ctx, Guid.NewGuid(), CollectiveDefaults.BuiltIn()))
       .ThrowsExactly<InvalidOperationException>()
       .Because("the Invoker's return value must be the entry's declared ICollectiveSpec<TModel> — "
              + "anything else means the generator's Invoker shape or the handler is broken, and "

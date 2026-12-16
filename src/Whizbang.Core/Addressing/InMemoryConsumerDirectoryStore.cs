@@ -18,6 +18,7 @@ public sealed class InMemoryConsumerDirectoryStore : IConsumerDirectoryStore {
   private readonly Dictionary<Guid, InstanceKeepSet> _instances = [];
   private readonly Dictionary<string, OwnSet> _own = new(StringComparer.Ordinal);
   private readonly Dictionary<(string Service, string Kind), (ConsumerDirectoryEntry Entry, DateTimeOffset HeardAt)> _entries = [];
+  private readonly Dictionary<string, int> _integrityLevels = new(StringComparer.Ordinal);
 
   /// <summary>Creates the store.</summary>
   /// <param name="timeProvider">The store's clock.</param>
@@ -135,6 +136,26 @@ public sealed class InMemoryConsumerDirectoryStore : IConsumerDirectoryStore {
         _entries.Remove(key);
       }
       return Task.FromResult(keys.Count > 0);
+    }
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Addressing/AddressedDeliveryHandshakeTests.cs:AHelloOrAReply_RecordsTheSendersLevel_TheLatestHeard_AndAMissingOneAsNoneAsync</tests>
+  public Task RecordIntegrityLevelAsync(string serviceName, int level, CancellationToken cancellationToken) {
+    lock (_gate) {
+      _integrityLevels[Routing.CommandInboxNaming.NormalizeServiceName(serviceName)] = level;
+    }
+    return Task.CompletedTask;
+  }
+
+  /// <summary>#3067: the integrity capability <paramref name="serviceName"/> last announced, or
+  /// <see cref="IntegrityCapability.NONE"/> when it announced none.</summary>
+  /// <param name="serviceName">The service, as any of its instances names it.</param>
+  /// <returns>The level.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Addressing/AddressedDeliveryHandshakeTests.cs:AHelloOrAReply_RecordsTheSendersLevel_TheLatestHeard_AndAMissingOneAsNoneAsync</tests>
+  public int IntegrityLevelOf(string serviceName) {
+    lock (_gate) {
+      return _integrityLevels.GetValueOrDefault(Routing.CommandInboxNaming.NormalizeServiceName(serviceName));
     }
   }
 

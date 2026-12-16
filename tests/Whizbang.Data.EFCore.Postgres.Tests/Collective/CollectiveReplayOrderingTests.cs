@@ -197,21 +197,21 @@ public class CollectiveReplayOrderingTests {
       .Because("the archived events' own commit sequences put the key's collectives in commit order");
   }
 
-  // #1931: a collective stream archived whole is archived data. A rebuild folds it only under IncludeAll; a rebuild that
-  // skips archived data, or includes it only while a stream is alive, leaves it out. A rewind (a replay) always lists it.
+  // #3028 D12: a collective stream archived whole is small, and a rebuild that left it out dropped its collectives and
+  // reported success (#3031), so every rebuild lists it, whatever it chose for the rows' own archived data.
   [Test]
-  [Arguments(RebuildArchivedData.Skip, false)]
-  [Arguments(RebuildArchivedData.IncludeWhileLive, false)]
-  [Arguments(RebuildArchivedData.IncludeAll, true)]
-  public async Task Interleave_InARebuild_ListsTheCollectiveStreamsArchivedWhole_OnlyUnderIncludeAllAsync(
-      RebuildArchivedData choice, bool listed) {
+  [Arguments(RebuildArchivedData.Skip)]
+  [Arguments(RebuildArchivedData.IncludeWhileLive)]
+  [Arguments(RebuildArchivedData.IncludeAll)]
+  public async Task Interleave_InARebuild_ListsTheCollectiveStreamsArchivedWhole_WhateverItChoseForArchivedDataAsync(
+      RebuildArchivedData choice) {
     var (applier, asked) = _applierListing(_keyStream);
 
     var merged = await _interleaveAsync(applier, _perStream(), ProcessingMode.Rebuild, choice);
 
-    await Assert.That(asked.Count > 0).IsEqualTo(listed);
-    await Assert.That(merged.Any(e => e.Payload is ICollectiveEvent)).IsEqualTo(listed)
-      .Because("the archived collective folds only when the rebuild includes streams archived whole");
+    await Assert.That(asked).Count().IsEqualTo(1);
+    await Assert.That(merged.Any(e => e.Payload is ICollectiveEvent)).IsTrue()
+      .Because("the archived collective folds whatever the rebuild chose for archived data");
   }
 
   [Test]

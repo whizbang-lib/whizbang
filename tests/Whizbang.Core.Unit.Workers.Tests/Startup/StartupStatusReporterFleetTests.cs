@@ -123,4 +123,34 @@ public class StartupStatusReporterFleetTests {
     await Assert.That(report.Instance.InstanceId).IsEqualTo(Guid.Empty);
     await Assert.That(report.Instance.Ready).IsTrue();
   }
+
+  private sealed class FixedFleetSource(IReadOnlyList<FleetInstanceStatus> fleet) : IStartupFleetStatusSource {
+    public Task<IReadOnlyList<FleetInstanceStatus>> GetFleetAsync(CancellationToken cancellationToken) => Task.FromResult(fleet);
+  }
+
+  /// <summary>
+  /// #3087: the fleet section shows the integrity capability level each instance announces, and none for an instance of a
+  /// release before it, so a rolling deploy shows which instances answer the integrity asks of the newest level.
+  /// </summary>
+  // An arbitrary heartbeat time: the fleet section shows it as given, and nothing here reads it against a clock.
+  private static readonly DateTimeOffset _beatAt = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
+
+  [Test]
+  public async Task TheFleetSection_ShowsEachInstancesIntegrityLevel_AsItsSourceReadItAsync() {
+    var current = Guid.Parse("01900000-0000-7000-8000-000000003087");
+    var earlier = Guid.Parse("01900000-0000-7000-8000-000000003088");
+    var source = new FixedFleetSource([
+      new FleetInstanceStatus(current, "svc", "h1", _beatAt, []) { IntegrityLevel = 1 },
+      new FleetInstanceStatus(earlier, "svc", "h2", _beatAt, []),
+    ]);
+
+    var report = await StartupStatusReporter.BuildAsync(
+      state: null, readySignal: null, instanceProvider: null,
+      fleetSource: source, includeReasons: false, cancellationToken: CancellationToken.None);
+
+    var byId = report.Fleet.Instances!.ToDictionary(i => i.InstanceId);
+    await Assert.That(byId[current].IntegrityLevel).IsEqualTo(1);
+    await Assert.That(byId[earlier].IntegrityLevel).IsNull()
+      .Because("an instance that announced no level is shown as such, not as a level it never said");
+  }
 }

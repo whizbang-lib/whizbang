@@ -147,6 +147,36 @@ public sealed class PostgresPerspectiveTableSwapper(
   }
 
   /// <inheritdoc />
+  /// <remarks>
+  /// One transaction: the target's rows for the ids are deleted and the source's inserted, over the target's own columns,
+  /// so a column the shadow lacks is never asked for. Run inside a blue-green swap, the live table is closed to writers
+  /// and open to this read.
+  /// </remarks>
+  public async Task CopyRowsAsync(string fromTable, string toTable, IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(fromTable);
+    ArgumentException.ThrowIfNullOrWhiteSpace(toTable);
+    ArgumentNullException.ThrowIfNull(ids);
+    await using var conn = await _openConnection(cancellationToken).ConfigureAwait(false);
+    var columns = new List<string>();
+    await using (var read = new WhizbangNpgsqlCommand(
+      "SELECT a.attname FROM pg_attribute a WHERE a.attrelid = to_regclass(@t) AND a.attnum > 0 AND NOT a.attisdropped " +
+      "AND a.attgenerated = '' ORDER BY a.attnum", conn)) {
+      read.Parameters.AddWithValue("t", _table(toTable));
+      await using var reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        columns.Add(PgIdentifier.Quote(reader.GetString(0)));
+      }
+    }
+    var list = string.Join(", ", columns);
+    await using var tx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+    await _executeAsync(conn, tx, $"DELETE FROM {_table(toTable)} WHERE id = ANY(@ids)", cancellationToken, ("ids", ids.ToArray()))
+      .ConfigureAwait(false);
+    await _executeAsync(conn, tx, $"INSERT INTO {_table(toTable)} ({list}) SELECT {list} FROM {_table(fromTable)} WHERE id = ANY(@ids)",
+      cancellationToken, ("ids", ids.ToArray())).ConfigureAwait(false);
+    await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
   public async Task DropAsync(string table, CancellationToken cancellationToken) {
     ArgumentException.ThrowIfNullOrWhiteSpace(table);
     await using var conn = await _openConnection(cancellationToken).ConfigureAwait(false);

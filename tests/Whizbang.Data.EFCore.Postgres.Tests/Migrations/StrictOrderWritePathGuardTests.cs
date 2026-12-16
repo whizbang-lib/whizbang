@@ -35,6 +35,8 @@ public partial class StrictOrderWritePathGuardTests {
 
   /// <summary>The functions that write a table they name at run time without the fence, and why the guarantee holds.</summary>
   private static readonly Dictionary<string, string> _exemptFunctions = new(StringComparer.Ordinal) {
+    ["_wh_archive_deleted_lives_statement"] = "the statement wh_archive_deleted_lives runs: it moves a perspective's deleted "
+      + "records into their archive (#3063), never a live record: a removal from the table, never a fold",
     ["_wh_define_write_through_view"] = "defines the trigger that forwards a write made through a read model's view to its "
       + "table; the forwarded write is the fenced statement itself",
     ["_wh_dispose_archived_stream_rows"] = "moves the rows of a stream archived whole, which no worker writes",

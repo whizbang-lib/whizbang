@@ -138,6 +138,15 @@ public sealed partial class PostgresTableArchiveStore(
     await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_delete_stream_archive($1)", connection);
     command.Parameters.AddWithValue(streamId);
     var deleted = (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+    // #3028 D8: wh_delete_stream_archive refuses (0) while an apply of a collective on the stream still needs it; say which.
+    if (deleted == 0) {
+      var dependents = await Collective.CollectiveStreamRetention.DependentsAsync(
+        connection, transaction: null, _prefix, [streamId], cancellationToken).ConfigureAwait(false);
+      if (dependents.Count > 0) {
+        LogDeleteRefused(_logger, streamId, dependents.Count, Collective.CollectiveStreamRetention.Describe(dependents));
+        return 0;
+      }
+    }
     LogDelete(_logger, streamId, deleted);
     return deleted;
   }
@@ -151,6 +160,10 @@ public sealed partial class PostgresTableArchiveStore(
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Restore of stream {StreamId}: {Status}, {EventsRestored} event(s) back in the hot store, origin generation {OriginGeneration}")]
   static partial void LogRestore(ILogger logger, Guid streamId, string status, long eventsRestored, long originGeneration);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Deleting the archived copy of stream {StreamId} was refused: {Count} apply(ies) of collectives stored on it still need it (#3028 D8): {Dependents}. Purge the stream with ForceCollectiveLoss to remove it anyway and record a loss report")]
+  static partial void LogDeleteRefused(ILogger logger, Guid streamId, int count, string dependents);
 
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Archived copy of stream {StreamId} deleted: {EventsDeleted} event(s); its tombstone stays")]

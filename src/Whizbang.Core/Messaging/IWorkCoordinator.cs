@@ -1631,6 +1631,30 @@ public interface IWorkCoordinator {
     CancellationToken cancellationToken = default) => GetPerspectiveCoverageGapsAsync(settleWindow, maxGaps, cancellationToken);
 
   /// <summary>
+  /// <see cref="GetPerspectiveCoverageGapsAsync(TimeSpan, int, PerspectiveCoverageGap?, CancellationToken)"/> with the
+  /// streams one query of the walk may visit (#3087). The walk still covers the store up to the report cap, but in queries
+  /// of at most <paramref name="maxStreamsPerQuery"/> streams each, the next starting after the last stream the previous one
+  /// visited, so no single statement's work grows with the store. The default ignores the bound and asks the unbounded
+  /// overload.
+  /// </summary>
+  /// <param name="settleWindow">Only events older than this count (in-flight work is not a gap).</param>
+  /// <param name="maxGaps">Hard bound on returned gaps.</param>
+  /// <param name="after">The last gap of the previous page (its stream and perspective), or null to start over.</param>
+  /// <param name="maxStreamsPerQuery">The streams one query of the walk visits; values below one are read as one.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Distinct (stream, perspective) gaps after <paramref name="after"/>, ordered by stream then perspective, at
+  /// most <paramref name="maxGaps"/> rows.</returns>
+  /// <docs>resilience/stream-integrity#phase-l-local-perspective-coverage-audit</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveCoverageGapWalkPageTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:GetPerspectiveCoverageGapsAsync_PagedWithoutProviderSupport_AsksTheResumedQueryAsync</tests>
+  Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(
+    TimeSpan settleWindow,
+    int maxGaps,
+    PerspectiveCoverageGap? after,
+    int maxStreamsPerQuery,
+    CancellationToken cancellationToken = default) => GetPerspectiveCoverageGapsAsync(settleWindow, maxGaps, after, cancellationToken);
+
+  /// <summary>
   /// Claims the current integrity-audit cycle for the calling instance — the same
   /// first-instance-wins discipline the schema initializer (advisory lock) and the deep-prune
   /// watermark (settings CAS) already apply to their one-per-service work. True: this instance
@@ -3663,7 +3687,8 @@ public interface IWorkCoordinator {
   /// Advances the digest-epoch closure frontier (migration 092): folds every closable epoch —
   /// settled max beyond it AND no unsettled event inside its range — into immutable
   /// <c>wh_digest_epochs</c> bucket rows, up to <paramref name="maxEpochs"/> across all lanes.
-  /// Called from the maintenance cycle; the epoch substrate is inert without this.
+  /// Called from the maintenance cycle (<see cref="DigestEpochClosureCycle"/>, #3087: one epoch per call, up to the
+  /// cycle's cap); the epoch substrate is inert without this.
   /// </summary>
   /// <param name="settleSeconds">The settle window — MUST equal the audit's
   /// (<see cref="StreamIntegrityOptions.AuditSettleWindowMinutes"/> in seconds), or a seal could
@@ -3698,6 +3723,46 @@ public interface IWorkCoordinator {
   Task<int> CloseDigestEpochsAsync(
     int settleSeconds, int maxEpochs, long epochWidth, CancellationToken cancellationToken = default) =>
     CloseDigestEpochsAsync(settleSeconds, maxEpochs, cancellationToken);
+
+  /// <summary>
+  /// #3087: one closure statement of a maintenance cycle (<see cref="DigestEpochClosureCycle"/>): closes up to
+  /// <paramref name="maxEpochs"/> epochs, where an epoch found blocked by an unsettled event counts against the budget as
+  /// the read it is, never visits a lane in <paramref name="skipLanes"/>, and reports the lanes it found blocked so the
+  /// cycle's later statements skip them. With a width, the width is written first, as
+  /// <see cref="CloseDigestEpochsAsync(int, int, long, CancellationToken)"/> writes it. Default: the call without the skip
+  /// list, reporting no blocked lane, for engines without the substrate.
+  /// </summary>
+  /// <param name="settleSeconds">The settle window, which must equal the audit's.</param>
+  /// <param name="maxEpochs">Cap on epochs read this call, closed or found blocked.</param>
+  /// <param name="epochWidth">The width a lane met for the first time is pinned at; null writes none.</param>
+  /// <param name="skipLanes">Lanes the cycle's earlier statements found blocked.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The epochs closed and the lanes found blocked.</returns>
+  /// <docs>resilience/stream-integrity#sealing</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DigestEpochSqlTests.cs:Coordinator_ACycle_ReadsABlockedLaneOnce_ClosesTheOthers_AndTheNextCycleReadsItAgainAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:DigestEpochClosureCycle_WithoutProviderSupport_ClosesNothingAsync</tests>
+  async Task<DigestEpochClosure> CloseDigestEpochsAsync(
+      int settleSeconds, int maxEpochs, long? epochWidth, IReadOnlyCollection<Guid> skipLanes,
+      CancellationToken cancellationToken = default) {
+    var closed = epochWidth is { } width
+      ? await CloseDigestEpochsAsync(settleSeconds, maxEpochs, width, cancellationToken).ConfigureAwait(false)
+      : await CloseDigestEpochsAsync(settleSeconds, maxEpochs, cancellationToken).ConfigureAwait(false);
+    return new DigestEpochClosure(closed, []);
+  }
+
+  /// <summary>
+  /// #3087: re-checks the next batch of queued sealed received epochs (migration 593's heal queue), refolding those that
+  /// drifted, with the store's <c>integrity_epoch_heal_per_cycle</c> budget (default 8). Its own statement, run once per
+  /// maintenance cycle beside the cycle's closures (<see cref="DigestEpochClosureCycle"/>), so the closures, one epoch per
+  /// statement, never carry the heal's refolds. Default: nothing to heal, for engines without the substrate.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Epochs refolded, or <c>-1</c> for engines without the substrate.</returns>
+  /// <docs>resilience/stream-integrity#healing-epochs-that-drifted</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealedEpochLateWriteSqlTests.cs:Closing_HealsTheQueue_WithTheConfiguredBudget_BesideTheEpochsItClosesAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:DigestEpochClosureCycle_WithoutProviderSupport_ClosesNothingAsync</tests>
+  Task<int> HealQueuedDigestEpochsAsync(CancellationToken cancellationToken = default) =>
+    Task.FromResult(-1);
 
   /// <summary>
   /// #2363: whether a cut (a truncate, close the books, an archive, an end-of-life cut) waits until the history it removes
@@ -4232,6 +4297,33 @@ public interface IWorkCoordinator {
     Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
     int unknownAnswersBeforeResolution, TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
     Task.FromResult(0);
+
+  /// <summary>
+  /// #3071, #3075: for each bucket of a one-epoch window whose held events cover the deficit without all belonging there,
+  /// places the one subset of them whose size is the deficit and whose digest is the difference, by verification: the
+  /// epoch's fold here with it placed equals the origin's. A bucket holding more than <paramref name="maxCandidates"/>
+  /// candidates, a subset larger than three either way, more than <paramref name="maxCombinations"/> combinations, no match
+  /// or more than one places nothing, and the outcome says why. The default places nothing.
+  /// </summary>
+  /// <param name="originServiceId">The origin the events were received from.</param>
+  /// <param name="sinceSequence">The window's inclusive start.</param>
+  /// <param name="untilSequence">The window's exclusive end.</param>
+  /// <param name="originBuckets">The origin's (tenant, type) digests of the window for the buckets to search.</param>
+  /// <param name="unknownAnswersBeforeResolution">The unknown answers after which the origin can no longer position an event.</param>
+  /// <param name="settleWindow">Only events older than this count, matching the windowed folds.</param>
+  /// <param name="maxCandidates">The most held events of a bucket searched (<see cref="OriginPositionFillOptions.HeldSubsetMaxCandidates"/>).</param>
+  /// <param name="maxCombinations">The most combinations evaluated for a bucket (<see cref="OriginPositionFillOptions.HeldSubsetMaxCombinations"/>).</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>One outcome per bucket searched; empty when nothing was.</returns>
+  /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityPlaceHeldSubsetsInWindowAsync_WithoutProviderSupport_PlacesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Subset.cs</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The window, the origin's digests, the unknown-answer bound, the settle horizon and the two search caps: a request object would become public API in Core and would have to be versioned alongside the method.")]
+  Task<IReadOnlyList<HeldSubsetOutcome>> IntegrityPlaceHeldSubsetsInWindowAsync(
+    Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
+    int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<HeldSubsetOutcome>>([]);
 
   /// <summary>
   /// The consumer's verified watermark for an origin (#80-C): every sequence below it proved

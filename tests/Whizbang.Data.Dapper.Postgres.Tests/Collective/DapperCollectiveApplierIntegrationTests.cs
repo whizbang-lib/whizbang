@@ -74,12 +74,55 @@ public class DapperCollectiveApplierIntegrationTests : PostgresTestBase {
   private Task<int> _applyWithHooksAsync(CollectiveApplyHookRegistry hooks, string tenant = "t-A") =>
     DapperCollectiveEventApplier<JobModel>.ApplyAsync(
       _jobEntry(), new JobPerspective(), new ArchiveEvent { Scope = new TenantCollectiveScope(tenant) },
-      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, CollectiveApplyOptions.Default,
+      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, CollectiveDefaults.BuiltIn(),
       logger: null, hookRegistry: hooks);
 
   private sealed class CollectiveHook<TMarker>(Action<ICollectiveApplyHookBuilder<TMarker>, ApplyHookContext> body)
       : ICollectiveApplyHook<TMarker> {
     public void Configure(ICollectiveApplyHookBuilder<TMarker> builder, ApplyHookContext context) => body(builder, context);
+  }
+
+  // #3028 A.1: an apply that skips soft-deleted records keeps its predicate to the live record, in the selection and the
+  // update alike: the deleted record of the same stream is left as it was deleted.
+  [Test]
+  public async Task AnApplyThatSkipsSoftDeletedRecords_ChangesTheLiveRecordOnly_NotTheDeletedOneAsync() {
+    const string LIVES_TABLE = "wh_per_collective_dapper_lives";
+    using (var conn = await ConnectionFactory.CreateConnectionAsync()) {
+      await conn.ExecuteAsync($@"
+        CREATE TABLE IF NOT EXISTS {LIVES_TABLE} (
+          id uuid NOT NULL,
+          deleted_id uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
+          deleted_at timestamptz,
+          data jsonb NOT NULL,
+          metadata jsonb,
+          scope jsonb NOT NULL,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          updated_at timestamptz NOT NULL DEFAULT now(),
+          version bigint NOT NULL DEFAULT 1,
+          PRIMARY KEY (id, deleted_id));
+        TRUNCATE {LIVES_TABLE};");
+    }
+    var job = Guid.NewGuid();
+    var deleting = Guid.NewGuid();
+    using (var conn = await ConnectionFactory.CreateConnectionAsync()) {
+      await conn.ExecuteAsync(
+        $"INSERT INTO {LIVES_TABLE} (id, deleted_id, deleted_at, data, scope) VALUES "
+        + "(@job, '00000000-0000-0000-0000-000000000000', NULL, '{\"Status\": \"Active\"}'::jsonb, '{\"t\": \"t-A\"}'::jsonb), "
+        + "(@job, @deleting, now(), '{\"Status\": \"Deleted\"}'::jsonb, '{\"t\": \"t-A\"}'::jsonb)",
+        new { job, deleting });
+    }
+
+    var updated = await DapperCollectiveEventApplier<JobModel>.ApplyAsync(
+      _jobEntry(), new JobPerspective(), new ArchiveEvent { Scope = new TenantCollectiveScope("t-A") },
+      new TenantCollectiveScopeResolver(), ConnectionFactory, LIVES_TABLE, _noSiblings,
+      CollectiveDefaults.BuiltIn() with { SoftDeletedRows = SoftDeletedRowTreatment.Skip }, logger: null);
+
+    using var read = await ConnectionFactory.CreateConnectionAsync();
+    var statuses = (await read.QueryAsync<(Guid DeletedId, string Status)>(
+      $"SELECT deleted_id, data->>'Status' FROM {LIVES_TABLE} WHERE id = @job ORDER BY deleted_at NULLS FIRST", new { job })).ToList();
+    await Assert.That(updated).IsEqualTo(1);
+    await Assert.That(statuses.ConvertAll(static s => s.Status)).IsEquivalentTo(["Archived", "Deleted"],
+      TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("the deleted record is left as it was deleted");
   }
 
   [Test]
@@ -225,7 +268,7 @@ public class DapperCollectiveApplierIntegrationTests : PostgresTestBase {
     var busy = await Assert.That(async () => await DapperCollectiveEventApplier<JobModel>.ApplyAsync(
         _jobEntry(), new JobPerspective(), new ArchiveEvent { Scope = new TenantCollectiveScope("t-A") },
         new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings,
-        CollectiveApplyOptions.Default with { LockWaitSeconds = 2, LockWaitRenewals = 0 },
+        CollectiveDefaults.BuiltIn() with { LockWaitSeconds = 2, LockWaitRenewals = 0 },
         logger: null, hookRegistry: null))
       .Throws<CollectiveApplyLockBusyException>()
       .Because("another batch holds the lock for this table and scope; the apply is not broken");
@@ -263,7 +306,7 @@ public class DapperCollectiveApplierIntegrationTests : PostgresTestBase {
     await DapperCollectiveEventApplier<JobModel>.ApplyAsync(
       _jobEntry(), new JobPerspective(), new ArchiveEvent { Scope = new TenantCollectiveScope("t-A") },
       new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings,
-      CollectiveApplyOptions.Default with { LockWaitSeconds = 1, LockWaitRenewals = 3 },
+      CollectiveDefaults.BuiltIn() with { LockWaitSeconds = 1, LockWaitRenewals = 3 },
       logger: null, hookRegistry: null,
       onBatchApplied: async ct => {
         // The first report is the renewal after the first wait: release the lock, deterministically, there.
@@ -301,7 +344,7 @@ public class DapperCollectiveApplierIntegrationTests : PostgresTestBase {
     var busy = await Assert.That(async () => await DapperCollectiveEventApplier<JobModel>.ApplyAsync(
         _jobEntry(), new JobPerspective(), new ArchiveEvent { Scope = new TenantCollectiveScope("t-A") },
         new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings,
-        CollectiveApplyOptions.Default with { LockWaitSeconds = 1, LockWaitRenewals = 2 },
+        CollectiveDefaults.BuiltIn() with { LockWaitSeconds = 1, LockWaitRenewals = 2 },
         logger: null, hookRegistry: null,
         onBatchApplied: _ => { Interlocked.Increment(ref reports); return ValueTask.CompletedTask; },
         cancellationToken: cancellationToken))
@@ -423,7 +466,7 @@ public class DapperCollectiveApplierIntegrationTests : PostgresTestBase {
       new TenantCollectiveScopeResolver(),
       ConnectionFactory,
       TABLE,
-      siblings, CollectiveApplyOptions.Default,
+      siblings, CollectiveDefaults.BuiltIn(),
       default);
 
     await Assert.That(affected).IsEqualTo(1)
@@ -493,7 +536,7 @@ public class DapperCollectiveApplierIntegrationTests : PostgresTestBase {
       new TenantCollectiveScopeResolver(),
       ConnectionFactory,
       TABLE,
-      _noSiblings, CollectiveApplyOptions.Default,
+      _noSiblings, CollectiveDefaults.BuiltIn(),
       default);
 
     await Assert.That(affected).IsEqualTo(2)
@@ -530,7 +573,7 @@ public class DapperCollectiveApplierIntegrationTests : PostgresTestBase {
     var before = DateTime.UtcNow;
     var affected = await DapperCollectiveEventApplier<JobModel>.ApplyAsync(
       entry, handler, new ArchiveEvent { Scope = new TenantCollectiveScope("t-stamp") },
-      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, CollectiveApplyOptions.Default, default);
+      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, CollectiveDefaults.BuiltIn(), default);
     await Assert.That(affected).IsEqualTo(1);
 
     using var conn = await ConnectionFactory.CreateConnectionAsync();
@@ -572,7 +615,7 @@ public class DapperCollectiveApplierIntegrationTests : PostgresTestBase {
       new TenantCollectiveScopeResolver(),
       ConnectionFactory,
       TABLE,
-      _noSiblings, new CollectiveApplyOptions { BatchSize = 2 },
+      _noSiblings, new CollectiveDefaults { BatchSize = 2 },
       logger: null,
       default);
 
@@ -613,7 +656,7 @@ public class DapperCollectiveApplierIntegrationTests : PostgresTestBase {
       new TenantCollectiveScopeResolver(),
       ConnectionFactory,
       TABLE,
-      _noSiblings, new CollectiveApplyOptions { BatchSize = 1000, StatementTimeoutSeconds = 5 },
+      _noSiblings, new CollectiveDefaults { BatchSize = 1000, StatementTimeoutSeconds = 5 },
       logger: null,
       default,
       onBatchApplied: _ => { batches++; return ValueTask.CompletedTask; });
@@ -640,7 +683,7 @@ public class DapperCollectiveApplierIntegrationTests : PostgresTestBase {
       new TenantCollectiveScopeResolver(),
       ConnectionFactory,
       TABLE,
-      _noSiblings, CollectiveApplyOptions.Default,
+      _noSiblings, CollectiveDefaults.BuiltIn(),
       default);
 
     await Assert.That(affected).IsEqualTo(1)
@@ -671,7 +714,7 @@ public class DapperCollectiveApplierIntegrationTests : PostgresTestBase {
       new TenantCollectiveScopeResolver(),
       ConnectionFactory,
       TABLE,
-      _noSiblings, CollectiveApplyOptions.Default,
+      _noSiblings, CollectiveDefaults.BuiltIn(),
       default);
 
     await Assert.That(affected).IsEqualTo(1)
@@ -725,7 +768,7 @@ public class DapperCollectiveApplierIntegrationTests : PostgresTestBase {
         SecondKey = secondKey,
         SecondValue = secondValue,
       },
-      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, CollectiveApplyOptions.Default);
+      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, CollectiveDefaults.BuiltIn());
 
   private const string TWO_CELLS = """{"Tag":"t","Cells":[{"Key":"k1","Value":"v1"},{"Key":"k2","Value":"v2"}]}""";
 
@@ -917,7 +960,7 @@ public class DapperCollectiveApplierIntegrationTests : PostgresTestBase {
       new TenantCollectiveScopeResolver(),
       ConnectionFactory,
       OVERLAY_TABLE,
-      _noSiblings, CollectiveApplyOptions.Default,
+      _noSiblings, CollectiveDefaults.BuiltIn(),
       default);
 
     await Assert.That(affected).IsEqualTo(2)

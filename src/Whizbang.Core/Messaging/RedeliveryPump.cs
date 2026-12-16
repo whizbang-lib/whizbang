@@ -90,6 +90,40 @@ public sealed class RedeliveryPumpOptions {
   /// </summary>
   /// <docs>resilience/stream-integrity#repair-reads-the-archive-through</docs>
   public long MaxArchiveBytesPerAnswer { get; set; } = 64L * 1024 * 1024;
+
+  /// <summary>
+  /// #3073: how many of an ordinary answer's archive read budgets (<see cref="MaxArchiveObjectsPerAnswer"/> objects each)
+  /// one window of an archived-history backfill reads, bounded by <see cref="MaxArchiveBytesPerBackfillAnswer"/>. A
+  /// requester missing history many times one budget then closes it in a few windows instead of one budget's worth per
+  /// window. A value below one is read as one. Default 8.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#repair-reads-the-archive-through</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ArchivedRedeliveryBudgetTests.cs:PumpOptions_ABackfillWindowAnswer_ReadsEightBudgets_Within256MiB_ByDefaultAsync</tests>
+  public int ArchiveBudgetsPerBackfillAnswer { get; set; } = 8;
+
+  /// <summary>
+  /// #3073: the most stored (compressed) archive bytes one window of an archived-history backfill reads in all, whatever
+  /// its object budgets allow. The window's first object is read whatever its size, so a window always makes progress.
+  /// Default 256 MiB.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#repair-reads-the-archive-through</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RedeliveryArchiveReadThroughTests.cs:Window_ReadsSeveralArchiveBudgets_WithinItsByteBound_SoALargeDeficitClosesInFewWindowsAsync</tests>
+  public long MaxArchiveBytesPerBackfillAnswer { get; set; } = 256L * 1024 * 1024;
+
+  /// <summary>#2970: what one ordinary redelivery answer may read of the archive.</summary>
+  /// <returns>A budget of <see cref="MaxArchiveObjectsPerAnswer"/> objects and <see cref="MaxArchiveBytesPerAnswer"/> bytes.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ArchivedRedeliveryBudgetTests.cs:PumpOptions_ABackfillWindowAnswer_ReadsEightBudgets_Within256MiB_ByDefaultAsync</tests>
+  public ArchivedRedeliveryBudget OrdinaryAnswerBudget() => new(MaxArchiveObjectsPerAnswer, MaxArchiveBytesPerAnswer);
+
+  /// <summary>
+  /// #3073: what one window of an archived-history backfill may read of the archive: <see cref="ArchiveBudgetsPerBackfillAnswer"/>
+  /// ordinary object budgets (at least one, the product saturating), within <see cref="MaxArchiveBytesPerBackfillAnswer"/>.
+  /// </summary>
+  /// <returns>The window's budget.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ArchivedRedeliveryBudgetTests.cs:PumpOptions_ABackfillWindowAnswer_ReadsEightBudgets_Within256MiB_ByDefaultAsync</tests>
+  public ArchivedRedeliveryBudget BackfillAnswerBudget() =>
+    new((int)Math.Min(int.MaxValue, (long)MaxArchiveObjectsPerAnswer * Math.Max(1, ArchiveBudgetsPerBackfillAnswer)),
+      MaxArchiveBytesPerBackfillAnswer);
 }
 
 /// <summary>

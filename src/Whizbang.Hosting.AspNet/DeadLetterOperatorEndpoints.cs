@@ -25,6 +25,7 @@ namespace Whizbang.Hosting.AspNet;
 [JsonSerializable(typeof(IReadOnlyList<HeldCohort>))]
 [JsonSerializable(typeof(HeldCohort))]
 [JsonSerializable(typeof(DeadLetterOperatorEndpoints.CohortReleaseResult))]
+[JsonSerializable(typeof(DeadLetterOperatorEndpoints.CohortGiveUpResult))]
 internal partial class DeadLetterOperatorJsonContext : JsonSerializerContext;
 
 /// <summary>
@@ -49,6 +50,7 @@ internal partial class DeadLetterOperatorJsonContext : JsonSerializerContext;
 ///   <item><description><c>POST /whizbang/dlq/{id}/hold</c> — mark HoldForReview (no auto-retry)</description></item>
 ///   <item><description><c>POST /whizbang/dlq/{id}/give-up</c> — mark PermanentlyFailed</description></item>
 ///   <item><description><c>POST /whizbang/dlq/scan-now?generation={gen}</c> — manual replay sweep</description></item>
+///   <item><description><c>POST /whizbang/dlq/cohorts/{fingerprint}/give-up?note=...</c>: settle a held cohort (#3077)</description></item>
 /// </list>
 /// </remarks>
 /// <docs>operations/dead-letter-queue/operator-api</docs>
@@ -76,6 +78,7 @@ public static class DeadLetterOperatorEndpoints {
     group.MapPost("/scan-now", _handleScanNowAsync);
     group.MapGet("/cohorts", _handleCohortsAsync);
     group.MapPost("/cohorts/{fingerprint}/release", _handleCohortReleaseAsync);
+    group.MapPost("/cohorts/{fingerprint}/give-up", _handleCohortGiveUpAsync);
 
     return group;
   }
@@ -109,6 +112,27 @@ public static class DeadLetterOperatorEndpoints {
     await JsonSerializer.SerializeAsync(
       http.Response.Body, new CohortReleaseResult(fingerprint, released),
       DeadLetterOperatorJsonContext.Default.CohortReleaseResult,
+      http.RequestAborted).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// Settles every held row of a cohort as permanently failed, with the operator's note (#3077): a cohort that will never
+  /// be retried is given up in one call, never by hand-written SQL.
+  /// </summary>
+  /// <docs>operations/dead-letter-queue/operator-api</docs>
+  /// <tests>tests/Whizbang.Hosting.AspNet.Component.Tests/DeadLetterOperatorEndpointsTests.cs:PostCohortGiveUp_SettlesTheHeldCohort_AndReportsCountAsync</tests>
+  /// <tests>tests/Whizbang.Hosting.AspNet.Component.Tests/DeadLetterOperatorEndpointsTests.cs:PostCohortGiveUp_WithNoNote_SaysTheOperatorGaveUpAsync</tests>
+  private static async Task _handleCohortGiveUpAsync(HttpContext http) {
+    var fingerprint = http.Request.RouteValues["fingerprint"]!.ToString()!;
+    var note = http.Request.Query.TryGetValue("note", out var given) && !string.IsNullOrWhiteSpace(given)
+      ? given.ToString()
+      : "given up by an operator through the operator API";
+    var svc = http.RequestServices.GetRequiredService<IDeadLetterRecoveryService>();
+    var settled = await svc.GiveUpHeldCohortAsync(fingerprint, note, http.RequestAborted).ConfigureAwait(false);
+    http.Response.ContentType = JSON_CONTENT_TYPE;
+    await JsonSerializer.SerializeAsync(
+      http.Response.Body, new CohortGiveUpResult(fingerprint, settled),
+      DeadLetterOperatorJsonContext.Default.CohortGiveUpResult,
       http.RequestAborted).ConfigureAwait(false);
   }
 
@@ -192,6 +216,12 @@ public static class DeadLetterOperatorEndpoints {
   /// <param name="Fingerprint">The released cohort.</param>
   /// <param name="Released">Rows returned to Pending, staggered.</param>
   public sealed record CohortReleaseResult(string Fingerprint, int Released);
+
+  /// <summary>The receipt of a cohort given up (#3077): its fingerprint and how many held rows were settled.</summary>
+  /// <param name="Fingerprint">The cohort's error fingerprint.</param>
+  /// <param name="Settled">How many held rows were marked permanently failed.</param>
+  /// <docs>operations/dead-letter-queue/operator-api</docs>
+  public sealed record CohortGiveUpResult(string Fingerprint, int Settled);
 
   public sealed class ScanNowResponse {
     /// <summary>The generation tag that was passed (or auto-resolved).</summary>

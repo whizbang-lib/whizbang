@@ -148,6 +148,47 @@ public class PerspectiveStagingLoadTests {
     await Assert.That(sink.Loads).IsEmpty().Because("a purged row that was only held is never loaded");
   }
 
+  // #3063: a purge in the load keeps what the store removes beside the table (its archived deleted records) for the next
+  // flush, as one call for every row purged since, so the load still sends no statement per row.
+  [Test]
+  public async Task DeferPurge_DropsAHeldRow_AndTheNextFlushPurgesEveryRowOnce_ThroughTheFirstPurgeGivenAsync() {
+    var load = new PerspectiveStagingLoad(SHADOW, 10);
+    var sink = new RecordingSink();
+    var (first, second) = (new RecordingPurge(), new RecordingPurge());
+    load.TryStage(_write(_a, PerspectiveRowVersion.Absent), sink);
+    load.TryStage(_write(_c, PerspectiveRowVersion.Absent), sink);
+
+    load.DeferPurge(_a, first.PurgeAsync);
+    load.DeferPurge(_b, second.PurgeAsync);
+    load.DeferPurge(_b, second.PurgeAsync);
+
+    await Assert.That(load.StateOf(_a)).IsEqualTo(PerspectiveStagedRowState.Absent).Because("a held row it purges is dropped");
+    await Assert.That(load.DeferredPurgeCount).IsEqualTo(2).Because("a row purged twice is purged once");
+    await Assert.That(first.Calls).IsEmpty().Because("nothing is sent until the load flushes");
+
+    await load.FlushAsync(CancellationToken.None);
+
+    await Assert.That(sink.Loads.Single()).IsEquivalentTo([_c]);
+    await Assert.That(first.Calls.Single()).IsEquivalentTo([_a, _b]);
+    await Assert.That(second.Calls).IsEmpty().Because("the first purge the load is given runs for every row");
+    await Assert.That(load.DeferredPurgeCount).IsEqualTo(0);
+
+    await load.FlushAsync(CancellationToken.None);
+    await Assert.That(first.Calls.Count).IsEqualTo(1).Because("each purged row is purged once");
+  }
+
+  [Test]
+  public async Task DeferPurge_WithNothingHeld_IsStillRunByTheFlush_AndRefusesNoPurgeAsync() {
+    var load = new PerspectiveStagingLoad(SHADOW, 10);
+    var purge = new RecordingPurge();
+
+    load.DeferPurge(_a, purge.PurgeAsync);
+    await load.FlushAsync(CancellationToken.None);
+
+    await Assert.That(purge.Calls.Single()).IsEquivalentTo([_a]);
+    await Assert.That(() => load.DeferPurge(_b, null!)).Throws<ArgumentNullException>();
+  }
+
   [Test]
   public async Task ChunkRows_IsTheChunkTheLoadWasBegunWithAsync() {
     await Assert.That(new PerspectiveStagingLoad(SHADOW, 250).ChunkRows).IsEqualTo(250);
@@ -157,6 +198,16 @@ public class PerspectiveStagingLoadTests {
   private static PendingPerspectiveWrite _write(Guid id, PerspectiveRowVersion expected) =>
     PendingPerspectiveWrite.Write("\"public\".\"" + SHADOW + "\"", id, expected, new PerspectiveRowValues(
       "{}", "{}", "{}", false, false, DateTime.UnixEpoch, DateTime.UnixEpoch, false, true, null, []));
+
+  private sealed class RecordingPurge {
+    public List<Guid[]> Calls { get; } = [];
+
+    public Task PurgeAsync(IReadOnlyList<Guid> rows, CancellationToken cancellationToken) {
+      cancellationToken.ThrowIfCancellationRequested();
+      Calls.Add([.. rows]);
+      return Task.CompletedTask;
+    }
+  }
 
   private sealed class RecordingSink : IPerspectiveBulkLoadSink {
     public List<Guid[]> Loads { get; } = [];

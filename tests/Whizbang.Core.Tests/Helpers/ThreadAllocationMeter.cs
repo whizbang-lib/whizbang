@@ -193,6 +193,10 @@ internal static class ThreadAllocationMeter {
         "the same time can run its own code on this thread (an ActivityListener or MeterListener callback for a source " +
         "the call writes to) or force a collection, and that would be counted against the call.");
     }
+    // The meter's own readers, read once before any count: the first read of each compiles it on this thread, and inside
+    // the count that compilation was charged to the call, in any process where no earlier count had read them.
+    _ = runtime.CompiledMethods();
+    _ = runtime.AllocatedBytes();
   }
 
   /// <summary>How many warm passes the meter makes, at most, before it gives up on a call whose path never settles.</summary>

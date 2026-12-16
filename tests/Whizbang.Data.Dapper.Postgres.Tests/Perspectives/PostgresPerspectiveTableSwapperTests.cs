@@ -335,6 +335,31 @@ public partial class PostgresPerspectiveTableSwapperTests : PostgresTestBase {
   }
 
   /// <summary>
+  /// #3103: before the swap, the live row of each stream the rebuild failed to replay is copied into the shadow, replacing
+  /// anything the shadow held for it, so the swap never drops a row it could not rebuild. Streams with no live row copy
+  /// nothing, and the other shadow rows are untouched.
+  /// </summary>
+  [Test]
+  public async Task CopyRows_PutsTheNamedStreamsLiveRowsIntoTheShadow_ReplacingWhatItHeldAsync() {
+    await _createLiveAsync();
+    var swapper = _swapper();
+    var (failed, partial, rebuilt, absent) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+    await _insertAsync(LIVE, failed, "1");
+    await _insertAsync(LIVE, partial, "2");
+    await _insertAsync(LIVE, rebuilt, "3");
+    await swapper.CreateShadowAsync(LIVE, CancellationToken.None);
+    await _insertAsync(SHADOW, partial, "22");
+    await _insertAsync(SHADOW, rebuilt, "33");
+
+    await swapper.CopyRowsAsync(LIVE, SHADOW, [failed, partial, absent], CancellationToken.None);
+
+    await using var verify = await _openAsync();
+    var rows = (await verify.QueryAsync<(Guid Id, string Number)>($"SELECT id, data->>'Number' FROM {SHADOW}")).ToDictionary(r => r.Id, r => r.Number);
+    await Assert.That(rows).IsEquivalentTo(new Dictionary<Guid, string> { [failed] = "1", [partial] = "2", [rebuilt] = "33" })
+      .Because("the failed streams' live rows replace what the shadow held for them; a stream with no live row adds none");
+  }
+
+  /// <summary>
   /// A blue-green rebuild's flow redirects the Dapper store to the shadow table for every read and write, and no
   /// other flow is affected.
   /// </summary>

@@ -148,6 +148,7 @@ public sealed partial class MaintenanceWorker(
     try {
       var summary = await coordinator.GetIntegrityLedgerSummaryAsync(integrity.MaxRepairAttemptsPerBucket, ct).ConfigureAwait(false);
       integrityMetrics.UpdateLedgerGauges(summary);
+      _reportLedgerBackpressure(summary.Backpressure, (sp.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow());
       // #2365: whether each opt-in check is on, so an alert can tell a check that is off from one that stopped.
       integrityMetrics.UpdateChecksEnabled(integrity.SealRecheck.Enabled, integrity.FullHistoryCompare.Enabled);
       // #2261: derived from the seals just read, on every instance as sealed_through is.
@@ -160,6 +161,41 @@ public sealed partial class MaintenanceWorker(
       LogLedgerGaugeRefreshFailed(_logger, ex);
     }
   }
+
+  // #3083: the backpressure activations already alerted, by origin and start; one Warning each, and one note when it lifts.
+  private readonly Dictionary<Guid, DateTimeOffset> _backpressureAlerted = [];
+
+  /// <summary>
+  /// #3083: says once, at Warning, that an origin's ledger reached its cap (its audit opens no new stream row until rows
+  /// close), naming the origin, the lane and how long it has been active; and once, at Information, when it lifts.
+  /// </summary>
+  /// <param name="backpressure">The origins under backpressure now.</param>
+  /// <param name="now">The clock.</param>
+  private void _reportLedgerBackpressure(IReadOnlyList<Whizbang.Core.Observability.LedgerBackpressure> backpressure, DateTimeOffset now) {
+    lock (_backpressureAlerted) {
+      foreach (var held in backpressure) {
+        if (!_backpressureAlerted.TryGetValue(held.OriginServiceId, out var since) || since != held.Since) {
+          _backpressureAlerted[held.OriginServiceId] = held.Since;
+          var activeMinutes = (long)(now - held.Since).TotalMinutes;
+          LogLedgerBackpressure(_logger, held.OriginServiceId, held.OpenRows, held.Since, activeMinutes);
+        }
+      }
+      foreach (var origin in _backpressureAlerted.Keys.Where(o => !backpressure.Any(b => b.OriginServiceId == o)).ToList()) {
+        _ = _backpressureAlerted.Remove(origin);
+        LogLedgerBackpressureLifted(_logger, origin);
+      }
+    }
+  }
+
+  [LoggerMessage(EventId = 87, Level = LogLevel.Warning,
+    Message = "Integrity ledger at its cap for origin {OriginServiceId}: {OpenRows} open stream divergence row(s). Its audit opens " +
+              "no new stream row (lane: stream) until rows close; the differences are not lost, the next audit after the drain " +
+              "finds them again. Active since {Since} ({ActiveMinutes} minutes) (#3083)")]
+  static partial void LogLedgerBackpressure(ILogger logger, Guid originServiceId, long openRows, DateTimeOffset since, long activeMinutes);
+
+  [LoggerMessage(EventId = 88, Level = LogLevel.Information,
+    Message = "Integrity ledger backpressure lifted for origin {OriginServiceId}: its audit opens new stream rows again (#3083)")]
+  static partial void LogLedgerBackpressureLifted(ILogger logger, Guid originServiceId);
 
   /// <summary>
   /// Publishes the open repair backlog to its gauges (#2256): the ledger's buckets by origin and state, and the integrity
@@ -554,11 +590,49 @@ public sealed partial class MaintenanceWorker(
   private async Task _isolatedAsync(string taskName, Func<Task> run) {
     try {
       await run().ConfigureAwait(false);
+      _ran(taskName);
     } catch (OperationCanceledException) {
       // Shutdown, as every step of the cycle treats it: it ends the cycle instead of being logged and passed over.
       throw;
     } catch (Exception ex) {
       LogMaintenanceTaskFailed(_logger, taskName, ex);
+      _failed(taskName);
+    }
+  }
+
+  // Round 11 (#3068): the cycles in a row each task or step has failed, by name. A name leaves once it runs again, so the
+  // map holds only what is failing now.
+  private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _failedInARow = new(StringComparer.Ordinal);
+
+  /// <summary>
+  /// Round 11 (#3068): a task or step that failed is counted by name, and the failure that makes
+  /// <see cref="MaintenanceWorkerOptions.FailedCyclesBeforeError"/> in a row is reported once, as an error. A step that
+  /// fails every cycle was only a warning per cycle: the origin-position fill timed out cycle after cycle and stopped the
+  /// walks it runs, and nothing but a log search showed it.
+  /// </summary>
+  /// <docs>operations/infrastructure/maintenance#a-task-that-keeps-failing-is-reported</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AStepFailingCycleAfterCycle_IsCountedEachCycle_AndReportedOnceAtTheConfiguredRunAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:ABuiltInTaskFailingCycleAfterCycle_IsReportedByItsNameAsync</tests>
+  private void _failed(string name) {
+    var run = _failedInARow.AddOrUpdate(name, 1, static (_, n) => n + 1);
+    metrics?.RecordTaskFailed(name, run);
+    if (run == Math.Max(1, _options.FailedCyclesBeforeError)) {
+      LogMaintenanceTaskFailingRepeatedly(_logger, name, run);
+    }
+  }
+
+  /// <summary>
+  /// Round 11 (#3068): a task or step that ran ends its run of failures; one whose run had been reported says it recovered.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AStepThatRecovers_ReportsItsRecovery_AndAFreshRunCountsFromOneAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AStepThatRecovers_WithNoMetrics_StillReportsItsRecoveryAsync</tests>
+  private void _ran(string name) {
+    if (!_failedInARow.TryRemove(name, out var run)) {
+      return;
+    }
+    metrics?.RecordTaskRan(name);
+    if (run >= Math.Max(1, _options.FailedCyclesBeforeError)) {
+      LogMaintenanceTaskRecovered(_logger, name, run);
     }
   }
 
@@ -613,7 +687,8 @@ public sealed partial class MaintenanceWorker(
       if (!integrity.Sealing.Enabled) {
         return;
       }
-      var closed = await coordinator.CloseDigestEpochsAsync(
+      // #3087: one epoch per statement, up to the cycle's cap, and the heal queue drained once beside them.
+      var closed = await coordinator.CloseDigestEpochCycleAsync(
         integrity.AuditSettleWindowMinutes * 60, integrity.Sealing.MaxClosuresPerCycle, integrity.Sealing.EpochWidth, ct);
       if (closed > 0) {
         metrics?.EpochsSealed.Add(closed);
@@ -740,36 +815,40 @@ public sealed partial class MaintenanceWorker(
     var context = pass with { StepCount = steps.Count };
     foreach (var step in steps) {
       try {
-        await _runStepAsync(step, context).ConfigureAwait(false);
+        if (await _runStepAsync(step, context).ConfigureAwait(false)) {
+          _ran(step.Name);
+        }
       } catch (OperationCanceledException) {
         throw;
       } catch (Exception ex) {
         LogMaintenanceStepFailed(_logger, step.Name, ex);
+        _failed(step.Name);
       }
     }
   }
 
   /// <summary>
   /// Runs one step; a heavy step (#2913) only inside a server-wide admission, released when it returns or throws, and
-  /// not at all for this pass when the admission defers it.
+  /// not at all for this pass when the admission defers it. Says whether the step ran: one put off neither ran nor failed.
   /// </summary>
-  private async Task _runStepAsync(IMaintenanceStep step, MaintenanceRunContext context) {
+  private async Task<bool> _runStepAsync(IMaintenanceStep step, MaintenanceRunContext context) {
     if (step is not IHeavyMaintenanceStep heavy) {
       await step.RunAsync(context).ConfigureAwait(false);
-      return;
+      return true;
     }
     if (context.Pass < _firstHeavyPass(context.Services)) {
       LogHeavyStepPutOffAfterStart(_logger, step.Name, context.Pass);
-      return;
+      return false;
     }
     var (admitted, lease) = await _admitAsync(context.Services, heavy.HeavyWorkKind, context.CancellationToken).ConfigureAwait(false);
     if (!admitted) {
       LogHeavyWorkDeferred(_logger, step.Name, heavy.HeavyWorkKind);
-      return;
+      return false;
     }
     await using (lease) {
       await step.RunAsync(context).ConfigureAwait(false);
     }
+    return true;
   }
 
   /// <summary>
@@ -1985,6 +2064,16 @@ public sealed partial class MaintenanceWorker(
   private static partial void LogPassStarted(
     ILogger logger, long pass, MaintenanceRunTrigger trigger, MaintenanceRunAdmission admission, MaintenanceRunRole role);
 
+  [LoggerMessage(EventId = 85, Level = LogLevel.Error,
+    Message = "Maintenance task '{TaskName}' has failed {Cycles} cycles in a row, so its work has not been done since; it is " +
+              "tried again every cycle and each failure is a warning with its exception. whizbang.maintenance.consecutive_failures " +
+              "carries the run (Whizbang:Workers:Maintenance:FailedCyclesBeforeError)")]
+  private static partial void LogMaintenanceTaskFailingRepeatedly(ILogger logger, string taskName, int cycles);
+
+  [LoggerMessage(EventId = 86, Level = LogLevel.Information,
+    Message = "Maintenance task '{TaskName}' ran again after failing {Cycles} cycles in a row: recovered")]
+  private static partial void LogMaintenanceTaskRecovered(ILogger logger, string taskName, int cycles);
+
   [LoggerMessage(EventId = 59, Level = LogLevel.Warning,
     Message = "Maintenance step {StepName} failed; the remaining steps still ran and it retries next cycle")]
   private static partial void LogMaintenanceStepFailed(ILogger logger, string stepName, Exception exception);
@@ -2130,6 +2219,19 @@ public sealed class MaintenanceWorkerOptions {
   public long? TableRewriteMinRows { get; set; }
 
   /// <summary>
+  /// The size, in bytes of heap, TOAST and indexes together, at which a table with fewer rows than
+  /// <see cref="TableRewriteMinRows"/> is measured for rewrite anyway (<c>Whizbang:Workers:Maintenance:TableRewriteMinBytes</c>,
+  /// written to <c>wh_settings.table_rewrite_min_bytes</c>). Unset (the default), 64 MiB. A table of few rows that keeps
+  /// the out-of-line space of values it no longer holds, such as a dead-letter store whose large envelopes were purged,
+  /// otherwise never reached the row floor, and nothing returned its space (#3085). When set it must be zero or greater.
+  /// Written on every start, as <see cref="TableRewriteBloatThreshold"/> is.
+  /// </summary>
+  /// <docs>operations/infrastructure/storage-maintenance#rewrite-thresholds</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TableRewriteSettingsTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TableRewriteDetectionSqlTests.cs</tests>
+  public long? TableRewriteMinBytes { get; set; }
+
+  /// <summary>
   /// How far past the ratio its last rewrite left it a table must regrow before it is offered again
   /// (<c>Whizbang:Workers:Maintenance:TableRewriteRegrowthFactor</c>, written to
   /// <c>wh_settings.table_rewrite_regrowth_factor</c>). Unset (the default), 1.5. When set it must be finite and
@@ -2209,6 +2311,17 @@ public sealed class MaintenanceWorkerOptions {
   /// <docs>fundamentals/workers/maintenance-steps#the-first-pass-after-a-start</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/MaintenanceWorkerLifecycleTests.cs:ExecuteAsync_TheFirstPass_WaitsADrawnShareOfTheInterval_BeforeItRunsAsync</tests>
   public double FirstPassJitter { get; set; } = 0.5;
+
+  /// <summary>
+  /// The cycles in a row a maintenance task or step may fail before the failure is reported as an error
+  /// (<c>Whizbang:Workers:Maintenance:FailedCyclesBeforeError</c>, default 3, #3068). Every failure is a warning with its
+  /// exception and is counted (<c>whizbang.maintenance.task_failures</c>); the run is a gauge
+  /// (<c>whizbang.maintenance.consecutive_failures</c>). The failure that makes this many in a row is logged once as an
+  /// error, and the task's next run after it logs that it recovered. At least 1.
+  /// </summary>
+  /// <docs>operations/infrastructure/maintenance#a-task-that-keeps-failing-is-reported</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AStepThatRecovers_ReportsItsRecovery_AndAFreshRunCountsFromOneAsync</tests>
+  public int FailedCyclesBeforeError { get; set; } = 3;
 
   /// <summary>
   /// v0.657 slice 5: structural stuck-row sentinel killswitch. When <c>true</c>

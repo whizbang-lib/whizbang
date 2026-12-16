@@ -219,8 +219,12 @@ internal sealed class InMemoryRows<TModel> : IPerspectiveStore<TModel> where TMo
   public Task UpsertAsync(Guid streamId, TModel model, CancellationToken cancellationToken = default) {
     Writes++;
     _rows[streamId] = model;
+    Decisions.Add(CollectiveRowDecisions.For(streamId));
     return Task.CompletedTask;
   }
+
+  /// <summary>The decisions each write carried (#3028 I3), null for a write that carried none.</summary>
+  public List<CollectiveRowDecisionSet?> Decisions { get; } = [];
 
   public Task UpsertWithPhysicalFieldsAsync(Guid streamId, TModel model, IDictionary<string, object?> physicalFieldValues, PerspectiveScope? scope = null, CancellationToken cancellationToken = default) =>
     UpsertAsync(streamId, model, cancellationToken);

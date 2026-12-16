@@ -15,7 +15,9 @@ BEGIN
 END
 $wb$;
 CREATE TABLE IF NOT EXISTS ""perspectives"".wh_per_document__store (
-  id UUID NOT NULL PRIMARY KEY,
+  id UUID NOT NULL,
+  deleted_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
+  deleted_at TIMESTAMPTZ,
   data JSONB NOT NULL,
   metadata JSONB NOT NULL,
   scope JSONB NOT NULL,
@@ -25,7 +27,10 @@ CREATE TABLE IF NOT EXISTS ""perspectives"".wh_per_document__store (
   sys_updated_at TIMESTAMPTZ,
   expires_at TIMESTAMPTZ,
   version INTEGER NOT NULL,
-  ""embedding"" vector(1536)
+  ""embedding"" vector(1536),
+  CONSTRAINT wh_live_has_no_deleted_at CHECK (deleted_id <> '00000000-0000-0000-0000-000000000000'::uuid OR deleted_at IS NULL),
+  CONSTRAINT wh_deleted_has_deleted_at CHECK (deleted_id = '00000000-0000-0000-0000-000000000000'::uuid OR deleted_at IS NOT NULL),
+  PRIMARY KEY (id, deleted_id)
 );
 SELECT ""perspectives"".wh_arm_physical_column('""perspectives"".wh_per_document__store', 'embedding', 'Embedding', NULL, false);
 ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS ""embedding"" vector(1536);
@@ -35,6 +40,18 @@ ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS sys
 ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS sys_updated_at TIMESTAMPTZ;
 UPDATE ""perspectives"".wh_per_document__store SET sys_created_at = created_at, sys_updated_at = updated_at
   WHERE sys_created_at IS NULL OR sys_updated_at IS NULL;
+ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS deleted_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';
+ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+DO $wb$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = '""perspectives"".wh_per_document__store'::regclass AND conname = 'wh_live_has_no_deleted_at') THEN
+    ALTER TABLE ""perspectives"".wh_per_document__store ADD CONSTRAINT wh_live_has_no_deleted_at CHECK (deleted_id <> '00000000-0000-0000-0000-000000000000'::uuid OR deleted_at IS NULL) NOT VALID;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = '""perspectives"".wh_per_document__store'::regclass AND conname = 'wh_deleted_has_deleted_at') THEN
+    ALTER TABLE ""perspectives"".wh_per_document__store ADD CONSTRAINT wh_deleted_has_deleted_at CHECK (deleted_id = '00000000-0000-0000-0000-000000000000'::uuid OR deleted_at IS NOT NULL) NOT VALID;
+  END IF;
+END
+$wb$;
 -- @whizbang:table-storage wh_per_document__store
 
 SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_created_at ON ""perspectives"".wh_per_document__store (created_at)$wbix$);
@@ -56,7 +73,9 @@ SELECT ""perspectives"".wh_define_read_contract('wh_per_document__store', 'wh_pe
       END
       $wb$;
       CREATE TABLE IF NOT EXISTS ""perspectives"".wh_per_document__store (
-        id UUID NOT NULL PRIMARY KEY,
+        id UUID NOT NULL,
+        deleted_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
+        deleted_at TIMESTAMPTZ,
         data JSONB NOT NULL,
         metadata JSONB NOT NULL,
         scope JSONB NOT NULL,
@@ -66,7 +85,10 @@ SELECT ""perspectives"".wh_define_read_contract('wh_per_document__store', 'wh_pe
         sys_updated_at TIMESTAMPTZ,
         expires_at TIMESTAMPTZ,
         version INTEGER NOT NULL,
-        ""embedding"" vector(1536)
+        ""embedding"" vector(1536),
+        CONSTRAINT wh_live_has_no_deleted_at CHECK (deleted_id <> '00000000-0000-0000-0000-000000000000'::uuid OR deleted_at IS NULL),
+        CONSTRAINT wh_deleted_has_deleted_at CHECK (deleted_id = '00000000-0000-0000-0000-000000000000'::uuid OR deleted_at IS NOT NULL),
+        PRIMARY KEY (id, deleted_id)
       );
       SELECT ""perspectives"".wh_arm_physical_column('""perspectives"".wh_per_document__store', 'embedding', 'Embedding', NULL, false);
       ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS ""embedding"" vector(1536);
@@ -76,6 +98,18 @@ SELECT ""perspectives"".wh_define_read_contract('wh_per_document__store', 'wh_pe
       ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS sys_updated_at TIMESTAMPTZ;
       UPDATE ""perspectives"".wh_per_document__store SET sys_created_at = created_at, sys_updated_at = updated_at
         WHERE sys_created_at IS NULL OR sys_updated_at IS NULL;
+      ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS deleted_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';
+      ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+      DO $wb$
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = '""perspectives"".wh_per_document__store'::regclass AND conname = 'wh_live_has_no_deleted_at') THEN
+          ALTER TABLE ""perspectives"".wh_per_document__store ADD CONSTRAINT wh_live_has_no_deleted_at CHECK (deleted_id <> '00000000-0000-0000-0000-000000000000'::uuid OR deleted_at IS NULL) NOT VALID;
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = '""perspectives"".wh_per_document__store'::regclass AND conname = 'wh_deleted_has_deleted_at') THEN
+          ALTER TABLE ""perspectives"".wh_per_document__store ADD CONSTRAINT wh_deleted_has_deleted_at CHECK (deleted_id = '00000000-0000-0000-0000-000000000000'::uuid OR deleted_at IS NOT NULL) NOT VALID;
+        END IF;
+      END
+      $wb$;
       -- @whizbang:table-storage wh_per_document__store
       SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_created_at ON ""perspectives"".wh_per_document__store (created_at)$wbix$);
       SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_scope_gin ON ""perspectives"".wh_per_document__store USING gin (scope)$wbix$);

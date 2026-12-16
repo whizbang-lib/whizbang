@@ -61,6 +61,40 @@ public class IntegrityTypeLaneWalkSqlTests : EFCoreTestBase {
     await Assert.That(next.Single().WindowFrom).IsNull().Because("the row is still a whole-history ask, held one per origin");
   }
 
+  /// <summary>
+  /// #3073 (owner's decision): an answer that says more remains, and moved the walk, is asked on at once, within the
+  /// drain's own per-cycle budget, instead of waiting out the backoff and the answer timeout; and the step that moved the
+  /// walk does not spend an attempt, so a long history is walked to its end rather than given up on half-way.
+  /// </summary>
+  [Test]
+  public async Task Walk_AnAnswerWithMoreRemaining_IsAskedOnAtOnce_WithoutSpendingAnAttemptAsync() {
+    var coordinator = _coordinator();
+    var origin = TrackedGuid.New().Value;
+    var lane = _lane(origin);
+    await _askAsync(coordinator, lane, _t0);
+    var at = _t0 + _backoff;
+    _ = await _claimAsync(coordinator, origin, at);
+    var step = TrackedGuid.New().Value;
+    _ = await coordinator.IntegrityMarkAnswerPendingAsync(origin, [lane], null, null, step, at, _answerTimeout);
+    await using var conn = await _openAsync();
+    var attempts = await _scalarAsync<int>(conn, "SELECT repair_attempts FROM wh_integrity_ledger WHERE origin_service_id = $1", origin);
+
+    _ = await coordinator.IntegrityRecordTypeLaneWalkAsync(_answer(origin, step, stoppedAt: 40, hasMore: true), at);
+    var next = await _claimAsync(coordinator, origin, at.AddSeconds(1));
+
+    await Assert.That(next.Count).IsEqualTo(1).Because("more remains and the walk moved: the next window is asked at once");
+    await Assert.That(next.Single().WalkAfter).IsEqualTo(40L);
+    await Assert.That(await _scalarAsync<int>(conn, "SELECT repair_attempts FROM wh_integrity_ledger WHERE origin_service_id = $1", origin))
+      .IsEqualTo(attempts).Because("the step that moved the walk gave its attempt back; the claim that asked on took one");
+
+    // An answer that says more remains but moved nothing waits as any repeated ask does.
+    var again = TrackedGuid.New().Value;
+    _ = await coordinator.IntegrityMarkAnswerPendingAsync(origin, [lane], null, null, again, at.AddSeconds(1), _answerTimeout);
+    _ = await coordinator.IntegrityRecordTypeLaneWalkAsync(_answer(origin, again, stoppedAt: 40, hasMore: true), at.AddSeconds(2));
+    await Assert.That(await _claimAsync(coordinator, origin, at.AddSeconds(3))).IsEmpty()
+      .Because("a step that moved nothing is no reason to ask at once: it waits its backoff and its answer timeout");
+  }
+
   [Test]
   public async Task Walk_UnderTheCoordinatorGate_RecordsWhereTheNextAskStarts_AsWithoutItAsync() {
     // The gate a host may set bounds the coordinator's concurrent statements; recording a walk step takes it.

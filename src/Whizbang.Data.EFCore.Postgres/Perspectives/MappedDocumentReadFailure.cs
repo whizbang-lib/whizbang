@@ -76,7 +76,7 @@ internal static class MappedDocumentReadFailure {
     foreach (var complex in rowType.GetComplexProperties()) {
       if (complex.ComplexType.GetContainerColumnName() is { } column) {
         documents[column] = await PerspectiveRowVersionSql.ReadDocumentTextAsync(
-          context, table, column, id, cancellationToken).ConfigureAwait(false);
+          context, table, column, id, EFCorePerspectiveLives.LivePredicate<TModel>(context), cancellationToken).ConfigureAwait(false);
       }
     }
     return Explain(rowType, TypeNameFormatter.SimpleName(typeof(TModel)), column => documents.GetValueOrDefault(column), failure);

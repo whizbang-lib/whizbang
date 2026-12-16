@@ -80,6 +80,34 @@ public partial class SetBasedPerspectiveWriteSinkTests : EFCoreTestBase {
 
   // ── Upserts ──────────────────────────────────────────────────────────────────────────────────
 
+  // #3063: the table's key is read once and its statements name it as their conflict target. A key swapped since (here
+  // back to the single-record key, as a table an earlier release made has it) makes that target stale: the statement
+  // fails, the writer forgets the key, and the next write reads it again and lands.
+  [Test]
+  public async Task Upsert_AfterTheTablesKeyWasSwapped_FailsOnce_ThenReadsTheKeyAgain_AndLandsAsync() {
+    await using var context = CreateDbContext();
+    var sink = new EFCorePostgresPerspectiveWriteSink(context);
+    _ = await sink.WriteAsync([_action(context, Guid.CreateVersion7(), "first", 1, PerspectiveRowVersion.Unchecked)]);
+    await using (var connection = new NpgsqlConnection(ConnectionString)) {
+      await connection.OpenAsync();
+      await using var swap = new NpgsqlCommand($"""
+        DO $$ DECLARE pk text; BEGIN
+          SELECT conname INTO pk FROM pg_constraint WHERE conrelid = '{ACTION_TABLE}'::regclass AND contype = 'p';
+          EXECUTE format('ALTER TABLE {ACTION_TABLE} DROP CONSTRAINT %I, ADD PRIMARY KEY (id)', pk);
+        END $$;
+        """, connection);
+      await swap.ExecuteNonQueryAsync();
+    }
+    var id = Guid.CreateVersion7();
+
+    var stale = await sink.WriteAsync([_action(context, id, "second", 2, PerspectiveRowVersion.Unchecked)]);
+    var again = await sink.WriteAsync([_action(context, id, "second", 2, PerspectiveRowVersion.Unchecked)]);
+
+    await Assert.That(stale[0].Status).IsEqualTo(PerspectiveWriteStatus.Failed).Because("the conflict target it named is gone");
+    await Assert.That(again[0].Status).IsEqualTo(PerspectiveWriteStatus.Written).Because("the key was read again");
+    await Assert.That(await _countRowsAsync(ACTION_TABLE, [id])).IsEqualTo(1);
+  }
+
   [Test]
   public async Task Upsert_NewAndExistingRows_AreBothWrittenAsync() {
     var existing = Guid.CreateVersion7();

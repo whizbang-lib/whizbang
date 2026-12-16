@@ -71,12 +71,38 @@ public sealed class DeadLetterCanaryCampaignTests {
     private static void _fire(ConcurrentDictionary<int, TaskCompletionSource> d, int o) =>
       d.GetOrAdd(o, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
 
+    // #3080: the rows the first fetch returns (empty by default, as every existing test expects), and what the scan did
+    // with them.
+    public List<DeadLetterEntry> Due { get; set; } = [];
+    public List<Guid> Recovered { get; } = [];
+    public List<Guid> Held { get; } = [];
     public Task<IReadOnlyList<DeadLetterEntry>> FetchDueAsync(int maxCount, CancellationToken ct = default) {
+      var due = Due;
+      Due = [];
       _fire(_fetchSignals, Interlocked.Increment(ref _fetchCount));
-      return Task.FromResult<IReadOnlyList<DeadLetterEntry>>([]);
+      return Task.FromResult<IReadOnlyList<DeadLetterEntry>>(due);
     }
-    public Task<bool> RecoverAsync(Guid deadLetterId, CancellationToken ct = default) => Task.FromResult(true);
-    public Task MarkHoldingAsync(Guid deadLetterId, CancellationToken ct = default) => Task.CompletedTask;
+    public Task<bool> RecoverAsync(Guid deadLetterId, CancellationToken ct = default) {
+      lock (Recovered) { Recovered.Add(deadLetterId); }
+      return Task.FromResult(true);
+    }
+    public Task MarkHoldingAsync(Guid deadLetterId, CancellationToken ct = default) {
+      lock (Held) { Held.Add(deadLetterId); }
+      return Task.CompletedTask;
+    }
+    // #3080: the campaigns the store lists as unresolved; null (the default) is a store that cannot list them, which every
+    // existing test is.
+    public List<CanaryCampaign>? Unresolved { get; set; }
+    public List<(string Fp, string Gen)> AbandonCalls { get; } = [];
+    public Task<IReadOnlyList<CanaryCampaign>?> ListUnresolvedCampaignsAsync(CancellationToken ct = default) =>
+      Task.FromResult<IReadOnlyList<CanaryCampaign>?>(Unresolved is null ? null : [.. Unresolved]);
+    public Task<bool> AbandonCampaignAsync(string fingerprint, string generation, CancellationToken ct = default) {
+      lock (AbandonCalls) { AbandonCalls.Add((fingerprint, generation)); }
+      Unresolved?.RemoveAll(c => c.Fingerprint == fingerprint && c.Generation == generation);
+      return Task.FromResult(AbandonReturns);
+    }
+    // False is another worker having closed the campaign first.
+    public bool AbandonReturns { get; set; } = true;
     public Task MarkPermanentlyFailedAsync(Guid deadLetterId, CancellationToken ct = default) => Task.CompletedTask;
     public Task MarkDiscardedAsync(Guid deadLetterId, string note, CancellationToken ct = default) => Task.CompletedTask;
     public Task ScheduleNextAttemptAsync(Guid deadLetterId, DateTimeOffset nextAt, CancellationToken ct = default) => Task.CompletedTask;
@@ -136,6 +162,10 @@ public sealed class DeadLetterCanaryCampaignTests {
       var verdict = Verdicts.TryGetValue(fingerprint, out var q) && q.Count > 0
         ? q.Dequeue()
         : new CanaryVerdict(CanaryVerdictKind.Pending, 0, 0, 1);
+      // A terminal verdict persists, so the store no longer lists the campaign as unresolved.
+      if (verdict.Kind != CanaryVerdictKind.Pending) {
+        Unresolved?.RemoveAll(c => c.Fingerprint == fingerprint && c.Generation == generation);
+      }
       _fire(_evalSignals, Interlocked.Increment(ref _evalCount));
       return Task.FromResult(verdict);
     }
@@ -467,6 +497,115 @@ public sealed class DeadLetterCanaryCampaignTests {
     CanaryProbeSize = 7,
     ReleaseStaggerMinutes = 45,
   };
+
+  // ==========================================================================
+  // #3080: a campaign concludes, across reasons with no attempts and across deploys
+  // ==========================================================================
+
+  private static DeadLetterEntry _heldRow(MessageFailureReason reason, int attempts = 0) => new(
+    DeadLetterId: Guid.CreateVersion7(), SourceTable: DeadLetterSourceTable.OUTBOX, SourceId: Guid.CreateVersion7(),
+    StreamId: Guid.CreateVersion7(), MessageType: "Probe.Event", FailureReason: reason, AttemptsWhenDlq: 1,
+    DeadLetteredAt: new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero), RecoveryStatus: DeadLetterRecoveryStatus.Pending,
+    RecoveryAttempts: attempts,
+    Generation: "build/9.9.9", ErrorFingerprint: "fp-aaa");
+
+  /// <summary>
+  /// A probe returns to Pending with no attempts, and a reason whose rule allows none (an archived stream) made the
+  /// exhaustion check re-hold it before it ever ran, so the campaign never concluded. A probe gets its one attempt; a row
+  /// of the same reason that is not a probe is still held, as its rule says.
+  /// </summary>
+  [Test]
+  public async Task AProbeOfAZeroAttemptReason_IsRedrivenOnceAsync() {
+    var probe = _heldRow(MessageFailureReason.StreamArchived);
+    var notAProbe = _heldRow(MessageFailureReason.StreamArchived);
+    var spentProbe = _heldRow(MessageFailureReason.StreamArchived, attempts: 1);
+    var svc = new CampaignFake {
+      Due = [probe, notAProbe, spentProbe],
+      Unresolved = [new("fp-aaa", "build/9.9.9", [probe.DeadLetterId, spentProbe.DeadLetterId])],
+    };
+    var (worker, _, _, bell) = _build(_opts(RetryHeldOnStartupMode.Off), svc);
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await svc.FetchSignal(1).WaitAsync(_timeout);
+    // The second scan's fetch proves the first scan finished with every row it fetched.
+    bell.Ring();
+    await svc.FetchSignal(2).WaitAsync(_timeout);
+    await cts.CancelAsync();
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(svc.Recovered).IsEquivalentTo([probe.DeadLetterId])
+      .Because("a probe is the campaign's evidence, so it runs once whatever its reason's attempts");
+    await Assert.That(svc.Held).IsEquivalentTo([notAProbe.DeadLetterId, spentProbe.DeadLetterId])
+      .Because("a row that is not a probe keeps its rule, and a probe that has had its one attempt is held");
+  }
+
+  /// <summary>
+  /// A campaign was evaluated only by a process of the generation that started it, so a deploy orphaned it, Pending
+  /// forever. Every unresolved campaign is now evaluated by its own generation: one whose probes recovered concludes and
+  /// releases its cohort, and one still pending from a generation no longer running is closed as abandoned.
+  /// </summary>
+  [Test]
+  public async Task APendingCampaignOfAnEarlierGeneration_IsEvaluatedOrClosedAsync() {
+    var svc = new CampaignFake {
+      Unresolved = [new("fp-passed", "build/1.0.0", []), new("fp-stuck", "build/1.0.0", [])],
+    };
+    svc.Verdicts["fp-passed"] = new Queue<CanaryVerdict>([new(CanaryVerdictKind.Pass, 3, 0, 0)]);
+    svc.Verdicts["fp-stuck"] = new Queue<CanaryVerdict>([new(CanaryVerdictKind.Pending, 0, 0, 3)]);
+    var (worker, _, logs, bell) = _build(_opts(RetryHeldOnStartupMode.Off), svc);
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await svc.FetchSignal(1).WaitAsync(_timeout);
+    // The second scan's fetch proves the first scan finished with every row it fetched.
+    bell.Ring();
+    await svc.FetchSignal(2).WaitAsync(_timeout);
+    await cts.CancelAsync();
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(svc.EvaluateCalls).IsEquivalentTo([("fp-passed", "build/1.0.0"), ("fp-stuck", "build/1.0.0")])
+      .Because("each campaign is evaluated by the generation that started it");
+    await Assert.That(svc.ReleaseCalls.Select(r => r.Fp)).IsEquivalentTo(["fp-passed"])
+      .Because("its probes recovered, so the cohort is released though the generation that started it is gone");
+    await Assert.That(svc.AbandonCalls).IsEquivalentTo([("fp-stuck", "build/1.0.0")])
+      .Because("nothing of its generation is left to conclude it, so it is closed and retention can take it");
+    await Assert.That(logs.GetSnapshot().Any(r => r.Message.Contains("closed as abandoned", StringComparison.Ordinal)
+      && r.Message.Contains("fp-stuck", StringComparison.Ordinal))).IsTrue();
+  }
+
+  [Test]
+  public async Task ACampaignAnotherWorkerClosedFirst_IsNotReportedAbandonedHereAsync() {
+    var svc = new CampaignFake { Unresolved = [new("fp-stuck", "build/1.0.0", [])], AbandonReturns = false };
+    var (worker, _, logs, bell) = _build(_opts(RetryHeldOnStartupMode.Off), svc);
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await svc.FetchSignal(1).WaitAsync(_timeout);
+    bell.Ring();
+    await svc.FetchSignal(2).WaitAsync(_timeout);
+    await cts.CancelAsync();
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(svc.AbandonCalls.Count).IsEqualTo(1);
+    await Assert.That(logs.GetSnapshot().Any(r => r.Message.Contains("closed as abandoned", StringComparison.Ordinal))).IsFalse()
+      .Because("the worker that closed it says so; this one changed nothing");
+  }
+
+  [Test]
+  public async Task APendingCampaignOfTheCurrentGeneration_IsEvaluatedAgain_NotAbandonedAsync() {
+    var svc = new CampaignFake { Unresolved = [new("fp-aaa", "build/9.9.9", [])] };
+    svc.Verdicts["fp-aaa"] = new Queue<CanaryVerdict>([new(CanaryVerdictKind.Pending, 1, 0, 2)]);
+    var (worker, _, _, bell) = _build(_opts(RetryHeldOnStartupMode.Off), svc);
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await svc.FetchSignal(1).WaitAsync(_timeout);
+    // The second scan's fetch proves the first scan finished with every row it fetched.
+    bell.Ring();
+    await svc.FetchSignal(2).WaitAsync(_timeout);
+    await cts.CancelAsync();
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(svc.EvaluateCalls).IsEquivalentTo([("fp-aaa", "build/9.9.9"), ("fp-aaa", "build/9.9.9")])
+      .Because("a pending campaign is evaluated again on every scan until it concludes");
+    await Assert.That(svc.AbandonCalls).IsEmpty().Because("its own generation is running and will conclude it");
+  }
 
   [Test]
   public async Task Off_ByDefault_TouchesNoCampaignSurfaceAsync() {

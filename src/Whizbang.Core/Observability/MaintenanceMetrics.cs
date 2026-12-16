@@ -74,6 +74,17 @@ public sealed class MaintenanceMetrics {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/QueueIndexReindexSqlTests.cs:TheStep_BehindAnIdleTransaction_GivesUp_NamesTheBlocker_CountsIt_AndLeavesNoLeftoverAsync</tests>
   public PassiveCounter<long> QueueIndexRebuildsGaveUp { get; }
 
+  /// <summary>
+  /// Round 11 (#3068): maintenance tasks and registered steps that failed, one per failed cycle, tagged by <c>task</c> (the
+  /// task's or step's name). Read beside <c>whizbang.maintenance.consecutive_failures</c>, the run each is in now.
+  /// </summary>
+  /// <docs>operations/infrastructure/maintenance#a-task-that-keeps-failing-is-reported</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AStepFailingCycleAfterCycle_IsCountedEachCycle_AndReportedOnceAtTheConfiguredRunAsync</tests>
+  public PassiveCounter<long> TaskFailures { get; }
+
+  // Round 11 (#3068): the cycles in a row each task that has failed failed, zero once it ran again.
+  private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _failedInARow = new(StringComparer.Ordinal);
+
   /// <summary>Tag on <see cref="Passes"/>: what started the pass (<see cref="Whizbang.Core.Workers.MaintenanceRunTrigger"/>).</summary>
   public const string TRIGGER_TAG = "trigger";
 
@@ -118,6 +129,14 @@ public sealed class MaintenanceMetrics {
     QueueIndexRebuildsGaveUp = meter.CreatePassiveCounter<long>(
       "whizbang.maintenance.queue_index_rebuild.gave_up",
       description: "Concurrent rebuilds of a queue index that gave up because a lock wait passed ReindexLockTimeout; tagged by index and table");
+    TaskFailures = meter.CreatePassiveCounter<long>(
+      "whizbang.maintenance.task_failures",
+      description: "Maintenance tasks and registered steps that failed, one per failed cycle; tagged by task");
+    meter.CreateObservableGauge(
+      "whizbang.maintenance.consecutive_failures",
+      () => _failedInARow.Select(f => new Measurement<long>(f.Value, new KeyValuePair<string, object?>("task", f.Key))),
+      description: "The cycles in a row a maintenance task or step that has failed failed, 0 once it ran again; tagged by task. "
+                   + "At Whizbang:Workers:Maintenance:FailedCyclesBeforeError the failure is logged as an error");
     Passes = meter.CreatePassiveCounter<long>(
       "whizbang.maintenance.passes",
       description: "Maintenance passes this process ran; tagged by trigger (FirstAfterStart, Interval) and admission (Settled, Unmeasured, ForcedAfterDeferrals, Ungated)");
@@ -267,6 +286,20 @@ public sealed class MaintenanceMetrics {
 
   private static TagList _passTags(Whizbang.Core.Workers.MaintenanceRunTrigger trigger, Whizbang.Core.Workers.MaintenanceRunAdmission admission) =>
     new() { { TRIGGER_TAG, trigger.ToString() }, { ADMISSION_TAG, admission.ToString() } };
+
+  /// <summary>Round 11 (#3068): counts a failed cycle of a task or step, and the run of failures it is in.</summary>
+  /// <param name="taskName">The task's or step's name.</param>
+  /// <param name="inARow">The cycles in a row it has failed, this one included.</param>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AStepFailingCycleAfterCycle_IsCountedEachCycle_AndReportedOnceAtTheConfiguredRunAsync</tests>
+  public void RecordTaskFailed(string taskName, int inARow) {
+    TaskFailures.Add(1, new KeyValuePair<string, object?>("task", taskName));
+    _failedInARow[taskName] = inARow;
+  }
+
+  /// <summary>Round 11 (#3068): a task or step that had failed ran again, so its run of failures reads zero.</summary>
+  /// <param name="taskName">The task's or step's name.</param>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AStepThatRecovers_ReportsItsRecovery_AndAFreshRunCountsFromOneAsync</tests>
+  public void RecordTaskRan(string taskName) => _failedInARow[taskName] = 0;
 
   /// <summary>Records one task's cycle outcome. Duration always records; rows only when &gt; 0.</summary>
   /// <param name="taskName">The maintenance task name (e.g. <c>reap_expired_perspective_rows</c>).</param>

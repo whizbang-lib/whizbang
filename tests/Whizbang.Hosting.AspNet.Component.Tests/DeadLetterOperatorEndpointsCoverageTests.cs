@@ -224,4 +224,26 @@ public class DeadLetterOperatorEndpointsCoverageTests {
       await host.StopAsync();
     }
   }
+
+  /// <summary>
+  /// #3077: a store that cannot settle a held cohort (this fake implements no cohort give-up, as a store written before it
+  /// does not) answers through the interface's default: the endpoint still answers, and its receipt says nothing was
+  /// settled, never a count the store did not report.
+  /// </summary>
+  [Test]
+  public async Task PostCohortGiveUp_ThroughAStoreThatCannotSettleACohort_ReportsNothingSettledAsync() {
+    var svc = new FakeRecoveryService();
+    using var host = _buildHost(svc);
+    await host.StartAsync();
+    var client = host.GetTestClient();
+
+    var resp = await client.PostAsync("/whizbang/dlq/cohorts/fp-abc123def45678/give-up?note=retired", content: null);
+
+    await Assert.That(resp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+    using var receipt = System.Text.Json.JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+    await Assert.That(receipt.RootElement.EnumerateObject().Single(p => p.NameEquals("settled") || p.NameEquals("Settled")).Value.GetInt32())
+      .IsEqualTo(0).Because("a store that cannot settle a cohort settled none");
+    await Assert.That(svc.ActedOn).IsEmpty().Because("no dead letter was acted on one by one instead");
+    await host.StopAsync();
+  }
 }

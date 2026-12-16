@@ -131,7 +131,8 @@ public sealed partial class RedeliveryRequestReceptor(
       // #2970: the archive this origin reads through for the events it wrote and archived, within one budget per answer.
       var serve = new Serve(coordinator, pump, metrics, originServiceId, instanceProvider.ServiceName, ownedDomains, maxEvents, pageSize) {
         Archive = _archiveSource(services, options),
-        Budget = new ArchivedRedeliveryBudget(options.MaxArchiveObjectsPerAnswer, options.MaxArchiveBytesPerAnswer),
+        // #3073: a backfill window reads several budgets, within its own byte bound, so a large deficit closes in few windows.
+        Budget = message.BackfillId is null ? options.OrdinaryAnswerBudget() : options.BackfillAnswerBudget(),
       };
       if (message.BackfillId is { } backfillId) {
         await _answerWindowAsync(message, backfillId, serve, cancellationToken).ConfigureAwait(false);

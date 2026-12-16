@@ -171,8 +171,10 @@ public class CollectiveReplayRebuildIntegrationTests : EFCoreTestBase {
       .Because("a collective folds into the row but does not move its checkpoint, as on the live path");
   }
 
+  // #3028 D12: a rebuild that reads no archived data by default still reads the collective streams archived whole: they
+  // are small, and leaving one out dropped its collective and reported success (#3031).
   [Test]
-  public async Task Rebuild_ByDefault_LeavesOutACollectiveArchivedWhole_AndSucceedsAsync() {
+  public async Task Rebuild_ByDefault_StillFoldsACollectiveArchivedWhole_AndSucceedsAsync() {
     var (sp, streamA, streamB, creditA) = await _archivedCollectiveIsTheLastEventAsync();
     await using var _ = sp;
 
@@ -181,8 +183,8 @@ public class CollectiveReplayRebuildIntegrationTests : EFCoreTestBase {
 
     await Assert.That(result.Error).IsNull();
     await Assert.That(result.Success).IsTrue();
-    await Assert.That(await _balanceAsync(sp, streamA)).IsEqualTo(100m)
-      .Because("a rebuild reads no archived data by default, and the collective's stream is archived whole");
+    await Assert.That(await _balanceAsync(sp, streamA)).IsEqualTo(0m)
+      .Because("the collective's stream is archived whole, and every rebuild reads collective streams through the archive");
     await Assert.That(await _balanceAsync(sp, streamB)).IsEqualTo(500m);
     await Assert.That(await _cursorAsync(streamA)).IsEqualTo(creditA);
   }
@@ -423,9 +425,12 @@ public class CollectiveReplayRebuildIntegrationTests : EFCoreTestBase {
       .Because("no collective of the row was in flight, so every one stamped at or below the store's mark is complete");
   }
 
+  // The fence's rule for a collective applied before stamping (#1963): a database an earlier release upgraded, with
+  // stamping not in force yet.
   [Test]
   public async Task LiveApply_WithTheDriversFence_DefersTheSnapshot_WhileACollectiveOfTheRowIsQueuedAsync() {
     await using var sp = _buildServices(withSnapshots: true, withFence: true);
+    _ = await _scalarAsync<long>("WITH d AS (DELETE FROM wh_settings WHERE setting_key = 'collective_stamping' RETURNING 1) SELECT count(*) FROM d");
     var streamA = Guid.NewGuid();
     var queued = _reset(streamA, 0m);
     var queuedId = Guid.CreateVersion7();
@@ -444,6 +449,30 @@ public class CollectiveReplayRebuildIntegrationTests : EFCoreTestBase {
     await Assert.That(await _balanceAsync(sp, streamA)).IsEqualTo(10m).Because("the control: the live apply wrote the row");
     await Assert.That(await _scalarAsync<long>("SELECT count(*) FROM wh_perspective_snapshots")).IsEqualTo(0L)
       .Because("the queued reset may have reached the row in part, so no snapshot is taken until it completes");
+  }
+
+  // #3028: once stamping is in force the queued reset stamps whatever row it reaches, and the snapshot's stamp mark says
+  // which of its stamps the snapshot holds, so the fence no longer defers the snapshot for it.
+  [Test]
+  public async Task LiveApply_WithStampingInForce_TakesTheSnapshot_WhileACollectiveTheSinkStampsIsQueuedAsync() {
+    await using var sp = _buildServices(withArchive: true, withSnapshots: true, withFence: true);
+    var streamA = Guid.NewGuid();
+    var queued = _reset(streamA, 0m);
+    var queuedId = Guid.CreateVersion7();
+    await using (var scope = sp.CreateAsyncScope()) {
+      var eventStore = scope.ServiceProvider.GetRequiredService<IEventStore>();
+      await _appendAsync(eventStore, queued.StreamId, queued, queuedId);
+      await _appendMintedAsync(eventStore, streamA, new RebuildCreditedEvent { StreamId = streamA, Amount = 10m });
+    }
+    await _stampAsync();
+    await _executeAsync(
+      "INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts, created_at) "
+      + "VALUES (gen_random_uuid(), @s, '__collective__', @e, 0, 1, 0, now())", queued.StreamId, queuedId);
+
+    await _applyLiveAsync(sp, streamA);
+
+    await Assert.That(await _scalarAsync<long>("SELECT count(*) FROM wh_perspective_snapshots WHERE stamp_mark IS NOT NULL")).IsEqualTo(1L)
+      .Because("the snapshot records the highest stamp it holds, so the queued reset folds above it wherever it reaches the row");
   }
 
   private static async Task _applyLiveAsync(ServiceProvider sp, Guid stream) {

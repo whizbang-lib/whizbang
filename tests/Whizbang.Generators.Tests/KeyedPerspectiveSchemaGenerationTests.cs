@@ -132,11 +132,29 @@ public class KeyedPerspectiveSchemaGenerationTests {
     await Assert.That(configuration).Contains(".HasConversion<global::System.Int32>();");
   }
 
+  /// <summary>
+  /// #3063: a keyed model keeps no lives, by design. Its rows are the items of a collection the stream holds, each
+  /// addressed by the stream and its row key; a keyed delete (<c>RowsChange.Delete</c>) removes an item from that
+  /// collection, which is not deleting the record, so there is no deleted record to keep
+  /// (fundamentals/perspectives/keyed-perspectives#deleted-rows). Its table has no life columns.
+  /// </summary>
   [Test]
-  public async Task Schema_AnOrdinaryModel_KeepsItsStreamAsThePrimaryKeyAsync() {
+  public async Task Schema_AKeyedModel_KeepsNoLives_ItsTableHasNoLifeColumnsAsync() {
     var schema = (await _schemaAsync()).Replace("\r\n", "\n");
 
-    await Assert.That(schema).Contains("wh_per_plain__store (\n  id UUID NOT NULL PRIMARY KEY,");
+    var start = schema.IndexOf("wh_per_level_cell__store (", StringComparison.Ordinal);
+    var table = schema[start..schema.IndexOf(");", start, StringComparison.Ordinal)];
+    await Assert.That(table).DoesNotContain("deleted_id");
+    await Assert.That(table).DoesNotContain("deleted_at");
+  }
+
+  [Test]
+  public async Task Schema_AnOrdinaryModel_IsKeyedByItsStreamAndItsRecordsLifeAsync() {
+    var schema = (await _schemaAsync()).Replace("\r\n", "\n");
+
+    await Assert.That(schema).Contains(
+      "wh_per_plain__store (\n  id UUID NOT NULL,\n  deleted_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',\n  deleted_at TIMESTAMPTZ,");
+    await Assert.That(schema).Contains("  PRIMARY KEY (id, deleted_id)\n);").Because("#3063: a stream's records are keyed by their life");
   }
 
   [Test]
@@ -178,6 +196,7 @@ public class KeyedPerspectiveSchemaGenerationTests {
     await Assert.That(cell).Contains("entity.Property<global::System.Guid>(\"level_id\")");
     await Assert.That(cell).Contains("entity.HasKey(\"Id\", \"level_id\", \"criterion_id\");");
     await Assert.That(cell).DoesNotContain("entity.HasKey(e => e.Id);");
-    await Assert.That(config).Contains("entity.HasKey(e => e.Id);").Because("the ordinary model keeps its key");
+    await Assert.That(config).Contains("entity.HasKey(\"Id\", \"_deletedId\");")
+      .Because("the ordinary model is keyed by its stream and its record's life (#3063)");
   }
 }

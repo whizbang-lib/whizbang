@@ -41,12 +41,14 @@ public partial class RewriteNotesNameTheirTypesGuardTests {
     // The folds: the events did not change; the stored fold is recomputed from them, and a window above the sealed end is
     // answered from the events.
     ["_wh_refold_epoch_if_drifted"] = "a fold heal: it refolds a sealed epoch whose stored fold drifted from its events",
-    ["close_digest_epochs"] = "seals new epochs, and heals a received epoch's drifted fold",
+    // 1337 (#3087): close_digest_epochs' body, which no longer heals; close_digest_epochs is a wrapper that writes nothing.
+    ["wh_close_digest_epochs"] = "seals new epochs, changing no stored event",
     ["wh_recheck_digest_epochs"] = "a fold heal: it re-checks sealed epochs against their events",
     // Other origins' lanes only.
     ["_wh_integrity_move_origins"] = "moves events between received lanes: its callers move only events held under another origin, to an owner that is not this service",
     ["_wh_place_carried_events"] = "places received events a cut carried without a position (only received events are carried unplaced)",
     ["_wh_uncarry_restored"] = "its own refold is of received lanes: only received events are carried unplaced, and so placed",
+    ["_wh_uncarry_restored_by_bucket"] = "its own refold is of received lanes: only received events are carried unplaced, and so placed",
     ["wh_apply_origin_places"] = "moves a received copy's place to the one its origin answered",
     ["wh_resolve_double_counted_slot"] = "called with the origin a received bucket is compared against",
     ["wh_integrity_exclude"] = "changes received lanes only: an exclusion refuses this service's own events",
