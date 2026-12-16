@@ -29,6 +29,7 @@ ChilliCream/graphql-platform#10566 | samples/ECommerce/ECommerce.BFF.API/HotChoc
 ChilliCream/graphql-platform#10566 | samples/ECommerce/ECommerce.OrderService.API/HotChocolate.ILLink.xml | the HotChocolate and GreenDonut assembly roots (the sample's own GraphQL types may still need theirs), and the reference in .github/samples-aot-known-failures.txt
 
 # HotChocolate's source generator writes HotChocolate.X instead of global::HotChocolate.X.
+ChilliCream/graphql-platform#11410 | tests/Whizbang.NativeAot.GraphQL.Tests/ValueTypeFilterKnownFailureTests.cs | nothing to remove: flip the expected-failure tests (int, Guid and [WhizbangId] list filters, decimal sort, enum filter) to plain tests asserting the result, and lower nothing in the floor
 ChilliCream/graphql-platform#10375 | src/Whizbang.Transports.HotChocolate/GeneratedFields/WhizbangApplyStackQueries.cs | the Whizbang.GraphQLFields namespace: the generated query fields can move into the package's own namespace
 ChilliCream/graphql-platform#10375 | src/Whizbang.Transports.HotChocolate/GeneratedFields/WhizbangStartupQueries.cs | the Whizbang.GraphQLFields namespace: the generated query fields can move into the package's own namespace
 
