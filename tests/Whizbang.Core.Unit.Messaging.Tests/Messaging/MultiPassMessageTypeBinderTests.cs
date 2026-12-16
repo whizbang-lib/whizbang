@@ -216,5 +216,5 @@ public class MultiPassMessageTypeBinderTests {
   }
 
   private static System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver _resolver() =>
-    new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver();
+    new();
 }
