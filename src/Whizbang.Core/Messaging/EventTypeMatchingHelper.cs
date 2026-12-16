@@ -118,6 +118,29 @@ public static class EventTypeMatchingHelper {
     return result.ToString();
   }
 
+  /// <summary>
+  /// A type name with its assembly part cut off: <c>Namespace.Type, Assembly, Version=...</c> becomes
+  /// <c>Namespace.Type</c>, and <c>Outer`1[[Inner.Type, Inner.Asm]], Outer.Asm</c> becomes
+  /// <c>Outer`1[[Inner.Type, Inner.Asm]]</c>: the cut is at the first comma outside the generic-argument brackets.
+  /// A name with no such comma is returned whole, trimmed.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/MultiPassMessageTypeBinderCoverageTests.cs:BindWithDiagnostics_GenericLookingNameWithNoMatch_TracksBracketDepthAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/MultiPassMessageTypeBinderCoverageTests.cs:BindWithDiagnostics_ARegisteredFullNameWithNoAssemblyQualifier_HitsPass3Async</tests>
+  internal static string ExtractTypeFullName(string assemblyQualifiedName) {
+    var depth = 0;
+    for (var i = 0; i < assemblyQualifiedName.Length; i++) {
+      var c = assemblyQualifiedName[i];
+      if (c == '[') {
+        depth++;
+      } else if (c == ']') {
+        depth--;
+      } else if (c == ',' && depth == 0) {
+        return assemblyQualifiedName[..i].Trim();
+      }
+    }
+    return assemblyQualifiedName.Trim();
+  }
+
   private static bool _isVersionStart(ReadOnlySpan<char> span, int commaIndex) {
     var j = commaIndex + 1;
     // Skip whitespace after comma

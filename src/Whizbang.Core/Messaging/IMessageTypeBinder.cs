@@ -17,7 +17,7 @@ namespace Whizbang.Core.Messaging;
 /// <list type="number">
 ///   <item><description>Pass 1 — Full strong name (Name + Version + Culture + PublicKeyToken).</description></item>
 ///   <item><description>Pass 2 — Assembly simple name only; ignore version/culture/public-key-token.</description></item>
-///   <item><description>Pass 3 — Type <c>FullName</c> across all loaded assemblies (handles assembly-rename case).</description></item>
+///   <item><description>Pass 3 — Type <c>FullName</c> across every registered type name, whatever its assembly (handles assembly-rename case).</description></item>
 /// </list>
 /// <para>
 /// A miss across all three returns null. The caller decides what to do: a transport hands a
@@ -53,6 +53,6 @@ public enum MessageTypeBinderPass {
   /// <summary>Pass 2 — assembly simple-name match (Version/Culture/PublicKeyToken stripped).</summary>
   AssemblySimpleName = 2,
 
-  /// <summary>Pass 3 — type FullName matched in some loaded assembly regardless of declared assembly name.</summary>
+  /// <summary>Pass 3 — type FullName matched by exactly one registered type, regardless of declared assembly name.</summary>
   TypeFullNameAcrossAssemblies = 3,
 }
