@@ -285,7 +285,7 @@ Test projects are classified by the `<WhizbangTestType>` property in their `.csp
   await the transition's own signal, and keep any timeout only as a hang guard that fails the test.
 - **Integration** - Tests requiring external resources (databases, message queues, containers)
 - **Benchmark** and **Soak** - never run by `Run-Tests.ps1` (BenchmarkDotNet; `scripts/Run-Soak.ps1`)
-- **NativeAot** - never run by `Run-Tests.ps1`: published as a native executable and run by `.github/workflows/native-aot.yml`
+- **NativeAot** - never run by `Run-Tests.ps1`: published as a native executable and run by `Test · Native AOT` in `.github/workflows/ci.yml`
 
 Unit projects hold only unit tests: #1264 moved the rest, and its purity guard
 (`.github/scripts/Get-TestPurity.ps1`, run by "Test · Pipeline scripts") fails the build on any class in a
