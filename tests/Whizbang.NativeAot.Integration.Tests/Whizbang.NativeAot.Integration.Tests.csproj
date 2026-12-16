@@ -49,18 +49,17 @@
     that cannot is left out of the executable whole, with its tests (Dapper/**, EFCore/**), rather than published with
     its warnings ignored: an ignored warning is the reflection this host exists to catch.
 
-    - WhizbangNativeAotDapper: the Dapper driver. Off: Dapper's mapper emits IL at run time (DynamicMethod,
-      MakeGenericMethod), which ILC reports as IL3050 and IL2070 and native AOT cannot run. Published with those
-      warnings ignored, the executable aborts before Main: the driver's module initializer registers its TrackedGuid
-      type handler with Dapper (SqlMapper.AddTypeHandler), which throws NotSupportedException under native AOT. Turn
-      it on when the driver no longer depends on Dapper's runtime mapper.
+    - WhizbangNativeAotDapper: the Dapper driver. On since #3136: every Dapper call site in the driver is generated at
+      build time by Dapper.AOT, so nothing reaches Dapper's runtime mapper, which emits IL at run time (ILC: IL3050,
+      IL2070) and which native AOT cannot run, and the TrackedGuid type handler is registered with that mapper only
+      where dynamic code is supported (registered unconditionally, it aborted the executable before Main).
     - WhizbangNativeAotEFCore: the EF Core driver. Off until #3105 makes its stores run under native AOT; turn it on in
       the same change. With it on today the build stops on IL2026 and IL3050 from two places: the generated model
       registration's NpgsqlDataSourceBuilder.EnableDynamicJson calls, and EF Core's own DbContext constructor, which
       every consumer's context calls.
   -->
   <PropertyGroup>
-    <WhizbangNativeAotDapper Condition="'$(WhizbangNativeAotDapper)' == ''">false</WhizbangNativeAotDapper>
+    <WhizbangNativeAotDapper Condition="'$(WhizbangNativeAotDapper)' == ''">true</WhizbangNativeAotDapper>
     <WhizbangNativeAotEFCore Condition="'$(WhizbangNativeAotEFCore)' == ''">false</WhizbangNativeAotEFCore>
   </PropertyGroup>
 
