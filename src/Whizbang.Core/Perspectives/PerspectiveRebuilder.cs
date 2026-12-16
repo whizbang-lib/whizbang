@@ -979,6 +979,8 @@ public sealed partial class PerspectiveRebuilder(
   }
 
   /// <summary>#3103: forgets what a failed attempt of <paramref name="streamId"/> queued: its completions and staged rows.</summary>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRebuilderTests.cs:Rebuild_StreamHitsTransientDatabaseFailureOnce_RetriesAndRebuildsItAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRebuilderBlueGreenTests.Staging.cs:Staging_AStreamRetriedAfterATransientFailure_StagesItsRowAgain_AndLoadsAndCompletesItOnceAsync</tests>
   private static void _forgetFailedAttempt(RebuildRun run, Guid streamId) {
     var rows = run.StagedRowStreams.Where(r => r.Value == streamId).Select(r => r.Key).Append(streamId).ToHashSet();
     run.PendingCompletions?.RemoveAll(c => rows.Contains(c.StreamId));
