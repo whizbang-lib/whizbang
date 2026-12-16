@@ -563,11 +563,13 @@ public class MessageTagDiscoveryGeneratorTests {
   }
 
   /// <summary>
-  /// Test that generator output is AOT-compatible (no reflection).
+  /// The generated tag registry calls none of the reflection APIs by name.
   /// </summary>
+  /// <remarks>A scan of the generated text for the reflection APIs it must not call. It cannot see reflection behind a
+  /// library call (#3101 passed it); the native AOT host runs the generated code (tests/Whizbang.NativeAot.Integration.Tests, #3121).</remarks>
   [Test]
   [RequiresAssemblyFiles]
-  public async Task Generator_OutputIsAotCompatible_NoReflectionAsync() {
+  public async Task Generator_Output_NamesNoReflectionApisAsync() {
     // Arrange
     const string source = """
             using System;
@@ -1209,11 +1211,13 @@ public class MessageTagDiscoveryGeneratorTests {
   }
 
   /// <summary>
-  /// Test that generated dispatcher code is AOT-compatible (no reflection).
+  /// The generated hook dispatcher calls none of the reflection APIs by name.
   /// </summary>
+  /// <remarks>A scan of the generated text for the reflection APIs it must not call. It cannot see reflection behind a
+  /// library call (#3101 passed it); the native AOT host runs the generated code (tests/Whizbang.NativeAot.Integration.Tests, #3121).</remarks>
   [Test]
   [RequiresAssemblyFiles]
-  public async Task GeneratedDispatcher_IsAotCompatible_NoReflectionAsync() {
+  public async Task GeneratedDispatcher_NamesNoReflectionApisAsync() {
     // Arrange
     const string source = """
             using System;

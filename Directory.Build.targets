@@ -202,7 +202,7 @@
     that each one knows every type listed here and every type a project declares.
   -->
   <PropertyGroup>
-    <WhizbangKnownTestTypes>Unit;Component;Integration;Benchmark;Soak</WhizbangKnownTestTypes>
+    <WhizbangKnownTestTypes>Unit;Component;Integration;Benchmark;Soak;NativeAot</WhizbangKnownTestTypes>
   </PropertyGroup>
   <Target Name="ValidateWhizbangTestType"
           BeforeTargets="Build"

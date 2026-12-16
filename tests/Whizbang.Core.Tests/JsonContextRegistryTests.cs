@@ -87,14 +87,14 @@ public partial class JsonContextRegistryTests {
     await Assert.That(options.DefaultIgnoreCondition).IsEqualTo(JsonIgnoreCondition.WhenWritingNull);
   }
 
+  // Runs on the JIT, where reflection works, so it can show only that the options are built. Whether they serialize
+  // without reflection is proven under native AOT: tests/Whizbang.NativeAot.Integration.Tests/Json/CombinedJsonOptionsTests.cs (#3121).
   [Test]
-  public async Task CreateCombinedOptions_IsAOTCompatible_NoReflectionAsync() {
+  public async Task CreateCombinedOptions_HasATypeInfoResolverAsync() {
     // Arrange & Act
     var options = JsonContextRegistry.CreateCombinedOptions();
 
-    // Assert - verify that we can successfully create options without reflection
-    // The fact that this test runs without IL2072 warnings or runtime errors
-    // verifies that the implementation is AOT-compatible.
+    // Assert
     await Assert.That(options).IsNotNull();
     await Assert.That(options.TypeInfoResolver).IsNotNull();
   }

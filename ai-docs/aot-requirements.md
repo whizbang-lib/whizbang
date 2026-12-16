@@ -359,6 +359,24 @@ dotnet build -c Release
 
 ---
 
+### Run-Time Verification: the native AOT test host
+
+The analyzers miss reflection behind an unannotated third-party API and anything that fails only when run, and every
+test suite runs on the JIT, where reflection works. `tests/Whizbang.NativeAot.Integration.Tests` (#3121) is published
+with `PublishAot` and run as a native executable by `.github/workflows/native-aot.yml`, against a real PostgreSQL. A
+path a consumer service runs natively belongs there: dispatch, receptors, tag payloads, the combined JSON options, and
+the drivers once each can be compiled by ILC (the `WhizbangNativeAotDapper` and `WhizbangNativeAotEFCore` switches in
+its project file). A JIT test cannot show that something works without reflection, so do not name one
+`..._IsAotCompatible` or `..._NoReflection`.
+
+```bash
+# Publish and run it (Linux needs clang and zlib1g-dev). PublishAot is set in the project: never pass
+# -p:PublishAot, which reaches the netstandard2.0 generators and fails them (NETSDK1207).
+dotnet publish tests/Whizbang.NativeAot.Integration.Tests -c Release -f net11.0 -r linux-x64 -o artifacts/native-aot
+WHIZBANG_NATIVEAOT_POSTGRES='Host=localhost;Port=5432;Database=postgres;Username=postgres;Password=postgres' \
+  artifacts/native-aot/Whizbang.NativeAot.Integration.Tests
+```
+
 ### Publish-Time Verification
 
 ```bash

@@ -15,6 +15,7 @@ in CI that way, and `Whizbang.LanguageServer.Tests` ran nowhere until #1264 beca
 | **Integration** | Containers and real infrastructure. Each project carries the tag of the suite that runs it. | `<Source>.Integration.Tests` | `Integration`, `AiIntegrations` (with `-Tag`) | one per tag |
 | **Benchmark** | BenchmarkDotNet measurements. | `Whizbang.Benchmarks*` | never | none (on demand) |
 | **Soak** | Load, stress and soak measurements; wall-clock properties. | `Whizbang.Soak.Tests` | never | none (`scripts/Run-Soak.ps1`) |
+| **NativeAot** | Integration tests published with `PublishAot` and run as a native executable, against a real PostgreSQL. | `Whizbang.NativeAot.Integration.Tests` | never | Test · Native AOT (`native-aot.yml`) |
 
 `-Mode All` and `-Mode Ai` run Unit, Component and Integration projects.
 
@@ -205,6 +206,13 @@ fails otherwise.
 `dotnet run -c Release` in the project), and `tests/Whizbang.Soak.Tests` (`pwsh scripts/Run-Soak.ps1`).
 None is part of the pull request gate. `scripts/Test-SolutionTestProjects.ps1` lists the two kept
 outside `Whizbang.slnx`, with the reason.
+
+### NativeAot (1)
+
+`tests/Whizbang.NativeAot.Integration.Tests` (#3121) is published with `PublishAot` and run as a native executable by
+`.github/workflows/native-aot.yml`, never on the JIT, where reflection works and the run would prove nothing. It is in
+`Whizbang.slnx`, so the ordinary build compiles it. It reads its PostgreSQL server from `WHIZBANG_NATIVEAOT_POSTGRES`
+and fails, rather than skips, without one. `ai-docs/aot-requirements.md` has the commands.
 
 ## Coverage configuration
 
