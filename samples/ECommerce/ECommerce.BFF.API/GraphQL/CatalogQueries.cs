@@ -13,7 +13,8 @@ namespace ECommerce.BFF.API.GraphQL;
 /// GraphQL queries for product catalog and inventory.
 /// Uses IQueryable projections for efficient filtering, sorting, and paging.
 /// </summary>
-public class CatalogQueries {
+[QueryType]
+public static partial class CatalogQueries {
   /// <summary>
   /// Query products with filtering, sorting, and projection support.
   /// Examples:
@@ -24,7 +25,7 @@ public class CatalogQueries {
   [UseProjection]
   [UseFiltering]
   [UseSorting]
-  public IQueryable<ProductDto> GetProducts(
+  public static IQueryable<ProductDto> GetProducts(
     [Service] ILensQuery<ProductDto> productQuery) {
     // Return IQueryable for HotChocolate to apply filters/sorts/projections
     // Filter out deleted products by default
@@ -37,7 +38,7 @@ public class CatalogQueries {
   /// <summary>
   /// Get a single product by ID.
   /// </summary>
-  public async Task<ProductDto?> GetProductAsync(
+  public static async Task<ProductDto?> GetProductAsync(
     Guid productId,
     [Service] IProductCatalogLens productLens,
     CancellationToken cancellationToken) {
@@ -53,7 +54,7 @@ public class CatalogQueries {
   [UseProjection]
   [UseFiltering]
   [UseSorting]
-  public IQueryable<InventoryLevelDto> GetInventory(
+  public static IQueryable<InventoryLevelDto> GetInventory(
     [Service] ILensQuery<InventoryLevelDto> inventoryQuery) {
     // Return IQueryable for HotChocolate to apply filters/sorts/projections
     return inventoryQuery.DefaultScope.Query
@@ -64,7 +65,7 @@ public class CatalogQueries {
   /// <summary>
   /// Get inventory level for a specific product.
   /// </summary>
-  public async Task<InventoryLevelDto?> GetProductInventoryAsync(
+  public static async Task<InventoryLevelDto?> GetProductInventoryAsync(
     Guid productId,
     [Service] IInventoryLevelsLens inventoryLens,
     CancellationToken cancellationToken) {

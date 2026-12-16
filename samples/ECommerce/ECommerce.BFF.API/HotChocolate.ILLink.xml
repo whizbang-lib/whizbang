@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (c) whizbang-lib contributors.
+     SPDX-License-Identifier: MIT -->
+<!-- Roots for HotChocolate 16 under native AOT (#3138). HotChocolate creates its schema type interceptors from a Type it
+     keeps without trimming annotations, so the native compiler drops their constructors and schema creation fails
+     ("A suitable constructor for type 'HotChocolate.Fetching.DataLoaderRootFieldTypeInterceptor' could not be
+     located"): https://github.com/ChilliCream/graphql-platform/issues/10566. The assemblies below are the ones in this
+     service's graph that declare interceptors. HotChocolate also reads the members of every GraphQL input and output
+     type, filtering and sorting types included, by reflection, so those types are rooted too. Remove each entry once
+     HotChocolate annotates these paths. -->
+<linker>
+  <assembly fullname="HotChocolate.Types" preserve="all" />
+  <assembly fullname="HotChocolate.Data" preserve="all" />
+  <assembly fullname="HotChocolate.CostAnalysis" preserve="all" />
+  <assembly fullname="HotChocolate.Authorization" preserve="all" />
+  <assembly fullname="HotChocolate.Types.Mutations" preserve="all" />
+  <assembly fullname="HotChocolate.Types.Queries" preserve="all" />
+  <assembly fullname="HotChocolate.Types.Errors" preserve="all" />
+  <assembly fullname="HotChocolate.AspNetCore.Pipeline" preserve="all" />
+  <assembly fullname="ECommerce.Contracts">
+    <type fullname="ECommerce.Contracts.Lenses.ProductDto" preserve="all" />
+    <type fullname="ECommerce.Contracts.Lenses.InventoryLevelDto" preserve="all" />
+  </assembly>
+</linker>
