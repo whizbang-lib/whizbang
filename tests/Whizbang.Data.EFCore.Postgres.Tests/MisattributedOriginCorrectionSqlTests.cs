@@ -450,10 +450,11 @@ public partial class MisattributedOriginCorrectionSqlTests : EFCoreTestBase {
       return connection;
     }, schema);
 
-  private ServiceProvider _services(StreamIntegrityOptions options, RoutingOptions? routing = null) {
+  private ServiceProvider _services(
+      StreamIntegrityOptions options, RoutingOptions? routing = null, PostgresArchiveConnection? connection = null) {
     var metrics = new StreamIntegrityMetrics(new WhizbangMetrics(meterFactory: _meters.GetRequiredService<IMeterFactory>()));
     return new ServiceCollection()
-      .AddSingleton(_connection())
+      .AddSingleton(connection ?? _connection())
       .AddSingleton(Options.Create(options))
       .AddSingleton(Options.Create(routing ?? new RoutingOptions()))
       .AddSingleton(metrics)
