@@ -124,7 +124,7 @@ public class RuntimeTypedReceiveTests {
   private static MessageEnvelope<NativeOrderPlaced> _envelope(NativeOrderPlaced payload, MessageDispatchContext? dispatchContext = null) => new() {
     MessageId = MessageId.New(),
     Payload = payload,
-    Hops = [new MessageHop { Type = HopType.Current, Timestamp = DateTimeOffset.UtcNow, ServiceInstance = ServiceInstanceInfo.Unknown }],
+    Hops = [new MessageHop { Type = HopType.Current, Timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), ServiceInstance = ServiceInstanceInfo.Unknown }],
     DispatchContext = dispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
   };
 

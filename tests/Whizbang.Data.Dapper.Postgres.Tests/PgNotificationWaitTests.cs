@@ -134,7 +134,7 @@ public class PgNotificationWaitTests : PostgresTestBase {
     await using var listener = await _openAsync(cancellationToken, channel);
     // A wait that honors its cancel without reading the socket, so the wake it was sent stays unread for the next wait.
     var first = await PgNotificationWait.TryWaitAsync(
-      listener, _shortDeadline, static (_, token) => Task.Delay(Timeout.InfiniteTimeSpan, token), cancellationToken);
+      listener, _shortDeadline, static (_, token) => Task.Delay(Timeout.InfiniteTimeSpan, token), cancellationToken); // review-checks:allow an infinite delay that ends only on its cancel, not a timing wait
     await _notifyAsync(channel, "real", cancellationToken);
 
     var second = await PgNotificationWait.TryWaitAsync(listener, _signalDeadline, cancellationToken);
