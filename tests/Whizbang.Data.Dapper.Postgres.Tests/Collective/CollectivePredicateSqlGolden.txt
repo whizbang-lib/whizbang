@@ -1,0 +1,364 @@
+## string-eq
+data->>'Note' = @where_note
+  @where_note = "a" (string)
+  ref wh_per_golden data->>'Note'
+## string-neq
+(data->>'Note' <> @where_note OR data->>'Note' IS NULL)
+  @where_note = "a" (string)
+  ref wh_per_golden data->>'Note'
+## string-eq-null
+data->>'Note' IS NULL
+  ref wh_per_golden data->>'Note'
+## string-neq-null
+data->>'Note' IS NOT NULL
+  ref wh_per_golden data->>'Note'
+## string-eq-captured-null
+data->>'Note' IS NULL
+  ref wh_per_golden data->>'Note'
+## string-not-eq
+NOT (COALESCE(data->>'Note' = @where_note, FALSE))
+  @where_note = "a" (string)
+  ref wh_per_golden data->>'Note'
+## defaulted-eq-default
+(data->>'Status' = @where_status OR data->>'Status' IS NULL)
+  @where_status = "Draft" (string)
+  ref wh_per_golden data->>'Status'
+## defaulted-eq-other
+data->>'Status' = @where_status
+  @where_status = "Approved" (string)
+  ref wh_per_golden data->>'Status'
+## defaulted-neq-default
+data->>'Status' <> @where_status
+  @where_status = "Draft" (string)
+  ref wh_per_golden data->>'Status'
+## defaulted-neq-other
+(data->>'Status' <> @where_status OR data->>'Status' IS NULL)
+  @where_status = "Approved" (string)
+  ref wh_per_golden data->>'Status'
+## defaulted-eq-null
+FALSE
+  ref wh_per_golden data->>'Status'
+## defaulted-neq-null
+TRUE
+  ref wh_per_golden data->>'Status'
+## defaulted-not-eq
+NOT (COALESCE(data->>'Status', @where_status_else) = @where_status)
+  @where_status_else = "Draft" (string)
+  @where_status = "Approved" (string)
+  ref wh_per_golden data->>'Status'
+## defaulted-in
+(data->>'Status' IN (@where_status_0, @where_status_1) OR data->>'Status' IS NULL)
+  @where_status_0 = "Draft" (string)
+  @where_status_1 = "Approved" (string)
+  ref wh_per_golden data->>'Status'
+## defaulted-not-in
+NOT (COALESCE(data->>'Status', @where_status_else) IN (@where_status_0, @where_status_1))
+  @where_status_0 = "Draft" (string)
+  @where_status_1 = "Approved" (string)
+  @where_status_else = "Draft" (string)
+  ref wh_per_golden data->>'Status'
+## string-in-with-null
+(data->>'Note' IN (@where_note_0) OR data->>'Note' IS NULL)
+  @where_note_0 = "a" (string)
+  ref wh_per_golden data->>'Note'
+## string-in-only-null
+data->>'Note' IS NULL
+  ref wh_per_golden data->>'Note'
+## string-not-in-with-null
+NOT (COALESCE((data->>'Note' IN (@where_note_0) OR data->>'Note' IS NULL), FALSE))
+  @where_note_0 = "a" (string)
+  ref wh_per_golden data->>'Note'
+## string-in-empty
+data->>'Note' IN (NULL)
+  ref wh_per_golden data->>'Note'
+## string-in-list
+data->>'Note' IN (@where_note_0, @where_note_1)
+  @where_note_0 = "fast" (string)
+  @where_note_1 = "slow" (string)
+  ref wh_per_golden data->>'Note'
+## int-eq
+((data ->> 'Count')::integer) = @where_count
+  @where_count = 3 (Int64)
+  ref wh_per_golden ((data ->> 'Count')::integer)
+## int-neq
+(((data ->> 'Count')::integer) <> @where_count OR ((data ->> 'Count')::integer) IS NULL)
+  @where_count = 3 (Int64)
+  ref wh_per_golden ((data ->> 'Count')::integer)
+## int-in
+((data ->> 'Count')::integer) IN (@where_count_0, @where_count_1)
+  @where_count_0 = 1 (Int64)
+  @where_count_1 = 2 (Int64)
+  ref wh_per_golden ((data ->> 'Count')::integer)
+## int-lt
+((data ->> 'Count')::integer) < @where_count
+  @where_count = 3 (Int64)
+  ref wh_per_golden ((data ->> 'Count')::integer)
+## int-gte-reversed
+@where_count >= ((data ->> 'Count')::integer)
+  @where_count = 3 (Int64)
+  ref wh_per_golden ((data ->> 'Count')::integer)
+## int-not-gt
+NOT (COALESCE(((data ->> 'Count')::integer) > @where_count, FALSE))
+  @where_count = 3 (Int64)
+  ref wh_per_golden ((data ->> 'Count')::integer)
+## maybe-int-eq
+((data ->> 'MaybeCount')::integer) = @where_maybecount
+  @where_maybecount = 3 (Int64)
+  ref wh_per_golden ((data ->> 'MaybeCount')::integer)
+## maybe-int-neq
+(((data ->> 'MaybeCount')::integer) <> @where_maybecount OR ((data ->> 'MaybeCount')::integer) IS NULL)
+  @where_maybecount = 3 (Int64)
+  ref wh_per_golden ((data ->> 'MaybeCount')::integer)
+## maybe-int-eq-null
+((data ->> 'MaybeCount')::integer) IS NULL
+  ref wh_per_golden ((data ->> 'MaybeCount')::integer)
+## maybe-int-lt
+((data ->> 'MaybeCount')::integer) < @where_maybecount
+  @where_maybecount = 3 (Int64)
+  ref wh_per_golden ((data ->> 'MaybeCount')::integer)
+## maybe-int-not-lt
+NOT (COALESCE(((data ->> 'MaybeCount')::integer) < @where_maybecount, FALSE))
+  @where_maybecount = 3 (Int64)
+  ref wh_per_golden ((data ->> 'MaybeCount')::integer)
+## maybe-int-coalesce-lt
+(((data ->> 'MaybeCount')::integer) < @where_maybecount OR ((data ->> 'MaybeCount')::integer) IS NULL)
+  @where_maybecount = 3 (Int64)
+  ref wh_per_golden ((data ->> 'MaybeCount')::integer)
+## maybe-int-coalesce-gt
+((data ->> 'MaybeCount')::integer) > @where_maybecount
+  @where_maybecount = 3 (Int64)
+  ref wh_per_golden ((data ->> 'MaybeCount')::integer)
+## maybe-int-in-with-null
+(((data ->> 'MaybeCount')::integer) IN (@where_maybecount_0) OR ((data ->> 'MaybeCount')::integer) IS NULL)
+  @where_maybecount_0 = 1 (Int64)
+  ref wh_per_golden ((data ->> 'MaybeCount')::integer)
+## long-defaulted-lt
+(((data ->> 'Ordinal')::bigint) < @where_ordinal OR ((data ->> 'Ordinal')::bigint) IS NULL)
+  @where_ordinal = 5 (Int64)
+  ref wh_per_golden ((data ->> 'Ordinal')::bigint)
+## long-defaulted-gt
+((data ->> 'Ordinal')::bigint) > @where_ordinal
+  @where_ordinal = 5 (Int64)
+  ref wh_per_golden ((data ->> 'Ordinal')::bigint)
+## long-defaulted-eq
+(((data ->> 'Ordinal')::bigint) = @where_ordinal OR ((data ->> 'Ordinal')::bigint) IS NULL)
+  @where_ordinal = 0 (Int64)
+  ref wh_per_golden ((data ->> 'Ordinal')::bigint)
+## decimal-gt
+((data ->> 'Price')::numeric) > @where_price
+  @where_price = 2.5 (Decimal)
+  ref wh_per_golden ((data ->> 'Price')::numeric)
+## decimal-eq
+((data ->> 'Price')::numeric) = @where_price
+  @where_price = 2.5 (Decimal)
+  ref wh_per_golden ((data ->> 'Price')::numeric)
+## double-lte
+((data ->> 'Ratio')::double precision) <= @where_ratio
+  @where_ratio = 1.5 (Double)
+  ref wh_per_golden ((data ->> 'Ratio')::double precision)
+## float-gt
+((data ->> 'Weight')::real) > @where_weight
+  @where_weight = 1.25 (Single)
+  ref wh_per_golden ((data ->> 'Weight')::real)
+## short-gt
+((data ->> 'Small')::smallint) > @where_small
+  @where_small = 2 (Int64)
+  ref wh_per_golden ((data ->> 'Small')::smallint)
+## ulong-gt
+(data->>'Huge')::numeric > @where_huge
+  @where_huge = 5 (Int64)
+  ref wh_per_golden (data->>'Huge')::numeric
+## bool-eq
+((data ->> 'Active')::boolean) = @where_active
+  @where_active = True (Boolean)
+  ref wh_per_golden ((data ->> 'Active')::boolean)
+## bool-eq-false
+((data ->> 'Active')::boolean) = @where_active
+  @where_active = False (Boolean)
+  ref wh_per_golden ((data ->> 'Active')::boolean)
+## maybe-bool-eq-null
+((data ->> 'MaybeActive')::boolean) IS NULL
+  ref wh_per_golden ((data ->> 'MaybeActive')::boolean)
+## maybe-bool-neq
+(((data ->> 'MaybeActive')::boolean) <> @where_maybeactive OR ((data ->> 'MaybeActive')::boolean) IS NULL)
+  @where_maybeactive = True (Boolean)
+  ref wh_per_golden ((data ->> 'MaybeActive')::boolean)
+## guid-eq
+((data ->> 'Reference')::uuid) = @where_reference
+  @where_reference = 01900000-0000-7000-8000-000000000001 (Guid)
+  ref wh_per_golden ((data ->> 'Reference')::uuid)
+## guid-in
+((data ->> 'Reference')::uuid) IN (@where_reference_0)
+  @where_reference_0 = 01900000-0000-7000-8000-000000000001 (Guid)
+  ref wh_per_golden ((data ->> 'Reference')::uuid)
+## maybe-guid-neq
+(((data ->> 'MaybeReference')::uuid) <> @where_maybereference OR ((data ->> 'MaybeReference')::uuid) IS NULL)
+  @where_maybereference = 01900000-0000-7000-8000-000000000001 (Guid)
+  ref wh_per_golden ((data ->> 'MaybeReference')::uuid)
+## char-eq
+((data ->> 'Grade')::character(1)) = @where_grade::character(1)
+  @where_grade = "A" (string)
+  ref wh_per_golden ((data ->> 'Grade')::character(1))
+## char-neq
+(((data ->> 'Grade')::character(1)) <> @where_grade::character(1) OR ((data ->> 'Grade')::character(1)) IS NULL)
+  @where_grade = "A" (string)
+  ref wh_per_golden ((data ->> 'Grade')::character(1))
+## char-lt
+refused: GoldenModel.Grade is Char. A collective ordering comparison needs a numeric, enumeration or temporal (DateTime, DateTimeOffset, DateOnly, TimeOnly, TimeSpan) member.
+## char-in
+((data ->> 'Grade')::character(1)) IN (@where_grade_0::character(1), @where_grade_1::character(1))
+  @where_grade_0 = "A" (string)
+  @where_grade_1 = "B" (string)
+  ref wh_per_golden ((data ->> 'Grade')::character(1))
+## maybe-char-eq
+((data ->> 'MaybeGrade')::character(1)) = @where_maybegrade::character(1)
+  @where_maybegrade = "A" (string)
+  ref wh_per_golden ((data ->> 'MaybeGrade')::character(1))
+## enum-eq
+((data ->> 'Kind')::integer) = @where_kind
+  @where_kind = 1 (Int64)
+  ref wh_per_golden ((data ->> 'Kind')::integer)
+## enum-neq
+(((data ->> 'Kind')::integer) <> @where_kind OR ((data ->> 'Kind')::integer) IS NULL)
+  @where_kind = 1 (Int64)
+  ref wh_per_golden ((data ->> 'Kind')::integer)
+## enum-in
+((data ->> 'Kind')::integer) IN (@where_kind_0, @where_kind_1)
+  @where_kind_0 = 0 (Int64)
+  @where_kind_1 = 2 (Int64)
+  ref wh_per_golden ((data ->> 'Kind')::integer)
+## enum-gt
+((data ->> 'Kind')::integer) > @where_kind
+  @where_kind = 0 (Int64)
+  ref wh_per_golden ((data ->> 'Kind')::integer)
+## maybe-enum-eq-null
+((data ->> 'MaybeKind')::integer) IS NULL
+  ref wh_per_golden ((data ->> 'MaybeKind')::integer)
+## maybe-enum-eq
+((data ->> 'MaybeKind')::integer) = @where_maybekind
+  @where_maybekind = 2 (Int64)
+  ref wh_per_golden ((data ->> 'MaybeKind')::integer)
+## strong-id-eq
+((CASE WHEN (data ->> 'Probe') LIKE '{%' THEN jsonb_extract_path_text((data ->> 'Probe')::jsonb, 'Value') ELSE (data ->> 'Probe') END)::uuid) = @where_probe
+  @where_probe = 01900000-0000-7000-8000-000000000002 (Guid)
+  ref wh_per_golden ((CASE WHEN (data ->> 'Probe') LIKE '{%' THEN jsonb_extract_path_text((data ->> 'Probe')::jsonb, 'Value') ELSE (data ->> 'Probe') END)::uuid)
+## strong-id-neq
+(((CASE WHEN (data ->> 'Probe') LIKE '{%' THEN jsonb_extract_path_text((data ->> 'Probe')::jsonb, 'Value') ELSE (data ->> 'Probe') END)::uuid) <> @where_probe OR ((CASE WHEN (data ->> 'Probe') LIKE '{%' THEN jsonb_extract_path_text((data ->> 'Probe')::jsonb, 'Value') ELSE (data ->> 'Probe') END)::uuid) IS NULL)
+  @where_probe = 01900000-0000-7000-8000-000000000002 (Guid)
+  ref wh_per_golden ((CASE WHEN (data ->> 'Probe') LIKE '{%' THEN jsonb_extract_path_text((data ->> 'Probe')::jsonb, 'Value') ELSE (data ->> 'Probe') END)::uuid)
+## strong-id-in
+((CASE WHEN (data ->> 'Probe') LIKE '{%' THEN jsonb_extract_path_text((data ->> 'Probe')::jsonb, 'Value') ELSE (data ->> 'Probe') END)::uuid) IN (@where_probe_0)
+  @where_probe_0 = 01900000-0000-7000-8000-000000000002 (Guid)
+  ref wh_per_golden ((CASE WHEN (data ->> 'Probe') LIKE '{%' THEN jsonb_extract_path_text((data ->> 'Probe')::jsonb, 'Value') ELSE (data ->> 'Probe') END)::uuid)
+## maybe-strong-id-eq-null
+((CASE WHEN (data ->> 'MaybeProbe') LIKE '{%' THEN jsonb_extract_path_text((data ->> 'MaybeProbe')::jsonb, 'Value') ELSE (data ->> 'MaybeProbe') END)::uuid) IS NULL
+  ref wh_per_golden ((CASE WHEN (data ->> 'MaybeProbe') LIKE '{%' THEN jsonb_extract_path_text((data ->> 'MaybeProbe')::jsonb, 'Value') ELSE (data ->> 'MaybeProbe') END)::uuid)
+## maybe-strong-id-eq
+((CASE WHEN (data ->> 'MaybeProbe') LIKE '{%' THEN jsonb_extract_path_text((data ->> 'MaybeProbe')::jsonb, 'Value') ELSE (data ->> 'MaybeProbe') END)::uuid) = @where_maybeprobe
+  @where_maybeprobe = 01900000-0000-7000-8000-000000000002 (Guid)
+  ref wh_per_golden ((CASE WHEN (data ->> 'MaybeProbe') LIKE '{%' THEN jsonb_extract_path_text((data ->> 'MaybeProbe')::jsonb, 'Value') ELSE (data ->> 'MaybeProbe') END)::uuid)
+## datetime-gt
+((data ->> 'When')::bigint) > @where_when
+  @where_when = 1767323045000000 (Int64)
+  ref wh_per_golden ((data ->> 'When')::bigint)
+## datetime-eq
+((data ->> 'When')::bigint) = @where_when
+  @where_when = 1767323045000000 (Int64)
+  ref wh_per_golden ((data ->> 'When')::bigint)
+## maybe-datetime-lt
+((data ->> 'MaybeWhen')::bigint) < @where_maybewhen
+  @where_maybewhen = 1767323045000000 (Int64)
+  ref wh_per_golden ((data ->> 'MaybeWhen')::bigint)
+## datetimeoffset-gte
+refused: CollectivePredicateSqlCompiler cannot resolve a value of node kind New (supported: constant literal, captured local/field).
+## dateonly-lt
+refused: CollectivePredicateSqlCompiler cannot resolve a value of node kind New (supported: constant literal, captured local/field).
+## timeonly-gt
+refused: CollectivePredicateSqlCompiler cannot resolve a value of node kind New (supported: constant literal, captured local/field).
+## timespan-gt
+refused: CollectivePredicateSqlCompiler cannot resolve a value of node kind Call (supported: constant literal, captured local/field).
+## physical-eq
+"lane" = @where_lane
+  @where_lane = "fast" (string)
+## physical-neq
+("lane" <> @where_lane OR "lane" IS NULL)
+  @where_lane = "fast" (string)
+## physical-in
+"lane" IN (@where_lane_0, @where_lane_1)
+  @where_lane_0 = "fast" (string)
+  @where_lane_1 = "slow" (string)
+## physical-defaulted-lt
+"rank" < @where_rank
+  @where_rank = 5 (Int64)
+## physical-defaulted-eq
+"rank" = @where_rank
+  @where_rank = 0 (Int64)
+## physical-temporal-gt
+"listed" > @where_listed
+  @where_listed = 01/02/2026 03:04:05 (DateTime)
+## physical-enum-eq
+"tier" = @where_tier
+  @where_tier = 1 (Int32)
+## physical-enum-in
+"tier" IN (@where_tier_0, @where_tier_1)
+  @where_tier_0 = 0 (Int32)
+  @where_tier_1 = 2 (Int32)
+## scope-tenant-eq
+scope->>'t' = @where_tenantid
+  @where_tenantid = "tenant-a" (string)
+  ref wh_per_golden scope->>'t'
+## scope-user-neq
+(scope->>'u' <> @where_userid OR scope->>'u' IS NULL)
+  @where_userid = "user-a" (string)
+  ref wh_per_golden scope->>'u'
+## row-id-eq
+id = @where_id
+  @where_id = 01900000-0000-7000-8000-000000000001 (Guid)
+## text-ordering-refused
+refused: CollectivePredicateSqlCompiler ordering comparison requires at least one side to be a numeric or temporal scope/data field (row.Scope.X / row.Data.X, optionally coalesced with ??). Neither side matched.
+## disjunction-refused
+refused: CollectivePredicateSqlCompiler<GoldenModel> supports equality over scope/data fields and id, ordering (<, <=, >, >=) over numeric and temporal fields, &&-chains, Contains (→ IN), and q.Of<TOther>().Any(...) cross-perspective cohorts (→ EXISTS). Got expression node kind 'OrElse'. Provide a raw-SQL form for richer predicates.
+## member-eq-member
+(((data ->> 'Count')::integer) = ((data ->> 'MaybeCount')::integer) OR (((data ->> 'Count')::integer) IS NULL AND ((data ->> 'MaybeCount')::integer) IS NULL))
+  ref wh_per_golden ((data ->> 'Count')::integer)
+  ref wh_per_golden ((data ->> 'MaybeCount')::integer)
+## member-neq-member
+data->>'Note' IS DISTINCT FROM COALESCE(data->>'Status', @where_status_else)
+  @where_status_else = "Draft" (string)
+  ref wh_per_golden data->>'Note'
+  ref wh_per_golden data->>'Status'
+## member-lt-member
+(((data ->> 'Count')::integer) < ((data ->> 'Ordinal')::bigint) OR (((data ->> 'Ordinal')::bigint) IS NULL AND ((data ->> 'Count')::integer) < @where_ordinal_else))
+  @where_ordinal_else = 0 (Int64)
+  ref wh_per_golden ((data ->> 'Count')::integer)
+  ref wh_per_golden ((data ->> 'Ordinal')::bigint)
+## not-member-eq-member
+NOT (data->>'Note' IS NOT DISTINCT FROM COALESCE(data->>'Status', @where_status_else))
+  @where_status_else = "Draft" (string)
+  ref wh_per_golden data->>'Note'
+  ref wh_per_golden data->>'Status'
+## and-chain
+((((data ->> 'Count')::integer) > @where_count AND data->>'Note' = @where_note) AND scope->>'t' = @where_tenantid)
+  @where_count = 1 (Int64)
+  @where_note = "a" (string)
+  @where_tenantid = "tenant-a" (string)
+  ref wh_per_golden ((data ->> 'Count')::integer)
+  ref wh_per_golden data->>'Note'
+  ref wh_per_golden scope->>'t'
+## exists
+EXISTS (SELECT 1 FROM wh_per_golden_sibling s WHERE (s.id = wh_per_golden.id AND s.data->>'Status' = @where_status))
+  @where_status = "Draft" (string)
+  ref wh_per_golden_sibling data->>'Status'
+## not-exists
+NOT (EXISTS (SELECT 1 FROM wh_per_golden_sibling s WHERE (s.id = wh_per_golden.id AND ((s.data ->> 'Count')::integer) > @where_count)))
+  @where_count = 2 (Int64)
+  ref wh_per_golden_sibling ((data ->> 'Count')::integer)
+## exists-strong-id
+EXISTS (SELECT 1 FROM wh_per_golden_sibling s WHERE (s.id = wh_per_golden.id AND (((CASE WHEN (s.data ->> 'Probe') LIKE '{%' THEN jsonb_extract_path_text((s.data ->> 'Probe')::jsonb, 'Value') ELSE (s.data ->> 'Probe') END)::uuid) = ((CASE WHEN (wh_per_golden.data ->> 'Probe') LIKE '{%' THEN jsonb_extract_path_text((wh_per_golden.data ->> 'Probe')::jsonb, 'Value') ELSE (wh_per_golden.data ->> 'Probe') END)::uuid) OR (((CASE WHEN (s.data ->> 'Probe') LIKE '{%' THEN jsonb_extract_path_text((s.data ->> 'Probe')::jsonb, 'Value') ELSE (s.data ->> 'Probe') END)::uuid) IS NULL AND ((CASE WHEN (wh_per_golden.data ->> 'Probe') LIKE '{%' THEN jsonb_extract_path_text((wh_per_golden.data ->> 'Probe')::jsonb, 'Value') ELSE (wh_per_golden.data ->> 'Probe') END)::uuid) IS NULL))))
+  ref wh_per_golden_sibling ((CASE WHEN (data ->> 'Probe') LIKE '{%' THEN jsonb_extract_path_text((data ->> 'Probe')::jsonb, 'Value') ELSE (data ->> 'Probe') END)::uuid)
+  ref wh_per_golden ((CASE WHEN (data ->> 'Probe') LIKE '{%' THEN jsonb_extract_path_text((data ->> 'Probe')::jsonb, 'Value') ELSE (data ->> 'Probe') END)::uuid)
+## exists-in
+EXISTS (SELECT 1 FROM wh_per_golden_sibling s WHERE (s.id = wh_per_golden.id AND s.data->>'Status' IN (@where_status_0, @where_status_1)))
+  @where_status_0 = "Draft" (string)
+  @where_status_1 = "Approved" (string)
+  ref wh_per_golden_sibling data->>'Status'

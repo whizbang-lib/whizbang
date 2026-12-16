@@ -330,6 +330,9 @@ nothing (turnkey).
    filter nodes and list-quantifier depth (for example 50 and 2) failing with a GraphQL error, configurable in
    `WhizbangGraphQLOptions`; (b) rely on HotChocolate's cost analysis and the database statement timeout.
    **Recommendation: (a)**, as a cheap guard on top of (b).
+10. **One PR or two.** (a) Everything in one PR as the issue says; (b) P1 and P2 (the extraction and the generated map,
+    useful on their own) first, the provider second. **Recommendation: (b)**: the extraction touches the collective
+    hot-path compiler, and reviewing it apart from a new feature makes "changed nothing" easy to verify.
 11. **`char` members** (new, from the baseline). Today a `char` member stops the service's GraphQL schema from building.
     (a) Map `char` to a one-character string scalar with string operations, stored and compared as the collective
     compiler already does (`character(1)`); (b) leave it unsupported. **Recommendation: (a)**, in PR 2.
@@ -340,9 +343,6 @@ nothing (turnkey).
 13. **Vector distance ordering through GraphQL** (new). Today GraphQL offers a vector only as a list of floats.
     (a) Add a distance ordering argument (pgvector operators) to lenses over models with a vector; (b) keep today's
     surface. **Recommendation: (b) in PR 2**, (a) as a follow-up issue.
-10. **One PR or two.** (a) Everything in one PR as the issue says; (b) P1 and P2 (the extraction and the generated map,
-    useful on their own) first, the provider second. **Recommendation: (b)**: the extraction touches the collective
-    hot-path compiler, and reviewing it apart from a new feature makes "changed nothing" easy to verify.
 
 ## What the baseline found (PR 1, step A)
 
