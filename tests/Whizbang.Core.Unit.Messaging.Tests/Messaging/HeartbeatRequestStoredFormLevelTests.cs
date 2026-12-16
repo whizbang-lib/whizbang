@@ -227,4 +227,38 @@ public class HeartbeatRequestStoredFormLevelTests {
     await Assert.That(below.RootElement.GetProperty("integrity_level").GetInt32())
       .IsEqualTo(Whizbang.Core.Addressing.IntegrityCapability.NONE).Because("never below none");
   }
+
+  /// <summary>
+  /// Every key this build writes is this build's, whichever of them a caller's metadata also sets, and a key of the
+  /// caller's own is kept as given, even one a single character away from a key this build writes: the keys are matched
+  /// exactly, never by length or by a shared prefix.
+  /// </summary>
+  [Test]
+  public async Task MetadataJson_EveryKeyThisBuildWrites_ReplacesTheCallersValue_AndANearMissKeyIsKeptAsync() {
+    string[] written = [HeartbeatRequest.STORED_FORM_LEVEL_KEY, HeartbeatRequest.PARTITION_OWNERSHIP_LEVEL_KEY,
+      HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY,
+      HeartbeatRequest.STRONG_ID_DOCUMENT_FORM_KEY, HeartbeatRequest.READ_CONTRACT_LEVEL_KEY, HeartbeatRequest.STREAM_ORDER_LEVEL_KEY,
+      HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY, HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL_KEY, HeartbeatRequest.INTEGRITY_LEVEL_KEY];
+    // Each written key with its first, middle or last character changed: the caller's own keys, of the same length.
+    var nearMisses = written.SelectMany(key => new[] { 0, key.Length / 2, key.Length - 1 }
+      .Select(at => string.Concat(key.AsSpan(0, at), "Z", key.AsSpan(at + 1)))).Distinct().ToArray();
+    var given = new Dictionary<string, int>(StringComparer.Ordinal);
+    foreach (var key in written.Concat(nearMisses)) {
+      given[key] = -7;
+    }
+    using var caller = JsonDocument.Parse(JsonSerializer.Serialize(given));
+    var request = new HeartbeatRequest(_instance, "svc", "host", 1, Metadata: caller.RootElement);
+
+    using var json = JsonDocument.Parse(request.MetadataJson(0, writesUuidStrings: true));
+
+    foreach (var key in written) {
+      await Assert.That(json.RootElement.EnumerateObject().Count(p => p.Name == key)).IsEqualTo(1).Because($"{key} is written once");
+      await Assert.That(json.RootElement.GetProperty(key).ToString()).IsNotEqualTo("-7")
+        .Because($"{key} says what this build does; the caller's value never survives");
+    }
+    foreach (var key in nearMisses) {
+      await Assert.That(json.RootElement.GetProperty(key).GetInt32()).IsEqualTo(-7)
+        .Because($"{key} is the caller's own key, kept as given");
+    }
+  }
 }
