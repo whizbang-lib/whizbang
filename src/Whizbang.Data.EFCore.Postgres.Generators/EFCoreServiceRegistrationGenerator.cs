@@ -2586,7 +2586,6 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       sb.AppendLine();
       sb.AppendLine("      var dataSourceBuilder = new NpgsqlDataSourceBuilder(connectionString);");
       sb.AppendLine("      dataSourceBuilder.ConfigureJsonOptions(global::Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());");
-      sb.AppendLine("      dataSourceBuilder.EnableDynamicJson();");
       if (hasVectorFields) {
         sb.AppendLine();
         sb.AppendLine("      // Auto-configured: pgvector support required for [VectorField] columns");
@@ -2728,7 +2727,6 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     sb.AppendLine();
     sb.AppendLine("        var dataSourceBuilder = new Npgsql.NpgsqlDataSourceBuilder(connectionString);");
     sb.AppendLine("        dataSourceBuilder.ConfigureJsonOptions(global::Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());");
-    sb.AppendLine("        dataSourceBuilder.EnableDynamicJson();");
     if (hasVectorFields) {
       sb.AppendLine();
       sb.AppendLine("        // Auto-configured: pgvector support required for [VectorField] columns");
@@ -2800,7 +2798,6 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     sb.AppendLine("        var initDsBuilder = new Npgsql.NpgsqlDataSourceBuilder(initConnStr);");
     sb.AppendLine("        var jsonOptions = global::Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions();");
     sb.AppendLine("        initDsBuilder.ConfigureJsonOptions(jsonOptions);");
-    sb.AppendLine("        initDsBuilder.EnableDynamicJson();");
     if (hasVectorFields) {
       sb.AppendLine("        initDsBuilder.UseVector();");
     }

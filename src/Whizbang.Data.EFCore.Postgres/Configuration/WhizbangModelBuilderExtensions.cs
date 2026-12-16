@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Whizbang.Core.Lenses;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
 
 namespace Whizbang.Data.EFCore.Postgres.Configuration;
 
@@ -57,9 +59,12 @@ static file class WhizbangInfrastructureModel {
       entity.Property(e => e.MessageId).HasColumnName("message_id").IsRequired();
       entity.Property(e => e.HandlerName).HasColumnName("handler_name").IsRequired();
       entity.Property(e => e.MessageType).HasColumnName("message_type").IsRequired();
-      entity.Property(e => e.MessageData).HasColumnName("event_data").HasColumnType(COLUMN_TYPE_JSONB).IsRequired();
-      entity.Property(e => e.Metadata).HasColumnName(COLUMN_NAME_METADATA).HasColumnType(COLUMN_TYPE_JSONB).IsRequired();
-      entity.Property(e => e.Scope).HasColumnName("scope").HasColumnType(COLUMN_TYPE_JSONB);
+      entity.Property(e => e.MessageData).HasColumnName("event_data").HasColumnType(COLUMN_TYPE_JSONB).IsRequired()
+        .HasConversion(InfrastructureDocumentSerialization.ConverterFor<InboxMessageData>());
+      entity.Property(e => e.Metadata).HasColumnName(COLUMN_NAME_METADATA).HasColumnType(COLUMN_TYPE_JSONB).IsRequired()
+        .HasConversion(InfrastructureDocumentSerialization.ConverterFor<EnvelopeMetadata>());
+      entity.Property(e => e.Scope).HasColumnName("scope").HasColumnType(COLUMN_TYPE_JSONB)
+        .HasConversion(InfrastructureDocumentSerialization.ConverterFor<PerspectiveScope?>());
       entity.Property(e => e.ReceivedAt).HasColumnName("received_at").IsRequired();
       entity.Property(e => e.StreamId).HasColumnName(COLUMN_NAME_STREAM_ID);
 
@@ -93,9 +98,12 @@ static file class WhizbangInfrastructureModel {
       entity.Property(e => e.MessageId).HasColumnName("message_id").IsRequired();
       entity.Property(e => e.Destination).HasColumnName("destination"); // Nullable for event-store-only mode
       entity.Property(e => e.MessageType).HasColumnName("message_type").IsRequired();
-      entity.Property(e => e.MessageData).HasColumnName("event_data").HasColumnType(COLUMN_TYPE_JSONB).IsRequired();
-      entity.Property(e => e.Metadata).HasColumnName(COLUMN_NAME_METADATA).HasColumnType(COLUMN_TYPE_JSONB).IsRequired();
-      entity.Property(e => e.Scope).HasColumnName("scope").HasColumnType(COLUMN_TYPE_JSONB);
+      entity.Property(e => e.MessageData).HasColumnName("event_data").HasColumnType(COLUMN_TYPE_JSONB).IsRequired()
+        .HasConversion(InfrastructureDocumentSerialization.ConverterFor<OutboxMessageData>());
+      entity.Property(e => e.Metadata).HasColumnName(COLUMN_NAME_METADATA).HasColumnType(COLUMN_TYPE_JSONB).IsRequired()
+        .HasConversion(InfrastructureDocumentSerialization.ConverterFor<EnvelopeMetadata>());
+      entity.Property(e => e.Scope).HasColumnName("scope").HasColumnType(COLUMN_TYPE_JSONB)
+        .HasConversion(InfrastructureDocumentSerialization.ConverterFor<PerspectiveScope?>());
       entity.Property(e => e.StatusFlags).HasColumnName("status").IsRequired();
       entity.Property(e => e.Attempts).HasColumnName("attempts");
       entity.Property(e => e.Error).HasColumnName("error");
@@ -132,7 +140,14 @@ static file class WhizbangInfrastructureModel {
       // inline-body providers (SQLite/Dapper-SQLite) but are unmapped here.
       entity.Ignore(e => e.EventData);
       entity.Ignore(e => e.Metadata);
-      entity.Property(e => e.Scope).HasColumnName("scope").HasColumnType(COLUMN_TYPE_JSONB);
+      // Complex JSON, as a perspective row maps the same type, rather than a value converter: the filterable event
+      // store query reads members of it (r.Scope.TenantId), which a converted column cannot translate. Entity Framework
+      // reads and writes it by the type's own [JsonPropertyName] names, the names the event store functions store, and
+      // needs no dynamic JSON to do it (#3105).
+      entity.ComplexProperty(e => e.Scope, s => {
+        s.ToJson("scope");
+        s.ComplexCollection(p => p.Extensions, ex => ex.HasJsonPropertyName("ex"));
+      });
       entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired();
       // Slice 26.
       entity.Property(e => e.CommitSequence).HasColumnName("commit_sequence");
@@ -154,7 +169,8 @@ static file class WhizbangInfrastructureModel {
 
       entity.Property(e => e.EventId).HasColumnName("event_id");
       entity.Property(e => e.EventData).HasColumnName("event_data").HasColumnType(COLUMN_TYPE_JSONB).IsRequired();
-      entity.Property(e => e.Metadata).HasColumnName(COLUMN_NAME_METADATA).HasColumnType(COLUMN_TYPE_JSONB).IsRequired();
+      entity.Property(e => e.Metadata).HasColumnName(COLUMN_NAME_METADATA).HasColumnType(COLUMN_TYPE_JSONB).IsRequired()
+        .HasConversion(InfrastructureDocumentSerialization.ConverterFor<EnvelopeMetadata>());
     });
   }
 
@@ -170,7 +186,8 @@ static file class WhizbangInfrastructureModel {
       entity.Property(e => e.ProcessId).HasColumnName("process_id").IsRequired();
       entity.Property(e => e.StartedAt).HasColumnName("started_at").IsRequired();
       entity.Property(e => e.LastHeartbeatAt).HasColumnName("last_heartbeat_at").IsRequired();
-      entity.Property(e => e.Metadata).HasColumnName(COLUMN_NAME_METADATA).HasColumnType(COLUMN_TYPE_JSONB);
+      entity.Property(e => e.Metadata).HasColumnName(COLUMN_NAME_METADATA).HasColumnType(COLUMN_TYPE_JSONB)
+        .HasConversion(InfrastructureDocumentSerialization.ConverterFor<ServiceInstanceMetadata?>());
 
       entity.HasIndex(e => new { e.ServiceName, e.LastHeartbeatAt });
       entity.HasIndex(e => e.LastHeartbeatAt);
