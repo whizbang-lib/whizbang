@@ -338,6 +338,28 @@ public class MaintenanceWorkerTaskIsolationTests {
       .Because("the gauge carries the run each pass ends in, and reads zero once the step ran again");
   }
 
+  /// <summary>
+  /// A worker with no maintenance metrics (a host that registers none) still reports a run of failures and the recovery
+  /// that ends it, in its log; nothing is counted, and the recovery does not depend on a meter being there.
+  /// </summary>
+  [Test]
+  public async Task AStepThatRecovers_WithNoMetrics_StillReportsItsRecoveryAsync() {
+    var log = new List<string>();
+    var step = new FlakyStep();
+    step.Fails.UnionWith([1, 2]);
+    var (worker, logger) = _build(new FailingCoordinator(log), log, step: step,
+      configuration: new Dictionary<string, string?> { ["FailedCyclesBeforeError"] = "2" });
+
+    for (var pass = 0; pass < 3; pass++) {
+      await worker.RunMaintenanceOnceAsync(CancellationToken.None);
+    }
+
+    await Assert.That(_repeatedly(logger, FLAKY).Count).IsEqualTo(1).Because("the run of passes 1 and 2 is reported at the configured two");
+    await Assert.That(logger.Snapshot().Count(e => e.Level == LogLevel.Information && e.Message.Contains(FLAKY, StringComparison.Ordinal)
+                                                   && e.Message.Contains("recovered", StringComparison.Ordinal)))
+      .IsEqualTo(1).Because("the pass that ran again says the reported run recovered, with or without a meter");
+  }
+
   [Test]
   public async Task ABuiltInTaskFailingCycleAfterCycle_IsReportedByItsNameAsync() {
     var log = new List<string>();

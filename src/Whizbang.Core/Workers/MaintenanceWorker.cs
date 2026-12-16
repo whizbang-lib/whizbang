@@ -625,6 +625,7 @@ public sealed partial class MaintenanceWorker(
   /// Round 11 (#3068): a task or step that ran ends its run of failures; one whose run had been reported says it recovered.
   /// </summary>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AStepThatRecovers_ReportsItsRecovery_AndAFreshRunCountsFromOneAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AStepThatRecovers_WithNoMetrics_StillReportsItsRecoveryAsync</tests>
   private void _ran(string name) {
     if (!_failedInARow.TryRemove(name, out var run)) {
       return;
