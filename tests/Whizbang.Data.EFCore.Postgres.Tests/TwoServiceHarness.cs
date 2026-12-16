@@ -239,7 +239,27 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     _originProvider = _buildOrigin!();
     _originCheckpointWorker = null;
     _makeOriginReceptors();
+    // #3067: a restarted origin says hello again when its instance takes the maintainer role.
+    await SayOriginHelloAsync();
   }
+
+  /// <summary>
+  /// #3067: the origin's addressed-delivery hello, said when it starts and when an instance of it takes the maintainer role,
+  /// as the consumer's handshake records it: the integrity capability the origin's release announces, written through the
+  /// consumer's directory store (<see cref="Whizbang.Data.Postgres.Addressing.PgConsumerDirectoryStore"/>), as the
+  /// handshake writes it. A release before the round announces none. The handshake itself, and its wire, are the addressed
+  /// delivery's tests'; the harness runs no broker topic for it.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task.</returns>
+  public Task SayOriginHelloAsync(CancellationToken cancellationToken = default) =>
+    new Whizbang.Data.Postgres.Addressing.PgConsumerDirectoryStore(
+        Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Notifications.WhizbangNotificationOptions()),
+        new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
+        new Whizbang.Data.Postgres.Notifications.DriverConnectionStringFallback(Consumer.ConnectionString))
+      .RecordIntegrityLevelAsync(ORIGIN_NAME, OriginRelease == TwoServiceRelease.BeforeTheRound
+        ? Whizbang.Core.Addressing.IntegrityCapability.NONE
+        : Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS, cancellationToken);
 
   /// <summary>How many times each side has restarted (#3010).</summary>
   public (int Origin, int Consumer) Restarts { get; private set; }
@@ -629,12 +649,14 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
 
   /// <summary>
   /// #3010: the maintenance cycle's digest-epoch closure on one store (<c>MaintenanceWorker</c>, migration 092), through the
-  /// store's coordinator with the configured cap and no settle window. Returns the epochs closed.
+  /// cycle the worker runs (<see cref="DigestEpochClosureCycle"/>, #3087: one epoch per statement up to the configured cap,
+  /// then the heal queue once) with no settle window. The store's width setting is the scenario's, so none is written.
+  /// Returns the epochs closed.
   /// </summary>
   public async Task<int> CloseDigestEpochsAsync(TwoServiceStore store) {
     await using var ctx = new WorkCoordinationDbContext(store.Options);
     return await new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, _json)
-      .CloseDigestEpochsAsync(0, Options.Sealing.MaxClosuresPerCycle, CancellationToken.None);
+      .CloseDigestEpochCycleAsync(0, Options.Sealing.MaxClosuresPerCycle, epochWidth: null, CancellationToken.None);
   }
 
   /// <summary>
@@ -836,15 +858,21 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
 
   /// <summary>
   /// #3010: an origin positions answer as the release on each side writes and reads it: a release before the round answers
-  /// no stream version and no origin id for a placed child, and ignores both when it receives them (#2994, #2991).
+  /// no stream version and no origin id for a placed child, and ignores both when it receives them (#2994, #2991). #3087:
+  /// the integrity level is the answering instance's, so only an origin of that release answers none; a consumer of it
+  /// that receives a level reads it no differently from the fields it ignores.
   /// </summary>
-  private OriginPositionsAnswer _asReleased(OriginPositionsAnswer answer) =>
-    OriginRelease == TwoServiceRelease.Current && ConsumerRelease == TwoServiceRelease.Current
-      ? answer
-      : answer with {
-        AnswersStreamVersions = false,
-        Positions = [.. answer.Positions.Select(p => p with { StreamVersion = null, OriginEventId = null })],
-      };
+  private OriginPositionsAnswer _asReleased(OriginPositionsAnswer answer) {
+    if (OriginRelease == TwoServiceRelease.Current && ConsumerRelease == TwoServiceRelease.Current) {
+      return answer;
+    }
+    var level = OriginRelease == TwoServiceRelease.Current ? answer.IntegrityLevel : Whizbang.Core.Addressing.IntegrityCapability.NONE;
+    return answer with {
+      AnswersStreamVersions = false,
+      IntegrityLevel = level,
+      Positions = [.. answer.Positions.Select(p => p with { StreamVersion = null, OriginEventId = null })],
+    };
+  }
 
   private async Task _pumpUntilQuietAsync() {
     for (var guard = 0; guard < 200; guard++) {

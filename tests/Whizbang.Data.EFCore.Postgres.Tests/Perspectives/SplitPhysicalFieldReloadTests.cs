@@ -146,6 +146,116 @@ public class SplitPhysicalFieldReloadTests : EFCoreTestBase {
     await Assert.That(context.ChangeTracker.Entries().Count()).IsEqualTo(0)
       .Because("the load leaves nothing tracked for the write that follows it");
   }
+  /// <summary>
+  /// A Split model's deleted record archived apart from its stream (#3063) is read back with its promoted fields: the
+  /// archive holds the whole record, columns included, and the read puts it over the table's shape.
+  /// </summary>
+  [Test]
+  public async Task ReadArchivedLives_OfASplitModel_ReturnsThePromotedFieldsFromTheArchivedRecordAsync() {
+    var streamId = Guid.CreateVersion7();
+    var eventStore = new InMemoryEventStore();
+    await _appendAsync(eventStore, streamId, new SplitReloadStatusSetEvent { StreamId = streamId, Status = "closed", Priority = 4 });
+    await _appendAsync(eventStore, streamId, new SplitReloadNoteChangedEvent { StreamId = streamId, Note = "kept" });
+    await _runAsync(eventStore, streamId, null, expectedEvents: 2);
+    var deleting = Guid.CreateVersion7();
+    await using (var connection = new NpgsqlConnection(ConnectionString)) {
+      await connection.OpenAsync();
+      await using var command = new NpgsqlCommand(
+          $"UPDATE {TABLE_NAME} SET deleted_id = @d, deleted_at = '1970-01-02T00:00:00Z' WHERE id = @id; "
+          + $"SELECT wh_archive_deleted_lives('{TABLE_NAME}', interval '1 day', 10);", connection);
+      command.Parameters.AddWithValue("d", deleting);
+      command.Parameters.AddWithValue("id", streamId);
+      await command.ExecuteNonQueryAsync();
+    }
+
+    await using var context = CreateDbContext();
+    IPerspectiveStore<SplitReloadModel> store = new EFCorePostgresPerspectiveStore<SplitReloadModel>(context, TABLE_NAME);
+    var archived = await store.ReadArchivedLivesAsync(streamId);
+
+    await Assert.That(archived.Count).IsEqualTo(1);
+    await Assert.That(archived[0].DeletedId).IsEqualTo(deleting);
+    await Assert.That(archived[0].Model.Status).IsEqualTo("closed")
+      .Because("a Split field lives only in its column, which the archive keeps with the record");
+    await Assert.That(archived[0].Model.Priority).IsEqualTo(4);
+    await Assert.That(archived[0].Model.Note).IsEqualTo("kept");
+  }
+
+  // #3063: a Split model's deleted record still in the table is read with its promoted fields from its columns; the reads
+  // join the caller's transaction, and a stream whose records were all archived is read from the archive in it too.
+  [Test]
+  public async Task ReadLatestDeletedLife_OfASplitModel_InTheTableOrArchived_HasThePromotedFields_InTheCallersTransactionAsync() {
+    var streamId = Guid.CreateVersion7();
+    var eventStore = new InMemoryEventStore();
+    await _appendAsync(eventStore, streamId, new SplitReloadStatusSetEvent { StreamId = streamId, Status = "closed", Priority = 4 });
+    await _runAsync(eventStore, streamId, null, expectedEvents: 1);
+    var deleting = Guid.CreateVersion7();
+    await _executeAsync($"UPDATE {TABLE_NAME} SET deleted_id = '{deleting}', deleted_at = '1970-01-02T00:00:00Z' WHERE id = '{streamId}'");
+
+    await using var context = CreateDbContext();
+    IPerspectiveStore<SplitReloadModel> store = new EFCorePostgresPerspectiveStore<SplitReloadModel>(context, TABLE_NAME);
+    await using var transaction = await context.Database.BeginTransactionAsync();
+    var inTable = await store.ReadLatestDeletedLifeAsync(streamId);
+    var among = await store.DeletedAmongAsync([streamId]);
+    await transaction.CommitAsync();
+    await _executeAsync($"SELECT wh_archive_deleted_lives('{TABLE_NAME}', interval '1 day', 10)");
+    await using var archiving = await context.Database.BeginTransactionAsync();
+    var archived = await store.ReadLatestDeletedLifeAsync(streamId);
+    await store.RemoveDeletedLivesAsync(streamId, [deleting]);
+    await archiving.CommitAsync();
+
+    await Assert.That(inTable!.DeletedId).IsEqualTo(deleting);
+    await Assert.That((inTable.Model.Status, inTable.Model.Priority)).IsEqualTo(("closed", 4))
+      .Because("a Split field lives only in its column, which the deleted record keeps");
+    await Assert.That(among).IsEquivalentTo([streamId]);
+    await Assert.That((archived!.Model.Status, archived.Model.Priority)).IsEqualTo(("closed", 4));
+  }
+
+  // A Split model's rows are detached once hydrated, so the context holds one only while a write of it is pending. The
+  // store's reads of a stream's live record let go of that stream's held, unchanged live row only: a pending row of another
+  // stream, or a pending deleted record of the same stream, is neither it nor let go.
+  [Test]
+  public async Task TheStoresLiveReads_PassOverAHeldRowOfAnotherStream_AndAHeldDeletedRecordAsync() {
+    var streamId = Guid.CreateVersion7();
+    var eventStore = new InMemoryEventStore();
+    await _appendAsync(eventStore, streamId, new SplitReloadStatusSetEvent { StreamId = streamId, Status = "open", Priority = 2 });
+    await _runAsync(eventStore, streamId, null, expectedEvents: 1);
+
+    foreach (var read in new[] { "by stream", "batched" }) {
+      await using var context = CreateDbContext();
+      var set = context.Set<PerspectiveRow<SplitReloadModel>>();
+      set.Add(_pendingRow(Guid.CreateVersion7(), deletedId: null));
+      set.Add(_pendingRow(streamId, deletedId: Guid.CreateVersion7()));
+      IPerspectiveStore<SplitReloadModel> store = new EFCorePostgresPerspectiveStore<SplitReloadModel>(context, TABLE_NAME);
+
+      var status = read == "by stream"
+        ? (await store.GetByStreamIdAsync(streamId))!.Status
+        : (await store.ReadForApplyManyAsync([streamId]))![streamId].Model!.Status;
+
+      await Assert.That(status).IsEqualTo("open").Because($"the {read} read reads the stored live record");
+      await Assert.That(set.Local.Count(r => context.Entry(r).State == EntityState.Added)).IsEqualTo(2)
+        .Because("the pending rows are not the live row it lets go of");
+    }
+  }
+
+  private static PerspectiveRow<SplitReloadModel> _pendingRow(Guid id, Guid? deletedId) => new() {
+    Id = id,
+    Data = new SplitReloadModel { Status = "pending", Priority = 1 },
+    Metadata = new PerspectiveMetadata { EventType = "Pending", EventId = Guid.CreateVersion7().ToString(), Timestamp = DateTime.UnixEpoch },
+    Scope = new PerspectiveScope(),
+    CreatedAt = DateTime.UnixEpoch,
+    UpdatedAt = DateTime.UnixEpoch,
+    Version = 1,
+    DeletedId = deletedId,
+    DeletedAt = deletedId is null ? null : DateTimeOffset.UnixEpoch,
+  };
+
+  private async Task _executeAsync(string sql) {
+    await using var connection = new NpgsqlConnection(ConnectionString);
+    await connection.OpenAsync();
+    await using var command = new NpgsqlCommand(sql, connection);
+    await command.ExecuteNonQueryAsync();
+  }
+
   private async Task<Guid> _seedAsync(string status, int priority) {
     var streamId = Guid.CreateVersion7();
     var eventStore = new InMemoryEventStore();

@@ -440,6 +440,213 @@ public class CollectiveReplayRunnerTests {
       .Because("a commit sequence cannot say the snapshot holds a collective that had none, so it records no mark");
   }
 
+  // ===== #3028: stamps fold at their anchors, and every snapshot records the highest stamp it holds =====
+
+  [Test]
+  public async Task ALiveSnapshot_RecordsTheRowsStampMark_LeavingOutTheStampsAnchoredAtTheEventItWroteAsync() {
+    var applier = new FakeCollectiveApplier();
+    applier.Marks.Enqueue(12);
+    var harness = _liveHarness(fence: null, everyNEvents: 1, applier: applier);
+    var userId = TrackedGuid.New().Value;
+
+    var set = await harness.ApplyAsync(userId, new PermissionsSet { UserId = userId, Revision = 1, Permissions = "read" });
+
+    await Assert.That(harness.Snapshots.StampMarks.Single()).IsEqualTo(12L);
+    await Assert.That(applier.MarkAsks.Single()).IsEqualTo((userId, (Guid?)set.MessageId.Value))
+      .Because("an apply that reaches the row after this write anchors at the event it wrote, and the snapshot does not hold it");
+  }
+
+  // #3028 H38: a record that left its table has history, so a fold that finds it missing wakes it through a replay, and
+  // that replay's write checks whether it is a record coming back, only for a model collectives reach.
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task ARewindThatMakesTheRecord_ChecksForItsReturn_OnlyForAModelWithCollectivesAsync(bool namesCollectives) {
+    AbsentRows? rows = null;
+    var harness = new Harness(new FakeCollectiveApplier { NamesCollectives = namesCollectives }, store: r => rows = new AbsentRows(r));
+    var userId = TrackedGuid.New().Value;
+    await harness.AppendAsync(userId, new PermissionsSet { UserId = userId, Revision = 1, Permissions = "read" });
+
+    _ = await harness.RewindAsync(userId);
+
+    var made = rows!.Absences.Single();
+    await Assert.That(made?.Recreates == true).IsEqualTo(namesCollectives)
+      .Because("a model collectives reach checks for a return when its record is made again; another has nothing to catch up");
+    await Assert.That(made?.ModelName).IsEqualTo(namesCollectives ? typeof(PermissionSetModel).FullName : null);
+  }
+
+  // #3028 H38: a live write that makes a record makes a new one (a record that had left would have woken through a
+  // replay), and a write that updates the record: neither checks for a return.
+  [Test]
+  public async Task ALiveWrite_ChecksForNoReturn_WhetherItMakesOrUpdatesTheRecordAsync() {
+    AbsentRows? rows = null;
+    var harness = new Harness(new FakeCollectiveApplier(), store: r => rows = new AbsentRows(r));
+    var userId = TrackedGuid.New().Value;
+
+    await harness.ApplyAsync(userId, new PermissionsSet { UserId = userId, Revision = 1, Permissions = "read" });
+    await harness.ApplyAsync(userId, new PermissionsSet { UserId = userId, Revision = 2, Permissions = "write" });
+
+    await Assert.That(rows!.Absences.Count).IsEqualTo(2).Because("the control: both writes reached the store");
+    await Assert.That(rows.Absences.All(static a => a is null)).IsTrue();
+  }
+
+  [Test]
+  public async Task ALiveSnapshot_OfAModelWithNoCollectives_AsksNoStampMark_AndRecordsNoneAsync() {
+    var applier = new FakeCollectiveApplier { NamesCollectives = false };
+    var harness = _liveHarness(fence: null, everyNEvents: 1, applier: applier);
+    var userId = TrackedGuid.New().Value;
+
+    await harness.ApplyAsync(userId, new PermissionsSet { UserId = userId, Revision = 1, Permissions = "read" });
+
+    await Assert.That(harness.Snapshots.StampMarks.Single()).IsNull();
+    await Assert.That(applier.MarkAsks).IsEmpty();
+  }
+
+  [Test]
+  public async Task ARewindFromAStampMarkedSnapshot_StartsAtItsMark_AndItsSnapshotHoldsTheStampsFoldedBeforeItsLastEventAsync() {
+    var applier = new FakeCollectiveApplier();
+    applier.StampsFirst.Add(FakeCollectiveApplier.Stamp(8));
+    applier.Collectives.Add(FakeCollectiveApplier.Stamp(9));
+    var snapshots = new StampMarkedSnapshot(TrackedGuid.New().Value, new PermissionSetModel { Revision = 5, Permissions = "snap" }, 5);
+    var harness = new Harness(applier, snapshots: snapshots, snapshotOptions: new PerspectiveSnapshotOptions { Enabled = true });
+    var userId = TrackedGuid.New().Value;
+    await harness.AppendAsync(userId, new PermissionsSet { UserId = userId, Revision = 6, Permissions = "admin" });
+
+    _ = await harness.RewindAsync(userId);
+
+    await Assert.That((applier.Starts.Single().RowId, applier.Starts.Single().StampMark)).IsEqualTo(((Guid?)userId, (long?)5L));
+    await Assert.That(harness.Rows.Row(userId).Permissions).IsEqualTo("admin+c").Because("the control: both stamps folded");
+    await Assert.That(snapshots.StampMarks.Single()).IsEqualTo(8L)
+      .Because("the stamp folded before the last event is in the snapshot; the one after it is not, so a replay from it folds it");
+  }
+
+  [Test]
+  public async Task ARewindFromTheStreamsStart_StartsAtStampMarkZero_AndCountsTheStampsItFoldedAsync() {
+    var applier = new FakeCollectiveApplier();
+    applier.StampsFirst.Add(FakeCollectiveApplier.Stamp(3));
+    var snapshots = new RecordingSnapshots();
+    var harness = new Harness(applier, snapshots: snapshots, snapshotOptions: new PerspectiveSnapshotOptions { Enabled = true });
+    var userId = TrackedGuid.New().Value;
+    await harness.AppendAsync(userId, new PermissionsSet { UserId = userId, Revision = 1, Permissions = "read" });
+
+    _ = await harness.RewindAsync(userId);
+
+    await Assert.That(applier.Starts.Single().StampMark).IsEqualTo(0L);
+    await Assert.That(snapshots.StampMarks.Single()).IsEqualTo(3L);
+  }
+
+  [Test]
+  public async Task ARewindThatDecidesAgain_WritesEachDecisionWithTheRow_InFoldOrder_AndTakesNoSnapshotAsync() {
+    var applier = new FakeCollectiveApplier();
+    var anchor = TrackedGuid.New().Value;
+    applier.StampsFirst.Add(FakeCollectiveApplier.Redecided(applyId: 4, wasReached: true));
+    applier.Collectives.Add(FakeCollectiveApplier.Redecided(applyId: 5, wasReached: false, anchor, anchorCommitSequence: 9));
+    var snapshots = new RecordingSnapshots();
+    var harness = new Harness(applier, snapshots: snapshots, snapshotOptions: new PerspectiveSnapshotOptions { Enabled = true });
+    var userId = TrackedGuid.New().Value;
+    await harness.AppendAsync(userId, new PermissionsSet { UserId = userId, Revision = 1, Permissions = "read" });
+
+    _ = await harness.RewindAsync(userId);
+
+    var set = harness.Rows.Decisions.Single(static d => d is not null)!;
+    await Assert.That(set.Decisions).IsEquivalentTo([
+      new CollectiveRowDecision(4, Reached: false, WasReached: true, null, null),
+      new CollectiveRowDecision(5, Reached: true, WasReached: false, anchor, 9),
+    ], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("each is written as the fold decided it, with the anchor at its cut");
+    await Assert.That((set.ModelName, set.PerspectiveName, set.StartEventId))
+      .IsEqualTo((TypeNameFormatter.FormatClrTypeName(typeof(PermissionSetModel)), harness.PerspectiveName, (Guid?)null));
+    await Assert.That(applier.Starts.Single().PerspectiveName).IsEqualTo(harness.PerspectiveName)
+      .Because("the cursor of the perspective rewound says where the history changed");
+    await Assert.That(snapshots.StampMarks).IsEmpty()
+      .Because("the new stamps' order is known only once written, so no snapshot of this replay could record it");
+  }
+
+  [Test]
+  public async Task ARewindFromASnapshotThatRecordsNoStampMark_TakesSnapshotsThatRecordNoneAsync() {
+    var applier = new FakeCollectiveApplier();
+    applier.StampsFirst.Add(FakeCollectiveApplier.Stamp(8));
+    var snapshots = new StampMarkedSnapshot(TrackedGuid.New().Value, new PermissionSetModel { Revision = 5 }, stampMark: null);
+    var harness = new Harness(applier, snapshots: snapshots, snapshotOptions: new PerspectiveSnapshotOptions { Enabled = true });
+    var userId = TrackedGuid.New().Value;
+    await harness.AppendAsync(userId, new PermissionsSet { UserId = userId, Revision = 6, Permissions = "admin" });
+
+    _ = await harness.RewindAsync(userId);
+
+    await Assert.That(applier.Starts.Single().StampMark).IsNull();
+    await Assert.That(snapshots.StampMarks.Single()).IsNull()
+      .Because("the start cannot say which stamps it holds, so neither can a snapshot the replay takes");
+  }
+
+  [Test]
+  public async Task ABootstrapSnapshot_RecordsTheWholeRowsStampMark_ReadBeforeAndAfterTheRowAsync() {
+    var applier = new FakeCollectiveApplier();
+    applier.Marks.Enqueue(5);
+    applier.Marks.Enqueue(5);
+    var harness = _liveHarness(fence: null, everyNEvents: 100, applier: applier);
+    var userId = TrackedGuid.New().Value;
+    harness.Rows.Seed(userId, new PermissionSetModel { UserId = userId, Revision = 1, Permissions = "read" });
+
+    await harness.Runner.BootstrapSnapshotAsync(userId, harness.PerspectiveName, TrackedGuid.New().Value, CancellationToken.None);
+
+    await Assert.That(harness.Snapshots.StampMarks.Single()).IsEqualTo(5L);
+    await Assert.That(applier.MarkAsks).IsEquivalentTo([(userId, (Guid?)null), (userId, (Guid?)null)])
+      .Because("the row as read holds every stamp of it, those anchored at its last event too");
+  }
+
+  [Test]
+  public async Task ABootstrapSnapshot_IsDeferred_WhenAStampLandsWhileTheRowIsReadAsync() {
+    var applier = new FakeCollectiveApplier();
+    applier.Marks.Enqueue(5);
+    applier.Marks.Enqueue(6);
+    var harness = _liveHarness(fence: null, everyNEvents: 100, applier: applier);
+    var userId = TrackedGuid.New().Value;
+    harness.Rows.Seed(userId, new PermissionSetModel { UserId = userId, Revision = 1, Permissions = "read" });
+
+    var outcome = await harness.Runner.TryBootstrapSnapshotAsync(userId, harness.PerspectiveName, TrackedGuid.New().Value, CancellationToken.None);
+
+    await Assert.That(outcome).IsEqualTo(SnapshotBootstrapOutcome.Deferred)
+      .Because("the snapshot could not say whether the row it read holds the stamp recorded meanwhile");
+    await Assert.That(harness.Snapshots.Taken).IsEmpty();
+    await Assert.That(harness.Deferred()).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task ARebuild_InterleavesTheRowsStampsByTheRowAsync() {
+    var applier = new FakeCollectiveApplier();
+    var harness = new Harness(applier);
+    var userId = TrackedGuid.New().Value;
+    await harness.AppendAsync(userId, new PermissionsSet { UserId = userId, Revision = 1, Permissions = "read" });
+
+    _ = await harness.RebuildAsync(userId);
+
+    await Assert.That(applier.ReplayRows).IsEquivalentTo([userId]);
+  }
+
+  [Test]
+  public async Task ABootstrapThroughTheBoundary_HoldsTheStampsFoldedBeforeTheBoundary_AndRecordsTheirMarkAsync() {
+    var applier = new FakeCollectiveApplier { MergeByCommitSequence = true };
+    var snapshots = new RecordingSnapshots();
+    var harness = new Harness(applier, snapshots: snapshots, snapshotOptions: new PerspectiveSnapshotOptions { Enabled = true });
+    var userId = TrackedGuid.New().Value;
+    var first = await harness.AppendAsync(userId, new PermissionsSet { UserId = userId, Revision = 1, Permissions = "read" });
+    var boundary = await harness.AppendAsync(userId, new PermissionsNoted { UserId = userId });
+    var cursor = await harness.AppendAsync(userId, new PermissionsSet { UserId = userId, Revision = 2, Permissions = "write" });
+    harness.Sequences[first.MessageId.Value] = 10;
+    harness.Sequences[boundary.MessageId.Value] = 20;
+    harness.Sequences[cursor.MessageId.Value] = 30;
+    applier.Collectives.Add(FakeCollectiveApplier.Stamp(4, commitSequence: 15));
+    applier.Collectives.Add(FakeCollectiveApplier.Stamp(7, commitSequence: 25));
+    harness.Rows.Seed(userId, new PermissionSetModel { UserId = userId, Revision = 2, Permissions = "write+c+c" });
+
+    var outcome = await harness.Runner.TryBootstrapSnapshotThroughAsync(
+      userId, harness.PerspectiveName, cursor.MessageId.Value, boundary.MessageId.Value, CancellationToken.None);
+
+    await Assert.That(outcome).IsEqualTo(SnapshotBootstrapOutcome.Written);
+    await Assert.That(snapshots.StampMarks.Single()).IsEqualTo(4L).Because("the stamp placed after the boundary is not held");
+    await Assert.That((applier.Starts.Single().RowId, applier.Starts.Single().StampMark)).IsEqualTo(((Guid?)userId, (long?)0L));
+  }
+
   // ===== #2456: the reap-boundary snapshot of a row with collectives =====
 
   // A reap-driven snapshot is taken through the reap boundary (#2296). A row with collectives was still snapshotted at the
@@ -839,6 +1046,42 @@ public class CollectiveReplayRunnerTests {
       return envelope;
     }
 
+    /// <summary>#3028: stamps the applier folds before the stream's events (anchored at the start).</summary>
+    public List<MessageEnvelope<IEvent>> StampsFirst { get; } = [];
+
+    /// <summary>A stamp of seq <paramref name="seq"/>, as the applier hands it to the runner.</summary>
+    public static MessageEnvelope<IEvent> Stamp(long seq, long? commitSequence = null) {
+      var envelope = GeneratedRunners.Envelope(new StampedCollectiveEvent(new PermissionsBulkGranted(), "H.Apply:M", seq));
+      envelope.LocalCommitSequence = commitSequence;
+      return envelope;
+    }
+
+    /// <summary>What each decision made again decides when folded; by default, the opposite of what it was.</summary>
+    public Func<RedecidedCollectiveEvent, bool> Decide { get; init; } = static r => !r.WasReached;
+
+    /// <summary>A decision made again (#3028 I3), as the applier hands it to the runner.</summary>
+    public static MessageEnvelope<IEvent> Redecided(long applyId, bool wasReached, Guid? anchor = null, long? anchorCommitSequence = null) =>
+      GeneratedRunners.Envelope(new RedecidedCollectiveEvent(
+        new PermissionsBulkGranted(), "H.Apply:M", applyId, anchor, anchorCommitSequence, wasReached));
+
+    /// <summary>The stamp marks the applier answers, one per ask, and what each ask named.</summary>
+    public Queue<long?> Marks { get; } = new();
+    public List<(Guid Row, Guid? Last)> MarkAsks { get; } = [];
+
+    public Task<long?> StampMarkAsync(Type modelType, Guid rowId, Guid? lastEventId, CancellationToken cancellationToken) {
+      MarkAsks.Add((rowId, lastEventId));
+      return Task.FromResult(Marks.Count > 0 ? Marks.Dequeue() : null);
+    }
+
+    /// <summary>The rows a rebuild asked to interleave for (#3028).</summary>
+    public List<Guid> ReplayRows { get; } = [];
+
+    public Task<IReadOnlyList<MessageEnvelope<IEvent>>> InterleaveForReplayAsync(
+        Type modelType, IReadOnlyList<MessageEnvelope<IEvent>> streamEvents, Guid rowId, CancellationToken cancellationToken) {
+      ReplayRows.Add(rowId);
+      return InterleaveForReplayAsync(modelType, streamEvents, cancellationToken);
+    }
+
     public Task<IReadOnlyList<MessageEnvelope<IEvent>>> InterleaveForReplayAsync(
         Type modelType, IReadOnlyList<MessageEnvelope<IEvent>> streamEvents, CancellationToken cancellationToken) =>
       Task.FromResult<IReadOnlyList<MessageEnvelope<IEvent>>>([.. streamEvents, .. Collectives]);
@@ -847,7 +1090,7 @@ public class CollectiveReplayRunnerTests {
         Type modelType, IReadOnlyList<MessageEnvelope<IEvent>> streamEvents, CollectiveReplayStart start, CancellationToken cancellationToken) {
       Starts.Add(start);
       if (!MergeByCommitSequence) {
-        return Task.FromResult<IReadOnlyList<MessageEnvelope<IEvent>>>([.. streamEvents, .. Collectives]);
+        return Task.FromResult<IReadOnlyList<MessageEnvelope<IEvent>>>([.. StampsFirst, .. streamEvents, .. Collectives]);
       }
       var following = Collectives.Where(start.Follows).ToList();
       Collectives.RemoveAll(following.Contains);
@@ -860,6 +1103,9 @@ public class CollectiveReplayRunnerTests {
 
     public object ApplyInMemory(Type modelType, object currentModel, Guid streamId, IEvent collectiveEvent) {
       Applied++;
+      if (collectiveEvent is RedecidedCollectiveEvent redecided) {
+        redecided.Reached = Decide(redecided);
+      }
       return (PermissionSetModel)currentModel with { Permissions = ((PermissionSetModel)currentModel).Permissions + "+c" };
     }
 
@@ -898,6 +1144,18 @@ public class CollectiveReplayRunnerTests {
   /// <summary>Holds no snapshot and records each one a run takes, as the model it holds.</summary>
   private sealed class RecordingSnapshots : SnapshotsBase;
 
+  /// <summary>Holds one snapshot before every event the test appends, recording the stamp mark it was given (#3028).</summary>
+  private sealed class StampMarkedSnapshot(Guid snapshotEventId, PermissionSetModel model, long? stampMark)
+      : SnapshotsBase, IPerspectiveSnapshotStore {
+    public Task<PerspectiveSnapshotFloor?> GetSnapshotFloorAsync(
+        Guid streamId, string perspectiveName, Guid beforeEventId, CancellationToken ct = default) {
+      using var doc = JsonSerializer.SerializeToDocument(model, _modelInfo);
+      return Task.FromResult<PerspectiveSnapshotFloor?>(new PerspectiveSnapshotFloor(
+        snapshotEventId, 0, SnapshotEnvelope.Wrap(doc.RootElement, Whizbang.Core.Serialization.SerializationVersion.CURRENT),
+        ArchivedThroughVersion: null) { StampMark = stampMark });
+    }
+  }
+
   /// <summary>Holds one snapshot that records its collectives mark (#1963), placed before every event the test appends.</summary>
   private sealed class MarkedSnapshot(Guid snapshotEventId, PermissionSetModel model, long collectivesThrough) : SnapshotsBase, IPerspectiveSnapshotStore {
     private static JsonDocument _snapshotData(PermissionSetModel snapshot) {
@@ -933,6 +1191,17 @@ public class CollectiveReplayRunnerTests {
   private abstract class SnapshotsBase : IPerspectiveSnapshotStore {
     /// <summary>Every snapshot a run took: its event, the model it holds and its collectives mark.</summary>
     public List<(Guid EventId, PermissionSetModel Model, long? CollectivesThrough)> Taken { get; } = [];
+
+    /// <summary>The stamp mark each snapshot in <see cref="Taken"/> recorded (#3028).</summary>
+    public List<long?> StampMarks { get; } = [];
+
+    public async Task CreateSnapshotAsync(
+        Guid streamId, string perspectiveName, Guid snapshotEventId, long? snapshotCommitSequence, JsonDocument snapshotData,
+        CollectiveSnapshotMarks marks, CancellationToken ct = default) {
+      await CreateSnapshotAsync(streamId, perspectiveName, snapshotEventId, snapshotCommitSequence, snapshotData,
+        marks.CollectivesThroughSequence, ct);
+      StampMarks.Add(marks.StampMark);
+    }
 
     public Task CreateSnapshotAsync(Guid streamId, string perspectiveName, Guid snapshotEventId, JsonDocument snapshotData, CancellationToken ct = default) =>
       CreateSnapshotAsync(streamId, perspectiveName, snapshotEventId, null, snapshotData, collectivesThroughSequence: null, ct);
@@ -999,6 +1268,43 @@ public class CollectiveReplayRunnerTests {
       Task.FromResult(sequences.TryGetValue(eventId, out var sequence) ? sequence : (long?)null);
   }
 
+  /// <summary>
+  /// The in-memory rows, reporting a missing row as absent, as a Postgres store reads one, and recording the absence change
+  /// each write carries (#3028 A.7).
+  /// </summary>
+  private sealed class AbsentRows(InMemoryRows<PermissionSetModel> inner) : IPerspectiveStore<PermissionSetModel> {
+    public List<CollectiveRowAbsenceChange?> Absences { get; } = [];
+
+    public Task<PerspectiveApplyRead> ReadForApplyAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+      Task.FromResult(new PerspectiveApplyRead(inner.Has(streamId) ? PerspectiveRowVersion.Of(1) : PerspectiveRowVersion.Absent, null, null));
+
+    public Task<PermissionSetModel?> GetByStreamIdAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+      inner.GetByStreamIdAsync(streamId, cancellationToken);
+
+    public Task UpsertAsync(Guid streamId, PermissionSetModel model, CancellationToken cancellationToken = default) {
+      Absences.Add(CollectiveRowAbsences.For(streamId));
+      return inner.UpsertAsync(streamId, model, cancellationToken);
+    }
+
+    public Task UpsertWithPhysicalFieldsAsync(Guid streamId, PermissionSetModel model, IDictionary<string, object?> physicalFieldValues, Whizbang.Core.Lenses.PerspectiveScope? scope = null, CancellationToken cancellationToken = default) {
+      Absences.Add(CollectiveRowAbsences.For(streamId));
+      return inner.UpsertWithPhysicalFieldsAsync(streamId, model, physicalFieldValues, scope, cancellationToken);
+    }
+
+    public Task<PermissionSetModel?> GetByPartitionKeyAsync<TPartitionKey>(TPartitionKey partitionKey, CancellationToken cancellationToken = default) where TPartitionKey : notnull =>
+      inner.GetByPartitionKeyAsync(partitionKey, cancellationToken);
+
+    public Task UpsertByPartitionKeyAsync<TPartitionKey>(TPartitionKey partitionKey, PermissionSetModel model, CancellationToken cancellationToken = default) where TPartitionKey : notnull =>
+      inner.UpsertByPartitionKeyAsync(partitionKey, model, cancellationToken);
+
+    public Task FlushAsync(CancellationToken cancellationToken = default) => inner.FlushAsync(cancellationToken);
+
+    public Task PurgeAsync(Guid streamId, CancellationToken cancellationToken = default) => inner.PurgeAsync(streamId, cancellationToken);
+
+    public Task PurgeByPartitionKeyAsync<TPartitionKey>(TPartitionKey partitionKey, CancellationToken cancellationToken = default) where TPartitionKey : notnull =>
+      inner.PurgeByPartitionKeyAsync(partitionKey, cancellationToken);
+  }
+
   /// <summary>The in-memory rows, reporting each row present under one tenant, as a Postgres store reads a row's scope.</summary>
   private sealed class TenantRows(InMemoryRows<PermissionSetModel> inner, string tenant) : IPerspectiveStore<PermissionSetModel> {
     public Task<PerspectiveApplyRead> ReadForApplyAsync(Guid streamId, CancellationToken cancellationToken = default) =>
@@ -1043,7 +1349,8 @@ public class CollectiveReplayRunnerTests {
         IPerspectiveSnapshotStore? snapshots = null,
         PerspectiveSnapshotOptions? snapshotOptions = null,
         ICollectiveSnapshotFence? fence = null,
-        string? rowTenant = null) {
+        string? rowTenant = null,
+        Func<InMemoryRows<PermissionSetModel>, IPerspectiveStore<PermissionSetModel>>? store = null) {
       var services = new ServiceCollection();
       services.AddLogging();
       services.AddSingleton<FoldedPermissionsPerspective>();
@@ -1059,7 +1366,7 @@ public class CollectiveReplayRunnerTests {
       }
       Snapshots = snapshots as RecordingSnapshots ?? new RecordingSnapshots();
       PerspectiveName = runnerTypeName == OVERWRITE_RUNNER ? nameof(OverwritePermissionsPerspective) : nameof(FoldedPermissionsPerspective);
-      IPerspectiveStore<PermissionSetModel> rows = rowTenant is null ? Rows : new TenantRows(Rows, rowTenant);
+      IPerspectiveStore<PermissionSetModel> rows = store?.Invoke(Rows) ?? (rowTenant is null ? Rows : new TenantRows(Rows, rowTenant));
       Runner = GeneratedRunners.Create(
         runnerTypeName, services.BuildServiceProvider(), new SequencedEvents(Events, Sequences), rows, snapshots,
         Options.Create(snapshotOptions ?? new PerspectiveSnapshotOptions { Enabled = false }), collectiveReplayApplier: applier);

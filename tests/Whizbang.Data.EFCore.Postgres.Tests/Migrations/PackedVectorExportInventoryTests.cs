@@ -71,6 +71,8 @@ public partial class PackedVectorExportInventoryTests {
     ["wh_backfill_stream_lifecycle_batch"] = (Use.InProcess, "sizes the body for the lifecycle ledger"),
     ["_wh_record_ephemeral_blockers"] = (Use.InProcess, "reads whether a body exists, for ephemeral conversion"),
     ["wh_scan_closed_saga_runs"] = (Use.InProcess, "#2762: reads a closing event's entity id, in the database, to arm its run's reclaim"),
+    ["wh_release_dead_lettered_saga_reclaims"] = (Use.InProcess,
+      "#3077: reads a closing event's entity id, in the database, to arm again a run whose reclaim trigger dead-lettered"),
     ["wh_archive_stream"] = (Use.StorageCopy, "moves an archived stream's bodies to wh_event_archive in the stored form"),
     ["wh_truncate_stream_prefix"] = (Use.StorageCopy, "moves a truncated prefix's bodies to wh_event_archive in the stored form"),
     ["wh_origin_position_resolve_unknown"] = (Use.InProcess,
@@ -113,6 +115,14 @@ public partial class PackedVectorExportInventoryTests {
       + "table's rows and every archive object's lines pass through the wire form"),
     ["src/Whizbang.Data.Postgres/ConcurrentIndexBuild.cs"] = (2, Use.InProcess,
       "#2970: names the archive table for the two indexes a redelivery answer's archive selection reads through; it reads no body"),
+    ["src/Whizbang.Data.Postgres/Collective/CollectiveStamps.cs"] = (2, Use.InProcess,
+      "#3028: reads the commit sequence of an apply's collective (hot or archived) to order re-decisions and catch-ups; it reads no body"),
+    ["src/Whizbang.Data.Postgres/Collective/CollectiveLosses.cs"] = (1, Use.InProcess,
+      "#3031: probes whether a legacy collective is still stored, hot or archived (SELECT 1); it reads no body"),
+    ["src/Whizbang.Data.Postgres/Collective/CollectiveLegacySettling.cs"] = (1, Use.InProcess,
+      "#3028 D5: reads an archived collective's scope tenant (scope->>'t') to give a legacy apply its tenant; it reads no body"),
+    ["src/Whizbang.Data.Postgres/Collective/CollectiveRecapture.cs"] = (1, Use.InProcess,
+      "#3028 A.6: reads an archived event's version to start a recapture's rewind below an archived cut; it reads no body"),
   };
 
   [Test]

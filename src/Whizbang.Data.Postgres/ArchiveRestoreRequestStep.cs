@@ -50,6 +50,12 @@ namespace Whizbang.Data.Postgres;
 /// operator step. A restore of this version starts the budget of each dead letter it makes due itself.
 /// </para>
 /// <para>
+/// Before it claims, each cycle also settles up to <see cref="SETTLE_BATCH_SIZE"/> dead letters a recovery has already
+/// superseded (<c>wh_settle_superseded_dead_letters</c>, #3082): an older copy of a message whose newer copy recovered
+/// before a recovery settled its older copies itself, and a held append refused for its archive whose event is stored.
+/// So a held copy whose message landed is never left held, and never re-driven by a release of its cohort.
+/// </para>
+/// <para>
 /// It runs in the maintenance cycle, so under the maintainer duty when role assignment manages it. It resolves the
 /// database connection (<see cref="PostgresArchiveConnection"/>) and the <see cref="IArchiveStore"/> from the provider
 /// each run is handed, as the other maintenance steps do, so building the step (enumerating the maintenance steps) needs
@@ -68,6 +74,8 @@ namespace Whizbang.Data.Postgres;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:OnlyAWaitingAppendHeldByABudgetSpentBeforeItsRestore_IsDueAgain_OnceAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:WithTheHostsRecoveryOptions_TheBudgetTheWorkerAppliesDecidesWhatIsHeldByTheBudgetAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:AWaitingAppendWhoseRestoreRequestRolledOff_IsStillRevived_FromItsStreamsRestoreAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:AHeldCopyWhoseNewerCopyRecoveredBeforeThisVersion_IsSettledByTheRestoreStepAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:AHeldWaitingAppendWhoseEventIsStored_IsSettledByTheRestoreStep_AndOneWhoseEventIsNotStaysHeldAsync</tests>
 public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
   /// <summary>
   /// The most requests one cycle restores. A restore copies a whole stream back, so a burst of requests drains over a few
@@ -87,6 +95,12 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
   /// budget spent before their restore ran out. Bounded, so a backlog after an upgrade drains over a few cycles.
   /// </summary>
   public const int REVIVE_BATCH_SIZE = 100;
+
+  /// <summary>
+  /// The most superseded dead letters one cycle settles (#3082): held copies whose message a newer copy's recovery, or
+  /// another path, already stored. Bounded, so the residue an upgrade finds drains over a few cycles.
+  /// </summary>
+  public const int SETTLE_BATCH_SIZE = 100;
 
   private readonly TimeProvider _timeProvider;
   private readonly ILogger _logger;
@@ -149,6 +163,11 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
     var revived = await _reviveAsync(database, _awaitingRestoreBudget(services), limit, cancellationToken).ConfigureAwait(false);
     if (revived > 0) {
       LogRevived(_logger, revived);
+    }
+    // #3082: a held copy whose message already landed is settled, so it is neither held work nor re-driven again.
+    var settled = await _settleSupersededAsync(database, cancellationToken).ConfigureAwait(false);
+    if (settled > 0) {
+      LogSettledSuperseded(_logger, settled);
     }
     foreach (var streamId in await _claimAsync(database, cancellationToken).ConfigureAwait(false)) {
       string? failure;
@@ -232,6 +251,15 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
     return (int)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
+  private async Task<int> _settleSupersededAsync(PostgresArchiveConnection database, CancellationToken cancellationToken) {
+    await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT {_prefix(database)}wh_settle_superseded_dead_letters($1, $2)", connection);
+    command.Parameters.AddWithValue(SETTLE_BATCH_SIZE);
+    command.Parameters.AddWithValue(_timeProvider.GetUtcNow());
+    return (int)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
+
   private async Task<bool> _failAsync(PostgresArchiveConnection database, Guid streamId, string error, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix(database)}wh_fail_archive_restore_request($1, $2, $3)", connection);
@@ -252,6 +280,10 @@ public sealed partial class ArchiveRestoreRequestStep : IMaintenanceStep {
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Made {Count} waiting write(s) due again with a fresh recovery budget: their stream was restored and is open, and they were held only because attempts spent before the restore ran out")]
   static partial void LogRevived(ILogger logger, int count);
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Settled {Count} held dead letter(s) as superseded: their message was already stored, by a newer copy's recovery or another path")]
+  static partial void LogSettledSuperseded(ILogger logger, int count);
 
   [LoggerMessage(Level = LogLevel.Information, Message = "Restored archived stream {StreamId} for its queued restore request; its awaiting dead letters are due for recovery")]
   static partial void LogRestored(ILogger logger, Guid streamId);

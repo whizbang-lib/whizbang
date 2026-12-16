@@ -90,6 +90,17 @@ public class DapperArchiveAppendPolicyTests : PostgresTestBase {
   }
 
   [Test]
+  public async Task AddWhizbangPostgres_RegistersTheIdentityUnresolvedSettlementAsync() {
+    var services = new ServiceCollection().AddWhizbangPostgres(ConnectionString, new JsonSerializerOptions(), false, (string?)null, null);
+    services.AddLogging();
+    await using var provider = services.BuildServiceProvider();
+
+    await Assert.That(provider.GetRequiredService<global::Whizbang.Core.Messaging.IIdentityUnresolvedSettlement>())
+      .IsTypeOf<PostgresIdentityUnresolvedSettlement>()
+      .Because("an operator settles an origin's identity-unresolved rows on either driver (#3070)");
+  }
+
+  [Test]
   public async Task AddWhizbangPostgres_RegistersIntegrityExclusions_AndTheirMaintenanceStepAsync() {
     var services = new ServiceCollection().AddWhizbangPostgres(ConnectionString, new JsonSerializerOptions(), false, (string?)null, null);
     services.AddLogging();

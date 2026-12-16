@@ -180,6 +180,26 @@ public partial class BlueGreenRebuildIntegrationTests {
     await Assert.That(load.TakeRefused()).IsEmpty();
   }
 
+  // A purge by partition key in a staging load drops the held row, and, as outside a rebuild, removes nothing archived, so
+  // the load keeps nothing for its next flush.
+  [Test]
+  public async Task Store_InAStagingLoad_PurgeByPartitionKey_DropsTheHeldRow_AndDefersNothingAsync() {
+    await _execAsync($"CREATE TABLE {TABLE}_bg (LIKE {TABLE} INCLUDING ALL)");
+    var held = Guid.NewGuid();
+    await using var context = CreateDbContext();
+    var store = new EFCorePostgresPerspectiveStore<RebuildBalanceModel>(context, TABLE);
+    var load = new PerspectiveStagingLoad(TABLE + "_bg", 100);
+
+    using (PerspectiveTableRedirect.Begin(TABLE, TABLE + "_bg"))
+    using (PerspectiveStagingLoad.Begin(load)) {
+      await store.UpsertAsync(held, new RebuildBalanceModel { Id = held, Balance = 1m });
+      await store.PurgeByPartitionKeyAsync(held);
+    }
+
+    await Assert.That(load.StagedCount).IsEqualTo(0).Because("the held row is purged before it is loaded");
+    await Assert.That(load.DeferredPurgeCount).IsEqualTo(0);
+  }
+
   /// <summary>
   /// A batched read of rows in a redirected flow (#2513): the staging load answers it, every row absent and no statement
   /// sent, while the load holds none of them; a row it holds, no staging load (a catch-up pass) or a redirect of another

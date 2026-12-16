@@ -105,6 +105,48 @@ public class StrictOrderRebuildHoldSqlTests : EFCoreTestBase {
     await Assert.That(await _lastEventAsync(conn, lapsed)).IsNull().Because("a hold that lapsed writes no cursor");
   }
 
+  // #3028 I3: a strict rebuild's cursor write keeps a rewind flag that says where the history changed, so the rewind still
+  // decides after it, and clears one that does not. Flagged before the rebuild took its holds: one flagged while a hold is
+  // live already refuses the rebuild's write of that cursor.
+  [Test]
+  public async Task Completing_KeepsARewindFlagThatSaysWhereTheHistoryChanged_AndClearsAnyOtherAsync() {
+    await using var conn = await _openAsync();
+    await using var context = CreateDbContext();
+    var (changed, plain, holder) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    var holds = new EFCorePerspectiveRebuildHolds(context);
+    await _cursorAsync(conn, changed, 1);
+    await _cursorAsync(conn, plain, 1);
+    var (changedEvent, plainEvent) = (await _eventAsync(conn, changed), await _eventAsync(conn, plain));
+    foreach (var (stream, trigger, changePoint) in new[] { (changed, changedEvent, (Guid?)changedEvent), (plain, plainEvent, null) }) {
+      await using var flag = new NpgsqlCommand(
+        "UPDATE wh_perspective_cursors SET status = status | 32, rewind_trigger_event_id = @t, history_changed_at = @c "
+        + "WHERE stream_id = @s AND perspective_name = @p", conn);
+      flag.Parameters.AddWithValue("t", trigger);
+      flag.Parameters.Add(new NpgsqlParameter("c", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = (object?)changePoint ?? DBNull.Value });
+      flag.Parameters.AddWithValue("s", stream);
+      flag.Parameters.AddWithValue("p", PERSPECTIVE);
+      await flag.ExecuteNonQueryAsync();
+    }
+    var taken = await holds.TakeAsync(PERSPECTIVE, [changed, plain], holder, _holdFor);
+
+    var lost = await holds.CompleteAsync(
+      [_completion(changed, changedEvent, taken[changed]), _completion(plain, plainEvent, taken[plain])], holder);
+
+    await Assert.That(lost).IsEmpty();
+    await Assert.That(await _flagAsync(conn, changed)).IsEqualTo((32, (Guid?)changedEvent));
+    await Assert.That(await _flagAsync(conn, plain)).IsEqualTo((0, (Guid?)null));
+  }
+
+  private static async Task<(int Flag, Guid? Trigger)> _flagAsync(NpgsqlConnection conn, Guid stream) {
+    await using var cmd = new NpgsqlCommand(
+      "SELECT status & 32, rewind_trigger_event_id FROM wh_perspective_cursors WHERE stream_id = @s AND perspective_name = @p", conn);
+    cmd.Parameters.AddWithValue("s", stream);
+    cmd.Parameters.AddWithValue("p", PERSPECTIVE);
+    await using var reader = await cmd.ExecuteReaderAsync();
+    await reader.ReadAsync();
+    return (reader.GetInt32(0), await reader.IsDBNullAsync(1) ? null : reader.GetGuid(1));
+  }
+
   [Test]
   public async Task Releasing_ClearsOnlyItsOwnHold_AndLeavesTheGenerationAsync() {
     await using var conn = await _openAsync();

@@ -10,7 +10,7 @@ namespace Whizbang.Core.Messaging;
 /// <see cref="StreamIntegrityOptions.MaxRepairDrainAdmissionsPerComparison"/> (#2931) below one, and a
 /// <see cref="StreamIntegrityOptions.RepairAnswerTimeoutMinutes"/> below one, and a re-attribution interval, batch size
 /// or batches-per-pass bound below one (#2008), a paced backfill setting below one (#2092), an audit window cap below one
-/// sequence or an audit window budget below one (#2107), an idle ledger re-check bound below one (#2115), a given-up re-arm wait below one minute or a cap below that wait (#2742), a negative outstanding repair-answer cap (#2184), and an unowned-type origin silence below one day (#2185), and a sealing or seal re-check limit below its floor (#2353), where the options are read,
+/// sequence or an audit window budget below one (#2107), an idle ledger re-check bound below one (#2115), a given-up re-arm wait below one minute or a cap below that wait (#2742), a negative outstanding repair-answer cap (#2184), and an unowned-type origin silence below one day (#2185), and a sealing or seal re-check limit below its floor (#2353), a coverage walk page below one stream (#3087), where the options are read,
 /// naming the configuration key.
 /// </summary>
 /// <remarks>
@@ -38,6 +38,8 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
     }
     _atLeastOne(failures, "MaxRepairDrainAdmissionsPerComparison", options.MaxRepairDrainAdmissionsPerComparison,
       "it bounds the new deficit buckets one comparison adds to the paced repair drain, and a bound below one admits nothing to repair (#2931)");
+    _atLeastOne(failures, "MaxCoverageWalkStreamsPerQuery", options.MaxCoverageWalkStreamsPerQuery,
+      "it is the streams one query of the coverage walk visits, and a page below one stream walks nothing (#3087)");
     _atLeastOne(failures, "ControlMessageTimeToLiveMinutes", options.ControlMessageTimeToLiveMinutes,
       "it is how long a directed integrity request lives at the broker, and below a minute it expires before its addressee reads it (#2078)");
     _atLeastOne(failures, "ReattributionIntervalSeconds", options.ReattributionIntervalSeconds,
@@ -125,10 +127,29 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it bounds the held rows one position request's batch reads, and a bound below one reads none (#2862)");
     _atLeastOne(failures, "OriginPositionFill:MaxPlacementAsksPerCycle", options.OriginPositionFill.MaxPlacementAsksPerCycle,
       "it bounds the verified-placement asks one maintenance cycle sends, and a bound below one sends none (#2979)");
+    _atLeastOne(failures, "OriginPositionFill:PlacedChildReaskMaxRowsRead", options.OriginPositionFill.PlacedChildReaskMaxRowsRead,
+      "it bounds the held events one placed-child re-ask reads, and a bound below one reads none, so no child is asked again (#3067)");
+    _positive(failures, "OriginPositionFill:UnannouncedOriginWarnAfter", options.OriginPositionFill.UnannouncedOriginWarnAfter,
+      "it is how long an origin that never announced it names ids may hold unresolved rows before it is named, and an empty age names it at once (#3070)");
+    _atLeastOne(failures, "OriginPositionFill:HeldSubsetMaxCandidates", options.OriginPositionFill.HeldSubsetMaxCandidates,
+      "it bounds the held events a held-subset search considers, and a bound below one searches none (#3071, #3075)");
+    _atLeastOne(failures, "OriginPositionFill:HeldSubsetMaxCombinations", options.OriginPositionFill.HeldSubsetMaxCombinations,
+      "it bounds the combinations a held-subset search evaluates, and a bound below one evaluates none (#3071, #3075)");
+    if (!(options.OriginPositionFill.UnknownHeavyRatio > 0 && options.OriginPositionFill.UnknownHeavyRatio <= 1)) {
+      failures.Add($"Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyRatio must be greater than 0 and at most 1 (was {options.OriginPositionFill.UnknownHeavyRatio}); it is the share of unknown answers from which an origin is judged to answer unknown for nearly everything (#3086).");
+    }
+    _atLeastOne(failures, "OriginPositionFill:UnknownHeavyMinAnswers", options.OriginPositionFill.UnknownHeavyMinAnswers,
+      "it is the fewest recent answers an origin's unknown share is judged over, and a sample below one judges on nothing (#3086)");
     _atLeastOne(failures, "ArchivedPositionIndex:BatchSize", options.ArchivedPositionIndex.BatchSize,
       "it bounds the archived objects one maintenance cycle reads back, and a bound below one reads none, so their positions are never recorded (#2708)");
     _positive(failures, "ArchivedPositionIndex:MaxCycleDuration", options.ArchivedPositionIndex.MaxCycleDuration,
       "it is the time one maintenance cycle spends reading archived objects back, and an empty budget reads none (#2708)");
+    _atLeastOne(failures, "DoubledDigestBucketRepair:ScanStreamsPerCycle", options.DoubledDigestBucketRepair.ScanStreamsPerCycle,
+      "it bounds the streams one maintenance cycle walks to find buckets a restore before 1255 counted twice, and a bound below one walks none (#3072)");
+    _atLeastOne(failures, "DoubledDigestBucketRepair:MaxRepairsPerCycle", options.DoubledDigestBucketRepair.MaxRepairsPerCycle,
+      "it bounds the doubled buckets one maintenance cycle repairs, and a bound below one repairs none (#3072)");
+    _atLeastOne(failures, "DoubledDigestBucketRepair:GroupsPerCycle", options.DoubledDigestBucketRepair.GroupsPerCycle,
+      "it bounds the groups one maintenance cycle checks, gives back and rebuilds removed rows for, and a bound below one takes none (#3074)");
     _atLeastOne(failures, "Exclusions:BatchSize", options.Exclusions.BatchSize,
       "it is the events one maintenance batch marks or unmarks, and a batch below one applies nothing (#2588)");
     _positive(failures, "Exclusions:LogRetention", options.Exclusions.LogRetention,

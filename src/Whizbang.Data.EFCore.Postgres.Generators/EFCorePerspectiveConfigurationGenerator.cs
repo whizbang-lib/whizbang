@@ -658,7 +658,8 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
   /// </summary>
   private static string _generatePhysicalFieldConfigurations(
       ImmutableArray<PhysicalFieldInfo> physicalFields,
-      string tableName) {
+      string tableName,
+      bool keepsLives) {
     if (physicalFields.IsEmpty) {
       return string.Empty;
     }
@@ -704,7 +705,7 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
         continue;
       }
 
-      _appendPhysicalFieldIndexes(sb, field, tableName);
+      _appendPhysicalFieldIndexes(sb, field, tableName, keepsLives);
     }
 
     if (physicalFields.Any(f => f.IsSharedVector)) {
@@ -722,14 +723,15 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
   /// <summary>
   /// Appends the index a physical field declares, if any: a plain or unique index, or a vector index.
   /// </summary>
-  private static void _appendPhysicalFieldIndexes(StringBuilder sb, PhysicalFieldInfo field, string tableName) {
+  private static void _appendPhysicalFieldIndexes(StringBuilder sb, PhysicalFieldInfo field, string tableName, bool keepsLives) {
     // Generate index if configured
     if (field.IsIndexed && !field.IsVector) {
       var indexName = $"ix_{tableName}_{field.ColumnName}";
       if (field.IsUnique) {
         sb.AppendLine($"      entity.HasIndex(\"{field.ColumnName}\")");
         sb.AppendLine($"        .HasDatabaseName(\"{indexName}\")");
-        sb.AppendLine("        .IsUnique();");
+        // #3063: a value is unique among the live records; a keyed model keeps no lives, so its index has no filter.
+        sb.AppendLine(keepsLives ? "        .IsUnique()\n        .HasFilter(\"deleted_id = '00000000-0000-0000-0000-000000000000'\");" : "        .IsUnique();");
       } else {
         sb.AppendLine($"      entity.HasIndex(\"{field.ColumnName}\")");
         sb.AppendLine($"        .HasDatabaseName(\"{indexName}\");");
@@ -989,7 +991,7 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
         "Whizbang.Data.EFCore.Postgres.Generators.Templates.Snippets"
     );
 
-    var physicalFieldConfigs = _generatePhysicalFieldConfigurations(perspective.PhysicalFields, perspective.TableName);
+    var physicalFieldConfigs = _generatePhysicalFieldConfigurations(perspective.PhysicalFields, perspective.TableName, perspective.RowKeyColumns is null);
 
     // No temporal conversion is emitted. The canonical temporal form is applied by a convention
     // every generated context carries, which walks the model Entity Framework built and so reaches
@@ -1018,7 +1020,13 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
   /// </summary>
   /// <remarks>A keyed row's key names its row-key columns, so it is declared after them, at the end of the configuration.</remarks>
   private static string _keyOf(PerspectiveInfo perspective) =>
-    perspective.RowKeyColumns is null ? "entity.HasKey(e => e.Id);" : "// Keyed model (#3013): the composite key is declared after its columns.";
+    perspective.RowKeyColumns is null
+      ? "// #3063: a stream's records are keyed by the stream and their life: the deleting event's id, the sentinel on the\n"
+        + "      // live record. The life is a field of the row, so the sentinel never surfaces; DeletedId reads it.\n"
+        + "      entity.Property<global::System.Guid>(\"_deletedId\").HasColumnName(\"deleted_id\");\n"
+        + "      entity.Property(e => e.DeletedAt).HasColumnName(\"deleted_at\");\n"
+        + "      entity.HasKey(\"Id\", \"_deletedId\");"
+      : "// Keyed model (#3013): the composite key is declared after its columns.";
 
   /// <summary>A keyed model's composite key (#3013): the stream id, then each row-key column in order.</summary>
   private static string _compositeKeyOf(PerspectiveInfo perspective) =>

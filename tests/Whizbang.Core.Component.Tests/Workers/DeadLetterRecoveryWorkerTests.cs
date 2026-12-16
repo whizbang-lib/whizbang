@@ -1753,4 +1753,17 @@ public class DeadLetterRecoveryWorkerTests {
     await worker.StopAsync(CancellationToken.None);
   }
 
+  /// <summary>
+  /// #3080: a store written before canary campaigns could be listed and closed implements neither, and the interface's
+  /// defaults answer for it: it lists none, which keeps the worker on the campaigns it started itself, and it closes none,
+  /// so the worker never logs a campaign as abandoned that the store did not close.
+  /// </summary>
+  [Test]
+  public async Task AStoreThatCannotListOrCloseCampaigns_ListsNone_AndClosesNoneAsync() {
+    IDeadLetterRecoveryService store = new FakeRecoveryService();
+
+    await Assert.That(await store.ListUnresolvedCampaignsAsync()).IsNull();
+    await Assert.That(await store.AbandonCampaignAsync("fp-abc123def45678", "gen-1")).IsFalse()
+      .Because("a store that cannot close a campaign closed none");
+  }
 }

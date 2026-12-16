@@ -208,3 +208,14 @@ public enum HeldWindowVerdict {
 /// <param name="Held">The placed fold, combined with the sequence-less fold when one is held; null when nothing is.</param>
 /// <docs>resilience/stream-integrity#events-held-without-an-origin-sequence</docs>
 public readonly record struct HeldWindowPlacement(HeldWindowVerdict Verdict, StreamDigest? Held);
+
+/// <summary>
+/// #3071, #3075: what the held-subset search did for one (tenant, type) bucket of a one-epoch window.
+/// </summary>
+/// <param name="TenantScope">The bucket's tenant ('' when none).</param>
+/// <param name="EventType">The bucket's type.</param>
+/// <param name="Outcome"><c>placed</c>, <c>no-match</c>, <c>ambiguous</c>, <c>candidates-over-cap</c>,
+/// <c>subset-size-over-cap</c>, <c>combinations-over-cap</c>, <c>not-one-epoch</c> or <c>no-deficit</c>.</param>
+/// <param name="Placed">The events placed; 0 unless the outcome is <c>placed</c>.</param>
+/// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+public readonly record struct HeldSubsetOutcome(string TenantScope, string EventType, string Outcome, int Placed);

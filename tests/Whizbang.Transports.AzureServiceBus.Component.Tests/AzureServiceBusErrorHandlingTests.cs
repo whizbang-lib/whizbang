@@ -1089,11 +1089,11 @@ public class AzureServiceBusErrorHandlingTests {
   }
 
   /// <summary>
-  /// Errors that are not ServiceBusy never touch the accept loop.
+  /// Errors that are not ServiceBusy never touch the accept loop. A missing or disabled entity is the exception: the
+  /// processor is held back with its own backoff (#3118, AzureServiceBusUnavailableEntityBackoffTests).
   /// </summary>
   [Test]
   [Timeout(60000)]
-  [Arguments(ServiceBusFailureReason.MessagingEntityNotFound)]
   [Arguments(ServiceBusFailureReason.MessageLockLost)]
   [Arguments(ServiceBusFailureReason.QuotaExceeded)]
   public async Task BatchProcessorError_NonThrottleReason_LeavesTheAcceptLoopRunningAsync(
@@ -1185,13 +1185,14 @@ public class AzureServiceBusErrorHandlingTests {
   }
 
   /// <summary>
-  /// The single-message subscription path takes the error handler without stop/start delegates,
+  /// The single-message subscription path is wired with pausesOnThrottle off (its stop/start delegates serve only the
+  /// unavailable-entity retry, #3118),
   /// so a throttle there is logged but never pauses the accept loop.
   /// </summary>
   /// <remarks>
   /// Pinned so the asymmetry is visible rather than assumed. The governor exists for concurrent
   /// accept slots, which is the batch path; if the single path ever grows concurrency it needs
-  /// the delegates too, and this test is where that shows up.
+  /// pausesOnThrottle on too, and this test is where that shows up.
   /// </remarks>
   [Test]
   [Timeout(60000)]
@@ -1210,6 +1211,6 @@ public class AzureServiceBusErrorHandlingTests {
       .Because("the single-message path has no accept-loop delegates to pause with");
     await Assert.That(processor.StopCount).IsEqualTo(0)
       .Because("the single-message path has no concurrent accept slots to shed, so it is wired "
-             + "without the pause delegates");
+             + "without a throttle pause");
   }
 }

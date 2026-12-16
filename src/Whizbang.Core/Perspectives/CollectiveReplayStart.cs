@@ -34,6 +34,29 @@ public sealed record CollectiveReplayStart(string? TenantId, Guid? AfterEventId 
   public long? CollectivesThroughSequence { get; init; }
 
   /// <summary>
+  /// The row the replay folds (#3028): the record whose stamps it reads. Null for a caller that names no row, whose replay
+  /// folds no stamp and keeps the rule before stamping for every collective.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#stamped-applies-on-replay</docs>
+  public Guid? RowId { get; init; }
+
+  /// <summary>
+  /// The highest stamp the snapshot the replay starts from holds (#3028 I5): the replay folds the row's stamps above it.
+  /// Zero for a replay from the stream's start, and null for a snapshot that records no stamp mark (one an earlier release
+  /// wrote), from which the replay folds the stamps anchored at the snapshot's event or at an event it folds.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#stamped-applies-on-replay</docs>
+  public long? StampMark { get; init; }
+
+  /// <summary>
+  /// The perspective the replay rebuilds the row of (#3028 I3): its cursor says where the row's history changed, so a
+  /// rewind decides again the collectives whose cut is at or after that point. Null reads no change point, and the replay
+  /// folds the row's stamps as they are.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#a-history-change-decides-again</docs>
+  public string? PerspectiveName { get; init; }
+
+  /// <summary>
   /// Whether <paramref name="collective"/> was committed after the replay's start, so the replay folds it: always for a
   /// replay from the stream's start; past the snapshot's <see cref="CollectivesThroughSequence"/> when it records one (a
   /// collective still unstamped is past it, because every collective the snapshot holds was stamped when it was taken);

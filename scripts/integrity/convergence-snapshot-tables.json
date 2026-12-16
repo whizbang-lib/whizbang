@@ -88,7 +88,7 @@
     },
     {
       "name": "wh_integrity_ledger", "order": "origin_service_id, tenant_scope, event_type, stream_id, window_from",
-      "scrub": { "tenant_scope": "tenant", "event_type": "type", "trace_parent": "null", "lost_reason": "keep" },
+      "scrub": { "tenant_scope": "tenant", "event_type": "type", "trace_parent": "null", "lost_reason": "keep", "lost_note": "redact" },
       "churn": [
         "last_reported_at", "last_repair_at", "repair_attempts", "last_touched", "answer_pending_until", "answered_at", "rechecked_at",
         "trace_parent", "trace_request_id", "walk_after", "walk_request_id", "given_up_rearms", "counted_short_at"
@@ -118,6 +118,40 @@
       "scrub": { "tenant_scope": "tenant", "event_type": "type" }, "churn": ["recorded_at"]
     },
     { "name": "wh_origin_position_unknown", "order": "event_id", "churn": ["recorded_at", "answers"] },
+    { "name": "wh_unreturned_removed_events", "order": "origin_service_id, scope_tenant, event_type, digest_id",
+      "scrub": { "scope_tenant": "tenant", "event_type": "type" }, "churn": ["recorded_at"] },
+    {
+      "name": "wh_removed_row_findings", "order": "origin_service_id, scope_tenant, event_type",
+      "scrub": { "scope_tenant": "tenant", "event_type": "type", "shape": "keep" }, "churn": ["updated_at", "reported"]
+    },
+    {
+      "name": "wh_removed_rebuilds", "order": "origin_service_id, scope_tenant, event_type",
+      "scrub": { "scope_tenant": "tenant", "event_type": "type", "refused_reason": "keep" }, "churn": ["listed"]
+    },
+    {
+      "name": "wh_removed_rebuild_streams", "order": "origin_service_id, scope_tenant, event_type, stream_id",
+      "scrub": { "scope_tenant": "tenant", "event_type": "type", "source": "keep" }, "churn": ["read"]
+    },
+    {
+      "name": "wh_removed_rebuild_lines", "order": "origin_service_id, scope_tenant, event_type, digest_id",
+      "scrub": { "scope_tenant": "tenant", "event_type": "type" }
+    },
+    { "name": "wh_origin_position_answer_stats", "order": "origin_service_id", "churn": ["answered", "unknown", "updated_at", "reported"] },
+    {
+      "name": "wh_doubled_digest_buckets", "order": "origin_service_id, scope_tenant, event_type, stream_id",
+      "scrub": { "scope_tenant": "tenant", "event_type": "type", "refused_reason": "keep" }, "churn": ["refused_at"]
+    },
+    { "name": "wh_integrity_ledger_backpressure", "order": "origin_service_id", "churnTable": true },
+    {
+      "name": "wh_integrity_operator_settlements", "order": "settled_at, settlement_id",
+      "scrub": { "reason": "redact", "requested_by": "service" }
+    },
+    { "name": "wh_placed_child_reask_streams", "order": "origin_service_id, stream_id", "churn": ["read_through"] },
+    { "name": "wh_service_integrity_capabilities", "order": "service_name", "scrub": { "service_name": "service" }, "heartbeat": ["announced_at"] },
+    {
+      "name": "wh_verified_placement_subset_outcomes", "order": "origin_service_id, scope_tenant, event_type, epoch_id",
+      "scrub": { "scope_tenant": "tenant", "event_type": "type", "outcome": "keep" }, "churn": ["candidates", "recorded_at"]
+    },
     { "name": "wh_origin_position_walk", "order": "origin_service_id", "churnTable": true },
     { "name": "wh_origin_version_walk", "order": "origin_service_id", "churnTable": true },
     { "name": "wh_placed_child_origin_ids", "order": "event_id", "scrub": { "scope_tenant": "tenant", "event_type": "type" }, "churn": ["recorded_at"] },
@@ -152,10 +186,11 @@
       "tables": [
         "wh_perspective_applied", "wh_perspective_cursors", "wh_perspective_events", "wh_perspective_evictions", "wh_perspective_forms",
         "wh_perspective_registry", "wh_perspective_row_hold", "wh_perspective_snapshots", "wh_apply_fold_watermarks", "wh_apply_paths",
-        "wh_collective_apply_progress", "wh_collective_ordering_heads", "wh_row_eviction_journal", "wh_physical_column_fills",
+        "wh_collective_apply_progress", "wh_collective_models", "wh_collective_stamps", "wh_collective_stamps_archive", "wh_collective_retention_losses", "wh_collective_absences",
+        "wh_collective_recaptures", "wh_collective_recapture_applies", "wh_collective_handler_fingerprints", "wh_collective_legacy_settles", "wh_collective_ordering_heads", "wh_row_eviction_journal", "wh_physical_column_fills",
         "wh_shared_vector_fields", "wh_event_vector_paths", "wh_packed_vector_paths", "wh_vector_unpack_request", "wh_stored_form_migrations",
         "wh_event_archive_cursors", "wh_event_archive_rows", "wh_replay_order_catch_up", "wh_superseded_events", "wh_superseding_history",
-        "wh_lifecycle_completions", "wh_receptor_handled", "wh_receptor_handled_coverage", "wh_receptor_handled_default"
+        "wh_lifecycle_completions", "wh_receptor_handled", "wh_receptor_handled_coverage", "wh_receptor_handled_default", "wh_perspective_life_keys", "wh_soft_delete_backfills", "wh_perspective_archived_lives"
       ]
     },
     {

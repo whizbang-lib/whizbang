@@ -282,6 +282,9 @@ internal sealed class IntegrityServiceNode : IAsyncDisposable {
     services.AddSingleton<IDispatcher>(spec.Dispatcher);
     services.AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(json));
     services.AddSingleton<IServiceInstanceProvider>(new IntegrityWireInstance(spec.ServiceName));
+    // #3087: the capability the Postgres driver registers, which the hello, the answers and the heartbeat carry.
+    services.AddSingleton(new Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement(
+      Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS));
     services.AddSingleton(Options.Create(spec.Options));
     // The durable, coordinator-backed ledger the turnkey registration uses.
     services.AddSingleton<IIntegrityRepairLedger>(sp =>

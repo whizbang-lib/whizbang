@@ -331,6 +331,18 @@ public enum MessageFailureReason {
   DerivedIdCollision = 34,
 
   /// <summary>
+  /// The receiver's security policy requires a security context and the message carries none it can establish one from
+  /// (a <see cref="Whizbang.Core.Security.Exceptions.SecurityContextRequiredException"/>), so the inbox worker moved the
+  /// row to the dead-letter store at its first refusal, before any receptor ran (#3079). Not retried: the same stored
+  /// envelope is refused the same way every time, so recovery holds it for review. The fix is at the sender, which must
+  /// send it with a context (<c>AsSystem()</c>, a tenant, or the caller's own), or in the receiver's policy (the type's
+  /// exemption). Distinct from <see cref="SecurityContextEstablishmentFailure"/>, a timeout, which is transient.
+  /// </summary>
+  /// <docs>fundamentals/security/message-security#exceptions</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerSecurityContextRequiredTests.cs:AMissingRequiredContext_DeadLettersAsSecurityContextRequired_NotMaxAttemptsAsync</tests>
+  SecurityContextRequired = 35,
+
+  /// <summary>
   /// Unclassified error - reason not determined. Numbered far above the classified reasons so a
   /// new one can be appended without moving it, and last so the members read in value order.
   /// </summary>

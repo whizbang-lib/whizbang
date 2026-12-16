@@ -144,6 +144,16 @@ public sealed record OriginPositionsAnswer : ICommand, IControlPlaneMessage {
   /// </summary>
   /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
   public bool AnswersStreamVersions { get; init; }
+
+  /// <summary>
+  /// #3087: the answering instance's integrity capability level (<see cref="Whizbang.Core.Addressing.IntegrityCapability"/>),
+  /// the same value its hello and its heartbeat carry. The asker accepts the answer as evidence only for the questions that
+  /// level can answer: a composite child's unknown, and a placed child's origin id, need
+  /// <see cref="Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS"/>; a plain position needs none. An
+  /// answer from an instance that predates the field reads as <see cref="Whizbang.Core.Addressing.IntegrityCapability.NONE"/>.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-counts-only-for-the-questions-its-level-can-answer</docs>
+  public int IntegrityLevel { get; init; }
 }
 
 /// <summary>
@@ -286,6 +296,72 @@ public sealed class OriginPositionFillOptions {
   /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.StreamVersions.cs:Step_AsksForStreamVersions_WithinItsOwnBudget_AndTheAnswerFillsThemAsync</tests>
   public int StreamVersionBatchesPerCycle { get; set; } = 10;
+
+  /// <summary>
+  /// The most held events one placed-child re-ask reads to find the composite children to ask their origin's ids for again
+  /// (<c>...:OriginPositionFill:PlacedChildReaskMaxRowsRead</c>, default 2,000, #3067). The re-ask reads the streams recorded
+  /// as a settled identity difference through the stream index, and the next ask goes on where this one stopped, so a large
+  /// identity backlog is read across asks and never in one statement. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PlacedChildReaskSqlTests.cs:Ask_ReadsAtMostItsBoundOfHeldEventsPerCall_AndGoesOnWhereItStoppedAsync</tests>
+  public int PlacedChildReaskMaxRowsRead { get; set; } = DEFAULT_PLACED_CHILD_REASK_MAX_ROWS_READ;
+
+  /// <summary>
+  /// How long an origin that never announced that it names its composite children's ids may hold unresolved identity rows
+  /// before it is named to an operator (<c>...:OriginPositionFill:UnannouncedOriginWarnAfter</c>, default 7 days, #3070).
+  /// Such an origin (an earlier release) is never asked for the ids, so its rows stay unresolved and hold its seal; nothing
+  /// times them out. Once its oldest such row is this old, the fill logs one warning naming the origin and its row count, so
+  /// an operator upgrades it. Must be positive.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PlacedChildReask.cs:Step_CountsUnresolvedRowsByOrigin_AndWarnsOnceAboutAnOriginThatNeverAnnounced_PastTheAgeAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
+  public TimeSpan UnannouncedOriginWarnAfter { get; set; } = TimeSpan.FromDays(7);
+
+  /// <summary>
+  /// The most held events of a (tenant, type) bucket the held-subset search considers (<c>...:OriginPositionFill:HeldSubsetMaxCandidates</c>,
+  /// default 24, #3071, #3075). In a window that is one epoch, the subset of the bucket's held events whose size is the deficit
+  /// and whose digest is the difference is placed there by verification; a bucket holding more candidates than this is not
+  /// searched, places nothing and records why. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Subset.cs:Subset_MoreCandidatesThanTheCap_PlacesNothing_AndRecordsWhyAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
+  public int HeldSubsetMaxCandidates { get; set; } = 24;
+
+  /// <summary>
+  /// The most combinations the held-subset search evaluates for one bucket (<c>...:OriginPositionFill:HeldSubsetMaxCombinations</c>,
+  /// default 4,096, #3071, #3075). Only subsets of three or fewer events, or of all but three or fewer, are searched; past this
+  /// many combinations the search places nothing and records why. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Subset.cs:Match_MoreCombinationsThanTheCap_PicksNoneAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_BindsFromItsSectionAsync</tests>
+  public int HeldSubsetMaxCombinations { get; set; } = 4096;
+
+  /// <summary>
+  /// The share of unknown answers from which an origin is judged to answer unknown for nearly everything
+  /// (<c>...:OriginPositionFill:UnknownHeavyRatio</c>, default 0.9, #3086), over at least <see cref="UnknownHeavyMinAnswers"/>
+  /// recent answers. Such an origin is not caught up with (its asks keep to <see cref="MaxBatchesPerCycle"/>), one alert
+  /// names it, and its events are not escalated one by one; it clears on its own once the share falls below this. Greater
+  /// than 0 and at most 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-that-answers-unknown-for-nearly-everything</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_JudgesAnUnanswerableOrigin_AtNinetyPercentOverAThousandAnswers_AndBindsBothAsync</tests>
+  public double UnknownHeavyRatio { get; set; } = 0.9;
+
+  /// <summary>
+  /// The fewest recent answers an origin's unknown share is judged over (<c>...:OriginPositionFill:UnknownHeavyMinAnswers</c>,
+  /// default 1,000, #3086); the sample is kept recent by halving once it passes four times this. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-that-answers-unknown-for-nearly-everything</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs:OriginPositionFill_JudgesAnUnanswerableOrigin_AtNinetyPercentOverAThousandAnswers_AndBindsBothAsync</tests>
+  public int UnknownHeavyMinAnswers { get; set; } = 1000;
+
+  /// <summary>The default of <see cref="PlacedChildReaskMaxRowsRead"/>.</summary>
+  public const int DEFAULT_PLACED_CHILD_REASK_MAX_ROWS_READ = 2_000;
 }
 
 /// <summary>

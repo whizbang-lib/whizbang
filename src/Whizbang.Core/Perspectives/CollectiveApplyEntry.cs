@@ -48,11 +48,11 @@ namespace Whizbang.Core.Perspectives;
 /// the third argument.
 /// </param>
 /// <param name="BatchSizeOverride">
-/// Per-handler override for <see cref="CollectiveApplyOptions.BatchSize"/>; <c>0</c> inherits the global
+/// Per-handler override for <see cref="CollectiveDefaults.BatchSize"/>; <c>0</c> inherits the global
 /// default. Emitted from <c>[CollectiveApplyFor(BatchSize = …)]</c>.
 /// </param>
 /// <param name="StatementTimeoutSecondsOverride">
-/// Per-handler override for <see cref="CollectiveApplyOptions.StatementTimeoutSeconds"/>; <c>0</c> inherits the
+/// Per-handler override for <see cref="CollectiveDefaults.StatementTimeoutSeconds"/>; <c>0</c> inherits the
 /// global default. Emitted from <c>[CollectiveApplyFor(StatementTimeoutSeconds = …)]</c>.
 /// </param>
 /// <docs>fundamentals/messaging/collective-events</docs>
@@ -84,6 +84,24 @@ public sealed record CollectiveApplyEntry(
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveApplyEntryTests.cs:EntryKey_DiffersForTwoMethodsOfOneHandlerAsync</tests>
   public string EntryKey =>
     TypeNameFormatter.FormatClrTypeName(HandlerType) + "." + MethodName + ":" + TypeNameFormatter.FormatClrTypeName(ModelType);
+
+  /// <summary>The handler's <c>[CollectiveApplyFor(SoftDeletedRows = ...)]</c>; <c>Inherit</c> takes the consumer's default.</summary>
+  public SoftDeletedRowTreatment SoftDeletedRowsOverride { get; init; }
+
+  /// <summary>The handler's <c>[CollectiveApplyFor(ArchivedRows = ...)]</c>; <c>Inherit</c> takes the consumer's default.</summary>
+  public AbsentRowTreatment ArchivedRowsOverride { get; init; }
+
+  /// <summary>The handler's <c>[CollectiveApplyFor(EvictedRows = ...)]</c>; <c>Inherit</c> takes the consumer's default.</summary>
+  public AbsentRowTreatment EvictedRowsOverride { get; init; }
+
+  /// <summary>
+  /// The generator's fingerprint of the handler method's code (#3028 addendum A.5): SHA-256, as lowercase hex, of the
+  /// method's tokens with trivia removed, so a comment or a blank line changes nothing and any change to the code does.
+  /// The startup drift report compares it with the value it stored the last time; null for an entry built by hand.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#when-the-code-or-the-defaults-change</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/CollectiveApplyHandlerHashTests.cs</tests>
+  public string? HandlerHash { get; init; }
 
   /// <summary>
   /// The perspective fan-out this entry applies (#2620), or <see langword="null"/> for a <c>[CollectiveApplyFor]</c>

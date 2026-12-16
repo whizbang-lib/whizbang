@@ -44,8 +44,8 @@ public static class PerspectiveRowVersionCommands {
   /// <returns>The statement, taking a single <c>@id</c> parameter.</returns>
   public static string ReadForApplySql(string qualifiedTable) {
     ArgumentException.ThrowIfNullOrWhiteSpace(qualifiedTable);
-    return "SELECT xmin, metadata->>'EventId', metadata->>'EventType', metadata->>'CommitSequence', scope::text FROM "
-      + qualifiedTable + " WHERE id = @id";
+    return "SELECT xmin, metadata->>'EventId', metadata->>'EventType', metadata->>'CommitSequence', scope::text, "
+      + "metadata->>'LifeId' FROM " + qualifiedTable + " WHERE id = @id";
   }
 
   /// <summary>The read of a row's current version alone.</summary>
@@ -55,9 +55,18 @@ public static class PerspectiveRowVersionCommands {
   /// move it between this check and the write that follows.
   /// </param>
   /// <returns>The statement, taking a single <c>@id</c> parameter.</returns>
-  public static string ReadVersionSql(string qualifiedTable, bool lockRow) {
+  public static string ReadVersionSql(string qualifiedTable, bool lockRow) => ReadVersionSql(qualifiedTable, lockRow, string.Empty);
+
+  /// <summary>The read of a row's current version alone, narrowed by <paramref name="livePredicate"/> (#3063).</summary>
+  /// <param name="qualifiedTable">The quoted, schema-qualified perspective table.</param>
+  /// <param name="lockRow">Hold the row for the rest of the caller's transaction (<c>FOR UPDATE</c>).</param>
+  /// <param name="livePredicate">The predicate, with a leading <c>AND</c>, that narrows the read to the live record.</param>
+  /// <returns>The statement, taking a single <c>@id</c> parameter.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteStoreSqlTests.cs:TheUpsert_LandsOnTheLiveRecord_AndNeverTouchesADeletedOneAsync</tests>
+  public static string ReadVersionSql(string qualifiedTable, bool lockRow, string livePredicate) {
     ArgumentException.ThrowIfNullOrWhiteSpace(qualifiedTable);
-    return "SELECT xmin FROM " + qualifiedTable + " WHERE id = @id" + (lockRow ? " FOR UPDATE" : string.Empty);
+    ArgumentNullException.ThrowIfNull(livePredicate);
+    return "SELECT xmin FROM " + qualifiedTable + " WHERE id = @id" + livePredicate + (lockRow ? " FOR UPDATE" : string.Empty);
   }
 
   /// <summary>
@@ -83,6 +92,34 @@ public static class PerspectiveRowVersionCommands {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveRowVersionCommandsTests.cs</tests>
   public static bool OrdersOnEventId(bool isVersionedTarget, ProcessingMode? mode) =>
     isVersionedTarget && mode is not ProcessingMode.Rebuild;
+
+  /// <summary>
+  /// The clause a replay write adds to <see cref="OrderingGuard"/> when it consults its row's change point (#3028 I3): a
+  /// removal that moved the row's cursor back below the row's recorded position flagged the rewind and recorded where the
+  /// history changed (<c>history_changed_at</c>). While that flag is set, the write lowers the recorded position to an
+  /// incoming one at or above the change point's, in its own statement. An ordinary late event's change point carries a
+  /// fresh commit sequence, above the row's position, so it never lowers it; with no flag the clause admits nothing.
+  /// </summary>
+  /// <param name="prefix">The schema prefix of the cursor and event tables (empty for the search path).</param>
+  /// <param name="rowId">The SQL expression for the row's id: its stream.</param>
+  /// <param name="perspective">The SQL expression for the perspective whose cursor records the change point.</param>
+  /// <param name="incoming">The SQL expression for the incoming metadata.</param>
+  /// <param name="isVersionedTarget">Whether the write orders on the event id, as <see cref="OrderingGuard"/> takes it.</param>
+  /// <returns>A boolean SQL expression, true when the change point admits the write.</returns>
+  /// <docs>fundamentals/messaging/collective-events#a-history-change-decides-again</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperRowHistoryChangeGuardTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectiveStampingConvergenceTests.cs:H07_RewriteRemovesTheAnchor_ReDecidesAtTheCommitOrderCutOfTheAnchorAsync</tests>
+  public static string HistoryChangeGuard(string prefix, string rowId, string perspective, string incoming, bool isVersionedTarget) {
+    ArgumentNullException.ThrowIfNull(prefix);
+    ArgumentException.ThrowIfNullOrWhiteSpace(rowId);
+    ArgumentException.ThrowIfNullOrWhiteSpace(perspective);
+    ArgumentException.ThrowIfNullOrWhiteSpace(incoming);
+    var admits = isVersionedTarget
+      ? $"{incoming}->>'EventId' >= hc.history_changed_at::text"
+      : $"({incoming}->>'CommitSequence')::bigint >= he.commit_sequence";
+    return $"EXISTS (SELECT 1 FROM {prefix}wh_perspective_cursors hc JOIN {prefix}wh_event_store he ON he.event_id = hc.history_changed_at "
+      + $"WHERE hc.stream_id = {rowId} AND hc.perspective_name = {perspective} AND (hc.status & 32) <> 0 AND {admits})";
+  }
 
   /// <summary>
   /// The ordering guard a write is conditioned on, so an event the row has already moved past is
@@ -141,7 +178,7 @@ public static class PerspectiveRowVersionCommands {
     if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       return new PerspectiveApplyRead(PerspectiveRowVersion.Absent, null);
     }
-    return await _applyReadAtAsync(reader, 0, cancellationToken).ConfigureAwait(false);
+    return await ApplyReadAtAsync(reader, 0, lifeOrdinal: 5, cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -154,8 +191,8 @@ public static class PerspectiveRowVersionCommands {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectivePrepareCompleteIntegrationTests.StateSource.cs</tests>
   public static string ReadForApplyManySql(string qualifiedTable) {
     ArgumentException.ThrowIfNullOrWhiteSpace(qualifiedTable);
-    return "SELECT id, xmin, metadata->>'EventId', metadata->>'EventType', metadata->>'CommitSequence', scope::text FROM "
-      + qualifiedTable + " WHERE id = ANY(@ids)";
+    return "SELECT id, xmin, metadata->>'EventId', metadata->>'EventType', metadata->>'CommitSequence', scope::text, "
+      + "metadata->>'LifeId' FROM " + qualifiedTable + " WHERE id = ANY(@ids)";
   }
 
   /// <summary>The apply reads of <see cref="ReadForApplyManySql"/>'s result, by row id; an absent row is left out.</summary>
@@ -170,20 +207,22 @@ public static class PerspectiveRowVersionCommands {
     var reads = new Dictionary<Guid, PerspectiveApplyRead>();
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       var id = await reader.GetFieldValueAsync<Guid>(0, cancellationToken).ConfigureAwait(false);
-      reads[id] = await _applyReadAtAsync(reader, 1, cancellationToken).ConfigureAwait(false);
+      reads[id] = await ApplyReadAtAsync(reader, 1, lifeOrdinal: 6, cancellationToken).ConfigureAwait(false);
     }
     return reads;
   }
 
   /// <summary>Maps the apply-read columns of the current row, starting at <paramref name="first"/> (the <c>xmin</c>).</summary>
-  private static async Task<PerspectiveApplyRead> _applyReadAtAsync(
-      DbDataReader reader, int first, CancellationToken cancellationToken) {
+  internal static async Task<PerspectiveApplyRead> ApplyReadAtAsync(
+      DbDataReader reader, int first, int lifeOrdinal, CancellationToken cancellationToken) {
     var metadata = new PerspectiveMetadata {
       EventId = await _textAsync(reader, first + 1, cancellationToken).ConfigureAwait(false) ?? string.Empty,
       EventType = await _textAsync(reader, first + 2, cancellationToken).ConfigureAwait(false) ?? string.Empty,
       CommitSequence = await _textAsync(reader, first + 3, cancellationToken).ConfigureAwait(false) is { } sequence
         ? long.Parse(sequence, NumberStyles.Integer, CultureInfo.InvariantCulture)
         : null,
+      // #3028: the record's life, which the next write carries forward.
+      LifeId = await _textAsync(reader, lifeOrdinal, cancellationToken).ConfigureAwait(false),
     };
     var xmin = await reader.GetFieldValueAsync<uint>(first, cancellationToken).ConfigureAwait(false);
     // A perspective row's scope column is NOT NULL and always holds an object, in both drivers.

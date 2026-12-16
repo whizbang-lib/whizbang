@@ -2080,6 +2080,8 @@ public sealed partial class IntegrityManifestReceptor(
     var matched = new List<StreamDigest>();
     // #3014: the buckets that matched only with the events held without the origin's sequence counted in.
     var completedByHeld = new List<StreamDigest>();
+    // #3071, #3075: the buckets whose held events cover the deficit without all of them belonging in the window.
+    var heldSubsets = new List<(StreamDigest Origin, StreamDigest? Mine)>();
     var undecided = false;
     var bulkCandidates = new List<(StreamDigest Origin, StreamDigest? Mine, long Deficit)>();
     // #3035: a whole-history answer compares this service's stored digests, which fold each placed child under its legacy id.
@@ -2104,6 +2106,11 @@ public sealed partial class IntegrityManifestReceptor(
         continue;
       }
       var mine = placement.Held;
+      if (windowed && placement.Verdict == HeldWindowVerdict.Undecided && (placed?.EventCount ?? 0) < origin.EventCount) {
+        // #3071, #3075: a subset of the held events may be what the window lacks; searched below, and a mismatch if not.
+        heldSubsets.Add((origin, mine));
+        continue;
+      }
       if (!message.Recomputed && !windowed && IntegrityDigestMath.IsInsideSettle(origin.UpdatedAt, mine?.UpdatedAt, settle)) {
         continue;   // windowed folds already exclude unsettled rows on both sides.
       }
@@ -2117,6 +2124,20 @@ public sealed partial class IntegrityManifestReceptor(
       var deficit = origin.EventCount - (mine?.EventCount ?? 0);
       if (windowed && options.BulkBackfillThresholdEvents > 0 && deficit >= options.BulkBackfillThresholdEvents) {
         bulkCandidates.Add((origin, mine, deficit));
+      }
+    }
+    if (heldSubsets.Count > 0) {
+      var placedSubsets = await _placeHeldSubsetsAsync(services, coordinator, options, message, heldSubsets, settle, cancellationToken)
+        .ConfigureAwait(false);
+      foreach (var (origin, mine) in heldSubsets) {
+        if (placedSubsets.Contains((origin.TenantScope ?? "", origin.EventType))) {
+          matched.Add(origin);
+          continue;
+        }
+        if (!mismatched.Contains(origin.EventType)) {
+          mismatched.Add(origin.EventType);
+        }
+        mismatchedBuckets.Add((origin, mine));
       }
     }
     placements.Record(services, logger, message);
@@ -2661,6 +2682,42 @@ public sealed partial class IntegrityManifestReceptor(
     LogHeldWindowUndecided(logger, message.OriginServiceName, since, through);
     return false;
   }
+
+  /// <summary>
+  /// #3071, #3075: searches each bucket whose held events cover the window's deficit without all of them belonging there for
+  /// the one subset the digest difference names, and places it by verification
+  /// (<see cref="IWorkCoordinator.IntegrityPlaceHeldSubsetsInWindowAsync"/>). Returns the (tenant, type) buckets placed:
+  /// each is proven, the window's fold here with the subset equalling the origin's. Every outcome is counted and logged.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_AHeldSubsetTheDifferenceNames_IsPlacedInTheEpoch_AndTheSealAdvancesAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_AHeldSubsetNothingPlaces_IsAMismatch_AndItsOutcomeIsCountedAsync</tests>
+  private async Task<HashSet<(string Tenant, string Type)>> _placeHeldSubsetsAsync(
+      IServiceProvider services, IWorkCoordinator coordinator, StreamIntegrityOptions options, IntegrityManifest message,
+      List<(StreamDigest Origin, StreamDigest? Mine)> buckets, TimeSpan settle, CancellationToken cancellationToken) {
+    var since = message.SinceSequence.GetValueOrDefault();
+    var through = message.ComputedThrough.GetValueOrDefault();
+    var fill = options.OriginPositionFill;
+    var outcomes = await coordinator.IntegrityPlaceHeldSubsetsInWindowAsync(message.OriginServiceId, since, through,
+      [.. buckets.Select(b => b.Origin)], fill.UnknownAnswersBeforeResolution, settle, fill.HeldSubsetMaxCandidates,
+      fill.HeldSubsetMaxCombinations, cancellationToken).ConfigureAwait(false);
+    var metrics = services.GetService<StreamIntegrityMetrics>();
+    var placed = new HashSet<(string Tenant, string Type)>();
+    foreach (var outcome in outcomes) {
+      metrics?.HeldSubsetSearches.Add(1, new KeyValuePair<string, object?>("outcome", outcome.Outcome));
+      if (outcome.Placed > 0) {
+        placed.Add((outcome.TenantScope, outcome.EventType));
+      }
+      LogHeldSubset(logger, message.OriginServiceName, outcome.EventType, since, through, outcome.Outcome, outcome.Placed);
+    }
+    return placed;
+  }
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Integrity vs origin '{OriginServiceName}': the held-subset search of {EventType} in the window [{Since}, {Through}) " +
+              "ended {Outcome}, {Placed} event(s) placed by verification; anything but placed leaves the bucket a mismatch (#3071, #3075)")]
+  private static partial void LogHeldSubset(ILogger logger, string originServiceName, string eventType, long since, long through,
+    string outcome, int placed);
 
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Integrity vs origin '{OriginServiceName}': {Placed} event(s) held without the origin's position completed the " +

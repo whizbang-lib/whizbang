@@ -440,6 +440,101 @@ internal static class ClosedRunReclaimScenarios {
       .Because("a hot closing event names the tenant it was written in, ahead of the ledger");
   }
 
+  private const string TRIGGER_TYPE = "Whizbang.Sagas.SagaReclaimDueEvent, Whizbang.Sagas";
+  private const string REARM_ACTOR = "whizbang:saga-reclaim-rearm";
+
+  /// <summary>
+  /// #3077: a closed run whose reclaim trigger was armed and then dead-lettered for good kept its reclaim claim, which the
+  /// scan reads as armed, so the run was never reclaimed. Its claim is released and its held dead letters settled as
+  /// superseded, and it is named, with its tenant and entity, for the sweep to arm again; a run whose trigger is still
+  /// coming, whose dead letter recovery is still trying, that was re-armed its limit of times, or of a saga this host
+  /// does not run is left alone.
+  /// </summary>
+  public static async Task Release_AClosedRunWhoseTriggerDeadLettered_IsNamedToBeArmedAgainInItsTenantAsync(string connectionString) {
+    await using var conn = await _openAsync(connectionString);
+    var entity = Guid.CreateVersion7();
+    var stranded = await _closedArmedRunAsync(conn, SAGA_NAME, entity);
+    await _triggerDeadLetterAsync(conn, stranded, status: 2);
+    await _triggerDeadLetterAsync(conn, stranded, status: 2);
+    var closedAt = await _claimedAtAsync(conn, $"saga-closed:{SAGA_NAME}:{stranded}");
+    var coming = await _closedArmedRunAsync(conn, SAGA_NAME, entity);
+    await _triggerDeadLetterAsync(conn, coming, status: 2);
+    await _executeAsync(conn, """
+      INSERT INTO wh_outbox (message_id, destination, message_type, envelope_type, event_data, metadata, scope, status, attempts,
+                             partition_number, stream_id, is_event, flags, created_at)
+      VALUES ($1, 'sagas', $2, 'env', '{}'::jsonb, '{}'::jsonb, NULL, 1, 0, 0, $3, true, 0, NOW())
+      """, Guid.CreateVersion7(), TRIGGER_TYPE, coming);
+    var retrying = await _closedArmedRunAsync(conn, SAGA_NAME, entity);
+    await _triggerDeadLetterAsync(conn, retrying, status: 2);
+    await _triggerDeadLetterAsync(conn, retrying, status: 0);
+    var spent = await _closedArmedRunAsync(conn, SAGA_NAME, entity);
+    await _triggerDeadLetterAsync(conn, spent, status: 2);
+    for (var rearm = 0; rearm < 3; rearm++) {
+      await _triggerDeadLetterAsync(conn, spent, status: 4, actor: REARM_ACTOR);
+    }
+    var foreign = await _closedArmedRunAsync(conn, "OtherSaga", entity);
+    await _triggerDeadLetterAsync(conn, foreign, status: 2);
+
+    var released = await new PostgresClosedRunReclaimer(ct => _openAsync(connectionString, ct))
+      .ReleaseDeadLetteredReclaimsAsync(TRIGGER_TYPE, [SAGA_NAME], CLOSING_TYPE, limit: 100, maxRearms: 3);
+
+    await Assert.That(released).IsEquivalentTo([new UnarmedClosedRun(SAGA_NAME, stranded, closedAt, "tenant-a", entity)])
+      .Because("only the run whose one trigger dead-lettered for good, of a saga this host runs, is armed again");
+    await Assert.That(await _scalarAsync<long>(conn,
+        "SELECT count(*) FROM wh_unique_emission_claims WHERE claim_key = $1", $"saga-reclaim:{SAGA_NAME}:{stranded}"))
+      .IsEqualTo(0L).Because("the released claim lets the sweep publish the run's trigger again, once");
+    await Assert.That(await _scalarAsync<long>(conn, """
+        SELECT count(*) FROM wh_dead_letters
+        WHERE stream_id = $1 AND recovery_status = 4 AND operator_actor = $2 AND operator_notes LIKE '%superseded%'
+        """, stranded, REARM_ACTOR)).IsEqualTo(2L)
+      .Because("its held dead letters are settled as superseded by the re-armed trigger, and count toward the limit");
+    foreach (var kept in new[] { coming, retrying, spent }) {
+      await Assert.That(await _scalarAsync<long>(conn,
+          "SELECT count(*) FROM wh_unique_emission_claims WHERE claim_key = $1", $"saga-reclaim:{SAGA_NAME}:{kept}"))
+        .IsEqualTo(1L);
+    }
+    await Assert.That(await _scalarAsync<long>(conn,
+        "SELECT count(*) FROM wh_unique_emission_claims WHERE claim_key = $1", $"saga-reclaim:OtherSaga:{foreign}"))
+      .IsEqualTo(1L).Because("a saga this host does not run is left for the host that does");
+  }
+
+  /// <summary>
+  /// #3077: a stranded run whose closing event the hot store no longer holds, and whose stream the ledger does not keep,
+  /// is still released and named to be armed again, with no tenant and the empty entity, as the scan names such a run; a
+  /// reclaimer given the service's schema calls the function in that schema.
+  /// </summary>
+  public static async Task Release_ARunWithNoClosingEvent_IsNamedWithNoTenantAndTheEmptyEntity_ThroughTheSchemaAsync(string connectionString) {
+    await using var conn = await _openAsync(connectionString);
+    var run = Guid.CreateVersion7();
+    await _claimAsync(conn, $"saga-closed:{SAGA_NAME}:{run}", TimeSpan.FromDays(2));
+    await _claimAsync(conn, $"saga-reclaim:{SAGA_NAME}:{run}", TimeSpan.FromDays(2));
+    var closedAt = await _claimedAtAsync(conn, $"saga-closed:{SAGA_NAME}:{run}");
+    await _triggerDeadLetterAsync(conn, run, status: 2);
+
+    var released = await new PostgresClosedRunReclaimer(ct => _openAsync(connectionString, ct), schema: "public")
+      .ReleaseDeadLetteredReclaimsAsync(TRIGGER_TYPE, [SAGA_NAME], CLOSING_TYPE, limit: 100, maxRearms: 3);
+
+    await Assert.That(released).IsEquivalentTo([new UnarmedClosedRun(SAGA_NAME, run, closedAt, null, Guid.Empty)])
+      .Because("a run whose closing event and ledger entry are gone has no tenant to arm it in, and no entity");
+  }
+
+  // A closed run whose reclaim was armed: its closing event in tenant-a, its closed claim two days old, its reclaim claim.
+  private static async Task<Guid> _closedArmedRunAsync(NpgsqlConnection conn, string saga, Guid entity) {
+    var run = Guid.CreateVersion7();
+    await _appendClosingEventAsync(conn, run, """{"t":"tenant-a"}""", $$"""{"EntityId":"{{entity}}","SagaName":"{{saga}}"}""");
+    await _claimAsync(conn, $"saga-closed:{saga}:{run}", TimeSpan.FromDays(2));
+    await _claimAsync(conn, $"saga-reclaim:{saga}:{run}", TimeSpan.FromDays(2));
+    return run;
+  }
+
+  // A dead letter of the run's reclaim trigger at the receiver, in the given recovery status.
+  private static Task _triggerDeadLetterAsync(NpgsqlConnection conn, Guid run, int status, string? actor = null) =>
+    _executeAsync(conn, """
+      INSERT INTO wh_dead_letters (dead_letter_id, source_table, source_id, stream_id, message_type, envelope, failure_reason,
+                                   attempts_when_dlq, generation, recovery_status, operator_actor)
+      VALUES ($1, 'wh_inbox', $2, $3, $4, '{}'::jsonb, 35, 1, 'gen/1', $5, $6)
+      """, Guid.CreateVersion7(), Guid.CreateVersion7(), run, TRIGGER_TYPE, status, (object?)actor ?? DBNull.Value);
+
   /// <summary>
   /// One call reads at most its window of closed claims, armed or not, and says where it ended; the next call resumes
   /// after that key, and the call that reads the last of them says it reached the end.

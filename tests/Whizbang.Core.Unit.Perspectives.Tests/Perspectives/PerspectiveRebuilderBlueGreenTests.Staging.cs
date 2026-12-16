@@ -186,6 +186,35 @@ public partial class PerspectiveRebuilderBlueGreenTests {
     await Assert.That(timeline).IsEmpty().Because("the rows held when the rebuild was abandoned are discarded with the shadow");
   }
 
+  /// <summary>
+  /// #3103: a stream whose replay staged its row and then hit a transient database failure is retried, and what the failed
+  /// attempt queued is forgotten first: its staged row is dropped, so the retry's stage is taken (a load still holding the
+  /// failed attempt's row would refuse it, and the retry's row would never be loaded through the load), and its cursor is
+  /// completed once, by the attempt that succeeded.
+  /// </summary>
+  [Test]
+  public async Task Staging_AStreamRetriedAfterATransientFailure_StagesItsRowAgain_AndLoadsAndCompletesItOnceAsync() {
+    var timeline = new List<string>();
+    var sink = new StagingSink(timeline);
+    var completer = new RecordingCompleter(timeline);
+    var fixture = new Fixture(new FakeSwapper(), completer: completer);
+    fixture.Runner.Stage = sink;
+    fixture.Runner.TransientOnceAfterStaging.Add(_a);
+    fixture.Add(_a, 1);
+    fixture.Add(_b, 2);
+
+    var result = await fixture.Rebuilder.RebuildBlueGreenAsync(PERSPECTIVE);
+
+    await Assert.That(result.Success).IsTrue().Because(result.Error ?? "");
+    await Assert.That(fixture.Runner.Runs.Count(r => r.StreamId == _a && r.Phase == RebuildPhase.Replaying)).IsEqualTo(2)
+      .Because("precondition: the stream's first replay failed and was retried");
+    await Assert.That(fixture.Runner.StagesRefused).IsEmpty()
+      .Because("the failed attempt's staged row was dropped, so the retry's stage was taken");
+    await Assert.That(sink.Loads.Select(l => string.Join(",", l))).IsEquivalentTo([$"{_a},{_b}"]);
+    await Assert.That(completer.Completed).IsEquivalentTo([_a, _b])
+      .Because("each cursor is completed once, by the attempt that succeeded");
+  }
+
   private sealed class StagingSink(List<string> timeline) : IPerspectiveBulkLoadSink {
     public List<Guid[]> Loads { get; } = [];
     public HashSet<Guid> Refuse { get; init; } = [];

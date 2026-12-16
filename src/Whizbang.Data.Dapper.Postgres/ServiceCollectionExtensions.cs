@@ -258,7 +258,9 @@ public static class ServiceCollectionExtensions {
         // #2554, #2556: the fenced writes and the claims that waited for a map are counted on the coordinator's meter.
         metrics: sp.GetService<Whizbang.Core.Observability.WorkCoordinatorMetrics>(),
         // #2556: the process's tenure ledger, so every write names the epoch its work was claimed under.
-        tenures: sp.GetService<Whizbang.Core.Messaging.PartitionTenures>()));
+        tenures: sp.GetService<Whizbang.Core.Messaging.PartitionTenures>(),
+        // #3087: the integrity capability level the host registered, which every beat says.
+        integrity: sp.GetService<Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement>()));
     services.AddSingleton<IRequestResponseStore, DapperPostgresRequestResponseStore>();
     // #2359: records past their own expiry are removed every maintenance cycle; the store's expiry had no caller.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep,
@@ -453,7 +455,9 @@ public static class ServiceCollectionExtensions {
         // #2554, #2556: the fenced writes and the claims that waited for a map are counted on the coordinator's meter.
         metrics: sp.GetService<Whizbang.Core.Observability.WorkCoordinatorMetrics>(),
         // #2556: the process's tenure ledger, so every write names the epoch its work was claimed under.
-        tenures: sp.GetService<Whizbang.Core.Messaging.PartitionTenures>()));
+        tenures: sp.GetService<Whizbang.Core.Messaging.PartitionTenures>(),
+        // #3087: the integrity capability level the host registered, which every beat says.
+        integrity: sp.GetService<Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement>()));
     services.AddSingleton<IRequestResponseStore, DapperPostgresRequestResponseStore>();
     // #2359: records past their own expiry are removed every maintenance cycle; the store's expiry had no caller.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep,
@@ -655,7 +659,9 @@ public static class ServiceCollectionExtensions {
       new PostgresStreamPurger(
         ct => OpenConnectionAsync(connectionString, ct),
         logger: sp.GetService<ILogger<PostgresStreamPurger>>(),
-        integrityMetrics: sp.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()));
+        integrityMetrics: sp.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()) {
+        CollectiveMetrics = sp.GetService<Whizbang.Core.Observability.PerspectiveMetrics>(),
+      });
     // A closed saga run's progress is reclaimed behind its bookkeeping (#2695), each call on a connection of its own.
     services.TryAddSingleton<IClosedRunReclaimer>(_ => new PostgresClosedRunReclaimer(ct => OpenConnectionAsync(connectionString, ct)));
     // The built-in archive store (WS-3 S7): the prefix truncate's archive path writes through it.
@@ -685,6 +691,8 @@ public static class ServiceCollectionExtensions {
     // An operator's exclusion of received events from integrity checks (#2588): the API, and the maintenance step that
     // applies its queued requests in bounded batches.
     services.TryAddSingleton<global::Whizbang.Core.Messaging.IIntegrityExclusions>(PostgresIntegrityExclusions.FromServices);
+    // An operator's settlement of the identity-unresolved rows of an origin that will never name its children's ids (#3070).
+    services.TryAddSingleton<global::Whizbang.Core.Messaging.IIdentityUnresolvedSettlement>(PostgresIdentityUnresolvedSettlement.FromServices);
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityExclusionStep>(
       IntegrityExclusionStep.FromServices));
     // The maintenance step that distills staged event metadata into routes and traces (#1726).
@@ -698,6 +706,25 @@ public static class ServiceCollectionExtensions {
     // live instance has reached it, and every replay of this service reads the rule in force from its store.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, StreamOrderGateStep>(
       StreamOrderGateStep.FromServices));
+    // #3063: the perspective lives gate, the stepped key migration of tables an earlier release created, and the one-time
+    // [SoftDeleteMarker] backfill.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveLivesGateStep>(
+      global::Whizbang.Data.Postgres.Perspectives.PerspectiveLivesGateStep.FromServices));
+    // TURNKEY: #3028: the collective stamping gate opens stamping once every live instance stamps, under the maintainer
+    // duty.
+    // <docs>fundamentals/messaging/collective-events</docs>
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Collective.CollectiveStampingGateStep>(
+      global::Whizbang.Data.Postgres.Collective.CollectiveStampingGateStep.FromServices));
+    // TURNKEY: #3028 D4: stamps below their records' replay floors are pruned, bounded per batch and per cycle.
+    // <docs>fundamentals/messaging/collective-events#stamp-retention</docs>
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Collective.CollectiveStampPruneStep>(
+      global::Whizbang.Data.Postgres.Collective.CollectiveStampPruneStep.FromServices));
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep>(
+      global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep.FromServices));
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveSoftDeleteBackfillStep>());
+    // #3063: deleted records of a perspective kept under DeletedLivesRetention.ArchiveSeparately move to their archive.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveDeletedLivesArchiveStep>(
+      global::Whizbang.Data.Postgres.Perspectives.PerspectiveDeletedLivesArchiveStep.FromServices));
     services.TryAddSingleton<global::Whizbang.Core.Perspectives.IStreamOrderRuleSource>(PostgresStreamOrderRuleSource.FromServices);
     // #2518: the strong-id document gate, asked each cycle, so this instance's heartbeat says it writes strong ids as
     // UUID strings once the fleet reads them, and an Entity Framework instance's rewrite in the same schema is not held.
@@ -723,6 +750,9 @@ public static class ServiceCollectionExtensions {
     // #2625: before an instance becomes ready, it must still read every vector path its stored bodies hold packed.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<global::Whizbang.Core.Startup.IStartupStep, StoredVectorReadersStartupStep>(
       StoredVectorReadersStartupStep.FromServices));
+    // #3028: each model a collective handler names is registered when the host starts, before any eviction of this build.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<global::Whizbang.Core.Startup.IStartupStep, global::Whizbang.Data.Postgres.Collective.CollectiveModelRegistrationStartupStep>(
+      static sp => new global::Whizbang.Data.Postgres.Collective.CollectiveModelRegistrationStartupStep(sp)));
     // #2326: the maintenance step that converts audit records written before the pointer default to the pointer form.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, AuditBodyConversionStep>(
       AuditBodyConversionStep.FromServices));

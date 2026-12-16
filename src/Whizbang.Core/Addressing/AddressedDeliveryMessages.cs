@@ -91,6 +91,11 @@ public sealed record AddressedDeliveryHello : IAddressedDeliveryMessage {
 
   /// <summary>The hash the sender holds for each peer it knows.</summary>
   public IReadOnlyList<HeldKeepSetHash> Held { get; init; } = [];
+  /// <summary>
+  /// #3067: the integrity capability the sender's driver registered (<see cref="IntegrityCapability"/>); 0 from a release
+  /// without the field, which reads as nothing announced.
+  /// </summary>
+  public int IntegrityLevel { get; init; }
 }
 
 /// <summary>
@@ -131,6 +136,11 @@ public sealed record AddressedDeliveryHere : IAddressedDeliveryMessage {
 
   /// <summary>Whether the sender needs the addressee's set (it holds a different hash, or none).</summary>
   public bool NeedsYourKeepSet { get; init; }
+  /// <summary>
+  /// #3067: the integrity capability the sender's driver registered (<see cref="IntegrityCapability"/>); 0 from a release
+  /// without the field, which reads as nothing announced.
+  /// </summary>
+  public int IntegrityLevel { get; init; }
 }
 
 /// <summary>

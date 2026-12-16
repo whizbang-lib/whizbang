@@ -325,6 +325,8 @@ public class AddressedDeliveryWorkerTests {
     public Task<IReadOnlyList<ConsumerDirectoryEntry>> LoadAsync(CancellationToken cancellationToken) => inner.LoadAsync(cancellationToken);
 
     public Task<bool> RetireAsync(string serviceName, CancellationToken cancellationToken) => inner.RetireAsync(serviceName, cancellationToken);
+    public Task RecordIntegrityLevelAsync(string serviceName, int level, CancellationToken cancellationToken) =>
+      inner.RecordIntegrityLevelAsync(serviceName, level, cancellationToken);
   }
 
   [Test]
@@ -610,6 +612,8 @@ public class AddressedDeliveryWorkerTests {
     public Task<IReadOnlyList<ConsumerDirectoryEntry>> LoadAsync(CancellationToken cancellationToken) => inner.LoadAsync(cancellationToken);
 
     public Task<bool> RetireAsync(string serviceName, CancellationToken cancellationToken) => inner.RetireAsync(serviceName, cancellationToken);
+    public Task RecordIntegrityLevelAsync(string serviceName, int level, CancellationToken cancellationToken) =>
+      inner.RecordIntegrityLevelAsync(serviceName, level, cancellationToken);
   }
 
   private sealed class MeterFactory : IMeterFactory {

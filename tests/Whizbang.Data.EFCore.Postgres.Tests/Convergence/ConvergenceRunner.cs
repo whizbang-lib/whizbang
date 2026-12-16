@@ -79,6 +79,12 @@ internal enum LivenessFinding {
   /// more is asked and the seal never passes the window.
   /// </summary>
   DrillDownNamedNoStream = 1024,
+
+  /// <summary>
+  /// A step threw in two consecutive cycles (#3087, #3068): it never does its work, while the maintenance worker isolates it
+  /// and every other step goes on. A step that throws once and then succeeds is no finding.
+  /// </summary>
+  MaintenanceStepFailed = 2048,
 }
 
 /// <summary>The verdict a scenario asserts: how the pair ended, the first blocker, liveness findings, whether anything
@@ -161,6 +167,10 @@ internal static class ConvergenceRunner {
     var seen = new HashSet<string>(StringComparer.Ordinal) { state.ProgressKey };
     var askedIn = new Dictionary<Guid, List<int>>();
     var remembered = new List<string>();
+    // #3087: a step that throws is recorded and the cycle goes on, as the maintenance worker runs it; one that throws in two
+    // consecutive cycles is a finding.
+    var failingInARow = new Dictionary<string, int>(StringComparer.Ordinal);
+    var stepsFailed = new List<string>();
     async Task rememberedAsync(int cycle) {
       foreach (var id in await ConvergenceCensus.RememberedButNotHeldAsync(pair)) {
         remembered.Add($"{id} remembered by deduplication and not held {(cycle == 0 ? "when the run began" : $"after cycle {cycle}")}");
@@ -172,7 +182,7 @@ internal static class ConvergenceRunner {
     }
     for (var cycle = 1; cycle <= options.MaxCycles + options.Disturbed && quiet < options.QuietCycles; cycle++) {
       var sent = AskCounts.Of(pair);
-      var next = await _cycleAsync(pair, cycle, options);
+      var next = await _cycleAsync(pair, cycle, options, (name, failure) => _recordStep(failingInARow, stepsFailed, cycle, name, failure));
       foreach (var id in pair.Harness.PositionAsks().Skip(sent.Positions).SelectMany(a => a.EventIds).Distinct()) {
         if (!askedIn.TryGetValue(id, out var askedCycles)) {
           askedCycles = [];
@@ -244,6 +254,9 @@ internal static class ConvergenceRunner {
     if (remembered.Count > 0) {
       liveness |= LivenessFinding.RememberedButNotHeld;
     }
+    if (stepsFailed.Count > 0) {
+      liveness |= LivenessFinding.MaintenanceStepFailed;
+    }
     // #3010: a warning logged again in cycles that moved nothing; a disturbed cycle is never one of them.
     var stillCycles = cycles.Where(c => !c.Progressed && c.Cycle > options.Disturbed).Select(c => c.Cycle).ToHashSet();
     var warned = ConvergenceWarnings.Find(pair.Logs.Entries, stillCycles, ConvergenceWarnings.Allowlist).Select(w => w.ToString()).ToList();
@@ -267,7 +280,8 @@ internal static class ConvergenceRunner {
     var verdict = ConvergenceVerdict.Of(census, liveness) with { Capability = found };
     var fixedPoint = (liveness & LivenessFinding.NoFixedPoint) != 0 ? 0 : lastProgress + 1;
     var report = _report(pair, verdict, census, fixedPoint, log, churned, repeated,
-      [.. duplicates, .. pastTheBound, .. escalations, .. remembered.Take(4), .. warned, .. options.With.SelectMany(c => c.Notes)]);
+      [.. duplicates, .. pastTheBound, .. escalations, .. remembered.Take(4), .. warned, .. stepsFailed,
+       .. options.With.SelectMany(c => c.Notes)]);
     return new ConvergenceResult(pair.Name, verdict, census, fixedPoint, log, report);
   }
 
@@ -278,7 +292,8 @@ internal static class ConvergenceRunner {
   public static Task<PairState> CycleAsync(ConvergencePair pair, int cycle, ConvergenceRunOptions? options = null) =>
     _cycleAsync(pair, cycle, options ?? new ConvergenceRunOptions());
 
-  private static async Task<PairState> _cycleAsync(ConvergencePair pair, int cycle, ConvergenceRunOptions options) {
+  private static async Task<PairState> _cycleAsync(
+      ConvergencePair pair, int cycle, ConvergenceRunOptions options, Action<string, Exception?>? onStep = null) {
     pair.Logs.Cycle = cycle;
     pair.Cycle = cycle;
     pair.Clock.Advance(options.Step);
@@ -293,7 +308,13 @@ internal static class ConvergenceRunner {
       if (!runs) {
         continue;
       }
-      await step.RunAsync(pair);
+      Exception? failure = null;
+      try {
+        await step.RunAsync(pair);
+      } catch (Exception ex) when (onStep is not null && ex is not OperationCanceledException) {
+        failure = ex;
+      }
+      onStep?.Invoke(step.Name, failure);
       foreach (var capability in options.With) {
         await capability.AfterStepAsync(pair, cycle, step);
       }
@@ -302,6 +323,22 @@ internal static class ConvergenceRunner {
       await capability.AfterCycleAsync(pair, cycle);
     }
     return await PairState.ReadAsync(pair);
+  }
+
+  /// <summary>
+  /// #3087: records a step's run in <paramref name="cycle"/>: a success clears its streak; a failure lengthens it, and the
+  /// second in a row is noted once, naming the step and what it threw.
+  /// </summary>
+  private static void _recordStep(Dictionary<string, int> inARow, List<string> failed, int cycle, string name, Exception? failure) {
+    if (failure is null) {
+      _ = inARow.Remove(name);
+      return;
+    }
+    var streak = inARow.GetValueOrDefault(name) + 1;
+    inARow[name] = streak;
+    if (streak == 2) {
+      failed.Add($"maintenance step failed: {name} threw in cycles {cycle - 1} and {cycle}: {failure.GetType().Name}: {failure.Message}");
+    }
   }
 
   /// <summary>

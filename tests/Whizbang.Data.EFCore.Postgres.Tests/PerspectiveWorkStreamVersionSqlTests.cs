@@ -63,6 +63,29 @@ public class PerspectiveWorkStreamVersionSqlTests : EFCoreTestBase {
       .Because("an event the store does not hold has no version; its work is queued without one, as an older instance's is");
   }
 
+  // #3028 I3: a local event queued behind its cursor changes the history the rewind replays; the cursor records where,
+  // replacing a change point a cleared flag left, and keeping the earliest while its flag is set.
+  [Test]
+  public async Task ALocalEventQueuedBehindItsCursor_RecordsWhereTheHistoryChanged_ReplacingOneAClearedFlagLeftAsync() {
+    await using var s = await _scenarioAsync();
+    var ids = await s.AppendAsync(3);
+    await s.ExecAsync("DELETE FROM wh_perspective_events WHERE stream_id = @s", ("s", s.Stream));
+    await s.ExecAsync($"""
+      INSERT INTO wh_perspective_cursors (stream_id, perspective_name, last_event_id, status, history_changed_at)
+      VALUES (@s, '{PERSPECTIVE}', @last, 2, @last)
+      ON CONFLICT (stream_id, perspective_name) DO UPDATE SET last_event_id = @last, status = 2, history_changed_at = @last
+      """, ("s", s.Stream), ("last", ids[2]));
+
+    await s.StoreWorkAsync(ids[0]);
+    var first = await s.ChangedAtAsync();
+    await s.StoreWorkAsync(ids[1]);
+
+    await Assert.That(first).IsEqualTo(ids[0])
+      .Because("the late event is where the history changed; the change point a cleared flag left means nothing");
+    await Assert.That(await s.ChangedAtAsync()).IsEqualTo(ids[0])
+      .Because("a later late event does not move the change point while the flag is set");
+  }
+
   [Test]
   public async Task ARewind_QueuesItsTrigger_AtTheTriggersVersionAsync() {
     await using var s = await _scenarioAsync();
@@ -233,6 +256,14 @@ public class PerspectiveWorkStreamVersionSqlTests : EFCoreTestBase {
       var json = "[" + string.Join(",", events.Select(e =>
         $$"""{"StreamId":"{{Stream}}","PerspectiveName":"{{PERSPECTIVE}}","EventId":"{{e}}"}""")) + "]";
       return ExecAsync("SELECT * FROM store_perspective_events(@p::jsonb, NULL::uuid, NULL::timestamptz, NOW(), 4)", ("p", json));
+    }
+
+    /// <summary>Where the perspective's cursor of the stream says its history changed (#3028 I3).</summary>
+    public async Task<Guid?> ChangedAtAsync() {
+      await using var cmd = new NpgsqlCommand(
+        $"SELECT history_changed_at FROM wh_perspective_cursors WHERE stream_id = @s AND perspective_name = '{PERSPECTIVE}'", conn);
+      cmd.Parameters.AddWithValue("s", Stream);
+      return await cmd.ExecuteScalarAsync() as Guid?;
     }
 
     public Task<Dictionary<Guid, long?>> StoredVersionsAsync() =>

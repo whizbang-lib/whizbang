@@ -19,10 +19,25 @@ internal interface ICompiledCollectiveApply {
   object ApplyToRow(Func<object> spec, object currentModel, Guid streamId);
 
   /// <summary>
+  /// Applies the setters to <paramref name="currentModel"/> without asking whether the row is in the cohort (#3028 I1): a
+  /// stamp records that the apply reached it.
+  /// </summary>
+  /// <param name="spec">Builds this row's spec from this row's copy of the event.</param>
+  /// <param name="currentModel">The single in-memory model being folded.</param>
+  /// <returns>The model, mutated.</returns>
+  object ApplySetters(Func<object> spec, object currentModel);
+
+  /// <summary>
   /// True when every value the spec sets is immutable (#3055), so every row folds the values of the spec it was compiled
   /// from and <see cref="ApplyToRow"/> never asks for a row's own spec.
   /// </summary>
   bool SharesValues { get; }
+
+  /// <summary>Whether the row is in the spec's cohort, by its compiled <c>Where</c> alone (#3028 I3).</summary>
+  /// <param name="currentModel">The row's model.</param>
+  /// <param name="streamId">The row's id.</param>
+  /// <returns>True when it is.</returns>
+  bool InCohort(object currentModel, Guid streamId);
 }
 
 /// <summary>An in-memory executor that can compile a spec once for every row a replay folds it into (#3048).</summary>

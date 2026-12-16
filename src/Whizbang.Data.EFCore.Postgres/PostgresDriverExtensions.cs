@@ -276,6 +276,12 @@ public static class PostgresDriverExtensions {
             new FrameworkIndexBuildMaintenanceStep(
                 dbContextType,
                 sp.GetService<ILogger<FrameworkIndexBuildMaintenanceStep>>()));
+        // TURNKEY: the maintenance step that repairs digest buckets a restore before migration 1255 counted twice (#3072):
+        // it carries on the walk the upgrade started and repairs what it marked, bounded per cycle, with no operator step.
+        selector.Services.AddScoped<Whizbang.Core.Workers.IMaintenanceStep>(sp =>
+            new DoubledDigestBucketRepairMaintenanceStep(
+                dbContextType,
+                sp.GetService<ILogger<DoubledDigestBucketRepairMaintenanceStep>>()));
 
         // TURNKEY: Hosted service that runtime-registers RebuildPerspectiveCommandReceptor
         // with IReceptorRegistry at startup. Without this, dispatching RebuildPerspectiveCommand
@@ -381,7 +387,9 @@ public static class PostgresDriverExtensions {
             sp.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync,
             defaultSchema(sp),
             logger: sp.GetService<ILogger<PostgresStreamPurger>>(),
-            integrityMetrics: sp.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()));
+            integrityMetrics: sp.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()) {
+            CollectiveMetrics = sp.GetService<Whizbang.Core.Observability.PerspectiveMetrics>(),
+          });
         // TURNKEY: a closed saga run's progress is reclaimed behind its bookkeeping (#2695), over the same data source,
         // so each call is a transaction of its own.
         // <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
@@ -442,6 +450,25 @@ public static class PostgresDriverExtensions {
         // <docs>fundamentals/event-store/origin-version-order#the-rule-version</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, StreamOrderGateStep>(
           StreamOrderGateStep.FromServices));
+        // #3063: the perspective lives gate, the stepped key migration of tables an earlier release created, and the one-time
+        // [SoftDeleteMarker] backfill.
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveLivesGateStep>(
+          global::Whizbang.Data.Postgres.Perspectives.PerspectiveLivesGateStep.FromServices));
+        // TURNKEY: #3028: the collective stamping gate opens stamping once every live instance stamps, under the maintainer
+        // duty.
+        // <docs>fundamentals/messaging/collective-events</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Collective.CollectiveStampingGateStep>(
+          global::Whizbang.Data.Postgres.Collective.CollectiveStampingGateStep.FromServices));
+        // TURNKEY: #3028 D4: stamps below their records' replay floors are pruned, bounded per batch and per cycle.
+        // <docs>fundamentals/messaging/collective-events#stamp-retention</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Collective.CollectiveStampPruneStep>(
+          global::Whizbang.Data.Postgres.Collective.CollectiveStampPruneStep.FromServices));
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep>(
+          global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep.FromServices));
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveSoftDeleteBackfillStep>());
+        // #3063: deleted records of a perspective kept under DeletedLivesRetention.ArchiveSeparately move to their archive.
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveDeletedLivesArchiveStep>(
+          global::Whizbang.Data.Postgres.Perspectives.PerspectiveDeletedLivesArchiveStep.FromServices));
         selector.Services.TryAddSingleton<global::Whizbang.Core.Perspectives.IStreamOrderRuleSource>(PostgresStreamOrderRuleSource.FromServices);
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, MetadataHistoryConversionStep>(
           MetadataHistoryConversionStep.FromServices));
@@ -471,6 +498,11 @@ public static class PostgresDriverExtensions {
         // <docs>data/event-store#packed-vectors-no-longer-read</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Singleton<global::Whizbang.Core.Startup.IStartupStep, StoredVectorReadersStartupStep>(
           StoredVectorReadersStartupStep.FromServices));
+        // TURNKEY: #3028: each model a collective handler names is registered when the host starts, before any eviction
+        // of this build, so an eviction records an absence only for a model a collective covers.
+        // <docs>fundamentals/messaging/collective-events#absences</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Singleton<global::Whizbang.Core.Startup.IStartupStep, global::Whizbang.Data.Postgres.Collective.CollectiveModelRegistrationStartupStep>(
+          static sp => new global::Whizbang.Data.Postgres.Collective.CollectiveModelRegistrationStartupStep(sp)));
         // TURNKEY: the maintenance step that converts audit records written before the pointer default (#1588) to the
         // pointer form (#2326), keeping the bodies of [AuditEvent(IncludeBody = true)] types, under the maintainer duty.
         // <docs>fundamentals/events/system-events#audit-body</docs>
@@ -529,6 +561,18 @@ public static class PostgresDriverExtensions {
         // <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, OriginPositionFillStep>(
           OriginPositionFillStep.FromServices));
+        // TURNKEY (#3067): this driver's receptors answer a position ask with the id a child placed by correspondence is held
+        // under, so the addressed-delivery hello announces it, and consumers ask its placed children for their ids.
+        // <docs>messaging/addressed-delivery#the-integrity-capability</docs>
+        selector.Services.TryAddSingleton(new global::Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement(
+          global::Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS));
+        // TURNKEY (#3087): the maintenance step that counts the live instances by the integrity level each heartbeat says,
+        // for the whizbang.stream_integrity.instances_by_level gauge.
+        // <docs>resilience/stream-integrity#integrity-instruments</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityLevelReportStep>(
+          IntegrityLevelReportStep.FromServices));
+        // TURNKEY (#3070, #3084): the notices the fill gives about an origin, each once per process.
+        selector.Services.TryAddSingleton<OriginNotices>();
         // TURNKEY: the maintenance step that settles, by verification, the received events an origin purged before it kept
         // positions (#2979): it proves their streams, asks the origin's digest of each epoch they belong to, and places them
         // only when the epoch verifies. Idle-gated and under the maintainer turn.
@@ -539,6 +583,9 @@ public static class PostgresDriverExtensions {
         // step that applies its queued requests in bounded batches under the maintainer duty, idle-gated.
         // <docs>resilience/integrity-exclusions</docs>
         selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.IIntegrityExclusions>(PostgresIntegrityExclusions.FromServices);
+        // TURNKEY: an operator's settlement of the identity-unresolved rows of an origin that will never name its
+        // children's ids (#3070): the API the operator endpoint calls. Never run by the framework itself.
+        selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.IIdentityUnresolvedSettlement>(PostgresIdentityUnresolvedSettlement.FromServices);
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityExclusionStep>(
           IntegrityExclusionStep.FromServices));
         // #1734: the scheduled disposition of sealed streams, on the same database as the archive store.

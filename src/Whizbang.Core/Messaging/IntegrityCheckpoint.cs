@@ -719,6 +719,19 @@ public sealed class StreamIntegrityOptions {
   public int MaxCoverageGapReportsPerAudit { get; set; } = 100;
 
   /// <summary>
+  /// Phase L: the streams one query of the coverage walk visits (default 50, at least 1; host start fails otherwise). The
+  /// audit still walks the whole store up to <see cref="MaxCoverageGapReportsPerAudit"/>, but in queries of this many
+  /// streams each, the next starting after the last stream the previous one visited (#3087). One unbounded query read every
+  /// stream of a store with no gap, its events and a work-item probe per event, which at production volume was a hundred
+  /// passes over the event table in one statement. Smaller pages make each statement cheaper and the audit run more of
+  /// them; the audit's total work and how soon a gap is reported do not change.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#phase-l-local-perspective-coverage-audit</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerGapEligibilityTests.cs:TheGapQuery_AsksPagesOfTheConfiguredStreamsAsync</tests>
+  public int MaxCoverageWalkStreamsPerQuery { get; set; } = 50;
+
+  /// <summary>
   /// Hard cap on divergence REPORTS published per manifest comparison (default 100). The sibling
   /// of <see cref="MaxCoverageGapReportsPerAudit"/>, and it exists for the identical reason: each
   /// report is a durable outbox write, so an unbounded per-stream loop is thousands of sequential
@@ -1032,6 +1045,15 @@ public sealed class StreamIntegrityOptions {
   /// <docs>resilience/stream-integrity#events-archived-to-an-object-store-keep-their-position</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ArchivedPositionIndexOptionsTests.cs</tests>
   public ArchivedPositionIndexOptions ArchivedPositionIndex { get; set; } = new();
+
+  /// <summary>
+  /// Repairing digest buckets a restore before migration 1255 counted twice
+  /// (<c>Whizbang:StreamIntegrity:DoubledDigestBucketRepair</c>, #3072): the bounds of the walk that finds them and of the
+  /// repair, per maintenance cycle.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-bucket-an-older-restore-counted-twice</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/DoubledDigestBucketRepairOptionsTests.cs</tests>
+  public DoubledDigestBucketRepairOptions DoubledDigestBucketRepair { get; set; } = new();
 
   /// <summary>
   /// An operator's exclusion of received events from integrity checks (<c>Whizbang:StreamIntegrity:Exclusions</c>,

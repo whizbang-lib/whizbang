@@ -24,6 +24,8 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 [Category("Integration")]
 [Category("Dispatcher")]
 public class DapperClaimedEmissionStoreTests : PostgresTestBase {
+  /// <summary>How long a new connection to the test's database takes to log in, in the test that slows it: as under load.</summary>
+  private const double SLOW_LOGIN_SECONDS = 5.2;
 
   [Test]
   public async Task Constructor_NullConnectionString_ThrowsAsync() {
@@ -160,10 +162,22 @@ public class DapperClaimedEmissionStoreTests : PostgresTestBase {
       CREATE FUNCTION refuses_lookup.current_schema() RETURNS name LANGUAGE plpgsql
         AS $$ BEGIN RAISE EXCEPTION 'schema lookup refused'; END $$;
       """, []);
+    // A loaded server is slow to accept a connection: every connection to this test's database takes longer than five
+    // seconds to establish, so the test cannot pass by finding the server idle.
+    await _executeAsync($"""
+      CREATE FUNCTION _wh_test_slow_login() RETURNS event_trigger LANGUAGE plpgsql AS $body$
+      BEGIN
+        PERFORM pg_sleep({SLOW_LOGIN_SECONDS.ToString(System.Globalization.CultureInfo.InvariantCulture)});
+      END
+      $body$;
+      CREATE EVENT TRIGGER _wh_test_slow_login ON login EXECUTE FUNCTION _wh_test_slow_login();
+      """, []);
     var refusing = new NpgsqlConnectionStringBuilder(ConnectionString) {
       Options = "-c search_path=refuses_lookup,pg_catalog",
+      // Npgsql's default Timeout, which every other test connects under: it bounds establishing a connection too, so a
+      // shorter one fails the test whenever the server is slow to accept one. A connection the first call kept would
+      // still fail the second call, after that Timeout.
       MaxPoolSize = 1,
-      Timeout = 5,
     }.ConnectionString;
     var store = new DapperClaimedEmissionStore(refusing);
 

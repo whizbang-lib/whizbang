@@ -39,6 +39,38 @@ public interface ICollectiveReplayApplier {
     CancellationToken cancellationToken);
 
   /// <summary>
+  /// <see cref="InterleaveForReplayAsync(Type, IReadOnlyList{MessageEnvelope{IEvent}}, CancellationToken)"/> for the row
+  /// <paramref name="rowId"/> (#3028): the row's stamps fold at their anchors as well. The default ignores the row, so an
+  /// applier written before stamping interleaves as it always did.
+  /// </summary>
+  /// <param name="modelType">The model the row folds into.</param>
+  /// <param name="streamEvents">The stream's events, in replay order.</param>
+  /// <param name="rowId">The row.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The events to fold, in order.</returns>
+  /// <docs>fundamentals/messaging/collective-events#stamped-applies-on-replay</docs>
+  Task<IReadOnlyList<MessageEnvelope<IEvent>>> InterleaveForReplayAsync(
+    Type modelType,
+    IReadOnlyList<MessageEnvelope<IEvent>> streamEvents,
+    Guid rowId,
+    CancellationToken cancellationToken) => InterleaveForReplayAsync(modelType, streamEvents, cancellationToken);
+
+  /// <summary>
+  /// The highest stamp a snapshot of the row holds once a write has left the row at
+  /// <paramref name="lastEventId"/> (#3028 I5): every stamp of the row but those anchored at that event, which an apply
+  /// reaching the row after the write records. Null when the applier keeps no stamps, and the snapshot then records no
+  /// stamp mark.
+  /// </summary>
+  /// <param name="modelType">The model the row folds into.</param>
+  /// <param name="rowId">The row.</param>
+  /// <param name="lastEventId">The row's last event once the write landed, or null to count every stamp of the row.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The stamp mark, zero when the row has no stamp.</returns>
+  /// <docs>fundamentals/messaging/collective-events#stamped-applies-on-replay</docs>
+  Task<long?> StampMarkAsync(Type modelType, Guid rowId, Guid? lastEventId, CancellationToken cancellationToken) =>
+    Task.FromResult<long?>(null);
+
+  /// <summary>
   /// For a replay of one row that starts at <paramref name="start"/> (#1956): a rewind, or a rebuild that starts from a
   /// stream's newest snapshot. Returns <paramref name="streamEvents"/> with the collectives of
   /// <paramref name="start"/>'s tenant for <paramref name="modelType"/> that it <see cref="CollectiveReplayStart.Follows"/>

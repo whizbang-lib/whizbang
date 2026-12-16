@@ -109,6 +109,27 @@ public sealed class AzureServiceBusSubscription : ISubscription {
     OnDisconnected?.Invoke(this, disconnection);
   }
 
+  // 1 while the transport holds this subscription's processor back because its entity is unavailable (#3118).
+  private int _entityRetry;
+
+  /// <summary>
+  /// Claims the one retry that holds this subscription's processor back while its topic or subscription is unavailable
+  /// (#3118). False when a retry already holds it: the report is another receive slot's report of the same failure.
+  /// </summary>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:UnavailableEntity_ManyFailedReceives_IsReportedOnceNamingTheEntityAsync</tests>
+  internal bool TryClaimEntityRetry() => Interlocked.CompareExchange(ref _entityRetry, 1, 0) == 0;
+
+  /// <summary>Releases the retry claimed by <see cref="TryClaimEntityRetry"/>, however the retry ended.</summary>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:UnavailableEntity_StillMissing_IsRestartedAfterABackoffThatDoublesUpToItsCapAsync</tests>
+  internal void ReleaseEntityRetry() => Volatile.Write(ref _entityRetry, 0);
+
+  /// <summary>
+  /// True while a retry holds this subscription's processor back: the adaptive acceptor recycle waits for it, since a
+  /// fresh processor would spin on the entity the retry is holding back from.
+  /// </summary>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AsbAcceptorOrphanedReceiverTests.cs:Recycle_DuringAnUnavailableEntityRetry_WaitsForTheRetryToEndAsync</tests>
+  internal bool IsEntityRetryPending => Volatile.Read(ref _entityRetry) == 1;
+
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusSubscriptionTests.cs:Disconnection_AfterRaiseDisconnected_HoldsTheFirstRaisedDisconnectAsync</tests>
   public SubscriptionDisconnectedEventArgs? Disconnection => Volatile.Read(ref _disconnection);

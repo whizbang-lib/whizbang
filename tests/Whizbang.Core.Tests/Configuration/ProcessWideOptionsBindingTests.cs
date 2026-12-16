@@ -165,6 +165,8 @@ public sealed class ProcessWideOptionsBindingTests {
       ["Whizbang:Redelivery:TransportHeadroomBytes"] = "66",
       ["Whizbang:Redelivery:MaxArchiveObjectsPerAnswer"] = "77",
       ["Whizbang:Redelivery:MaxArchiveBytesPerAnswer"] = "88",
+      ["Whizbang:Redelivery:ArchiveBudgetsPerBackfillAnswer"] = "3",
+      ["Whizbang:Redelivery:MaxArchiveBytesPerBackfillAnswer"] = "99",
     });
 
     var options = provider.GetRequiredService<IOptions<RedeliveryPumpOptions>>().Value;
@@ -178,6 +180,8 @@ public sealed class ProcessWideOptionsBindingTests {
     await Assert.That(options.TransportHeadroomBytes).IsEqualTo(66);
     await Assert.That(options.MaxArchiveObjectsPerAnswer).IsEqualTo(77);
     await Assert.That(options.MaxArchiveBytesPerAnswer).IsEqualTo(88L);
+    await Assert.That(options.ArchiveBudgetsPerBackfillAnswer).IsEqualTo(3);
+    await Assert.That(options.MaxArchiveBytesPerBackfillAnswer).IsEqualTo(99L);
     await Assert.That(provider.GetRequiredService<RedeliveryPumpOptions>()).IsSameReferenceAs(options)
       .Because("the re-delivery receptor resolves the plain instance, so it must be the bound one");
   }
@@ -307,6 +311,23 @@ public sealed class ProcessWideOptionsBindingTests {
     await Assert.That(options.MaxConcurrentRewinds).IsEqualTo(9);
     await Assert.That(options.DebounceWindow).IsEqualTo(TimeSpan.FromSeconds(1));
     await Assert.That(options.MaxDebounceWindow).IsEqualTo(TimeSpan.FromSeconds(9));
+  }
+
+  [Test]
+  public async Task PerspectiveSoftDeleteOptions_EveryKeyBinds_AndUnconfiguredKeepsDeletedRecordsWithTheStreamAsync() {
+    await using var unconfigured = _workers(new());
+    await using var provider = _workers(new() {
+      ["Whizbang:Perspectives:SoftDelete:DeletedLives"] = "ArchiveSeparately",
+      ["Whizbang:Perspectives:SoftDelete:ArchiveDeletedLivesAfter"] = "7.00:00:00",
+    });
+
+    var defaults = unconfigured.GetRequiredService<IOptions<PerspectiveSoftDeleteOptions>>().Value;
+    var options = provider.GetRequiredService<IOptions<PerspectiveSoftDeleteOptions>>().Value;
+
+    await Assert.That(defaults.DeletedLives).IsEqualTo(DeletedLivesRetention.KeepUntilStreamArchived);
+    await Assert.That(defaults.ArchiveDeletedLivesAfter).IsEqualTo(TimeSpan.FromDays(30));
+    await Assert.That(options.DeletedLives).IsEqualTo(DeletedLivesRetention.ArchiveSeparately);
+    await Assert.That(options.ArchiveDeletedLivesAfter).IsEqualTo(TimeSpan.FromDays(7));
   }
 
   [Test]

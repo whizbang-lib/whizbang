@@ -215,6 +215,44 @@ public class DapperSplitPhysicalFieldReloadTests : PostgresTestBase {
     await Assert.That(model!.Embedding).IsEquivalentTo(_components);
   }
 
+  // #3063: a Split model's deleted record archived apart from its stream keeps its promoted columns in the archive, and
+  // both archive reads put them back, the latest deleted record's read included.
+  [Test]
+  public async Task ArchivedLives_OfASplitModel_AreReadWithTheirPromotedColumnsAsync() {
+    const string LIVES_TABLE = "wh_per_dapper_split_lives__store";
+    var id = Guid.CreateVersion7();
+    var deleting = Guid.CreateVersion7();
+    await using (var connection = new NpgsqlConnection(ConnectionString)) {
+      await connection.OpenAsync();
+      await using var command = new NpgsqlCommand($$"""
+        CREATE TABLE {{LIVES_TABLE}} (
+          id UUID NOT NULL, deleted_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000', deleted_at TIMESTAMPTZ,
+          data JSONB NOT NULL, metadata JSONB NOT NULL DEFAULT '{}', scope JSONB NOT NULL DEFAULT '{}',
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), version INTEGER NOT NULL DEFAULT 1,
+          embedding REAL[], PRIMARY KEY (id, deleted_id));
+        INSERT INTO {{LIVES_TABLE}} (id, deleted_id, deleted_at, data, embedding)
+          VALUES (@id, @deleting, '1970-01-02T00:00:00Z', '{"Label":"v"}', '{1,2,3}');
+        SELECT wh_archive_deleted_lives('{{LIVES_TABLE}}', interval '1 day', 10);
+        """, connection);
+      command.Parameters.AddWithValue(nameof(id), id);
+      command.Parameters.AddWithValue(nameof(deleting), deleting);
+      await command.ExecuteNonQueryAsync();
+    }
+    _registerVectorMap("embedding");
+    var store = new DapperPostgresPerspectiveStore<VectorModel>(ConnectionString, LIVES_TABLE, new JsonSerializerOptions {
+      TypeInfoResolver = JsonTypeInfoResolver.Combine(DapperSplitVectorJsonContext.Default, global::Whizbang.Core.Generated.InfrastructureJsonContext.Default),
+    });
+
+    var archived = await store.ReadArchivedLivesAsync(id);
+    var latest = await store.ReadLatestDeletedLifeAsync(id);
+
+    await Assert.That(archived.Count).IsEqualTo(1);
+    await Assert.That(archived[0].Model.Embedding).IsEquivalentTo(_components)
+      .Because("a promoted column lives only in its column, which the archive keeps with the record");
+    await Assert.That(latest!.DeletedId).IsEqualTo(deleting);
+    await Assert.That(latest.Model.Embedding).IsEquivalentTo(_components);
+  }
+
   [Test]
   public async Task GetByStreamIdAsync_AVectorColumn_LoadsItsComponentsAsync() {
     var id = Guid.CreateVersion7();

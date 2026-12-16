@@ -45,6 +45,11 @@ public sealed class CollectiveApplyReach {
   /// <summary>Whether the collective's work row is still pending: queued, mid-apply, or recovered from a dead letter.</summary>
   public bool Queued { get; }
 
+  /// <summary>Whether the handler <paramref name="entryKey"/> names has an apply record for the collective (#3028).</summary>
+  /// <param name="entryKey">The handler.</param>
+  /// <returns>True when its apply is recorded.</returns>
+  internal bool Records(string entryKey) => _entries.ContainsKey(entryKey);
+
   /// <summary>Whether the live row <paramref name="rowId"/> holds, or will never receive, the collective through the
   /// handler <paramref name="entryKey"/>, so a replay of the row folds it.</summary>
   /// <param name="entryKey">The handler's <see cref="Whizbang.Core.Perspectives.CollectiveApplyEntry.EntryKey"/>.</param>

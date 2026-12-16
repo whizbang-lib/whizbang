@@ -38,7 +38,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
     ArgumentNullException.ThrowIfNull(options);
     // #2659: the stream's version, read before anything else.
     var streamVersion = options.ReadsStreamVersion ? await _streamVersionAsync(streamId, cancellationToken).ConfigureAwait(false) : null;
-    var (stored, position, rowScope) = await _readRowForFoldAsync(streamId, cancellationToken).ConfigureAwait(false);
+    var (stored, position, rowScope, deleted) = await _readFoldStartAsync(streamId, cancellationToken).ConfigureAwait(false);
     // #2674: the row keeps its stored scope whatever the fold reads, so a scoped read judges the row that exists.
     var rowExists = stored is not null;
 
@@ -61,7 +61,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
       }
     }
 
-    var fold = new StreamFoldState(stored, _serviceProvider.GetRequiredService<TPerspective>(), streamId, rowScope);
+    var fold = new StreamFoldState(stored, _serviceProvider.GetRequiredService<TPerspective>(), streamId, rowScope) {
+      Deleted = deleted && stored is not null,
+    };
     var folded = new HashSet<Guid>();
     foreach (var envelope in StreamOrder.InStreamOrder(committed)) {
       folded.Add(envelope.MessageId.Value);
@@ -96,7 +98,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
   /// of another scope's row finds none, and so does this one.
   /// </summary>
   private TModel? _visibleModel(StreamFoldState fold, bool rowExists, StreamFoldOptions options) {
-    if (!fold.Exists) {
+    if (!fold.Exists || fold.Deleted) {
       return null;
     }
     return options.Scope is not { } scope || ScopeFilterMatcher.Matches(scope, _foldedScope(fold, rowExists)) ? fold.Model : null;
@@ -124,6 +126,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
     public PerspectiveScope? ScopeEventScope { get; set; }
     public bool Exists { get; set; } = stored is not null;
     public bool Purged { get; set; }
+    // #3063: the stream's record is soft-deleted, so the fold reads no model until an event undeletes it or starts anew.
+    public bool Deleted { get; set; }
     public TPerspective Perspective { get; } = perspective;
     public Guid StreamId { get; } = streamId;
   }
@@ -162,6 +166,15 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
       }
       return;
     }
+    if (fold.Deleted) {
+      _foldOnDeleted(fold, applied, action);
+      return;
+    }
+    _foldOnLive(fold, applied, action);
+  }
+
+  /// <summary>An event read onto a live stream: a purge, a soft delete (#3063), or an update.</summary>
+  private static void _foldOnLive(StreamFoldState fold, TModel? applied, ModelAction action) {
     switch (action) {
       case ModelAction.Purge:
         fold.Purged = true;
@@ -169,8 +182,13 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
         fold.Exists = false;
         break;
       case ModelAction.Delete:
+        // #3063: the record is deleted; it keeps its final state for an undelete, and the fold reads no model.
         fold.Model = applied ?? fold.Model;
+        fold.Deleted = fold.Model is not null && (fold.Exists || applied is not null);
         fold.Exists |= applied is not null;
+        break;
+      case ModelAction.Undelete:
+        // A live stream has nothing to undelete: a conflict that changes nothing.
         break;
       default:
         if (applied is not null) {
@@ -178,6 +196,34 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
           fold.Exists = true;
         }
         break;
+    }
+  }
+
+  /// <summary>
+  /// The record a fold starts from: the live one, or, for a stream with no live record, its most recent deleted one
+  /// (#3063), which the fold continues without showing a model until an event undeletes it or starts a new life.
+  /// </summary>
+  private async Task<(TModel? Model, PerspectiveMetadata? Position, PerspectiveScope? Scope, bool Deleted)> _readFoldStartAsync(
+      Guid streamId, CancellationToken cancellationToken) {
+    var (stored, position, rowScope) = await _readRowForFoldAsync(streamId, cancellationToken).ConfigureAwait(false);
+    if (stored is not null || !_traits.KeepsLives
+        || await _perspectiveStore.ReadLatestDeletedLifeAsync(streamId, cancellationToken).ConfigureAwait(false) is not { } deleted) {
+      return (stored, position, rowScope, false);
+    }
+    return (deleted.Model, deleted.Read.Metadata, deleted.Read.Scope, true);
+  }
+
+  /// <summary>
+  /// An event read onto a soft-deleted stream (#3063), decided as the live fold decides it: an Undelete makes the record
+  /// visible again from its state (or the model returned), a Resurrect starts a new life, anything else is skipped.
+  /// </summary>
+  private void _foldOnDeleted(StreamFoldState fold, TModel? applied, ModelAction action) {
+    if (action == ModelAction.Undelete) {
+      fold.Deleted = false;
+      fold.Model = applied ?? fold.Model;
+    } else if (action == ModelAction.Resurrect) {
+      fold.Deleted = false;
+      fold.Model = applied ?? CreateEmptyModel(fold.StreamId);
     }
   }
 

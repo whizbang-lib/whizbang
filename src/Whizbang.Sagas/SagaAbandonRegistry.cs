@@ -48,4 +48,7 @@ public static class SagaAbandonRegistry {
     ArgumentException.ThrowIfNullOrWhiteSpace(sagaName);
     return _bySaga.TryGetValue(sagaName, out var abandonAfter) ? abandonAfter : null;
   }
+
+  /// <summary>Every saga name a declaration registered (#3077).</summary>
+  internal static IEnumerable<string> Names => _bySaga.Keys;
 }

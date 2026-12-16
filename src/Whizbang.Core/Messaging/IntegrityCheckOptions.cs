@@ -36,7 +36,10 @@ public sealed class SealingOptions {
   /// <summary>
   /// Epochs closed per maintenance cycle across all lanes (<c>Whizbang:StreamIntegrity:Sealing:MaxClosuresPerCycle</c>,
   /// default 64). Each closure folds one epoch's events, so this bounds a cycle by the operator's cap rather than by the
-  /// backlog: a long-unclosed store catches up over several cycles. Must be at least 1. Replaces
+  /// backlog: a long-unclosed store catches up over several cycles. The cycle reads one epoch per statement (#3087), one
+  /// it closes or one it finds blocked by an unsettled event (a lane found blocked is skipped for the rest of the cycle),
+  /// so this is also the most closure statements a cycle makes; it stops at the first that neither closes nor finds
+  /// anything. Must be at least 1. Replaces
   /// <c>MaxEpochClosuresPerMaintenanceCycle</c>, which stays an alias for one release.
   /// </summary>
   /// <docs>resilience/stream-integrity#sealing</docs>

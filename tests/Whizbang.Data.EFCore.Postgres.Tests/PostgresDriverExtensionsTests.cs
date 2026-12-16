@@ -184,6 +184,9 @@ public class PostgresDriverExtensionsTests {
     await Assert.That(registry.GetState(new Whizbang.Core.Capabilities.CapabilityId(PostgresExtensionCatalog.PROVIDER, "pg_squeeze"), "orders-db"))
       .IsEqualTo(Whizbang.Core.Capabilities.CapabilityState.Missing);
     await Assert.That(sp.GetServices<Whizbang.Core.Startup.IStartupStep>().OfType<Whizbang.Core.Capabilities.CapabilitiesStartupStep>().Count()).IsEqualTo(1);
+    // #3028: each collective model is registered when the host starts.
+    await Assert.That(sp.GetServices<Whizbang.Core.Startup.IStartupStep>()
+      .OfType<Whizbang.Data.Postgres.Collective.CollectiveModelRegistrationStartupStep>().Count()).IsEqualTo(1);
   }
 
   /// <summary>Answers one state for everything and records what it was asked.</summary>

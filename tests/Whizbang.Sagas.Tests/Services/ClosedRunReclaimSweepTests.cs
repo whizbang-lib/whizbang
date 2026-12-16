@@ -277,6 +277,51 @@ public class ClosedRunReclaimSweepTests {
       .Throws<OperationCanceledException>();
   }
 
+  /// <summary>
+  /// #3077: a closed run whose reclaim trigger was armed and then dead-lettered for good kept its reclaim claim, which the
+  /// scan reads as armed, so it was never reclaimed. The sweep releases such runs' claims (the driver settles their dead
+  /// letters as superseded, bounded per run) and arms each again, once, in its tenant; a saga kept or unknown here is not
+  /// asked for.
+  /// </summary>
+  [Test]
+  public async Task Sweep_ClosedRunWhoseTriggerDeadLettered_IsArmedAgainInItsTenantAsync() {
+    var host = _host();
+    var entity = Guid.CreateVersion7();
+    var runId = await _closeAsync(host.Emitter, DECLARED, "tenant-a", entity);
+    await host.Emitter.Claims.TryClaimAsync(SagaReclaimGuard.ClaimKey(DECLARED, runId), Guid.CreateVersion7(), CancellationToken.None);
+    host.Emitter.DeadLetteredTriggers.Add(runId);
+
+    await host.Step.RunAsync(host.Services, CancellationToken.None);
+    await host.Step.RunAsync(host.Services, CancellationToken.None);
+
+    var trigger = _triggers(host.Emitter).Single();
+    await Assert.That(trigger.StreamId).IsEqualTo(runId);
+    await Assert.That(trigger.EntityId).IsEqualTo(entity);
+    await Assert.That(host.Emitter.PublishedInTenant[trigger]).IsEqualTo("tenant-a")
+      .Because("the trigger is armed again in the run's tenant, so it is not refused for its context as the first one was");
+    await Assert.That(host.Emitter.Claims.IsHeld(SagaReclaimGuard.ClaimKey(DECLARED, runId))).IsTrue()
+      .Because("the new trigger holds the claim again, so it is armed once");
+    await Assert.That(host.Emitter.Releases[0]).Contains(DECLARED);
+    await Assert.That(host.Emitter.Releases[0]).DoesNotContain(KEPT)
+      .Because("a saga that keeps its progress is never reclaimed, so its claims are never released");
+  }
+
+  /// <summary>A release that fails is logged and the closed-run scan still runs; only the sweep's cancellation stops it.</summary>
+  [Test]
+  public async Task Sweep_ReleaseFails_IsLogged_AndTheScanStillRunsAsync() {
+    var clock = new ManualClock(_start);
+    var failing = _host(new ClaimTableEmitter(new ClaimTable(clock)) { ReleaseFails = new InvalidOperationException("boom") });
+    var unarmed = await _closeAsync(failing.Emitter, DECLARED);
+    var canceled = _host(new ClaimTableEmitter(new ClaimTable(clock)) { ReleaseFails = new OperationCanceledException() });
+
+    await failing.Step.RunAsync(failing.Services, CancellationToken.None);
+
+    await Assert.That(failing.Log.Entries.Any(e => e.Level == LogLevel.Warning)).IsTrue();
+    await Assert.That(_triggers(failing.Emitter).Single().StreamId).IsEqualTo(unarmed);
+    await Assert.That(async () => await canceled.Step.RunAsync(canceled.Services, CancellationToken.None))
+      .Throws<OperationCanceledException>();
+  }
+
   /// <summary>A host that registers the saga infrastructure gets one scan cursor, which every pass shares.</summary>
   [Test]
   [NotInParallel(ProcessWideSagaNamespace.NOT_IN_PARALLEL_KEY)]

@@ -185,6 +185,40 @@ public class PerspectiveRowDigestIntegrationTests : EFCoreTestBase {
     await Assert.That(after).IsNotEqualTo(before);
   }
 
+  // #3063: a stream's records are its lives. A record moved from the live key to a deleted one with its content unchanged
+  // is a different set of records, and a rebuild that moves it has changed something.
+  [Test]
+  public async Task ARecordMovedToADeletedLife_DigestsDifferently_AndTheSameLivesDigestTheSameAsync() {
+    await _createProbeTableAsync();
+    await _registerAsync("Model.Probe");
+    await _executeAsync($"""
+      ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS deleted_id uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';
+      ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+      ALTER TABLE {TABLE} DROP CONSTRAINT {TABLE}_pkey, ADD PRIMARY KEY (id, deleted_id);
+      """);
+    var id = Guid.NewGuid();
+    await _executeAsync($"INSERT INTO {TABLE} (id, data, metadata, version) VALUES ('{id}', jsonb_build_object('a', 1), jsonb_build_object(), 1)");
+    var digest = _digest("Probe.Projection", "Model.Probe");
+    var live = await digest.ComputeAsync("Probe.Projection", [id], CancellationToken.None);
+
+    await _executeAsync($"""
+      UPDATE {TABLE} SET deleted_id = '{Guid.NewGuid()}', deleted_at = '2026-01-01T00:00:00Z' WHERE id = '{id}'
+      """);
+    var deleted = await digest.ComputeAsync("Probe.Projection", [id], CancellationToken.None);
+    var deletedAgain = await digest.ComputeAsync("Probe.Projection", [id], CancellationToken.None);
+
+    await Assert.That(deleted).IsNotEqualTo(live).Because("the stream's record is a deleted one now, with the same content");
+    await Assert.That(deletedAgain).IsEqualTo(deleted);
+  }
+
+  private async Task _executeAsync(string sql) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = sql;
+    await cmd.ExecuteNonQueryAsync();
+  }
+
   [Test]
   public async Task TargetedRowThatDoesNotExistYet_ReportsEmptyNotNullAsync() {
     await _createProbeTableAsync();

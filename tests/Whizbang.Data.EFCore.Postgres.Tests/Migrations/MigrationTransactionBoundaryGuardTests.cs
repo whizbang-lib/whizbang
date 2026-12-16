@@ -154,6 +154,12 @@ public partial class MigrationTransactionBoundaryGuardTests {
     ["wh_store_inbox_dead_letters"] =
       "257 (#1885): reads wh_inbox only by message_id (kept) to skip a message already stored; failure_reason, "
       + "attempts and error are the wh_dead_letters columns it writes",
+    ["wh_release_dead_lettered_saga_reclaims"] =
+      "1333 (#3077): reads processed_at and stream_id from wh_inbox_state (alias ist) to see whether a reclaim trigger "
+      + "is still waiting; wh_inbox supplies only message_type, joined by message_id, neither of which moved",
+    ["wh_settle_superseded_dead_letters"] =
+      "1330 (#3082): reads no table wh_inbox at all; 'wh_inbox' is a wh_dead_letters.source_table value it matches, and "
+      + "recovery_status, recovered_at and the rest are wh_dead_letters columns it reads and writes",
     ["wh_refresh_stale_queue_statistics"] =
       "661 (#2611): names wh_inbox only as a table to analyze ('wh_inbox'::REGCLASS) and reads no column of it; "
       + "\"error\" is the v_error variable that carries the ANALYZE failure's message",

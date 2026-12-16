@@ -139,6 +139,45 @@ public class ReconcileRewindDeclarationSqlTests : EFCoreTestBase {
       .Because("the straggler itself is the rewind trigger: the replay floor must sit below it");
   }
 
+  // #3028 I3: a received event stored behind its cursor changes the history the rewind replays; the cursor records where,
+  // replacing a change point a cleared flag left, and keeping the earliest while its flag is set.
+  [Test]
+  public async Task AReceivedEventStoredBehindItsCursor_RecordsWhereTheHistoryChanged_TheEarliestWhileTheFlagIsSetAsync() {
+    await using var dbContext = CreateDbContext();
+    var conn = await _openAsync(dbContext);
+    await _registerAssociationAsync(conn);
+    var streamId = Guid.NewGuid();
+    var origin = Guid.NewGuid();
+    var cursorEventId = Guid.Parse("019e0000-0000-7000-8000-00000000cccc");
+    var lateEventId = Guid.Parse("019f0000-0000-7000-8000-00000000aaaa");
+    var laterEventId = Guid.Parse("019f0000-0000-7000-8000-00000000bbbb");
+    await _driveInboxEventAsync(conn, streamId, cursorEventId, origin, 5);
+    await _seedCursorAsync(conn, streamId, cursorEventId);
+    await using (var stale = conn.CreateCommand()) {
+      stale.CommandText = "UPDATE wh_perspective_cursors SET history_changed_at = @e WHERE stream_id = @s";
+      stale.Parameters.AddWithValue("e", cursorEventId);
+      stale.Parameters.AddWithValue("s", streamId);
+      await stale.ExecuteNonQueryAsync();
+    }
+
+    await _driveInboxEventAsync(conn, streamId, lateEventId, origin, 3);
+    var first = await _changedAtAsync(conn, streamId);
+    await _driveInboxEventAsync(conn, streamId, laterEventId, origin, 4);
+
+    await Assert.That(first).IsEqualTo(lateEventId)
+      .Because("the late event is where the history changed; the change point a cleared flag left means nothing");
+    await Assert.That(await _changedAtAsync(conn, streamId)).IsEqualTo(lateEventId)
+      .Because("a second straggler, stored after it, does not move the change point while the flag is set");
+  }
+
+  private static async Task<Guid?> _changedAtAsync(NpgsqlConnection conn, Guid streamId) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT history_changed_at FROM wh_perspective_cursors WHERE stream_id = @s AND perspective_name = @n";
+    cmd.Parameters.AddWithValue("s", streamId);
+    cmd.Parameters.AddWithValue("n", PERSPECTIVE);
+    return await cmd.ExecuteScalarAsync() as Guid?;
+  }
+
   [Test]
   public async Task InboxEmitChain_EventAboveCursor_DoesNotDeclareRewindAsync() {
     await using var dbContext = CreateDbContext();

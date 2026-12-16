@@ -65,7 +65,11 @@ internal sealed record PerspectiveInfo(
     EquatableArray<string>? OverwriteDecisiveEventTypes = null,
     string? InterfaceName = null,
     int WriteMode = -1,
-    int OrderGuarantee = -1
+    int OrderGuarantee = -1,
+    int DeletedLivesRetention = -1,
+    int DeletedLivesArchiveAfterDays = -1,
+    string? SoftDeleteMarkerJsonName = null,
+    bool SoftDeleteMarkerIsBool = false
 );
 
 /// <summary>

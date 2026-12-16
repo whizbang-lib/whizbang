@@ -77,13 +77,24 @@ internal static class PerspectiveRowVersionSql {
     return PgIdentifier.QualifyPrefix(schema) + PgIdentifier.Quote(table);
   }
 
-  private static (string? Schema, string Table) _mapped<TModel>(DbContext context) where TModel : class {
+  /// <summary>
+  /// The live table a write to <paramref name="namedTable"/> keeps its soft-deleted records beside and keys them by
+  /// (#3063): the table the context maps <c>PerspectiveRow&lt;TModel&gt;</c> to, which a blue-green rebuild's shadow
+  /// table shares, or the named table itself when the context maps none. The atomic upsert writes a table by its name,
+  /// so a context need not map the row at all, and with no mapping the named table is the only store there is.
+  /// </summary>
+  internal static string StoreTable<TModel>(DbContext context, string namedTable) where TModel : class =>
+    _tryMapped<TModel>(context) is var (schema, table)
+      ? PgIdentifier.QualifyPrefix(schema) + PgIdentifier.Quote(table)
+      : namedTable;
+
+  private static (string? Schema, string Table) _mapped<TModel>(DbContext context) where TModel : class =>
+    _tryMapped<TModel>(context) ?? throw new InvalidOperationException(
+      $"PerspectiveRow<{TypeNameFormatter.ForLog(typeof(TModel))}> is not mapped to a table in {TypeNameFormatter.ForLog(context.GetType())}, so its row version cannot be read.");
+
+  private static (string? Schema, string Table)? _tryMapped<TModel>(DbContext context) where TModel : class {
     var entityType = context.Model.FindEntityType(typeof(PerspectiveRow<TModel>));
-    if (entityType is null || PerspectiveRowTables.TableOf(entityType) is not { } table) {
-      throw new InvalidOperationException(
-        $"PerspectiveRow<{TypeNameFormatter.ForLog(typeof(TModel))}> is not mapped to a table in {TypeNameFormatter.ForLog(context.GetType())}, so its row version cannot be read.");
-    }
-    return (entityType.GetSchema(), table);
+    return entityType is not null && PerspectiveRowTables.TableOf(entityType) is { } table ? (entityType.GetSchema(), table) : null;
   }
 
   /// <summary>
@@ -91,9 +102,9 @@ internal static class PerspectiveRowVersionSql {
   /// statement: <see cref="PerspectiveRowVersion.Absent"/> when there is no row.
   /// </summary>
   internal static async Task<PerspectiveApplyRead> ReadForApplyAsync(
-      DbContext context, string qualifiedTable, Guid id, CancellationToken cancellationToken) {
+      DbContext context, string qualifiedTable, Guid id, string livePredicate, CancellationToken cancellationToken) {
     // The statement and the mapping are the shared ones, so both drivers read a version the same way.
-    return await _withCommandAsync(context, PerspectiveRowVersionCommands.ReadForApplySql(qualifiedTable), id,
+    return await _withCommandAsync(context, PerspectiveRowVersionCommands.ReadForApplySql(qualifiedTable) + livePredicate, id,
       async command => {
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         return await PerspectiveRowVersionCommands.ReadApplyAsync(reader, cancellationToken).ConfigureAwait(false);
@@ -105,7 +116,7 @@ internal static class PerspectiveRowVersionSql {
   /// set-based batch (#2246). An absent row is left out.
   /// </summary>
   internal static async Task<IReadOnlyDictionary<Guid, PerspectiveApplyRead>> ReadForApplyManyAsync(
-      DbContext context, string qualifiedTable, Guid[] ids, CancellationToken cancellationToken) {
+      DbContext context, string qualifiedTable, Guid[] ids, string livePredicate, CancellationToken cancellationToken) {
     var connection = context.Database.GetDbConnection();
     var openedHere = connection.State != System.Data.ConnectionState.Open;
     if (openedHere) {
@@ -115,7 +126,7 @@ internal static class PerspectiveRowVersionSql {
     try {
       await using var command = connection.CreateWhizbangCommand();
 #pragma warning disable S2077, CA2100 // The table is a quoted identifier from the EF model; the ids are a parameter.
-      command.CommandText = PerspectiveRowVersionCommands.ReadForApplyManySql(qualifiedTable);
+      command.CommandText = PerspectiveRowVersionCommands.ReadForApplyManySql(qualifiedTable) + livePredicate;
 #pragma warning restore S2077, CA2100
       command.Transaction = context.Database.CurrentTransaction?.GetDbTransaction();
       command.Parameters.Add(new NpgsqlParameter(nameof(ids), NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = ids });
@@ -135,8 +146,13 @@ internal static class PerspectiveRowVersionSql {
   /// that follows: a collective arriving meanwhile waits, then applies on top of the row that write leaves.
   /// </summary>
   internal static Task<PerspectiveRowVersion> ReadVersionAsync(
-      DbContext context, string qualifiedTable, Guid id, bool lockRow, CancellationToken cancellationToken) {
-    return _withCommandAsync(context, PerspectiveRowVersionCommands.ReadVersionSql(qualifiedTable, lockRow), id,
+      DbContext context, string qualifiedTable, Guid id, bool lockRow, CancellationToken cancellationToken) =>
+    ReadVersionAsync(context, qualifiedTable, id, lockRow, string.Empty, cancellationToken);
+
+  /// <summary>The read of <see cref="ReadVersionAsync(DbContext, string, Guid, bool, CancellationToken)"/>, narrowed to the live record (#3063).</summary>
+  internal static Task<PerspectiveRowVersion> ReadVersionAsync(
+      DbContext context, string qualifiedTable, Guid id, bool lockRow, string livePredicate, CancellationToken cancellationToken) {
+    return _withCommandAsync(context, PerspectiveRowVersionCommands.ReadVersionSql(qualifiedTable, lockRow, livePredicate), id,
       async command =>
       await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is uint xmin
         ? PerspectiveRowVersion.Of(xmin)
@@ -149,8 +165,8 @@ internal static class PerspectiveRowVersionSql {
   /// Used only to explain a read that already failed (<see cref="Perspectives.MappedDocumentReadFailure"/>).
   /// </summary>
   internal static Task<string?> ReadDocumentTextAsync(
-      DbContext context, string qualifiedTable, string column, Guid id, CancellationToken cancellationToken) =>
-    _withCommandAsync(context, $"SELECT {PgIdentifier.Quote(column)}::text FROM {qualifiedTable} WHERE id = @id", id,
+      DbContext context, string qualifiedTable, string column, Guid id, string livePredicate, CancellationToken cancellationToken) =>
+    _withCommandAsync(context, $"SELECT {PgIdentifier.Quote(column)}::text FROM {qualifiedTable} WHERE id = @id{livePredicate}", id,
       async command => await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string,
       cancellationToken);
 

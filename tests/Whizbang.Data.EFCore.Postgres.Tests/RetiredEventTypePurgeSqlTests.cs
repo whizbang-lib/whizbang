@@ -256,6 +256,9 @@ public class RetiredEventTypePurgeSqlTests : EFCoreTestBase {
     await Assert.That(await _retireAsync(conn)).IsEqualTo("1|1|0|ok");
     await Assert.That(await _cursorEventAsync(conn, stream, "CouponView")).IsEqualTo(ids[0])
       .Because("the perspective applied the event before the retired one too, so the cursor rests there");
+    await Assert.That(await _rewindAsync(conn, stream, "CouponView")).IsEqualTo($"32|{ids[0]}|{ids[0]}")
+      .Because("the history moved back below the row's recorded position: the removal flags the rewind from where it "
+             + "stepped back to, and records that the history changed there (#3028 I3)");
   }
 
   [Test]
@@ -307,6 +310,16 @@ public class RetiredEventTypePurgeSqlTests : EFCoreTestBase {
   }
 
   // ===== Helpers =====
+
+  // #3028 I3: what a cursor's rewind flag says: the flag, where the history changed, and the trigger ("-" for none).
+  private static async Task<string> _rewindAsync(NpgsqlConnection conn, Guid stream, string perspective) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT (status & 32)::text || '|' || COALESCE(history_changed_at::text, '-') || '|' "
+      + "|| COALESCE(rewind_trigger_event_id::text, '-') FROM wh_perspective_cursors WHERE stream_id = @s AND perspective_name = @p";
+    cmd.Parameters.AddWithValue("s", stream);
+    cmd.Parameters.AddWithValue("p", perspective);
+    return (string)(await cmd.ExecuteScalarAsync())!;
+  }
 
   private async Task<NpgsqlConnection> _openAsync() {
     var conn = new NpgsqlConnection(ConnectionString);
