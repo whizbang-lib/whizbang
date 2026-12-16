@@ -170,6 +170,7 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
     // Testcontainers generates: Endpoint=amqp://127.0.0.1:PORT/;SharedAccessKeyName=...
     // Azure Service Bus client expects: Endpoint=sb://localhost:PORT;SharedAccessKeyName=...;UseDevelopmentEmulator=true
     // See: https://github.com/Azure/azure-service-bus-emulator-installer/issues/51
+    // upstream-workaround: Azure/azure-service-bus-emulator-installer#51
     var serviceBusConnection = _convertToServiceBusConnectionString(serviceBusConnectionRaw);
 
     Console.WriteLine($"[SharedFixture] PostgreSQL Connection: {_connectionString}");
@@ -204,6 +205,7 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
       _bffHost.StartAsync(cancellationToken)
     );
 
+    // upstream-workaround: Azure/azure-service-bus-emulator-installer#35
     // WORKAROUND: Azure Service Bus Emulator reports ready before it can actually process messages
     // Wait for the emulator to be truly ready by checking health endpoint and waiting 30s
     // See: https://github.com/Azure/azure-service-bus-emulator-installer/issues/35

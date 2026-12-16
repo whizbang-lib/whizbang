@@ -5,6 +5,7 @@ using System.Data;
 
 namespace Whizbang.Data.Dapper.Postgres;
 
+// upstream-workaround: DapperLib/DapperAOT#251
 /// <summary>
 /// The base store's statements, run as <see cref="PostgresStatement"/>s (#3136). The base runs them through
 /// <see cref="Whizbang.Core.Data.IDbExecutor"/>, whose generic, reflection-mapped calls native AOT cannot run; they are

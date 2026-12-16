@@ -227,6 +227,7 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     }
     if (!SplitPhysicalFieldRegistry.TryGet<TModel>(out var split)) {
       var document = await _readRowAsync(id, tracked: false, cancellationToken);
+      // upstream-workaround: dotnet/efcore#38625: this and the other CoalescedData calls in this file.
       return PerspectiveDataCoalescer.CoalescedData(document); // WORKAROUND(dotnet/efcore#38625)
     }
 

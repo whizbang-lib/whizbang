@@ -8,6 +8,7 @@ using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.Dapper.Postgres;
 
+// upstream-workaround: DapperLib/DapperAOT#251
 /// <summary>
 /// One statement run without Dapper, for a call that must be cancellable while its SQL is chosen at run time (#3136).
 /// </summary>

@@ -9,6 +9,7 @@ using Whizbang.Core.Lenses;
 
 namespace Whizbang.Data.EFCore.Postgres;
 
+// upstream-workaround: dotnet/efcore#38625
 /// <summary>
 /// WORKAROUND(dotnet/efcore#38625) — coalesces null nested collections in a materialized
 /// <c>PerspectiveRow&lt;TModel&gt;.Data</c> model to empty, working around an EF Core 10 defect:

@@ -70,6 +70,7 @@ public class DapperPostgresRequestResponseStore(
     DELETE FROM wh_request_response
     WHERE expires_at < @Now";
 
+  // upstream-workaround: DapperLib/DapperAOT#251
   // #3136: the base's statements, run as PostgresStatements. The base runs them through IDbExecutor, whose generic,
   // reflection-mapped calls native AOT cannot run; they are cancellable and their SQL is this class's, which Dapper.AOT
   // cannot generate together.

@@ -1,0 +1,60 @@
+# Copyright (c) whizbang-lib contributors.
+# SPDX-License-Identifier: MIT
+#
+# Workarounds for defects in a dependency, each waiting on an upstream issue or pull request. One line per path:
+#
+#   <owner/repo#number> | <path in this repository> | <what to remove when it is fixed>
+#
+# The path is relative to the repository root, with forward slashes: a file, or a directory (everything under it).
+# A workaround spread over several files takes one line per file or directory, all naming the same reference. "#"
+# starts a comment line; a "|" cannot appear inside a field.
+#
+# Every listed path carries, in a comment in its own syntax, the marker "upstream-workaround:" followed by the
+# reference (// in C#, <!-- --> in XML, MSBuild and Markdown, # in PowerShell and YAML, -- in SQL). The two stay in
+# step: .github/scripts/Test-UpstreamWorkarounds.ps1 (Test · Pipeline scripts) fails on a line it cannot read, a
+# listed path that no longer exists, a listed reference with no marker under its path, and a marker this list does
+# not name for that file. Remove the workaround, its markers and its lines in one change.
+#
+# Weekly, upstream-workarounds.yml asks GitHub about each reference. When an issue is closed as completed or a pull
+# request is merged, it opens one issue labeled upstream-fixed for the reference (or rewrites the one already open),
+# naming every path below and what to remove. A fix upstream is not yet a fix here: check that a release Whizbang can
+# take carries it first.
+
+# HotChocolate 16 under native AOT: schema creation needs interceptor constructors and type members it keeps without
+# trimming annotations (#3138, #3142).
+ChilliCream/graphql-platform#10566 | src/Whizbang.Transports.HotChocolate/buildTransitive/ | the trimming roots shipped to consumers: SoftwareExtravaganza.Whizbang.Transports.HotChocolate.targets and both ILLink.xml descriptors (rooting whole HotChocolate and GreenDonut assemblies)
+ChilliCream/graphql-platform#10566 | src/Whizbang.Transports.HotChocolate/Whizbang.Transports.HotChocolate.csproj | the None items that pack buildTransitive into the package
+ChilliCream/graphql-platform#10566 | .github/scripts/tests/HotChocolateTrimmerRoots.Tests.ps1 | the tests of the shipped trimming roots
+ChilliCream/graphql-platform#10566 | samples/ECommerce/ECommerce.BFF.API/HotChocolate.ILLink.xml | the HotChocolate and GreenDonut assembly roots (the sample's own GraphQL types may still need theirs), and the reference in .github/samples-aot-known-failures.txt
+ChilliCream/graphql-platform#10566 | samples/ECommerce/ECommerce.OrderService.API/HotChocolate.ILLink.xml | the HotChocolate and GreenDonut assembly roots (the sample's own GraphQL types may still need theirs), and the reference in .github/samples-aot-known-failures.txt
+
+# HotChocolate's source generator writes HotChocolate.X instead of global::HotChocolate.X.
+ChilliCream/graphql-platform#10375 | src/Whizbang.Transports.HotChocolate/GeneratedFields/WhizbangApplyStackQueries.cs | the Whizbang.GraphQLFields namespace: the generated query fields can move into the package's own namespace
+ChilliCream/graphql-platform#10375 | src/Whizbang.Transports.HotChocolate/GeneratedFields/WhizbangStartupQueries.cs | the Whizbang.GraphQLFields namespace: the generated query fields can move into the package's own namespace
+
+# EF Core materializes a JSON-absent complex collection as null under ComplexProperty().ToJson(). The fix is in the
+# 12.0 line (dotnet/efcore#39014); the library takes 10.0.x, so the workaround stays until a release it takes has it.
+dotnet/efcore#38625 | src/Whizbang.Data.EFCore.Postgres/PerspectiveDataCoalescer.cs | the class (its remarks carry the removal checklist)
+dotnet/efcore#38625 | src/Whizbang.Data.EFCore.Postgres.Generators/EFCoreServiceRegistrationGenerator.cs | the perspective Data null-collection coalescing region, the REGISTER_DATA_COALESCER_SNIPPET it fills in Templates/Snippets/EFCoreSnippets.cs, and the snapshot lines it writes (tests/Whizbang.Generators.Tests/Snapshots/EFCoreModelRegistration.snapshot.txt)
+dotnet/efcore#38625 | src/Whizbang.Data.EFCore.Postgres/EFCorePostgresPerspectiveStore.cs | the PerspectiveDataCoalescer.CoalescedData calls
+dotnet/efcore#38625 | src/Whizbang.Data.EFCore.Postgres/LensRowReads.cs | the PerspectiveDataCoalescer.CoalescedData call
+dotnet/efcore#38625 | tests/Whizbang.Data.EFCore.Postgres.Tests/OrderSchemaEvolutionComplexTypeTests.cs | nothing: flip the Test 4 canary to assert an empty collection
+dotnet/efcore#38625 | tests/Whizbang.Generators.Tests/EFCoreServiceRegistrationGeneratorTests.cs | the PerspectiveDataCoalescer registration region
+dotnet/efcore#38625 | tests/Whizbang.Generators.Tests/EFCoreServiceRegistrationGeneratorCoverageTests.cs | the perspective data coalescing region
+
+# Dapper.AOT 1.1.0 generates code that does not compile for a call with a CancellationToken in its arguments and SQL
+# that is not a constant, so those calls run as plain Npgsql commands (#3136).
+DapperLib/DapperAOT#251 | src/Whizbang.Data.Dapper.Postgres/PostgresStatement.cs | the reason for the class: the stores' statements can go back to Dapper.AOT calls (DapperEventTypeRenameTool still uses it, for its transaction)
+DapperLib/DapperAOT#251 | src/Whizbang.Data.Dapper.Postgres/DapperPostgresEventStore.Statements.cs | the PostgresStatement overrides, back to Dapper.AOT calls
+DapperLib/DapperAOT#251 | src/Whizbang.Data.Dapper.Postgres/DapperPostgresRequestResponseStore.cs | the PostgresStatement overrides, back to Dapper.AOT calls
+DapperLib/DapperAOT#251 | src/Whizbang.Data.Dapper.Postgres/DapperPostgresSequenceProvider.cs | the PostgresStatement overrides, back to Dapper.AOT calls
+DapperLib/DapperAOT#251 | src/Whizbang.Data.Dapper.Postgres/DapperWorkCoordinator.cs | the two coordinator commands run without Dapper because they are cancellable and carry the schema (deregister_instance, the flagged-streams read)
+
+# EF Core's query precompiler (#3105): the rules the generated queries follow to avoid each defect.
+dotnet/efcore#40022 | ai-docs/efcore-aot-support.md | the non-generic row class rule
+dotnet/efcore#40023 | ai-docs/efcore-aot-support.md | the array-instead-of-List<string> rule
+dotnet/efcore#39428 | ai-docs/efcore-aot-support.md | the rule against branching on a captured variable inside a precompiled chain
+
+# The Azure Service Bus emulator, in the ECommerce sample's integration tests.
+Azure/azure-service-bus-emulator-installer#51 | samples/ECommerce/tests/ECommerce.AzureServiceBus.Integration.Tests/Fixtures/SharedIntegrationFixture.cs | the conversion of the Testcontainers AMQP connection string to the Service Bus form
+Azure/azure-service-bus-emulator-installer#35 | samples/ECommerce/tests/ECommerce.AzureServiceBus.Integration.Tests/Fixtures/SharedIntegrationFixture.cs | the fixed wait for the emulator to be ready after its health check passes

@@ -1046,6 +1046,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     return [.. physicalFields];
   }
 
+  // upstream-workaround: dotnet/efcore#38625
   // ─── WORKAROUND(dotnet/efcore#38625) — perspective Data null-collection coalescing ─────────────────────────
   // EF Core 10's ComplexProperty().ToJson() materializes a JSON-absent complex collection as null (the CLR
   // `= []` initializer is ignored), so rows written before a nested collection property was added ("old-shape"
