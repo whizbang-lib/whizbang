@@ -413,6 +413,21 @@ Describe 'The committed manifest and its consumers' {
     $source | Should -Not -Match '(?m)^\s+(pgvector/pgvector|rabbitmq):\S+ `?$'
   }
 
+  It 'runs the license-header gate from the mirror, with the linter image listed' {
+    # Pulled straight from Docker Hub, the gate failed every run while Docker Hub refused anonymous pulls
+    # from some runners (#3172).
+    $ci = Get-Content -Raw (Join-Path $Root '.github' 'workflows' 'ci.yml')
+    $job = [regex]::Match($ci, '(?ms)^  license-headers:\r?\n.*?(?=^  [\w-]+:\r?\n)').Value
+    $job | Should -Not -BeNullOrEmpty
+    $job | Should -Match 'packages: read'
+    $job | Should -Match 'uses: \./\.github/actions/use-ci-image-mirror'
+    $job | Should -Match 'TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX'
+    $job.IndexOf('use-ci-image-mirror') | Should -BeLessThan $job.IndexOf('docker run')
+    $image = [regex]::Match($job, 'image="(fsfe/reuse:[^@"]+)@').Groups[1].Value
+    $image | Should -Not -BeNullOrEmpty
+    $Listed | Should -Contain $image
+  }
+
   It 'is mirrored and checked in every container suite: <_>' -ForEach @('postgres', 'inmemory', 'rabbitmq', 'servicebus', 'azureblob', 'integration') {
     $workflow = Get-Content -Raw (Join-Path $Root '.github' 'workflows' "reusable-test-$_.yml")
     $workflow | Should -Match 'packages: read'

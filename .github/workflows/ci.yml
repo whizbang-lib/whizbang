@@ -1960,18 +1960,26 @@ jobs:
     # source code in its own header, everything else through REUSE.toml, which has no catch-all, so a new
     # source file without the header fails here. `reuse lint` checks the whole tree against REUSE 3.3. It
     # runs from the project's container image pinned by digest rather than a third-party action, which
-    # would need an allowed-actions change. Cheap (seconds, no build) and run on every event.
+    # would need an allowed-actions change. Cheap (seconds, no build) and run on every event. The image
+    # comes from the GHCR mirror when it holds it (.github/ci-images.txt): pulled straight from Docker Hub,
+    # this gate failed every run for a while when Docker Hub refused anonymous pulls from some runners.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
+      packages: read   # read the CI image mirror on GHCR
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the CI image mirror
+        uses: ./.github/actions/use-ci-image-mirror
       - name: Check every file's copyright and license (reuse lint)
-        run: docker run --rm -v "$PWD":/data:ro fsfe/reuse:6.2.0@sha256:85462a75c0f8efda09ddd190b92816b70e7662577c8427429e11e1b9f25a992e lint
+        run: |
+          image="fsfe/reuse:6.2.0@sha256:85462a75c0f8efda09ddd190b92816b70e7662577c8427429e11e1b9f25a992e"
+          if [ -n "${TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX:-}" ]; then image="${TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX%/}/$image"; fi
+          docker run --rm -v "$PWD":/data:ro "$image" lint
 
   review-checks:
     name: Gate · Review checks
