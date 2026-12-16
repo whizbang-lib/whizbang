@@ -60,6 +60,7 @@ public class MigrationBootstrapRegionsTests {
     "562_StrongIdsStoredAsUuidStrings.sql", // the functions the same rewrite phase calls to store a strong id as its UUID string (#2518)
     "568_StoredFormConversionsRecordWhatTheyApplied.sql", // the journals' content hash the same rewrite phase writes (#2553)
     "615_ALapseNeedsASuccessor.sql", // the successor check the vote judges a holder through: the migrator is won by that vote (#2593)
+    "1395_DocumentKeysMoveToTheModelsKeys.sql", // the key move the same rewrite phase calls for an aligned model's documents (#3139)
   ];
 
   /// <summary>The objects an election cannot happen without.</summary>
