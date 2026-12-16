@@ -4,6 +4,7 @@
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.Perspectives;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
@@ -110,6 +111,29 @@ public partial class ReceivedStreamResequenceSqlTests {
     await Assert.That(await _snapshotVersionsAsync(conn, stream)).IsEquivalentTo([1]);
     await Assert.That(await _cursorStatusAsync(conn, stream, P1) & REWIND_REQUIRED).IsEqualTo(0)
       .Because("every slot holds the event it held, so no fold changed");
+  }
+
+  /// <summary>
+  /// A capped run whose every candidate is being written takes no stream's lock, so it has no plan to count rewinds for:
+  /// it reports each stream busy, declares nothing, and does not stop at its cap.
+  /// </summary>
+  [Test]
+  public async Task Resequence_ACappedRunWhoseCandidatesAreAllBusy_CountsNothing_AndReportsThemBusyAsync() {
+    await using var conn = await _openAsync();
+    var stream = _newId();
+    var (a, b, _) = _threeIds();
+    await _seedAsync(conn, stream, new Seed(b, 1, _originA, 20), new Seed(a, 2, _originA, 10));
+
+    ReceivedStreamResequenceReport report;
+    await using (var writer = await _holdStreamLockAsync(stream)) {
+      report = await _resequencer().ResequenceAsync(_request() with { MaxRewinds = 5 });
+      await writer.Transaction.RollbackAsync();
+    }
+
+    await Assert.That(report.Skipped).IsEquivalentTo([new StreamLeftAlone(stream, ResequenceSkipReason.Busy)]);
+    await Assert.That(report.Resequenced).IsEmpty();
+    await Assert.That(report.RewindCapReached).IsFalse();
+    await Assert.That(await _orderAsync(conn, stream)).IsEquivalentTo([b, a], TUnit.Assertions.Enums.CollectionOrdering.Matching);
   }
 
   private static Task<Guid> _triggerAsync(Npgsql.NpgsqlConnection conn, Guid stream, string perspective) =>
