@@ -55,6 +55,7 @@ public class StreamIntegrityOptionsDefaultsTests {
       .Because("#1792: the paced drain's ledger needs a total bound, or it grows with every divergent stream across audits.");
     await Assert.That(options.MaxAutoRebuildsPerAudit).IsEqualTo(5);
     await Assert.That(options.MaxCoverageGapReportsPerAudit).IsEqualTo(100);
+    await Assert.That(options.MaxCoverageWalkStreamsPerQuery).IsEqualTo(50);
     await Assert.That(options.MaxDrillDownTypesPerAudit).IsEqualTo(10);
     await Assert.That(options.FullSweepEveryNthAudit).IsEqualTo(7);
   }

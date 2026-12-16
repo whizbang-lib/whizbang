@@ -400,9 +400,13 @@ public class StreamDigestTests : EFCoreTestBase {
       query.Parameters.AddWithValue("p_max", cap);
       query.Parameters.AddWithValue("p_after_stream", Guid.Empty);
       query.Parameters.AddWithValue("p_after_perspective", string.Empty);
+      query.Parameters.AddWithValue("p_max_streams", PerspectiveCoverageGapSql.DEFAULT_STREAMS_PER_STATEMENT);
       await using var reader = await query.ExecuteReaderAsync();
       while (await reader.ReadAsync()) {
-        gaps++;
+        // a row with no perspective is no gap: it names the stream the next page starts at (#3087)
+        if (!await reader.IsDBNullAsync(1)) {
+          gaps++;
+        }
       }
     }
     var after = await _scalarAsync(conn, READS);

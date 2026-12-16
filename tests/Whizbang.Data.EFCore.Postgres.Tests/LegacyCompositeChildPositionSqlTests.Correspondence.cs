@@ -346,6 +346,7 @@ public partial class LegacyCompositeChildPositionSqlTests {
       .AddSingleton<ITransport>(transport)
       .AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(json))
       .AddScoped<IWorkCoordinator>(_ => new EFCoreWorkCoordinator<WorkCoordinationDbContext>(CreateDbContext(), json))
+      .AddSingleton(new Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement(Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS))
       .BuildServiceProvider();
     Guid[] held = [_legacy(composite, 0, _olderContract), _legacy(composite, 2, _olderContract), _legacy(composite, 3, _olderContract)];
 
@@ -366,6 +367,8 @@ public partial class LegacyCompositeChildPositionSqlTests {
     await Assert.That(answer.Positions.Single().CommitSequence).IsEqualTo(await _sequenceAsync(conn, copies[1]));
     await Assert.That(answer.Positions.Single().OriginEventId).IsEqualTo(copies[1])
       .Because("#2991: the copy's own id travels with the position, through the framework's generated JSON context");
+    await Assert.That(answer.IntegrityLevel).IsEqualTo(Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS)
+      .Because("#3087: the answer carries the answering instance's level, read from the one registered source");
   }
 
   /// <summary>

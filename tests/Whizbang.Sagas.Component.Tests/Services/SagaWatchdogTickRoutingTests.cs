@@ -197,15 +197,17 @@ public class SagaWatchdogTickRoutingTests {
   }
 
   /// <summary>
-  /// The router is registered at startup, so compile-time subscription discovery cannot see it; the
-  /// tick's topic is subscribed only because the router's registration declares it.
+  /// The router is registered at startup, so compile-time subscription discovery cannot see it; the tick's topic is
+  /// subscribed only because a hand-written saga's registration declares it. #3078: the infrastructure alone declares
+  /// none, so a service that runs no saga does not subscribe to the shared saga topic.
   /// </summary>
   [Test]
-  public async Task AddWhizbangSagas_DeclaresTheTickAsConsumed_OnceHoweverOftenItIsCalledAsync() {
+  public async Task AddSagaService_DeclaresTheTickAsConsumed_OnceHoweverOftenItIsCalledAsync() {
     var services = new ServiceCollection();
 
     services.AddWhizbangSagas();
-    services.AddWhizbangSagas();
+    services.AddSagaService<RecordingParticipantService>("Recording", TimeSpan.FromHours(1));
+    services.AddSagaService<RecordingParticipantService>("Recording", TimeSpan.FromHours(1));
     await using var sp = services.BuildServiceProvider();
 
     var declared = sp.GetServices<Whizbang.Core.Routing.IRuntimeEventSubscription>().Select(s => s.EventType).ToList();

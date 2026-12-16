@@ -90,6 +90,8 @@ internal static class IntegrityEntryPoints {
       "writes the lifecycle rows of streams stored before lifecycle rows were kept; archive refusals read them"),
     ["StreamDigestIdLaneBackfillMaintenanceStep"] = EntryPointClass.Settles(IntegrityEra.DigestsBeforeIdLanes, IntegrityMechanism.Folds,
       "fills the id lanes of stream digests folded before id lanes were kept"),
+    ["DoubledDigestBucketRepairMaintenanceStep"] = EntryPointClass.Settles(IntegrityEra.RestoredAfterRollOffUnderTheLegacyUncarry,
+      IntegrityMechanism.Folds, "recomputes digest buckets a restore before 1255 counted twice, and takes their events out of their epochs' removed part"),
 
     // ── move integrity state, not driven yet ──
     ["IntegrityDeliveryWorker"] = EntryPointClass.Wire(IntegrityMechanism.RepairAndRedelivery),
@@ -113,7 +115,8 @@ internal static class IntegrityEntryPoints {
       "deletes archive objects past their retention; needs an object store"),
 
     // ── not integrity ──
-    ["AddressedDeliveryWorker"] = EntryPointClass.NotIntegrity(WORK),
+    // #3067: its hello announces this service's integrity capability, which opens the placed-child re-ask of its consumers.
+    ["AddressedDeliveryWorker"] = EntryPointClass.Cycle(IntegrityMechanism.PositionFill),
     ["BacklogAgeWorker"] = EntryPointClass.NotIntegrity("measures backlog age for metrics"),
     ["ClaimWorker"] = EntryPointClass.NotIntegrity(WORK),
     ["CoalesceShipWorker"] = EntryPointClass.NotIntegrity(WORK),
@@ -175,6 +178,14 @@ internal static class IntegrityEntryPoints {
     ["ManagedSchemaReconcileStep"] = EntryPointClass.NotIntegrity(STORAGE),
     ["PartitionMaintenanceStep"] = EntryPointClass.NotIntegrity(STORAGE),
     ["PhysicalColumnFillMaintenanceStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
+    ["PerspectiveLifeKeyMigrationStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
+    ["PerspectiveLivesGateStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
+    ["CollectiveStampingGateStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
+    ["CollectiveStampPruneStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
+    ["CollectiveDriftReportStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
+    ["CollectiveOpenPassesStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
+    ["PerspectiveSoftDeleteBackfillStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
+    ["PerspectiveDeletedLivesArchiveStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
     ["StrongIdScalarRewriteStep"] = EntryPointClass.NotIntegrity(STORAGE),
     ["QueueIndexReindexStep"] = EntryPointClass.NotIntegrity(STORAGE),
     ["OnlineTableRewriteStep"] = EntryPointClass.NotIntegrity(STORAGE),
@@ -186,6 +197,8 @@ internal static class IntegrityEntryPoints {
     ["ServiceBusConsumerWorker"] = EntryPointClass.NotIntegrity(WORK),
     ["TransportDeadLetterDrainWorker"] = EntryPointClass.NotIntegrity(WORK),
     ["EventTypeBytesSampler"] = EntryPointClass.NotIntegrity(METRICS),
+    // #3087: counts the live instances by the integrity level each heartbeat says, for a gauge; it reads the registry only.
+    ["IntegrityLevelReportStep"] = EntryPointClass.NotIntegrity(METRICS),
     ["NotifyDebounceStatsCollector"] = EntryPointClass.NotIntegrity(METRICS),
     ["PendingReclamationSampler"] = EntryPointClass.NotIntegrity(METRICS),
     ["TableStatisticsCollector"] = EntryPointClass.NotIntegrity(METRICS),

@@ -83,7 +83,8 @@ internal static class IntegrityEraDerivation {
         ("byte_length", _archive), ("sha256", _archive), ("origin_generation", _archive), ("archived_at", _archive),
         ("location_id", _archive), ("relative_path", _archive),
         ("positions_indexed", _era(IntegrityEra.ObjectArchivesBeforePositionsKept)),
-        ("carried_indexed", _era(IntegrityEra.ObjectArchivesBeforePositionsKept))),
+        ("carried_indexed", _era(IntegrityEra.ObjectArchivesBeforePositionsKept)),
+        ("removed_rebuild_owed", _era(IntegrityEra.ReceivedUnpositionedArchivedThenRestoredUnderTheLegacyUncarry))),
       ["wh_message_deduplication"] = _columns(
         ("message_id", _original), ("first_seen_at", _original), ("observation_count", _original), ("derivation_fingerprint", _derivation)),
       ["wh_stream_purge_markers"] = _columns(

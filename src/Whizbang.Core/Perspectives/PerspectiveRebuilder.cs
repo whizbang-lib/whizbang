@@ -41,6 +41,18 @@ public sealed partial class PerspectiveRebuilder(
   private const int FAILED_STREAMS_NAMED = 5;
 
   /// <summary>
+  /// #3103: how many times a stream is replayed when its replay fails with a transient database failure, the first attempt
+  /// included, with the outbox and inbox batchers' policy (<see cref="Workers.BatchStoreRetry"/>).
+  /// </summary>
+  internal const int TRANSIENT_ATTEMPTS = 4;
+
+  private static readonly TimeSpan _transientBackoff = TimeSpan.FromMilliseconds(250);
+  private static readonly TimeSpan _transientMaxBackoff = TimeSpan.FromSeconds(5);
+
+  /// <summary>#3103: the most failed streams one blue-green rebuild requests a rebuild of after its swap.</summary>
+  internal const int MAX_FAILED_STREAMS_REQUESTED = 1000;
+
+  /// <summary>
   /// The <see cref="PerspectiveRebuildCompleted.RowDigestUnavailableReason"/> of a named-record rebuild in a host
   /// that registers no <see cref="IPerspectiveRowDigest"/> (#1372).
   /// </summary>
@@ -143,9 +155,10 @@ public sealed partial class PerspectiveRebuilder(
 
   /// <summary>
   /// Counts one replayed stream: rebuilt when the fold wrote its row, when it ends purged (a deleted record, whose
-  /// correct result is no row, #1370), or when the fold equals the stored row (the read model was already right,
-  /// #2252); otherwise by why the row was left untouched (the ordering guard refused the write, no event produced a
-  /// model, or unreported); and apart from all of these when it had no events for this perspective.
+  /// correct result is no row, #1370), when the fold equals the stored row (the read model was already right,
+  /// #2252), or when no event produced a model (no row is owed, so it is already correct, #3081); otherwise by why the
+  /// row was left untouched (the ordering guard refused the write, or unreported); and apart from all of these when it
+  /// had no events for this perspective.
   /// </summary>
   private async Task _countStreamAsync(
       RebuildRun run, Guid streamId, IReadOnlyList<PerspectiveCursorCompletion> completions, CancellationToken ct) {
@@ -164,6 +177,10 @@ public sealed partial class PerspectiveRebuilder(
       run.StreamsWriteRefused++;
       LogRebuildWriteRefused(logger, run.PerspectiveName, streamId);
     } else if (folded.Any(c => c.UnchangedReason == PerspectiveRowUnchangedReason.NoModel)) {
+      // #3081: the perspective's own fold produced no model for this stream, so it owes the stream no row. The rebuild
+      // wrote its cursor and nothing else, which is the correct read model: already correct, never a failure.
+      run.StreamsProcessed++;
+      run.StreamsAlreadyCorrect++;
       run.StreamsWithoutModel++;
     } else {
       // Folded, but the row was left as it was, by a runner that does not say why. Counted apart from a stream with no
@@ -209,6 +226,11 @@ public sealed partial class PerspectiveRebuilder(
     if (!partOfRun) {
       var outcomes = _outcomeCounts(run);
       LogRebuildCompleted(logger, run.Mode, run.PerspectiveName, run.StreamsProcessed, elapsedMs, outcomes);
+      var recorded = run.Losses.Losses;
+      if (recorded.Count > 0) {
+        LogRebuildCompletedWithRecordedLosses(logger, run.Mode, run.PerspectiveName, recorded.Count,
+          string.Join(", ", recorded.Select(static l => l.CollectiveId)));
+      }
     }
   }
 
@@ -222,7 +244,9 @@ public sealed partial class PerspectiveRebuilder(
     var failed = run.FailedStreams;
     var named = string.Join(", ", failed.Take(FAILED_STREAMS_NAMED));
     var more = failed.Count > FAILED_STREAMS_NAMED ? $" and {failed.Count - FAILED_STREAMS_NAMED} more" : string.Empty;
-    return $"{failed.Count} of {run.StreamsToReplay} stream(s) failed to replay: {named}{more}. "
+    // #3103: a blue-green rebuild says what became of the failed streams' live rows, and of their rebuild.
+    var kept = run.FailedRowsKept is { } note ? " " + note : string.Empty;
+    return $"{failed.Count} of {run.StreamsToReplay} stream(s) failed to replay: {named}{more}.{kept} "
       + $"The {run.StreamsProcessed} stream(s) that rebuilt are kept; each failure is logged with its exception.";
   }
 
@@ -233,6 +257,8 @@ public sealed partial class PerspectiveRebuilder(
     StreamsWithoutModel = run.StreamsWithoutModel,
     StreamsWithoutEvents = run.StreamsWithoutEvents,
     StreamsFailed = run.FailedStreams.Count,
+    // #3031: the collectives the run's replays could not read; a result that carries any never reads as a plain success.
+    RecordedLosses = run.Losses.Losses,
   };
 
   // The row digest for a rebuild of named streams, with why there is none; a stream of a run takes none
@@ -299,6 +325,8 @@ public sealed partial class PerspectiveRebuilder(
     // One id per rebuild, so the Started/Completed pair for this run can be found together. Time-ordered so a
     // reader can sort rebuilds without joining anything.
     Guid rebuildStreamId = TrackedGuid.New();
+    // #3031: the losses this rebuild's replays meet, collected for its result.
+    using var losses = CollectiveReplayLosses.Begin();
 
     try {
       await using var scope = scopeFactory.CreateAsyncScope();
@@ -317,6 +345,7 @@ public sealed partial class PerspectiveRebuilder(
       var completer = sp.GetService<IPerspectiveCheckpointCompleter>();
       run = new RebuildRun(runner, perspectiveName, mode, completer, rebuildStreamId, origin) {
         PartOfRun = partOfRun,
+        Losses = losses,
         PurgeMarkers = sp.GetService<IPerspectivePurgeMarkerStore>(),
         // #1931: what the rebuild may read of the archive, and what the ledger says each stream has archived. A host
         // with no archive registers no extents, and every stream rebuilds as it always did.
@@ -492,14 +521,16 @@ public sealed partial class PerspectiveRebuilder(
       ? worker.FlushWriteBehindForRebuildAsync(perspectiveName, streamIds, ct)
       : Task.CompletedTask;
 
-  /// <summary>Why a rebuild of named streams rebuilt none of them, in words an operator can act on.</summary>
+  /// <summary>
+  /// Why a rebuild of named streams rebuilt none of them, in words an operator can act on. A fold that produced no model
+  /// is not among the reasons: it owes no row, so it counts as rebuilt (#3081).
+  /// </summary>
   private static string _nothingRebuiltError(int requested, RebuildRun run) =>
     run.StreamsRefused == requested
       ? $"None of the {requested} requested stream(s) was rebuilt: all {run.StreamsRefused} are state-based (ephemeral or compacted) and not a rebuildable source of truth."
       : $"None of the {requested} requested stream(s) was rebuilt: {run.StreamsRefused} refused as state-based, "
         + $"{run.StreamsWriteRefused} folded but the row's ordering guard refused the write, "
-        + $"{run.StreamsWithoutModel} folded but no event produced a model, "
-        + $"{run.StreamsUnchanged} folded but left the row unchanged (the store refused the write, or no event produced a model), "
+        + $"{run.StreamsUnchanged} folded but left the row unchanged (the store refused the write), "
         + $"{run.FailedStreams.Count} failed to replay, "
         + $"{run.StreamsWithoutEvents} had no events for this perspective.";
 
@@ -634,8 +665,12 @@ public sealed partial class PerspectiveRebuilder(
       var previous = await swapper.SwapAsync(swap, async lockedCt => {
         var changed = await changes.StreamsChangedSinceAsync(mark, streamIds, lockedCt).ConfigureAwait(false);
         await _catchUpAsync(run, swapper, shadow, changed, RebuildPhase.Swapping, lockedCt).ConfigureAwait(false);
+        // #3103: the swap never drops a row it could not rebuild: each failed stream's live row goes into the shadow,
+        // with the live table closed to writers, so the row swapped in is the one live now.
+        await _keepFailedStreamsLiveRowsAsync(run, swapper, table, shadow, lockedCt).ConfigureAwait(false);
       }, ct).ConfigureAwait(false);
       LogBlueGreenSwapped(logger, run.PerspectiveName, table, previous ?? "(dropped)");
+      await _requestRebuildOfFailedStreamsAsync(run, sp, ct).ConfigureAwait(false);
     } catch {
       await _dropShadowAsync(swapper, run.PerspectiveName, shadow).ConfigureAwait(false);
       throw;
@@ -688,6 +723,50 @@ public sealed partial class PerspectiveRebuilder(
       }
       LogStagedRowRefused(logger, refused.Error, run.PerspectiveName, refused.RowId, stream);
     }
+  }
+
+  /// <summary>
+  /// #3103: copies the live row of each stream the rebuild failed to replay into the shadow, replacing anything the shadow
+  /// holds for it, so the swap keeps the row it could not rebuild. A swapper that cannot copy refuses, and the rebuild
+  /// fails before its swap with the live table as it was.
+  /// </summary>
+  private static async Task _keepFailedStreamsLiveRowsAsync(
+      RebuildRun run, IPerspectiveTableSwapper swapper, string table, string shadow, CancellationToken ct) {
+    if (run.FailedStreams.Count == 0) {
+      return;
+    }
+    await swapper.CopyRowsAsync(table, shadow, [.. run.FailedStreams.Distinct()], ct).ConfigureAwait(false);
+    run.FailedRowsKept = "Their live rows were kept unchanged in the rebuilt table.";
+  }
+
+  /// <summary>
+  /// #3103: once the swap kept the failed streams' live rows, a rebuild of those streams alone is requested, at most
+  /// <see cref="MAX_FAILED_STREAMS_REQUESTED"/> of them, through the service's rebuild request handling. What became of the
+  /// request is said in the rebuild's outcome; a request that fails never fails the rebuild, whose rows are kept.
+  /// </summary>
+  private async Task _requestRebuildOfFailedStreamsAsync(RebuildRun run, IServiceProvider sp, CancellationToken ct) {
+    if (run.FailedRowsKept is null) {
+      return;
+    }
+    const string KEPT = "Their live rows were kept unchanged in the rebuilt table";
+    var handler = sp.GetService<IPerspectiveRebuildRequestHandler>();
+    if (handler is null) {
+      run.FailedRowsKept = KEPT + "; this service has no rebuild request handler, so rebuild them with RebuildStreamsAsync.";
+      return;
+    }
+    Guid[] requested = [.. run.FailedStreams.Distinct().Take(MAX_FAILED_STREAMS_REQUESTED)];
+    try {
+      await handler.HandleAsync(new Commands.System.RebuildPerspectiveCommand(
+        [run.PerspectiveName], RebuildMode.SelectedStreams, IncludeStreamIds: requested,
+        RequestedBy: "blue-green rebuild, for the streams it failed to replay (#3103)"), ct).ConfigureAwait(false);
+    } catch (Exception ex) when (ex is not OperationCanceledException) {
+      LogFailedStreamsRebuildNotRequested(logger, ex, run.PerspectiveName, requested.Length);
+      run.FailedRowsKept = KEPT + $"; requesting their rebuild failed ({ex.Message}), so rebuild them with RebuildStreamsAsync.";
+      return;
+    }
+    run.FailedRowsKept = requested.Length < run.FailedStreams.Distinct().Count()
+      ? KEPT + $", and a rebuild of the first {requested.Length} of them was requested; rebuild the rest with RebuildStreamsAsync."
+      : KEPT + ", and a rebuild of them was requested.";
   }
 
   /// <summary>Deletes the shadow rows of <paramref name="changed"/> and replays those streams whole.</summary>
@@ -823,7 +902,7 @@ public sealed partial class PerspectiveRebuilder(
       // old RunAsync path); with a re-key upcaster, events fan out onto their target rows and a
       // cursor is queued for each. Processed counts physical streams (one per call) so the
       // rebuild result stays keyed to the resolved stream list.
-      var rebuilt = await _rebuildStreamAsync(run, streamId, extent, read, ct);
+      var rebuilt = await _rebuildStreamRetryingTransientAsync(run, streamId, extent, read, ct);
       streamSw.Stop();
       processed++;
       if (rebuilt is null) {
@@ -867,10 +946,49 @@ public sealed partial class PerspectiveRebuilder(
       await _reportProgressAsync(run, status, processed);
     } catch (Exception ex) {
       streamSw.Stop();
-      run.FailedStreams.Add(streamId);
+      // #3103: a stream a catch-up pass replays again and that fails again is one failed stream, not one per pass.
+      if (!run.FailedStreams.Contains(streamId)) {
+        run.FailedStreams.Add(streamId);
+      }
       LogStreamFailed(logger, ex, run.PerspectiveName, streamId, processed, status.TotalStreams);
     }
     return processed;
+  }
+
+  /// <summary>
+  /// #3103: <see cref="_rebuildStreamAsync"/>, retrying a transient database failure (a pool's wait timeout, a lost
+  /// connection, a deadlock) with bounded backoff, as the outbox and inbox batchers retry it. The failed attempt's pending
+  /// completions and staged rows are forgotten first, and a retry reads the stream on its own: the batch's read or written
+  /// pair belonged to the attempt that failed. Any other failure, or one that outlasts the attempts, is thrown as it was.
+  /// </summary>
+  private async Task<IReadOnlyList<PerspectiveCursorCompletion>?> _rebuildStreamRetryingTransientAsync(
+      RebuildRun run, Guid streamId, Archival.ArchivedStreamExtent extent, StreamRead read, CancellationToken ct) {
+    var policy = new Workers.BatchStoreRetry(TRANSIENT_ATTEMPTS, _transientBackoff, _transientMaxBackoff, TimeProvider.System);
+    var attempt = 0;
+    while (true) {
+      attempt++;
+      try {
+        return await _rebuildStreamAsync(run, streamId, extent, attempt == 1 ? read : default, ct);
+      } catch (Exception ex) when (attempt < TRANSIENT_ATTEMPTS && Workers.TransientDatabaseFailure.TryClassify(ex, out var transient)) {
+        _forgetFailedAttempt(run, streamId);
+        var delay = policy.Backoff(attempt);
+        LogStreamTransientRetry(logger, ex, run.PerspectiveName, streamId, transient.Reason, attempt, TRANSIENT_ATTEMPTS, delay.TotalMilliseconds);
+        await Task.Delay(delay, ct);
+      }
+    }
+  }
+
+  /// <summary>#3103: forgets what a failed attempt of <paramref name="streamId"/> queued: its completions and staged rows.</summary>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRebuilderTests.cs:Rebuild_StreamHitsTransientDatabaseFailureOnce_RetriesAndRebuildsItAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRebuilderBlueGreenTests.Staging.cs:Staging_AStreamRetriedAfterATransientFailure_StagesItsRowAgain_AndLoadsAndCompletesItOnceAsync</tests>
+  private static void _forgetFailedAttempt(RebuildRun run, Guid streamId) {
+    var rows = run.StagedRowStreams.Where(r => r.Value == streamId).Select(r => r.Key).Append(streamId).ToHashSet();
+    run.PendingCompletions?.RemoveAll(c => rows.Contains(c.StreamId));
+    if (run.Staging is { } load) {
+      foreach (var row in rows) {
+        _ = load.Unstage(row);
+      }
+    }
   }
 
   private static readonly IReadOnlyDictionary<Guid, Archival.ArchivedStreamExtent> _noArchivedStreams =
@@ -1235,6 +1353,8 @@ public sealed partial class PerspectiveRebuilder(
     public DateTimeOffset StartedAt { get; } = DateTimeOffset.UtcNow;
     /// <summary>True for one stream of a multi-stream run, which reports nothing of its own.</summary>
     public bool PartOfRun { get; init; }
+    /// <summary>The collectives this run's replays could not read (#3031).</summary>
+    public required CollectiveReplayLosses.Recorder Losses { get; init; }
     public Stopwatch Elapsed { get; } = Stopwatch.StartNew();
     public int StreamsProcessed { get; set; }
     public int EventsReplayed { get; set; }
@@ -1255,6 +1375,8 @@ public sealed partial class PerspectiveRebuilder(
     public int StreamsUnchanged { get; set; }
     /// <summary>The streams (and re-keyed rows) whose replay threw, in the order they failed (#2376).</summary>
     public List<Guid> FailedStreams { get; } = [];
+    /// <summary>#3103: what a blue-green rebuild did with the failed streams' live rows and their rebuild; null otherwise.</summary>
+    public string? FailedRowsKept { get; set; }
     /// <summary>How many streams the run set out to replay, after refusing the state-based ones.</summary>
     public int StreamsToReplay { get; set; }
     /// <summary>Streams whose fold equals the stored row: rebuilt and verified (#2252).</summary>
@@ -1389,6 +1511,10 @@ public sealed partial class PerspectiveRebuilder(
       Message = "{Mode} rebuild of perspective {Perspective} rebuilt none of the {Requested} requested stream(s); {Refused} refused as state-based")]
   private static partial void LogRebuildNothingRebuilt(ILogger logger, RebuildMode mode, string perspective, int requested, int refused);
 
+  [LoggerMessage(Level = LogLevel.Warning,
+      Message = "{Mode} rebuild of perspective {Perspective} completed with recorded losses: {Count} collective(s) applied before stamping could not be read and are not in the rebuilt rows (#3031): {CollectiveIds}")]
+  private static partial void LogRebuildCompletedWithRecordedLosses(ILogger logger, RebuildMode mode, string perspective, int count, string collectiveIds);
+
   [LoggerMessage(Level = LogLevel.Information,
       Message = "Completed {Mode} rebuild of perspective {Perspective}: {Streams} streams in {ElapsedMs}ms ({Outcomes})")]
   private static partial void LogRebuildCompleted(ILogger logger, RebuildMode mode, string perspective, int streams, long elapsedMs,
@@ -1435,6 +1561,17 @@ public sealed partial class PerspectiveRebuilder(
       Message = "Rebuild {Perspective}: could not release its holds on {Count} stream(s); they lapse at their deadline, and "
         + "workers apply those streams then")]
   private static partial void LogStreamHoldsNotReleased(ILogger logger, Exception ex, string perspective, int count);
+
+  [global::System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "A generated structured log message: each value is its own searchable property (stream, reason, attempt, bound and wait).")]
+  [LoggerMessage(Level = LogLevel.Information,
+      Message = "Rebuild {Perspective}: stream {StreamId} hit a transient database failure ({Reason}) on attempt {Attempt} of {Attempts}; replaying it again in {DelayMs} ms (#3103)")]
+  private static partial void LogStreamTransientRetry(
+    ILogger logger, Exception ex, string perspective, Guid streamId, string reason, int attempt, int attempts, double delayMs);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+      Message = "Rebuild {Perspective}: the live rows of {Count} stream(s) it failed to replay were kept, but requesting their rebuild failed; rebuild them with RebuildStreamsAsync (#3103)")]
+  private static partial void LogFailedStreamsRebuildNotRequested(ILogger logger, Exception ex, string perspective, int count);
 
   [LoggerMessage(Level = LogLevel.Warning,
       Message = "Rebuild {Perspective}: failed on stream {StreamId} ({Processed}/{Total})")]

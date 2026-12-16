@@ -106,7 +106,80 @@ public class CollectiveApplyProgressTests {
     await Assert.That(withStart.Select(p => p.Key)).IsEquivalentTo(["wb_event_id", "wb_entry_key", "wb_from", "wb_applied_at"]);
     await Assert.That(withStart.Single(p => p.Key == "wb_from").Value).IsEqualTo(from);
     await Assert.That(withoutStart.Single(p => p.Key == "wb_from").Value).IsEqualTo(DBNull.Value);
-    await Assert.That(() => CollectiveApplyProgress.Parameters(null!)).Throws<ArgumentNullException>();
+    await Assert.That(() => CollectiveApplyProgress.Parameters((CollectiveApplyCursor)null!)).Throws<ArgumentNullException>();
+  }
+
+  // #3028: what an apply records about itself rides the batch as seven parameters, a tenant-less scope as a null.
+  [Test]
+  public async Task Parameters_OfARecord_CarryTheModelTenantOptionsAndFingerprintsAsync() {
+    var options = new Whizbang.Core.Perspectives.ResolvedCollectiveOptions(
+      1, Whizbang.Core.Perspectives.SoftDeletedRowTreatment.Apply, Whizbang.Core.Perspectives.AbsentRowTreatment.Defer,
+      Whizbang.Core.Perspectives.AbsentRowTreatment.Skip, 10, null);
+    byte[] predicate = [1];
+    byte[] setters = [2];
+
+    var withTenant = CollectiveApplyProgress.Parameters(new CollectiveApplyRecord("Model", "tenant-a", options, predicate, setters));
+    var withoutTenant = CollectiveApplyProgress.Parameters(new CollectiveApplyRecord("Model", null, options, predicate, setters));
+
+    await Assert.That(withTenant.Select(p => p.Key)).IsEquivalentTo(
+      ["wb_model", "wb_tenant", "wb_coverage", "wb_options", "wb_options_fp", "wb_predicate_fp", "wb_setters_fp"]);
+    await Assert.That(withTenant.Single(p => p.Key == "wb_tenant").Value).IsEqualTo("tenant-a");
+    await Assert.That(withoutTenant.Single(p => p.Key == "wb_tenant").Value).IsEqualTo(DBNull.Value);
+    await Assert.That(withTenant.Single(p => p.Key == "wb_coverage").Value).IsEqualTo(options.Coverage);
+    await Assert.That(withTenant.Single(p => p.Key == "wb_options").Value).IsEqualTo(options.ToJson());
+    await Assert.That(() => CollectiveApplyProgress.Parameters((CollectiveApplyRecord)null!)).Throws<ArgumentNullException>();
+  }
+
+  // #3028: an apply records the tenant of a tenant scope, and none for any other scope kind.
+  [Test]
+  public async Task Recording_TakesTheTenantOfATenantScope_AndNoneOfAnotherAsync() {
+    var options = Whizbang.Core.Perspectives.CollectiveDefaults.BuiltIn().Resolve(
+      new Whizbang.Core.Perspectives.CollectiveApplyEntry(typeof(object), typeof(object), typeof(object), "Apply", default, default,
+        static (_, _, _) => new object()), perApply: null);
+
+    var tenant = CollectiveApplyRecording.Of(new ScopedEvent(new Whizbang.Core.Messaging.TenantCollectiveScope("tenant-a")), options);
+    var other = CollectiveApplyRecording.Of(new ScopedEvent(new OtherScope()), options);
+
+    await Assert.That(tenant.Tenant).IsEqualTo("tenant-a");
+    await Assert.That(other.Tenant).IsNull();
+    await Assert.That(() => CollectiveApplyRecording.Of(null!, options)).Throws<ArgumentNullException>();
+  }
+
+  private sealed record ScopedEvent(Whizbang.Core.Messaging.CollectiveScope Scope) : Whizbang.Core.Messaging.ICollectiveEvent;
+
+  private sealed record OtherScope : Whizbang.Core.Messaging.CollectiveScope {
+    public override string ScopeKind => "other";
+    public override string ScopeIdentity => "other:1";
+  }
+
+  // #3028: an apply that records nothing renders the statement before stamping; one that records stamps in it.
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  [Arguments(null)]
+  public async Task Render_WithStamping_InsertsTheStamps_AndRepeatsThePredicateInTheUpdateAsync(bool? keepsLives) {
+    var batch = new CollectiveApplyBatch {
+      Table = "t",
+      UpdateTarget = "s.t",
+      ProgressTable = "s.wh_collective_apply_progress",
+      Where = "data->>'Status' = @w0",
+      SetList = "data = data",
+      BatchSize = 10,
+      SerializedByTheApplyLock = true,
+    };
+
+    var plain = CollectiveApplyProgress.Render(batch);
+    var stamping = CollectiveApplyProgress.Render(batch with { Stamping = CollectiveApplyStamping.For("s", keepsLives, "t") });
+
+    await Assert.That(plain).DoesNotContain("wh_collective_stamps");
+    await Assert.That(stamping).Contains("wh_collective_stamps (model_key, row_id, life_id, apply_id, anchor_event_id, anchor_commit_sequence)");
+    await Assert.That(stamping).Contains("WHERE id IN (SELECT id FROM wb_batch) AND (data->>'Status' = @w0)")
+      .Because("D3: the update re-checks the cohort on the version its setters land on");
+    await Assert.That(stamping).Contains(keepsLives switch {
+      true => "COALESCE(NULLIF(metadata->>'LifeId', '')::uuid, deleted_id)",
+      false => "COALESCE(NULLIF(metadata->>'LifeId', '')::uuid, '00000000-0000-0000-0000-000000000000'::uuid)",
+      null => "to_jsonb(t)->>'deleted_id'",
+    });
   }
 
   [Test]

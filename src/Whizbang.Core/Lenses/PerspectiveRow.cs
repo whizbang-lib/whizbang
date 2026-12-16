@@ -123,6 +123,43 @@ public class PerspectiveRow<TModel> where TModel : class {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SchemaDefinitionTests.cs:PerspectiveTable_ShouldHaveCorrectSchemaAsync</tests>
   public required int Version { get; set; }
 
+  // The storage key of the record's life (#3063): the live record holds PerspectiveLives.LiveKey, a deleted one the id of
+  // the event that deleted it. A field, mapped by the generated configuration as the deleted_id key column, so the
+  // sentinel never surfaces: the public surface is DeletedId, DeletedAt and IsDeleted.
+  private Guid _deletedId = global::Whizbang.Core.Perspectives.PerspectiveLives.LiveKey;
+
+  /// <summary>
+  /// The id of the event whose Apply soft-deleted this record, or null for the stream's live record. Together with
+  /// <see cref="Id"/> it is the record's key: a stream has at most one live record and any number of deleted ones.
+  /// </summary>
+  /// <remarks>
+  /// Not mapped by convention, so a hand-configured context sees no new column; the generated configuration maps the
+  /// record's life as the <c>deleted_id</c> key column. Lens reads return live records unless asked for deleted ones.
+  /// </remarks>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveLivesTests.cs:PerspectiveRow_LiveRecord_HasNoDeletedId_AndIsNotDeletedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveLivesTests.cs:PerspectiveRow_DeletedRecord_ExposesItsDeletingEventAsync</tests>
+  [global::System.ComponentModel.DataAnnotations.Schema.NotMapped]
+  public Guid? DeletedId {
+    get => global::Whizbang.Core.Perspectives.PerspectiveLives.ToDeletedId(_deletedId);
+    init => _deletedId = global::Whizbang.Core.Perspectives.PerspectiveLives.ToKey(value);
+  }
+
+  /// <summary>
+  /// When the record was soft-deleted: the business time of the event whose Apply deleted it, so a rebuild reproduces
+  /// it. Null for the live record.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveLivesTests.cs:PerspectiveRow_DeletedRecord_ExposesItsDeletingEventAsync</tests>
+  [global::System.ComponentModel.DataAnnotations.Schema.NotMapped]
+  public DateTimeOffset? DeletedAt { get; init; }
+
+  /// <summary>Whether this is a soft-deleted record rather than the stream's live record.</summary>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveLivesTests.cs:PerspectiveRow_LiveRecord_HasNoDeletedId_AndIsNotDeletedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveLivesTests.cs:PerspectiveRow_DeletedRecord_ExposesItsDeletingEventAsync</tests>
+  public bool IsDeleted => DeletedId.HasValue;
+
   // NOTE (E2-4d): the row's TTL expiry (expires_at) is deliberately NOT a CLR property here. A public property
   // would be auto-mapped by EF Core convention in EVERY hand-configured perspective context (25+ test
   // contexts, plus consumers), breaking reads against tables that lack the column. Instead expires_at is a

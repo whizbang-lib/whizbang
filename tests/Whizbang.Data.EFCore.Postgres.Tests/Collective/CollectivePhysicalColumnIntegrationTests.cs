@@ -568,7 +568,7 @@ public class CollectivePhysicalColumnIntegrationTests {
     _capturedSql.Clear();
     return await CollectiveEventApplier<TModel>.ApplyAsync(
       entry, new SpecHandler(), new PhysicalCollectiveEvent { Scope = new TenantCollectiveScope(tenant) },
-      new TenantCollectiveScopeResolver(), ctx, Guid.NewGuid(), CollectiveApplyOptions.Default);
+      new TenantCollectiveScopeResolver(), ctx, Guid.NewGuid(), CollectiveDefaults.BuiltIn());
   }
 
   // The batch statements (#1969): each one updates its batch inside the statement that moves the apply's progress record.

@@ -35,19 +35,20 @@ internal static class TipSnapshotSql {
   // can place in the stream. A snapshot_event_id with no row in the event store yields NULL, which selection and the reap
   // gate both read as "cannot be placed". A floor written over the tip at its event becomes the newest floor (#2463).
   private const string FLOOR_SQL = """
-    INSERT INTO wh_perspective_snapshots (stream_id, perspective_name, snapshot_event_id, snapshot_data, sequence_number, snapshot_commit_sequence, snapshot_version, collectives_through_sequence)
+    INSERT INTO wh_perspective_snapshots (stream_id, perspective_name, snapshot_event_id, snapshot_data, sequence_number, snapshot_commit_sequence, snapshot_version, collectives_through_sequence, stamp_mark)
     VALUES (@p_stream_id, @p_perspective_name, @p_snapshot_event_id, @p_snapshot_data::jsonb,
       COALESCE(
         (SELECT MAX(sequence_number) + 1 FROM wh_perspective_snapshots
          WHERE stream_id = @p_stream_id AND perspective_name = @p_perspective_name), 1),
       @p_snapshot_commit_sequence,
       (SELECT es.version FROM wh_event_store es WHERE es.event_id = @p_snapshot_event_id),
-      @p_collectives_through_sequence)
+      @p_collectives_through_sequence, @p_stamp_mark)
     ON CONFLICT (stream_id, perspective_name, snapshot_event_id) DO UPDATE
     SET snapshot_data = EXCLUDED.snapshot_data,
         snapshot_commit_sequence = COALESCE(EXCLUDED.snapshot_commit_sequence, wh_perspective_snapshots.snapshot_commit_sequence),
         snapshot_version = COALESCE(EXCLUDED.snapshot_version, wh_perspective_snapshots.snapshot_version),
         collectives_through_sequence = EXCLUDED.collectives_through_sequence,
+        stamp_mark = EXCLUDED.stamp_mark,
         sequence_number = CASE WHEN wh_perspective_snapshots.is_tip THEN EXCLUDED.sequence_number ELSE wh_perspective_snapshots.sequence_number END,
         is_tip = FALSE,
         created_at = NOW()
@@ -60,12 +61,12 @@ internal static class TipSnapshotSql {
       DELETE FROM wh_perspective_snapshots
       WHERE stream_id = @p_stream_id AND perspective_name = @p_perspective_name AND is_tip
         AND snapshot_event_id <> @p_snapshot_event_id)
-    INSERT INTO wh_perspective_snapshots (stream_id, perspective_name, snapshot_event_id, snapshot_data, sequence_number, snapshot_commit_sequence, snapshot_version, collectives_through_sequence, is_tip)
+    INSERT INTO wh_perspective_snapshots (stream_id, perspective_name, snapshot_event_id, snapshot_data, sequence_number, snapshot_commit_sequence, snapshot_version, collectives_through_sequence, stamp_mark, is_tip)
     SELECT @p_stream_id, @p_perspective_name, @p_snapshot_event_id, @p_snapshot_data::jsonb,
       COALESCE(
         (SELECT MAX(sequence_number) + 1 FROM wh_perspective_snapshots
          WHERE stream_id = @p_stream_id AND perspective_name = @p_perspective_name), 1),
-      @p_snapshot_commit_sequence, es.version, @p_collectives_through_sequence, TRUE
+      @p_snapshot_commit_sequence, es.version, @p_collectives_through_sequence, @p_stamp_mark, TRUE
     FROM wh_event_store es
     WHERE es.event_id = @p_snapshot_event_id AND es.stream_id = @p_stream_id
       AND es.version > COALESCE(
@@ -75,6 +76,7 @@ internal static class TipSnapshotSql {
     SET snapshot_data = EXCLUDED.snapshot_data,
         snapshot_commit_sequence = COALESCE(EXCLUDED.snapshot_commit_sequence, wh_perspective_snapshots.snapshot_commit_sequence),
         collectives_through_sequence = EXCLUDED.collectives_through_sequence,
+        stamp_mark = EXCLUDED.stamp_mark,
         created_at = NOW()
     WHERE wh_perspective_snapshots.is_tip
     """;
@@ -142,6 +144,7 @@ internal static class TipSnapshotSql {
     cmd.Parameters.Add(new NpgsqlParameter("p_collectives_through_sequence", NpgsqlDbType.Bigint) {
       Value = (object?)write.CollectivesThroughSequence ?? DBNull.Value
     });
+    cmd.Parameters.Add(new NpgsqlParameter("p_stamp_mark", NpgsqlDbType.Bigint) { Value = (object?)write.StampMark ?? DBNull.Value });
     await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
   }
 }
@@ -153,10 +156,12 @@ internal static class TipSnapshotSql {
 /// <param name="SnapshotCommitSequence">That event's commit sequence, or null.</param>
 /// <param name="SnapshotData">The serialized model.</param>
 /// <param name="CollectivesThroughSequence">The commit sequence through which the row's collectives were complete, or null.</param>
+/// <param name="StampMark">The highest stamp the snapshot holds (#3028 I5), or null for none recorded.</param>
 internal readonly record struct SnapshotWrite(
     Guid StreamId,
     string PerspectiveName,
     Guid SnapshotEventId,
     long? SnapshotCommitSequence,
     JsonDocument SnapshotData,
-    long? CollectivesThroughSequence);
+    long? CollectivesThroughSequence,
+    long? StampMark = null);

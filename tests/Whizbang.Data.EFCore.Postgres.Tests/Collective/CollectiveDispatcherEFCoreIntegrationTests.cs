@@ -103,7 +103,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests {
     }
 
     var progressCalls = 0;
-    var result = await _buildDispatcher(new CollectiveApplyOptions { BatchSize = 2 }).DispatchAsync(
+    var result = await _buildDispatcher(new CollectiveDefaults { BatchSize = 2 }).DispatchAsync(
       evt: new ArchiveJobsCollectiveEvent {
         Scope = new TenantCollectiveScope("t-batch"),
         OccurredAt = DateTimeOffset.UtcNow,
@@ -647,7 +647,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests {
     return (await reader.GetFieldValueAsync<DateTime>(0), reader.GetInt32(1));
   }
 
-  private static CollectiveDispatcher _buildDispatcher(CollectiveApplyOptions? applyOptions = null) {
+  private static CollectiveDispatcher _buildDispatcher(CollectiveDefaults? applyOptions = null) {
     var services = new ServiceCollection();
     var handler = new JobPerspective();
     services.AddSingleton(handler);
@@ -1356,7 +1356,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests {
     return result == DBNull.Value || result is null ? null : (string)result;
   }
 
-  private static CollectiveDispatcher _buildSetTagDispatcher(CollectiveApplyOptions? options = null) {
+  private static CollectiveDispatcher _buildSetTagDispatcher(CollectiveDefaults? options = null) {
     var services = new ServiceCollection();
     var handler = new SetTagPerspective();
     services.AddSingleton(handler);
@@ -1388,7 +1388,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests {
     await _seedCellsAsync(id, tenantId: "t-timeout", tag: "before");
     _capturedSql.Clear();
 
-    await _buildSetTagDispatcher(new CollectiveApplyOptions { StatementTimeoutSeconds = 30 }).DispatchAsync(
+    await _buildSetTagDispatcher(new CollectiveDefaults { StatementTimeoutSeconds = 30 }).DispatchAsync(
       evt: new SetTagCollectiveEvent { Scope = new TenantCollectiveScope("t-timeout"), Tag = "after" },
       collectiveEventId: Guid.NewGuid(),
       dbContextOrSession: _ctx!,
@@ -1454,7 +1454,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests {
     }
     _capturedSql.Clear();
 
-    await _buildSetTagDispatcher(new CollectiveApplyOptions { BatchSize = 2 }).DispatchAsync(
+    await _buildSetTagDispatcher(new CollectiveDefaults { BatchSize = 2 }).DispatchAsync(
       evt: new SetTagCollectiveEvent { Scope = new TenantCollectiveScope("t-batch"), Tag = "after" },
       collectiveEventId: Guid.NewGuid(),
       dbContextOrSession: _ctx!,
@@ -1485,7 +1485,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests {
       .Because("By default a collective apply serializes per (table, scope) via an exclusive advisory lock.");
 
     _capturedSql.Clear();
-    await _buildSetTagDispatcher(new CollectiveApplyOptions { SerializeApplies = false }).DispatchAsync(
+    await _buildSetTagDispatcher(new CollectiveDefaults { SerializeApplies = false }).DispatchAsync(
       evt: new SetTagCollectiveEvent { Scope = new TenantCollectiveScope("t-lock"), Tag = "b" },
       collectiveEventId: Guid.NewGuid(), dbContextOrSession: _ctx!, cancellationToken: default);
     await Assert.That(_capturedSql.Any(c => c.Contains("pg_advisory_xact_lock", StringComparison.OrdinalIgnoreCase))).IsFalse()
@@ -1528,7 +1528,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests {
 
     var started = Stopwatch.StartNew();
     var busy = await Assert.That(async () =>
-        await _buildSetTagDispatcher(new CollectiveApplyOptions { LockWaitSeconds = 2, LockWaitRenewals = 0 }).DispatchAsync(
+        await _buildSetTagDispatcher(new CollectiveDefaults { LockWaitSeconds = 2, LockWaitRenewals = 0 }).DispatchAsync(
           evt: new SetTagCollectiveEvent { Scope = new TenantCollectiveScope("t-lockbusy"), Tag = "after" },
           collectiveEventId: Guid.NewGuid(), dbContextOrSession: _ctx!, cancellationToken: cancellationToken))
       .Throws<CollectiveApplyLockBusyException>()
@@ -1566,7 +1566,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests {
     }
 
     var reports = 0;
-    await _buildSetTagDispatcher(new CollectiveApplyOptions { LockWaitSeconds = 1, LockWaitRenewals = 3 }).DispatchAsync(
+    await _buildSetTagDispatcher(new CollectiveDefaults { LockWaitSeconds = 1, LockWaitRenewals = 3 }).DispatchAsync(
       evt: new SetTagCollectiveEvent { Scope = new TenantCollectiveScope("t-lockwait"), Tag = "after" },
       collectiveEventId: Guid.NewGuid(), dbContextOrSession: _ctx!,
       onBatchApplied: async ct => {
@@ -1603,7 +1603,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests {
 
     var reports = 0;
     var busy = await Assert.That(async () =>
-        await _buildSetTagDispatcher(new CollectiveApplyOptions { LockWaitSeconds = 1, LockWaitRenewals = 2 }).DispatchAsync(
+        await _buildSetTagDispatcher(new CollectiveDefaults { LockWaitSeconds = 1, LockWaitRenewals = 2 }).DispatchAsync(
           evt: new SetTagCollectiveEvent { Scope = new TenantCollectiveScope("t-lockheld"), Tag = "after" },
           collectiveEventId: Guid.NewGuid(), dbContextOrSession: _ctx!,
           onBatchApplied: _ => { Interlocked.Increment(ref reports); return ValueTask.CompletedTask; },
@@ -1627,7 +1627,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests {
     await _seedCellsAsync(id, tenantId: "t-nobound", tag: "before");
     _capturedSql.Clear();
 
-    await _buildSetTagDispatcher(new CollectiveApplyOptions { LockWaitSeconds = null }).DispatchAsync(
+    await _buildSetTagDispatcher(new CollectiveDefaults { LockWaitSeconds = null }).DispatchAsync(
       evt: new SetTagCollectiveEvent { Scope = new TenantCollectiveScope("t-nobound"), Tag = "after" },
       collectiveEventId: Guid.NewGuid(), dbContextOrSession: _ctx!, cancellationToken: default);
 

@@ -148,58 +148,40 @@ internal static class ScopedAccessHelper {
   }
 }
 
-internal sealed class UnfilteredScopedAccess<TModel>(DbContext context) : IScopedLensAccess<TModel>
+internal sealed class UnfilteredScopedAccess<TModel>(DbContext context, LensRecordSet set = LensRecordSet.Live) : IScopedLensAccess<TModel>
     where TModel : class {
 
-  // Static per TModel — computed once, zero per-query overhead.
-  // Uses closed generic type for zero-reflection AOT-safe lookup.
-  private static readonly bool _isSplitMode =
-      SplitModeChangeTrackerHydrator.HasHydrator(typeof(PerspectiveRow<TModel>));
+  public IQueryable<PerspectiveRow<TModel>> Query => LensRecords.Of<TModel>(context, set);
 
-  public IQueryable<PerspectiveRow<TModel>> Query {
-    get {
-      // #2918: the rows this query materializes open their sealed members with the service's keys.
-      Perspectives.ProtectedDocumentMembers.UseKeysOf(context);
-      if (_isSplitMode) {
-        SplitModeChangeTrackerHydrator.EnsureHooked(context);
-        return LensExpiryFilter.Apply(context.Set<PerspectiveRow<TModel>>().AsQueryable());
-      }
-      return LensExpiryFilter.Apply(context.Set<PerspectiveRow<TModel>>().AsNoTracking());
-    }
-  }
+  public Task<TModel?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
+    LensRecords.ByIdAsync(context, Query, set, id, cancellationToken);
 
-  public async Task<TModel?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) {
-    var row = await Query.OrderBy(r => r.Id).FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
-    return LensRowReads.DataOf(row);
-  }
+  public Task<TModel?> GetByIdAsync(Guid id, Guid deletedId, CancellationToken cancellationToken = default) =>
+    LensRecords.LifeAsync(context, LensRecords.Of<TModel>(context, LensRecordSet.All), id, deletedId, cancellationToken);
+
+  public IScopedLensAccess<TModel> IncludeDeleted() => new UnfilteredScopedAccess<TModel>(context, LensRecordSet.All);
+
+  public IScopedLensAccess<TModel> OnlyDeleted() => new UnfilteredScopedAccess<TModel>(context, LensRecordSet.Deleted);
 }
 
-internal sealed class FilteredScopedAccess<TModel>(DbContext context, ScopeFilterInfo filterInfo) : IScopedLensAccess<TModel>
+internal sealed class FilteredScopedAccess<TModel>(DbContext context, ScopeFilterInfo filterInfo, LensRecordSet set = LensRecordSet.Live)
+    : IScopedLensAccess<TModel>
     where TModel : class {
 
-  // Static per TModel — computed once, zero per-query overhead.
-  private static readonly bool _isSplitMode =
-      SplitModeChangeTrackerHydrator.HasHydrator(typeof(PerspectiveRow<TModel>));
+  public IQueryable<PerspectiveRow<TModel>> Query =>
+    ScopedAccessHelper.ApplyFilterInfo(LensRecords.Of<TModel>(context, set), filterInfo);
 
-  public IQueryable<PerspectiveRow<TModel>> Query {
-    get {
-      IQueryable<PerspectiveRow<TModel>> baseQuery;
-      // #2918: the rows this query materializes open their sealed members with the service's keys.
-      Perspectives.ProtectedDocumentMembers.UseKeysOf(context);
-      if (_isSplitMode) {
-        SplitModeChangeTrackerHydrator.EnsureHooked(context);
-        baseQuery = LensExpiryFilter.Apply(context.Set<PerspectiveRow<TModel>>().AsQueryable());
-      } else {
-        baseQuery = LensExpiryFilter.Apply(context.Set<PerspectiveRow<TModel>>().AsNoTracking());
-      }
-      return ScopedAccessHelper.ApplyFilterInfo(baseQuery, filterInfo);
-    }
-  }
+  public Task<TModel?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
+    LensRecords.ByIdAsync(context, Query, set, id, cancellationToken);
 
-  public async Task<TModel?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) {
-    var row = await Query.OrderBy(r => r.Id).FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
-    return LensRowReads.DataOf(row);
-  }
+  public Task<TModel?> GetByIdAsync(Guid id, Guid deletedId, CancellationToken cancellationToken = default) =>
+    LensRecords.LifeAsync(
+      context, ScopedAccessHelper.ApplyFilterInfo(LensRecords.Of<TModel>(context, LensRecordSet.All), filterInfo), id, deletedId,
+      cancellationToken);
+
+  public IScopedLensAccess<TModel> IncludeDeleted() => new FilteredScopedAccess<TModel>(context, filterInfo, LensRecordSet.All);
+
+  public IScopedLensAccess<TModel> OnlyDeleted() => new FilteredScopedAccess<TModel>(context, filterInfo, LensRecordSet.Deleted);
 }
 
 internal sealed class OverrideScopeContext(IScopeContext inner, ScopeFilterOverride overrides) : IScopeContext {

@@ -85,4 +85,24 @@ public class ArchivedRedeliveryBudgetTests {
     await Assert.That(options.MaxArchiveObjectsPerAnswer).IsEqualTo(32);
     await Assert.That(options.MaxArchiveBytesPerAnswer).IsEqualTo(64L * 1024 * 1024);
   }
+
+  /// <summary>
+  /// #3073 (owner's decision): a backfill window answer reads several ordinary budgets, eight by default, bounded by its own
+  /// total of stored bytes, 256 MiB by default; a bound set below one is read as one.
+  /// </summary>
+  [Test]
+  public async Task PumpOptions_ABackfillWindowAnswer_ReadsEightBudgets_Within256MiB_ByDefaultAsync() {
+    var options = new RedeliveryPumpOptions();
+
+    await Assert.That(options.ArchiveBudgetsPerBackfillAnswer).IsEqualTo(8);
+    await Assert.That(options.MaxArchiveBytesPerBackfillAnswer).IsEqualTo(256L * 1024 * 1024);
+    var budget = options.BackfillAnswerBudget();
+    await Assert.That(budget.ObjectsLeft).IsEqualTo(256).Because("eight budgets of thirty-two objects");
+
+    var floor = new RedeliveryPumpOptions { MaxArchiveObjectsPerAnswer = 4, ArchiveBudgetsPerBackfillAnswer = 0 }.BackfillAnswerBudget();
+    await Assert.That(floor.ObjectsLeft).IsEqualTo(4).Because("a window answer reads at least one ordinary budget");
+    var huge = new RedeliveryPumpOptions { MaxArchiveObjectsPerAnswer = int.MaxValue, ArchiveBudgetsPerBackfillAnswer = 8 }.BackfillAnswerBudget();
+    await Assert.That(huge.ObjectsLeft).IsEqualTo(int.MaxValue).Because("the product saturates instead of overflowing");
+    await Assert.That(new RedeliveryPumpOptions().OrdinaryAnswerBudget().ObjectsLeft).IsEqualTo(32);
+  }
 }

@@ -5,6 +5,8 @@ using Microsoft.EntityFrameworkCore;
 using Whizbang.Core.Lenses;
 using Whizbang.Core.Messaging;
 
+using Whizbang.Data.EFCore.Postgres.QueryTranslation;
+
 namespace Whizbang.Data.EFCore.Postgres;
 
 /// <summary>
@@ -57,22 +59,22 @@ public class EFCoreFilterableEventStoreQuery(DbContext context) : IFilterableEve
 
       // Apply tenant filter
       if (_filterInfo.Filters.HasFlag(ScopeFilters.Tenant) && _filterInfo.TenantId is not null) {
-        query = query.Where(r => r.Scope != null && r.Scope.TenantId == _filterInfo.TenantId);
+        query = query.Where(r => StoredScopeMember.Text(r.Scope, StoredScopeMember.TENANT) == _filterInfo.TenantId);
       }
 
       // Apply user filter
       if (_filterInfo.Filters.HasFlag(ScopeFilters.User) && _filterInfo.UserId is not null) {
-        query = query.Where(r => r.Scope != null && r.Scope.UserId == _filterInfo.UserId);
+        query = query.Where(r => StoredScopeMember.Text(r.Scope, StoredScopeMember.USER) == _filterInfo.UserId);
       }
 
       // Apply organization filter
       if (_filterInfo.Filters.HasFlag(ScopeFilters.Organization) && _filterInfo.OrganizationId is not null) {
-        query = query.Where(r => r.Scope != null && r.Scope.OrganizationId == _filterInfo.OrganizationId);
+        query = query.Where(r => StoredScopeMember.Text(r.Scope, StoredScopeMember.ORGANIZATION) == _filterInfo.OrganizationId);
       }
 
       // Apply customer filter
       if (_filterInfo.Filters.HasFlag(ScopeFilters.Customer) && _filterInfo.CustomerId is not null) {
-        query = query.Where(r => r.Scope != null && r.Scope.CustomerId == _filterInfo.CustomerId);
+        query = query.Where(r => StoredScopeMember.Text(r.Scope, StoredScopeMember.CUSTOMER) == _filterInfo.CustomerId);
       }
 
       return query;

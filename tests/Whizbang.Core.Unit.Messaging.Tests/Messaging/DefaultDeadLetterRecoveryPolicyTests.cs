@@ -95,6 +95,30 @@ public class DefaultDeadLetterRecoveryPolicyTests {
   }
 
   /// <summary>
+  /// A receiver that requires a security context refuses a stored envelope that carries none the same way on every
+  /// re-drive, so recovery holds it for review and never retries it (#3079). It is no longer filed as
+  /// MaxAttemptsExceeded, whose retry wrote a second dead letter for the same refusal.
+  /// </summary>
+  [Test]
+  public async Task GetPolicy_SecurityContextRequired_HoldsForReviewWithoutRetryAsync() {
+    var policy = _newPolicy();
+    var result = policy.GetPolicy(_entry(MessageFailureReason.SecurityContextRequired));
+    await Assert.That(result.Name).IsEqualTo("HoldForReview");
+    await Assert.That(result.MaxRecoveryAttempts).IsEqualTo(0);
+    await Assert.That(result.HoldForReviewAfterExhaustion).IsTrue();
+  }
+
+  /// <summary>
+  /// A timeout establishing the context is transient, so it keeps the retry it had: it is not folded into the refusal.
+  /// </summary>
+  [Test]
+  public async Task GetPolicy_SecurityContextEstablishmentFailure_IsNotHeldLikeARefusalAsync() {
+    var policy = _newPolicy();
+    var result = policy.GetPolicy(_entry(MessageFailureReason.SecurityContextEstablishmentFailure));
+    await Assert.That(result.MaxRecoveryAttempts).IsGreaterThan(0);
+  }
+
+  /// <summary>
   /// An event refused because its stream is sealed is refused the same way every time it is re-driven, so recovery
   /// holds it for review instead of retrying it (WS-3 S4).
   /// </summary>

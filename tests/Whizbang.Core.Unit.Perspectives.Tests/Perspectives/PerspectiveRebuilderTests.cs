@@ -292,6 +292,48 @@ public class PerspectiveRebuilderTests {
     await Assert.That(runner.RunCount).IsEqualTo(3); // All 3 attempted
   }
 
+  /// <summary>
+  /// #3103: a transient database failure (here a pooler's query wait timeout, 08P01) is retried with bounded backoff,
+  /// as the outbox and inbox batchers retry it, so a short pool saturation does not fail the stream.
+  /// </summary>
+  [Test]
+  public async Task Rebuild_StreamHitsTransientDatabaseFailureOnce_RetriesAndRebuildsItAsync() {
+    var runner = new FakePerspectiveRunner { TransientFailOnStreamIndex = 1 };
+    var streams = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
+    var services = new ServiceCollection();
+    services.AddSingleton<IPerspectiveRunnerRegistry>(new FakePerspectiveRunnerRegistry(runner));
+    services.AddSingleton<IEventStoreQuery>(new FakeEventStoreQuery(streams));
+    await using var sp = services.BuildServiceProvider();
+    var rebuilder = new PerspectiveRebuilder(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<PerspectiveRebuilder>.Instance);
+
+    var result = await rebuilder.RebuildInPlaceAsync("TestPerspective");
+
+    await Assert.That(result.Success).IsTrue().Because(result.Error ?? "");
+    await Assert.That(result.StreamsFailed).IsEqualTo(0);
+    await Assert.That(result.StreamsProcessed).IsEqualTo(3);
+    await Assert.That(runner.RunCount).IsEqualTo(4).Because("the stream that hit the failure was replayed once more");
+  }
+
+  /// <summary>#3103: a transient failure that outlasts the retries fails the stream after its bounded attempts.</summary>
+  [Test]
+  public async Task Rebuild_AStreamWhoseTransientFailureOutlastsItsRetries_FailsAfterItsAttemptsAsync() {
+    var streams = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
+    var runner = new FakePerspectiveRunner { AlwaysTransientFor = streams[1] };
+    var services = new ServiceCollection();
+    services.AddSingleton<IPerspectiveRunnerRegistry>(new FakePerspectiveRunnerRegistry(runner));
+    services.AddSingleton<IEventStoreQuery>(new FakeEventStoreQuery(streams));
+    await using var sp = services.BuildServiceProvider();
+    var rebuilder = new PerspectiveRebuilder(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<PerspectiveRebuilder>.Instance);
+
+    var result = await rebuilder.RebuildInPlaceAsync("TestPerspective");
+
+    await Assert.That(result.Success).IsFalse();
+    await Assert.That(result.StreamsFailed).IsEqualTo(1);
+    await Assert.That(result.StreamsProcessed).IsEqualTo(2);
+    await Assert.That(runner.RunCount).IsEqualTo(2 + PerspectiveRebuilder.TRANSIENT_ATTEMPTS)
+      .Because("the failing stream was tried its bounded number of times, the first attempt included");
+  }
+
   [Test]
   public async Task RebuildBlueGreenAsync_CompletesSuccessfullyAsync() {
     // Arrange
@@ -494,6 +536,10 @@ public class PerspectiveRebuilderTests {
     public Type PerspectiveType => typeof(object); // Fake — no real perspective type
     public int RunCount { get; private set; }
     public int FailOnStreamIndex { get; init; } = -1;
+    /// <summary>#3103: the run index that fails once with a transient database failure (a pool's query wait timeout).</summary>
+    public int TransientFailOnStreamIndex { get; init; } = -1;
+    /// <summary>#3103: a stream every run of which fails with a transient database failure.</summary>
+    public Guid? AlwaysTransientFor { get; init; }
     /// <summary>Streams folded whose row the store left untouched, e.g. a write its ordering guard refused.</summary>
     public HashSet<Guid> Unchanged { get; init; } = [];
     /// <summary>Streams with no events for the perspective.</summary>
@@ -506,6 +552,9 @@ public class PerspectiveRebuilderTests {
 
       if (index == FailOnStreamIndex) {
         throw new InvalidOperationException($"Simulated failure on stream index {index}");
+      }
+      if (index == TransientFailOnStreamIndex || streamId == AlwaysTransientFor) {
+        throw new TransientDbException("08P01");
       }
 
       return Task.FromResult(new PerspectiveCursorCompletion {
@@ -522,6 +571,13 @@ public class PerspectiveRebuilderTests {
 
     public Task BootstrapSnapshotAsync(Guid streamId, string perspectiveName, Guid lastProcessedEventId, CancellationToken cancellationToken = default) =>
         Task.CompletedTask;
+  }
+
+  /// <summary>A database failure with the SQL state a pooler's query wait timeout carries.</summary>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Roslynator", "RCS1194:Implement exception constructors",
+    Justification = "A test double thrown and caught in-process; it is built only with a SQLSTATE.")]
+  private sealed class TransientDbException(string sqlState) : System.Data.Common.DbException($"database failure {sqlState}") {
+    public override string? SqlState => sqlState;
   }
 
   private sealed class FakePerspectiveRunnerRegistry(IPerspectiveRunner? runner) : IPerspectiveRunnerRegistry {

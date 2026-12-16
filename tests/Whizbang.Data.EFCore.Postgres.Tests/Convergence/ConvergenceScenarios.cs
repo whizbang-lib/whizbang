@@ -42,12 +42,33 @@ internal static class ConvergenceScenarios {
       "the held event is escalated to an operator in more than one cycle before it is placed (#3015); since #3014 the seal "
       + "no longer passes it unplaced",
       PurgedBeforePositionsKeptAsync),
+    new("purged-whole-stream-held-unpositioned", "#3071",
+      "the consumer holds a stream the origin purged whole before it kept positions, every event without its position, beside "
+      + "another such event of the bucket in a later epoch; verified placement needs positioned neighbours and the window "
+      + "proof needs every held event of the bucket, so no epoch is ever proven and the seal stops at the first",
+      (cs, o) => PurgedWholeStreamHeldUnpositionedAsync(cs, o, acrossTwoEpochs: false)),
+    new("purged-whole-stream-held-unpositioned-across-two-epochs", "#3071",
+      "as purged-whole-stream-held-unpositioned, the stream's events spread across two epochs",
+      (cs, o) => PurgedWholeStreamHeldUnpositionedAsync(cs, o, acrossTwoEpochs: true)),
+    new("held-stream-starts-whose-epochs-differ", "#3075",
+      "the held starts of three streams belong to two epochs: the window proof places a bucket all or none in one epoch, so "
+      + "neither epoch is ever proven and the seal stops at the first start",
+      HeldStreamStartsWhoseEpochsDifferAsync),
     new("legacy-children-beside-an-excluded-duplicate", "#2962, #2991, #3015, #3016, #3035",
       "the position walk re-reads the placed children every lap (#3015, #3016)",
       (cs, o) => LegacyChildrenAsync(cs, o, withExcludedDuplicate: true)),
     new("legacy-children-placed-under-their-legacy-ids", "#2962, #2991, #3015, #3016, #3035",
       "the position walk re-reads the placed children every lap (#3015, #3016)",
       (cs, o) => LegacyChildrenAsync(cs, o, withExcludedDuplicate: false)),
+    new("legacy-children-placed-before-their-origin-ids-were-kept", "#2991, #3067",
+      "the placed-child re-ask probes the store per held child for a sibling under its composite prefix; on a store far "
+      + "larger than the origin's lane that probe reads the whole lane per child and times out (the pair is too small to "
+      + "show it; the plan-shape test of the re-ask does)",
+      (cs, o) => LegacyChildrenPlacedBeforeTheirOriginIdsWereKeptAsync(cs, o, oneChildType: false)),
+    new("legacy-children-placed-before-their-origin-ids-were-kept-one-child-type-per-composite", "#2991, #3067",
+      "the consumer holds one child per composite prefix, so the re-ask's sibling probe never selects it: the stream stays "
+      + "recorded as an identity difference and the seal stops at the first child (LegacyChildPlacedUnderItsLegacyId)",
+      (cs, o) => LegacyChildrenPlacedBeforeTheirOriginIdsWereKeptAsync(cs, o, oneChildType: true)),
     new("legacy-children-placed-then-archived", "#2962, #2991, #3015, #3016, #3035",
       "the position walk re-reads the placed children every lap (#3015, #3016)",
       LegacyChildrenPlacedThenArchivedAsync),
@@ -171,6 +192,64 @@ internal static class ConvergenceScenarios {
   }
 
   /// <summary>
+  /// #3071: the origin purged a stream whole by its disposition before it kept per-event positions, and the consumer had
+  /// received every event of it without the origin's position, so no event has a positioned neighbour. Another event of the
+  /// same bucket, of another purged stream, is held the same way in a later epoch. With <paramref name="acrossTwoEpochs"/>
+  /// the stream's own events span two epochs.
+  /// </summary>
+  public static async Task<ConvergencePair> PurgedWholeStreamHeldUnpositionedAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options, bool acrossTwoEpochs) {
+    var name = acrossTwoEpochs ? "purged-whole-stream-held-unpositioned-across-two-epochs" : "purged-whole-stream-held-unpositioned";
+    long[] streamAt = acrossTwoEpochs ? [8, 9, 12] : [2, 3, 4];
+    return await _heldWithoutPositionsThenPurgedAsync(name, connectionString, options,
+      [.. streamAt.Select((at, k) => (Stream: 0, Version: k + 1, At: at, Held: true)), (Stream: 1, Version: 1, At: 15L, Held: true)]);
+  }
+
+  /// <summary>
+  /// #3075: three streams' starts are held without the origin's position, each beside its positioned next event, and the
+  /// origin purged them before it kept positions, so it cannot place the starts. Two starts lie in one epoch, the third in
+  /// the next: one bucket's held events whose true epochs differ.
+  /// </summary>
+  public static Task<ConvergencePair> HeldStreamStartsWhoseEpochsDifferAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) =>
+    _heldWithoutPositionsThenPurgedAsync("held-stream-starts-whose-epochs-differ", connectionString, options, [
+      (Stream: 0, Version: 1, At: 1L, Held: true), (Stream: 0, Version: 2, At: 2L, Held: false),
+      (Stream: 1, Version: 1, At: 3L, Held: true), (Stream: 1, Version: 2, At: 4L, Held: false),
+      (Stream: 2, Version: 1, At: 12L, Held: true), (Stream: 2, Version: 2, At: 13L, Held: false),
+    ]);
+
+  // Streams of ItemCompleted events written at the given offsets past an epoch boundary, among fillers; the consumer holds
+  // the marked ones without the origin's position and the rest with it, and the origin then purges those streams before it
+  // kept per-event positions.
+  private static async Task<ConvergencePair> _heldWithoutPositionsThenPurgedAsync(string name, string connectionString,
+      DbContextOptions<WorkCoordinationDbContext> options, IReadOnlyList<(int Stream, int Version, long At, bool Held)> events) {
+    string[] types = [ConvergenceEmit.TypeOf<ItemStarted>(), ConvergenceEmit.TypeOf<ItemCompleted>()];
+    var pair = await ConvergencePair.CreateAsync(name, connectionString, options, types, o => o.MaxAuditWindowSequences = (int)WIDTH);
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+
+    var fillers = TrackedGuid.New().Value;
+    var streams = Enumerable.Range(0, events.Max(e => e.Stream) + 1).Select(_ => TrackedGuid.New().Value).ToArray();
+    var delivered = new List<Guid>();
+    var withoutPosition = new List<Guid>();
+    TwoServiceEmit filler(int step) => ConvergenceEmit.Of(fillers, new ItemStarted(fillers, step));
+
+    delivered.Add((await h.EmitAsync(filler(0)))[0]);
+    var b = ((await EraFixtures.OriginHeadAsync(h) / WIDTH) + 2) * WIDTH;
+    foreach (var e in events.OrderBy(e => e.At)) {
+      await EraFixtures.FillToAsync(h, b + e.At - 1, filler, delivered);
+      var id = await EraFixtures.EmitAtAsync(h, ConvergenceEmit.Of(streams[e.Stream], new ItemCompleted(streams[e.Stream], e.Version)), b + e.At);
+      (e.Held ? withoutPosition : delivered).Add(id);
+    }
+    await EraFixtures.FillToAsync(h, b + 32, filler, delivered);
+
+    _ = await h.DeliverAsync(delivered, withStreamVersion: true);
+    _ = await h.DeliverAsync(withoutPosition, withSequence: false, withStreamVersion: true);
+    await EraFixtures.PurgeBeforePositionsWereKeptAsync(h, streams);
+    return pair;
+  }
+
+  /// <summary>
   /// A workflow step's composite emitted three children. The origin stored them under the ids current builds derive, before
   /// the legacy-child boundary, each first hop naming the inbound command. The consumer derived its own ids for them before
   /// #2266, hashing an older build's rendering of the type, and holds them without the origin's position. With
@@ -185,6 +264,58 @@ internal static class ConvergenceScenarios {
       var h = pair.Harness;
       _ = await h.DeliverAsync([copies[1]], withStreamVersion: true);
       await EraFixtures.ExcludeAsDuplicateByRuleAsync(h, [held[1]]);
+    }
+    return pair;
+  }
+
+  /// <summary>
+  /// #3067, round 11: composites of three children (a <see cref="StepRecorded"/>, then two <see cref="ItemStarted"/>) that
+  /// the consumer holds under the ids it derived before #2266, placed at the origin's positions by a fill before migration
+  /// 1192 kept origin ids, so no origin id is recorded and every window holding one folds differently from the origin's at
+  /// the same count. With <paramref name="oneChildType"/> the consumer consumes only the first child's type, so it holds
+  /// one child under each composite's prefix, with no sibling. The audit records each stream as an identity difference
+  /// once it sees it the same way twice (1304); the position fill then asks the origin for the children's ids (1305, 1308),
+  /// and the pair must seal.
+  /// </summary>
+  public static async Task<ConvergencePair> LegacyChildrenPlacedBeforeTheirOriginIdsWereKeptAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options, bool oneChildType) {
+    var step = ConvergenceEmit.TypeOf<StepRecorded>();
+    var item = ConvergenceEmit.TypeOf<ItemStarted>();
+    var entry = ConvergenceEmit.TypeOf<EntryAppended>();
+    string[] types = oneChildType ? [step, entry] : [step, item, entry];
+    var name = oneChildType
+      ? "legacy-children-placed-before-their-origin-ids-were-kept-one-child-type-per-composite"
+      : "legacy-children-placed-before-their-origin-ids-were-kept";
+    var pair = await ConvergencePair.CreateAsync(name, connectionString, options, types, o => o.MaxAuditWindowSequences = (int)WIDTH);
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+
+    var fillers = TrackedGuid.New().Value;
+    var delivered = new List<Guid>();
+    TwoServiceEmit filler(int n) => ConvergenceEmit.Of(fillers, new EntryAppended(fillers, n));
+    delivered.Add((await h.EmitAsync(filler(0)))[0]);
+    var b = ((await EraFixtures.OriginHeadAsync(h) / WIDTH) + 2) * WIDTH;
+    await EraFixtures.FillToAsync(h, b, filler, delivered);
+
+    var stream = TrackedGuid.New().Value;
+    var composites = new List<(Guid Composite, List<Guid> Copies)>();
+    for (var c = 0; c < 2; c++) {
+      var composite = TrackedGuid.New().Value;
+      var copies = await h.EmitAsync(
+        ConvergenceEmit.Of(stream, new StepRecorded(stream, c), Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 0, step)),
+        ConvergenceEmit.Of(stream, new ItemStarted(stream, (c * 2) + 1), Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 1, item)),
+        ConvergenceEmit.Of(stream, new ItemStarted(stream, (c * 2) + 2), Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 2, item)));
+      composites.Add((composite, [.. copies]));
+    }
+    await EraFixtures.FillToAsync(h, b + 22, filler, delivered);
+
+    _ = await h.DeliverAsync(delivered, withStreamVersion: true);
+    (int, string)[] held = oneChildType
+      ? [(0, ConvergenceEmit.OlderBuildOf<StepRecorded>(1, 65))]
+      : [(0, ConvergenceEmit.OlderBuildOf<StepRecorded>(1, 65)), (1, ConvergenceEmit.OlderBuildOf<ItemStarted>(1, 65)),
+         (2, ConvergenceEmit.OlderBuildOf<ItemStarted>(1, 65))];
+    foreach (var (composite, copies) in composites) {
+      _ = await EraFixtures.HoldChildrenPlacedBeforeTheirOriginIdsWereKeptAsync(h, TrackedGuid.New().Value, composite, copies, held);
     }
     return pair;
   }

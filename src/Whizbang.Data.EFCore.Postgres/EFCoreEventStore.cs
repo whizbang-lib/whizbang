@@ -20,10 +20,9 @@ using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Security;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Data.EFCore.Postgres.Configuration;
 using Whizbang.Data.EFCore.Postgres.Serialization;
 using Whizbang.Data.Postgres;
-
-using Whizbang.Data.EFCore.Postgres.Configuration;
 
 namespace Whizbang.Data.EFCore.Postgres;
 

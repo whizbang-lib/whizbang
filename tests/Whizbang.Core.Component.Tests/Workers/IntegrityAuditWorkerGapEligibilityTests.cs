@@ -20,7 +20,7 @@ namespace Whizbang.Core.Tests.Workers;
 /// #2719 and #2720: the local coverage audit spends its auto-rebuild budget only on gaps a rebuild can repair. A gap on a
 /// state-based stream, which the rebuilder refuses, and a gap an earlier rebuild left unchanged are reported for an
 /// operator and spend nothing, the gap query resumes where the last page ended, and a few gaps no rebuild can fix cannot
-/// hold the budget away from the rest.
+/// hold the budget away from the rest. The query walks the store in pages of the configured streams (#3087).
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Workers/IntegrityAuditWorker.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Workers/PerspectiveGapRepairLedger.cs</code-under-test>
@@ -106,6 +106,19 @@ public class IntegrityAuditWorkerGapEligibilityTests {
   }
 
   [Test]
+  public async Task TheGapQuery_AsksPagesOfTheConfiguredStreamsAsync() {
+    // #3087: the walk's page size reaches the query. A walk asked with no bound read every stream of the store in one
+    // statement when it held no gap.
+    var coordinator = new GapCoordinator([_gap(ORDERS)]);
+    using var harness = new Harness(coordinator, budget: 0, streamsPerQuery: 7);
+
+    await harness.Worker.RunAuditOnceAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.AskedStreamsPerQuery).IsEquivalentTo([7])
+      .Because("the configured streams per query is what the walk is asked to visit per statement");
+  }
+
+  [Test]
   public async Task ReportOnly_AsksNoRefusals_AndRebuildsNothingAsync() {
     var coordinator = new GapCoordinator([_gap(ORDERS)]);
     using var harness = new Harness(coordinator, budget: 5, mode: IntegrityRepairMode.ReportOnly);
@@ -148,6 +161,15 @@ public class IntegrityAuditWorkerGapEligibilityTests {
       if (Repairable.Contains(streamId)) {
         _gaps.RemoveAll(g => g.StreamId == streamId);
       }
+    }
+
+    public List<int> AskedStreamsPerQuery { get; } = [];
+
+    public Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(
+        TimeSpan settleWindow, int maxGaps, PerspectiveCoverageGap? after, int maxStreamsPerQuery,
+        CancellationToken cancellationToken = default) {
+      AskedStreamsPerQuery.Add(maxStreamsPerQuery);
+      return GetPerspectiveCoverageGapsAsync(settleWindow, maxGaps, after, cancellationToken);
     }
 
     public Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(
@@ -200,7 +222,7 @@ public class IntegrityAuditWorkerGapEligibilityTests {
     private readonly Dictionary<(string Reason, string Perspective), long> _operatorGaps = [];
 
     public Harness(GapCoordinator coordinator, int budget, int cap = 100,
-        IntegrityRepairMode mode = IntegrityRepairMode.AutoRepairCapped, bool withMetrics = true) {
+        IntegrityRepairMode mode = IntegrityRepairMode.AutoRepairCapped, bool withMetrics = true, int streamsPerQuery = 50) {
       Rebuilds = new CaptureRebuildHandler(coordinator);
       var services = new ServiceCollection();
       services.AddScoped<IWorkCoordinator>(_ => coordinator);
@@ -218,6 +240,7 @@ public class IntegrityAuditWorkerGapEligibilityTests {
           RepairMode = mode,
           MaxAutoRebuildsPerAudit = budget,
           MaxCoverageGapReportsPerAudit = cap,
+          MaxCoverageWalkStreamsPerQuery = streamsPerQuery,
         }),
         Logger);
     }

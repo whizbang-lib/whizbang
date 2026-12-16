@@ -1210,7 +1210,7 @@ jobs:
       - name: Start PostgreSQL
         run: |
           image="$POSTGRES_IMAGE"
-          if [ -n "${TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX:-}" ]; then image="$TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX/$POSTGRES_IMAGE"; fi
+          if [ -n "${TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX:-}" ]; then image="${TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX%/}/$POSTGRES_IMAGE"; fi
           docker run --detach --name native-aot-postgres \
             -e POSTGRES_USER=whizbang -e POSTGRES_PASSWORD=whizbang -e POSTGRES_DB=whizbang \
             --publish 5432:5432 "$image" \

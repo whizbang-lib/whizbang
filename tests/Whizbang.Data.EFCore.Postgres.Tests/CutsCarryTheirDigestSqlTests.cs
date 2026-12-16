@@ -25,7 +25,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>resilience/stream-integrity#cuts-carry-their-digest</docs>
 [Category("Integration")]
 [Category("Shard2")]
-public class CutsCarryTheirDigestSqlTests : EFCoreTestBase {
+public partial class CutsCarryTheirDigestSqlTests : EFCoreTestBase {
   private const string TYPE = "Whizbang.Tests.CutEvent, Whizbang.Tests";
   private const string ZERO = "00000000-0000-0000-0000-000000000000";
 

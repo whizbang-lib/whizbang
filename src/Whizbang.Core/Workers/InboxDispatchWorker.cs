@@ -572,10 +572,14 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// <summary>
   /// The failure reason recorded on the inbox row for an exception from dispatch: the oversized-message
   /// reason when a <see cref="MessagePayloadTooLargeException"/> is anywhere in the chain (a handler that
-  /// produced a message over the limit), otherwise unknown.
+  /// produced a message over the limit), the security-context reason for a refusal for a missing context (#3079),
+  /// otherwise unknown.
   /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerSecurityContextRequiredTests.cs:ClassifyHandlerFailure_ASecurityContextRefusal_IsSecurityContextRequiredAsync</tests>
   internal static MessageFailureReason ClassifyHandlerFailure(Exception ex) => ex switch {
     MessagePayloadTooLargeException => MessageFailureReason.MessagePayloadTooLarge,
+    // #3079: a receiver that requires a context refused one the message does not carry; it is refused the same way again
+    Whizbang.Core.Security.Exceptions.SecurityContextRequiredException => MessageFailureReason.SecurityContextRequired,
     // #2659: the attempt lost a race for its stream; the redelivery reads the stream again
     StreamVersionConflictException => MessageFailureReason.StreamVersionConflict,
     // #2832: the attempt's awaited write named a derived id another emission holds; a redelivery derives it again
@@ -713,8 +717,16 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       // host's stop has run out their grace period (#2661, #2683), so the lease disposing on dispatch return leaves them be.
       await using var scope = _scopeFactory.CreateAsyncScope();
       var secTimeoutSeconds = _options.SecurityContextTimeoutSeconds;
-      var secOutcome = await SecurityContextHelper.TryEstablishFullContextWithTimeoutAsync(
-        work.Envelope, scope.ServiceProvider, secTimeoutSeconds, ct);
+      SecurityContextEstablishmentOutcome secOutcome;
+      try {
+        secOutcome = await SecurityContextHelper.TryEstablishFullContextWithTimeoutAsync(
+          work.Envelope, scope.ServiceProvider, secTimeoutSeconds, ct);
+      } catch (Whizbang.Core.Security.Exceptions.SecurityContextRequiredException contextRefusal) {
+        // #3079: the policy requires a context the message does not carry. The stored envelope is refused the same way on
+        // every attempt, so it is dead-lettered now under its own reason and held, never retried to MaxAttemptsExceeded.
+        await _deadLetterMissingContextAsync(work, contextRefusal, ct);
+        return;
+      }
       if (secOutcome == SecurityContextEstablishmentOutcome.TimedOut) {
         LogInboxSecurityContextTimedOut(_logger, work.MessageId, secTimeoutSeconds);
         await SecurityContextHelper.EnqueueSecurityContextTimeoutFailureAsync(
@@ -899,6 +911,21 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       + $"which a retry will not change: {TypeNameFormatter.ForLog(cause.GetType())}: {cause.Message}";
     LogUndeserializablePayload(_logger, work.MessageId, work.MessageType, refusal);
     await _deadLetterOrFailAsync(work, reason, detail, refusal, ct);
+  }
+
+  /// <summary>
+  /// Dead-letters an inbox row the receiver's security policy refused for a missing context (#3079), at its first refusal
+  /// and under <see cref="MessageFailureReason.SecurityContextRequired"/>, which recovery holds for review. No receptor ran
+  /// and the row is never completed; without a store the attempt fails under the same reason.
+  /// </summary>
+  /// <docs>fundamentals/security/message-security#exceptions</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerSecurityContextRequiredTests.cs:AMissingRequiredContext_DeadLettersAsSecurityContextRequired_NotMaxAttemptsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerSecurityContextRequiredTests.cs:AMissingRequiredContext_WithNoDeadLetterStore_FailsTheAttemptUnderItsOwnReasonAsync</tests>
+  private Task _deadLetterMissingContextAsync(
+      InboxWork work, Whizbang.Core.Security.Exceptions.SecurityContextRequiredException refusal, CancellationToken ct) {
+    var detail = $"Inbox message {work.MessageId} ({work.MessageType}) was refused by this service's security policy: "
+      + $"{refusal.Message} Every attempt of the same message is refused the same way, so it is held for review.";
+    return _deadLetterOrFailAsync(work, MessageFailureReason.SecurityContextRequired, detail, refusal, ct);
   }
 
   /// <summary>

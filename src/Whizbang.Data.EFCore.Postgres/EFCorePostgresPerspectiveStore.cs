@@ -80,7 +80,8 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     await using var closer = new ConnectionCloser(connection, opened);
     await using var cmd = connection.CreateWhizbangCommand();
     // The promoted columns follow the document, where the shared column reader expects them; metadata comes last.
-    cmd.CommandText = "SELECT data::text" + physical + ", metadata::text FROM " + shadow + " WHERE id = @id";
+    cmd.CommandText = "SELECT data::text" + physical + ", metadata::text FROM " + shadow + " WHERE id = @id"
+      + EFCorePerspectiveLives.LivePredicate<TModel>(_context);
     cmd.Transaction = (Npgsql.NpgsqlTransaction?)_context.Database.CurrentTransaction?.GetDbTransaction();
     cmd.Parameters.AddWithValue(nameof(id), id);
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
@@ -120,21 +121,30 @@ public class EFCorePostgresPerspectiveStore<TModel>(
 
   /// <summary>
   /// Deletes the row from the shadow table when a blue-green rebuild redirected this flow, and says whether it did;
-  /// the mapped table is never touched by a rebuild.
+  /// the mapped table is never touched by a rebuild. With <paramref name="archived"/>, the stream's archived deleted
+  /// records go too (#3063): at once, or, for a row a staging load holds or never wrote, at the load's next flush, so
+  /// the purge sends nothing of its own (#2248).
   /// </summary>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("csharpsquid", "S2077:Formatting SQL queries is security-sensitive",
     Justification = "The only text is the rebuild's own shadow-table name, a quoted identifier from the EF model; the id is a parameter.")]
-  private async Task<bool> _purgeRedirectedAsync(Guid id, CancellationToken cancellationToken) {
+  private async Task<bool> _purgeRedirectedAsync(Guid id, bool archived, CancellationToken cancellationToken) {
     if (!PerspectiveTableRedirect.IsActive || PerspectiveRowVersionSql.RedirectedTable<TModel>(_context) is not { } shadow) {
       return false;
     }
     // A row a staging load holds, or never wrote, is not in the table: dropping it from the load is the purge (#2248).
     if (PerspectiveStagingLoad.For(shadow) is { } load && load.StateOf(id) != PerspectiveStagedRowState.Loaded) {
-      load.Unstage(id);
+      if (archived) {
+        load.DeferPurge(id, _purgeArchivedAsync);
+      } else {
+        load.Unstage(id);
+      }
       return true;
     }
     var sql = "DELETE FROM " + shadow + " WHERE id = @id";
     await _context.Database.ExecuteSqlRawAsync(sql, [new Npgsql.NpgsqlParameter(nameof(id), id)], cancellationToken);
+    if (archived) {
+      await _purgeArchivedAsync([id], cancellationToken);
+    }
     return true;
   }
 
@@ -147,6 +157,40 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     await _context.Set<PerspectiveRow<TModel>>()
         .Where(r => r.Id == id)
         .ExecuteDeleteAsync(cancellationToken);
+    await _purgeArchivedAsync([id], cancellationToken);
+    await _purgeCollectiveStateAsync([id], cancellationToken);
+  }
+
+  /// <summary>
+  /// #3028 (D15, H48): removes the purged records' collective stamps and absences, in the purge's transaction when it has
+  /// one: a purged record is out of its model's dataset for good.
+  /// </summary>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("csharpsquid", "S2077:Formatting SQL queries is security-sensitive",
+    Justification = "The only text is the collective tables' names in the schema of the table the EF model maps; the values are parameters.")]
+  private async Task _purgeCollectiveStateAsync(IReadOnlyList<Guid> ids, CancellationToken cancellationToken) {
+    // The row's own table is mapped, or the purge above could not have run.
+    var schema = _context.Model.FindEntityType(typeof(PerspectiveRow<TModel>))!.GetSchema();
+    var sql = "WITH " + Whizbang.Data.Postgres.Collective.CollectivePurgeSql.Ctes(schema, "= ANY(@ids)") + " SELECT 1";
+    await _context.Database.ExecuteSqlRawAsync(sql, [
+        new Npgsql.NpgsqlParameter(nameof(ids), ids.ToArray()),
+        Whizbang.Data.Postgres.Collective.CollectivePurgeSql.ModelParameter(
+          Whizbang.Core.TypeNameFormatter.FormatClrTypeName(typeof(TModel))),
+      ], cancellationToken);
+  }
+
+  /// <summary>
+  /// #3063: removes the streams' deleted records archived apart from them, in the purge's transaction when it has one.
+  /// The archive is the store's own table's, whichever table a blue-green rebuild redirects this flow to.
+  /// </summary>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("csharpsquid", "S2077:Formatting SQL queries is security-sensitive",
+    Justification = "The only text is the archive's name in the schema of the table the EF model maps; the values are parameters.")]
+  private async Task _purgeArchivedAsync(IReadOnlyList<Guid> ids, CancellationToken cancellationToken) {
+    var store = PerspectiveRowVersionSql.MappedTable<TModel>(_context);
+    var sql = Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.PurgeArchivedSql(store, "ANY(@ids)", "@t", hold: null);
+    await _context.Database.ExecuteSqlRawAsync(sql, [
+      new Npgsql.NpgsqlParameter(nameof(ids), ids.ToArray()),
+      new Npgsql.NpgsqlParameter("t", Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.ArchiveKeyOf(store)),
+    ], cancellationToken);
   }
 
   /// <summary>
@@ -185,7 +229,7 @@ public class EFCorePostgresPerspectiveStore<TModel>(
       return PerspectiveDataCoalescer.CoalescedData(document); // WORKAROUND(dotnet/efcore#38625)
     }
 
-    var held = _context.Set<PerspectiveRow<TModel>>().Local.FirstOrDefault(r => r.Id == id);
+    var held = _context.Set<PerspectiveRow<TModel>>().Local.FirstOrDefault(r => r.Id == id && !r.IsDeleted);
     if (held is not null && _context.Entry(held).State == EntityState.Unchanged) {
       _context.Entry(held).State = EntityState.Detached;
     }
@@ -218,7 +262,8 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     Exception? failure = null;
     try {
       var rows = _context.Set<PerspectiveRow<TModel>>();
-      row = await (tracked ? rows : rows.AsNoTracking())
+      // #3063: a read by stream reads the stream's live record.
+      row = await EFCorePerspectiveLives.Live(tracked ? rows : rows.AsNoTracking(), _context)
           .OrderBy(r => r.Id)
           .FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
     } catch (Exception raised) when (Perspectives.MappedDocumentReadFailure.MayBeDocumentRead(raised)) {
@@ -237,14 +282,164 @@ public class EFCorePostgresPerspectiveStore<TModel>(
   }
 
   /// <inheritdoc/>
+  /// <remarks>
+  /// Read only when the context maps the row's life (the generated configuration does); its version, metadata and scope
+  /// are read with the same statement a live record's are, narrowed to the deleted record.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteStoreSqlTests.cs:ReadLatestDeletedLife_ReadsTheMostRecentlyDeletedRecordAsync</tests>
+  public async Task<PerspectiveStoredLife<TModel>?> ReadLatestDeletedLifeAsync(Guid streamId, CancellationToken cancellationToken = default) {
+    if (!_readsLives()) {
+      return null;
+    }
+    Perspectives.ProtectedDocumentMembers.UseKeysOf(_context);
+    var split = SplitPhysicalFieldRegistry.TryGet<TModel>(out var map) ? map : null;
+    var rows = _context.Set<PerspectiveRow<TModel>>();
+    var row = await EFCorePerspectiveLives.Deleted(split is null ? rows.AsNoTracking() : rows, _context)
+        .Where(r => r.Id == streamId)
+        .OrderByDescending(r => r.DeletedAt)
+        .ThenByDescending(r => EF.Property<Guid>(r, PerspectiveLives.KEY_MEMBER))
+        .FirstOrDefaultAsync(cancellationToken);
+    if (row is null) {
+      // #3063: a stream whose deleted records were all archived apart from it continues its most recent archived one.
+      var archived = await _withConnectionAsync((connection, transaction) =>
+        _readArchivedAsync(connection, transaction, streamId, latestOnly: true, cancellationToken), cancellationToken);
+      return archived is [var (life, lifeRead)]
+        ? new PerspectiveStoredLife<TModel>(life.DeletedId, life.DeletedAt, life.Model, lifeRead)
+        : null;
+    }
+    if (split is not null && _context.Entry(row) is { State: EntityState.Unchanged } entry) {
+      row.Data = split.Hydrate(row.Data, new EntityEntryPhysicalColumnReader(entry));
+      entry.State = EntityState.Detached;
+    }
+    var deletedId = row.DeletedId!.Value;
+    var read = await PerspectiveRowVersionSql.ReadForApplyAsync(
+      _context, PerspectiveRowVersionSql.QualifiedTable<TModel>(_context), streamId,
+      $" AND deleted_id = '{deletedId:D}'::uuid", cancellationToken);
+    return new PerspectiveStoredLife<TModel>(deletedId, row.DeletedAt!.Value, PerspectiveDataCoalescer.CoalescedData(row)!, read);
+  }
+
+  /// <summary>
+  /// Whether this store reads a stream's deleted records (#3063): its model maps the life columns, its provider is
+  /// PostgreSQL, and no blue-green rebuild redirects the flow to a shadow table, which a rebuild fills on its own.
+  /// </summary>
+  private bool _readsLives() => _keepsLives() && !PerspectiveTableRedirect.IsActive;
+
+  /// <summary>Whether this store keeps a stream's lives (#3063): its model maps the life columns, on PostgreSQL.</summary>
+  private bool _keepsLives() => EFCorePerspectiveLives.Maps<TModel>(_context) && PerspectiveRowVersionSql.Supports(_context);
+
+  /// <summary>Runs <paramref name="work"/> on the context's connection, opened for it when it is closed, in its transaction.</summary>
+  private async Task<T> _withConnectionAsync<T>(
+      Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction?, Task<T>> work, CancellationToken cancellationToken) {
+    var connection = (Npgsql.NpgsqlConnection)_context.Database.GetDbConnection();
+    var opened = connection.State != System.Data.ConnectionState.Open;
+    if (opened) {
+      await connection.OpenAsync(cancellationToken);
+    }
+    await using var closer = new ConnectionCloser(connection, opened);
+    return await work(connection, (Npgsql.NpgsqlTransaction?)_context.Database.CurrentTransaction?.GetDbTransaction());
+  }
+
+  /// <inheritdoc/>
+  /// <remarks>Read from the archive of the table the model maps, whichever table a rebuild redirects this flow to.</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesStoreTests.cs:ReadArchivedLives_ReadsTheStreamsArchivedRecords_NewestDeletionFirstAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SplitPhysicalFieldReloadTests.cs:ReadArchivedLives_OfASplitModel_ReturnsThePromotedFieldsFromTheArchivedRecordAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesStoreTests.cs:AStoreThatKeepsNoLives_ArchivesNothing_AndAsksNothingAsync</tests>
+  public async Task<IReadOnlyList<PerspectiveArchivedLife<TModel>>> ReadArchivedLivesAsync(Guid streamId, CancellationToken cancellationToken = default) {
+    if (!_keepsLives()) {
+      return [];
+    }
+    Perspectives.ProtectedDocumentMembers.UseKeysOf(_context);
+    var archived = await _withConnectionAsync((connection, transaction) =>
+      _readArchivedAsync(connection, transaction, streamId, latestOnly: false, cancellationToken), cancellationToken);
+    return [.. archived.Select(static a => a.Life)];
+  }
+
+  /// <summary>The stream's archived records, read over the mapped table's shape, its promoted columns as this store reads them.</summary>
+  private Task<List<(PerspectiveArchivedLife<TModel> Life, PerspectiveApplyRead Read)>> _readArchivedAsync(
+      Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction? transaction, Guid streamId, bool latestOnly,
+      CancellationToken cancellationToken) {
+    var store = PerspectiveRowVersionSql.MappedTable<TModel>(_context);
+    return Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.ReadArchivedAsync<TModel>(
+      connection, transaction, store, streamId, Perspectives.PerspectiveDocumentSerialization.Options,
+      c => _selectColumn(c, connection.Database, store), latestOnly, cancellationToken);
+  }
+
+  /// <inheritdoc/>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesStoreTests.cs:ArchivedLivesAmong_NamesTheStreamsArchivedDeletingEvents_AndRemoveTakesThemAllAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesStoreTests.cs:AStoreThatKeepsNoLives_ArchivesNothing_AndAsksNothingAsync</tests>
+  public async Task<IReadOnlySet<Guid>> ArchivedLivesAmongAsync(
+      Guid streamId, IReadOnlyCollection<Guid> deletedIds, CancellationToken cancellationToken = default) {
+    if (!_keepsLives()) {
+      return new HashSet<Guid>();
+    }
+    return await _withConnectionAsync((connection, transaction) =>
+      Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.ArchivedAmongAsync(
+        connection, transaction, PerspectiveRowVersionSql.MappedTable<TModel>(_context), streamId, deletedIds, cancellationToken),
+      cancellationToken);
+  }
+
+  /// <inheritdoc/>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesStoreTests.cs:ArchivedLivesAmong_NamesTheStreamsArchivedDeletingEvents_AndRemoveTakesThemAllAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchivedLivesStoreTests.cs:AStoreThatKeepsNoLives_ArchivesNothing_AndAsksNothingAsync</tests>
+  public async Task RemoveArchivedLivesAsync(Guid streamId, CancellationToken cancellationToken = default) {
+    if (!_keepsLives()) {
+      return;
+    }
+    await _withConnectionAsync((connection, transaction) =>
+      Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.RemoveArchivedAsync(
+        connection, transaction, PerspectiveRowVersionSql.MappedTable<TModel>(_context), streamId, cancellationToken),
+      cancellationToken);
+  }
+
+  /// <inheritdoc/>
+  /// <remarks>Removed from the table this flow writes: the shadow table while a blue-green rebuild redirects it.</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteStoreSqlTests.cs:RemoveDeletedLives_RemovesTheNamedLives_OrEveryOne_AndNeverTheLiveRecordAsync</tests>
+  public async Task RemoveDeletedLivesAsync(Guid streamId, IReadOnlyCollection<Guid>? deletedIds, CancellationToken cancellationToken = default) {
+    if (!_keepsLives()) {
+      return;
+    }
+    var table = PerspectiveRowVersionSql.RedirectedTable<TModel>(_context) ?? PerspectiveRowVersionSql.QualifiedTable<TModel>(_context);
+    var connection = (Npgsql.NpgsqlConnection)_context.Database.GetDbConnection();
+    var opened = connection.State != System.Data.ConnectionState.Open;
+    if (opened) {
+      await connection.OpenAsync(cancellationToken);
+    }
+    await using var closer = new ConnectionCloser(connection, opened);
+    await Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.RemoveDeletedAsync(
+      connection, (Npgsql.NpgsqlTransaction?)_context.Database.CurrentTransaction?.GetDbTransaction(), table, streamId, deletedIds,
+      cancellationToken);
+  }
+
+  /// <inheritdoc/>
+  /// <remarks>
+  /// Asked of the live table, as <see cref="ReadLatestDeletedLifeAsync"/> reads it; a store that reads no lives there
+  /// cannot answer, and each stream's own read then finds none without a query.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/SoftDeleteStoreSqlTests.cs:DeletedAmong_NamesTheStreamsWithADeletedRecord_InOneQueryAsync</tests>
+  public async Task<IReadOnlySet<Guid>?> DeletedAmongAsync(IReadOnlyCollection<Guid> streamIds, CancellationToken cancellationToken = default) {
+    if (!_readsLives()) {
+      return null;
+    }
+    var connection = (Npgsql.NpgsqlConnection)_context.Database.GetDbConnection();
+    var opened = connection.State != System.Data.ConnectionState.Open;
+    if (opened) {
+      await connection.OpenAsync(cancellationToken);
+    }
+    await using var closer = new ConnectionCloser(connection, opened);
+    return await Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.DeletedAmongAsync(
+      connection, (Npgsql.NpgsqlTransaction?)_context.Database.CurrentTransaction?.GetDbTransaction(),
+      PerspectiveRowVersionSql.QualifiedTable<TModel>(_context), PerspectiveRowVersionSql.MappedTable<TModel>(_context), streamIds,
+      cancellationToken);
+  }
+
+  /// <inheritdoc/>
   public async Task<PerspectiveMetadata?> GetMetadataByStreamIdAsync(Guid streamId, CancellationToken cancellationToken = default) {
     if (PerspectiveTableRedirect.IsActive && PerspectiveRowVersionSql.RedirectedTable<TModel>(_context) is { } shadow) {
       return await _absentFromStagingAsync(shadow, streamId, cancellationToken)
         ? null
         : (await _readRedirectedAsync(shadow, streamId, cancellationToken)).Metadata;
     }
-    var row = await _context.Set<PerspectiveRow<TModel>>()
-        .AsNoTracking()
+    var row = await EFCorePerspectiveLives.Live(_context.Set<PerspectiveRow<TModel>>().AsNoTracking(), _context)
         .OrderBy(r => r.Id)
         .FirstOrDefaultAsync(r => r.Id == streamId, cancellationToken);
 
@@ -269,7 +464,8 @@ public class EFCorePostgresPerspectiveStore<TModel>(
       return new PerspectiveApplyRead(PerspectiveRowVersion.Absent, null);
     }
     return await PerspectiveRowVersionSql.ReadForApplyAsync(
-      _context, PerspectiveRowVersionSql.QualifiedTable<TModel>(_context), streamId, cancellationToken);
+      _context, PerspectiveRowVersionSql.QualifiedTable<TModel>(_context), streamId,
+      EFCorePerspectiveLives.LivePredicate<TModel>(_context), cancellationToken);
   }
 
   /// <summary>
@@ -316,7 +512,8 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     }
     // The versions first, then the models: no model is older than the version its write is checked against.
     var reads = await PerspectiveRowVersionSql.ReadForApplyManyAsync(
-      _context, PerspectiveRowVersionSql.QualifiedTable<TModel>(_context), ids, cancellationToken);
+      _context, PerspectiveRowVersionSql.QualifiedTable<TModel>(_context), ids,
+      EFCorePerspectiveLives.LivePredicate<TModel>(_context), cancellationToken);
     if (reads.Count == 0) {
       return rows;
     }
@@ -347,18 +544,18 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     var set = _context.Set<PerspectiveRow<TModel>>();
     var models = new Dictionary<Guid, TModel>(ids.Length);
     if (!SplitPhysicalFieldRegistry.TryGet<TModel>(out var split)) {
-      foreach (var row in await set.AsNoTracking().Where(r => ids.Contains(r.Id)).ToListAsync(cancellationToken)) {
+      foreach (var row in await EFCorePerspectiveLives.Live(set.AsNoTracking(), _context).Where(r => ids.Contains(r.Id)).ToListAsync(cancellationToken)) {
         models[row.Id] = PerspectiveDataCoalescer.CoalescedData(row)!; // WORKAROUND(dotnet/efcore#38625)
       }
       return models;
     }
     // A row the context holds unchanged is let go first, so the read materializes it afresh (see _loadAsync).
-    foreach (var held in set.Local.Where(r => ids.Contains(r.Id)).ToList()) {
+    foreach (var held in set.Local.Where(r => ids.Contains(r.Id) && !r.IsDeleted).ToList()) {
       if (_context.Entry(held).State == EntityState.Unchanged) {
         _context.Entry(held).State = EntityState.Detached;
       }
     }
-    foreach (var row in await set.Where(r => ids.Contains(r.Id)).ToListAsync(cancellationToken)) {
+    foreach (var row in await EFCorePerspectiveLives.Live(set, _context).Where(r => ids.Contains(r.Id)).ToListAsync(cancellationToken)) {
       var entry = _context.Entry(row);
       if (entry.State == EntityState.Unchanged) {
         row.Data = split.Hydrate(row.Data, new EntityEntryPhysicalColumnReader(entry));
@@ -665,7 +862,7 @@ public class EFCorePostgresPerspectiveStore<TModel>(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCorePostgresPerspectiveStoreTests.cs:PurgeAsync_WhenRecordExists_RemovesRecordAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCorePostgresPerspectiveStoreTests.cs:PurgeAsync_WhenRecordDoesNotExist_DoesNotThrowAsync</tests>
   public async Task PurgeAsync(Guid streamId, CancellationToken cancellationToken = default) {
-    if (await _purgeRedirectedAsync(streamId, cancellationToken)) {
+    if (await _purgeRedirectedAsync(streamId, archived: true, cancellationToken)) {
       return;
     }
     // Use ExecuteDeleteAsync to bypass change tracker JSON serialization,
@@ -705,7 +902,7 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     // Convert partition key to Guid for storage
     var partitionGuid = _convertPartitionKeyToGuid(partitionKey);
 
-    if (await _purgeRedirectedAsync(_convertPartitionKeyToGuid(partitionKey), cancellationToken)) {
+    if (await _purgeRedirectedAsync(_convertPartitionKeyToGuid(partitionKey), archived: false, cancellationToken)) {
       return;
     }
     // Use ExecuteDeleteAsync to bypass change tracker JSON serialization,

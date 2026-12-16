@@ -1655,6 +1655,25 @@ public static class DiagnosticDescriptors {
   );
 
   /// <summary>
+  /// WHIZ049: Error - a model declares <c>[SoftDeleteMarker]</c> on more than one member (#3063).
+  /// </summary>
+  /// <remarks>
+  /// A model maps one pre-upgrade deletion marker to framework state, once, by the one-time backfill. A second marker
+  /// would be silently ignored, so the records it marks would stay live.
+  /// </remarks>
+  /// <docs>operations/diagnostics/whiz049</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/SoftDeleteMarkerAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor DuplicateSoftDeleteMarker = new(
+      id: "WHIZ049",
+      title: "A model declares more than one soft-delete marker",
+      messageFormat: "'{0}' declares [SoftDeleteMarker] on '{1}' and on '{2}'; a model maps one pre-upgrade deletion marker to framework state. Keep the marker the model's deletions were recorded in and remove the attribute from the other.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "The one-time soft-delete backfill reads one member per model to decide which records were deleted before the upgrade. A second marker would be ignored, and the records only it marks would stay live."
+  );
+
+  /// <summary>
   /// WHIZ015: Warning - a message type is generic, so the generators skip it.
   /// </summary>
   /// <docs>operations/diagnostics/whiz015</docs>

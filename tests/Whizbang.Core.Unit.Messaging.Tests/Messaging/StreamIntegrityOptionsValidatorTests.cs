@@ -62,6 +62,25 @@ public class StreamIntegrityOptionsValidatorTests {
   }
 
   [Test]
+  [Arguments(0)]
+  [Arguments(-5)]
+  public async Task Validate_ACoverageWalkPageBelowOneStream_FailsNamingTheKeyAsync(int streams) {
+    var result = new StreamIntegrityOptionsValidator().Validate(
+      null, new StreamIntegrityOptions { MaxCoverageWalkStreamsPerQuery = streams });
+
+    await Assert.That(result.Failed).IsTrue()
+      .Because("a page below one stream walks nothing, so no coverage gap is ever found (#3087)");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:MaxCoverageWalkStreamsPerQuery");
+  }
+
+  [Test]
+  public async Task Validate_ACoverageWalkPageOfOneStream_SucceedsAsync() {
+    var result = new StreamIntegrityOptionsValidator().Validate(null, new StreamIntegrityOptions { MaxCoverageWalkStreamsPerQuery = 1 });
+
+    await Assert.That(result.Succeeded).IsTrue().Because("one stream is the smallest page that still walks the store");
+  }
+
+  [Test]
   public async Task Defaults_TheDrainAdmissionCeiling_IsOneManifestChunkAsync() {
     var options = new StreamIntegrityOptions();
 

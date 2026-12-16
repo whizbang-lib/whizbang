@@ -16,9 +16,10 @@ namespace Whizbang.Data.Postgres;
 /// <param name="Replaces">An index this one supersedes (#2345), dropped concurrently once this one is valid; null for none.
 /// A migration cannot rebuild an index on a large table, and a valid index under an existing name is never rebuilt, so a
 /// changed index is built under a new name and the old one goes only after it can serve.</param>
+/// <param name="Unique">Whether the index is unique (#3063: the perspective lives key a primary key is swapped onto).</param>
 /// <docs>operations/infrastructure/migrations#indexes-built-after-the-migrations</docs>
 public sealed record ConcurrentIndexDefinition(
-  string Table, string Name, string Columns, string? Predicate, string? Comment = null, string? Replaces = null);
+  string Table, string Name, string Columns, string? Predicate, string? Comment = null, string? Replaces = null, bool Unique = false);
 
 /// <summary>What one <see cref="ConcurrentIndexBuild.EnsureAsync"/> did.</summary>
 /// <docs>operations/infrastructure/migrations#indexes-built-after-the-migrations</docs>
@@ -314,7 +315,7 @@ public static partial class ConcurrentIndexBuild {
       }
       var where = index.Predicate is null ? string.Empty : $" WHERE {index.Predicate}";
       await _executeAsync(connection,
-        $"CREATE INDEX CONCURRENTLY {PgIdentifier.Quote(index.Name)} ON {PgIdentifier.Quote(schema)}.{PgIdentifier.Quote(index.Table)} {index.Columns}{where}",
+        $"CREATE {(index.Unique ? "UNIQUE " : "")}INDEX CONCURRENTLY {PgIdentifier.Quote(index.Name)} ON {PgIdentifier.Quote(schema)}.{PgIdentifier.Quote(index.Table)} {index.Columns}{where}",
         commandTimeoutSeconds, cancellationToken).ConfigureAwait(false);
       if (index.Comment is not null) {
         await _executeAsync(connection,

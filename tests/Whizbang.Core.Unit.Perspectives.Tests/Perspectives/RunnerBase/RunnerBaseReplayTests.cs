@@ -109,10 +109,11 @@ public class RunnerBaseReplayTests {
   [Test]
   public async Task AReplayedApplyThatThrows_IsSkipped_AndASoftDeleteKeepsTheRowAsync() {
     var harness = new RbHarness();
+    // The delete comes last: an event after a delete would be skipped, and an Apply that throws there skips quietly.
     harness.Runner.Apply = (model, e) => e switch {
       RbOther => throw new InvalidOperationException("bad"),
       RbScoped => (null, ModelAction.Delete),
-      _ => (model! with { Marks = model.Marks + "a" }, ModelAction.Delete),
+      _ => (model! with { Marks = model.Marks + "a" }, ModelAction.None),
     };
     var first = harness.Add(harness.Marked("a"), tenant: "tenant-a");
     harness.Add(new RbOther { StreamId = harness.StreamId }, hops: false);

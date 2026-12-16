@@ -172,8 +172,8 @@ public class ReservedWordColumnsTests {
     var id = Guid.CreateVersion7();
     await _executeAsync($$"""
       CREATE TABLE wh_per_keyword_split_bg (LIKE wh_per_keyword_split INCLUDING ALL);
-      INSERT INTO wh_per_keyword_split_bg (id, data, metadata, scope, created_at, updated_at, version, "only", "order")
-      VALUES ('{{id}}', '{}', '{}', '{}', now(), now(), 1, 'o', 7);
+      INSERT INTO wh_per_keyword_split_bg (id, deleted_id, data, metadata, scope, created_at, updated_at, version, "only", "order")
+      VALUES ('{{id}}', '00000000-0000-0000-0000-000000000000', '{}', '{}', '{}', now(), now(), 1, 'o', 7);
       """);
 
     using (PerspectiveTableRedirect.Begin("wh_per_keyword_split__store", "wh_per_keyword_split_bg")) {

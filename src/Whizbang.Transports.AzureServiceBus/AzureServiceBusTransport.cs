@@ -491,8 +491,10 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   /// <item><description>a <see cref="ServiceBusException"/> the SDK does not mark transient whose reason is
   /// <see cref="ServiceBusFailureReason.MessagingEntityNotFound"/> (the topic or subscription was deleted) or
   /// <see cref="ServiceBusFailureReason.MessagingEntityDisabled"/> (an operator disabled it). Subscribing again
-  /// provisions the entity and its filter rules when provisioning is on, and otherwise fails and retries with backoff,
-  /// so the destination reads Recovering rather than Healthy;</description></item>
+  /// provisions the entity and its filter rules when provisioning is on. With provisioning off a subscribe does not
+  /// check that the entity exists, so it succeeds and its processor fails the same way; the transport itself holds
+  /// every such processor back and restarts it with backoff, reporting the entity once
+  /// (<see cref="_retryUnavailableEntity"/>, #3118);</description></item>
   /// <item><description>an <see cref="UnauthorizedAccessException"/>: the identity lost its rights;</description></item>
   /// <item><description>an <see cref="ObjectDisposedException"/>: the processor or the client it receives through was
   /// disposed underneath the subscription.</description></item>
@@ -534,13 +536,23 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
 
   /// <summary>
   /// A delivery has arrived (#2406). One past the first is an Information line naming it, so a message whose earlier
-  /// deliveries were lost before reaching this code is visible before the broker dead-letters it.
+  /// deliveries were lost before reaching this code is visible before the broker dead-letters it. The first delivery from
+  /// an entity reported unavailable clears that report with an Information line (#3118).
   /// </summary>
   /// <docs>messaging/transports/azure-service-bus#receive-diagnostics</docs>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusReceiveDiagnosticsTests.cs:Redelivery_HandledNormally_WritesOneInformationLineNamingItAsync</tests>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusReceiveDiagnosticsTests.cs:FirstDelivery_WritesNoRedeliveryLineAsync</tests>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusReceiveDiagnosticsTests.cs:Redelivery_WithInformationOff_WritesAndFormatsNothingAsync</tests>
-  private void _recordArrival(ServiceBusReceivedMessage message, TransportDestination destination) {
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:UnavailableEntity_DeliversAgain_LogsItOnceAndAReturnIsReportedAfreshAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:Delivery_OnAnotherEntityWhileOneIsUnavailable_KeepsTheReportAsync</tests>
+  private void _recordArrival(
+      ServiceBusReceivedMessage message, TransportDestination destination, string topicName, string subscriptionName) {
+    // One volatile read on the receive path while no entity is unavailable (#3118).
+    if (Volatile.Read(ref _unavailableEntityCount) > 0
+        && _unavailableEntities.TryRemove((topicName, subscriptionName), out _)) {
+      Interlocked.Decrement(ref _unavailableEntityCount);
+      LogEntityDeliveringAgain(_logger, topicName, subscriptionName);
+    }
     if (message.DeliveryCount > 1 && _logger.IsEnabled(LogLevel.Information)) {
       var messageType = AsbReceiveLog.MessageTypeOf(message);
       var subscription = _subscriptionOf(destination);
@@ -1233,7 +1245,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     (var sessionProcessor, subscription) = _createGovernedSessionProcessor(topicName, subscriptionName, destination, processor => {
       processor.ProcessMessageAsync += args => {
         LivenessWatchdog?.RecordActivity(topicName, subscriptionName);
-        _recordArrival(args.Message, destination);
+        _recordArrival(args.Message, destination, topicName, subscriptionName);
         return _handleSessionBatchMessageAsync(args, batchHandler, destination, subscription);
       };
       // CancellationToken.None is deliberate: the throttle pause runs detached and must complete
@@ -1407,7 +1419,8 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   /// moment: no session held (nothing is handed back to the broker and no handler is interrupted),
   /// the subscription active (a paused one stays stopped), and no throttle pause in progress (a
   /// fresh processor would accept against the throttle, and the pause would later restart the
-  /// replaced one). A budget of zero or less turns recycling off.
+  /// replaced one), nor an unavailable-entity retry (a fresh processor would spin on the missing
+  /// entity the retry holds back, #3118). A budget of zero or less turns recycling off.
   /// </summary>
   private bool _isRecycleDue(AcceptorGovernorRegistration registration) =>
     _options.AcceptorOrphanBudget > 0
@@ -1415,6 +1428,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     && registration.Governor.ActiveSessions == 0
     && registration.Subscription.IsActive
     && !_throttlePolicy.IsPauseInFlight
+    && !registration.Subscription.IsEntityRetryPending
     && !_disposed;
 
   /// <summary>
@@ -1688,7 +1702,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     // Non-blocking: enqueue to collector, return immediately
     processor.ProcessMessageAsync += args => {
       LivenessWatchdog?.RecordActivity(topicName, subscriptionName);
-      _recordArrival(args.Message, destination);
+      _recordArrival(args.Message, destination, topicName, subscriptionName);
       if (!subscription.IsActive) {
         _logReturnedUnsettled(args.Message, destination, AsbReceiveLog.PAUSED_OR_DISPOSED);
         return args.AbandonMessageAsync(args.Message, cancellationToken: args.CancellationToken);
@@ -1850,7 +1864,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
         (var sessionProcessor, sessionSubscription) = _createGovernedSessionProcessor(topicName, subscriptionName, destination, processor => {
           processor.ProcessMessageAsync += async args => {
             LivenessWatchdog?.RecordActivity(topicName, subscriptionName);
-            _recordArrival(args.Message, destination);
+            _recordArrival(args.Message, destination, topicName, subscriptionName);
             if (!sessionSubscription.IsActive) {
               _logReturnedUnsettled(args.Message, destination, AsbReceiveLog.PAUSED_OR_DISPOSED);
               await _safeAbandonAsync(args);
@@ -1893,7 +1907,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
 
         processor.ProcessMessageAsync += async args => {
           LivenessWatchdog?.RecordActivity(topicName, subscriptionName);
-          _recordArrival(args.Message, destination);
+          _recordArrival(args.Message, destination, topicName, subscriptionName);
           if (!subscription.IsActive) {
             _logReturnedUnsettled(args.Message, destination, AsbReceiveLog.PAUSED_OR_DISPOSED);
             await _safeAbandonAsync(args);
@@ -1903,7 +1917,13 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
           await _processReceivedMessageAsync(args, handler, destination);
         };
 
-        processor.ProcessErrorAsync += async args => await _handleProcessorErrorAsync(args, destination, subscription);
+        // CancellationToken.None is deliberate; see the batch session-processor attach site. The delegates hold the
+        // processor back while its entity is unavailable (#3118); this path has no concurrent accept slots to shed, so a
+        // throttle does not pause it.
+        processor.ProcessErrorAsync += async args => await _handleProcessorErrorAsync(args, destination, subscription,
+          () => processor.StopProcessingAsync(CancellationToken.None),
+          () => processor.StartProcessingAsync(CancellationToken.None),
+          pausesOnThrottle: false);
 
         await processor.StartProcessingAsync(cancellationToken);
       }
@@ -2335,9 +2355,20 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     ProcessErrorEventArgs args,
     TransportDestination destination,
     AzureServiceBusSubscription subscription,
-    Func<Task>? stopProcessingAsync = null,
-    Func<Task>? startProcessingAsync = null
+    Func<Task> stopProcessingAsync,
+    Func<Task> startProcessingAsync,
+    bool pausesOnThrottle = true
   ) {
+    // An entity that is missing or disabled fails every receive at once, and the SDK calls this handler for each attempt
+    // with no delay between them: it is reported once and retried with backoff instead (#3118).
+    if (_entityUnavailableReason(args) is { } unavailable) {
+      _reportUnrecoverableProcessorFailure(args, destination, subscription);
+      _forgetProvisioningOfMissingEntity(args.Exception, destination);
+      _retryUnavailableEntity(args.Exception, unavailable, destination, subscription, stopProcessingAsync,
+        startProcessingAsync);
+      return;
+    }
+
     _logger.LogError(
       args.Exception,
       "Error in Service Bus processor for {TopicName}/{SubscriptionName}: {ErrorSource}",
@@ -2368,7 +2399,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     // because StopProcessingAsync awaits in-flight handlers (including this one).
     if (args.Exception is ServiceBusException sbEx
         && _throttlePolicy.RecordError(sbEx.Reason, _timeProvider.GetUtcNow()) is { } pause
-        && stopProcessingAsync is not null && startProcessingAsync is not null
+        && pausesOnThrottle
         && _throttlePolicy.TryBeginPause()) {
       if (_logger.IsEnabled(LogLevel.Warning)) {
         _logger.LogWarning(
@@ -2425,6 +2456,180 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
         _subscriptionOf(destination));
     } finally {
       _throttlePolicy.EndPause();
+    }
+  }
+
+  // ==========================================================================
+  // Unavailable entity: reported once, retried with backoff (#3118)
+  // ==========================================================================
+
+  /// <summary>The first delay before a processor whose entity is unavailable is restarted; it doubles per retry.</summary>
+  private static readonly TimeSpan _entityRetryFirstDelay = TimeSpan.FromSeconds(2);
+
+  /// <summary>The longest delay between restarts of a processor whose entity is unavailable.</summary>
+  private static readonly TimeSpan _entityRetryMaxDelay = TimeSpan.FromSeconds(60);
+
+  /// <summary>An entity reported unavailable, and how many times a processor for it has been held back.</summary>
+  private sealed class UnavailableEntity {
+    public int Retries;
+  }
+
+  // The entities reported unavailable and not yet delivering again, by topic and subscription. The count lets the receive
+  // path skip the lookup while none is.
+  private readonly System.Collections.Concurrent.ConcurrentDictionary<(string TopicName, string SubscriptionName), UnavailableEntity>
+    _unavailableEntities = new();
+  private int _unavailableEntityCount;
+
+  // The retry in progress for each subscription, so disposal waits for them as it waits for the throttle pause.
+  private readonly System.Collections.Concurrent.ConcurrentDictionary<AzureServiceBusSubscription, Task> _entityRetries = new();
+
+  /// <summary>
+  /// Completes once every unavailable-entity retry started so far has ended and released its subscription, so the next
+  /// failed receive starts another. Its log lines and the processor's restart come before the release, so a caller that
+  /// must know the retry is over waits on this.
+  /// </summary>
+  internal Task EntityRetries => Task.WhenAll(_entityRetries.Values);
+
+  [LoggerMessage(Level = LogLevel.Error,
+    Message = "Service Bus entity {TopicName}/{SubscriptionName} is unavailable ({Reason}): its processor is stopped and restarted after {RetrySeconds}s, backing off up to {MaxRetrySeconds}s between attempts. This is reported once; an Information line follows when it delivers again")]
+  private static partial void LogEntityUnavailable(ILogger logger, Exception error, string topicName, string subscriptionName,
+    ServiceBusFailureReason reason, double retrySeconds, double maxRetrySeconds);
+
+  [LoggerMessage(Level = LogLevel.Debug,
+    Message = "Service Bus entity {TopicName}/{SubscriptionName} is still unavailable ({Reason}); its processor is restarted after {RetrySeconds}s")]
+  private static partial void LogEntityStillUnavailable(ILogger logger, string topicName, string subscriptionName,
+    ServiceBusFailureReason reason, double retrySeconds);
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Service Bus entity {TopicName}/{SubscriptionName} is delivering again after it was reported unavailable")]
+  private static partial void LogEntityDeliveringAgain(ILogger logger, string topicName, string subscriptionName);
+
+  [LoggerMessage(Level = LogLevel.Debug,
+    Message = "Retry of unavailable Service Bus entity {TopicName}/{SubscriptionName} ended while the subscription is paused, so its processor stays stopped until it is resumed")]
+  private static partial void LogEntityRetryEndedWhilePaused(ILogger logger, string topicName, string subscriptionName);
+
+  [LoggerMessage(Level = LogLevel.Debug,
+    Message = "Retry of unavailable Service Bus entity {TopicName}/{SubscriptionName} ended by transport disposal; the processor stays stopped")]
+  private static partial void LogEntityRetryEndedByDisposal(ILogger logger, Exception ended, string topicName, string subscriptionName);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Retry of unavailable Service Bus entity {TopicName}/{SubscriptionName} failed to stop or restart its processor; the receive-liveness watchdog is the backstop")]
+  private static partial void LogEntityRetryFailed(ILogger logger, Exception error, string topicName, string subscriptionName);
+
+  /// <summary>
+  /// The reason a processor error says its topic or subscription cannot receive at all, or <see langword="null"/> for
+  /// any other error (#3118).
+  /// </summary>
+  /// <remarks>
+  /// Only a failure to receive or to accept a session counts, and only one the SDK does not mark transient whose reason
+  /// is <see cref="ServiceBusFailureReason.MessagingEntityNotFound"/> or
+  /// <see cref="ServiceBusFailureReason.MessagingEntityDisabled"/>: the same failures
+  /// <see cref="_unrecoverableProcessorFailure"/> names for those reasons.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:EntityNotFound_OnSettlementOrMarkedTransient_IsLoggedAndLeavesTheProcessorRunningAsync</tests>
+  private static ServiceBusFailureReason? _entityUnavailableReason(ProcessErrorEventArgs args) =>
+    args.ErrorSource is ServiceBusErrorSource.Receive or ServiceBusErrorSource.AcceptSession
+    && args.Exception is ServiceBusException {
+      IsTransient: false,
+      Reason: ServiceBusFailureReason.MessagingEntityNotFound or ServiceBusFailureReason.MessagingEntityDisabled
+    } entity
+      ? entity.Reason
+      : null;
+
+  /// <summary>The delay before the <paramref name="retry"/>th restart: 2s doubling per retry, capped at 60s.</summary>
+  private static TimeSpan _entityRetryDelay(int retry) {
+    var delay = _entityRetryFirstDelay * Math.Pow(2, Math.Min(retry - 1, 30));   // 2^30 guards overflow; the cap is below.
+    return delay > _entityRetryMaxDelay ? _entityRetryMaxDelay : delay;
+  }
+
+  /// <summary>
+  /// Holds back a processor whose topic or subscription is unavailable (#3118): stops it, waits a delay that doubles per
+  /// retry from 2s up to 60s, and restarts it, which fails again at once while the entity is still unavailable.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// The SDK's processor retries a receive that fails this way with no delay of its own and calls the error handler for
+  /// every attempt on every receive slot, so without this a missing subscription wrote thousands of Error lines a second
+  /// for as long as the processor ran. Only one retry runs per subscription: the reports from its other slots, and those
+  /// that arrive before the stop lands, are absorbed. The stop and the restart run detached, because stopping a processor
+  /// waits for its handlers, including the one this is called from.
+  /// </para>
+  /// <para>
+  /// The entity is reported once, as an Error naming the topic and subscription, until a delivery from it clears the
+  /// report; each later retry is a Debug line. The backoff is kept per entity, so a caller that replaces the subscription
+  /// continues it rather than starting over. A subscription the application paused meanwhile is not restarted, and
+  /// disposing the transport ends the wait without a restart.
+  /// </para>
+  /// </remarks>
+  /// <docs>messaging/transports/azure-service-bus#unavailable-entities</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:UnavailableEntity_ManyFailedReceives_IsReportedOnceNamingTheEntityAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:UnavailableEntity_StillMissing_IsRestartedAfterABackoffThatDoublesUpToItsCapAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:UnavailableEntity_ASecondSubscriptionToIt_IsStoppedToo_WithoutASecondReportAsync</tests>
+  private void _retryUnavailableEntity(
+    Exception error,
+    ServiceBusFailureReason reason,
+    TransportDestination destination,
+    AzureServiceBusSubscription subscription,
+    Func<Task> stopProcessingAsync,
+    Func<Task> startProcessingAsync
+  ) {
+    if (!subscription.TryClaimEntityRetry()) {
+      return;   // A retry already holds this processor back; this is another slot's report of the same failure.
+    }
+
+    var topicName = destination.Address;
+    var subscriptionName = _deriveSubscriptionName(destination, topicName);
+    var fresh = new UnavailableEntity();
+    var entity = _unavailableEntities.GetOrAdd((topicName, subscriptionName), fresh);
+    var delay = _entityRetryDelay(Interlocked.Increment(ref entity.Retries));
+    if (ReferenceEquals(entity, fresh)) {
+      Interlocked.Increment(ref _unavailableEntityCount);
+      LogEntityUnavailable(_logger, error, topicName, subscriptionName, reason, delay.TotalSeconds,
+        _entityRetryMaxDelay.TotalSeconds);
+    } else {
+      LogEntityStillUnavailable(_logger, topicName, subscriptionName, reason, delay.TotalSeconds);
+    }
+
+    // Read once, here, like the throttle pause: a retry started after disposal reads it already canceled.
+    var transportStopped = _throttlePauseStop.Stopped;
+    _entityRetries[subscription] = Task.Run(
+      () => _runEntityRetryAsync(delay, topicName, subscriptionName, subscription, stopProcessingAsync,
+        startProcessingAsync, transportStopped),
+      CancellationToken.None);
+  }
+
+  /// <summary>
+  /// The detached retry: stops the processor, waits out the delay on the transport's clock, then restarts it unless the
+  /// subscription was paused or disposed meanwhile or the transport was disposed. It releases the subscription's retry
+  /// however it ends, so the next failed receive starts another.
+  /// </summary>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:UnavailableEntity_SubscriptionPausedDuringTheBackoff_StaysStoppedAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:UnavailableEntity_TransportDisposedDuringTheBackoff_DoesNotRestartAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:UnavailableEntity_RestartFails_LogsAWarningAndRetriesOnTheNextFailureAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:UnavailableEntity_StopCanceledByTheProcessor_LogsAWarningAsync</tests>
+  private async Task _runEntityRetryAsync(
+    TimeSpan delay,
+    string topicName,
+    string subscriptionName,
+    AzureServiceBusSubscription subscription,
+    Func<Task> stopProcessingAsync,
+    Func<Task> startProcessingAsync,
+    CancellationToken transportStopped
+  ) {
+    try {
+      await stopProcessingAsync();
+      await Task.Delay(delay, _timeProvider, transportStopped);
+      if (!subscription.IsActive) {
+        LogEntityRetryEndedWhilePaused(_logger, topicName, subscriptionName);
+        return;
+      }
+      await startProcessingAsync();
+    } catch (OperationCanceledException ended) when (transportStopped.IsCancellationRequested) {
+      LogEntityRetryEndedByDisposal(_logger, ended, topicName, subscriptionName);
+    } catch (Exception ex) {
+      LogEntityRetryFailed(_logger, ex, topicName, subscriptionName);
+    } finally {
+      subscription.ReleaseEntityRetry();
     }
   }
 
@@ -2878,8 +3083,10 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
 
   /// <summary>
   /// Forgets the provisioning of an entity a processor reports missing, so the reconnect the report starts provisions
-  /// it again: a subscription deleted out of band is recreated (#2826).
+  /// it again: a subscription deleted out of band is recreated (#2826). It logs only when it forgot something, so the
+  /// report of an entity that was never provisioned here, or was already forgotten, writes nothing (#3118).
   /// </summary>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusUnavailableEntityBackoffTests.cs:UnavailableEntity_ManyFailedReceives_IsReportedOnceNamingTheEntityAsync</tests>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusThrottleRecoveryTests.cs:Resubscribe_AfterTheEntityWasReportedMissing_ProvisionsItAgainAsync</tests>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusThrottleRecoveryTests.cs:Resubscribe_AfterAnEntityWasReportedMissing_ProvisionsOnlyThatEntityAgainAsync</tests>
   private void _forgetProvisioningOfMissingEntity(Exception error, TransportDestination destination) {
@@ -2888,10 +3095,16 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     }
     var topicName = destination.Address;
     var subscriptionName = _deriveSubscriptionName(destination, topicName);
+    var forgotten = 0;
     foreach (var key in _provisioned.Keys.Where(k => k.TopicName == topicName && k.SubscriptionName == subscriptionName)) {
       _provisioned.TryRemove(key, out _);
+      forgotten++;
     }
-    LogProvisioningForgotten(_logger, topicName, subscriptionName);
+    // Only when something was forgotten: the processor reports the entity missing on every failed receive, so only the
+    // first report finds it still remembered (#3118).
+    if (forgotten > 0) {
+      LogProvisioningForgotten(_logger, topicName, subscriptionName);
+    }
   }
 
   /// <summary>
@@ -3125,6 +3338,8 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     // End a throttle pause still waiting, and wait for it, so it never restarts a processor of this transport (#1721)
     await _throttlePauseStop.Source.CancelAsync();
     await Volatile.Read(ref _throttlePause);
+    // The same token ends every unavailable-entity retry still waiting (#3118).
+    await EntityRetries;
     _throttlePauseStop.Source.Dispose();
 
     // Stop the receive-liveness loop before tearing anything else down

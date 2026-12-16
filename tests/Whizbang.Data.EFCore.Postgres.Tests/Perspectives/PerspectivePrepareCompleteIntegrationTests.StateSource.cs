@@ -122,14 +122,45 @@ public partial class PerspectivePrepareCompleteIntegrationTests {
 
     await Assert.That(statements.Matching("wh_stream_purge_markers")).Count().IsEqualTo(1)
       .Because("every missing row of the batch is asked about with one query");
-    await Assert.That(statements.Matching(ACTION_TABLE)).Count().IsEqualTo(1)
-      .Because("the version read finds no row, so no model is read");
+    await Assert.That(statements.Matching(ACTION_TABLE)).Count().IsEqualTo(2)
+      .Because("the version read finds no row, so no model is read; the missing rows are asked once for deleted records (#3063)");
+    await Assert.That(statements.Matching("deleted_id <>", ACTION_TABLE)).Count().IsEqualTo(1)
+      .Because("every missing row of the batch is asked for a deleted record with one query, never one per stream");
     await Assert.That(run.Prepared[0].PerPairReason).IsEqualTo(PerspectivePerPairReason.PurgedStream);
     await Assert.That(run.Prepared[1].Write!.Operation).IsEqualTo(PerspectiveWriteOperation.Insert);
 
     await run.WriteAndCompleteAsync();
     await Assert.That(await _readRowAsync(ACTION_TABLE, purgedStream)).IsNull().Because("purge stays purged");
     await Assert.That(await _readRowAsync(ACTION_TABLE, streams[1].Stream)).IsNotNull();
+  }
+
+  [Test]
+  public async Task AMissingRowWithADeletedRecord_IsFoundByTheBatchsOneQuery_AndRunsPerPairAsync() {
+    // #3063: a stream with no live record may be a deleted one, which only its own run can continue.
+    var eventStore = new InMemoryEventStore();
+    var deletedStream = Guid.CreateVersion7();
+    var created = await _appendAsync(eventStore, deletedStream, new ActionTestCreatedEvent { StreamId = deletedStream, Name = "order", Value = 1 }, 1);
+    var softDeleted = await _appendAsync(eventStore, deletedStream,
+      new ActionTestSoftDeletedEvent { StreamId = deletedStream, DeletedAt = DateTimeOffset.UnixEpoch }, 2);
+    await _perPairAsync(_actionRunner, eventStore, deletedStream, "action_test", null, [created, softDeleted]);
+    var streams = new List<(Guid Stream, MessageEnvelope<IEvent> Event)> {
+      (deletedStream, await _appendAsync(eventStore, deletedStream, new ActionTestUpdatedEvent { StreamId = deletedStream, NewValue = 9 }, 3)),
+    };
+    foreach (var stream in new[] { Guid.CreateVersion7(), Guid.CreateVersion7() }) {
+      streams.Add((stream, await _appendAsync(eventStore, stream, new ActionTestCreatedEvent { StreamId = stream, Name = "late", Value = 1 }, 2)));
+    }
+    var batch = new BatchedPerspectiveStateSource().BeginBatch(
+      [.. streams.Select(s => new PerspectiveStateRequest(s.Stream, "action_test", s.Event.MessageId.Value, KnownNew: false))]);
+
+    using var statements = new NpgsqlStatementLog(ConnectionString);
+    var run = await _prepareBatchAsync(_actionRunner, eventStore, null, batch,
+      [.. streams.Select(s => (s.Stream, "action_test", (Guid?)Guid.CreateVersion7(), (IReadOnlyList<MessageEnvelope<IEvent>>)[s.Event]))]);
+
+    await Assert.That(statements.Matching("deleted_id <>", ACTION_TABLE)).Count().IsEqualTo(1)
+      .Because("the batch asks every missing row for a deleted record at once");
+    await Assert.That(run.Prepared[0].PerPairReason).IsEqualTo(PerspectivePerPairReason.DeletedStream);
+    await Assert.That(run.Prepared[1].Write!.Operation).IsEqualTo(PerspectiveWriteOperation.Insert);
+    await Assert.That(run.Prepared[2].Write!.Operation).IsEqualTo(PerspectiveWriteOperation.Insert);
   }
 
   [Test]

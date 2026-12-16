@@ -31,13 +31,30 @@ public sealed partial class DapperPerspectiveSnapshotStore(
   /// </summary>
   /// <docs>fundamentals/perspectives/snapshots#collectives</docs>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperPerspectiveSnapshotStoreTests.cs:SnapshotStore_RecordsTheCollectivesCompleteThroughMark_AndTheFloorAndTheNewestSnapshotCarryItAsync</tests>
-  public async Task CreateSnapshotAsync(
+  public Task CreateSnapshotAsync(
       Guid streamId,
       string perspectiveName,
       Guid snapshotEventId,
       long? snapshotCommitSequence,
       JsonDocument snapshotData,
       long? collectivesThroughSequence,
+      CancellationToken ct = default) =>
+    CreateSnapshotAsync(streamId, perspectiveName, snapshotEventId, snapshotCommitSequence, snapshotData,
+      new CollectiveSnapshotMarks(collectivesThroughSequence, StampMark: null), ct);
+
+  /// <summary>
+  /// The write above with both collective marks (#3028 I5): the stamp mark is written with the data it describes, as the
+  /// collectives mark is.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#stamped-applies-on-replay</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperTipSnapshotStoreTests.cs:BothCollectiveMarks_AreWrittenWithTheSnapshot_FloorOrTip_AndReadBackAsync</tests>
+  public async Task CreateSnapshotAsync(
+      Guid streamId,
+      string perspectiveName,
+      Guid snapshotEventId,
+      long? snapshotCommitSequence,
+      JsonDocument snapshotData,
+      CollectiveSnapshotMarks marks,
       CancellationToken ct = default) {
     await using var connection = new NpgsqlConnection(connectionString);
     await connection.OpenAsync(ct);
@@ -45,7 +62,8 @@ public sealed partial class DapperPerspectiveSnapshotStore(
     // #2463: the write is shared with the other driver; a floor written at the tip's event takes its place.
     await TipSnapshotSql.CreateFloorAsync(
       connection,
-      new SnapshotWrite(streamId, perspectiveName, snapshotEventId, snapshotCommitSequence, snapshotData, collectivesThroughSequence),
+      new SnapshotWrite(streamId, perspectiveName, snapshotEventId, snapshotCommitSequence, snapshotData,
+        marks.CollectivesThroughSequence, marks.StampMark),
       ct);
 
     if (logger?.IsEnabled(LogLevel.Debug) == true) {
@@ -165,19 +183,37 @@ public sealed partial class DapperPerspectiveSnapshotStore(
   /// the store can place. The write is shared with the other driver.
   /// </summary>
   /// <docs>fundamentals/events/ephemeral-events#the-tip-snapshot</docs>
-  public async Task CreateTipSnapshotAsync(
+  public Task CreateTipSnapshotAsync(
       Guid streamId,
       string perspectiveName,
       Guid snapshotEventId,
       long? snapshotCommitSequence,
       JsonDocument snapshotData,
       long? collectivesThroughSequence,
+      CancellationToken ct = default) =>
+    CreateTipSnapshotAsync(streamId, perspectiveName, snapshotEventId, snapshotCommitSequence, snapshotData,
+      new CollectiveSnapshotMarks(collectivesThroughSequence, StampMark: null), ct);
+
+  /// <summary>
+  /// The write above with both collective marks (#3028 I5): the stamp mark is written with the data it describes, as the
+  /// collectives mark is.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#stamped-applies-on-replay</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperTipSnapshotStoreTests.cs:BothCollectiveMarks_AreWrittenWithTheSnapshot_FloorOrTip_AndReadBackAsync</tests>
+  public async Task CreateTipSnapshotAsync(
+      Guid streamId,
+      string perspectiveName,
+      Guid snapshotEventId,
+      long? snapshotCommitSequence,
+      JsonDocument snapshotData,
+      CollectiveSnapshotMarks marks,
       CancellationToken ct = default) {
     await using var connection = new NpgsqlConnection(connectionString);
     await connection.OpenAsync(ct);
     await TipSnapshotSql.CreateTipAsync(
       connection,
-      new SnapshotWrite(streamId, perspectiveName, snapshotEventId, snapshotCommitSequence, snapshotData, collectivesThroughSequence),
+      new SnapshotWrite(streamId, perspectiveName, snapshotEventId, snapshotCommitSequence, snapshotData,
+        marks.CollectivesThroughSequence, marks.StampMark),
       ct);
   }
 

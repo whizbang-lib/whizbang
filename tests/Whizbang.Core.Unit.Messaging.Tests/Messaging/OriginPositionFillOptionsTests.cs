@@ -50,6 +50,14 @@ public class OriginPositionFillOptionsTests {
       .Because("a cycle sends at most ten proof or verification asks (#2979)");
     await Assert.That(fill.StreamVersionBatchesPerCycle).IsEqualTo(10)
       .Because("the requests for origin stream versions have a budget of their own, the size of the positions' (#2994)");
+    await Assert.That(fill.PlacedChildReaskMaxRowsRead).IsEqualTo(2_000)
+      .Because("one placed-child re-ask reads at most as many held events as a position batch does, whatever the identity backlog");
+    await Assert.That(fill.UnannouncedOriginWarnAfter).IsEqualTo(TimeSpan.FromDays(7))
+      .Because("#3070: an origin that never announced it names ids is named to an operator after a week of unresolved rows");
+    await Assert.That(fill.HeldSubsetMaxCandidates).IsEqualTo(24)
+      .Because("#3071, #3075: a held subset is searched among at most 24 candidates of a bucket");
+    await Assert.That(fill.HeldSubsetMaxCombinations).IsEqualTo(4096)
+      .Because("#3071, #3075: a held subset search evaluates at most 4,096 combinations a bucket");
   }
 
   [Test]
@@ -70,6 +78,10 @@ public class OriginPositionFillOptionsTests {
       ["Whizbang:StreamIntegrity:OriginPositionFill:PlaceVerified"] = "false",
       ["Whizbang:StreamIntegrity:OriginPositionFill:MaxPlacementAsksPerCycle"] = "4",
       ["Whizbang:StreamIntegrity:OriginPositionFill:StreamVersionBatchesPerCycle"] = "4",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:PlacedChildReaskMaxRowsRead"] = "300",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:UnannouncedOriginWarnAfter"] = "2.00:00:00",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCandidates"] = "12",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCombinations"] = "500",
     }).Build();
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -94,6 +106,10 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(fill.PlaceVerified).IsFalse();
     await Assert.That(fill.MaxPlacementAsksPerCycle).IsEqualTo(4);
     await Assert.That(fill.StreamVersionBatchesPerCycle).IsEqualTo(4);
+    await Assert.That(fill.PlacedChildReaskMaxRowsRead).IsEqualTo(300);
+    await Assert.That(fill.UnannouncedOriginWarnAfter).IsEqualTo(TimeSpan.FromDays(2));
+    await Assert.That(fill.HeldSubsetMaxCandidates).IsEqualTo(12);
+    await Assert.That(fill.HeldSubsetMaxCombinations).IsEqualTo(500);
   }
 
   [Test]
@@ -103,6 +119,8 @@ public class OriginPositionFillOptionsTests {
         BatchSize = 0, MaxBatchesPerCycle = 0, LapPause = TimeSpan.Zero, UnknownRecheckAfter = TimeSpan.Zero,
         UnknownAnswersBeforeResolution = 0, CatchUpBacklog = 0, CatchUpMaxBatchesPerCycle = 0,
         CatchUpTarget = TimeSpan.Zero, MaxRowsReadPerBatch = 0, MaxPlacementAsksPerCycle = 0, CatchUpMaxPendingRewinds = 0,
+        PlacedChildReaskMaxRowsRead = 0, UnannouncedOriginWarnAfter = TimeSpan.Zero, HeldSubsetMaxCandidates = 0,
+        HeldSubsetMaxCombinations = 0,
       },
     };
 
@@ -120,6 +138,10 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxPendingRewinds");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:MaxRowsReadPerBatch");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:MaxPlacementAsksPerCycle");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:PlacedChildReaskMaxRowsRead");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:UnannouncedOriginWarnAfter");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCandidates");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCombinations");
   }
 
   [Test]
@@ -144,6 +166,45 @@ public class OriginPositionFillOptionsTests {
     var result = new StreamIntegrityOptionsValidator().Validate(null, options);
 
     await Assert.That(result.Succeeded).IsTrue();
+  }
+
+  /// <summary>
+  /// #3086: an origin answers unknown for nearly everything once its unknown share reaches 90% over at least 1,000 answers
+  /// (bound from <c>UnknownHeavyRatio</c> and <c>UnknownHeavyMinAnswers</c>). A share outside (0, 1] or a sample below one
+  /// fails host start naming the key.
+  /// </summary>
+  [Test]
+  public async Task OriginPositionFill_JudgesAnUnanswerableOrigin_AtNinetyPercentOverAThousandAnswers_AndBindsBothAsync() {
+    var fill = new StreamIntegrityOptions().OriginPositionFill;
+    await Assert.That(fill.UnknownHeavyRatio).IsEqualTo(0.9);
+    await Assert.That(fill.UnknownHeavyMinAnswers).IsEqualTo(1000);
+
+    var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
+      ["Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyRatio"] = "0.75",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyMinAnswers"] = "50",
+    }).Build();
+    var services = new ServiceCollection();
+    services.TryAddWhizbangDefaults();
+    services.AddSingleton<IConfiguration>(configuration);
+    services.AddWhizbangWorkers();
+    await using var provider = services.BuildServiceProvider();
+    var bound = provider.GetRequiredService<IOptions<StreamIntegrityOptions>>().Value.OriginPositionFill;
+    await Assert.That(bound.UnknownHeavyRatio).IsEqualTo(0.75);
+    await Assert.That(bound.UnknownHeavyMinAnswers).IsEqualTo(50);
+  }
+
+  [Test]
+  [Arguments(0.0)]
+  [Arguments(1.5)]
+  [Arguments(double.NaN)]
+  public async Task OriginPositionFill_AnUnknownShareOutsideZeroToOne_AndASampleBelowOne_FailNamingTheKeysAsync(double ratio) {
+    var options = new StreamIntegrityOptions { OriginPositionFill = { UnknownHeavyRatio = ratio, UnknownHeavyMinAnswers = 0 } };
+
+    var result = new StreamIntegrityOptionsValidator().Validate(null, options);
+
+    await Assert.That(result.Failed).IsTrue();
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyRatio");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyMinAnswers");
   }
 
   [Test]

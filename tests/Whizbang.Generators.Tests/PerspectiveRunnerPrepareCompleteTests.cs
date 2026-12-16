@@ -139,7 +139,8 @@ public class PerspectiveRunnerPrepareCompleteTests {
       .Because("one fold for the live apply (per-pair, prepare, rebuild and bootstrap, fan-outs or none); a second is a copy that can drift");
     await Assert.That(_count(template, "_foldReplayEvent(run, envelope)")).IsEqualTo(1)
       .Because("and one for the replay");
-    await Assert.That(_count(template, "_applyEvent(perspective")).IsEqualTo(4);
+    await Assert.That(_count(template, "_applyEvent(perspective")).IsEqualTo(5)
+      .Because("the live and replay applies, the stream fold, an overwrite-only last event, and an event of a deleted stream (#3063)");
     await Assert.That(_count(template, "HasStreamEventsBeforeAsync(")).IsEqualTo(1)
       .Because("the eviction probe is made in one place for both entries");
     await Assert.That(_count(template, "await _perspectiveStore.ReadForApplyAsync(")).IsEqualTo(3)
