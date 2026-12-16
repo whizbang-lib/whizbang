@@ -187,6 +187,7 @@ internal static class IntegrityEntryPoints {
     ["PerspectiveSoftDeleteBackfillStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
     ["PerspectiveDeletedLivesArchiveStep"] = EntryPointClass.NotIntegrity(PERSPECTIVES),
     ["StrongIdScalarRewriteStep"] = EntryPointClass.NotIntegrity(STORAGE),
+    ["DocumentKeyRewriteStep"] = EntryPointClass.NotIntegrity(STORAGE),
     ["QueueIndexReindexStep"] = EntryPointClass.NotIntegrity(STORAGE),
     ["OnlineTableRewriteStep"] = EntryPointClass.NotIntegrity(STORAGE),
     ["ClaimedEmissionPruneStep"] = EntryPointClass.NotIntegrity(WORK),
