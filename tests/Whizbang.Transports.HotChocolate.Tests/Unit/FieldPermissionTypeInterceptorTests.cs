@@ -112,8 +112,8 @@ public class FieldPermissionTypeInterceptorTests {
   [Test]
   public async Task InterfaceAndImplementingType_AreBothMaskedAndNullableAsync() {
     var executor = await _executorAsync(_scopeWith());
-    var person = executor.Schema.GetType<InterfaceType>("PersonBase");
-    var employee = executor.Schema.GetType<ObjectType>("Employee");
+    var person = executor.Schema.Types.GetType<InterfaceType>("PersonBase");
+    var employee = executor.Schema.Types.GetType<ObjectType>("Employee");
 
     var json = (await executor.ExecuteAsync("{ person { badge ... on Employee { team } } }")).ToJson();
 
@@ -130,7 +130,7 @@ public class FieldPermissionTypeInterceptorTests {
   [Test]
   public async Task ProtectedFields_AreNullable_UnprotectedFieldsAreUnchangedAsync() {
     var executor = await _executorAsync(_scopeWith());
-    var patient = executor.Schema.GetType<ObjectType>("PatientModel");
+    var patient = executor.Schema.Types.GetType<ObjectType>("PatientModel");
 
     await Assert.That(patient.Fields["name"].Type.IsNonNullType()).IsTrue();
     await Assert.That(patient.Fields["ssn"].Type.IsNonNullType()).IsFalse()
@@ -207,8 +207,8 @@ public class FieldPermissionTypeInterceptorTests {
     await Assert.That(json).Contains("\"ssn\": \"****6789\"");
   }
 
-  private static string[] _inputFieldNames(ISchema schema, string typeName) =>
-    [.. schema.GetType<InputObjectType>(typeName).Fields.Select(f => f.Name)];
+  private static string[] _inputFieldNames(ISchemaDefinition schema, string typeName) =>
+    [.. schema.Types.GetType<InputObjectType>(typeName).Fields.Select(f => f.Name)];
 }
 
 /// <summary>A read model with a protected property under each masking strategy.</summary>

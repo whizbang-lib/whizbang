@@ -5,7 +5,7 @@ using System.Reflection;
 using HotChocolate.Configuration;
 using HotChocolate.Data.Filters;
 using HotChocolate.Types.Descriptors;
-using HotChocolate.Types.Descriptors.Definitions;
+using HotChocolate.Types.Descriptors.Configurations;
 
 namespace Whizbang.Transports.HotChocolate.Types;
 
@@ -26,13 +26,13 @@ internal sealed class WhizbangIdFilterTypeInterceptor : TypeInterceptor {
   private readonly Dictionary<Type, WhizbangIdOperationFilterInputType> _filterTypes = [];
 
   /// <inheritdoc />
-  public override void OnBeforeRegisterDependencies(ITypeDiscoveryContext discoveryContext, DefinitionBase definition) {
-    if (definition is not FilterInputTypeDefinition filterType) {
+  public override void OnBeforeRegisterDependencies(ITypeDiscoveryContext discoveryContext, TypeSystemConfiguration configuration) {
+    if (configuration is not FilterInputTypeConfiguration filterType) {
       return;
     }
 
     // A field read from a property; operation fields and the and/or fields have no member.
-    foreach (var field in filterType.Fields.OfType<FilterFieldDefinition>()) {
+    foreach (var field in filterType.Fields.OfType<FilterFieldConfiguration>()) {
       if (field.Member is PropertyInfo property && _idTypeOf(property.PropertyType) is { } idType) {
         field.Type = TypeReference.Create(_filterTypeOf(idType, discoveryContext));
       }

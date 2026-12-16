@@ -80,10 +80,10 @@ public class WhizbangIdSchemaRegistrationTests {
       .BuildRequestExecutorAsync();
     var sdl = executor.Schema.ToString();
 
-    var result = (IOperationResult)await executor.ExecuteAsync($"{{ order(id: \"{guid}\") }}");
+    var result = (OperationResult)await executor.ExecuteAsync($"{{ order(id: \"{guid}\") }}");
 
     await Assert.That(sdl.Split("scalar GraphQLOrderId").Length).IsEqualTo(2);
-    await Assert.That(result.Errors).IsNull();
+    await Assert.That(result.Errors ?? []).IsEmpty();
     await Assert.That(result.ToJson()).Contains($"\"order\": \"{guid}\"");
   }
 
@@ -93,10 +93,10 @@ public class WhizbangIdSchemaRegistrationTests {
     services.AddGraphQL("first").AddQueryType<StrongIdQuery>().AddWhizbangIds();
     services.AddGraphQL("second").AddQueryType<StrongIdQuery>().AddWhizbangIds();
     var provider = services.BuildServiceProvider();
-    var resolver = provider.GetRequiredService<IRequestExecutorResolver>();
+    var resolver = provider.GetRequiredService<IRequestExecutorProvider>();
 
-    var first = await resolver.GetRequestExecutorAsync("first");
-    var second = await resolver.GetRequestExecutorAsync("second");
+    var first = await resolver.GetExecutorAsync("first");
+    var second = await resolver.GetExecutorAsync("second");
 
     await Assert.That(first.Schema.ToString()).Contains("scalar GraphQLOrderId");
     await Assert.That(second.Schema.ToString()).Contains("scalar GraphQLOrderId");
@@ -136,9 +136,9 @@ public class WhizbangIdSchemaRegistrationTests {
     await Assert.That(sdl).DoesNotContain("scalar CorrelationId");
 
     // The framework's ids take UUIDv7 only; the consumer's take any version, so a UUIDv4 shows whose scalar it is.
-    var result = (IOperationResult)await executor.ExecuteAsync($"{{ stream(id: \"{V4}\") event(id: \"{V4}\") }}");
+    var result = (OperationResult)await executor.ExecuteAsync($"{{ stream(id: \"{V4}\") event(id: \"{V4}\") }}");
 
-    await Assert.That(result.Errors).IsNull();
+    await Assert.That(result.Errors ?? []).IsEmpty();
     await Assert.That(result.ToJson()).Contains($"\"stream\": \"{V4}\"");
     await Assert.That(result.ToJson()).Contains($"\"event\": \"{V4}\"");
   }
@@ -153,12 +153,12 @@ public class WhizbangIdSchemaRegistrationTests {
       .BuildRequestExecutorAsync();
     var sdl = executor.Schema.ToString();
 
-    var result = (IOperationResult)await executor.ExecuteAsync($"{{ message(id: \"{guid}\") }}");
+    var result = (OperationResult)await executor.ExecuteAsync($"{{ message(id: \"{guid}\") }}");
 
     await Assert.That(sdl).Contains("message(id: MessageId!): String!");
     await Assert.That(sdl).Contains("scalar MessageId");
     await Assert.That(sdl).DoesNotContain("scalar StreamId");
-    await Assert.That(result.Errors).IsNull();
+    await Assert.That(result.Errors ?? []).IsEmpty();
     await Assert.That(result.ToJson()).Contains($"\"message\": \"{guid}\"");
   }
 }

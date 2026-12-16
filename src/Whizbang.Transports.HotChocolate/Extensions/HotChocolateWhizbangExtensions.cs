@@ -51,7 +51,7 @@ public static class HotChocolateWhizbangExtensions {
     builder.Services.AddSingleton(options);
 
     // The generated lens types read DefaultScope and the filter options while the schema is built.
-    builder.ConfigureSchema(schema => schema.SetContextData(GraphQLLensScopeResolver.OPTIONS_CONTEXT_KEY, options));
+    builder.ConfigureDescriptorContext(context => context.Features.Set(options));
 
     builder
         .AddFiltering<WhizbangFilterConvention>()
@@ -60,7 +60,9 @@ public static class HotChocolateWhizbangExtensions {
 
     // [FieldPermission] is enforced wherever a lens type is built: protected fields are masked for a caller
     // without the permission and are not offered for filtering or sorting.
-    builder.TryAddTypeInterceptor<FieldPermissionTypeInterceptor>();
+    // Created by a factory, not from its Type: HotChocolate activates a Type-registered interceptor through
+    // ActivatorUtilities, and a native AOT publish trims the constructor that needs (#3142).
+    builder.TryAddTypeInterceptor(_ => new FieldPermissionTypeInterceptor());
 
     // A [WhizbangId] the schema uses is a UUID-string scalar named after the id (#2073).
     builder.AddWhizbangIds();

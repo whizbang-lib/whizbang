@@ -1,8 +1,11 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json;
 using HotChocolate;
+using HotChocolate.Features;
 using HotChocolate.Language;
+using HotChocolate.Text.Json;
 using HotChocolate.Types;
 using Whizbang.Core;
 
@@ -31,7 +34,7 @@ internal sealed class WhizbangIdType : ScalarType {
     _fromGuid = fromGuid;
     Description = $"A {TypeNameFormatter.SimpleName(idType)}, written as a UUID string.";
 #pragma warning disable S1075 // the URL of the UUID specification, published in the schema as @specifiedBy; not a host
-    SpecifiedBy = new Uri("https://www.rfc-editor.org/rfc/rfc9562");
+    SpecifiedBy = "https://www.rfc-editor.org/rfc/rfc9562";
 #pragma warning restore S1075
   }
 
@@ -39,70 +42,35 @@ internal sealed class WhizbangIdType : ScalarType {
   public override Type RuntimeType { get; }
 
   /// <inheritdoc />
-  public override bool IsInstanceOfType(IValueNode valueSyntax) =>
-    valueSyntax is StringValueNode or NullValueNode;
+  public override ScalarSerializationType SerializationType => ScalarSerializationType.String;
 
   /// <inheritdoc />
-  public override object? ParseLiteral(IValueNode valueSyntax) => valueSyntax switch {
-    NullValueNode => null,
+  public override object CoerceInputLiteral(IValueNode valueLiteral) => valueLiteral switch {
     StringValueNode text => _parse(text.Value),
     _ => throw _invalid($"The {Name} scalar takes a UUID string.")
   };
 
   /// <inheritdoc />
-  public override IValueNode ParseValue(object? runtimeValue) => runtimeValue switch {
-    null => NullValueNode.Default,
-    IWhizbangId id when id.GetType() == RuntimeType => new StringValueNode(id.ToGuid().ToString()),
-    _ => throw _invalid($"The {Name} scalar cannot write this value.")
-  };
+  public override object CoerceInputValue(JsonElement inputValue, IFeatureProvider context) =>
+    inputValue.ValueKind == JsonValueKind.String
+      ? _parse(inputValue.GetString()!)
+      : throw _invalid($"The {Name} scalar takes a UUID string.");
 
   /// <inheritdoc />
-  public override IValueNode ParseResult(object? resultValue) => resultValue switch {
-    string text => new StringValueNode(text),
-    _ => ParseValue(resultValue)
-  };
+  public override void CoerceOutputValue(object runtimeValue, ResultElement resultValue) =>
+    resultValue.SetStringValue(_write(runtimeValue));
 
   /// <inheritdoc />
-  public override bool TrySerialize(object? runtimeValue, out object? resultValue) {
-    switch (runtimeValue) {
-      case null:
-        resultValue = null;
-        return true;
-      case IWhizbangId id when id.GetType() == RuntimeType:
-        resultValue = id.ToGuid().ToString();
-        return true;
-      default:
-        resultValue = null;
-        return false;
-    }
-  }
+  public override IValueNode ValueToLiteral(object runtimeValue) => new StringValueNode(_write(runtimeValue));
 
-  /// <summary>
-  /// Reads a value from a variable. A string that is not a valid id throws a <see cref="SerializationException"/>
-  /// that says why, rather than returning false, which HotChocolate reports without the reason.
-  /// </summary>
-  public override bool TryDeserialize(object? resultValue, out object? runtimeValue) {
-    switch (resultValue) {
-      case null:
-        runtimeValue = null;
-        return true;
-      case string text:
-        runtimeValue = _parse(text);
-        return true;
-      case IWhizbangId id when id.GetType() == RuntimeType:
-        runtimeValue = id;
-        return true;
-      default:
-        runtimeValue = null;
-        return false;
-    }
-  }
+  private string _write(object runtimeValue) => runtimeValue is IWhizbangId id && id.GetType() == RuntimeType
+    ? id.ToGuid().ToString()
+    : throw _invalid($"The {Name} scalar cannot write this value.");
 
   private object _parse(string text) {
     if (!Guid.TryParse(text, out var guid)) {
       throw _invalid($"The value is not a valid {Name}: it is not a UUID.");
     }
-
     try {
       return _fromGuid(guid);
     } catch (ArgumentException ex) {
@@ -123,6 +91,6 @@ internal sealed class WhizbangIdType : ScalarType {
     return message.EndsWith(suffix, StringComparison.Ordinal) ? message[..^suffix.Length] : message;
   }
 
-  private SerializationException _invalid(string message) =>
+  private LeafCoercionException _invalid(string message) =>
     new(ErrorBuilder.New().SetMessage(message).SetCode(INVALID_ID_CODE).Build(), this);
 }

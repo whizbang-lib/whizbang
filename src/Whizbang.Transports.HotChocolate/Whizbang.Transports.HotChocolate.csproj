@@ -20,6 +20,9 @@
          GraphQL over HTTP (MapGraphQL). -->
     <PackageReference Include="HotChocolate" />
     <PackageReference Include="HotChocolate.Data" />
+    <!-- HotChocolate's source generator (#3142): it writes the resolvers of the transport's own query fields, so none is
+         bound by reflection, which native AOT cannot run. A build-time tool only; consumers add it for their own types. -->
+    <PackageReference Include="HotChocolate.Types.Analyzers" PrivateAssets="all" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
