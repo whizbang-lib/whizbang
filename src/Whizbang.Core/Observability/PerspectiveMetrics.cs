@@ -203,6 +203,28 @@ public sealed class PerspectiveMetrics {
   /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
   public PassiveCounter<long> ReceivedStreamResequenceDeclared { get; }
 
+  /// <summary>
+  /// Received streams the scheduled re-sequence re-sequenced again with no new received event since their previous
+  /// re-sequence (#3133). Tags: mode (<c>declare</c> or <c>dry_run</c>).
+  /// </summary>
+  /// <remarks>
+  /// A re-sequenced stream settles, so a steady rate here names streams that never do; the step logs each one as a
+  /// warning the first time it repeats, and holds it once it passes
+  /// <see cref="Whizbang.Core.Messaging.ReceivedStreamResequenceOptions.MaxRepeatsWithoutNewEvents"/>.
+  /// </remarks>
+  /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedStreamResequenceStepTests.Guard.cs:AStreamReSequencedAgainWithNoNewReceivedEvents_IsCountedEachTime_AndWarnedOnceAsync</tests>
+  public PassiveCounter<long> ReceivedStreamResequenceRepeats { get; }
+
+  /// <summary>
+  /// Received streams the scheduled re-sequence held instead of re-sequencing and rewinding them again, past
+  /// <see cref="Whizbang.Core.Messaging.ReceivedStreamResequenceOptions.MaxRepeatsWithoutNewEvents"/> (#3133), counted on
+  /// every pass that finds them. Tags: mode (<c>declare</c> or <c>dry_run</c>).
+  /// </summary>
+  /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedStreamResequenceStepTests.Guard.cs:AHeldStream_IsCountedEveryPass_AndWarnedOnceWhenItIsFirstHeldAsync</tests>
+  public PassiveCounter<long> ReceivedStreamResequenceHeld { get; }
+
   private long _replayOrderCatchUpRemainingValue;
 
   // Transitional (#2810): remove before 1.0, with the replay-order catch-up.
@@ -491,6 +513,10 @@ public sealed class PerspectiveMetrics {
       description: "Received streams the scheduled re-sequence found out of their origins' order; tagged by mode (declare | dry_run)");
     ReceivedStreamResequenceDeclared = meter.CreatePassiveCounter<long>("whizbang.perspective.received_stream_resequence.declared",
       description: "Perspective rewinds the scheduled received-stream re-sequence declared");
+    ReceivedStreamResequenceRepeats = meter.CreatePassiveCounter<long>("whizbang.perspective.received_stream_resequence.repeats",
+      description: "Received streams re-sequenced again with no new received event since their previous re-sequence; tagged by mode");
+    ReceivedStreamResequenceHeld = meter.CreatePassiveCounter<long>("whizbang.perspective.received_stream_resequence.held",
+      description: "Received streams held instead of re-sequenced again, past the bound on repeats without new received events; tagged by mode");
     meter.CreateObservableGauge("whizbang.perspective.replay_order_catch_up.remaining",
       observeValue: () => Interlocked.Read(ref _replayOrderCatchUpRemainingValue),
       description: "Cursors the replay-order catch-up's walk has still to read");
