@@ -42,6 +42,9 @@ public sealed partial class PostgresIdentityUnresolvedSettlement : IIdentityUnre
   /// <summary>Builds the settlement from a host's services, as both drivers register it.</summary>
   /// <param name="services">The host's services; the store connection is required.</param>
   /// <returns>The settlement.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IdentityUnresolvedSettlementTests.cs:ThePostgresDriver_RegistersTheSettlement_AndNoMaintenanceStepSettlesAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IdentityUnresolvedSettlementTests.cs:FromServices_StampsWithTheHostsClock_AndSettlesWithoutALoggerAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IdentityUnresolvedSettlementTests.cs:FromServices_WithNoClockRegistered_SettlesOnTheSystemClockAsync</tests>
   public static PostgresIdentityUnresolvedSettlement FromServices(IServiceProvider services) {
     ArgumentNullException.ThrowIfNull(services);
     return new PostgresIdentityUnresolvedSettlement(

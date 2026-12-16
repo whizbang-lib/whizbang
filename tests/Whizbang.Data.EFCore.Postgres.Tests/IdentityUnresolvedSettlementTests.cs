@@ -190,6 +190,51 @@ public class IdentityUnresolvedSettlementTests : EFCoreTestBase {
     await Assert.That(provider.GetRequiredService<IIdentityUnresolvedSettlement>()).IsTypeOf<PostgresIdentityUnresolvedSettlement>();
   }
 
+  /// <summary>
+  /// The settlement a host builds from its services stamps settled rows with the host's clock when one is registered, and
+  /// needs no logger: a host that registers no logging still settles.
+  /// </summary>
+  [Test]
+  public async Task FromServices_StampsWithTheHostsClock_AndSettlesWithoutALoggerAsync() {
+    var retired = TrackedGuid.New().Value;
+    var stream = TrackedGuid.New().Value;
+    await _rowAsync(retired, stream, "identity_unresolved");
+    await using var services = new ServiceCollection()
+      .AddSingleton(_connection())
+      .AddSingleton<TimeProvider>(new FakeTimeProvider(_now))
+      .BuildServiceProvider();
+
+    var result = await PostgresIdentityUnresolvedSettlement.FromServices(services).SettleAsync(new IdentityUnresolvedSettlementRequest {
+      OriginServiceId = retired,
+      Reason = "the service was retired",
+      RequestedBy = "operator-a",
+    });
+
+    await Assert.That(result.Settled).IsEqualTo(1);
+    await Assert.That(await _ledgerAsync(stream))
+      .IsEqualTo("operator-settled|2026-12-12 15:00|operator-a: the service was retired|t")
+      .Because("the row is stamped with the host's clock, not the machine's");
+  }
+
+  /// <summary>A host that registers no clock still settles: the settlement falls back to the system clock.</summary>
+  [Test]
+  public async Task FromServices_WithNoClockRegistered_SettlesOnTheSystemClockAsync() {
+    var retired = TrackedGuid.New().Value;
+    var stream = TrackedGuid.New().Value;
+    await _rowAsync(retired, stream, "identity_unresolved");
+    await using var services = new ServiceCollection().AddLogging().AddSingleton(_connection()).BuildServiceProvider();
+
+    var result = await PostgresIdentityUnresolvedSettlement.FromServices(services).SettleAsync(new IdentityUnresolvedSettlementRequest {
+      OriginServiceId = retired,
+      Reason = "the service was retired",
+      RequestedBy = "operator-a",
+    });
+
+    await Assert.That(result.Settled).IsEqualTo(1);
+    await Assert.That(await _ledgerAsync(stream)).StartsWith("operator-settled|")
+      .Because("the row is settled whether or not the host registers a clock");
+  }
+
   // ===== helpers =====
 
   private PostgresIdentityUnresolvedSettlement _settlement(ILogger logger) =>
