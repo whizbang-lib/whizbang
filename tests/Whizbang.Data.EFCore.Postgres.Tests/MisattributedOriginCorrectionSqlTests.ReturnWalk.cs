@@ -85,6 +85,7 @@ public partial class MisattributedOriginCorrectionSqlTests {
   [Test]
   public async Task ReturnWalk_AMisattributedRowAnywhereInTheLane_IsReturnedWithinOnePassOfPagesAsync() {
     await using var conn = await _openAsync();
+    await using var elsewhere = await _openAsync();
     await _claimAsync(conn, "app.contracts.orders", _orders, "orders-svc");
     var stream = TrackedGuid.New().Value;
     var atStart = await _storeWrittenByAsync(conn, stream, 1, "orders-svc");
@@ -115,6 +116,7 @@ public partial class MisattributedOriginCorrectionSqlTests {
         // Every pooled session the process's connection strings made gone, as a schema initialization anywhere in the
         // process leaves them.
         NpgsqlConnection.ClearAllPools();
+        await _churnTheCatalogAsync(elsewhere);
         returned += (await step.CorrectAsync(services, CancellationToken.None)).ReturnedToWriters;
       }
     });
@@ -201,6 +203,22 @@ public partial class MisattributedOriginCorrectionSqlTests {
       ANALYZE wh_event_store;
       ANALYZE wh_event_body;
       """, ("every", (long)every));
+
+  /// <summary>
+  /// Catalog changes on another session, as the other databases on a shared server make them (a suite creates and drops
+  /// a database per test): enough invalidations that every idle session's catalog caches are reset, so its next statement
+  /// reloads the catalog entries and plans it uses before it reads a row.
+  /// </summary>
+  private static Task _churnTheCatalogAsync(NpgsqlConnection elsewhere) =>
+    _executeAsync(elsewhere, """
+      DO $$
+      BEGIN
+        FOR i IN 1..600 LOOP
+          EXECUTE 'CREATE TEMP TABLE return_walk_churn (x int)';
+          EXECUTE 'DROP TABLE return_walk_churn';
+        END LOOP;
+      END $$;
+      """);
 
   /// <summary>The step's sessions from <paramref name="sessions"/>, each one's backend process recorded in <paramref name="backends"/>.</summary>
   private static PostgresArchiveConnection _sessionsOf(NpgsqlDataSource sessions, ConcurrentBag<int> backends) =>
