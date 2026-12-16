@@ -82,6 +82,49 @@ public class DapperCollectiveApplierIntegrationTests : PostgresTestBase {
     public void Configure(ICollectiveApplyHookBuilder<TMarker> builder, ApplyHookContext context) => body(builder, context);
   }
 
+  // #3028 A.1: an apply that skips soft-deleted records keeps its predicate to the live record, in the selection and the
+  // update alike: the deleted record of the same stream is left as it was deleted.
+  [Test]
+  public async Task AnApplyThatSkipsSoftDeletedRecords_ChangesTheLiveRecordOnly_NotTheDeletedOneAsync() {
+    const string LIVES_TABLE = "wh_per_collective_dapper_lives";
+    using (var conn = await ConnectionFactory.CreateConnectionAsync()) {
+      await conn.ExecuteAsync($@"
+        CREATE TABLE IF NOT EXISTS {LIVES_TABLE} (
+          id uuid NOT NULL,
+          deleted_id uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
+          deleted_at timestamptz,
+          data jsonb NOT NULL,
+          metadata jsonb,
+          scope jsonb NOT NULL,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          updated_at timestamptz NOT NULL DEFAULT now(),
+          version bigint NOT NULL DEFAULT 1,
+          PRIMARY KEY (id, deleted_id));
+        TRUNCATE {LIVES_TABLE};");
+    }
+    var job = Guid.NewGuid();
+    var deleting = Guid.NewGuid();
+    using (var conn = await ConnectionFactory.CreateConnectionAsync()) {
+      await conn.ExecuteAsync(
+        $"INSERT INTO {LIVES_TABLE} (id, deleted_id, deleted_at, data, scope) VALUES "
+        + "(@job, '00000000-0000-0000-0000-000000000000', NULL, '{\"Status\": \"Active\"}'::jsonb, '{\"t\": \"t-A\"}'::jsonb), "
+        + "(@job, @deleting, now(), '{\"Status\": \"Deleted\"}'::jsonb, '{\"t\": \"t-A\"}'::jsonb)",
+        new { job, deleting });
+    }
+
+    var updated = await DapperCollectiveEventApplier<JobModel>.ApplyAsync(
+      _jobEntry(), new JobPerspective(), new ArchiveEvent { Scope = new TenantCollectiveScope("t-A") },
+      new TenantCollectiveScopeResolver(), ConnectionFactory, LIVES_TABLE, _noSiblings,
+      CollectiveDefaults.BuiltIn() with { SoftDeletedRows = SoftDeletedRowTreatment.Skip }, logger: null);
+
+    using var read = await ConnectionFactory.CreateConnectionAsync();
+    var statuses = (await read.QueryAsync<(Guid DeletedId, string Status)>(
+      $"SELECT deleted_id, data->>'Status' FROM {LIVES_TABLE} WHERE id = @job ORDER BY deleted_at NULLS FIRST", new { job })).ToList();
+    await Assert.That(updated).IsEqualTo(1);
+    await Assert.That(statuses.ConvertAll(static s => s.Status)).IsEquivalentTo(["Archived", "Deleted"],
+      TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("the deleted record is left as it was deleted");
+  }
+
   [Test]
   public async Task Hook_SetProperty_OverridesSpecField_AndLastRegisteredWinsAsync() {
     await _createTableAsync();

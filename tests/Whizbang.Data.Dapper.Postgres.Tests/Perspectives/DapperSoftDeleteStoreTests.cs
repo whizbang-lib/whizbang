@@ -22,6 +22,8 @@ public class DapperSoftDeleteStoreTests : PostgresTestBase {
   private const string TABLE_NAME = "wh_per_dapper_lives__store";
   private const string LEGACY_TABLE = "wh_per_dapper_lives_legacy__store";
   private const string UNIQUE_TABLE = "wh_per_dapper_lives_unique__store";
+  private const string CHECKED_TABLE = "wh_per_dapper_lives_checked__store";
+  private const string SWAPPED_TABLE = "wh_per_dapper_lives_swapped__store";
   private static readonly Guid _live = PerspectiveLives.LiveKey;
   private JsonSerializerOptions _jsonOptions = null!;
 
@@ -176,6 +178,112 @@ public class DapperSoftDeleteStoreTests : PostgresTestBase {
     await Assert.That(second!.SqlState).IsEqualTo(PostgresErrorCodes.UniqueViolation)
       .Because("two live records still cannot share the value; only a deleted record stops holding it");
   }
+
+  // A life write's failure is explained only where it means something (#3063): a record the write inserts finding its key
+  // held is a conflict on a table with the lives key. Any other failure, or one of a write that moves a record, is the
+  // database's own error.
+  [Test]
+  public async Task AnInsertedRecord_WhoseKeyIsHeld_IsAConflict_AndAnyOtherFailureIsTheDatabasesOwnAsync() {
+    await _executeAsync($"""
+      CREATE TABLE {CHECKED_TABLE} (LIKE {TABLE_NAME} INCLUDING ALL,
+        CONSTRAINT wh_deleted_has_deleted_at CHECK (deleted_id = '{_live}' OR deleted_at IS NOT NULL))
+      """);
+    var store = _store(TABLE_NAME);
+    var checkedStore = _store(CHECKED_TABLE);
+    var stream = Guid.CreateVersion7();
+    var deleting = Guid.CreateVersion7();
+    await store.UpsertAsync(stream, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "live" });
+    using (PerspectiveRowLife.Begin(stream, new PerspectiveLifeWrite(null, deleting, DateTimeOffset.UnixEpoch))) {
+      await store.UpsertAsync(stream, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "deleted" });
+    }
+
+    Exception? held;
+    using (PerspectiveRowLife.Begin(stream, new PerspectiveLifeWrite(null, _live, null))) {
+      held = await Assert.ThrowsAsync<PerspectiveRowConflictException>(
+        () => store.UpsertAsync(stream, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "second live" }));
+    }
+    PostgresException? undated;
+    using (PerspectiveRowLife.Begin(stream, new PerspectiveLifeWrite(null, Guid.CreateVersion7(), null))) {
+      undated = await Assert.ThrowsAsync<PostgresException>(
+        () => checkedStore.UpsertAsync(stream, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "undated" }));
+    }
+    PostgresException? movedOntoAnother;
+    using (PerspectiveRowLife.Begin(stream, new PerspectiveLifeWrite(_live, deleting, DateTimeOffset.UnixEpoch))) {
+      movedOntoAnother = await Assert.ThrowsAsync<PostgresException>(
+        () => store.UpsertAsync(stream, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "moved" }));
+    }
+
+    await Assert.That(held).IsNotNull().Because("a second live record of one stream is another writer's");
+    await Assert.That(undated!.SqlState).IsEqualTo(PostgresErrorCodes.CheckViolation);
+    await Assert.That(movedOntoAnother!.SqlState).IsEqualTo(PostgresErrorCodes.UniqueViolation)
+      .Because("a move is not an insert: a key it lands on held by another record is the database's error");
+  }
+
+  [Test]
+  public async Task AMove_WhoseRecordIsGone_IsAConflict_AndOneOnTheVersionItRead_MovesWithItsScopeAsync() {
+    var store = _store(TABLE_NAME);
+    var stream = Guid.CreateVersion7();
+    var deleting = Guid.CreateVersion7();
+    await store.UpsertAsync(stream, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "live" });
+    var read = await store.ReadForApplyAsync(stream);
+
+    using (PerspectiveRowLife.Begin(stream, new PerspectiveLifeWrite(Guid.CreateVersion7(), _live, null))) {
+      await Assert.That(() => store.UpsertAsync(stream, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "restored" }))
+        .Throws<PerspectiveRowConflictException>().Because("the deleted record it would restore is not there");
+    }
+    using (PerspectiveRowLife.Begin(stream, new PerspectiveLifeWrite(_live, deleting, DateTimeOffset.UnixEpoch))) {
+      await store.UpsertAsync(stream, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "deleted" },
+        new PerspectiveScope { TenantId = "tenant-moved" }, forceUpdateScope: true,
+        new PerspectiveMetadata { EventId = deleting.ToString("D"), EventType = "Deleted" }, read.Version);
+    }
+
+    var latest = await store.ReadLatestDeletedLifeAsync(stream);
+    await Assert.That(latest!.DeletedId).IsEqualTo(deleting);
+    await Assert.That(latest.Read.Scope!.TenantId).IsEqualTo("tenant-moved").Because("a move that sets the scope writes it");
+    await Assert.That(await _countAsync(TABLE_NAME, stream)).IsEqualTo(1L);
+  }
+
+  [Test]
+  public async Task AWrite_AfterTheTablesKeyWasSwapped_ReadsTheKeyAgain_AndLandsAsync() {
+    await _executeAsync($"""
+      CREATE TABLE {SWAPPED_TABLE} (
+        id UUID PRIMARY KEY,
+        deleted_id UUID NOT NULL DEFAULT '{_live}',
+        deleted_at TIMESTAMPTZ,
+        data JSONB NOT NULL,
+        metadata JSONB NOT NULL DEFAULT jsonb_build_object(),
+        scope JSONB NOT NULL DEFAULT jsonb_build_object(),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        version INT NOT NULL DEFAULT 1)
+      """);
+    var store = _store(SWAPPED_TABLE);
+    var stream = Guid.CreateVersion7();
+    await store.UpsertAsync(stream, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "before" });
+    await _executeAsync($"ALTER TABLE {SWAPPED_TABLE} DROP CONSTRAINT {SWAPPED_TABLE}_pkey, ADD PRIMARY KEY (id, deleted_id)");
+
+    await store.UpsertAsync(stream, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "after" });
+
+    await Assert.That((await store.GetByStreamIdAsync(stream))!.Name).IsEqualTo("after")
+      .Because("the conflict target the old key named is stale; the store reads the key again and writes again");
+    await Assert.That(await _countAsync(SWAPPED_TABLE, stream)).IsEqualTo(1L);
+  }
+
+  [Test]
+  public async Task RemovingNoDeletedRecords_RemovesNoneAsync() {
+    var store = _store(TABLE_NAME);
+    var stream = Guid.CreateVersion7();
+    using (PerspectiveRowLife.Begin(stream, new PerspectiveLifeWrite(null, Guid.CreateVersion7(), DateTimeOffset.UnixEpoch))) {
+      await store.UpsertAsync(stream, new DapperPostgresPerspectiveStoreTests.TestModel { Name = "deleted" });
+    }
+
+    await store.RemoveDeletedLivesAsync(stream, []);
+
+    await Assert.That(await _countAsync(TABLE_NAME, stream)).IsEqualTo(1L).Because("an empty list names no record");
+  }
+
+  private DapperPostgresPerspectiveStore<DapperPostgresPerspectiveStoreTests.TestModel> _store(string table) =>
+    new(ConnectionString, table, _jsonOptions);
 
   private async Task<long> _countAsync(string table, Guid stream) {
     await using var conn = new NpgsqlConnection(ConnectionString);
