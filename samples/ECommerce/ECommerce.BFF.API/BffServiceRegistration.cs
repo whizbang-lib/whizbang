@@ -72,11 +72,11 @@ public static class BffServiceRegistration {
     // - IPerspectiveStore<T> and ILensQuery<T> for all discovered perspective models
     // Source generator discovers perspective models from BffDbContext
     // WithRouting() puts the publish side on the same topology the workers subscribe to. With no
-    // Inbox/Outbox call that is the DEFAULT: commands publish to inbox.<contract-namespace> — the entity
-    // the handling service provisions — instead of one shared catch-all every service filters.
+    // Inbox/Outbox call that is the DEFAULT: commands publish to inbox.<contract-namespace> (the entity
+    // the handling service provisions) instead of one shared catch-all every service filters.
     _ = services
       .AddWhizbang()
-      // Publish-only service, so there is nothing to own or subscribe to — the call itself is what
+      // Publish-only service, so there is nothing to own or subscribe to; the call itself is what
       // registers the outbox routing strategy.
       .WithRouting(static _ => { })
       .WithEFCore<BffDbContext>()
