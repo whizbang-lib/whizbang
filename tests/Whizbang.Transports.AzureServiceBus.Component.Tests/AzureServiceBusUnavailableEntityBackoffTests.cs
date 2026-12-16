@@ -58,6 +58,8 @@ public class AzureServiceBusUnavailableEntityBackoffTests {
     for (var i = 0; i < 200; i++) {
       await harness.RaiseAsync(reason);
     }
+    // The stop runs detached and comes before the delay is armed, so the armed delay is the signal that it landed.
+    await harness.Clock.WaitForArmedAsync(TimeSpan.FromSeconds(2), cancellationToken);
 
     await Assert.That(harness.Logger.Count(LogLevel.Error, PER_ATTEMPT)).IsEqualTo(0)
       .Because("an unavailable entity is not logged once per failed receive");
@@ -65,8 +67,9 @@ public class AzureServiceBusUnavailableEntityBackoffTests {
       .Because("it is reported once, naming the topic and subscription");
     await Assert.That(harness.Logger.Contains(LogLevel.Error, reason.ToString())).IsTrue()
       .Because("the report says why the entity cannot receive");
-    await Assert.That(harness.Logger.Count(LogLevel.Information, "provisioned again")).IsEqualTo(0)
-      .Because("with provisioning off nothing was provisioned, so there is nothing to forget or announce");
+    await Assert.That(harness.Logger.Count(LogLevel.Information, "provisioned again"))
+      .IsEqualTo(reason == ServiceBusFailureReason.MessagingEntityNotFound ? 1 : 0)
+      .Because("a missing entity is forgotten as provisioned once, by the first report, not on every failed receive");
     await Assert.That(harness.StopCount).IsEqualTo(1)
       .Because("the processor is stopped once, however many of its receive slots report the failure");
   }
@@ -90,9 +93,11 @@ public class AzureServiceBusUnavailableEntityBackoffTests {
       await Assert.That(harness.StopCount).IsEqualTo(stopsBefore + 1)
         .Because("the processor is stopped before the delay, so it makes no attempts while it waits");
 
-      var restarted = harness.NextStart();
+      var startsBefore = harness.StartCount;
       harness.Clock.Advance(delay);
-      await restarted.WaitAsync(cancellationToken);
+      await harness.Transport.EntityRetries.WaitAsync(cancellationToken);
+      await Assert.That(harness.StartCount).IsEqualTo(startsBefore + 1)
+        .Because("once the delay has passed the processor is started again, to find out whether the entity is back");
     }
 
     await Assert.That(harness.Logger.Count(LogLevel.Error, REPORTED)).IsEqualTo(1);
@@ -105,9 +110,8 @@ public class AzureServiceBusUnavailableEntityBackoffTests {
     await using var harness = await Harness.SubscribeAsync(SubscribePath.Batch, cancellationToken);
     await harness.RaiseAsync(ServiceBusFailureReason.MessagingEntityNotFound);
     await harness.Clock.WaitForArmedAsync(TimeSpan.FromSeconds(2), cancellationToken);
-    var restarted = harness.NextStart();
     harness.Clock.Advance(TimeSpan.FromSeconds(2));
-    await restarted.WaitAsync(cancellationToken);
+    await harness.Transport.EntityRetries.WaitAsync(cancellationToken);
 
     await harness.DeliverAsync();
     await harness.DeliverAsync();
@@ -181,6 +185,7 @@ public class AzureServiceBusUnavailableEntityBackoffTests {
 
     harness.Clock.Advance(TimeSpan.FromSeconds(2));
     await failed.WaitAsync(cancellationToken);
+    await harness.Transport.EntityRetries.WaitAsync(cancellationToken);
     harness.FirstProcessor.StartProcessingException = null;
     var stopsBefore = harness.StopCount;
     await harness.RaiseAsync(ServiceBusFailureReason.MessagingEntityNotFound);
@@ -298,17 +303,6 @@ public class AzureServiceBusUnavailableEntityBackoffTests {
         harness.FirstProcessor = client.LastProcessor!;
       }
       return harness;
-    }
-
-    /// <summary>Completes at the processor's next start.</summary>
-    public Task NextStart() {
-      var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-      if (_sessions) {
-        _sessionProcessor!.Started += () => started.TrySetResult();
-      } else {
-        FirstProcessor.Started += () => started.TrySetResult();
-      }
-      return started.Task;
     }
 
     public Task RaiseAsync(ServiceBusFailureReason reason, RaisableProcessor? processor = null) {

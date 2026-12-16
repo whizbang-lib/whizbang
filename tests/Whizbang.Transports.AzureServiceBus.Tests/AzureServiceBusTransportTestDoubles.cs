@@ -244,22 +244,13 @@ internal sealed class RaisableProcessor : ServiceBusProcessor {
   /// <summary>When set, StartProcessingAsync returns a faulted task with this exception. Null by default.</summary>
   public Exception? StartProcessingException { get; set; }
 
-  /// <summary>Raised synchronously at the end of every StartProcessingAsync call: a signal a test awaits instead of
-  /// sleeping.</summary>
-  public event Action? Started;
-
-  /// <summary>Raised synchronously at the end of every StopProcessingAsync call.</summary>
-  public event Action? Stopped;
-
   public override Task StartProcessingAsync(CancellationToken cancellationToken = default) {
     StartProcessingAsyncCallCount++;
-    Started?.Invoke();
     return StartProcessingException is null ? Task.CompletedTask : Task.FromException(StartProcessingException);
   }
 
   public override Task StopProcessingAsync(CancellationToken cancellationToken = default) {
     StopProcessingAsyncCallCount++;
-    Stopped?.Invoke();
     return StopProcessingException is null ? Task.CompletedTask : Task.FromException(StopProcessingException);
   }
 
