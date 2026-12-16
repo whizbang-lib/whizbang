@@ -24,7 +24,7 @@ namespace Whizbang.Core.Tests.Workers;
 /// </summary>
 [Category("Core")]
 [Category("Workers")]
-public class ReceivedStreamResequenceStepTests {
+public partial class ReceivedStreamResequenceStepTests {
   private static readonly DateTimeOffset _t0 = new(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
 
   private sealed class RecordingResequencer(params Guid?[] resumes) : IReceivedStreamResequencer {
@@ -291,7 +291,7 @@ public class ReceivedStreamResequenceStepTests {
           mode = tag.Key == "mode" ? tag.Value as string : mode;
         }
         outOfOrder.Add((value, mode));
-      } else {
+      } else if (instrument.Name.EndsWith(".declared", StringComparison.Ordinal)) {
         declared.Add(value);
       }
     });
