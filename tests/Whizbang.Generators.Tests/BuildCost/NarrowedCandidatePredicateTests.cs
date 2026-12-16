@@ -85,6 +85,21 @@ public class NarrowedCandidatePredicateTests {
     await Assert.That(EFCoreServiceRegistrationGenerator.IsMultiLensQueryParameterCandidate(node)).IsEqualTo(expected);
   }
 
+  // #3143: WHIZ403 looks only at constructor parameters (explicit or primary) asking for a single-model lens query.
+  [Test]
+  [Arguments("class C { public C(ILensQuery<Order> query) { } }", true)]
+  [Arguments("class C(ILensQuery<Order> query) { }", true)]
+  [Arguments("record R(ILensQuery<Order> Query);", true)]
+  [Arguments("class C { public C(ILensQuery<Order, Customer> query) { } }", false)]
+  [Arguments("class C { void M(ILensQuery<Order> query) { } }", false)]
+  [Arguments("class C { public C(List<Order> orders) { } }", false)]
+  [Arguments("class C { public C(Lenses.ILensQuery<Order> query) { } }", false)]
+  public async Task IsLensQueryConstructorParameterCandidate_NeedsAConstructorParameterOfASingleModelLensQueryAsync(string source, bool expected) {
+    var parameter = SyntaxFactory.ParseCompilationUnit(source).DescendantNodes().OfType<ParameterSyntax>().First();
+
+    await Assert.That(EFCoreServiceRegistrationGenerator.IsLensQueryConstructorParameterCandidate(parameter)).IsEqualTo(expected);
+  }
+
   // #2604's strong-id discovery admitted every attributed property and parameter, so the registry looked up a symbol
   // for every [JsonPropertyName] or [Required] in a consumer (145 ms to 860 ms). It now admits only a declaration
   // that names [WhizbangId], however it is written.

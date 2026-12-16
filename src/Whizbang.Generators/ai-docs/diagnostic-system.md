@@ -199,7 +199,7 @@ description: "A receptor implementation was discovered and will be registered."
 | WHIZ130-171 | Ephemeral events, stream groups, minted composites, command ownership, type-name keys, scope inheritance |
 | WHIZ200-202 | Perspective model shape: opaque storage, circular references |
 | WHIZ300-309 | Perspective model consistency and indexes |
-| WHIZ400-402 | Lens queries (EF Core) |
+| WHIZ400-403 | Lens queries (EF Core) |
 | WHIZ500-501 | Dependency injection |
 | WHIZ600-605 | Repository-internal checks, never shipped: MSBuild test-project checks, test analyzers, repository analyzers |
 | WHIZ701-703 | EF Core generator notices |
