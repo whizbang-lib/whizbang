@@ -773,6 +773,28 @@ public class SoftDeleteRunnerTests {
 
   // A replay decides a resurrect on a deleted record as the live apply does: one with no model of its own starts the new
   // life from an empty model.
+  // A rewind decides a resurrect on a deleted record as the live apply does: one with no model of its own starts the new
+  // life from an empty model.
+  [Test]
+  public async Task Rewind_AResurrectWithNoModelAfterADelete_StartsTheNewLifeFromAnEmptyModelAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness();
+    var created = _envelope(new LivesCreated { StreamId = streamId, Name = "order" });
+    var deleted = _envelope(new LivesDeleted { StreamId = streamId });
+    var reopened = _envelope(new LivesReopenedBare { StreamId = streamId });
+    foreach (var envelope in new[] { created, deleted, reopened }) {
+      await harness.Events.AppendAsync(streamId, envelope);
+    }
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [created, deleted, reopened], CancellationToken.None);
+    var before = harness.Rows.Snapshot(streamId);
+
+    await harness.Runner.RewindAndRunAsync(streamId, PERSPECTIVE_NAME, created.MessageId.Value, CancellationToken.None);
+
+    var live = await harness.Rows.GetByStreamIdAsync(streamId);
+    await Assert.That((live!.Name, live.Changes)).IsEqualTo((string.Empty, 0));
+    await Assert.That(harness.Rows.Snapshot(streamId)).IsEquivalentTo(before).Because("the rewind reproduces what live produced");
+  }
+
   [Test]
   public async Task Rebuild_AResurrectWithNoModelAfterADelete_StartsTheNewLifeFromAnEmptyModelAsync() {
     var streamId = Guid.CreateVersion7();
@@ -834,6 +856,27 @@ public class SoftDeleteRunnerTests {
     var departure = harness.Rows.Absences.Single(a => a is not null);
     await Assert.That(departure!.Departure!.Value.LeftEventId).IsEqualTo(deleted.MessageId.Value)
       .Because("a record the batch made and deleted was never live in its table, and still departs");
+  }
+
+  // A record the batch makes, deletes and undeletes is inserted live. Its write carries the undelete as its return, with no
+  // departure: it was never in its table, so the return finds no absence of its to close.
+  [Test]
+  public async Task Absences_ARecordMadeDeletedAndUndeletedInOneBatch_ReturnsAtItsUndeleteWithNoDepartureAsync() {
+    var streamId = Guid.CreateVersion7();
+    var harness = new Harness(collectives: new TypesOnlyApplier(["Tests.Collective"]));
+    var created = _envelope(new LivesCreated { StreamId = streamId, Name = "order" });
+    var deleted = _envelope(new LivesDeleted { StreamId = streamId });
+    var restored = _envelope(new LivesRestored { StreamId = streamId });
+    foreach (var envelope in new[] { created, deleted, restored }) {
+      await harness.Events.AppendAsync(streamId, envelope);
+    }
+
+    await harness.Runner.RunWithEventsAsync(streamId, PERSPECTIVE_NAME, null, [created, deleted, restored], CancellationToken.None);
+
+    var change = harness.Rows.Absences.Single(a => a is not null);
+    await Assert.That(change!.Departure).IsNull();
+    await Assert.That(change.ReturnEventId).IsEqualTo(restored.MessageId.Value);
+    await Assert.That((await harness.Rows.GetByStreamIdAsync(streamId))!.Name).IsEqualTo("order");
   }
 
   [Test]

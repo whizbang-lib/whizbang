@@ -2336,7 +2336,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     // From the live record, or a record this fold created and deleted (it was never live in its table). A replay's deleted
     // record always departs one of the two ways (a replay never starts from a deleted record: none is snapshotted), so the
     // applies it deferred ride with that departure.
-    var departs = write.Life.ToKey != live && (write.Life.FromKey is null || write.Life.FromKey == live);
+    var departs = write.Life.ToKey != live && (write.Life.FromKey is not { } from || from == live);
     var returns = write.Reopening is not null && write.Life.FromKey != live && write.Life.ToKey == live;
     if (!departs && !returns) {
       return null;
@@ -2346,11 +2346,13 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     if (types.Count == 0) {
       return null;
     }
+    // A departing record ends deleted, and only a delete in this fold leaves it there (PerspectiveLifeLedger.Writes skips a
+    // record that started deleted and stayed so), so it always carries the event that deleted it.
     return new global::Whizbang.Core.Perspectives.CollectiveRowAbsenceChange(model, types, perspectiveName) {
       Departure = departs
         ? new global::Whizbang.Core.Perspectives.CollectiveAbsenceDeparture(
           global::Whizbang.Core.Perspectives.CollectiveAbsenceKind.SoftDeleted, write.LifeId.GetValueOrDefault(),
-          tenant, write.Closing?.MessageId.Value, write.Closing?.LocalCommitSequence)
+          tenant, write.Closing!.MessageId.Value, write.Closing.LocalCommitSequence)
         : null,
       ReturnEventId = write.Reopening?.MessageId.Value,
       Deferred = deferred,
