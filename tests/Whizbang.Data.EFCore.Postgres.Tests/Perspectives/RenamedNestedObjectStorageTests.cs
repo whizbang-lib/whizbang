@@ -63,6 +63,9 @@ public class RenamedObjectModel {
 public class RenamedNestedObjectStorageTests {
   private const string TABLE = "wh_per_renamed_object";
 
+  // The row's stamps are not under test: a fixed instant keeps the stored row the same on every run.
+  private static readonly DateTime _stamp = new(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+
   private sealed class StorageDbContext(DbContextOptions<StorageDbContext> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) =>
       modelBuilder.Entity<PerspectiveRow<RenamedObjectModel>>(entity => {
@@ -134,8 +137,8 @@ public class RenamedNestedObjectStorageTests {
       },
       Metadata = new PerspectiveMetadata(),
       Scope = new PerspectiveScope(),
-      CreatedAt = DateTime.UtcNow,
-      UpdatedAt = DateTime.UtcNow,
+      CreatedAt = _stamp,
+      UpdatedAt = _stamp,
       Version = 1,
     });
     await context.SaveChangesAsync();
