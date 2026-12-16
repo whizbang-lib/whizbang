@@ -21,8 +21,9 @@ namespace Whizbang.Tests.PostgresNotifications;
 /// reading, about to read or has just returned.
 /// </para>
 /// <para>
-/// No test calls <see cref="NpgsqlConnection.WaitAsync(CancellationToken)"/> or its overloads directly; a guard test
-/// reads every method's IL and fails on one outside this type.
+/// No test calls <c>NpgsqlConnection.Wait</c> or <c>WaitAsync</c> directly: every test project bans them
+/// (<c>BannedSymbols.Tests.Npgsql.txt</c>, RS0030), and a guard test reads every method's IL and fails on a call outside
+/// this type or a <see cref="CharacterizesNpgsqlWaitAttribute"/> class.
 /// </para>
 /// </remarks>
 internal static class PgNotificationWait {
@@ -31,7 +32,9 @@ internal static class PgNotificationWait {
   /// <c>waitAsync</c> seams, and on its own no guard against a lost cancel.
   /// </summary>
   public static Task NpgsqlWaitAsync(NpgsqlConnection connection, CancellationToken cancellationToken) =>
+#pragma warning disable RS0030 // the helper is the one place a test calls Npgsql's wait, wrapped in the wake (#3126)
     connection.WaitAsync(cancellationToken);
+#pragma warning restore RS0030
 
   /// <summary>
   /// Waits on <paramref name="listener"/> until a notification arrives that <paramref name="match"/> accepts (any
@@ -202,7 +205,9 @@ internal static class PgNotificationWait {
   /// instead of rare, for tests that prove a wait still ends.
   /// </summary>
   public static Task<bool> WaitIgnoringCancellationAsync(NpgsqlConnection connection, CancellationToken cancellationToken) =>
+#pragma warning disable RS0030 // the simulated lost cancel tests hand to the helper's seam; never a test's own wait (#3126)
     connection.WaitAsync(Timeout.InfiniteTimeSpan, CancellationToken.None);
+#pragma warning restore RS0030
 }
 
 /// <summary>
