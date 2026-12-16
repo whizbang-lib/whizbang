@@ -7,10 +7,11 @@
 --              serializer wrote it under to the name Entity Framework's model reads, queries and writes it under (#3139).
 --
 --              A perspective document has two writers. Entity Framework uses the names in its model (HasJsonPropertyName,
---              and [JsonPropertyName] on a scalar but not on a nested object or collection); the atomic upsert serializes
---              the model, which honors [JsonPropertyName] everywhere and never sees a fluent rename. A model whose two
---              writers disagree is refused by default; one that opts into DocumentKeyAlignment.AlignWithModel has the
---              atomic upsert write the model's keys from then on, and a document written before under the serializer's
+--              and [JsonPropertyName], which the Whizbang options extension's convention applies to a nested object or
+--              collection too); the atomic upsert serializes the model, which honors [JsonPropertyName] everywhere and
+--              never sees a fluent rename. A model whose two writers disagree is aligned by default
+--              (DocumentKeyAlignment.AlignWithModel; DocumentKeyAlignment.Refuse opts out): the atomic upsert writes the
+--              model's keys from then on, and a document written before under the serializer's
 --              keys is moved here, per table, journaled in wh_stored_form_migrations under
 --              'document-key:<table>:<shape>' and settled by the first complete pass that moves nothing. The keys come
 --              from the model at startup (DocumentKeyRewrite.ForModel), never from a list here.

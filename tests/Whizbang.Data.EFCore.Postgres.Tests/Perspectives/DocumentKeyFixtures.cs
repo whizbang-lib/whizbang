@@ -59,6 +59,17 @@ public class KeyModel {
   public List<KeyLine> Lines { get; set; } = [];
 }
 
+/// <summary>A model holding a nested object in a field, which Entity Framework maps only when told to.</summary>
+[SuppressIndexAdvisory("document-key fixture; written and read by the tests only")]
+public class KeyFieldModel {
+#pragma warning disable S1104, CA1051 // a public field on purpose: the member under test is mapped from a field
+  [JsonPropertyName("bx")]
+  public KeyAddress Box = new();
+#pragma warning restore S1104, CA1051
+
+  public string Title { get; set; } = string.Empty;
+}
+
 /// <summary>A model whose two writers agree on every key: nothing renamed but a scalar, by attribute.</summary>
 [SuppressIndexAdvisory("document-key fixture; written and read by the tests only")]
 public class KeyAgreedModel {
@@ -127,6 +138,17 @@ internal static class DocumentKeyFixtures {
         d.ComplexCollection(p => p.Lines, l => l.HasJsonPropertyName("lns"));
       });
     });
+
+  /// <summary>
+  /// <see cref="Renamed"/>, with a scalar inside each collection element renamed by configuration too: a key the rewrite
+  /// moves inside every element. A nested object renamed by attribute is no such key once the options extension's
+  /// convention gives it the attribute's name.
+  /// </summary>
+  public static void RenamedInElements(ModelBuilder modelBuilder) {
+    Renamed(modelBuilder);
+    modelBuilder.Entity<PerspectiveRow<KeyModel>>().ComplexProperty(e => e.Data)
+      .ComplexCollection(p => p.Lines, l => l.Property(p => p.Sku).HasJsonPropertyName("sk"));
+  }
 
   /// <summary><see cref="KeyAgreedModel"/>'s row: the two writers agree on every key.</summary>
   public static void Agreed(ModelBuilder modelBuilder) =>

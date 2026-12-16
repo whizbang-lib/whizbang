@@ -404,7 +404,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
             "The strong-id stored-form slice did not complete for {Schema}; the maintenance cycle carries it on",
             "__SCHEMA__");
         }
-        // Then, on its own too: for a model that opts into DocumentKeyAlignment.AlignWithModel, a document the atomic upsert
+        // Then, on its own too: for a model aligned with DocumentKeyAlignment.AlignWithModel (the default), a document the atomic upsert
         // wrote under the serializer's keys before moves to the keys the model reads (#3139). The keys come from the model;
         // one slice here, a batch at a time under the rewrite's own lock, and the maintenance cycle carries on. It waits
         // while an instance of another release is live, so nothing writes the serializer's key behind it.

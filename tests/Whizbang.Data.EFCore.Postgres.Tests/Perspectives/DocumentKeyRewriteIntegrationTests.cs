@@ -47,7 +47,7 @@ public class DocumentKeyRewriteIntegrationTests {
 
   private sealed class AligningContext(DbContextOptions<AligningContext> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) {
-      DocumentKeyFixtures.Renamed(modelBuilder);
+      DocumentKeyFixtures.RenamedInElements(modelBuilder);
       DocumentKeyFixtures.Agreed(modelBuilder);
       modelBuilder.UseWhizbangDocumentKeyAlignment(DocumentKeyAlignment.AlignWithModel);
     }
@@ -56,7 +56,7 @@ public class DocumentKeyRewriteIntegrationTests {
   /// <summary>The same model, for the step's test: the step remembers a settled context type for the process.</summary>
   private sealed class StepContext(DbContextOptions<StepContext> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) {
-      DocumentKeyFixtures.Renamed(modelBuilder);
+      DocumentKeyFixtures.RenamedInElements(modelBuilder);
       modelBuilder.UseWhizbangDocumentKeyAlignment(DocumentKeyAlignment.AlignWithModel);
     }
   }
@@ -64,7 +64,7 @@ public class DocumentKeyRewriteIntegrationTests {
   /// <summary>The model mapped to a view only: no table to rewrite.</summary>
   private sealed class ViewContext(DbContextOptions<ViewContext> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) {
-      DocumentKeyFixtures.Renamed(modelBuilder);
+      DocumentKeyFixtures.RenamedInElements(modelBuilder);
       modelBuilder.Entity<PerspectiveRow<KeyModel>>().ToTable((string?)null).ToView("v_key_model");
       modelBuilder.UseWhizbangDocumentKeyAlignment(DocumentKeyAlignment.AlignWithModel);
     }
@@ -73,7 +73,7 @@ public class DocumentKeyRewriteIntegrationTests {
   /// <summary>The model again, for the held step's test.</summary>
   private sealed class HeldStepContext(DbContextOptions<HeldStepContext> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) {
-      DocumentKeyFixtures.Renamed(modelBuilder);
+      DocumentKeyFixtures.RenamedInElements(modelBuilder);
       modelBuilder.UseWhizbangDocumentKeyAlignment(DocumentKeyAlignment.AlignWithModel);
     }
   }
@@ -193,11 +193,14 @@ public class DocumentKeyRewriteIntegrationTests {
      "Lines":[{"Sku":"a","pkg":{"Street":"Dock 1"}},{"Sku":"b","pkg":{"Street":"Dock 2"}}]}
     """;
 
-  /// <summary>The same document as Entity Framework, and the aligned upsert, write it: the model's keys.</summary>
+  /// <summary>
+  /// The same document as Entity Framework, and the aligned upsert, write it: the model's keys, which for a nested object
+  /// renamed by attribute are the attribute's.
+  /// </summary>
   private const string MODEL_FORM =
     """
-    {"Title":"t","nt":"n","inr":{"cty":"Springfield","twn":{"Name":"Shelbyville"}},"Address":{"Street":"Main"},
-     "lns":[{"Sku":"a","Package":{"Street":"Dock 1"}},{"Sku":"b","Package":{"Street":"Dock 2"}}]}
+    {"Title":"t","nt":"n","inr":{"cty":"Springfield","twn":{"Name":"Shelbyville"}},"adr":{"Street":"Main"},
+     "lns":[{"sk":"a","pkg":{"Street":"Dock 1"}},{"sk":"b","pkg":{"Street":"Dock 2"}}]}
     """;
 
   [Test]
@@ -221,29 +224,39 @@ public class DocumentKeyRewriteIntegrationTests {
     var moves = DocumentKeyRewrite.MovesOf(mismatches);
 
     await Assert.That(string.Join(" ", moves.Select(m => m.ToString()))).IsEqualTo(string.Join(" ",
-      "data:adr->Address",
       "data:Inner->inr",
       "data:Lines->lns",
       "data:inr:City->cty",
       "data:inr:Town->twn",
-      "data:lns.[]:pkg->Package"));
+      "data:lns.[]:Sku->sk"))
+      .Because("a nested object renamed by [JsonPropertyName] (adr, pkg) is the attribute's key to both writers, so it never moves");
   }
 
   [Test]
-  public async Task OnlyAnAlignedModelWithAMismatch_GetsARewriteAsync() {
+  public async Task OnlyAnAlignedModelWithAMismatch_GetsARewrite_AndAlignmentIsTheDefaultAsync() {
     await using var refusing = new RefusingProbe(new DbContextOptionsBuilder<RefusingProbe>().UseNpgsql(PROBE)
       .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
+    await using var byDefault = _context<DefaultProbe>();
     await using var agreed = _context<AgreedContext>();
 
     await Assert.That(DocumentKeyRewrite.ForModel(refusing.Model, "public")).IsEmpty()
-      .Because("a model that does not opt in is refused, never aligned, so nothing it stores is moved");
+      .Because("a model that opts out is refused, never aligned, so nothing it stores is moved");
+    await Assert.That(DocumentKeyRewrite.ForModel(byDefault.Model, "public").Select(r => r.Table).ToList()).IsEquivalentTo([TABLE])
+      .Because("a model that sets nothing is aligned, so what the atomic upsert stored before is moved");
     await Assert.That(DocumentKeyRewrite.ForModel(agreed.Model, "public")).IsEmpty();
     await Assert.That(_rewrites().Select(r => r.Table).ToList()).IsEquivalentTo([TABLE])
       .Because("the agreed model's table in the same context has nothing to move");
   }
 
   private sealed class RefusingProbe(DbContextOptions<RefusingProbe> options) : DbContext(options) {
-    protected override void OnModelCreating(ModelBuilder modelBuilder) => DocumentKeyFixtures.Renamed(modelBuilder);
+    protected override void OnModelCreating(ModelBuilder modelBuilder) {
+      DocumentKeyFixtures.Renamed(modelBuilder);
+      modelBuilder.UseWhizbangDocumentKeyAlignment(DocumentKeyAlignment.Refuse);
+    }
+  }
+
+  private sealed class DefaultProbe(DbContextOptions<DefaultProbe> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) => DocumentKeyFixtures.RenamedInElements(modelBuilder);
   }
 
   [Test]
@@ -268,6 +281,7 @@ public class DocumentKeyRewriteIntegrationTests {
     var read = await rows.SingleAsync(r => r.Id == old);
     await Assert.That(read.Data.Inner.City).IsEqualTo("Springfield");
     await Assert.That(read.Data.Lines[1].Package.Street).IsEqualTo("Dock 2");
+    await Assert.That(read.Data.Lines[1].Sku).IsEqualTo("b").Because("a key inside every collection element is moved too");
   }
 
   [Test]
@@ -331,7 +345,7 @@ public class DocumentKeyRewriteIntegrationTests {
 
     var runs = 1 + await _runUntilSettledAsync(batchSize: 2, maxBatches: 1);
 
-    await Assert.That(await _scalarAsync($"SELECT count(*) FROM {TABLE} WHERE data ? 'Inner' OR data ? 'adr' OR data ? 'Lines'")).IsEqualTo("0");
+    await Assert.That(await _scalarAsync($"SELECT count(*) FROM {TABLE} WHERE data ? 'Inner' OR data ? 'Lines' OR jsonb_path_exists(data, '$.lns[*].Sku')")).IsEqualTo("0");
     await Assert.That(await _journalAsync("rows_converted")).IsEqualTo("5").Because("each row is moved once");
     await Assert.That(runs).IsEqualTo(8)
       .Because("two passes of three batches each: the first moves, the second finds nothing and settles");

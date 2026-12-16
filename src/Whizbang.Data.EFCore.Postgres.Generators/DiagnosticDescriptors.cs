@@ -40,31 +40,6 @@ internal static class DiagnosticDescriptors {
   );
 
   /// <summary>
-  /// WHIZ813: Error - a perspective model renames a nested object or collection with [JsonPropertyName], which Entity
-  /// Framework ignores, so the document's two writers store it under different keys.
-  /// </summary>
-  /// <docs>operations/diagnostics/whiz813</docs>
-  /// <remarks>
-  /// Entity Framework reads <c>[JsonPropertyName]</c> on a scalar but has no convention for a complex property, so it
-  /// stores, reads and queries the member under its C# name; the atomic upsert writes the attribute's name (#3139). The
-  /// model check at startup refuses the same model and also catches a fluent rename, which no build step can see.
-  /// <para>
-  /// A context that opts into <c>DocumentKeyAlignment.AlignWithModel</c>, or that configures the same name with
-  /// <c>HasJsonPropertyName</c>, has the two writers agree and may suppress this.
-  /// </para>
-  /// </remarks>
-  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveModelRenamedComplexMemberAnalyzerTests.cs</tests>
-  public static readonly DiagnosticDescriptor PerspectiveModelRenamedComplexMember = new(
-      id: "WHIZ813",
-      title: "Perspective model renames a nested object Entity Framework does not rename",
-      messageFormat: "'{0}' on perspective model '{1}' is a nested object or collection renamed with [JsonPropertyName(\"{2}\")], which Entity Framework ignores on it: Entity Framework stores, reads and queries it as '{3}' while the atomic upsert writes '{2}', so each misses what the other wrote. Remove the attribute, or configure HasJsonPropertyName(\"{2}\") on it (or opt the context into DocumentKeyAlignment.AlignWithModel) and suppress this.",
-      category: CATEGORY,
-      defaultSeverity: DiagnosticSeverity.Error,
-      isEnabledByDefault: true,
-      description: "Entity Framework has no [JsonPropertyName] convention for a complex property, so a perspective document's two writers disagree on the renamed member's key. A context whose model is built with the mismatch is refused at startup."
-  );
-
-  /// <summary>
   /// WHIZ070: Error - Vector field requires Pgvector.EntityFrameworkCore package.
   /// </summary>
   /// <docs>operations/diagnostics/whiz070</docs>

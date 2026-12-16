@@ -117,7 +117,8 @@ public class DocumentKeyAgreementTests {
     await Assert.That(exception.Message).Contains(
       "PerspectiveRow<KeyModel>, column data: Inner.Town (on KeyInner) is 'twn' to Entity Framework and 'Town' to the serializer",
       StringComparison.Ordinal);
-    await Assert.That(exception.Message).Contains("UseWhizbangDocumentKeyAlignment(DocumentKeyAlignment.AlignWithModel)", StringComparison.Ordinal);
+    await Assert.That(exception.Message).Contains("DocumentKeyAlignment.Refuse", StringComparison.Ordinal)
+      .Because("a model is refused only when it opts out of alignment, so the way out is to stop opting out");
     await Assert.That(exception.Message).Contains("HasJsonPropertyName", StringComparison.Ordinal);
   }
 

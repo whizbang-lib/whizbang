@@ -54,8 +54,8 @@ public sealed record DocumentKeyMismatch(
 }
 
 /// <summary>
-/// Thrown when a perspective document's two writers would store a member under different keys and the model has not
-/// opted into aligning them (#3139).
+/// Thrown when a perspective document's two writers would store a member under different keys and the model opted out of
+/// aligning them with <see cref="DocumentKeyAlignment.Refuse"/>, or when a member cannot be aligned (#3139).
 /// </summary>
 /// <docs>fundamentals/perspectives/document-keys</docs>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Roslynator", "RCS1194:Implement exception constructors",
@@ -65,9 +65,9 @@ public sealed class DocumentKeyMismatchException : InvalidOperationException {
   /// <param name="mismatches">The members.</param>
   public DocumentKeyMismatchException(IReadOnlyList<DocumentKeyMismatch> mismatches) : this(mismatches, unalignable: false) { }
 
-  /// <summary>Creates the exception for members whose keys disagree, or that a model opted into alignment cannot align.</summary>
+  /// <summary>Creates the exception for members whose keys disagree, or that an aligned model cannot align.</summary>
   /// <param name="mismatches">The members.</param>
-  /// <param name="unalignable">True when the model opted into alignment and these members defeat it.</param>
+  /// <param name="unalignable">True when the model is aligned and these members defeat it.</param>
   internal DocumentKeyMismatchException(IReadOnlyList<DocumentKeyMismatch> mismatches, bool unalignable)
       : base(_message(mismatches ?? throw new ArgumentNullException(nameof(mismatches)), unalignable)) =>
     Mismatches = mismatches;
@@ -78,22 +78,23 @@ public sealed class DocumentKeyMismatchException : InvalidOperationException {
   private static string _message(IReadOnlyList<DocumentKeyMismatch> mismatches, bool unalignable) {
     var sb = new StringBuilder();
     if (unalignable) {
-      sb.Append("The model opts into DocumentKeyAlignment.AlignWithModel, but these perspective document members cannot be ")
+      sb.Append("The model is aligned with DocumentKeyAlignment.AlignWithModel (the default), but these perspective document members cannot be ")
         .Append("aligned: the serializer has one name per member of a type, and the model gives one member two names, or ")
         .Append("gives two members of one type the same name. ").Append(mismatches.Count).Append(" member(s):");
     } else {
       sb.Append("A perspective document member is stored under one key by Entity Framework (reads, containment queries, ")
         .Append("tracked saves) and under another by the atomic upsert (the serializer), so a value one writes the other ")
-        .Append("never finds. ").Append(mismatches.Count).Append(" member(s) disagree:");
+        .Append("never finds, and the model opts out of aligning them with DocumentKeyAlignment.Refuse. ")
+        .Append(mismatches.Count).Append(" member(s) disagree:");
     }
     foreach (var mismatch in mismatches) {
       sb.Append("\n  - ").Append(mismatch);
     }
     sb.Append("\nGive each member one name for both: configure HasJsonPropertyName with the serializer's key, or change ")
-      .Append("the member's [JsonPropertyName] (Entity Framework ignores it on a nested object or collection)");
+      .Append("the member's [JsonPropertyName]");
     if (!unalignable) {
-      sb.Append(", or opt in to writing Entity Framework's keys with ")
-        .Append("modelBuilder.UseWhizbangDocumentKeyAlignment(DocumentKeyAlignment.AlignWithModel) in OnModelCreating");
+      sb.Append(", or stop opting out: without modelBuilder.UseWhizbangDocumentKeyAlignment(DocumentKeyAlignment.Refuse) ")
+        .Append("the atomic upsert writes Entity Framework's keys");
     }
     sb.Append(". See fundamentals/perspectives/document-keys.");
     return sb.ToString();
@@ -109,8 +110,10 @@ public sealed class DocumentKeyMismatchException : InvalidOperationException {
 /// A perspective document stored with <c>ComplexProperty().ToJson()</c> has two writers. Entity Framework reads it,
 /// translates containment queries against it and writes it on a tracked save, all under the names in its model:
 /// <c>HasJsonPropertyName</c>, and <c>[JsonPropertyName]</c> on a scalar. It has no attribute convention for a complex
-/// property, so <c>[JsonPropertyName]</c> on a nested object or collection is ignored. The atomic upsert serializes the
-/// model with the persistence profile, which honors <c>[JsonPropertyName]</c> everywhere and never sees a fluent rename.
+/// property; the one <see cref="DocumentKeyAgreementConventionSetPlugin"/> adds through the Whizbang options extension
+/// gives a nested object or collection its <c>[JsonPropertyName]</c>. The atomic upsert serializes the model with the
+/// persistence profile, which honors <c>[JsonPropertyName]</c> everywhere and never sees a fluent rename, so what is left
+/// to disagree is a fluent rename, or an attribute in a context configured without the extension.
 /// </para>
 /// <para>
 /// The serializer's key for a member is read from its metadata. Metadata that names the member it came from (an attribute
@@ -139,11 +142,12 @@ public static class DocumentKeyAgreement {
   /// </summary>
   /// <param name="model">The context's model.</param>
   /// <returns>
-  /// <see cref="PerspectiveDocumentSerialization.Options"/> itself when both writers agree on every key; options whose
-  /// metadata is renamed to the model's keys when the model opted into <see cref="DocumentKeyAlignment.AlignWithModel"/>.
+  /// <see cref="PerspectiveDocumentSerialization.Options"/> itself when both writers agree on every key; otherwise
+  /// options whose metadata is renamed to the model's keys, unless the model opted out with
+  /// <see cref="DocumentKeyAlignment.Refuse"/>.
   /// </returns>
   /// <exception cref="DocumentKeyMismatchException">
-  /// The writers disagree and the model did not opt into alignment, or opted in and a member cannot be aligned.
+  /// The writers disagree and the model opted out of alignment, or a member cannot be aligned.
   /// </exception>
   /// <remarks>
   /// <para>
@@ -178,7 +182,7 @@ public static class DocumentKeyAgreement {
     if (mismatches.Count == 0) {
       return new Resolved(profile, profile, [], Unalignable: false);
     }
-    if (DocumentKeyAlignmentModelExtensions.AlignmentOf(model) != DocumentKeyAlignment.AlignWithModel) {
+    if (DocumentKeyAlignmentModelExtensions.AlignmentOf(model) == DocumentKeyAlignment.Refuse) {
       return new Resolved(profile, null, mismatches, Unalignable: false);
     }
 

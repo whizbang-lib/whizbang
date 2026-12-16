@@ -17,12 +17,12 @@ using Whizbang.Testing.Containers;
 namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 
 /// <summary>
-/// The atomic upsert of a perspective whose two writers disagree on a key: refused by default, and written under Entity
-/// Framework's keys when the model opts into alignment, so a read and a containment query find every value (#3139).
+/// The atomic upsert of a perspective whose two writers disagree on a key: written under Entity Framework's keys by
+/// default, so a read and a containment query find every value, and refused when the model opts out (#3139).
 /// </summary>
 /// <remarks>
-/// The contexts here are configured by hand, without the Whizbang options extension, so the startup check never runs and
-/// the write path's own refusal is what is under test.
+/// The refusing context is configured by hand, without the Whizbang options extension, so the startup check never runs
+/// and the write path's own refusal is what is under test.
 /// </remarks>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/BaseUpsertStrategy.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/Perspectives/DocumentKeyAgreement.cs</code-under-test>
@@ -32,6 +32,13 @@ public class DocumentKeyWritePathTests {
   private static readonly DateTime _stamp = new(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
 
   private sealed class RefusingContext(DbContextOptions<RefusingContext> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) {
+      DocumentKeyFixtures.Renamed(modelBuilder);
+      modelBuilder.UseWhizbangDocumentKeyAlignment(DocumentKeyAlignment.Refuse);
+    }
+  }
+
+  private sealed class DefaultContext(DbContextOptions<DefaultContext> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) => DocumentKeyFixtures.Renamed(modelBuilder);
   }
 
@@ -81,13 +88,14 @@ public class DocumentKeyWritePathTests {
     return await command.ExecuteScalarAsync();
   }
 
-  // The aligned context carries the Whizbang options extension, as a turnkey context does: its conventions read the
-  // canonical temporal form the atomic upsert writes. The refusing one does not, so the write path's own refusal is what
-  // stops it (with the extension, the model would already have failed when it was built).
+  // The aligned and default contexts carry the Whizbang options extension, as a turnkey context does: its conventions
+  // read the canonical temporal form the atomic upsert writes, and store a nested object renamed by [JsonPropertyName]
+  // under the attribute's key. The refusing one does not, so the write path's own refusal is what stops it (with the
+  // extension, the model would already have failed when it was built).
   private TContext _context<TContext>(EntityFrameworkCommandCounter? counter = null) where TContext : DbContext {
     var builder = new DbContextOptionsBuilder<TContext>()
       .UseNpgsql(_connectionString, npgsql => {
-        if (typeof(TContext) == typeof(AligningContext)) {
+        if (typeof(TContext) != typeof(RefusingContext)) {
           npgsql.UseWhizbangFunctions();
         }
       })
@@ -109,7 +117,7 @@ public class DocumentKeyWritePathTests {
   private static PerspectiveMetadata _metadata() => new() { EventType = "KeyChanged", EventId = "e-1", Timestamp = _stamp };
 
   [Test]
-  public async Task AnAtomicWrite_OfAModelWhoseWritersDisagree_IsRefused_AndWritesNothingAsync() {
+  public async Task AnAtomicWrite_OfAModelThatOptsOut_AndWhoseWritersDisagree_IsRefused_AndWritesNothingAsync() {
     var id = (Guid)TrackedGuid.New();
     await using var context = _context<RefusingContext>();
 
@@ -123,10 +131,17 @@ public class DocumentKeyWritePathTests {
   }
 
   [Test]
-  public async Task AnAtomicWrite_OfAnAlignedModel_StoresEntityFrameworksKeys_AndReadsAndQueriesFindThemAsync() {
+  public async Task AnAtomicWrite_OfAnAlignedModel_StoresEntityFrameworksKeys_AndReadsAndQueriesFindThemAsync() =>
+    await _writesEntityFrameworksKeysAsync<AligningContext>();
+
+  [Test]
+  public async Task AnAtomicWrite_OfAModelLeftAtTheDefault_StoresEntityFrameworksKeys_AndReadsAndQueriesFindThemAsync() =>
+    await _writesEntityFrameworksKeysAsync<DefaultContext>();
+
+  private async Task _writesEntityFrameworksKeysAsync<TContext>() where TContext : DbContext {
     var id = (Guid)TrackedGuid.New();
     var counter = new EntityFrameworkCommandCounter();
-    await using (var context = _context<AligningContext>(counter)) {
+    await using (var context = _context<TContext>(counter)) {
       await new PostgresUpsertStrategy().UpsertPerspectiveRowAsync(
         context, DocumentKeyFixtures.TABLE, id, _document(), _metadata(), new PerspectiveScope());
     }
@@ -134,10 +149,11 @@ public class DocumentKeyWritePathTests {
     await Assert.That(counter.Created).IsEqualTo(0).Because("the write took the atomic statement, not Entity Framework's save");
     var data = JsonElement.Parse((string)(await _scalarAsync($"SELECT data::text FROM {DocumentKeyFixtures.TABLE} WHERE id = '{id}'"))!);
     await Assert.That(data.GetProperty("inr").GetProperty("twn").GetProperty("Name").GetString()).IsEqualTo("Shelbyville");
-    await Assert.That(data.GetProperty("Address").GetProperty("Street").GetString()).IsEqualTo("Main");
-    await Assert.That(data.GetProperty("lns")[0].GetProperty("Package").GetProperty("Street").GetString()).IsEqualTo("Dock");
+    // A nested object renamed by [JsonPropertyName] is the attribute's key to both writers.
+    await Assert.That(data.GetProperty("adr").GetProperty("Street").GetString()).IsEqualTo("Main");
+    await Assert.That(data.GetProperty("lns")[0].GetProperty("pkg").GetProperty("Street").GetString()).IsEqualTo("Dock");
 
-    await using var read = _context<AligningContext>();
+    await using var read = _context<TContext>();
     var rows = read.Set<PerspectiveRow<KeyModel>>().AsNoTracking();
     var row = await rows.SingleAsync(r => r.Id == id);
     await Assert.That(row.Data.Inner.City).IsEqualTo("Springfield");

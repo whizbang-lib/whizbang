@@ -230,8 +230,8 @@ public static class PostgresDriverExtensions {
                 sp.GetService<ILogger<Perspectives.StrongIdScalarRewriteStep>>(),
                 sp.GetService<TimeProvider>()));
 
-        // TURNKEY: the document-key rewrite carried on from where startup left it (#3139): for a context whose model opts into
-        // DocumentKeyAlignment.AlignWithModel, a document written under the serializer's keys moves to the model's. One per
+        // TURNKEY: the document-key rewrite carried on from where startup left it (#3139): for a context whose model is aligned
+        // (DocumentKeyAlignment.AlignWithModel, the default), a document written under the serializer's keys moves to the model's. One per
         // DbContext; a context with nothing to move is settled at once.
         selector.Services.AddScoped<Whizbang.Core.Workers.IMaintenanceStep>(sp =>
             new Perspectives.DocumentKeyRewriteStep(

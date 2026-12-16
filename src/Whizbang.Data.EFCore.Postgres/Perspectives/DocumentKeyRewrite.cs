@@ -60,8 +60,8 @@ public sealed record DocumentKeyRewriteTable(string Name, string Table, string S
 
 /// <summary>
 /// The stored-form rewrite that moves a perspective document member from the key the atomic upsert's serializer wrote it
-/// under to the key Entity Framework's model reads it under, for a model that opted into
-/// <see cref="DocumentKeyAlignment.AlignWithModel"/> (#3139).
+/// under to the key Entity Framework's model reads it under, for a model aligned with
+/// <see cref="DocumentKeyAlignment.AlignWithModel"/>, the default (#3139).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -69,7 +69,7 @@ public sealed record DocumentKeyRewriteTable(string Name, string Table, string S
 /// (<c>[JsonPropertyName]</c>, or the C# name when the model renames it fluently), and Entity Framework reads, queries
 /// and writes the model's key. Once aligned, both write the model's key; a document written before keeps the
 /// serializer's, and Entity Framework reads that member as missing. This moves those keys once per table. A model that
-/// does not opt in is refused rather than aligned, so it has nothing to move.
+/// opts out with <see cref="DocumentKeyAlignment.Refuse"/> is refused rather than aligned, so it has nothing to move.
 /// </para>
 /// <para>
 /// The keys come from the model, never from a list: every mismatch <see cref="DocumentKeyAgreement.MismatchesOf"/>
