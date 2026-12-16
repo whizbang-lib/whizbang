@@ -16,7 +16,7 @@ using TUnit.Core;
 using Whizbang.Data.EFCore.Postgres.Functions;
 using Whizbang.Data.EFCore.Postgres.QueryTranslation;
 
-namespace Whizbang.Data.EFCore.Postgres.Tests.Aot;
+namespace Whizbang.Data.EFCore.Postgres.CompiledModel.Tests;
 
 /// <summary>
 /// A generated Whizbang context can be turned into a compiled model, which is what native AOT requires (#3105).
@@ -36,12 +36,11 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Aot;
 /// </para>
 /// </remarks>
 /// <docs>operations/deployment/native-aot</docs>
-[Category("Shard1")]
 public class CompiledModelGenerationTests {
   private const string UNUSED_CONNECTION = "Host=localhost;Database=compiled-model;Username=u;Password=p";
 
-  private static WorkCoordinationDbContext _newContext() =>
-    new(new DbContextOptionsBuilder<WorkCoordinationDbContext>()
+  private static CompiledModelDbContext _newContext() =>
+    new(new DbContextOptionsBuilder<CompiledModelDbContext>()
       .UseNpgsql(UNUSED_CONNECTION, npgsql => npgsql.UseWhizbangFunctions())
       .UseWhizbangPhysicalFields()
       .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
@@ -57,7 +56,7 @@ public class CompiledModelGenerationTests {
     using var provider = services.BuildServiceProvider();
     var options = new CompiledModelCodeGenerationOptions {
       ContextType = context.GetType(),
-      ModelNamespace = "Whizbang.Data.EFCore.Postgres.Tests.CompiledModel",
+      ModelNamespace = "Whizbang.Data.EFCore.Postgres.CompiledModel.Tests.Model",
       Language = "C#",
     };
 

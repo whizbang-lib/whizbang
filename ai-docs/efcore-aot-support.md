@@ -7,7 +7,7 @@
 ## Where Whizbang stands (#3105, December 2026)
 
 **Compiled model: works.** `dotnet ef dbcontext optimize` generates a compiled model for a generated Whizbang
-context (proven in-process by `tests/Whizbang.Data.EFCore.Postgres.Tests/Aot/CompiledModelGenerationTests.cs` and
+context (proven in-process by `tests/Whizbang.Data.EFCore.Postgres.CompiledModel.Tests/CompiledModelGenerationTests.cs` and
 against the ECommerce BFF's `BffDbContext`). Two rules keep it that way:
 
 - **Never register a function with `HasDbFunction(...).HasTranslation(...)`.** A compiled model cannot carry the
@@ -19,6 +19,11 @@ against the ECommerce BFF's `BffDbContext`). Two rules keep it that way:
 - **A value converter a compiled model re-creates must call public members.** The compiled model is generated into
   the consumer's assembly, so `ConverterFor<T>()` helpers and what their lambdas call are public
   (`PerspectiveDocumentSerialization`, `InfrastructureDocumentSerialization`).
+- **Keep `Microsoft.EntityFrameworkCore.Design` out of `Whizbang.Data.EFCore.Postgres.Tests`.** It lifts
+  `Microsoft.EntityFrameworkCore.Relational` from 10.0.0, the version the library resolves through the Npgsql provider,
+  to 10.0.16, and EF behavior differs between them (the JSON key of a renamed nested complex property, and two EF
+  defects the library works around). The compiled-model tests live in
+  `tests/Whizbang.Data.EFCore.Postgres.CompiledModel.Tests` for that reason.
 
 **No dynamic JSON.** The generated registration no longer calls `NpgsqlDataSourceBuilder.EnableDynamicJson()`
 (`[RequiresDynamicCode]`, IL2026/IL3050 in every consumer, and not runnable under native AOT). A framework document in

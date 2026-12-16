@@ -33,7 +33,7 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/perspectives/jsonb-containment</docs>
-/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Aot/CompiledModelGenerationTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.CompiledModel.Tests/CompiledModelGenerationTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/QueryTranslation/JsonbContainmentSqlMatrixTests.cs</tests>
 internal sealed class JsonbContainmentTranslatorPlugin(ISqlExpressionFactory sqlExpressionFactory)
     : IMethodCallTranslatorPlugin {
