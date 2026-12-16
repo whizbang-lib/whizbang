@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics.CodeAnalysis;
 using HotChocolate.Execution.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -42,6 +43,10 @@ public static class HotChocolateWhizbangExtensions {
   /// <param name="builder">The HotChocolate request executor builder.</param>
   /// <param name="configure">Action to configure <see cref="WhizbangGraphQLOptions"/>.</param>
   /// <returns>The builder for chaining.</returns>
+  // AddFiltering<TConvention>() and AddSorting<TConvention>() register each convention by Type, and HotChocolate creates
+  // it with ActivatorUtilities, so a trimmed or native publish keeps the constructors only when they are declared (#3142).
+  [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(WhizbangFilterConvention))]
+  [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(WhizbangSortConvention))]
   public static IRequestExecutorBuilder AddWhizbangLenses(
       this IRequestExecutorBuilder builder,
       Action<WhizbangGraphQLOptions> configure) {
