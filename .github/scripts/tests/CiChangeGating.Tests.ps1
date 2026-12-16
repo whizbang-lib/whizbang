@@ -100,25 +100,28 @@ Describe 'Plan · Detect changes answers on every event (#2602)' {
     } finally {
       Remove-Item Env:EVENT, Env:PR_BASE, Env:PR_HEAD, Env:BEFORE, Env:GITHUB_OUTPUT, Env:GITHUB_REF -ErrorAction SilentlyContinue
     }
-    Get-Content -LiteralPath $outputFile | Should -Be @('code=true', 'native-aot=true')
+    Get-Content -LiteralPath $outputFile | Should -Be @('code=true', 'native-aot=true', 'native-aot-graphql=true')
   }
 
-  It 'publishes the native-aot answer as a job output' {
-    (Get-JobLines $CiLines 'changes') -join "`n" | Should -Match "native-aot: \$\{\{ steps\.filter\.outputs\.native-aot \}\}"
+  It 'publishes the <answer> answer as a job output' -ForEach @(@{ answer = 'native-aot' }, @{ answer = 'native-aot-graphql' }) {
+    (Get-JobLines $CiLines 'changes') -join "`n" | Should -Match "(?m)^      ${answer}: \$\{\{ steps\.filter\.outputs\.${answer} \}\}"
   }
 }
 
-# The native AOT host (#3121) is a required suite of ci.yml, path-filtered: it runs when the change reaches a path its
-# build or run reads and is otherwise skipped, which the gate counts as a pass (Test-CiResult.ps1). The filter step is
-# run here as a script, the way the GitHub runner runs it, with the two path scripts stood in for.
-Describe 'Plan · Detect changes answers native-aot (#3121)' {
+# The native AOT hosts (#3121, #3142) are required suites of ci.yml, path-filtered: each runs when the change reaches a
+# path its build or run reads and is otherwise skipped, which the gate counts as a pass (Test-CiResult.ps1). The filter
+# step is run here as a script, the way the GitHub runner runs it, with the path scripts stood in for: the path-list
+# script answers per list, so each host's answer is shown to come from its own list.
+Describe 'Plan · Detect changes answers native-aot and native-aot-graphql (#3121, #3142)' {
   BeforeAll {
     $script:Step = (Get-ChangeFilterStep).Script
-    function script:Invoke-Filter([string]$Event, [string]$Ref = 'refs/heads/feature', [int]$InertExit = 1, [int]$NativeAotExit = 0) {
+    function script:Invoke-Filter([string]$Event, [string]$Ref = 'refs/heads/feature', [int]$InertExit = 1, [int]$NativeAotExit = 0, [int]$GraphQLExit = 0) {
       $dir = Join-Path $TestDrive ([guid]::NewGuid())
       New-Item -ItemType Directory -Path (Join-Path $dir '.github' 'scripts') -Force | Out-Null
       Set-Content -LiteralPath (Join-Path $dir '.github' 'scripts' 'Test-InertDiff.ps1') -Value "exit $InertExit"
-      Set-Content -LiteralPath (Join-Path $dir '.github' 'scripts' 'Test-DiffTouchesPathList.ps1') -Value "exit $NativeAotExit"
+      Set-Content -LiteralPath (Join-Path $dir '.github' 'scripts' 'Test-DiffTouchesPathList.ps1') -Value @(
+        'param([string]$Base, [string]$Head, [string]$List)'
+        "switch (`$List) { '.github/native-aot-paths.txt' { exit $NativeAotExit } '.github/native-aot-graphql-paths.txt' { exit $GraphQLExit } default { exit 9 } }")
       $scriptFile = Join-Path $dir 'filter.sh'
       $outputFile = Join-Path $dir 'output.txt'
       Set-Content -LiteralPath $scriptFile -Value $Step
@@ -138,19 +141,24 @@ Describe 'Plan · Detect changes answers native-aot (#3121)' {
   }
 
   It 'answers native-aot=true when the change touches the native AOT paths' {
-    Invoke-Filter -Event pull_request -NativeAotExit 0 | Should -Be @('code=true', 'native-aot=true')
+    Invoke-Filter -Event pull_request -NativeAotExit 0 -GraphQLExit 1 | Should -Be @('code=true', 'native-aot=true', 'native-aot-graphql=false')
   }
 
-  It 'answers native-aot=false when the change is code that does not reach the host' {
-    Invoke-Filter -Event pull_request -NativeAotExit 1 | Should -Be @('code=true', 'native-aot=false')
+  It 'answers native-aot-graphql=true when the change touches the native AOT GraphQL paths' {
+    Invoke-Filter -Event pull_request -NativeAotExit 1 -GraphQLExit 0 | Should -Be @('code=true', 'native-aot=false', 'native-aot-graphql=true')
   }
 
-  It 'answers native-aot=false for a docs-only change' {
-    Invoke-Filter -Event push -InertExit 0 | Should -Be @('code=false', 'native-aot=false')
+  It 'answers both false when the change is code that reaches neither host' {
+    Invoke-Filter -Event pull_request -NativeAotExit 1 -GraphQLExit 1 | Should -Be @('code=true', 'native-aot=false', 'native-aot-graphql=false')
   }
 
-  It 'answers native-aot=true on a release-branch push, whatever changed' {
-    Invoke-Filter -Event push -Ref 'refs/heads/release/v1.2.3' -NativeAotExit 1 | Should -Be @('code=true', 'native-aot=true')
+  It 'answers both false for a docs-only change' {
+    Invoke-Filter -Event push -InertExit 0 | Should -Be @('code=false', 'native-aot=false', 'native-aot-graphql=false')
+  }
+
+  It 'answers both true on a release-branch push, whatever changed' {
+    Invoke-Filter -Event push -Ref 'refs/heads/release/v1.2.3' -NativeAotExit 1 -GraphQLExit 1 |
+      Should -Be @('code=true', 'native-aot=true', 'native-aot-graphql=true')
   }
 }
 
@@ -221,10 +229,73 @@ Describe 'Test · Native AOT is a ci.yml suite the gate counts (#3121)' {
   }
 }
 
+# The native AOT GraphQL host (#3142): tests/Whizbang.NativeAot.GraphQL.Tests, published with native AOT and run as a
+# native executable, with its publish's trim and AOT warnings held to a baseline. Path-filtered like the other host, from
+# its own list and its own change-detector answer.
+Describe 'Test · Native AOT GraphQL is a ci.yml suite the gate counts (#3142)' {
+  BeforeAll {
+    $script:Jobs = Get-CiJobs
+    $script:JobText = (Get-JobLines $CiLines 'native-aot-graphql') -join "`n"
+  }
+
+  It 'runs only when the change detector says the change reaches it' {
+    $Jobs['native-aot-graphql'].Needs | Should -Contain 'changes'
+    $Jobs['native-aot-graphql'].If | Should -Match "needs\.changes\.outputs\.native-aot-graphql == 'true'"
+  }
+
+  It 'answers from its own path list' {
+    (Get-ChangeFilterStep).Script | Should -Match 'Test-DiffTouchesPathList\.ps1 -Base "\$BASE" -Head "\$HEAD" -List \.github/native-aot-graphql-paths\.txt'
+  }
+
+  It 'stands down where another run already covered the tree: <job>' -ForEach @(
+      @{ job = 'queue-validated'; condition = "needs\.queue-validated\.outputs\.validated != 'true'" },
+      @{ job = 'ff-validated'; condition = "needs\.ff-validated\.outputs\.skip != 'true'" },
+      @{ job = 'release-pr'; condition = "needs\.release-pr\.outputs\.skip != 'true'" }) {
+    $Jobs['native-aot-graphql'].Needs | Should -Contain $job
+    $Jobs['native-aot-graphql'].If | Should -Match $condition
+  }
+
+  It 'is in the needs of <consumer>' -ForEach @(
+      @{ consumer = 'ci-result' }, @{ consumer = 'prerelease-publish' }, @{ consumer = 'release-publish' }, @{ consumer = 'notify-cancelled' }) {  # review-checks:allow: notify-cancelled is the ci.yml job id
+    $Jobs[$consumer].Needs | Should -Contain 'native-aot-graphql'
+  }
+
+  It 'must have passed for a hotfix to publish from a release branch, where it always runs' {
+    $Jobs['release-publish'].If | Should -Match "needs\.native-aot-graphql\.result == 'success'"
+  }
+
+  It 'keeps <what>' -ForEach @(
+      @{ what = 'the name the gate and the branch rules read'; pattern = 'name: Test · Native AOT GraphQL' },
+      @{ what = 'the native toolchain install'; pattern = 'apt-get install --yes --no-install-recommends clang zlib1g-dev' },
+      @{ what = 'the publish log the baseline check reads'; pattern = '-fileLoggerParameters:"Verbosity=minimal;LogFile=\$PUBLISH_LOG"' },
+      @{ what = 'the warning baseline check on that log'; pattern = 'Test-NativeAotWarningBaseline\.ps1 -Log "\$PUBLISH_LOG" -Baseline tests/Whizbang\.NativeAot\.GraphQL\.Tests/native-aot-warnings\.txt' },
+      @{ what = 'the floor on collected tests'; pattern = '--minimum-expected-tests \d+' },
+      @{ what = 'the TRX upload'; pattern = 'name: trx-native-aot-graphql-' }) {
+    $JobText | Should -Match $pattern
+  }
+
+  # The floor is the number of tests the host ships, so a run that lost one (a class the generator stopped finding, a
+  # test file left out of the build) fails instead of passing on fewer.
+  It 'sets the floor to the number of tests the host ships' {
+    $floor = [int]([regex]::Match($JobText, '--minimum-expected-tests (\d+)').Groups[1].Value)
+    $sources = Get-ChildItem -LiteralPath (Join-Path $Root 'tests' 'Whizbang.NativeAot.GraphQL.Tests') -Filter '*.cs' -File
+    $tests = @($sources | ForEach-Object { Select-String -LiteralPath $_.FullName -Pattern '^\s*\[Test\]\s*$' }).Count
+    $tests | Should -BeGreaterThan 0
+    $floor | Should -Be $tests
+  }
+
+  It 'is the only workflow that runs the native AOT GraphQL host, so no pull request runs it twice' {
+    $runners = @(Get-ChildItem (Join-Path $Root '.github' 'workflows') -Filter '*.yml' |
+        Where-Object { (Get-Content -Raw $_.FullName) -match 'dotnet publish tests/Whizbang\.NativeAot\.GraphQL\.Tests' } |
+        ForEach-Object Name)
+    $runners | Should -Be @('ci.yml')
+  }
+}
+
 Describe 'Every job gated on the change filter honors a fast-forward (#2602)' {
   BeforeAll {
     $script:Jobs = Get-CiJobs
-    $script:CodeGated = @($Jobs.Keys | Where-Object { $Jobs[$_].If -match 'needs\.changes\.outputs\.(code|native-aot)' })
+    $script:CodeGated = @($Jobs.Keys | Where-Object { $Jobs[$_].If -match 'needs\.changes\.outputs\.(code|native-aot|native-aot-graphql)\b' })
   }
 
   It 'finds the code-gated jobs, so the rule below is not vacuous' {
@@ -232,6 +303,7 @@ Describe 'Every job gated on the change filter honors a fast-forward (#2602)' {
     $CodeGated | Should -Contain 'analyzers'
     $CodeGated | Should -Contain 'compile-net10'
     $CodeGated | Should -Contain 'native-aot'
+    $CodeGated | Should -Contain 'native-aot-graphql'
   }
 
   It 'stands each one down when the queue reuses the pull request run for the same tree' {
