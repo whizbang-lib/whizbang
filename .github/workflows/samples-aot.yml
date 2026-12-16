@@ -106,15 +106,28 @@ jobs:
           persist-credentials: false
 
       # Absent when the publish job failed before it uploaded anything; the issue then says the run wrote no report.
+      # A bounded first attempt and one retry, as every download is (#2784). A failed retry fails this job, but the
+      # issue step below still runs, so the failure is reported either way.
       - name: Download the samples table
+        id: download-report
         if: needs.publish.result == 'failure'
+        timeout-minutes: 3
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: samples-aot-logs
           path: samples-aot-logs
 
+      - name: Download the samples table (retry)
+        if: steps.download-report.outcome == 'failure'
+        timeout-minutes: 3
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: samples-aot-logs
+          path: samples-aot-logs
+
       - name: Open, update or close the nightly issue
+        if: ${{ !cancelled() }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
