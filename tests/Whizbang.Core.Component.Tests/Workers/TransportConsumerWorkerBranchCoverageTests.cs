@@ -222,6 +222,44 @@ public class TransportConsumerWorkerBranchCoverageTests {
     await Assert.That(coordinator.StoredInboxCount).IsEqualTo(1);
   }
 
+  // ---- runtime-typed serialization (#3137) -----------------------------------------------------
+
+  [Test]
+  public async Task TypedEnvelope_IsSerializedThroughTheUntypedMember_NotAGenericBuiltAtRunTimeAsync() {
+    // The payload's type is known only at run time. Building SerializeEnvelope<T> for it by reflection is what native
+    // AOT cannot guarantee; the worker hands the envelope to the untyped member instead.
+    var coordinator = new NoOpWorkCoordinator();
+    var serializer = new MemberRecordingSerializer();
+    var services = new ServiceCollection();
+    services.TryAddWhizbangDefaults();
+    services.AddScoped<IWorkCoordinator>(_ => coordinator);
+    services.AddSingleton<IEnvelopeSerializer>(serializer);
+    await using var sp = services.BuildServiceProvider();
+    var transport = new CapturingTransport();
+    var worker = _buildWorker(transport, sp, metrics: null);
+    var envelope = new MessageEnvelope<BranchNullablePayload> {
+      MessageId = MessageId.New(),
+      Payload = new BranchNullablePayload("runtime-typed"),
+      Hops = [new MessageHop { Type = HopType.Current, Timestamp = DateTimeOffset.UtcNow, ServiceInstance = ServiceInstanceInfo.Unknown }],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local }
+    };
+
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    try {
+      await worker.WaitForSubscriptionsReadyAsync().WaitAsync(_wait);
+      await transport.DeliverAsync([new TransportMessage(envelope, _envelopeTypeFor(typeof(BranchNullablePayload)))]);
+    } finally {
+      await cts.CancelAsync();
+      await worker.StopAsync(CancellationToken.None);
+    }
+
+    await Assert.That(serializer.Untyped).IsEquivalentTo([envelope.MessageId]);
+    await Assert.That(serializer.TypedCalls).IsEqualTo(0)
+      .Because("no typed member is bound for a type the worker learned at run time");
+    await Assert.That(coordinator.StoredInboxCount).IsEqualTo(1);
+  }
+
   // ---- post-lifecycle fallback with no tracker ------------------------------------------------
 
   [Test]
@@ -448,6 +486,49 @@ public class TransportConsumerWorkerBranchCoverageTests {
       lock (_sync) {
         _messageTypes.Add(typeof(TMessage));
       }
+      var jsonEnv = new MessageEnvelope<JsonElement> {
+        DispatchContext = envelope.DispatchContext,
+        MessageId = envelope.MessageId,
+        Payload = JsonElement.Parse("{}"),
+        Hops = envelope.Hops?.ToList() ?? [],
+      };
+      var aqn = typeof(BranchNullablePayload).AssemblyQualifiedName!;
+      return new SerializedEnvelope(jsonEnv, $"Whizbang.Core.Observability.MessageEnvelope`1[[{aqn}]], Whizbang.Core", aqn);
+    }
+
+    public object DeserializeMessage(MessageEnvelope<JsonElement> jsonEnvelope, string messageTypeName) =>
+      throw new NotSupportedException();
+  }
+
+  /// <summary>Records which member each envelope is serialized through.</summary>
+  private sealed class MemberRecordingSerializer : IEnvelopeSerializer {
+    private readonly Lock _sync = new();
+    private readonly List<MessageId> _untyped = [];
+    private int _typedCalls;
+
+    public List<MessageId> Untyped {
+      get {
+        lock (_sync) {
+          return [.. _untyped];
+        }
+      }
+    }
+
+    public int TypedCalls => Volatile.Read(ref _typedCalls);
+
+    public SerializedEnvelope SerializeEnvelope<TMessage>(IMessageEnvelope<TMessage> envelope) {
+      Interlocked.Increment(ref _typedCalls);
+      return _serialized(envelope);
+    }
+
+    public SerializedEnvelope SerializeEnvelope(IMessageEnvelope envelope) {
+      lock (_sync) {
+        _untyped.Add(envelope.MessageId);
+      }
+      return _serialized(envelope);
+    }
+
+    private static SerializedEnvelope _serialized(IMessageEnvelope envelope) {
       var jsonEnv = new MessageEnvelope<JsonElement> {
         DispatchContext = envelope.DispatchContext,
         MessageId = envelope.MessageId,

@@ -506,6 +506,139 @@ public partial class EnvelopeSerializerTests {
   }
 
   // ========================================
+  // SerializeEnvelope(IMessageEnvelope): the payload's type known only at run time (#3137)
+  // ========================================
+
+  [Test]
+  public async Task SerializeEnvelope_AnUntypedEnvelope_WritesThePayloadUnderItsRuntimeTypeAsync() {
+    // What a transport consumer holds: an envelope it read by the wire type name, typed only as IMessageEnvelope.
+    var serializer = new EnvelopeSerializer(_createTestJsonOptions());
+    var msgId = MessageId.New();
+    IMessageEnvelope envelope = new MessageEnvelope<EnvelopeTestMsg> {
+      MessageId = msgId,
+      Payload = new EnvelopeTestMsg("untyped"),
+      Hops = [_createTestHop()],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+      Priority = 42,
+    };
+
+    var result = serializer.SerializeEnvelope(envelope);
+
+    await Assert.That(result.MessageType).IsEqualTo(TypeNameFormatter.AssemblyQualifiedName(typeof(EnvelopeTestMsg)));
+    await Assert.That(result.EnvelopeType).IsEqualTo(EnvelopeTypeNameHelper.Format(result.MessageType));
+    await Assert.That(result.JsonEnvelope.MessageId).IsEqualTo(msgId);
+    await Assert.That(result.JsonEnvelope.Payload.GetProperty("Value").GetString()).IsEqualTo("untyped");
+    await Assert.That(result.JsonEnvelope.Priority).IsEqualTo(42);
+  }
+
+  [Test]
+  public async Task SerializeEnvelope_AnUntypedEnvelopeOfAValueTypeMessage_WritesThePayloadAsync() {
+    var serializer = new EnvelopeSerializer(_createTestJsonOptions());
+    IMessageEnvelope envelope = new MessageEnvelope<EnvelopeTestStructMsg> {
+      MessageId = MessageId.New(),
+      Payload = new EnvelopeTestStructMsg(7),
+      Hops = [_createTestHop()],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+    };
+
+    var result = serializer.SerializeEnvelope(envelope);
+
+    await Assert.That(result.MessageType).IsEqualTo(TypeNameFormatter.AssemblyQualifiedName(typeof(EnvelopeTestStructMsg)));
+    await Assert.That(result.JsonEnvelope.Payload.GetProperty("Count").GetInt32()).IsEqualTo(7);
+  }
+
+  [Test]
+  public async Task SerializeEnvelope_AnUntypedEnvelopeWithNoPayload_WritesNullAsObjectAsync() {
+    var serializer = new EnvelopeSerializer(_createTestJsonOptions());
+    IMessageEnvelope envelope = new MessageEnvelope<EnvelopeTestMsg> {
+      MessageId = MessageId.New(),
+      Payload = null!,
+      Hops = [_createTestHop()],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+    };
+
+    var result = serializer.SerializeEnvelope(envelope);
+
+    await Assert.That(result.MessageType).IsEqualTo(TypeNameFormatter.AssemblyQualifiedName(typeof(object)));
+    await Assert.That(result.JsonEnvelope.Payload.ValueKind).IsEqualTo(JsonValueKind.Null);
+  }
+
+  [Test]
+  public async Task SerializeEnvelope_AnUntypedEnvelopeOfJsonElement_IsRefusedAsDoubleSerializationAsync() {
+    var serializer = new EnvelopeSerializer(_createTestJsonOptions());
+    IMessageEnvelope envelope = new MessageEnvelope<JsonElement> {
+      MessageId = MessageId.New(),
+      Payload = JsonElement.Parse("{}"),
+      Hops = [_createTestHop()],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+    };
+
+    await Assert.That(() => serializer.SerializeEnvelope(envelope)).Throws<InvalidOperationException>()
+      .WithMessageContaining("DOUBLE SERIALIZATION DETECTED");
+  }
+
+  [Test]
+  public async Task SerializeEnvelope_ANullUntypedEnvelope_IsRejectedAsync() {
+    var serializer = new EnvelopeSerializer(_createTestJsonOptions());
+
+    await Assert.That(() => serializer.SerializeEnvelope((IMessageEnvelope)null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task SerializeEnvelope_UntypedThroughASerializerWithOnlyTheTypedMember_ForwardsAReferenceTypeEnvelopeAsync() {
+    // A serializer written before the untyped member existed still serves a reference-type message: the envelope is
+    // an envelope of object by covariance, so the default member hands it to the typed one with no generic built at
+    // run time.
+    IEnvelopeSerializer serializer = new TypedOnlySerializer();
+    var envelope = new MessageEnvelope<EnvelopeTestMsg> {
+      MessageId = MessageId.New(),
+      Payload = new EnvelopeTestMsg("forwarded"),
+      Hops = [_createTestHop()],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+    };
+
+    var result = serializer.SerializeEnvelope((IMessageEnvelope)envelope);
+
+    await Assert.That(result.MessageType).IsEqualTo("typed:System.Object");
+    await Assert.That(result.JsonEnvelope.MessageId).IsEqualTo(envelope.MessageId);
+  }
+
+  [Test]
+  public async Task SerializeEnvelope_UntypedThroughASerializerWithOnlyTheTypedMember_RefusesAValueTypeEnvelopeAsync() {
+    IEnvelopeSerializer serializer = new TypedOnlySerializer();
+    IMessageEnvelope envelope = new MessageEnvelope<EnvelopeTestStructMsg> {
+      MessageId = MessageId.New(),
+      Payload = new EnvelopeTestStructMsg(1),
+      Hops = [_createTestHop()],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+    };
+
+    await Assert.That(() => serializer.SerializeEnvelope(envelope)).Throws<NotSupportedException>()
+      .WithMessageContaining(nameof(EnvelopeTestStructMsg));
+  }
+
+  [Test]
+  public async Task SerializeEnvelope_UntypedThroughASerializerWithOnlyTheTypedMember_RejectsNullAsync() {
+    IEnvelopeSerializer serializer = new TypedOnlySerializer();
+
+    await Assert.That(() => serializer.SerializeEnvelope((IMessageEnvelope)null!)).Throws<ArgumentNullException>();
+  }
+
+  /// <summary>Implements only the typed member, as every serializer written before #3137 does.</summary>
+  private sealed class TypedOnlySerializer : IEnvelopeSerializer {
+    public SerializedEnvelope SerializeEnvelope<TMessage>(IMessageEnvelope<TMessage> envelope) =>
+      new(new MessageEnvelope<JsonElement> {
+        MessageId = envelope.MessageId,
+        Payload = JsonElement.Parse("{}"),
+        Hops = [],
+        DispatchContext = envelope.DispatchContext,
+      }, "envelope", "typed:" + typeof(TMessage).FullName);
+
+    public object DeserializeMessage(MessageEnvelope<JsonElement> jsonEnvelope, string messageTypeName) =>
+      throw new NotSupportedException();
+  }
+
+  // ========================================
   // Test Types
   // ========================================
 
@@ -514,11 +647,15 @@ public partial class EnvelopeSerializerTests {
   /// </summary>
   public sealed record EnvelopeTestMsg(string Value);
 
+  /// <summary>A value-type message: its envelope is not an envelope of object, so covariance cannot reach it.</summary>
+  public readonly record struct EnvelopeTestStructMsg(int Count);
+
   /// <summary>
   /// JSON context for envelope test message types.
   /// </summary>
   [JsonSerializable(typeof(EnvelopeTestMsg))]
   [JsonSerializable(typeof(MessageEnvelope<EnvelopeTestMsg>))]
+  [JsonSerializable(typeof(EnvelopeTestStructMsg))]
   [JsonSerializable(typeof(MessageEnvelope<JsonElement>))]
   [JsonSerializable(typeof(object))]
   internal sealed partial class EnvelopeTestJsonContext : JsonSerializerContext;

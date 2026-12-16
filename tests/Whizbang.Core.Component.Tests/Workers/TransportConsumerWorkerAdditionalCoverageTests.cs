@@ -437,16 +437,13 @@ public class TransportConsumerWorkerAdditionalCoverageTests {
 
     await cts.CancelAsync();
 
-    // Assert - the run reached the SERIALIZER step (which rejects this fake envelope type), which is
-    // only possible if the timestamp populator returned early: with a non-MessageEnvelope<JsonElement>
-    // envelope it must skip rather than try to parse the envelope type and rewrite a payload it
-    // cannot address.
-    var contained = logger.Exceptions.OfType<ArgumentException>().ToList();
-    await Assert.That(contained.Count).IsEqualTo(1);
-    await Assert.That(contained[0].Message).Contains("NonJsonEnvelope")
-      .Because("failing at serialization and not earlier is what proves _populateDeliveredAtTimestamp skipped.");
-    await Assert.That(noOpCoordinator.StoredInboxCount).IsEqualTo(0)
-      .Because("an envelope that cannot be serialized must never produce an inbox row.");
+    // Assert - the envelope is stored, which is only possible if the timestamp populator returned early: with a
+    // non-MessageEnvelope<JsonElement> envelope it must skip rather than try to parse the envelope type and rewrite a
+    // payload it cannot address. The untyped serializer member then writes the payload under its runtime type (#3137).
+    await Assert.That(logger.Exceptions).IsEmpty()
+      .Because("nothing before or at serialization may fail for an envelope the populator cannot address");
+    await Assert.That(noOpCoordinator.StoredInboxCount).IsEqualTo(1)
+      .Because("reaching the inbox store is what proves _populateDeliveredAtTimestamp skipped");
   }
 
   // ========================================

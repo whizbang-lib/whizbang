@@ -31,9 +31,23 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
   /// <inheritdoc />
   public SerializedEnvelope SerializeEnvelope<TMessage>(IMessageEnvelope<TMessage> envelope) {
     ArgumentNullException.ThrowIfNull(envelope);
+    return _serialize(envelope, typeof(TMessage));
+  }
 
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/EnvelopeSerializerTests.cs:SerializeEnvelope_AnUntypedEnvelope_WritesThePayloadUnderItsRuntimeTypeAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/EnvelopeSerializerTests.cs:SerializeEnvelope_AnUntypedEnvelopeOfAValueTypeMessage_WritesThePayloadAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/EnvelopeSerializerTests.cs:SerializeEnvelope_AnUntypedEnvelopeWithNoPayload_WritesNullAsObjectAsync</tests>
+  public SerializedEnvelope SerializeEnvelope(IMessageEnvelope envelope) {
+    ArgumentNullException.ThrowIfNull(envelope);
+    return _serialize(envelope, typeof(object));
+  }
+
+  // Both members: the payload's runtime type decides everything; the declared type names a payload that is null, and
+  // the double-serialization report. So no generic needs building for a type known only at run time (#3137).
+  private SerializedEnvelope _serialize(IMessageEnvelope envelope, Type declaredType) {
     var payload = envelope.Payload;
-    var payloadType = payload?.GetType() ?? typeof(TMessage);
+    var payloadType = payload?.GetType() ?? declaredType;
 
     // DEFENSIVE: Detect if payload is JsonElement (should never happen!)
     // This indicates the envelope was already serialized and is being double-serialized
@@ -42,7 +56,7 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
         "DOUBLE SERIALIZATION DETECTED: Payload is JsonElement, which means the envelope was already serialized. " +
         $"MessageId: {envelope.MessageId}. " +
         $"Envelope type: {TypeNameFormatter.DisplayName(envelope.GetType())}. " +
-        $"TMessage type parameter: {TypeNameFormatter.DisplayName(typeof(TMessage))}. " +
+        $"TMessage type parameter: {TypeNameFormatter.DisplayName(declaredType)}. " +
         $"Payload runtime type: {TypeNameFormatter.DisplayName(payloadType)}. " +
         "This is a bug - envelopes should only be serialized once before storage. " +
         "Check if Dispatcher is being passed a JsonElement instead of a strongly-typed message, or if SerializeEnvelope was called with JsonElement as its type parameter.");
@@ -155,6 +169,31 @@ public interface IEnvelopeSerializer {
   /// <param name="envelope">The typed envelope to serialize</param>
   /// <returns>Serialized envelope with type metadata</returns>
   SerializedEnvelope SerializeEnvelope<TMessage>(IMessageEnvelope<TMessage> envelope);
+
+  /// <summary>
+  /// Serializes an envelope whose payload type is known only at run time (a transport consumer reads the envelope by
+  /// the wire type name), with no generic method built for that type at run time, which native AOT cannot guarantee
+  /// (#3137). The payload's runtime type is written, exactly as <see cref="SerializeEnvelope{TMessage}"/> writes it.
+  /// </summary>
+  /// <remarks>
+  /// The default serves a serializer that implements only the typed member: a reference-type message's envelope is an
+  /// envelope of <see cref="object"/> by covariance, and is handed to <c>SerializeEnvelope&lt;object&gt;</c>. A
+  /// value-type message's is not, so it is refused; <see cref="EnvelopeSerializer"/> serves both.
+  /// </remarks>
+  /// <param name="envelope">The envelope to serialize.</param>
+  /// <returns>Serialized envelope with type metadata.</returns>
+  /// <exception cref="NotSupportedException">This serializer implements only the typed member and the payload is a value type.</exception>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/EnvelopeSerializerTests.cs:SerializeEnvelope_UntypedThroughASerializerWithOnlyTheTypedMember_ForwardsAReferenceTypeEnvelopeAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/EnvelopeSerializerTests.cs:SerializeEnvelope_UntypedThroughASerializerWithOnlyTheTypedMember_RefusesAValueTypeEnvelopeAsync</tests>
+  SerializedEnvelope SerializeEnvelope(IMessageEnvelope envelope) {
+    ArgumentNullException.ThrowIfNull(envelope);
+    return envelope is IMessageEnvelope<object> referenceTyped
+      ? SerializeEnvelope<object>(referenceTyped)
+      : throw new NotSupportedException(
+        $"{TypeNameFormatter.DisplayName(GetType())} serializes only typed envelopes, and " +
+        $"{TypeNameFormatter.DisplayName(envelope.GetType())} (a value-type message) is not an envelope of object. Implement " +
+        "SerializeEnvelope(IMessageEnvelope), as EnvelopeSerializer does.");
+  }
 
   /// <summary>
   /// Deserializes a message payload from a JsonElement envelope.
