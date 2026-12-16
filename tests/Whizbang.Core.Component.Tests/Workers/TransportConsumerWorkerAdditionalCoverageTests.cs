@@ -438,7 +438,7 @@ public class TransportConsumerWorkerAdditionalCoverageTests {
     // Assert - the envelope is stored, which is only possible if the timestamp populator returned early: with a
     // non-MessageEnvelope<JsonElement> envelope it must skip rather than try to parse the envelope type and rewrite a
     // payload it cannot address. The untyped serializer member then writes the payload under its runtime type (#3137).
-    // Asserted BEFORE the worker is cancelled: on shutdown the worker logs its OperationCanceledException, so asserting
+    // Asserted BEFORE the worker is canceled: on shutdown the worker logs its OperationCanceledException, so asserting
     // after the cancel raced that log line and failed whenever shutdown won.
     await Assert.That(logger.Exceptions).IsEmpty()
       .Because("nothing before or at serialization may fail for an envelope the populator cannot address");
