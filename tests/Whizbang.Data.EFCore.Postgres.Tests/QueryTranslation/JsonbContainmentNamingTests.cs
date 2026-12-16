@@ -120,22 +120,22 @@ public sealed class JsonbContainmentNamingTests {
   }
 
   /// <summary>
-  /// Every segment of a nested path is the key the document actually uses.
+  /// Every segment of a nested path is the key the document actually uses, the declared one at every level.
   /// </summary>
   /// <remarks>
-  /// Worth reading with the extraction form beside it. Entity Framework applies
-  /// <c>HasJsonPropertyName</c> to the scalar here but not to the complex property that holds it, so
-  /// the document is keyed <c>{Inner,cty}</c> rather than <c>{inr,cty}</c>. The containment form says
-  /// the same thing, because both are built from the provider's own path into the document rather
-  /// than from CLR property names. Whether a particular rename takes effect is Entity Framework's
-  /// business; agreeing with it is ours.
+  /// Entity Framework Core 10.0.0 applied <c>HasJsonPropertyName</c> to the scalar here but not to the complex
+  /// property holding it, so the document was keyed <c>{Inner,cty}</c>; 10.0.16 applies it to both, <c>{inr,cty}</c>.
+  /// The library pins the fixed release (#3139), so every consumer stores and queries the same key, and
+  /// <c>RenamedNestedKeyRewrite</c> moves documents an earlier release wrote. The containment form agrees with
+  /// whichever Entity Framework uses, because both are built from the provider's own path into the document.
   /// </remarks>
   [Test]
   public async Task RenamedNestedPath_UsesTheStoredKeyAtEveryLevelAsync() {
     var city = "here";
     var sql = _rows.Where(x => x.Data.Inner.City == city).ToQueryString();
 
-    await Assert.That(sql).Contains("jsonb_build_object('Inner', jsonb_build_object('cty'", StringComparison.Ordinal);
+    await Assert.That(sql).Contains("jsonb_build_object('inr', jsonb_build_object('cty'", StringComparison.Ordinal);
+    await Assert.That(sql).DoesNotContain("'Inner'", StringComparison.Ordinal);
     await Assert.That(sql).DoesNotContain("'City'", StringComparison.Ordinal);
   }
 
