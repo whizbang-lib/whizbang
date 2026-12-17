@@ -200,6 +200,23 @@ public class RunnerBaseReplayTests {
   }
 
   [Test]
+  public async Task AReplayOfUnversionedEventsFromASnapshotBelowTheEventsAfterIt_StampsTheRowAtTheHighestReplayedIdAsync() {
+    // With no stream versions, the stamp is the higher of the snapshot's id and the highest replayed one (#2519); here the
+    // replayed events sort above the snapshot's, so the replayed frontier wins.
+    var harness = new RbHarness { Snapshots = new RbSnapshots(), SnapshotOptions = new PerspectiveSnapshotOptions { Enabled = false } };
+    var floor = harness.Add(harness.Marked("a"));
+    var late = harness.Add(harness.Marked("b"), versioned: false);
+    harness.Snapshots.Floor = new PerspectiveSnapshotFloor(floor.MessageId.Value, 1, Rb.SnapshotOf(new RbModel { Id = harness.StreamId, Marks = "a" }), null);
+
+    await harness.Runner.RewindAndRunAsync(harness.StreamId, RbHarness.NAME, late.MessageId.Value);
+
+    await Assert.That(string.CompareOrdinal(late.MessageId.Value.ToString("D"), floor.MessageId.Value.ToString("D")) > 0).IsTrue()
+      .Because("positive control: the replayed event sorts above the snapshot's event");
+    await Assert.That(harness.Rows.MetadataOf(harness.StreamId).EventId).IsEqualTo(late.MessageId.Value.ToString("D"))
+      .Because("unversioned, the row is stamped at the highest id it holds, here the replayed event's");
+  }
+
+  [Test]
   public async Task AFullReplayThatFindsNothing_ReportsNoPositionAsync() {
     var harness = new RbHarness();
 

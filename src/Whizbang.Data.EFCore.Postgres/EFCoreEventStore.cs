@@ -328,6 +328,7 @@ public sealed class EFCoreEventStore<TDbContext>(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventCommitSequenceLookupTests.cs:AHotEvent_AnswersItsStamp_OrNoneWhileUnstampedAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventCommitSequenceLookupTests.cs:AnEventInTheTableArchive_AnswersTheStampItWasArchivedWithAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventCommitSequenceLookupTests.cs:AnEventInAnObjectArchive_AnswersTheStampItsPositionIndexKeepsAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventCommitSequenceLookupTests.cs:InsideTheContextsTransaction_TheLookupReadsWhatThatTransactionWroteAsync</tests>
   public async Task<long?> GetCommitSequenceAsync(Guid eventId, CancellationToken cancellationToken = default) {
     var prefix = Whizbang.Data.Postgres.PgIdentifier.QualifyPrefix(
       EFCoreWorkCoordinator<TDbContext>.ResolveSchema(_context.Model, typeof(EventStoreRecord), logger: null));

@@ -634,6 +634,21 @@ public class IntegrityAuditWorkerTests {
     await Assert.That(transport.Published.Count).IsEqualTo(1).Because("the cross-service half of the audit still runs");
   }
 
+  [Test]
+  public async Task CoverageGaps_ACancelledWriteOfTheCount_StopsTheAudit_RatherThanBeingLoggedAsAFailureAsync() {
+    var coordinator = new AuditCoordinator {
+      Gaps = [new PerspectiveCoverageGap { StreamId = TrackedGuid.New().Value, PerspectiveName = "First", EventCount = 1 }],
+      HealthFactFailure = new OperationCanceledException("the host is stopping"),
+    };
+    var logger = new MessageLogger();
+    var worker = _buildWorker(coordinator, new CaptureDispatcher(), new CaptureTransport(),
+      new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.ReportOnly }, logger: logger);
+
+    await Assert.That(async () => await worker.RunAuditOnceAsync(CancellationToken.None)).Throws<OperationCanceledException>()
+      .Because("a cancellation is the host stopping the audit, never a failed write to log and step past");
+    await Assert.That(logger.Saw("could not record the count for the integrity health report")).IsFalse();
+  }
+
   // ── startup audit timing ────────────────────────────────────────────────
 
   [Test]

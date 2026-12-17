@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -31,6 +32,23 @@ public class EventCommitSequenceLookupTests : EFCoreTestBase {
     await Assert.That(await _store().GetCommitSequenceAsync(ids[0])).IsEqualTo(await EventCommitSequenceSeed.StampOfAsync(ConnectionString, ids[0]));
     await Assert.That(await _store().GetCommitSequenceAsync(ids[1])).IsNull().Because("a hot event not stamped yet has no sequence");
     await Assert.That(await _store().GetCommitSequenceAsync(Guid.CreateVersion7())).IsNull().Because("the control: an event the store never held");
+  }
+
+  [Test]
+  public async Task InsideTheContextsTransaction_TheLookupReadsWhatThatTransactionWroteAsync() {
+    var (_, ids) = await EventCommitSequenceSeed.SeedAsync(ConnectionString, 1);
+    var committed = await EventCommitSequenceSeed.StampOfAsync(ConnectionString, ids[0]);
+    await using var context = new WorkCoordinationDbContext(DbContextOptions);
+    var store = new EFCoreEventStore<WorkCoordinationDbContext>(context);
+    await using var transaction = await context.Database.BeginTransactionAsync();
+    await context.Database.ExecuteSqlRawAsync(
+      "UPDATE wh_event_store SET commit_sequence = commit_sequence + 1000000 WHERE event_id = {0}", ids[0]);
+
+    await Assert.That(await store.GetCommitSequenceAsync(ids[0])).IsEqualTo(committed + 1000000)
+      .Because("a replay inside the caller's transaction reads the stamp that transaction wrote, on its connection");
+    await Assert.That(await _store().GetCommitSequenceAsync(ids[0])).IsEqualTo(committed)
+      .Because("the control: another context does not see the uncommitted write");
+    await transaction.RollbackAsync();
   }
 
   [Test]
