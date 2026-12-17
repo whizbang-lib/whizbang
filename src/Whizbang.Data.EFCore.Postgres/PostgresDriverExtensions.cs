@@ -503,6 +503,12 @@ public static class PostgresDriverExtensions {
         // <docs>fundamentals/messaging/collective-events#absences</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Singleton<global::Whizbang.Core.Startup.IStartupStep, global::Whizbang.Data.Postgres.Collective.CollectiveModelRegistrationStartupStep>(
           static sp => new global::Whizbang.Data.Postgres.Collective.CollectiveModelRegistrationStartupStep(sp)));
+        // TURNKEY: #3159: before an instance becomes ready, every perspective table keeps record lives in its catalog
+        // exactly where its context's model maps them; otherwise startup stops, naming each table, because a read through
+        // the model and a write would disagree on which record is live.
+        // <docs>operations/infrastructure/migrations#perspective-record-lives</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Singleton<global::Whizbang.Core.Startup.IStartupStep, Perspectives.PerspectiveLivesAgreementStartupStep>(
+          Perspectives.PerspectiveLivesAgreementStartupStep.FromServices));
         // TURNKEY: the maintenance step that converts audit records written before the pointer default (#1588) to the
         // pointer form (#2326), keeping the bodies of [AuditEvent(IncludeBody = true)] types, under the maintainer duty.
         // <docs>fundamentals/events/system-events#audit-body</docs>
