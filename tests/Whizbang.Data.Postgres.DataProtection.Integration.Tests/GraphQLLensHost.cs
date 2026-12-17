@@ -143,7 +143,7 @@ public sealed class GraphQLLensHost : IAsyncInitializer, IAsyncDisposable {
   }
 
   private static ImmutableScopeContext _callerIn(string tenant, bool shouldPropagate) =>
-    new ImmutableScopeContext(new SecurityExtraction {
+    new(new SecurityExtraction {
       Scope = new PerspectiveScope { TenantId = tenant },
       Roles = new HashSet<string>(),
       Permissions = new HashSet<Permission>(),
