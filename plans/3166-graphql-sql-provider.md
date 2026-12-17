@@ -18,7 +18,12 @@ regression baseline on today's LINQ path, then the shared member SQL and the gen
 | PR 1, step A: regression baseline on the LINQ path (every member kind, schema and results) | done: 191 tests green, schema pinned; findings below |
 | PR 1, step B: `PerspectiveMemberSql` extracted, collective SQL byte-for-byte unchanged | done: golden corpus (95 predicates, SQL, parameters with types, index candidates, refusals) pinned on the old code and unchanged after; Dapper 2357/2357 |
 | PR 1, step C: generated member map (`PerspectiveQueryMemberRegistry`, `PerspectiveQueryMemberGenerator`) | done: registry 9 tests, generator 20 tests, and a cross-check that every filter field the built schema offers on each baseline model resolves to a member of the same shape (12 models) |
-| PR 2: the provider, passing the same baseline with identical schema and results | not started |
+| PR 2, engine switch (`Whizbang:Core:QueryEngine`, `WhizbangSql` default, `EFCore`), dialect seam and leak test | done |
+| PR 2, the provider (filter, sort, paging, projection) and the protected-member guard, over both engines in one baseline | done: 211 cases on both engines, identical schemas pinned (`baseline.graphql`, `baseline.sql.graphql`), only recorded fixes differ |
+| PR 2, `char` as a one-character String (output, filter, sort; both engines) | done |
+| PR 2, #3178 (lens registration adds `Query`), #3180 (sample catalog on generated lens fields, `DefaultFilter`) | done; sample build to verify |
+| PR 2, polymorphic subtype members in filter and sort inputs (SQL engine) | not started: query model, dialect and guard support it; schema inputs and translator wiring remain |
+| PR 2, vector distance ordering through GraphQL (SQL engine) | not started: dialect renders it; the GraphQL argument remains |
 | Native proof (phase 6) | waits on bundle 3 (`feat/aot-wave3`: native GraphQL host, packaged rooting) |
 
 ## Owner decisions (2026-12-16)
