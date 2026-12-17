@@ -56,18 +56,17 @@ public sealed class EFCorePerspectiveQuerySource<TModel, TContext>(
     // #2918: the rows this read materializes open their sealed members with the service's keys.
     ProtectedDocumentMembers.UseKeysOf(context);
     // The protected-member guard, against the service's default storage now that its keys are named (#2918).
-    query = PerspectiveProtectedQuery.Guard(
-      typeof(TModel), query, ProtectedDocuments.Current?.DefaultProjectionStorage ?? ProtectedStorage.Ciphertext);
+    query = PerspectiveProtectedQuery.Guard(typeof(TModel), query, EFCorePerspectiveQuerySourceParts.DefaultStorage(ProtectedDocuments.Current));
     var connection = (NpgsqlConnection)context.Database.GetDbConnection();
     var opened = connection.State != ConnectionState.Open;
     if (opened) {
       await connection.OpenAsync(cancellationToken);
     }
     try {
-      var ttl = PerspectiveTtlRegistry.ResolveSeconds(typeof(TModel));
       var request = new PerspectiveSqlRequest(
         typeof(TModel), _qualified(context), scopePredicate, PerspectiveRecordSet.Live, TableHasLives: false,
-        ExpiresAfterSeconds: ttl >= 0 ? ttl : null, DateTime.UtcNow, query, SplitColumns: [], Database: connection.Database);
+        ExpiresAfterSeconds: EFCorePerspectiveQuerySourceParts.ExpiresAfter(PerspectiveTtlRegistry.ResolveSeconds(typeof(TModel))), DateTime.UtcNow, query,
+        SplitColumns: [], Database: connection.Database);
       return await PostgresPerspectiveQueryReader.ReadAsync<TModel>(
         connection, PostgresPerspectiveSqlDialect.Instance, request, PerspectiveDocumentSerialization.Options, includeTotalCount, cancellationToken);
     } finally {
@@ -80,10 +79,23 @@ public sealed class EFCorePerspectiveQuerySource<TModel, TContext>(
   // The table as the context maps it, schema included, so a context outside the search path reads its own table.
   private string _qualified(DbContext context) {
     var entity = context.Model.FindEntityType(typeof(PerspectiveRow<TModel>));
-    var schema = entity?.GetSchema();
-    var name = entity?.GetTableName() ?? table;
+    return EFCorePerspectiveQuerySourceParts.QualifiedTable(entity?.GetSchema(), entity?.GetTableName(), table);
+  }
+}
+
+/// <summary>The parts of <see cref="EFCorePerspectiveQuerySource{TModel, TContext}"/> that depend only on how the context and the service are set up.</summary>
+internal static class EFCorePerspectiveQuerySourceParts {
+  /// <summary>The table as quoted SQL: its schema when the context maps one, its mapped name, else the registered name.</summary>
+  internal static string QualifiedTable(string? schema, string? mapped, string table) {
+    var name = mapped ?? table;
     return schema is null ? _quote(name) : _quote(schema) + "." + _quote(name);
   }
 
+  /// <summary>How a protected member is stored when the service names no default: sealed.</summary>
+  internal static ProtectedStorage DefaultStorage(ProtectedPayloadLeases? current) =>
+    current?.DefaultProjectionStorage ?? ProtectedStorage.Ciphertext;
+
+  /// <summary>A model's time to live as the request takes it: none when the registry has none (a negative value).</summary>
+  internal static int? ExpiresAfter(int ttlSeconds) => ttlSeconds >= 0 ? ttlSeconds : null;
   private static string _quote(string identifier) => "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
 }

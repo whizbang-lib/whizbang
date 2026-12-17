@@ -338,4 +338,30 @@ public class PostgresPerspectiveSqlDialectTests {
     await Assert.That(_where(_select(new QueryProtectedLookup(_data(_m("Email", typeof(string))), [null], NotEqual: true))))
       .IsEqualTo("(jsonb_extract_path_text(r.data, 'Email', 'h') IS NOT NULL)");
   }
+
+#pragma warning disable CA1036 // A test double: only the dialect reads it.
+  public readonly struct DialectRefId(Guid value) : Whizbang.Core.IWhizbangId {
+    public Guid ToGuid() => value;
+    public bool IsTimeOrdered => true;
+    public bool SubMillisecondPrecision => false;
+    public DateTimeOffset Timestamp => default;
+    public bool Equals(Whizbang.Core.IWhizbangId? other) => other is not null && other.ToGuid() == value;
+    public int CompareTo(Whizbang.Core.IWhizbangId? other) => other is null ? 1 : value.CompareTo(other.ToGuid());
+  }
+#pragma warning restore CA1036
+
+  [Test]
+  public async Task AListOfStrongIds_ComparesEachElementAsTheIdItStoresAsync() {
+    var related = new PerspectiveQueryMember("Related", "Related", typeof(List<DialectRefId>), PerspectiveQueryMemberShape.List) {
+      Element = _m("", typeof(DialectRefId)),
+    };
+    var id = Guid.Parse("01900000-0000-7000-8000-0000000000a1");
+    var element = new QueryComparison(new QueryMemberPath(PerspectiveRowPart.Element, []), QueryComparisonOperator.Equal, new DialectRefId(id));
+
+    var statement = _select(new QueryQuantified(_data(related), QueryQuantifier.Some, element));
+
+    // An element stored as the id's object form or as the bare id reads the same.
+    await Assert.That(_where(statement)).Contains("LIKE '{%' THEN jsonb_extract_path_text(");
+    await Assert.That(_where(statement)).Contains("::uuid)");
+  }
 }

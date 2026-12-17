@@ -27,6 +27,29 @@ public sealed record EngineItem {
   public List<EngineLine> Lines { get; init; } = [];
   public Dictionary<string, int> Counts { get; init; } = [];
   public float[]? Embedding { get; init; }
+  public EngineShape? Shape { get; init; }
+}
+
+/// <summary>An abstract member, stored with its discriminator.</summary>
+public abstract record EngineShape {
+  public string Label { get; init; } = "";
+}
+
+/// <summary>A subtype of <see cref="EngineShape"/>.</summary>
+public sealed record EngineCircle : EngineShape {
+  public double Radius { get; init; }
+}
+
+/// <summary>The filter input of <see cref="EngineShape"/> with its subtype field, as the generator declares it.</summary>
+public sealed class EngineShapeFilterInput : global::HotChocolate.Data.Filters.FilterInputType<EngineShape> {
+  protected override void Configure(IFilterInputTypeDescriptor<EngineShape> descriptor) =>
+    descriptor.Field(value => value as EngineCircle).Name("asEngineCircle");
+}
+
+/// <summary>The sort input of <see cref="EngineShape"/> with its subtype field, as the generator declares it.</summary>
+public sealed class EngineShapeSortInput : global::HotChocolate.Data.Sorting.SortInputType<EngineShape> {
+  protected override void Configure(ISortInputTypeDescriptor<EngineShape> descriptor) =>
+    descriptor.Field(value => value as EngineCircle).Name("asEngineCircle");
 }
 
 /// <summary>An enumeration the engine binds by name.</summary>
@@ -71,6 +94,11 @@ public class WhizbangSqlEngineTranslationTests {
       new PerspectiveQueryMember("Embedding", "Embedding", typeof(float[]), PerspectiveQueryMemberShape.List) {
         Element = _scalar("", typeof(float)),
       },
+      new PerspectiveQueryMember("Shape", "Shape", typeof(EngineShape), PerspectiveQueryMemberShape.Composite) {
+        Members = [_scalar("Label", typeof(string))],
+        Discriminator = "$type",
+        Subtypes = [new PerspectiveQueryMemberSubtype("EngineCircle", typeof(EngineCircle), [_scalar("Radius", typeof(double)), _scalar("Label", typeof(string))])],
+      },
     ]);
   }
 
@@ -102,6 +130,8 @@ public class WhizbangSqlEngineTranslationTests {
     var services = new ServiceCollection();
     services.AddGraphQL()
       .AddWhizbangLenses()
+      .AddConvention<IFilterConvention>(new FilterConventionExtension(d => d.BindRuntimeType<EngineShape, EngineShapeFilterInput>()))
+      .AddConvention<ISortConvention>(new SortConventionExtension(d => d.BindRuntimeType<EngineShape, EngineShapeSortInput>()))
       .AddQueryType(d => {
         d.Name(OperationTypeNames.Query);
         var field = d.Field("items");
@@ -296,6 +326,14 @@ public class WhizbangSqlEngineTranslationTests {
       await Assert.That(() => PerspectiveFilterTranslator.Translate(typeof(EngineItem), filter, _literal(literal)))
         .Throws<GraphQLException>().Because(literal);
     }
+    await Assert.That(() => PerspectiveFilterTranslator.Translate(typeof(EngineItem), filter, _literal("{ data: { shape: { asEngineCircle: 1 } } }")))
+      .Throws<GraphQLException>();
+    var subtype = PerspectiveFilterTranslator.Translate(typeof(EngineItem), filter, _literal("{ data: { shape: { asEngineCircle: { radius: { gt: 1 } } } } }"));
+    await Assert.That(((QuerySubtype)subtype!).Subtype.Discriminator).IsEqualTo("EngineCircle");
+    var bySubtype = PerspectiveSortTranslator.Translate(typeof(EngineItem), sort, _literal("{ data: { shape: { asEngineCircle: { radius: DESC } } } }"));
+    await Assert.That(((QueryMemberOrder)bySubtype.Single()).Subtype!.Discriminator).IsEqualTo("EngineCircle");
+    await Assert.That(() => PerspectiveSortTranslator.Translate(typeof(EngineItem), sort, _literal("{ data: { shape: { asEngineCircle: DESC } } }")))
+      .Throws<GraphQLException>();
     // A lone value where a list is declared is read as a list of one.
     var single = PerspectiveFilterTranslator.Translate(typeof(EngineItem), filter, _literal("{ data: { name: { in: \"a\" } } }"));
     await Assert.That(((QueryMembership)single!).Values).Count().IsEqualTo(1);
