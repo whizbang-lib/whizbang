@@ -72,8 +72,10 @@ public partial class StreamOrderOneImplementationGuardTests {
     + @"|\bstatic\s+\w+\s*=>\s*\w+\." + CSHARP_POSITION + @"\b"
     + @"|\b(?:OrderBy|OrderByDescending|ThenBy|ThenByDescending)\s*\(\s*(?:originSequence|originVersion)\b"
     + @"|\b(?:lag|lead)\s*\([^)]*?\b(?:origin_commit_sequence|origin_stream_version|event_id|message_id)\b"
-    // #3135 audit: an id read out of a row's JSON and compared as text in SQL a driver builds.
-    + @"|->>\s*'(?:EventId|MessageId)'\s*\)?\s*[<>]",
+    // #3135 audit: an id read out of a row's JSON and compared as text in SQL a driver builds. #3153: on either side of
+    // the comparison, and cast or not; an inequality (<>) orders nothing and is not one.
+    + @"|->>\s*'(?:EventId|MessageId)'\s*\)?(?:\s*::\s*\w+)?\s*(?:<(?![>=])|<=|>)"
+    + @"|(?:<(?![>=])|<=|(?<!<)>=?)\s*\(*\s*[\w.{}@]*->>\s*'(?:EventId|MessageId)'",
     RegexOptions.IgnoreCase)]
   private static partial Regex CSharpOrders();
 
@@ -130,10 +132,6 @@ public partial class StreamOrderOneImplementationGuardTests {
       + "LastInReplayOrderVersionFirstTests.OverManyRandomStreams_WhenItNamesAnEvent_ItIsTheOneAFullReplayFoldsLastAsync"),
     ("LastInReplayOrder.cs", "_byOrigin, static e => e.SourceCommitSequence)",
       "the same incremental last event, under rule 1"),
-    ("PerspectiveRowVersionCommands.cs", "{incoming}->>'EventId' >= hc.history_changed_at::text",
-      "a row's event ids compared as text in SQL the driver builds: filed as #3153 and fixed there, not here"),
-    ("PerspectiveRowVersionCommands.cs", "{incoming}->>'EventId' >= {qualifiedTable}.metadata->>'EventId'",
-      "the same, #3153"),
     ("RebuildRowRouting.cs", "candidate.SourceCommitSequence < current.SourceCommitSequence",
       "merges several streams of one origin onto one row: a commit sequence is a position across streams, and each "
       + "stream was ordered by ReplayEventOrder before the merge"),
@@ -251,8 +249,12 @@ public partial class StreamOrderOneImplementationGuardTests {
       "var c = items.OrderBy(originVersion).ToList();",
       "const string Sql = \"SELECT lag(es.event_id) OVER (ORDER BY es.version) FROM wh_event_store es\";",
       "var e = $\"{incoming}->>'EventId' >= {table}.metadata->>'EventId'\";",
+      "var f = $\"{table}.metadata->>'CommitSequence' IS NULL OR x.id < ({incoming}->>'EventId')::uuid\";",
+      "var g = $\"({incoming}->>'MessageId')::uuid > s.event_id\";",
       "// events.OrderBy(e => e.SourceCommitSequence) is how a comment reads",
       "var d = events.OrderBy(e => e.LocalStreamVersion).ToList();",
+      "var h = $\"{table}.metadata->>'EventId' IS NULL OR wb.event_id = ({incoming}->>'EventId')::uuid\";",
+      "var i = $\"AND (t.metadata->>'EventId')::uuid <> {key} AND {key} <> (t.metadata->>'MessageId')::uuid\";",
     ];
 
     var sqlFlagged = _sqlFindings(functions).Select(f => f.Function).Distinct().Order(StringComparer.Ordinal).ToList();
@@ -263,10 +265,11 @@ public partial class StreamOrderOneImplementationGuardTests {
       .Because("a neighbor inversion, a ranking by an origin position, two positions compared and a position and an id "
         + "compared as one row value against a variable, and two ids compared, are each flagged; a function that reads the one implementation, "
         + "the implementation itself and a comment are not");
-    await Assert.That(csharpFlagged).IsEquivalentTo([csharp[0], csharp[1], csharp[2], csharp[3], csharp[4], csharp[5]],
+    await Assert.That(csharpFlagged).IsEquivalentTo([csharp[0], csharp[1], csharp[2], csharp[3], csharp[4], csharp[5], csharp[6], csharp[7]],
       TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("a sort on an origin position, two compared, one handed over as a key, a delegate sort key, a neighbor "
-        + "read in SQL text and ids compared as JSON text are each flagged; a sort by the local version and a comment are not");
+        + "read in SQL text and ids compared as JSON text (#3153: on the right of the comparison too, and cast) are each "
+        + "flagged; a sort by the local version, a comment and an id matched for equality or inequality are not");
   }
 
   private sealed record Finding(string Function, string Text);

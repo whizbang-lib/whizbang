@@ -336,17 +336,28 @@ public class PerspectiveRowVersionIntegrationTests : EFCoreTestBase {
     await Assert.That((await _rowAsync(id)).Data.Name).IsEqualTo("newer");
   }
 
+  /// <summary>
+  /// A versioned row skips, quietly, an event its stream holds before the row's own (#3153: by stream version; the earlier
+  /// event carries the higher id, so ordering on ids would have written it).
+  /// </summary>
   [Test]
-  public async Task Upsert_OnTheCurrentVersion_ForAVersionedTarget_WithAnOlderEvent_IsSkippedQuietlyAsync() {
+  public async Task Upsert_OnTheCurrentVersion_ForAVersionedTarget_WithAnEarlierStreamEvent_IsSkippedQuietlyAsync() {
     var id = Guid.CreateVersion7();
+    const string earlierInTheStream = "019f0001-0000-7aaa-8000-000000000001";
+    const string rowsOwn = "019f0000-0000-7aaa-8000-000000000001";
     await using var context = CreateDbContext();
+    foreach (var (eventId, version) in new[] { (earlierInTheStream, 1), (rowsOwn, 2) }) {
+      _ = await context.Database.ExecuteSqlRawAsync(
+        "INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version) "
+        + "VALUES ({0}, {1}, {1}, 'Tests', 'Tests.Event, Tests', {2})", Guid.Parse(eventId), id, version);
+    }
     var store = new EFCorePostgresPerspectiveStore<VersionedItem>(context, "wh_per_versioned_item__store");
     await store.UpsertAsync(id, new VersionedItem { Id = id, State = "Completed", Value = 2 }, new PerspectiveScope(), false,
-      _meta(eventId: "019f0001-0000-7aaa-8000-000000000001"), PerspectiveRowVersion.Absent);
+      _meta(eventId: rowsOwn), PerspectiveRowVersion.Absent);
     var read = await store.ReadForApplyAsync(id);
 
     await store.UpsertAsync(id, new VersionedItem { Id = id, State = "Running", Value = 1 }, new PerspectiveScope(), false,
-      _meta(eventId: "019f0000-0000-7aaa-8000-000000000001"), read.Version);
+      _meta(eventId: earlierInTheStream), read.Version);
 
     await using var verify = CreateDbContext();
     var row = await verify.Set<PerspectiveRow<VersionedItem>>().AsNoTracking().SingleAsync(r => r.Id == id);
