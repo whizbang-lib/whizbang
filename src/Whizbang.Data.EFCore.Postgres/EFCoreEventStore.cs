@@ -319,17 +319,30 @@ public sealed class EFCoreEventStore<TDbContext>(
   }
 
   /// <summary>
-  /// Slice 26.11 — resolves the commit_sequence stamped on a given event_id. Cheap
-  /// single-row query used at snapshot creation time so the snapshot anchors on
-  /// commit_sequence for deterministic rewind.
+  /// Slice 26.11: the commit_sequence stamped on a given event_id, used at snapshot creation time so the snapshot anchors
+  /// on commit_sequence for deterministic rewind, and where a replay starts. #3193: read wherever the event lives (the hot
+  /// store, else the table archive, else an object archive's position index, <c>ArchivedStreamHistorySql.CommitSequenceOf</c>),
+  /// so a replay from a snapshot whose event was archived does not read it as unstamped.
   /// </summary>
+  /// <docs>fundamentals/events/archive-store#version-questions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventCommitSequenceLookupTests.cs:AHotEvent_AnswersItsStamp_OrNoneWhileUnstampedAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventCommitSequenceLookupTests.cs:AnEventInTheTableArchive_AnswersTheStampItWasArchivedWithAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventCommitSequenceLookupTests.cs:AnEventInAnObjectArchive_AnswersTheStampItsPositionIndexKeepsAsync</tests>
   public async Task<long?> GetCommitSequenceAsync(Guid eventId, CancellationToken cancellationToken = default) {
-    var record = await _context.Set<EventStoreRecord>()
-      .AsNoTracking()
-      .Where(e => e.Id == eventId)
-      .Select(e => new { e.CommitSequence })
-      .FirstOrDefaultAsync(cancellationToken);
-    return record?.CommitSequence;
+    var prefix = Whizbang.Data.Postgres.PgIdentifier.QualifyPrefix(
+      EFCoreWorkCoordinator<TDbContext>.ResolveSchema(_context.Model, typeof(EventStoreRecord), logger: null));
+    await _context.Database.OpenConnectionAsync(cancellationToken);
+    try {
+      await using var command = _context.Database.GetDbConnection().CreateWhizbangCommand();
+      command.Transaction = _context.Database.CurrentTransaction?.GetDbTransaction();
+#pragma warning disable S2077 // The schema prefix is quoted from the EF model, never from input; values are parameters.
+      command.CommandText = Whizbang.Data.Postgres.ArchivedStreamHistorySql.CommitSequenceOf(prefix);
+#pragma warning restore S2077
+      command.Parameters.Add(new NpgsqlParameter("EventId", NpgsqlDbType.Uuid) { Value = eventId });
+      return await command.ExecuteScalarAsync(cancellationToken) as long?;
+    } finally {
+      await _context.Database.CloseConnectionAsync();
+    }
   }
 
   /// <summary>

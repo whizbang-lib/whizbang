@@ -40,5 +40,6 @@ public partial class DapperPostgresEventStore {
     OriginServiceId = row.Guid("OriginServiceId"),
     OriginCommitSequence = row.Int64("OriginCommitSequence"),
     OriginStreamVersion = row.Int64("OriginStreamVersion"),
+    CommitSequence = row.Int64("CommitSequence"),
   };
 }
