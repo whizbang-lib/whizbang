@@ -82,7 +82,7 @@
       "name": "wh_integrity_exclusions", "order": "event_id",
       "scrub": { "tenant_scope": "tenant", "event_type": "type", "reason": "redact", "marked_by": "service" }, "churn": ["asked_at"]
     },
-    { "name": "wh_integrity_health_facts", "order": "origin_service_id, fact", "scrub": { "fact": "keep" }, "churn": ["recorded_at"] },
+    { "name": "wh_integrity_health_facts", "order": "origin_service_id, fact", "scrub": { "fact": "keep" }, "heartbeat": ["recorded_at"] },
     {
       "name": "wh_integrity_known_origins", "order": "origin_service_id",
       "scrub": { "origin_service_name": "service", "request_topic": "service" }, "heartbeat": ["last_checkpoint_at", "last_asked_at"]
@@ -108,7 +108,7 @@
     },
     { "name": "wh_integrity_reattribution", "order": "singleton", "scrub": { "ownership_fingerprint": "keep" }, "churn": ["updated_at"] },
     { "name": "wh_integrity_seal_narrowing_pins", "order": "origin_service_id", "churn": ["pinned_at"] },
-    { "name": "wh_integrity_seal_stops", "order": "origin_service_id", "scrub": { "reason": "keep" }, "churn": ["recorded_at"] },
+    { "name": "wh_integrity_seal_stops", "order": "origin_service_id", "scrub": { "reason": "keep" }, "heartbeat": ["recorded_at"] },
     { "name": "wh_integrity_seals", "order": "origin_service_id", "heartbeat": ["updated_at"] },
     { "name": "wh_integrity_uncarried_cuts", "order": "stream_id", "churn": ["recorded_at"] },
     {
