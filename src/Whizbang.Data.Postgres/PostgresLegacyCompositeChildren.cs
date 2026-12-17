@@ -122,7 +122,7 @@ public sealed partial class PostgresLegacyCompositeChildren : ILegacyCompositeCh
       "excluded" => (true, LegacyCompositeChildState.Excluded),
       "eligible_duplicate" => (true, LegacyCompositeChildState.EligibleDuplicate),
       "waiting" => (true, LegacyCompositeChildState.Waiting),
-      _ => (false, default(LegacyCompositeChildState)),
+      _ => (false, default),
     };
     return known;
   }

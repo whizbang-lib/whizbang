@@ -73,7 +73,8 @@ public partial class LegacyCompositeChildrenApiTests : EFCoreTestBase {
     await Assert.That(report.Counts.Single(c => c.State == LegacyCompositeChildState.Placed).SampleEventIds).IsEquivalentTo([placed]);
     await Assert.That(report.Counts.Single(c => c.State == LegacyCompositeChildState.EligibleDuplicate).SampleEventIds)
       .IsEquivalentTo([eligible]);
-    await Assert.That(new[] { waitingA.Id, waitingB.Id })
+    Guid[] waiting = [waitingA.Id, waitingB.Id];
+    await Assert.That(waiting)
       .Contains(report.Counts.Single(c => c.State == LegacyCompositeChildState.Waiting).SampleEventIds[0]);
     await Assert.That((await _children(options).IdentifyAsync(TrackedGuid.New().Value)).Counts).IsEmpty()
       .Because("one origin is asked for alone");

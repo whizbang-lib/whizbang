@@ -5012,7 +5012,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_GENERATION, generation));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_from", from));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, from));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", until));
       return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }, cancellationToken);
@@ -5025,7 +5025,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_walk_from")}(@p_origin, @p_from)";
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_from", from));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, from));
       return ScalarResult.LongOrZero(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
     }, cancellationToken);
 
@@ -5162,7 +5162,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_reason", reason));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_from", from));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, from));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", until));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_at", at));
       return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);

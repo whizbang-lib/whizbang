@@ -181,34 +181,34 @@ public partial class CursorOriginMarksSqlTests {
     var unflagged = await s.LeaseForEmitAsync(s.Id(70), s.OriginA, 700, 70);
     // The first measurement in a fresh schema reads differently from every later one; it is taken and discarded.
     _ = await s.MeasureEmitAsync(unflagged, CONFIRMING_DEFINITION);
-    var before = await s.MeasureEmitAsync(unflagged, SCREEN_DEFINITION);
-    var after = await s.MeasureEmitAsync(unflagged, CONFIRMING_DEFINITION);
+    var (beforeRows, beforeDeclared) = await s.MeasureEmitAsync(unflagged, SCREEN_DEFINITION);
+    var (afterRows, afterDeclared) = await s.MeasureEmitAsync(unflagged, CONFIRMING_DEFINITION);
     // Stored for good, so the flagged one below is not held behind it in the inbox.
     await s.EmitAsync(unflagged);
     await s.CompleteAsync(last: s.Id(70), applied: [s.Id(70)]);
     // Inverted sequences: flagged by the screen (sequence 5 is below the applied 700), not moved by the order (version 71).
     var flagged = await s.LeaseForEmitAsync(s.Id(71), s.OriginA, 5, 71);
     _ = await s.MeasureEmitAsync(flagged, CONFIRMING_DEFINITION);
-    var screened = await s.MeasureEmitAsync(flagged, SCREEN_DEFINITION);
-    var confirmed = await s.MeasureEmitAsync(flagged, CONFIRMING_DEFINITION);
-    Console.WriteLine($"unflagged under 1355: {before.Rows}\nunflagged under 1431: {after.Rows}\n"
-      + $"flagged under 1355: {screened.Rows} (declared {screened.Declared})\nflagged under 1431: {confirmed.Rows} (declared {confirmed.Declared})");
+    var (screenedRows, screenedDeclared) = await s.MeasureEmitAsync(flagged, SCREEN_DEFINITION);
+    var (confirmedRows, confirmedDeclared) = await s.MeasureEmitAsync(flagged, CONFIRMING_DEFINITION);
+    Console.WriteLine($"unflagged under 1355: {beforeRows}\nunflagged under 1431: {afterRows}\n"
+      + $"flagged under 1355: {screenedRows} (declared {screenedDeclared})\nflagged under 1431: {confirmedRows} (declared {confirmedDeclared})");
 
-    await Assert.That(after.Rows.Total).IsEqualTo(before.Rows.Total)
-      .Because($"an unflagged receipt reads exactly what it did: before {before.Rows}, after {after.Rows}");
-    await Assert.That(before.Declared || after.Declared).IsFalse().Because("precondition: the newcomer is in order");
-    await Assert.That(screened.Declared).IsTrue().Because("positive control: the screen alone flags the inverted newcomer");
-    await Assert.That(confirmed.Declared).IsFalse().Because("the order does not move it, so it is not declared");
+    await Assert.That(afterRows.Total).IsEqualTo(beforeRows.Total)
+      .Because($"an unflagged receipt reads exactly what it did: before {beforeRows}, after {afterRows}");
+    await Assert.That(beforeDeclared || afterDeclared).IsFalse().Because("precondition: the newcomer is in order");
+    await Assert.That(screenedDeclared).IsTrue().Because("positive control: the screen alone flags the inverted newcomer");
+    await Assert.That(confirmedDeclared).IsFalse().Because("the order does not move it, so it is not declared");
     // 63 received events: the 60, the unversioned one and the two newcomers. The associations are a configuration table,
     // read once for the perspective's event types.
     var associations = await s.CountAsync("SELECT count(*) FROM wh_message_associations");
-    long added(string relation) => _rowsOf(confirmed.Rows, relation) - _rowsOf(screened.Rows, relation);
+    long added(string relation) => _rowsOf(confirmedRows, relation) - _rowsOf(screenedRows, relation);
     await Assert.That(added("wh_event_store")).IsGreaterThan(0).And.IsLessThanOrEqualTo(3 * 63)
-      .Because($"the order reads the stream's received events once, and the origin and the cursor's event by key: {screened.Rows}, then {confirmed.Rows}");
+      .Because($"the order reads the stream's received events once, and the origin and the cursor's event by key: {screenedRows}, then {confirmedRows}");
     await Assert.That(added("wh_message_associations")).IsLessThanOrEqualTo(associations)
       .Because("the perspective's event types are read once");
-    await Assert.That(confirmed.Rows.Total - screened.Rows.Total).IsLessThanOrEqualTo((3 * 63) + associations + 4)
-      .Because($"nothing else is read: {screened.Rows}, then {confirmed.Rows}");
+    await Assert.That(confirmedRows.Total - screenedRows.Total).IsLessThanOrEqualTo((3 * 63) + associations + 4)
+      .Because($"nothing else is read: {screenedRows}, then {confirmedRows}");
   }
 
   private static long _rowsOf(RowsReadResult result, string relation) =>

@@ -230,7 +230,7 @@ AS $$
          CASE WHEN j.is_service THEN NULL ELSE COALESCE(j.held, 0) > GREATEST(p_cap, 1) END,
          j.doc
   FROM judged j
-  ORDER BY j.is_service, j.why IS NULL, j.origin;
+  ORDER BY j.is_service ASC, j.why IS NULL ASC, j.origin ASC;
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_health_report(INTEGER, INTEGER) IS

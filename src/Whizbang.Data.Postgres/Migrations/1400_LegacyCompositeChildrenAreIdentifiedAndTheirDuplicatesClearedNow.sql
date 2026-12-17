@@ -379,7 +379,7 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_legacy_composite_children(
   FROM status s
   LEFT JOIN grouped g ON true
   WHERE g.state IS NOT NULL OR s.truncated
-  ORDER BY g.origin_service_id, g.tenant_scope, g.event_type, g.state;
+  ORDER BY g.origin_service_id ASC, g.tenant_scope ASC, g.event_type ASC, g.state ASC;
 $$ LANGUAGE sql STABLE;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_legacy_composite_children(UUID, INTEGER, INTEGER) IS

@@ -4377,8 +4377,8 @@ public partial class IntegrityManifestReceptorTests {
     await Assert.That(coordinator.SealAdvancedTo).IsNull()
       .Because("a seal never passes an event nobody positioned, placed or excluded (#3014, owner's decision 2A): the held "
         + "events may complete the window, but until they are placed in it the window is undecided");
-    var stop = coordinator.SealStops.Single();
-    await Assert.That((stop.Reason, stop.From, stop.Until)).IsEqualTo((IntegritySealStops.HELD_EVENTS, 100L, 300L))
+    var (_, reason, from, until, _) = coordinator.SealStops.Single();
+    await Assert.That((reason, from, until)).IsEqualTo((IntegritySealStops.HELD_EVENTS, 100L, 300L))
       .Because("#3164: why the seal stops is recorded where it is logged, so the health report states it until the seal passes");
   }
 

@@ -343,7 +343,7 @@ public class IntegrityHealthLogTests {
     var service = GaugeValues.ValuesFor(gauges, null).Concat(GaugeValues.ValuesFor(gauges, Guid.Empty.ToString())).ToHashSet();
     foreach (var entry in logger.Entries) {
       var origin = entry.State.FirstOrDefault(kv => kv.Key == "OriginServiceId").Value?.ToString();
-      var allowed = origin is null ? service : GaugeValues.ValuesFor(gauges, origin).Concat(service).ToHashSet();
+      HashSet<double> allowed = origin is null ? service : [.. GaugeValues.ValuesFor(gauges, origin).Concat(service)];
       foreach (var (key, value) in entry.State) {
         if (value is long or int or double) {
           await Assert.That(allowed).Contains(Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture))
