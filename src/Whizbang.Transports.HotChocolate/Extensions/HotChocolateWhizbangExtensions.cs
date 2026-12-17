@@ -79,11 +79,15 @@ public static class HotChocolateWhizbangExtensions {
         .AddFiltering<WhizbangFilterConvention>()
         .AddSorting<WhizbangSortConvention>()
         .AddProjections()
-        // A char member is a one-character String (#3166): HotChocolate has no scalar for char and refuses the schema.
-        .BindRuntimeType<char, StringType>()
         .AddTypeConverter<char, string>(value => value.ToString())
         .AddTypeConverter<string, char>(value => value.Length == 1 ? value[0] : throw new GraphQLException(
           ErrorBuilder.New().SetMessage($"A char member takes a one-character string; '{value}' has {value.Length}.").Build()));
+
+    // A char member is a one-character String (#3166): HotChocolate has no scalar for char and refuses the schema. Bound
+    // after every other configuration, and only when nothing else bound char, so a host's own binding is the one used.
+    builder.Services.PostConfigure<RequestExecutorSetup>(builder.Name, setup =>
+      setup.OnConfigureSchemaBuilderHooks.Add(new OnConfigureSchemaBuilderAction((context, services) =>
+        WhizbangCharBinding.TryBind(context.SchemaBuilder, services))));
 
     // [FieldPermission] is enforced wherever a lens type is built: protected fields are masked for a caller
     // without the permission and are not offered for filtering or sorting.
