@@ -38,14 +38,6 @@ internal enum BlockerKind {
   /// whose difference the engine's stored-digest heal names known, is no blocker: the census notes it.</summary>
   LegacyChildPlacedUnderItsLegacyId,
 
-  /// <summary>
-  /// The consumer holds the event at the origin's position, stream and type under an id that differs from the origin's only
-  /// after the first 64 bits (the v7 millisecond and random-a), as a release that minted two ids for one event left it
-  /// (#3163). A composite's child (flags 4), or an event whose 80-bit prefix the origin shares with another of its events (a
-  /// composite's family), is a legacy child instead. Every fold that hashes the id differs, and a repair cannot change an id.
-  /// </summary>
-  ReceivedUnderASiblingId,
-
   /// <summary>The consumer holds an event of a stream the origin purged before it kept per-event positions (before
   /// migration 1175), and it is neither positioned nor placed by verification (#2979).</summary>
   PurgedBeforePositionsKeptUnplaced,
@@ -101,7 +93,7 @@ internal static class ConvergenceCensus {
 
   private sealed record OriginEvent(Guid Id, Guid Stream, string Type, long Position, string Where);
 
-  private sealed record HeldEvent(Guid Id, Guid Stream, string Type, long? Position, DateTimeOffset CreatedAt, int Flags = 0);
+  private sealed record HeldEvent(Guid Id, Guid Stream, string Type, long? Position, DateTimeOffset CreatedAt);
 
   /// <summary>Takes the census of a pair.</summary>
   public static async Task<PairCensus> TakeAsync(ConvergencePair pair) {
@@ -110,8 +102,7 @@ internal static class ConvergenceCensus {
     await using var origin = await IntegrityServiceNode.OpenAsync(h.Origin);
     await using var consumer = await IntegrityServiceNode.OpenAsync(h.Consumer);
 
-    var everyOriginEvent = await _originEventsAsync(origin);
-    var written = everyOriginEvent.Where(e => consumed.Contains(VersionFree(e.Type))).ToList();
+    var written = (await _originEventsAsync(origin)).Where(e => consumed.Contains(VersionFree(e.Type))).ToList();
     // A purge is known by its marker or, for a purge before markers were kept, by its audit record.
     var purgedStreams = await _guidsAsync(origin, """
       SELECT stream_id FROM wh_stream_purge_markers
@@ -148,9 +139,7 @@ internal static class ConvergenceCensus {
       .Where(o => archivedWithoutOrigin.Contains(o.Id) && !heldIds.Contains(o.Id))
       .Select(o => new HeldEvent(o.Id, o.Stream, o.Type, o.Position, DateTimeOffset.MinValue)));
     var heldById = held.ToDictionary(e => e.Id);
-    var siblingOf = _siblings(written, everyOriginEvent, held, writtenById, heldById, excluded);
-    var siblingHeld = siblingOf.Values.Select(c => c.Id).ToHashSet();
-    var (legacyCopyOf, excludedCopyOf) = _legacyCopies(written, [.. held.Where(c => !siblingHeld.Contains(c.Id))], writtenById, excluded);
+    var (legacyCopyOf, excludedCopyOf) = _legacyCopies(written, held, writtenById, excluded);
     var blockers = new List<CensusItem>();
     var placedUnderLegacyIds = new List<(OriginEvent Origin, HeldEvent Legacy)>();
 
@@ -171,13 +160,6 @@ internal static class ConvergenceCensus {
       }
       if (excludedCopyOf.ContainsKey(o.Id)) {
         // #3035: excluded here as the legacy child placed at its position (excluded by its own id is passed above).
-        continue;
-      }
-      if (siblingOf.TryGetValue(o.Id, out var sibling)) {
-        blockers.Add(new CensusItem(BlockerKind.ReceivedUnderASiblingId, sibling.Id, o.Stream, o.Type, o.Position,
-          _detail(sibling.Id, unknown, excluded, placed,
-            $"held as {sibling.Id} at the origin's position {o.Position}; the origin stored it as {o.Id}, the same millisecond "
-            + "and random-a (#3163)")));
         continue;
       }
       if (legacyCopyOf.TryGetValue(o.Id, out var legacy)) {
@@ -209,7 +191,7 @@ internal static class ConvergenceCensus {
         + $"(#2991); {verdict} (#3035)")));
     }
 
-    var legacyHeld = legacyCopyOf.Values.Concat(excludedCopyOf.Values).Select(l => l.Id).Concat(siblingHeld).ToHashSet();
+    var legacyHeld = legacyCopyOf.Values.Concat(excludedCopyOf.Values).Select(l => l.Id).ToHashSet();
     foreach (var c in held) {
       if (writtenById.ContainsKey(c.Id) || legacyHeld.Contains(c.Id) || excluded.ContainsKey(c.Id)
           || !consumed.Contains(VersionFree(c.Type))) {
@@ -295,34 +277,6 @@ internal static class ConvergenceCensus {
 
   /// <summary>The first 80 bits of an id, which a composite's children share with the composite (#2266, #2962).</summary>
   public static string Prefix80(Guid id) => id.ToString("N")[..20];
-
-  /// <summary>
-  /// #3163: pairs each origin event the consumer does not hold by id with the consumer's event held under a sibling id: at
-  /// the origin event's own position, in its stream, of its version-free type, the two ids sharing their first 64 bits (the
-  /// v7 millisecond, version and random-a) and differing after them. A composite's child is never a sibling: the consumer's
-  /// copy carries no composite flag (4), and no other event the origin holds, of any type, shares the origin event's 80-bit
-  /// prefix (a composite's children share their composite's). Those are legacy children (<see cref="_legacyCopies"/>).
-  /// </summary>
-  private static Dictionary<Guid, HeldEvent> _siblings(List<OriginEvent> written, List<OriginEvent> everyOriginEvent,
-      List<HeldEvent> held, Dictionary<Guid, OriginEvent> writtenById, Dictionary<Guid, HeldEvent> heldById,
-      Dictionary<Guid, string> excluded) {
-    const int COMPOSITE_CHILD = 4;
-    var family = everyOriginEvent.GroupBy(o => Prefix80(o.Id)).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
-    var writtenAt = written.GroupBy(o => o.Position).ToDictionary(g => g.Key, g => g.First());
-    var siblings = new Dictionary<Guid, HeldEvent>();
-    foreach (var c in held.Where(c => !writtenById.ContainsKey(c.Id) && !excluded.ContainsKey(c.Id) && c.Position is not null
-               && (c.Flags & COMPOSITE_CHILD) == 0)) {
-      if (writtenAt.TryGetValue(c.Position!.Value, out var o) && !heldById.ContainsKey(o.Id) && o.Stream == c.Stream
-          && VersionFree(o.Type) == VersionFree(c.Type) && Prefix64(o.Id) == Prefix64(c.Id)
-          && family.GetValueOrDefault(Prefix80(o.Id)) == 1) {
-        _ = siblings.TryAdd(o.Id, c);
-      }
-    }
-    return siblings;
-  }
-
-  /// <summary>The first 64 bits of an id: a v7 id's millisecond, version and random-a (#3163).</summary>
-  public static string Prefix64(Guid id) => id.ToString("N")[..16];
 
   /// <summary>
   /// Pairs each origin event the consumer does not hold by id with the consumer's event that holds it under a legacy
@@ -513,9 +467,9 @@ internal static class ConvergenceCensus {
     var rows = new List<HeldEvent>();
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = """
-      SELECT DISTINCT ON (event_id) event_id, stream_id, event_type, origin_commit_sequence, created_at, flags
+      SELECT DISTINCT ON (event_id) event_id, stream_id, event_type, origin_commit_sequence, created_at
       FROM (
-        SELECT event_id, stream_id, event_type::text, origin_commit_sequence, created_at, COALESCE(flags, 0)::int AS flags, 1 AS rank
+        SELECT event_id, stream_id, event_type::text, origin_commit_sequence, created_at, 1 AS rank
         FROM wh_event_store WHERE origin_service_id = @o
         UNION ALL
         -- #2700, #3074: an archived event a cut carried without its position is held where its placement put it: its
@@ -523,7 +477,7 @@ internal static class ConvergenceCensus {
         SELECT a.event_id, a.stream_id, a.event_type::text,
                COALESCE(a.origin_commit_sequence,
                         (SELECT u.placed_position FROM wh_unplaced_carried_events u WHERE u.event_id = a.event_id)),
-               a.created_at, COALESCE(a.flags, 0)::int, 2
+               a.created_at, 2
         FROM wh_event_archive a WHERE a.origin_service_id = @o
       ) x
       ORDER BY event_id, rank
@@ -532,7 +486,7 @@ internal static class ConvergenceCensus {
     await using var reader = await cmd.ExecuteReaderAsync();
     while (await reader.ReadAsync()) {
       rows.Add(new HeldEvent(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2),
-        reader.IsDBNull(3) ? null : reader.GetInt64(3), reader.GetFieldValue<DateTimeOffset>(4), reader.GetInt32(5)));
+        reader.IsDBNull(3) ? null : reader.GetInt64(3), reader.GetFieldValue<DateTimeOffset>(4)));
     }
     return rows;
   }

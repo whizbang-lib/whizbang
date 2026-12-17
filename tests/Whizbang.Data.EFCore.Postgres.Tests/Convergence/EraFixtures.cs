@@ -321,31 +321,6 @@ internal static class EraFixtures {
     h.DeliverAsync(events, withSequence: true, withStreamVersion: false);
 
   /// <summary>
-  /// The id a release that minted two ids for one event sent its receivers beside the one its origin stored (#3163): the
-  /// same first 80 bits (the v7 millisecond, version, random-a and the counter's top), and different trailing counter bits.
-  /// </summary>
-  public static Guid SiblingIdOf(Guid stored) {
-    var id = stored.ToByteArray(bigEndian: true);
-    id[11] ^= 0x02;
-    id[15] ^= 0x5D;
-    return new Guid(id, bigEndian: true);
-  }
-
-  /// <summary>
-  /// Era "received under a sibling id" (#3163): the consumer receives each event with the origin's position, stream and
-  /// type, under the sibling id (<see cref="SiblingIdOf"/>) the release that split the ids sent it. Returns the consumer's
-  /// ids, in the order of <paramref name="events"/>.
-  /// </summary>
-  public static async Task<Guid[]> DeliverUnderASiblingIdAsync(TwoServiceHarness h, IReadOnlyList<Guid> events) {
-    var held = new Guid[events.Count];
-    for (var i = 0; i < events.Count; i++) {
-      held[i] = SiblingIdOf(events[i]);
-      _ = await h.DeliverUnderAsync(events[i], held[i], withSequence: true);
-    }
-    return held;
-  }
-
-  /// <summary>
   /// Era "received without an origin position": the consumer receives the events with no origin commit sequence, as an
   /// origin that did not stamp one sent them (#2544 fills them later).
   /// </summary>

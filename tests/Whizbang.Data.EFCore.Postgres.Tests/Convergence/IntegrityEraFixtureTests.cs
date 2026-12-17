@@ -95,7 +95,6 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
     [IntegrityEra.RestoredAfterRollOffUnderTheLegacyUncarry] = b => EraFixtures.RestoreAfterRollOffUnderTheLegacyUncarryAsync(b.H, b.Stream),
     [IntegrityEra.ReceivedUnpositionedArchivedThenRestoredUnderTheLegacyUncarry] =
       b => EraFixtures.ReceiveUnpositionedArchiveAndRestoreUnderTheLegacyUncarryAsync(b.H),
-    [IntegrityEra.ReceivedUnderASiblingId] = async b => _ = await EraFixtures.DeliverUnderASiblingIdAsync(b.H, [b.Undelivered]),
   };
 
   /// <summary>What the base pair's consumer consumes: every contract a fixture writes.</summary>
@@ -135,7 +134,6 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
   [MethodDataSource(nameof(ErasWithAFixture))]
   public async Task EachEra_RunThroughTheWholeEngine_ConvergesAsync(string name) {
     var era = Enum.Parse<IntegrityEra>(name);
-    ConvergenceKnownRed.SkipIfRed("era:" + name);
     await using var pair = await _eraPairAsync(era);
     var b = await BaseAsync(pair);
     await Fixtures[era](b);
@@ -155,7 +153,6 @@ public class IntegrityEraFixtureTests : EFCoreTestBase {
   [MethodDataSource(nameof(ErasWithAFixture))]
   public async Task EachEra_AfterTheFleetOrdersByOriginStreamVersion_RunThroughTheWholeEngine_ConvergesAsync(string name) {
     var era = Enum.Parse<IntegrityEra>(name);
-    ConvergenceKnownRed.SkipIfRed("era:" + name);
     await using var pair = await _eraPairAsync(era);
     var b = await BaseAsync(pair);
     await Fixtures[era](b);

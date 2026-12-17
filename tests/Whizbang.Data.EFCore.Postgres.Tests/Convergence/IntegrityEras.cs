@@ -88,12 +88,6 @@ internal enum IntegrityEra {
   /// at epoch -1 or at their placed epoch while they were held live (#3074, #3072).
   /// </summary>
   ReceivedUnpositionedArchivedThenRestoredUnderTheLegacyUncarry,
-
-  /// <summary>
-  /// A received event held under an id that differs from the one its origin stored only in the trailing counter bits: both
-  /// v7 ids of the same millisecond and random-a, at the same stream, origin position and type (#3163).
-  /// </summary>
-  ReceivedUnderASiblingId,
 }
 
 /// <summary>Where an era can be recognized.</summary>
@@ -304,10 +298,5 @@ internal static class IntegrityEras {
               WHERE e.stream_id = d.stream_id AND e.event_type = d.event_type AND e.origin_service_id = d.origin_service_id))
       """,
       [], nameof(EraFixtures.ReceiveUnpositionedArchiveAndRestoreUnderTheLegacyUncarryAsync)),
-    new(IntegrityEra.ReceivedUnderASiblingId, "none yet: the release that split the ids is still to be found (#3163)", "#3163",
-      "A release minted two ids for one event in the same instant: the receiver was sent one and the origin stored the other, "
-      + "v7 ids of the same millisecond and random-a that differ only in their trailing counter bits, at the same stream, "
-      + "origin position and type.",
-      EraSide.Pair, null, [BlockerKind.ReceivedUnderASiblingId], nameof(EraFixtures.DeliverUnderASiblingIdAsync)),
   ];
 }
