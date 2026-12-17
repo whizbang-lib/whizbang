@@ -21,9 +21,13 @@ regression baseline on today's LINQ path, then the shared member SQL and the gen
 | PR 2, engine switch (`Whizbang:Core:QueryEngine`, `WhizbangSql` default, `EFCore`), dialect seam and leak test | done |
 | PR 2, the provider (filter, sort, paging, projection) and the protected-member guard, over both engines in one baseline | done: 211 cases on both engines, identical schemas pinned (`baseline.graphql`, `baseline.sql.graphql`), only recorded fixes differ |
 | PR 2, `char` as a one-character String (output, filter, sort; both engines) | done |
-| PR 2, #3178 (lens registration adds `Query`), #3180 (sample catalog on generated lens fields, `DefaultFilter`) | done; sample build to verify |
-| PR 2, polymorphic subtype members in filter and sort inputs (SQL engine) | not started: query model, dialect and guard support it; schema inputs and translator wiring remain |
-| PR 2, vector distance ordering through GraphQL (SQL engine) | not started: dialect renders it; the GraphQL argument remains |
+| PR 2, #3178 (lens registration adds `Query`), #3180 (sample catalog on generated lens fields, `DefaultFilter`) | done; the sample builds in both transport variants |
+| PR 2, a lens whose implementation customizes its query keeps running through it (WHIZ066, schema-build check) | done |
+| PR 2, polymorphic subtype members in filter and sort inputs (SQL engine) | done; the member map now records the discriminator the serializer stores |
+| PR 2, vector distance ordering through GraphQL (SQL engine) | done |
+| PR 2, `char` binding yields to a host's own | done |
+| PR 2, every commit builds in isolation; schema pins independent of XML documentation | done |
+| PR 2, docs pages (engine comparison, switch, default filter, WHIZ065, WHIZ066, setup) | done in the docs worktree |
 | Native proof (phase 6) | waits on bundle 3 (`feat/aot-wave3`: native GraphQL host, packaged rooting) |
 
 ## Owner decisions (2026-12-16)
