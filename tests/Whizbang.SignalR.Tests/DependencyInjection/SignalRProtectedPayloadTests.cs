@@ -12,6 +12,7 @@ using Whizbang.Core;
 using Whizbang.Core.Attributes;
 using Whizbang.Core.DataProtection;
 using Whizbang.Core.Serialization;
+using Whizbang.Core.Tags;
 using Whizbang.SignalR.DependencyInjection;
 
 namespace Whizbang.SignalR.Tests.DependencyInjection;
@@ -59,6 +60,32 @@ public class SignalRProtectedPayloadTests {
     }
 
     await Assert.That(json).DoesNotContain(NAME).And.Contains("\"dek\"");
+  }
+
+  [Test]
+  public async Task ATagPayload_CarriesANestedProtectedMembersValue_OutsideAKeyedFlowAsync() {
+    var payload = _tagPayload();
+
+    await Assert.That(payload).Contains(NAME).And.DoesNotContain("\"dek\"");
+  }
+
+  [Test]
+  public async Task ATagPayload_CarriesANestedProtectedMembersValue_InsideAKeyedFlowAsync() {
+    string payload;
+    using (SubjectKeyLeaseScope.Enter(new OneKeyLease(), new AesGcmFieldCipher())) {
+      payload = _tagPayload();
+    }
+
+    await Assert.That(payload).Contains(NAME).And.DoesNotContain("\"dek\"");
+  }
+
+  // What a tag's generated payload builder writes for a property holding a protected message, and what the notification
+  // hook sends the hub's clients.
+  private static string _tagPayload() {
+    using var writer = new TagPayloadWriter();
+    writer.Write("Customer", _event);
+    writer.Write("Note", "welcome");
+    return writer.ToElement().GetRawText();
   }
 
   private static JsonSerializerOptions _payloadOptions(bool configured) {
