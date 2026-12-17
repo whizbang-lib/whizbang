@@ -85,7 +85,9 @@ public static partial class ConcurrentIndexBuild {
   /// one of the two, so a write adds no index entry; PostgreSQL does not treat intake_owner IS NULL as fixing an owner-led
   /// index's leading key for ordering, which is why the rows with no owner have an index of their own. The first one's predicate also names
   /// <c>event_type IS NOT NULL</c>, which every row satisfies (the column is NOT NULL) but only a query filtering on the
-  /// type implies, so the planner never offers it to a commit-sequence probe that names no type.
+  /// type implies, so the planner never offers it to a commit-sequence probe that names no type. Last, the inbox and outbox
+  /// rows that carry a named-lock grant, by arrival and emission position, which the lock reaper's carried check walks from
+  /// the position a grant recorded (#3185); a row that carries no grant has no entry in them.
   /// </summary>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/PacedBackfillIndexTests.cs</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityAnswerPendingCountSqlTests.cs:Count_OnceTheIndexIsBuilt_IsAnsweredFromItAsync</tests>
@@ -94,6 +96,8 @@ public static partial class ConcurrentIndexBuild {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimWorkPlanShapeTests.ExpiredLeases.cs:ClaimWork_RenewingExpiredLeases_ReadsThemThroughTheLeaseOrderIndexAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/ConcurrentIndexBuildTests.PerspectiveStreamOrder.cs:ThePerspectiveClaimsIndexes_AreRebuiltWithTheStreamVersion_AndTheQueueKeepsItsIndexCountAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveClaimStreamOrderSqlTests.cs:OnceTheIndexesAreBuilt_TheWalkAndItsProbesReadTheStreamOrderIndexesAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Locks/PgNamedLockCarrierIndexTests.cs:TheCarrierIndexes_HoldOnlyRowsThatCarryAGrant_SoAnOrdinaryWriteAddsNoEntryAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Locks/PgNamedLockCarrierIndexTests.cs:TheInboxAndOutboxProbes_ReadOnlyTheCarriersWrittenSinceTheGrantAsync</tests>
   public static IReadOnlyList<ConcurrentIndexDefinition> FrameworkIndexes { get; } = [
     new ConcurrentIndexDefinition(
       "wh_event_store",
@@ -238,7 +242,26 @@ public static partial class ConcurrentIndexBuild {
       "(stream_id, commit_sequence)",
       null,
       "The events archived into objects, one stream in commit order (#2970): a redelivery answer finds a named stream's archived events through it under a limit. Built concurrently after the migrations."),
+    // #3185: passive renewal finds a pending row carrying a grant by the position the database gave it, from the position
+    // the grant recorded, never by the time the row records (the writing host's clock). Only rows that carry a grant are
+    // entries: any other write evaluates the predicate and adds nothing.
+    new ConcurrentIndexDefinition(
+      "wh_outbox",
+      "idx_outbox_lock_carriers",
+      "(emission_position)",
+      CARRIES_A_LOCK_GRANT,
+      "Outbox rows that carry a named-lock grant, by emission position (#3185): the lock reaper's carried check walks the rows emitted since a grant. A row that carries no grant has no entry. Built concurrently after the migrations."),
+    new ConcurrentIndexDefinition(
+      "wh_inbox",
+      "idx_inbox_lock_carriers",
+      "(arrival_position)",
+      CARRIES_A_LOCK_GRANT,
+      "Inbox rows that carry a named-lock grant, by arrival position (#3185): the lock reaper's carried check walks the rows that arrived since a grant. A row that carries no grant has no entry. Built concurrently after the migrations."),
   ];
+
+  // #3185: the rows whose metadata carries any named-lock grant (some hop names whizbang.locks). The carried check in
+  // _wh_lock_carried (1415) writes this text verbatim, so the planner can prove its walk is covered by the indexes.
+  private const string CARRIES_A_LOCK_GRANT = """metadata @> '{"Hops":[{"md":{"whizbang.locks":[]}}]}'::jsonb""";
 
   // #2970: the archive table's rows this service wrote with a commit sequence: the only rows a redelivery answer serves.
   private const string ARCHIVED_HERE_WITH_A_POSITION = "origin_service_id IS NULL AND commit_sequence IS NOT NULL";
