@@ -543,7 +543,7 @@ public sealed class PostgresSchemaInitializer {
     // column and index at every start, and each would otherwise take its table's lock to find it already there.
     await using var command = connection.CreateWhizbangCommand();
     command.CommandText = CatalogCheckedDdl.Guard(schemaSql);
-    command.CommandTimeout = 30; // 30 seconds should be plenty for schema creation
+    command.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
     await command.ExecuteNonQueryAsync(cancellationToken);
 
     // 464: wh_receptor_processing is created only until its drop has recorded the hash it has now, so migration 031,
@@ -553,7 +553,7 @@ public sealed class PostgresSchemaInitializer {
       retired.CommandText = RetiredReceptorTable.BootstrapSql(
         "\"" + schema.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"", drop,
         MigrationSqlNormalizer.ContentHash(_migrationProvider.GetMigrations().Single(m => m.Name == drop).Sql));
-      retired.CommandTimeout = 30;
+      retired.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
       await retired.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -604,7 +604,7 @@ public sealed class PostgresSchemaInitializer {
     } else if (!string.IsNullOrWhiteSpace(_perspectiveSchemaSql)) {
       await using var perspectiveCommand = connection.CreateWhizbangCommand();
       perspectiveCommand.CommandText = _perspectiveSchemaSql;
-      perspectiveCommand.CommandTimeout = 30;
+      perspectiveCommand.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
       await perspectiveCommand.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -655,7 +655,7 @@ public sealed class PostgresSchemaInitializer {
 #pragma warning restore S2077
       follow.Parameters.AddWithValue("p_perspectives", payload.Json);
       follow.Parameters.AddWithValue("p_service_name", payload.ServiceName);
-      follow.CommandTimeout = 30;
+      follow.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
       await using var reader = await follow.ExecuteReaderAsync(cancellationToken);
       while (await reader.ReadAsync(cancellationToken)) {
         var (action, model, oldTable, newTable) = (reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3));
@@ -695,7 +695,7 @@ public sealed class PostgresSchemaInitializer {
 #pragma warning disable S2077 // The schema cannot be a bind parameter; PgIdentifier.Qualify quotes it.
     close.CommandText = $"SELECT {function}()";
 #pragma warning restore S2077
-    close.CommandTimeout = 30;
+    close.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
     await close.ExecuteScalarAsync(cancellationToken);
   }
 
@@ -715,7 +715,7 @@ public sealed class PostgresSchemaInitializer {
 #pragma warning restore S2077
       reconcile.Parameters.AddWithValue("p_perspectives", payload.Json);
       reconcile.Parameters.AddWithValue("p_service_name", payload.ServiceName);
-      reconcile.CommandTimeout = 30;
+      reconcile.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
       await reconcile.ExecuteScalarAsync(cancellationToken);
     }
   }
@@ -751,7 +751,7 @@ public sealed class PostgresSchemaInitializer {
 #pragma warning restore S2077
         cmd.Parameters.AddWithValue("p_associations", batch.JsonPayload);
         cmd.Parameters.AddWithValue("p_service_name", batch.ServiceName);
-        cmd.CommandTimeout = 30;
+        cmd.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
 
         await _upsertMigrationAsync(connection,
@@ -813,7 +813,7 @@ public sealed class PostgresSchemaInitializer {
         await using var cmd = connection.CreateWhizbangCommand();
         cmd.Transaction = transaction;
         cmd.CommandText = owned.Sql;
-        cmd.CommandTimeout = 30;
+        cmd.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
 
         await _upsertMigrationAsync(connection,
@@ -858,7 +858,7 @@ public sealed class PostgresSchemaInitializer {
       AND table_name LIKE '%\_bak\_%' ESCAPE '\'
       ORDER BY table_name DESC
       LIMIT 1";
-    cmd.CommandTimeout = 10;
+    cmd.CommandTimeout = SchemaCommandTimeout.Resolve(_connectionString);
 
     if (await cmd.ExecuteScalarAsync(cancellationToken) is not string backupTableName) {
       return false;
@@ -891,7 +891,7 @@ public sealed class PostgresSchemaInitializer {
         SET status = 2, status_description = 'Rolled back', updated_at = NOW()
         WHERE file_name = @name";
       restoreCmd.Parameters.AddWithValue("name", migrationKey);
-      restoreCmd.CommandTimeout = 10;
+      restoreCmd.CommandTimeout = SchemaCommandTimeout.Resolve(_connectionString);
       await restoreCmd.ExecuteNonQueryAsync(cancellationToken);
 
       await transaction.CommitAsync(cancellationToken);
@@ -934,7 +934,7 @@ public sealed class PostgresSchemaInitializer {
     if (bootstrap != null) {
       await using var bootstrapCmd = connection.CreateWhizbangCommand();
       bootstrapCmd.CommandText = bootstrap.Sql;
-      bootstrapCmd.CommandTimeout = 30;
+      bootstrapCmd.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
       try {
         await bootstrapCmd.ExecuteNonQueryAsync(cancellationToken);
       } catch {
@@ -1029,7 +1029,7 @@ public sealed class PostgresSchemaInitializer {
       FROM information_schema.tables
       WHERE table_schema = current_schema()
       AND table_name LIKE '%\_bak\_%' ESCAPE '\'";
-    cmd.CommandTimeout = 10;
+    cmd.CommandTimeout = SchemaCommandTimeout.Resolve(_connectionString);
 
     var backupTables = new List<string>();
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
@@ -1061,7 +1061,7 @@ public sealed class PostgresSchemaInitializer {
 #pragma warning disable S2077 // Table name is validated against _isSafeIdentifier (alphanumeric/underscore only) and sourced from information_schema
         dropCmd.CommandText = $"DROP TABLE IF EXISTS \"{tableName}\"";
 #pragma warning restore S2077
-        dropCmd.CommandTimeout = 30;
+        dropCmd.CommandTimeout = SchemaCommandTimeout.Resolve(_connectionString);
         await dropCmd.ExecuteNonQueryAsync(cancellationToken);
         dropped.Add(tableName);
       }
@@ -1083,7 +1083,7 @@ public sealed class PostgresSchemaInitializer {
     if (bootstrap != null) {
       await using var bootstrapCmd = connection.CreateWhizbangCommand();
       bootstrapCmd.CommandText = CatalogCheckedDdl.Guard(bootstrap.Sql);
-      bootstrapCmd.CommandTimeout = 30;
+      bootstrapCmd.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
       await bootstrapCmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -1206,7 +1206,7 @@ public sealed class PostgresSchemaInitializer {
     try {
       await using var cmd = connection.CreateWhizbangCommand();
       cmd.Transaction = transaction;
-      cmd.CommandTimeout = 30;
+      cmd.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
 
       // Sent in segments, the same way the EF Core runner sends them. A migration that marks a
       // batched region is several commands (the marked one repeatedly, until it reports no rows)
@@ -1377,7 +1377,7 @@ public sealed class PostgresSchemaInitializer {
         await using var cmd = connection.CreateWhizbangCommand();
         cmd.Transaction = transaction;
         cmd.CommandText = entry.Value;
-        cmd.CommandTimeout = 30;
+        cmd.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
       }
 
@@ -1429,7 +1429,7 @@ public sealed class PostgresSchemaInitializer {
     // #2027: the ledger records the application version; never NULL, which would add a row on every pass.
     cmd.Parameters.AddWithValue("appVersion", _recordedApplicationVersion);
     cmd.Parameters.AddWithValue("notes", (object?)_migrationProvider.ReleaseNotes ?? DBNull.Value);
-    cmd.CommandTimeout = 10;
+    cmd.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
 
     var result = await cmd.ExecuteScalarAsync(cancellationToken);
     return (int)result!;
@@ -1439,7 +1439,7 @@ public sealed class PostgresSchemaInitializer {
     await using var cmd = connection.CreateWhizbangCommand();
     cmd.CommandText = "SELECT content_hash FROM wh_schema_migrations WHERE file_name = @name";
     cmd.Parameters.AddWithValue("name", fileName);
-    cmd.CommandTimeout = 10;
+    cmd.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
 
     var result = await cmd.ExecuteScalarAsync(cancellationToken);
     return result as string;
@@ -1455,7 +1455,7 @@ public sealed class PostgresSchemaInitializer {
     cmd.Parameters.AddWithValue(nameof(status), (short)status);
     cmd.Parameters.AddWithValue(nameof(desc), desc);
     cmd.Parameters.AddWithValue(nameof(versionId), versionId);
-    cmd.CommandTimeout = 10;
+    cmd.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
     await cmd.ExecuteNonQueryAsync(cancellationToken);
   }
 
@@ -1495,7 +1495,7 @@ public sealed class PostgresSchemaInitializer {
     cmd.Parameters.AddWithValue("desc", record.Description);
     cmd.Parameters.AddWithValue("prevContent", (object?)record.PreviousContent ?? DBNull.Value);
     cmd.Parameters.AddWithValue("execOrder", (object?)record.ExecutionOrder ?? DBNull.Value);
-    cmd.CommandTimeout = 10;
+    cmd.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
     await cmd.ExecuteNonQueryAsync(cancellationToken);
   }
 
@@ -1520,7 +1520,7 @@ public sealed class PostgresSchemaInitializer {
     cmd.Parameters.AddWithValue(nameof(hash), hash);
     cmd.Parameters.AddWithValue(nameof(versionId), versionId);
     cmd.Parameters.AddWithValue("desc", $"Failed: {failure.Message}");
-    cmd.CommandTimeout = 10;
+    cmd.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
     await cmd.ExecuteNonQueryAsync(cancellationToken);
   }
 
@@ -1632,7 +1632,7 @@ public sealed class PostgresSchemaInitializer {
         AND a.attnum > 0 AND NOT a.attisdropped
       ORDER BY a.attnum";
     cmd.Parameters.AddWithValue(nameof(tableName), tableName);
-    cmd.CommandTimeout = 10;
+    cmd.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
 
     await using var reader = await cmd.ExecuteReaderAsync(ct);
     while (await reader.ReadAsync(ct)) {
@@ -1723,7 +1723,7 @@ public sealed class PostgresSchemaInitializer {
     await using var cmd = connection.CreateWhizbangCommand();
     cmd.Transaction = transaction;
     cmd.CommandText = sql;
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = SchemaCommandTimeout.Resolve(connection.ConnectionString);
     await cmd.ExecuteNonQueryAsync(ct);
   }
 
