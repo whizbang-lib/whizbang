@@ -1328,7 +1328,7 @@ jobs:
       - name: Check the trim and AOT warnings against the baseline
         if: ${{ !cancelled() }}
         shell: pwsh
-        run: ./.github/scripts/Test-NativeAotWarningBaseline.ps1 -Log "$PUBLISH_LOG" -Baseline tests/Whizbang.NativeAot.GraphQL.Tests/native-aot-warnings.txt
+        run: ./.github/scripts/Test-NativeAotWarningBaseline.ps1 -Log "$env:PUBLISH_LOG" -Baseline tests/Whizbang.NativeAot.GraphQL.Tests/native-aot-warnings.txt
 
       # The executable is the TUnit test host. --minimum-expected-tests is the number of tests the host ships, so a run
       # that collected fewer fails (CiChangeGating.Tests.ps1 keeps the two equal).

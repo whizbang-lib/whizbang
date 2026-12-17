@@ -268,7 +268,7 @@ Describe 'Test · Native AOT GraphQL is a ci.yml suite the gate counts (#3142)' 
       @{ what = 'the name the gate and the branch rules read'; pattern = 'name: Test · Native AOT GraphQL' },
       @{ what = 'the native toolchain install'; pattern = 'apt-get install --yes --no-install-recommends clang zlib1g-dev' },
       @{ what = 'the publish log the baseline check reads'; pattern = '-fileLoggerParameters:"Verbosity=minimal;LogFile=\$PUBLISH_LOG"' },
-      @{ what = 'the warning baseline check on that log'; pattern = 'Test-NativeAotWarningBaseline\.ps1 -Log "\$PUBLISH_LOG" -Baseline tests/Whizbang\.NativeAot\.GraphQL\.Tests/native-aot-warnings\.txt' },
+      @{ what = 'the warning baseline check on that log'; pattern = 'Test-NativeAotWarningBaseline\.ps1 -Log "\$env:PUBLISH_LOG" -Baseline tests/Whizbang\.NativeAot\.GraphQL\.Tests/native-aot-warnings\.txt' },
       @{ what = 'the floor on collected tests'; pattern = '--minimum-expected-tests \d+' },
       @{ what = 'the TRX upload'; pattern = 'name: trx-native-aot-graphql-' }) {
     $JobText | Should -Match $pattern
@@ -324,5 +324,46 @@ Describe 'Build · Pack packs only a build this run made (#2602)' {
   It 'reads the same skip as Compile, so the two cannot drift apart' {
     $build = (Get-CiJobs)['build']
     $build.If | Should -Match "needs\.ff-validated\.outputs\.skip != 'true'"
+  }
+}
+
+# A pwsh step reads an environment variable as $env:NAME. Written bash-style, "$NAME" is an unset PowerShell variable,
+# so the step gets an empty string: the native GraphQL job's warning-baseline check failed that way, binding an empty
+# -Log (#3142).
+Describe 'ci.yml · pwsh steps read environment variables as $env:NAME (#3142)' {
+  It 'has no pwsh step that reads an environment variable bash-style' {
+    $offenders = [System.Collections.Generic.List[string]]::new()
+    $steps = [System.Collections.Generic.List[object]]::new()
+    $current = $null
+    foreach ($line in $script:CiLines) {
+      if ($line -match '^\s{6}- ') {
+        if ($null -ne $current) { $steps.Add($current) }
+        $current = [System.Collections.Generic.List[string]]::new()
+      } elseif ($line -match '^  [A-Za-z0-9_-]+:\s*$') {
+        if ($null -ne $current) { $steps.Add($current) }
+        $current = $null
+      }
+      if ($null -ne $current) { $current.Add($line) }
+    }
+    if ($null -ne $current) { $steps.Add($current) }
+
+    # The names the workflow sets as environment variables (the keys of its env blocks), so PowerShell's own
+    # variables ($LASTEXITCODE and the like) are not mistaken for them.
+    $envNames = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($line in $script:CiLines) {
+      if ($line -match '^\s+([A-Z][A-Z0-9_]+):') { [void]$envNames.Add($Matches[1]) }
+    }
+
+    foreach ($step in $steps) {
+      if (-not ($step | Where-Object { $_ -match '^\s+shell:\s*pwsh\s*$' })) { continue }
+      $text = ($step -join "`n") -replace '\$\{\{[^}]*\}\}', '' -replace '\$env:[A-Za-z_][A-Za-z0-9_]*', ''
+      foreach ($match in [regex]::Matches($text, '\$([A-Z][A-Z0-9_]{2,})\b')) {
+        if ($envNames.Contains($match.Groups[1].Value)) {
+          $offenders.Add("$($step[0].Trim()): `$$($match.Groups[1].Value)")
+        }
+      }
+    }
+
+    $offenders | Should -BeNullOrEmpty -Because 'PowerShell reads an environment variable as $env:NAME'
   }
 }
