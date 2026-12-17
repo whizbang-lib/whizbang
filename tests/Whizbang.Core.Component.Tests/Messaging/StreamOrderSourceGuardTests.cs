@@ -47,9 +47,9 @@ public partial class StreamOrderSourceGuardTests {
       "the same: a lower checkpoint the stream does not hold (#2381)"),
     ("InMemoryEventStore.cs", "(upTo is not null ? e.Version <= upTo.Version : e.EventId.CompareTo(upToEventId) <= 0)",
       "the same: an upper checkpoint the stream does not hold (#2381)"),
-    ("CollectiveReplayApplier.cs", "legacyCollectives.OrderBy(static e => e.MessageId.Value.ToString(\"D\"), StringComparer.Ordinal)",
-      "collectives of different streams share no stream position; one applied before stamping is placed by id (#2449), the "
-      + "replay's fallback (a stamped one folds at its stamp, #3028)"),
+    ("CollectiveReplayApplier.cs", ".ThenBy(static c => c.MessageId.Value.ToString(\"D\"), StringComparer.Ordinal)",
+      "#3192: collectives are put in commit order alone; this only breaks the tie between unstamped collectives of "
+      + "different streams, which share no position and all fold after every stamped event, so the order is deterministic"),
     // #2801: an id compared or ordered in the SQL a driver sends, and a record's id compared in a LINQ query.
     ("EFCoreEventStore.cs", "(!anchor.Any() && e.Id.CompareTo(fromEventId) > 0)",
       "an anchor the stream does not hold has no position in it; compared by id, as InMemoryEventStore does (#2379)"),

@@ -238,6 +238,29 @@ public partial class FanOutReplayIntegrationTests {
     await Assert.That(live[order].Name).IsEqualTo("Acme Ltd").Because("the replay folds the rename after OrderPlaced");
   }
 
+  /// <summary>
+  /// #3192: a replay places a fan-out among the row's own events by commit order alone. The rename commits after
+  /// OrderMoved, and live the sink applies it after the row folded OrderMoved; with the stamper behind it is unstamped, and
+  /// its id, derived from an older cause, sorts before OrderMoved's. Placed by its id the replay folded it before OrderMoved,
+  /// whose copied name then won; an unstamped event is numbered after every stamped one, so it folds last, as live.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#live-comes-out-as-replay</docs>
+  [Test]
+  public async Task Rebuild_WithTheStamperBehind_FoldsAnUnstampedRenameAfterTheStampedEventItCommittedAfter_AsLiveAsync() {
+    await using var sp = _buildServices();
+    var (customer, order) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    var derived = Guid.CreateVersion7(DateTimeOffset.UnixEpoch.AddYears(40));
+    await _ownAsync(sp, order, _placed(order, customer, "Acme"));
+    var moved = await _ownAsync(sp, order, new FanOutReplayOrderMoved { OrderId = order, CustomerId = customer, CustomerName = "Copied" });
+    await _renameAsync(sp, customer, "Acme Ltd", derived, stamp: false);
+
+    await Assert.That(derived.CompareTo(moved)).IsLessThan(0).Because("the control: by id the rename sorts before OrderMoved");
+    await Assert.That(await _scalarAsync<long>($"SELECT count(*) FROM wh_event_store WHERE event_id = '{derived}' AND commit_sequence IS NULL"))
+      .IsEqualTo(1L).Because("the control: the rename is not stamped when the row is replayed");
+    await _assertRebuildIsLiveAsync(sp, [order], expectedName: "Acme Ltd",
+      because: "the control: live, the sink applied the rename after the row folded OrderMoved");
+  }
+
   // What the drain does with a cursor a write flagged: rewinds the row from the flagged event. Nothing when none is flagged.
   private async Task _drainFlaggedRewindAsync(ServiceProvider sp, Guid order) {
     if (await _rewindTriggerAsync(order) is Guid trigger) {

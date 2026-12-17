@@ -113,8 +113,9 @@ public class CollectiveReplayOrderingTests {
         + "replay, never on the id.");
   }
 
+  // #3192: collectives of different streams share no stream position, and fold in commit order, never by id.
   [Test]
-  public async Task Interleave_UnkeyedCollectives_KeepTheirMessageIdPlacesAsync() {
+  public async Task Interleave_CollectivesOfDifferentStreams_FoldInCommitOrder_NotByIdAsync() {
     var otherStream = Guid.CreateVersion7();
     var (applier, _) = _applier(
       records: [
@@ -129,8 +130,8 @@ public class CollectiveReplayOrderingTests {
     var merged = await _interleaveAsync(applier, _perStream());
 
     await Assert.That(merged.Select(e => e.MessageId.Value)).IsEquivalentTo(
-      [_perStreamId, _laterCommitId, _unkeyedId], TUnit.Assertions.Enums.CollectionOrdering.Matching)
-      .Because("Collectives on different streams are not ordered against each other; they keep the message-id order.");
+      [_perStreamId, _unkeyedId, _laterCommitId], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("The other stream's collective was committed first (5 before 11), though its id sorts after the key's.");
   }
 
   [Test]
@@ -295,7 +296,9 @@ public class CollectiveReplayOrderingTests {
     LocalCommitSequence = localCommitSequence,
   };
 
-  // The row's own event, carrying the tenant the replay scopes its collective lookup to.
+  // The row's own event, carrying the tenant the replay scopes its collective lookup to, committed before every
+  // collective here (#3192: a replay places a collective among the row's events by commit sequence alone, and an event
+  // read without one is unstamped, after every stamped collective).
   private static List<MessageEnvelope<IEvent>> _perStream() => [
     new(new MessageId(_perStreamId), new ProbeEvent(), [
       new MessageHop {
@@ -304,7 +307,7 @@ public class CollectiveReplayOrderingTests {
         Timestamp = DateTimeOffset.UtcNow,
         Scope = Whizbang.Core.Security.ScopeDelta.FromSecurityContext(new Whizbang.Core.Observability.SecurityContext { TenantId = _scope.TenantId }),
       },
-    ]),
+    ]) { LocalCommitSequence = 1 },
   ];
 
   private sealed record FlipModel {

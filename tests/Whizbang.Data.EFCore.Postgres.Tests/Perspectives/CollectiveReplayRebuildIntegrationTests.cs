@@ -248,6 +248,9 @@ public class CollectiveReplayRebuildIntegrationTests : EFCoreTestBase {
       await _appendCollectiveAsync(eventStore, _reset(streamA, 0m));
       lastCredit = await _appendMintedAsync(eventStore, streamA, new RebuildCreditedEvent { StreamId = streamA, Amount = 5m });
     }
+    // #3192: a replay places a collective by commit sequences alone, so the store numbers its events as a deployed store's
+    // stamper does; unstamped, the reset would fold after every credit.
+    await _stampAsync();
 
     var completion = await _rewindAsync(sp, streamA, lastCredit);
 
@@ -270,6 +273,9 @@ public class CollectiveReplayRebuildIntegrationTests : EFCoreTestBase {
       await _appendCollectiveAsync(eventStore, _reset(streamA, 1m));
       await _appendAsync(eventStore, streamA, new RebuildCreditedEvent { StreamId = streamA, Amount = 2m });
     }
+    // #3192: a replay places a collective by commit sequences alone, so the store numbers its events as a deployed store's
+    // stamper does; unstamped, the reset would fold after every credit.
+    await _stampAsync();
     // The snapshot says 1000 where the events say 100, so the row shows the rewind started from it.
     await _snapshotAsync(streamA, atSnapshot, new RebuildBalanceModel { Id = streamA, Balance = 1000m });
 
@@ -318,6 +324,9 @@ public class CollectiveReplayRebuildIntegrationTests : EFCoreTestBase {
       await _appendCollectiveAsync(eventStore, _reset(streamA, 0m));
       await _appendAsync(eventStore, streamA, new RebuildCreditedEvent { StreamId = streamA, Amount = 2m });
     }
+    // #3192: a replay places a collective by commit sequences alone, so the store numbers its events as a deployed store's
+    // stamper does; unstamped, the reset would fold after every credit.
+    await _stampAsync();
     await Assert.That((await _archive().WriteAsync(ArchiveBatch.Prefix(streamA, 1))).Status).IsEqualTo(ArchiveStatus.ARCHIVED);
     await _snapshotAsync(streamA, atSnapshot, new RebuildBalanceModel { Id = streamA, Balance = 1000m });
 
