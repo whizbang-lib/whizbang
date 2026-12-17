@@ -106,7 +106,7 @@ public class ProtectedQueryRewriterTests {
     var called = _text(_rewrite(_rows.Select(r => ((ProtectedAccountModel)_same(r.Data)).Email)));
 
     await Assert.That(cast).Contains("Opened(Convert(Convert(Convert(r.Data, Object), ProtectedAccountModel), Object))");
-    await Assert.That(called).Contains("Opened(Convert(Convert(_same(Convert(r.Data, Object)), ProtectedAccountModel), Object))");
+    await Assert.That(called).Contains("Opened(Convert(Convert(_same(r.Data), ProtectedAccountModel), Object))");
   }
 
   private static object _same(object document) => document;
