@@ -23,10 +23,7 @@ namespace Whizbang.Data.Dapper.Postgres;
 /// <tests>src/Whizbang.Testing/Contracts/SequenceProviderContractTests.cs:GetNextAsync_ConcurrentCalls_ShouldMaintainMonotonicityAsync</tests>
 /// <tests>src/Whizbang.Testing/Contracts/SequenceProviderContractTests.cs:GetNextAsync_ManyCalls_ShouldNeverSkipOrDuplicateAsync</tests>
 /// <tests>src/Whizbang.Testing/Contracts/SequenceProviderContractTests.cs:CancellationToken_WhenCanceled_ShouldThrowAsync</tests>
-public class DapperPostgresSequenceProvider(IDbConnectionFactory connectionFactory, IDbExecutor executor) : DapperSequenceProviderBase(connectionFactory, executor) {
-  /// <summary>The SQL parameter name every statement binds the sequence key to.</summary>
-  private const string SEQUENCE_KEY_PARAMETER = "SequenceKey";
-
+public class DapperPostgresSequenceProvider(IDbConnectionFactory connectionFactory) : DapperSequenceProviderBase(connectionFactory) {
   /// <summary>
   /// Returns the PostgreSQL-specific SQL for updating a sequence value atomically using RETURNING.
   /// </summary>
@@ -77,38 +74,11 @@ public class DapperPostgresSequenceProvider(IDbConnectionFactory connectionFacto
         last_updated_at = @Now";
 
   // upstream-workaround: DapperLib/DapperAOT#251
-  // #3136: the base's statements, run as PostgresStatements. The base runs them through IDbExecutor, whose generic,
-  // reflection-mapped calls native AOT cannot run; they are cancellable and their SQL is this class's, which Dapper.AOT
-  // cannot generate together.
+  // #3150: the base's statements run as PostgresStatements, on the framework's command (#3019); Dapper.AOT cannot
+  // generate a cancellable call with this class's SQL.
 
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresSequenceProviderTests.cs</tests>
-  protected override async Task<long?> ExecuteUpdateSequenceAsync(
-      IDbConnection connection, IDbTransaction transaction, string sql, string sequenceKey, DateTimeOffset now, CancellationToken cancellationToken) {
-    await using var statement = PostgresStatement.On(connection, sql, transaction).Bind(SEQUENCE_KEY_PARAMETER, sequenceKey).Bind("Now", now);
-    return await statement.ScalarInt64Async(cancellationToken).ConfigureAwait(false);
-  }
-
-  /// <inheritdoc />
-  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresSequenceProviderTests.cs</tests>
-  protected override async Task<long> ExecuteInsertSequenceAsync(
-      IDbConnection connection, IDbTransaction transaction, string sql, string sequenceKey, DateTimeOffset now, CancellationToken cancellationToken) {
-    await using var statement = PostgresStatement.On(connection, sql, transaction).Bind(SEQUENCE_KEY_PARAMETER, sequenceKey).Bind("Now", now);
-    return Convert.ToInt64(await statement.ScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
-  }
-
-  /// <inheritdoc />
-  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresSequenceProviderTests.cs</tests>
-  protected override async Task<long?> QueryCurrentSequenceAsync(IDbConnection connection, string sql, string sequenceKey, CancellationToken cancellationToken) {
-    await using var statement = PostgresStatement.On(connection, sql).Bind(SEQUENCE_KEY_PARAMETER, sequenceKey);
-    return await statement.ScalarInt64Async(cancellationToken).ConfigureAwait(false);
-  }
-
-  /// <inheritdoc />
-  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresSequenceProviderTests.cs</tests>
-  protected override async Task ExecuteResetSequenceAsync(
-      IDbConnection connection, string sql, string sequenceKey, long newValue, DateTimeOffset now, CancellationToken cancellationToken) {
-    await using var statement = PostgresStatement.On(connection, sql).Bind(SEQUENCE_KEY_PARAMETER, sequenceKey).Bind("NewValue", newValue).Bind("Now", now);
-    await statement.ExecuteAsync(cancellationToken).ConfigureAwait(false);
-  }
+  protected override DbStatement CreateStatement(IDbConnection connection, string sql, IDbTransaction? transaction = null) =>
+    PostgresStatement.On(connection, sql, transaction);
 }

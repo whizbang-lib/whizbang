@@ -108,7 +108,6 @@ public class DapperPackedVectorTests : PostgresTestBase {
     var jsonOptions = Whizbang.Data.Dapper.Postgres.Tests.Generated.WhizbangJsonContext.CreateOptions();
     return new DapperPostgresEventStore(
       ConnectionFactory,
-      Executor,
       jsonOptions,
       new EventEnvelopeJsonbAdapter(jsonOptions),
       new JsonbSizeValidator(NullLogger<JsonbSizeValidator>.Instance),

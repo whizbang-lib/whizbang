@@ -25,10 +25,9 @@ namespace Whizbang.Data.Dapper.Sqlite;
 #pragma warning disable CS9113, S1144 // Primary constructor parameter is unread - retained for backward compatibility
 public class DapperSqliteEventStore(
   IDbConnectionFactory connectionFactory,
-  IDbExecutor executor,
   JsonSerializerOptions jsonOptions,
   IPolicyEngine policyEngine,
-  Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering = null) : DapperEventStoreBase(connectionFactory, executor, jsonOptions, guidOrdering) {
+  Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering = null) : DapperEventStoreBase(connectionFactory, jsonOptions, guidOrdering) {
 #pragma warning restore CS9113, S1144
 
   /// <summary>
@@ -63,16 +62,9 @@ public class DapperSqliteEventStore(
         var json = JsonSerializer.Serialize(envelope, typeInfo);
 
         // Try to insert with sequence number
-        await Executor.ExecuteAsync(
-          connection,
-          GetAppendSql(),
-          new {
-            StreamId = streamId,
-            SequenceNumber = nextSequence,
-            Envelope = json,
-            CreatedAt = DateTimeOffset.UtcNow
-          },
-          cancellationToken: cancellationToken);
+        await using var statement = CreateStatement(connection, GetAppendSql())
+          .Bind(STREAM_ID_PARAMETER, streamId).Bind("SequenceNumber", nextSequence).Bind("Envelope", json).Bind("CreatedAt", DateTimeOffset.UtcNow);
+        await statement.ExecuteAsync(cancellationToken);
 
         // Success - exit retry loop
         return;
@@ -126,14 +118,10 @@ public class DapperSqliteEventStore(
     using var connection = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
     EnsureConnectionOpen(connection);
 
-    var rows = await Executor.QueryAsync<EnvelopeRow>(
-      connection,
-      GetReadSql(),
-      new {
-        StreamId = streamId,
-        FromSequence = fromSequence
-      },
-      cancellationToken: cancellationToken);
+    List<EnvelopeRow> rows;
+    await using (var statement = CreateStatement(connection, GetReadSql()).Bind(STREAM_ID_PARAMETER, streamId).Bind("FromSequence", fromSequence)) {
+      rows = await statement.QueryAsync(_envelopeRow, cancellationToken);
+    }
 
     foreach (var row in rows) {
       // Deserialize with concrete message type (AOT-compatible)
@@ -158,19 +146,7 @@ public class DapperSqliteEventStore(
     EnsureConnectionOpen(connection);
 
     // NOTE: SQLite doesn't have built-in UUID comparison, so we filter in C# after deserialization
-    const string sql = @"SELECT envelope AS Envelope
-          FROM whizbang_event_store
-          WHERE stream_id = @StreamId
-          ORDER BY created_at, rowid";
-
-    var rows = await Executor.QueryAsync<EnvelopeRow>(
-      connection,
-      sql,
-      new {
-        StreamId = streamId,
-        FromEventId = fromEventId
-      },
-      cancellationToken: cancellationToken);
+    var rows = await _readStreamAsync(connection, streamId, cancellationToken);
 
     var typeInfo = JsonOptions.GetTypeInfo(typeof(MessageEnvelope<TMessage>));
     var envelopes = rows.Select(row => JsonSerializer.Deserialize(row.Envelope, typeInfo)).OfType<MessageEnvelope<TMessage>>().ToList();
@@ -195,19 +171,7 @@ public class DapperSqliteEventStore(
     EnsureConnectionOpen(connection);
 
     // NOTE: SQLite doesn't have built-in UUID comparison, so we filter in C# after deserialization
-    const string sql = @"SELECT envelope AS Envelope
-          FROM whizbang_event_store
-          WHERE stream_id = @StreamId
-          ORDER BY created_at, rowid";
-
-    var rows = await Executor.QueryAsync<EnvelopeRow>(
-      connection,
-      sql,
-      new {
-        StreamId = streamId,
-        FromEventId = fromEventId
-      },
-      cancellationToken: cancellationToken);
+    var rows = await _readStreamAsync(connection, streamId, cancellationToken);
 
     // Deserialize all rows first to avoid yield in try-catch. #2801: the rows after the starting event's place in the
     // stream, never after its id.
@@ -420,10 +384,24 @@ public class DapperSqliteEventStore(
     throw new NotImplementedException();
   }
 
-  /// <summary>
-  /// Internal row structure for Dapper mapping.
-  /// </summary>
-  private sealed class EnvelopeRow {
-    public string Envelope { get; set; } = string.Empty;
+  /// <summary>Every row of a stream, in the order it was written.</summary>
+  private async Task<List<EnvelopeRow>> _readStreamAsync(IDbConnection connection, Guid streamId, CancellationToken cancellationToken) {
+    const string sql = @"SELECT envelope AS Envelope
+          FROM whizbang_event_store
+          WHERE stream_id = @StreamId
+          ORDER BY created_at, rowid";
+    await using var statement = CreateStatement(connection, sql).Bind(STREAM_ID_PARAMETER, streamId);
+    return await statement.QueryAsync(_envelopeRow, cancellationToken);
   }
+
+  /// <summary>Reads a row's envelope.</summary>
+  private static EnvelopeRow _envelopeRow(DbStatementRow row) => new(row.GetString("Envelope", string.Empty)!);
+
+  /// <summary>The SQL parameter the statements bind the stream to.</summary>
+  private const string STREAM_ID_PARAMETER = "StreamId";
+
+  /// <summary>
+  /// A row's stored envelope.
+  /// </summary>
+  private sealed record EnvelopeRow(string Envelope);
 }

@@ -424,12 +424,12 @@ publish. Write every Dapper call in a shape it supports:
   runs as a `PostgresStatement` (the event type rename tool).
 - **No cancellation with SQL chosen at run time**: Dapper.AOT 1.1.0 takes a call's token from a `CancellationToken`
   member of its arguments, and when the SQL is not a constant the code it generates for that does not compile (it
-  reads a `cmd` it never declares). Such a call runs as a `PostgresStatement` (the stores' statements) or a command of
-  its own (`CreateCoordinatorCommand`) instead. A constant SQL string with a token member is fine.
-- **Never through `IDbExecutor`**: its generic, `object`-argument calls are reflection by construction. The
-  `Whizbang.Data.Dapper.Custom` base stores run their statements through protected virtual members whose defaults use
-  it; the PostgreSQL stores override them. Their contract suites run with an executor that fails every call
-  (`RefusingDbExecutor`), so a statement that reaches it fails on the JIT, not in a native service.
+  reads a `cmd` it never declares). Such a call runs as a `DbStatement` (`Whizbang.Data.Dapper.Custom`, the stores'
+  statements; `PostgresStatement` puts one on the attributed command) or a command of its own
+  (`CreateCoordinatorCommand`) instead. A constant SQL string with a token member is fine.
+- **Store statements run as `DbStatement`s** (#3150): the `Whizbang.Data.Dapper.Custom` base stores run every
+  statement through `CreateStatement`, a plain ADO.NET command, which a driver overrides to choose its command. The
+  generic, `object`-argument executor they once took (`IDbExecutor`, reflection by construction) is gone.
 - **No runtime registration under native AOT**: `SqlMapper.AddTypeHandler` throws there. The `TrackedGuid` handler is
   registered only behind `RuntimeFeature.IsDynamicCodeSupported`, which ILC evaluates at build time.
 

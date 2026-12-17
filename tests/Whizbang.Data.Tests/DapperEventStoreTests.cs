@@ -30,7 +30,7 @@ public sealed class DapperEventStoreTests : EventStoreContractTests {
   protected override Task<IEventStore> CreateEventStoreAsync() {
     var jsonOptions = JsonOptionsHelper.CreateOptions();
     var policyEngine = new PolicyEngine();
-    var eventStore = new DapperSqliteEventStore(_testBase.ConnectionFactory, _testBase.Executor, jsonOptions, policyEngine);
+    var eventStore = new DapperSqliteEventStore(_testBase.ConnectionFactory, jsonOptions, policyEngine);
     return Task.FromResult<IEventStore>(eventStore);
   }
 

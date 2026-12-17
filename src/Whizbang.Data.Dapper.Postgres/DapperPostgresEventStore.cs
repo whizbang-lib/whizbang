@@ -30,7 +30,6 @@ namespace Whizbang.Data.Dapper.Postgres;
 #pragma warning disable CS9113 // Primary constructor parameters are unread - retained for backward compatibility
 public partial class DapperPostgresEventStore(
   IDbConnectionFactory connectionFactory,
-  IDbExecutor executor,
   JsonSerializerOptions jsonOptions,
   IJsonbPersistenceAdapter<IMessageEnvelope> adapter,
   JsonbSizeValidator sizeValidator,
@@ -43,7 +42,7 @@ public partial class DapperPostgresEventStore(
   // IEventStore is re-implemented here (#2659): the base implements it, so without this an interface call of
   // GetStreamHeadAsync would reach its default and never this store's read of wh_stream_head.
 #pragma warning disable RCS1182 // Remove redundant base interface: the re-implementation is what maps GetStreamHeadAsync
-  ) : DapperEventStoreBase(connectionFactory, executor, jsonOptions, guidOrdering, protectedPayloads), IEventStore, Whizbang.Data.Postgres.IDirectAppendRowBuilder {
+  ) : DapperEventStoreBase(connectionFactory, jsonOptions, guidOrdering, protectedPayloads), IEventStore, Whizbang.Data.Postgres.IDirectAppendRowBuilder {
 #pragma warning restore RCS1182, CS9113
   /// <summary>The SQL parameter name every statement binds the stream id to.</summary>
   private const string STREAM_ID_PARAMETER = "StreamId";
@@ -102,7 +101,7 @@ public partial class DapperPostgresEventStore(
 
     List<EventRow> rows;
     await using (var statement = PostgresStatement.On(connection, GetReadSql()).Bind(STREAM_ID_PARAMETER, streamId).Bind("FromSequence", fromSequence)) {
-      rows = await statement.QueryAsync(_eventRow, cancellationToken);
+      rows = await statement.QueryAsync(ReadEventRow, cancellationToken);
     }
 
     foreach (var row in rows) {
@@ -127,7 +126,7 @@ public partial class DapperPostgresEventStore(
 
     List<EventRow> rows;
     await using (var statement = PostgresStatement.On(connection, sql).Bind(STREAM_ID_PARAMETER, streamId).Bind("FromEventId", fromEventId)) {
-      rows = await statement.QueryAsync(_eventRow, cancellationToken);
+      rows = await statement.QueryAsync(ReadEventRow, cancellationToken);
     }
 
     foreach (var row in rows) {
@@ -166,7 +165,7 @@ public partial class DapperPostgresEventStore(
 
     List<EventRow> rows;
     await using (var statement = PostgresStatement.On(connection, sql).Bind(STREAM_ID_PARAMETER, streamId).Bind("FromEventId", fromEventId)) {
-      rows = await statement.QueryAsync(_eventRow, cancellationToken);
+      rows = await statement.QueryAsync(ReadEventRow, cancellationToken);
     }
 
     foreach (var row in rows) {
@@ -299,7 +298,7 @@ public partial class DapperPostgresEventStore(
     EnsureConnectionOpen(connection);
     await using var statement = PostgresStatement.On(connection, Whizbang.Data.Postgres.ArchivedStreamHistorySql.EventTypesBefore(string.Empty))
       .Bind(STREAM_ID_PARAMETER, streamId).Bind("BeforeEventId", beforeEventId);
-    var storedTypes = await statement.QueryAsync(static row => row.First(), cancellationToken);
+    var storedTypes = await statement.QueryAsync(static row => row.GetFirst(), cancellationToken);
     return Whizbang.Data.Postgres.ArchivedStreamHistorySql.AnyHandledOrArchived(storedTypes, eventTypes);
   }
 
@@ -393,8 +392,8 @@ public partial class DapperPostgresEventStore(
   /// <summary>
   /// Binds the append statement's values.
   /// </summary>
-  private static PostgresStatement _bindAppend<TMessage>(
-    PostgresStatement statement,
+  private static DbStatement _bindAppend<TMessage>(
+    DbStatement statement,
     Guid streamId,
     MessageEnvelope<TMessage> envelope,
     JsonbPersistenceModel jsonb,

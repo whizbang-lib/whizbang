@@ -4,6 +4,7 @@
 using System.Buffers;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Whizbang.Core.DataProtection;
 using Whizbang.Core.Serialization;
 
 namespace Whizbang.Core.Tags;
@@ -32,6 +33,10 @@ namespace Whizbang.Core.Tags;
 /// <para>
 /// A strong id is written as its UUID string, by the converter its context uses on the transport. The bag wrote it
 /// by reflection as its public members (<c>{"Value": ...}</c>), the one value whose bytes changed.
+/// </para>
+/// <para>
+/// A protected member is written as its value wherever it sits, in a nested object too, never sealed: the payload is
+/// what the hooks send on to callers (<see cref="Whizbang.Core.DataProtection.ProtectedClientOutput"/>).
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/messages/message-tags#payload</docs>
@@ -192,7 +197,9 @@ public sealed class TagPayloadWriter : IDisposable {
 
   // The registered contexts on the serializer's defaults: nulls written, no naming policy, no converters beyond what
   // each context describes. Not CreateCombinedOptions() as it is, whose WhenWritingNull would drop nested nulls the
-  // payload has always carried. Rebuilt when a context registers after it was built.
+  // payload has always carried. A tag payload goes to the hooks that send it on to callers, so a protected member of
+  // a nested object is written as its value, as a protected property the tag extracts is (ProtectedClientOutput).
+  // Rebuilt when a context registers after it was built.
   private static JsonSerializerOptions _options {
     get {
       var generation = JsonContextRegistry.Generation;
@@ -203,7 +210,7 @@ public sealed class TagPayloadWriter : IDisposable {
 
       var options = new JsonSerializerOptions {
         TypeInfoResolver = JsonContextRegistry.CreateCombinedOptions().TypeInfoResolver,
-      };
+      }.ForClients();
       options.MakeReadOnly();
       Volatile.Write(ref _cachedOptions, new CachedOptions(generation, options));
       return options;

@@ -44,7 +44,6 @@ public class DapperEventStoreHistoryProbeTests : PostgresTestBase {
     var jsonOptions = JsonOptionsHelper.CreateOptions();
     return new DapperPostgresEventStore(
       ConnectionFactory,
-      Executor,
       jsonOptions,
       new EventEnvelopeJsonbAdapter(jsonOptions),
       new JsonbSizeValidator(NullLogger<JsonbSizeValidator>.Instance),

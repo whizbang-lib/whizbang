@@ -20,8 +20,9 @@ namespace Whizbang.Core.DataProtection;
 /// <docs>fundamentals/security/subject-data-protection#the-field-envelope</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedFieldConverterTests.cs</tests>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public sealed class ProtectedFieldConverter<T>(ProtectedMember member, JsonTypeInfo<T> inner) : JsonConverter<T> {
-  private readonly ProtectedMember _member = member ?? throw new ArgumentNullException(nameof(member));
+public sealed class ProtectedFieldConverter<T>(ProtectedMember member, JsonTypeInfo<T> inner) : JsonConverter<T>, IProtectedMemberConverter {
+  /// <inheritdoc />
+  public ProtectedMember Member { get; } = member ?? throw new ArgumentNullException(nameof(member));
   private readonly JsonTypeInfo<T> _inner = inner ?? throw new ArgumentNullException(nameof(inner));
 
   /// <inheritdoc />
@@ -45,18 +46,18 @@ public sealed class ProtectedFieldConverter<T>(ProtectedMember member, JsonTypeI
     var frame = SubjectKeyLeaseScope.Current ?? throw _noLease("written");
     if (!frame.Objects.TryPeek(out var owner) || owner.Subjects is not { } subjects) {
       throw new ProtectedDataException(
-        $"Protected member '{_member.Name}' was written outside the message that declares it, so its subject is unknown.");
+        $"Protected member '{Member.Name}' was written outside the message that declares it, so its subject is unknown.");
     }
-    var subject = ProtectedTypes.SubjectAt(subjects, _member.SubjectIndex) ?? throw ProtectedTypes.SubjectMissing(owner.Value.GetType(), _member.Name);
-    var reference = new SubjectKeyRef(subject, _member.DataClass, _member.Purpose);
+    var subject = ProtectedTypes.SubjectAt(subjects, Member.SubjectIndex) ?? throw ProtectedTypes.SubjectMissing(owner.Value.GetType(), Member.Name);
+    var reference = new SubjectKeyRef(subject, Member.DataClass, Member.Purpose);
     var key = frame.Lease[reference] ?? throw new ProtectedDataException(
-      $"Protected member '{_member.Name}' needs the {reference.DataClass} key of subject {subject}, which the entered lease "
+      $"Protected member '{Member.Name}' needs the {reference.DataClass} key of subject {subject}, which the entered lease "
       + "does not hold: the pipeline resolves every key a message needs before it serializes it.");
     ProtectedEnvelopeJson.Write(writer, frame.Cipher.Encrypt(key, JsonSerializer.SerializeToUtf8Bytes(value, _inner)), key: null);
   }
 
   private ProtectedDataException _noLease(string action) =>
-    new($"Protected member '{_member.Name}' was {action} outside a subject key lease. Protected values are never written in "
+    new($"Protected member '{Member.Name}' was {action} outside a subject key lease. Protected values are never written in "
       + "plaintext: the dispatcher and the event stores resolve a message's keys before they serialize or read it, so this "
       + "is a serializer call that bypassed the pipeline.");
 }

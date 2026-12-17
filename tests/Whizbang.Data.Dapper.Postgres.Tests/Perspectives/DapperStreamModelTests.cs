@@ -157,7 +157,6 @@ public class DapperStreamModelTests : PostgresTestBase {
     services.AddLogging();
     services.AddSingleton<IEventStore>(new DapperPostgresEventStore(
       ConnectionFactory,
-      Executor,
       jsonOptions,
       new EventEnvelopeJsonbAdapter(jsonOptions),
       new JsonbSizeValidator(NullLogger<JsonbSizeValidator>.Instance),

@@ -41,6 +41,22 @@ public static class PerspectiveRowForms {
     form = _forms.TryGetValue(typeof(TModel), out var registered) ? (PerspectiveRowForm<TModel>)registered : null;
     return form is not null;
   }
+
+  /// <summary>
+  /// The row a store writes for <paramref name="model"/> when its caller gave no physical values (#3179): the row the
+  /// model's runner writes when a generated perspective registered its form, otherwise the model with no values.
+  /// </summary>
+  /// <remarks>
+  /// Every perspective store's write without physical values takes its row from here, so a row written outside a runner
+  /// (a seed, a migration, a test) fills the promoted columns the runner fills, and a Split model's document leaves them
+  /// out, from the same generated code.
+  /// </remarks>
+  /// <typeparam name="TModel">The read model.</typeparam>
+  /// <param name="model">The model.</param>
+  /// <returns>The document and the physical values, or the model and null.</returns>
+  /// <docs>operations/testing/read-model-sql#seeding-through-the-store</docs>
+  public static (TModel Document, Dictionary<string, object?>? PhysicalFieldValues) RowOf<TModel>(TModel model) where TModel : class =>
+    TryGet<TModel>(out var form) ? form.Of(model) : (model, null);
 }
 
 /// <summary>A read model's row form (<see cref="PerspectiveRowForms"/>).</summary>

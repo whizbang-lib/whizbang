@@ -22,7 +22,7 @@ namespace Whizbang.Data.Dapper.Sqlite;
 /// <tests>src/Whizbang.Testing/Contracts/SequenceProviderContractTests.cs:GetNextAsync_ConcurrentCalls_ShouldMaintainMonotonicityAsync</tests>
 /// <tests>src/Whizbang.Testing/Contracts/SequenceProviderContractTests.cs:GetNextAsync_ManyCalls_ShouldNeverSkipOrDuplicateAsync</tests>
 /// <tests>src/Whizbang.Testing/Contracts/SequenceProviderContractTests.cs:CancellationToken_WhenCanceled_ShouldThrowAsync</tests>
-public class DapperSqliteSequenceProvider(IDbConnectionFactory connectionFactory, IDbExecutor executor) : DapperSequenceProviderBase(connectionFactory, executor) {
+public class DapperSqliteSequenceProvider(IDbConnectionFactory connectionFactory) : DapperSequenceProviderBase(connectionFactory) {
   protected override string GetUpdateSequenceSql() => @"
     UPDATE whizbang_sequences
     SET current_value = current_value + 1, last_updated_at = @Now

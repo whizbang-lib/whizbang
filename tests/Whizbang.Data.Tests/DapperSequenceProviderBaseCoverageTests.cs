@@ -48,7 +48,7 @@ public class DapperSequenceProviderBaseCoverageTests {
   }
 
   /// <summary>Exists solely to reach the protected static <c>EnsureConnectionOpen</c> under test; never instantiated.</summary>
-  private sealed class TestableSequenceProvider(IDbConnectionFactory connectionFactory, IDbExecutor executor) : DapperSequenceProviderBase(connectionFactory, executor) {
+  private sealed class TestableSequenceProvider(IDbConnectionFactory connectionFactory) : DapperSequenceProviderBase(connectionFactory) {
     protected override string GetUpdateSequenceSql() => "";
     protected override string GetInsertOrUpdateSequenceSql() => "";
     protected override string GetCurrentSequenceSql() => "";

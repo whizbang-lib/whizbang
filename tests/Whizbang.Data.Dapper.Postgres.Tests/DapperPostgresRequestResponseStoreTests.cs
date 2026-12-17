@@ -32,7 +32,7 @@ public sealed class DapperPostgresRequestResponseStoreTests : RequestResponseSto
   protected override Task<IRequestResponseStore> CreateStoreAsync() {
     var jsonOptions = JsonOptionsHelper.CreateOptions();
     // #3136: an executor that fails every call, so a statement that still reached it fails here, not in a native service.
-    var store = new DapperPostgresRequestResponseStore(_testBase.ConnectionFactory, new RefusingDbExecutor(), jsonOptions);
+    var store = new DapperPostgresRequestResponseStore(_testBase.ConnectionFactory, jsonOptions);
     return Task.FromResult<IRequestResponseStore>(store);
   }
 
