@@ -143,10 +143,11 @@ public class RunnerBaseReplayTests {
   }
 
   [Test]
-  public async Task AReplayFromASnapshotAtTheStreamsHighestId_StampsTheRowAtTheSnapshotsEventAsync() {
-    // #2519: the events after the snapshot carry lower ids than its event (derived from an older cause, stored after a
-    // newer event). The row holds the snapshot's event too, so its stamp is that event's id, not the highest replayed one:
-    // a versioned-apply row takes a write only at or after the id it is stamped at.
+  public async Task AReplayFromASnapshotAtTheStreamsHighestId_StampsTheRowAtItsLastEventByVersionAsync() {
+    // #3153: the events after the snapshot carry lower ids than its event (derived from an older cause, stored after a
+    // newer event). The row is stamped at its last event in the stream's order, the last version replayed: a versioned
+    // row takes a write at or after the stream position it is stamped at, and the id says nothing about that position.
+    // (#2519 stamped it at the snapshot's event, the highest id, which put the row's stamp before events it held.)
     var harness = new RbHarness { Snapshots = new RbSnapshots(), SnapshotOptions = new PerspectiveSnapshotOptions { Enabled = false } };
     var lower = (Guid)TrackedGuid.New();
     var lowerStill = (Guid)TrackedGuid.New();
@@ -160,10 +161,30 @@ public class RunnerBaseReplayTests {
     await Assert.That(string.CompareOrdinal(lowerStill.ToString("D"), floor.MessageId.Value.ToString("D")) < 0).IsTrue()
       .Because("positive control: the replayed events sort below the snapshot's event");
     await Assert.That(harness.Rows.Row(harness.StreamId).Marks).IsEqualTo("css");
-    await Assert.That(harness.Rows.MetadataOf(harness.StreamId).EventId).IsEqualTo(floor.MessageId.Value.ToString("D"))
-      .Because("the row's stamp covers everything it holds, the snapshot's event included");
+    await Assert.That(harness.Rows.MetadataOf(harness.StreamId).EventId).IsEqualTo(late.MessageId.Value.ToString("D"))
+      .Because("the row is stamped at its last event by stream version, never at the highest id it holds");
     await Assert.That(completion.LastEventId).IsEqualTo(late.MessageId.Value)
-      .Because("the cursor still reports the replayed event last in stream order");
+      .Because("the cursor reports the same event: the replayed event last in stream order");
+  }
+
+  [Test]
+  public async Task AReplayOfUnversionedEventsFromASnapshotAtTheHighestId_StampsTheRowAtTheSnapshotsEventAsync() {
+    // With no stream versions to order by, the id is the one order left (#2551), and the row holds the snapshot's event
+    // too, so its stamp is the higher of the snapshot's id and the highest replayed one (#2519).
+    var harness = new RbHarness { Snapshots = new RbSnapshots(), SnapshotOptions = new PerspectiveSnapshotOptions { Enabled = false } };
+    var lower = (Guid)TrackedGuid.New();
+    var lowerStill = (Guid)TrackedGuid.New();
+    var floor = harness.Add(harness.Marked("c"));
+    harness.Add(harness.Marked("s"), id: lower, versioned: false);
+    var late = harness.Add(harness.Marked("s"), id: lowerStill, versioned: false);
+    harness.Snapshots.Floor = new PerspectiveSnapshotFloor(floor.MessageId.Value, 1, Rb.SnapshotOf(new RbModel { Id = harness.StreamId, Marks = "c" }), null);
+
+    await harness.Runner.RewindAndRunAsync(harness.StreamId, RbHarness.NAME, late.MessageId.Value);
+
+    await Assert.That(string.CompareOrdinal(lowerStill.ToString("D"), floor.MessageId.Value.ToString("D")) < 0).IsTrue()
+      .Because("positive control: the replayed events sort below the snapshot's event");
+    await Assert.That(harness.Rows.MetadataOf(harness.StreamId).EventId).IsEqualTo(floor.MessageId.Value.ToString("D"))
+      .Because("unversioned, the row is stamped at the id frontier of everything it holds, the snapshot's event included");
   }
 
   [Test]
@@ -199,6 +220,8 @@ public class RunnerBaseReplayTests {
     var frontier = string.CompareOrdinal(first.MessageId.Value.ToString("D"), second.MessageId.Value.ToString("D")) > 0 ? first : second;
     await Assert.That(completion.LastEventId).IsEqualTo(frontier.MessageId.Value)
       .Because("with no versions the order is unknown, and the id frontier is the position reported");
+    await Assert.That(harness.Rows.MetadataOf(harness.StreamId).EventId).IsEqualTo(frontier.MessageId.Value.ToString("D"))
+      .Because("with no versions the row is stamped at the id frontier, the one order left");
   }
 
   [Test]

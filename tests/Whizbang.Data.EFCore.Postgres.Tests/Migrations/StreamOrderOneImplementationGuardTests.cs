@@ -72,8 +72,10 @@ public partial class StreamOrderOneImplementationGuardTests {
     + @"|\bstatic\s+\w+\s*=>\s*\w+\." + CSHARP_POSITION + @"\b"
     + @"|\b(?:OrderBy|OrderByDescending|ThenBy|ThenByDescending)\s*\(\s*(?:originSequence|originVersion)\b"
     + @"|\b(?:lag|lead)\s*\([^)]*?\b(?:origin_commit_sequence|origin_stream_version|event_id|message_id)\b"
-    // #3135 audit: an id read out of a row's JSON and compared as text in SQL a driver builds.
-    + @"|->>\s*'(?:EventId|MessageId)'\s*\)?\s*[<>]",
+    // #3135 audit: an id read out of a row's JSON and compared as text in SQL a driver builds. #3153: on either side of
+    // the comparison, and cast or not; an inequality (<>) orders nothing and is not one.
+    + @"|->>\s*'(?:EventId|MessageId)'\s*\)?(?:\s*::\s*\w+)?\s*(?:<(?![>=])|<=|>)"
+    + @"|(?:<(?![>=])|<=|(?<!<)>=?)\s*\(*\s*[\w.{}@]*->>\s*'(?:EventId|MessageId)'",
     RegexOptions.IgnoreCase)]
   private static partial Regex CSharpOrders();
 
@@ -83,12 +85,13 @@ public partial class StreamOrderOneImplementationGuardTests {
   /// <summary>SQL sites allowed by exact text: the function, the text, and why it is not a second order.</summary>
   private static readonly (string Function, string Text, string Reason)[] _allowedSql = [
     ("_wh_emit_received_events", "se.origin_stream_version < applied.origin_stream_version",
-      "the receive chain judges one arriving event against the events its perspectives already applied, on the inbox "
-      + "path, from the cursor's origin marks, where reading the whole stream per event is not affordable. The #3135 "
-      + "audit found these tests over-flag (an extra rewind) when commit sequences are inverted and never under-flag; "
-      + "bringing them onto the one order is left as a follow-up of #3132"),
+      "#3165: a filter only. The receive chain screens each arriving event against the events its perspectives already "
+      + "applied, from the cursor's origin marks, on the inbox path where reading the whole stream per event is not "
+      + "affordable. On complete marks it misses no straggler (an incomplete cursor's screen, which compares with the last "
+      + "applied event alone, can; a follow-up of #3165), and every event it flags is confirmed against " + SQL_ORDER
+      + " before it is declared one (TheReceiveChain_ConfirmsEveryFlaggedStraggler_ThroughTheOneOrderAsync)"),
     ("_wh_emit_received_events", "se.origin_commit_sequence < applied.origin_commit_sequence",
-      "the same judgement, by the commit sequences where either event carries no version"),
+      "the same screen, by the commit sequences where either event carries no version; confirmed the same way"),
     ("_wh_emit_received_events", "o.origin_stream_version > se.origin_stream_version",
       "the receive chain places one arriving event before the first stored event of its origin it precedes"),
     ("_wh_emit_received_events", "o.origin_commit_sequence > se.origin_commit_sequence",
@@ -97,9 +100,8 @@ public partial class StreamOrderOneImplementationGuardTests {
       "the receive placement's last resort for an event without an origin position, after the positions and versions "
       + "(StreamOrderNeverByIdGuardTests allows it for the same reason)"),
     ("_wh_emit_received_events", "p.message_id > r.message_id", "the same, under rule 2"),
-    ("_wh_emit_received_events", "o.event_id > se.event_id", "the same, for the straggler judgement"),
-    ("claim_orphaned_perspective_events", "earlier.event_id < pe.event_id",
-      "the transitional claim query kept until the stream-order indexes are built (StreamOrderNeverByIdGuardTests)"),
+    ("_wh_emit_received_events", "o.event_id > se.event_id",
+      "the same, for the straggler screen, which the one order confirms (#3165)"),
     ("wh_continue_outbox_streams", "o.message_id <= ow.o_after_id",
       "an outbox continuation's lease boundary: the rows this instance leased in this pass, up to the id it claimed "
       + "through; it decides no received stream's order"),
@@ -136,10 +138,6 @@ public partial class StreamOrderOneImplementationGuardTests {
       + "LastInReplayOrderVersionFirstTests.OverManyRandomStreams_WhenItNamesAnEvent_ItIsTheOneAFullReplayFoldsLastAsync"),
     ("LastInReplayOrder.cs", "_byOrigin, static e => e.SourceCommitSequence)",
       "the same incremental last event, under rule 1"),
-    ("PerspectiveRowVersionCommands.cs", "{incoming}->>'EventId' >= hc.history_changed_at::text",
-      "a row's event ids compared as text in SQL the driver builds: filed as #3153 and fixed there, not here"),
-    ("PerspectiveRowVersionCommands.cs", "{incoming}->>'EventId' >= {qualifiedTable}.metadata->>'EventId'",
-      "the same, #3153"),
     ("RebuildRowRouting.cs", "candidate.SourceCommitSequence < current.SourceCommitSequence",
       "merges several streams of one origin onto one row: a commit sequence is a position across streams, and each "
       + "stream was ordered by ReplayEventOrder before the merge"),
@@ -194,6 +192,18 @@ public partial class StreamOrderOneImplementationGuardTests {
       .Because("no id is compared as an order");
     await Assert.That(start).Contains("=> FollowsStart(NamesAStart, StartSequence, localCommitSequence)")
       .Because("the replay decides it by the one C# rule");
+  }
+
+  /// <summary>
+  /// #3165: the receive chain's straggler test is allowed above as a screen only, so the chain must confirm what it
+  /// flags through the one order; this fails if the confirmation is removed and the screen decides alone again.
+  /// </summary>
+  [Test]
+  public async Task TheReceiveChain_ConfirmsEveryFlaggedStraggler_ThroughTheOneOrderAsync() {
+    var functions = _latestDefinitions(_migrations(_migrationsDirectory()));
+
+    await Assert.That(functions["_wh_emit_received_events"]).Contains($"{SQL_ORDER}(")
+      .Because("an event the straggler screen flags is a straggler only when the one order moves it");
   }
 
   [Test]
@@ -277,8 +287,12 @@ public partial class StreamOrderOneImplementationGuardTests {
       "var c = items.OrderBy(originVersion).ToList();",
       "const string Sql = \"SELECT lag(es.event_id) OVER (ORDER BY es.version) FROM wh_event_store es\";",
       "var e = $\"{incoming}->>'EventId' >= {table}.metadata->>'EventId'\";",
+      "var f = $\"{table}.metadata->>'CommitSequence' IS NULL OR x.id < ({incoming}->>'EventId')::uuid\";",
+      "var g = $\"({incoming}->>'MessageId')::uuid > s.event_id\";",
       "// events.OrderBy(e => e.SourceCommitSequence) is how a comment reads",
       "var d = events.OrderBy(e => e.LocalStreamVersion).ToList();",
+      "var h = $\"{table}.metadata->>'EventId' IS NULL OR wb.event_id = ({incoming}->>'EventId')::uuid\";",
+      "var i = $\"AND (t.metadata->>'EventId')::uuid <> {key} AND {key} <> (t.metadata->>'MessageId')::uuid\";",
     ];
 
     var sqlFlagged = _sqlFindings(functions).Select(f => f.Function).Distinct().Order(StringComparer.Ordinal).ToList();
@@ -289,10 +303,11 @@ public partial class StreamOrderOneImplementationGuardTests {
       .Because("a neighbor inversion, a ranking by an origin position, two positions compared and a position and an id "
         + "compared as one row value against a variable, and two ids compared, are each flagged; a function that reads the one implementation, "
         + "the implementation itself and a comment are not");
-    await Assert.That(csharpFlagged).IsEquivalentTo([csharp[0], csharp[1], csharp[2], csharp[3], csharp[4], csharp[5]],
+    await Assert.That(csharpFlagged).IsEquivalentTo([csharp[0], csharp[1], csharp[2], csharp[3], csharp[4], csharp[5], csharp[6], csharp[7]],
       TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("a sort on an origin position, two compared, one handed over as a key, a delegate sort key, a neighbor "
-        + "read in SQL text and ids compared as JSON text are each flagged; a sort by the local version and a comment are not");
+        + "read in SQL text and ids compared as JSON text (#3153: on the right of the comparison too, and cast) are each "
+        + "flagged; a sort by the local version, a comment and an id matched for equality or inequality are not");
   }
 
   private sealed record Finding(string Function, string Text);

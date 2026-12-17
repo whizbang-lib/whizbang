@@ -5860,6 +5860,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     conn.Notice += OnClaimNotice;
     // #2611: a stale queue table the claim's statistics refresh could not analyze is counted and warned, once per back-off.
     var statisticsSkips = Whizbang.Data.Postgres.QueueStatisticsRefreshNotices.Watch(conn, _metrics, _logger);
+    // #3155: a perspective claim that ran without its stream-order indexes is counted, and warned the first time.
+    var unindexedClaims = Whizbang.Data.Postgres.PerspectiveClaimIndexNotices.Watch(conn, _metrics, _logger);
     // #2832: the inbox's copy into the event store runs inside the claim; a collision it refuses is counted here.
     using var collisions = Whizbang.Data.Postgres.DerivedIdCollisionNotices.Watch(conn, _metrics, _logger);
     try {
@@ -5902,6 +5904,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     } finally {
       conn.Notice -= OnClaimNotice;
       statisticsSkips.Dispose();
+      unindexedClaims.Dispose();
     }
     // #2554: a claim that waited for a map is counted, and warned once per streak; one that had a map ends the streak.
     Whizbang.Data.Postgres.CoordinatorOwnershipNotices.ReportPartitionMap(mapUnavailable, _metrics, _logger);
