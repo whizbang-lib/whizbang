@@ -135,6 +135,7 @@ Whizbang:Core:EmptyStreamIdPolicy
 Whizbang:Core:EnableTagProcessing
 Whizbang:Core:MaxMessagePayloadBytes
 Whizbang:Core:MessagePayloadWarningRatio
+Whizbang:Core:QueryEngine
 Whizbang:Core:SequenceGapWait
 Whizbang:Core:SequenceHoldSampleInterval
 Whizbang:Core:SequenceHoldTime
