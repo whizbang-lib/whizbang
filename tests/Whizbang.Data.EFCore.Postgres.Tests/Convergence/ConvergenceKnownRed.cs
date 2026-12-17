@@ -18,7 +18,9 @@ internal static class ConvergenceKnownRed {
   public static IReadOnlyDictionary<string, string> Shapes { get; } = new Dictionary<string, string>(StringComparer.Ordinal) {
     ["era:" + nameof(IntegrityEra.ReceivedUnderASiblingId)] =
       "RED: the pair pins at the sibling until sibling ids are matched, and under stream order rule 2 (and with every "
-      + "capability) the drill-down of its window is asked more than once in a cycle (DuplicateAskWithinACycle); tracked in #3163",
+      + "capability) the drill-down of its window is asked more than once in a cycle (DuplicateAskWithinACycle); the "
+      + "earlier-consumer and rolling-deploy slices also report the rule 2 gate opening beside an earlier release (#3183); "
+      + "tracked in #3182",
 
   };
 
