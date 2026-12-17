@@ -28,8 +28,11 @@ ChilliCream/graphql-platform#10566 | .github/scripts/tests/HotChocolateTrimmerRo
 ChilliCream/graphql-platform#10566 | samples/ECommerce/ECommerce.BFF.API/HotChocolate.ILLink.xml | the HotChocolate and GreenDonut assembly roots (the sample's own GraphQL types may still need theirs), and the reference in .github/samples-aot-known-failures.txt
 ChilliCream/graphql-platform#10566 | samples/ECommerce/ECommerce.OrderService.API/HotChocolate.ILLink.xml | the HotChocolate and GreenDonut assembly roots (the sample's own GraphQL types may still need theirs), and the reference in .github/samples-aot-known-failures.txt
 
-# HotChocolate's source generator writes HotChocolate.X instead of global::HotChocolate.X.
+# HotChocolate's IQueryable filtering and sorting close generic methods over value types at run time (MakeGenericMethod),
+# which a native binary has no code for: the native GraphQL host records each case as an expected failure.
 ChilliCream/graphql-platform#11410 | tests/Whizbang.NativeAot.GraphQL.Tests/ValueTypeFilterKnownFailureTests.cs | nothing to remove: flip the expected-failure tests (int, Guid and [WhizbangId] list filters, decimal sort, enum filter) to plain tests asserting the result, and lower nothing in the floor
+
+# HotChocolate's source generator writes HotChocolate.X instead of global::HotChocolate.X.
 ChilliCream/graphql-platform#10375 | src/Whizbang.Transports.HotChocolate/GeneratedFields/WhizbangApplyStackQueries.cs | the Whizbang.GraphQLFields namespace: the generated query fields can move into the package's own namespace
 ChilliCream/graphql-platform#10375 | src/Whizbang.Transports.HotChocolate/GeneratedFields/WhizbangStartupQueries.cs | the Whizbang.GraphQLFields namespace: the generated query fields can move into the package's own namespace
 
@@ -58,4 +61,3 @@ dotnet/efcore#39428 | ai-docs/efcore-aot-support.md | the rule against branching
 
 # The Azure Service Bus emulator, in the ECommerce sample's integration tests.
 Azure/azure-service-bus-emulator-installer#51 | samples/ECommerce/tests/ECommerce.AzureServiceBus.Integration.Tests/Fixtures/SharedIntegrationFixture.cs | the conversion of the Testcontainers AMQP connection string to the Service Bus form
-Azure/azure-service-bus-emulator-installer#35 | samples/ECommerce/tests/ECommerce.AzureServiceBus.Integration.Tests/Fixtures/SharedIntegrationFixture.cs | the fixed wait for the emulator to be ready after its health check passes
