@@ -4473,6 +4473,59 @@ public interface IWorkCoordinator {
     Task.CompletedTask;
 
   /// <summary>
+  /// #3164: reads the integrity health findings of every audited origin pair and of the service for the health report and
+  /// its gauges: the discrepancies repair gave up on at or above each seal, why each seal stops when the audit recorded a
+  /// reason, and the health facts recorded. Only the instance holding the maintainer duty asks. Defaults to
+  /// <see cref="Observability.IntegrityHealthReading.NotReported"/> for engines with no ledger.
+  /// </summary>
+  /// <param name="maxRepairAttempts">The repair budget, so a discrepancy that has spent it reads as exhausted.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The reading, or the not-reported reading.</returns>
+  /// <docs>resilience/stream-integrity#integrity-health-report</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealthReportSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:GetIntegrityHealthAsync_WithoutProviderSupport_ReportsNothingAsync</tests>
+  Task<Observability.IntegrityHealthReading> GetIntegrityHealthAsync(
+    int maxRepairAttempts, CancellationToken cancellationToken = default) =>
+    Task.FromResult(Observability.IntegrityHealthReading.NotReported);
+
+  /// <summary>
+  /// #3164: records why the origin's seal stops, one of <see cref="Observability.IntegritySealStops"/>, at the range
+  /// [<paramref name="from"/>, <paramref name="until"/>), one per origin, the later replacing the earlier. The health
+  /// report states it while the seal has not passed <paramref name="from"/>. Default: records nothing.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="reason">One of <see cref="Observability.IntegritySealStops"/>.</param>
+  /// <param name="from">The first position the seal cannot pass.</param>
+  /// <param name="until">The exclusive end of the range the audit could not decide.</param>
+  /// <param name="at">When it was recorded.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#integrity-health-report</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealthReportSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRecordSealStopAsync_WithoutProviderSupport_IsANoOpAsync</tests>
+  Task IntegrityRecordSealStopAsync(
+    Guid originServiceId, string reason, long from, long until, DateTimeOffset at, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
+
+  /// <summary>
+  /// #3164: records a health fact, a named count of something that needs an operator's attention, for the origin
+  /// (<see cref="Guid.Empty"/>: the whole service), the later replacing the earlier. The health report, its gauges and the
+  /// SQL report state every fact recorded; a count above zero makes its pair (or the service) unhealthy. This is the
+  /// extension point for additional health facts (<see cref="Observability.IntegrityHealthFacts"/>). Default: records
+  /// nothing.
+  /// </summary>
+  /// <param name="originServiceId">The origin, or <see cref="Guid.Empty"/> for the whole service.</param>
+  /// <param name="fact">The fact's name.</param>
+  /// <param name="value">The count; zero records that nothing needs attention.</param>
+  /// <param name="at">When it was recorded.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#health-facts</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealthReportSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRecordHealthFactAsync_WithoutProviderSupport_IsANoOpAsync</tests>
+  Task IntegrityRecordHealthFactAsync(
+    Guid originServiceId, string fact, long value, DateTimeOffset at, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
+
+  /// <summary>
   /// #2865: a stream bucket of the origin's lane counts one event more than the origin's and differs from it by exactly
   /// <paramref name="slotLo"/> and <paramref name="slotHi"/>: when the bucket carries something and a copy this service
   /// counts in it is exactly that slot, the key was counted twice (its carried copy and a newer one stored before carried

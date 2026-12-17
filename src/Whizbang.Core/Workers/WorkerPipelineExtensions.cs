@@ -472,6 +472,12 @@ public static class WorkerPipelineExtensions {
     // registration constructable (the F2-era lesson: extensions must be self-contained).
     services.TryAddSingleton<Whizbang.Core.Observability.WhizbangMetrics>();
     services.TryAddSingleton<Whizbang.Core.Observability.StreamIntegrityMetrics>();
+    // TURNKEY (#3164): the integrity health report in the logs, on by default; the maintainer's maintenance tick feeds it,
+    // and a singleton keeps what it logged across ticks. Whizbang:StreamIntegrity:HealthLog:Enabled=false turns it off.
+    // <docs>resilience/stream-integrity#integrity-health-report</docs>
+    services.TryAddSingleton(sp => new Whizbang.Core.Observability.IntegrityHealthLog(
+      sp.GetRequiredService<IOptions<Whizbang.Core.Messaging.StreamIntegrityOptions>>(),
+      sp.GetLoggerOrNullLogger<Whizbang.Core.Observability.IntegrityHealthLog>()));
     services.TryAddSingleton<Whizbang.Core.Observability.MaintenanceMetrics>();
     services.TryAddSingleton<IntegrityCheckpointWorker>();
     services.TryAddSingleton<SubscriptionExpansionWorker>();

@@ -582,6 +582,58 @@ public class IntegrityAuditWorkerTests {
       .Because("the bound belongs in the QUERY too — fetching thousands of rows to report 100 is the same flood one layer down.");
   }
 
+  // ── the health report's coverage-gap count (#3164) ──────────────────────
+
+  [Test]
+  public async Task CoverageGaps_TheStreamsTheWalkFound_AreRecordedForTheHealthReportAsync() {
+    var stream = TrackedGuid.New().Value;
+    var coordinator = new AuditCoordinator {
+      Gaps = [
+        new PerspectiveCoverageGap { StreamId = stream, PerspectiveName = "First", EventCount = 2 },
+        new PerspectiveCoverageGap { StreamId = stream, PerspectiveName = "Second", EventCount = 2 },
+        new PerspectiveCoverageGap { StreamId = TrackedGuid.New().Value, PerspectiveName = "First", EventCount = 1 },
+      ],
+    };
+    var at = new DateTimeOffset(2026, 12, 16, 9, 0, 0, TimeSpan.Zero);
+    var worker = _buildWorker(coordinator, new CaptureDispatcher(), new CaptureTransport(),
+      new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.ReportOnly }, clock: new FakeTimeProvider(at));
+
+    await worker.RunAuditOnceAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.HealthFacts).IsEquivalentTo([(Guid.Empty, IntegrityHealthFacts.COVERAGE_GAP_STREAMS, 2L, at)])
+      .Because("the report states the streams the audit's walk found, counted once each, as the service's own fact");
+  }
+
+  [Test]
+  public async Task CoverageGaps_AWalkThatFoundNone_RecordsZero_EvidenceOfHealthAsync() {
+    var coordinator = new AuditCoordinator();
+    var worker = _buildWorker(coordinator, new CaptureDispatcher(), new CaptureTransport(), new StreamIntegrityOptions());
+
+    await worker.RunAuditOnceAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.HealthFacts.Single().Value).IsEqualTo(0L);
+  }
+
+  [Test]
+  public async Task CoverageGaps_ACountThatCannotBeRecorded_IsLogged_AndTheAuditGoesOnAsync() {
+    var coordinator = new AuditCoordinator {
+      Gaps = [new PerspectiveCoverageGap { StreamId = TrackedGuid.New().Value, PerspectiveName = "First", EventCount = 1 }],
+      HealthFactFailure = new InvalidOperationException("store unavailable"),
+    };
+    var tracker = new IntegrityGapTracker();
+    tracker.RecordCheckpoint(TrackedGuid.New().Value, "origin-a", new DateTimeOffset(2026, 12, 16, 9, 0, 0, TimeSpan.Zero), "origin-a.requests");
+    var transport = new CaptureTransport();
+    var logger = new MessageLogger();
+    var worker = _buildWorker(coordinator, new CaptureDispatcher(), transport,
+      new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.ReportOnly }, tracker, logger: logger);
+
+    await worker.RunAuditOnceAsync(CancellationToken.None);
+
+    await Assert.That(logger.Saw("could not record the count for the integrity health report")).IsTrue()
+      .Because("a failed write says what failed; it is never swallowed");
+    await Assert.That(transport.Published.Count).IsEqualTo(1).Because("the cross-service half of the audit still runs");
+  }
+
   // ── startup audit timing ────────────────────────────────────────────────
 
   [Test]
@@ -873,6 +925,19 @@ public class IntegrityAuditWorkerTests {
       SealRecheckRequest request, CancellationToken cancellationToken = default) {
       EpochVerifyCalls++;
       return Task.FromResult(EpochResult);
+    }
+
+    /// <summary>#3164: the health facts the audit recorded; a set failure makes each record throw.</summary>
+    public List<(Guid Origin, string Fact, long Value, DateTimeOffset At)> HealthFacts { get; } = [];
+    public Exception? HealthFactFailure { get; init; }
+
+    public Task IntegrityRecordHealthFactAsync(
+        Guid originServiceId, string fact, long value, DateTimeOffset at, CancellationToken cancellationToken = default) {
+      if (HealthFactFailure is not null) {
+        return Task.FromException(HealthFactFailure);
+      }
+      HealthFacts.Add((originServiceId, fact, value, at));
+      return Task.CompletedTask;
     }
 
     public Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(

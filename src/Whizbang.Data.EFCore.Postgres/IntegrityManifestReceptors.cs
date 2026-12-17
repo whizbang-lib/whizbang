@@ -2151,7 +2151,7 @@ public sealed partial class IntegrityManifestReceptor(
       // #3014 (owner's decision 2A): a seal never passes an event nobody positioned, placed or excluded. Held events that
       // complete the window belong in it; the window seals once they are placed there by verification, which a window of
       // one epoch proves. Otherwise the window is undecided and narrows toward the epoch they complete.
-      undecided = !await _placeHeldInWindowAsync(coordinator, options, message, completedByHeld, settle, cancellationToken)
+      undecided = !await _placeHeldInWindowAsync(services, coordinator, options, message, completedByHeld, settle, cancellationToken)
         .ConfigureAwait(false);
     }
     if (mismatched.Count == 0 && undecided) {
@@ -2668,8 +2668,8 @@ public sealed partial class IntegrityManifestReceptor(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_HeldEventsCompletingTheWindow_ArePlacedInIt_AndTheSealAdvancesAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_HeldEventsCompletingTheWindow_ThatNothingPlaces_LeaveTheWindowUnsealedAsync</tests>
   private async Task<bool> _placeHeldInWindowAsync(
-      IWorkCoordinator coordinator, StreamIntegrityOptions options, IntegrityManifest message, List<StreamDigest> buckets,
-      TimeSpan settle, CancellationToken cancellationToken) {
+      IServiceProvider services, IWorkCoordinator coordinator, StreamIntegrityOptions options, IntegrityManifest message,
+      List<StreamDigest> buckets, TimeSpan settle, CancellationToken cancellationToken) {
     // Only a windowed answer folds held events in, so the window is always bounded here.
     var through = message.ComputedThrough.GetValueOrDefault();
     var since = message.SinceSequence.GetValueOrDefault();
@@ -2680,6 +2680,9 @@ public sealed partial class IntegrityManifestReceptor(
       return true;
     }
     LogHeldWindowUndecided(logger, message.OriginServiceName, since, through);
+    // #3164: recorded where it is logged, so the health report says why the seal stops while it does.
+    await coordinator.IntegrityRecordSealStopAsync(message.OriginServiceId, IntegritySealStops.HELD_EVENTS, since, through,
+      _clock(services).GetUtcNow(), cancellationToken).ConfigureAwait(false);
     return false;
   }
 
@@ -2810,6 +2813,9 @@ public sealed partial class IntegrityManifestReceptor(
       // #2927: the origin answers no window narrower than one of its sealed epochs, so this one cannot be narrowed: the seal
       // stays at the epoch, and the next audit asks again.
       LogNarrowingStoppedAtEpoch(logger, message.OriginServiceName, from, until, width);
+      // #3164: recorded where it is logged, so the health report says why the seal stops while it does.
+      await coordinator.IntegrityRecordSealStopAsync(message.OriginServiceId, IntegritySealStops.SEALED_EPOCH, from, until,
+        _clock(services).GetUtcNow(), cancellationToken).ConfigureAwait(false);
       return;
     }
     if (until - from <= 1) {

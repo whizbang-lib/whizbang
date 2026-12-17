@@ -93,6 +93,8 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it is how often one epoch may be re-checked, and an empty interval re-checks the same epochs on every run (#2353)");
     _positive(failures, "FullHistoryCompare:Lookback", options.FullHistoryCompare.Lookback,
       "it is how far back the full-history compare reaches, and an empty lookback compares nothing (#2361)");
+    _positive(failures, "HealthLog:Interval", options.HealthLog.Interval,
+      "it is how often the integrity health report is logged in full, and an empty interval logs it on every maintenance tick (#3164)");
     _positive(failures, "PairGuard:HaltedAlertAfter", options.PairGuard.HaltedAlertAfter,
       "it is how long a service pair may stay halted before the guard alerts, and an empty threshold alerts on every halt, "
       + "including the brief ones every rollout makes (#2362)");

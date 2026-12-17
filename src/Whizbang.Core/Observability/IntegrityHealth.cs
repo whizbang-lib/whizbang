@@ -1,0 +1,90 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+namespace Whizbang.Core.Observability;
+
+/// <summary>
+/// Why an origin's seal stops below the origin's head, as the audit records it (#3164). A pin by a discrepancy repair gave
+/// up on is read from the ledger instead and is not one of these.
+/// </summary>
+/// <docs>resilience/stream-integrity#integrity-health-report</docs>
+public static class IntegritySealStops {
+  /// <summary>
+  /// The first unproven position lies inside one of the origin's sealed epochs, which no narrower window can compare: the
+  /// seal stays at the epoch until it matches (#2927).
+  /// </summary>
+  public const string SEALED_EPOCH = "sealed_epoch";
+
+  /// <summary>
+  /// The window above the seal matches only with events held without the origin's position that could not be placed in
+  /// it: the seal stops before it until they are positioned, placed or excluded (#3014).
+  /// </summary>
+  public const string HELD_EVENTS = "held_events";
+}
+
+/// <summary>
+/// The names of the health facts the framework records (#3164). A health fact is a named count of something that needs an
+/// operator's attention, recorded by whatever part of the framework finds it, per origin or for the whole service, and
+/// reported by the integrity health report and the <c>whizbang.stream_integrity.health_facts</c> gauge. A count above
+/// zero makes its pair (or the service) unhealthy.
+/// </summary>
+/// <remarks>
+/// This is the extension point for additional health facts: a new finding records its count under a new name through
+/// <see cref="Whizbang.Core.Messaging.IWorkCoordinator.IntegrityRecordHealthFactAsync"/>, and the report, the gauge and
+/// the SQL report pick it up with no change of their own.
+/// </remarks>
+/// <docs>resilience/stream-integrity#health-facts</docs>
+public static class IntegrityHealthFacts {
+  /// <summary>
+  /// The streams the last coverage walk of the audit found a registered perspective never folded (service-wide): one page
+  /// of the walk, at most <c>MaxCoverageGapReportsPerAudit</c> gaps, never a full walk of the store.
+  /// </summary>
+  public const string COVERAGE_GAP_STREAMS = "coverage_gap_streams";
+}
+
+/// <summary>One recorded health fact (#3164).</summary>
+/// <param name="Name">The fact's name, one of <see cref="IntegrityHealthFacts"/> or a name another part records.</param>
+/// <param name="Value">The count; above zero needs attention.</param>
+/// <param name="RecordedAt">When it was last recorded.</param>
+/// <docs>resilience/stream-integrity#health-facts</docs>
+public readonly record struct IntegrityHealthFact(string Name, long Value, DateTimeOffset RecordedAt);
+
+/// <summary>
+/// One audited origin pair's health findings as the database states them (#3164): the discrepancies repair gave up on at
+/// or above the seal, why the seal stops when the audit recorded a reason, and the facts recorded for the origin.
+/// </summary>
+/// <param name="OriginServiceId">The origin.</param>
+/// <param name="OriginServiceName">Its name, from its checkpoints; its id when none was recorded.</param>
+/// <docs>resilience/stream-integrity#integrity-health-report</docs>
+public sealed record IntegrityPairHealth(Guid OriginServiceId, string OriginServiceName) {
+  /// <summary>Discrepancies marked unhealable at or above the seal.</summary>
+  public long UnhealableBuckets { get; init; }
+
+  /// <summary>Discrepancies whose repair budget is spent at or above the seal (and not unhealable).</summary>
+  public long ExhaustedBuckets { get; init; }
+
+  /// <summary>One of <see cref="IntegritySealStops"/> while the seal has not passed the stop the audit recorded; else null.</summary>
+  public string? StopReason { get; init; }
+
+  /// <summary>The facts recorded for this origin.</summary>
+  public IReadOnlyList<IntegrityHealthFact> Facts { get; init; } = [];
+}
+
+/// <summary>
+/// The health findings of every audited origin pair and of the service (#3164), read by the instance holding the
+/// maintainer duty on its maintenance tick, from <c>wh_integrity_health_report</c>.
+/// </summary>
+/// <docs>resilience/stream-integrity#integrity-health-report</docs>
+public sealed record IntegrityHealthReading {
+  /// <summary>No reading: another instance reports it, the read failed, or the engine keeps no ledger.</summary>
+  public static IntegrityHealthReading NotReported { get; } = new();
+
+  /// <summary>Whether the reading was taken.</summary>
+  public bool Reported { get; init; }
+
+  /// <summary>Every audited origin pair: an origin with a seal and a request address.</summary>
+  public IReadOnlyList<IntegrityPairHealth> Pairs { get; init; } = [];
+
+  /// <summary>The facts recorded for the whole service, such as <see cref="IntegrityHealthFacts.COVERAGE_GAP_STREAMS"/>.</summary>
+  public IReadOnlyList<IntegrityHealthFact> ServiceFacts { get; init; } = [];
+}
