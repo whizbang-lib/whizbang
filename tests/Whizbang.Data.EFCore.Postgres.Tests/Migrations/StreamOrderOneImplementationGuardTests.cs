@@ -121,6 +121,15 @@ public partial class StreamOrderOneImplementationGuardTests {
     ("wh_verified_placement_candidates", "ELSE n.origin_stream_version",
       "finds the stored neighbors of one event being verified, by the version or origin version it carries: a lookup, "
       + "never a stream's order"),
+    ("wh_legacy_composite_children", "ORDER BY r.origin_service_id, r.origin_commit_sequence, r.event_id",
+      "the legacy-child identification (#3184) numbers the rows of a bounded, index-backed read so it can stop at its "
+      + "row bound and report truncation: paging over the placed-child record, never a stream's order"),
+    ("wh_legacy_composite_children", "ORDER BY p.origin_service_id, p.origin_commit_sequence",
+      "the same bounded read's index order (wh_placed_child_origin_ids by origin and position), for paging"),
+    ("wh_legacy_composite_children", "r.event_type, r.origin_commit_sequence, r.event_id",
+      "the same paging, over the integrity exclusions read (by origin, state, type and position)"),
+    ("wh_legacy_composite_children", "x.event_type, x.origin_commit_sequence",
+      "the same bounded read's index order over the integrity exclusions, for paging"),
   ];
 
   /// <summary>C# sites allowed by exact text: the file, the text, and why it is not a second order.</summary>
