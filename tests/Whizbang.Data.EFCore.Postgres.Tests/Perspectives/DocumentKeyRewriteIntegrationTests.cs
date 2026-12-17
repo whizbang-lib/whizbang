@@ -36,7 +36,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 /// <docs>fundamentals/perspectives/document-keys</docs>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/Perspectives/DocumentKeyRewrite.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/Perspectives/DocumentKeyRewriteStep.cs</code-under-test>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1395_DocumentKeysMoveToTheModelsKeys.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1396_DocumentKeysMoveToTheModelsKeys.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard2")]
 public class DocumentKeyRewriteIntegrationTests {
@@ -102,7 +102,7 @@ public class DocumentKeyRewriteIntegrationTests {
     await _executeAsync(migrations.GetMigration("000_MigrationTracking")!.Sql);
     await _executeAsync(migrations.GetMigration("176_StoredFormMigrations")!.Sql);
     await _executeAsync(migrations.GetMigration("562_StrongIdsStoredAsUuidStrings")!.Sql);
-    await _executeAsync(migrations.GetMigration("1395_DocumentKeysMoveToTheModelsKeys")!.Sql);
+    await _executeAsync(migrations.GetMigration("1396_DocumentKeysMoveToTheModelsKeys")!.Sql);
   }
 
   [After(Test)]

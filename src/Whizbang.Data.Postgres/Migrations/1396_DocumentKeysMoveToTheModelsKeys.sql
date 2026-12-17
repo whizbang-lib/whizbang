@@ -1,7 +1,7 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Migration: 1395_DocumentKeysMoveToTheModelsKeys.sql
+-- Migration: 1396_DocumentKeysMoveToTheModelsKeys.sql
 -- Date: 2026-12-16
 -- Description: The stored-form rewrite that moves a perspective document member's key from the name the atomic upsert's
 --              serializer wrote it under to the name Entity Framework's model reads, queries and writes it under (#3139).
@@ -88,7 +88,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_rename_json_key_at(JSONB, TEXT[], TEXT, TEXT) IS
-  '1395 (#3139): moves the key p_old to p_new in the object at one path of a perspective document. The path walks nested '
+  '1396 (#3139): moves the key p_old to p_new in the object at one path of a perspective document. The path walks nested '
   'objects and, at a segment written [], every element of a collection. An object holding both keys, or neither, is '
   'returned as it was. Idempotent over its own output.';
 
