@@ -307,6 +307,32 @@ public class PgNamedLockSqlTests : EFCoreTestBase {
     await Assert.That(lapsed!.SqlState).IsEqualTo("WHL01");
   }
 
+  /// <summary>
+  /// #3152: an operation's holding past its lease, with a pending outbox row carrying its grant. The fence
+  /// (wh_lock_assert) and the reaper (wh_lock_reap) give it one verdict, whichever runs first: the fence passes before the
+  /// sweep renews it, and after.
+  /// </summary>
+  [Test]
+  public async Task TheFenceAndTheReaper_JudgeAnExpiredButCarriedHoldingAlike_InEitherOrderAsync() {
+    var store = _store();
+    var fencedFirst = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(_exclusive("fence-first"))), default)).Grants[0];
+    var reapedFirst = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(_exclusive("reap-first"))), default)).Grants[0];
+    foreach (var token in new[] { fencedFirst.Token, reapedFirst.Token }) {
+      _ = await _scalarAsync("INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, created_at) "
+        + "VALUES (gen_random_uuid(), 'd', 'T', '{}', " + _carrying(token) + ", now())");
+    }
+    await _lapseAsync();
+
+    await Assert.That(async () => await _scalarAsync("SELECT wh_lock_assert(@t)", ("t", fencedFirst.Token))).ThrowsNothing()
+      .Because("the reaper renews this holding, so the fence must not call it lost before the sweep");
+    var reaped = await store.ReapAsync(100, TimeSpan.FromSeconds(30), default);
+    await Assert.That(async () => await _scalarAsync("SELECT wh_lock_assert(@t)", ("t", reapedFirst.Token))).ThrowsNothing();
+
+    var reasons = reaped.Holdings.ToDictionary(h => h.Token, h => h.Reason);
+    await Assert.That(reasons[fencedFirst.Token]).IsEqualTo(LockReasons.RENEWED);
+    await Assert.That(reasons[reapedFirst.Token]).IsEqualTo(LockReasons.RENEWED);
+  }
+
   [Test]
   public async Task AParkedCommand_IsGrantedOnRelease_AndReturnsToTheInboxHoldingItsKeyAsync() {
     var store = _store();

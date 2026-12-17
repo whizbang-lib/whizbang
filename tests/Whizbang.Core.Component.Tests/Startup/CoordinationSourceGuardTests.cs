@@ -133,8 +133,20 @@ public partial class CoordinationSourceGuardTests {
     ["wh_partition_map_is_valid"] = "the published map's lease, and past it every member judged by the one liveness rule "
       + "(wh_live_instance_ids, #2554)",
     ["_wh_lock_void_reason"] = "a named lock's own lease (#1390): an operation's holding outlives its instance by design; a "
-      + "session holding is also judged by the one liveness rule (wh_instance_is_live)",
-    ["wh_lock_renew_operation"] = "renews only a named-lock holding whose own lease has not run out (#1390); it judges no instance",
+      + "session holding is also judged by the one liveness rule (wh_instance_is_live); only _wh_lock_standing and the "
+      + "reaper's candidate scan ask it (#3152)",
+  };
+
+  /// <summary>
+  /// SQL functions (by their last definition) that may ask the parts of a named-lock holding's standing directly (#3152):
+  /// its lease and holder (<c>_wh_lock_void_reason</c>) and the live work that carries its grant (<c>_wh_lock_carried</c>).
+  /// Every other function asks the one rule, <c>_wh_lock_standing</c>, or <c>wh_lock_is_held</c>, which answers from it.
+  /// </summary>
+  private static readonly Dictionary<string, string> _lockStandingAllowlist = new(StringComparer.Ordinal) {
+    ["_wh_lock_standing"] = "THE rule: a holding is held, carried (its lease ran out but live work carries its grant), "
+      + "expired or holder_dead (#3152)",
+    ["wh_lock_reap"] = "chooses its candidates by _wh_lock_void_reason (a lease ran out, or a session's instance is not live) "
+      + "and judges each one by _wh_lock_standing before acting on it (#3152)",
   };
 
   /// <summary>SQL functions (by their last definition) that may take a SESSION advisory lock.</summary>
@@ -345,6 +357,9 @@ public partial class CoordinationSourceGuardTests {
   [GeneratedRegex(@"lease_expires_at\s*(?:<=|>=|<|>)|(?:<=|>=|<|>)\s*(?:\w+\.)?lease_expires_at|lease_expires_at\s+IS\s+NULL")]
   private static partial Regex _leaseVerdict();
 
+  [GeneratedRegex(@"_wh_lock_(?:void_reason|carried)\s*\(")]
+  private static partial Regex _lockStandingPart();
+
   [GeneratedRegex(@"CREATE OR REPLACE FUNCTION\s+__SCHEMA__\.(\w+)\s*\(.*?\$\$(.*?)\$\$", RegexOptions.Singleline)]
   private static partial Regex _sqlFunction();
 
@@ -416,6 +431,21 @@ public partial class CoordinationSourceGuardTests {
   }
 
   [Test]
+  public async Task ANamedLockHolding_IsJudgedByTheOneStandingRuleAsync() {
+    // #3152: the fence refused an expired holding that live work carried while the reaper renewed it, because they asked
+    // two rules. The fence, the renewals, the takeover and the reaper ask one; nothing else asks its parts.
+    await _assertSqlOnlyAllowedAsync(_lockStandingPart(), _lockStandingAllowlist,
+      "judges a named-lock holding without the one rule; ask _wh_lock_standing, or wh_lock_is_held");
+    var sql = _latestSqlFunctions();
+    foreach (var judge in new[] { "wh_lock_is_held", "_wh_lock_clear_void", "wh_lock_reap" }) {
+      await Assert.That(sql[judge]).Contains("_wh_lock_standing(").Because($"{judge} acts on the one rule");
+    }
+    foreach (var fenceOrRenewal in new[] { "wh_lock_assert", "wh_lock_renew", "wh_lock_renew_operation" }) {
+      await Assert.That(sql[fenceOrRenewal]).Contains("wh_lock_is_held(").Because($"{fenceOrRenewal} holds what wh_lock_is_held holds");
+    }
+  }
+
+  [Test]
   public async Task SqlSessionAdvisoryLocks_AppearOnlyInTheAllowlistedFunctionsAsync() =>
     await _assertSqlOnlyAllowedAsync(_sessionAdvisory(), _sqlSessionLockAllowlist, "takes a session advisory lock: a duty held outside the role table");
 
@@ -433,7 +463,8 @@ public partial class CoordinationSourceGuardTests {
         (_rawSubscriptionAllowlist, _rawSubscription()), (_coordinationChannelAllowlist, _coordinationChannel()) }) {
       stale.AddRange(allowlist.Keys.Where(path => !csharp.TryGetValue(path, out var code) || !pattern.IsMatch(code)));
     }
-    foreach (var (allowlist, pattern) in new[] { (_sqlLivenessAllowlist, _liveness()), (_sqlSessionLockAllowlist, _sessionAdvisory()), (_sqlNotifyAllowlist, _notify()), (_sqlLeaseAllowlist, _leaseVerdict()) }) {
+    foreach (var (allowlist, pattern) in new[] { (_sqlLivenessAllowlist, _liveness()), (_sqlSessionLockAllowlist, _sessionAdvisory()), (_sqlNotifyAllowlist, _notify()), (_sqlLeaseAllowlist, _leaseVerdict()),
+        (_lockStandingAllowlist, _lockStandingPart()) }) {
       stale.AddRange(allowlist.Keys.Where(name => !sql.TryGetValue(name, out var body) || !pattern.IsMatch(body)));
     }
 
@@ -480,6 +511,10 @@ public partial class CoordinationSourceGuardTests {
     await Assert.That(_liveness().IsMatch(sql["wh_instance_liveness"])).IsTrue();
     await Assert.That(_liveness().IsMatch("SELECT 1 FROM t WHERE last_heartbeat_at > now() - interval '1 minute'")).IsTrue();
     await Assert.That(_leaseVerdict().IsMatch(sql["_role_lapse_reason"])).IsTrue();
+    await Assert.That(_lockStandingPart().IsMatch(sql["_wh_lock_standing"])).IsTrue();
+    await Assert.That(_lockStandingPart().IsMatch("IF __SCHEMA__._wh_lock_carried (v_h.token, v_h.acquired_at) THEN")).IsTrue();
+    await Assert.That(_lockStandingPart().IsMatch("PERFORM __SCHEMA__._wh_lock_clear_void(v_n, v_s, v_k);")).IsFalse()
+      .Because("the takeover is a caller of the rule, not a part of it");
     await Assert.That(_leaseVerdict().IsMatch("WHERE r.lease_expires_at > clock_timestamp()")).IsTrue();
     await Assert.That(_leaseVerdict().IsMatch("SELECT r.lease_expires_at - now()")).IsFalse()
       .Because("reporting the time left on a lease is not a verdict");
