@@ -31,5 +31,7 @@ internal sealed record GraphQLLensInfo(
     int MaxPageSize,
     string Namespace,
     string? DefaultFilter = null,
-    Microsoft.CodeAnalysis.Location? Location = null
+    Microsoft.CodeAnalysis.Location? Location = null,
+    string Polymorphic = "",
+    string VectorMembers = ""
 );

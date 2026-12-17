@@ -19,6 +19,8 @@ namespace Whizbang.Transports.HotChocolate.Generators;
 public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
   private const string GRAPHQL_LENS_ATTRIBUTE_NAME = "Whizbang.Transports.HotChocolate.GraphQLLensAttribute";
   private const string LENS_QUERY_INTERFACE_NAME = "Whizbang.Core.Lenses.ILensQuery";
+  private const string VECTOR_FIELD_ATTRIBUTE_NAME = "Whizbang.Core.Perspectives.VectorFieldAttribute";
+  private const string VECTOR_DISTANCE_TYPE_NAME = "global::Whizbang.Transports.HotChocolate.Querying.WhizbangVectorDistance";
   private const string ENGINE_TYPE_NAME = "global::Whizbang.Transports.HotChocolate.Querying.WhizbangLensQueryEngine";
   private const string PAGING_PROVIDER_TYPE_NAME = "global::Whizbang.Transports.HotChocolate.Querying.WhizbangSqlCursorPagingProvider";
   private const string READ_ALL_TYPE_NAME = "global::Whizbang.Transports.HotChocolate.Querying.WhizbangSqlLensFieldMiddleware";
@@ -161,7 +163,11 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
         MaxPageSize: maxPageSize,
         Namespace: TypeNameUtilities.Display(TypeNameUtilities.NamespaceOf(symbol)),
         DefaultFilter: defaultFilter,
-        Location: symbol.Locations.FirstOrDefault()
+        Location: symbol.Locations.FirstOrDefault(),
+        Polymorphic: GraphQLLensPolymorphicDiscovery.Describe(modelType),
+        VectorMembers: string.Join(",", modelType.GetMembers().OfType<IPropertySymbol>()
+          .Where(p => !p.IsStatic && p.GetAttributes().Any(a => TypeNameUtilities.IsNamed(a.AttributeClass, VECTOR_FIELD_ATTRIBUTE_NAME)))
+          .Select(p => p.Name))
     );
   }
 
@@ -235,9 +241,11 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
     result = result.Replace("__TIMESTAMP__", timestamp);
 
     result = TemplateUtilities.ReplaceRegion(result, "LENS_QUERY_METHODS", queryMethods.ToString());
+    rowTypes.Append(GraphQLLensPolymorphicDiscovery.Types(validLenses.Select(l => l.Polymorphic)));
     result = TemplateUtilities.ReplaceRegion(result, "LENS_ROW_TYPES", rowTypes.ToString());
     result = TemplateUtilities.ReplaceRegion(result, "LENS_INFO_PROPERTIES", lensInfoProps.ToString());
-    result = TemplateUtilities.ReplaceRegion(result, "LENS_TYPE_REGISTRATIONS", "// No additional registrations needed");
+    result = TemplateUtilities.ReplaceRegion(result, "LENS_TYPE_REGISTRATIONS",
+      GraphQLLensPolymorphicDiscovery.Registrations(validLenses.Select(l => l.Polymorphic), ENGINE_TYPE_NAME));
 
     // Add source
     context.AddSource("WhizbangLensQueries.g.cs", result);
@@ -301,6 +309,17 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
         // Inside filtering, so the request's filter is replaced by { and: [default, request] } before either engine reads it.
         sb.AppendLine($"      .Use({DEFAULT_FILTER_TYPE_NAME}.Create(@\"{defaultFilter.Replace("\"", "\"\"")}\"))");
       }
+    }
+    if (sql && lens.VectorMembers is { Length: > 0 } vectors) {
+      // Nearest first by a vector member's distance (#3166): outside sorting, so it runs once sorting has set the
+      // request's order, and goes ahead of it.
+      var input = _pascalName(lens.QueryName) + "VectorDistanceInput";
+      var fields = string.Concat(vectors.Split(',').Select(v =>
+        $" d.Field(\"{char.ToLowerInvariant(v[0]) + v[1..]}\").Type<global::Whizbang.Transports.HotChocolate.Querying.VectorDistanceInputType>();"));
+      sb.AppendLine($"      .Argument({VECTOR_DISTANCE_TYPE_NAME}.ARGUMENT, argument => argument");
+      sb.AppendLine("        .Description(\"Orders the rows by a vector member's distance from a vector, ahead of the order argument.\")");
+      sb.AppendLine($"        .Type(new InputObjectType(d => {{ d.Name(\"{input}\");{fields} }})))");
+      sb.AppendLine($"      .Use({VECTOR_DISTANCE_TYPE_NAME}.Middleware)");
     }
     if (lens.EnableSorting) {
       sb.AppendLine($"      .UseSorting<{_pascalName(lens.QueryName)}{SORT_TYPE_SUFFIX}>()");

@@ -213,11 +213,26 @@ public static class BaselineCases {
     _x("polymorphicItems", "shape: { label: { eq: \"c\" } }", "p1"),
     _x("polymorphicItems", "shapes: { some: { label: { eq: \"s5\" } } }", "p3"),
     _xOrder("polymorphicItems", "{ data: { name: ASC } }", "p1,p3,p2"),
+    // A subtype's own members, through its discriminator (#3166): offered on Whizbang's SQL engine only.
+    _x("polymorphicItems", "shape: { asBaselineCircle: { radius: { gt: 1 } } }", "p1"),
+    _x("polymorphicItems", "shape: { asBaselineSquare: { side: { gte: 4 } } }", "p2"),
+    _x("polymorphicItems", "shape: { asBaselineCircle: { label: { eq: \"s\" } } }", "none"),
+    _x("polymorphicItems", "shapes: { some: { asBaselineSquare: { side: { gt: 4 } } } }", "p3"),
+    _x("polymorphicItems", "shapes: { some: { asBaselineCircle: { radius: { eq: 1 } } } }", "p1"),
+    _x("polymorphicItems", "shapes: { all: { asBaselineSquare: { side: { gt: 0 } } } }", "p2,p3"),
+    _xOrder("polymorphicItems", "{ data: { shape: { asBaselineSquare: { side: ASC } } } }, { data: { name: ASC } }", "p2,p1,p3"),
 
     // ---- vectors ----
     _x("vectorItems", "name: { eq: \"two\" }", "v2"),
     _x("vectorItems", "embedding: { some: { gt: 0.5 } }", "v1,v2"),
     _xOrder("vectorItems", "{ data: { name: ASC } }", "v1,v3,v2"),
+    // Nearest first by a vector member's distance (#3166): offered on Whizbang's SQL engine only; a row without a vector
+    // comes last, or first descending, and the request's order breaks ties.
+    new("vectorItems", "orderByDistance: { embedding: { to: [1, 0, 0] } }", "v1,v2,v3", Ordered: true),
+    new("vectorItems", "orderByDistance: { embedding: { to: [0, 1, 0], metric: COSINE } }", "v2,v1,v3", Ordered: true),
+    new("vectorItems", "orderByDistance: { embedding: { to: [1, 0, 0], metric: INNER_PRODUCT } }", "v1,v2,v3", Ordered: true),
+    new("vectorItems", "orderByDistance: { embedding: { to: [1, 0, 0], descending: true } }", "v3,v2,v1", Ordered: true),
+    new("vectorItems", "orderByDistance: { embedding: { to: [0, 1, 0] } }, order: [{ data: { name: ASC } }]", "v2,v1,v3", Ordered: true),
 
     // ---- physical columns, kept in the document as well ----
     _x("physicalExtractedItems", "sku: { eq: \"sku-2\" }", "e2"),
@@ -312,6 +327,42 @@ public static class BaselineCases {
         "error: could not be translated",
         "A list of abstract members is stored as an opaque document Entity Framework Core cannot look into, so a filter on " +
         "its elements is offered and always fails."),
+      [_x("polymorphicItems", "shape: { asBaselineCircle: { radius: { gt: 1 } } }", "p1")] = (
+        "error: does not exist",
+        "A subtype's members are offered on Whizbang's SQL engine; HotChocolate offers only the abstract type's own members."),
+      [_x("polymorphicItems", "shape: { asBaselineSquare: { side: { gte: 4 } } }", "p2")] = (
+        "error: does not exist",
+        "A subtype's members are offered on Whizbang's SQL engine; HotChocolate offers only the abstract type's own members."),
+      [_x("polymorphicItems", "shape: { asBaselineCircle: { label: { eq: \"s\" } } }", "none")] = (
+        "error: does not exist",
+        "A subtype's members are offered on Whizbang's SQL engine; HotChocolate offers only the abstract type's own members."),
+      [_x("polymorphicItems", "shapes: { some: { asBaselineSquare: { side: { gt: 4 } } } }", "p3")] = (
+        "error: does not exist",
+        "A subtype's members are offered on Whizbang's SQL engine; HotChocolate offers only the abstract type's own members."),
+      [_x("polymorphicItems", "shapes: { some: { asBaselineCircle: { radius: { eq: 1 } } } }", "p1")] = (
+        "error: does not exist",
+        "A subtype's members are offered on Whizbang's SQL engine; HotChocolate offers only the abstract type's own members."),
+      [_x("polymorphicItems", "shapes: { all: { asBaselineSquare: { side: { gt: 0 } } } }", "p2,p3")] = (
+        "error: does not exist",
+        "A subtype's members are offered on Whizbang's SQL engine; HotChocolate offers only the abstract type's own members."),
+      [_xOrder("polymorphicItems", "{ data: { shape: { asBaselineSquare: { side: ASC } } } }, { data: { name: ASC } }", "p2,p1,p3")] = (
+        "error: does not exist",
+        "As above, for ordering by a subtype's member."),
+      [new("vectorItems", "orderByDistance: { embedding: { to: [1, 0, 0] } }", "v1,v2,v3", Ordered: true)] = (
+        "error: does not exist",
+        "Ordering by a vector's distance is offered on Whizbang's SQL engine; HotChocolate offers a vector only as a list of numbers to filter."),
+      [new("vectorItems", "orderByDistance: { embedding: { to: [0, 1, 0], metric: COSINE } }", "v2,v1,v3", Ordered: true)] = (
+        "error: does not exist",
+        "Ordering by a vector's distance is offered on Whizbang's SQL engine; HotChocolate offers a vector only as a list of numbers to filter."),
+      [new("vectorItems", "orderByDistance: { embedding: { to: [1, 0, 0], metric: INNER_PRODUCT } }", "v1,v2,v3", Ordered: true)] = (
+        "error: does not exist",
+        "Ordering by a vector's distance is offered on Whizbang's SQL engine; HotChocolate offers a vector only as a list of numbers to filter."),
+      [new("vectorItems", "orderByDistance: { embedding: { to: [1, 0, 0], descending: true } }", "v3,v2,v1", Ordered: true)] = (
+        "error: does not exist",
+        "Ordering by a vector's distance is offered on Whizbang's SQL engine; HotChocolate offers a vector only as a list of numbers to filter."),
+      [new("vectorItems", "orderByDistance: { embedding: { to: [0, 1, 0] } }, order: [{ data: { name: ASC } }]", "v2,v1,v3", Ordered: true)] = (
+        "error: does not exist",
+        "Ordering by a vector's distance is offered on Whizbang's SQL engine; HotChocolate offers a vector only as a list of numbers to filter."),
       [_x("protectedItems", "email: { eq: \"bob@example.com\" }", "r2")] = (
         "error: An exception was thrown while attempting to evaluate a LINQ query parameter expression",
         "An equality on an indexed protected member is meant to compare the stored hash with the value's (#2918); through " +

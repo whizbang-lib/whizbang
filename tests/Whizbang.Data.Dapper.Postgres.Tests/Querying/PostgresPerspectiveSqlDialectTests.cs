@@ -226,6 +226,22 @@ public class PostgresPerspectiveSqlDialectTests {
   }
 
   [Test]
+  public async Task ASubtypeFilterOnAListElement_TestsTheElementsDiscriminatorAsync() {
+    var circle = new PerspectiveQueryMemberSubtype("circle", typeof(object), [_m("Radius", typeof(double))]);
+    var element = new PerspectiveQueryMember("", "", typeof(object), PerspectiveQueryMemberShape.Composite) {
+      Discriminator = "$type",
+      Subtypes = [circle],
+    };
+    var shapes = new PerspectiveQueryMember("Shapes", "Shapes", typeof(object), PerspectiveQueryMemberShape.List) { Element = element };
+    var radius = new QueryComparison(new QueryMemberPath(PerspectiveRowPart.Element, [circle.Members[0]]), QueryComparisonOperator.Equal, 1.0);
+
+    var statement = _select(new QueryQuantified(_data(shapes), QueryQuantifier.Some,
+      new QuerySubtype(new QueryMemberPath(PerspectiveRowPart.Element, []), circle, radius)));
+
+    await Assert.That(_where(statement)).Contains("e1.value ->> '$type' = @q_subtype AND ");
+  }
+
+  [Test]
   public async Task Ordering_IsTheRequestsTermsThenTheRowId_AndPagingIsBoundAsync() {
     var statement = PostgresPerspectiveSqlDialect.Instance.ReadRows(_request(
       order: [new QueryMemberOrder(_data(_m("Count", typeof(int))), Descending: true), new QueryMemberOrder(_data(_m("Name", typeof(string))), Descending: false)],

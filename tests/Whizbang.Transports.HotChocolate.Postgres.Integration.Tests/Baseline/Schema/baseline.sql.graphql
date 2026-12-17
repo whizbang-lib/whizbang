@@ -70,6 +70,8 @@ type Query {
   ): PolymorphicItemsConnection
   "Results from the global::Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline.IVectorItemLens lens."
   vectorItems(
+    "Orders the rows by a vector member's distance from a vector, ahead of the order argument."
+    orderByDistance: VectorItemsVectorDistanceInput
     "Returns the first _n_ elements from the list."
     first: Int
     "Returns the elements in the list that come after the specified cursor."
@@ -1181,6 +1183,20 @@ input BaselineAddressSortInput {
   zip: SortEnumType
 }
 
+"One subtype of BaselineShape."
+input BaselineCircleFilterInput {
+  and: [BaselineCircleFilterInput!]
+  or: [BaselineCircleFilterInput!]
+  radius: FloatOperationFilterInput
+  label: StringOperationFilterInput
+}
+
+"One subtype of BaselineShape."
+input BaselineCircleSortInput {
+  radius: SortEnumType
+  label: SortEnumType
+}
+
 input BaselineKindOperationFilterInput {
   eq: BaselineKind
   neq: BaselineKind
@@ -1215,11 +1231,29 @@ input BaselineRefIdOperationFilterInput {
 input BaselineShapeFilterInput {
   and: [BaselineShapeFilterInput!]
   or: [BaselineShapeFilterInput!]
+  asBaselineCircle: BaselineCircleFilterInput
+  asBaselineSquare: BaselineSquareFilterInput
   label: StringOperationFilterInput
 }
 
 "An abstract member, stored with its type discriminator."
 input BaselineShapeSortInput {
+  asBaselineCircle: BaselineCircleSortInput
+  asBaselineSquare: BaselineSquareSortInput
+  label: SortEnumType
+}
+
+"The other subtype of BaselineShape."
+input BaselineSquareFilterInput {
+  and: [BaselineSquareFilterInput!]
+  or: [BaselineSquareFilterInput!]
+  side: FloatOperationFilterInput
+  label: StringOperationFilterInput
+}
+
+"The other subtype of BaselineShape."
+input BaselineSquareSortInput {
+  side: SortEnumType
   label: SortEnumType
 }
 
@@ -2787,6 +2821,16 @@ input UuidOperationFilterInput {
   nlte: UUID
 }
 
+"Orders rows by the distance of a vector member from a vector: nearest first, rows without one last."
+input VectorDistanceInput {
+  "The vector to measure from; it has the member's dimensions."
+  to: [Float!]!
+  "The distance; L2 when left out."
+  metric: VectorDistanceMetric
+  "Farthest first, rows without a vector first; false when left out."
+  descending: Boolean
+}
+
 "A vector member."
 input VectorItemFilterInput {
   and: [VectorItemFilterInput!]
@@ -2884,6 +2928,10 @@ input VectorItemsRowSortInput {
   version: SortEnumType
 }
 
+input VectorItemsVectorDistanceInput {
+  embedding: VectorDistanceInput
+}
+
 "An enumeration member, stored as its number."
 enum BaselineKind {
   ALPHA
@@ -2918,6 +2966,30 @@ enum ScopeFields {
 enum SortEnumType {
   ASC
   DESC
+}
+
+"How the distance between two vectors is measured."
+enum VectorDistanceMetric {
+  """
+  L2 (Euclidean) distance. Lower values indicate more similar vectors.
+  PostgreSQL operator: <->
+  Formula: sqrt(sum((a[i] - b[i])^2))
+  """
+  L2
+  """
+  Inner product (negative). Higher values indicate more similar vectors.
+  PostgreSQL operator: <#>
+  Note: For normalized vectors, this equals cosine similarity.
+  The result is negated for ORDER BY to work correctly (lower = more similar).
+  """
+  INNER_PRODUCT
+  """
+  Cosine distance. Lower values indicate more similar vectors.
+  PostgreSQL operator: <=>
+  Formula: 1 - cosine_similarity(a, b)
+  Value range: 0 (identical) to 2 (opposite).
+  """
+  COSINE
 }
 
 "A BaselineRefId, written as a UUID string."

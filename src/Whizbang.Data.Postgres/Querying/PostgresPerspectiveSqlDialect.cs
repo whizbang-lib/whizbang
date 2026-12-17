@@ -212,8 +212,10 @@ public sealed class PostgresPerspectiveSqlDialect : IPerspectiveSqlDialect {
     }
 
     private string _subtype(QuerySubtype subtype, bool negated, Element? element) {
-      var discriminator = subtype.Member.Leaf!.Discriminator!;
-      var stored = _document(subtype.Member, element) + " ->> " + _literal(discriminator);
+      // On a member, its own discriminator; on a list element (the path holds no member), the element's.
+      var discriminator = (subtype.Member.Leaf ?? element?.Member)!.Discriminator!;
+      var holder = subtype.Member.Members.Count == 0 ? _elementValue(element!) : _document(subtype.Member, element);
+      var stored = holder + " ->> " + _literal(discriminator);
       var isSubtype = $"{stored} = @{Param("subtype", subtype.Subtype.Discriminator)}";
       if (subtype.Inner is null) {
         return negated ? "COALESCE(" + isSubtype + ", FALSE)" : isSubtype;

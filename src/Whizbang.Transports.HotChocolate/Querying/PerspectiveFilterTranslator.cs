@@ -31,7 +31,8 @@ internal static class PerspectiveFilterTranslator {
   /// <summary>Where a filter field sits: the row itself, a member path, or the element of a list or dictionary.</summary>
   private sealed record Position(
     Type Model, PerspectiveRowPart Part, IReadOnlyList<PerspectiveQueryMember> Path, IReadOnlyList<PerspectiveQueryMember> Members,
-    string? Column = null, bool IsRoot = false, bool IsEntry = false, PerspectiveQueryMember? EntryValue = null) {
+    string? Column = null, bool IsRoot = false, bool IsEntry = false, PerspectiveQueryMember? EntryValue = null,
+    PerspectiveQueryMember? ElementMember = null) {
     public static Position Root(Type model) => new(model, PerspectiveRowPart.Row, [], [], IsRoot: true);
 
     public QueryMemberPath ToPath() => new(Part, Path, Column);
@@ -52,11 +53,28 @@ internal static class PerspectiveFilterTranslator {
 
   // A member field: the position moves to the member, and its value is filtered there.
   private static QueryPredicate _member(IFilterField field, IValueNode value, Position position) {
+    if (field.Member is null && _subtypeOf(position, field) is { } subtype) {
+      return _subtype(field, value, position, subtype);
+    }
     var name = field.Member?.Name ?? throw _untranslatable(field, "it names no member");
     var next = _enter(position, name, field);
     return value is ObjectValueNode node
       ? _object((IFilterInputType)field.Type.NamedType(), node, next)
       : throw _untranslatable(field, "its value is not an object");
+  }
+
+  // A subtype field (as{Subtype}) of an abstract member: the member, or the list element, it is declared on.
+  private static PerspectiveQueryMemberSubtype? _subtypeOf(Position position, IFilterField field) =>
+    (position.Leaf ?? position.ElementMember)?.Subtypes.FirstOrDefault(s => s.Type == field.RuntimeType?.Source);
+
+  // The abstract member is stored as the subtype, and the subtype's members match: the position stays on the member and
+  // ranges over the subtype's members.
+  private static QuerySubtype _subtype(IFilterField field, IValueNode value, Position position, PerspectiveQueryMemberSubtype subtype) {
+    if (value is not ObjectValueNode node) {
+      throw _untranslatable(field, "its value is not an object");
+    }
+    var inner = _object((IFilterInputType)field.Type.NamedType(), node, position with { Members = subtype.Members });
+    return new QuerySubtype(position.ToPath(), subtype, inner);
   }
 
   private static Position _enter(Position position, string name, IFilterField field) {
@@ -142,7 +160,7 @@ internal static class PerspectiveFilterTranslator {
     var element = list.Element ?? throw _untranslatable(field, "the member map holds no element for it");
     var entry = list.Shape == PerspectiveQueryMemberShape.Dictionary;
     var inner = new Position(position.Model, PerspectiveRowPart.Element, [], entry ? [] : element.Members,
-      IsEntry: entry, EntryValue: entry ? element : null);
+      IsEntry: entry, EntryValue: entry ? element : null, ElementMember: entry ? null : element);
     var elementType = (IFilterInputType)field.Type.NamedType();
     if (value is not ObjectValueNode node) {
       throw _untranslatable(field, "its value is not an object");
