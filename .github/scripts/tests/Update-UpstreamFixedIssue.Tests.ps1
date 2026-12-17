@@ -30,6 +30,7 @@ Describe 'ConvertTo-UpstreamStatus' {
     $s.Kind | Should -Be 'issue'
     $s.Resolution | Should -Be 'closed as completed on 2026-10-02 (milestone 12.0-preview1)'
     $s.Title | Should -Be 'A defect'
+    $s.FixedAt | Should -Be ([datetimeoffset]'2026-10-02T20:25:11Z')
   }
 
   It 'reads an issue closed as <reason> as not fixed' -ForEach @(@{ reason = 'not_planned' }, @{ reason = 'duplicate' }, @{ reason = $null }) {
@@ -49,6 +50,11 @@ Describe 'ConvertTo-UpstreamStatus' {
     $s.Fixed | Should -BeTrue
     $s.Kind | Should -Be 'pull request'
     $s.Resolution | Should -Be 'merged on 2026-12-20'
+    $s.FixedAt | Should -Be ([datetimeoffset]'2026-12-20T10:00:00Z')
+  }
+
+  It 'gives no fix time for a reference that is not fixed' {
+    (ConvertTo-UpstreamStatus -Reference 'o/r#3' -Json (Issue @{ state = 'open' })).FixedAt | Should -BeNullOrEmpty
   }
 
   It 'reads a pull request closed without merging, and an open one, as not fixed' {
@@ -178,6 +184,27 @@ Describe 'Update-UpstreamFixedIssue' {
     @($gh | Where-Object { $_ -notlike 'issue list*' }).Count | Should -Be 0
   }
 
+  It 'asks the listing for when each issue was opened' {
+    Update-UpstreamFixedIssue -Repository w/w -Reference 'o/r#1' -Body $Marker -Label upstream-fixed | Out-Null
+    $gh[0] | Should -Match 'createdAt'
+  }
+
+  It 'leaves a closed issue closed when it was opened for this fix: closing it was a maintainer''s decision' {
+    $script:listed = @(@{ number = 9; state = 'CLOSED'; title = 't'; body = "$Marker`nb"; createdAt = '2026-10-05T00:00:00Z' })
+    Update-UpstreamFixedIssue -Repository w/w -Reference 'o/r#1' -Body "$Marker`nnew" -Label upstream-fixed -FixedAt ([datetimeoffset]'2026-10-02T20:25:11Z') |
+      Should -Be 'closed #9 left alone'
+    @($gh | Where-Object { $_ -notlike 'issue list*' }).Count | Should -Be 0
+  }
+
+  It 'opens a new issue when upstream reopened and closed again after the last one was opened' {
+    $script:listed = @(
+      @{ number = 9; state = 'CLOSED'; title = 't'; body = "$Marker`nb"; createdAt = '2026-10-05T00:00:00Z' },
+      @{ number = 4; state = 'CLOSED'; title = 't'; body = "$Marker`nb"; createdAt = '2026-01-05T00:00:00Z' })
+    Update-UpstreamFixedIssue -Repository w/w -Reference 'o/r#1' -Body "$Marker`nnew" -Label upstream-fixed -FixedAt ([datetimeoffset]'2026-11-30T08:00:00Z') |
+      Should -Be 'opened: upstream closed again after #9 was opened'
+    @($gh | Where-Object { $_ -like 'issue create*' }).Count | Should -Be 1
+  }
+
   It 'leaves a closed issue closed and opens no duplicate: closing it was a maintainer''s decision' {
     $script:listed = @(@{ number = 9; state = 'CLOSED'; title = 't'; body = "$Marker`nb" })
     Update-UpstreamFixedIssue -Repository w/w -Reference 'o/r#1' -Body "$Marker`nnew" -Label upstream-fixed | Should -Be 'closed #9 left alone'
@@ -206,8 +233,8 @@ Describe 'Invoke-UpstreamWorkaroundCheck' {
     Mock Update-UpstreamFixedIssue { $script:updates.Add([pscustomobject]@{ Reference = $Reference; Body = $Body }); 'opened' }
     Mock Get-UpstreamStatus {
       switch ($Reference) {
-        'o/r#1' { [pscustomobject]@{ Reference = $Reference; Kind = 'issue'; Fixed = $true; Title = 't'; Url = 'u'; Resolution = 'closed as completed on 2026-01-01' } }
-        'o/r#2' { [pscustomobject]@{ Reference = $Reference; Kind = 'issue'; Fixed = $false; Title = 't'; Url = 'u'; Resolution = 'open' } }
+        'o/r#1' { [pscustomobject]@{ Reference = $Reference; Kind = 'issue'; Fixed = $true; Title = 't'; Url = 'u'; Resolution = 'closed as completed on 2026-01-01'; FixedAt = [datetimeoffset]'2026-01-01T00:00:00Z' } }
+        'o/r#2' { [pscustomobject]@{ Reference = $Reference; Kind = 'issue'; Fixed = $false; Title = 't'; Url = 'u'; Resolution = 'open'; FixedAt = $null } }
         default { throw "gh api repos/x failed (exit 1): HTTP 502" }
       }
     }

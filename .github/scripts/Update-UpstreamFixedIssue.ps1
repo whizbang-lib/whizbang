@@ -24,7 +24,9 @@
                     remove there;
       open          rewrites its body when the list changed, and otherwise leaves it alone;
       closed        leaves it closed and opens nothing: a maintainer closed it (the fix is not in a release Whizbang
-                    can take yet, or the workaround went), so the check never opens a duplicate.
+                    can take yet, or the workaround went), so the check never opens a duplicate; unless upstream
+                    reopened and closed again after the newest such issue was opened, which is a new fix and opens
+                    a new issue.
 
     The upstream reference appears in the body only in code spans, so the issue adds no cross-reference to the upstream
     issue's timeline.
@@ -128,11 +130,13 @@ function ConvertTo-UpstreamStatus {
     $merged = if ($pull.PSObject.Properties['merged_at']) { $pull.merged_at } else { $null }
     $kind = 'pull request'
     $fixed = [bool]$merged
+    $fixedAt = $merged
     $resolution = if ($merged) { "merged on $(Format-UpstreamDate $merged)" } elseif ($state -eq 'closed') { 'closed without merging' } else { 'open' }
   } else {
     $reason = if ($issue.PSObject.Properties['state_reason']) { $issue.state_reason } else { $null }
     $kind = 'issue'
     $fixed = $state -eq 'closed' -and $reason -eq 'completed'
+    $fixedAt = if ($fixed) { $issue.closed_at } else { $null }
     $resolution = if ($state -eq 'open') { 'open' } else {
       $how = if ($reason) { "closed as $($reason -replace '_', ' ')" } else { 'closed' }
       $milestone = if ($issue.PSObject.Properties['milestone'] -and $issue.milestone) { " (milestone $($issue.milestone.title))" } else { '' }
@@ -146,6 +150,7 @@ function ConvertTo-UpstreamStatus {
     Title      = [string]$issue.title
     Url        = [string]$issue.html_url
     Resolution = $resolution
+    FixedAt    = if ($fixedAt) { [datetimeoffset]$fixedAt } else { $null }
   }
 }
 
@@ -190,11 +195,12 @@ function Update-UpstreamFixedIssue {
     [Parameter(Mandatory)][string]$Repository,
     [Parameter(Mandatory)][string]$Reference,
     [Parameter(Mandatory)][string]$Body,
-    [string]$Label = 'upstream-fixed'
+    [string]$Label = 'upstream-fixed',
+    [Nullable[datetimeoffset]]$FixedAt = $null
   )
   $title = "Upstream fix: $Reference"
   $marker = Get-UpstreamFixedIssueMarker -Reference $Reference
-  $listed = Invoke-Gh issue list -R $Repository --state all --label $Label --limit 1000 --json 'number,state,title,body'
+  $listed = Invoke-Gh issue list -R $Repository --state all --label $Label --limit 1000 --json 'number,state,title,body,createdAt'
   $issues = @(if ($listed) { @($listed | ConvertFrom-Json) | Where-Object { $_ } })
   $mine = @($issues | Where-Object { $_.title -eq $title -or ($_.body -split "`r?`n") -contains $marker })
   $open = @($mine | Where-Object { $_.state -eq 'OPEN' })
@@ -204,11 +210,19 @@ function Update-UpstreamFixedIssue {
     [void](Invoke-Gh issue edit $number -R $Repository --body $Body)
     return "updated #$number"
   }
-  if ($mine.Count -gt 0) { return "closed #$($mine[0].number) left alone" }
+  $outcome = 'opened'
+  if ($mine.Count -gt 0) {
+    # A closed issue was a maintainer's decision about the fix it was opened for. Only a later fix, upstream reopening
+    # and closing again after the newest of them was opened, gets a new one.
+    if ($null -eq $FixedAt) { return "closed #$($mine[0].number) left alone" }
+    $newest = @($mine | Sort-Object -Property { [datetimeoffset]$_.createdAt } -Descending)[0]
+    if ($FixedAt -le [datetimeoffset]$newest.createdAt) { return "closed #$($newest.number) left alone" }
+    $outcome = "opened: upstream closed again after #$($newest.number) was opened"
+  }
   $definition = Get-LabelDefinition -Name $Label
   [void](Invoke-Gh label create $definition.Name -R $Repository --color $definition.Color --description $definition.Description --force)
   [void](Invoke-Gh issue create -R $Repository --title $title --label $Label --body $Body)
-  return 'opened'
+  return $outcome
 }
 
 function Invoke-UpstreamWorkaroundCheck {
@@ -233,7 +247,7 @@ function Invoke-UpstreamWorkaroundCheck {
       }
       $done = if ($ReportOnly) { 'report only, no issue written' } else {
         $body = Format-UpstreamFixedIssueBody -Status $status -Entries $group.Group
-        Update-UpstreamFixedIssue -Repository $Repository -Reference $reference -Body $body -Label $Label
+        Update-UpstreamFixedIssue -Repository $Repository -Reference $reference -Body $body -Label $Label -FixedAt $status.FixedAt
       }
       [pscustomobject]@{ Reference = $reference; Outcome = "fixed upstream ($($status.Resolution)): $done"; Failed = $false }
     } catch {
