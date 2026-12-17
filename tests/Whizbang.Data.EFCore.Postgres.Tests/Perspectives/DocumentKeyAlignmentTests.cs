@@ -159,7 +159,7 @@ public class DocumentKeyAlignmentTests {
   }
 
   [Test]
-  [NotInParallel("JsonContextRegistry")]
+  [NotInParallel("JsonContextRegistry")] // registers a resolver in the process-wide JsonContextRegistry, which rebuilds the persistence profile
   public async Task AModelsOptions_AreRebuiltWhenThePersistenceProfileIs_SoALateRegistrationIsSeenAsync() {
     var model = DocumentKeyFixtures.Model(_aligned);
     var before = DocumentKeyAgreement.DocumentOptionsFor(model);
