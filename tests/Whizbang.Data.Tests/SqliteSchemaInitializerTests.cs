@@ -40,19 +40,19 @@ public sealed class SqliteSchemaInitializerTests : IAsyncDisposable {
 
   [Test]
   public async Task InitializeSchema_OpensAClosedConnectionAsync() {
-    var path = Path.Combine(Path.GetTempPath(), "schema_" + Guid.CreateVersion7().ToString("N") + ".db");
-    try {
-      var connectionString = new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ConnectionString;
+    // A named shared in-memory database: the factory opens its own (closed) connection to it, and this test's
+    // connection keeps the database alive and reads it back, with no file on disk.
+    var connectionString = new SqliteConnectionStringBuilder {
+      DataSource = "schema_" + Guid.CreateVersion7().ToString("N"),
+      Mode = SqliteOpenMode.Memory,
+      Cache = SqliteCacheMode.Shared,
+    }.ConnectionString;
+    _connection.ConnectionString = connectionString;
+    await _connection.OpenAsync();
 
-      await new SqliteSchemaInitializer(new SqliteConnectionFactory(connectionString)).InitializeSchemaAsync();
+    await new SqliteSchemaInitializer(new SqliteConnectionFactory(connectionString)).InitializeSchemaAsync();
 
-      _connection.ConnectionString = connectionString;
-      await _connection.OpenAsync();
-      await Assert.That(await _tablesAsync()).IsEqualTo("whizbang_event_store,whizbang_request_response,whizbang_sequences");
-      await _connection.CloseAsync();
-    } finally {
-      File.Delete(path);
-    }
+    await Assert.That(await _tablesAsync()).IsEqualTo("whizbang_event_store,whizbang_request_response,whizbang_sequences");
   }
 
   [Test]
