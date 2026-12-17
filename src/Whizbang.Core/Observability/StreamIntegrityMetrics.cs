@@ -1042,6 +1042,29 @@ public sealed class StreamIntegrityMetrics {
         : (Measurement<long>[])[],
       description: "Stream digest buckets that still carry the per-stream detail of a cut, counted up to a cap (capped=true: at least that many); falls as the resting period rolls the detail off; reported by the maintainer duty's holder only");
 
+    // #3164: the integrity health report's numbers the gauges above do not already report, each from the reading the
+    // report reads, so the report states no number a gauge does not.
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.origin_latest_sequence",
+      _observeLatestSequences,
+      description: "Per origin, the highest commit sequence its checkpoints announced (#3164): what sealed_through is measured against");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.unverified_sequences",
+      _observeUnverifiedSequences,
+      description: "Per origin, the sequences its checkpoints announced that are not verified yet (#3164): latest - min(max(sealed_through - 1, 0), latest); reported with verified_percent");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.seal_pinning_buckets",
+      _observeSealPinning,
+      description: "Per audited origin and state (unhealable | exhausted), the discrepancies repair gave up on at or above the seal, which pin it (#3164); reported by the maintainer duty's holder only");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.seal_stopped",
+      _observeSealStopped,
+      description: "1 per audited origin whose seal the audit found cannot advance, tagged by reason (sealed_epoch | held_events), while the seal has not passed the stop (#3164); reported by the maintainer duty's holder only");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.health_facts",
+      _observeHealthFacts,
+      description: "Each health fact recorded, per origin (the empty origin_service_id: the whole service) and fact name (#3164); above zero needs attention; reported by the maintainer duty's holder only");
+
     // Issue #711: closed tag domains exist at zero from construction (see PassiveCounter).
     LedgerBucketsOpened.Touch(HOW_TAG, _openedHows);
     LedgerBucketsClosed.Touch(HOW_TAG, _closedHows);
@@ -1459,6 +1482,111 @@ public sealed class StreamIntegrityMetrics {
 
   /// <summary>The reading the gauges would currently report — the observation callbacks' source.</summary>
   internal LedgerGaugeSnapshot CurrentLedgerGaugesForTest => _ledger;
+
+  private volatile IntegrityHealthReading _health = IntegrityHealthReading.NotReported;
+
+  /// <summary>
+  /// Publishes the integrity health reading (#3164) to its gauges and to the health report, or withdraws it (null): the
+  /// gauges then report no series and the report is not reported, which is what an instance that does not hold the
+  /// maintainer duty reports.
+  /// </summary>
+  /// <param name="reading">The reading; null withdraws it.</param>
+  /// <docs>resilience/stream-integrity#integrity-health-report</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/IntegrityHealthReportTests.cs</tests>
+  public void UpdateIntegrityHealth(IntegrityHealthReading? reading) =>
+    _health = reading ?? IntegrityHealthReading.NotReported;
+
+  /// <summary>The health reading the gauges would currently report.</summary>
+  internal IntegrityHealthReading CurrentIntegrityHealthForTest => _health;
+
+  /// <summary>
+  /// The integrity health report (#3164), built from the readings these gauges report and nothing else: the health
+  /// reading, the seals and verified percentages, the held events, the repair rates, and (from
+  /// <paramref name="maintenance"/>) the streams each origin's seal holds. No number in it is computed here.
+  /// </summary>
+  /// <param name="maintenance">The maintenance gauges, for the streams each origin's seal holds; null leaves them unknown.</param>
+  /// <returns>The report; <see cref="IntegrityHealthReport.NotReported"/> while the health reading is not reported.</returns>
+  /// <docs>resilience/stream-integrity#integrity-health-report</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/IntegrityHealthReportTests.cs</tests>
+  public IntegrityHealthReport HealthReport(MaintenanceMetrics? maintenance = null) {
+    var health = _health;
+    if (!health.Reported) {
+      return IntegrityHealthReport.NotReported;
+    }
+    var seals = _ledger.Seals;
+    var verified = _verified;
+    var unfilled = _unfilledPositions;
+    var awaiting = _awaitingOperator;
+    var held = maintenance?.CurrentCutsAwaitingSeal;
+    var rates = _rates;
+    var pairs = new List<IntegrityPairReport>(health.Pairs.Count);
+    foreach (var pair in health.Pairs) {
+      var origin = pair.OriginServiceId;
+      var seal = seals.FirstOrDefault(s => s.OriginServiceId == origin);
+      var percent = verified.Origins.FirstOrDefault(o => o.OriginServiceId == origin);
+      PendingRows? streams = held is { Reported: true } ? held.Origins.GetValueOrDefault(origin) : null;
+      pairs.Add(new IntegrityPairReport(origin, pair.OriginServiceName) {
+        SealedThrough = seal?.SealedThrough,
+        LatestCommitSequence = seal?.LatestCommitSequence,
+        UnverifiedSequences = percent?.UnverifiedSequences,
+        VerifiedPercent = percent?.Percent,
+        UnhealableBuckets = pair.UnhealableBuckets,
+        ExhaustedBuckets = pair.ExhaustedBuckets,
+        StopReason = pair.StopReason,
+        UnplacedHeldEvents = _countOf(unfilled, origin),
+        AwaitingOperator = _countOf(awaiting, origin),
+        StreamsHeld = streams?.Rows,
+        StreamsHeldCapped = streams?.Capped ?? false,
+        Facts = pair.Facts,
+      });
+    }
+    return new IntegrityHealthReport {
+      Reported = true,
+      Pairs = pairs,
+      ServiceFacts = health.ServiceFacts,
+      VerifiedPercentAllOrigins = verified.AllOrigins,
+      RepairCloseRatioPercent = rates.CloseRatioPercent,
+      BacklogEtaSeconds = rates.EtaSeconds,
+    };
+  }
+
+  // The count a per-origin reading holds for the origin; an origin the reading leaves out has none.
+  private static long _countOf(IReadOnlyList<(Guid OriginServiceId, long Count)> counts, Guid origin) {
+    foreach (var (id, count) in counts) {
+      if (id == origin) {
+        return count;
+      }
+    }
+    return 0;
+  }
+
+  private static KeyValuePair<string, object?> _originTag(Guid origin) => new(ORIGIN_SERVICE_ID_TAG, origin.ToString());
+
+  private IEnumerable<Measurement<long>> _observeLatestSequences() =>
+    _ledger.Seals.Where(s => s.LatestCommitSequence.HasValue)
+      .Select(s => new Measurement<long>(s.LatestCommitSequence!.Value, _originTag(s.OriginServiceId)));
+
+  private IEnumerable<Measurement<long>> _observeUnverifiedSequences() =>
+    _verified.Origins.Select(o => new Measurement<long>(o.UnverifiedSequences, _originTag(o.OriginServiceId)));
+
+  private IEnumerable<Measurement<long>> _observeSealPinning() => _health.Pairs.SelectMany(_pinningOf);
+
+  // Both states for every pair, zero when none, so a pin that clears falls to zero rather than vanishing.
+  private static Measurement<long>[] _pinningOf(IntegrityPairHealth pair) => [
+    new(pair.UnhealableBuckets, _originTag(pair.OriginServiceId), new KeyValuePair<string, object?>("state", LedgerBacklogStates.UNHEALABLE)),
+    new(pair.ExhaustedBuckets, _originTag(pair.OriginServiceId), new KeyValuePair<string, object?>("state", LedgerBacklogStates.EXHAUSTED)),
+  ];
+
+  private IEnumerable<Measurement<long>> _observeSealStopped() =>
+    _health.Pairs.Where(p => p.StopReason is not null)
+      .Select(p => new Measurement<long>(1, _originTag(p.OriginServiceId), new KeyValuePair<string, object?>(REASON_TAG, p.StopReason)));
+
+  private IEnumerable<Measurement<long>> _observeHealthFacts() {
+    var health = _health;
+    return health.Pairs.SelectMany(p => p.Facts.Select(f => (p.OriginServiceId, Fact: f)))
+      .Concat(health.ServiceFacts.Select(f => (OriginServiceId: Guid.Empty, Fact: f)))
+      .Select(x => new Measurement<long>(x.Fact.Value, _originTag(x.OriginServiceId), new KeyValuePair<string, object?>("fact", x.Fact.Name)));
+  }
 }
 
 /// <summary>An atomically-swappable reading of the integrity ledger, for the gauges.</summary>
@@ -1663,7 +1791,14 @@ public sealed record IntegrityVerifiedReading {
 /// <param name="OriginServiceId">The origin.</param>
 /// <param name="Percent">Its verified sequences as a percentage of its latest commit sequence, 0 to 100.</param>
 /// <docs>resilience/stream-integrity#derived-completion-meters</docs>
-public sealed record OriginVerifiedPercent(Guid OriginServiceId, double Percent);
+public sealed record OriginVerifiedPercent(Guid OriginServiceId, double Percent) {
+  /// <summary>
+  /// #3164: the origin's sequences not verified yet, <c>latest - min(max(sealed_through - 1, 0), latest)</c>: the
+  /// unverified lag the <c>unverified_sequences</c> gauge and the integrity health report state.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#integrity-health-report</docs>
+  public long UnverifiedSequences { get; init; }
+}
 
 /// <summary>
 /// The <c>repair_close_ratio_percent</c> and <c>backlog_eta_seconds</c> gauges' reading (#2261, #2317), computed over the

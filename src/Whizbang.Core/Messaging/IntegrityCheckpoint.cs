@@ -1039,6 +1039,13 @@ public sealed class StreamIntegrityOptions {
   public OriginPositionFillOptions OriginPositionFill { get; set; } = new();
 
   /// <summary>
+  /// The integrity health report in the logs (<c>Whizbang:StreamIntegrity:HealthLog</c>, #3164). On by default.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#integrity-health-report</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityHealthLogOptionsTests.cs</tests>
+  public IntegrityHealthLogOptions HealthLog { get; set; } = new();
+
+  /// <summary>
   /// Recording the positions of events archived to an object store before the archive kept them
   /// (<c>Whizbang:StreamIntegrity:ArchivedPositionIndex</c>, #2708).
   /// </summary>

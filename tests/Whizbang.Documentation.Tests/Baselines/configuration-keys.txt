@@ -544,6 +544,9 @@ Whizbang:StreamIntegrity:FullSweepEveryNthAudit
 Whizbang:StreamIntegrity:GapDetectionEnabled
 Whizbang:StreamIntegrity:GivenUpRearmAfterMinutes
 Whizbang:StreamIntegrity:GivenUpRearmMaxMinutes
+Whizbang:StreamIntegrity:HealthLog:Enabled
+Whizbang:StreamIntegrity:HealthLog:Interval
+Whizbang:StreamIntegrity:HealthLog:Level
 Whizbang:StreamIntegrity:IdlePollCeilingSeconds
 Whizbang:StreamIntegrity:IntegrityDeliveryBatchSize
 Whizbang:StreamIntegrity:IntegrityDeliveryIntervalSeconds
