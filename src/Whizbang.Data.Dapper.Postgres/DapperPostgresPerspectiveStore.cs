@@ -378,6 +378,11 @@ public sealed class DapperPostgresPerspectiveStore<TModel>(
       PerspectiveRowVersion expectedVersion,
       CancellationToken cancellationToken,
       IDictionary<string, object?>? physicalFieldValues = null) {
+    // #3179: a write given no physical values writes the row the model's runner writes, promoted columns filled.
+    if (physicalFieldValues is null) {
+      (model, var rowValues) = PerspectiveRowForms.RowOf(model);
+      physicalFieldValues = rowValues;
+    }
     // Validated before anything is opened: a column name goes into the statement text.
     var physical = _physicalColumns(physicalFieldValues, jsonOptions);
     await using var conn = new NpgsqlConnection(connectionString);
