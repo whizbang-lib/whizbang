@@ -47,7 +47,7 @@ public class GraphQLLensDefaultFilterGeneratorTests {
       public interface IItemLens : ILensQuery<CatalogItem>;
       """);
 
-    await Assert.That(code).Contains("if (global::Whizbang.Transports.HotChocolate.Querying.WhizbangLensQueryEngine.IsSql(descriptor.Extend().Context)) {");
+    await Assert.That(code).Contains("if (global::Whizbang.Transports.HotChocolate.Querying.WhizbangLensQueryEngine.IsSql(descriptor.Extend().Context) && ");
     await Assert.That(code).Contains(
       ".Resolve(context => new global::Whizbang.Transports.HotChocolate.Querying.PerspectiveSqlLensQuery<global::TestApp.CatalogItem>("
       + "context.Service<global::Whizbang.Core.Querying.IPerspectiveQuerySource<global::TestApp.CatalogItem>>()));");

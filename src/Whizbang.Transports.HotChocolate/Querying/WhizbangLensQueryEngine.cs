@@ -7,7 +7,10 @@ using HotChocolate.Data.Sorting;
 using HotChocolate.Types;
 using HotChocolate.Types.Descriptors;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Whizbang.Core;
 using Whizbang.Core.Configuration;
 
 namespace Whizbang.Transports.HotChocolate.Querying;
@@ -38,6 +41,49 @@ public static class WhizbangLensQueryEngine {
     ArgumentNullException.ThrowIfNull(context);
     return Of(context.Services) == Core.Querying.QueryEngine.WhizbangSql;
   }
+
+  /// <summary>
+  /// Whether a lens's field can run on Whizbang's SQL engine: true unless the implementation registered for the lens is
+  /// one the generator did not read as passing the model's lens query through (#3166). An implementation in another
+  /// assembly, or one registered in place of the generator's, may add logic of its own to its query, which the SQL engine
+  /// would bypass; its field reads through it instead, Entity Framework Core's path, and a warning (WHIZ066) says so.
+  /// </summary>
+  /// <param name="services">The services of the schema being built, or the application's.</param>
+  /// <param name="lens">The lens interface.</param>
+  /// <param name="passThrough">The implementations the generator read as passing the model's lens query through.</param>
+  /// <returns>True when the field may run on the SQL engine.</returns>
+  /// <docs>operations/diagnostics/whiz066</docs>
+  public static bool RunsOnSql(IServiceProvider services, Type lens, Type[] passThrough) {
+    ArgumentNullException.ThrowIfNull(services);
+    ArgumentNullException.ThrowIfNull(lens);
+    ArgumentNullException.ThrowIfNull(passThrough);
+    var application = services.GetService<IRootServiceProviderAccessor>()?.ServiceProvider ?? services;
+    var logger = application.GetService<ILoggerFactory>()?.CreateLogger(TypeNameFormatter.DisplayName(typeof(WhizbangLensQueryEngine)))
+      ?? NullLogger.Instance;
+    object? implementation;
+    try {
+      using var scope = application.CreateScope();
+      implementation = scope.ServiceProvider.GetService(lens);
+    } catch (InvalidOperationException ex) {
+      // Not resolvable while the schema is built: kept on its implementation, today's path, which reports the same
+      // failure when the field is asked for.
+      LensQueryEngineLog.LensNotResolved(logger, TypeNameFormatter.DisplayName(lens), ex);
+      return false;
+    }
+    if (implementation is null || Array.IndexOf(passThrough, implementation.GetType()) >= 0) {
+      return true;
+    }
+    LensQueryEngineLog.CustomQueryRunsOnEFCore(logger, TypeNameFormatter.DisplayName(lens), TypeNameFormatter.DisplayName(implementation.GetType()));
+    return false;
+  }
+}
+
+internal static partial class LensQueryEngineLog {
+  [LoggerMessage(Level = LogLevel.Warning, Message = "WHIZ066: the GraphQL lens {Lens} is implemented by {Implementation}, which the build did not read as passing the model's lens query through; its field reads through it, Entity Framework Core's path, so its own logic keeps running but the field is not native AOT ready. Express the logic as [GraphQLLens(DefaultFilter = ...)] to run it on Whizbang's SQL engine.")]
+  public static partial void CustomQueryRunsOnEFCore(ILogger logger, string lens, string implementation);
+
+  [LoggerMessage(Level = LogLevel.Warning, Message = "The GraphQL lens {Lens} could not be resolved while the schema was built, so its implementation could not be checked; its field reads through the lens, Entity Framework Core's path.")]
+  public static partial void LensNotResolved(ILogger logger, string lens, Exception exception);
 }
 
 /// <summary>

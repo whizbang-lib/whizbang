@@ -173,6 +173,12 @@ public sealed class InventoryLevelDtoPerspective :
 [GraphQLLens(QueryName = "scalarItems", Scope = GraphQLLensScopes.All)]
 public interface IScalarItemLens : ILensQuery<ScalarItem>;
 
+// A lens whose implementation customizes its query (#3166): it keeps reading through it on both engines (WHIZ066).
+#pragma warning disable WHIZ066 // Custom on purpose: the baseline proves the custom logic runs on every engine.
+[GraphQLLens(QueryName = "countedItems", Scope = GraphQLLensScopes.All)]
+public interface ICountedItemLens : ILensQuery<ScalarItem>;
+#pragma warning restore WHIZ066
+
 [GraphQLLens(QueryName = "shapeItems", Scope = GraphQLLensScopes.All)]
 public interface IShapeItemLens : ILensQuery<ShapeItem>;
 
@@ -214,11 +220,16 @@ public abstract class DelegatingLens<TModel>(ILensQuery<TModel> inner) : ILensQu
   public IScopedLensAccess<TModel> Scope(QueryScope scope) => inner.Scope(scope);
   public IScopedLensAccess<TModel> ScopeOverride(QueryScope scope, ScopeFilterOverride overrideValues) => inner.ScopeOverride(scope, overrideValues);
   public IScopedLensAccess<TModel> DefaultScope => inner.DefaultScope;
-  public IQueryable<PerspectiveRow<TModel>> Query => inner.Query;
+  public virtual IQueryable<PerspectiveRow<TModel>> Query => inner.Query;
   public Task<TModel?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) => inner.GetByIdAsync(id, cancellationToken);
 }
 
 public sealed class ScalarItemLens(ILensQuery<ScalarItem> inner) : DelegatingLens<ScalarItem>(inner), IScalarItemLens;
+
+/// <summary>The scalar items counted more than once: logic of the lens's own, which no engine may skip.</summary>
+public sealed class CountedItemLens(ILensQuery<ScalarItem> inner) : DelegatingLens<ScalarItem>(inner), ICountedItemLens {
+  public override IQueryable<PerspectiveRow<ScalarItem>> Query => base.Query.Where(row => row.Data.Count > 1);
+}
 public sealed class ShapeItemLens(ILensQuery<ShapeItem> inner) : DelegatingLens<ShapeItem>(inner), IShapeItemLens;
 public sealed class DictionaryItemLens(ILensQuery<DictionaryItem> inner) : DelegatingLens<DictionaryItem>(inner), IDictionaryItemLens;
 public sealed class PolymorphicItemLens(ILensQuery<PolymorphicItem> inner) : DelegatingLens<PolymorphicItem>(inner), IPolymorphicItemLens;

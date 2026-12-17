@@ -101,6 +101,7 @@ WHIZ062 | active | Whizbang.Generators | Property uses non-serializable interfac
 WHIZ063 | active | Whizbang.Generators | Nested type contains non-serializable property
 WHIZ064 | active | Whizbang.Generators | Vector stays a JSON array in the stored event body
 WHIZ065 | active | Whizbang.Transports.HotChocolate.Generators | GraphQL lens default filter needs filtering
+WHIZ066 | active | Whizbang.Transports.HotChocolate.Generators | GraphQL lens with a custom query runs through Entity Framework Core
 WHIZ070 | active | Whizbang.Data.EFCore.Postgres.Generators, Whizbang.Generators | Vector field requires Pgvector.EntityFrameworkCore package
 WHIZ071 | active | Whizbang.Data.EFCore.Postgres.Generators | Vector field requires Pgvector package
 WHIZ072 | active | Whizbang.Generators | Polymorphic Base Type Discovered

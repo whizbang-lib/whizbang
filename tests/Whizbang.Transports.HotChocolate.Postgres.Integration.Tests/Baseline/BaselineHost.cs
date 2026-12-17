@@ -131,6 +131,7 @@ public abstract class BaselineHost(QueryEngine engine) : IAsyncInitializer, IAsy
   // Each lens interface is answered by the model's registered lens query, as an application's lens class does.
   private static void _addLenses(IServiceCollection services) {
     services.AddScoped<IScalarItemLens, ScalarItemLens>();
+    services.AddScoped<ICountedItemLens, CountedItemLens>();
     services.AddScoped<IShapeItemLens, ShapeItemLens>();
     services.AddScoped<IDictionaryItemLens, DictionaryItemLens>();
     services.AddScoped<IPolymorphicItemLens, PolymorphicItemLens>();

@@ -55,6 +55,21 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
     isEnabledByDefault: true,
     helpLinkUri: "https://whizbang-lib.github.io/docs/operations/diagnostics/whiz065");
 
+  /// <summary>
+  /// WHIZ066: a GraphQL lens whose implementation customizes its query. Its field reads through the implementation, the
+  /// Entity Framework Core path, on every engine, so the custom logic keeps running; that path is not native AOT ready.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz066</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/GraphQLLensCustomQueryGeneratorTests.cs</tests>
+  public static readonly DiagnosticDescriptor CustomQueryRunsOnEFCore = new(
+    id: "WHIZ066",
+    title: "GraphQL lens with a custom query runs through Entity Framework Core",
+    messageFormat: "The GraphQL lens '{0}' is implemented by '{1}', whose Query is not the model's lens query passed through. The field reads through that implementation, Entity Framework Core's path, on every query engine, so the custom logic keeps running but the field is not native AOT ready. To run it on Whizbang's SQL engine, express the logic as [GraphQLLens(DefaultFilter = \"...\")] and pass the lens query through.",
+    category: "Whizbang.GraphQL",
+    defaultSeverity: DiagnosticSeverity.Warning,
+    isEnabledByDefault: true,
+    helpLinkUri: "https://whizbang-lib.github.io/docs/operations/diagnostics/whiz066");
+
   /// <inheritdoc />
   public void Initialize(IncrementalGeneratorInitializationContext context) {
     // Discover types with [GraphQLLens] attribute
@@ -64,10 +79,16 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
         transform: static (ctx, ct) => _extractLensInfo(ctx, ct)
     ).Where(static info => info is not null);
 
+    // The implementations of lens interfaces, each with whether its query is the model's lens query passed through (#3166).
+    var implementations = context.SyntaxProvider.CreateSyntaxProvider(
+        predicate: static (node, _) => GraphQLLensImplementationDiscovery.IsCandidate(node),
+        transform: static (ctx, ct) => GraphQLLensImplementationDiscovery.Extract(ctx, ct)
+    ).SelectMany(static (found, _) => found);
+
     // Generate code from discovered lenses
     context.RegisterSourceOutput(
-        lenses.Collect(),
-        static (ctx, lenses) => _generateLensCode(ctx, lenses!)
+        lenses.Collect().Combine(implementations.Collect()),
+        static (ctx, found) => _generateLensCode(ctx, found.Left!, found.Right)
     );
   }
 
@@ -149,7 +170,8 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
   /// </summary>
   private static void _generateLensCode(
       SourceProductionContext context,
-      ImmutableArray<GraphQLLensInfo?> lenses) {
+      ImmutableArray<GraphQLLensInfo?> lenses,
+      ImmutableArray<GraphQLLensImplementationInfo> implementations) {
 
     // Filter nulls to ensure type safety
     var validLenses = lenses.Where(l => l is not null).Select(l => l!).ToImmutableArray();
@@ -180,8 +202,16 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
     var lensInfoProps = new StringBuilder();
 
     foreach (var lens in validLenses) {
+      // A lens whose implementation customizes its query keeps reading through it, on every engine (#3166).
+      var own = implementations.Where(i => i.LensInterfaceName == lens.InterfaceName).ToList();
+      var custom = own.Where(i => i.CustomQuery).Select(i => i.ImplementationName).OrderBy(n => n, StringComparer.Ordinal).ToList();
+      foreach (var implementation in custom) {
+        context.ReportDiagnostic(Diagnostic.Create(CustomQueryRunsOnEFCore, lens.Location, lens.QueryName, implementation.Replace("global::", "")));
+      }
+      var passThrough = own.Select(i => i.ImplementationName).Distinct().OrderBy(n => n, StringComparer.Ordinal).ToList();
+
       // Generate the lens's query field
-      queryMethods.Append(_generateQueryField(lens));
+      queryMethods.Append(_generateQueryField(lens, custom.Count > 0 ? null : passThrough));
 
       // Generate the lens's own row, filter and sort types, which carry its scope into the schema
       rowTypes.AppendLine(_generateRowTypes(lens));
@@ -219,7 +249,13 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
   /// so HotChocolate binds nothing by reflection (#3142). The middleware is added in the order HotChocolate requires:
   /// paging, projection, filtering, sorting.
   /// </summary>
-  private static string _generateQueryField(GraphQLLensInfo lens) {
+  /// <param name="lens">The lens.</param>
+  /// <param name="passThrough">
+  /// The lens's implementations the generator read as passing the model's lens query through, checked against the
+  /// registered one when the schema is built; null when an implementation customizes its query, so the field is the
+  /// Entity Framework Core one on every engine.
+  /// </param>
+  private static string _generateQueryField(GraphQLLensInfo lens, IReadOnlyList<string>? passThrough) {
     var sb = new StringBuilder();
     var pascalName = _pascalName(lens.QueryName);
     var fieldName = char.ToLowerInvariant(pascalName[0]) + pascalName[1..];
@@ -230,7 +266,13 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
     // yet run, which the middleware complete and paging (or the field's last step) runs through the model's query source;
     // on Entity Framework Core the field is exactly what it was before the engine existed.
     sb.AppendLine($"    // {lens.QueryName}: the {lens.InterfaceName} lens.");
-    sb.AppendLine($"    if ({ENGINE_TYPE_NAME}.IsSql(descriptor.Extend().Context)) {{");
+    if (passThrough is null) {
+      // Its implementation customizes its query (WHIZ066): the field reads through it on every engine.
+      _appendField(sb, lens, fieldName, rowType, row, sql: false);
+      return sb.ToString();
+    }
+    var verified = string.Join(", ", passThrough.Select(t => $"typeof({t})"));
+    sb.AppendLine($"    if ({ENGINE_TYPE_NAME}.IsSql(descriptor.Extend().Context) && {ENGINE_TYPE_NAME}.RunsOnSql(descriptor.Extend().Context.Services, typeof({lens.InterfaceName}), [{verified}])) {{");
     _appendField(sb, lens, fieldName, rowType, row, sql: true);
     sb.AppendLine("    } else {");
     _appendField(sb, lens, fieldName, rowType, row, sql: false);

@@ -16,6 +16,19 @@ type Query {
     where: ScalarItemsRowFilterInput
     order: [ScalarItemsRowSortInput!]
   ): ScalarItemsConnection
+  "Results from the global::Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline.ICountedItemLens lens."
+  countedItems(
+    "Returns the first _n_ elements from the list."
+    first: Int
+    "Returns the elements in the list that come after the specified cursor."
+    after: String
+    "Returns the last _n_ elements from the list."
+    last: Int
+    "Returns the elements in the list that come before the specified cursor."
+    before: String
+    where: CountedItemsRowFilterInput
+    order: [CountedItemsRowSortInput!]
+  ): CountedItemsConnection
   "Results from the global::Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline.IShapeItemLens lens."
   shapeItems(
     "Returns the first _n_ elements from the list."
@@ -242,6 +255,64 @@ type CatalogProductsRow {
   Contains all queryable business data.
   """
   data: ProductDto!
+}
+
+"A connection to a list of items."
+type CountedItemsConnection {
+  "Information to aid in pagination."
+  pageInfo: PageInfo!
+  "A list of edges."
+  edges: [CountedItemsEdge!]
+  "A flattened list of the nodes."
+  nodes: [CountedItemsRow]
+}
+
+"An edge in a connection."
+type CountedItemsEdge {
+  "A cursor for use in pagination."
+  cursor: String!
+  "The item at the end of the edge."
+  node: CountedItemsRow
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+type CountedItemsRow {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: ScalarItem!
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadata!
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScope!
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: UUID!
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: DateTime!
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: DateTime!
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: Int!
 }
 
 "Dictionary members."
@@ -1215,6 +1286,88 @@ input CatalogProductsRowSortInput {
   Contains all queryable business data.
   """
   data: ProductDtoSortInput
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input CountedItemsRowFilterInput {
+  and: [CountedItemsRowFilterInput!]
+  or: [CountedItemsRowFilterInput!]
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: ScalarItemFilterInput
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadataFilterInput
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScopeFilterInput
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: UuidOperationFilterInput
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: DateTimeOperationFilterInput
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: DateTimeOperationFilterInput
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: IntOperationFilterInput
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input CountedItemsRowSortInput {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: ScalarItemSortInput
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadataSortInput
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScopeSortInput
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: SortEnumType
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: SortEnumType
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: SortEnumType
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: SortEnumType
 }
 
 input DateTimeOperationFilterInput {
@@ -2811,4 +2964,3 @@ scalar UnsignedInt
 "The `UUID` scalar type represents a Universally Unique Identifier (UUID) as defined by RFC 9562."
 scalar UUID
   @specifiedBy(url: "https://scalars.graphql.org/chillicream/uuid.html")
-

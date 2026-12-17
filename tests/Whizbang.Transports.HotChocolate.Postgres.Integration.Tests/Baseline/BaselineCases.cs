@@ -68,6 +68,11 @@ public static class BaselineCases {
     // A comparison takes exactly one character.
     _s("grade: { eq: \"AB\" }", "error: one-character string"),
 
+    // ---- a lens whose implementation customizes its query: its logic runs on both engines ----
+    _xOrder("countedItems", "{ data: { count: ASC } }", "s2,s3,s4"),
+    _x("countedItems", "name: { eq: \"alpha\" }", "none"),
+    _x("countedItems", "count: { lt: 4 }", "s2,s3"),
+
     // ---- integers ----
     _s("count: { eq: 2 }", "s2"),
     _s("count: { neq: 2 }", "s1,s3,s4"),
