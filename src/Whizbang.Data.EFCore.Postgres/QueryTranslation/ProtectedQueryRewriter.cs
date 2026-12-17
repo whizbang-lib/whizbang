@@ -33,6 +33,7 @@ internal sealed class ProtectedQueryRewriter(ProtectedStorage serviceDefault) : 
   private static readonly MethodInfo _stored = typeof(ProtectedIndex).GetMethod(nameof(ProtectedIndex.Stored))!;
   private static readonly MethodInfo _hash = typeof(ProtectedIndex).GetMethod(nameof(ProtectedIndex.Hash))!;
   private static readonly MethodInfo _hashAll = typeof(ProtectedIndex).GetMethod(nameof(ProtectedIndex.HashAll))!;
+  private static readonly MethodInfo _opened = new Func<object, object>(Opened).Method;
   private static readonly MethodInfo _contains = new Func<IEnumerable<string?>, string?, bool>(Enumerable.Contains).Method;
 
   private static readonly HashSet<string> _predicates = new(StringComparer.Ordinal) {
@@ -71,10 +72,13 @@ internal sealed class ProtectedQueryRewriter(ProtectedStorage serviceDefault) : 
     return node.Update(node.Object, arguments);
   }
 
-  // A query operator's lambda: projections read freely; a filter's allowed lookups are rewritten, and any other use of a
-  // sealed member is refused.
+  // A query operator's lambda: a projection reads each sealed member opened; a filter's allowed lookups are rewritten,
+  // and any other use of a sealed member is refused.
   private LambdaExpression _checked(LambdaExpression lambda, string op) {
-    if (op is "Select" or "SelectMany") {
+    if (op == "Select") {
+      return Expression.Lambda(lambda.Type, new OpeningProjection(this).Visit(lambda.Body), lambda.Parameters);
+    }
+    if (op == "SelectMany") {
       return lambda;
     }
     var body = _predicates.Contains(op) ? new LookupRewriter(this).Visit(lambda.Body) : lambda.Body;
@@ -121,8 +125,35 @@ internal sealed class ProtectedQueryRewriter(ProtectedStorage serviceDefault) : 
       + $"cannot answer '{op}' over it: {reason}. Store it with Storage = ProtectedStorage.Plaintext to query it, or mark it "
       + "Indexed = true for equality lookups (WHIZ152).");
 
+  /// <summary>
+  /// Stands for a protected perspective document materialized on the client in a projection: Entity Framework cannot
+  /// translate it, so it reads the whole document through the protected reader and the member is taken from the opened
+  /// document, never from the database's copy of its stored form.
+  /// </summary>
+  /// <param name="document">The document.</param>
+  /// <returns>The document itself.</returns>
+  internal static object Opened(object document) => document;
+
   /// <summary>A sealed protected member a query reads.</summary>
   internal sealed record Sealed(MemberExpression Access, Type Model, ProtectedMember Member);
+
+  /// <summary>
+  /// Reads every sealed member a projection names from its document opened on the client (<see cref="Opened"/>): a
+  /// sealed member projected on its own would be read from the row as stored, its envelope, key ids and lookup hash.
+  /// </summary>
+  private sealed class OpeningProjection(ProtectedQueryRewriter owner) : ExpressionVisitor {
+    protected override Expression VisitMember(MemberExpression node) {
+      if (owner.SealedOf(node) is not { } found || _isOpened(found.Access.Expression!)) {
+        return base.VisitMember(node);
+      }
+      var document = found.Access.Expression!;
+      var opened = Expression.Convert(Expression.Call(ProtectedQueryRewriter._opened, Expression.Convert(document, typeof(object))), document.Type);
+      return node.Update(opened);
+    }
+
+    private static bool _isOpened(Expression document) =>
+      document is UnaryExpression { Operand: MethodCallExpression call } && call.Method == ProtectedQueryRewriter._opened;
+  }
 
   /// <summary>Finds the first sealed member an expression still reads.</summary>
   private sealed class SealedFinder(ProtectedQueryRewriter owner) : ExpressionVisitor {

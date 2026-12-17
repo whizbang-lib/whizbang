@@ -94,7 +94,6 @@ fundamentals/security/effective-permissions#in-memory | no page
 fundamentals/security/jwt-claim-builder | no page
 fundamentals/security/token-refresh | no page
 fundamentals/security/token-refresh#signalr-default | no page
-fundamentals/serialization/type-binding | no page
 fundamentals/tags/tags | no page
 fundamentals/temporal/pre-fire-hook | no page
 fundamentals/temporal/recurrence | no page

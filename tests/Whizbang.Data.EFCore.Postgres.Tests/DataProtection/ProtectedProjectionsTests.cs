@@ -237,6 +237,84 @@ public class ProtectedProjectionsTests : EFCoreTestBase {
     }
   }
 
+  // ===== Projections of protected members =====
+
+  [Test]
+  public async Task AProjectionOfEachProtectedMember_ReturnsItsValue_NeverItsStoredFormAsync() {
+    var account = Guid.CreateVersion7();
+    await using var provider = await _serviceAsync(defaultStorage: null);
+    await _applyAsync(provider, _opened(account));
+    await using var scope = provider.CreateAsyncScope();
+
+    var projected = await _lens(scope).Query.Where(r => r.Id == account)
+      .Select(r => new { r.Data.Email, r.Data.Score, r.Data.OpenedAt, r.Data.ClosedAt, r.Data.Nickname, r.Data.Region })
+      .SingleAsync();
+
+    await Assert.That(projected).IsEqualTo(new {
+      Email = (string?)EMAIL,
+      Score = SCORE,
+      OpenedAt = _openedAt,
+      ClosedAt = (DateTime?)_closedAt,
+      Nickname = (string?)"Ada",
+      Region = "GB",
+    });
+  }
+
+  [Test]
+  public async Task AProjectionMemberByMember_AsAGraphQLLensFieldBuildsIt_ReturnsEachValueAsync() {
+    var account = Guid.CreateVersion7();
+    await using var provider = await _serviceAsync(defaultStorage: null);
+    await _applyAsync(provider, _opened(account));
+    await using var scope = provider.CreateAsyncScope();
+
+    var projected = await _lens(scope).Query.Where(r => r.Id == account)
+      .Select(r => new ProtectedAccountModel {
+        AccountId = r.Data.AccountId,
+        Email = r.Data.Email,
+        Score = r.Data.Score,
+        OpenedAt = r.Data.OpenedAt,
+        ClosedAt = r.Data.ClosedAt,
+        Nickname = r.Data.Nickname,
+        Region = r.Data.Region,
+      })
+      .ToListAsync();
+
+    await Assert.That(projected).IsEquivalentTo([_model(account)]);
+  }
+
+  [Test]
+  public async Task AProjection_OfAMemberWhoseKeyWasDestroyed_ReadsItRedacted_AsTheLensReadDoesAsync() {
+    var account = Guid.CreateVersion7();
+    await using var provider = await _serviceAsync(defaultStorage: null);
+    await _applyAsync(provider, _opened(account));
+    await provider.GetRequiredService<ISubjectKeyStore>().DestroyAsync(account, DataClass.PersonalData);
+    await using var scope = provider.CreateAsyncScope();
+
+    var projected = await _lens(scope).Query.Where(r => r.Id == account)
+      .Select(r => new { r.Data.Email, r.Data.Score, r.Data.Region })
+      .SingleAsync();
+
+    await Assert.That(projected).IsEqualTo(new { Email = (string?)null, Score = SCORE, Region = "GB" });
+  }
+
+  [Test]
+  public async Task AQueryRunOutsideTheFlowThatTookIt_OpensItsRowsAndAnswersItsLookups_AsAGraphQLFieldRunsItAsync() {
+    var account = Guid.CreateVersion7();
+    await using var provider = await _serviceAsync(defaultStorage: null);
+    await _applyAsync(provider, _opened(account));
+    await using var scope = provider.CreateAsyncScope();
+    var lens = _lens(scope);
+
+    // A GraphQL server takes the query in its resolver and runs it in the middleware around it: the flow that read the
+    // lens's query is not the one that runs it.
+    var rows = await Task.Run(() => lens.Query.Where(r => r.Id == account));
+    var byEmail = await Task.Run(() => lens.Query.Where(r => r.Data.Email == EMAIL));
+
+    await Assert.That(ProtectedDocuments.Current).IsNull().Because("the runner's flow has not named the service's keys");
+    await Assert.That(await rows.Select(r => r.Data).ToListAsync()).IsEquivalentTo([_model(account)]);
+    await Assert.That(await byEmail.Select(r => r.Id).ToListAsync()).IsEquivalentTo([account]);
+  }
+
   // ===== Hashed lookups (S2b) =====
 
   [Test]

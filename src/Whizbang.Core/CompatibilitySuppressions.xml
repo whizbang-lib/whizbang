@@ -4,6 +4,9 @@
      options a collective spec carries; the process-wide policy it was (BatchSize, SerializeApplies, LockWaitSeconds,
      LockWaitRenewals, Default, For) is CollectiveDefaults, bound from Whizbang:Collectives. Upgrade note in
      changelog.d/3028.md. -->
+<!-- #3150 (2026-12-16, pre-1.0 break, owner decision): IDbExecutor and DapperDbExecutor are removed with the executor
+     parameter of every Dapper store and base class constructor and the base classes' Executor property; the stores run
+     their statements as DbStatements (CreateStatement). Upgrade note in changelog.d/3150.md. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0001</DiagnosticId>
@@ -1681,6 +1684,20 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Perspectives.CollectiveApplyOptions.set_SerializeApplies(System.Boolean)</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:Whizbang.Core.Data.IDbExecutor</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:Whizbang.Core.Data.IDbExecutor</Target>
     <Left>lib/net11.0/Whizbang.Core.dll</Left>
     <Right>lib/net11.0/Whizbang.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

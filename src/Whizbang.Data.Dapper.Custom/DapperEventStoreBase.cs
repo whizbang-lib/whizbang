@@ -25,7 +25,6 @@ namespace Whizbang.Data.Dapper.Custom;
 /// <tests>tests/Whizbang.Data.Tests/DapperEventStoreTests.cs</tests>
 public abstract class DapperEventStoreBase : IEventStore {
   protected IDbConnectionFactory ConnectionFactory { get; }
-  protected IDbExecutor Executor { get; }
   protected JsonSerializerOptions JsonOptions { get; }
 
   /// <summary>The time-ordering check every append runs before anything is stored (#2528).</summary>
@@ -36,33 +35,28 @@ public abstract class DapperEventStoreBase : IEventStore {
 
   protected DapperEventStoreBase(
     IDbConnectionFactory connectionFactory,
-    IDbExecutor executor,
     JsonSerializerOptions jsonOptions
-  ) : this(connectionFactory, executor, jsonOptions, guidOrdering: null) { }
+  ) : this(connectionFactory, jsonOptions, guidOrdering: null) { }
 
   /// <summary>
   /// Initializes the store with the time-ordering check its appends run (#2528).
   /// </summary>
   /// <param name="connectionFactory">The connection factory.</param>
-  /// <param name="executor">The executor.</param>
   /// <param name="jsonOptions">The JSON options.</param>
   /// <param name="guidOrdering">The time-ordering check, or null for the default validator.</param>
   protected DapperEventStoreBase(
     IDbConnectionFactory connectionFactory,
-    IDbExecutor executor,
     JsonSerializerOptions jsonOptions,
     Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering
-  ) : this(connectionFactory, executor, jsonOptions, guidOrdering, protectedPayloads: null) { }
+  ) : this(connectionFactory, jsonOptions, guidOrdering, protectedPayloads: null) { }
 
   /// <summary>Creates the store with its time-ordering check and the key leases of protected payloads (#2850).</summary>
   /// <param name="connectionFactory">The connection factory.</param>
-  /// <param name="executor">The executor.</param>
   /// <param name="jsonOptions">The JSON options.</param>
   /// <param name="guidOrdering">The time-ordering check, or null for the default validator.</param>
   /// <param name="protectedPayloads">The key leases, or null to refuse protected payloads.</param>
   protected DapperEventStoreBase(
     IDbConnectionFactory connectionFactory,
-    IDbExecutor executor,
     JsonSerializerOptions jsonOptions,
     Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering,
     Whizbang.Core.DataProtection.ProtectedPayloadLeases? protectedPayloads
@@ -70,11 +64,9 @@ public abstract class DapperEventStoreBase : IEventStore {
     GuidOrdering = guidOrdering ?? Whizbang.Core.Validation.GuidOrderingValidator.Default;
     ProtectedPayloads = protectedPayloads ?? Whizbang.Core.DataProtection.ProtectedPayloadLeases.None;
     ArgumentNullException.ThrowIfNull(connectionFactory);
-    ArgumentNullException.ThrowIfNull(executor);
     ArgumentNullException.ThrowIfNull(jsonOptions);
 
     ConnectionFactory = connectionFactory;
-    Executor = executor;
     JsonOptions = jsonOptions;
   }
 
@@ -266,11 +258,23 @@ public abstract class DapperEventStoreBase : IEventStore {
   }
 
   /// <summary>
+  /// The statement every store statement runs as (#3150): a plain ADO.NET command on <paramref name="connection"/>. A
+  /// driver overrides it to run its statements as its own command.
+  /// </summary>
+  /// <param name="connection">The open connection.</param>
+  /// <param name="sql">The statement.</param>
+  /// <param name="transaction">The transaction it runs in, if any.</param>
+  /// <returns>The statement, with nothing bound.</returns>
+  /// <tests>tests/Whizbang.Data.Tests/DapperEventStoreBaseTests.cs</tests>
+  protected virtual DbStatement CreateStatement(IDbConnection connection, string sql, IDbTransaction? transaction = null) =>
+    DbStatement.On(connection, sql, transaction);
+
+  /// <summary>
   /// Runs <see cref="GetEventsBetweenSql"/>, binding <c>@StreamId</c>, <c>@AfterEventId</c> and <c>@UpToEventId</c>.
   /// </summary>
   /// <remarks>
-  /// The default runs through <see cref="Executor"/>, which maps by reflection at run time. A driver whose stores run
-  /// under native AOT overrides it with a call whose mapping its build generates (#3136).
+  /// Runs as a <see cref="CreateStatement"/> statement, a plain ADO.NET command, so it runs under native AOT (#3150). Each column is read by name, ignoring case, as Dapper
+  /// read it; a column the statement does not select leaves its member at its default.
   /// </remarks>
   /// <param name="connection">The open connection.</param>
   /// <param name="sql">The statement.</param>
@@ -279,21 +283,47 @@ public abstract class DapperEventStoreBase : IEventStore {
   /// <param name="upToEventId">The inclusive upper bound.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The rows, in the statement's order.</returns>
-  protected virtual Task<IReadOnlyList<EventRow>> QueryEventsBetweenAsync(
-      IDbConnection connection, string sql, Guid streamId, Guid? afterEventId, Guid upToEventId, CancellationToken cancellationToken) =>
-    Executor.QueryAsync<EventRow>(
-      connection, sql, new { StreamId = streamId, AfterEventId = afterEventId, UpToEventId = upToEventId },
-      cancellationToken: cancellationToken);
+  protected virtual async Task<IReadOnlyList<EventRow>> QueryEventsBetweenAsync(
+      IDbConnection connection, string sql, Guid streamId, Guid? afterEventId, Guid upToEventId, CancellationToken cancellationToken) {
+    await using var statement = CreateStatement(connection, sql)
+      .Bind("StreamId", streamId).Bind("AfterEventId", afterEventId).Bind("UpToEventId", upToEventId);
+    return await statement.QueryAsync(ReadEventRow, cancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>Runs <see cref="GetLastSequenceSql"/>, binding <c>@StreamId</c>.</summary>
-  /// <remarks>The default runs through <see cref="Executor"/>; see <see cref="QueryEventsBetweenAsync"/> (#3136).</remarks>
+  /// <remarks>Runs as a <see cref="CreateStatement"/> statement; see <see cref="QueryEventsBetweenAsync"/> (#3150).</remarks>
   /// <param name="connection">The open connection.</param>
   /// <param name="sql">The statement.</param>
   /// <param name="streamId">The stream.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The stream's last sequence, or null when it has none.</returns>
-  protected virtual Task<long?> QueryLastSequenceAsync(IDbConnection connection, string sql, Guid streamId, CancellationToken cancellationToken) =>
-    Executor.ExecuteScalarAsync<long?>(connection, sql, new { StreamId = streamId }, cancellationToken: cancellationToken);
+  protected virtual async Task<long?> QueryLastSequenceAsync(IDbConnection connection, string sql, Guid streamId, CancellationToken cancellationToken) {
+    await using var statement = CreateStatement(connection, sql).Bind("StreamId", streamId);
+    return await statement.ScalarInt64Async(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// Reads an event row as the store's reads select it, by column name as Dapper did: a column the read does not select
+  /// leaves its member at its default.
+  /// </summary>
+  /// <param name="row">The current row.</param>
+  /// <returns>The row.</returns>
+  /// <tests>tests/Whizbang.Data.Tests/DapperEventStoreBaseTests.cs:ReadEventRow_RequiresARowAsync</tests>
+  protected static EventRow ReadEventRow(DbStatementRow row) {
+    ArgumentNullException.ThrowIfNull(row);
+    return new() {
+      EventId = row.GetGuid("EventId"),
+      EventType = row.GetString("EventType", string.Empty)!,
+      EventData = row.GetString("EventData", string.Empty)!,
+      Metadata = row.GetString("Metadata", string.Empty)!,
+      Scope = row.GetString("Scope"),
+      Version = row.GetInt64("Version"),
+      IsFirstInStream = row.GetBoolean("IsFirstInStream"),
+      OriginServiceId = row.GetGuid("OriginServiceId"),
+      OriginCommitSequence = row.GetInt64("OriginCommitSequence"),
+      OriginStreamVersion = row.GetInt64("OriginStreamVersion"),
+    };
+  }
 
   /// <summary>
   /// Attempts to deserialize a single row into a polymorphic MessageEnvelope.

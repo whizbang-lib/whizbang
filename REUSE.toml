@@ -37,6 +37,14 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "whizbang-lib contributors"
 SPDX-License-Identifier = "MIT"
 
+# Serializer contexts FastEndpoints' source generator writes and the AOT samples commit (#3138): the
+# generator rewrites them whole and adds no header, so the header lives here instead.
+[[annotations]]
+path = ["samples/**/Generated/FastEndpoints/*.g.cs"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "whizbang-lib contributors"
+SPDX-License-Identifier = "MIT"
+
 # Package-manager lock files: pnpm rewrites the whole file on every install and update (Dependabot
 # included) and drops any header, so the header lives here instead.
 [[annotations]]

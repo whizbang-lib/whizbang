@@ -44,7 +44,6 @@ public sealed class DapperPostgresEventStorePriorityTests {
     var jsonOptions = JsonOptionsHelper.CreateOptions();
     return new DapperPostgresEventStore(
       _testBase.ConnectionFactory,
-      _testBase.Executor,
       jsonOptions,
       new EventEnvelopeJsonbAdapter(jsonOptions),
       new JsonbSizeValidator(NullLogger<JsonbSizeValidator>.Instance),

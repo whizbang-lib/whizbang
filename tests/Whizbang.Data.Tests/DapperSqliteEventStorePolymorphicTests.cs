@@ -14,6 +14,7 @@ using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Policies;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Data.Dapper.Custom;
 using Whizbang.Data.Dapper.Sqlite;
 using Whizbang.Testing.Contracts;
 
@@ -115,10 +116,9 @@ public sealed class DapperSqliteEventStorePolymorphicTests {
 
   [Test]
   public async Task AppendAsync_UniqueConstraintViolation_RetriesWithNextSequenceNumberAsync() {
-    // Arrange - executor injects a competing row with the same sequence number
+    // Arrange - a simulated concurrent writer injects a competing row with the same sequence number
     // immediately before the store's own INSERT, forcing one UNIQUE violation
-    var executor = new ConflictInjectingExecutor(_testBase.Executor, conflictsToInject: 1);
-    var eventStore = _createEventStore(executor);
+    var eventStore = new ConflictInjectingStore(_testBase.ConnectionFactory, conflictsToInject: 1);
     var streamId = Guid.NewGuid();
     var envelope = _createEnvelope(streamId, "retried-event");
 
@@ -126,7 +126,7 @@ public sealed class DapperSqliteEventStorePolymorphicTests {
     await eventStore.AppendAsync(streamId, envelope);
 
     // Assert - two INSERT attempts were made (failed + retried)
-    await Assert.That(executor.EventStoreInsertAttempts).IsEqualTo(2);
+    await Assert.That(eventStore.EventStoreInsertAttempts).IsEqualTo(2);
 
     // Both rows exist: the injected conflict row at sequence 1 (a new stream starts at 1, #1913) and the retried row at 2
     var events = await _readBySequenceAsync(eventStore, streamId);
@@ -141,8 +141,7 @@ public sealed class DapperSqliteEventStorePolymorphicTests {
   [Test]
   public async Task AppendAsync_UniqueConstraintViolationsExhaustRetries_ThrowsInvalidOperationExceptionAsync() {
     // Arrange - every attempt collides, so all 10 retries are exhausted
-    var executor = new ConflictInjectingExecutor(_testBase.Executor, conflictsToInject: int.MaxValue);
-    var eventStore = _createEventStore(executor);
+    var eventStore = new ConflictInjectingStore(_testBase.ConnectionFactory, conflictsToInject: int.MaxValue);
     var streamId = Guid.NewGuid();
     var envelope = _createEnvelope(streamId, "never-lands");
 
@@ -158,7 +157,7 @@ public sealed class DapperSqliteEventStorePolymorphicTests {
     await Assert.That(caught).IsNotNull();
     await Assert.That(caught!.Message).Contains("after 10 attempts");
     await Assert.That(caught.InnerException is SqliteException).IsTrue();
-    await Assert.That(executor.EventStoreInsertAttempts).IsEqualTo(10);
+    await Assert.That(eventStore.EventStoreInsertAttempts).IsEqualTo(10);
   }
 
   // ========================================
@@ -443,13 +442,8 @@ public sealed class DapperSqliteEventStorePolymorphicTests {
   // ========================================
 
   private DapperSqliteEventStore _createEventStore() {
-    return _createEventStore(_testBase.Executor);
-  }
-
-  private DapperSqliteEventStore _createEventStore(IDbExecutor executor) {
     return new DapperSqliteEventStore(
       _testBase.ConnectionFactory,
-      executor,
       JsonOptionsHelper.CreateOptions(),
       new PolicyEngine());
   }
@@ -528,57 +522,25 @@ public sealed class DapperSqliteEventStorePolymorphicTests {
   private sealed class UnregisteredEventType;
 
   /// <summary>
-  /// IDbExecutor decorator that simulates a concurrent writer: before the event-store
-  /// INSERT executes, it inserts an identical row (same stream + sequence number) so the
-  /// store's own INSERT hits the UNIQUE constraint and enters its retry loop.
+  /// The SQLite store with a simulated concurrent writer: its event-store INSERT runs twice in one command, so the first
+  /// run claims the sequence number (and stays, as a concurrent writer's row would) and the store's own run hits the
+  /// UNIQUE constraint and enters its retry loop.
   /// </summary>
-  private sealed class ConflictInjectingExecutor(IDbExecutor inner, int conflictsToInject) : IDbExecutor {
+  private sealed class ConflictInjectingStore(IDbConnectionFactory connectionFactory, int conflictsToInject)
+      : DapperSqliteEventStore(connectionFactory, JsonOptionsHelper.CreateOptions(), new PolicyEngine()) {
     private int _remainingConflicts = conflictsToInject;
 
     public int EventStoreInsertAttempts { get; private set; }
 
-    public Task<IReadOnlyList<T>> QueryAsync<T>(
-      IDbConnection connection,
-      string sql,
-      object? param = null,
-      IDbTransaction? transaction = null,
-      CancellationToken cancellationToken = default) {
-      return inner.QueryAsync<T>(connection, sql, param, transaction, cancellationToken);
-    }
-
-    public Task<T?> QuerySingleOrDefaultAsync<T>(
-      IDbConnection connection,
-      string sql,
-      object? param = null,
-      IDbTransaction? transaction = null,
-      CancellationToken cancellationToken = default) {
-      return inner.QuerySingleOrDefaultAsync<T>(connection, sql, param, transaction, cancellationToken);
-    }
-
-    public async Task<int> ExecuteAsync(
-      IDbConnection connection,
-      string sql,
-      object? param = null,
-      IDbTransaction? transaction = null,
-      CancellationToken cancellationToken = default) {
-      if (sql.Contains("INSERT INTO whizbang_event_store", StringComparison.Ordinal)) {
+    protected override DbStatement CreateStatement(IDbConnection connection, string sql, IDbTransaction? transaction = null) {
+      if (sql == GetAppendSql()) {
         EventStoreInsertAttempts++;
         if (_remainingConflicts > 0) {
           _remainingConflicts--;
-          // Simulate a concurrent writer claiming this sequence number first
-          await inner.ExecuteAsync(connection, sql, param, transaction, cancellationToken);
+          sql = sql + ";" + sql;
         }
       }
-      return await inner.ExecuteAsync(connection, sql, param, transaction, cancellationToken);
-    }
-
-    public Task<T?> ExecuteScalarAsync<T>(
-      IDbConnection connection,
-      string sql,
-      object? param = null,
-      IDbTransaction? transaction = null,
-      CancellationToken cancellationToken = default) {
-      return inner.ExecuteScalarAsync<T>(connection, sql, param, transaction, cancellationToken);
+      return base.CreateStatement(connection, sql, transaction);
     }
   }
 }

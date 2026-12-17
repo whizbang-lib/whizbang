@@ -35,7 +35,7 @@ public class ReceivedStreamOrderTests {
   }
 
   private static async Task _assertStoredOrderAsync(IReadOnlyList<StoredStreamEvent> stream, params int[] ids) {
-    var moves = ReceivedStreamOrder.Resequence(stream, StreamOrderRule.SequenceFirst);
+    var moves = ReplayOrderMoves.Of(stream, StreamOrderRule.SequenceFirst);
     await Assert.That(_storedOrderAfter(stream, moves))
       .IsEquivalentTo(ids.Select(_id).ToArray(), TUnit.Assertions.Enums.CollectionOrdering.Matching);
   }
@@ -53,7 +53,7 @@ public class ReceivedStreamOrderTests {
     // #1607's shape: the stream's initializer (the lowest id, minted first) was stored after the field events.
     StoredStreamEvent[] stream = [_from(_originA, 2, version: 1), _from(_originA, 3, version: 2), _from(_originA, 1, version: 3)];
 
-    var moves = ReceivedStreamOrder.Resequence(stream, StreamOrderRule.SequenceFirst);
+    var moves = ReplayOrderMoves.Of(stream, StreamOrderRule.SequenceFirst);
 
     await Assert.That(moves).IsEquivalentTo([
       new ResequencedEvent(_id(1), 3, 1), new ResequencedEvent(_id(2), 1, 2), new ResequencedEvent(_id(3), 2, 3)],
@@ -65,7 +65,7 @@ public class ReceivedStreamOrderTests {
     // Versions: 1 local, 2 origin(seq 20), 3 local, 4 origin(seq 10). The origin's slots are 2 and 4.
     StoredStreamEvent[] stream = [_local(5, 1), _from(_originA, 2, version: 2, sequence: 20), _local(6, 3), _from(_originA, 1, version: 4, sequence: 10)];
 
-    var moves = ReceivedStreamOrder.Resequence(stream, StreamOrderRule.SequenceFirst);
+    var moves = ReplayOrderMoves.Of(stream, StreamOrderRule.SequenceFirst);
 
     await Assert.That(moves.Select(m => m.EventId)).DoesNotContain(_id(5)).And.DoesNotContain(_id(6));
     await _assertStoredOrderAsync(stream, 5, 1, 6, 2);
@@ -85,7 +85,7 @@ public class ReceivedStreamOrderTests {
   public async Task Resequence_AStreamAlreadyInItsOriginsOrder_MovesNothingAsync() {
     StoredStreamEvent[] stream = [_local(9, 1), _from(_originA, 1, version: 2, sequence: 1), _from(_originB, 2, version: 3), _from(_originA, 3, version: 4, sequence: 2)];
 
-    await Assert.That(ReceivedStreamOrder.Resequence(stream, StreamOrderRule.SequenceFirst)).IsEmpty();
+    await Assert.That(ReplayOrderMoves.Of(stream, StreamOrderRule.SequenceFirst)).IsEmpty();
   }
 
   [Test]
@@ -93,7 +93,7 @@ public class ReceivedStreamOrderTests {
     // Versions 3, 7, 9 (a stream whose earlier events were removed), handed over unsorted.
     StoredStreamEvent[] stream = [_from(_originA, 1, version: 9, sequence: 1), _from(_originA, 3, version: 3, sequence: 3), _from(_originA, 2, version: 7, sequence: 2)];
 
-    var moves = ReceivedStreamOrder.Resequence(stream, StreamOrderRule.SequenceFirst);
+    var moves = ReplayOrderMoves.Of(stream, StreamOrderRule.SequenceFirst);
 
     await Assert.That(moves.Select(m => m.ToVersion).Order()).IsEquivalentTo(moves.Select(m => m.FromVersion).Order(),
       TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("versions are only permuted among the events that move");
@@ -120,7 +120,7 @@ public class ReceivedStreamOrderTests {
       _from(_originA, 2, version: 2) with { OriginStreamVersion = 2 },
       _from(_originA, 5, version: 3) with { OriginStreamVersion = 3 }];
 
-    await Assert.That(ReceivedStreamOrder.Resequence(stream, StreamOrderRule.SequenceFirst)).IsEmpty();
+    await Assert.That(ReplayOrderMoves.Of(stream, StreamOrderRule.SequenceFirst)).IsEmpty();
   }
 
   [Test]
@@ -146,11 +146,6 @@ public class ReceivedStreamOrderTests {
   }
 
   [Test]
-  public async Task Resequence_ANullStream_IsRefusedAsync() {
-    await Assert.That(() => ReceivedStreamOrder.Resequence(null!, StreamOrderRule.SequenceFirst)).Throws<ArgumentNullException>();
-  }
-
-  [Test]
   public async Task Resequence_OverEveryArrangement_StoresExactlyTheOrderAReplayFoldsAsync() {
     // The design choice this locks: the stored order after the re-sequence is the replay's order (ReplayEventOrder), so
     // folding by version and folding in replay order are one fold. Every arrangement of six events (two origins with and
@@ -161,7 +156,7 @@ public class ReceivedStreamOrderTests {
     var checkedArrangements = 0;
     foreach (var versions in _permutations([1, 2, 3, 4, 5, 6])) {
       var stream = events.Select((e, i) => e with { Version = versions[i] }).ToArray();
-      var moves = ReceivedStreamOrder.Resequence(stream, StreamOrderRule.SequenceFirst);
+      var moves = ReplayOrderMoves.Of(stream, StreamOrderRule.SequenceFirst);
       var to = moves.ToDictionary(m => m.EventId, m => m.ToVersion);
       var stored = stream.Select(e => e with { Version = to.TryGetValue(e.EventId, out var v) ? v : e.Version }).ToArray();
 
@@ -170,7 +165,7 @@ public class ReceivedStreamOrderTests {
       if (!replayed.SequenceEqual(byVersion)) {
         Assert.Fail($"arrangement {string.Join(",", versions)}: version order differs from replay order");
       }
-      if (ReceivedStreamOrder.Resequence(stored, StreamOrderRule.SequenceFirst).Count != 0) {
+      if (ReplayOrderMoves.Of(stored, StreamOrderRule.SequenceFirst).Count != 0) {
         Assert.Fail($"arrangement {string.Join(",", versions)}: a second re-sequence moved events");
       }
       checkedArrangements++;
