@@ -30,6 +30,12 @@ internal enum MemberReadKind {
   /// value binds as its <see cref="Guid"/>.
   /// </summary>
   StrongId,
+
+  /// <summary>
+  /// A column of the row itself (its timestamps, its version), compared as the column's own type: a temporal as a
+  /// timestamp, never as a stored microsecond count. The collective apply never reads one.
+  /// </summary>
+  RowColumn,
 }
 
 /// <summary>
@@ -212,9 +218,11 @@ internal static class PerspectiveMemberSql {
   internal static string BindOrderedConstant(
       in OrderedRead column, object? value, string suffix, string prefix, Dictionary<string, object?> parameters) {
     var name = UniqueName(parameters, $"{prefix}_{column.Read.PropName.ToLowerInvariant()}{suffix}");
-    parameters[name] = column.Read.Physical is { } field
-      ? ToColumnInstant(CollectivePhysicalColumns.ColumnValue(field, value))
-      : ToStoredNumber(value);
+    parameters[name] = column.Read switch {
+      { Physical: { } field } => ToColumnInstant(CollectivePhysicalColumns.ColumnValue(field, value)),
+      { Kind: MemberReadKind.RowColumn } => ToColumnInstant(value),
+      _ => ToStoredNumber(value),
+    };
     return "@" + name;
   }
 
@@ -289,6 +297,7 @@ internal static class PerspectiveMemberSql {
     },
     // An id binds as its Guid; a Guid compared with an id (which converts to one implicitly) binds as itself.
     { Kind: MemberReadKind.StrongId } => value is IWhizbangId id ? id.ToGuid() : value,
+    { Kind: MemberReadKind.RowColumn } => ToColumnInstant(value),
     // A char binds as its text whether it is read through its cast or not; the placeholder carries the cast.
     { MemberType: var member } when IsChar(member!) => ToCharText(value),
     { Kind: MemberReadKind.JsonTyped } => ToStoredScalar(value),
@@ -473,7 +482,7 @@ internal static class PerspectiveMemberSql {
     }
     var scale = OrderingScale.Number;
     if (temporal) {
-      scale = column.Kind == MemberReadKind.Physical ? OrderingScale.ColumnTemporal : OrderingScale.StoredMicroseconds;
+      scale = column.Kind is MemberReadKind.Physical or MemberReadKind.RowColumn ? OrderingScale.ColumnTemporal : OrderingScale.StoredMicroseconds;
     }
     // A member that declares a default reads an absent key as it (#1044). Without it one member answers two ways about
     // the same absent row: equality selects it and < does not.
@@ -572,4 +581,31 @@ internal static class PerspectiveMemberSql {
 
   /// <summary>The row's <c>id</c> column, qualified for its row.</summary>
   internal static MemberRead RowIdRead(string qualifier) => new($"{qualifier}id", "id", MemberReadKind.Uuid);
+
+  /// <summary>A column of the row itself (a timestamp, the version), compared as its own type.</summary>
+  /// <param name="sql">The qualified column.</param>
+  /// <param name="propName">The name bound parameters are named after.</param>
+  /// <param name="type">The column's type.</param>
+  internal static MemberRead RowColumnRead(string sql, string propName, Type type) =>
+    new(sql, propName, MemberReadKind.RowColumn, MemberType: type);
+
+  /// <summary>
+  /// A value that is a JSON text expression of its own rather than a key of a document (a list element, a dictionary
+  /// entry's value or key), read the way <see cref="DocumentRead"/> reads a key: a strong id in either stored form as a
+  /// uuid, a member with a store type through its cast, anything else as text.
+  /// </summary>
+  /// <param name="text">The expression that yields the value as text.</param>
+  /// <param name="propName">The name bound parameters are named after.</param>
+  /// <param name="type">The value's type.</param>
+  internal static MemberRead ValueRead(string text, string propName, Type type) {
+    var value = "(" + text + ")";
+    if (IsStrongId(type)) {
+      return new MemberRead(
+        $"((CASE WHEN {value} LIKE '{{%' THEN jsonb_extract_path_text({value}::jsonb, 'Value') ELSE {value} END)::uuid)",
+        propName, MemberReadKind.StrongId, MemberType: type);
+    }
+    return StoreTypeOf(type) is { } storeType
+      ? new MemberRead($"({value}::{storeType})", propName, MemberReadKind.JsonTyped, MemberType: type)
+      : new MemberRead(text, propName, MemberReadKind.JsonText, MemberType: type);
+  }
 }
