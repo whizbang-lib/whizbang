@@ -71,4 +71,27 @@ public class PerspectiveRowFormsTests {
     await Assert.That(() => PerspectiveRowForms.Register<PlainModel>(null!, static m => m)).Throws<ArgumentNullException>();
     await Assert.That(() => PerspectiveRowForms.Register<PlainModel>(static _ => null, null!)).Throws<ArgumentNullException>();
   }
+
+  // #3179: every store write takes the row from here, so a write outside a runner fills the promoted columns too.
+  [Test]
+  public async Task RowOf_ARegisteredModel_IsTheRowItsRunnerWritesAsync() {
+    PerspectiveRowForms.Register<SplitModel>(
+      static m => new Dictionary<string, object?> { ["lane"] = m.Lane },
+      _stripped);
+
+    var (document, values) = PerspectiveRowForms.RowOf(new SplitModel { Lane = "west", Title = "t" });
+
+    await Assert.That(values!["lane"]).IsEqualTo("west");
+    await Assert.That(document.Lane).IsNull().Because("the document is the stripped one the runner stores");
+  }
+
+  [Test]
+  public async Task RowOf_AModelNoPerspectiveRegistered_IsTheModelWithNoValuesAsync() {
+    var model = new UnregisteredModel();
+
+    var (document, values) = PerspectiveRowForms.RowOf(model);
+
+    await Assert.That(values).IsNull();
+    await Assert.That(document).IsSameReferenceAs(model);
+  }
 }

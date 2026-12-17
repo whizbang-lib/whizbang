@@ -17,9 +17,8 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// path, the non-generic AOT guard, the "row not found" and pre-canceled-token early returns, and the
 /// plain-<see cref="OperationCanceledException"/> catch clause (distinct from the
 /// <see cref="TaskCanceledException"/> one). Every test here drives a subclass that keeps the base's own
-/// statement members (<see cref="BaseStatementsStore"/>: the PostgreSQL store overrides them, #3136), so
-/// they run through hand-rolled <see cref="IDbConnectionFactory"/>/<see cref="IDbExecutor"/> fakes, never a
-/// real database.
+/// connection handling (<see cref="BaseStatementsStore"/>), over hand-rolled <see cref="IDbConnectionFactory"/>
+/// fakes, never a real database.
 /// </summary>
 public class DapperRequestResponseStoreBaseCoverageTests {
 
@@ -28,15 +27,18 @@ public class DapperRequestResponseStoreBaseCoverageTests {
   // ── Fakes ────────────────────────────────────────────────────────────────
 
   /// <summary>
-  /// The base store with its own statement members, which run through <see cref="IDbExecutor"/>; the
-  /// PostgreSQL store overrides them (#3136), so it no longer reaches the executor these tests fake.
+  /// The base store over a fake connection: its read of a request finds no row, without a database (its statements run
+  /// as plain commands since #3150, which a fake connection cannot run).
   /// </summary>
-  private sealed class BaseStatementsStore(IDbConnectionFactory connectionFactory, IDbExecutor executor, JsonSerializerOptions jsonOptions)
-      : Whizbang.Data.Dapper.Custom.DapperRequestResponseStoreBase(connectionFactory, executor, jsonOptions) {
+  private sealed class BaseStatementsStore(IDbConnectionFactory connectionFactory, JsonSerializerOptions jsonOptions)
+      : Whizbang.Data.Dapper.Custom.DapperRequestResponseStoreBase(connectionFactory, jsonOptions) {
     protected override string GetSaveRequestSql() => "save request";
     protected override string GetWaitForResponseSql() => "wait for response";
     protected override string GetSaveResponseSql() => "save response";
     protected override string GetCleanupExpiredSql() => "cleanup expired";
+
+    protected override Task<RequestResponseRow?> QueryRequestAsync(IDbConnection connection, string sql, Guid correlationId, CancellationToken cancellationToken) =>
+      Task.FromResult<RequestResponseRow?>(null);
   }
 
   /// <summary>Minimal <see cref="IDbConnection"/> that tracks whether/how many times it was opened.</summary>
@@ -97,30 +99,6 @@ public class DapperRequestResponseStoreBaseCoverageTests {
         new OperationCanceledException("Simulated cancellation not surfaced as TaskCanceledException."));
   }
 
-  /// <summary>Benign no-op executor: satisfies every <see cref="IDbExecutor"/> member the base class
-  /// might call, always reporting "no row" / "one row affected" without touching a database.</summary>
-  private sealed class FakeExecutor : IDbExecutor {
-    public Task<IReadOnlyList<T>> QueryAsync<T>(
-        IDbConnection connection, string sql, object? param = null,
-        IDbTransaction? transaction = null, CancellationToken cancellationToken = default) =>
-      throw new NotSupportedException("DapperRequestResponseStoreBase never calls QueryAsync.");
-
-    public Task<T?> QuerySingleOrDefaultAsync<T>(
-        IDbConnection connection, string sql, object? param = null,
-        IDbTransaction? transaction = null, CancellationToken cancellationToken = default) =>
-      Task.FromResult<T?>(default);
-
-    public Task<int> ExecuteAsync(
-        IDbConnection connection, string sql, object? param = null,
-        IDbTransaction? transaction = null, CancellationToken cancellationToken = default) =>
-      Task.FromResult(1);
-
-    public Task<T?> ExecuteScalarAsync<T>(
-        IDbConnection connection, string sql, object? param = null,
-        IDbTransaction? transaction = null, CancellationToken cancellationToken = default) =>
-      throw new NotSupportedException("DapperRequestResponseStoreBase never calls ExecuteScalarAsync.");
-  }
-
   // ── EnsureConnectionOpen + "row not found" (lines 41-42, 133) ──────────────
 
   [Test]
@@ -133,7 +111,7 @@ public class DapperRequestResponseStoreBaseCoverageTests {
     // opening is the caller's responsibility.
     var connection = new FakeConnection();
     var store = new BaseStatementsStore(
-      new SingleConnectionFactory(connection), new FakeExecutor(), new JsonSerializerOptions());
+      new SingleConnectionFactory(connection), new JsonSerializerOptions());
 
     var result = await store.WaitForResponseAsync<TestMessage>(CorrelationId.New());
 
@@ -154,7 +132,7 @@ public class DapperRequestResponseStoreBaseCoverageTests {
     // acquisition and a query whose result could never be used — wasted work on a request that was
     // already abandoned.
     var store = new BaseStatementsStore(
-      new ThrowingConnectionFactory(), new FakeExecutor(), new JsonSerializerOptions());
+      new ThrowingConnectionFactory(), new JsonSerializerOptions());
     using var cts = new CancellationTokenSource();
     await cts.CancelAsync();
 
@@ -175,7 +153,7 @@ public class DapperRequestResponseStoreBaseCoverageTests {
     // would escape as an unhandled exception instead of resolving to null like every other
     // cancellation shape the contract promises.
     var store = new BaseStatementsStore(
-      new OperationCanceledConnectionFactory(), new FakeExecutor(), new JsonSerializerOptions());
+      new OperationCanceledConnectionFactory(), new JsonSerializerOptions());
 
     var result = await store.WaitForResponseAsync<TestMessage>(CorrelationId.New());
 
@@ -193,7 +171,7 @@ public class DapperRequestResponseStoreBaseCoverageTests {
     // reached it by mistake would get a confusing failure far from its actual cause instead of being
     // pointed straight at the generic overload.
     var store = new BaseStatementsStore(
-      new ThrowingConnectionFactory(), new FakeExecutor(), new JsonSerializerOptions());
+      new ThrowingConnectionFactory(), new JsonSerializerOptions());
 
     await Assert.That(() => store.WaitForResponseAsync(CorrelationId.New()))
       .Throws<NotSupportedException>();

@@ -3,6 +3,7 @@
 
 using System.Text;
 using System.Text.Json;
+using Dapper;
 using Microsoft.Extensions.Logging.Abstractions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -566,13 +567,13 @@ public class DapperPostgresEventStoreEdgeCaseTests : PostgresTestBase {
     var logger = NullLogger<DapperPostgresEventStore>.Instance;
 
     await Assert.That(() => new DapperPostgresEventStore(
-        ConnectionFactory, Executor, _jsonOptions, null!, sizeValidator, policyEngine, null, logger))
+        ConnectionFactory, _jsonOptions, null!, sizeValidator, policyEngine, null, logger))
       .ThrowsExactly<ArgumentNullException>();
     await Assert.That(() => new DapperPostgresEventStore(
-        ConnectionFactory, Executor, _jsonOptions, adapter, null!, policyEngine, null, logger))
+        ConnectionFactory, _jsonOptions, adapter, null!, policyEngine, null, logger))
       .ThrowsExactly<ArgumentNullException>();
     await Assert.That(() => new DapperPostgresEventStore(
-        ConnectionFactory, Executor, _jsonOptions, adapter, sizeValidator, null!, null, logger))
+        ConnectionFactory, _jsonOptions, adapter, sizeValidator, null!, null, logger))
       .ThrowsExactly<ArgumentNullException>();
   }
 
@@ -583,7 +584,6 @@ public class DapperPostgresEventStoreEdgeCaseTests : PostgresTestBase {
   private DapperPostgresEventStore _createStore() {
     return new DapperPostgresEventStore(
       ConnectionFactory,
-      Executor,
       _jsonOptions,
       new EventEnvelopeJsonbAdapter(_jsonOptions),
       new JsonbSizeValidator(NullLogger<JsonbSizeValidator>.Instance),
@@ -602,9 +602,7 @@ public class DapperPostgresEventStoreEdgeCaseTests : PostgresTestBase {
     Guid? eventId = null,
     long? commitSequence = null) {
     using var connection = await ConnectionFactory.CreateConnectionAsync();
-    await Executor.ExecuteAsync(
-      connection,
-      @"INSERT INTO wh_event_store
+    await connection.ExecuteAsync(@"INSERT INTO wh_event_store
           (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, scope, created_at, commit_sequence)
         VALUES
           (@EventId, @StreamId, @AggregateId, @AggregateType, @Version, @EventType,

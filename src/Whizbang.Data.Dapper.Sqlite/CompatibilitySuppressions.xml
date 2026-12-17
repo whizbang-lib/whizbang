@@ -3,6 +3,9 @@
 <!-- #2605: breaks against the 0.4521.0 baseline that reached develop while package validation could not fail a run
      (the pack ended in `|| true`). Each was a deliberate pre-1.0 change; the owner reviewed and accepted all of them on
      2026-11-27, and from then on a break that is not recorded here fails the run. Here: the event store constructor changed with its dependencies. -->
+<!-- #3150 (2026-12-16, pre-1.0 break, owner decision): IDbExecutor and DapperDbExecutor are removed with the executor
+     parameter of every Dapper store and base class constructor and the base classes' Executor property; the stores run
+     their statements as DbStatements (CreateStatement). Upgrade note in changelog.d/3150.md. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
@@ -14,6 +17,34 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Data.Dapper.Sqlite.DapperSqliteEventStore.#ctor(Whizbang.Core.Data.IDbConnectionFactory,Whizbang.Core.Data.IDbExecutor,System.Text.Json.JsonSerializerOptions,Whizbang.Core.Policies.IPolicyEngine)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Sqlite.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Sqlite.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Sqlite.DapperSqliteRequestResponseStore.#ctor(Whizbang.Core.Data.IDbConnectionFactory,Whizbang.Core.Data.IDbExecutor,System.Text.Json.JsonSerializerOptions)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Sqlite.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Sqlite.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Sqlite.DapperSqliteSequenceProvider.#ctor(Whizbang.Core.Data.IDbConnectionFactory,Whizbang.Core.Data.IDbExecutor)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Sqlite.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Sqlite.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Sqlite.DapperSqliteRequestResponseStore.#ctor(Whizbang.Core.Data.IDbConnectionFactory,Whizbang.Core.Data.IDbExecutor,System.Text.Json.JsonSerializerOptions)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Sqlite.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Sqlite.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Sqlite.DapperSqliteSequenceProvider.#ctor(Whizbang.Core.Data.IDbConnectionFactory,Whizbang.Core.Data.IDbExecutor)</Target>
     <Left>lib/net11.0/Whizbang.Data.Dapper.Sqlite.dll</Left>
     <Right>lib/net11.0/Whizbang.Data.Dapper.Sqlite.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

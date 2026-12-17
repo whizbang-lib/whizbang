@@ -45,7 +45,6 @@ public abstract class PostgresTestBase {
 
   private string? _testDatabaseName;
 
-  public DapperDbExecutor Executor { get; private set; } = null!;
   public PostgresConnectionFactory ConnectionFactory { get; private set; } = null!;
   protected string ConnectionString { get; private set; } = null!;
 
@@ -66,7 +65,6 @@ public abstract class PostgresTestBase {
         IncludeErrorDetail = true
       }.ConnectionString;
       ConnectionFactory = new PostgresConnectionFactory(ConnectionString);
-      Executor = new DapperDbExecutor();
 
       setupSucceeded = true;
     } finally {
