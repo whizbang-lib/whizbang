@@ -1065,6 +1065,51 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
     .Where(p => p.EnvelopeType?.Contains("RedeliveryComposite", StringComparison.Ordinal) == true)
     .Select(p => _payload<RedeliveryComposite>(p.Envelope))];
 
+  /// <summary>
+  /// #3169: every message either side has sent toward a receiver so far, each as the receiver's gate reads it: an envelope
+  /// put on the wire, with its payload read back as the type it was sent as (an unresolved one keeps its JSON payload), and
+  /// an event published through a side's dispatcher from a background worker, in an envelope carrying no hop, as no scope
+  /// was ambient there. <c>From</c> names the side that sent it.
+  /// </summary>
+  public List<(string From, IMessageEnvelope Envelope)> WireTraffic() {
+    var traffic = new List<(string, IMessageEnvelope)>();
+    foreach (var (side, transport) in new[] { ("origin", _originTransport), ("consumer", _consumerTransport) }) {
+      foreach (var (envelope, _, type) in transport.Published.ToList()) {
+        traffic.Add((side, _asSent(envelope, type)));
+      }
+    }
+    foreach (var (side, dispatcher) in new[] { ("origin", _originDispatcher), ("consumer", _consumerDispatcher) }) {
+      foreach (var message in dispatcher.Published.ToList()) {
+        traffic.Add((side, new MessageEnvelope<object> {
+          MessageId = MessageId.New(),
+          Payload = message,
+          Hops = [],
+          DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
+        }));
+      }
+    }
+    return traffic;
+  }
+
+  /// <summary>An envelope put on the wire with its JSON payload read back as the type its envelope type names.</summary>
+  private IMessageEnvelope _asSent(IMessageEnvelope envelope, string? envelopeType) {
+    if (envelope is not MessageEnvelope<JsonElement> json || envelopeType is null) {
+      return envelope;
+    }
+    var open = envelopeType.IndexOf("[[", StringComparison.Ordinal);
+    var close = open < 0 ? -1 : envelopeType.IndexOf("]]", open, StringComparison.Ordinal);
+    var type = close < 0 ? null : Type.GetType(envelopeType[(open + 2)..close]);
+    if (type is null) {
+      return envelope;
+    }
+    return new MessageEnvelope<object> {
+      MessageId = json.MessageId,
+      Payload = JsonSerializer.Deserialize(json.Payload.GetRawText(), _json.GetTypeInfo(type))!,
+      Hops = json.Hops,
+      DispatchContext = json.DispatchContext,
+    };
+  }
+
   /// <summary>The events redelivered so far, in order.</summary>
   public IReadOnlyList<Guid> Redelivered => _redelivered;
 
