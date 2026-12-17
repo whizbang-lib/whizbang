@@ -17,11 +17,30 @@ namespace Whizbang.Core.Messaging;
 /// <docs>resilience/stream-integrity#a-window-over-cut-history-follows-the-epochs</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityEpochGridTests.cs</tests>
 public sealed record IntegrityEpochGrid(long Width, long SealedEnd) {
+  /// <summary>
+  /// The epoch a position falls in on a lane <paramref name="width"/> positions wide (#3157): the position divided by the
+  /// width, truncated. The one C# statement of the grid with <see cref="EpochStart"/>; SQL asks <c>wh_epoch_of</c>, held
+  /// to this by <c>EpochGridAgreementTests</c>, and <c>EpochGridGuardTests</c> fails on the grid written anywhere else.
+  /// </summary>
+  /// <param name="position">The position.</param>
+  /// <param name="width">The lane's epoch width, at least 1.</param>
+  /// <returns>The epoch.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityEpochGridTests.cs:EpochOf_AndEpochStart_MapAPositionToItsEpochAndBackAsync</tests>
+  public static long EpochOf(long position, long width) => position / width;
+
+  /// <summary>The first position of epoch <paramref name="epoch"/> on a lane <paramref name="width"/> positions wide (#3157):
+  /// the epoch times the width. SQL asks <c>wh_epoch_start</c>.</summary>
+  /// <param name="epoch">The epoch.</param>
+  /// <param name="width">The lane's epoch width, at least 1.</param>
+  /// <returns>The epoch's first position.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityEpochGridTests.cs:EpochOf_AndEpochStart_MapAPositionToItsEpochAndBackAsync</tests>
+  public static long EpochStart(long epoch, long width) => epoch * width;
+
   /// <summary>The aligned start of a window starting at <paramref name="since"/>: the epoch boundary at or below it
   /// inside the sealed history, <paramref name="since"/> itself above it.</summary>
   /// <param name="since">The asked start.</param>
   /// <returns>The start to fold from.</returns>
-  public long AlignStart(long since) => since < SealedEnd ? since - (since % Width) : since;
+  public long AlignStart(long since) => since < SealedEnd ? EpochStart(EpochOf(since, Width), Width) : since;
 
   /// <summary>
   /// The aligned end of a window from <paramref name="start"/> (already aligned) to <paramref name="until"/>: unchanged on
@@ -32,16 +51,17 @@ public sealed record IntegrityEpochGrid(long Width, long SealedEnd) {
   /// <param name="until">The asked exclusive end.</param>
   /// <returns>The end to fold to.</returns>
   public long AlignEnd(long start, long until) {
-    if (until >= SealedEnd || until % Width == 0) {
+    var epoch = EpochOf(until, Width);
+    var below = EpochStart(epoch, Width);
+    if (until >= SealedEnd || until == below) {
       return until;
     }
-    var below = until - (until % Width);
-    return below > start ? below : below + Width;
+    return below > start ? below : EpochStart(epoch + 1, Width);
   }
 
   /// <summary>Whether the range <c>[from, until)</c> lies inside one sealed epoch: no aligned window can narrow it.</summary>
   /// <param name="from">The range's start.</param>
   /// <param name="until">The range's exclusive end.</param>
   /// <returns>True when narrowing it would ask the same epoch again.</returns>
-  public bool IsWithinOneEpoch(long from, long until) => from < SealedEnd && until <= from - (from % Width) + Width;
+  public bool IsWithinOneEpoch(long from, long until) => from < SealedEnd && until <= EpochStart(EpochOf(from, Width) + 1, Width);
 }

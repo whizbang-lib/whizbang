@@ -4812,7 +4812,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     try {
       return await _withCoordinatorCommandAsync<IntegrityEpochGrid?>(async (cmd, schema) => {
         // #2927: the local lane's frontier: its pinned width and the last epoch sealed (-1 or no row: none yet).
-        cmd.CommandText = "SELECT f.epoch_width, (f.closed_through_epoch + 1) * f.epoch_width " +
+        cmd.CommandText = $"SELECT f.epoch_width, {schema}.wh_epoch_start(f.closed_through_epoch + 1, f.epoch_width) " +
           $"FROM {schema}.wh_digest_epoch_frontiers f " +
           "WHERE f.origin_service_id = '00000000-0000-0000-0000-000000000000'::uuid AND f.epoch_width > 0 AND f.closed_through_epoch >= 0";
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
