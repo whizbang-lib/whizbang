@@ -4,6 +4,7 @@
 using System.Globalization;
 using Microsoft.Extensions.DependencyInjection;
 using Whizbang.Core;
+using Whizbang.Core.Lenses;
 using Whizbang.Core.Perspectives.Sync;
 using Whizbang.Core.Security;
 using Whizbang.Core.Perspectives;
@@ -138,6 +139,9 @@ public static class BaselineSeed {
   ];
 
   /// <summary>The rows of the model whose promoted members are also kept in the document.</summary>
+  /// <summary>The promoted-column row written through the store directly, not through an event.</summary>
+  public static PhysicalExtractedItem StoreWritten => Extracted[2];
+
   public static IReadOnlyList<PhysicalExtractedItem> Extracted { get; } = [
     new PhysicalExtractedItem { Id = Id("e1"), Name = "one", Sku = "sku-1", Price = 10m, Stock = 5, Listed = _utc(1), Kind = BaselineKind.Alpha },
     new PhysicalExtractedItem { Id = Id("e2"), Name = "two", Sku = "sku-2", Price = 20m, Stock = 0, Listed = _utc(2), Kind = BaselineKind.Beta },
@@ -208,7 +212,9 @@ public static class BaselineSeed {
         .. Dictionaries.Select(r => (IEvent)new DictionaryItemSeeded(r.Id, r)),
         .. Polymorphics.Select(r => (IEvent)new PolymorphicItemSeeded(r.Id, r)),
         .. Vectors.Select(r => (IEvent)new VectorItemSeeded(r.Id, r)),
-        .. Extracted.Select(r => (IEvent)new PhysicalExtractedItemSeeded(r.Id, r)),
+        // One row of the promoted-column model is written straight through its store instead (below): a direct store
+        // write fills the promoted columns as the perspective pipeline does, and the cases over them hold for both.
+        .. Extracted.Where(r => r.Id != StoreWritten.Id).Select(r => (IEvent)new PhysicalExtractedItemSeeded(r.Id, r)),
         .. Split.Select(r => (IEvent)new PhysicalSplitItemSeeded(r.Id, r)),
         .. Protected.Select(r => (IEvent)new ProtectedItemOpened {
           Id = r.Id, Name = r.Name, Nickname = r.Nickname, Secret = r.Secret, Email = r.Email,
@@ -219,6 +225,10 @@ public static class BaselineSeed {
         .. Inventory.Select(r => (IEvent)new InventoryLevelDtoSeeded(r.ProductId, r)),
       ]);
       await _publishAsync(services, BaselineHost.OTHER_TENANT, [new ScalarItemSeeded(OtherTenantScalar.Id, OtherTenantScalar)]);
+      await using (var scope = services.CreateAsyncScope()) {
+        await scope.ServiceProvider.GetRequiredService<IPerspectiveStore<PhysicalExtractedItem>>()
+          .UpsertAsync(StoreWritten.Id, StoreWritten, new PerspectiveScope { TenantId = BaselineHost.TENANT });
+      }
 
       while (true) {
         var signal = applied.Task;

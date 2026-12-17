@@ -236,6 +236,8 @@ public static class BaselineCases {
 
     // ---- physical columns, kept in the document as well ----
     _x("physicalExtractedItems", "sku: { eq: \"sku-2\" }", "e2"),
+    // e3 is written through the store directly: its promoted column answers as the pipeline-written rows' do.
+    _x("physicalExtractedItems", "sku: { eq: \"other\" }", "e3"),
     _x("physicalExtractedItems", "sku: { startsWith: \"sku\" }", "e1,e2"),
     _x("physicalExtractedItems", "sku: { nin: [\"other\"] }", "e1,e2"),
     _x("physicalExtractedItems", "price: { gt: 15 }", "e2,e3"),
@@ -363,12 +365,5 @@ public static class BaselineCases {
       [new("vectorItems", "orderByDistance: { embedding: { to: [0, 1, 0] } }, order: [{ data: { name: ASC } }]", "v2,v1,v3", Ordered: true)] = (
         "error: does not exist",
         "Ordering by a vector's distance is offered on Whizbang's SQL engine; HotChocolate offers a vector only as a list of numbers to filter."),
-      [_x("protectedItems", "email: { eq: \"bob@example.com\" }", "r2")] = (
-        "error: An exception was thrown while attempting to evaluate a LINQ query parameter expression",
-        "An equality on an indexed protected member is meant to compare the stored hash with the value's (#2918); through " +
-        "a lens field the hash parameter fails to evaluate, so the lookup the member is indexed for always fails."),
-      [_x("protectedItems", "email: { in: [\"ada@example.com\"] }", "r1")] = (
-        "error: An exception was thrown while attempting to evaluate a LINQ query parameter expression",
-        "As above, for 'in'."),
     };
 }

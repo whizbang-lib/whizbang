@@ -56,25 +56,20 @@ public sealed class LensQueryBaselineTests(EFCoreEngineBaselineHost efCore, SqlE
   }
 
   /// <summary>
-  /// A sealed member selected through a lens field. On Entity Framework Core it comes back as the envelope stored in the
-  /// row (its ciphertext, key ids and, for an indexed member, its lookup hash): the projection reads the stored member
-  /// directly, past the converter that opens it. That is wrong, and the SQL engine returns the opened value (#3166).
+  /// A sealed member selected through a lens field comes back as its value on both engines (#3166, #3187), never the
+  /// envelope stored in the row.
   /// </summary>
   [Test]
-  public async Task AProjectedSealedMember_IsItsEnvelopeOnEFCore_AndItsValueOnTheSqlEngineAsync() {
+  public async Task AProjectedSealedMember_IsItsValue_OnBothEnginesAsync() {
     const string QUERY = "{ protectedItems(where: { data: { name: { eq: \"one\" } } }) { nodes { data { nickname secret email } } } }";
 
-    var ef = _json(await efCore.ExecuteAsync(QUERY)).RootElement.GetProperty("data").GetProperty("protectedItems").GetProperty("nodes")[0].GetProperty("data");
-    var fixedRow = _json(await sql.ExecuteAsync(QUERY)).RootElement.GetProperty("data").GetProperty("protectedItems").GetProperty("nodes")[0].GetProperty("data");
-
-    using var secret = JsonDocument.Parse(ef.GetProperty("secret").GetString()!);
-    using var email = JsonDocument.Parse(ef.GetProperty("email").GetString()!);
-    await Assert.That(ef.GetProperty("nickname").GetString()).IsEqualTo("ada");
-    await Assert.That(secret.RootElement.TryGetProperty("ct", out _)).IsTrue();
-    await Assert.That(email.RootElement.TryGetProperty("h", out _)).IsTrue();
-    await Assert.That(fixedRow.GetProperty("nickname").GetString()).IsEqualTo("ada");
-    await Assert.That(fixedRow.GetProperty("secret").GetString()).IsEqualTo("secret-1");
-    await Assert.That(fixedRow.GetProperty("email").GetString()).IsEqualTo("ada@example.com");
+    foreach (var host in new BaselineHost[] { efCore, sql }) {
+      var response = await host.ExecuteAsync(QUERY);
+      var row = _json(response).RootElement.GetProperty("data").GetProperty("protectedItems").GetProperty("nodes")[0].GetProperty("data");
+      await Assert.That(row.GetProperty("nickname").GetString()).IsEqualTo("ada").Because(host.Engine.ToString());
+      await Assert.That(row.GetProperty("secret").GetString()).IsEqualTo("secret-1").Because(host.Engine.ToString());
+      await Assert.That(row.GetProperty("email").GetString()).IsEqualTo("ada@example.com").Because(host.Engine.ToString());
+    }
   }
 
   /// <summary>Runs <paramref name="case"/> and writes its answer in the form <see cref="BaselineCase.Expected"/> takes.</summary>
