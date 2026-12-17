@@ -83,23 +83,52 @@ public sealed partial class ReceivedStreamResequenceStep(ILogger logger) : IMain
       // #2994: a dry run only counts; a declaring pass stops at its cap on rewinds and resumes there.
       DryRun = dryRun,
       MaxRewinds = dryRun ? null : options.MaxRewindsPerPass,
+      // #3133: a stream that keeps coming back with no new received event is held; a dry run reports the holds it would make.
+      MaxRepeatsWithoutNewEvents = options.MaxRepeatsWithoutNewEvents,
     }, cancellationToken).ConfigureAwait(false);
     _count(services.GetService<Whizbang.Core.Observability.PerspectiveMetrics>(), report);
     _resumeAfter = report.ResumeAfterStreamId;
     _nextLapAt = _resumeAfter is null ? now + options.Interval : null;
     _log(report, options.MaxRewindsPerPass);
+    _warnOfRepeats(report, options.MaxRepeatsWithoutNewEvents);
     return report;
   }
 
-  // #2994: what the pass found and declared, by mode.
+  // #2994: what the pass found and declared, by mode. #3133: the streams that came back with no new received event, and
+  // the streams held for it.
   private static void _count(Whizbang.Core.Observability.PerspectiveMetrics? metrics, ReceivedStreamResequenceReport report) {
-    if (metrics is null || report.Resequenced.Count == 0) {
+    if (metrics is null) {
       return;
     }
     var mode = new KeyValuePair<string, object?>("mode", report.DryRun ? "dry_run" : "declare");
+    var repeats = report.Resequenced.Count(s => s.Repeats > 0);
+    if (repeats > 0) {
+      metrics.ReceivedStreamResequenceRepeats.Add(repeats, mode);
+    }
+    var held = report.Skipped.Count(s => s.Reason == ResequenceSkipReason.Held);
+    if (held > 0) {
+      metrics.ReceivedStreamResequenceHeld.Add(held, mode);
+    }
+    if (report.Resequenced.Count == 0) {
+      return;
+    }
     metrics.ReceivedStreamResequenceOutOfOrder.Add(report.Resequenced.Count, mode);
     if (!report.DryRun) {
       metrics.ReceivedStreamResequenceDeclared.Add(report.Rewinds);
+    }
+  }
+
+  // #3133: each stream named once: the first time it repeats, and the first pass that holds it. A dry run records nothing,
+  // so it would name the same streams on every pass: it only counts them.
+  private void _warnOfRepeats(ReceivedStreamResequenceReport report, int maxRepeats) {
+    if (report.DryRun) {
+      return;
+    }
+    foreach (var stream in report.Resequenced.Where(s => s.Repeats == 1)) {
+      LogRepeated(_logger, stream.StreamId, stream.Moves.Count, stream.PerspectivesRewound, maxRepeats);
+    }
+    foreach (var stream in report.Skipped.Where(s => s.Reason == ResequenceSkipReason.Held && s.NewlyHeld)) {
+      LogHeld(_logger, stream.StreamId, maxRepeats);
     }
   }
 
@@ -134,6 +163,19 @@ public sealed partial class ReceivedStreamResequenceStep(ILogger logger) : IMain
       + "rewind(s); stopped at the cap of {MaxRewindsPerPass} rewind(s) a pass (Whizbang:ReceivedStreamResequence:"
       + "MaxRewindsPerPass) and resumes there on the next pass (#2994)")]
   static partial void LogPassAtTheCap(ILogger logger, string mode, int streams, int rewinds, int maxRewindsPerPass);
+
+  [LoggerMessage(EventId = 5, Level = LogLevel.Warning,
+    Message = "Received stream {StreamId} was re-sequenced again with no new received events since its previous re-sequence "
+      + "({Moved} event(s) moved, {Rewinds} perspective rewind(s)): a re-sequenced stream settles, so this one may never. It "
+      + "is held once it comes back more than Whizbang:ReceivedStreamResequence:MaxRepeatsWithoutNewEvents ({MaxRepeats}) "
+      + "time(s) in a row (#3133)")]
+  static partial void LogRepeated(ILogger logger, Guid streamId, int moved, int rewinds, int maxRepeats);
+
+  [LoggerMessage(EventId = 6, Level = LogLevel.Warning,
+    Message = "Received stream {StreamId} held: it came back with no new received events after "
+      + "Whizbang:ReceivedStreamResequence:MaxRepeatsWithoutNewEvents ({MaxRepeats}) re-sequence(s) in a row, so it is left "
+      + "in its stored order and not rewound again until a new received event reaches it (#3133)")]
+  static partial void LogHeld(ILogger logger, Guid streamId, int maxRepeats);
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "{Report}")]
   static partial void LogRan(ILogger logger, string report);

@@ -47,7 +47,7 @@ public class ReceivedStreamOrderVersionFirstTests {
       _from(_originA, 2, version: 47, sequence: 298_355, originVersion: 49),
       _from(_originA, 1, version: 98, sequence: 306_060, originVersion: 1)];
 
-    var moves = ReceivedStreamOrder.Resequence(stream, StreamOrderRule.VersionFirst);
+    var moves = ReplayOrderMoves.Of(stream, StreamOrderRule.VersionFirst);
 
     await Assert.That(moves).IsEquivalentTo([
       new ResequencedEvent(_id(1), FromVersion: 98, ToVersion: 47),
@@ -61,7 +61,7 @@ public class ReceivedStreamOrderVersionFirstTests {
       _from(_originA, 2, version: 47, sequence: 298_355, originVersion: 49),
       _from(_originA, 1, version: 98, sequence: 306_060, originVersion: 1)];
 
-    await Assert.That(ReceivedStreamOrder.Resequence(stream, StreamOrderRule.SequenceFirst)).IsEmpty();
+    await Assert.That(ReplayOrderMoves.Of(stream, StreamOrderRule.SequenceFirst)).IsEmpty();
   }
 
   [Test]
@@ -71,8 +71,8 @@ public class ReceivedStreamOrderVersionFirstTests {
       _from(_originA, 1, version: 2, sequence: 10),
       _from(_originA, 2, version: 3, sequence: 20)];
 
-    await Assert.That(ReceivedStreamOrder.Resequence(stream, StreamOrderRule.VersionFirst))
-      .IsEquivalentTo(ReceivedStreamOrder.Resequence(stream, StreamOrderRule.SequenceFirst));
+    await Assert.That(ReplayOrderMoves.Of(stream, StreamOrderRule.VersionFirst))
+      .IsEquivalentTo(ReplayOrderMoves.Of(stream, StreamOrderRule.SequenceFirst));
   }
 
   [Test]
@@ -94,7 +94,7 @@ public class ReceivedStreamOrderVersionFirstTests {
         return _from(origin, ids[i], version: i + 1, sequence, originVersion);
       }).ToArray();
 
-      var stored = _storedOrderAfter(stream, ReceivedStreamOrder.Resequence(stream, rule));
+      var stored = _storedOrderAfter(stream, ReplayOrderMoves.Of(stream, rule));
       var replayed = ReplayEventOrder.Order([.. stream.Select(_envelope)], rule).Select(e => e.MessageId.Value).ToArray();
 
       await Assert.That(stored).IsEquivalentTo(replayed, TUnit.Assertions.Enums.CollectionOrdering.Matching)

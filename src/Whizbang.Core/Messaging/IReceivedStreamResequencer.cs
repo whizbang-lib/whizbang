@@ -7,7 +7,8 @@ namespace Whizbang.Core.Messaging;
 
 /// <summary>
 /// The operator repair for received streams stored out of their origin's order (#1629): stores each origin's events in
-/// that origin's order, in the versions those events already hold, and rewinds the stream's perspectives from its start.
+/// that origin's order, in the versions those events already hold, and rewinds the stream's perspectives from the first
+/// event it moved (#3134), keeping the snapshots below it.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -69,6 +70,18 @@ public sealed record ReceivedStreamResequenceRequest {
   /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
   public int? MaxRewinds { get; init; }
 
+  /// <summary>
+  /// The convergence guard's bound (#3133): the most times in a row this run re-sequences a stream with no new received
+  /// event since its previous re-sequence. A stream that comes back past it is held: reported as
+  /// <see cref="ResequenceSkipReason.Held"/>, left in its stored order and not rewound, until a new received event reaches
+  /// it. Null holds nothing (an operator's run), though a declaring run records every re-sequence either way. Zero holds a
+  /// stream the first time it comes back. A dry run reports the holds a declaring run would make.
+  /// </summary>
+  /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.Guard.cs:Guard_PastTheBound_AStreamIsHeld_NotRewoundAgain_AndReportedEveryPassAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedStreamResequenceStepTests.Guard.cs:ARequest_WithANegativeBoundOnRepeats_IsRefusedAsync</tests>
+  public int? MaxRepeatsWithoutNewEvents { get; init; }
+
   /// <summary>Identifies this run in the log.</summary>
   public Guid RunId { get; init; } = ValueObjects.TrackedGuid.New().Value;
 
@@ -86,6 +99,9 @@ public sealed record ReceivedStreamResequenceRequest {
     }
     if (MaxStreams is < 1) {
       throw new ArgumentException("The stream limit must be at least 1 when given.", nameof(MaxStreams));
+    }
+    if (MaxRepeatsWithoutNewEvents is < 0) {
+      throw new ArgumentException("The bound on repeats without new received events must be zero or more when given.", nameof(MaxRepeatsWithoutNewEvents));
     }
   }
 }
@@ -107,21 +123,46 @@ public enum ResequenceSkipReason {
 
   /// <summary>Part of the stream's history is archived, and the archive keeps the versions it was written with.</summary>
   Archived,
+
+  /// <summary>
+  /// The stream came back again with no new received event after
+  /// <see cref="ReceivedStreamResequenceRequest.MaxRepeatsWithoutNewEvents"/> re-sequences in a row (#3133): it is not
+  /// re-sequenced or rewound again until a new received event reaches it, or a run without the bound takes it.
+  /// </summary>
+  Held,
 }
 
 /// <summary>A stream re-sequenced (or, in a dry run, that would be).</summary>
 /// <param name="StreamId">The stream.</param>
 /// <param name="Moves">Each event whose version changed, from and to.</param>
-/// <param name="PerspectivesRewound">Perspectives whose cursor on the stream was flagged to replay it from its start.</param>
-/// <param name="SnapshotsRemoved">The stream's snapshots removed, each a fold in the old order.</param>
+/// <param name="PerspectivesRewound">Perspectives whose cursor on the stream was flagged to replay it from the first event
+/// the re-sequence moved (#3134).</param>
+/// <param name="SnapshotsRemoved">The stream's snapshots removed: those at the first moved version or above, each a fold
+/// in the old order (#3134). The snapshots below it fold what the replay still folds there, and are kept.</param>
 /// <docs>operations/infrastructure/resequencing-received-streams#what-a-re-sequence-changes</docs>
-public sealed record StreamResequence(Guid StreamId, IReadOnlyList<ResequencedEvent> Moves, int PerspectivesRewound, int SnapshotsRemoved);
+public sealed record StreamResequence(Guid StreamId, IReadOnlyList<ResequencedEvent> Moves, int PerspectivesRewound, int SnapshotsRemoved) {
+  /// <summary>
+  /// How many times in a row the stream has now been re-sequenced with no new received event since the re-sequence before
+  /// (#3133): 0 the first time, and after a new received event; in a dry run, what a declaring run would record.
+  /// </summary>
+  /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.Guard.cs:Guard_AStreamReSequencedAgainWithNoNewReceivedEvents_IsRecordedAsARepeat_AndAnUnboundedRunNeverHoldsItAsync</tests>
+  public int Repeats { get; init; }
+}
 
 /// <summary>An out-of-order stream left alone, and why.</summary>
 /// <param name="StreamId">The stream.</param>
 /// <param name="Reason">Why.</param>
 /// <docs>operations/infrastructure/resequencing-received-streams#what-is-left-alone</docs>
-public sealed record StreamLeftAlone(Guid StreamId, ResequenceSkipReason Reason);
+public sealed record StreamLeftAlone(Guid StreamId, ResequenceSkipReason Reason) {
+  /// <summary>
+  /// For a <see cref="ResequenceSkipReason.Held"/> stream, true on the first pass that holds it (#3133); a held stream the
+  /// window still marks is reported on every pass after it, with this false.
+  /// </summary>
+  /// <docs>operations/infrastructure/resequencing-received-streams#on-a-schedule</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReceivedStreamResequenceSqlTests.Guard.cs:Guard_PastTheBound_AStreamIsHeld_NotRewoundAgain_AndReportedEveryPassAsync</tests>
+  public bool NewlyHeld { get; init; }
+}
 
 /// <summary>What a re-sequence run did, or in a dry run would do.</summary>
 /// <param name="RunId">The run.</param>
@@ -162,7 +203,8 @@ public sealed record ReceivedStreamResequenceReport(
     };
     foreach (var stream in Resequenced) {
       lines.Add($"  {stream.StreamId}: {stream.Moves.Count} moved, {stream.PerspectivesRewound} perspective(s) rewound, "
-        + $"{stream.SnapshotsRemoved} snapshot(s) removed");
+        + $"{stream.SnapshotsRemoved} snapshot(s) removed"
+        + (stream.Repeats > 0 ? $"; repeat {stream.Repeats} with no new received events" : string.Empty));
     }
     foreach (var skipped in Skipped) {
       lines.Add($"  {skipped.StreamId}: left alone ({skipped.Reason})");

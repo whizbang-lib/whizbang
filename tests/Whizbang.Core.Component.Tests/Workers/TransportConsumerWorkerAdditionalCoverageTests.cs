@@ -434,19 +434,18 @@ public class TransportConsumerWorkerAdditionalCoverageTests {
 
     // Act - per-message error isolation catches the exception; _populateDeliveredAtTimestamp is exercised first
     await transport.SimulateMessageReceivedAsync(envelope, envelopeType);
-    // Read what the message's handling logged before stopping the worker: the worker logs its own shutdown with the
-    // TaskCanceledException that ended its wait, which is not a failure of the message and raced this assertion.
-    var loggedWhileHandling = logger.Exceptions;
-
-    await cts.CancelAsync();
 
     // Assert - the envelope is stored, which is only possible if the timestamp populator returned early: with a
     // non-MessageEnvelope<JsonElement> envelope it must skip rather than try to parse the envelope type and rewrite a
     // payload it cannot address. The untyped serializer member then writes the payload under its runtime type (#3137).
-    await Assert.That(loggedWhileHandling).IsEmpty()
+    // Asserted BEFORE the worker is canceled: on shutdown the worker logs its OperationCanceledException, so asserting
+    // after the cancel raced that log line and failed whenever shutdown won.
+    await Assert.That(logger.Exceptions).IsEmpty()
       .Because("nothing before or at serialization may fail for an envelope the populator cannot address");
     await Assert.That(noOpCoordinator.StoredInboxCount).IsEqualTo(1)
       .Because("reaching the inbox store is what proves _populateDeliveredAtTimestamp skipped");
+
+    await cts.CancelAsync();
   }
 
   // ========================================

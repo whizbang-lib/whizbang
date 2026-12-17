@@ -101,6 +101,19 @@ public class RedefinedFunctionsCarryEveryBranchTests {
     ["wh_resequence_stream"] = "wh_resequence_stream_by_rule",
   };
 
+  /// <summary>
+  /// Rewrites that take earlier changes out on purpose, where the lineage cannot see the descent: the similarity it reads
+  /// a parent by favors the shortest ancestor once a rewrite removes what later migrations added. Each names the function,
+  /// the rewriting migration, the migrations whose changes it removes, and why; only those changes, dropped by that
+  /// migration, are allowed, and an allowance that matches nothing fails, so the list cannot go stale.
+  /// </summary>
+  private static readonly (string Function, string FinalMigration, string[] From, string Reason)[] _rewrittenOnPurpose = [
+    ("wh_rewind_fan_out_rows_applied_late", "1393_AFanOutAppliedLateFollowsTheOneOrder",
+      ["915_AFanOutsProducerOrderReadsItsOriginStreamVersion", "1205_AFanOutsProducerOrderFollowsTheStreamOrderRuleInForce"],
+      "#3132: copied from 1205, its pairwise comparison of two fan-outs (915's versions, 1205's rule 2 branch) replaced by "
+      + "the one order, wh_received_stream_order, which carries both rules"),
+  ];
+
   private static IReadOnlyList<LostRedefinitionChange> _lost(params (string Name, string Sql)[] migrations) =>
     FunctionRedefinitionLineage.LostChanges(migrations, 900);
 
@@ -245,8 +258,14 @@ public class RedefinedFunctionsCarryEveryBranchTests {
         .Because($"{function}'s body moved to {movedTo}, so its final definition calls it");
     }
 
-    var lost = FunctionRedefinitionLineage.LostChanges(migrations, FIRST_GUARDED_MIGRATION, _movedBodies);
+    var found = FunctionRedefinitionLineage.LostChanges(migrations, FIRST_GUARDED_MIGRATION, _movedBodies);
+    bool onPurpose(LostRedefinitionChange change, (string Function, string FinalMigration, string[] From, string Reason) rewrite) =>
+      change.Function == rewrite.Function && change.FinalMigration == rewrite.FinalMigration && rewrite.From.Contains(change.Migration);
+    var lost = found.Where(c => !_rewrittenOnPurpose.Any(r => onPurpose(c, r))).ToList();
+    var stale = _rewrittenOnPurpose.Where(r => !found.Any(c => onPurpose(c, r))).Select(r => $"{r.Function} in {r.FinalMigration}").ToList();
 
+    await Assert.That(stale).IsEmpty()
+      .Because("these allowances match no dropped change any more; remove them: " + string.Join(", ", stale));
     await Assert.That(lost).IsEmpty()
       .Because("a redefinition copies the function's last word, carrying every earlier migration's change; these were dropped:\n"
                + string.Join('\n', lost));
