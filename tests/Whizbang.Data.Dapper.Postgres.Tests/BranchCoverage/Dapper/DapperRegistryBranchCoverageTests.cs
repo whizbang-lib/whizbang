@@ -2,15 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 using System.Diagnostics.Metrics;
-using Dapper;
 using Microsoft.Extensions.Logging;
-using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core;
 using Whizbang.Core.Observability;
-using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests.BranchCoverage.DapperDriver;
 
@@ -25,42 +22,10 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.BranchCoverage.DapperDriver;
 /// tool's "nothing pending" and "applied" reports.
 /// </summary>
 [Category("Integration")]
-public class DapperRegistryBranchCoverageTests {
+public class DapperRegistryBranchCoverageTests : PostgresTestBase {
   private const string PINNED_ID = "11111111-1111-1111-1111-111111111111";
   private const string OLD_NAME = "Old.Namespace.CoverageEvent";
   private const string NEW_NAME = "New.Namespace.CoverageEvent";
-
-  private string? _testDatabaseName;
-  private PostgresConnectionFactory? _connectionFactory;
-
-  [Before(Test)]
-  public async Task SetupAsync() {
-    await SharedPostgresContainer.InitializeAsync();
-    _testDatabaseName = (await PerTestDatabaseFactory.CreateAsync("dpregistrycov")).Name;
-
-    var connectionString = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
-      Database = _testDatabaseName,
-      Timezone = "UTC",
-      IncludeErrorDetail = true
-    }.ConnectionString;
-    _connectionFactory = new PostgresConnectionFactory(connectionString);
-    await new PostgresSchemaInitializer(connectionString).InitializeSchemaAsync();
-  }
-
-  [After(Test)]
-  public async Task TeardownAsync() {
-    if (_testDatabaseName is null) {
-      return;
-    }
-    try {
-      await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-      await adminConnection.OpenAsync();
-      await adminConnection.ExecuteAsync($"DROP DATABASE IF EXISTS {_testDatabaseName} WITH (FORCE)");
-    } catch (NpgsqlException) {
-      // The container drops every database when it stops; a failed drop here only delays that.
-    }
-    _testDatabaseName = null;
-  }
 
   /// <summary>
   /// A pinned type whose stored name differs from the code's, with no recorded former name, is drift,
@@ -68,10 +33,10 @@ public class DapperRegistryBranchCoverageTests {
   /// </summary>
   [Test]
   public async Task PopulateAsync_UnacknowledgedRename_WarnsAboutDriftAsync() {
-    await new DapperMessageTypeRegistryPopulator(_catalog(OLD_NAME), _connectionFactory!).PopulateAsync();
+    await new DapperMessageTypeRegistryPopulator(_catalog(OLD_NAME), ConnectionFactory).PopulateAsync();
     var logger = new RecordingLogger<DapperMessageTypeRegistryPopulator>();
 
-    await new DapperMessageTypeRegistryPopulator(_catalog(NEW_NAME), _connectionFactory!, logger).PopulateAsync();
+    await new DapperMessageTypeRegistryPopulator(_catalog(NEW_NAME), ConnectionFactory, logger).PopulateAsync();
 
     await Assert.That(logger.Contains(LogLevel.Warning, "Pinned id drift")).IsTrue();
     await Assert.That(logger.Contains(LogLevel.Warning, OLD_NAME)).IsTrue();
@@ -83,14 +48,14 @@ public class DapperRegistryBranchCoverageTests {
   /// </summary>
   [Test]
   public async Task PopulateAsync_AcknowledgedRenameWithMetricsAndNoLogger_CountsTheRenameAsync() {
-    await new DapperMessageTypeRegistryPopulator(_catalog(OLD_NAME), _connectionFactory!).PopulateAsync();
+    await new DapperMessageTypeRegistryPopulator(_catalog(OLD_NAME), ConnectionFactory).PopulateAsync();
     using var meterFactory = new TestMeterFactory();
     var metrics = new TypeRegistryMetrics(new WhizbangMetrics(meterFactory));
     var renamedCatalog = new FixedCatalog([
       new MessageTypeCatalogEntry(typeof(CoverageMarker), NEW_NAME, "event", PINNED_ID) { FormerNames = [OLD_NAME] }
     ]);
 
-    await new DapperMessageTypeRegistryPopulator(renamedCatalog, _connectionFactory!, logger: null, metrics).PopulateAsync();
+    await new DapperMessageTypeRegistryPopulator(renamedCatalog, ConnectionFactory, logger: null, metrics).PopulateAsync();
 
     await Assert.That(_observedMaximum(metrics.Renamed)).IsEqualTo(1L);
   }
@@ -99,7 +64,7 @@ public class DapperRegistryBranchCoverageTests {
   [Test]
   public async Task ExecuteAsync_NothingPending_LogsInSyncAsync() {
     var logger = new RecordingLogger<DapperEventTypeRenameTool>();
-    var tool = new DapperEventTypeRenameTool(new FixedCatalog([]), _connectionFactory!, logger);
+    var tool = new DapperEventTypeRenameTool(new FixedCatalog([]), ConnectionFactory, logger);
 
     await tool.ExecuteAsync();
 
@@ -110,7 +75,7 @@ public class DapperRegistryBranchCoverageTests {
   [Test]
   public async Task ExecuteAsync_ManualRename_LogsEachRenameAndTheTotalAsync() {
     var logger = new RecordingLogger<DapperEventTypeRenameTool>();
-    var tool = new DapperEventTypeRenameTool(new FixedCatalog([]), _connectionFactory!, logger);
+    var tool = new DapperEventTypeRenameTool(new FixedCatalog([]), ConnectionFactory, logger);
     tool.Rename(OLD_NAME, NEW_NAME);
 
     await tool.ExecuteAsync();
