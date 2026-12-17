@@ -294,6 +294,9 @@ public class CollectiveReplayRebuildIntegrationTests : EFCoreTestBase {
       atSnapshot = await _appendMintedAsync(eventStore, streamA, new RebuildCreditedEvent { StreamId = streamA, Amount = 5m });
       trigger = await _appendMintedAsync(eventStore, streamA, new RebuildCreditedEvent { StreamId = streamA, Amount = 7m });
     }
+    // #3154: "committed before" is the commit sequences' order alone, so the store numbers its events as a deployed store's
+    // stamper does. An id is never compared: unstamped, the reset would count as committed after the snapshot's event.
+    await _stampAsync();
     await _snapshotAsync(streamA, atSnapshot, new RebuildBalanceModel { Id = streamA, Balance = 1000m });
 
     _ = await _rewindAsync(sp, streamA, trigger);

@@ -1757,7 +1757,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       state.Events[0].MessageId.Value,
       [.. held.Select(key => {
         var start = taken.StartOf(key);
-        return new global::Whizbang.Core.Perspectives.FanOutKeyTaken(key, start.AfterCommitSequence, start.AfterEventId);
+        // #3154: where the row took the key, as CollectiveReplayStart.Follows reads it: the start's sequence (a snapshot's
+        // mark included), so the lookup decides "after the key" by the same rule.
+        return new global::Whizbang.Core.Perspectives.FanOutKeyTaken(key, start.StartSequence, start.AfterEventId);
       })],
       (IReadOnlyCollection<Guid>?)state.FoldedFanOuts ?? []);
     _ = await _collectiveReplayApplier!.RewindIfFanOutsMissedAsync(typeof(TModel), check, cancellationToken);

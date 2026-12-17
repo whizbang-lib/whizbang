@@ -103,9 +103,6 @@ public partial class StreamOrderOneImplementationGuardTests {
     ("wh_continue_outbox_streams", "o.message_id <= ow.o_after_id",
       "an outbox continuation's lease boundary: the rows this instance leased in this pass, up to the id it claimed "
       + "through; it decides no received stream's order"),
-    ("wh_rewind_row_fan_outs_missed", "es.event_id > k.after_id",
-      "committed after a row took a key, across streams: the commit sequence first and the id only for an unstamped "
-      + "start, CollectiveReplayStart's fallback; never a stream's order by its origins"),
     ("wh_settle_id_ordered_rewind_flags", "te.event_id < c.last_event_id",
       "recognizes the flags the retired id-order rule raised, so it reads the id as that rule did, to settle them"),
     ("wh_origin_version_ask", "ORDER BY es.origin_commit_sequence LIMIT v_bound",
@@ -168,6 +165,26 @@ public partial class StreamOrderOneImplementationGuardTests {
       .Because("the window marks a stream when the one implementation would move one of its events");
     await Assert.That(resequencer).Contains($"{SQL_ORDER}(")
       .Because("the plan is the one implementation's moves, so it cannot disagree with the window");
+  }
+
+  /// <summary>
+  /// #3154: whether a fan-out follows the point a row took its key is one rule, by commit sequences alone: the live
+  /// lookup reads <c>wh_collective_follows_start</c> and the replay <c>CollectiveReplayStart.FollowsStart</c>, held to
+  /// each other by <c>CollectiveFollowsStartAgreementTests</c>. Neither compares ids (the id checks above and
+  /// <c>StreamOrderSourceGuardTests</c> allow no site for them).
+  /// </summary>
+  [Test]
+  public async Task TheMissedFanOutLookup_ReadsTheOneFollowsRuleAsync() {
+    var functions = _latestDefinitions(_migrations(_migrationsDirectory()));
+    var start = await File.ReadAllTextAsync(
+      Path.Combine(_repositoryRoot(), "src", "Whizbang.Core", "Perspectives", "CollectiveReplayStart.cs"));
+
+    await Assert.That(functions["wh_rewind_row_fan_outs_missed"]).Contains("wh_collective_follows_start(")
+      .Because("the lookup decides \"after the key\" by the one SQL rule");
+    await Assert.That(functions["wh_rewind_row_fan_outs_missed"]).DoesNotContain("> k.after_id")
+      .Because("no id is compared as an order");
+    await Assert.That(start).Contains("=> FollowsStart(NamesAStart, StartSequence, localCommitSequence)")
+      .Because("the replay decides it by the one C# rule");
   }
 
   [Test]

@@ -377,7 +377,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
       CollectivePositions(_eventStoreQuery.Query, typeNames, tenantId),
       cancellationToken).ConfigureAwait(false);
     // #2936: a stream none of whose collectives follows the start has nothing to fold, so it is not read.
-    var streamIds = positions.Where(p => start.Follows(p.EventId, p.CommitSequence)).Select(p => p.StreamId).Distinct().ToList();
+    var streamIds = positions.Where(p => start.FollowsCommitSequence(p.CommitSequence)).Select(p => p.StreamId).Distinct().ToList();
     if (_archivedStreams is not null) {
       // A collective stream archived whole has no hot row; the ledger lists it, and the read below goes through the
       // archive. A stream the hot store already named is read once. Every replay reads them, a rebuild too (#3028 D12):
