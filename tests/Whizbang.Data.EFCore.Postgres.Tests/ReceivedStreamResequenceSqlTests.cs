@@ -118,8 +118,8 @@ public partial class ReceivedStreamResequenceSqlTests : EFCoreTestBase {
 
   [Test]
   public async Task Resequence_AStreamTheWindowMarksWhoseOrderIsRight_IsNotMovedAsync() {
-    // Positioned events in their origin's order whose ids run backward: the window's cheap check marks the stream, and
-    // the planner, which decides, moves nothing.
+    // Positioned events in their origin's order whose ids run backward: the planner moves nothing, and since #3132 the
+    // window, which asks the same order, does not mark the stream either.
     await using var conn = await _openAsync();
     var stream = _newId();
     var (a, b, _) = _threeIds();
@@ -501,23 +501,27 @@ public partial class ReceivedStreamResequenceSqlTests : EFCoreTestBase {
 
   [Test]
   public async Task Window_MarksEveryStreamThePlannerWouldMove_AndNoStreamInOrder_OverEveryArrangementAsync() {
-    // Two origins with and without sequences and a local event, whose ids agree with their sequences, stored at every
-    // permutation of their versions: one stream per arrangement. The window's check must mark exactly the streams the
-    // planner moves; a stream it missed would never be read.
+    // Two origins with and without sequences and a local event, stored at every permutation of their versions: one
+    // stream per arrangement. In the first template the ids agree with the sequences; in the second they run against
+    // them (#3132): the event with the higher sequence has the lower id, as a derived id keeps its cause's timestamp. The
+    // window's check must mark exactly the streams the planner moves; a stream it missed would never be read, and a
+    // stream it marked that the planner leaves would be marked on every pass.
     await using var conn = await _openAsync();
-    var ids = _ids(5);
-    Seed[] events = [
-      new(ids[0], 0, _originA, 1), new(ids[1], 0, _originB), new(ids[2], 0, _originA),
-      new(ids[3], 0, _originA, 2), new(ids[4], 0)];
+    int[][] idOrders = [[0, 1, 2, 3, 4], [3, 1, 2, 0, 4]];
     var expected = new Dictionary<Guid, bool>();
-    foreach (var versions in _permutations([1, 2, 3, 4, 5])) {
-      var stream = _newId();
-      // Fresh ids per stream, in the same relative order as the template's.
-      var fresh = _ids(5);
-      var seeds = events.Select((e, i) => e with { Id = fresh[i], Version = versions[i] }).ToArray();
-      await _seedAsync(conn, stream, seeds);
-      var planned = ReceivedStreamOrder.Resequence([.. seeds.Select(s => new StoredStreamEvent(s.Id, s.Version, s.Origin ?? Guid.Empty, s.Sequence ?? 0))], StreamOrderRule.SequenceFirst);
-      expected[stream] = planned.Count > 0;
+    foreach (var idOrder in idOrders) {
+      foreach (var versions in _permutations([1, 2, 3, 4, 5])) {
+        var stream = _newId();
+        // Fresh ids per stream, dealt to the template's events in the template's relative order.
+        var fresh = _ids(5);
+        Seed[] seeds = [
+          new(fresh[idOrder[0]], versions[0], _originA, 1), new(fresh[idOrder[1]], versions[1], _originB),
+          new(fresh[idOrder[2]], versions[2], _originA), new(fresh[idOrder[3]], versions[3], _originA, 2),
+          new(fresh[idOrder[4]], versions[4])];
+        await _seedAsync(conn, stream, seeds);
+        var planned = ReplayOrderMoves.Of([.. seeds.Select(s => new StoredStreamEvent(s.Id, s.Version, s.Origin ?? Guid.Empty, s.Sequence ?? 0))], StreamOrderRule.SequenceFirst);
+        expected[stream] = planned.Count > 0;
+      }
     }
 
     var marked = new Dictionary<Guid, bool>();
@@ -529,8 +533,9 @@ public partial class ReceivedStreamResequenceSqlTests : EFCoreTestBase {
       }
     }
 
-    await Assert.That(marked.Count).IsEqualTo(120);
+    await Assert.That(marked.Count).IsEqualTo(240);
     await Assert.That(expected.Count(e => e.Value)).IsGreaterThan(0).Because("a check over no out-of-order stream proves nothing");
+    await Assert.That(expected.Count(e => !e.Value)).IsGreaterThan(0).Because("and one over no stream in order proves half of it");
     await Assert.That(expected.Where(e => marked[e.Key] != e.Value).Select(e => e.Key)).IsEmpty();
   }
 

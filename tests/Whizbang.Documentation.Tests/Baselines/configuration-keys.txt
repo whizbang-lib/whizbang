@@ -380,6 +380,7 @@ Whizbang:Postgres:RetryIndefinitely
 Whizbang:ReceivedStreamResequence:BatchSize
 Whizbang:ReceivedStreamResequence:Enabled
 Whizbang:ReceivedStreamResequence:Interval
+Whizbang:ReceivedStreamResequence:MaxRepeatsWithoutNewEvents
 Whizbang:ReceivedStreamResequence:MaxRewindsPerPass
 Whizbang:ReceivedStreamResequence:MaxStreamsPerCycle
 Whizbang:ReceivedStreamResequence:Mode
