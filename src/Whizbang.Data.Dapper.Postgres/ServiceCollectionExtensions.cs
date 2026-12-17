@@ -698,6 +698,10 @@ public static class ServiceCollectionExtensions {
     services.TryAddSingleton<global::Whizbang.Core.Messaging.ILegacyCompositeChildren>(PostgresLegacyCompositeChildren.FromServices);
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityExclusionStep>(
       IntegrityExclusionStep.FromServices));
+    // #3184 into #3164: each cycle states the legacy composite children that need an operator in the integrity health
+    // report, as health facts recorded from the identification's own counts. After the exclusion step, so a cleanup applied
+    // this cycle is counted at once.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, LegacyCompositeChildHealthStep>());
     // The maintenance step that distills staged event metadata into routes and traces (#1726).
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, MetadataDistillationStep>(
       MetadataDistillationStep.FromServices));

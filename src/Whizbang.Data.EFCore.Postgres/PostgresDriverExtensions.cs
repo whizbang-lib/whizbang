@@ -592,6 +592,11 @@ public static class PostgresDriverExtensions {
         selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.ILegacyCompositeChildren>(PostgresLegacyCompositeChildren.FromServices);
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityExclusionStep>(
           IntegrityExclusionStep.FromServices));
+        // TURNKEY: #3184 into #3164: each cycle states the legacy composite children that need an operator in the integrity
+        // health report, as health facts recorded from the identification's own counts. After the exclusion step, so a
+        // cleanup applied this cycle is counted at once.
+        // <docs>resilience/legacy-composite-children#in-the-integrity-health-report</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, LegacyCompositeChildHealthStep>());
         // #1734: the scheduled disposition of sealed streams, on the same database as the archive store.
         selector.Services.TryAddSingleton<global::Whizbang.Core.Lifecycle.IStreamDispositionLedger>(sp =>
           new PostgresStreamDispositionLedger(sp.GetRequiredService<PostgresArchiveConnection>()));

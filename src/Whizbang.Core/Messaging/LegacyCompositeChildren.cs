@@ -30,8 +30,12 @@ public interface ILegacyCompositeChildren {
   /// <summary>
   /// The store's legacy composite children by state, per origin, tenant and type, with a count and a sample of ids. Read
   /// only, and bounded by <see cref="LegacyCompositeChildOptions.MaxRowsRead"/> rows of each source, so it is safe to run on
-  /// a busy store; the integrity health report reads it too.
+  /// a busy store. The integrity health report states its counts too: each maintenance cycle runs it once and records, per
+  /// origin, the eligible duplicates and the waiting children as the health facts
+  /// <see cref="Observability.IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES"/> and
+  /// <see cref="Observability.IntegrityHealthFacts.LEGACY_CHILD_WAITING"/>, which the report, its gauge and its log read.
   /// </summary>
+  /// <docs>resilience/legacy-composite-children#in-the-integrity-health-report</docs>
   /// <param name="originServiceId">One origin, or null for every origin.</param>
   /// <param name="cancellationToken">Cancellation.</param>
   /// <returns>The counts, and whether a read stopped at its bound.</returns>

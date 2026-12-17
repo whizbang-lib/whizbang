@@ -101,6 +101,22 @@ public class DapperArchiveAppendPolicyTests : PostgresTestBase {
   }
 
   [Test]
+  public async Task AddWhizbangPostgres_RegistersTheLegacyChildren_AndTheStepThatStatesThemInTheHealthReportAsync() {
+    var services = new ServiceCollection().AddWhizbangPostgres(ConnectionString, new JsonSerializerOptions(), false, (string?)null, null);
+    services.AddLogging();
+    await using var provider = services.BuildServiceProvider();
+
+    var steps = provider.GetServices<IMaintenanceStep>().ToList();
+
+    await Assert.That(provider.GetRequiredService<ILegacyCompositeChildren>()).IsTypeOf<PostgresLegacyCompositeChildren>();
+    await Assert.That(steps.OfType<LegacyCompositeChildHealthStep>()).Count().IsEqualTo(1)
+      .Because("the integrity health report states the legacy composite children on either driver (#3184, #3164)");
+    await Assert.That(steps.FindIndex(s => s is LegacyCompositeChildHealthStep))
+      .IsGreaterThan(steps.FindIndex(s => s is IntegrityExclusionStep))
+      .Because("a cleanup the exclusion step applies in a cycle is counted in the same cycle");
+  }
+
+  [Test]
   public async Task AddWhizbangPostgres_RegistersIntegrityExclusions_AndTheirMaintenanceStepAsync() {
     var services = new ServiceCollection().AddWhizbangPostgres(ConnectionString, new JsonSerializerOptions(), false, (string?)null, null);
     services.AddLogging();
