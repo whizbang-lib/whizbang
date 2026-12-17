@@ -7,6 +7,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -88,6 +89,9 @@ public partial class IntegrityManifestReceptorTests {
     await Assert.That(coordinator.SealAdvancedTo).IsNull();
     await Assert.That(_narrowingAsks(transport)).IsEmpty()
       .Because("the origin answers no window narrower than its sealed epoch [0, 100): asking again would ask the same");
+    var stop = coordinator.SealStops.Single();
+    await Assert.That((stop.Reason, stop.From, stop.Until)).IsEqualTo((IntegritySealStops.SEALED_EPOCH, 16L, 100L))
+      .Because("#3164: the seal stays at the epoch, and the health report says so until it matches");
   }
 
   [Test]
