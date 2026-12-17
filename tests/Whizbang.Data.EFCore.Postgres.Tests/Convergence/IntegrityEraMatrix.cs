@@ -40,6 +40,11 @@ internal static class IntegrityEraMatrix {
     "folds, windows and epochs key on each event's own position and id, never on its order within its stream";
   private const string NOT_VERSIONS = "it reads positions and ids, never stream versions";
 
+  /// <summary>#3169: why the local rebuild meets no era: it reads the store as it stands and writes no integrity state.</summary>
+  private const string LOCAL_ONLY =
+    "a local rebuild refolds this service's own perspectives from the events it holds, whatever their origin, position or "
+    + "id, and writes no integrity state (no digest, position, ledger row or seal), so no era changes what it does or what integrity sees";
+
   /// <summary>The number of gaps the matrix holds. Closing one lowers it; the guard fails when it grows.</summary>
   public const int KNOWN_GAPS = 0;
 
@@ -71,7 +76,7 @@ internal static class IntegrityEraMatrix {
   private static Dictionary<IntegrityEra, IReadOnlyDictionary<IntegrityMechanism, MatrixCell>> _rows() {
     var rows = new Dictionary<IntegrityEra, IReadOnlyDictionary<IntegrityMechanism, MatrixCell>>();
     void row(IntegrityEra era, MatrixCell folds, MatrixCell checkpoint, MatrixCell audit, MatrixCell repair, MatrixCell recheck,
-        MatrixCell fill, MatrixCell placement, MatrixCell exclusion) =>
+        MatrixCell fill, MatrixCell placement, MatrixCell exclusion, MatrixCell? localRebuild = null) =>
       rows[era] = new Dictionary<IntegrityMechanism, MatrixCell> {
         [IntegrityMechanism.Folds] = _closeByEraRun(era, folds),
         [IntegrityMechanism.Checkpoint] = _closeByEraRun(era, checkpoint),
@@ -81,6 +86,7 @@ internal static class IntegrityEraMatrix {
         [IntegrityMechanism.PositionFill] = _closeByEraRun(era, fill),
         [IntegrityMechanism.Placement] = _closeByEraRun(era, placement),
         [IntegrityMechanism.Exclusion] = _closeByEraRun(era, exclusion),
+        [IntegrityMechanism.LocalRebuild] = localRebuild ?? No(LOCAL_ONLY),
       };
     MatrixCell[] untested(string era, params IntegrityMechanism[] mechanisms) => [.. mechanisms.Select(m => Untested(m, era))];
 

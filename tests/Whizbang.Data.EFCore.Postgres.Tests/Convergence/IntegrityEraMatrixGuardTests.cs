@@ -60,7 +60,7 @@ public class IntegrityEraMatrixGuardTests {
   public async Task EveryMechanism_HasAnEntryPoint_AndTheCycleAndTheWire_DriveWhatTheirClassificationSaysAsync() {
     var all = IntegrityEntryPoints.All;
     var withoutEntry = Enum.GetValues<IntegrityMechanism>()
-      .Where(m => !all.Values.Any(c => c.Mechanism == m && c.Role is EntryPointRole.Cycle or EntryPointRole.Wire)).ToList();
+      .Where(m => !all.Values.Any(c => (c.Mechanism == m || c.Also.Contains(m)) && c.Role is EntryPointRole.Cycle or EntryPointRole.Wire)).ToList();
     var cycle = ConvergenceCycle.Steps.Select(s => (s.EntryPoint.Name, s.Mechanism)).Distinct().ToList();
     var misnamedSteps = cycle.Where(s => !all.TryGetValue(s.Name, out var c) || c.Role != EntryPointRole.Cycle).Select(s => s.Name).ToList();
     var notInCycle = all.Where(e => e.Value.Role == EntryPointRole.Cycle && !cycle.Any(s => s.Name == e.Key)).Select(e => e.Key).ToList();
