@@ -75,6 +75,10 @@ internal static class ConvergenceScenarios {
     new("legacy-child-excluded-after-placement", "#2962, #2991, #3015, #3016, #3035",
       "the position walk re-reads the placed children every lap (#3015, #3016)",
       LegacyChildExcludedAfterPlacementAsync),
+    new("legacy-children-beside-a-duplicate-not-yet-excluded", "#2818, #3184",
+      "the consumer holds the origin's copy of a legacy child beside the child, and nothing excludes the child until the "
+      + "origin has answered it unknown three times, asked once a day",
+      LegacyChildrenBesideADuplicateNotYetExcludedAsync),
     new("stream-archived-before-its-history-arrived", "#2993, #3016",
       "the repair is refused by the archived stream, given up, re-armed and given up again (#2993)",
       StreamArchivedBeforeItsHistoryArrivedAsync),
@@ -265,6 +269,21 @@ internal static class ConvergenceScenarios {
       _ = await h.DeliverAsync([copies[1]], withStreamVersion: true);
       await EraFixtures.ExcludeAsDuplicateByRuleAsync(h, [held[1]]);
     }
+    return pair;
+  }
+
+  /// <summary>
+  /// #3184: the legacy children of <see cref="LegacyChildrenAsync"/>, with the origin's copy of the middle child delivered
+  /// beside the consumer's legacy copy of it, as a repair delivers it, and that copy not excluded yet: the shape the #2818
+  /// rule excludes once the origin has answered it unknown three times, and the operator's cleanup excludes at once. The
+  /// consumer derived the children before its own legacy-child boundary, as a deployed consumer did before it upgraded.
+  /// </summary>
+  public static async Task<ConvergencePair> LegacyChildrenBesideADuplicateNotYetExcludedAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    var (pair, _, copies, _) = await _legacyChildrenAsync("legacy-children-beside-a-duplicate-not-yet-excluded", connectionString, options);
+    var h = pair.Harness;
+    _ = await h.DeliverAsync([copies[1]], withStreamVersion: true);
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, "UPDATE wh_legacy_child_id_boundary SET written_before = NOW()");
     return pair;
   }
 

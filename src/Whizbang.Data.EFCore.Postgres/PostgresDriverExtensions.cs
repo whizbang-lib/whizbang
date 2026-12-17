@@ -586,6 +586,10 @@ public static class PostgresDriverExtensions {
         // TURNKEY: an operator's settlement of the identity-unresolved rows of an origin that will never name its
         // children's ids (#3070): the API the operator endpoint calls. Never run by the framework itself.
         selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.IIdentityUnresolvedSettlement>(PostgresIdentityUnresolvedSettlement.FromServices);
+        // TURNKEY: a store's legacy composite children by state, and the operator's cleanup of the duplicates among them
+        // (#3184), which queues an integrity exclusion the step below applies. Never run by the framework itself.
+        // <docs>resilience/legacy-composite-children</docs>
+        selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.ILegacyCompositeChildren>(PostgresLegacyCompositeChildren.FromServices);
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityExclusionStep>(
           IntegrityExclusionStep.FromServices));
         // #1734: the scheduled disposition of sealed streams, on the same database as the archive store.
