@@ -56,6 +56,48 @@ public sealed class LensQueryBaselineTests(EFCoreEngineBaselineHost efCore, SqlE
   }
 
   /// <summary>
+  /// A split model's promoted members, read back into its document, are the same on both engines
+  /// (#3166).
+  /// </summary>
+  [Test]
+  public async Task ASplitModelsPromotedMembers_AreTheSameOnBothEnginesAsync() {
+    const string QUERY = "{ physicalSplitItems(order: [{ data: { name: ASC } }]) { nodes { data { name sku price stock } } } }";
+    var answers = new List<string>();
+
+    foreach (var host in new BaselineHost[] { efCore, sql }) {
+      var response = await host.ExecuteAsync(QUERY);
+      var json = _json(response).RootElement;
+      await Assert.That(json.TryGetProperty("errors", out _)).IsFalse().Because(host.Engine + ": " + json.GetRawText());
+      var items = json.GetProperty("data").GetProperty("physicalSplitItems");
+      await Assert.That(items.GetProperty("nodes").GetArrayLength()).IsEqualTo(3).Because(host.Engine.ToString());
+      var first = items.GetProperty("nodes")[0].GetProperty("data");
+      await Assert.That(first.GetProperty("name").GetString()).IsEqualTo("one").Because(host.Engine.ToString());
+      await Assert.That(first.GetProperty("sku").GetString()).IsEqualTo("sku-1").Because(host.Engine.ToString());
+      await Assert.That(first.GetProperty("stock").GetInt32()).IsEqualTo(5).Because(host.Engine.ToString());
+      answers.Add(items.GetRawText());
+    }
+    await Assert.That(answers[1]).IsEqualTo(answers[0]);
+  }
+
+  /// <summary>
+  /// A host that replaces the lens query Whizbang registers for a model keeps it running on both engines (#3166): the
+  /// orders lens reads through the replacement, and the answer is the same.
+  /// </summary>
+  [Test]
+  public async Task AReplacedModelLensQuery_RunsOnBothEnginesAsync() {
+    const string QUERY = "{ orders(where: { data: { status: { eq: \"Open\" } } }) { nodes { data { customerName } } } }";
+
+    foreach (var host in new BaselineHost[] { efCore, sql }) {
+      var before = host.OrderLensQueryReads;
+      var response = await host.ExecuteAsync(QUERY);
+      var names = _json(response).RootElement.GetProperty("data").GetProperty("orders").GetProperty("nodes").EnumerateArray()
+        .Select(n => n.GetProperty("data").GetProperty("customerName").GetString()).Order(StringComparer.Ordinal);
+      await Assert.That(string.Join(",", names)).IsEqualTo("Ada,Cy").Because(host.Engine.ToString());
+      await Assert.That(host.OrderLensQueryReads).IsGreaterThan(before).Because(host.Engine.ToString());
+    }
+  }
+
+  /// <summary>
   /// A sealed member selected through a lens field comes back as its value on both engines (#3166, #3187), never the
   /// envelope stored in the row.
   /// </summary>

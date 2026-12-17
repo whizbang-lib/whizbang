@@ -49,7 +49,7 @@ public class GraphQLLensCustomQueryGeneratorTests {
 
   private const string SQL_CONDITION =
     "if (global::Whizbang.Transports.HotChocolate.Querying.WhizbangLensQueryEngine.IsSql(descriptor.Extend().Context)"
-    + " && global::Whizbang.Transports.HotChocolate.Querying.WhizbangLensQueryEngine.RunsOnSql(descriptor.Extend().Context.Services, typeof(global::TestApp.IItemLens), ";
+    + " && global::Whizbang.Transports.HotChocolate.Querying.WhizbangLensQueryEngine.RunsOnSql<global::TestApp.CatalogItem>(descriptor.Extend().Context.Services, typeof(global::TestApp.IItemLens), ";
 
   [System.Diagnostics.CodeAnalysis.RequiresAssemblyFiles]
   private static (string Code, IReadOnlyList<Diagnostic> Diagnostics) _generate(string implementation) {

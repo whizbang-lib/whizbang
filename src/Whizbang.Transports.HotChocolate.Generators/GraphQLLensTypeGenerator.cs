@@ -280,7 +280,7 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
       return sb.ToString();
     }
     var verified = string.Join(", ", passThrough.Select(t => $"typeof({t})"));
-    sb.AppendLine($"    if ({ENGINE_TYPE_NAME}.IsSql(descriptor.Extend().Context) && {ENGINE_TYPE_NAME}.RunsOnSql(descriptor.Extend().Context.Services, typeof({lens.InterfaceName}), [{verified}])) {{");
+    sb.AppendLine($"    if ({ENGINE_TYPE_NAME}.IsSql(descriptor.Extend().Context) && {ENGINE_TYPE_NAME}.RunsOnSql<{lens.ModelTypeName}>(descriptor.Extend().Context.Services, typeof({lens.InterfaceName}), [{verified}])) {{");
     _appendField(sb, lens, fieldName, rowType, row, sql: true);
     sb.AppendLine("    } else {");
     _appendField(sb, lens, fieldName, rowType, row, sql: false);

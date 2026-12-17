@@ -74,6 +74,7 @@ public abstract class BaselineHost(QueryEngine engine) : IAsyncInitializer, IAsy
     });
     builder.Services.Replace(ServiceDescriptor.Singleton(new MessageSecurityOptions { AllowAnonymous = true }));
     _addLenses(builder.Services);
+    _replaceOrderLensQuery(builder.Services);
     // No query type of the host's own: the generated registration adds the one its fields extend (#3178).
     builder.Services.AddGraphQL()
       .AddWhizbangLenses()
@@ -126,6 +127,19 @@ public abstract class BaselineHost(QueryEngine engine) : IAsyncInitializer, IAsy
       await PerTestDatabaseFactory.DropAsync(_keys.Name);
     }
     GC.SuppressFinalize(this);
+  }
+
+  /// <summary>How often the host's replacement of the orders lens query was read.</summary>
+  public int OrderLensQueryReads => _host!.Services.GetRequiredService<ReplacedLensQueryReads>().Count;
+
+  // The host replaces the lens query Whizbang registers for one model with its own (#3166): the orders lens passes its
+  // query through, so it reads through the replacement, and no engine may skip it.
+  private static void _replaceOrderLensQuery(IServiceCollection services) {
+    var whizbangs = services.Last(d => d.ServiceType == typeof(ILensQuery<OrderReadModel>));
+    services.Remove(whizbangs);
+    services.AddSingleton<ReplacedLensQueryReads>();
+    services.AddTransient<ILensQuery<OrderReadModel>>(sp => new ReplacedOrderLensQuery(
+      (ILensQuery<OrderReadModel>)whizbangs.ImplementationFactory!(sp), sp.GetRequiredService<ReplacedLensQueryReads>()));
   }
 
   // Each lens interface is answered by the model's registered lens query, as an application's lens class does.

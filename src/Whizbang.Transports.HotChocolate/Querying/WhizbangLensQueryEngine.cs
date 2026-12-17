@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Whizbang.Core;
 using Whizbang.Core.Configuration;
+using Whizbang.Core.Lenses;
 
 namespace Whizbang.Transports.HotChocolate.Querying;
 
@@ -48,12 +49,13 @@ public static class WhizbangLensQueryEngine {
   /// assembly, or one registered in place of the generator's, may add logic of its own to its query, which the SQL engine
   /// would bypass; its field reads through it instead, Entity Framework Core's path, and a warning (WHIZ066) says so.
   /// </summary>
+  /// <typeparam name="TModel">The lens's model; a lens query registered for it in place of Whizbang's also keeps the field on its own path.</typeparam>
   /// <param name="services">The services of the schema being built, or the application's.</param>
   /// <param name="lens">The lens interface.</param>
   /// <param name="passThrough">The implementations the generator read as passing the model's lens query through.</param>
   /// <returns>True when the field may run on the SQL engine.</returns>
   /// <docs>operations/diagnostics/whiz066</docs>
-  public static bool RunsOnSql(IServiceProvider services, Type lens, Type[] passThrough) {
+  public static bool RunsOnSql<TModel>(IServiceProvider services, Type lens, Type[] passThrough) where TModel : class {
     ArgumentNullException.ThrowIfNull(services);
     ArgumentNullException.ThrowIfNull(lens);
     ArgumentNullException.ThrowIfNull(passThrough);
@@ -61,13 +63,21 @@ public static class WhizbangLensQueryEngine {
     var logger = application.GetService<ILoggerFactory>()?.CreateLogger(TypeNameFormatter.DisplayName(typeof(WhizbangLensQueryEngine)))
       ?? NullLogger.Instance;
     object? implementation;
+    object? modelQuery;
     try {
       using var scope = application.CreateScope();
       implementation = scope.ServiceProvider.GetService(lens);
+      modelQuery = scope.ServiceProvider.GetService<ILensQuery<TModel>>();
     } catch (InvalidOperationException ex) {
       // Not resolvable while the schema is built: kept on its implementation, today's path, which reports the same
       // failure when the field is asked for.
       LensQueryEngineLog.LensNotResolved(logger, TypeNameFormatter.DisplayName(lens), ex);
+      return false;
+    }
+    // The model's lens query replaced by the host: a pass-through lens reads through the replacement, whose logic the
+    // SQL engine (reading the model's rows directly) would skip.
+    if (modelQuery is not null and not FactoryOwnedLensQuery<TModel>) {
+      LensQueryEngineLog.CustomQueryRunsOnEFCore(logger, TypeNameFormatter.DisplayName(lens), TypeNameFormatter.DisplayName(modelQuery.GetType()));
       return false;
     }
     if (implementation is null || Array.IndexOf(passThrough, implementation.GetType()) >= 0) {

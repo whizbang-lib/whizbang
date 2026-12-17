@@ -242,3 +242,29 @@ public sealed class ProductLens(ILensQuery<ProductReadModel> inner) : Delegating
 public sealed class FilterOnlyLens(ILensQuery<OrderReadModel> inner) : DelegatingLens<OrderReadModel>(inner), IFilterOnlyLens;
 public sealed class CatalogProductLens(ILensQuery<ProductDto> inner) : DelegatingLens<ProductDto>(inner), ICatalogProductLens;
 public sealed class CatalogInventoryLens(ILensQuery<InventoryLevelDto> inner) : DelegatingLens<InventoryLevelDto>(inner), ICatalogInventoryLens;
+
+/// <summary>Counts reads of a host's replacement lens query.</summary>
+public sealed class ReplacedLensQueryReads {
+  private int _count;
+
+  /// <summary>The reads so far.</summary>
+  public int Count => Volatile.Read(ref _count);
+
+  /// <summary>Records one read.</summary>
+  public void Read() => Interlocked.Increment(ref _count);
+}
+
+/// <summary>
+/// A host's own lens query for <see cref="OrderReadModel"/>, in place of Whizbang's: it reads through Whizbang's and
+/// records each read, so a test sees that it ran.
+/// </summary>
+public sealed class ReplacedOrderLensQuery(ILensQuery<OrderReadModel> inner, ReplacedLensQueryReads reads)
+    : DelegatingLens<OrderReadModel>(inner) {
+  /// <inheritdoc/>
+  public override IQueryable<PerspectiveRow<OrderReadModel>> Query {
+    get {
+      reads.Read();
+      return base.Query;
+    }
+  }
+}
