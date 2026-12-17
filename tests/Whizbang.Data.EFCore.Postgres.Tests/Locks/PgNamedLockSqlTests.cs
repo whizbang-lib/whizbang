@@ -8,6 +8,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Locks;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.Notifications;
 using Whizbang.Core.Priority;
 using Whizbang.Core.ValueObjects;
@@ -88,8 +89,8 @@ public class PgNamedLockSqlTests : EFCoreTestBase {
     var byNothing = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(_exclusive("nothing"))), default)).Grants[0];
     _ = await _scalarAsync("INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, created_at) "
       + "VALUES (gen_random_uuid(), 'd', 'T', '{}', " + _carrying(byOutbox.Token) + ", now())");
-    _ = await _scalarAsync("INSERT INTO wh_event_body (event_id, event_data, metadata) "
-      + "VALUES (_wh_uuid_v7(now(), md5(random()::text)), '{}', " + _carrying(byEvent.Token) + ")");
+    // An event is stored as its event store row and its body (078); 1413 finds it by the store's order.
+    await _storeEventAsync((Guid)TrackedGuid.New(), _carrying(byEvent.Token), stamped: false);
     await _expireAsync();
 
     var reaped = await store.ReapAsync(100, TimeSpan.FromSeconds(30), default);
@@ -98,6 +99,179 @@ public class PgNamedLockSqlTests : EFCoreTestBase {
     await Assert.That(reasons[byOutbox.Token]).IsEqualTo(LockReasons.RENEWED);
     await Assert.That(reasons[byEvent.Token]).IsEqualTo(LockReasons.RENEWED);
     await Assert.That(reasons[byNothing.Token]).IsEqualTo(LockReasons.EXPIRED);
+  }
+
+  // Only the lease runs out: the holding keeps the time it was acquired at, which the probes measure "since" from.
+  private Task _lapseAsync() => _scalarAsync("UPDATE wh_lock_holdings SET lease_expires_at = now() - interval '1 second'");
+
+  /// <summary>
+  /// An event the holding's own work stored (#3151): its id is derived (#2274) from a cause minted five seconds before the
+  /// holding was acquired, so it keeps the cause's time and sorts below every id minted since. No inbox or outbox row is
+  /// left to carry the grant: the event is all there is. Stamped, it has the commit sequence the commit-order stamper
+  /// would give it (written here directly, so the test does not wait on the stamper's visibility horizon).
+  /// </summary>
+  private async Task<Guid> _storeCascadedEventAsync(long token, bool stamped) {
+    var acquiredAt = (DateTime)(await _scalarAsync("SELECT acquired_at FROM wh_lock_holdings WHERE token = @t", ("t", token)))!;
+    var cause = Guid.CreateVersion7(new DateTimeOffset(acquiredAt, TimeSpan.Zero) - TimeSpan.FromSeconds(5));
+    var eventId = EmissionIdentity.Derive(cause, "svc", "Handler", "CascadedEvent", 0);
+    await _storeEventAsync(eventId, _carrying(token), stamped);
+    return eventId;
+  }
+
+  private async Task _storeEventAsync(Guid eventId, string metadata, bool stamped) {
+    _ = await _scalarAsync("""
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, scope, created_at)
+      VALUES (@id, @stream, @stream, 'Aggregate', 1, 'CascadedEvent', NULL, now());
+      """ + "INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES (@id, '{}', " + metadata + ")",
+      ("id", eventId), ("stream", (Guid)TrackedGuid.New()));
+    if (stamped) {
+      _ = await _scalarAsync("UPDATE wh_event_store SET commit_sequence = nextval('wh_commit_seq') WHERE event_id = @id", ("id", eventId));
+    }
+  }
+
+  // As 1413 leaves a holding granted before it: the commit sequence stamped so far, and no insert order.
+  private Task _asGrantedBeforeTheStoredOrderAsync() => _scalarAsync("""
+    UPDATE wh_lock_holdings
+    SET events_inserted_through = NULL, events_stamped_through = (SELECT COALESCE(max(commit_sequence), 0) FROM wh_event_store)
+    """);
+
+  [Test]
+  public async Task AnExpiredHolding_CarriedOnlyByAStoredEventWithADerivedId_IsRenewed_NotVacatedAsync() {
+    var store = _store();
+    var byUnstamped = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(_exclusive("unstamped"))), default)).Grants[0];
+    var byStamped = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(_exclusive("stamped"))), default)).Grants[0];
+    _ = await _storeCascadedEventAsync(byUnstamped.Token, stamped: false);
+    _ = await _storeCascadedEventAsync(byStamped.Token, stamped: true);
+    await _lapseAsync();
+    var idsSortBelowTheGrant = await _scalarAsync("""
+      SELECT bool_and(b.event_id < _wh_uuid_v7(h.acquired_at, '0000000000000000000'))
+      FROM wh_lock_holdings h JOIN wh_event_body b ON b.metadata->'Hops'->0->'md'->'whizbang.locks'->0->>'t' = h.token::TEXT
+      """);
+
+    var reaped = await store.ReapAsync(100, TimeSpan.FromSeconds(30), default);
+
+    var reasons = reaped.Holdings.ToDictionary(h => h.Token, h => h.Reason);
+    await Assert.That(idsSortBelowTheGrant is true).IsTrue().Because("each event's id keeps its cause's older time");
+    await Assert.That(reasons[byUnstamped.Token]).IsEqualTo(LockReasons.RENEWED);
+    await Assert.That(reasons[byStamped.Token]).IsEqualTo(LockReasons.RENEWED);
+    await Assert.That(await store.IsHeldAsync(byUnstamped.Token, default)).IsTrue();
+    await Assert.That(await store.IsHeldAsync(byStamped.Token, default)).IsTrue();
+  }
+
+  /// <summary>
+  /// #3151, a rolling deploy: a holding granted before 1413 recorded no insert order. It is carried by an event the
+  /// stamper has not reached, by one stamped since 1413, and, as 882 found them, by one whose id sorts at or after its
+  /// grant; a holding nothing carries still expires.
+  /// </summary>
+  [Test]
+  public async Task AHoldingGrantedBeforeTheStoredOrderWasRecorded_IsStillCarriedByWhatCarriesItAsync() {
+    var store = _store();
+    var byUnstamped = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(_exclusive("unstamped"))), default)).Grants[0];
+    var byStampedSince = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(_exclusive("stamped"))), default)).Grants[0];
+    var byIdOrdered = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(_exclusive("id-ordered"))), default)).Grants[0];
+    var byNothing = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(_exclusive("nothing"))), default)).Grants[0];
+    _ = await _storeCascadedEventAsync(byUnstamped.Token, stamped: false);
+    // Minted on the database's clock after the grant, stored and stamped before the holding's positions are set.
+    var idOrdered = (Guid)(await _scalarAsync("SELECT _wh_uuid_v7(clock_timestamp(), md5(random()::text))"))!;
+    await _storeEventAsync(idOrdered, _carrying(byIdOrdered.Token), stamped: true);
+    await _asGrantedBeforeTheStoredOrderAsync();
+    _ = await _storeCascadedEventAsync(byStampedSince.Token, stamped: true);
+    await _lapseAsync();
+
+    var reaped = await store.ReapAsync(100, TimeSpan.FromSeconds(30), default);
+
+    var reasons = reaped.Holdings.ToDictionary(h => h.Token, h => h.Reason);
+    await Assert.That(reasons[byUnstamped.Token]).IsEqualTo(LockReasons.RENEWED);
+    await Assert.That(reasons[byStampedSince.Token]).IsEqualTo(LockReasons.RENEWED);
+    await Assert.That(reasons[byIdOrdered.Token]).IsEqualTo(LockReasons.RENEWED);
+    await Assert.That(reasons[byNothing.Token]).IsEqualTo(LockReasons.EXPIRED);
+  }
+
+  private const int STORED_BEFORE_THE_GRANT = 20_000;
+  private const int STORED_SINCE_THE_GRANT = 3;
+  // Two walks planned, each reading at most the lowest and highest entry of two indexes on a table (measured: 4).
+  private const int PLANNER_ENDPOINT_READS = 8;
+
+  /// <summary>
+  /// #3151: the stored-event probe reads the events stored since the grant, through the store's own order, and never one
+  /// stored before it. The store holds a backlog from before the grant, half of it stamped and half not (a stamper that is
+  /// behind), and a few events since, none carrying the grant, so the probe walks both ranges to the end and finds nothing.
+  /// </summary>
+  /// <remarks>
+  /// Measured inside the call's own transaction (index entries returned and rows read by sequential scans on the two event
+  /// tables), which does not depend on the machine, so the ceiling is absolute.
+  /// </remarks>
+  [Test]
+  public async Task TheStoredEventProbe_ReadsOnlyTheEventsStoredSinceTheGrantAsync() {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await _execAsync(conn, $$"""
+      ALTER TABLE wh_event_store SET (autovacuum_enabled = false);
+      ALTER TABLE wh_event_body SET (autovacuum_enabled = false);
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, scope, created_at)
+      SELECT gen_random_uuid(), s, s, 'Aggregate', 1, 'Backlog', NULL, now()
+      FROM (SELECT gen_random_uuid() AS s FROM generate_series(1, {{STORED_BEFORE_THE_GRANT}})) g;
+      INSERT INTO wh_event_body (event_id, event_data, metadata)
+      SELECT es.event_id, '{}', jsonb_build_object('MessageId', es.event_id, 'Hops', '[]'::jsonb) FROM wh_event_store es;
+      UPDATE wh_event_store SET commit_sequence = nextval('wh_commit_seq')
+      WHERE event_id IN (SELECT event_id FROM wh_event_store ORDER BY insert_order LIMIT {{STORED_BEFORE_THE_GRANT / 2}});
+      ANALYZE wh_event_store;
+      ANALYZE wh_event_body;
+      """);
+    var store = _store();
+    var held = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(_exclusive("bounded"))), default)).Grants[0];
+    for (var i = 0; i < STORED_SINCE_THE_GRANT; i++) {
+      await _storeEventAsync((Guid)TrackedGuid.New(), _carrying(held.Token + 1000), stamped: false);
+      await _storeEventAsync((Guid)TrackedGuid.New(), _carrying(held.Token + 1000), stamped: true);
+    }
+    await _lapseAsync();
+
+    await _execAsync(conn, "BEGIN");
+    var before = await _readAsync(conn);
+    await using (var probe = new NpgsqlCommand("SELECT _wh_lock_carried(h.token, h.acquired_at) FROM wh_lock_holdings h WHERE h.token = @t", conn)) {
+      probe.Parameters.AddWithValue("t", held.Token);
+      await Assert.That(await probe.ExecuteScalarAsync() is false).IsTrue().Because("nothing carries the grant");
+    }
+    var after = await _readAsync(conn);
+    await _execAsync(conn, "ROLLBACK");
+    var read = after.ToDictionary(kv => kv.Key, kv => kv.Value - before.GetValueOrDefault(kv.Key));
+    var described = string.Join(", ", read.Where(kv => kv.Value > 0).Select(kv => $"{kv.Key} {kv.Value}"));
+
+    await Assert.That(read.Where(kv => kv.Key.StartsWith("seq ", StringComparison.Ordinal)).Sum(kv => kv.Value)).IsEqualTo(0L)
+      .Because($"no event table is read end to end ({described})");
+    // Each event stored since the grant is read once by the walk it belongs to; a stamped one may also be read once by the
+    // unstamped walk, through the entry its row had before the stamp, until a vacuum removes it. Planning the two walks also
+    // reads a few index endpoints (the join keys' and the ranges' lowest and highest entries), whatever the tables hold.
+    await Assert.That(read.Where(kv => kv.Key.StartsWith("store ", StringComparison.Ordinal)).Sum(kv => kv.Value))
+      .IsLessThanOrEqualTo((3L * STORED_SINCE_THE_GRANT) + PLANNER_ENDPOINT_READS)
+      .Because($"the probe walks the {2 * STORED_SINCE_THE_GRANT} events stored since the grant, never the {STORED_BEFORE_THE_GRANT} before it ({described})");
+    await Assert.That(read.Where(kv => kv.Key.StartsWith("body ", StringComparison.Ordinal)).Sum(kv => kv.Value))
+      .IsLessThanOrEqualTo((2L * STORED_SINCE_THE_GRANT) + PLANNER_ENDPOINT_READS)
+      .Because($"each event walked costs one body lookup by its key ({described})");
+  }
+
+  private static async Task _execAsync(NpgsqlConnection conn, string sql) {
+    await using var cmd = new NpgsqlCommand(sql, conn);
+    _ = await cmd.ExecuteNonQueryAsync();
+  }
+
+  // Index entries returned by each index of the two event tables (by table: store, body), and rows read by sequential
+  // scans of each table (seq), so far in this transaction.
+  private static async Task<Dictionary<string, long>> _readAsync(NpgsqlConnection conn) {
+    var read = new Dictionary<string, long>(StringComparer.Ordinal);
+    await using var cmd = new NpgsqlCommand("""
+      SELECT CASE WHEN i.indrelid = 'wh_event_store'::regclass THEN 'store ' ELSE 'body ' END || i.indexrelid::regclass::text,
+             pg_stat_get_xact_tuples_returned(i.indexrelid)
+      FROM pg_index i WHERE i.indrelid IN ('wh_event_store'::regclass, 'wh_event_body'::regclass)
+      UNION ALL
+      SELECT 'seq ' || t::regclass::text, pg_stat_get_xact_tuples_returned(t)
+      FROM unnest(ARRAY['wh_event_store'::regclass, 'wh_event_body'::regclass]) t
+      """, conn);
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      read[reader.GetString(0)] = reader.GetInt64(1);
+    }
+    return read;
   }
 
   [Test]
