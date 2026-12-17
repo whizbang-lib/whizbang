@@ -19,6 +19,10 @@ namespace Whizbang.Data.Postgres.Querying;
 /// <docs>apis/graphql/query-engines</docs>
 /// <tests>tests/Whizbang.Transports.HotChocolate.Postgres.Integration.Tests/Baseline/LensQueryBaselineTests.cs</tests>
 public static class PostgresPerspectiveQueryReader {
+  // The first promoted column of a split model: after the row's id, created, updated, version, data, scope and metadata
+  // (the dialect's ReadRows), and the column reader counts from it.
+  private const int SPLIT_COLUMNS_ORDINAL = 7;
+
   /// <summary>
   /// Reads the rows <paramref name="request"/> asks for (and, when asked, counts every row its filter matches) on
   /// <paramref name="connection"/>, which the caller owns and has opened.
@@ -83,7 +87,7 @@ public static class PostgresPerspectiveQueryReader {
       await ProtectedDocuments.PrefetchStoredKeysAsync(typeof(TModel), json, cancellationToken);
       data = (TModel?)JsonSerializer.Deserialize(json, documents.GetTypeInfo(typeof(TModel)));
       if (data is not null && split is not null) {
-        data = split.Hydrate(data, new NpgsqlPhysicalColumnReader(reader, split.Columns, documents));
+        data = split.Hydrate(data, new NpgsqlPhysicalColumnReader(reader, split.Columns, documents, firstOrdinal: SPLIT_COLUMNS_ORDINAL));
       }
     }
 
