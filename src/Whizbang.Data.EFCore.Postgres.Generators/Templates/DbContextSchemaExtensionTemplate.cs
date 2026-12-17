@@ -861,7 +861,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
         GROUP BY p.proname HAVING COUNT(*) > 1";
       var schemaName = "__SCHEMA__";
       cmd.Parameters.AddWithValue("schema", string.IsNullOrEmpty(schemaName) ? "public" : schemaName);
-      cmd.CommandTimeout = 30;
+      cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
       await using var reader = await cmd.ExecuteReaderAsync(ct);
       while (await reader.ReadAsync(ct)) {
         duplicates.Add(reader.GetString(0));
@@ -1274,7 +1274,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
       var schemaName = "__SCHEMA__";
       cmd.Parameters.AddWithValue("schema", string.IsNullOrEmpty(schemaName) ? "public" : schemaName);
       cmd.Parameters.AddWithValue("names", lastWords.Keys.ToArray());
-      cmd.CommandTimeout = 30;
+      cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
       await using var reader = await cmd.ExecuteReaderAsync(ct);
       while (await reader.ReadAsync(ct)) {
         var proname = reader.GetString(0);
@@ -1306,7 +1306,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
       SELECT m.file_name, m.content_hash, m.owner, v.library_version, m.status
       FROM __QUOTED_SCHEMA__.wh_schema_migrations m
       LEFT JOIN __QUOTED_SCHEMA__.wh_schema_versions v ON v.id = m.version_id";
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     var results = new global::System.Collections.Generic.List<(string, string, string, string?, short)>();
     await using var reader = await cmd.ExecuteReaderAsync(ct);
     while (await reader.ReadAsync(ct)) {
@@ -1916,7 +1916,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
     cmd.Parameters.AddWithValue("desc", "Failed: " + Whizbang.Data.EFCore.Postgres.SchemaStepRunner.FailureText(failure));
     cmd.Parameters.AddWithValue("execOrder", executionOrder);
     cmd.Parameters.AddWithValue("owner", owner);
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     await cmd.ExecuteNonQueryAsync(ct);
   }
 
@@ -2195,7 +2195,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
     cmd.Parameters.AddWithValue("pending", Whizbang.Data.Postgres.SchemaPassLedger.PENDING_HASH);
     cmd.Parameters.AddWithValue("desc", $"Pending re-run ({reason})");
     cmd.Parameters.AddWithValue("versionId", versionId);
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     await cmd.ExecuteNonQueryAsync(ct);
   }
 
@@ -2236,7 +2236,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
     await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"SELECT status FROM __QUOTED_SCHEMA__.wh_schema_migrations WHERE file_name = @name";
     cmd.Parameters.AddWithValue("name", _stepKey(step));
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     return await cmd.ExecuteScalarAsync(ct) is short status && !Whizbang.Data.Postgres.SchemaPassLedger.IsOutstanding(status);
   }
 
@@ -2255,7 +2255,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
       WHERE file_name = @name AND status <= 0";
     cmd.Parameters.AddWithValue("name", _stepKey(step));
     cmd.Parameters.AddWithValue("desc", "Failed: " + Whizbang.Data.EFCore.Postgres.SchemaStepRunner.FailureText(failure));
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     await cmd.ExecuteNonQueryAsync(ct);
   }
 
@@ -2313,7 +2313,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
             ALTER TABLE __QUOTED_SCHEMA__.wh_schema_migrations ADD COLUMN owner VARCHAR(20) NOT NULL DEFAULT 'whizbang';
           END IF;
         END $$;";
-      createCmd.CommandTimeout = 30;
+      createCmd.CommandTimeout = _schemaCommandTimeoutSeconds;
       await createCmd.ExecuteNonQueryAsync(ct);
     }, ex => {
       logger?.LogDebug(ex, "Migration tracking tables could not be initialized, running without tracking");
@@ -2395,7 +2395,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
     // compared with them; the assembly that applied the pass is kept as the note.
     cmd.Parameters.AddWithValue("appVersion", _ledgerApplicationVersion.Value ?? Whizbang.Data.Postgres.SchemaLedgerVersion.UNKNOWN);
     cmd.Parameters.AddWithValue("notes", "__APPLICATION_VERSION__");
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     var result = await cmd.ExecuteScalarAsync(ct);
     return (int)result!;
   }
@@ -2404,7 +2404,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
     await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"SELECT content_hash FROM __QUOTED_SCHEMA__.wh_schema_migrations WHERE file_name = @name";
     cmd.Parameters.AddWithValue("name", fileName);
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     var result = await cmd.ExecuteScalarAsync(ct);
     return result as string;
   }
@@ -2421,7 +2421,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
       LEFT JOIN __QUOTED_SCHEMA__.wh_schema_versions v ON v.id = m.version_id
       WHERE m.file_name = @name";
     cmd.Parameters.AddWithValue("name", fileName);
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     var result = await cmd.ExecuteScalarAsync(ct);
     return result as string;
   }
@@ -2436,7 +2436,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
     cmd.Parameters.AddWithValue("status", (short)status);
     cmd.Parameters.AddWithValue("desc", desc);
     cmd.Parameters.AddWithValue("versionId", versionId);
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     await cmd.ExecuteNonQueryAsync(ct);
   }
 
@@ -2458,7 +2458,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
     cmd.Parameters.AddWithValue("desc", desc);
     cmd.Parameters.AddWithValue("execOrder", executionOrder);
     cmd.Parameters.AddWithValue("owner", owner);
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     await cmd.ExecuteNonQueryAsync(ct);
   }
 
