@@ -1117,7 +1117,7 @@ public sealed class StreamIntegrityMetrics {
       var count = reading.Buckets[i];
       measurements[i] = new Measurement<long>(count.Buckets,
         new KeyValuePair<string, object?>("origin", count.Origin),
-        new KeyValuePair<string, object?>("state", count.State));
+        new KeyValuePair<string, object?>(STATE_TAG, count.State));
     }
     return measurements;
   }
@@ -1211,8 +1211,8 @@ public sealed class StreamIntegrityMetrics {
 
   private Measurement<long>[] _observeDoubledDigestBuckets() {
     var reading = _doubledDigestBuckets;
-    return [new Measurement<long>(reading[0], new KeyValuePair<string, object?>("state", "pending")),
-            new Measurement<long>(reading[1], new KeyValuePair<string, object?>("state", "refused"))];
+    return [new Measurement<long>(reading[0], new KeyValuePair<string, object?>(STATE_TAG, "pending")),
+            new Measurement<long>(reading[1], new KeyValuePair<string, object?>(STATE_TAG, "refused"))];
   }
 
   private volatile long[] _removedRowFindings = [0, 0];   // held-live, unbalanced: replaced whole, so a reading is never torn
@@ -1430,6 +1430,7 @@ public sealed class StreamIntegrityMetrics {
   private const string REASON_TAG = "reason";
   private const string KIND_TAG = "kind";
   private const string OUTCOME_TAG = "outcome";
+  private const string STATE_TAG = "state";
   private const string COMPACTION_TRUNCATE = "truncate";
   private const string COMPACTION_ARCHIVE = "archive";
   private const string CAPPED_TAG = "capped";
@@ -1573,8 +1574,8 @@ public sealed class StreamIntegrityMetrics {
 
   // Both states for every pair, zero when none, so a pin that clears falls to zero rather than vanishing.
   private static Measurement<long>[] _pinningOf(IntegrityPairHealth pair) => [
-    new(pair.UnhealableBuckets, _originTag(pair.OriginServiceId), new KeyValuePair<string, object?>("state", LedgerBacklogStates.UNHEALABLE)),
-    new(pair.ExhaustedBuckets, _originTag(pair.OriginServiceId), new KeyValuePair<string, object?>("state", LedgerBacklogStates.EXHAUSTED)),
+    new(pair.UnhealableBuckets, _originTag(pair.OriginServiceId), new KeyValuePair<string, object?>(STATE_TAG, LedgerBacklogStates.UNHEALABLE)),
+    new(pair.ExhaustedBuckets, _originTag(pair.OriginServiceId), new KeyValuePair<string, object?>(STATE_TAG, LedgerBacklogStates.EXHAUSTED)),
   ];
 
   private IEnumerable<Measurement<long>> _observeSealStopped() =>

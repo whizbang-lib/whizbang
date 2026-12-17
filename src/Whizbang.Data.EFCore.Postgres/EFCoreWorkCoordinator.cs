@@ -3339,7 +3339,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning disable S2077 // Schema-qualified function name built from a validated schema constant; every argument is bound.
     cmd.CommandText = $"SELECT delivery_id, delivery_type, payload::text, attempts, queued_at FROM {fn}(@p_max, @p_lease_seconds)";
 #pragma warning restore S2077
-    cmd.Parameters.AddWithValue("p_max", maxDeliveries);
+    cmd.Parameters.AddWithValue(P_MAX, maxDeliveries);
     cmd.Parameters.AddWithValue("p_lease_seconds", _wholeSeconds(lease));
     var leased = new List<IntegrityDelivery>();
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -4203,7 +4203,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         $"SELECT c.closed, c.blocked_lanes FROM {BuildSchemaQualifiedName(schema, "wh_close_digest_epochs")}(NOW(), @p_settle, @p_max, @p_skip) c";
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_settle", settleSeconds));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_max", maxEpochs));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX, maxEpochs));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_skip", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
         Value = skipLanes.ToArray(),
       });
@@ -5120,7 +5120,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.CommandText = "SELECT origin_service_id, origin_service_name, unhealable_buckets, exhausted_buckets, stop_reason, " +
         $"fact_names, fact_values, fact_recorded_at FROM {BuildSchemaQualifiedName(schema, "wh_integrity_health_findings")}(@p_max)";
 #pragma warning restore S2077
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_max", maxRepairAttempts));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX, maxRepairAttempts));
       var pairs = new List<Whizbang.Core.Observability.IntegrityPairHealth>();
       IReadOnlyList<Whizbang.Core.Observability.IntegrityHealthFact> serviceFacts = [];
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
