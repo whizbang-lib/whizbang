@@ -282,4 +282,60 @@ public class PostgresPerspectiveSqlDialectTests {
     await Assert.That(PostgresPerspectiveSqlDialect.Instance.Name).IsEqualTo("PostgreSQL");
     await Assert.That(PostgresPerspectiveSqlDialect.Instance.QuoteIdentifier("Sku")).IsEqualTo("\"sku\"");
   }
+
+  private sealed record UnknownPredicate : QueryPredicate;
+  private sealed record UnknownOrder() : QueryOrder(false);
+
+  [Test]
+  public async Task EveryRecordSet_HasItsLivenessConditionAsync() {
+    var all = PostgresPerspectiveSqlDialect.Instance.ReadRows(_request(lives: true, set: PerspectiveRecordSet.All));
+    var deleted = PostgresPerspectiveSqlDialect.Instance.ReadRows(_request(lives: true, set: PerspectiveRecordSet.Deleted));
+
+    await Assert.That(_where(all)).Contains("TRUE");
+    await Assert.That(_where(deleted)).Contains("deleted_id <> ");
+  }
+
+  [Test]
+  public async Task NeverOverlapAndEmptyCompositions_AreRenderedAsync() {
+    var principals = new QueryMemberPath(PerspectiveRowPart.Scope, [PerspectiveRowMembers.Scope.First(m => m.Shape == PerspectiveQueryMemberShape.List)]);
+
+    await Assert.That(_where(_select(QueryNever.Instance))).IsEqualTo("(FALSE)");
+    await Assert.That(_where(_select(new QueryOverlap(principals, ["p1"])))).Contains("?| @q_principals::text[]");
+    await Assert.That(_where(_select(new QueryAllOf([])))).IsEqualTo("(TRUE)");
+    await Assert.That(_where(_select(new QueryAnyOf([])))).IsEqualTo("(FALSE)");
+  }
+
+  [Test]
+  public async Task WhatTheDialectCannotRender_IsRefusedAsync() {
+    var circle = new PerspectiveQueryMemberSubtype("Circle", typeof(object), [_m("Radius", typeof(double))]);
+
+    await Assert.That(() => _select(new UnknownPredicate())).Throws<NotSupportedException>();
+    await Assert.That(() => _select(order: [new UnknownOrder()])).Throws<NotSupportedException>();
+    await Assert.That(() => _select(order: [new QueryMemberOrder(_data(_m("Radius", typeof(double))), Descending: false, circle)]))
+      .Throws<NotSupportedException>();
+  }
+
+  [Test]
+  public async Task ASubtypeAlone_AndNegated_TestsOnlyTheDiscriminatorAsync() {
+    var circle = new PerspectiveQueryMemberSubtype("Circle", typeof(object), []);
+    var shape = new PerspectiveQueryMember("Shape", "Shape", typeof(object), PerspectiveQueryMemberShape.Composite) {
+      Discriminator = "$type",
+      Subtypes = [circle],
+    };
+
+    await Assert.That(_where(_select(new QuerySubtype(_data(shape), circle, null)))).IsEqualTo("((r.data -> 'Shape') ->> '$type' = @q_subtype)");
+    await Assert.That(_where(_select(new QueryNot(new QuerySubtype(_data(shape), circle, null)))))
+      .IsEqualTo("(NOT (COALESCE((r.data -> 'Shape') ->> '$type' = @q_subtype, FALSE)))");
+  }
+
+  [Test]
+  public async Task MetadataVersionAndANegatedLookupWithoutAHash_AreRenderedAsync() {
+    var metadata = new QueryMemberPath(PerspectiveRowPart.Metadata, [PerspectiveRowMembers.Metadata[0]]);
+    var version = new QueryMemberPath(PerspectiveRowPart.Row, [], "version");
+
+    await Assert.That(_where(_select(new QueryComparison(metadata, QueryComparisonOperator.Equal, "e")))).Contains("r.metadata");
+    await Assert.That(_where(_select(new QueryComparison(version, QueryComparisonOperator.GreaterThan, 1)))).Contains("r.version");
+    await Assert.That(_where(_select(new QueryProtectedLookup(_data(_m("Email", typeof(string))), [null], NotEqual: true))))
+      .IsEqualTo("(jsonb_extract_path_text(r.data, 'Email', 'h') IS NOT NULL)");
+  }
 }

@@ -1,0 +1,277 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Text.Json;
+using HotChocolate;
+using HotChocolate.Data.Filters;
+using HotChocolate.Data.Sorting;
+using HotChocolate.Execution;
+using HotChocolate.Language;
+using HotChocolate.Types;
+using HotChocolate.Types.Pagination;
+using Microsoft.Extensions.DependencyInjection;
+using Whizbang.Core.Lenses;
+using Whizbang.Core.Perspectives;
+using Whizbang.Core.Querying;
+using Whizbang.Transports.HotChocolate.Querying;
+
+namespace Whizbang.Transports.HotChocolate.Tests.Unit;
+
+/// <summary>A model for the SQL engine's translation tests.</summary>
+public sealed record EngineItem {
+  public Guid Id { get; init; }
+  public string Name { get; init; } = "";
+  public int Count { get; init; }
+  public EngineMood Mood { get; init; }
+  public List<string> Tags { get; init; } = [];
+  public List<EngineLine> Lines { get; init; } = [];
+  public Dictionary<string, int> Counts { get; init; } = [];
+  public float[]? Embedding { get; init; }
+}
+
+/// <summary>An enumeration the engine binds by name.</summary>
+public enum EngineMood { Calm, Loud }
+
+/// <summary>A list element.</summary>
+public sealed record EngineLine {
+  public string Sku { get; init; } = "";
+}
+
+/// <summary>
+/// Whizbang's SQL engine translates a lens field's GraphQL arguments into the query its source reads (#3166): every
+/// filter operation and shape, the request's ordering, vector distance, paging, projection, a lens's default filter,
+/// and a refusal, never a fallback, for what it cannot translate. The source here records the query instead of running
+/// it, so each test reads exactly what the engine asked for.
+/// </summary>
+/// <code-under-test>src/Whizbang.Transports.HotChocolate/Querying/PerspectiveFilterTranslator.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Transports.HotChocolate/Querying/PerspectiveSortTranslator.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Transports.HotChocolate/Querying/WhizbangSqlProviders.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Transports.HotChocolate/Querying/WhizbangLensDefaultFilter.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Transports.HotChocolate/Querying/WhizbangVectorDistance.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Transports.HotChocolate/Querying/PerspectiveRowSelection.cs</code-under-test>
+[NotInParallel(nameof(WhizbangSqlEngineTranslationTests))]
+public class WhizbangSqlEngineTranslationTests {
+  private static PerspectiveQueryMember _scalar(string name, Type type) => new(name, name, type, PerspectiveQueryMemberShape.Scalar);
+
+  static WhizbangSqlEngineTranslationTests() {
+    PerspectiveQueryMemberRegistry.Register<EngineItem>([
+      _scalar("Id", typeof(Guid)),
+      _scalar("Name", typeof(string)),
+      _scalar("Count", typeof(int)),
+      _scalar("Mood", typeof(EngineMood)) with { EnumAsName = true },
+      new PerspectiveQueryMember("Tags", "Tags", typeof(List<string>), PerspectiveQueryMemberShape.List) {
+        Element = _scalar("", typeof(string)),
+      },
+      new PerspectiveQueryMember("Lines", "Lines", typeof(List<EngineLine>), PerspectiveQueryMemberShape.List) {
+        Element = new PerspectiveQueryMember("", "", typeof(EngineLine), PerspectiveQueryMemberShape.Composite) { Members = [_scalar("Sku", typeof(string))] },
+      },
+      new PerspectiveQueryMember("Counts", "Counts", typeof(Dictionary<string, int>), PerspectiveQueryMemberShape.Dictionary) {
+        Element = _scalar("", typeof(int)),
+      },
+      new PerspectiveQueryMember("Embedding", "Embedding", typeof(float[]), PerspectiveQueryMemberShape.List) {
+        Element = _scalar("", typeof(float)),
+      },
+    ]);
+  }
+
+  private sealed class RecordingSource : IPerspectiveQuerySource<EngineItem> {
+    public List<PerspectiveQuery> Queries { get; } = [];
+    public int Total { get; set; } = 3;
+
+    public Task<PerspectiveQueryResult<EngineItem>> ReadAsync(
+        PerspectiveQuery query, QueryScope? scope = null, bool includeTotalCount = false, CancellationToken cancellationToken = default) {
+      Queries.Add(query);
+      var take = query.Take ?? Total;
+      IReadOnlyList<PerspectiveRow<EngineItem>> rows = [.. Enumerable.Range(0, Math.Max(0, Math.Min(take, Total - (query.Skip ?? 0)))).Select(_row)];
+      return Task.FromResult(new PerspectiveQueryResult<EngineItem>(rows, includeTotalCount ? Total : null));
+    }
+
+    private static PerspectiveRow<EngineItem> _row(int index) => new() {
+      Id = Guid.Parse($"01900000-0000-7000-8000-00000000000{index}"),
+      Data = new EngineItem { Name = "item-" + index, Count = index },
+      Metadata = new PerspectiveMetadata(),
+      Scope = new PerspectiveScope(),
+      CreatedAt = DateTime.UnixEpoch,
+      UpdatedAt = DateTime.UnixEpoch,
+      Version = 1,
+    };
+  }
+
+  private static (ServiceProvider Provider, RecordingSource Source) _services(bool paged, string? defaultFilter) {
+    var source = new RecordingSource();
+    var services = new ServiceCollection();
+    services.AddGraphQL()
+      .AddWhizbangLenses()
+      .AddQueryType(d => {
+        d.Name(OperationTypeNames.Query);
+        var field = d.Field("items");
+        field = paged
+          ? field.UsePaging<ObjectType<PerspectiveRow<EngineItem>>>(
+              resolvePagingProvider: WhizbangSqlCursorPagingProvider.Resolve, options: new PagingOptions { IncludeTotalCount = true, MaxPageSize = 50 })
+          : field.Type<NonNullType<ListType<NonNullType<ObjectType<PerspectiveRow<EngineItem>>>>>>().Use(WhizbangSqlLensFieldMiddleware.ReadAll);
+        field = field.UseProjection<PerspectiveRow<EngineItem>>().UseFiltering<FilterInputType<PerspectiveRow<EngineItem>>>();
+        if (defaultFilter is not null) {
+          field = field.Use(WhizbangLensDefaultFilter.Create(defaultFilter));
+        }
+        field
+          .Argument(WhizbangVectorDistance.ARGUMENT, a => a.Type(new InputObjectType(t => {
+            t.Name("ItemsVectorDistanceInput");
+            t.Field("embedding").Type<VectorDistanceInputType>();
+            t.Field("name").Type<VectorDistanceInputType>();
+          })))
+          .Use(WhizbangVectorDistance.Middleware)
+          .UseSorting<SortInputType<PerspectiveRow<EngineItem>>>()
+          .Resolve(_ => new PerspectiveSqlLensQuery<EngineItem>(source));
+      });
+    return (services.BuildServiceProvider(), source);
+  }
+
+  private static async Task<(JsonElement Result, RecordingSource Source)> _runAsync(string query, bool paged = true, string? defaultFilter = null) {
+    var (provider, source) = _services(paged, defaultFilter);
+    await using var _ = provider;
+    var result = await (await provider.GetRequestExecutorAsync()).ExecuteAsync(query);
+    return (JsonElement.Parse(result.ToJson()), source);
+  }
+
+  private static readonly float[] _expectedVector = [1f, 0.5f];
+
+  private static QueryPredicate? _filter(RecordingSource source) => source.Queries[^1].Filter;
+
+  private static string _error(JsonElement result) =>
+    result.TryGetProperty("errors", out var errors) ? errors[0].GetProperty("message").GetString()! : "";
+
+  [Test]
+  public async Task EveryComparisonAndTextOperation_IsTranslatedAsync() {
+    string[] operations = [
+      "eq: \"a\"", "neq: \"a\"", "in: [\"a\", \"b\"]", "nin: [\"a\"]", "contains: \"a\"", "ncontains: \"a\"",
+      "startsWith: \"a\"", "nstartsWith: \"a\"", "endsWith: \"a\"", "nendsWith: \"a\"",
+    ];
+    foreach (var op in operations) {
+      var (result, source) = await _runAsync($"{{ items(where: {{ data: {{ name: {{ {op} }} }} }}) {{ nodes {{ id }} }} }}");
+      await Assert.That(_error(result)).IsEmpty().Because(op);
+      await Assert.That(_filter(source)).IsNotNull().Because(op);
+    }
+    string[] numeric = ["gt: 1", "gte: 1", "lt: 1", "lte: 1", "ngt: 1", "ngte: 1", "nlt: 1", "nlte: 1"];
+    foreach (var op in numeric) {
+      var (result, source) = await _runAsync($"{{ items(where: {{ data: {{ count: {{ {op} }} }} }}) {{ nodes {{ id }} }} }}");
+      await Assert.That(_error(result)).IsEmpty().Because(op);
+      await Assert.That(_filter(source) is QueryComparison or QueryNot).IsTrue().Because(op);
+    }
+  }
+
+  [Test]
+  public async Task AndOrAndTheRowsParts_AreTranslatedAsync() {
+    var (result, source) = await _runAsync("""
+      { items(where: { or: [{ data: { name: { eq: "a" } } }, { and: [{ id: { eq: "01900000-0000-7000-8000-000000000001" } }, { metadata: { eventType: { eq: "e" } } }, { scope: { tenantId: { eq: "t" } } }] }] }) { nodes { id } } }
+      """);
+
+    await Assert.That(_error(result)).IsEmpty();
+    var any = (QueryAnyOf)_filter(source)!;
+    await Assert.That(any.Operands).Count().IsEqualTo(2);
+    await Assert.That(((QueryAllOf)any.Operands[1]).Operands).Count().IsEqualTo(3);
+  }
+
+  [Test]
+  public async Task ListsDictionariesAndEnumerations_AreTranslatedAsync() {
+    var (r1, s1) = await _runAsync("""{ items(where: { data: { tags: { some: { eq: "x" }, any: true } } }) { nodes { id } } }""");
+    var (r2, s2) = await _runAsync("""{ items(where: { data: { lines: { all: { sku: { in: ["a"] } } } } }) { nodes { id } } }""");
+    var (r3, s3) = await _runAsync("""{ items(where: { data: { counts: { none: { key: { eq: "k" }, value: { gt: 1 } } } } }) { nodes { id } } }""");
+    var (r4, s4) = await _runAsync("""{ items(where: { data: { mood: { in: [LOUD] }, tags: { any: false, some: { or: [{ contains: "a" }, { nin: ["b"] }] } } } }) { nodes { id } } }""");
+
+    foreach (var result in new[] { r1, r2, r3, r4 }) {
+      await Assert.That(_error(result)).IsEmpty();
+    }
+    await Assert.That(((QueryAllOf)_filter(s1)!).Operands[1]).IsTypeOf<QueryNonEmpty>();
+    await Assert.That(_filter(s2)).IsTypeOf<QueryQuantified>();
+    await Assert.That(((QueryQuantified)_filter(s3)!).Quantifier).IsEqualTo(QueryQuantifier.None);
+    var mood = (QueryMembership)((QueryAllOf)_filter(s4)!).Operands[0];
+    await Assert.That(mood.Values.Single()).IsEqualTo("Loud").Because("an enumeration stored by name binds its name");
+    await Assert.That(s4.Queries).Count().IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task OrderingByMembersColumnsScopeAndMetadata_IsTranslatedAsync() {
+    var (result, source) = await _runAsync("""
+      { items(order: [{ data: { name: DESC } }, { createdAt: ASC }, { scope: { tenantId: ASC } }, { metadata: { eventType: DESC } }]) { nodes { id } } }
+      """);
+
+    await Assert.That(_error(result)).IsEmpty();
+    var order = source.Queries[^1].Order;
+    await Assert.That(order).Count().IsEqualTo(4);
+    await Assert.That(((QueryMemberOrder)order[0]).Descending).IsTrue();
+    await Assert.That(((QueryMemberOrder)order[1]).Member.Column).IsNotNull();
+  }
+
+  [Test]
+  public async Task VectorDistance_GoesAheadOfTheRequestsOrder_AndRefusesWhatItCannotReadAsync() {
+    var (result, source) = await _runAsync("""
+      { items(orderByDistance: { embedding: { to: [1, 0.5], metric: INNER_PRODUCT, descending: true } }, order: [{ data: { name: ASC } }]) { nodes { id } } }
+      """);
+    await Assert.That(_error(result)).IsEmpty();
+    var distance = (QueryVectorDistanceOrder)source.Queries[^1].Order[0];
+    await Assert.That(distance.To).IsEquivalentTo(_expectedVector);
+    await Assert.That(distance.Metric).IsEqualTo(VectorDistanceMetric.InnerProduct);
+    await Assert.That(distance.Descending).IsTrue();
+
+    var (l2, l2Source) = await _runAsync("{ items(orderByDistance: { embedding: { to: [1], metric: L2 } }) { nodes { id } } }");
+    var (cosine, cosineSource) = await _runAsync("{ items(orderByDistance: { embedding: { to: [1], metric: COSINE } }) { nodes { id } } }");
+    await Assert.That(((QueryVectorDistanceOrder)l2Source.Queries[^1].Order[0]).Metric).IsEqualTo(VectorDistanceMetric.L2);
+    await Assert.That(((QueryVectorDistanceOrder)cosineSource.Queries[^1].Order[0]).Metric).IsEqualTo(VectorDistanceMetric.Cosine);
+    await Assert.That(_error(l2) + _error(cosine)).IsEmpty();
+  }
+
+  [Test]
+  public async Task VectorDistanceLiterals_TheInputDoesNotDeclare_AreRefusedAsync() {
+    ObjectValueNode Parse(string literal) => (ObjectValueNode)Utf8GraphQLParser.Syntax.ParseValueLiteral(literal);
+
+    await Assert.That(() => WhizbangVectorDistance.Translate(typeof(EngineItem), Parse("{ unknown: { to: [1] } }"))).Throws<GraphQLException>();
+    await Assert.That(() => WhizbangVectorDistance.Translate(typeof(EngineItem), Parse("{ embedding: 1 }"))).Throws<GraphQLException>();
+    await Assert.That(() => WhizbangVectorDistance.Translate(typeof(EngineItem), Parse("{ embedding: { to: 1 } }"))).Throws<GraphQLException>();
+    await Assert.That(() => WhizbangVectorDistance.Translate(typeof(EngineItem), Parse("{ embedding: { to: [\"a\"] } }"))).Throws<GraphQLException>();
+    await Assert.That(() => WhizbangVectorDistance.Translate(typeof(EngineItem), Parse("{ embedding: { to: [1], metric: MANHATTAN } }"))).Throws<GraphQLException>();
+    await Assert.That(WhizbangVectorDistance.Translate(typeof(EngineItem), Parse("{ embedding: { to: [1], metric: null } }"))).Count().IsEqualTo(1);
+    await Assert.That(WhizbangVectorDistance.Translate(typeof(object), Parse("{ }"))).IsEmpty();
+    await Assert.That(() => WhizbangVectorDistance.Translate(null!, Parse("{ }"))).Throws<ArgumentNullException>();
+    await Assert.That(() => WhizbangVectorDistance.Translate(typeof(EngineItem), null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task Paging_ReadsTheSliceAndTheCount_AndProjection_ReadsTheSelectedPartsAsync() {
+    var (result, source) = await _runAsync("""
+      query { items(first: 2) { totalCount pageInfo { hasNextPage } nodes { id ...Parts ... on PerspectiveRowOfEngineItem { metadata { eventType } } } } }
+      fragment Parts on PerspectiveRowOfEngineItem { data { name } scope { tenantId } }
+      """);
+
+    await Assert.That(_error(result)).IsEmpty();
+    await Assert.That(result.GetProperty("data").GetProperty("items").GetProperty("totalCount").GetInt32()).IsEqualTo(3);
+    await Assert.That(source.Queries.Any(q => q.Take is not null)).IsTrue();
+    var parts = source.Queries.First(q => q.Take is not null && q.Take > 0).Select;
+    await Assert.That(parts).IsEqualTo(PerspectiveRowParts.Data | PerspectiveRowParts.Scope | PerspectiveRowParts.Metadata);
+  }
+
+  [Test]
+  public async Task AnUnpagedField_ReadsEveryRowAsync() {
+    var (result, source) = await _runAsync("{ items(where: { data: { count: { eq: 1 } } }) { id } }", paged: false);
+
+    await Assert.That(_error(result)).IsEmpty();
+    await Assert.That(result.GetProperty("data").GetProperty("items").GetArrayLength()).IsEqualTo(3);
+    await Assert.That(source.Queries.Single().Take).IsNull();
+  }
+
+  [Test]
+  public async Task ADefaultFilter_IsCombinedWithTheRequests_OrStandsAloneAsync() {
+    var (alone, aloneSource) = await _runAsync("{ items { nodes { id } } }", defaultFilter: "{ data: { count: { gt: 0 } } }");
+    var (combined, combinedSource) = await _runAsync(
+      "{ items(where: { data: { name: { eq: \"a\" } } }) { nodes { id } } }", defaultFilter: "{ data: { count: { gt: 0 } } }");
+
+    await Assert.That(_error(alone) + _error(combined)).IsEmpty();
+    await Assert.That(_filter(aloneSource)).IsTypeOf<QueryComparison>();
+    await Assert.That(((QueryAllOf)_filter(combinedSource)!).Operands).Count().IsEqualTo(2);
+  }
+
+  [Test]
+  public async Task ADefaultFilterThatIsNotAnObject_IsRefusedWhenDeclaredAsync() {
+    await Assert.That(() => WhizbangLensDefaultFilter.Create("[1]")).Throws<ArgumentException>();
+    await Assert.That(() => WhizbangLensDefaultFilter.Create(" ")).Throws<ArgumentException>();
+  }
+}

@@ -124,6 +124,8 @@ public class GraphQLLensCustomQueryGeneratorTests {
       "public IQueryable<PerspectiveRow<CatalogItem>> Query { get { var q = Make(); return q; } }",
       "public IQueryable<PerspectiveRow<CatalogItem>> Query => this.Make();",
       "public IQueryable<PerspectiveRow<CatalogItem>> Query => Unknown.Query;",
+      // A nested type's static member, not a lens query the class holds.
+      "private static class Nested { public static IQueryable<PerspectiveRow<CatalogItem>> Query => Enumerable.Empty<PerspectiveRow<CatalogItem>>().AsQueryable(); } public IQueryable<PerspectiveRow<CatalogItem>> Query => Nested.Query;",
     ];
 
     foreach (var query in customs) {
@@ -178,5 +180,22 @@ public class GraphQLLensCustomQueryGeneratorTests {
       """);
 
     await Assert.That(code).Contains(SQL_CONDITION + "[])) {");
+  }
+
+  [Test]
+  [System.Diagnostics.CodeAnalysis.RequiresAssemblyFiles]
+  public async Task AQueryNotDeclaredAsAProperty_IsCustomAsync() {
+    // A positional record's Query is declared by its parameter: no getter to read, so it could return anything.
+    var (code, diagnostics) = _generate("""
+      public sealed record ItemLens(ILensQuery<CatalogItem> Inner, IQueryable<PerspectiveRow<CatalogItem>> Query) : IItemLens {
+        public IScopedLensAccess<CatalogItem> Scope(QueryScope scope) => Inner.Scope(scope);
+        public IScopedLensAccess<CatalogItem> ScopeOverride(QueryScope scope, ScopeFilterOverride overrideValues) => Inner.ScopeOverride(scope, overrideValues);
+        public IScopedLensAccess<CatalogItem> DefaultScope => Inner.DefaultScope;
+        public Task<CatalogItem?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) => Inner.GetByIdAsync(id, cancellationToken);
+      }
+      """);
+
+    await Assert.That(_whiz066(diagnostics).Count()).IsEqualTo(1);
+    await Assert.That(code).DoesNotContain("WhizbangLensQueryEngine.IsSql");
   }
 }
