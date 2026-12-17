@@ -144,7 +144,7 @@ is a type, and `Whizbang.Core.Perspectives.System` would capture the generated c
 used by more than one of them has one home and is linked into the others (`<Compile Include ... Link>`); a file that
 holds tests is never linked, so a test that needs another test class's members lives in that class's project.
 
-`samples/ECommerce/`: `ECommerce.BFF.API.Tests`, `ECommerce.Contracts.Tests`,
+`samples/ECommerce/`: `ECommerce.BFF.API.Tests`, `ECommerce.BFF.API.Component.Tests` (a component project: it builds the BFF host), `ECommerce.Contracts.Tests`,
 `ECommerce.IntegrationTests` (in-memory checks;
 despite the name, a unit project),
 `ECommerce.InventoryWorker.Tests`, `ECommerce.NotificationWorker.Tests`, `ECommerce.OrderService.Tests`,

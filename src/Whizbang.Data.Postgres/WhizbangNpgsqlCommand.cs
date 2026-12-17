@@ -68,6 +68,17 @@ public sealed class WhizbangNpgsqlCommand : NpgsqlCommand {
   }
 
   /// <summary>
+  /// The connection the command runs on. An <see cref="AttributedDbConnection"/> given here is its own connection, which
+  /// is what the command runs on: Dapper.AOT assigns the connection a call was made on to the command it created from it
+  /// (#3136), and Npgsql's command takes only an <see cref="NpgsqlConnection"/>.
+  /// </summary>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperCommandAttributionTests.cs</tests>
+  protected override DbConnection? DbConnection {
+    get => base.DbConnection;
+    set => base.DbConnection = value is AttributedDbConnection attributed ? attributed.Inner : value;
+  }
+
+  /// <summary>
   /// A command that heals but never attributes: for the liveness connection, whose statements must reach the database
   /// exactly as written (its <c>application_name</c> is what joins an instance to its session), and for Entity Framework
   /// Core's commands, which its own interceptor attributes.

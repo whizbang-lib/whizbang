@@ -305,8 +305,11 @@ public class TransportConsumerWorkerProvisioningTests {
     options.Destinations.Add(new TransportDestination("test-topic", "#"));
     var (state, _) = _operatingState("Normal");
     var worker = _createWorker(transport, options, serviceProvider, state);
-    // Applied the way the engine applies it: through the consumer's registered gate.
+    // Applied the way the engine applies it: through the consumer's registered gate. The provider only lets the gate
+    // find the worker this test drives; nothing hosts it, so WHIZ502 (hosting outside AddTransportConsumer) does not apply.
+#pragma warning disable WHIZ502
     var gate = new TransportConsumerWorkerGate(new ServiceCollection().AddSingleton(worker).BuildServiceProvider());
+#pragma warning restore WHIZ502
 
     using var cts = new CancellationTokenSource();
     try {

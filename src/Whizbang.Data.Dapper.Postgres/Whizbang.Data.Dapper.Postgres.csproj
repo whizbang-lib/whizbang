@@ -12,11 +12,20 @@
     <IsTrimmable>true</IsTrimmable>
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
     <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+    <!-- Dapper.AOT's generated call sites are interceptors in this namespace (#3136). -->
+    <InterceptorsNamespaces>$(InterceptorsNamespaces);Dapper.AOT</InterceptorsNamespaces>
+    <!-- Keeps Dapper.AOT's generator, which Directory.Build.targets removes from every project that does not ask for it. -->
+    <WhizbangDapperAot>true</WhizbangDapperAot>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Npgsql" />
     <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks" />
+    <!-- #3136: every Dapper call site is generated at build time ([module: DapperAot] in DapperAotModule.cs), so the
+         driver runs under native AOT. Dapper's runtime mapper emits IL, which native AOT cannot run. The generated code
+         calls Dapper.AOT's library, which flows to consumers; its analyzer does not (PrivateAssets), or every consumer's
+         own Dapper calls would be checked by it, and fail its build under TreatWarningsAsErrors. -->
+    <PackageReference Include="Dapper.AOT" PrivateAssets="analyzers" />
   </ItemGroup>
 
   <ItemGroup>

@@ -30,3 +30,6 @@ edoburu/pgbouncer:v1.25.1-p0@sha256:4a8371e79d6627e74f553d0aaa8e4c5ace20e30034fb
 
 # An Azure Key Vault emulator for the central service's Key Vault backend (LowkeyVault, Whizbang.Central.Integration.Tests, #3065).
 nagyesta/lowkey-vault:7.3.145@sha256:6b07778b862e21c642005ff69ecccf3a47ffcf49c4ad9dab35be6eaef7798ee9
+
+# The REUSE linter behind the license-header gate (Gate · License headers in ci.yml, #1647).
+fsfe/reuse:6.2.0@sha256:85462a75c0f8efda09ddd190b92816b70e7662577c8427429e11e1b9f25a992e

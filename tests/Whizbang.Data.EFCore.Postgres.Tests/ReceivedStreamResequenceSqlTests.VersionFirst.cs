@@ -60,7 +60,7 @@ public partial class ReceivedStreamResequenceSqlTests {
     // Sequences unrelated to the versions (retroactive stamps), and one event published before its stamp.
     (long? Sequence, long? OriginVersion)[][] templates = [
       [(30, 1), (10, 2), (20, 3), (null, 4)],
-      // No version: rule 1's order, whose window reads the ids, so these ids agree with their sequences.
+      // No version: rule 1's order among the origin's events.
       [(10, null), (20, null), (30, null), (null, null)],
       [(30, 1), (10, null), (20, 2), (40, null)],
       [(30, 1), (10, null), (null, 2), (40, 3)],
@@ -73,7 +73,7 @@ public partial class ReceivedStreamResequenceSqlTests {
         var fresh = _ids(4);
         var seeds = template.Select((t, i) => new Versioned(fresh[i], versions[i], t.Sequence, t.OriginVersion)).ToArray();
         await _seedVersionedAsync(conn, stream, _originA, seeds);
-        var planned = ReceivedStreamOrder.Resequence(
+        var planned = ReplayOrderMoves.Of(
           [.. seeds.Select(s => new StoredStreamEvent(s.Id, s.Version, _originA, s.Sequence ?? 0) { OriginStreamVersion = s.OriginVersion })],
           StreamOrderRule.VersionFirst);
         expected[stream] = (planned.Count > 0, pure);
@@ -96,6 +96,8 @@ public partial class ReceivedStreamResequenceSqlTests {
     await Assert.That(expected.Where(e => e.Value.Pure && !e.Value.Moved && marked[e.Key]).Select(e => e.Key)).IsEmpty()
       .Because("a stream whose origin's events are all versioned, or all not, and already in order is no candidate");
     await Assert.That(expected.Count(e => e.Value.Pure && !e.Value.Moved)).IsGreaterThan(1).Because("a positive control");
+    await Assert.That(expected.Where(e => !e.Value.Moved && marked[e.Key]).Select(e => e.Key)).IsEmpty()
+      .Because("#3132: the window asks the order the planner uses, so no stream in order is marked, mixed or pure");
   }
 
   /// <summary>
@@ -116,7 +118,7 @@ public partial class ReceivedStreamResequenceSqlTests {
     // Rule 1 in force: the earlier release and this release plan the same (nothing to move), and a plan this release
     // would make by rule 2 is refused.
     var thisReleaseUnderRuleOne = await _resequencer().ResequenceAsync(_request());
-    var earlierReleasePlanUnderRuleOne = ReceivedStreamOrder.Resequence(stored, StreamOrderRule.SequenceFirst);
+    var earlierReleasePlanUnderRuleOne = ReplayOrderMoves.Of(stored, StreamOrderRule.SequenceFirst);
     var ahead = await _applyByRuleAsync(conn, stream, [created, update], [2, 1], [1, 2], rule: 2);
     var orderUnderRuleOne = await _orderAsync(conn, stream);
 
@@ -128,7 +130,7 @@ public partial class ReceivedStreamResequenceSqlTests {
     StoredStreamEvent[] nowStored = [
       new(created, 1, _originA, 306_060) { OriginStreamVersion = 1 },
       new(update, 2, _originA, 298_355) { OriginStreamVersion = 49 }];
-    var earlierPlan = ReceivedStreamOrder.Resequence(nowStored, StreamOrderRule.SequenceFirst);
+    var earlierPlan = ReplayOrderMoves.Of(nowStored, StreamOrderRule.SequenceFirst);
     string behind;
     await using (var tx = await conn.BeginTransactionAsync()) {
       behind = await _applyAsync(conn, tx, stream, [.. earlierPlan.Select(m => m.EventId)],
@@ -246,8 +248,8 @@ public partial class ReceivedStreamResequenceSqlTests {
 
   [Test]
   public async Task ARunOverACandidateThePlannerLeaves_DryOrCapped_ReportsNothingAsync() {
-    // The window marks a stream whose ids run against its versions; its sequences are in order, so the planner moves
-    // nothing, and neither a dry run nor a capped run has anything to count.
+    // A stream whose ids run against its versions; its sequences are in order, so the planner moves nothing (and since
+    // #3132 the window does not mark it), and neither a dry run nor a capped run has anything to count.
     await using var conn = await _openAsync();
     var stream = _newId();
     var (low, high, _) = _threeIds();

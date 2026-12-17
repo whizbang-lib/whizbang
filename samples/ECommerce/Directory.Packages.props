@@ -1,0 +1,25 @@
+<Project>
+  <!-- The repository's central versions, with the ECommerce sample's own on top. -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Packages.props', '$(MSBuildThisFileDirectory)../'))" />
+
+  <!-- The ECommerce API services (OrderService.API, BFF.API) publish with native AOT (#3138), so they use the releases
+       of their web packages that support it. Only this sample is moved: the shipped Whizbang.Transports.FastEndpoints
+       and Whizbang.Transports.HotChocolate packages stay on the repository's versions until moving their consumers is
+       decided on its own, and no project in this sample references them.
+       - FastEndpoints 9: the source generator (FastEndpoints.Generator) discovers endpoints and builds the binding
+         cache at compile time, and FastEndpoints.OpenApi, on Microsoft.AspNetCore.OpenApi, exports the OpenAPI
+         documents at publish instead of NSwag's runtime generation. FastEndpoints.OpenApi brings
+         Microsoft.AspNetCore.OpenApi 11 and with it Microsoft.OpenApi 3.11 or later, so the 2.x security pin the 10.0
+         line needed is gone.
+       - HotChocolate 16: its source generator (HotChocolate.Types.Analyzers) registers the schema's types at compile
+         time. -->
+  <ItemGroup>
+    <PackageVersion Update="FastEndpoints" Version="9.0.0" />
+    <PackageVersion Include="FastEndpoints.Generator" Version="9.0.0" />
+    <PackageVersion Include="FastEndpoints.OpenApi" Version="9.0.0" />
+    <PackageVersion Update="HotChocolate" Version="16.8.2" />
+    <PackageVersion Update="HotChocolate.AspNetCore" Version="16.8.2" />
+    <PackageVersion Update="HotChocolate.Data" Version="16.8.2" />
+    <PackageVersion Include="HotChocolate.Types.Analyzers" Version="16.8.2" />
+  </ItemGroup>
+</Project>
