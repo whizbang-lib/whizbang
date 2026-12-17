@@ -25,7 +25,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// descriptor and re-registers it behind an <c>InnerEventStoreHolder</c> factory that invokes the
 /// ORIGINAL factory delegate to build the inner store before wrapping it in the decorator stack.
 /// So resolving <c>IEventStore</c> from a built provider is also the only way to prove the wrapped
-/// factory's dependency graph — <c>IDbConnectionFactory</c>,
+/// factory's dependency graph: <c>IDbConnectionFactory</c>,
 /// <c>JsonSerializerOptions</c>, the JSONB adapter, <c>JsonbSizeValidator</c>, <c>IPolicyEngine</c>,
 /// the optional <c>IPerspectiveInvoker</c>, and <c>ILogger&lt;DapperPostgresEventStore&gt;</c> — is
 /// actually satisfiable, rather than merely asserting the descriptor exists.
