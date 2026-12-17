@@ -101,6 +101,26 @@ public class IntegrityHealthLogTests {
   }
 
   [Test]
+  public async Task EligibleLegacyDuplicates_AreNamedAsSuch_AndPointAtClearingThemAsync() {
+    var (integrity, _) = IntegrityHealthReportTests.Readings();
+    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
+      Reported = true,
+      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.WithFact, "orders") {
+        Facts = [new IntegrityHealthFact(IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES, 3, IntegrityHealthReportTests.RecordedAt)],
+      }],
+    });
+    var (log, logger) = _log();
+
+    log.Observe(integrity.HealthReport(), _start);
+
+    var line = logger.Entries.Single(e => e.EventId == UNHEALTHY_PAIR).Message;
+    await Assert.That(line).Contains("duplicates an operator can clear now").And.Contains("(legacy_child_eligible_duplicates)");
+    await Assert.That(line).Contains(IntegrityHealthReport.LEGACY_DUPLICATES_DOCS_LINK)
+      .Because("the line points at the docs section that says how to clear them (#3184)");
+    await Assert.That(line).Contains("facts: legacy_child_eligible_duplicates=3").Because("the count is stated with the reason");
+  }
+
+  [Test]
   public async Task WithinTheInterval_NothingRepeats_AndAtTheInterval_TheWholeReportIsLoggedAgainAsync() {
     var (log, logger) = _log();
     var report = _unhealthy();

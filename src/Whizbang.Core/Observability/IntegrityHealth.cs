@@ -40,6 +40,19 @@ public static class IntegrityHealthFacts {
   /// of the walk, at most <c>MaxCoverageGapReportsPerAudit</c> gaps, never a full walk of the store.
   /// </summary>
   public const string COVERAGE_GAP_STREAMS = "coverage_gap_streams";
+
+  /// <summary>
+  /// Per origin, the legacy composite children (#3184) whose stream holds the origin's copy of them: duplicates the #2818
+  /// rule excludes only after days of re-asks, which the operator's cleanup excludes now
+  /// (<c>resilience/legacy-composite-children#clearing-the-duplicates</c>). Recorded each maintenance cycle from the
+  /// identification's counts (<see cref="Whizbang.Core.Messaging.ILegacyCompositeChildren.IdentifyAsync"/>).
+  /// </summary>
+  /// <remarks>
+  /// The children waiting for the origin's answer are no health fact: waiting is their normal state between the origin's
+  /// daily re-asks, with nothing for an operator to do, so a fact for them would warn for days. Their count stays
+  /// available through the identification and <c>wh_legacy_composite_children</c>.
+  /// </remarks>
+  public const string LEGACY_CHILD_ELIGIBLE_DUPLICATES = "legacy_child_eligible_duplicates";
 }
 
 /// <summary>One recorded health fact (#3164).</summary>

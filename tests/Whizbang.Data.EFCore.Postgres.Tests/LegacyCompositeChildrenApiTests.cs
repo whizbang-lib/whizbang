@@ -31,7 +31,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>resilience/legacy-composite-children</docs>
 [Category("Integration")]
 [Category("Shard2")]
-public class LegacyCompositeChildrenApiTests : EFCoreTestBase {
+public partial class LegacyCompositeChildrenApiTests : EFCoreTestBase {
   private const string TYPE = "Contracts.StepRecorded, Contracts";
   private const string OLDER_RENDERING = "Contracts.StepRecorded, Contracts, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null";
   private const string TENANT = "tenant-a";

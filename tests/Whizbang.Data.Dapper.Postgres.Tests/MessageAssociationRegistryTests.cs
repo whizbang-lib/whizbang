@@ -17,7 +17,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// Verifies wh_message_associations table and register_message_associations() function.
 /// Uses SharedPostgresContainer with per-test database isolation.
 /// </summary>
-/// <docs>core-concepts/message-associations</docs>
+/// <docs>fundamentals/messages/message-associations</docs>
 public class MessageAssociationRegistryTests : PostgresTestBase {
   /// <summary>
   /// Verifies wh_message_associations table exists with correct schema.
