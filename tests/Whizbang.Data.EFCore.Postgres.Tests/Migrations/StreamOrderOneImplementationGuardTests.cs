@@ -100,8 +100,6 @@ public partial class StreamOrderOneImplementationGuardTests {
       + "(StreamOrderNeverByIdGuardTests allows it for the same reason)"),
     ("_wh_emit_received_events", "p.message_id > r.message_id", "the same, under rule 2"),
     ("_wh_emit_received_events", "o.event_id > se.event_id", "the same, for the straggler judgement"),
-    ("claim_orphaned_perspective_events", "earlier.event_id < pe.event_id",
-      "the transitional claim query kept until the stream-order indexes are built (StreamOrderNeverByIdGuardTests)"),
     ("wh_continue_outbox_streams", "o.message_id <= ow.o_after_id",
       "an outbox continuation's lease boundary: the rows this instance leased in this pass, up to the id it claimed "
       + "through; it decides no received stream's order"),

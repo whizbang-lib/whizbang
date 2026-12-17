@@ -9,6 +9,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
+using Whizbang.Data.EFCore.Postgres.Tests.Performance;
 using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
@@ -21,10 +22,22 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// </summary>
 /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/923_APerspectiveClaimFollowsItsStreamsVersions.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1430_APerspectiveClaimKeepsTheStreamOrderWithoutItsIndexes.sql</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/ConcurrentIndexBuild.cs</code-under-test>
 [Category("Shard4")]
-public class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
+public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
   private const string PERSPECTIVE = "claim_order_probe";
+
+  /// <summary>A queue of other streams beside the scenario's, each fanned out to ten perspectives with a history (#2887).</summary>
+  private const string BACKGROUND_QUEUE = """
+    INSERT INTO wh_perspective_events
+      (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts, created_at, priority, stream_version)
+    SELECT gen_random_uuid(), stream.id, 'claim_order_background_' || perspective, event.id, 0, 1, 0, NOW(), 150, event.version
+    FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, 200)) AS stream
+    CROSS JOIN LATERAL (
+      SELECT gen_random_uuid() AS id, version FROM generate_series(1, 10) AS version WHERE stream.id IS NOT NULL) AS event
+    CROSS JOIN generate_series(1, 10) AS perspective
+    """;
 
   [Test]
   public async Task TheClaim_TakesAStreamsWorkInItsVersionOrder_WhateverTheIdsAsync() {
@@ -129,15 +142,7 @@ public class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
     // of reading the stream whole to sort it. With one perspective and one version per stream, all three indexes priced a
     // probe at one row and the planner took whichever had the shallower tree after the page splits of that run's random
     // ids; with streams no deeper than the bound, reading the whole stream and sorting it is the cheaper walk.
-    await s.ExecAsync("""
-      INSERT INTO wh_perspective_events
-        (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts, created_at, priority, stream_version)
-      SELECT gen_random_uuid(), stream.id, 'claim_order_background_' || perspective, event.id, 0, 1, 0, NOW(), 150, event.version
-      FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, 200)) AS stream
-      CROSS JOIN LATERAL (
-        SELECT gen_random_uuid() AS id, version FROM generate_series(1, 10) AS version WHERE stream.id IS NOT NULL) AS event
-      CROSS JOIN generate_series(1, 10) AS perspective
-      """);
+    await s.ExecAsync(BACKGROUND_QUEUE);
     await s.ExecAsync("VACUUM (ANALYZE) wh_perspective_events");
 
     // A tenth of a background stream's 100 rows.
@@ -157,21 +162,131 @@ public class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
     await Assert.That(claim).DoesNotContain("using idx_perspective_event_order").And.DoesNotContain("on idx_perspective_event_order");
   }
 
+  /// <summary>
+  /// #3155: between the migration and the build of its indexes the claim takes a stream in its version order all the same,
+  /// and says the indexes are missing. Until 1430 it ran 566's query there, which took the stream by id.
+  /// </summary>
   [Test]
-  public async Task BeforeTheIndexesAreBuilt_TheClaimKeepsItsEarlierShape_ReadingWhatItLeasesAsync() {
+  public async Task BeforeTheIndexesAreBuilt_TheClaimTakesTheStreamInItsOrder_AndSaysTheIndexesAreMissingAsync() {
     await using var s = await _scenarioAsync(indexesBuilt: false);
     var rows = await s.QueueAsync(s.Stream, 1, 2, 3);
 
     var claimed = await s.ClaimAsync(maxRows: 1);
-    var plans = await s.ClaimPlansAsync(maxRows: 1);
 
-    await Assert.That(claimed).IsEquivalentTo([rows[3]])
-      .Because("between the migration and the build of its indexes the claim runs its earlier query unchanged, which "
-        + "takes the stream by id; the stream-order query without its indexes would read every stream it selects whole");
-    var claim = plans.Single(p => p.Contains("Update on wh_perspective_events", StringComparison.Ordinal));
-    await Assert.That(claim).Contains("Index Scan using idx_perspective_stream_pending")
-      .Or.Contains("Bitmap Index Scan on idx_perspective_stream_pending")
-      .Because("the earlier query walks the stream by the index it was written for");
+    await Assert.That(claimed).IsEquivalentTo([rows[1]])
+      .Because("one order, with or without the indexes: version 1 is the stream's head, whatever its id");
+    await Assert.That(s.Notices).Contains(PerspectiveClaimIndexNotices.UNINDEXED)
+      .Because("a claim that runs without its indexes says so, so a build that failed is not silent");
+  }
+
+  /// <summary>
+  /// #3155, the issue's case: with <c>idx_perspective_stream_probe</c> dropped or invalid, version 2 (the lower id) is never
+  /// claimed ahead of version 1 (the higher id) while version 1 is leased elsewhere.
+  /// </summary>
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task WithoutTheProbeIndex_AnEventBehindALeasedEarlierVersion_IsNotClaimed_ThoughItsIdSortsFirstAsync(bool dropped) {
+    await using var s = await _scenarioAsync();
+    await s.ExecAsync(dropped
+      ? "DROP INDEX idx_perspective_stream_probe"
+      : "UPDATE pg_index SET indisvalid = FALSE WHERE indexrelid = 'idx_perspective_stream_probe'::regclass");
+    var rows = await s.QueueAsync(s.Stream, 1, 2);
+    await s.LeaseElsewhereAsync(rows[1]);
+
+    var claimed = await s.ClaimAsync(maxRows: 10);
+
+    await Assert.That(claimed).IsEmpty()
+      .Because("version 2 waits for version 1, leased to another instance, whatever its id and whatever indexes there are");
+    await Assert.That(s.Notices).Contains(PerspectiveClaimIndexNotices.UNINDEXED);
+  }
+
+  /// <summary>
+  /// #3155: with its indexes built the claim runs 1231's stream-order query, token for token: 1430 removes the fallback
+  /// around it and adds a notice before it, and changes nothing in it. So the indexed claim's cost is 1231's.
+  /// </summary>
+  [Test]
+  public async Task TheQueryTheIndexedClaimRuns_Is1231sStreamOrderQuery_TokenForTokenAsync() {
+    var earlier = _streamOrderQuery(_migrationText("1231_APerspectiveRowItsClaimerStillHoldsIsRetakenWithoutAnAttempt"),
+      "  IF v_ordered THEN\n    RETURN QUERY", "  ELSE\n");
+    var now = _streamOrderQuery(_migrationText("1430_APerspectiveClaimKeepsTheStreamOrderWithoutItsIndexes"),
+      "  END IF;\n  RETURN QUERY", "END;\n$$ LANGUAGE plpgsql;");
+
+    await Assert.That(now.Length).IsGreaterThan(1000).Because("precondition: the query was found");
+    await Assert.That(now).IsEqualTo(earlier);
+  }
+
+  /// <summary>
+  /// #3155: measured, the indexed claim reads what 1231's did: one claim under 1231's definition, one under 1430's and one
+  /// under 1231's again, each rolled back and vacuumed after. Successive rolled-back claims on one table were seen to read
+  /// a few more probe entries each time (763, 773 and 783 rows for the three), so the 1430 reading is held between the two
+  /// 1231 readings rather than to one of them, and it raises no notice.
+  /// </summary>
+  [Test]
+  public async Task WithTheIndexesBuilt_TheClaimReadsWhat1231Read_AndRaisesNoNoticeAsync() {
+    await using var s = await _scenarioAsync();
+    await s.QueueAsync(s.Stream, [.. Enumerable.Range(1, 300).Select(v => (long)v)]);
+    await s.ExecAsync(BACKGROUND_QUEUE);
+
+    // The first measurement in a fresh schema reads differently from every later one; it is taken and discarded.
+    _ = await s.MeasureClaimAsync("1231_APerspectiveRowItsClaimerStillHoldsIsRetakenWithoutAnAttempt", maxRows: 10);
+    var before = await s.MeasureClaimAsync("1231_APerspectiveRowItsClaimerStillHoldsIsRetakenWithoutAnAttempt", maxRows: 10);
+    var after = await s.MeasureClaimAsync("1430_APerspectiveClaimKeepsTheStreamOrderWithoutItsIndexes", maxRows: 10);
+    var beforeAgain = await s.MeasureClaimAsync("1231_APerspectiveRowItsClaimerStillHoldsIsRetakenWithoutAnAttempt", maxRows: 10);
+    Console.WriteLine($"indexed claim under 1231: {before}\nindexed claim under 1430: {after}\nindexed claim under 1231 again: {beforeAgain}");
+
+    await Assert.That(after.Total).IsGreaterThanOrEqualTo(Math.Min(before.Total, beforeAgain.Total))
+      .And.IsLessThanOrEqualTo(Math.Max(before.Total, beforeAgain.Total))
+      .Because($"1231: {before}; 1430: {after}; 1231 again: {beforeAgain}");
+    await Assert.That(after.Total).IsGreaterThan(0).Because("a positive control: the measurement saw the claim");
+    await Assert.That(s.Notices).DoesNotContain(PerspectiveClaimIndexNotices.UNINDEXED);
+  }
+
+  private static string _migrationText(string migration) {
+    var stream = typeof(PostgresMigrationProvider).Assembly.GetManifestResourceStream($"Whizbang.Data.Postgres.Migrations.{migration}.sql")
+      ?? throw new InvalidOperationException($"{migration} is not embedded");
+    using var reader = new StreamReader(stream);
+    return reader.ReadToEnd();
+  }
+
+  [System.Text.RegularExpressions.GeneratedRegex(@"--[^\n]*")]
+  private static partial System.Text.RegularExpressions.Regex _lineComment();
+
+  // The query between two markers, comments and whitespace aside.
+  private static string _streamOrderQuery(string sql, string from, string to) {
+    var start = sql.IndexOf(from, StringComparison.Ordinal) + from.Length;
+    var end = sql.IndexOf(to, start, StringComparison.Ordinal);
+    var body = _lineComment().Replace(sql[start..end], "");
+    return string.Join(' ', body.Split((char[])[' ', '\n', '\r', '\t'], StringSplitOptions.RemoveEmptyEntries));
+  }
+
+  /// <summary>
+  /// #3155: without its indexes the claim reads the selected streams' depth, never another stream's backlog: a claim of the
+  /// one stream reads the same rows whether 2,000 rows of other streams' work, none of them selectable, sit beside it.
+  /// </summary>
+  [Test]
+  public async Task WithoutTheIndexes_TheClaimReadsTheSelectedStreams_NeverTheOthersBacklogAsync() {
+    // The case the issue names: the framework's other indexes built, the stream-order pair lost (a build that failed after
+    // the indexes they replace were dropped).
+    await using var s = await _scenarioAsync();
+    await s.ExecAsync("DROP INDEX idx_perspective_stream_probe; DROP INDEX idx_perspective_stream_order");
+    await s.QueueAsync(s.Stream, [.. Enumerable.Range(1, 50).Select(v => (long)v)]);
+    var alone = await s.MeasureClaimAsync(migration: null, maxRows: 10);
+    // Other streams' work, leased elsewhere, so the window passes over none of it and no stream of it is selected.
+    await s.ExecAsync("""
+      INSERT INTO wh_perspective_events
+        (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts, created_at, priority,
+         stream_version, instance_id, lease_expiry)
+      SELECT gen_random_uuid(), stream.id, 'claim_order_probe', gen_random_uuid(), 0, 1, 0, NOW(), 150, version,
+             gen_random_uuid(), NOW() + INTERVAL '5 minutes'
+      FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, 200)) AS stream
+      CROSS JOIN generate_series(1, 10) AS version
+      """);
+    var beside = await s.MeasureClaimAsync(migration: null, maxRows: 10);
+    Console.WriteLine($"unindexed claim alone: {alone}\nunindexed claim beside 2,000 leased rows: {beside}");
+
+    await Assert.That(beside.Total).IsLessThanOrEqualTo(alone.Total + 10)
+      .Because($"the claim reads its selected stream, not the other streams' work: alone {alone}, beside {beside}");
   }
 
   [Test]
@@ -190,7 +305,7 @@ public class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task AnIndexDroppedAfterTheSessionSawItValid_TheClaimFallsBack_AndDoesNotFail_LockInAsync() {
+  public async Task AnIndexDroppedAfterTheSessionSawItValid_TheClaimKeepsItsOrder_AndDoesNotFail_LockInAsync() {
     await using var s = await _scenarioAsync();
     await s.QueueAsync(s.Stream, 1);
     _ = await s.ClaimAsync(maxRows: 1);
@@ -200,9 +315,9 @@ public class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
 
     var claimed = await s.ClaimAsync(maxRows: 1);
 
-    await Assert.That(claimed).IsEquivalentTo([rows[3]])
-      .Because("without its probe index the claim keeps its earlier query (which takes the stream by id) instead of "
-        + "running the stream-order one on an index that is not there");
+    await Assert.That(claimed).IsEquivalentTo([rows[1]])
+      .Because("#3155: without its probe index the claim still takes the stream in its version order, and does not fail "
+        + "on an index that is not there");
   }
 
   [Test]
@@ -228,7 +343,7 @@ public class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task AnIndexPresentButNotYetValid_KeepsTheEarlierQuery_AndIsNotRemembered_LockInAsync() {
+  public async Task AnIndexPresentButNotYetValid_KeepsTheOrder_AndIsNotRemembered_LockInAsync() {
     await using var s = await _scenarioAsync();
     // A concurrent build in progress (or interrupted) leaves the index in the catalog but not valid.
     await s.ExecAsync("""
@@ -238,7 +353,8 @@ public class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
 
     var claimed = await s.ClaimAsync(maxRows: 1);
 
-    await Assert.That(claimed).IsEquivalentTo([rows[3]]).Because("an index not yet valid serves no read: the earlier query runs");
+    await Assert.That(claimed).IsEquivalentTo([rows[1]])
+      .Because("#3155: an index not yet valid serves no read, and the claim takes the stream in its order all the same");
     await Assert.That(await s.ScalarAsync<string?>("SELECT current_setting('whizbang.claim_stream_order_ready', TRUE)") ?? "")
       .IsEqualTo("").Because("a pair not yet valid is not remembered, so the session sees the build finish");
 
@@ -273,8 +389,35 @@ public class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
     return new Scenario(conn);
   }
 
-  private sealed class Scenario(NpgsqlConnection conn) : IAsyncDisposable {
+  private sealed class Scenario : IAsyncDisposable {
+    private readonly NpgsqlConnection conn;
+
+    public Scenario(NpgsqlConnection connection) {
+      conn = connection;
+      conn.Notice += (_, e) => Notices.Add(e.Notice.MessageText);
+    }
+
     public ValueTask DisposeAsync() => conn.DisposeAsync();
+
+    /// <summary>Every notice the scenario's connection received.</summary>
+    public List<string> Notices { get; } = [];
+
+    /// <summary>
+    /// The rows one claim reads (rolled back, after a vacuum), with <paramref name="migration"/>'s definition installed
+    /// first when one is named.
+    /// </summary>
+    public async Task<RowsReadResult> MeasureClaimAsync(string? migration, int maxRows) {
+      if (migration is not null) {
+        var stream = typeof(PostgresMigrationProvider).Assembly.GetManifestResourceStream(
+          $"Whizbang.Data.Postgres.Migrations.{migration}.sql") ?? throw new InvalidOperationException($"{migration} is not embedded");
+        using var reader = new StreamReader(stream);
+        await ExecAsync(MigrationConstants.Apply((await reader.ReadToEndAsync()).Replace("__SCHEMA__", "public", StringComparison.Ordinal)));
+      }
+      // The whole schema: a measured claim is rolled back, and the rows its writes left dead in any table (the ledger too)
+      // would be read again by the next measurement (RowsRead).
+      await ExecAsync("VACUUM (ANALYZE)");
+      return await RowsRead.MeasureAsync(conn, () => ClaimAsync(maxRows), commit: false, CancellationToken.None);
+    }
 
     private readonly string _prefix = ((Guid)TrackedGuid.New()).ToString("D")[..19];
     private int _next = 500;
