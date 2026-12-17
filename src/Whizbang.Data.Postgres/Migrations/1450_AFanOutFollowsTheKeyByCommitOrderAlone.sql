@@ -24,7 +24,7 @@
 --                                 an event id; the CASE that fell back to ids is gone
 --
 --              Cost: the same single read as 761 (the event store's (stream_id, version) index on each key's stream and
---              the sink row's unique key); the rule is an IMMUTABLE SQL function the planner inlines. No write unless a
+--              the sink row's unique key); the rule is a STABLE SQL function the planner inlines (STABLE, not IMMUTABLE: an IMMUTABLE function called with constant arguments is evaluated at plan time instead of being inlined, as #3157 measured). No write unless a
 --              fan-out was missed. Not on the claim or drain path.
 --
 --              Rolling deploys: the lookup's name and arguments are unchanged. An instance of an earlier release passes
@@ -52,7 +52,7 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_collective_follows_start(
   SELECT NOT p_start_named
     OR p_commit_sequence IS NULL
     OR COALESCE(p_commit_sequence > p_start_sequence, FALSE)
-$$ LANGUAGE sql IMMUTABLE PARALLEL SAFE;
+$$ LANGUAGE sql STABLE PARALLEL SAFE;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_collective_follows_start(BOOLEAN, BIGINT, BIGINT) IS
 '1450 (#3154): whether an event with commit sequence p_commit_sequence was committed after a start at p_start_sequence, by commit sequences alone: always when p_start_named is false; always for an unstamped event (numbered after every stamped one); for a stamped event, only past a stamped start. CollectiveReplayStart.FollowsStart is the same rule in C#.';
