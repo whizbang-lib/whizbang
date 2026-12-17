@@ -23,43 +23,21 @@ public sealed record NativeNoteAdded([property: StreamId] Guid NoteId, string Te
 /// <summary>
 /// The Dapper SQLite driver under native AOT (#3150): its event store, sequence provider and request/response store,
 /// each statement a plain ADO.NET command (no Dapper runtime mapper, which native AOT cannot run), on a database file
-/// of the test's own.
+/// of the test's own whose schema the driver applied (#3181).
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Dapper.Sqlite/DapperSqliteEventStore.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Dapper.Sqlite/DapperSqliteSequenceProvider.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Dapper.Sqlite/DapperSqliteRequestResponseStore.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Dapper.Custom/DbStatement.cs</code-under-test>
 public sealed class SqliteStoreTests : IAsyncDisposable {
-  private const string SCHEMA = """
-    CREATE TABLE whizbang_event_store (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      stream_id TEXT NOT NULL,
-      sequence_number INTEGER NOT NULL,
-      envelope TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      CONSTRAINT uq_whizbang_event_store_stream_sequence UNIQUE (stream_id, sequence_number));
-    CREATE TABLE whizbang_request_response (
-      correlation_id TEXT PRIMARY KEY,
-      request_id TEXT NOT NULL,
-      response_envelope TEXT NULL,
-      expires_at TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')));
-    CREATE TABLE whizbang_sequences (
-      sequence_key TEXT PRIMARY KEY,
-      current_value INTEGER NOT NULL DEFAULT 0,
-      last_updated_at TEXT NOT NULL DEFAULT (datetime('now')));
-    """;
-
   private readonly string _path = Path.Combine(Path.GetTempPath(), "native_" + Guid.CreateVersion7().ToString("N", CultureInfo.InvariantCulture) + ".db");
 
   private async Task<IDbConnectionFactory> _databaseAsync(CancellationToken cancellationToken) {
     var connectionString = new SqliteConnectionStringBuilder { DataSource = _path, Pooling = false }.ConnectionString;
-    await using var connection = new SqliteConnection(connectionString);
-    await connection.OpenAsync(cancellationToken);
-    await using var command = connection.CreateCommand();
-    command.CommandText = SCHEMA;
-    await command.ExecuteNonQueryAsync(cancellationToken);
-    return new SqliteConnectionFactory(connectionString);
+    var factory = new SqliteConnectionFactory(connectionString);
+    // The driver's own schema (#3181), as a host applies it.
+    await new SqliteSchemaInitializer(factory).InitializeSchemaAsync(cancellationToken);
+    return factory;
   }
 
   [Test]
