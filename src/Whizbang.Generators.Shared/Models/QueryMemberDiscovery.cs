@@ -18,8 +18,8 @@ namespace Whizbang.Generators.Shared.Models;
 /// </summary>
 /// <remarks>
 /// The members are the ones the serializer writes: every public readable instance property, its base types' included,
-/// that is not <c>[JsonIgnore]</c>d. A type met again inside itself is described without members, so a recursive model
-/// ends; a query cannot reach further into it than the document holds anyway.
+/// that is not <c>[JsonIgnore]</c>d unconditionally. A type met again inside itself is described without members, so a
+/// recursive model ends; a query cannot reach further into it than the document holds anyway.
 /// </remarks>
 /// <docs>apis/graphql/filtering</docs>
 /// <tests>tests/Whizbang.Generators.Tests/PerspectiveQueryMemberGeneratorTests.cs</tests>
@@ -59,7 +59,7 @@ public static class QueryMemberDiscovery {
       foreach (var property in current.GetMembers().OfType<IPropertySymbol>()) {
         if (property.IsStatic || property.IsIndexer || property.GetMethod is null
             || property.DeclaredAccessibility != Accessibility.Public
-            || property.GetAttributes().Any(a => TypeNameUtilities.IsNamed(a.AttributeClass, JSON_IGNORE))
+            || property.GetAttributes().Any(_ignoresAlways)
             || !seen.Add(property.Name)) {
           continue;
         }
@@ -67,6 +67,12 @@ public static class QueryMemberDiscovery {
       }
     }
   }
+
+  // [JsonIgnore] with no condition, or Condition = Always (1 in JsonIgnoreCondition), leaves the member out of every
+  // document; any other condition (Never 0, WhenWritingDefault 2, WhenWritingNull 3) still stores it when it has a value.
+  private static bool _ignoresAlways(AttributeData attribute) =>
+    TypeNameUtilities.IsNamed(attribute.AttributeClass, JSON_IGNORE)
+    && attribute.NamedArguments.Where(n => n.Key == "Condition").Select(n => (int?)n.Value.Value).FirstOrDefault() is null or 1;
 
   private static string _jsonKey(IPropertySymbol property) =>
     property.GetAttributes()

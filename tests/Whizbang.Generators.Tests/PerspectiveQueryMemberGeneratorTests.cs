@@ -124,6 +124,13 @@ public class PerspectiveQueryMemberGeneratorTests {
       [JsonIgnore]
       public string Hidden { get; init; } = "";
 
+      [JsonIgnore(Condition = JsonIgnoreCondition.Always)]
+      public string AlsoHidden { get; init; } = "";
+
+      // Left out only when null, so stored whenever it has a value.
+      [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+      public string? Optional { get; init; }
+
       public static string Static { get; } = "";
 
       [JsonConverter(typeof(KindConverter))]
@@ -266,6 +273,8 @@ public class PerspectiveQueryMemberGeneratorTests {
     var generated = _generate(EXPOSED);
 
     await Assert.That(generated).DoesNotContain("\"Hidden\"");
+    await Assert.That(generated).DoesNotContain("\"AlsoHidden\"");
+    await Assert.That(generated).Contains(MEMBER + "\"Optional\", \"Optional\", typeof(string), " + SHAPE + "Scalar)");
     await Assert.That(generated).DoesNotContain("\"Static\"");
   }
 
