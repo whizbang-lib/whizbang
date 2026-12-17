@@ -131,7 +131,7 @@ public class DapperProtectedEventsTests : PostgresTestBase {
   private DapperPostgresEventStore _eventStore(ProtectedPayloadLeases leases) {
     var jsonOptions = Whizbang.Data.Dapper.Postgres.Tests.Generated.WhizbangJsonContext.CreateOptions();
     return new DapperPostgresEventStore(
-      ConnectionFactory, Executor, jsonOptions, new EventEnvelopeJsonbAdapter(jsonOptions, leases),
+      ConnectionFactory, jsonOptions, new EventEnvelopeJsonbAdapter(jsonOptions, leases),
       new JsonbSizeValidator(NullLogger<JsonbSizeValidator>.Instance), new PolicyEngine(), null,
       NullLogger<DapperPostgresEventStore>.Instance, protectedPayloads: leases);
   }

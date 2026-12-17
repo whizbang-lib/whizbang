@@ -21,8 +21,7 @@ namespace Whizbang.Data.Dapper.Postgres;
 /// <tests>src/Whizbang.Testing/Contracts/RequestResponseStoreContractTests.cs:SaveResponseAsync_BeforeSaveRequest_ShouldNotCauseProblemAsync</tests>
 public class DapperPostgresRequestResponseStore(
   IDbConnectionFactory connectionFactory,
-  IDbExecutor executor,
-  JsonSerializerOptions jsonOptions) : DapperRequestResponseStoreBase(connectionFactory, executor, jsonOptions) {
+  JsonSerializerOptions jsonOptions) : DapperRequestResponseStoreBase(connectionFactory, jsonOptions) {
   /// <summary>
   /// Returns the PostgreSQL-specific SQL for saving a request record with UPSERT logic.
   /// </summary>

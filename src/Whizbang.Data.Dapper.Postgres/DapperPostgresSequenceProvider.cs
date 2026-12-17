@@ -23,7 +23,7 @@ namespace Whizbang.Data.Dapper.Postgres;
 /// <tests>src/Whizbang.Testing/Contracts/SequenceProviderContractTests.cs:GetNextAsync_ConcurrentCalls_ShouldMaintainMonotonicityAsync</tests>
 /// <tests>src/Whizbang.Testing/Contracts/SequenceProviderContractTests.cs:GetNextAsync_ManyCalls_ShouldNeverSkipOrDuplicateAsync</tests>
 /// <tests>src/Whizbang.Testing/Contracts/SequenceProviderContractTests.cs:CancellationToken_WhenCanceled_ShouldThrowAsync</tests>
-public class DapperPostgresSequenceProvider(IDbConnectionFactory connectionFactory, IDbExecutor executor) : DapperSequenceProviderBase(connectionFactory, executor) {
+public class DapperPostgresSequenceProvider(IDbConnectionFactory connectionFactory) : DapperSequenceProviderBase(connectionFactory) {
   /// <summary>
   /// Returns the PostgreSQL-specific SQL for updating a sequence value atomically using RETURNING.
   /// </summary>

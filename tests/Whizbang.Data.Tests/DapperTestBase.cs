@@ -17,7 +17,6 @@ public abstract class DapperTestBase {
   private static int _typeHandlersRegistered;
 
   public SqliteConnection Connection { get; private set; } = null!;
-  public DapperDbExecutor Executor { get; private set; } = null!;
   public SharedSqliteConnectionFactory ConnectionFactory { get; private set; } = null!;
 
   [Before(Test)]
@@ -31,10 +30,8 @@ public abstract class DapperTestBase {
     Connection = new SqliteConnection("Data Source=:memory:");
     await Connection.OpenAsync();
 
-    // Initialize executor and connection factory
     // IMPORTANT: For in-memory SQLite, we must reuse the same connection
     // because each new connection creates a fresh database without tables
-    Executor = new DapperDbExecutor();
     ConnectionFactory = new SharedSqliteConnectionFactory(Connection);
 
     // Run SQL schema migration

@@ -50,7 +50,7 @@ public class DapperGuidOrderingRefusalMatrixTests : PostgresTestBase {
 
   private DapperPostgresEventStore _store() {
     var jsonOptions = Whizbang.Data.Dapper.Postgres.Tests.Generated.WhizbangJsonContext.CreateOptions();
-    return new DapperPostgresEventStore(ConnectionFactory, Executor, jsonOptions, new EventEnvelopeJsonbAdapter(jsonOptions),
+    return new DapperPostgresEventStore(ConnectionFactory, jsonOptions, new EventEnvelopeJsonbAdapter(jsonOptions),
       new JsonbSizeValidator(NullLogger<JsonbSizeValidator>.Instance), new PolicyEngine(), null,
       NullLogger<DapperPostgresEventStore>.Instance);
   }

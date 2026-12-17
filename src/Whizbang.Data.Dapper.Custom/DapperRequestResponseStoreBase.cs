@@ -20,20 +20,16 @@ namespace Whizbang.Data.Dapper.Custom;
 public abstract class DapperRequestResponseStoreBase : IRequestResponseStore {
   protected DapperRequestResponseStoreBase(
     IDbConnectionFactory connectionFactory,
-    IDbExecutor executor,
     JsonSerializerOptions jsonOptions
   ) {
     ArgumentNullException.ThrowIfNull(connectionFactory);
-    ArgumentNullException.ThrowIfNull(executor);
     ArgumentNullException.ThrowIfNull(jsonOptions);
 
     ConnectionFactory = connectionFactory;
-    Executor = executor;
     JsonOptions = jsonOptions;
   }
 
   protected IDbConnectionFactory ConnectionFactory { get; }
-  protected IDbExecutor Executor { get; }
   protected JsonSerializerOptions JsonOptions { get; }
 
   /// <summary>
@@ -200,8 +196,7 @@ public abstract class DapperRequestResponseStoreBase : IRequestResponseStore {
   /// <c>@CreatedAt</c>.
   /// </summary>
   /// <remarks>
-  /// Runs as a <see cref="CreateStatement"/> statement, never through <see cref="Executor"/>, whose generic,
-  /// reflection-mapped calls native AOT cannot run (#3136, #3150).
+  /// Runs as a <see cref="CreateStatement"/> statement, a plain ADO.NET command, so it runs under native AOT (#3150).
   /// </remarks>
   /// <param name="connection">The open connection.</param>
   /// <param name="sql">The statement.</param>

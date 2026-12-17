@@ -28,7 +28,7 @@ public sealed class DapperRequestResponseStoreTests : RequestResponseStoreContra
 
   protected override Task<IRequestResponseStore> CreateStoreAsync() {
     var jsonOptions = JsonOptionsHelper.CreateOptions();
-    var store = new DapperSqliteRequestResponseStore(_testBase.ConnectionFactory, new RefusingDbExecutor(), jsonOptions);
+    var store = new DapperSqliteRequestResponseStore(_testBase.ConnectionFactory, jsonOptions);
     return Task.FromResult<IRequestResponseStore>(store);
   }
 

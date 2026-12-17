@@ -13,16 +13,13 @@ namespace Whizbang.Data.Dapper.Custom;
 /// </summary>
 /// <tests>tests/Whizbang.Data.Tests/DapperSequenceProviderTests.cs</tests>
 public abstract class DapperSequenceProviderBase : ISequenceProvider {
-  protected DapperSequenceProviderBase(IDbConnectionFactory connectionFactory, IDbExecutor executor) {
+  protected DapperSequenceProviderBase(IDbConnectionFactory connectionFactory) {
     ArgumentNullException.ThrowIfNull(connectionFactory);
-    ArgumentNullException.ThrowIfNull(executor);
 
     ConnectionFactory = connectionFactory;
-    Executor = executor;
   }
 
   protected IDbConnectionFactory ConnectionFactory { get; }
-  protected IDbExecutor Executor { get; }
 
   /// <summary>
   /// Ensures the connection is open. Handles both pre-opened and closed connections.
@@ -191,8 +188,7 @@ public abstract class DapperSequenceProviderBase : ISequenceProvider {
   /// Runs <see cref="GetUpdateSequenceSql"/> in <paramref name="transaction"/>, binding <c>@SequenceKey</c> and <c>@Now</c>.
   /// </summary>
   /// <remarks>
-  /// Runs as a <see cref="CreateStatement"/> statement, never through <see cref="Executor"/>, whose generic,
-  /// reflection-mapped calls native AOT cannot run (#3136, #3150).
+  /// Runs as a <see cref="CreateStatement"/> statement, a plain ADO.NET command, so it runs under native AOT (#3150).
   /// </remarks>
   /// <param name="connection">The open connection.</param>
   /// <param name="transaction">The transaction the increment runs in.</param>

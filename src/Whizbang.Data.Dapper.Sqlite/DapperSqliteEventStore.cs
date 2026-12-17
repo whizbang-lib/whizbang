@@ -25,10 +25,9 @@ namespace Whizbang.Data.Dapper.Sqlite;
 #pragma warning disable CS9113, S1144 // Primary constructor parameter is unread - retained for backward compatibility
 public class DapperSqliteEventStore(
   IDbConnectionFactory connectionFactory,
-  IDbExecutor executor,
   JsonSerializerOptions jsonOptions,
   IPolicyEngine policyEngine,
-  Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering = null) : DapperEventStoreBase(connectionFactory, executor, jsonOptions, guidOrdering) {
+  Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering = null) : DapperEventStoreBase(connectionFactory, jsonOptions, guidOrdering) {
 #pragma warning restore CS9113, S1144
 
   /// <summary>

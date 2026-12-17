@@ -30,8 +30,8 @@ public class DapperRequestResponseStoreBaseCoverageTests {
   /// The base store over a fake connection: its read of a request finds no row, without a database (its statements run
   /// as plain commands since #3150, which a fake connection cannot run).
   /// </summary>
-  private sealed class BaseStatementsStore(IDbConnectionFactory connectionFactory, IDbExecutor executor, JsonSerializerOptions jsonOptions)
-      : Whizbang.Data.Dapper.Custom.DapperRequestResponseStoreBase(connectionFactory, executor, jsonOptions) {
+  private sealed class BaseStatementsStore(IDbConnectionFactory connectionFactory, JsonSerializerOptions jsonOptions)
+      : Whizbang.Data.Dapper.Custom.DapperRequestResponseStoreBase(connectionFactory, jsonOptions) {
     protected override string GetSaveRequestSql() => "save request";
     protected override string GetWaitForResponseSql() => "wait for response";
     protected override string GetSaveResponseSql() => "save response";
@@ -99,30 +99,6 @@ public class DapperRequestResponseStoreBaseCoverageTests {
         new OperationCanceledException("Simulated cancellation not surfaced as TaskCanceledException."));
   }
 
-  /// <summary>Benign no-op executor: satisfies every <see cref="IDbExecutor"/> member the base class
-  /// might call, always reporting "no row" / "one row affected" without touching a database.</summary>
-  private sealed class FakeExecutor : IDbExecutor {
-    public Task<IReadOnlyList<T>> QueryAsync<T>(
-        IDbConnection connection, string sql, object? param = null,
-        IDbTransaction? transaction = null, CancellationToken cancellationToken = default) =>
-      throw new NotSupportedException("DapperRequestResponseStoreBase never calls QueryAsync.");
-
-    public Task<T?> QuerySingleOrDefaultAsync<T>(
-        IDbConnection connection, string sql, object? param = null,
-        IDbTransaction? transaction = null, CancellationToken cancellationToken = default) =>
-      Task.FromResult<T?>(default);
-
-    public Task<int> ExecuteAsync(
-        IDbConnection connection, string sql, object? param = null,
-        IDbTransaction? transaction = null, CancellationToken cancellationToken = default) =>
-      Task.FromResult(1);
-
-    public Task<T?> ExecuteScalarAsync<T>(
-        IDbConnection connection, string sql, object? param = null,
-        IDbTransaction? transaction = null, CancellationToken cancellationToken = default) =>
-      throw new NotSupportedException("DapperRequestResponseStoreBase never calls ExecuteScalarAsync.");
-  }
-
   // ── EnsureConnectionOpen + "row not found" (lines 41-42, 133) ──────────────
 
   [Test]
@@ -135,7 +111,7 @@ public class DapperRequestResponseStoreBaseCoverageTests {
     // opening is the caller's responsibility.
     var connection = new FakeConnection();
     var store = new BaseStatementsStore(
-      new SingleConnectionFactory(connection), new FakeExecutor(), new JsonSerializerOptions());
+      new SingleConnectionFactory(connection), new JsonSerializerOptions());
 
     var result = await store.WaitForResponseAsync<TestMessage>(CorrelationId.New());
 
@@ -156,7 +132,7 @@ public class DapperRequestResponseStoreBaseCoverageTests {
     // acquisition and a query whose result could never be used — wasted work on a request that was
     // already abandoned.
     var store = new BaseStatementsStore(
-      new ThrowingConnectionFactory(), new FakeExecutor(), new JsonSerializerOptions());
+      new ThrowingConnectionFactory(), new JsonSerializerOptions());
     using var cts = new CancellationTokenSource();
     await cts.CancelAsync();
 
@@ -177,7 +153,7 @@ public class DapperRequestResponseStoreBaseCoverageTests {
     // would escape as an unhandled exception instead of resolving to null like every other
     // cancellation shape the contract promises.
     var store = new BaseStatementsStore(
-      new OperationCanceledConnectionFactory(), new FakeExecutor(), new JsonSerializerOptions());
+      new OperationCanceledConnectionFactory(), new JsonSerializerOptions());
 
     var result = await store.WaitForResponseAsync<TestMessage>(CorrelationId.New());
 
@@ -195,7 +171,7 @@ public class DapperRequestResponseStoreBaseCoverageTests {
     // reached it by mistake would get a confusing failure far from its actual cause instead of being
     // pointed straight at the generic overload.
     var store = new BaseStatementsStore(
-      new ThrowingConnectionFactory(), new FakeExecutor(), new JsonSerializerOptions());
+      new ThrowingConnectionFactory(), new JsonSerializerOptions());
 
     await Assert.That(() => store.WaitForResponseAsync(CorrelationId.New()))
       .Throws<NotSupportedException>();

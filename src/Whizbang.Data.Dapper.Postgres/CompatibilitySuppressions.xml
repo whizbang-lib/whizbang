@@ -12,6 +12,9 @@
 <!-- #3028 (2026-12-13, pre-1.0 break under the owner's standing rule): the Dapper collective applier and executor take
      CollectiveDefaults in place of CollectiveApplyOptions, which is now the per-apply options a spec carries; the
      generated registrations follow. Upgrade note in changelog.d/3028.md. -->
+<!-- #3150 (2026-12-16, pre-1.0 break, owner decision): IDbExecutor and DapperDbExecutor are removed with the executor
+     parameter of every Dapper store and base class constructor and the base classes' Executor property; the stores run
+     their statements as DbStatements (CreateStatement). Upgrade note in changelog.d/3150.md. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
@@ -149,6 +152,34 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Data.Dapper.Postgres.Collective.DapperCollectiveEventExecutor`1.#ctor(System.String,System.Collections.Generic.IReadOnlyDictionary{System.Type,System.String},Whizbang.Core.Perspectives.CollectiveApplyOptions,Microsoft.Extensions.Logging.ILogger,Whizbang.Core.Perspectives.Hooks.CollectiveApplyHookRegistry)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPostgresRequestResponseStore.#ctor(Whizbang.Core.Data.IDbConnectionFactory,Whizbang.Core.Data.IDbExecutor,System.Text.Json.JsonSerializerOptions)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPostgresSequenceProvider.#ctor(Whizbang.Core.Data.IDbConnectionFactory,Whizbang.Core.Data.IDbExecutor)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPostgresRequestResponseStore.#ctor(Whizbang.Core.Data.IDbConnectionFactory,Whizbang.Core.Data.IDbExecutor,System.Text.Json.JsonSerializerOptions)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPostgresSequenceProvider.#ctor(Whizbang.Core.Data.IDbConnectionFactory,Whizbang.Core.Data.IDbExecutor)</Target>
     <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
     <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

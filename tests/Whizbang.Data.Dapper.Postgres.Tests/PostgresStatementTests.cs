@@ -113,6 +113,6 @@ public class PostgresStatementTests : PostgresTestBase {
     await canceled.CancelAsync();
 
     await Assert.That(async () => await statement.ScalarAsync(canceled.Token)).Throws<OperationCanceledException>()
-      .Because("the stores' statements stay cancellable, as they were through IDbExecutor");
+      .Because("the stores' statements stay cancellable, as they were through Dapper");
   }
 }

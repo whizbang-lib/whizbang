@@ -38,7 +38,7 @@ public sealed class DapperSqliteEventStorePriorityTests {
   }
 
   private DapperSqliteEventStore _store() =>
-    new(_testBase.ConnectionFactory, new RefusingDbExecutor(), JsonOptionsHelper.CreateOptions(), new PolicyEngine());
+    new(_testBase.ConnectionFactory, JsonOptionsHelper.CreateOptions(), new PolicyEngine());
 
   private static async Task<MessageEnvelope<TestEvent>> _firstAsync(DapperSqliteEventStore store, Guid streamId) {
     // FirstAsync throws InvalidOperationException on an empty stream, which is the setup failure this guards.

@@ -159,7 +159,7 @@ public sealed class DbStatementTests : IAsyncDisposable {
     await canceled.CancelAsync();
 
     await Assert.That(async () => await statement.ExecuteAsync(canceled.Token)).Throws<OperationCanceledException>()
-      .Because("the stores' statements stay cancellable, as they were through IDbExecutor");
+      .Because("the stores' statements stay cancellable, as they were through Dapper");
   }
 
   [Test]

@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using Dapper;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -409,7 +410,6 @@ public sealed class DapperSqliteEventStoreDeepPathTests {
   private DapperSqliteEventStore _createEventStore(JsonSerializerOptions jsonOptions) {
     return new DapperSqliteEventStore(
       _testBase.ConnectionFactory,
-      new RefusingDbExecutor(),
       jsonOptions,
       new PolicyEngine());
   }
@@ -490,9 +490,7 @@ public sealed class DapperSqliteEventStoreDeepPathTests {
     const string sql = @"
       INSERT INTO whizbang_event_store (stream_id, sequence_number, envelope, created_at)
       VALUES (@StreamId, @SequenceNumber, @Envelope, @CreatedAt)";
-    await _testBase.Executor.ExecuteAsync(
-      _testBase.Connection,
-      sql,
+    await _testBase.Connection.ExecuteAsync(sql,
       new {
         StreamId = streamId,
         SequenceNumber = sequenceNumber,
@@ -538,7 +536,7 @@ public sealed class DapperSqliteEventStoreDeepPathTests {
   /// exception. Used to exercise the message-based (non-SqliteException) arms of the UNIQUE-constraint retry filter.
   /// </summary>
   private sealed class ThrowingInsertStore(IDbConnectionFactory connectionFactory, Exception exceptionToThrow, int timesToThrow)
-      : DapperSqliteEventStore(connectionFactory, new RefusingDbExecutor(), JsonOptionsHelper.CreateOptions(), new PolicyEngine()) {
+      : DapperSqliteEventStore(connectionFactory, JsonOptionsHelper.CreateOptions(), new PolicyEngine()) {
     private int _remainingThrows = timesToThrow;
 
     public int InsertAttempts { get; private set; }

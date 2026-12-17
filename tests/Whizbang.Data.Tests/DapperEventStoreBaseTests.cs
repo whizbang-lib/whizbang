@@ -4,6 +4,7 @@
 using System.Data;
 using System.Text;
 using System.Text.Json;
+using Dapper;
 using Microsoft.Data.Sqlite;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -78,11 +79,9 @@ public sealed class DapperEventStoreBaseTests {
   [Test]
   public async Task Constructor_NullDependencies_ThrowArgumentNullExceptionAsync() {
     // Each base-class constructor guard fires before any field assignment
-    await Assert.That(() => new ThreeColumnEventStore(null!, _testBase.Executor, _jsonOptions))
+    await Assert.That(() => new ThreeColumnEventStore(null!, _jsonOptions))
       .ThrowsExactly<ArgumentNullException>();
-    await Assert.That(() => new ThreeColumnEventStore(_testBase.ConnectionFactory, null!, _jsonOptions))
-      .ThrowsExactly<ArgumentNullException>();
-    await Assert.That(() => new ThreeColumnEventStore(_testBase.ConnectionFactory, _testBase.Executor, null!))
+    await Assert.That(() => new ThreeColumnEventStore(_testBase.ConnectionFactory, null!))
       .ThrowsExactly<ArgumentNullException>();
   }
 
@@ -499,7 +498,7 @@ public sealed class DapperEventStoreBaseTests {
       )";
     await command.ExecuteNonQueryAsync();
 
-    return new ThreeColumnEventStore(_testBase.ConnectionFactory, new RefusingDbExecutor(), _jsonOptions);
+    return new ThreeColumnEventStore(_testBase.ConnectionFactory, _jsonOptions);
   }
 
   private async Task _seedRowAsync(
@@ -509,9 +508,7 @@ public sealed class DapperEventStoreBaseTests {
     string metadataJson,
     string? scopeJson = null) {
     using var connection = await _testBase.ConnectionFactory.CreateConnectionAsync();
-    await _testBase.Executor.ExecuteAsync(
-      connection,
-      @"INSERT INTO three_col_events (event_id, stream_id, event_type, event_data, metadata, scope)
+    await connection.ExecuteAsync(@"INSERT INTO three_col_events (event_id, stream_id, event_type, event_data, metadata, scope)
         VALUES (@EventId, @StreamId, @EventType, @EventData, @Metadata, @Scope)",
       new {
         EventId = (Guid)TrackedGuid.New(),
@@ -573,9 +570,8 @@ public sealed class DapperEventStoreBaseTests {
   /// </summary>
   private sealed class ThreeColumnEventStore(
     IDbConnectionFactory connectionFactory,
-    IDbExecutor executor,
     JsonSerializerOptions jsonOptions)
-    : DapperEventStoreBase(connectionFactory, executor, jsonOptions) {
+    : DapperEventStoreBase(connectionFactory, jsonOptions) {
 
     public static void EnsureOpenForTest(IDbConnection connection) => EnsureConnectionOpen(connection);
 

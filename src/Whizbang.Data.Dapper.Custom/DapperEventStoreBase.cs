@@ -25,7 +25,6 @@ namespace Whizbang.Data.Dapper.Custom;
 /// <tests>tests/Whizbang.Data.Tests/DapperEventStoreTests.cs</tests>
 public abstract class DapperEventStoreBase : IEventStore {
   protected IDbConnectionFactory ConnectionFactory { get; }
-  protected IDbExecutor Executor { get; }
   protected JsonSerializerOptions JsonOptions { get; }
 
   /// <summary>The time-ordering check every append runs before anything is stored (#2528).</summary>
@@ -36,33 +35,28 @@ public abstract class DapperEventStoreBase : IEventStore {
 
   protected DapperEventStoreBase(
     IDbConnectionFactory connectionFactory,
-    IDbExecutor executor,
     JsonSerializerOptions jsonOptions
-  ) : this(connectionFactory, executor, jsonOptions, guidOrdering: null) { }
+  ) : this(connectionFactory, jsonOptions, guidOrdering: null) { }
 
   /// <summary>
   /// Initializes the store with the time-ordering check its appends run (#2528).
   /// </summary>
   /// <param name="connectionFactory">The connection factory.</param>
-  /// <param name="executor">The executor.</param>
   /// <param name="jsonOptions">The JSON options.</param>
   /// <param name="guidOrdering">The time-ordering check, or null for the default validator.</param>
   protected DapperEventStoreBase(
     IDbConnectionFactory connectionFactory,
-    IDbExecutor executor,
     JsonSerializerOptions jsonOptions,
     Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering
-  ) : this(connectionFactory, executor, jsonOptions, guidOrdering, protectedPayloads: null) { }
+  ) : this(connectionFactory, jsonOptions, guidOrdering, protectedPayloads: null) { }
 
   /// <summary>Creates the store with its time-ordering check and the key leases of protected payloads (#2850).</summary>
   /// <param name="connectionFactory">The connection factory.</param>
-  /// <param name="executor">The executor.</param>
   /// <param name="jsonOptions">The JSON options.</param>
   /// <param name="guidOrdering">The time-ordering check, or null for the default validator.</param>
   /// <param name="protectedPayloads">The key leases, or null to refuse protected payloads.</param>
   protected DapperEventStoreBase(
     IDbConnectionFactory connectionFactory,
-    IDbExecutor executor,
     JsonSerializerOptions jsonOptions,
     Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering,
     Whizbang.Core.DataProtection.ProtectedPayloadLeases? protectedPayloads
@@ -70,11 +64,9 @@ public abstract class DapperEventStoreBase : IEventStore {
     GuidOrdering = guidOrdering ?? Whizbang.Core.Validation.GuidOrderingValidator.Default;
     ProtectedPayloads = protectedPayloads ?? Whizbang.Core.DataProtection.ProtectedPayloadLeases.None;
     ArgumentNullException.ThrowIfNull(connectionFactory);
-    ArgumentNullException.ThrowIfNull(executor);
     ArgumentNullException.ThrowIfNull(jsonOptions);
 
     ConnectionFactory = connectionFactory;
-    Executor = executor;
     JsonOptions = jsonOptions;
   }
 
@@ -281,8 +273,7 @@ public abstract class DapperEventStoreBase : IEventStore {
   /// Runs <see cref="GetEventsBetweenSql"/>, binding <c>@StreamId</c>, <c>@AfterEventId</c> and <c>@UpToEventId</c>.
   /// </summary>
   /// <remarks>
-  /// Runs as a <see cref="CreateStatement"/> statement, never through <see cref="Executor"/>, whose generic,
-  /// reflection-mapped calls native AOT cannot run (#3136, #3150). Each column is read by name, ignoring case, as Dapper
+  /// Runs as a <see cref="CreateStatement"/> statement, a plain ADO.NET command, so it runs under native AOT (#3150). Each column is read by name, ignoring case, as Dapper
   /// read it; a column the statement does not select leaves its member at its default.
   /// </remarks>
   /// <param name="connection">The open connection.</param>

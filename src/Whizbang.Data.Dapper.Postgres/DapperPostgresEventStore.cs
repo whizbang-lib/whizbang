@@ -30,7 +30,6 @@ namespace Whizbang.Data.Dapper.Postgres;
 #pragma warning disable CS9113 // Primary constructor parameters are unread - retained for backward compatibility
 public partial class DapperPostgresEventStore(
   IDbConnectionFactory connectionFactory,
-  IDbExecutor executor,
   JsonSerializerOptions jsonOptions,
   IJsonbPersistenceAdapter<IMessageEnvelope> adapter,
   JsonbSizeValidator sizeValidator,
@@ -43,7 +42,7 @@ public partial class DapperPostgresEventStore(
   // IEventStore is re-implemented here (#2659): the base implements it, so without this an interface call of
   // GetStreamHeadAsync would reach its default and never this store's read of wh_stream_head.
 #pragma warning disable RCS1182 // Remove redundant base interface: the re-implementation is what maps GetStreamHeadAsync
-  ) : DapperEventStoreBase(connectionFactory, executor, jsonOptions, guidOrdering, protectedPayloads), IEventStore, Whizbang.Data.Postgres.IDirectAppendRowBuilder {
+  ) : DapperEventStoreBase(connectionFactory, jsonOptions, guidOrdering, protectedPayloads), IEventStore, Whizbang.Data.Postgres.IDirectAppendRowBuilder {
 #pragma warning restore RCS1182, CS9113
   /// <summary>The SQL parameter name every statement binds the stream id to.</summary>
   private const string STREAM_ID_PARAMETER = "StreamId";

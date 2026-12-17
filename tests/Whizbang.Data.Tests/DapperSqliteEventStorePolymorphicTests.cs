@@ -444,7 +444,6 @@ public sealed class DapperSqliteEventStorePolymorphicTests {
   private DapperSqliteEventStore _createEventStore() {
     return new DapperSqliteEventStore(
       _testBase.ConnectionFactory,
-      new RefusingDbExecutor(),
       JsonOptionsHelper.CreateOptions(),
       new PolicyEngine());
   }
@@ -528,7 +527,7 @@ public sealed class DapperSqliteEventStorePolymorphicTests {
   /// UNIQUE constraint and enters its retry loop.
   /// </summary>
   private sealed class ConflictInjectingStore(IDbConnectionFactory connectionFactory, int conflictsToInject)
-      : DapperSqliteEventStore(connectionFactory, new RefusingDbExecutor(), JsonOptionsHelper.CreateOptions(), new PolicyEngine()) {
+      : DapperSqliteEventStore(connectionFactory, JsonOptionsHelper.CreateOptions(), new PolicyEngine()) {
     private int _remainingConflicts = conflictsToInject;
 
     public int EventStoreInsertAttempts { get; private set; }

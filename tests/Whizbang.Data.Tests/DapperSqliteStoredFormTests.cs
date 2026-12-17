@@ -36,7 +36,7 @@ public sealed class DapperSqliteStoredFormTests {
 
   [Test]
   public async Task Append_WritesTheStreamIdAndTheInstantAsSqliteTextAsync() {
-    var store = new DapperSqliteEventStore(_testBase.ConnectionFactory, new RefusingDbExecutor(), JsonOptionsHelper.CreateOptions(), new PolicyEngine());
+    var store = new DapperSqliteEventStore(_testBase.ConnectionFactory, JsonOptionsHelper.CreateOptions(), new PolicyEngine());
     var streamId = Guid.CreateVersion7();
 
     await store.AppendAsync(streamId, new TestEvent { StreamId = streamId, Payload = "stored" });
@@ -50,7 +50,7 @@ public sealed class DapperSqliteStoredFormTests {
 
   [Test]
   public async Task SaveRequest_WritesItsIdAndItsExpiryAsSqliteTextAsync() {
-    var store = new DapperSqliteRequestResponseStore(_testBase.ConnectionFactory, new RefusingDbExecutor(), JsonOptionsHelper.CreateOptions());
+    var store = new DapperSqliteRequestResponseStore(_testBase.ConnectionFactory, JsonOptionsHelper.CreateOptions());
     var correlationId = CorrelationId.New();
 
     await store.SaveRequestAsync(correlationId, MessageId.New(), TimeSpan.FromMinutes(5));
@@ -64,7 +64,7 @@ public sealed class DapperSqliteStoredFormTests {
 
   [Test]
   public async Task GetNext_WritesItsInstantAsSqliteTextAsync() {
-    var provider = new DapperSqliteSequenceProvider(_testBase.ConnectionFactory, new RefusingDbExecutor());
+    var provider = new DapperSqliteSequenceProvider(_testBase.ConnectionFactory);
 
     await provider.GetNextAsync("stored-form");
 

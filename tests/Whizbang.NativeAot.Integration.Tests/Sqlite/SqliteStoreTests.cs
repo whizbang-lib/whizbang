@@ -23,8 +23,7 @@ public sealed record NativeNoteAdded([property: StreamId] Guid NoteId, string Te
 /// <summary>
 /// The Dapper SQLite driver under native AOT (#3150): its event store, sequence provider and request/response store,
 /// each statement a plain ADO.NET command (no Dapper runtime mapper, which native AOT cannot run), on a database file
-/// of the test's own. The stores are given an executor that refuses every call, so a statement that still reached
-/// <see cref="IDbExecutor"/> fails here rather than in a native consumer.
+/// of the test's own.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Dapper.Sqlite/DapperSqliteEventStore.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Dapper.Sqlite/DapperSqliteSequenceProvider.cs</code-under-test>
@@ -66,7 +65,7 @@ public sealed class SqliteStoreTests : IAsyncDisposable {
   [Test]
   public async Task Events_AreAppended_AndReadBackBySequenceAndByEventIdAsync(CancellationToken cancellationToken) {
     var store = new DapperSqliteEventStore(
-      await _databaseAsync(cancellationToken), new RefusingDbExecutor(), JsonContextRegistry.CreateCombinedOptions(), new PolicyEngine());
+      await _databaseAsync(cancellationToken), JsonContextRegistry.CreateCombinedOptions(), new PolicyEngine());
     var streamId = Guid.CreateVersion7();
 
     await store.AppendAsync(streamId, new NativeNoteAdded(streamId, "first"), cancellationToken);
@@ -82,7 +81,7 @@ public sealed class SqliteStoreTests : IAsyncDisposable {
 
   [Test]
   public async Task Sequences_AreIssued_Read_AndResetAsync(CancellationToken cancellationToken) {
-    var provider = new DapperSqliteSequenceProvider(await _databaseAsync(cancellationToken), new RefusingDbExecutor());
+    var provider = new DapperSqliteSequenceProvider(await _databaseAsync(cancellationToken));
 
     await Assert.That(await provider.GetCurrentAsync("native", cancellationToken)).IsEqualTo(-1L);
     await Assert.That(await provider.GetNextAsync("native", cancellationToken)).IsEqualTo(0L);
@@ -96,7 +95,7 @@ public sealed class SqliteStoreTests : IAsyncDisposable {
 
   [Test]
   public async Task AResponse_IsSaved_AndReceivedByTheWaitingRequestAsync(CancellationToken cancellationToken) {
-    var store = new DapperSqliteRequestResponseStore(await _databaseAsync(cancellationToken), new RefusingDbExecutor(), JsonContextRegistry.CreateCombinedOptions());
+    var store = new DapperSqliteRequestResponseStore(await _databaseAsync(cancellationToken), JsonContextRegistry.CreateCombinedOptions());
     var correlationId = CorrelationId.New();
     var noteId = Guid.CreateVersion7();
 
@@ -112,22 +111,5 @@ public sealed class SqliteStoreTests : IAsyncDisposable {
   public ValueTask DisposeAsync() {
     File.Delete(_path);
     return ValueTask.CompletedTask;
-  }
-
-  /// <summary>An executor that refuses every call: the stores must not reach it.</summary>
-  private sealed class RefusingDbExecutor : IDbExecutor {
-    private const string MESSAGE = "A SQLite store reached IDbExecutor, whose reflection-mapped calls native AOT cannot run (#3150).";
-
-    public Task<IReadOnlyList<T>> QueryAsync<T>(System.Data.IDbConnection connection, string sql, object? param = null, System.Data.IDbTransaction? transaction = null, CancellationToken cancellationToken = default) =>
-      throw new InvalidOperationException(MESSAGE);
-
-    public Task<T?> QuerySingleOrDefaultAsync<T>(System.Data.IDbConnection connection, string sql, object? param = null, System.Data.IDbTransaction? transaction = null, CancellationToken cancellationToken = default) =>
-      throw new InvalidOperationException(MESSAGE);
-
-    public Task<int> ExecuteAsync(System.Data.IDbConnection connection, string sql, object? param = null, System.Data.IDbTransaction? transaction = null, CancellationToken cancellationToken = default) =>
-      throw new InvalidOperationException(MESSAGE);
-
-    public Task<T?> ExecuteScalarAsync<T>(System.Data.IDbConnection connection, string sql, object? param = null, System.Data.IDbTransaction? transaction = null, CancellationToken cancellationToken = default) =>
-      throw new InvalidOperationException(MESSAGE);
   }
 }

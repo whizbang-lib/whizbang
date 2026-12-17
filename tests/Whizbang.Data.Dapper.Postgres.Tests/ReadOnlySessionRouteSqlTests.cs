@@ -267,7 +267,7 @@ public class ReadOnlySessionRouteSqlTests : PostgresTestBase {
     await _poisonAsync(pooled);
 
     using (var conn = await new PostgresConnectionFactory(pooled).CreateConnectionAsync()) {
-      await Assert.That(await new DapperDbExecutor().ExecuteAsync(conn, "INSERT INTO heal_probe (id) VALUES (@Id)", new { Id = 1 }))
+      await Assert.That(await conn.ExecuteAsync("INSERT INTO heal_probe (id) VALUES (@Id)", new { Id = 1 }))
         .IsEqualTo(1);
     }
     await _poisonAsync(pooled);
