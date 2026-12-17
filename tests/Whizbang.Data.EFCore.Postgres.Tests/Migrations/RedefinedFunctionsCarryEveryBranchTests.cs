@@ -112,10 +112,6 @@ public class RedefinedFunctionsCarryEveryBranchTests {
       ["915_AFanOutsProducerOrderReadsItsOriginStreamVersion", "1205_AFanOutsProducerOrderFollowsTheStreamOrderRuleInForce"],
       "#3132: copied from 1205, its pairwise comparison of two fan-outs (915's versions, 1205's rule 2 branch) replaced by "
       + "the one order, wh_received_stream_order, which carries both rules"),
-    ("claim_orphaned_perspective_events", "1430_APerspectiveClaimKeepsTheStreamOrderWithoutItsIndexes",
-      ["923_APerspectiveClaimFollowsItsStreamsVersions", "1121_AnInstanceThatOwnsEveryPartitionReadsNoOwnershipSet"],
-      "#3155: copied from 1231, its fallback for missing stream-order indexes (566's query by id, as 923 kept it and 1121 "
-      + "and 1231 carried it) removed so the claim has one order; the stream-order query those migrations also changed is kept"),
   ];
 
   private static IReadOnlyList<LostRedefinitionChange> _lost(params (string Name, string Sql)[] migrations) =>
