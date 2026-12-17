@@ -67,6 +67,13 @@ internal enum TwoServiceRelease {
 
   /// <summary>The release before the integrity convergence round.</summary>
   BeforeTheRound,
+
+  /// <summary>
+  /// #3169: a release before migrations 1191 and 1192, which cannot place a composite child it holds under another id: it
+  /// answers as <see cref="BeforeTheRound"/> does, and answers unknown every asked child it could place only by
+  /// correspondence (#2962, #2991), which a later release answers with a position and its own id (#3076).
+  /// </summary>
+  BeforeCompositeChildPlacement,
 }
 
 /// <summary>One side's store.</summary>
@@ -257,9 +264,9 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
         Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Notifications.WhizbangNotificationOptions()),
         new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
         new Whizbang.Data.Postgres.Notifications.DriverConnectionStringFallback(Consumer.ConnectionString))
-      .RecordIntegrityLevelAsync(ORIGIN_NAME, OriginRelease == TwoServiceRelease.BeforeTheRound
-        ? Whizbang.Core.Addressing.IntegrityCapability.NONE
-        : Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS, cancellationToken);
+      .RecordIntegrityLevelAsync(ORIGIN_NAME, OriginRelease == TwoServiceRelease.Current
+        ? Whizbang.Core.Addressing.IntegrityCapability.NAMES_COMPOSITE_CHILD_IDS
+        : Whizbang.Core.Addressing.IntegrityCapability.NONE, cancellationToken);
 
   /// <summary>How many times each side has restarted (#3010).</summary>
   public (int Origin, int Consumer) Restarts { get; private set; }
@@ -867,10 +874,15 @@ internal sealed class TwoServiceHarness : IAsyncDisposable {
       return answer;
     }
     var level = OriginRelease == TwoServiceRelease.Current ? answer.IntegrityLevel : Whizbang.Core.Addressing.IntegrityCapability.NONE;
+    // #3169: a release that cannot place composite children answers unknown what only correspondence places.
+    var unplaceable = OriginRelease == TwoServiceRelease.BeforeCompositeChildPlacement
+      ? answer.Positions.Where(p => p.OriginEventId is not null).ToList()
+      : [];
     return answer with {
       AnswersStreamVersions = false,
       IntegrityLevel = level,
-      Positions = [.. answer.Positions.Select(p => p with { StreamVersion = null, OriginEventId = null })],
+      Positions = [.. answer.Positions.Except(unplaceable).Select(p => p with { StreamVersion = null, OriginEventId = null })],
+      Unknown = [.. answer.Unknown, .. unplaceable.Select(p => p.EventId)],
     };
   }
 
