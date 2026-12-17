@@ -35,4 +35,10 @@ internal enum IntegrityMechanism {
 
   /// <summary>Exclusion: events taken out of integrity, by an operator's request or by rule.</summary>
   Exclusion,
+
+  /// <summary>
+  /// The local rebuild (#3169): the audit's local half finds the settled streams a registered perspective never folded
+  /// (LOCAL coverage gaps) and rebuilds a few of them per audit, in this service, never through the transport (#2344).
+  /// </summary>
+  LocalRebuild,
 }
