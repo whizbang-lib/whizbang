@@ -41,9 +41,18 @@ internal static class EFCorePerspectiveLives {
       ? rows.Where(r => EF.Property<Guid>(r, PerspectiveLives.KEY_MEMBER) == deletedId)
       : rows.Where(_ => false);
 
-  /// <summary>The predicate, with a leading AND, that narrows a raw statement to the live record; empty for no lives.</summary>
+  /// <summary>
+  /// The predicate, with a leading AND, that narrows a raw statement to the live record; empty for no lives. The text is
+  /// the writes' (<see cref="Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeys.LivePredicate"/>), and the
+  /// <c>PerspectiveLives</c> startup step refuses a table whose catalog and model disagree on lives (#3159), so a read
+  /// through the model and a write narrow to the same record.
+  /// </summary>
   public static string LivePredicate<TModel>(DbContext context, string qualifier = "") where TModel : class =>
-    Maps<TModel>(context) ? $" AND {qualifier}deleted_id = {Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeys.LiveKeyLiteral}" : "";
+    Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeys.LivePredicate(
+      Maps<TModel>(context)
+        ? Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyShape.LivesKey
+        : Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyShape.NoLives,
+      qualifier);
 }
 
 /// <summary>Which records of a perspective a lens access reads (#3063).</summary>
