@@ -116,6 +116,23 @@ public class LegacyCompositeChildrenApiTests : EFCoreTestBase {
       .Because("a release reads the states it knows and leaves any newer one out, rather than failing the read");
   }
 
+  [Test]
+  public async Task Identify_ReachesItsFunctionThroughTheSearchPath_WhenNoSchemaIsNamedAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    _ = await _legacyAsync(conn, origin, 0);
+    var searchPath = new PostgresArchiveConnection(async ct => {
+      var connection = new NpgsqlConnection(ConnectionString);
+      await connection.OpenAsync(ct);
+      return connection;
+    }, null);
+    var options = new StreamIntegrityOptions();
+
+    var report = await new PostgresLegacyCompositeChildren(searchPath, _exclusions(options), options, new ListLogger()).IdentifyAsync(origin);
+
+    await Assert.That(report.CountOf(LegacyCompositeChildState.Waiting)).IsEqualTo(1L);
+  }
+
   // ── clear ──
 
   [Test]
