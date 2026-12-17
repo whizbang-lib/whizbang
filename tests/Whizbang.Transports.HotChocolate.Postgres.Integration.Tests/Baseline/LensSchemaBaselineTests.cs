@@ -17,7 +17,7 @@ namespace Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline;
 [Category("Integration")]
 [Category("Postgres")]
 [ClassDataSource<EFCoreEngineBaselineHost, SqlEngineBaselineHost>(Shared = [SharedType.PerTestSession, SharedType.PerTestSession])]
-public sealed partial class LensSchemaBaselineTests(EFCoreEngineBaselineHost efCore, SqlEngineBaselineHost sql) {
+public sealed class LensSchemaBaselineTests(EFCoreEngineBaselineHost efCore, SqlEngineBaselineHost sql) {
   /// <summary>A pinned schema's file, copied next to the test assembly.</summary>
   public static string PinnedPath(string file) => Path.Combine(AppContext.BaseDirectory, "Baseline", "Schema", file);
 
@@ -66,100 +66,10 @@ public sealed partial class LensSchemaBaselineTests(EFCoreEngineBaselineHost efC
     return $"first difference at line {at + 1} of {before.Length} pinned and {after.Length} built; pinned: {Around(before)}; built: {Around(after)}";
   }
 
-  // Each type with each of its fields, as "type.field: signature" lines: what a client can name.
-  private static HashSet<string> _members(string sdl) {
-    var members = new HashSet<string>(StringComparer.Ordinal);
-    string? type = null;
-    foreach (var raw in Normalize(sdl).Split('\n')) {
-      var line = raw.Trim();
-      if (line.StartsWith("type ", StringComparison.Ordinal) || line.StartsWith("input ", StringComparison.Ordinal)
-          || line.StartsWith("enum ", StringComparison.Ordinal) || line.StartsWith("interface ", StringComparison.Ordinal)) {
-        type = line.Split(' ')[1];
-        members.Add(type);
-      } else if (line == "}") {
-        type = null;
-      } else if (type is not null && line.Length > 0 && !line.StartsWith('"') && !line.StartsWith('@')) {
-        // A field with arguments is its name and type, and each argument: an added argument adds, it changes nothing.
-        var open = line.IndexOf('(', StringComparison.Ordinal);
-        var close = line.LastIndexOf(')');
-        if (open > 0 && close > open) {
-          var name = line[..open];
-          members.Add(type + "." + name + line[(close + 1)..]);
-          foreach (var argument in _arguments(line[(open + 1)..close])) {
-            members.Add(type + "." + name + "(" + argument + ")");
-          }
-        } else {
-          members.Add(type + "." + line);
-        }
-      }
-    }
-    return members;
-  }
+  // Each type with each of its fields and each field's arguments: what a client can name. An added argument adds a member;
+  // it changes none.
+  private static HashSet<string> _members(string sdl) => PinnedSchema.Members(sdl);
 
-  /// <summary>Line endings, trailing whitespace and descriptions only; everything else is part of the schema.</summary>
-  /// <remarks>
-  /// Descriptions are left out: HotChocolate reads them from the XML documentation files beside the assemblies, which a
-  /// build may or may not write (a fast or coverage build skips them), so they say nothing about the schema's shape.
-  /// </remarks>
-  public static string Normalize(string sdl) {
-    var kept = new List<string>();
-    var inBlock = false;
-    foreach (var raw in sdl.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n')) {
-      var line = raw.TrimEnd();
-      var trimmed = line.TrimStart();
-      if (trimmed.StartsWith("\"\"\"", StringComparison.Ordinal)) {
-        // A block description: its opening line, its body, its closing line; or one line opening and closing it.
-        inBlock = !(trimmed.Length > 6 && trimmed.EndsWith("\"\"\"", StringComparison.Ordinal)) && !inBlock;
-        continue;
-      }
-      if (inBlock || (trimmed.StartsWith('"') && trimmed.EndsWith('"') && trimmed.Length > 1)) {
-        continue;
-      }
-      // An argument's description printed inline, before its name: value("The key." key: String!).
-      kept.Add(_inlineDescription().Replace(line, ""));
-    }
-    return string.Join('\n', _joinArguments(kept)).Trim() + "\n";
-  }
-
-  // The arguments of a one-line argument list, split at the commas between them, not those inside a list value.
-  private static IEnumerable<string> _arguments(string list) {
-    var depth = 0;
-    var start = 0;
-    for (var i = 0; i < list.Length; i++) {
-      depth += list[i] switch { '[' or '{' or '(' => 1, ']' or '}' or ')' => -1, _ => 0 };
-      if (list[i] == ',' && depth == 0) {
-        yield return list[start..i].Trim();
-        start = i + 1;
-      }
-    }
-    yield return list[start..].Trim();
-  }
-
-  // An argument list the printer wrapped (it wraps a long one, and descriptions make one long) on one line, as the printer
-  // writes a short one: name(a: A, b: B): T.
-  private static List<string> _joinArguments(List<string> lines) {
-    var joined = new List<string>();
-    var at = 0;
-    while (at < lines.Count) {
-      var line = lines[at];
-      if (!line.EndsWith('(')) {
-        joined.Add(line);
-        at++;
-        continue;
-      }
-      var arguments = new List<string>();
-      var close = at + 1;
-      while (close < lines.Count && !lines[close].TrimStart().StartsWith(')')) {
-        arguments.Add(lines[close].Trim());
-        close++;
-      }
-      var rest = close < lines.Count ? lines[close].TrimStart() : ")";
-      joined.Add(line + string.Join(", ", arguments) + rest);
-      at = close + 1;
-    }
-    return joined;
-  }
-
-  [System.Text.RegularExpressions.GeneratedRegex("""(?<!=\s)(?<=[(\s])"(?:[^"\\]|\\.)*"\s+(?=[A-Za-z_]\w*\s*:)""")]
-  private static partial System.Text.RegularExpressions.Regex _inlineDescription();
+  /// <summary>The schema as pinned: parsed and printed again without descriptions (see <see cref="PinnedSchema"/>).</summary>
+  public static string Normalize(string sdl) => PinnedSchema.Normalize(sdl);
 }
