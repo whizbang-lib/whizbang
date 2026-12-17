@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Diagnostics.CodeAnalysis;
+using Dapper;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using TUnit.Assertions.Extensions;
@@ -56,7 +57,6 @@ public sealed class DapperPostgresEventStoreRetryTests {
 
     _store = new DapperPostgresEventStore(
       _testBase.ConnectionFactory,
-      _testBase.Executor,
       jsonOptions,
       adapter,
       sizeValidator,
@@ -157,9 +157,7 @@ public sealed class DapperPostgresEventStoreRetryTests {
 
     // Drop the event store table to cause a different kind of error
     using var connection = await _testBase.ConnectionFactory.CreateConnectionAsync();
-    await _testBase.Executor.ExecuteAsync(
-      connection,
-      "DROP TABLE IF EXISTS wh_event_store CASCADE",
+    await connection.ExecuteAsync("DROP TABLE IF EXISTS wh_event_store CASCADE",
       new { });
 
     // Act & Assert - Should throw exception (not unique violation, so no retry)
@@ -171,7 +169,7 @@ public sealed class DapperPostgresEventStoreRetryTests {
       PerspectivePrefix: "wh_per_"
     );
     var schemaSql = PostgresSchemaBuilder.Instance.BuildInfrastructureSchema(schemaConfig);
-    await _testBase.Executor.ExecuteAsync(connection, schemaSql, new { });
+    await connection.ExecuteAsync(schemaSql, new { });
   }
 
   private static MessageEnvelope<PostgresRetryTestEvent> _createTestEnvelope(Guid aggregateId) {

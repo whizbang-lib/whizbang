@@ -48,7 +48,6 @@ public sealed class DapperPostgresEventStoreTests : EventStoreContractTests {
     var eventStore = new DapperPostgresEventStore(
       _testBase.ConnectionFactory,
       // #3136: an executor that fails every call, so a statement that still reached it fails here, not in a native service.
-      new RefusingDbExecutor(),
       jsonOptions,
       adapter,
       sizeValidator,

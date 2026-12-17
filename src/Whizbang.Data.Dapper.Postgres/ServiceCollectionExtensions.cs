@@ -230,7 +230,6 @@ public static class ServiceCollectionExtensions {
     _addStreamLifecycleBackfill(services, connectionString);
     _addUnsequencedDigestCompaction(services, connectionString);
     _addPartitionMaintenance(services, connectionString);
-    services.AddSingleton<IDbExecutor, DapperDbExecutor>();
 
     services.AddSingleton(options);
     // The documented cap on concurrent coordinator calls; the worker pipeline builds its gate from
@@ -420,7 +419,6 @@ public static class ServiceCollectionExtensions {
     _addStreamLifecycleBackfill(services, connectionString);
     _addUnsequencedDigestCompaction(services, connectionString);
     _addPartitionMaintenance(services, connectionString);
-    services.AddSingleton<IDbExecutor, DapperDbExecutor>();
 
     // Register PostgresOptions for components that need retry settings
     services.AddSingleton(options);
@@ -623,7 +621,6 @@ public static class ServiceCollectionExtensions {
   private static DapperPostgresEventStore _newEventStore(IServiceProvider sp) =>
     new(
       sp.GetRequiredService<IDbConnectionFactory>(),
-      sp.GetRequiredService<IDbExecutor>(),
       sp.GetRequiredService<JsonSerializerOptions>(),
       sp.GetRequiredService<IJsonbPersistenceAdapter<Whizbang.Core.Observability.IMessageEnvelope>>(),
       sp.GetRequiredService<JsonbSizeValidator>(),

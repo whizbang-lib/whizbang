@@ -21,8 +21,7 @@ namespace Whizbang.Data.Dapper.Postgres;
 /// <tests>src/Whizbang.Testing/Contracts/RequestResponseStoreContractTests.cs:SaveResponseAsync_BeforeSaveRequest_ShouldNotCauseProblemAsync</tests>
 public class DapperPostgresRequestResponseStore(
   IDbConnectionFactory connectionFactory,
-  IDbExecutor executor,
-  JsonSerializerOptions jsonOptions) : DapperRequestResponseStoreBase(connectionFactory, executor, jsonOptions) {
+  JsonSerializerOptions jsonOptions) : DapperRequestResponseStoreBase(connectionFactory, jsonOptions) {
   /// <summary>
   /// Returns the PostgreSQL-specific SQL for saving a request record with UPSERT logic.
   /// </summary>
@@ -70,44 +69,10 @@ public class DapperPostgresRequestResponseStore(
     DELETE FROM wh_request_response
     WHERE expires_at < @Now";
 
-  // #3136: the base's statements, run as PostgresStatements. The base runs them through IDbExecutor, whose generic,
-  // reflection-mapped calls native AOT cannot run; they are cancellable and their SQL is this class's, which Dapper.AOT
-  // cannot generate together.
+  // #3150: the base's statements run as PostgresStatements, on the framework's command (#3019).
 
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresRequestResponseStoreTests.cs</tests>
-  protected override async Task ExecuteSaveRequestAsync(
-      IDbConnection connection, string sql, Guid correlationId, Guid requestId, DateTimeOffset expiresAt, DateTimeOffset createdAt,
-      CancellationToken cancellationToken) {
-    await using var statement = PostgresStatement.On(connection, sql)
-      .Bind("CorrelationId", correlationId).Bind("RequestId", requestId).Bind("ExpiresAt", expiresAt).Bind("CreatedAt", createdAt);
-    await statement.ExecuteAsync(cancellationToken).ConfigureAwait(false);
-  }
-
-  /// <inheritdoc />
-  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresRequestResponseStoreTests.cs</tests>
-  protected override async Task<RequestResponseRow?> QueryRequestAsync(
-      IDbConnection connection, string sql, Guid correlationId, CancellationToken cancellationToken) {
-    await using var statement = PostgresStatement.On(connection, sql).Bind("CorrelationId", correlationId);
-    var rows = await statement.QueryAsync(
-      static row => new RequestResponseRow { ResponseEnvelope = row.String("ResponseEnvelope"), ExpiresAt = row.DateTimeOffset("ExpiresAt") },
-      cancellationToken).ConfigureAwait(false);
-    // Refuses more than one row, as Dapper's QuerySingleOrDefault did.
-    return rows.SingleOrDefault();
-  }
-
-  /// <inheritdoc />
-  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresRequestResponseStoreTests.cs</tests>
-  protected override async Task ExecuteSaveResponseAsync(
-      IDbConnection connection, string sql, Guid correlationId, string responseEnvelope, CancellationToken cancellationToken) {
-    await using var statement = PostgresStatement.On(connection, sql).Bind("CorrelationId", correlationId).Bind("ResponseEnvelope", responseEnvelope);
-    await statement.ExecuteAsync(cancellationToken).ConfigureAwait(false);
-  }
-
-  /// <inheritdoc />
-  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresRequestResponseStoreTests.cs</tests>
-  protected override async Task ExecuteCleanupExpiredAsync(IDbConnection connection, string sql, DateTimeOffset now, CancellationToken cancellationToken) {
-    await using var statement = PostgresStatement.On(connection, sql).Bind("Now", now);
-    await statement.ExecuteAsync(cancellationToken).ConfigureAwait(false);
-  }
+  protected override DbStatement CreateStatement(IDbConnection connection, string sql, IDbTransaction? transaction = null) =>
+    PostgresStatement.On(connection, sql, transaction);
 }

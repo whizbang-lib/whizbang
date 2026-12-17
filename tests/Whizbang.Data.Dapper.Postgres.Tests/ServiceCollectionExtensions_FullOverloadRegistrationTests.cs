@@ -229,8 +229,6 @@ public class ServiceCollectionExtensions_FullOverloadRegistrationTests {
       _connectionString!, jsonOptions, initializeSchema: false, _emptyEntries, configureOptions: null);
 
     await Assert.That(_single(services, typeof(IDbConnectionFactory)).Lifetime).IsEqualTo(ServiceLifetime.Singleton);
-    await Assert.That(_single(services, typeof(IDbExecutor)).Lifetime).IsEqualTo(ServiceLifetime.Singleton);
-    await Assert.That(_single(services, typeof(IDbExecutor)).ImplementationType).IsEqualTo(typeof(DapperDbExecutor));
     await Assert.That(_single(services, typeof(IPolicyEngine)).Lifetime).IsEqualTo(ServiceLifetime.Singleton);
     await Assert.That(_single(services, typeof(IWorkCoordinator)).Lifetime).IsEqualTo(ServiceLifetime.Singleton);
     await Assert.That(_single(services, typeof(IRequestResponseStore)).Lifetime).IsEqualTo(ServiceLifetime.Singleton);
@@ -278,7 +276,6 @@ public class ServiceCollectionExtensions_FullOverloadRegistrationTests {
     await using var provider = services.BuildServiceProvider();
 
     await Assert.That(provider.GetRequiredService<IDbConnectionFactory>()).IsTypeOf<PostgresConnectionFactory>();
-    await Assert.That(provider.GetRequiredService<IDbExecutor>()).IsTypeOf<DapperDbExecutor>();
     await Assert.That(provider.GetRequiredService<IPolicyEngine>()).IsTypeOf<PolicyEngine>();
     await Assert.That(provider.GetRequiredService<IJsonbPersistenceAdapter<IMessageEnvelope>>()).IsTypeOf<EventEnvelopeJsonbAdapter>();
     await Assert.That(provider.GetRequiredService<JsonbSizeValidator>()).IsNotNull();

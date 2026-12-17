@@ -20,8 +20,7 @@ namespace Whizbang.Data.Dapper.Sqlite;
 /// <tests>src/Whizbang.Testing/Contracts/RequestResponseStoreContractTests.cs:SaveResponseAsync_BeforeSaveRequest_ShouldNotCauseProblemAsync</tests>
 public class DapperSqliteRequestResponseStore(
   IDbConnectionFactory connectionFactory,
-  IDbExecutor executor,
-  JsonSerializerOptions jsonOptions) : DapperRequestResponseStoreBase(connectionFactory, executor, jsonOptions) {
+  JsonSerializerOptions jsonOptions) : DapperRequestResponseStoreBase(connectionFactory, jsonOptions) {
   /// <summary>
   /// Returns the SQLite-specific SQL for saving a request using INSERT ON CONFLICT UPSERT.
   /// </summary>

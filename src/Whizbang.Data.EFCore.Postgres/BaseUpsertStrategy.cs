@@ -227,6 +227,12 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
       UpsertRowArgs<TModel> args,
       CancellationToken cancellationToken)
       where TModel : class {
+    // #3179: a write given no physical values writes the row the model's runner writes, promoted columns filled, taken
+    // before the plan as the runner takes it before it calls the store.
+    if (args.PhysicalFieldValues is null) {
+      var (document, values) = PerspectiveRowForms.RowOf(args.Model);
+      args = args with { Model = document, PhysicalFieldValues = values };
+    }
     var (planned, hookPlan, expiresAt, businessTime, mappedTable) = _planRowWrite(context, args);
     args = planned;
     // #2518: the atomic write serializes the document before it opens a connection, so the name the server gives this

@@ -53,6 +53,9 @@
       build time by Dapper.AOT, so nothing reaches Dapper's runtime mapper, which emits IL at run time (ILC: IL3050,
       IL2070) and which native AOT cannot run, and the TrackedGuid type handler is registered with that mapper only
       where dynamic code is supported (registered unconditionally, it aborted the executable before Main).
+    - WhizbangNativeAotSqlite: the Dapper SQLite driver. On since #3150: its stores, and the Dapper base stores they
+      build on, run every statement as a plain ADO.NET command (DbStatement in Whizbang.Data.Dapper.Custom) instead of
+      through IDbExecutor, which maps with Dapper's runtime mapper. Its tests need no server: each uses a database file.
     - WhizbangNativeAotEFCore: the EF Core driver. Off until #3105 makes its stores run under native AOT; turn it on in
       the same change. With it on today the build stops on IL2026 and IL3050 from two places: the generated model
       registration's NpgsqlDataSourceBuilder.EnableDynamicJson calls, and EF Core's own DbContext constructor, which
@@ -60,6 +63,7 @@
   -->
   <PropertyGroup>
     <WhizbangNativeAotDapper Condition="'$(WhizbangNativeAotDapper)' == ''">true</WhizbangNativeAotDapper>
+    <WhizbangNativeAotSqlite Condition="'$(WhizbangNativeAotSqlite)' == ''">true</WhizbangNativeAotSqlite>
     <WhizbangNativeAotEFCore Condition="'$(WhizbangNativeAotEFCore)' == ''">false</WhizbangNativeAotEFCore>
   </PropertyGroup>
 
@@ -86,6 +90,15 @@
   <ItemGroup Condition="'$(WhizbangNativeAotDapper)' != 'true'">
     <Compile Remove="Dapper/**" />
     <None Include="Dapper/**" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(WhizbangNativeAotSqlite)' == 'true'">
+    <ProjectReference Include="../../src/Whizbang.Data.Dapper.Sqlite/Whizbang.Data.Dapper.Sqlite.csproj" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(WhizbangNativeAotSqlite)' != 'true'">
+    <Compile Remove="Sqlite/**" />
+    <None Include="Sqlite/**" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(WhizbangNativeAotEFCore)' == 'true'">

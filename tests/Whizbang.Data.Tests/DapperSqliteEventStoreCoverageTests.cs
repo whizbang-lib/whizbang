@@ -4,6 +4,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using Dapper;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -202,7 +203,6 @@ public sealed class DapperSqliteEventStoreCoverageTests {
   private DapperSqliteEventStore _createEventStore(JsonSerializerOptions jsonOptions) {
     return new DapperSqliteEventStore(
       _testBase.ConnectionFactory,
-      _testBase.Executor,
       jsonOptions,
       new PolicyEngine());
   }
@@ -231,9 +231,7 @@ public sealed class DapperSqliteEventStoreCoverageTests {
     const string sql = @"
       INSERT INTO whizbang_event_store (stream_id, sequence_number, envelope, created_at)
       VALUES (@StreamId, @SequenceNumber, @Envelope, @CreatedAt)";
-    await _testBase.Executor.ExecuteAsync(
-      _testBase.Connection,
-      sql,
+    await _testBase.Connection.ExecuteAsync(sql,
       new {
         StreamId = streamId,
         SequenceNumber = sequenceNumber,

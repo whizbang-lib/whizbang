@@ -203,7 +203,7 @@ public class DapperDeclaredNameSpellingTests : PostgresTestBase {
   }
 
   private DapperPostgresEventStore _eventStore() => new(
-    ConnectionFactory, Executor, _options, new EventEnvelopeJsonbAdapter(_options),
+    ConnectionFactory, _options, new EventEnvelopeJsonbAdapter(_options),
     new JsonbSizeValidator(NullLogger<JsonbSizeValidator>.Instance), new PolicyEngine(), null,
     NullLogger<DapperPostgresEventStore>.Instance);
 
