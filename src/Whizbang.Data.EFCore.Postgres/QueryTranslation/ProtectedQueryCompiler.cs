@@ -11,6 +11,7 @@ using Microsoft.EntityFrameworkCore.Query.Internal;
 using Microsoft.EntityFrameworkCore.Storage;
 using Whizbang.Core.Attributes;
 using Whizbang.Core.DataProtection;
+using Whizbang.Data.EFCore.Postgres.Perspectives;
 
 #pragma warning disable EF1001 // Internal EF Core API usage: the query compiler is the one point every query passes before its parameters are extracted
 
@@ -35,14 +36,20 @@ public sealed class ProtectedQueryCompiler(
     IModel model)
     : QueryCompiler(queryContextFactory, compiledQueryCache, compiledQueryCacheKeyGenerator, database, logger, currentContext,
       evaluatableExpressionFilter, model) {
+  private readonly ICurrentDbContext _context = currentContext;
+
   /// <inheritdoc/>
   public override Expression ExtractParameters(
       Expression query,
       Dictionary<string, object?> parameters,
       IDiagnosticsLogger<DbLoggerCategory.Query> logger,
       bool compiledQuery = false,
-      bool generateContextAccessors = false) =>
-    base.ExtractParameters(
+      bool generateContextAccessors = false) {
+    // The flow that runs a query names the service's keys, not only the flow that took it from a lens: a GraphQL server
+    // takes a lens's query in its resolver and runs it in the middleware around it, whose flow the resolver's never reaches.
+    ProtectedDocumentMembers.UseKeysOf(_context.Context);
+    return base.ExtractParameters(
       ProtectedQueryRewriter.Rewrite(query, ProtectedDocuments.Current?.DefaultProjectionStorage ?? ProtectedStorage.Ciphertext),
       parameters, logger, compiledQuery, generateContextAccessors);
+  }
 }

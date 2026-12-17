@@ -83,8 +83,44 @@ public class ProtectedQueryRewriterTests {
   }
 
   [Test]
+  public async Task AProjectedSealedMember_IsReadFromItsDocumentOpenedOnTheClient_AndAPlaintextOneAsStoredAsync() {
+    var sealedMembers = _text(_rewrite(_rows.Select(r => new { r.Data.Email, r.Data.Score, r.Data.Nickname, r.Data.Region })));
+
+    await Assert.That(sealedMembers).Contains("Convert(Opened(Convert(r.Data, Object)), ProtectedAccountModel).Email")
+      .And.Contains("Convert(Opened(Convert(r.Data, Object)), ProtectedAccountModel).Score")
+      .And.Contains("Nickname = r.Data.Nickname").And.Contains("Region = r.Data.Region");
+  }
+
+  [Test]
+  public async Task AProjectionRewrittenOnce_IsLeftAsItIs_WhenRewrittenAgainAsync() {
+    var once = ProtectedQueryRewriter.Rewrite(_rows.Select(r => r.Data.Email).Expression, ProtectedStorage.Ciphertext);
+
+    var twice = ProtectedQueryRewriter.Rewrite(once, ProtectedStorage.Ciphertext);
+
+    await Assert.That(_text(twice)).IsEqualTo(_text(once));
+  }
+
+  [Test]
+  public async Task ADocumentReachedThroughAnyOtherConversion_IsOpenedTooAsync() {
+    var cast = _text(_rewrite(_rows.Select(r => ((ProtectedAccountModel)(object)r.Data).Email)));
+    var called = _text(_rewrite(_rows.Select(r => ((ProtectedAccountModel)_same(r.Data)).Email)));
+
+    await Assert.That(cast).Contains("Opened(Convert(Convert(Convert(r.Data, Object), ProtectedAccountModel), Object))");
+    await Assert.That(called).Contains("Opened(Convert(Convert(_same(Convert(r.Data, Object)), ProtectedAccountModel), Object))");
+  }
+
+  private static object _same(object document) => document;
+
+  [Test]
+  public async Task TheOpenedStandIn_IsTheDocumentItself_OnTheClientAsync() {
+    var document = new ProtectedAccountModel { Email = "ada@example.com" };
+
+    await Assert.That(ProtectedQueryRewriter.Opened(document)).IsSameReferenceAs(document);
+  }
+
+  [Test]
   public async Task Projections_PlaintextMembers_AndOperatorsThatCompareNothing_PassAsTheyAreAsync() {
-    var projected = _rows.Select(r => r.Data.Email).Take(3).Skip(1);
+    var projected = _rows.Select(r => r.Data.Nickname).Take(3).Skip(1);
     var plaintext = _rows.Where(r => r.Data.Nickname == "Ada").OrderBy(r => r.Data.Region);
 #pragma warning disable WHIZ152 // queryable under the plaintext default this test runs the guard with
     var resolvedPlaintext = _rows.Where(r => r.Data.OpenedAt > DateTime.MinValue).OrderBy(r => r.Data.Email);
