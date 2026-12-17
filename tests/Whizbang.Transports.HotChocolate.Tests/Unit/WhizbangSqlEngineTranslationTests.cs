@@ -274,4 +274,68 @@ public class WhizbangSqlEngineTranslationTests {
     await Assert.That(() => WhizbangLensDefaultFilter.Create("[1]")).Throws<ArgumentException>();
     await Assert.That(() => WhizbangLensDefaultFilter.Create(" ")).Throws<ArgumentException>();
   }
+
+  private static IValueNode _literal(string text) => Utf8GraphQLParser.Syntax.ParseValueLiteral(text);
+
+  [Test]
+  public async Task LiteralsTheInputTypesDoNotAllow_AreRefused_NotFallenBackOnAsync() {
+    // Validation keeps these from a request; the translators refuse them too, so nothing reaches SQL half-read.
+    var (provider, _) = _services(paged: true, defaultFilter: null);
+    await using var _ = provider;
+    var schema = (await provider.GetRequestExecutorAsync()).Schema;
+    var filter = (IFilterInputType)schema.Types["PerspectiveRowOfEngineItemFilterInput"];
+    var sort = (ISortInputType)schema.Types["PerspectiveRowOfEngineItemSortInput"];
+
+    await Assert.That(PerspectiveFilterTranslator.Translate(typeof(EngineItem), filter, NullValueNode.Default)).IsNull();
+    string[] refusedFilters = [
+      "{ data: 1 }",
+      "{ data: { tags: { some: 1 } } }",
+      "{ data: { name: { contains: 1 } } }",
+    ];
+    foreach (var literal in refusedFilters) {
+      await Assert.That(() => PerspectiveFilterTranslator.Translate(typeof(EngineItem), filter, _literal(literal)))
+        .Throws<GraphQLException>().Because(literal);
+    }
+    // A lone value where a list is declared is read as a list of one.
+    var single = PerspectiveFilterTranslator.Translate(typeof(EngineItem), filter, _literal("{ data: { name: { in: \"a\" } } }"));
+    await Assert.That(((QueryMembership)single!).Values).Count().IsEqualTo(1);
+
+    string[] refusedOrders = ["{ data: ASC }", "{ data: { name: 1 } }"];
+    foreach (var literal in refusedOrders) {
+      await Assert.That(() => PerspectiveSortTranslator.Translate(typeof(EngineItem), sort, _literal(literal)))
+        .Throws<GraphQLException>().Because(literal);
+    }
+    // A lone ordering object where a list is declared is read as a list of one.
+    await Assert.That(PerspectiveSortTranslator.Translate(typeof(EngineItem), sort, _literal("{ data: { name: ASC } }"))).Count().IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task FragmentsAtTheRowsLevel_ChooseTheRowPartsReadAsync() {
+    var (result, source) = await _runAsync("""
+      { items { id ...Parts ... on PerspectiveRowOfEngineItem { scope { tenantId } } } }
+      fragment Parts on PerspectiveRowOfEngineItem { data { name } }
+      """, paged: false);
+
+    await Assert.That(_error(result)).IsEmpty();
+    await Assert.That(source.Queries.Single().Select).IsEqualTo(PerspectiveRowParts.Data | PerspectiveRowParts.Scope);
+  }
+
+  [Test]
+  public async Task AskingOnlyForTheCount_ReadsTheCountAloneAsync() {
+    var (result, source) = await _runAsync("{ items { totalCount } }");
+
+    await Assert.That(_error(result)).IsEmpty();
+    await Assert.That(result.GetProperty("data").GetProperty("items").GetProperty("totalCount").GetInt32()).IsEqualTo(3);
+    await Assert.That(source.Queries.Any(q => q.Take == 0)).IsTrue();
+  }
+
+  [Test]
+  public async Task ThePagingProvider_ClaimsOnlyAWhizbangSqlLensQueryAsync() {
+    var inspector = new global::HotChocolate.Types.Descriptors.DefaultTypeInspector();
+    var provider = WhizbangSqlCursorPagingProvider.Resolve(null!, null!);
+
+    await Assert.That(provider.CanHandle(inspector.GetType(typeof(PerspectiveSqlLensQuery<EngineItem>)))).IsTrue();
+    await Assert.That(provider.CanHandle(inspector.GetType(typeof(IQueryable<PerspectiveRow<EngineItem>>)))).IsFalse();
+    await Assert.That(() => provider.CanHandle(null!)).Throws<ArgumentNullException>();
+  }
 }
