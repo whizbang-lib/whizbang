@@ -47,14 +47,12 @@ public static class IntegrityHealthFacts {
   /// (<c>resilience/legacy-composite-children#clearing-the-duplicates</c>). Recorded each maintenance cycle from the
   /// identification's counts (<see cref="Whizbang.Core.Messaging.ILegacyCompositeChildren.IdentifyAsync"/>).
   /// </summary>
+  /// <remarks>
+  /// The children waiting for the origin's answer are no health fact: waiting is their normal state between the origin's
+  /// daily re-asks, with nothing for an operator to do, so a fact for them would warn for days. Their count stays
+  /// available through the identification and <c>wh_legacy_composite_children</c>.
+  /// </remarks>
   public const string LEGACY_CHILD_ELIGIBLE_DUPLICATES = "legacy_child_eligible_duplicates";
-
-  /// <summary>
-  /// Per origin, the legacy composite children (#3184) held without the origin's position and with no copy beside them:
-  /// waiting for the origin's answer (<c>resilience/legacy-composite-children#which-kind-needs-what</c>). Recorded each
-  /// maintenance cycle from the identification's counts.
-  /// </summary>
-  public const string LEGACY_CHILD_WAITING = "legacy_child_waiting";
 }
 
 /// <summary>One recorded health fact (#3164).</summary>

@@ -204,7 +204,7 @@ internal static class IntegrityEntryPoints {
     // #3087: counts the live instances by the integrity level each heartbeat says, for a gauge; it reads the registry only.
     ["IntegrityLevelReportStep"] = EntryPointClass.NotIntegrity(METRICS),
     ["LegacyCompositeChildHealthStep"] = EntryPointClass.NotIntegrity(
-      "records the legacy composite children's identification counts as health facts for the report (#3184); it moves no history"),
+      "records the identification's count of legacy duplicates as a health fact for the report (#3184); it moves no history"),
     ["NotifyDebounceStatsCollector"] = EntryPointClass.NotIntegrity(METRICS),
     ["PendingReclamationSampler"] = EntryPointClass.NotIntegrity(METRICS),
     ["TableStatisticsCollector"] = EntryPointClass.NotIntegrity(METRICS),

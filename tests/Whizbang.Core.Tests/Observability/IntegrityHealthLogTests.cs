@@ -106,10 +106,7 @@ public class IntegrityHealthLogTests {
     integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
       Reported = true,
       Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.WithFact, "orders") {
-        Facts = [
-          new IntegrityHealthFact(IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES, 3, IntegrityHealthReportTests.RecordedAt),
-          new IntegrityHealthFact(IntegrityHealthFacts.LEGACY_CHILD_WAITING, 2, IntegrityHealthReportTests.RecordedAt),
-        ],
+        Facts = [new IntegrityHealthFact(IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES, 3, IntegrityHealthReportTests.RecordedAt)],
       }],
     });
     var (log, logger) = _log();
@@ -120,29 +117,7 @@ public class IntegrityHealthLogTests {
     await Assert.That(line).Contains("duplicates an operator can clear now").And.Contains("(legacy_child_eligible_duplicates)");
     await Assert.That(line).Contains(IntegrityHealthReport.LEGACY_DUPLICATES_DOCS_LINK)
       .Because("the line points at the docs section that says how to clear them (#3184)");
-    await Assert.That(line).Contains("legacy_child_eligible_duplicates=3, legacy_child_waiting=2")
-      .Because("both counts are stated, the eligible duplicates first as the reason");
-  }
-
-  [Test]
-  public async Task WaitingLegacyChildren_AreNamedAsSuchAsync() {
-    var (integrity, _) = IntegrityHealthReportTests.Readings();
-    integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
-      Reported = true,
-      Pairs = [new IntegrityPairHealth(IntegrityHealthReportTests.WithFact, "orders") {
-        Facts = [
-          new IntegrityHealthFact(IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES, 0, IntegrityHealthReportTests.RecordedAt),
-          new IntegrityHealthFact(IntegrityHealthFacts.LEGACY_CHILD_WAITING, 2, IntegrityHealthReportTests.RecordedAt),
-        ],
-      }],
-    });
-    var (log, logger) = _log();
-
-    log.Observe(integrity.HealthReport(), _start);
-
-    var line = logger.Entries.Single(e => e.EventId == UNHEALTHY_PAIR).Message;
-    await Assert.That(line).Contains("waiting for its answer").And.Contains("(legacy_child_waiting)");
-    await Assert.That(line).Contains(IntegrityHealthReport.LEGACY_WAITING_DOCS_LINK);
+    await Assert.That(line).Contains("facts: legacy_child_eligible_duplicates=3").Because("the count is stated with the reason");
   }
 
   [Test]

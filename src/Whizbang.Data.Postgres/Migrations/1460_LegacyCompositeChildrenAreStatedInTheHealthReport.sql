@@ -3,14 +3,16 @@
 
 -- Migration: 1460_LegacyCompositeChildrenAreStatedInTheHealthReport.sql
 -- Date: 2026-12-17
--- Description: The integrity health report states the legacy composite children that need an operator (#3184, #3164).
+-- Description: The integrity health report states the legacy composite children an operator can clear (#3184, #3164).
 --
 --              The identification of a store's legacy composite children (wh_legacy_composite_children, 1400) said which
 --              of them are duplicates an operator can clear now, but only to an operator who asked; the integrity health
 --              report (1420), the gauge and the log did not mention them. Each maintenance cycle now records the
---              identification's own counts as two health facts per origin, through the report's extension point
---              (wh_integrity_health_facts): legacy_child_eligible_duplicates and legacy_child_waiting. The report, the
---              health_facts gauge and the log pick them up with no change of their own.
+--              identification's own count of eligible duplicates per origin as a health fact, through the report's
+--              extension point (wh_integrity_health_facts): legacy_child_eligible_duplicates. The report, the
+--              health_facts gauge and the log pick it up with no change of their own. The waiting children are no fact:
+--              waiting is their normal state between the origin's daily re-asks, with nothing for an operator to do; their
+--              count stays available through wh_legacy_composite_children.
 --
 --              A per-origin count needs one thing the extension point's single upsert does not give: an origin the
 --              finder no longer names has nothing to count, and its earlier count must not stand. So:
@@ -20,13 +22,13 @@
 --                                   count of that fact above zero. A read that stopped at its bound leaves the other
 --                                   origins' counts as they were: a stale count is safer than a false zero.
 --
---              Cost: nothing on the emit, claim, inbox, outbox or apply paths. One call per fact per maintenance cycle, by
+--              Cost: nothing on the emit, claim, inbox, outbox or apply paths. One call per maintenance cycle, by
 --              the instance holding the maintainer duty: an upsert per counted origin, and an update over the fact's rows
---              of wh_integrity_health_facts, a table of one row per origin and fact. The counts are the identification's,
+--              of wh_integrity_health_facts, a table of one row per origin and fact. The count is the identification's,
 --              read once per cycle under its bound (LegacyCompositeChildOptions.MaxRowsRead), through its own indexes.
 --
---              Rolling deploys: an earlier release never calls the new function and never reads the two fact names
---              differently from any other fact; a report it builds states them as the extension point always did.
+--              Rolling deploys: an earlier release never calls the new function and never reads the fact name
+--              differently from any other fact; a report it builds states it as the extension point always did.
 --
 --              Number 1460: reserved for this change (1460 to 1469).
 --
@@ -42,7 +44,7 @@ SELECT __SCHEMA__.drop_all_overloads('wh_integrity_replace_health_fact');
 -- the earlier; when p_complete, records zero for every other origin whose count of p_fact is above zero (or below it), so
 -- an origin the finder no longer counts is not left stating an earlier count. Each row recorded is stamped p_at.
 -- <docs>resilience/stream-integrity#health-facts</docs>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LegacyCompositeChildrenApiTests.HealthFacts.cs:HealthStep_RecordsEachOriginsEligibleDuplicatesAndWaitingChildren_AndTheHealthReportStatesThemAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LegacyCompositeChildrenApiTests.HealthFacts.cs:HealthStep_RecordsEachOriginsEligibleDuplicates_AndTheHealthReportStatesThemAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LegacyCompositeChildrenApiTests.HealthFacts.cs:HealthStep_OnceTheDuplicatesAreCleared_RecordsZero_AndAnOriginNoLongerCounted_IsRecordedZeroAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LegacyCompositeChildrenApiTests.HealthFacts.cs:HealthStep_AfterAReadThatStoppedAtItsBound_LeavesTheOriginsItDidNotReachAsTheyWereAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_replace_health_fact(
@@ -72,4 +74,4 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_replace_health_fact(
 $$ LANGUAGE sql VOLATILE;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_replace_health_fact(TEXT, UUID[], BIGINT[], BOOLEAN, TIMESTAMPTZ) IS
-  '1460 (#3184, #3164): records a per-origin health fact for every origin a finder counted and, when its read was complete, zero for every other origin still stating a count of it; the legacy composite children''s counts are recorded so each maintenance cycle.';
+  '1460 (#3184, #3164): records a per-origin health fact for every origin a finder counted and, when its read was complete, zero for every other origin still stating a count of it; the legacy composite children''s eligible duplicates are recorded so each maintenance cycle.';

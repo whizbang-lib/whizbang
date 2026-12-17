@@ -19,10 +19,12 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
 /// #3184 into #3164: the legacy composite children that need an operator are stated by the integrity health report. Each
-/// maintenance cycle records the identification's own counts (never a second count) as two health facts per origin, the
-/// eligible duplicates and the children waiting on the origin's answer, through the report's extension point
+/// maintenance cycle records the identification's own count (never a second count) of the eligible duplicates per origin,
+/// the children an operator can clear now, as a health fact through the report's extension point
 /// (<c>wh_integrity_health_facts</c>); so a pair with eligible duplicates is unhealthy for that reason until they are
-/// cleared, and an origin the identification no longer names is recorded at zero once a read was complete.
+/// cleared, and an origin the identification no longer names is recorded at zero once a read was complete. Children
+/// waiting on the origin's answer are the normal state between its daily re-asks, with nothing for an operator to do, so
+/// they are no health fact: they stay countable through the identification.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/LegacyCompositeChildHealthStep.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1460_LegacyCompositeChildrenAreStatedInTheHealthReport.sql</code-under-test>
@@ -30,8 +32,11 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 public partial class LegacyCompositeChildrenApiTests {
   private const int HEALTH_MAX_ATTEMPTS = 6;
 
+  // The name a waiting count would carry, asserted absent: waiting children are never a health fact.
+  private const string WAITING_FACT = "legacy_child_waiting";
+
   [Test]
-  public async Task HealthStep_RecordsEachOriginsEligibleDuplicatesAndWaitingChildren_AndTheHealthReportStatesThemAsync() {
+  public async Task HealthStep_RecordsEachOriginsEligibleDuplicates_AndTheHealthReportStatesThemAsync() {
     await using var conn = await _openAsync();
     var origin = TrackedGuid.New().Value;
     await _auditedAsync(conn, origin);
@@ -45,11 +50,32 @@ public partial class LegacyCompositeChildrenApiTests {
     var row = await _healthRowAsync(conn, origin);
 
     await Assert.That(row.Eligible).IsEqualTo(2L).Because("the report states the eligible duplicates the identification counted");
-    await Assert.That(row.Waiting).IsEqualTo(1L).Because("and the children still waiting on the origin's answer");
+    await Assert.That(row.Waiting).IsNull()
+      .Because("a child waiting on the origin's answer is the normal state between re-asks, never a health fact");
     await Assert.That(row.Healthy).IsFalse();
     await Assert.That(row.Reason).IsEqualTo(IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES)
       .Because("the duplicates an operator can clear now are the first reason the pair is not healthy");
     await Assert.That(row.RecordedAt).IsEqualTo(_now).Because("the facts are recorded at the maintenance pass's start");
+  }
+
+  [Test]
+  public async Task HealthStep_AStoreWithOnlyWaitingChildren_ReportsTheirOriginHealthyAsync() {
+    await using var conn = await _openAsync();
+    var origin = TrackedGuid.New().Value;
+    await _auditedAsync(conn, origin);
+    _ = await _legacyAsync(conn, origin, 0);
+    _ = await _legacyAsync(conn, origin, 1);
+    var options = new StreamIntegrityOptions();
+    await using var services = _healthServices(options, _connection());
+
+    await new LegacyCompositeChildHealthStep().RunAsync(services, CancellationToken.None);
+    var row = await _healthRowAsync(conn, origin);
+    var identified = await _children(options).IdentifyAsync(origin);
+
+    await Assert.That((row.Healthy, row.Reason, row.Eligible, row.Waiting)).IsEqualTo((true, (string?)null, (long?)0L, (long?)null))
+      .Because("children waiting for the origin's daily re-ask need nothing from an operator, so the pair is not warned about for days");
+    await Assert.That(identified.CountOf(LegacyCompositeChildState.Waiting)).IsEqualTo(2L)
+      .Because("the waiting count stays available through the identification");
   }
 
   [Test]
@@ -81,8 +107,8 @@ public partial class LegacyCompositeChildrenApiTests {
     await Assert.That((before.Eligible, before.Reason)).IsEqualTo(((long?)2L, (string?)IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES));
     await Assert.That((goneRow.Eligible, goneRow.Healthy)).IsEqualTo(((long?)0L, true))
       .Because("after a complete read, an origin the identification no longer names is recorded at zero, not left at its old count");
-    await Assert.That((after.Eligible, after.Waiting)).IsEqualTo(((long?)0L, (long?)0L))
-      .Because("cleared duplicates are excluded, so the next cycle records none eligible and none waiting");
+    await Assert.That(after.Eligible).IsEqualTo(0L)
+      .Because("cleared duplicates are excluded, so the next cycle records none eligible");
     await Assert.That((after.Healthy, after.Reason)).IsEqualTo((true, (string?)null))
       .Because("a recorded zero says nothing needs attention, so the pair is healthy again");
   }
@@ -111,9 +137,9 @@ public partial class LegacyCompositeChildrenApiTests {
     var kept = await _healthRowAsync(conn, unreached);
 
     await Assert.That(report.Truncated).IsTrue().Because("one of the origin's two held children was read");
-    await Assert.That((reached.Eligible, reached.Waiting, reached.Reason))
-      .IsEqualTo(((long?)0L, (long?)1L, (string?)IntegrityHealthFacts.LEGACY_CHILD_WAITING))
-      .Because("an origin the read reached is recorded at the read's count, a floor");
+    await Assert.That((reached.Eligible, reached.Waiting, reached.Healthy))
+      .IsEqualTo(((long?)0L, (long?)null, true))
+      .Because("an origin the read reached is recorded at the read's count, a floor, and its waiting child is no health fact");
     await Assert.That((kept.Eligible, kept.Healthy)).IsEqualTo(((long?)3L, false))
       .Because("a read that stopped at its bound cannot say an origin it did not reach has none: a stale count beats a false zero");
   }
@@ -170,7 +196,7 @@ public partial class LegacyCompositeChildrenApiTests {
   private static async Task<HealthRow> _healthRowAsync(NpgsqlConnection conn, Guid origin) {
     await using var cmd = _command(conn, $"""
       SELECT r.healthy, r.reason, (r.facts ->> '{IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES}')::bigint,
-             (r.facts ->> '{IntegrityHealthFacts.LEGACY_CHILD_WAITING}')::bigint,
+             (r.facts ->> '{WAITING_FACT}')::bigint,
              (SELECT max(f.recorded_at) FROM wh_integrity_health_facts f WHERE f.origin_service_id = r.origin_service_id)
       FROM wh_integrity_health_report($2, 100) r
       WHERE r.origin_service_id = $1

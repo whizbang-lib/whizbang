@@ -19,10 +19,6 @@ public sealed record IntegrityHealthReport {
   public const string LEGACY_DUPLICATES_DOCS_LINK =
     "https://whizbang-lib.github.io/docs/v1.0.0/resilience/legacy-composite-children#clearing-the-duplicates";
 
-  /// <summary>The docs section that says what each kind of legacy composite child needs, the waiting ones among them (#3184).</summary>
-  public const string LEGACY_WAITING_DOCS_LINK =
-    "https://whizbang-lib.github.io/docs/v1.0.0/resilience/legacy-composite-children#which-kind-needs-what";
-
   /// <summary>No report: the health reading was not taken (another instance holds the maintainer duty, or the read failed).</summary>
   public static IntegrityHealthReport NotReported { get; } = new();
 

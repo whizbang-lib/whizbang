@@ -30,10 +30,11 @@ public interface ILegacyCompositeChildren {
   /// <summary>
   /// The store's legacy composite children by state, per origin, tenant and type, with a count and a sample of ids. Read
   /// only, and bounded by <see cref="LegacyCompositeChildOptions.MaxRowsRead"/> rows of each source, so it is safe to run on
-  /// a busy store. The integrity health report states its counts too: each maintenance cycle runs it once and records, per
-  /// origin, the eligible duplicates and the waiting children as the health facts
-  /// <see cref="Observability.IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES"/> and
-  /// <see cref="Observability.IntegrityHealthFacts.LEGACY_CHILD_WAITING"/>, which the report, its gauge and its log read.
+  /// a busy store. The integrity health report states its eligible duplicates too: each maintenance cycle runs it once and
+  /// records, per origin, the count an operator can clear now as the health fact
+  /// <see cref="Observability.IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES"/>, which the report, its gauge and its
+  /// log read. The waiting children are no health fact (waiting is their normal state between the origin's daily re-asks,
+  /// with nothing for an operator to do); their count is available here and through <c>wh_legacy_composite_children</c>.
   /// </summary>
   /// <docs>resilience/legacy-composite-children#in-the-integrity-health-report</docs>
   /// <param name="originServiceId">One origin, or null for every origin.</param>
