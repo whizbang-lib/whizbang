@@ -85,12 +85,13 @@ public partial class StreamOrderOneImplementationGuardTests {
   /// <summary>SQL sites allowed by exact text: the function, the text, and why it is not a second order.</summary>
   private static readonly (string Function, string Text, string Reason)[] _allowedSql = [
     ("_wh_emit_received_events", "se.origin_stream_version < applied.origin_stream_version",
-      "the receive chain judges one arriving event against the events its perspectives already applied, on the inbox "
-      + "path, from the cursor's origin marks, where reading the whole stream per event is not affordable. The #3135 "
-      + "audit found these tests over-flag (an extra rewind) when commit sequences are inverted and never under-flag; "
-      + "bringing them onto the one order is left as a follow-up of #3132"),
+      "#3165: a filter only. The receive chain screens each arriving event against the events its perspectives already "
+      + "applied, from the cursor's origin marks, on the inbox path where reading the whole stream per event is not "
+      + "affordable. On complete marks it misses no straggler (an incomplete cursor's screen, which compares with the last "
+      + "applied event alone, can; a follow-up of #3165), and every event it flags is confirmed against " + SQL_ORDER
+      + " before it is declared one (TheReceiveChain_ConfirmsEveryFlaggedStraggler_ThroughTheOneOrderAsync)"),
     ("_wh_emit_received_events", "se.origin_commit_sequence < applied.origin_commit_sequence",
-      "the same judgement, by the commit sequences where either event carries no version"),
+      "the same screen, by the commit sequences where either event carries no version; confirmed the same way"),
     ("_wh_emit_received_events", "o.origin_stream_version > se.origin_stream_version",
       "the receive chain places one arriving event before the first stored event of its origin it precedes"),
     ("_wh_emit_received_events", "o.origin_commit_sequence > se.origin_commit_sequence",
@@ -99,7 +100,8 @@ public partial class StreamOrderOneImplementationGuardTests {
       "the receive placement's last resort for an event without an origin position, after the positions and versions "
       + "(StreamOrderNeverByIdGuardTests allows it for the same reason)"),
     ("_wh_emit_received_events", "p.message_id > r.message_id", "the same, under rule 2"),
-    ("_wh_emit_received_events", "o.event_id > se.event_id", "the same, for the straggler judgement"),
+    ("_wh_emit_received_events", "o.event_id > se.event_id",
+      "the same, for the straggler screen, which the one order confirms (#3165)"),
     ("wh_continue_outbox_streams", "o.message_id <= ow.o_after_id",
       "an outbox continuation's lease boundary: the rows this instance leased in this pass, up to the id it claimed "
       + "through; it decides no received stream's order"),
@@ -164,6 +166,18 @@ public partial class StreamOrderOneImplementationGuardTests {
       .Because("the window marks a stream when the one implementation would move one of its events");
     await Assert.That(resequencer).Contains($"{SQL_ORDER}(")
       .Because("the plan is the one implementation's moves, so it cannot disagree with the window");
+  }
+
+  /// <summary>
+  /// #3165: the receive chain's straggler test is allowed above as a screen only, so the chain must confirm what it
+  /// flags through the one order; this fails if the confirmation is removed and the screen decides alone again.
+  /// </summary>
+  [Test]
+  public async Task TheReceiveChain_ConfirmsEveryFlaggedStraggler_ThroughTheOneOrderAsync() {
+    var functions = _latestDefinitions(_migrations(_migrationsDirectory()));
+
+    await Assert.That(functions["_wh_emit_received_events"]).Contains($"{SQL_ORDER}(")
+      .Because("an event the straggler screen flags is a straggler only when the one order moves it");
   }
 
   [Test]
