@@ -202,18 +202,21 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// #3155: with its indexes built the claim runs 1231's stream-order query, token for token: 1430 removes the fallback
-  /// around it and adds a notice before it, and changes nothing in it. So the indexed claim's cost is 1231's.
+  /// #3155: with its indexes built the claim runs 1231's stream-order query, token for token, in the claim's latest
+  /// definition: 1430 removed the fallback around it and added a notice before it, and the no-index branch a later
+  /// migration put back beside it is a query of its own. So the indexed claim's cost is 1231's.
   /// </summary>
   [Test]
   public async Task TheQueryTheIndexedClaimRuns_Is1231sStreamOrderQuery_TokenForTokenAsync() {
-    var earlier = _streamOrderQuery(_migrationText("1231_APerspectiveRowItsClaimerStillHoldsIsRetakenWithoutAnAttempt"),
-      "  IF v_ordered THEN\n    RETURN QUERY", "  ELSE\n");
-    var now = _streamOrderQuery(_migrationText("1430_APerspectiveClaimKeepsTheStreamOrderWithoutItsIndexes"),
-      "  END IF;\n  RETURN QUERY", "END;\n$$ LANGUAGE plpgsql;");
+    // Both read as the provider gives them, with the schema and the constants substituted alike.
+    var migrations = new PostgresMigrationProvider().GetMigrations();
+    var earlier = _streamOrderQuery(
+      migrations.Single(m => m.Name.StartsWith("1231_APerspectiveRowItsClaimerStillHoldsIsRetakenWithoutAnAttempt", StringComparison.Ordinal)).Sql);
+    var latest = migrations.Last(m => _definesTheClaim().IsMatch(m.Sql));
+    var now = _streamOrderQuery(latest.Sql);
 
-    await Assert.That(now.Length).IsGreaterThan(1000).Because("precondition: the query was found");
-    await Assert.That(now).IsEqualTo(earlier);
+    await Assert.That(now.Length).IsGreaterThan(1000).Because($"precondition: the query was found in {latest.Name}");
+    await Assert.That(now).IsEqualTo(earlier).Because($"{latest.Name} runs 1231's query when the indexes are valid");
   }
 
   /// <summary>
@@ -242,19 +245,19 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
     await Assert.That(s.Notices).DoesNotContain(PerspectiveClaimIndexNotices.UNINDEXED);
   }
 
-  private static string _migrationText(string migration) {
-    var stream = typeof(PostgresMigrationProvider).Assembly.GetManifestResourceStream($"Whizbang.Data.Postgres.Migrations.{migration}.sql")
-      ?? throw new InvalidOperationException($"{migration} is not embedded");
-    using var reader = new StreamReader(stream);
-    return reader.ReadToEnd();
-  }
+  [System.Text.RegularExpressions.GeneratedRegex(@"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+\S*claim_orphaned_perspective_events\s*\(")]
+  private static partial System.Text.RegularExpressions.Regex _definesTheClaim();
 
   [System.Text.RegularExpressions.GeneratedRegex(@"--[^\n]*")]
   private static partial System.Text.RegularExpressions.Regex _lineComment();
 
-  // The query between two markers, comments and whitespace aside.
-  private static string _streamOrderQuery(string sql, string from, string to) {
-    var start = sql.IndexOf(from, StringComparison.Ordinal) + from.Length;
+  // The query a definition runs with its indexes valid, comments and whitespace aside: the branch under IF v_ordered when
+  // the definition has one, else the one query after the notice (1430).
+  private static string _streamOrderQuery(string sql) {
+    const string branch = "  IF v_ordered THEN\n    RETURN QUERY";
+    const string single = "  END IF;\n  RETURN QUERY";
+    var branched = sql.IndexOf(branch, StringComparison.Ordinal);
+    var (start, to) = branched >= 0 ? (branched + branch.Length, "  ELSE\n") : (sql.IndexOf(single, StringComparison.Ordinal) + single.Length, "END;\n$$ LANGUAGE plpgsql;");
     var end = sql.IndexOf(to, start, StringComparison.Ordinal);
     var body = _lineComment().Replace(sql[start..end], "");
     return string.Join(' ', body.Split((char[])[' ', '\n', '\r', '\t'], StringSplitOptions.RemoveEmptyEntries));
