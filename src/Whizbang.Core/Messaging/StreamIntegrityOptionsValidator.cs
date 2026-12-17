@@ -154,6 +154,13 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it is the events one maintenance batch marks or unmarks, and a batch below one applies nothing (#2588)");
     _positive(failures, "Exclusions:LogRetention", options.Exclusions.LogRetention,
       "it is how long the exclusion audit log is kept, and an empty retention removes every entry as it is written (#2588)");
+    _atLeastOne(failures, "LegacyCompositeChildren:MaxRowsRead", options.LegacyCompositeChildren.MaxRowsRead,
+      "it is the rows one identification of legacy composite children reads of each source, and a bound below one reads none (#3184)");
+    if (options.LegacyCompositeChildren.SampleSize is < 0 or > LegacyCompositeChildOptions.MAX_SAMPLE_SIZE) {
+      failures.Add(
+        $"Whizbang:StreamIntegrity:LegacyCompositeChildren:SampleSize must be from 0 to {LegacyCompositeChildOptions.MAX_SAMPLE_SIZE} " +
+        $"(was {options.LegacyCompositeChildren.SampleSize}); it is the ids each group of legacy composite children names (#3184).");
+    }
     if (options.Exclusions.InlineLimit < 0) {
       failures.Add(
         $"Whizbang:StreamIntegrity:Exclusions:InlineLimit must not be negative (was {options.Exclusions.InlineLimit}); " +

@@ -693,6 +693,9 @@ public static class ServiceCollectionExtensions {
     services.TryAddSingleton<global::Whizbang.Core.Messaging.IIntegrityExclusions>(PostgresIntegrityExclusions.FromServices);
     // An operator's settlement of the identity-unresolved rows of an origin that will never name its children's ids (#3070).
     services.TryAddSingleton<global::Whizbang.Core.Messaging.IIdentityUnresolvedSettlement>(PostgresIdentityUnresolvedSettlement.FromServices);
+    // A store's legacy composite children by state, and the operator's cleanup of the duplicates among them (#3184), which
+    // queues an integrity exclusion the step below applies.
+    services.TryAddSingleton<global::Whizbang.Core.Messaging.ILegacyCompositeChildren>(PostgresLegacyCompositeChildren.FromServices);
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityExclusionStep>(
       IntegrityExclusionStep.FromServices));
     // The maintenance step that distills staged event metadata into routes and traces (#1726).

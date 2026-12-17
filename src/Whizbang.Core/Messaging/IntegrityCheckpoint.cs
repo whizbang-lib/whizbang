@@ -1064,6 +1064,14 @@ public sealed class StreamIntegrityOptions {
   public IntegrityExclusionOptions Exclusions { get; set; } = new();
 
   /// <summary>
+  /// Identifying a store's legacy composite children by state (<c>Whizbang:StreamIntegrity:LegacyCompositeChildren</c>,
+  /// #3184): the most rows one identification reads of each source, and the ids named per group.
+  /// </summary>
+  /// <docs>resilience/legacy-composite-children#configuration</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/LegacyCompositeChildOptionsTests.cs</tests>
+  public LegacyCompositeChildOptions LegacyCompositeChildren { get; set; } = new();
+
+  /// <summary>
   /// Publish <see cref="IntegrityDivergenceDetected"/> / <see cref="IntegrityGapDetected"/> as
   /// durable events (default <c>false</c>).
   /// </summary>
