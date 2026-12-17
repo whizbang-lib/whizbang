@@ -3,6 +3,9 @@
 
 -- Reverses 1431: _wh_emit_received_events goes back to 1355's, whose straggler test decides alone (#3165).
 
+-- <docs>fundamentals/event-store/origin-version-order#every-place-that-decides-a-position</docs>
+-- <docs>fundamentals/messaging/collective-events#a-history-change-decides-again</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReconcileRewindDeclarationSqlTests.cs:AReceivedEventStoredBehindItsCursor_RecordsWhereTheHistoryChanged_TheEarliestWhileTheFlagIsSetAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__._wh_emit_received_events(
   p_instance_id UUID,
   p_lease_expiry TIMESTAMPTZ,
