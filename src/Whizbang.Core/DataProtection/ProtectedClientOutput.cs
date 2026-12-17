@@ -27,7 +27,7 @@ namespace Whizbang.Core.DataProtection;
 /// or sends it.
 /// </para>
 /// </remarks>
-/// <docs>fundamentals/security/subject-data-protection#the-field-envelope</docs>
+/// <docs>fundamentals/security/subject-data-protection#output-to-callers</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedClientOutputTests.cs</tests>
 public static class ProtectedClientOutput {
   /// <summary>The framework's combined options, for output to a caller.</summary>
@@ -60,7 +60,7 @@ public static class ProtectedClientOutput {
 }
 
 /// <summary>The converter the generator attaches to a protected member: what <see cref="ProtectedClientOutput"/> takes off.</summary>
-/// <docs>fundamentals/security/subject-data-protection#the-field-envelope</docs>
+/// <docs>fundamentals/security/subject-data-protection#output-to-callers</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedClientOutputTests.cs</tests>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface IProtectedMemberConverter {
