@@ -24,9 +24,13 @@ public sealed record FanOutMissCheck(
   IReadOnlyList<FanOutKeyTaken> Keys,
   IReadOnlyCollection<Guid> Folded);
 
-/// <summary>A stream a row's fan-out key holds, and where the row took it (<see cref="CollectiveReplayStart"/>'s position).</summary>
+/// <summary>
+/// A stream a row's fan-out key holds, and where the row took it (<see cref="CollectiveReplayStart"/>'s position). The
+/// lookup decides which foreign events follow it by <see cref="CollectiveReplayStart.FollowsStart(bool, long?, long?)"/>'s
+/// rule (#3154), commit sequences alone: the start names a position when either value is set.
+/// </summary>
 /// <param name="KeyStreamId">The foreign stream.</param>
-/// <param name="AfterCommitSequence">The commit sequence of the event the row took the key at, when it has one.</param>
-/// <param name="AfterEventId">That event's id.</param>
+/// <param name="AfterCommitSequence">The start's commit sequence (<see cref="CollectiveReplayStart.StartSequence"/>), or null while the event the row took the key at is not stamped.</param>
+/// <param name="AfterEventId">That event's id; it names the start, and is never compared as an order.</param>
 /// <docs>fundamentals/perspectives/multi-stream#live-comes-out-as-replay</docs>
 public sealed record FanOutKeyTaken(Guid KeyStreamId, long? AfterCommitSequence, Guid? AfterEventId);

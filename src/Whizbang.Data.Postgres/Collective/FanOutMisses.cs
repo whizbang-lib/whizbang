@@ -9,7 +9,7 @@ namespace Whizbang.Data.Postgres.Collective;
 
 /// <summary>
 /// The lookup after a live write of a row a fan-out targets (#2622): one call of <c>wh_rewind_row_fan_outs_missed</c>
-/// (migration 761), which only reads unless the write missed a foreign event the sink applied, and then rewinds the row.
+/// (migration 761, its last word 1450), which only reads unless the write missed a foreign event the sink applied, and then rewinds the row.
 /// </summary>
 /// <docs>fundamentals/perspectives/multi-stream#live-comes-out-as-replay</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FanOutMissedRewindSqlTests.cs:AMissedAppliedFanOut_RewindsTheRow_AndAnyOtherFanOutDoesNotAsync</tests>

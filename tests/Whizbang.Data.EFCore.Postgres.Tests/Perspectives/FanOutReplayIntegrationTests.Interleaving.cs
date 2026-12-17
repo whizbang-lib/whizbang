@@ -202,6 +202,73 @@ public partial class FanOutReplayIntegrationTests {
   }
 
   /// <summary>
+  /// #3154: the race above, with the stamper behind: the order takes the customer at OrderPlaced while it is unstamped,
+  /// and the rename that commits after it has an id derived from an older cause (#2274), so by id it sorts before
+  /// OrderPlaced. Neither is numbered when the write's lookup runs. The stamper then numbers them in the order they
+  /// committed, and a replay folds the rename after OrderPlaced, so the live row must come out the same: the lookup reads
+  /// the rename as following the key, never placing it by its id.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#live-comes-out-as-replay</docs>
+  [Test]
+  public async Task Live_TheRaceWithTheKeyUnstamped_AndARenameDerivedFromAnOlderCause_ComesOutAsItsReplay_OnceStampedAsync() {
+    await using var sp = _buildServices();
+    var (customer, order) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    var derived = Guid.CreateVersion7(DateTimeOffset.UnixEpoch.AddYears(40));
+    var placed = await _appendAsync(sp, order, _placed(order, customer, "Acme"), stamp: false);
+    _hold.At(customer, () => _renameAsync(sp, customer, "Acme Ltd", derived, stamp: false));
+    await _applyLiveAsync(sp, order);
+
+    await Assert.That(_hold.Released).IsTrue().Because("the control: the runner read the customer's stream, and the sink committed then");
+    await Assert.That(derived.CompareTo(placed)).IsLessThan(0).Because("the control: by id the rename sorts before OrderPlaced");
+    await Assert.That(await _scalarAsync<long>(
+        $"SELECT count(*) FROM wh_event_store WHERE commit_sequence IS NULL AND event_id IN ('{placed}', '{derived}')"))
+      .IsEqualTo(2L).Because("the control: neither event is stamped while the order is written");
+
+    // The drain takes up the rewind the write flagged, before the stamper catches up; then the stamper runs.
+    await _drainFlaggedRewindAsync(sp, order);
+    await _executeAsync("SELECT stamp_pending_commit_sequences()");
+    await Assert.That(await _scalarAsync<bool>(
+        $"SELECT (SELECT commit_sequence FROM wh_event_store WHERE event_id = '{placed}') "
+        + $"< (SELECT commit_sequence FROM wh_event_store WHERE event_id = '{derived}')"))
+      .IsTrue().Because("the control: the stamper numbers OrderPlaced before the rename that committed after it");
+
+    var live = await _rowsAsync(sp, [order]);
+    await _rebuildAsync(sp, [order]);
+    await Assert.That(await _rowsAsync(sp, [order])).IsEquivalentTo(live).Because("the live row comes out as its replay");
+    await Assert.That(live[order].Name).IsEqualTo("Acme Ltd").Because("the replay folds the rename after OrderPlaced");
+  }
+
+  /// <summary>
+  /// #3192: a replay places a fan-out among the row's own events by commit order alone. The rename commits after
+  /// OrderMoved, and live the sink applies it after the row folded OrderMoved; with the stamper behind it is unstamped, and
+  /// its id, derived from an older cause, sorts before OrderMoved's. Placed by its id the replay folded it before OrderMoved,
+  /// whose copied name then won; an unstamped event is numbered after every stamped one, so it folds last, as live.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#live-comes-out-as-replay</docs>
+  [Test]
+  public async Task Rebuild_WithTheStamperBehind_FoldsAnUnstampedRenameAfterTheStampedEventItCommittedAfter_AsLiveAsync() {
+    await using var sp = _buildServices();
+    var (customer, order) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    var derived = Guid.CreateVersion7(DateTimeOffset.UnixEpoch.AddYears(40));
+    await _ownAsync(sp, order, _placed(order, customer, "Acme"));
+    var moved = await _ownAsync(sp, order, new FanOutReplayOrderMoved { OrderId = order, CustomerId = customer, CustomerName = "Copied" });
+    await _renameAsync(sp, customer, "Acme Ltd", derived, stamp: false);
+
+    await Assert.That(derived.CompareTo(moved)).IsLessThan(0).Because("the control: by id the rename sorts before OrderMoved");
+    await Assert.That(await _scalarAsync<long>($"SELECT count(*) FROM wh_event_store WHERE event_id = '{derived}' AND commit_sequence IS NULL"))
+      .IsEqualTo(1L).Because("the control: the rename is not stamped when the row is replayed");
+    await _assertRebuildIsLiveAsync(sp, [order], expectedName: "Acme Ltd",
+      because: "the control: live, the sink applied the rename after the row folded OrderMoved");
+  }
+
+  // What the drain does with a cursor a write flagged: rewinds the row from the flagged event. Nothing when none is flagged.
+  private async Task _drainFlaggedRewindAsync(ServiceProvider sp, Guid order) {
+    if (await _rewindTriggerAsync(order) is Guid trigger) {
+      await _rewindAsync(sp, order, trigger);
+    }
+  }
+
+  /// <summary>
   /// No miss, no write: a live batch whose row holds every applied fan-out of its key flags nothing.
   /// </summary>
   /// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-lookup-not-lock</docs>
