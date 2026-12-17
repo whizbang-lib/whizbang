@@ -14,6 +14,7 @@ using TUnit.Core.Interfaces;
 using Whizbang.Core;
 using Whizbang.Core.Lenses;
 using Whizbang.Core.Perspectives;
+using Whizbang.Core.Querying;
 using Whizbang.Core.Security;
 using Whizbang.Core.Startup;
 using Whizbang.Core.Workers;
@@ -29,7 +30,7 @@ namespace Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline;
 /// database, a subject key store for the protected model, the GraphQL server with the generated lens fields, and the
 /// seed rows of every baseline model. Nothing writes after the seed, so every test reads the same rows.
 /// </summary>
-public sealed class BaselineHost : IAsyncInitializer, IAsyncDisposable {
+public abstract class BaselineHost(QueryEngine engine) : IAsyncInitializer, IAsyncDisposable {
   /// <summary>The tenant every query runs as.</summary>
   public const string TENANT = "tenant-a";
 
@@ -39,6 +40,9 @@ public sealed class BaselineHost : IAsyncInitializer, IAsyncDisposable {
   private PerTestDatabase _service;
   private PerTestDatabase _keys;
   private IHost? _host;
+
+  /// <summary>The engine this service runs its generated lens fields on.</summary>
+  public QueryEngine Engine { get; } = engine;
 
   /// <summary>The GraphQL executor of the started service.</summary>
   public IRequestExecutor Executor { get; private set; } = null!;
@@ -56,7 +60,11 @@ public sealed class BaselineHost : IAsyncInitializer, IAsyncDisposable {
     _keys = await PerTestDatabaseFactory.CreateAsync("gql_keys");
 
     var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { EnvironmentName = Environments.Production });
-    builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:db"] = _service.ConnectionString });
+    builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> {
+      ["ConnectionStrings:db"] = _service.ConnectionString,
+      // The engine the generated lens fields run on, set the way a service sets it (#3166).
+      ["Whizbang:Core:QueryEngine"] = Engine.ToString(),
+    });
     builder.Logging.SetMinimumLevel(LogLevel.Warning);
     builder.Services.Configure<SchemaInitializationOptions>(o => o.NonBlockingSchemaInit = false);
     _ = builder.Services.AddWhizbang().WithEFCore<BaselineDbContext>().WithDriver.Postgres;
@@ -66,9 +74,8 @@ public sealed class BaselineHost : IAsyncInitializer, IAsyncDisposable {
     });
     builder.Services.Replace(ServiceDescriptor.Singleton(new MessageSecurityOptions { AllowAnonymous = true }));
     _addLenses(builder.Services);
+    // No query type of the host's own: the generated registration adds the one its fields extend (#3178).
     builder.Services.AddGraphQL()
-      // The generated lens fields extend the application's query type, so a host declares one.
-      .AddQueryType(d => d.Name(OperationTypeNames.Query))
       .AddWhizbangLenses()
       .AddWhizbangLensQueries()
       // The reason each error case fails today is part of the baseline.
@@ -118,6 +125,7 @@ public sealed class BaselineHost : IAsyncInitializer, IAsyncDisposable {
     if (_keys.Name is not null) {
       await PerTestDatabaseFactory.DropAsync(_keys.Name);
     }
+    GC.SuppressFinalize(this);
   }
 
   // Each lens interface is answered by the model's registered lens query, as an application's lens class does.
@@ -137,3 +145,9 @@ public sealed class BaselineHost : IAsyncInitializer, IAsyncDisposable {
     services.AddScoped<ICatalogInventoryLens, CatalogInventoryLens>();
   }
 }
+
+/// <summary>The baseline service on Entity Framework Core's LINQ pipeline, as generated lens fields ran before #3166.</summary>
+public sealed class EFCoreEngineBaselineHost() : BaselineHost(QueryEngine.EFCore);
+
+/// <summary>The baseline service on Whizbang's SQL engine (#3166).</summary>
+public sealed class SqlEngineBaselineHost() : BaselineHost(QueryEngine.WhizbangSql);

@@ -60,6 +60,14 @@ public static class BaselineCases {
     _s("note: { in: [\"n2\", null] }", "s1,s2"),
     _s("note: { contains: \"n\" }", "s2,s3,s4"),
 
+    // ---- char: a one-character string ----
+    _s("grade: { eq: \"A\" }", "s1,s4"),
+    _s("grade: { neq: \"A\" }", "s2,s3"),
+    _s("grade: { in: [\"B\", \"C\"] }", "s2,s3"),
+    _sOrder("{ data: { grade: DESC } }, { data: { count: ASC } }", "s3,s2,s1,s4"),
+    // A comparison takes exactly one character.
+    _s("grade: { eq: \"AB\" }", "error: one-character string"),
+
     // ---- integers ----
     _s("count: { eq: 2 }", "s2"),
     _s("count: { neq: 2 }", "s1,s3,s4"),
@@ -272,6 +280,12 @@ public static class BaselineCases {
     _x("catalogInventory", "lastUpdated: { lt: \"2026-02-15T00:00:00Z\" }", "i1,i2"),
     _xOrder("catalogInventory", "{ data: { quantity: DESC } }", "i1,i3,i2"),
   ];
+
+  /// <summary>The answer the Entity Framework Core engine gives: today's, recorded fixes included.</summary>
+  /// <param name="case">The case.</param>
+  /// <returns>The answer.</returns>
+  public static string EFCoreAnswer(BaselineCase @case) =>
+    IntentionalDifferences.TryGetValue(@case, out var difference) ? difference.Today : @case.Expected;
 
   /// <summary>
   /// The cases whose answer today is wrong: the case, today's answer, and why it is wrong. The baseline asserts today's

@@ -22,16 +22,56 @@ public sealed record CharItem {
 }
 
 /// <summary>
-/// Member kinds that have no filtering or sorting today because HotChocolate cannot build the schema for them at all
-/// (#3166). Each is pinned on its own schema: in the shared one it would stop every lens from building. Supporting one is
-/// an owner decision, not a regression the SQL provider has to preserve.
+/// A <c>char</c> member (#3166). HotChocolate cannot build a schema for one, so before Whizbang's SQL engine no lens with
+/// a <c>char</c> member could be served at all. The SQL engine maps it to a one-character String, in its output, its
+/// filter input and its sort input; the EFCore engine still refuses it at its filter input, unchanged, since a String
+/// filter over a <c>char</c> would fail in LINQ.
 /// </summary>
 [Category("Integration")]
 [Category("Postgres")]
 public sealed class UnsupportedMemberKindBaselineTests {
   [Test]
-  public async Task CharMember_StopsTheLensSchemaFromBuildingTodayAsync() {
+  public async Task CharMember_OnTheEFCoreEngine_IsAStringInTheSchemaAsync() {
+    await using var provider = _schema(Core.Querying.QueryEngine.EFCore);
+
+    var executor = await provider.GetRequestExecutorAsync();
+    var filtered = await executor.ExecuteAsync("{ charItems(where: { data: { grade: { eq: \"A\" } } }, order: [{ data: { grade: DESC } }]) { data { grade } } }");
+
+    await Assert.That(executor.Schema.ToString()).Contains("grade: StringOperationFilterInput");
+    await Assert.That(_compact(filtered.ToJson())).IsEqualTo("{\"data\":{\"charItems\":[{\"data\":{\"grade\":\"A\"}}]}}");
+    var sorted = await executor.ExecuteAsync("{ charItems(order: [{ data: { grade: DESC } }]) { data { grade } } }");
+    await Assert.That(_compact(sorted.ToJson())).IsEqualTo("{\"data\":{\"charItems\":[{\"data\":{\"grade\":\"B\"}},{\"data\":{\"grade\":\"A\"}}]}}");
+  }
+
+  [Test]
+  public async Task CharMember_IsAOneCharacterString_OnTheSqlEngineAsync() {
+    await using var provider = _schema(Core.Querying.QueryEngine.WhizbangSql);
+
+    var executor = await provider.GetRequestExecutorAsync();
+    var sdl = executor.Schema.ToString();
+
+    await Assert.That(sdl).Contains("grade: String!");
+    await Assert.That(sdl).Contains("grade: StringOperationFilterInput");
+    await Assert.That(sdl).Contains("grade: SortEnumType");
+  }
+
+  private static string _compact(string json) => string.Concat(json.Where(c => !char.IsWhiteSpace(c)));
+
+  private static readonly PerspectiveRow<CharItem>[] _rows = [_row("A"), _row("B")];
+
+  private static PerspectiveRow<CharItem> _row(string grade) => new() {
+    Id = Guid.Parse(grade == "A" ? "01900000-0000-7000-8000-0000000000c1" : "01900000-0000-7000-8000-0000000000c2"),
+    Data = new CharItem { Grade = grade[0] },
+    Metadata = new PerspectiveMetadata(),
+    Scope = new PerspectiveScope(),
+    CreatedAt = DateTime.UnixEpoch,
+    UpdatedAt = DateTime.UnixEpoch,
+    Version = 1,
+  };
+
+  private static ServiceProvider _schema(Core.Querying.QueryEngine engine) {
     var services = new ServiceCollection();
+    services.Configure<Core.Configuration.WhizbangCoreOptions>(options => options.QueryEngine = engine);
     services.AddGraphQL()
       .AddWhizbangLenses()
       .AddQueryType(d => d.Name(OperationTypeNames.Query)
@@ -39,11 +79,7 @@ public sealed class UnsupportedMemberKindBaselineTests {
         .Type<ListType<ObjectType<PerspectiveRow<CharItem>>>>()
         .UseFiltering<FilterInputType<PerspectiveRow<CharItem>>>()
         .UseSorting<SortInputType<PerspectiveRow<CharItem>>>()
-        .Resolve(_ => Array.Empty<PerspectiveRow<CharItem>>().AsQueryable()));
-    await using var provider = services.BuildServiceProvider();
-
-    var refused = await Assert.That(async () => await provider.GetRequestExecutorAsync()).Throws<SchemaException>();
-
-    await Assert.That(refused!.Message).Contains("The type of the member Grade of the declaring type CharItem is unknown");
+        .Resolve(_ => _rows.AsQueryable()));
+    return services.BuildServiceProvider();
   }
 }

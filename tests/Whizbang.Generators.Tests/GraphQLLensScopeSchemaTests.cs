@@ -300,6 +300,9 @@ public class GraphQLLensScopeSchemaTests {
     var declarations = lensDeclaration + "\npublic interface IItemLens : ILensQuery<ItemModel> { }";
     var assembly = _compileWithGenerator(_source(declarations, "", withLens: true));
     var services = new ServiceCollection();
+    // The lens's own in-memory query answers the field: the EFCore engine's path. The SQL engine's is covered against a
+    // database by the two-engine baseline (Whizbang.Transports.HotChocolate.Postgres.Integration.Tests).
+    services.Configure<Whizbang.Core.Configuration.WhizbangCoreOptions>(options => options.QueryEngine = Whizbang.Core.Querying.QueryEngine.EFCore);
     services.AddSingleton(
         assembly.GetType("ScopeApp.IItemLens", throwOnError: true)!,
         assembly.GetType("ScopeApp.ItemLens", throwOnError: true)!);

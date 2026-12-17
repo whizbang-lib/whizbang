@@ -22,8 +22,8 @@ namespace Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline;
 /// <code-under-test>src/Whizbang.Generators/PerspectiveQueryMemberGenerator.cs</code-under-test>
 [Category("Integration")]
 [Category("Postgres")]
-[ClassDataSource<BaselineHost>(Shared = SharedType.PerTestSession)]
-public sealed class MemberMapBaselineTests(BaselineHost host) {
+[ClassDataSource<SqlEngineBaselineHost>(Shared = SharedType.PerTestSession)]
+public sealed class MemberMapBaselineTests(SqlEngineBaselineHost host) {
   /// <summary>The model of every baseline lens.</summary>
   public static IEnumerable<Func<Type>> Models() => new[] {
     typeof(ScalarItem), typeof(ShapeItem), typeof(DictionaryItem), typeof(PolymorphicItem), typeof(VectorItem),

@@ -19,6 +19,12 @@ namespace Whizbang.Transports.HotChocolate.Generators;
 public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
   private const string GRAPHQL_LENS_ATTRIBUTE_NAME = "Whizbang.Transports.HotChocolate.GraphQLLensAttribute";
   private const string LENS_QUERY_INTERFACE_NAME = "Whizbang.Core.Lenses.ILensQuery";
+  private const string ENGINE_TYPE_NAME = "global::Whizbang.Transports.HotChocolate.Querying.WhizbangLensQueryEngine";
+  private const string PAGING_PROVIDER_TYPE_NAME = "global::Whizbang.Transports.HotChocolate.Querying.WhizbangSqlCursorPagingProvider";
+  private const string READ_ALL_TYPE_NAME = "global::Whizbang.Transports.HotChocolate.Querying.WhizbangSqlLensFieldMiddleware";
+  private const string SQL_QUERY_TYPE_NAME = "global::Whizbang.Transports.HotChocolate.Querying.PerspectiveSqlLensQuery";
+  private const string DEFAULT_FILTER_TYPE_NAME = "global::Whizbang.Transports.HotChocolate.Querying.WhizbangLensDefaultFilter";
+  private const string SOURCE_TYPE_NAME = "global::Whizbang.Core.Querying.IPerspectiveQuerySource";
   private const string SCOPES_TYPE_NAME = "global::Whizbang.Transports.HotChocolate.GraphQLLensScopes";
   private const string SCOPE_RESOLVER_TYPE_NAME = "global::Whizbang.Transports.HotChocolate.GraphQLLensScopeResolver";
   private const string ROW_TYPE_SUFFIX = "LensRowType";
@@ -32,6 +38,22 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
       ("Scope", ["Scope"]),
       ("SystemFields", ["Id", "CreatedAt", "UpdatedAt", "Version"])
   ];
+
+  /// <summary>
+  /// WHIZ065: a lens declares a <c>DefaultFilter</c> with filtering turned off (#3180). The default filter is ANDed into
+  /// the lens's filter argument, which a lens without filtering does not have, so the lens would return rows its default
+  /// excludes.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz065</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/GraphQLLensDefaultFilterGeneratorTests.cs</tests>
+  public static readonly DiagnosticDescriptor DefaultFilterNeedsFiltering = new(
+    id: "WHIZ065",
+    title: "GraphQL lens default filter needs filtering",
+    messageFormat: "The GraphQL lens '{0}' declares a DefaultFilter with EnableFiltering = false. The default filter is merged into the lens's filter argument; turn filtering on, or remove the default filter.",
+    category: "Whizbang.GraphQL",
+    defaultSeverity: DiagnosticSeverity.Error,
+    isEnabledByDefault: true,
+    helpLinkUri: "https://whizbang-lib.github.io/docs/operations/diagnostics/whiz065");
 
   /// <inheritdoc />
   public void Initialize(IncrementalGeneratorInitializationContext context) {
@@ -103,6 +125,7 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
     var enableProjection = AttributeUtilities.GetBoolValue(graphQLLensAttr, "EnableProjection", true);
     var defaultPageSize = AttributeUtilities.GetIntValue(graphQLLensAttr, "DefaultPageSize", 10);
     var maxPageSize = AttributeUtilities.GetIntValue(graphQLLensAttr, "MaxPageSize", 100);
+    var defaultFilter = AttributeUtilities.GetStringValue(graphQLLensAttr, "DefaultFilter");
 
     return new GraphQLLensInfo(
         InterfaceName: TypeNameUtilities.FullyQualified(symbol),
@@ -115,7 +138,9 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
         EnableProjection: enableProjection,
         DefaultPageSize: defaultPageSize,
         MaxPageSize: maxPageSize,
-        Namespace: TypeNameUtilities.Display(TypeNameUtilities.NamespaceOf(symbol))
+        Namespace: TypeNameUtilities.Display(TypeNameUtilities.NamespaceOf(symbol)),
+        DefaultFilter: defaultFilter,
+        Location: symbol.Locations.FirstOrDefault()
     );
   }
 
@@ -128,6 +153,12 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
 
     // Filter nulls to ensure type safety
     var validLenses = lenses.Where(l => l is not null).Select(l => l!).ToImmutableArray();
+
+    // A default filter is merged into the lens's filter argument, so a lens without filtering has nowhere to put it.
+    foreach (var lens in validLenses.Where(l => l.DefaultFilter is { Length: > 0 } && !l.EnableFiltering)) {
+      context.ReportDiagnostic(Diagnostic.Create(DefaultFilterNeedsFiltering, lens.Location, lens.QueryName));
+    }
+    validLenses = [.. validLenses.Where(l => l.DefaultFilter is not { Length: > 0 } || l.EnableFiltering)];
 
     if (validLenses.IsEmpty) {
       return;
@@ -195,25 +226,46 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
     var rowType = pascalName + ROW_TYPE_SUFFIX;
     var row = $"PerspectiveRow<{lens.ModelTypeName}>";
 
+    // The engine is read once, when the schema is built (#3166). On Whizbang's SQL engine the field resolves to a query not
+    // yet run, which the middleware complete and paging (or the field's last step) runs through the model's query source;
+    // on Entity Framework Core the field is exactly what it was before the engine existed.
     sb.AppendLine($"    // {lens.QueryName}: the {lens.InterfaceName} lens.");
+    sb.AppendLine($"    if ({ENGINE_TYPE_NAME}.IsSql(descriptor.Extend().Context)) {{");
+    _appendField(sb, lens, fieldName, rowType, row, sql: true);
+    sb.AppendLine("    } else {");
+    _appendField(sb, lens, fieldName, rowType, row, sql: false);
+    sb.AppendLine("    }");
+    return sb.ToString();
+  }
+
+  private static void _appendField(StringBuilder sb, GraphQLLensInfo lens, string fieldName, string rowType, string row, bool sql) {
     sb.AppendLine($"    descriptor.Field(\"{fieldName}\")");
     sb.AppendLine($"      .Description(\"Results from the {lens.InterfaceName} lens.\")");
     if (lens.EnablePaging) {
-      sb.AppendLine($"      .UsePaging<{rowType}>(options: new PagingOptions {{ DefaultPageSize = {lens.DefaultPageSize.ToString(CultureInfo.InvariantCulture)}, MaxPageSize = {lens.MaxPageSize.ToString(CultureInfo.InvariantCulture)} }})");
+      var provider = sql ? $"resolvePagingProvider: {PAGING_PROVIDER_TYPE_NAME}.Resolve, " : "";
+      sb.AppendLine($"      .UsePaging<{rowType}>({provider}options: new PagingOptions {{ DefaultPageSize = {lens.DefaultPageSize.ToString(CultureInfo.InvariantCulture)}, MaxPageSize = {lens.MaxPageSize.ToString(CultureInfo.InvariantCulture)} }})");
     } else {
       sb.AppendLine($"      .Type<NonNullType<ListType<NonNullType<{rowType}>>>>()");
+      if (sql) {
+        sb.AppendLine($"      .Use({READ_ALL_TYPE_NAME}.ReadAll)");
+      }
     }
     if (lens.EnableProjection) {
       sb.AppendLine($"      .UseProjection<{row}>()");
     }
     if (lens.EnableFiltering) {
-      sb.AppendLine($"      .UseFiltering<{pascalName}{FILTER_TYPE_SUFFIX}>()");
+      sb.AppendLine($"      .UseFiltering<{_pascalName(lens.QueryName)}{FILTER_TYPE_SUFFIX}>()");
+      if (lens.DefaultFilter is { Length: > 0 } defaultFilter) {
+        // Inside filtering, so the request's filter is replaced by { and: [default, request] } before either engine reads it.
+        sb.AppendLine($"      .Use({DEFAULT_FILTER_TYPE_NAME}.Create(@\"{defaultFilter.Replace("\"", "\"\"")}\"))");
+      }
     }
     if (lens.EnableSorting) {
-      sb.AppendLine($"      .UseSorting<{pascalName}{SORT_TYPE_SUFFIX}>()");
+      sb.AppendLine($"      .UseSorting<{_pascalName(lens.QueryName)}{SORT_TYPE_SUFFIX}>()");
     }
-    sb.AppendLine($"      .Resolve(context => context.Service<{lens.InterfaceName}>().Query);");
-    return sb.ToString();
+    sb.AppendLine(sql
+      ? $"      .Resolve(context => new {SQL_QUERY_TYPE_NAME}<{lens.ModelTypeName}>(context.Service<{SOURCE_TYPE_NAME}<{lens.ModelTypeName}>>()));"
+      : $"      .Resolve(context => context.Service<{lens.InterfaceName}>().Query);");
   }
 
   /// <summary>

@@ -1,0 +1,2814 @@
+schema {
+  query: Query
+}
+
+type Query {
+  "Results from the global::Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline.IScalarItemLens lens."
+  scalarItems(
+    "Returns the first _n_ elements from the list."
+    first: Int
+    "Returns the elements in the list that come after the specified cursor."
+    after: String
+    "Returns the last _n_ elements from the list."
+    last: Int
+    "Returns the elements in the list that come before the specified cursor."
+    before: String
+    where: ScalarItemsRowFilterInput
+    order: [ScalarItemsRowSortInput!]
+  ): ScalarItemsConnection
+  "Results from the global::Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline.IShapeItemLens lens."
+  shapeItems(
+    "Returns the first _n_ elements from the list."
+    first: Int
+    "Returns the elements in the list that come after the specified cursor."
+    after: String
+    "Returns the last _n_ elements from the list."
+    last: Int
+    "Returns the elements in the list that come before the specified cursor."
+    before: String
+    where: ShapeItemsRowFilterInput
+    order: [ShapeItemsRowSortInput!]
+  ): ShapeItemsConnection
+  "Results from the global::Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline.IDictionaryItemLens lens."
+  dictionaryItems(
+    "Returns the first _n_ elements from the list."
+    first: Int
+    "Returns the elements in the list that come after the specified cursor."
+    after: String
+    "Returns the last _n_ elements from the list."
+    last: Int
+    "Returns the elements in the list that come before the specified cursor."
+    before: String
+    where: DictionaryItemsRowFilterInput
+    order: [DictionaryItemsRowSortInput!]
+  ): DictionaryItemsConnection
+  "Results from the global::Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline.IPolymorphicItemLens lens."
+  polymorphicItems(
+    "Returns the first _n_ elements from the list."
+    first: Int
+    "Returns the elements in the list that come after the specified cursor."
+    after: String
+    "Returns the last _n_ elements from the list."
+    last: Int
+    "Returns the elements in the list that come before the specified cursor."
+    before: String
+    where: PolymorphicItemsRowFilterInput
+    order: [PolymorphicItemsRowSortInput!]
+  ): PolymorphicItemsConnection
+  "Results from the global::Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline.IVectorItemLens lens."
+  vectorItems(
+    "Returns the first _n_ elements from the list."
+    first: Int
+    "Returns the elements in the list that come after the specified cursor."
+    after: String
+    "Returns the last _n_ elements from the list."
+    last: Int
+    "Returns the elements in the list that come before the specified cursor."
+    before: String
+    where: VectorItemsRowFilterInput
+    order: [VectorItemsRowSortInput!]
+  ): VectorItemsConnection
+  "Results from the global::Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline.IPhysicalExtractedItemLens lens."
+  physicalExtractedItems(
+    "Returns the first _n_ elements from the list."
+    first: Int
+    "Returns the elements in the list that come after the specified cursor."
+    after: String
+    "Returns the last _n_ elements from the list."
+    last: Int
+    "Returns the elements in the list that come before the specified cursor."
+    before: String
+    where: PhysicalExtractedItemsRowFilterInput
+    order: [PhysicalExtractedItemsRowSortInput!]
+  ): PhysicalExtractedItemsConnection
+  "Results from the global::Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline.IPhysicalSplitItemLens lens."
+  physicalSplitItems(
+    "Returns the first _n_ elements from the list."
+    first: Int
+    "Returns the elements in the list that come after the specified cursor."
+    after: String
+    "Returns the last _n_ elements from the list."
+    last: Int
+    "Returns the elements in the list that come before the specified cursor."
+    before: String
+    where: PhysicalSplitItemsRowFilterInput
+    order: [PhysicalSplitItemsRowSortInput!]
+  ): PhysicalSplitItemsConnection
+  "Results from the global::Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline.IProtectedItemLens lens."
+  protectedItems(
+    "Returns the first _n_ elements from the list."
+    first: Int
+    "Returns the elements in the list that come after the specified cursor."
+    after: String
+    "Returns the last _n_ elements from the list."
+    last: Int
+    "Returns the elements in the list that come before the specified cursor."
+    before: String
+    where: ProtectedItemsRowFilterInput
+    order: [ProtectedItemsRowSortInput!]
+  ): ProtectedItemsConnection
+  "Results from the global::Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline.IOrderLens lens."
+  orders(
+    "Returns the first _n_ elements from the list."
+    first: Int
+    "Returns the elements in the list that come after the specified cursor."
+    after: String
+    "Returns the last _n_ elements from the list."
+    last: Int
+    "Returns the elements in the list that come before the specified cursor."
+    before: String
+    where: OrdersRowFilterInput
+    order: [OrdersRowSortInput!]
+  ): OrdersConnection
+  "Results from the global::Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline.IProductLens lens."
+  products(
+    "Returns the first _n_ elements from the list."
+    first: Int
+    "Returns the elements in the list that come after the specified cursor."
+    after: String
+    "Returns the last _n_ elements from the list."
+    last: Int
+    "Returns the elements in the list that come before the specified cursor."
+    before: String
+    where: ProductsRowFilterInput
+    order: [ProductsRowSortInput!]
+  ): ProductsConnection
+  "Results from the global::Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline.IFilterOnlyLens lens."
+  filteredItems(where: FilteredItemsRowFilterInput): [FilteredItemsRow!]!
+  "Results from the global::Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline.ICatalogProductLens lens."
+  catalogProducts(
+    "Returns the first _n_ elements from the list."
+    first: Int
+    "Returns the elements in the list that come after the specified cursor."
+    after: String
+    "Returns the last _n_ elements from the list."
+    last: Int
+    "Returns the elements in the list that come before the specified cursor."
+    before: String
+    where: CatalogProductsRowFilterInput
+    order: [CatalogProductsRowSortInput!]
+  ): CatalogProductsConnection
+  "Results from the global::Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline.ICatalogInventoryLens lens."
+  catalogInventory(
+    "Returns the first _n_ elements from the list."
+    first: Int
+    "Returns the elements in the list that come after the specified cursor."
+    after: String
+    "Returns the last _n_ elements from the list."
+    last: Int
+    "Returns the elements in the list that come before the specified cursor."
+    before: String
+    where: CatalogInventoryRowFilterInput
+    order: [CatalogInventoryRowSortInput!]
+  ): CatalogInventoryConnection
+}
+
+"A nested object member."
+type BaselineAddress {
+  city: String!
+  zip: Int!
+}
+
+"An element of a list of objects."
+type BaselineLine {
+  sku: String!
+  quantity: Int!
+}
+
+"An abstract member, stored with its type discriminator."
+type BaselineShape {
+  label: String!
+}
+
+"A connection to a list of items."
+type CatalogInventoryConnection {
+  "Information to aid in pagination."
+  pageInfo: PageInfo!
+  "A list of edges."
+  edges: [CatalogInventoryEdge!]
+  "A flattened list of the nodes."
+  nodes: [CatalogInventoryRow]
+}
+
+"An edge in a connection."
+type CatalogInventoryEdge {
+  "A cursor for use in pagination."
+  cursor: String!
+  "The item at the end of the edge."
+  node: CatalogInventoryRow
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+type CatalogInventoryRow {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: InventoryLevelDto!
+}
+
+"A connection to a list of items."
+type CatalogProductsConnection {
+  "Information to aid in pagination."
+  pageInfo: PageInfo!
+  "A list of edges."
+  edges: [CatalogProductsEdge!]
+  "A flattened list of the nodes."
+  nodes: [CatalogProductsRow]
+}
+
+"An edge in a connection."
+type CatalogProductsEdge {
+  "A cursor for use in pagination."
+  cursor: String!
+  "The item at the end of the edge."
+  node: CatalogProductsRow
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+type CatalogProductsRow {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: ProductDto!
+}
+
+"Dictionary members."
+type DictionaryItem {
+  id: UUID!
+  name: String!
+  attributes: [KeyValuePairOfStringAndString!]!
+  counts: [KeyValuePairOfStringAndInt32!]!
+}
+
+"A connection to a list of items."
+type DictionaryItemsConnection {
+  "Information to aid in pagination."
+  pageInfo: PageInfo!
+  "A list of edges."
+  edges: [DictionaryItemsEdge!]
+  "A flattened list of the nodes."
+  nodes: [DictionaryItemsRow]
+}
+
+"An edge in a connection."
+type DictionaryItemsEdge {
+  "A cursor for use in pagination."
+  cursor: String!
+  "The item at the end of the edge."
+  node: DictionaryItemsRow
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+type DictionaryItemsRow {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: DictionaryItem!
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadata!
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScope!
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: UUID!
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: DateTime!
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: DateTime!
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: Int!
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+type FilteredItemsRow {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: OrderReadModel!
+}
+
+"The ECommerce sample's inventory model (samples/ECommerce/ECommerce.Contracts/Lenses/InventoryLevelDto.cs)."
+type InventoryLevelDto {
+  productId: UUID!
+  quantity: Int!
+  reserved: Int!
+  available: Int!
+  lastUpdated: DateTime!
+}
+
+type KeyValuePairOfStringAndInt32 {
+  key: String!
+  value: Int!
+}
+
+type KeyValuePairOfStringAndString {
+  key: String!
+  value: String!
+}
+
+"The transport tests' order model (Whizbang.Transports.HotChocolate.Tests, OrderReadModel)."
+type OrderReadModel {
+  id: UUID!
+  customerName: String!
+  status: String!
+  totalAmount: Decimal!
+  createdAt: DateTime!
+}
+
+"A connection to a list of items."
+type OrdersConnection {
+  "Information to aid in pagination."
+  pageInfo: PageInfo!
+  "A list of edges."
+  edges: [OrdersEdge!]
+  "A flattened list of the nodes."
+  nodes: [OrdersRow]
+}
+
+"An edge in a connection."
+type OrdersEdge {
+  "A cursor for use in pagination."
+  cursor: String!
+  "The item at the end of the edge."
+  node: OrdersRow
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+type OrdersRow {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: OrderReadModel!
+}
+
+"Information about pagination in a connection."
+type PageInfo {
+  "Indicates whether more edges exist following the set defined by the clients arguments."
+  hasNextPage: Boolean!
+  "Indicates whether more edges exist prior the set defined by the clients arguments."
+  hasPreviousPage: Boolean!
+  "When paginating backwards, the cursor to continue."
+  startCursor: String
+  "When paginating forwards, the cursor to continue."
+  endCursor: String
+}
+
+"""
+Event metadata stored in perspective rows.
+Contains information about the event that created/updated this perspective.
+Stored as JSONB/JSON in metadata column.
+"""
+type PerspectiveMetadata {
+  """
+  Fully qualified event type name (e.g., "ECommerce.Contracts.Events.OrderCreatedEvent").
+  Used to filter perspectives by event source.
+  """
+  eventType: String!
+  "Unique identifier for the event."
+  eventId: String!
+  """
+  When the event occurred.
+  Useful for time-range queries (e.g., orders created in last 30 days).
+  """
+  timestamp: DateTime!
+  """
+  Correlation ID for distributed tracing.
+  Links related events across service boundaries.
+  """
+  correlationId: String
+  """
+  Causation ID (the event that caused this event).
+  Builds event causality chains.
+  """
+  causationId: String
+  """
+  wh_event_store.commit_sequence of the last applied event. Monotonic per database,
+  stamped at commit completion (slice 26). When both this and an incoming event's local
+  commit_sequence are present, the runner's idempotency filter compares commit_sequence
+  instead of event_id — needed because UUIDv7 event_ids can invert under concurrent
+  emission while commit_sequence cannot.
+  """
+  commitSequence: Long
+  """
+  The record's life (#3028, #3063): the id of the event that started it, the stream's first or a Resurrect. Stable
+  across a delete and an undelete, so a collective's stamp on the record names it whatever deleted it since. Null on a
+  record written before life ids were recorded.
+  """
+  lifeId: String
+}
+
+"""
+Multi-tenancy and security scope for perspective rows.
+Stored as JSONB/JSON in scope column using EF Core ComplexProperty().ToJson().
+"""
+type PerspectiveScope {
+  """
+  Gets a scope value by key (searches standard properties then Extensions).
+
+
+  **Returns:**
+  The value of the property, or null if not found.
+  """
+  value("The property name to access." key: String!): String
+  """
+  Removes an extension by key.
+
+
+  **Returns:**
+  True if the extension was found and removed.
+  """
+  removeExtension("The extension key to remove." key: String!): Boolean!
+  """
+  Returns a NEW PerspectiveScope equal to this one, with the fields named by
+  fields taken from source where the source carries them.
+  Used by the perspective runner for Always: the row keeps the
+  scope it was created with, and the named fields follow the latest writer.
+
+
+  **Returns:**
+  A new scope; neither this scope nor source is changed.
+  """
+  withFieldsFrom(
+    "The scope to take the named fields from, usually the latest message's."
+    source: PerspectiveScopeInput!
+    "Bitwise combination of fields to take from source."
+    fields: ScopeFields!
+  ): PerspectiveScope!
+  """
+  Returns a NEW PerspectiveScope containing only the fields named by
+  fields. Fields not in the set are left at their type defaults
+  (null for the four ID strings, empty list for AllowedPrincipals and Extensions).
+  Used by the perspective projection runner to honor InheritScopeAttribute
+  — the runner takes the envelope's full scope and filters it through the perspective
+  model's declared inheritance flags before persisting.
+
+
+  **Returns:**
+  A new scope containing only the requested fields.
+  """
+  filterByFields(
+    "Bitwise combination of fields to retain."
+    fields: ScopeFields!
+  ): PerspectiveScope!
+  """
+  Returns a NEW PerspectiveScope that merges other
+  into this scope field-by-field: non-null/non-empty fields on other
+  overwrite this instance's corresponding field; null/empty fields on
+  other preserve this instance's value.
+  AllowedPrincipals and Extensions are concatenated and
+  deduplicated (extensions by Key).
+  """
+  mergeWith(other: PerspectiveScopeInput!): PerspectiveScope!
+  "The tenant identifier for multi-tenancy isolation."
+  tenantId: String
+  "The customer identifier for customer-level isolation."
+  customerId: String
+  "The user identifier for user-level isolation."
+  userId: String
+  "The organization identifier for organization-level isolation."
+  organizationId: String
+  """
+  Security principals (users, groups, services) that have access to this record.
+  Stored as string values (e.g., "user:alice", "group:sales-team").
+  Enables fine-grained access control: "who can see this record?"
+  Query: WHERE AllowedPrincipals OVERLAPS caller.SecurityPrincipals
+  """
+  allowedPrincipals: [String!]!
+  """
+  Marks a scope as SYSTEM-originated: published by the framework or a background worker with no
+  ambient user, by design.
+  """
+  isSystem: Boolean!
+  """
+  Marks a scope the APPLICATION AUTHOR declared absent: a pre-authentication event, a health
+  check, an anonymous or public action.
+  """
+  isDeclaredUnscoped: Boolean!
+  """
+  Additional scope values as key-value pairs.
+  Enables extensibility without schema changes.
+  """
+  extensions: [ScopeExtension!]!
+}
+
+"Members promoted to columns and kept in the document as well."
+type PhysicalExtractedItem {
+  id: UUID!
+  name: String!
+  sku: String!
+  price: Decimal!
+  stock: Int!
+  listed: DateTime!
+  kind: BaselineKind!
+}
+
+"A connection to a list of items."
+type PhysicalExtractedItemsConnection {
+  "Information to aid in pagination."
+  pageInfo: PageInfo!
+  "A list of edges."
+  edges: [PhysicalExtractedItemsEdge!]
+  "A flattened list of the nodes."
+  nodes: [PhysicalExtractedItemsRow]
+}
+
+"An edge in a connection."
+type PhysicalExtractedItemsEdge {
+  "A cursor for use in pagination."
+  cursor: String!
+  "The item at the end of the edge."
+  node: PhysicalExtractedItemsRow
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+type PhysicalExtractedItemsRow {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: PhysicalExtractedItem!
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadata!
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScope!
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: UUID!
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: DateTime!
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: DateTime!
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: Int!
+}
+
+"Members promoted to columns and kept only there."
+type PhysicalSplitItem {
+  id: UUID!
+  name: String!
+  sku: String!
+  price: Decimal!
+  stock: Int!
+  listed: DateTime!
+  kind: BaselineKind!
+}
+
+"A connection to a list of items."
+type PhysicalSplitItemsConnection {
+  "Information to aid in pagination."
+  pageInfo: PageInfo!
+  "A list of edges."
+  edges: [PhysicalSplitItemsEdge!]
+  "A flattened list of the nodes."
+  nodes: [PhysicalSplitItemsRow]
+}
+
+"An edge in a connection."
+type PhysicalSplitItemsEdge {
+  "A cursor for use in pagination."
+  cursor: String!
+  "The item at the end of the edge."
+  node: PhysicalSplitItemsRow
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+type PhysicalSplitItemsRow {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: PhysicalSplitItem!
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadata!
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScope!
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: UUID!
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: DateTime!
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: DateTime!
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: Int!
+}
+
+"Abstract members whose stored form carries the subtype."
+type PolymorphicItem {
+  id: UUID!
+  name: String!
+  shape: BaselineShape
+  shapes: [BaselineShape!]!
+}
+
+"A connection to a list of items."
+type PolymorphicItemsConnection {
+  "Information to aid in pagination."
+  pageInfo: PageInfo!
+  "A list of edges."
+  edges: [PolymorphicItemsEdge!]
+  "A flattened list of the nodes."
+  nodes: [PolymorphicItemsRow]
+}
+
+"An edge in a connection."
+type PolymorphicItemsEdge {
+  "A cursor for use in pagination."
+  cursor: String!
+  "The item at the end of the edge."
+  node: PolymorphicItemsRow
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+type PolymorphicItemsRow {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: PolymorphicItem!
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadata!
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScope!
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: UUID!
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: DateTime!
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: DateTime!
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: Int!
+}
+
+"""
+The ECommerce sample's catalog model (samples/ECommerce/ECommerce.Contracts/Lenses/ProductDto.cs), member for
+member; only its table is named, since the transport tests' product model takes the default one.
+"""
+type ProductDto {
+  productId: UUID!
+  name: String!
+  description: String
+  price: Decimal!
+  imageUrl: String
+  createdAt: DateTime!
+  updatedAt: DateTime
+  deletedAt: DateTime
+}
+
+"The transport tests' product model (Whizbang.Transports.HotChocolate.Tests, ProductReadModel)."
+type ProductReadModel {
+  id: UUID!
+  name: String!
+  category: String!
+  price: Decimal!
+  stockCount: Int!
+}
+
+"A connection to a list of items."
+type ProductsConnection {
+  "Information to aid in pagination."
+  pageInfo: PageInfo!
+  "A list of edges."
+  edges: [ProductsEdge!]
+  "A flattened list of the nodes."
+  nodes: [ProductsRow]
+}
+
+"An edge in a connection."
+type ProductsEdge {
+  "A cursor for use in pagination."
+  cursor: String!
+  "The item at the end of the edge."
+  node: ProductsRow
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+type ProductsRow {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: ProductReadModel!
+}
+
+"Protected members: stored in plaintext, sealed, and sealed with a hashed lookup."
+type ProtectedItem {
+  id: UUID!
+  name: String!
+  nickname: String!
+  secret: String
+  email: String
+}
+
+"A connection to a list of items."
+type ProtectedItemsConnection {
+  "Information to aid in pagination."
+  pageInfo: PageInfo!
+  "A list of edges."
+  edges: [ProtectedItemsEdge!]
+  "A flattened list of the nodes."
+  nodes: [ProtectedItemsRow]
+}
+
+"An edge in a connection."
+type ProtectedItemsEdge {
+  "A cursor for use in pagination."
+  cursor: String!
+  "The item at the end of the edge."
+  node: ProtectedItemsRow
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+type ProtectedItemsRow {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: ProtectedItem!
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadata!
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScope!
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: UUID!
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: DateTime!
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: DateTime!
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: Int!
+}
+
+"Every scalar member type a perspective model can carry, each also as optional where it can be."
+type ScalarItem {
+  id: UUID!
+  name: String!
+  note: String
+  "A char member: a one-character String in the schema (#3166)."
+  grade: String!
+  count: Int!
+  maybeCount: Int
+  big: Long!
+  small: Short!
+  tiny: UnsignedByte!
+  price: Decimal!
+  ratio: Float!
+  weight: Float!
+  active: Boolean!
+  maybeActive: Boolean
+  reference: UUID!
+  maybeReference: UUID
+  when: DateTime!
+  maybeWhen: DateTime
+  at: DateTime!
+  day: LocalDate!
+  time: LocalTime!
+  span: Duration!
+  kind: BaselineKind!
+  maybeKind: BaselineKind
+  refId: BaselineRefId!
+  maybeRefId: BaselineRefId
+  units: UnsignedInt!
+}
+
+"A connection to a list of items."
+type ScalarItemsConnection {
+  "Information to aid in pagination."
+  pageInfo: PageInfo!
+  "A list of edges."
+  edges: [ScalarItemsEdge!]
+  "A flattened list of the nodes."
+  nodes: [ScalarItemsRow]
+}
+
+"An edge in a connection."
+type ScalarItemsEdge {
+  "A cursor for use in pagination."
+  cursor: String!
+  "The item at the end of the edge."
+  node: ScalarItemsRow
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+type ScalarItemsRow {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: ScalarItem!
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadata!
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScope!
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: UUID!
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: DateTime!
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: DateTime!
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: Int!
+}
+
+"""
+Key-value extension for PerspectiveScope.
+Used instead of Dictionary<string,string?> for EF Core ComplexProperty().ToJson() compatibility.
+"""
+type ScopeExtension {
+  "The extension key."
+  key: String!
+  "The extension value."
+  value: String
+}
+
+"Nested objects and lists, of scalars and of objects."
+type ShapeItem {
+  id: UUID!
+  name: String!
+  address: BaselineAddress!
+  maybeAddress: BaselineAddress
+  tags: [String!]!
+  scores: [Int!]!
+  lines: [BaselineLine!]!
+}
+
+"A connection to a list of items."
+type ShapeItemsConnection {
+  "Information to aid in pagination."
+  pageInfo: PageInfo!
+  "A list of edges."
+  edges: [ShapeItemsEdge!]
+  "A flattened list of the nodes."
+  nodes: [ShapeItemsRow]
+}
+
+"An edge in a connection."
+type ShapeItemsEdge {
+  "A cursor for use in pagination."
+  cursor: String!
+  "The item at the end of the edge."
+  node: ShapeItemsRow
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+type ShapeItemsRow {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: ShapeItem!
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadata!
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScope!
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: UUID!
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: DateTime!
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: DateTime!
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: Int!
+}
+
+"A vector member."
+type VectorItem {
+  id: UUID!
+  name: String!
+  embedding: [Float!]
+}
+
+"A connection to a list of items."
+type VectorItemsConnection {
+  "Information to aid in pagination."
+  pageInfo: PageInfo!
+  "A list of edges."
+  edges: [VectorItemsEdge!]
+  "A flattened list of the nodes."
+  nodes: [VectorItemsRow]
+}
+
+"An edge in a connection."
+type VectorItemsEdge {
+  "A cursor for use in pagination."
+  cursor: String!
+  "The item at the end of the edge."
+  node: VectorItemsRow
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+type VectorItemsRow {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: VectorItem!
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadata!
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScope!
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: UUID!
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: DateTime!
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: DateTime!
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: Int!
+}
+
+"A nested object member."
+input BaselineAddressFilterInput {
+  and: [BaselineAddressFilterInput!]
+  or: [BaselineAddressFilterInput!]
+  city: StringOperationFilterInput
+  zip: IntOperationFilterInput
+}
+
+"A nested object member."
+input BaselineAddressSortInput {
+  city: SortEnumType
+  zip: SortEnumType
+}
+
+input BaselineKindOperationFilterInput {
+  eq: BaselineKind
+  neq: BaselineKind
+  in: [BaselineKind!]
+  nin: [BaselineKind!]
+}
+
+"An element of a list of objects."
+input BaselineLineFilterInput {
+  and: [BaselineLineFilterInput!]
+  or: [BaselineLineFilterInput!]
+  sku: StringOperationFilterInput
+  quantity: IntOperationFilterInput
+}
+
+"""
+The filter input of one [WhizbangId] type, named after it (OrderIdOperationFilterInput): eq,
+neq, in and nin, each operand being the id's own scalar, so a filter value goes through the
+id's From(Guid) and fails with the same error as an argument. Each operation compares the id with an id
+(WhizbangIdFilterHandler), never with a bare Guid, so a query provider maps the operand the way it
+maps the property: through a value converter for an id column, or as the id's JSON object inside a perspective
+row's document.
+"""
+input BaselineRefIdOperationFilterInput {
+  eq: BaselineRefId
+  neq: BaselineRefId
+  in: [BaselineRefId!]
+  nin: [BaselineRefId!]
+}
+
+"An abstract member, stored with its type discriminator."
+input BaselineShapeFilterInput {
+  and: [BaselineShapeFilterInput!]
+  or: [BaselineShapeFilterInput!]
+  label: StringOperationFilterInput
+}
+
+"An abstract member, stored with its type discriminator."
+input BaselineShapeSortInput {
+  label: SortEnumType
+}
+
+input BooleanOperationFilterInput {
+  eq: Boolean
+  neq: Boolean
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input CatalogInventoryRowFilterInput {
+  and: [CatalogInventoryRowFilterInput!]
+  or: [CatalogInventoryRowFilterInput!]
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: InventoryLevelDtoFilterInput
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input CatalogInventoryRowSortInput {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: InventoryLevelDtoSortInput
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input CatalogProductsRowFilterInput {
+  and: [CatalogProductsRowFilterInput!]
+  or: [CatalogProductsRowFilterInput!]
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: ProductDtoFilterInput
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input CatalogProductsRowSortInput {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: ProductDtoSortInput
+}
+
+input DateTimeOperationFilterInput {
+  eq: DateTime
+  neq: DateTime
+  in: [DateTime]
+  nin: [DateTime]
+  gt: DateTime
+  ngt: DateTime
+  gte: DateTime
+  ngte: DateTime
+  lt: DateTime
+  nlt: DateTime
+  lte: DateTime
+  nlte: DateTime
+}
+
+input DecimalOperationFilterInput {
+  eq: Decimal
+  neq: Decimal
+  in: [Decimal]
+  nin: [Decimal]
+  gt: Decimal
+  ngt: Decimal
+  gte: Decimal
+  ngte: Decimal
+  lt: Decimal
+  nlt: Decimal
+  lte: Decimal
+  nlte: Decimal
+}
+
+"Dictionary members."
+input DictionaryItemFilterInput {
+  and: [DictionaryItemFilterInput!]
+  or: [DictionaryItemFilterInput!]
+  id: UuidOperationFilterInput
+  name: StringOperationFilterInput
+  attributes: ListFilterInputTypeOfKeyValuePairOfStringAndStringFilterInput
+  counts: ListFilterInputTypeOfKeyValuePairOfStringAndInt32FilterInput
+}
+
+"Dictionary members."
+input DictionaryItemSortInput {
+  id: SortEnumType
+  name: SortEnumType
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input DictionaryItemsRowFilterInput {
+  and: [DictionaryItemsRowFilterInput!]
+  or: [DictionaryItemsRowFilterInput!]
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: DictionaryItemFilterInput
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadataFilterInput
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScopeFilterInput
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: UuidOperationFilterInput
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: DateTimeOperationFilterInput
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: DateTimeOperationFilterInput
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: IntOperationFilterInput
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input DictionaryItemsRowSortInput {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: DictionaryItemSortInput
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadataSortInput
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScopeSortInput
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: SortEnumType
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: SortEnumType
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: SortEnumType
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: SortEnumType
+}
+
+input DurationOperationFilterInput {
+  eq: Duration
+  neq: Duration
+  in: [Duration]
+  nin: [Duration]
+  gt: Duration
+  ngt: Duration
+  gte: Duration
+  ngte: Duration
+  lt: Duration
+  nlt: Duration
+  lte: Duration
+  nlte: Duration
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input FilteredItemsRowFilterInput {
+  and: [FilteredItemsRowFilterInput!]
+  or: [FilteredItemsRowFilterInput!]
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: OrderReadModelFilterInput
+}
+
+input FloatOperationFilterInput {
+  eq: Float
+  neq: Float
+  in: [Float]
+  nin: [Float]
+  gt: Float
+  ngt: Float
+  gte: Float
+  ngte: Float
+  lt: Float
+  nlt: Float
+  lte: Float
+  nlte: Float
+}
+
+input IntOperationFilterInput {
+  eq: Int
+  neq: Int
+  in: [Int]
+  nin: [Int]
+  gt: Int
+  ngt: Int
+  gte: Int
+  ngte: Int
+  lt: Int
+  nlt: Int
+  lte: Int
+  nlte: Int
+}
+
+"The ECommerce sample's inventory model (samples/ECommerce/ECommerce.Contracts/Lenses/InventoryLevelDto.cs)."
+input InventoryLevelDtoFilterInput {
+  and: [InventoryLevelDtoFilterInput!]
+  or: [InventoryLevelDtoFilterInput!]
+  productId: UuidOperationFilterInput
+  quantity: IntOperationFilterInput
+  reserved: IntOperationFilterInput
+  available: IntOperationFilterInput
+  lastUpdated: DateTimeOperationFilterInput
+}
+
+"The ECommerce sample's inventory model (samples/ECommerce/ECommerce.Contracts/Lenses/InventoryLevelDto.cs)."
+input InventoryLevelDtoSortInput {
+  productId: SortEnumType
+  quantity: SortEnumType
+  reserved: SortEnumType
+  available: SortEnumType
+  lastUpdated: SortEnumType
+}
+
+input KeyValuePairOfStringAndInt32FilterInput {
+  and: [KeyValuePairOfStringAndInt32FilterInput!]
+  or: [KeyValuePairOfStringAndInt32FilterInput!]
+  key: StringOperationFilterInput
+  value: IntOperationFilterInput
+}
+
+input KeyValuePairOfStringAndStringFilterInput {
+  and: [KeyValuePairOfStringAndStringFilterInput!]
+  or: [KeyValuePairOfStringAndStringFilterInput!]
+  key: StringOperationFilterInput
+  value: StringOperationFilterInput
+}
+
+input ListFilterInputTypeOfBaselineLineFilterInput {
+  all: BaselineLineFilterInput
+  none: BaselineLineFilterInput
+  some: BaselineLineFilterInput
+  any: Boolean
+}
+
+input ListFilterInputTypeOfBaselineShapeFilterInput {
+  all: BaselineShapeFilterInput
+  none: BaselineShapeFilterInput
+  some: BaselineShapeFilterInput
+  any: Boolean
+}
+
+input ListFilterInputTypeOfKeyValuePairOfStringAndInt32FilterInput {
+  all: KeyValuePairOfStringAndInt32FilterInput
+  none: KeyValuePairOfStringAndInt32FilterInput
+  some: KeyValuePairOfStringAndInt32FilterInput
+  any: Boolean
+}
+
+input ListFilterInputTypeOfKeyValuePairOfStringAndStringFilterInput {
+  all: KeyValuePairOfStringAndStringFilterInput
+  none: KeyValuePairOfStringAndStringFilterInput
+  some: KeyValuePairOfStringAndStringFilterInput
+  any: Boolean
+}
+
+input ListFilterInputTypeOfScopeExtensionFilterInput {
+  all: ScopeExtensionFilterInput
+  none: ScopeExtensionFilterInput
+  some: ScopeExtensionFilterInput
+  any: Boolean
+}
+
+input ListFloatOperationFilterInput {
+  all: FloatOperationFilterInput
+  none: FloatOperationFilterInput
+  some: FloatOperationFilterInput
+  any: Boolean
+}
+
+input ListIntOperationFilterInput {
+  all: IntOperationFilterInput
+  none: IntOperationFilterInput
+  some: IntOperationFilterInput
+  any: Boolean
+}
+
+input ListStringOperationFilterInput {
+  all: StringOperationFilterInput
+  none: StringOperationFilterInput
+  some: StringOperationFilterInput
+  any: Boolean
+}
+
+input LocalDateOperationFilterInput {
+  eq: LocalDate
+  neq: LocalDate
+  in: [LocalDate]
+  nin: [LocalDate]
+  gt: LocalDate
+  ngt: LocalDate
+  gte: LocalDate
+  ngte: LocalDate
+  lt: LocalDate
+  nlt: LocalDate
+  lte: LocalDate
+  nlte: LocalDate
+}
+
+input LocalTimeOperationFilterInput {
+  eq: LocalTime
+  neq: LocalTime
+  in: [LocalTime]
+  nin: [LocalTime]
+  gt: LocalTime
+  ngt: LocalTime
+  gte: LocalTime
+  ngte: LocalTime
+  lt: LocalTime
+  nlt: LocalTime
+  lte: LocalTime
+  nlte: LocalTime
+}
+
+input LongOperationFilterInput {
+  eq: Long
+  neq: Long
+  in: [Long]
+  nin: [Long]
+  gt: Long
+  ngt: Long
+  gte: Long
+  ngte: Long
+  lt: Long
+  nlt: Long
+  lte: Long
+  nlte: Long
+}
+
+input NullableOfBaselineKindOperationFilterInput {
+  eq: BaselineKind
+  neq: BaselineKind
+  in: [BaselineKind]
+  nin: [BaselineKind]
+}
+
+"The transport tests' order model (Whizbang.Transports.HotChocolate.Tests, OrderReadModel)."
+input OrderReadModelFilterInput {
+  and: [OrderReadModelFilterInput!]
+  or: [OrderReadModelFilterInput!]
+  id: UuidOperationFilterInput
+  customerName: StringOperationFilterInput
+  status: StringOperationFilterInput
+  totalAmount: DecimalOperationFilterInput
+  createdAt: DateTimeOperationFilterInput
+}
+
+"The transport tests' order model (Whizbang.Transports.HotChocolate.Tests, OrderReadModel)."
+input OrderReadModelSortInput {
+  id: SortEnumType
+  customerName: SortEnumType
+  status: SortEnumType
+  totalAmount: SortEnumType
+  createdAt: SortEnumType
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input OrdersRowFilterInput {
+  and: [OrdersRowFilterInput!]
+  or: [OrdersRowFilterInput!]
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: OrderReadModelFilterInput
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input OrdersRowSortInput {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: OrderReadModelSortInput
+}
+
+"""
+Event metadata stored in perspective rows.
+Contains information about the event that created/updated this perspective.
+Stored as JSONB/JSON in metadata column.
+"""
+input PerspectiveMetadataFilterInput {
+  and: [PerspectiveMetadataFilterInput!]
+  or: [PerspectiveMetadataFilterInput!]
+  """
+  Fully qualified event type name (e.g., "ECommerce.Contracts.Events.OrderCreatedEvent").
+  Used to filter perspectives by event source.
+  """
+  eventType: StringOperationFilterInput
+  "Unique identifier for the event."
+  eventId: StringOperationFilterInput
+  """
+  When the event occurred.
+  Useful for time-range queries (e.g., orders created in last 30 days).
+  """
+  timestamp: DateTimeOperationFilterInput
+  """
+  Correlation ID for distributed tracing.
+  Links related events across service boundaries.
+  """
+  correlationId: StringOperationFilterInput
+  """
+  Causation ID (the event that caused this event).
+  Builds event causality chains.
+  """
+  causationId: StringOperationFilterInput
+  """
+  wh_event_store.commit_sequence of the last applied event. Monotonic per database,
+  stamped at commit completion (slice 26). When both this and an incoming event's local
+  commit_sequence are present, the runner's idempotency filter compares commit_sequence
+  instead of event_id — needed because UUIDv7 event_ids can invert under concurrent
+  emission while commit_sequence cannot.
+  """
+  commitSequence: LongOperationFilterInput
+  """
+  The record's life (#3028, #3063): the id of the event that started it, the stream's first or a Resurrect. Stable
+  across a delete and an undelete, so a collective's stamp on the record names it whatever deleted it since. Null on a
+  record written before life ids were recorded.
+  """
+  lifeId: StringOperationFilterInput
+}
+
+"""
+Event metadata stored in perspective rows.
+Contains information about the event that created/updated this perspective.
+Stored as JSONB/JSON in metadata column.
+"""
+input PerspectiveMetadataSortInput {
+  """
+  Fully qualified event type name (e.g., "ECommerce.Contracts.Events.OrderCreatedEvent").
+  Used to filter perspectives by event source.
+  """
+  eventType: SortEnumType
+  "Unique identifier for the event."
+  eventId: SortEnumType
+  """
+  When the event occurred.
+  Useful for time-range queries (e.g., orders created in last 30 days).
+  """
+  timestamp: SortEnumType
+  """
+  Correlation ID for distributed tracing.
+  Links related events across service boundaries.
+  """
+  correlationId: SortEnumType
+  """
+  Causation ID (the event that caused this event).
+  Builds event causality chains.
+  """
+  causationId: SortEnumType
+  """
+  wh_event_store.commit_sequence of the last applied event. Monotonic per database,
+  stamped at commit completion (slice 26). When both this and an incoming event's local
+  commit_sequence are present, the runner's idempotency filter compares commit_sequence
+  instead of event_id — needed because UUIDv7 event_ids can invert under concurrent
+  emission while commit_sequence cannot.
+  """
+  commitSequence: SortEnumType
+  """
+  The record's life (#3028, #3063): the id of the event that started it, the stream's first or a Resurrect. Stable
+  across a delete and an undelete, so a collective's stamp on the record names it whatever deleted it since. Null on a
+  record written before life ids were recorded.
+  """
+  lifeId: SortEnumType
+}
+
+"""
+Multi-tenancy and security scope for perspective rows.
+Stored as JSONB/JSON in scope column using EF Core ComplexProperty().ToJson().
+"""
+input PerspectiveScopeFilterInput {
+  and: [PerspectiveScopeFilterInput!]
+  or: [PerspectiveScopeFilterInput!]
+  "The tenant identifier for multi-tenancy isolation."
+  tenantId: StringOperationFilterInput
+  "The customer identifier for customer-level isolation."
+  customerId: StringOperationFilterInput
+  "The user identifier for user-level isolation."
+  userId: StringOperationFilterInput
+  "The organization identifier for organization-level isolation."
+  organizationId: StringOperationFilterInput
+  """
+  Security principals (users, groups, services) that have access to this record.
+  Stored as string values (e.g., "user:alice", "group:sales-team").
+  Enables fine-grained access control: "who can see this record?"
+  Query: WHERE AllowedPrincipals OVERLAPS caller.SecurityPrincipals
+  """
+  allowedPrincipals: ListStringOperationFilterInput
+  """
+  Marks a scope as SYSTEM-originated: published by the framework or a background worker with no
+  ambient user, by design.
+  """
+  isSystem: BooleanOperationFilterInput
+  """
+  Marks a scope the APPLICATION AUTHOR declared absent: a pre-authentication event, a health
+  check, an anonymous or public action.
+  """
+  isDeclaredUnscoped: BooleanOperationFilterInput
+  """
+  Additional scope values as key-value pairs.
+  Enables extensibility without schema changes.
+  """
+  extensions: ListFilterInputTypeOfScopeExtensionFilterInput
+}
+
+"""
+Multi-tenancy and security scope for perspective rows.
+Stored as JSONB/JSON in scope column using EF Core ComplexProperty().ToJson().
+"""
+input PerspectiveScopeInput {
+  "The tenant identifier for multi-tenancy isolation."
+  tenantId: String
+  "The customer identifier for customer-level isolation."
+  customerId: String
+  "The user identifier for user-level isolation."
+  userId: String
+  "The organization identifier for organization-level isolation."
+  organizationId: String
+  """
+  Security principals (users, groups, services) that have access to this record.
+  Stored as string values (e.g., "user:alice", "group:sales-team").
+  Enables fine-grained access control: "who can see this record?"
+  Query: WHERE AllowedPrincipals OVERLAPS caller.SecurityPrincipals
+  """
+  allowedPrincipals: [String!]!
+  """
+  Marks a scope as SYSTEM-originated: published by the framework or a background worker with no
+  ambient user, by design.
+  """
+  isSystem: Boolean!
+  """
+  Marks a scope the APPLICATION AUTHOR declared absent: a pre-authentication event, a health
+  check, an anonymous or public action.
+  """
+  isDeclaredUnscoped: Boolean!
+  """
+  Additional scope values as key-value pairs.
+  Enables extensibility without schema changes.
+  """
+  extensions: [ScopeExtensionInput!]!
+}
+
+"""
+Multi-tenancy and security scope for perspective rows.
+Stored as JSONB/JSON in scope column using EF Core ComplexProperty().ToJson().
+"""
+input PerspectiveScopeSortInput {
+  "The tenant identifier for multi-tenancy isolation."
+  tenantId: SortEnumType
+  "The customer identifier for customer-level isolation."
+  customerId: SortEnumType
+  "The user identifier for user-level isolation."
+  userId: SortEnumType
+  "The organization identifier for organization-level isolation."
+  organizationId: SortEnumType
+  """
+  Marks a scope as SYSTEM-originated: published by the framework or a background worker with no
+  ambient user, by design.
+  """
+  isSystem: SortEnumType
+  """
+  Marks a scope the APPLICATION AUTHOR declared absent: a pre-authentication event, a health
+  check, an anonymous or public action.
+  """
+  isDeclaredUnscoped: SortEnumType
+}
+
+"Members promoted to columns and kept in the document as well."
+input PhysicalExtractedItemFilterInput {
+  and: [PhysicalExtractedItemFilterInput!]
+  or: [PhysicalExtractedItemFilterInput!]
+  id: UuidOperationFilterInput
+  name: StringOperationFilterInput
+  sku: StringOperationFilterInput
+  price: DecimalOperationFilterInput
+  stock: IntOperationFilterInput
+  listed: DateTimeOperationFilterInput
+  kind: BaselineKindOperationFilterInput
+}
+
+"Members promoted to columns and kept in the document as well."
+input PhysicalExtractedItemSortInput {
+  id: SortEnumType
+  name: SortEnumType
+  sku: SortEnumType
+  price: SortEnumType
+  stock: SortEnumType
+  listed: SortEnumType
+  kind: SortEnumType
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input PhysicalExtractedItemsRowFilterInput {
+  and: [PhysicalExtractedItemsRowFilterInput!]
+  or: [PhysicalExtractedItemsRowFilterInput!]
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: PhysicalExtractedItemFilterInput
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadataFilterInput
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScopeFilterInput
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: UuidOperationFilterInput
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: DateTimeOperationFilterInput
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: DateTimeOperationFilterInput
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: IntOperationFilterInput
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input PhysicalExtractedItemsRowSortInput {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: PhysicalExtractedItemSortInput
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadataSortInput
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScopeSortInput
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: SortEnumType
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: SortEnumType
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: SortEnumType
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: SortEnumType
+}
+
+"Members promoted to columns and kept only there."
+input PhysicalSplitItemFilterInput {
+  and: [PhysicalSplitItemFilterInput!]
+  or: [PhysicalSplitItemFilterInput!]
+  id: UuidOperationFilterInput
+  name: StringOperationFilterInput
+  sku: StringOperationFilterInput
+  price: DecimalOperationFilterInput
+  stock: IntOperationFilterInput
+  listed: DateTimeOperationFilterInput
+  kind: BaselineKindOperationFilterInput
+}
+
+"Members promoted to columns and kept only there."
+input PhysicalSplitItemSortInput {
+  id: SortEnumType
+  name: SortEnumType
+  sku: SortEnumType
+  price: SortEnumType
+  stock: SortEnumType
+  listed: SortEnumType
+  kind: SortEnumType
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input PhysicalSplitItemsRowFilterInput {
+  and: [PhysicalSplitItemsRowFilterInput!]
+  or: [PhysicalSplitItemsRowFilterInput!]
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: PhysicalSplitItemFilterInput
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadataFilterInput
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScopeFilterInput
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: UuidOperationFilterInput
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: DateTimeOperationFilterInput
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: DateTimeOperationFilterInput
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: IntOperationFilterInput
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input PhysicalSplitItemsRowSortInput {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: PhysicalSplitItemSortInput
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadataSortInput
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScopeSortInput
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: SortEnumType
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: SortEnumType
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: SortEnumType
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: SortEnumType
+}
+
+"Abstract members whose stored form carries the subtype."
+input PolymorphicItemFilterInput {
+  and: [PolymorphicItemFilterInput!]
+  or: [PolymorphicItemFilterInput!]
+  id: UuidOperationFilterInput
+  name: StringOperationFilterInput
+  shape: BaselineShapeFilterInput
+  shapes: ListFilterInputTypeOfBaselineShapeFilterInput
+}
+
+"Abstract members whose stored form carries the subtype."
+input PolymorphicItemSortInput {
+  id: SortEnumType
+  name: SortEnumType
+  shape: BaselineShapeSortInput
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input PolymorphicItemsRowFilterInput {
+  and: [PolymorphicItemsRowFilterInput!]
+  or: [PolymorphicItemsRowFilterInput!]
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: PolymorphicItemFilterInput
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadataFilterInput
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScopeFilterInput
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: UuidOperationFilterInput
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: DateTimeOperationFilterInput
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: DateTimeOperationFilterInput
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: IntOperationFilterInput
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input PolymorphicItemsRowSortInput {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: PolymorphicItemSortInput
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadataSortInput
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScopeSortInput
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: SortEnumType
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: SortEnumType
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: SortEnumType
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: SortEnumType
+}
+
+"""
+The ECommerce sample's catalog model (samples/ECommerce/ECommerce.Contracts/Lenses/ProductDto.cs), member for
+member; only its table is named, since the transport tests' product model takes the default one.
+"""
+input ProductDtoFilterInput {
+  and: [ProductDtoFilterInput!]
+  or: [ProductDtoFilterInput!]
+  productId: UuidOperationFilterInput
+  name: StringOperationFilterInput
+  description: StringOperationFilterInput
+  price: DecimalOperationFilterInput
+  imageUrl: StringOperationFilterInput
+  createdAt: DateTimeOperationFilterInput
+  updatedAt: DateTimeOperationFilterInput
+  deletedAt: DateTimeOperationFilterInput
+}
+
+"""
+The ECommerce sample's catalog model (samples/ECommerce/ECommerce.Contracts/Lenses/ProductDto.cs), member for
+member; only its table is named, since the transport tests' product model takes the default one.
+"""
+input ProductDtoSortInput {
+  productId: SortEnumType
+  name: SortEnumType
+  description: SortEnumType
+  price: SortEnumType
+  imageUrl: SortEnumType
+  createdAt: SortEnumType
+  updatedAt: SortEnumType
+  deletedAt: SortEnumType
+}
+
+"The transport tests' product model (Whizbang.Transports.HotChocolate.Tests, ProductReadModel)."
+input ProductReadModelFilterInput {
+  and: [ProductReadModelFilterInput!]
+  or: [ProductReadModelFilterInput!]
+  id: UuidOperationFilterInput
+  name: StringOperationFilterInput
+  category: StringOperationFilterInput
+  price: DecimalOperationFilterInput
+  stockCount: IntOperationFilterInput
+}
+
+"The transport tests' product model (Whizbang.Transports.HotChocolate.Tests, ProductReadModel)."
+input ProductReadModelSortInput {
+  id: SortEnumType
+  name: SortEnumType
+  category: SortEnumType
+  price: SortEnumType
+  stockCount: SortEnumType
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input ProductsRowFilterInput {
+  and: [ProductsRowFilterInput!]
+  or: [ProductsRowFilterInput!]
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: ProductReadModelFilterInput
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input ProductsRowSortInput {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: ProductReadModelSortInput
+}
+
+"Protected members: stored in plaintext, sealed, and sealed with a hashed lookup."
+input ProtectedItemFilterInput {
+  and: [ProtectedItemFilterInput!]
+  or: [ProtectedItemFilterInput!]
+  id: UuidOperationFilterInput
+  name: StringOperationFilterInput
+  nickname: StringOperationFilterInput
+  secret: StringOperationFilterInput
+  email: StringOperationFilterInput
+}
+
+"Protected members: stored in plaintext, sealed, and sealed with a hashed lookup."
+input ProtectedItemSortInput {
+  id: SortEnumType
+  name: SortEnumType
+  nickname: SortEnumType
+  secret: SortEnumType
+  email: SortEnumType
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input ProtectedItemsRowFilterInput {
+  and: [ProtectedItemsRowFilterInput!]
+  or: [ProtectedItemsRowFilterInput!]
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: ProtectedItemFilterInput
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadataFilterInput
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScopeFilterInput
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: UuidOperationFilterInput
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: DateTimeOperationFilterInput
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: DateTimeOperationFilterInput
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: IntOperationFilterInput
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input ProtectedItemsRowSortInput {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: ProtectedItemSortInput
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadataSortInput
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScopeSortInput
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: SortEnumType
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: SortEnumType
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: SortEnumType
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: SortEnumType
+}
+
+"Every scalar member type a perspective model can carry, each also as optional where it can be."
+input ScalarItemFilterInput {
+  and: [ScalarItemFilterInput!]
+  or: [ScalarItemFilterInput!]
+  id: UuidOperationFilterInput
+  name: StringOperationFilterInput
+  note: StringOperationFilterInput
+  "A char member: a one-character String in the schema (#3166)."
+  grade: StringOperationFilterInput
+  count: IntOperationFilterInput
+  maybeCount: IntOperationFilterInput
+  big: LongOperationFilterInput
+  small: ShortOperationFilterInput
+  tiny: UnsignedByteOperationFilterInput
+  price: DecimalOperationFilterInput
+  ratio: FloatOperationFilterInput
+  weight: FloatOperationFilterInput
+  active: BooleanOperationFilterInput
+  maybeActive: BooleanOperationFilterInput
+  reference: UuidOperationFilterInput
+  maybeReference: UuidOperationFilterInput
+  when: DateTimeOperationFilterInput
+  maybeWhen: DateTimeOperationFilterInput
+  at: DateTimeOperationFilterInput
+  day: LocalDateOperationFilterInput
+  time: LocalTimeOperationFilterInput
+  span: DurationOperationFilterInput
+  kind: BaselineKindOperationFilterInput
+  maybeKind: NullableOfBaselineKindOperationFilterInput
+  refId: BaselineRefIdOperationFilterInput
+  maybeRefId: BaselineRefIdOperationFilterInput
+  units: UnsignedIntOperationFilterInput
+}
+
+"Every scalar member type a perspective model can carry, each also as optional where it can be."
+input ScalarItemSortInput {
+  id: SortEnumType
+  name: SortEnumType
+  note: SortEnumType
+  "A char member: a one-character String in the schema (#3166)."
+  grade: SortEnumType
+  count: SortEnumType
+  maybeCount: SortEnumType
+  big: SortEnumType
+  small: SortEnumType
+  tiny: SortEnumType
+  price: SortEnumType
+  ratio: SortEnumType
+  weight: SortEnumType
+  active: SortEnumType
+  maybeActive: SortEnumType
+  reference: SortEnumType
+  maybeReference: SortEnumType
+  when: SortEnumType
+  maybeWhen: SortEnumType
+  at: SortEnumType
+  day: SortEnumType
+  time: SortEnumType
+  span: SortEnumType
+  kind: SortEnumType
+  maybeKind: SortEnumType
+  refId: SortEnumType
+  maybeRefId: SortEnumType
+  units: SortEnumType
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input ScalarItemsRowFilterInput {
+  and: [ScalarItemsRowFilterInput!]
+  or: [ScalarItemsRowFilterInput!]
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: ScalarItemFilterInput
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadataFilterInput
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScopeFilterInput
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: UuidOperationFilterInput
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: DateTimeOperationFilterInput
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: DateTimeOperationFilterInput
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: IntOperationFilterInput
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input ScalarItemsRowSortInput {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: ScalarItemSortInput
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadataSortInput
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScopeSortInput
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: SortEnumType
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: SortEnumType
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: SortEnumType
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: SortEnumType
+}
+
+"""
+Key-value extension for PerspectiveScope.
+Used instead of Dictionary<string,string?> for EF Core ComplexProperty().ToJson() compatibility.
+"""
+input ScopeExtensionFilterInput {
+  and: [ScopeExtensionFilterInput!]
+  or: [ScopeExtensionFilterInput!]
+  "The extension key."
+  key: StringOperationFilterInput
+  "The extension value."
+  value: StringOperationFilterInput
+}
+
+"""
+Key-value extension for PerspectiveScope.
+Used instead of Dictionary<string,string?> for EF Core ComplexProperty().ToJson() compatibility.
+"""
+input ScopeExtensionInput {
+  "The extension key."
+  key: String!
+  "The extension value."
+  value: String
+}
+
+"Nested objects and lists, of scalars and of objects."
+input ShapeItemFilterInput {
+  and: [ShapeItemFilterInput!]
+  or: [ShapeItemFilterInput!]
+  id: UuidOperationFilterInput
+  name: StringOperationFilterInput
+  address: BaselineAddressFilterInput
+  maybeAddress: BaselineAddressFilterInput
+  tags: ListStringOperationFilterInput
+  scores: ListIntOperationFilterInput
+  lines: ListFilterInputTypeOfBaselineLineFilterInput
+}
+
+"Nested objects and lists, of scalars and of objects."
+input ShapeItemSortInput {
+  id: SortEnumType
+  name: SortEnumType
+  address: BaselineAddressSortInput
+  maybeAddress: BaselineAddressSortInput
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input ShapeItemsRowFilterInput {
+  and: [ShapeItemsRowFilterInput!]
+  or: [ShapeItemsRowFilterInput!]
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: ShapeItemFilterInput
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadataFilterInput
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScopeFilterInput
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: UuidOperationFilterInput
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: DateTimeOperationFilterInput
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: DateTimeOperationFilterInput
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: IntOperationFilterInput
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input ShapeItemsRowSortInput {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: ShapeItemSortInput
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadataSortInput
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScopeSortInput
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: SortEnumType
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: SortEnumType
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: SortEnumType
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: SortEnumType
+}
+
+input ShortOperationFilterInput {
+  eq: Short
+  neq: Short
+  in: [Short]
+  nin: [Short]
+  gt: Short
+  ngt: Short
+  gte: Short
+  ngte: Short
+  lt: Short
+  nlt: Short
+  lte: Short
+  nlte: Short
+}
+
+input StringOperationFilterInput {
+  and: [StringOperationFilterInput!]
+  or: [StringOperationFilterInput!]
+  eq: String
+  neq: String
+  contains: String
+  ncontains: String
+  in: [String]
+  nin: [String]
+  startsWith: String
+  nstartsWith: String
+  endsWith: String
+  nendsWith: String
+}
+
+input UnsignedByteOperationFilterInput {
+  eq: UnsignedByte
+  neq: UnsignedByte
+  in: [UnsignedByte]
+  nin: [UnsignedByte]
+  gt: UnsignedByte
+  ngt: UnsignedByte
+  gte: UnsignedByte
+  ngte: UnsignedByte
+  lt: UnsignedByte
+  nlt: UnsignedByte
+  lte: UnsignedByte
+  nlte: UnsignedByte
+}
+
+input UnsignedIntOperationFilterInput {
+  eq: UnsignedInt
+  neq: UnsignedInt
+  in: [UnsignedInt]
+  nin: [UnsignedInt]
+  gt: UnsignedInt
+  ngt: UnsignedInt
+  gte: UnsignedInt
+  ngte: UnsignedInt
+  lt: UnsignedInt
+  nlt: UnsignedInt
+  lte: UnsignedInt
+  nlte: UnsignedInt
+}
+
+input UuidOperationFilterInput {
+  eq: UUID
+  neq: UUID
+  in: [UUID]
+  nin: [UUID]
+  gt: UUID
+  ngt: UUID
+  gte: UUID
+  ngte: UUID
+  lt: UUID
+  nlt: UUID
+  lte: UUID
+  nlte: UUID
+}
+
+"A vector member."
+input VectorItemFilterInput {
+  and: [VectorItemFilterInput!]
+  or: [VectorItemFilterInput!]
+  id: UuidOperationFilterInput
+  name: StringOperationFilterInput
+  embedding: ListFloatOperationFilterInput
+}
+
+"A vector member."
+input VectorItemSortInput {
+  id: SortEnumType
+  name: SortEnumType
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input VectorItemsRowFilterInput {
+  and: [VectorItemsRowFilterInput!]
+  or: [VectorItemsRowFilterInput!]
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: VectorItemFilterInput
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadataFilterInput
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScopeFilterInput
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: UuidOperationFilterInput
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: DateTimeOperationFilterInput
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: DateTimeOperationFilterInput
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: IntOperationFilterInput
+}
+
+"""
+Complete perspective row including model data, metadata, scope, and system fields.
+Represents the full structure stored in perspective tables.
+Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
+"""
+input VectorItemsRowSortInput {
+  """
+  The denormalized read model data.
+  Stored as JSONB in PostgreSQL, JSON in SQL Server.
+  Contains all queryable business data.
+  """
+  data: VectorItemSortInput
+  """
+  Event metadata (event type, correlation, causation, timestamp).
+  Stored as JSONB/JSON.
+  Useful for filtering by event source or time range.
+  """
+  metadata: PerspectiveMetadataSortInput
+  """
+  Multi-tenancy and security scope (tenant ID, user ID, org ID).
+  Stored as JSONB/JSON.
+  Enables efficient tenant isolation queries.
+  """
+  scope: PerspectiveScopeSortInput
+  """
+  Unique identifier for this perspective row.
+  Typically matches the aggregate root ID (e.g., OrderId, CustomerId).
+  """
+  id: SortEnumType
+  "BUSINESS time: when the entity came into being, taken from the first applied event."
+  createdAt: SortEnumType
+  "BUSINESS time: the last business activity on this record, taken from the applied event."
+  updatedAt: SortEnumType
+  """
+  Optimistic concurrency version number.
+  Increments on each update.
+  """
+  version: SortEnumType
+}
+
+"An enumeration member, stored as its number."
+enum BaselineKind {
+  ALPHA
+  BETA
+  GAMMA
+}
+
+"""
+Bit flags identifying individual fields of PerspectiveScope.
+Used by InheritScopeAttribute to declare which fields a perspective
+inherits from the creating message scope.
+"""
+enum ScopeFields {
+  "No fields. Equivalent to \"do not inherit anything\"."
+  NONE
+  "The TenantId field."
+  TENANT
+  "The UserId field."
+  USER
+  "The CustomerId field."
+  CUSTOMER
+  "The OrganizationId field."
+  ORGANIZATION
+  "The AllowedPrincipals list."
+  ALLOWED_PRINCIPALS
+  "The Extensions list."
+  EXTENSIONS
+  "Every named field. Equivalent to legacy \"copy everything\" behavior."
+  ALL
+}
+
+enum SortEnumType {
+  ASC
+  DESC
+}
+
+"A BaselineRefId, written as a UUID string."
+scalar BaselineRefId @specifiedBy(url: "https://www.rfc-editor.org/rfc/rfc9562")
+
+"The `DateTime` scalar type represents a date and time with time zone offset information."
+scalar DateTime
+  @specifiedBy(url: "https://scalars.graphql.org/chillicream/date-time.html")
+
+"The `Decimal` scalar type represents a decimal floating-point number with high precision."
+scalar Decimal
+  @specifiedBy(url: "https://scalars.graphql.org/chillicream/decimal.html")
+
+"The `Duration` scalar type represents a duration of time."
+scalar Duration
+  @specifiedBy(url: "https://scalars.graphql.org/chillicream/duration.html")
+
+"The `LocalDate` scalar type represents a date without time or time zone information."
+scalar LocalDate
+  @specifiedBy(url: "https://scalars.graphql.org/chillicream/local-date.html")
+
+"The `LocalTime` scalar type represents a time of day without date or time zone information."
+scalar LocalTime
+  @specifiedBy(url: "https://scalars.graphql.org/chillicream/local-time.html")
+
+"The `Long` scalar type represents a signed 64-bit integer."
+scalar Long
+  @specifiedBy(url: "https://scalars.graphql.org/chillicream/long.html")
+
+"The `Short` scalar type represents a signed 16-bit integer."
+scalar Short
+  @specifiedBy(url: "https://scalars.graphql.org/chillicream/short.html")
+
+"The `UnsignedByte` scalar type represents an unsigned 8-bit integer."
+scalar UnsignedByte
+  @specifiedBy(
+    url: "https://scalars.graphql.org/chillicream/unsigned-byte.html"
+  )
+
+"The `UnsignedInt` scalar type represents an unsigned 32-bit integer."
+scalar UnsignedInt
+  @specifiedBy(url: "https://scalars.graphql.org/chillicream/unsigned-int.html")
+
+"The `UUID` scalar type represents a Universally Unique Identifier (UUID) as defined by RFC 9562."
+scalar UUID
+  @specifiedBy(url: "https://scalars.graphql.org/chillicream/uuid.html")
+

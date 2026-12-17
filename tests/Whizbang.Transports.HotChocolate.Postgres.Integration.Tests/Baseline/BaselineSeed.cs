@@ -62,28 +62,28 @@ public static class BaselineSeed {
   /// <summary>The scalar rows.</summary>
   public static IReadOnlyList<ScalarItem> Scalars { get; } = [
     new ScalarItem {
-      Id = Id("s1"), Name = "alpha", Note = null, Count = 1, MaybeCount = null, Big = 10_000_000_000, Small = 1, Tiny = 1,
+      Id = Id("s1"), Grade = 'A', Name = "alpha", Note = null, Count = 1, MaybeCount = null, Big = 10_000_000_000, Small = 1, Tiny = 1,
       Price = 1.50m, Ratio = 0.5, Weight = 0.25f, Active = true, MaybeActive = null, Reference = Guid1, MaybeReference = null,
       When = _utc(1), MaybeWhen = null, At = new DateTimeOffset(_utc(1)), Day = new DateOnly(2026, 1, 1), Time = new TimeOnly(8, 0),
       Span = TimeSpan.FromHours(1), Kind = BaselineKind.Alpha, MaybeKind = null, RefId = Ref1, MaybeRefId = null,
       Units = 1,
     },
     new ScalarItem {
-      Id = Id("s2"), Name = "beta", Note = "n2", Count = 2, MaybeCount = 20, Big = 20_000_000_000, Small = 2, Tiny = 2,
+      Id = Id("s2"), Grade = 'B', Name = "beta", Note = "n2", Count = 2, MaybeCount = 20, Big = 20_000_000_000, Small = 2, Tiny = 2,
       Price = 2.50m, Ratio = 1.5, Weight = 1.25f, Active = false, MaybeActive = true, Reference = Guid2, MaybeReference = Guid2,
       When = _utc(2), MaybeWhen = _utc(2), At = new DateTimeOffset(_utc(2)), Day = new DateOnly(2026, 2, 1), Time = new TimeOnly(9, 0),
       Span = TimeSpan.FromHours(2), Kind = BaselineKind.Beta, MaybeKind = BaselineKind.Beta, RefId = Ref2, MaybeRefId = Ref2,
       Units = 2,
     },
     new ScalarItem {
-      Id = Id("s3"), Name = "gamma", Note = "n3", Count = 3, MaybeCount = 30, Big = 30_000_000_000, Small = 3, Tiny = 3,
+      Id = Id("s3"), Grade = 'C', Name = "gamma", Note = "n3", Count = 3, MaybeCount = 30, Big = 30_000_000_000, Small = 3, Tiny = 3,
       Price = 3.50m, Ratio = 2.5, Weight = 2.25f, Active = true, MaybeActive = false, Reference = Guid3, MaybeReference = Guid3,
       When = _utc(3), MaybeWhen = _utc(3), At = new DateTimeOffset(_utc(3)), Day = new DateOnly(2026, 3, 1), Time = new TimeOnly(10, 0),
       Span = TimeSpan.FromHours(3), Kind = BaselineKind.Gamma, MaybeKind = BaselineKind.Gamma, RefId = Ref3, MaybeRefId = Ref3,
       Units = 3,
     },
     new ScalarItem {
-      Id = Id("s4"), Name = "Alphabet", Note = "n4", Count = 4, MaybeCount = 40, Big = 40_000_000_000, Small = 4, Tiny = 4,
+      Id = Id("s4"), Grade = 'A', Name = "Alphabet", Note = "n4", Count = 4, MaybeCount = 40, Big = 40_000_000_000, Small = 4, Tiny = 4,
       Price = 4.50m, Ratio = 3.5, Weight = 3.25f, Active = false, MaybeActive = true, Reference = Guid1, MaybeReference = Guid1,
       When = _utc(4), MaybeWhen = _utc(4), At = new DateTimeOffset(_utc(4)), Day = new DateOnly(2026, 4, 1), Time = new TimeOnly(11, 0),
       Span = TimeSpan.FromHours(4), Kind = BaselineKind.Beta, MaybeKind = BaselineKind.Alpha, RefId = Ref1, MaybeRefId = Ref1,

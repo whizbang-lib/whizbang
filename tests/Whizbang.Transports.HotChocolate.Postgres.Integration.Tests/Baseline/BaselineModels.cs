@@ -69,6 +69,8 @@ public sealed record ScalarItem {
   public Guid Id { get; init; }
   public string Name { get; init; } = "";
   public string? Note { get; init; }
+  /// <summary>A char member: a one-character String in the schema (#3166).</summary>
+  public char Grade { get; init; }
   public int Count { get; init; }
   public int? MaybeCount { get; init; }
   public long Big { get; init; }

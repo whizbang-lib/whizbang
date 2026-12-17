@@ -866,6 +866,8 @@ type ScalarItem {
   id: UUID!
   name: String!
   note: String
+  "A char member: a one-character String in the schema (#3166)."
+  grade: String!
   count: Int!
   maybeCount: Int
   big: Long!
@@ -2289,6 +2291,8 @@ input ScalarItemFilterInput {
   id: UuidOperationFilterInput
   name: StringOperationFilterInput
   note: StringOperationFilterInput
+  "A char member: a one-character String in the schema (#3166)."
+  grade: StringOperationFilterInput
   count: IntOperationFilterInput
   maybeCount: IntOperationFilterInput
   big: LongOperationFilterInput
@@ -2319,6 +2323,8 @@ input ScalarItemSortInput {
   id: SortEnumType
   name: SortEnumType
   note: SortEnumType
+  "A char member: a one-character String in the schema (#3166)."
+  grade: SortEnumType
   count: SortEnumType
   maybeCount: SortEnumType
   big: SortEnumType

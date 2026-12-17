@@ -29,5 +29,7 @@ internal sealed record GraphQLLensInfo(
     bool EnableProjection,
     int DefaultPageSize,
     int MaxPageSize,
-    string Namespace
+    string Namespace,
+    string? DefaultFilter = null,
+    Microsoft.CodeAnalysis.Location? Location = null
 );

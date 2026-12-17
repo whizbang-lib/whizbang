@@ -1,8 +1,15 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using HotChocolate;
 using HotChocolate.Execution.Configuration;
+using HotChocolate.Types;
 using Microsoft.Extensions.DependencyInjection;
+
+using HotChocolate.Data.Filters;
+using HotChocolate.Data.Projections;
+using HotChocolate.Data.Sorting;
+using Whizbang.Transports.HotChocolate.Querying;
 
 namespace Whizbang.Transports.HotChocolate;
 
@@ -53,10 +60,30 @@ public static class HotChocolateWhizbangExtensions {
     // The generated lens types read DefaultScope and the filter options while the schema is built.
     builder.ConfigureDescriptorContext(context => context.Features.Set(options));
 
+    // The engine the service runs its generated lens fields on (#3166) decides the conventions, read when the schema is
+    // built: on Whizbang's SQL engine the providers translate a lens field to SQL and leave every other field to
+    // HotChocolate's queryable path; on Entity Framework Core the conventions are exactly those before the engine.
+    // Registered first, so the conventions AddFiltering, AddSorting and AddProjections would try to add are not added.
+    builder
+      .TryAddConvention<IFilterConvention>(services => WhizbangLensQueryEngine.Of(services) == Core.Querying.QueryEngine.WhizbangSql
+        ? new WhizbangSqlFilterConvention()
+        : new WhizbangFilterConvention())
+      .TryAddConvention<ISortConvention>(services => WhizbangLensQueryEngine.Of(services) == Core.Querying.QueryEngine.WhizbangSql
+        ? new WhizbangSqlSortConvention()
+        : new WhizbangSortConvention())
+      .TryAddConvention<IProjectionConvention>(services => WhizbangLensQueryEngine.Of(services) == Core.Querying.QueryEngine.WhizbangSql
+        ? new ProjectionConvention(descriptor => descriptor.Provider(new WhizbangSqlProjectionProvider()))
+        : new ProjectionConvention(descriptor => descriptor.AddDefaults()));
+
     builder
         .AddFiltering<WhizbangFilterConvention>()
         .AddSorting<WhizbangSortConvention>()
-        .AddProjections();
+        .AddProjections()
+        // A char member is a one-character String (#3166): HotChocolate has no scalar for char and refuses the schema.
+        .BindRuntimeType<char, StringType>()
+        .AddTypeConverter<char, string>(value => value.ToString())
+        .AddTypeConverter<string, char>(value => value.Length == 1 ? value[0] : throw new GraphQLException(
+          ErrorBuilder.New().SetMessage($"A char member takes a one-character string; '{value}' has {value.Length}.").Build()));
 
     // [FieldPermission] is enforced wherever a lens type is built: protected fields are masked for a caller
     // without the permission and are not offered for filtering or sorting.

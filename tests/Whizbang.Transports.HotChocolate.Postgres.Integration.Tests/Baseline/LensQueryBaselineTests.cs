@@ -11,63 +11,70 @@ using TUnit.Core;
 namespace Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.Baseline;
 
 /// <summary>
-/// What each generated lens field answers today, over every kind of member, through the turnkey Entity Framework Core
-/// registration against a real PostgreSQL (#3166). The SQL provider replaces this path and has to give the same answer
-/// to every case in <see cref="BaselineCases"/>, except the intentional differences recorded there.
+/// Every baseline case on both engines (#3166): what each generated lens field answers on Entity Framework Core's LINQ
+/// pipeline, as before the SQL engine existed, and on Whizbang's SQL engine, through the turnkey registration against a
+/// real PostgreSQL. A case answers the same on both unless it is a recorded fix (<see cref="BaselineCases.IntentionalDifferences"/>),
+/// where Entity Framework Core keeps today's answer and the SQL engine gives the correct one. Any other difference fails.
 /// </summary>
 /// <code-under-test>src/Whizbang.Transports.HotChocolate.Generators/GraphQLLensTypeGenerator.cs</code-under-test>
-/// <code-under-test>src/Whizbang.Data.EFCore.Postgres/EFCorePostgresLensQuery.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Transports.HotChocolate/QueryEngine/WhizbangSqlProviders.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Querying/PostgresPerspectiveSqlDialect.cs</code-under-test>
 [Category("Integration")]
 [Category("Postgres")]
-[ClassDataSource<BaselineHost>(Shared = SharedType.PerTestSession)]
-public sealed class LensQueryBaselineTests(BaselineHost host) {
+[ClassDataSource<EFCoreEngineBaselineHost, SqlEngineBaselineHost>(Shared = [SharedType.PerTestSession, SharedType.PerTestSession])]
+public sealed class LensQueryBaselineTests(EFCoreEngineBaselineHost efCore, SqlEngineBaselineHost sql) {
   /// <summary>The baseline cases, one test each.</summary>
   public static IEnumerable<Func<BaselineCase>> Cases() => BaselineCases.All.Select(c => (Func<BaselineCase>)(() => c));
 
   [Test]
   [MethodDataSource(nameof(Cases))]
-  public async Task Lens_AnswersTheBaselineCaseAsync(BaselineCase @case) {
-    var expected = BaselineCases.IntentionalDifferences.TryGetValue(@case, out var difference) ? difference.Today : @case.Expected;
+  public async Task BothEngines_AnswerTheCase_AndDifferOnlyWhereAFixIsRecordedAsync(BaselineCase @case) {
+    var efExpected = BaselineCases.EFCoreAnswer(@case);
 
-    var actual = await AnswerAsync(host, @case);
+    var efActual = await AnswerAsync(efCore, @case);
+    var sqlActual = await AnswerAsync(sql, @case);
 
-    await Assert.That(Matches(expected, actual)).IsTrue().Because($"{@case}: expected {expected}, got {actual}");
+    await Assert.That(Matches(efExpected, efActual)).IsTrue().Because($"EFCore engine, {@case}: expected {efExpected}, got {efActual}");
+    await Assert.That(Matches(@case.Expected, sqlActual)).IsTrue().Because($"WhizbangSql engine, {@case}: expected {@case.Expected}, got {sqlActual}");
   }
 
   [Test]
-  public async Task PagedLens_TheNextPage_ContinuesFromTheCursorAsync() {
-    var first = _json(await host.ExecuteAsync(
-      "{ scalarItems(first: 2, order: [{ data: { count: ASC } }]) { nodes { key: id } pageInfo { hasNextPage endCursor } } }"));
-    var cursor = first.RootElement.GetProperty("data").GetProperty("scalarItems").GetProperty("pageInfo").GetProperty("endCursor").GetString();
+  public async Task PagedLens_TheNextPage_ContinuesFromTheCursor_OnBothEnginesAsync() {
+    foreach (var host in new BaselineHost[] { efCore, sql }) {
+      var first = _json(await host.ExecuteAsync(
+        "{ scalarItems(first: 2, order: [{ data: { count: ASC } }]) { nodes { key: id } pageInfo { hasNextPage endCursor } } }"));
+      var cursor = first.RootElement.GetProperty("data").GetProperty("scalarItems").GetProperty("pageInfo").GetProperty("endCursor").GetString();
 
-    var second = await host.ExecuteAsync(
-      $"{{ scalarItems(first: 2, after: \"{cursor}\", order: [{{ data: {{ count: ASC }} }}]) {{ nodes {{ key: id }} pageInfo {{ hasNextPage }} }} }}");
+      var second = _json(await host.ExecuteAsync(
+        $"{{ scalarItems(first: 2, after: \"{cursor}\", order: [{{ data: {{ count: ASC }} }}]) {{ nodes {{ key: id }} pageInfo {{ hasNextPage }} }} }}"));
 
-    var secondJson = _json(second);
-    await Assert.That(_labels(first, ordered: true)).IsEqualTo("s1,s2");
-    await Assert.That(_hasNextPage(first)).IsTrue();
-    await Assert.That(_labels(secondJson, ordered: true)).IsEqualTo("s3,s4");
-    await Assert.That(_hasNextPage(secondJson)).IsFalse();
+      await Assert.That(_labels(first, ordered: true)).IsEqualTo("s1,s2").Because(host.Engine.ToString());
+      await Assert.That(_hasNextPage(first)).IsTrue().Because(host.Engine.ToString());
+      await Assert.That(_labels(second, ordered: true)).IsEqualTo("s3,s4").Because(host.Engine.ToString());
+      await Assert.That(_hasNextPage(second)).IsFalse().Because(host.Engine.ToString());
+    }
   }
 
   /// <summary>
-  /// Today a sealed member selected through a lens field comes back as the envelope stored in the row (its ciphertext,
-  /// key ids and, for an indexed member, its lookup hash), not as its value: the projection reads the stored member
-  /// directly, past the converter that opens it. A plaintext member comes back as its value. This is wrong today and is
-  /// an intentional difference for the SQL provider, which returns the opened value (#3166).
+  /// A sealed member selected through a lens field. On Entity Framework Core it comes back as the envelope stored in the
+  /// row (its ciphertext, key ids and, for an indexed member, its lookup hash): the projection reads the stored member
+  /// directly, past the converter that opens it. That is wrong, and the SQL engine returns the opened value (#3166).
   /// </summary>
   [Test]
-  public async Task ProtectedLens_ProjectsASealedMemberAsItsStoredEnvelopeTodayAsync() {
-    var result = _json(await host.ExecuteAsync(
-      "{ protectedItems(where: { data: { name: { eq: \"one\" } } }) { nodes { data { nickname secret email } } } }"));
+  public async Task AProjectedSealedMember_IsItsEnvelopeOnEFCore_AndItsValueOnTheSqlEngineAsync() {
+    const string QUERY = "{ protectedItems(where: { data: { name: { eq: \"one\" } } }) { nodes { data { nickname secret email } } } }";
 
-    var data = result.RootElement.GetProperty("data").GetProperty("protectedItems").GetProperty("nodes")[0].GetProperty("data");
-    using var secret = JsonDocument.Parse(data.GetProperty("secret").GetString()!);
-    using var email = JsonDocument.Parse(data.GetProperty("email").GetString()!);
-    await Assert.That(data.GetProperty("nickname").GetString()).IsEqualTo("ada");
+    var ef = _json(await efCore.ExecuteAsync(QUERY)).RootElement.GetProperty("data").GetProperty("protectedItems").GetProperty("nodes")[0].GetProperty("data");
+    var fixedRow = _json(await sql.ExecuteAsync(QUERY)).RootElement.GetProperty("data").GetProperty("protectedItems").GetProperty("nodes")[0].GetProperty("data");
+
+    using var secret = JsonDocument.Parse(ef.GetProperty("secret").GetString()!);
+    using var email = JsonDocument.Parse(ef.GetProperty("email").GetString()!);
+    await Assert.That(ef.GetProperty("nickname").GetString()).IsEqualTo("ada");
     await Assert.That(secret.RootElement.TryGetProperty("ct", out _)).IsTrue();
-    await Assert.That(email.RootElement.TryGetProperty("ct", out _)).IsTrue();
     await Assert.That(email.RootElement.TryGetProperty("h", out _)).IsTrue();
+    await Assert.That(fixedRow.GetProperty("nickname").GetString()).IsEqualTo("ada");
+    await Assert.That(fixedRow.GetProperty("secret").GetString()).IsEqualTo("secret-1");
+    await Assert.That(fixedRow.GetProperty("email").GetString()).IsEqualTo("ada@example.com");
   }
 
   /// <summary>Runs <paramref name="case"/> and writes its answer in the form <see cref="BaselineCase.Expected"/> takes.</summary>
