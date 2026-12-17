@@ -104,7 +104,7 @@ public sealed class DbStatementTests : IAsyncDisposable {
     await Assert.That(rows[0].Text).IsEqualTo("kept");
     await Assert.That(rows[0].Number).IsEqualTo(-1L);
     await Assert.That(rows[0].Flag).IsTrue();
-    await Assert.That(rows[0].At).IsEqualTo(default(DateTimeOffset));
+    await Assert.That(rows[0].At).IsEqualTo(default);
     await Assert.That(rows[0].Present).IsEqualTo(1L).Because("a column is found by name ignoring case");
   }
 
@@ -114,7 +114,7 @@ public sealed class DbStatementTests : IAsyncDisposable {
 
     var rows = await statement.QueryAsync(static row => row.GetFirst(), CancellationToken.None);
 
-    await Assert.That(rows).IsEquivalentTo(new string?[] { "first", null });
+    await Assert.That(rows).IsEquivalentTo(["first", null]);
   }
 
   [Test]
