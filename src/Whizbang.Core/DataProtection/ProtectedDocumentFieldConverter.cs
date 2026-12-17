@@ -21,7 +21,7 @@ namespace Whizbang.Core.DataProtection;
 /// <docs>fundamentals/security/subject-data-protection#protected-projections</docs>
 /// <tests>tests/Whizbang.Core.Tests/DataProtection/ProtectedDocumentFieldConverterTests.cs</tests>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public sealed class ProtectedDocumentFieldConverter<T>(ProtectedMember member, JsonTypeInfo<T> inner) : JsonConverter<T>, IProtectedDocumentMember {
+public sealed class ProtectedDocumentFieldConverter<T>(ProtectedMember member, JsonTypeInfo<T> inner) : JsonConverter<T>, IProtectedDocumentMember, IProtectedMemberConverter {
   /// <inheritdoc />
   public ProtectedMember Member { get; } = member ?? throw new ArgumentNullException(nameof(member));
   private readonly JsonTypeInfo<T> _inner = inner ?? throw new ArgumentNullException(nameof(inner));
