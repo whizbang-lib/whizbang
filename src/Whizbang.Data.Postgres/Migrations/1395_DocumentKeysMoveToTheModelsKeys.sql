@@ -12,7 +12,8 @@
 --              never sees a fluent rename. A model whose two writers disagree is aligned by default
 --              (DocumentKeyAlignment.AlignWithModel; DocumentKeyAlignment.Refuse opts out): the atomic upsert writes the
 --              model's keys from then on, and a document written before under the serializer's
---              keys is moved here, per table, journaled in wh_stored_form_migrations under
+--              keys is moved here. So is a nested member renamed only by [JsonPropertyName] that Entity Framework stored
+--              under its C# name before the convention. Per table, journaled in wh_stored_form_migrations under
 --              'document-key:<table>:<shape>' and settled by the first complete pass that moves nothing. The keys come
 --              from the model at startup (DocumentKeyRewrite.ForModel), never from a list here.
 --

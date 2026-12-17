@@ -69,7 +69,13 @@ public sealed record DocumentKeyRewriteTable(string Name, string Table, string S
 /// (<c>[JsonPropertyName]</c>, or the C# name when the model renames it fluently), and Entity Framework reads, queries
 /// and writes the model's key. Once aligned, both write the model's key; a document written before keeps the
 /// serializer's, and Entity Framework reads that member as missing. This moves those keys once per table. A model that
-/// opts out with <see cref="DocumentKeyAlignment.Refuse"/> is refused rather than aligned, so it has nothing to move.
+/// opts out with <see cref="DocumentKeyAlignment.Refuse"/> is refused rather than aligned, so none of these move for it.
+/// </para>
+/// <para>
+/// It also moves the keys Entity Framework itself wrote under the C# name, on a tracked save of an earlier release, for a
+/// nested object or collection renamed only by <c>[JsonPropertyName]</c>: the options extension's convention now gives
+/// such a member the attribute's name, so the model reads it there whatever the alignment (a member the context names
+/// with <c>HasJsonPropertyName</c> is not one; Entity Framework always wrote that name).
 /// </para>
 /// <para>
 /// The keys come from the model, never from a list: every mismatch <see cref="DocumentKeyAgreement.MismatchesOf"/>
@@ -99,24 +105,38 @@ public static class DocumentKeyRewrite {
   /// <param name="model">The context's model.</param>
   /// <param name="schema">The schema the tables live in.</param>
   /// <param name="batchSize">The rows one batch reads.</param>
-  /// <returns>One entry per table with a key to move; none when the model is not aligned.</returns>
+  /// <returns>
+  /// One entry per table with a key to move: the serializer's keys of an aligned model's mismatches, and the C# names a
+  /// tracked save of an earlier release wrote for a nested member renamed by <c>[JsonPropertyName]</c>, which the options
+  /// extension's convention now gives the attribute's name.
+  /// </returns>
   public static ImmutableArray<DocumentKeyRewriteTable> ForModel(IModel model, string schema, int batchSize = BATCH_SIZE) {
     ArgumentNullException.ThrowIfNull(model);
     ArgumentNullException.ThrowIfNull(schema);
 
-    if (DocumentKeyAlignmentModelExtensions.AlignmentOf(model) != DocumentKeyAlignment.AlignWithModel) {
-      return [];
-    }
-
-    var tables = ImmutableArray.CreateBuilder<DocumentKeyRewriteTable>();
-    var byRow = DocumentKeyAgreement.MismatchesOf(model, PerspectiveDocumentSerialization.Options)
+    // A model that opts out is refused, never aligned, so only the attribute renames move for it.
+    var aligned = DocumentKeyAlignmentModelExtensions.AlignmentOf(model) == DocumentKeyAlignment.AlignWithModel;
+    var mismatches = aligned ? DocumentKeyAgreement.MismatchesOf(model, PerspectiveDocumentSerialization.Options) : [];
+    var byRow = mismatches
+      .Select(static m => (m.RowType, Depth: m.ModelParentPath.Length, m.Column, m.MemberPath,
+        Move: new DocumentKeyMove(m.Column, m.ModelParentPath, m.SerializerKey, m.ModelKey)))
+      .Concat(DocumentKeyAgreement.AttributeRenamesOf(model)
+        .Select(static r => (r.RowType, Depth: r.ModelParentPath.Length, r.Column, r.MemberPath,
+          Move: new DocumentKeyMove(r.Column, r.ModelParentPath, r.OldKey, r.NewKey))))
       .GroupBy(static m => m.RowType)
       .ToDictionary(static g => g.Key, static g => g.ToList());
+
+    var tables = ImmutableArray.CreateBuilder<DocumentKeyRewriteTable>();
     foreach (var entityType in model.GetEntityTypes()) {
-      if (!byRow.TryGetValue(entityType.ClrType, out var mismatches) || PerspectiveRowTables.TableOf(entityType) is not { } table) {
+      if (!byRow.TryGetValue(entityType.ClrType, out var found) || PerspectiveRowTables.TableOf(entityType) is not { } table) {
         continue;
       }
-      var moves = MovesOf(mismatches);
+      // Parents first, so a child's path, which names its parent by the model's key, finds the parent already moved.
+      ImmutableArray<DocumentKeyMove> moves = [.. found
+        .OrderBy(static m => m.Depth)
+        .ThenBy(static m => m.Column, StringComparer.Ordinal)
+        .ThenBy(static m => m.MemberPath, StringComparer.Ordinal)
+        .Select(static m => m.Move)];
       var key = entityType.FindPrimaryKey()!.Properties[0];
       tables.Add(new DocumentKeyRewriteTable(
         JournalName(table, moves), table, StatementFor(schema, table, moves, key.GetColumnName(), key.GetColumnType(), batchSize)));

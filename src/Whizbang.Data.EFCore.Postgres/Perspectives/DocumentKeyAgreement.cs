@@ -326,4 +326,51 @@ public static class DocumentKeyAgreement {
   }
 
   private static string _join(string path, string name) => path.Length == 0 ? name : path + "." + name;
+
+  /// <summary>
+  /// Every nested member of every perspective document the options extension's convention renamed to its
+  /// <c>[JsonPropertyName]</c>, with the C# name Entity Framework stored it under before (#3139). A member the context
+  /// named itself with <c>HasJsonPropertyName</c> is not one: Entity Framework always wrote that name.
+  /// </summary>
+  /// <param name="model">The context's model.</param>
+  /// <returns>The renames, with the row, the column, the model keys of the parents and the member's C# path.</returns>
+  internal static List<AttributeRename> AttributeRenamesOf(IReadOnlyModel model) {
+    var found = new List<AttributeRename>();
+    // A perspective row's documents (its data, metadata and scope) are objects, never collections.
+    var documents = model.GetEntityTypes()
+      .Where(static e => DeclaredKeyShapes.IsPerspectiveRow(e.ClrType))
+      .SelectMany(static e => e.GetComplexProperties().Select(root => (Row: e.ClrType, Document: root.ComplexType)))
+      .Where(static d => d.Document.GetContainerColumnName() is not null);
+    foreach (var (row, document) in documents) {
+      _renames(row, document.GetContainerColumnName()!, document, [], string.Empty, found);
+    }
+    return found;
+  }
+
+  private static void _renames(
+      Type rowType, string column, IReadOnlyComplexType type, ImmutableArray<string> parent, string path, List<AttributeRename> found) {
+    foreach (var complex in type.GetComplexProperties()) {
+      var modelKey = complex.GetJsonPropertyName() ?? complex.Name;
+      var memberPath = _join(path, complex.Name);
+      // An attribute naming the member by its own C# name moves nothing: a row holding both keys is left whole.
+      if (complex.FindAnnotation(DocumentKeyAgreementConventionSetPlugin.RENAMED_FROM_ANNOTATION) is { } renamedFrom) {
+        found.Add(new AttributeRename(rowType, column, parent, memberPath, (string)renamedFrom.Value!, modelKey));
+      }
+      var below = parent.Add(modelKey);
+      if (complex.IsCollection) {
+        below = below.Add(TemporalPath.COLLECTION);
+      }
+      _renames(rowType, column, complex.ComplexType, below, memberPath, found);
+    }
+  }
 }
+
+/// <summary>A nested member the convention renamed to its <c>[JsonPropertyName]</c>, and the C# name it was stored under.</summary>
+/// <param name="RowType">The perspective row the document belongs to.</param>
+/// <param name="Column">The jsonb column the document lives in.</param>
+/// <param name="ModelParentPath">The model keys from the column's root to the object holding the member.</param>
+/// <param name="MemberPath">The member's C# path from the document's root.</param>
+/// <param name="OldKey">The C# name Entity Framework stored it under before the convention.</param>
+/// <param name="NewKey">The attribute's name, the key the model reads.</param>
+internal sealed record AttributeRename(
+    Type RowType, string Column, ImmutableArray<string> ModelParentPath, string MemberPath, string OldKey, string NewKey);

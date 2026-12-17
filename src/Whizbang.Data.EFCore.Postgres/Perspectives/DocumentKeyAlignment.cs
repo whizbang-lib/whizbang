@@ -92,6 +92,12 @@ public sealed class DocumentKeyAgreementConventionSetPlugin : IConventionSetPlug
   }
 
   /// <summary>
+  /// The annotation the convention leaves on a nested complex property it gave its <see cref="JsonPropertyNameAttribute"/>
+  /// name: the C# name Entity Framework stored the member under before, which the document-key rewrite moves (#3139).
+  /// </summary>
+  internal const string RENAMED_FROM_ANNOTATION = "Whizbang:DocumentKeyRenamedFrom";
+
+  /// <summary>
   /// Entity Framework honors <see cref="JsonPropertyNameAttribute"/> on a scalar inside a JSON document but has no such
   /// convention for a complex property, while the serializer honors it everywhere. This gives every nested complex
   /// property and complex collection of a perspective document the attribute's name, at the data-annotation level, so a
@@ -118,6 +124,8 @@ public sealed class DocumentKeyAgreementConventionSetPlugin : IConventionSetPlug
         if (complex.GetJsonPropertyNameConfigurationSource() != ConfigurationSource.Explicit
             && complex.PropertyInfo?.GetCustomAttribute<JsonPropertyNameAttribute>(inherit: true) is { } attribute) {
           complex.SetJsonPropertyName(attribute.Name, fromDataAnnotation: true);
+          // A tracked save of an earlier release wrote the member under its C# name; the rewrite moves it.
+          complex.SetAnnotation(RENAMED_FROM_ANNOTATION, complex.Name, fromDataAnnotation: true);
         }
         _name(complex.ComplexType);
       }

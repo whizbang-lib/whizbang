@@ -194,6 +194,16 @@ public class DocumentKeyRewriteIntegrationTests {
     """;
 
   /// <summary>
+  /// A document as Entity Framework saved it on a tracked save before the convention: the model's fluent names, and the
+  /// C# names of the nested objects renamed only by [JsonPropertyName].
+  /// </summary>
+  private const string ENTITY_FRAMEWORK_FORM =
+    """
+    {"Title":"t","nt":"n","inr":{"cty":"Springfield","twn":{"Name":"Shelbyville"}},"Address":{"Street":"Main"},
+     "lns":[{"sk":"a","Package":{"Street":"Dock 1"}},{"sk":"b","Package":{"Street":"Dock 2"}}]}
+    """;
+
+  /// <summary>
   /// The same document as Entity Framework, and the aligned upsert, write it: the model's keys, which for a nested object
   /// renamed by attribute are the attribute's.
   /// </summary>
@@ -229,7 +239,59 @@ public class DocumentKeyRewriteIntegrationTests {
       "data:inr:City->cty",
       "data:inr:Town->twn",
       "data:lns.[]:Sku->sk"))
-      .Because("a nested object renamed by [JsonPropertyName] (adr, pkg) is the attribute's key to both writers, so it never moves");
+      .Because("a nested object renamed by [JsonPropertyName] (adr, pkg) is the attribute's key to the serializer and the model");
+  }
+
+  [Test]
+  public async Task TheRewrite_AlsoMovesWhatEntityFrameworkSavedUnderTheCSharpName_ForAMemberRenamedByAttributeAsync() {
+    // Before the options extension's convention, Entity Framework stored a nested object renamed by [JsonPropertyName]
+    // under its C# name on a tracked save; it now reads the attribute's key, so those keys move too, parents first.
+    var table = _rewrites().Single();
+
+    await Assert.That(table.Name).IsEqualTo(DocumentKeyRewrite.JournalName(TABLE, [
+      new DocumentKeyMove("data", [], "Address", "adr"),
+      new DocumentKeyMove("data", [], "Inner", "inr"),
+      new DocumentKeyMove("data", [], "Lines", "lns"),
+      new DocumentKeyMove("data", ["inr"], "City", "cty"),
+      new DocumentKeyMove("data", ["inr"], "Town", "twn"),
+      new DocumentKeyMove("data", ["lns", TemporalPath.COLLECTION], "Package", "pkg"),
+      new DocumentKeyMove("data", ["lns", TemporalPath.COLLECTION], "Sku", "sk")]));
+  }
+
+  [Test]
+  public async Task ADocumentEntityFrameworkSavedBeforeTheConvention_IsMovedToTheAttributesKeys_AndReadsWholeAsync() {
+    await _createTableAsync();
+    var saved = await _seedAsync(ENTITY_FRAMEWORK_FORM);
+    await using var context = _context<AligningContext>(_connectionString);
+    var rows = context.Set<PerspectiveRow<KeyModel>>().AsNoTracking();
+
+    var street = "Main";
+    await Assert.That(await rows.Where(r => r.Data.Address.Street == street).CountAsync()).IsEqualTo(0)
+      .Because("before the rewrite the model reads adr, which a tracked save of the earlier release did not write");
+
+    await Assert.That((await _runAsync()).Outcome).IsEqualTo(BatchedRewriteOutcome.Settled);
+
+    await Assert.That(JsonElement.DeepEquals(await _dataAsync(saved), JsonElement.Parse(MODEL_FORM))).IsTrue()
+      .Because("every key Entity Framework wrote under the C# name is moved, and every value kept");
+    var read = await rows.SingleAsync(r => r.Id == saved);
+    await Assert.That(read.Data.Address.Street).IsEqualTo("Main");
+    await Assert.That(read.Data.Lines[1].Package.Street).IsEqualTo("Dock 2");
+    await Assert.That(await rows.Where(r => r.Data.Address.Street == street).Select(r => r.Id).ToListAsync()).IsEquivalentTo([saved]);
+  }
+
+  [Test]
+  public async Task AnAttributeRename_IsMovedEvenWhenTheModelOptsOutOfAlignment_AndAnExplicitNameIsNotAsync() {
+    // The convention is not alignment: a model that opts out still reads the attribute's key, so what Entity Framework
+    // saved under the C# name still moves. The scope's extensions here have no explicit mapping, so they move too; a
+    // context that maps HasJsonPropertyName("ex") itself always wrote "ex" and is not scanned for it.
+    await using var optOut = _context<OptOutAttributeProbe>();
+
+    var table = DocumentKeyRewrite.ForModel(optOut.Model, "public").Single();
+
+    await Assert.That(table.Name).IsEqualTo(DocumentKeyRewrite.JournalName(TABLE, [
+      new DocumentKeyMove("data", [], "Address", "adr"),
+      new DocumentKeyMove("scope", [], "Extensions", "ex"),
+      new DocumentKeyMove("data", ["Lines", TemporalPath.COLLECTION], "Package", "pkg")]));
   }
 
   [Test]
@@ -251,6 +313,17 @@ public class DocumentKeyRewriteIntegrationTests {
   private sealed class RefusingProbe(DbContextOptions<RefusingProbe> options) : DbContext(options) {
     protected override void OnModelCreating(ModelBuilder modelBuilder) {
       DocumentKeyFixtures.Renamed(modelBuilder);
+      modelBuilder.UseWhizbangDocumentKeyAlignment(DocumentKeyAlignment.Refuse);
+    }
+  }
+
+  /// <summary>Only the roots configured, opted out of alignment: the writers agree, and only attribute renames move.</summary>
+  private sealed class OptOutAttributeProbe(DbContextOptions<OptOutAttributeProbe> options) : DbContext(options) {
+    protected override void OnModelCreating(ModelBuilder modelBuilder) {
+      modelBuilder.Entity<PerspectiveRow<KeyModel>>(entity => {
+        DocumentKeyFixtures.System(entity, TABLE, scopeKey: false);
+        entity.ComplexProperty(e => e.Data, d => d.ToJson("data"));
+      });
       modelBuilder.UseWhizbangDocumentKeyAlignment(DocumentKeyAlignment.Refuse);
     }
   }
