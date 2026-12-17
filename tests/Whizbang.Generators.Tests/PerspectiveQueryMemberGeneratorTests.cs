@@ -254,10 +254,33 @@ public class PerspectiveQueryMemberGeneratorTests {
     var generated = _generate(EXPOSED);
 
     await Assert.That(generated).Contains(MEMBER + "\"Shape\", \"Shape\", typeof(global::TestApp.Shape), " + SHAPE + "Composite) { Members =");
-    await Assert.That(generated).Contains("Discriminator = \"kind\", Subtypes = new global::Whizbang.Core.Perspectives.PerspectiveQueryMemberSubtype[] { ");
-    await Assert.That(generated).Contains("new global::Whizbang.Core.Perspectives.PerspectiveQueryMemberSubtype(\"circle\", typeof(global::TestApp.Circle), ");
-    await Assert.That(generated).Contains("new global::Whizbang.Core.Perspectives.PerspectiveQueryMemberSubtype(\"7\", typeof(global::TestApp.Square), ");
+    // The form Whizbang's serializer stores (MessageJsonContextGenerator): the discriminator property is always "$type"
+    // and its value the subtype's simple name, whatever [JsonPolymorphic] and [JsonDerivedType] declare.
+    await Assert.That(generated).Contains("Discriminator = \"$type\", Subtypes = new global::Whizbang.Core.Perspectives.PerspectiveQueryMemberSubtype[] { ");
+    await Assert.That(generated).Contains("new global::Whizbang.Core.Perspectives.PerspectiveQueryMemberSubtype(\"Circle\", typeof(global::TestApp.Circle), ");
+    await Assert.That(generated).Contains("new global::Whizbang.Core.Perspectives.PerspectiveQueryMemberSubtype(\"Square\", typeof(global::TestApp.Square), ");
     await Assert.That(generated).Contains(MEMBER + "\"Radius\", \"Radius\", typeof(double), " + SHAPE + "Scalar)");
+  }
+
+  [Test]
+  public async Task SubtypesSharingASimpleName_AreStoredUnderTheirFullNamesAsync() {
+    var generated = _generate("""
+      public static class A { public sealed record Leaf : Tree { public int Weight { get; init; } } }
+      public static class B { public sealed record Leaf : Tree { public int Height { get; init; } } }
+      [JsonDerivedType(typeof(A.Leaf))]
+      [JsonDerivedType(typeof(B.Leaf))]
+      [JsonDerivedType(typeof(Branch))]
+      public abstract record Tree;
+      public sealed record Branch : Tree;
+      [Sortable]
+      public interface IForestQuery : ILensQuery<Forest>;
+      [SuppressIndexAdvisory("generator fixture")]
+      public sealed class Forest { [StreamId] public Guid Id { get; init; } public Tree? Tree { get; init; } }
+      """);
+
+    await Assert.That(generated).Contains("PerspectiveQueryMemberSubtype(\"TestApp.A.Leaf\", typeof(global::TestApp.A.Leaf), ");
+    await Assert.That(generated).Contains("PerspectiveQueryMemberSubtype(\"TestApp.B.Leaf\", typeof(global::TestApp.B.Leaf), ");
+    await Assert.That(generated).Contains("PerspectiveQueryMemberSubtype(\"Branch\", typeof(global::TestApp.Branch), ");
   }
 
   [Test]
@@ -301,18 +324,19 @@ public class PerspectiveQueryMemberGeneratorTests {
   }
 
   [Test]
-  public async Task DerivedTypesWithoutAPolymorphicAttribute_UseTheDefaultDiscriminator_AndOnlyTheNamedOnesAsync() {
+  public async Task DerivedTypesWithoutAPolymorphicAttribute_UseTheDefaultDiscriminator_AndEveryDerivedTypeAsync() {
     var generated = _generate(EXPOSED);
 
     await Assert.That(generated).Contains("Discriminator = \"$type\"");
-    await Assert.That(generated).Contains("PerspectiveQueryMemberSubtype(\"cat\", typeof(global::TestApp.Cat), ");
-    await Assert.That(generated).DoesNotContain("typeof(global::TestApp.Dog)");
+    await Assert.That(generated).Contains("PerspectiveQueryMemberSubtype(\"Cat\", typeof(global::TestApp.Cat), ");
+    // A derived type declared without a discriminator is stored under its simple name too.
+    await Assert.That(generated).Contains("PerspectiveQueryMemberSubtype(\"Dog\", typeof(global::TestApp.Dog), ");
   }
 
   [Test]
   public async Task AMemberAHidingMemberReplaces_IsRegisteredOnceAsync() {
     var generated = _generate(EXPOSED);
-    var cat = generated[generated.IndexOf("PerspectiveQueryMemberSubtype(\"cat\"", StringComparison.Ordinal)..];
+    var cat = generated[generated.IndexOf("PerspectiveQueryMemberSubtype(\"Cat\"", StringComparison.Ordinal)..];
     cat = cat[..cat.IndexOf("})", StringComparison.Ordinal)];
 
     await Assert.That(cat.Split("\"Name\", \"Name\"").Length - 1).IsEqualTo(1);

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections.Generic;
-using System.Globalization;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -30,7 +30,6 @@ public static class QueryMemberDiscovery {
   private const string JSON_PROPERTY_NAME = "System.Text.Json.Serialization.JsonPropertyNameAttribute";
   private const string JSON_IGNORE = "System.Text.Json.Serialization.JsonIgnoreAttribute";
   private const string JSON_CONVERTER = "System.Text.Json.Serialization.JsonConverterAttribute";
-  private const string JSON_POLYMORPHIC = "System.Text.Json.Serialization.JsonPolymorphicAttribute";
   private const string JSON_DERIVED_TYPE = "System.Text.Json.Serialization.JsonDerivedTypeAttribute";
   private const string STRONG_ID = "Whizbang.Core.IWhizbangId";
   private const string STRONG_ID_ATTRIBUTE = "Whizbang.Core.WhizbangIdAttribute";
@@ -131,21 +130,23 @@ public static class QueryMemberDiscovery {
     enclosing.Add(name);
     text.Append(" { Members = ").Append(_renderMembers(type, enclosing));
 
-    var polymorphic = type.GetAttributes().FirstOrDefault(a => TypeNameUtilities.IsNamed(a.AttributeClass, JSON_POLYMORPHIC));
+    // The form Whizbang's serializer stores (MessageJsonContextGenerator): the discriminator property is always "$type",
+    // and its value each subtype's simple name, or its full name where two subtypes share a simple name; what
+    // [JsonPolymorphic] and [JsonDerivedType] declare for either is not what reaches the document.
     var derived = type.GetAttributes()
       .Where(a => TypeNameUtilities.IsNamed(a.AttributeClass, JSON_DERIVED_TYPE)
-        && a.ConstructorArguments.Length == 2
+        && a.ConstructorArguments.Length >= 1
         && a.ConstructorArguments[0].Value is INamedTypeSymbol)
+      .Select(a => (INamedTypeSymbol)a.ConstructorArguments[0].Value!)
+      // The serializer stores only the subtypes it can create: public and concrete.
+      .Where(d => !d.IsAbstract && d.DeclaredAccessibility == Accessibility.Public)
       .ToList();
     if (derived.Count > 0) {
-      var discriminator = polymorphic?.NamedArguments
-        .Where(n => n.Key == "TypeDiscriminatorPropertyName")
-        .Select(n => n.Value.Value as string)
-        .FirstOrDefault() ?? DEFAULT_DISCRIMINATOR;
-      text.Append(", Discriminator = ").Append(_literal(discriminator)).Append(", Subtypes = new ").Append(SUBTYPE).Append("[] { ");
-      text.Append(string.Join(", ", derived.Select(d => {
-        var subtype = (INamedTypeSymbol)d.ConstructorArguments[0].Value!;
-        var value = System.Convert.ToString(d.ConstructorArguments[1].Value, CultureInfo.InvariantCulture)!;
+      var colliding = derived.GroupBy(TypeNameUtilities.SimpleName, StringComparer.Ordinal).Where(g => g.Count() > 1).Select(g => g.Key)
+        .ToImmutableHashSet(StringComparer.Ordinal);
+      text.Append(", Discriminator = ").Append(_literal(DEFAULT_DISCRIMINATOR)).Append(", Subtypes = new ").Append(SUBTYPE).Append("[] { ");
+      text.Append(string.Join(", ", derived.Select(subtype => {
+        var value = colliding.Contains(TypeNameUtilities.SimpleName(subtype)) ? TypeNameUtilities.FullyQualified(subtype).Replace("global::", "") : TypeNameUtilities.SimpleName(subtype);
         return "new " + SUBTYPE + "(" + _literal(value) + ", typeof(" + TypeNameUtilities.FullyQualified(subtype) + "), "
           + _renderMembers(subtype, enclosing) + ")";
       })));
