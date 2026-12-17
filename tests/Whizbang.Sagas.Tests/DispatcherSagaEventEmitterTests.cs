@@ -128,20 +128,29 @@ public class DispatcherSagaEventEmitterTests {
       .Because("the next saga in the sweep may belong to another tenant");
   }
 
-  /// <summary>A saga with no tenant is read exactly as before: in whatever context the worker has.</summary>
+  /// <summary>
+  /// A run with no tenant is worked as the system for all tenants, the context
+  /// <see cref="DispatcherSagaEventEmitter.PublishOnceInTenantAsync{TEvent}"/> gives no tenant (#3162): the sweep that
+  /// calls it runs on a maintenance worker with no context of its own, and a trigger published inside the work with none
+  /// was refused by its receiver and dead-lettered.
+  /// </summary>
   [Test]
   [NotInParallel("ScopeContextAccessor")]
-  public async Task RunInTenantAsync_NoTenant_RunsTheWorkInTheCallersContextAsync() {
+  public async Task RunInTenantAsync_NoTenant_RunsTheWorkAsTheSystemForAllTenantsAsync() {
     Whizbang.Core.Security.ScopeContextAccessor.CurrentContext = null;
     Whizbang.Core.Security.ScopeContextAccessor.CurrentInitiatingContext = null;
     var emitter = new DispatcherSagaEventEmitter(new RecordingDispatcher());
     using var cts = new CancellationTokenSource();
 
     var (scope, token) = await ((ISagaEventEmitter)emitter).RunInTenantAsync(
-      null, ct => Task.FromResult((Whizbang.Core.Security.ScopeContextAccessor.CurrentContext, ct)), cts.Token);
+      null, ct => Task.FromResult((Whizbang.Core.Security.ScopeContextAccessor.CurrentContext?.Scope, ct)), cts.Token);
 
-    await Assert.That(scope).IsNull();
+    await Assert.That(scope?.UserId).IsEqualTo("SYSTEM")
+      .Because("work with no tenant and no caller must still publish with a context a strict receiver accepts");
+    await Assert.That(scope?.TenantId).IsEqualTo(Whizbang.Core.Lenses.TenantConstants.AllTenants);
     await Assert.That(token).IsEqualTo(cts.Token);
+    await Assert.That(Whizbang.Core.Security.ScopeContextAccessor.CurrentContext).IsNull()
+      .Because("the caller's own context comes back afterwards");
   }
 
   [Test]
