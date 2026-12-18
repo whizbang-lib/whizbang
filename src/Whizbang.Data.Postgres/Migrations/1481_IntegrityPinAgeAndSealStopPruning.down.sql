@@ -73,7 +73,7 @@ COMMENT ON FUNCTION __SCHEMA__.wh_integrity_health_report(INTEGER, INTEGER) IS
 
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_health_findings');
 
--- 1420's definition restored verbatim.
+-- 1475's definition restored.
 -- <docs>resilience/stream-integrity#integrity-health-report</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealthReportSqlTests.cs:Findings_CountTheDiscrepanciesRepairGaveUpOn_AtOrAboveTheSeal_ByState_OfEachAuditedOriginAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_health_findings(p_max_attempts INTEGER)
@@ -97,7 +97,8 @@ AS $$
            COUNT(*) FILTER (WHERE l.unhealable_at IS NULL)::BIGINT AS exhausted
     FROM __SCHEMA__.wh_integrity_ledger l
     JOIN audited a ON a.origin = l.origin_service_id
-    WHERE (l.unhealable_at IS NOT NULL OR l.exhausted_at IS NOT NULL OR l.repair_attempts >= p_max_attempts)
+    WHERE (l.unhealable_at IS NOT NULL OR l.exhausted_at IS NOT NULL OR l.repair_attempts >= p_max_attempts
+           OR l.given_up_rearms > 0)
       AND (l.window_until IS NULL OR l.window_until >= a.sealed_through)
     GROUP BY l.origin_service_id
   ),
@@ -129,7 +130,7 @@ AS $$
 $$;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_integrity_health_findings(INTEGER) IS
-  '1420 (#3164): per audited origin, the discrepancies repair gave up on at or above the seal by state, the stop the audit recorded while it stands, and the facts recorded; then the service''s facts under the empty id. What the maintenance tick reads for the health report. Reads only.';
+  '1475 (#3200): extends 1420 so given_up_rearms > 0 keeps re-armed discrepancies visible in health findings until healed. Reads only.';
 
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_sync_seal_pins');
 

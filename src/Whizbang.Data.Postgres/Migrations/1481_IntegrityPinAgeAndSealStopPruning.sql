@@ -108,7 +108,8 @@ BEGIN
   INTO v_pinned
   FROM __SCHEMA__.wh_integrity_ledger l
   JOIN audited a ON a.origin = l.origin_service_id
-  WHERE (l.unhealable_at IS NOT NULL OR l.exhausted_at IS NOT NULL OR l.repair_attempts >= p_max_attempts)
+  WHERE (l.unhealable_at IS NOT NULL OR l.exhausted_at IS NOT NULL OR l.repair_attempts >= p_max_attempts
+         OR l.given_up_rearms > 0)
     AND (l.window_until IS NULL OR l.window_until >= a.sealed_through);
 
   INSERT INTO __SCHEMA__.wh_integrity_seal_stops AS st (origin_service_id, pinned_since)
@@ -146,12 +147,13 @@ COMMENT ON FUNCTION __SCHEMA__.wh_integrity_sync_seal_pins(INTEGER, TIMESTAMPTZ)
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 SELECT __SCHEMA__.drop_all_overloads('wh_integrity_health_findings');
 
--- 1420's definition extended with pinned_since and pin_age_seconds from wh_integrity_seal_stops while the pin stands.
+-- 1475's definition extended with pinned_since and pin_age_seconds from wh_integrity_seal_stops while the pin stands.
 -- <docs>resilience/stream-integrity#integrity-health-report</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealthReportSqlTests.cs:Findings_CountTheDiscrepanciesRepairGaveUpOn_AtOrAboveTheSeal_ByState_OfEachAuditedOriginAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealthReportSqlTests.cs:Findings_StateAStopOnlyWhileTheSealHasNotPassedIt_TheLaterReplacingTheEarlierAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealthReportSqlTests.cs:Findings_CarryEveryFactRecorded_PerOriginAndForTheService_TheLaterReplacingTheEarlierAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealthReportSqlTests.cs:PinAge_IsRecordedWhenFirstSeen_KeptAcrossTicks_AndClearedWhenPinClearsAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/PlacedChildChunkAndPinStabilityTests.cs:SealPins_AndHealthFindings_DoNotFlicker_WhenAGivenUpRowIsReArmedAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_health_findings(p_max_attempts INTEGER)
 RETURNS TABLE(origin_service_id UUID, origin_service_name TEXT, sealed_through BIGINT, unhealable_buckets BIGINT,
               exhausted_buckets BIGINT, stop_reason TEXT, fact_names TEXT[], fact_values BIGINT[],
@@ -173,7 +175,8 @@ AS $$
            COUNT(*) FILTER (WHERE l.unhealable_at IS NULL)::BIGINT AS exhausted
     FROM __SCHEMA__.wh_integrity_ledger l
     JOIN audited a ON a.origin = l.origin_service_id
-    WHERE (l.unhealable_at IS NOT NULL OR l.exhausted_at IS NOT NULL OR l.repair_attempts >= p_max_attempts)
+    WHERE (l.unhealable_at IS NOT NULL OR l.exhausted_at IS NOT NULL OR l.repair_attempts >= p_max_attempts
+           OR l.given_up_rearms > 0)
       AND (l.window_until IS NULL OR l.window_until >= a.sealed_through)
     GROUP BY l.origin_service_id
   ),
