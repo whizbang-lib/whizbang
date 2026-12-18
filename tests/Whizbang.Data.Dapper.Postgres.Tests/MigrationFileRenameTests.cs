@@ -41,13 +41,8 @@ public class MigrationFileRenameTests {
     if (_databaseName is null) {
       return;
     }
-    try {
-      await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-      await admin.OpenAsync();
-      await admin.ExecuteAsync($"DROP DATABASE IF EXISTS {_databaseName} WITH (FORCE)");
-    } catch (NpgsqlException) {
-      // The shared container drops leftovers when it stops.
-    }
+    // Ends the test's sessions and drops its database under the setup guard, never failing the test for tidying up (#3174).
+    await PerTestDatabaseFactory.DropAsync(_databaseName);
     _databaseName = null;
   }
 

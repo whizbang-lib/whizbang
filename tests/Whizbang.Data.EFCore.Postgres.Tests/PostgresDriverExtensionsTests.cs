@@ -400,6 +400,26 @@ public class PostgresDriverExtensionsTests {
     await Assert.That(steps).Count().IsEqualTo(1).Because("every instance checks its packed vector readers before it is ready");
   }
 
+  // #3159: every instance checks, before it is ready, that each perspective table keeps lives where its model maps them.
+  [Test]
+  public async Task Postgres_RegistersThePerspectiveLivesStartupStep_Once_OverEveryRegisteredContextAsync() {
+    var services = new ServiceCollection();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("TestDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
+
+    _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
+    _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
+
+    await using var sp = services.BuildServiceProvider();
+    var steps = sp.GetServices<Whizbang.Core.Startup.IStartupStep>()
+      .OfType<Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveLivesAgreementStartupStep>().ToList();
+    await Assert.That(steps).Count().IsEqualTo(1);
+    await Assert.That(steps[0].Descriptor.Name)
+      .IsEqualTo(Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveLivesAgreementStartupStep.STEP_NAME);
+    await Assert.That(sp.GetServices<MaintenanceLaneContext>().Select(c => c.DbContextType))
+      .IsEquivalentTo([typeof(PostgresTestDbContext)]).Because("the step checks each context the driver registered, once");
+  }
+
   [Test]
   public async Task Postgres_RegistersTheMetadataHistoryConversionStep_OnceAsync() {
     var services = new ServiceCollection();

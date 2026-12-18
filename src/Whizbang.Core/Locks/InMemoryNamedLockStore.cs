@@ -182,7 +182,7 @@ public sealed class InMemoryNamedLockStore : INamedLockStore {
       var now = _time.GetUtcNow();
       var renewed = new Dictionary<long, DateTimeOffset>();
       foreach (var token in tokens) {
-        if (_holdings.TryGetValue(token, out var holding) && holding.HolderKind != LockHolderKind.OperatingMode && _voidReason(holding, now) is null) {
+        if (_holdings.TryGetValue(token, out var holding) && holding.HolderKind != LockHolderKind.OperatingMode && _holds(holding, now)) {
           holding.LeaseExpiresAt = now + holding.Lease;
           renewed[token] = holding.LeaseExpiresAt;
         }
@@ -196,7 +196,7 @@ public sealed class InMemoryNamedLockStore : INamedLockStore {
     lock (_gate) {
       var now = _time.GetUtcNow();
       var renewed = 0;
-      foreach (var holding in _holdings.Values.Where(h => h.OperationId == operationId && h.HolderKind != LockHolderKind.OperatingMode && h.LeaseExpiresAt > now)) {
+      foreach (var holding in _holdings.Values.Where(h => h.OperationId == operationId && h.HolderKind != LockHolderKind.OperatingMode && _holds(h, now))) {
         holding.LeaseExpiresAt = now + holding.Lease;
         renewed++;
       }
@@ -207,7 +207,7 @@ public sealed class InMemoryNamedLockStore : INamedLockStore {
   /// <inheritdoc />
   public Task<bool> IsHeldAsync(long token, CancellationToken cancellationToken) {
     lock (_gate) {
-      return Task.FromResult(_holdings.TryGetValue(token, out var holding) && _voidReason(holding, _time.GetUtcNow()) is null);
+      return Task.FromResult(_holdings.TryGetValue(token, out var holding) && _holds(holding, _time.GetUtcNow()));
     }
   }
 
@@ -323,9 +323,9 @@ public sealed class InMemoryNamedLockStore : INamedLockStore {
       var holdings = new List<LockVacancy>();
       foreach (var holding in _holdings.Values.Where(h => h.HolderKind != LockHolderKind.OperatingMode && _voidReason(h, now) is not null)
                  .OrderBy(h => h.LeaseExpiresAt).Take(batch).ToList()) {
-        var reason = _voidReason(holding, now)!;
-        if (reason == LockReasons.EXPIRED && holding.HolderKind is LockHolderKind.Operation or LockHolderKind.Saga
-            && CarriedBy?.Invoke(holding.Token, holding.AcquiredAt) == true) {
+        // The void reason only chooses the candidates; the one rule judges each.
+        var reason = _standing(holding, now);
+        if (reason == CARRIED) {
           holding.LeaseExpiresAt = now + holding.Lease;
           holdings.Add(holding.AsVacancy(LockReasons.RENEWED));
           continue;
@@ -475,22 +475,45 @@ public sealed class InMemoryNamedLockStore : INamedLockStore {
     };
   }
 
-  /// <summary>_wh_lock_void_reason: why a holding no longer holds, or null.</summary>
+  /// <summary>_wh_lock_standing's verdict for a holding within its lease (or the operating mode's).</summary>
+  private const string HELD = "held";
+
+  /// <summary>_wh_lock_standing's verdict for a holding whose lease ran out while live work still carries its grant.</summary>
+  private const string CARRIED = "carried";
+
+  /// <summary>
+  /// _wh_lock_standing, the one rule for whether a holding holds (#3152): <see cref="HELD"/>, <see cref="CARRIED"/> (its
+  /// lease ran out but live work carries its grant: it holds, and the reaper or a takeover renews it), or the reason it no
+  /// longer holds. The fence, the renewals, the takeover and the reaper all ask it.
+  /// </summary>
+  private string _standing(Holding holding, DateTimeOffset now) {
+    var reason = _voidReason(holding, now);
+    if (reason is null) {
+      return HELD;
+    }
+    return reason == LockReasons.EXPIRED && holding.HolderKind is LockHolderKind.Operation or LockHolderKind.Saga
+      && CarriedBy?.Invoke(holding.Token, holding.AcquiredAt) == true ? CARRIED : reason;
+  }
+
+  /// <summary>wh_lock_is_held: whether the one rule says a holding holds (within its lease, or carried).</summary>
+  private bool _holds(Holding holding, DateTimeOffset now) => _standing(holding, now) is HELD or CARRIED;
+
+  /// <summary>_wh_lock_void_reason: why a holding no longer holds by its lease and its holder, or null.</summary>
   private string? _voidReason(Holding holding, DateTimeOffset now) => holding.HolderKind switch {
     LockHolderKind.OperatingMode => null,
     LockHolderKind.Session when holding.InstanceId is { } instance && InstanceAlive?.Invoke(instance) == false => LockReasons.HOLDER_DEAD,
     _ => holding.LeaseExpiresAt <= now ? LockReasons.EXPIRED : null,
   };
 
-  /// <summary>_wh_lock_clear_void: takes over the key's void holdings (renewing those live work carries).</summary>
+  /// <summary>_wh_lock_clear_void: takes over the key's void holdings (renewing those live work carries), as the one rule judges each.</summary>
   private List<LockVacancy> _clearVoid((string Name, string Scope, string Key) key, DateTimeOffset now) {
     var vacated = new List<LockVacancy>();
     foreach (var holding in _holdingsOf(key).ToList()) {
-      if (_voidReason(holding, now) is not { } reason) {
+      var reason = _standing(holding, now);
+      if (reason == HELD) {
         continue;
       }
-      if (reason == LockReasons.EXPIRED && holding.HolderKind is LockHolderKind.Operation or LockHolderKind.Saga
-          && CarriedBy?.Invoke(holding.Token, holding.AcquiredAt) == true) {
+      if (reason == CARRIED) {
         holding.LeaseExpiresAt = now + holding.Lease;
         vacated.Add(holding.AsVacancy(LockReasons.RENEWED));
         continue;

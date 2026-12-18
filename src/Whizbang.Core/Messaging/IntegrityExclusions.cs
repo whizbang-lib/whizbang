@@ -112,8 +112,15 @@ public enum IntegrityUnresolvedKinds {
   /// </summary>
   Unhealed = 4,
 
-  /// <summary>All of the above.</summary>
+  /// <summary>All of the above. It keeps its value: <see cref="LegacyDuplicates"/>, a part of <see cref="Undecided"/>, is not in it.</summary>
   All = UnknownAnswers | Undecided | Unhealed,
+
+  /// <summary>
+  /// Legacy composite children (#3184) held without a position whose stream holds the origin's copy: the duplicates the
+  /// #2818 rule excludes once the origin has answered them unknown, by the same predicate. What
+  /// <see cref="ILegacyCompositeChildren.ClearDuplicatesAsync"/> selects.
+  /// </summary>
+  LegacyDuplicates = 8,
 }
 
 /// <summary>A request to reverse exclusions (#2588). Exactly one of the three ways to name them.</summary>

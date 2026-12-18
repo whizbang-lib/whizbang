@@ -34,6 +34,32 @@ public class ConvergenceCapabilityTests : EFCoreTestBase {
       .Because("each slice of the matrix is a class of its own, so it can run on a shard of its own");
   }
 
+  // ----- the seal-behind rule judges a cycle only once its audit could have seen the stores clear -----
+
+  [Test]
+  public async Task SealBehind_TheCycleABlockerClears_IsNotLag_BecauseThatCyclesAuditRanBeforeItClearedAsync() {
+    // The timeline of legacy-children-beside-a-duplicate-not-yet-excluded under live traffic: the duplicate's blockers clear
+    // in cycle 5 (its third unknown answer), and the audit of that cycle ran before they did.
+    (int Cycle, long Seal, long Sealable, int Blockers)[] timeline =
+      [(1, 20, 40, 3), (2, 20, 50, 3), (3, 20, 60, 2), (4, 20, 70, 2), (5, 20, 90, 0)];
+
+    var lagging = LiveTraffic.LaggingCycles(timeline);
+
+    await Assert.That(lagging).IsEmpty()
+      .Because("a seal can move only on the audit after its last blocker clears; the cycle it clears in is not the traffic's lag");
+  }
+
+  [Test]
+  public async Task SealBehind_ACycleAfterACycleWithNothingToExplainIt_IsLagAsync() {
+    (int Cycle, long Seal, long Sealable, int Blockers)[] timeline =
+      [(1, 20, 40, 3), (2, 20, 50, 0), (3, 20, 60, 0), (4, 70, 70, 0), (5, 70, 90, 0)];
+
+    var lagging = LiveTraffic.LaggingCycles(timeline);
+
+    await Assert.That(lagging.Select(t => t.Cycle).ToList()).IsEquivalentTo([3, 5])
+      .Because("from the third cycle, a seal short of the head after a whole cycle with nothing to explain it is the traffic's");
+  }
+
   // ----- each capability does what it says, on a pair that converges without it -----
 
   [Test]

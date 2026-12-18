@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Workers;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Performance;
 
@@ -85,6 +87,9 @@ public class ClaimPollPerCallCostScenarioTests : EFCoreTestBase {
     if (conn.State != System.Data.ConnectionState.Open) {
       await conn.OpenAsync(cancellationToken);
     }
+    // #3155: the claim as a running service has it, with the indexes the maintenance step builds after the migrations.
+    // The claim without them is measured by ClaimPollPerCallCost_WithoutTheStreamOrderIndexes_FollowsDepthLinearlyAsync.
+    await _buildFrameworkIndexesAsync(cancellationToken);
     var recorder = new WorkCostRecorder(ConnectionString);
     var baseline = PerformanceBaseline.Load(PerformanceBaseline.DefaultPath);
     var report = new PerformanceBaseline.Report(baseline, "Claim poll cost per call, by stream depth");
@@ -128,6 +133,59 @@ public class ClaimPollPerCallCostScenarioTests : EFCoreTestBase {
         + "its cost has to follow that batch. When it instead leases every pending event of each stream "
         + "it takes, a service whose streams are deep pays for its own data shape on every poll, several "
         + "times a second, in the same process as its request handlers");
+  }
+
+  /// <summary>
+  /// The claim between the migrations and the build of its stream-order indexes, or after a build of them failed (#3155):
+  /// it still takes each stream's work in the stream's order, and its cost may follow the depth of the streams it examines,
+  /// because without the indexes the only way to a stream's order is to read the stream. It must follow it linearly: each
+  /// examined stream's pending rows read once, never once per row walked. The ceiling is declared per depth, a fixed part
+  /// and a part per row of depth, and holds against the dearest of two fixed layouts.
+  /// </summary>
+  [Test]
+  [Timeout(1800000)]
+  public async Task ClaimPollPerCallCost_WithoutTheStreamOrderIndexes_FollowsDepthLinearlyAsync(CancellationToken cancellationToken) {
+    await using var dbContext = CreateDbContext();
+    var conn = (NpgsqlConnection)dbContext.Database.GetDbConnection();
+    if (conn.State != System.Data.ConnectionState.Open) {
+      await conn.OpenAsync(cancellationToken);
+    }
+    await using (var drop = conn.CreateCommand()) {
+      drop.CommandText = "DROP INDEX IF EXISTS idx_perspective_stream_order; DROP INDEX IF EXISTS idx_perspective_stream_probe";
+      _ = await drop.ExecuteNonQueryAsync(cancellationToken);
+    }
+    var recorder = new WorkCostRecorder(ConnectionString);
+
+    var breaches = new List<string>();
+    var lines = new List<string>();
+    foreach (var depth in DEPTHS) {
+      var dearest = 0.0;
+      foreach (var layout in LAYOUTS.Take(2)) {
+        dearest = Math.Max(dearest, (await _measureAtDepthAsync(conn, recorder, depth, layout, cancellationToken)).BlocksPerCall);
+      }
+      var ceiling = UNINDEXED_CEILING_FIXED + (UNINDEXED_CEILING_PER_DEPTH * depth);
+      lines.Add($"depth {depth}: {dearest:F1} blocks/call (ceiling {ceiling:F0})");
+      if (dearest > ceiling) {
+        breaches.Add($"depth {depth}: {dearest:F1} blocks/call, ceiling {ceiling:F0}");
+      }
+    }
+    Console.WriteLine("Claim poll cost per call without the stream-order indexes:\n" + string.Join("\n", lines));
+
+    await Assert.That(breaches).IsEmpty()
+      .Because("without its stream-order indexes the claim reads each stream it examines once, so its cost may grow with "
+        + "the depth, linearly, never with the depth times the rows it walks: " + string.Join("; ", lines));
+  }
+
+  /// <summary>The fixed part of the no-index claim's ceiling (#3155), in blocks a call: a claim with the indexes stays under it.</summary>
+  private const double UNINDEXED_CEILING_FIXED = 2_000;
+
+  /// <summary>The part of the no-index claim's ceiling per row of stream depth (#3155), in blocks a call.</summary>
+  private const double UNINDEXED_CEILING_PER_DEPTH = 20;
+
+  /// <summary>Builds the framework indexes a running service has, as the maintenance step does after the migrations.</summary>
+  private async Task _buildFrameworkIndexesAsync(CancellationToken cancellationToken) {
+    await using var scope = new ServiceCollection().AddScoped(_ => CreateDbContext()).BuildServiceProvider().CreateAsyncScope();
+    await new FrameworkIndexBuildMaintenanceStep(typeof(WorkCoordinationDbContext)).RunAsync(scope.ServiceProvider, cancellationToken);
   }
 
   /// <summary>

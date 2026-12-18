@@ -212,7 +212,7 @@ public partial class DapperPostgresEventStore(
       eb.event_data::text AS EventData,
       eb.metadata::text AS Metadata,
       es.scope::text AS Scope,
-      es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion
+      es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion, es.commit_sequence AS CommitSequence
     FROM wh_event_store es
     LEFT JOIN wh_event_body eb ON eb.event_id = es.event_id
     WHERE es.stream_id = @StreamId AND es.version >= @FromSequence
@@ -232,7 +232,7 @@ public partial class DapperPostgresEventStore(
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresEventStore.EdgeCaseTests.cs:GetEventsBetweenPolymorphicAsync_BetweenEventsTheStreamDoesNotHold_SelectsByTheirIdsAsync</tests>
   protected override string GetEventsBetweenSql() => @"
     SELECT es.event_id AS EventId, es.event_type AS EventType, eb.event_data::text AS EventData, eb.metadata::text AS Metadata, es.scope::text AS Scope,
-           es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion
+           es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion, es.commit_sequence AS CommitSequence
     FROM wh_event_store es
     LEFT JOIN wh_event_body eb ON eb.event_id = es.event_id
     WHERE es.stream_id = @StreamId
@@ -260,6 +260,28 @@ public partial class DapperPostgresEventStore(
     await using var statement = PostgresStatement.On(connection, Whizbang.Data.Postgres.StreamHeadSql.Head(string.Empty)).Bind(STREAM_ID_PARAMETER, streamId);
     // No head reads as 0, as Dapper read it.
     return Convert.ToInt64(await statement.ScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture);
+  }
+
+  /// <summary>
+  /// #3193: the commit sequence stamped on <paramref name="eventId"/>, wherever the event lives (the hot store, else the
+  /// table archive, else an object archive's position index), through the statement the EF Core driver runs
+  /// (<c>ArchivedStreamHistorySql.CommitSequenceOf</c>). Null while the event is not stamped, or for an event the store
+  /// never held. A replay starts from a snapshot's event here and decides "committed after" by commit sequences alone
+  /// (#3154); the driver answered none before, so every start read as unstamped.
+  /// </summary>
+  /// <param name="eventId">The event.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The event's commit sequence, or null.</returns>
+  /// <docs>fundamentals/events/archive-store#version-questions</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperEventCommitSequenceLookupTests.cs:AHotEvent_AnswersItsStamp_OrNoneWhileUnstampedAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperEventCommitSequenceLookupTests.cs:AnEventInTheTableArchive_AnswersTheStampItWasArchivedWithAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperEventCommitSequenceLookupTests.cs:AnEventInAnObjectArchive_AnswersTheStampItsPositionIndexKeepsAsync</tests>
+  public async Task<long?> GetCommitSequenceAsync(Guid eventId, CancellationToken cancellationToken = default) {
+    using var connection = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
+    EnsureConnectionOpen(connection);
+    await using var statement = PostgresStatement.On(connection, Whizbang.Data.Postgres.ArchivedStreamHistorySql.CommitSequenceOf(string.Empty))
+      .Bind("EventId", eventId);
+    return await statement.ScalarInt64Async(cancellationToken);
   }
 
   /// <summary>
@@ -444,7 +466,7 @@ public partial class DapperPostgresEventStore(
                  eb.event_data::text AS EventData,
                  eb.metadata::text AS Metadata,
                  es.scope::text AS Scope,
-                 es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion
+                 es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion, es.commit_sequence AS CommitSequence
           FROM wh_event_store es
           LEFT JOIN wh_event_body eb ON eb.event_id = es.event_id
           WHERE es.stream_id = @StreamId
@@ -456,7 +478,7 @@ public partial class DapperPostgresEventStore(
                  eb.event_data::text AS EventData,
                  eb.metadata::text AS Metadata,
                  es.scope::text AS Scope,
-                 es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion
+                 es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion, es.commit_sequence AS CommitSequence
           FROM wh_event_store es
           LEFT JOIN wh_event_body eb ON eb.event_id = es.event_id
           WHERE es.stream_id = @StreamId
@@ -502,7 +524,7 @@ public partial class DapperPostgresEventStore(
                  eb.event_data::text AS EventData,
                  eb.metadata::text AS Metadata,
                  es.scope::text AS Scope,
-                 es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion,
+                 es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion, es.commit_sequence AS CommitSequence,
                  CASE
                    WHEN es.version = 0 THEN TRUE
                    WHEN es.version = 1 THEN NOT EXISTS (
@@ -530,6 +552,8 @@ public partial class DapperPostgresEventStore(
     // #1738: every read carries the stream version, which is how the archive seam sees a gap at the start of a stream
     // without asking the archive.
     envelope.LocalStreamVersion = row.Version;
+    // #3193: the event's commit sequence, null while unstamped: a replay decides "committed after" by it alone (#3154).
+    envelope.LocalCommitSequence = row.CommitSequence;
     return envelope;
   }
 
@@ -599,6 +623,8 @@ public partial class DapperPostgresEventStore(
     var envelope = _buildPolymorphicEnvelope(eventData, messageId, hops, jsonb);
     envelope.LocalStreamVersion = row.Version;
     envelope.IsFirstInLocalStream = row.IsFirstInStream;
+    // #3193: the event's commit sequence, null while unstamped: a replay decides "committed after" by it alone (#3154).
+    envelope.LocalCommitSequence = row.CommitSequence;
     return envelope;
   }
 

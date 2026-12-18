@@ -1737,6 +1737,8 @@ public partial class DapperWorkCoordinator(
     __scope.Connection.Notice += OnClaimNotice;
     // #2611: a stale queue table the claim's statistics refresh could not analyze is counted and warned, once per back-off.
     var statisticsSkips = QueueStatisticsRefreshNotices.Watch(__scope.Connection, _metrics, _logger);
+    // #3155: a perspective claim that ran without its stream-order indexes is counted, and warned the first time.
+    var unindexedClaims = PerspectiveClaimIndexNotices.Watch(__scope.Connection, _metrics, _logger);
     // #2832: the inbox's copy into the event store runs inside the claim; a collision it refuses is counted here.
     using var collisions = DerivedIdCollisionNotices.Watch(__scope.Connection, _metrics, _logger);
     IEnumerable<ClaimWorkRow> rows;
@@ -1788,6 +1790,7 @@ public partial class DapperWorkCoordinator(
     } finally {
       __scope.Connection.Notice -= OnClaimNotice;
       statisticsSkips.Dispose();
+      unindexedClaims.Dispose();
     }
     // #2554: a claim that waited for a map is counted, and warned once per streak; one that had a map ends the streak.
     CoordinatorOwnershipNotices.ReportPartitionMap(mapUnavailable, _metrics, _logger);

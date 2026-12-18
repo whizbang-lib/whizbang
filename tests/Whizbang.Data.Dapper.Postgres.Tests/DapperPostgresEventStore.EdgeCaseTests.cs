@@ -240,6 +240,27 @@ public class DapperPostgresEventStoreEdgeCaseTests : PostgresTestBase {
   }
 
   /// <summary>
+  /// #3193: every read carries each event's commit sequence, null while it is unstamped. A replay decides "committed
+  /// after" by commit sequences alone (#3154), so an event read without its sequence reads as unstamped, and a stamped
+  /// collective or fan-out after it is left out.
+  /// </summary>
+  [Test]
+  public async Task ReadPolymorphicAsync_CarriesEachEventsCommitSequence_AndNoneForAnUnstampedOneAsync() {
+    var store = _createStore();
+    var streamId = (Guid)TrackedGuid.New();
+    var first = Guid.Parse("00000000-0000-7000-8000-000000000011");
+    var second = Guid.Parse("00000000-0000-7000-8000-000000000012");
+    await _seedEventRowAsync(streamId, _testEventType(), _eventDataJson(streamId, "first"), _metadataJson(first), version: 0, eventId: first, commitSequence: 40);
+    await _seedEventRowAsync(streamId, _testEventType(), _eventDataJson(streamId, "second"), _metadataJson(second), version: 1, eventId: second);
+
+    var events = await _readPolymorphicAsync(store, streamId, [typeof(TestEvent)], null);
+
+    long?[] expected = [40, null];
+    await Assert.That(events.Select(e => e.LocalCommitSequence)).IsEquivalentTo(expected, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the read carries each event's commit sequence, and none for an event not stamped yet");
+  }
+
+  /// <summary>
   /// "After" an event is after its version (#2379). The stream's first event carries its highest id, so a read after it
   /// by id selected nothing, and a rewind from a snapshot there replayed nothing, forever.
   /// </summary>

@@ -8,8 +8,6 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core;
 using Whizbang.Core.Messaging;
-using Whizbang.Data.Postgres;
-using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 
@@ -19,41 +17,20 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// for every type whose name carries no type arguments. The old names stay as aliases. The consumer-data helpers
 /// (#1035) find assembly-qualified names in any table and normalize the ones inside perspective snapshots.
 /// </summary>
+/// <remarks>
+/// The tests need the migrated schema, not the initializer's pass, so each gets a copy of the migrated template from
+/// <see cref="PostgresTestBase"/>, set up and dropped under the setup guard. Migrating an empty database in its own setup
+/// hook, on Npgsql's default timeouts, failed a test before its body ran on a busy build server (#3174).
+/// </remarks>
 /// <docs>operations/infrastructure/migrations#normalizing-type-names</docs>
 [Category("Integration")]
-public class ClrTypeNameNormalizerParityTests {
+public class ClrTypeNameNormalizerParityTests : PostgresTestBase {
   private const string ASM = "Some.Assembly";
   private const string DECORATION = ", Version=1.54.0.0, Culture=neutral, PublicKeyToken=null";
   private const string OTHER_DECORATION = ", Version=0.0.0.0, Culture=neutral, PublicKeyToken=0123456789abcdef";
 
-  private string? _testDatabaseName;
-  private string? _connectionString;
-
   /// <summary>A type nested in another, whose CLR name carries a '+'.</summary>
   public sealed class Nested;
-
-  [Before(Test)]
-  public async Task SetupAsync() {
-    await SharedPostgresContainer.InitializeAsync();
-    _testDatabaseName = (await PerTestDatabaseFactory.CreateAsync("dpclrparity")).Name;
-    _connectionString = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
-      Database = _testDatabaseName,
-      Timezone = "UTC",
-      IncludeErrorDetail = true,
-    }.ConnectionString;
-    await new PostgresSchemaInitializer(_connectionString).InitializeSchemaAsync();
-  }
-
-  [After(Test)]
-  public async Task TeardownAsync() {
-    if (_testDatabaseName is null) {
-      return;
-    }
-    await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await admin.OpenAsync();
-    await admin.ExecuteAsync($"DROP DATABASE IF EXISTS {_testDatabaseName} WITH (FORCE)");
-    _testDatabaseName = null;
-  }
 
   /// <summary>
   /// Every spelling a stored name has been seen in, nested and generic forms included: the two shapes where a
@@ -122,7 +99,7 @@ public class ClrTypeNameNormalizerParityTests {
         (3, '{"handler": "Ns.Handler, Some.Assembly"}', 'Version=2 of the form, in prose');
       """);
 
-    await using var conn = new NpgsqlConnection(_connectionString);
+    await using var conn = new NpgsqlConnection(ConnectionString);
     var found = (await conn.QueryAsync<(string Table, string Column, long Rows, long Spellings, long Types, string Sample)>(
       "SELECT table_name, column_name, rows, distinct_spellings, logical_types, sample FROM wh_find_qualified_type_names()"))
       .ToList();
@@ -145,7 +122,7 @@ public class ClrTypeNameNormalizerParityTests {
     var streamId = Guid.NewGuid();
     await _execAsync(
       "UPDATE wh_settings SET setting_value = '0' WHERE setting_key = 'perspective_snapshot_type_name_version'");
-    await using (var conn = new NpgsqlConnection(_connectionString)) {
+    await using (var conn = new NpgsqlConnection(ConnectionString)) {
       await conn.ExecuteAsync("""
         INSERT INTO wh_perspective_snapshots (stream_id, perspective_name, snapshot_event_id, snapshot_data, sequence_number)
         VALUES (@StreamId, 'Ns.Projection', @EventId, @Data::jsonb, 1)
@@ -180,17 +157,17 @@ public class ClrTypeNameNormalizerParityTests {
   }
 
   private async Task<string?> _scalarAsync(string sql, string name) {
-    await using var conn = new NpgsqlConnection(_connectionString);
+    await using var conn = new NpgsqlConnection(ConnectionString);
     return await conn.ExecuteScalarAsync<string?>(sql, new { Name = name });
   }
 
   private async Task<long> _longAsync(string sql) {
-    await using var conn = new NpgsqlConnection(_connectionString);
+    await using var conn = new NpgsqlConnection(ConnectionString);
     return await conn.ExecuteScalarAsync<long>(sql);
   }
 
   private async Task _execAsync(string sql) {
-    await using var conn = new NpgsqlConnection(_connectionString);
+    await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.ExecuteAsync(sql);
   }
 }

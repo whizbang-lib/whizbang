@@ -37,7 +37,7 @@ internal partial class IntegrityExclusionJsonContext : JsonSerializerContext;
 /// <list type="bullet">
 ///   <item><description><c>POST {prefix}</c> takes <c>{ "reason", "requestedBy", "eventIds"?, "selection"?, "dryRun"? }</c>
 ///   (a selection: <c>originServiceId</c>, <c>eventTypes</c>, <c>from</c>, <c>until</c>, <c>unresolved</c>: a list of
-///   <c>UnknownAnswers</c>, <c>Undecided</c>, <c>Unhealed</c>, or <c>All</c>). <c>200</c> with the outcomes when applied at
+///   <c>UnknownAnswers</c>, <c>Undecided</c>, <c>Unhealed</c>, <c>LegacyDuplicates</c>, or <c>All</c>). <c>200</c> with the outcomes when applied at
 ///   once or a dry run, <c>202</c> with the request id when queued, <c>400</c> for an invalid request.</description></item>
 ///   <item><description><c>POST {prefix}/unmark</c> takes the reason, who asked, and one of <c>eventIds</c>,
 ///   <c>requestId</c>, or <c>originServiceId</c> (with <c>eventTypes</c>), with the same answers.</description></item>

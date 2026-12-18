@@ -594,13 +594,15 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
     // #3028 I3: a replay write that consults its row's change point lowers the recorded position to a frontier at or
     // above it, while a removal's rewind flag is set; every other write keeps the guard as it is.
     var historyPerspective = Whizbang.Core.Perspectives.PerspectiveRowHistoryChange.For(write.StreamId);
+    // #3153: a versioned row's guard reads stream positions from the framework schema's event store; no other write needs it.
+    var eventStorePrefix = row.OrdersOnEventId || historyPerspective is not null ? EFCorePerspectiveWriteFence.PrefixOf(context) : "";
     string guard(string incoming) {
       var ordering = Whizbang.Data.Postgres.Perspectives.PerspectiveRowVersionCommands.OrderingGuard(
-        qualifiedTable, incoming, row.OrdersOnEventId);
+        qualifiedTable, incoming, row.OrdersOnEventId, eventStorePrefix);
       return historyPerspective is null
         ? ordering
         : $"({ordering}) OR " + Whizbang.Data.Postgres.Perspectives.PerspectiveRowVersionCommands.HistoryChangeGuard(
-          EFCorePerspectiveWriteFence.PrefixOf(context), "@id", "@wb_hcp", incoming, row.OrdersOnEventId);
+          eventStorePrefix, "@id", "@wb_hcp", incoming, row.OrdersOnEventId);
     }
     var whereClause = $@"
         WHERE {guard("EXCLUDED.metadata")}";

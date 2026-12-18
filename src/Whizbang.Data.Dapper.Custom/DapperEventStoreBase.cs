@@ -322,6 +322,7 @@ public abstract class DapperEventStoreBase : IEventStore {
       OriginServiceId = row.GetGuid("OriginServiceId"),
       OriginCommitSequence = row.GetInt64("OriginCommitSequence"),
       OriginStreamVersion = row.GetInt64("OriginStreamVersion"),
+      CommitSequence = row.GetInt64("CommitSequence"),
     };
   }
 
@@ -368,6 +369,8 @@ public abstract class DapperEventStoreBase : IEventStore {
       SourceCommitSequence = row.OriginCommitSequence ?? 0,
       // #2800: the version the origin appended it at, which places an event received before its stamp.
       SourceStreamVersion = row.OriginStreamVersion,
+      // #3193: its commit sequence here, when the read selects it: a replay decides "committed after" by it alone (#3154).
+      LocalCommitSequence = row.CommitSequence,
     };
   }
 
@@ -431,6 +434,11 @@ public abstract class DapperEventStoreBase : IEventStore {
     /// it; null for a local event or one from an origin that sent none (#2800).
     /// </summary>
     public long? OriginStreamVersion { get; set; }
+    /// <summary>
+    /// The event's commit sequence here (<c>wh_event_store.commit_sequence</c>), when the read selects it; null while the
+    /// event is not stamped yet (#3193).
+    /// </summary>
+    public long? CommitSequence { get; set; }
   }
 
   /// <inheritdoc />

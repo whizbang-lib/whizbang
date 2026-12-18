@@ -46,7 +46,20 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
     _reclaimer = reclaimer;
   }
 
+  /// <inheritdoc />
+  /// <remarks>
+  /// A self-addressed event (<see cref="ISelfAddressedEvent"/>: a watchdog tick, an abandon deadline, a reclaim trigger)
+  /// published with no ambient context is published as the system for all tenants (#3162), as a scheduled publish is
+  /// (#2864): only this service acts on it, and one stored with no scope is refused by its own receiver under a policy
+  /// that refuses anonymous messages, then dead-lettered. Any other event is published in the caller's context.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaBackgroundTriggerSecurityTests.cs:EverySelfAddressedSagaEvent_PublishedEveryWayWithNoContext_IsAcceptedByAStrictReceiverAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaBackgroundTriggerSecurityTests.cs:ReDriveStalledSaga_FromABackgroundJob_ArmsATickAStrictReceiverAcceptsAsync</tests>
   public async Task PublishAsync<TEvent>(TEvent eventData) where TEvent : IEvent {
+    if (eventData is ISelfAddressedEvent) {
+      await _inAContextAsync(_ => _dispatcher.PublishAsync(eventData), CancellationToken.None).ConfigureAwait(false);
+      return;
+    }
     await _dispatcher.PublishAsync(eventData).ConfigureAwait(false);
   }
 
@@ -59,7 +72,7 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
   /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:ScheduledPublish_WithNoContext_IsPublishedAsTheSystemForAllTenantsAsync</tests>
   public async Task PublishAsync<TEvent>(TEvent eventData, DateTimeOffset? scheduledFor) where TEvent : IEvent {
     if (scheduledFor is null) {
-      await _dispatcher.PublishAsync(eventData).ConfigureAwait(false);
+      await PublishAsync(eventData).ConfigureAwait(false);
       return;
     }
     var options = new DispatchOptions().WithScheduledFor(scheduledFor.Value);
@@ -79,9 +92,16 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
       ? _dispatcher.AsSystem().ForAllTenants().RunAsync(publish, cancellationToken)
       : publish(cancellationToken);
 
-  public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken) where TEvent : IEvent {
-    return _dispatcher.PublishOnceAsync(claimKey, eventData, cancellationToken);
-  }
+  /// <inheritdoc />
+  /// <remarks>
+  /// A self-addressed event published with no ambient context is published as the system for all tenants (#3162), as
+  /// <see cref="PublishAsync{TEvent}(TEvent)"/> publishes one.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaBackgroundTriggerSecurityTests.cs:EverySelfAddressedSagaEvent_PublishedEveryWayWithNoContext_IsAcceptedByAStrictReceiverAsync</tests>
+  public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken) where TEvent : IEvent =>
+    eventData is ISelfAddressedEvent
+      ? _inAContextAsync(ct => _dispatcher.PublishOnceAsync(claimKey, eventData, ct), cancellationToken)
+      : _dispatcher.PublishOnceAsync(claimKey, eventData, cancellationToken);
 
   /// <inheritdoc />
   /// <remarks>
@@ -118,11 +138,17 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
   }
 
   /// <inheritdoc />
-  /// <remarks>Claims through the dispatcher's holder overload, so the holder lands in the claim store.</remarks>
+  /// <remarks>
+  /// Claims through the dispatcher's holder overload, so the holder lands in the claim store. A self-addressed event
+  /// published with no ambient context is published as the system for all tenants (#3162).
+  /// </remarks>
   /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:PublishOnceWithAHolder_AndGetClaimHolder_GoThroughTheDispatcherAndTheStoreAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaBackgroundTriggerSecurityTests.cs:EverySelfAddressedSagaEvent_PublishedEveryWayWithNoContext_IsAcceptedByAStrictReceiverAsync</tests>
   public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, Guid holderId, CancellationToken cancellationToken)
       where TEvent : IEvent
-    => _dispatcher.PublishOnceAsync(claimKey, eventData, holderId, cancellationToken);
+    => eventData is ISelfAddressedEvent
+      ? _inAContextAsync(ct => _dispatcher.PublishOnceAsync(claimKey, eventData, holderId, ct), cancellationToken)
+      : _dispatcher.PublishOnceAsync(claimKey, eventData, holderId, cancellationToken);
 
   /// <inheritdoc />
   /// <remarks>
@@ -142,17 +168,20 @@ public sealed class DispatcherSagaEventEmitter(IDispatcher dispatcher, IClaimedE
   /// <remarks>
   /// Runs through the dispatcher's explicit security context, the same one
   /// <see cref="PublishOnceInTenantAsync{TEvent}"/> publishes under, so the reads inside the work and
-  /// the tick published after them are made as one identity in one tenant. With no tenant the work runs
-  /// in the caller's context, exactly as it did before the sweep read in the saga's tenant.
+  /// the events published after them are made as one identity in one tenant. With no tenant the work runs
+  /// as the system for all tenants, as <see cref="PublishOnceInTenantAsync{TEvent}"/> publishes with no tenant
+  /// (#3162): the sweep that calls it runs on a maintenance worker with no context of its own, and a trigger
+  /// published inside the work with none was refused by its receiver and dead-lettered.
   /// </remarks>
   /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:RunInTenantAsync_RunsTheWorkAsTheSystemInThatTenantAsync</tests>
-  /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:RunInTenantAsync_NoTenant_RunsTheWorkInTheCallersContextAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:RunInTenantAsync_NoTenant_RunsTheWorkAsTheSystemForAllTenantsAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/DispatcherSagaEventEmitterTests.cs:RunInTenantAsync_NullWork_ThrowsAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaBackgroundTriggerSecurityTests.cs:Sweep_ClosedRunWithNoTenant_ItsTriggerIsAcceptedByAStrictReceiver_AndTheRunIsReclaimedAsync</tests>
   public Task<TResult> RunInTenantAsync<TResult>(string? tenantId, Func<CancellationToken, Task<TResult>> work, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(work);
-    return string.IsNullOrWhiteSpace(tenantId)
-      ? work(cancellationToken)
-      : _dispatcher.AsSystem().ForTenant(tenantId).RunAsync(work, cancellationToken);
+    var system = _dispatcher.AsSystem();
+    var scoped = string.IsNullOrWhiteSpace(tenantId) ? system.ForAllTenants() : system.ForTenant(tenantId);
+    return scoped.RunAsync(work, cancellationToken);
   }
 
   /// <inheritdoc />

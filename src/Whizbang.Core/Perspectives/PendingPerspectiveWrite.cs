@@ -48,7 +48,11 @@ public readonly record struct PerspectivePhysicalValue(string Column, object? Va
 /// <param name="Metadata">The row metadata, as JSON text; the ordering guard reads it.</param>
 /// <param name="Scope">The row scope, as JSON text.</param>
 /// <param name="ForceUpdateScope">Whether an update replaces the stored scope (a scope event) or keeps it.</param>
-/// <param name="OrdersOnEventId">Whether the ordering guard orders on the event id rather than the commit sequence.</param>
+/// <param name="OrdersOnEventId">
+/// Whether the write takes the versioned ordering guard (a <see cref="IVersionedApplyTarget"/> outside a rebuild) rather
+/// than the commit-sequence guard. The name is historical: the versioned guard orders by stream position, never by the
+/// event id (#3153).
+/// </param>
 /// <param name="CreatedAt">The business time an inserted row is created at.</param>
 /// <param name="UpdatedAt">The business time the write stamps, unless <paramref name="SuppressActivity"/>.</param>
 /// <param name="SuppressActivity">Whether an update keeps the stored business time (a non-activity event).</param>

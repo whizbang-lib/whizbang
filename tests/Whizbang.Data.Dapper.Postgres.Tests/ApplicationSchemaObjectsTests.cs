@@ -44,15 +44,12 @@ public class ApplicationSchemaObjectsTests {
 
   [After(Test)]
   public async Task TeardownAsync() {
-    if (_databaseName is not null) {
-      try {
-        await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-        await admin.OpenAsync();
-        await admin.ExecuteAsync($"DROP DATABASE IF EXISTS {_databaseName} WITH (FORCE)");
-      } catch (NpgsqlException) {
-        // The container is shared and the database is per-test; a failed drop is not a test failure.
-      }
+    if (_databaseName is null) {
+      return;
     }
+    // Ends the test's sessions and drops its database under the setup guard, never failing the test for tidying up (#3174).
+    await PerTestDatabaseFactory.DropAsync(_databaseName);
+    _databaseName = null;
   }
 
   /// <summary>

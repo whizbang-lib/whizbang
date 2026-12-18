@@ -3339,7 +3339,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning disable S2077 // Schema-qualified function name built from a validated schema constant; every argument is bound.
     cmd.CommandText = $"SELECT delivery_id, delivery_type, payload::text, attempts, queued_at FROM {fn}(@p_max, @p_lease_seconds)";
 #pragma warning restore S2077
-    cmd.Parameters.AddWithValue("p_max", maxDeliveries);
+    cmd.Parameters.AddWithValue(P_MAX, maxDeliveries);
     cmd.Parameters.AddWithValue("p_lease_seconds", _wholeSeconds(lease));
     var leased = new List<IntegrityDelivery>();
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -4203,7 +4203,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         $"SELECT c.closed, c.blocked_lanes FROM {BuildSchemaQualifiedName(schema, "wh_close_digest_epochs")}(NOW(), @p_settle, @p_max, @p_skip) c";
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_settle", settleSeconds));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_max", maxEpochs));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX, maxEpochs));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_skip", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
         Value = skipLanes.ToArray(),
       });
@@ -4812,7 +4812,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     try {
       return await _withCoordinatorCommandAsync<IntegrityEpochGrid?>(async (cmd, schema) => {
         // #2927: the local lane's frontier: its pinned width and the last epoch sealed (-1 or no row: none yet).
-        cmd.CommandText = "SELECT f.epoch_width, (f.closed_through_epoch + 1) * f.epoch_width " +
+        cmd.CommandText = $"SELECT f.epoch_width, {schema}.wh_epoch_start(f.closed_through_epoch + 1, f.epoch_width) " +
           $"FROM {schema}.wh_digest_epoch_frontiers f " +
           "WHERE f.origin_service_id = '00000000-0000-0000-0000-000000000000'::uuid AND f.epoch_width > 0 AND f.closed_through_epoch >= 0";
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -5012,7 +5012,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_GENERATION, generation));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_from", from));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, from));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", until));
       return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }, cancellationToken);
@@ -5025,7 +5025,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_walk_from")}(@p_origin, @p_from)";
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_from", from));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, from));
       return ScalarResult.LongOrZero(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
     }, cancellationToken);
 
@@ -5103,6 +5103,85 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_xhi", pin.ExclusionHi));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_xcount", pin.ExclusionCount));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_at", pin.PinnedAt));
+      return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }, cancellationToken);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>
+  /// One call to <c>wh_integrity_health_findings</c> (migration 1420): one row per audited origin, then the service's own
+  /// facts under the empty id. A failure propagates, so the maintenance tick logs what failed and withdraws the reading;
+  /// a swallowed failure would read as a healthy service.
+  /// </remarks>
+  public Task<Whizbang.Core.Observability.IntegrityHealthReading> GetIntegrityHealthAsync(
+      int maxRepairAttempts, CancellationToken cancellationToken = default) =>
+    _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = "SELECT origin_service_id, origin_service_name, unhealable_buckets, exhausted_buckets, stop_reason, " +
+        $"fact_names, fact_values, fact_recorded_at FROM {BuildSchemaQualifiedName(schema, "wh_integrity_health_findings")}(@p_max)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX, maxRepairAttempts));
+      var pairs = new List<Whizbang.Core.Observability.IntegrityPairHealth>();
+      IReadOnlyList<Whizbang.Core.Observability.IntegrityHealthFact> serviceFacts = [];
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        var origin = reader.GetGuid(0);
+        var facts = _healthFacts(reader.GetFieldValue<string[]>(5), reader.GetFieldValue<long[]>(6),
+          reader.GetFieldValue<DateTimeOffset[]>(7));
+        if (origin == Guid.Empty) {
+          serviceFacts = facts;
+          continue;
+        }
+        pairs.Add(new Whizbang.Core.Observability.IntegrityPairHealth(origin, reader.GetString(1)) {
+          UnhealableBuckets = reader.GetInt64(2),
+          ExhaustedBuckets = reader.GetInt64(3),
+          StopReason = await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(4),
+          Facts = facts,
+        });
+      }
+      return new Whizbang.Core.Observability.IntegrityHealthReading { Reported = true, Pairs = pairs, ServiceFacts = serviceFacts };
+    }, cancellationToken);
+
+  // The facts one findings row carries, three arrays of one length in name order.
+  private static Whizbang.Core.Observability.IntegrityHealthFact[] _healthFacts(string[] names, long[] values, DateTimeOffset[] at) {
+    var facts = new Whizbang.Core.Observability.IntegrityHealthFact[names.Length];
+    for (var i = 0; i < names.Length; i++) {
+      facts[i] = new Whizbang.Core.Observability.IntegrityHealthFact(names[i], values[i], at[i]);
+    }
+    return facts;
+  }
+
+  /// <inheritdoc />
+  /// <remarks>One upsert of <c>wh_integrity_seal_stops</c> (<c>wh_integrity_record_seal_stop</c>, migration 1420).</remarks>
+  public Task IntegrityRecordSealStopAsync(
+      Guid originServiceId, string reason, long from, long until, DateTimeOffset at, CancellationToken cancellationToken = default) {
+    ArgumentException.ThrowIfNullOrEmpty(reason);
+    return _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_record_seal_stop")}(@p_origin, @p_reason, @p_from, @p_until, @p_at)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_reason", reason));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, from));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_until", until));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_at", at));
+      return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }, cancellationToken);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>One upsert of <c>wh_integrity_health_facts</c> (<c>wh_integrity_record_health_fact</c>, migration 1420).</remarks>
+  public Task IntegrityRecordHealthFactAsync(
+      Guid originServiceId, string fact, long value, DateTimeOffset at, CancellationToken cancellationToken = default) {
+    ArgumentException.ThrowIfNullOrEmpty(fact);
+    return _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_record_health_fact")}(@p_origin, @p_fact, @p_value, @p_at)";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_fact", fact));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_value", value));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_at", at));
       return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }, cancellationToken);
   }
@@ -5781,6 +5860,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     conn.Notice += OnClaimNotice;
     // #2611: a stale queue table the claim's statistics refresh could not analyze is counted and warned, once per back-off.
     var statisticsSkips = Whizbang.Data.Postgres.QueueStatisticsRefreshNotices.Watch(conn, _metrics, _logger);
+    // #3155: a perspective claim that ran without its stream-order indexes is counted, and warned the first time.
+    var unindexedClaims = Whizbang.Data.Postgres.PerspectiveClaimIndexNotices.Watch(conn, _metrics, _logger);
     // #2832: the inbox's copy into the event store runs inside the claim; a collision it refuses is counted here.
     using var collisions = Whizbang.Data.Postgres.DerivedIdCollisionNotices.Watch(conn, _metrics, _logger);
     try {
@@ -5823,6 +5904,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     } finally {
       conn.Notice -= OnClaimNotice;
       statisticsSkips.Dispose();
+      unindexedClaims.Dispose();
     }
     // #2554: a claim that waited for a map is counted, and warned once per streak; one that had a map ends the streak.
     Whizbang.Data.Postgres.CoordinatorOwnershipNotices.ReportPartitionMap(mapUnavailable, _metrics, _logger);

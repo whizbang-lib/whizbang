@@ -34,8 +34,6 @@ public partial class SetBasedPerspectiveWriteSinkTests : EFCoreTestBase {
 
   // A fixed event time, so stored metadata and business time are the same on every run.
   private static readonly DateTime _eventAt = new(2026, 11, 10, 12, 0, 0, DateTimeKind.Utc);
-  private static readonly Guid _olderEventId = Guid.Parse("019f0000-0000-7aaa-8000-000000000001");
-  private static readonly Guid _newerEventId = Guid.Parse("019f0001-0000-7aaa-8000-000000000001");
 
   // ── Inserts ──────────────────────────────────────────────────────────────────────────────────
 
@@ -268,16 +266,23 @@ public partial class SetBasedPerspectiveWriteSinkTests : EFCoreTestBase {
     await Assert.That((await _rowAsync(ACTION_TABLE, id)).Data).Contains("\"newer\"");
   }
 
-  // ── The event-id guard ──────────────────────────────────────────────────────────────────────
+  // ── The versioned guard (by stream position, #3153) ─────────────────────────────────────────
 
+  /// <summary>
+  /// A versioned row refuses, on every statement shape, the write of an event its stream holds before the row's own. The
+  /// ids run against the stream, so the refusal is by stream version and never by id.
+  /// </summary>
   [Test]
-  public async Task VersionedTarget_AnOlderEventId_IsRefusedOnEveryShapeAsync() {
+  public async Task VersionedTarget_AnEarlierStreamEvent_IsRefusedOnEveryShapeAsync() {
     var upserted = Guid.CreateVersion7();
     var updated = Guid.CreateVersion7();
+    var earlier = new Dictionary<Guid, Guid>();
     foreach (var id in new[] { upserted, updated }) {
+      var (first, second) = await _storeOutOfIdOrderAsync(id);
+      earlier[id] = first;
       await using var seed = CreateDbContext();
       await new PostgresUpsertStrategy().UpsertPerspectiveRowAsync(seed, VERSIONED_TABLE, id,
-        new VersionedItem { Id = id, State = "Completed", Value = 2 }, _meta(null, _newerEventId), new PerspectiveScope());
+        new VersionedItem { Id = id, State = "Completed", Value = 2 }, _meta(null, second), new PerspectiveScope());
     }
     var readVersion = (await _rowAsync(VERSIONED_TABLE, updated)).Xmin;
     await using var context = CreateDbContext();
@@ -285,15 +290,64 @@ public partial class SetBasedPerspectiveWriteSinkTests : EFCoreTestBase {
 
     var outcomes = await new EFCorePostgresPerspectiveWriteSink(context).WriteAsync([
       strategy.PreparePendingWrite(context, new BaseUpsertStrategy.UpsertRowArgs<VersionedItem>(VERSIONED_TABLE, upserted, new VersionedItem { Id = upserted, State = "Running", Value = 1 },
-        _meta(null, _olderEventId), new PerspectiveScope(), null, false, PerspectiveRowVersion.Unchecked))!,
+        _meta(null, earlier[upserted]), new PerspectiveScope(), null, false, PerspectiveRowVersion.Unchecked))!,
       strategy.PreparePendingWrite(context, new BaseUpsertStrategy.UpsertRowArgs<VersionedItem>(VERSIONED_TABLE, updated, new VersionedItem { Id = updated, State = "Running", Value = 1 },
-        _meta(null, _olderEventId), new PerspectiveScope(), null, false, PerspectiveRowVersion.Of(readVersion)))!,
+        _meta(null, earlier[updated]), new PerspectiveScope(), null, false, PerspectiveRowVersion.Of(readVersion)))!,
     ]);
 
     await Assert.That(outcomes[0].Status).IsEqualTo(PerspectiveWriteStatus.Refused);
     await Assert.That(outcomes[1].Status).IsEqualTo(PerspectiveWriteStatus.Refused);
     await Assert.That((await _rowAsync(VERSIONED_TABLE, upserted)).Data).Contains("\"Completed\"");
     await Assert.That((await _rowAsync(VERSIONED_TABLE, updated)).Data).Contains("\"Completed\"");
+  }
+
+  /// <summary>
+  /// #3153: on every statement shape, a versioned row takes the write of an event its stream holds after the row's own,
+  /// though its id sorts first (an event derived from an older cause).
+  /// </summary>
+  [Test]
+  public async Task VersionedTarget_ALaterStreamEventWithAnOlderId_IsWrittenOnEveryShapeAsync() {
+    var upserted = Guid.CreateVersion7();
+    var updated = Guid.CreateVersion7();
+    var later = new Dictionary<Guid, Guid>();
+    foreach (var id in new[] { upserted, updated }) {
+      var (first, second) = await _storeOutOfIdOrderAsync(id);
+      later[id] = second;
+      await using var seed = CreateDbContext();
+      await new PostgresUpsertStrategy().UpsertPerspectiveRowAsync(seed, VERSIONED_TABLE, id,
+        new VersionedItem { Id = id, State = "Running", Value = 1 }, _meta(null, first), new PerspectiveScope());
+    }
+    var readVersion = (await _rowAsync(VERSIONED_TABLE, updated)).Xmin;
+    await using var context = CreateDbContext();
+    var strategy = new PostgresUpsertStrategy();
+
+    var outcomes = await new EFCorePostgresPerspectiveWriteSink(context).WriteAsync([
+      strategy.PreparePendingWrite(context, new BaseUpsertStrategy.UpsertRowArgs<VersionedItem>(VERSIONED_TABLE, upserted, new VersionedItem { Id = upserted, State = "Completed", Value = 2 },
+        _meta(null, later[upserted]), new PerspectiveScope(), null, false, PerspectiveRowVersion.Unchecked))!,
+      strategy.PreparePendingWrite(context, new BaseUpsertStrategy.UpsertRowArgs<VersionedItem>(VERSIONED_TABLE, updated, new VersionedItem { Id = updated, State = "Completed", Value = 2 },
+        _meta(null, later[updated]), new PerspectiveScope(), null, false, PerspectiveRowVersion.Of(readVersion)))!,
+    ]);
+
+    await Assert.That(outcomes[0].Status).IsEqualTo(PerspectiveWriteStatus.Written);
+    await Assert.That(outcomes[1].Status).IsEqualTo(PerspectiveWriteStatus.Written);
+    await Assert.That((await _rowAsync(VERSIONED_TABLE, upserted)).Data).Contains("\"Completed\"");
+    await Assert.That((await _rowAsync(VERSIONED_TABLE, updated)).Data).Contains("\"Completed\"");
+  }
+
+  /// <summary>
+  /// Stores two events of <paramref name="streamId"/>, versions 1 and 2, the second with the lower id; returns them in
+  /// stream order.
+  /// </summary>
+  private async Task<(Guid First, Guid Second)> _storeOutOfIdOrderAsync(Guid streamId) {
+    var first = Guid.CreateVersion7(new DateTimeOffset(2026, 1, 1, 0, 0, 1, TimeSpan.Zero));
+    var second = Guid.CreateVersion7(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+    await using var ctx = CreateDbContext();
+    foreach (var (eventId, version) in new[] { (first, 1), (second, 2) }) {
+      _ = await ctx.Database.ExecuteSqlRawAsync(
+        "INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version) "
+        + "VALUES ({0}, {1}, {1}, 'Tests', 'Tests.Event, Tests', {2})", eventId, streamId, version);
+    }
+    return (first, second);
   }
 
   // ── Purges ───────────────────────────────────────────────────────────────────────────────────
