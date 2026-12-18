@@ -54,7 +54,7 @@ public class IntegrityHealthReportTests {
     integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
       Reported = true,
       Pairs = [
-        new IntegrityPairHealth(Pinned, "orders") { UnhealableBuckets = 2, ExhaustedBuckets = 3 },
+        new IntegrityPairHealth(Pinned, "orders") { UnhealableBuckets = 2, ExhaustedBuckets = 3, PinnedSince = RecordedAt, PinAgeSeconds = 3600.0 },
         new IntegrityPairHealth(Epoch, "billing") { StopReason = IntegritySealStops.SEALED_EPOCH },
         new IntegrityPairHealth(Healthy, "catalog"),
         new IntegrityPairHealth(Awaiting, "shipping"),
@@ -228,6 +228,7 @@ public class IntegrityHealthReportTests {
       await GaugeValues.AssertGaugedAsync(gauges, "whizbang.stream_integrity.verified_percent", origin, pair.VerifiedPercent);
       await GaugeValues.AssertGaugedAsync(gauges, "whizbang.stream_integrity.seal_pinning_buckets", origin, pair.UnhealableBuckets, ("state", "unhealable"));
       await GaugeValues.AssertGaugedAsync(gauges, "whizbang.stream_integrity.seal_pinning_buckets", origin, pair.ExhaustedBuckets, ("state", "exhausted"));
+      await GaugeValues.AssertGaugedAsync(gauges, "whizbang.stream_integrity.seal_pin_age_seconds", origin, pair.PinAgeSeconds);
       await GaugeValues.AssertGaugedOrAbsentAsZeroAsync(gauges, "whizbang.stream_integrity.origin_positions_unfilled", origin, pair.UnplacedHeldEvents);
       await GaugeValues.AssertGaugedOrAbsentAsZeroAsync(gauges, "whizbang.stream_integrity.origin_positions_awaiting_operator", origin, pair.AwaitingOperator);
       await GaugeValues.AssertGaugedOrAbsentAsZeroAsync(gauges, "whizbang.maintenance.eligible_not_yet_deleted_by_origin", origin, pair.StreamsHeld!.Value);

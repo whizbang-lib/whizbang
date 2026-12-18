@@ -5109,18 +5109,22 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
   /// <inheritdoc />
   /// <remarks>
-  /// One call to <c>wh_integrity_health_findings</c> (migration 1420): one row per audited origin, then the service's own
-  /// facts under the empty id. A failure propagates, so the maintenance tick logs what failed and withdraws the reading;
-  /// a swallowed failure would read as a healthy service.
+  /// Syncs pin timestamps (<c>wh_integrity_sync_seal_pins</c>, migration 1481) and reads
+  /// <c>wh_integrity_health_findings</c> (migration 1420, extended in 1481): one row per audited origin, then the
+  /// service's own facts under the empty id. A failure propagates, so the maintenance tick logs what failed and
+  /// withdraws the reading; a swallowed failure would read as a healthy service.
   /// </remarks>
   public Task<Whizbang.Core.Observability.IntegrityHealthReading> GetIntegrityHealthAsync(
       int maxRepairAttempts, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
 #pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
-      cmd.CommandText = "SELECT origin_service_id, origin_service_name, unhealable_buckets, exhausted_buckets, stop_reason, " +
-        $"fact_names, fact_values, fact_recorded_at FROM {BuildSchemaQualifiedName(schema, "wh_integrity_health_findings")}(@p_max)";
-#pragma warning restore S2077
+      cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_sync_seal_pins")}(@p_max, NOW())";
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX, maxRepairAttempts));
+      _ = await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+      cmd.CommandText = "SELECT origin_service_id, origin_service_name, unhealable_buckets, exhausted_buckets, stop_reason, " +
+        $"fact_names, fact_values, fact_recorded_at, pinned_since, pin_age_seconds FROM {BuildSchemaQualifiedName(schema, "wh_integrity_health_findings")}(@p_max)";
+#pragma warning restore S2077
       var pairs = new List<Whizbang.Core.Observability.IntegrityPairHealth>();
       IReadOnlyList<Whizbang.Core.Observability.IntegrityHealthFact> serviceFacts = [];
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -5137,6 +5141,12 @@ public class EFCoreWorkCoordinator<TDbContext>(
           ExhaustedBuckets = reader.GetInt64(3),
           StopReason = await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(4),
           Facts = facts,
+          PinnedSince = await reader.IsDBNullAsync(8, cancellationToken).ConfigureAwait(false)
+            ? null
+            : reader.GetFieldValue<DateTimeOffset>(8),
+          PinAgeSeconds = await reader.IsDBNullAsync(9, cancellationToken).ConfigureAwait(false)
+            ? null
+            : reader.GetDouble(9),
         });
       }
       return new Whizbang.Core.Observability.IntegrityHealthReading { Reported = true, Pairs = pairs, ServiceFacts = serviceFacts };

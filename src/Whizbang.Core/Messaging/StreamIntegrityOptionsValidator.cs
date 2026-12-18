@@ -95,6 +95,11 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it is how far back the full-history compare reaches, and an empty lookback compares nothing (#2361)");
     _positive(failures, "HealthLog:Interval", options.HealthLog.Interval,
       "it is how often the integrity health report is logged in full, and an empty interval logs it on every maintenance tick (#3164)");
+    if (options.HealthLog.DegradedAfter < TimeSpan.Zero) {
+      failures.Add(
+        $"Whizbang:StreamIntegrity:HealthLog:DegradedAfter must not be negative (was {options.HealthLog.DegradedAfter}); " +
+        "it is how long an integrity pair may stay pinned before health reports Degraded, and zero turns the check off (#3190).");
+    }
     _positive(failures, "PairGuard:HaltedAlertAfter", options.PairGuard.HaltedAlertAfter,
       "it is how long a service pair may stay halted before the guard alerts, and an empty threshold alerts on every halt, "
       + "including the brief ones every rollout makes (#2362)");

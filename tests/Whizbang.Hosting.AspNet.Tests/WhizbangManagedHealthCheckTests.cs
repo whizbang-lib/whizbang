@@ -56,6 +56,20 @@ public class WhizbangManagedHealthCheckTests {
   }
 
   [Test]
+  public async Task Readiness_DegradedWithDetail_IncludesDetailInDescriptionAndDataAsync() {
+    var result = await _check(HealthProbe.Readiness,
+        new DetailSource("stream-integrity", new ComponentHealth(
+          ComponentState.Degraded,
+          "origin 'orders' pinned longer than 24h; see resilience/stream-integrity#integrity-health-report")))
+      .CheckHealthAsync(new HealthCheckContext());
+
+    await Assert.That(result.Status).IsEqualTo(HealthStatus.Degraded);
+    await Assert.That(result.Description).Contains("orders");
+    await Assert.That(result.Description).Contains("resilience/stream-integrity#integrity-health-report");
+    await Assert.That(result.Data["stream-integrity"]?.ToString()).Contains("orders");
+  }
+
+  [Test]
   public async Task Result_IncludesPerComponentDataAsync() {
     var result = await _check(HealthProbe.Readiness, new FakeSource("schema", ComponentState.Migrating))
       .CheckHealthAsync(new HealthCheckContext());
