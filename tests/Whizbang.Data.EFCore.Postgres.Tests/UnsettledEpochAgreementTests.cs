@@ -123,6 +123,63 @@ public class UnsettledEpochAgreementTests : EFCoreTestBase {
     await Assert.That(byRule).IsEqualTo(inline).Because("the rule's functions are inlined, and NOT (at or after) is planned as before");
   }
 
+  [Test]
+  public async Task DigestWindowsAndSettledMax_AgreeWithTheOneRule_OnExactBoundary_AndKeepInlinedPlansAsync() {
+    await using var connection = new NpgsqlConnection(ConnectionString);
+    await connection.OpenAsync();
+    var lane = Guid.Parse("3195c000-0000-4000-8000-00000000000c");
+    // Two events straddling the exact unsettled boundary (NOW - 3600s = 2026-06-01T11:00:00Z):
+    // position 10 at 10:59:59Z (settled, age 3601s) and position 20 at 11:00:00Z (at unsettled_from, age 3600s).
+    await _eventAsync(connection, lane, 1, 10, ageSeconds: 3601);
+    await _eventAsync(connection, lane, 2, 20, ageSeconds: 3600);
+
+    var settledMaxReceived = await _scalarAsync<long?>(connection,
+      $"SELECT integrity_settled_max('{lane}', '{NOW}', {SETTLE_SECONDS})");
+    var windowCount = await _scalarAsync<int>(connection,
+      $"SELECT COALESCE(SUM(event_count), 0)::int FROM compute_type_digests_epoch_window('{lane}', ARRAY['{TYPE}']::text[], 0, 100, '{NOW}', {SETTLE_SECONDS})");
+    var epochCount = await _scalarAsync<int>(connection,
+      $"SELECT COALESCE(SUM(event_count), 0)::int FROM compute_type_digests_epoch('{lane}', ARRAY['{TYPE}']::text[], '{NOW}', {SETTLE_SECONDS})");
+
+    await Assert.That(settledMaxReceived).IsEqualTo(10L)
+      .Because("the event right at unsettled_from is unsettled and must not close the settled ceiling");
+    await Assert.That(windowCount).IsEqualTo(1)
+      .Because("the epoch window digest includes the settled event and excludes the boundary event");
+    await Assert.That(epochCount).IsEqualTo(1)
+      .Because("the epoch digest includes the settled event and excludes the boundary event");
+
+    var planEpochWindow = await _planAsync(connection,
+      $"SELECT * FROM compute_type_digests_epoch_window('{lane}', ARRAY['{TYPE}']::text[], 0, 100, '{NOW}', {SETTLE_SECONDS})");
+    await Assert.That(planEpochWindow).DoesNotContain("wh_arrived_unsettled(")
+      .Because("wh_arrived_unsettled must stay SQL-inlined inside hot digest paths");
+    await Assert.That(planEpochWindow).DoesNotContain("wh_unsettled_from(");
+  }
+
+  [Test]
+  public async Task UnsequencedReceivedDigests_UsesTheOneArrivalRule_WithDatabaseClockAsync() {
+    await using var connection = new NpgsqlConnection(ConnectionString);
+    await connection.OpenAsync();
+    var lane = Guid.Parse("3195d000-0000-4000-8000-00000000000d");
+    var oldId = _id(lane, 1);
+    var freshId = _id(lane, 2);
+    // NULL origin_commit_sequence (unsequenced received event): one 2h old, one 10s old, settle window 1h.
+    await _executeAsync(connection, $"""
+      INSERT INTO wh_event_store
+        (event_id, stream_id, aggregate_id, aggregate_type, event_type, scope, version,
+         commit_sequence, flags, created_at, origin_service_id, origin_commit_sequence)
+      VALUES
+        ('{oldId}', '{_id(lane, 0)}', '{_id(lane, 0)}', 'TestAggregate', '{TYPE}', 'null'::jsonb, 1,
+         nextval('wh_commit_seq'), 0, NOW() - INTERVAL '2 hours', '{lane}', NULL),
+        ('{freshId}', '{_id(lane, 0)}', '{_id(lane, 0)}', 'TestAggregate', '{TYPE}', 'null'::jsonb, 2,
+         nextval('wh_commit_seq'), 0, NOW() - INTERVAL '10 seconds', '{lane}', NULL)
+      """);
+
+    var count = await _scalarAsync<int>(connection,
+      $"SELECT COALESCE(SUM(event_count), 0)::int FROM wh_unsequenced_received_type_digests('{lane}', ARRAY['{TYPE}']::text[], INTERVAL '1 hour')");
+
+    await Assert.That(count).IsEqualTo(1)
+      .Because("only the settled unsequenced event counts when filtered by wh_arrived_unsettled(created_at, NOW() - p_settle)");
+  }
+
   private static async Task<string> _planAsync(NpgsqlConnection connection, string sql) {
     await using var command = new NpgsqlCommand("EXPLAIN (VERBOSE, COSTS OFF) " + sql, connection);
     var lines = new List<string>();
