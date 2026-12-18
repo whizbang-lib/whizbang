@@ -225,6 +225,62 @@ public class AsbReceiveDecisionMakerTests {
     await Assert.That(decision.Reason).IsEqualTo("Ok");
   }
 
+  [Test]
+  public async Task Decide_OffloadedClaimMessage_WithOriginalEnvelopeTypeAndBoolTrueClaim_ReturnsClaimEnvelopeAsync() {
+    // Faithful to real wire: ENVELOPE_TYPE_PROPERTY stays as the ORIGINAL (possibly unregistered)
+    // envelope type for routing/filter visibility, while whizbang.is-claim arrives as CLR bool true
+    // (whose .ToString() is "True", capital T). Using real JsonContextRegistry.GetTypeInfoByName +
+    // MultiPassMessageTypeBinder must still recognize the claim and deserialize as BodyClaimEnvelopePayload.
+    var decider = new AsbReceiveDecisionMaker();
+    var combinedOptions = Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions();
+    var claimTypeInfo = (JsonTypeInfo<MessageEnvelope<BodyClaimEnvelopePayload>>)
+      combinedOptions.GetTypeInfo(typeof(MessageEnvelope<BodyClaimEnvelopePayload>));
+
+    var claim = new MessageBodyClaim(
+      ProviderName: "test-store",
+      StorageKey: "key-bool-true",
+      Size: 900_000,
+      ContentHash: "sha256-deadbeef",
+      ContentType: "application/json",
+      UploadedAt: DateTimeOffset.UtcNow);
+    const string originalEnvelopeType =
+      "Whizbang.Core.Observability.MessageEnvelope`1[[MyApp.Commands.UnregisteredBigCommand, MyApp.Contracts]], Whizbang.Core";
+
+    var envelope = new MessageEnvelope<BodyClaimEnvelopePayload> {
+      MessageId = MessageId.From((Guid)TrackedGuid.New()),
+      Payload = new BodyClaimEnvelopePayload(claim, "application/json", originalEnvelopeType),
+      Hops = [new MessageHop {
+        Type = HopType.Current,
+        ServiceInstance = new ServiceInstanceInfo {
+          InstanceId = (Guid)TrackedGuid.New(),
+          ServiceName = "test",
+          HostName = "test-host",
+          ProcessId = 1,
+        },
+        Timestamp = DateTimeOffset.UtcNow,
+      }],
+      DispatchContext = new MessageDispatchContext { Mode = Whizbang.Core.Dispatch.DispatchModes.Local, Source = MessageSource.Local },
+    };
+    var body = JsonSerializer.Serialize(envelope, claimTypeInfo);
+
+    var props = new Dictionary<string, object> {
+      [AsbMessageHeaderReader.ENVELOPE_TYPE_PROPERTY_KEY] = originalEnvelopeType,
+      [BodyOffloadPostSerializeHook.IS_CLAIM_METADATA_KEY] = true,
+      [BodyOffloadPostSerializeHook.ORIGINAL_TYPE_METADATA_KEY] = originalEnvelopeType,
+    };
+
+    var decision = decider.Decide(
+      props,
+      body,
+      Whizbang.Core.Serialization.JsonContextRegistry.GetTypeInfoByName,
+      combinedOptions,
+      typeBinder: new MultiPassMessageTypeBinder());
+
+    await Assert.That(decision.Action).IsEqualTo(AsbReceiveAction.Process);
+    await Assert.That(decision.Reason).IsEqualTo(AsbReceiveReason.OK);
+    await Assert.That(decision.Envelope?.Payload).IsTypeOf<BodyClaimEnvelopePayload>();
+  }
+
   // ============================================================
   // Slice 4 — multi-pass type binder fallback when JsonContextRegistry misses
   //

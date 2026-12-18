@@ -345,6 +345,49 @@ public class RabbitMQTransportFailurePathTests {
   }
 
   [Test]
+  public async Task ProcessMessage_IsClaimHeaderBooleanTrue_WithOriginalEnvelopeType_DeserializesAsClaimEnvelopeAsync() {
+    var (channel, handled, _, _) = await _subscribeAsync();
+
+    var claim = new MessageBodyClaim(
+      ProviderName: "test-store",
+      StorageKey: "rmq-claim-key",
+      Size: 512_000,
+      ContentHash: "sha256-deadbeef",
+      ContentType: "application/json",
+      UploadedAt: DateTimeOffset.UtcNow);
+    const string originalEnvelopeType =
+      "Whizbang.Core.Observability.MessageEnvelope`1[[Unregistered.BigEvent, Unregistered.Contracts]], Whizbang.Core";
+    var claimEnvelope = new MessageEnvelope<BodyClaimEnvelopePayload> {
+      MessageId = Whizbang.Core.ValueObjects.MessageId.From((Guid)Whizbang.Core.ValueObjects.TrackedGuid.New()),
+      Payload = new BodyClaimEnvelopePayload(claim, "application/json", originalEnvelopeType),
+      Hops = [new MessageHop {
+        Type = HopType.Current,
+        ServiceInstance = ServiceInstanceInfo.Unknown,
+        Timestamp = DateTimeOffset.UtcNow,
+      }],
+      DispatchContext = new MessageDispatchContext { Mode = Whizbang.Core.Dispatch.DispatchModes.Local, Source = MessageSource.Local },
+    };
+    var claimTypeInfo = (System.Text.Json.Serialization.Metadata.JsonTypeInfo<MessageEnvelope<BodyClaimEnvelopePayload>>)
+      RabbitTestWire.JsonOptions.GetTypeInfo(typeof(MessageEnvelope<BodyClaimEnvelopePayload>));
+    var body = JsonSerializer.SerializeToUtf8Bytes(claimEnvelope, claimTypeInfo);
+
+    var props = new BasicProperties {
+      MessageId = claimEnvelope.MessageId.Value.ToString(),
+      Headers = new Dictionary<string, object?> {
+        ["EnvelopeType"] = Encoding.UTF8.GetBytes(originalEnvelopeType),
+        [BodyOffloadPostSerializeHook.IS_CLAIM_METADATA_KEY] = true,
+        [BodyOffloadPostSerializeHook.ORIGINAL_TYPE_METADATA_KEY] = Encoding.UTF8.GetBytes(originalEnvelopeType),
+      },
+    };
+
+    await RabbitTestWire.DeliverAsync(channel, props, body, 1);
+
+    await Assert.That(handled).Count().IsEqualTo(1);
+    await Assert.That(handled[0].Envelope.Payload).IsTypeOf<BodyClaimEnvelopePayload>();
+    await Assert.That(channel.AckAttempts).Count().IsEqualTo(1);
+  }
+
+  [Test]
   public async Task ProcessMessage_PausedSubscription_NacksWithRequeueAsync() {
     var (channel, handled, subscription, _) = await _subscribeAsync();
 
