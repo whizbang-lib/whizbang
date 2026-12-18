@@ -2680,8 +2680,9 @@ public sealed partial class IntegrityManifestReceptor(
       return true;
     }
     LogHeldWindowUndecided(logger, message.OriginServiceName, since, through);
-    // #3164: recorded where it is logged, so the health report says why the seal stops while it does.
-    await coordinator.IntegrityRecordSealStopAsync(message.OriginServiceId, IntegritySealStops.HELD_EVENTS, since, through,
+    // #3164, #3201: recorded where it is logged, with stop_from >= the consumer's seal when an aligned epoch starts below it.
+    var seal = await coordinator.GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false);
+    await coordinator.IntegrityRecordSealStopAsync(message.OriginServiceId, IntegritySealStops.HELD_EVENTS, Math.Max(since, seal), through,
       _clock(services).GetUtcNow(), cancellationToken).ConfigureAwait(false);
     return false;
   }

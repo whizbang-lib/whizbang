@@ -4475,7 +4475,29 @@ public class EFCoreWorkCoordinator<TDbContext>(
             AND {DigestRuleSql.SlotCountsEs(schema)}
             AND es.created_at < COALESCE(@p_settled_before::timestamptz, NOW() - @p_settle::interval)
           UNION ALL
+          SELECT c_tenant, c_type, c_stream, c_l0, c_l1, 0, c_l2, c_l3
+          FROM {schema}._wh_placed_child_corrections(@p_origin, COALESCE(@p_since::bigint, 0), COALESCE(@p_until::bigint, 9223372036854775807), NULL,
+                 COALESCE(@p_settled_before::timestamptz, NOW() - @p_settle::interval), @p_streams)
+          UNION ALL
           {CarriedDigestSql(schema, "d.origin_service_id = @p_origin AND d.stream_id = ANY(@p_streams::uuid[]) AND (@p_since::bigint) IS NULL AND (@p_until::bigint) IS NULL", byType: false)}
+          UNION ALL
+          SELECT COALESCE(p.scope_tenant, ''), p.event_type, p.stream_id,
+                 {schema}._wh_digest_lane(p.event_id, 0) # {schema}._wh_digest_lane(p.origin_event_id, 0),
+                 {schema}._wh_digest_lane(p.event_id, 1) # {schema}._wh_digest_lane(p.origin_event_id, 1),
+                 0,
+                 {schema}._wh_digest_lane(p.event_id, 2) # {schema}._wh_digest_lane(p.origin_event_id, 2),
+                 {schema}._wh_digest_lane(p.event_id, 3) # {schema}._wh_digest_lane(p.origin_event_id, 3)
+          FROM {schema}.wh_placed_child_origin_ids p
+          WHERE (@p_since::bigint) IS NULL AND (@p_until::bigint) IS NULL
+            AND p.origin_service_id = @p_origin
+            AND p.stream_id = ANY(@p_streams::uuid[])
+            AND p.event_type IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM {schema}.wh_event_store es WHERE es.event_id = p.event_id)
+            AND NOT EXISTS (SELECT 1 FROM {schema}.wh_integrity_exclusions x WHERE x.event_id = p.event_id)
+            AND EXISTS (SELECT 1 FROM {schema}.wh_stream_digests d
+                        WHERE d.origin_service_id = @p_origin AND d.scope_tenant = COALESCE(p.scope_tenant, '')
+                          AND d.event_type = p.event_type AND d.stream_id = p.stream_id
+                          AND (d.carried_count <> 0 OR (d.carried_at IS NOT NULL AND d.carried_count IS NULL)))
         ) f
         GROUP BY 1, 2, 3
         ORDER BY 1, 2, 3
@@ -4559,6 +4581,25 @@ public class EFCoreWorkCoordinator<TDbContext>(
             AND a.origin_commit_sequence >= @p_since AND a.origin_commit_sequence < @p_until
             AND {archiveEligible}
             AND a.created_at < NOW() - @p_settle::interval
+          UNION ALL
+          SELECT c_tenant, c_type, c_stream, c_l0, c_l1, 0, c_l2, c_l3
+          FROM {schema}._wh_placed_child_corrections(@p_origin, @p_since, @p_until, NULL, NOW() - @p_settle::interval, @p_streams)
+          UNION ALL
+          SELECT COALESCE(a.scope->>'t', ''), a.event_type::text, a.stream_id,
+                 {schema}._wh_digest_lane(a.event_id, 0) # {schema}._wh_digest_lane(p.origin_event_id, 0),
+                 {schema}._wh_digest_lane(a.event_id, 1) # {schema}._wh_digest_lane(p.origin_event_id, 1),
+                 0,
+                 {schema}._wh_digest_lane(a.event_id, 2) # {schema}._wh_digest_lane(p.origin_event_id, 2),
+                 {schema}._wh_digest_lane(a.event_id, 3) # {schema}._wh_digest_lane(p.origin_event_id, 3)
+          FROM {schema}.wh_placed_child_origin_ids p
+          JOIN {schema}.wh_event_archive a ON a.event_id = p.event_id
+          WHERE p.origin_service_id = @p_origin
+            AND p.origin_commit_sequence >= @p_since AND p.origin_commit_sequence < @p_until
+            AND a.origin_service_id = @p_origin
+            AND a.origin_commit_sequence = p.origin_commit_sequence
+            AND a.stream_id = ANY(@p_streams::uuid[])
+            AND {archiveEligible}
+            AND a.created_at < NOW() - @p_settle::interval
         ) f
         WHERE f.stream_id <> ALL(@p_unfoldable::uuid[])
         GROUP BY 1, 2, 3
@@ -4623,6 +4664,28 @@ public class EFCoreWorkCoordinator<TDbContext>(
     } else {
       where = windowed ? "es.origin_commit_sequence IS NULL" : SQL_NO_ROW;
     }
+    var placedCorrections = placed
+      ? $"""
+          UNION ALL
+          SELECT COALESCE(es.scope->>'t', '') AS tenant, es.event_type AS event_type, es.stream_id,
+                 {schema}._wh_digest_lane(p.event_id, 0) # {schema}._wh_digest_lane(p.origin_event_id, 0) AS lo,
+                 {schema}._wh_digest_lane(p.event_id, 1) # {schema}._wh_digest_lane(p.origin_event_id, 1) AS hi,
+                 0 AS n,
+                 {schema}._wh_digest_lane(p.event_id, 2) # {schema}._wh_digest_lane(p.origin_event_id, 2) AS ilo,
+                 {schema}._wh_digest_lane(p.event_id, 3) # {schema}._wh_digest_lane(p.origin_event_id, 3) AS ihi
+          FROM unnest(@p_streams::uuid[], @p_floors::bigint[], @p_below::bigint[]) AS c(stream_id, through_version, below_sequence)
+          JOIN {schema}.wh_event_store es ON es.stream_id = c.stream_id
+          JOIN {schema}.wh_placed_child_origin_ids p ON p.event_id = es.event_id
+          WHERE es.origin_service_id = @p_origin
+            AND p.origin_service_id = @p_origin
+            AND es.origin_commit_sequence = p.origin_commit_sequence
+            AND es.supersede_key IS NULL AND es.supersede_slot_at IS NULL
+            AND (c.below_sequence IS NULL OR es.origin_commit_sequence < c.below_sequence)
+            AND {where}
+            AND {DigestRuleSql.EligibleEs}
+            AND es.created_at < NOW() - @p_settle::interval
+        """
+      : "";
 #pragma warning disable S2077 // Built from the validated schema and constant rule fragments; every value is bound.
     cmd.CommandText = $"""
       SELECT f.tenant, f.event_type, f.stream_id, bit_xor(f.lo), bit_xor(f.hi), SUM(f.n)::int, bit_xor(f.ilo), bit_xor(f.ihi)
@@ -4645,6 +4708,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
           AND {DigestRuleSql.EligibleEs}
           AND {DigestRuleSql.SlotCountsEs(schema)}
           AND es.created_at < NOW() - @p_settle::interval
+        {placedCorrections}
       ) f
       GROUP BY 1, 2, 3
       ORDER BY 1, 2, 3

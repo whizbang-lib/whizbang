@@ -125,6 +125,64 @@ public partial class OriginPositionFillSqlTests {
       .Because("half of the recent sample unknown is under the threshold: the origin is no longer judged unanswerable");
   }
 
+  /// <summary>
+  /// #3201: when an origin answers unknown for nearly everything (<c>UnknownHeavy</c>) and hits its ordinary per-cycle
+  /// budget while another origin's backlog increases the loop budget, any already-known-unknown event that was not
+  /// sent over the wire must NOT have its <c>wh_origin_position_unknown.recorded_at</c> bumped as if it had been asked,
+  /// otherwise its recheck backoff is silently pushed out by days without ever being asked.
+  /// </summary>
+  [Test]
+  public async Task CatchUp_AnUnanswerableOriginOverOrdinaryBudget_DoesNotBumpUnknownRecheckWithoutSendingAsync() {
+    await using var conn = await _openAsync();
+    var (unanswerable, answerable) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var oldAskTime = _t0 - TimeSpan.FromDays(2);
+    var unanswerableIds = new List<Guid>();
+    for (var i = 0; i < 4; i++) {
+      var id = await _seedAsync(conn, unanswerable, null, minutesAgo: 120 - i);
+      unanswerableIds.Add(id);
+      await using var unk = new NpgsqlCommand(
+        "INSERT INTO wh_origin_position_unknown (event_id, origin_service_id, recorded_at, answers) VALUES (@e, @o, @r, 1)", conn);
+      unk.Parameters.AddWithValue("e", id);
+      unk.Parameters.AddWithValue("o", unanswerable);
+      unk.Parameters.AddWithValue("r", oldAskTime);
+      _ = await unk.ExecuteNonQueryAsync();
+      _ = await _seedAsync(conn, answerable, null, minutesAgo: 120 - i);
+    }
+
+    var transport = new IntegrityWireTransport();
+    var tracker = new IntegrityGapTracker();
+    tracker.RecordCheckpoint(unanswerable, "rewritten-svc", _t0, "rewritten.requests");
+    tracker.RecordCheckpoint(answerable, "steady-svc", _t0, "steady.requests");
+    var options = new StreamIntegrityOptions {
+      OriginPositionFill = {
+        BatchSize = 1,
+        MaxBatchesPerCycle = 1,
+        CatchUpBacklog = 1,
+        CatchUpMaxBatchesPerCycle = 8,
+        UnknownHeavyRatio = 0.9,
+        UnknownHeavyMinAnswers = 10,
+        UnknownRecheckAfter = TimeSpan.FromDays(1),
+      },
+    };
+    await using var services = _services(options, transport, tracker, metrics: null);
+    _ = await _answersAsync(unanswerable, answered: 10, unknown: 10, options);
+
+    _ = await new OriginPositionFillStep(new ListLogger()).FillAsync(services, CancellationToken.None);
+
+    var askedForUnanswerable = transport.Published
+      .Where(p => p.Destination.Address == "rewritten.requests")
+      .ToList();
+    await Assert.That(askedForUnanswerable.Count).IsEqualTo(1).Because("ordinary budget is 1 batch");
+
+    await using var check = new NpgsqlCommand(
+      "SELECT count(*) FROM wh_origin_position_unknown WHERE origin_service_id = @o AND recorded_at = @old", conn);
+    check.Parameters.AddWithValue("o", unanswerable);
+    check.Parameters.AddWithValue("old", oldAskTime);
+    var untouched = (long)(await check.ExecuteScalarAsync())!;
+    await Assert.That(untouched).IsEqualTo(3L)
+      .Because("the 3 batches over the ordinary budget were not sent over the wire, so their unknown recheck timestamps must stay untouched (#3201)");
+  }
+
   private Task<bool> _answersAsync(Guid origin, int answered, int unknown, StreamIntegrityOptions options) {
     return new OriginPositionStore(_connection()).RecordAnswersAsync(origin, answered, unknown,
       // The fill step's own clock (the services' FakeTimeProvider), so the sample and the step read one time.
