@@ -127,7 +127,7 @@ public sealed partial class RepairDrainWorker(
     }
 
     // #2910: on the maintainer, the drain runs on the reserved light slot, so a heavy step never delays it.
-    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Light, cancellationToken).ConfigureAwait(false);
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Light, nameof(RepairDrainWorker), cancellationToken).ConfigureAwait(false);
     var services = scope.ServiceProvider;
     if (!MaintainerDuty.IsThisInstancesTurn(services)) {
       return false;   // #2001: another instance holds the maintainer duty and drains the ledger.

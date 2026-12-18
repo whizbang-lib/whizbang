@@ -348,7 +348,7 @@ public sealed partial class MaintenanceWorker(
   internal async Task RunMaintenanceOnceAsync(CancellationToken ct) {
     // #2910: on the maintainer, the pass and every step run on a heavy maintenance-lane slot, whose connection is closed
     // after the pass, so the backend that compiled the maintenance functions exits. Elsewhere, a plain scope.
-    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, ct).ConfigureAwait(false);
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, nameof(MaintenanceWorker), ct).ConfigureAwait(false);
     var sp = scope.ServiceProvider;
     // #2024: the integrity gauges first, on every instance and every tick, ahead of the duty check and the idle gate.
     await _refreshLedgerGaugesAsync(sp, ct).ConfigureAwait(false);
