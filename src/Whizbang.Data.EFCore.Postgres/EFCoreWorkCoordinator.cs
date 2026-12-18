@@ -5748,6 +5748,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 #pragma warning restore RCS1158
 
+  private static object _toUuidArrayOrDbNull(IReadOnlyList<Guid>? streams) =>
+    streams is { Count: > 0 } ? (streams as Guid[] ?? [.. streams]) : DBNull.Value;
+
   /// <inheritdoc />
   [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Reads the claim's result set column by column into a work batch and then, when outstanding counts were requested, the second result set as well. The column reads dominate the count.")]
   public async Task<WorkBatch> ClaimWorkAsync(
@@ -5772,7 +5775,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       "c.source, c.work_id, c.work_stream_id, c.partition_number, c.destination, c.message_type, c.envelope_type, "
       + "c.message_data, c.metadata, c.status, c.attempts, c.is_newly_stored, c.is_orphaned, c.perspective_name, c.priority, "
       + "c.received_at",
-      $"{functionName}(@p_id, @p_svc, @p_host, @p_pid, @p_max, @p_part, @p_lease, @p_fresh, @p_rows, @p_steal, @p_persp, @p_idle_settled, @p_idle_trickle_after, @p_idle_trickle_slice, @p_idle_force_after, @p_outbox_rows, @p_outbox_run, @p_assignment_epoch, @p_assignment_revision, @p_alive_lock_held, @p_lifecycle_phase, @p_acquire_inbox, @p_derivation_scheme, @p_drain_stores, @p_minimum_share, @p_outbox_head_overfetch)",
+      $"{functionName}(@p_id, @p_svc, @p_host, @p_pid, @p_max, @p_part, @p_lease, @p_fresh, @p_rows, @p_steal, @p_persp, @p_idle_settled, @p_idle_trickle_after, @p_idle_trickle_slice, @p_idle_force_after, @p_outbox_rows, @p_outbox_run, @p_assignment_epoch, @p_assignment_revision, @p_alive_lock_held, @p_lifecycle_phase, @p_acquire_inbox, @p_derivation_scheme, @p_drain_stores, @p_minimum_share, @p_outbox_head_overfetch, @p_in_flight_outbox, @p_in_flight_inbox, @p_in_flight_perspective)",
       "@p_id", "@p_part");
     if (request.IncludeOutstanding) {
       // #635: the outstanding-budget counts ride the claim's round trip as a second result set,
@@ -5835,6 +5838,16 @@ public class EFCoreWorkCoordinator<TDbContext>(
     cmd.Parameters.Add(new NpgsqlParameter("p_minimum_share", NpgsqlTypes.NpgsqlDbType.Double) { Value = request.MinimumWorkShare });
     // 1340 (#2845): candidate outbox heads per head the acquisition may take.
     cmd.Parameters.Add(new NpgsqlParameter("p_outbox_head_overfetch", NpgsqlTypes.NpgsqlDbType.Integer) { Value = request.OutboxHeadOverfetch });
+    // 1486 (#3194): leased streams whose drain/rewind/dispatch is actively in flight on this instance.
+    cmd.Parameters.Add(new NpgsqlParameter("p_in_flight_outbox", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+      Value = _toUuidArrayOrDbNull(request.InFlightOutboxStreams)
+    });
+    cmd.Parameters.Add(new NpgsqlParameter("p_in_flight_inbox", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+      Value = _toUuidArrayOrDbNull(request.InFlightInboxStreams)
+    });
+    cmd.Parameters.Add(new NpgsqlParameter("p_in_flight_perspective", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+      Value = _toUuidArrayOrDbNull(request.InFlightPerspectiveStreams)
+    });
 
     var rows = new List<WorkBatchRow>();
     OutstandingWork? outstanding = null;

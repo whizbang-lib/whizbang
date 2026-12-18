@@ -154,4 +154,13 @@ public sealed record ClaimWorkRequest(
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerAcquisitionBoundsTests.cs:Claim_CarriesTheConfiguredOutboxHeadOverfetchAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxHeadOverfetchClaimSqlTests.cs:ACoordinatorsClaim_PassesItsOutboxHeadOverfetchAsync</tests>
   public int OutboxHeadOverfetch { get; init; } = Whizbang.Core.Workers.ClaimWorkerOptions.DEFAULT_OUTBOX_HEAD_OVERFETCH;
+
+  /// <summary>Outbox stream IDs whose drain is actively in flight on this instance and should not be re-offered (#3194).</summary>
+  public IReadOnlyList<Guid>? InFlightOutboxStreams { get; init; }
+
+  /// <summary>Inbox stream IDs whose drain or dispatch is actively in flight on this instance and should not be re-offered (#3194).</summary>
+  public IReadOnlyList<Guid>? InFlightInboxStreams { get; init; }
+
+  /// <summary>Perspective stream IDs whose drain or rewind is actively in flight on this instance and should not be re-offered (#3194).</summary>
+  public IReadOnlyList<Guid>? InFlightPerspectiveStreams { get; init; }
 }
