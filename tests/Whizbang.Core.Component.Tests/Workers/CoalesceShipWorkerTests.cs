@@ -927,7 +927,7 @@ public class CoalesceShipWorkerTests {
   [Test]
   [Timeout(30000)]
   public async Task ExecuteAsync_TransientDbTickAndRecoveryFailures_LogWarningNotErrorAsync(CancellationToken testToken) {
-    var time = new FakeTimeProvider(_testNow);
+    var time = new SignalingTimeProvider(_testNow);
     var logger = new CapturingCoalesceLogger();
     var coordinator = new TransientThenHealthyCoalesceCoordinator(
       recoveryFailure: new FakeTransientDbException("query_wait_timeout", "08P01", isTransient: true),
@@ -936,10 +936,8 @@ public class CoalesceShipWorkerTests {
     using var cts = new CancellationTokenSource();
 
     await worker.StartAsync(cts.Token);
-    for (var i = 0; i < 200 && !coordinator.StatsSucceeded.Task.IsCompleted; i++) {
-      time.Advance(TimeSpan.FromSeconds(30));
-      await Task.Yield();
-    }
+    await time.WaitForTimerAsync(testToken);
+    time.Advance(TimeSpan.FromSeconds(30));
     await coordinator.StatsSucceeded.Task.WaitAsync(TimeSpan.FromSeconds(10), testToken);
 
     await cts.CancelAsync();
@@ -957,7 +955,7 @@ public class CoalesceShipWorkerTests {
   [Test]
   [Timeout(30000)]
   public async Task ExecuteAsync_NonTransientTickFailure_StillLogsErrorAsync(CancellationToken testToken) {
-    var time = new FakeTimeProvider(_testNow);
+    var time = new SignalingTimeProvider(_testNow);
     var logger = new CapturingCoalesceLogger();
     var coordinator = new TransientThenHealthyCoalesceCoordinator(
       recoveryFailure: null,
@@ -966,10 +964,8 @@ public class CoalesceShipWorkerTests {
     using var cts = new CancellationTokenSource();
 
     await worker.StartAsync(cts.Token);
-    for (var i = 0; i < 200 && !coordinator.StatsSucceeded.Task.IsCompleted; i++) {
-      time.Advance(TimeSpan.FromSeconds(30));
-      await Task.Yield();
-    }
+    await time.WaitForTimerAsync(testToken);
+    time.Advance(TimeSpan.FromSeconds(30));
     await coordinator.StatsSucceeded.Task.WaitAsync(TimeSpan.FromSeconds(10), testToken);
 
     await cts.CancelAsync();
@@ -1004,6 +1000,16 @@ public class CoalesceShipWorkerTests {
         Entries.Add((logLevel, formatter(state, exception)));
       }
     }
+  }
+
+  private sealed class SignalingTimeProvider(DateTimeOffset startDateTime) : FakeTimeProvider(startDateTime) {
+    private readonly TaskCompletionSource _timerCreated = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) {
+      var timer = base.CreateTimer(callback, state, dueTime, period);
+      _timerCreated.TrySetResult();
+      return timer;
+    }
+    public Task WaitForTimerAsync(CancellationToken ct) => _timerCreated.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
   }
 
   private sealed class TransientThenHealthyCoalesceCoordinator(Exception? recoveryFailure, Exception? tickFailure) : IWorkCoordinator {
