@@ -198,7 +198,10 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     var wire = new Wire(store, transport, serializer, instanceProvider, clock, catalog, integrity, requester, topic, origins);
     var status = BUDGET;
     while (walk.Batches < budget) {
-      var ask = await sources.NextAsync(cancellationToken).ConfigureAwait(false);
+      var overBudget = unanswerable.Count == 0
+        ? null
+        : unanswerable.Where(o => unanswerableBatches.GetValueOrDefault(o) >= options.MaxBatchesPerCycle).ToArray();
+      var ask = await sources.NextAsync(overBudget, cancellationToken).ConfigureAwait(false);
       if (ask is null) {
         status = CAUGHT_UP;
         break;
@@ -400,8 +403,8 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     /// <summary>#3010: the placed children this cycle asked again, which its stream-version asks leave out.</summary>
     public HashSet<Guid> PlacementReasked { get; } = [];
 
-    public async Task<OriginPositionAsk?> NextAsync(CancellationToken cancellationToken) {
-      var ask = await _nextAsync(cancellationToken).ConfigureAwait(false);
+    public async Task<OriginPositionAsk?> NextAsync(IReadOnlyCollection<Guid>? suppressRecheckStampOrigins, CancellationToken cancellationToken) {
+      var ask = await _nextAsync(suppressRecheckStampOrigins, cancellationToken).ConfigureAwait(false);
       if (ask is null || ask.EventIds.Count == 0
           || _taken.Add(ask.OriginServiceId.ToString("N") + ":" + string.Join(",", ask.EventIds.Select(id => id.ToString("N")).Order(StringComparer.Ordinal)))) {
         return ask;
@@ -412,7 +415,8 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
 
     // Round 11: each source asks through the cycle's isolation; one that fails answers nothing, so it is passed for the
     // rest of the cycle as one caught up is, and the next source is asked.
-    private async Task<OriginPositionAsk?> _nextAsync(CancellationToken cancellationToken) {
+    private async Task<OriginPositionAsk?> _nextAsync(
+        IReadOnlyCollection<Guid>? suppressRecheckStampOrigins, CancellationToken cancellationToken) {
       if (!_exclusionsCaughtUp) {
         var exclusion = await failures.TryAsync(EXCLUSIONS, () =>
             exclusions.AskAsync(options.BatchSize, options.LapPause, clock.GetUtcNow(), cancellationToken))
@@ -449,7 +453,8 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
       // keeps answering unknown is asked on a backoff from the resolution bound on.
       return await failures.TryAsync(WALK, () =>
           store.AskAsync(options.BatchSize, options.MaxRowsReadPerBatch, options.LapPause, options.UnknownRecheckAfter,
-            options.UnknownAnswersBeforeResolution, options.UnknownRecheckBackoffFactor, clock.GetUtcNow(), cancellationToken))
+            options.UnknownAnswersBeforeResolution, options.UnknownRecheckBackoffFactor, clock.GetUtcNow(),
+            suppressRecheckStampOrigins, cancellationToken))
         .ConfigureAwait(false);
     }
   }
