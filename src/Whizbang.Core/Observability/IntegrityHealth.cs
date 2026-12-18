@@ -81,6 +81,12 @@ public sealed record IntegrityPairHealth(Guid OriginServiceId, string OriginServ
 
   /// <summary>The facts recorded for this origin.</summary>
   public IReadOnlyList<IntegrityHealthFact> Facts { get; init; } = [];
+
+  /// <summary>When this origin's pin was first seen (#3190); null when not pinned.</summary>
+  public DateTimeOffset? PinnedSince { get; init; }
+
+  /// <summary>How long, in seconds, this origin has stayed pinned (<c>seal_pin_age_seconds</c>, #3190); null when not pinned.</summary>
+  public double? PinAgeSeconds { get; init; }
 }
 
 /// <summary>

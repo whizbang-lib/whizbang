@@ -478,6 +478,12 @@ public static class WorkerPipelineExtensions {
     services.TryAddSingleton(sp => new Whizbang.Core.Observability.IntegrityHealthLog(
       sp.GetRequiredService<IOptions<Whizbang.Core.Messaging.StreamIntegrityOptions>>(),
       sp.GetLoggerOrNullLogger<Whizbang.Core.Observability.IntegrityHealthLog>()));
+    // TURNKEY (#3190): reports Degraded when any integrity pair has stayed pinned longer than
+    // Whizbang:StreamIntegrity:HealthLog:DegradedAfter, reading the canonical StreamIntegrityMetrics reading.
+    // <docs>resilience/stream-integrity#integrity-health-report</docs>
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<
+      Whizbang.Core.Health.IWhizbangHealthSource,
+      Whizbang.Core.Health.IntegrityPinAgeHealthSource>());
     services.TryAddSingleton<Whizbang.Core.Observability.MaintenanceMetrics>();
     services.TryAddSingleton<IntegrityCheckpointWorker>();
     services.TryAddSingleton<SubscriptionExpansionWorker>();

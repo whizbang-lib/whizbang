@@ -97,6 +97,12 @@ public sealed record IntegrityPairReport(Guid OriginServiceId, string OriginServ
   /// <summary>The facts recorded for the origin (<c>health_facts</c>).</summary>
   public IReadOnlyList<IntegrityHealthFact> Facts { get; init; } = [];
 
+  /// <summary>When this origin's pin was first seen (#3190); null when not pinned.</summary>
+  public DateTimeOffset? PinnedSince { get; init; }
+
+  /// <summary>Seconds this origin has stayed pinned (<c>seal_pin_age_seconds</c>, #3190); null when not pinned.</summary>
+  public double? PinAgeSeconds { get; init; }
+
   /// <summary>True when repair gave up on nothing at or above the seal, no stop is recorded, no event awaits an operator, and
   /// no fact recorded for the origin is above zero.</summary>
   public bool Healthy => Reason is null;

@@ -1057,6 +1057,11 @@ public sealed class StreamIntegrityMetrics {
       _observeSealPinning,
       description: "Per audited origin and state (unhealable | exhausted), the discrepancies repair gave up on at or above the seal, which pin it (#3164); reported by the maintainer duty's holder only");
     _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.seal_pin_age_seconds",
+      _observeSealPinAge,
+      unit: "s",
+      description: "Per pinned audited origin, seconds since the pin (unhealable or exhausted at or above the seal) was first seen (#3190); reported by the maintainer duty's holder only");
+    _ = meter.CreateObservableGauge(
       "whizbang.stream_integrity.seal_stopped",
       _observeSealStopped,
       description: "1 per audited origin whose seal the audit found cannot advance, tagged by reason (sealed_epoch | held_events), while the seal has not passed the stop (#3164); reported by the maintainer duty's holder only");
@@ -1539,6 +1544,8 @@ public sealed class StreamIntegrityMetrics {
         StreamsHeld = streams?.Rows,
         StreamsHeldCapped = streams?.Capped ?? false,
         Facts = pair.Facts,
+        PinnedSince = pair.PinnedSince,
+        PinAgeSeconds = pair.PinAgeSeconds,
       });
     }
     return new IntegrityHealthReport {
@@ -1571,6 +1578,10 @@ public sealed class StreamIntegrityMetrics {
     _verified.Origins.Select(o => new Measurement<long>(o.UnverifiedSequences, _originTag(o.OriginServiceId)));
 
   private IEnumerable<Measurement<long>> _observeSealPinning() => _health.Pairs.SelectMany(_pinningOf);
+
+  private IEnumerable<Measurement<double>> _observeSealPinAge() =>
+    _health.Pairs.Where(p => p.PinAgeSeconds.HasValue)
+      .Select(p => new Measurement<double>(p.PinAgeSeconds!.Value, _originTag(p.OriginServiceId)));
 
   // Both states for every pair, zero when none, so a pin that clears falls to zero rather than vanishing.
   private static Measurement<long>[] _pinningOf(IntegrityPairHealth pair) => [
