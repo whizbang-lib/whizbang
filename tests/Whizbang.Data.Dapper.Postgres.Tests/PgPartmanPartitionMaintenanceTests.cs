@@ -254,6 +254,53 @@ public class PgPartmanPartitionMaintenanceTests : PostgresTestBase {
     await Assert.That(announcer.IsNew("a")).IsTrue();
   }
 
+  [Test]
+  public async Task FirstPass_WhenPartmanSplitsDefaultAndMaintains_LogsZeroWarningsAndNoStackTraceAsync() {
+    await using (var connection = await _openAsync()) {
+      await connection.ExecuteAsync(
+        $"""
+        CREATE TABLE {TABLE}_default PARTITION OF {TABLE} DEFAULT;
+        INSERT INTO {TABLE} (at) VALUES ('2026-10-21 09:00:00+00'::timestamptz);
+        CREATE OR REPLACE FUNCTION public.wh_partition_partman(
+          p_table TEXT, p_interval INTERVAL, p_ahead INTEGER, p_partman_schema TEXT DEFAULT NULL, p_now TIMESTAMPTZ DEFAULT NOW())
+        RETURNS TABLE(action TEXT, partition_name TEXT) AS $$
+        DECLARE
+          v_lo TIMESTAMPTZ := date_trunc('day', p_now AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
+          v_hi TIMESTAMPTZ;
+          v_name TEXT;
+        BEGIN
+          FOR i IN 0..p_ahead LOOP
+            v_lo := date_trunc('day', p_now AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' + i * p_interval;
+            v_hi := v_lo + p_interval;
+            v_name := p_table || '_p' || to_char(v_lo AT TIME ZONE 'UTC', 'YYYYMMDD');
+            IF i = 0 THEN
+              EXECUTE format('CREATE TABLE %I (LIKE %I INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING STORAGE)', v_name, p_table);
+              EXECUTE format('WITH moved AS (DELETE FROM %I WHERE at >= %L AND at < %L RETURNING *) INSERT INTO %I SELECT * FROM moved',
+                p_table || '_default', v_lo, v_hi, v_name);
+              EXECUTE format('ALTER TABLE %I ATTACH PARTITION %I FOR VALUES FROM (%L) TO (%L)', p_table, v_name, v_lo, v_hi);
+              RETURN QUERY SELECT 'created'::TEXT, v_name;
+            ELSE
+              EXECUTE format('CREATE TABLE %I PARTITION OF %I FOR VALUES FROM (%L) TO (%L)', v_name, p_table, v_lo, v_hi);
+            END IF;
+          END LOOP;
+          RETURN QUERY SELECT 'registered'::TEXT, p_table;
+          RETURN QUERY SELECT 'maintained'::TEXT, p_table;
+        END;
+        $$ LANGUAGE plpgsql;
+        """);
+    }
+    await using var services = await _servicesAsync(PartitionManagementStrategy.Auto, CapabilityState.Ready);
+
+    await _step().RunAsync(services, CancellationToken.None);
+
+    await Assert.That(_logged(LogLevel.Warning)).IsEmpty()
+      .Because("pass 1 splitting _default and creating ahead partitions must produce zero warnings or stack traces");
+    await using (var connection = await _openAsync()) {
+      await Assert.That(await connection.ExecuteScalarAsync<long>($"SELECT count(*) FROM {TABLE}_default")).IsEqualTo(0L);
+      await Assert.That(await connection.ExecuteScalarAsync<long>($"SELECT count(*) FROM {TABLE}_p20261021")).IsEqualTo(1L);
+    }
+  }
+
   /// <summary>A Postgres provider whose only capability, pg_partman, reads one fixed state.</summary>
   private sealed class PgPartmanProvider(CapabilityState state) : ICapabilityProvider {
     public string Name => "postgres";
