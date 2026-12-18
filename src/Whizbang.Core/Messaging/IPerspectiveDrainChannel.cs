@@ -3,7 +3,6 @@
 
 using System.Collections.Concurrent;
 using System.Threading.Channels;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Whizbang.Core.Messaging;
 
@@ -68,8 +67,10 @@ public sealed class PerspectiveDrainChannel : IPerspectiveDrainChannel {
   private readonly TimeSpan _inFlightMaxAge;
 
   /// <summary>Creates an unbounded channel — drain stream IDs are small and infrequent.</summary>
-  [ActivatorUtilitiesConstructor]
-  public PerspectiveDrainChannel(TimeProvider? timeProvider = null) : this(timeProvider, _defaultInFlightMaxAge) { }
+  public PerspectiveDrainChannel() : this(null, _defaultInFlightMaxAge) { }
+
+  /// <summary>Creates an unbounded channel with a custom clock.</summary>
+  public PerspectiveDrainChannel(TimeProvider? timeProvider) : this(timeProvider, _defaultInFlightMaxAge) { }
 
   /// <summary>Creates an unbounded channel with a custom clock and in-flight marker expiration.</summary>
   public PerspectiveDrainChannel(TimeProvider? timeProvider, TimeSpan inFlightMaxAge) {

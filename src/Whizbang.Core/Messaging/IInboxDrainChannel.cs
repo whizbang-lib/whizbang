@@ -3,7 +3,6 @@
 
 using System.Collections.Concurrent;
 using System.Threading.Channels;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Whizbang.Core.Messaging;
 
@@ -53,8 +52,10 @@ public sealed class InboxDrainChannel : IInboxDrainChannel {
   private readonly TimeSpan _inFlightMaxAge;
 
   /// <summary>Unbounded channel — drain stream IDs are small and bounded by the active stream set.</summary>
-  [ActivatorUtilitiesConstructor]
-  public InboxDrainChannel(TimeProvider? timeProvider = null) : this(timeProvider, _defaultInFlightMaxAge) { }
+  public InboxDrainChannel() : this(null, _defaultInFlightMaxAge) { }
+
+  /// <summary>Unbounded channel with a custom clock.</summary>
+  public InboxDrainChannel(TimeProvider? timeProvider) : this(timeProvider, _defaultInFlightMaxAge) { }
 
   /// <summary>Unbounded channel with a custom clock and in-flight marker expiration.</summary>
   public InboxDrainChannel(TimeProvider? timeProvider, TimeSpan inFlightMaxAge) {
