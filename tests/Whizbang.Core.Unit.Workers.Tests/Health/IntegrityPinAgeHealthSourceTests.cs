@@ -28,6 +28,7 @@ namespace Whizbang.Core.Tests.Health;
 public class IntegrityPinAgeHealthSourceTests {
   private static readonly Guid _ordersOrigin = Guid.Parse("00000000-0000-0000-0000-0000000000b1");
   private static readonly Guid _billingOrigin = Guid.Parse("00000000-0000-0000-0000-0000000000b2");
+  private static readonly DateTimeOffset _testNow = new(2026, 12, 18, 12, 0, 0, TimeSpan.Zero);
 
   private static StreamIntegrityMetrics _metrics() =>
     new(new WhizbangMetrics(meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>()));
@@ -59,7 +60,7 @@ public class IntegrityPinAgeHealthSourceTests {
       Pairs = [
         new IntegrityPairHealth(_ordersOrigin, "orders") {
           ExhaustedBuckets = 1,
-          PinnedSince = DateTimeOffset.UtcNow - TimeSpan.FromHours(24),
+          PinnedSince = _testNow - TimeSpan.FromHours(24),
           PinAgeSeconds = TimeSpan.FromHours(24).TotalSeconds,
         },
       ],
@@ -80,12 +81,12 @@ public class IntegrityPinAgeHealthSourceTests {
         new IntegrityPairHealth(_ordersOrigin, "orders") {
           UnhealableBuckets = 2,
           ExhaustedBuckets = 1,
-          PinnedSince = DateTimeOffset.UtcNow - TimeSpan.FromHours(25),
+          PinnedSince = _testNow - TimeSpan.FromHours(25),
           PinAgeSeconds = TimeSpan.FromHours(25).TotalSeconds,
         },
         new IntegrityPairHealth(_billingOrigin, "billing") {
           ExhaustedBuckets = 1,
-          PinnedSince = DateTimeOffset.UtcNow - TimeSpan.FromHours(2),
+          PinnedSince = _testNow - TimeSpan.FromHours(2),
           PinAgeSeconds = TimeSpan.FromHours(2).TotalSeconds,
         },
       ],
@@ -109,7 +110,7 @@ public class IntegrityPinAgeHealthSourceTests {
       Pairs = [
         new IntegrityPairHealth(_ordersOrigin, "orders") {
           UnhealableBuckets = 1,
-          PinnedSince = DateTimeOffset.UtcNow - TimeSpan.FromDays(10),
+          PinnedSince = _testNow - TimeSpan.FromDays(10),
           PinAgeSeconds = TimeSpan.FromDays(10).TotalSeconds,
         },
       ],
@@ -132,7 +133,7 @@ public class IntegrityPinAgeHealthSourceTests {
       Pairs = [
         new IntegrityPairHealth(_ordersOrigin, "orders") {
           UnhealableBuckets = 1,
-          PinnedSince = DateTimeOffset.UtcNow - TimeSpan.FromHours(26),
+          PinnedSince = _testNow - TimeSpan.FromHours(26),
           PinAgeSeconds = TimeSpan.FromHours(26).TotalSeconds,
         },
       ],
@@ -156,7 +157,7 @@ public class IntegrityPinAgeHealthSourceTests {
       Pairs = [
         new IntegrityPairHealth(_ordersOrigin, "orders") {
           UnhealableBuckets = 1,
-          PinnedSince = DateTimeOffset.UtcNow - TimeSpan.FromHours(30),
+          PinnedSince = _testNow - TimeSpan.FromHours(30),
           PinAgeSeconds = TimeSpan.FromHours(30).TotalSeconds,
         },
       ],

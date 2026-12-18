@@ -1,3 +1,6 @@
+-- Copyright (c) whizbang-lib contributors.
+-- SPDX-License-Identifier: MIT
+
 -- Migration 1485: Fold digest windows, settled-max, placement, and placed-child helpers onto wh_unsettled_from / wh_arrived_unsettled (#3195)
 -- Date: 2026-12-18
 -- Purpose: Eliminates duplicated inline settle-instant and arrival-comparison logic across 12 functions by routing

@@ -49,10 +49,8 @@ public class ClaimWorkerInFlightReofferTests {
     perspectiveDrain.MarkDraining(streamA);
     perspectiveDrain.SetActivePerspective(streamA, "OrderSummaryPerspective");
 
-    var callsAtMark = coord.Requests.Count;
-    while (coord.Requests.Count < callsAtMark + 3 && !testToken.IsCancellationRequested) {
-      await Task.Delay(25, testToken);
-    }
+    var callsAtMark = coord.WaitForCalls(3);
+    await callsAtMark.WaitAsync(TimeSpan.FromSeconds(5), testToken);
 
     await cts.CancelAsync();
     await worker.StopAsync(CancellationToken.None);
@@ -88,7 +86,7 @@ public class ClaimWorkerInFlightReofferTests {
               HostName = "test-host",
               ProcessId = 1,
             },
-            Timestamp = DateTimeOffset.UtcNow,
+            Timestamp = new DateTimeOffset(2026, 12, 18, 12, 0, 0, TimeSpan.Zero),
           },
         ],
         DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
@@ -167,11 +165,11 @@ public class ClaimWorkerInFlightReofferTests {
     using var cts = CancellationTokenSource.CreateLinkedTokenSource(testToken);
     await worker.StartAsync(cts.Token);
 
-    var sw = System.Diagnostics.Stopwatch.StartNew();
-    while (logger.Warnings.All(w => w.EventId is not (92 or 94)) && sw.Elapsed < TimeSpan.FromSeconds(5)) {
+    for (var i = 0; i < 100 && logger.Warnings.All(w => w.EventId is not (92 or 94)); i++) {
       clock.Advance(TimeSpan.FromSeconds(5));
-      await Task.Delay(25, testToken);
+      await Task.Yield();
     }
+    await logger.TargetWarningLogged.Task.WaitAsync(TimeSpan.FromSeconds(5), testToken);
 
     await cts.CancelAsync();
     await worker.StopAsync(CancellationToken.None);
@@ -234,6 +232,7 @@ public class ClaimWorkerInFlightReofferTests {
   private sealed class CapturingClaimLogger : ILogger<ClaimWorker> {
     private readonly Lock _lock = new();
     public List<(int EventId, string Message)> Warnings { get; } = [];
+    public TaskCompletionSource TargetWarningLogged { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
     public bool IsEnabled(LogLevel logLevel) => true;
     public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception,
@@ -242,17 +241,33 @@ public class ClaimWorkerInFlightReofferTests {
         lock (_lock) {
           Warnings.Add((eventId.Id, formatter(state, exception)));
         }
+        if (eventId.Id is 92 or 94) {
+          TargetWarningLogged.TrySetResult();
+        }
       }
     }
   }
 
   private sealed class InFlightFilteringCoordinator(Guid perspectiveStream) : NoOpWorkCoordinator, IWorkCoordinator {
+    private int _targetCount;
+    private TaskCompletionSource? _targetReached;
     public List<ClaimWorkRequest> Requests { get; } = [];
     public TaskCompletionSource FirstClaimCompleted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task WaitForCalls(int additionalCalls) {
+      lock (Requests) {
+        _targetCount = Requests.Count + additionalCalls;
+        _targetReached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        return _targetReached.Task;
+      }
+    }
 
     public new Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) {
       lock (Requests) {
         Requests.Add(request);
+        if (_targetReached is not null && Requests.Count >= _targetCount) {
+          _targetReached.TrySetResult();
+        }
       }
       var excluded = request.InFlightPerspectiveStreams?.Contains(perspectiveStream) ?? false;
       var perspectiveWork = perspectiveStream == Guid.Empty || excluded

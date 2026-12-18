@@ -1,3 +1,6 @@
+-- Copyright (c) whizbang-lib contributors.
+-- SPDX-License-Identifier: MIT
+
 -- Migration 1486: Exclude actively in-flight drain/dispatch streams from claim_work re-offer walks (#3194)
 -- Date: 2026-12-18
 -- Purpose: Prevents claim cycles from re-offering leased outbox, inbox, and perspective streams whose drain,

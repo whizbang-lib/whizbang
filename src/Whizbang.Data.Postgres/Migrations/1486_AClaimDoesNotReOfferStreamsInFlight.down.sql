@@ -1,3 +1,6 @@
+-- Copyright (c) whizbang-lib contributors.
+-- SPDX-License-Identifier: MIT
+
 -- Migration 1486 (down): Restore claim_work without in-flight exclusion arrays (#3194)
 -- Date: 2026-12-18
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from

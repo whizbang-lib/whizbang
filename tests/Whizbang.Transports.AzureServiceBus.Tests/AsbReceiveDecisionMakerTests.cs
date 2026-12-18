@@ -242,7 +242,7 @@ public class AsbReceiveDecisionMakerTests {
       Size: 900_000,
       ContentHash: "sha256-deadbeef",
       ContentType: "application/json",
-      UploadedAt: DateTimeOffset.UtcNow);
+      UploadedAt: new DateTimeOffset(2026, 12, 18, 12, 0, 0, TimeSpan.Zero));
     const string originalEnvelopeType =
       "Whizbang.Core.Observability.MessageEnvelope`1[[MyApp.Commands.UnregisteredBigCommand, MyApp.Contracts]], Whizbang.Core";
 
@@ -257,7 +257,7 @@ public class AsbReceiveDecisionMakerTests {
           HostName = "test-host",
           ProcessId = 1,
         },
-        Timestamp = DateTimeOffset.UtcNow,
+        Timestamp = new DateTimeOffset(2026, 12, 18, 12, 0, 0, TimeSpan.Zero),
       }],
       DispatchContext = new MessageDispatchContext { Mode = Whizbang.Core.Dispatch.DispatchModes.Local, Source = MessageSource.Local },
     };

@@ -1,3 +1,6 @@
+-- Copyright (c) whizbang-lib contributors.
+-- SPDX-License-Identifier: MIT
+
 -- Migration 1485 (down): Restore inline settle-instant and arrival-comparison expressions across the 12 functions (#3195)
 -- Date: 2026-12-18
 

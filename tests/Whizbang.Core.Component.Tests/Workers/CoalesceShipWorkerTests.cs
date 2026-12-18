@@ -936,9 +936,9 @@ public class CoalesceShipWorkerTests {
     using var cts = new CancellationTokenSource();
 
     await worker.StartAsync(cts.Token);
-    while (!coordinator.StatsSucceeded.Task.IsCompleted && !cts.IsCancellationRequested) {
+    for (var i = 0; i < 200 && !coordinator.StatsSucceeded.Task.IsCompleted; i++) {
       time.Advance(TimeSpan.FromSeconds(30));
-      await Task.Delay(20, testToken);
+      await Task.Yield();
     }
     await coordinator.StatsSucceeded.Task.WaitAsync(TimeSpan.FromSeconds(10), testToken);
 
@@ -966,9 +966,9 @@ public class CoalesceShipWorkerTests {
     using var cts = new CancellationTokenSource();
 
     await worker.StartAsync(cts.Token);
-    while (!coordinator.StatsSucceeded.Task.IsCompleted && !cts.IsCancellationRequested) {
+    for (var i = 0; i < 200 && !coordinator.StatsSucceeded.Task.IsCompleted; i++) {
       time.Advance(TimeSpan.FromSeconds(30));
-      await Task.Delay(20, testToken);
+      await Task.Yield();
     }
     await coordinator.StatsSucceeded.Task.WaitAsync(TimeSpan.FromSeconds(10), testToken);
 

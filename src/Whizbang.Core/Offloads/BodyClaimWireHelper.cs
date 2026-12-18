@@ -62,8 +62,8 @@ public static class BodyClaimWireHelper {
 
   /// <summary>
   /// Returns true when the supplied header value matches the truthy
-  /// representation written by <see cref="BodyOffloadPostSerializeHook"/>
-  /// — matching <c>"true"</c> case-insensitively so both string headers
+  /// representation written by <see cref="BodyOffloadPostSerializeHook"/>,
+  /// matching <c>"true"</c> case-insensitively so both string headers
   /// (<c>"true"</c>) and CLR boolean <c>.ToString()</c> values (<c>"True"</c>) match.
   /// </summary>
   public static bool IsClaimHeader(string? isClaimHeaderValue) =>

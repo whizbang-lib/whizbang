@@ -354,7 +354,7 @@ public class RabbitMQTransportFailurePathTests {
       Size: 512_000,
       ContentHash: "sha256-deadbeef",
       ContentType: "application/json",
-      UploadedAt: DateTimeOffset.UtcNow);
+      UploadedAt: new DateTimeOffset(2026, 12, 18, 12, 0, 0, TimeSpan.Zero));
     const string originalEnvelopeType =
       "Whizbang.Core.Observability.MessageEnvelope`1[[Unregistered.BigEvent, Unregistered.Contracts]], Whizbang.Core";
     var claimEnvelope = new MessageEnvelope<BodyClaimEnvelopePayload> {
@@ -363,7 +363,7 @@ public class RabbitMQTransportFailurePathTests {
       Hops = [new MessageHop {
         Type = HopType.Current,
         ServiceInstance = ServiceInstanceInfo.Unknown,
-        Timestamp = DateTimeOffset.UtcNow,
+        Timestamp = new DateTimeOffset(2026, 12, 18, 12, 0, 0, TimeSpan.Zero),
       }],
       DispatchContext = new MessageDispatchContext { Mode = Whizbang.Core.Dispatch.DispatchModes.Local, Source = MessageSource.Local },
     };

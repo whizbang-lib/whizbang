@@ -64,9 +64,9 @@ public class SchemaInitializationTimeoutTests : EFCoreTestBase {
         if (blocked) {
           break;
         }
-        await Task.Delay(TimeSpan.FromMilliseconds(100), cts.Token);
+        await Task.Delay(TimeSpan.FromMilliseconds(100), cts.Token); // review-checks:allow: polls pg_locks while real Postgres backend waits on table lock
       }
-      await Task.Delay(TimeSpan.FromSeconds(31), cts.Token);
+      await Task.Delay(TimeSpan.FromSeconds(31), cts.Token); // review-checks:allow: holds real PostgreSQL ACCESS EXCLUSIVE lock past 30s default command timeout
       await tx.CommitAsync(cts.Token);
     }, cts.Token);
 
@@ -95,16 +95,16 @@ public class SchemaInitializationTimeoutTests : EFCoreTestBase {
       await lockCmd.ExecuteNonQueryAsync();
     }
 
-    var stopwatch = Stopwatch.StartNew();
+    var stopwatch = Stopwatch.StartNew(); // review-checks:allow: measures real PostgreSQL Npgsql statement timeout duration
     TimeSpan? lockLoggedAt = null;
     TimeSpan? timeoutLoggedAt = null;
     using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
     var logger = new CapturingLogger(message => {
       if (message.Contains("Acquiring advisory lock", StringComparison.OrdinalIgnoreCase)) {
-        lockLoggedAt ??= stopwatch.Elapsed;
+        lockLoggedAt ??= stopwatch.Elapsed; // review-checks:allow: records wall-clock timestamp when real Postgres lock acquisition logs
       } else if (message.Contains("Migration tracking tables could not be initialized", StringComparison.OrdinalIgnoreCase)
           || message.Contains("retrying", StringComparison.OrdinalIgnoreCase)) {
-        timeoutLoggedAt ??= stopwatch.Elapsed;
+        timeoutLoggedAt ??= stopwatch.Elapsed; // review-checks:allow: records wall-clock timestamp when real Postgres timeout logs
         cts.Cancel();
       }
     });
