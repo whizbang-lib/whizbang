@@ -76,14 +76,14 @@ public static class MigrationFileRenames {
     }
     var ledger = PgIdentifier.Qualify(schema, "wh_schema_migrations");
 #pragma warning disable S2077 // The schema cannot be a bind parameter; PgIdentifier.Qualify quotes it. Every value is bound.
-    await using var command = new WhizbangNpgsqlCommand(
+    await using var command = SchemaCommandTimeout.Apply(new WhizbangNpgsqlCommand(
       $"""
       UPDATE {ledger} AS m
       SET file_name = r.new_name
       FROM unnest($1::text[], $2::text[]) AS r(old_name, new_name)
       WHERE m.file_name = r.old_name
         AND NOT EXISTS (SELECT 1 FROM {ledger} n WHERE n.file_name = r.new_name)
-      """, connection);
+      """, connection));
 #pragma warning restore S2077
     // The EF Core pass records a file by its resource name (".sql"), the Dapper initializer by its name without the
     // extension: each pair is renamed in both forms.
