@@ -85,7 +85,15 @@ public sealed partial class OriginReattributionWorker(
       return 0;
     }
     // #2910: on the maintainer, the pass runs on a heavy maintenance-lane slot, recycled after it.
-    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, cancellationToken).ConfigureAwait(false);
+    // Skip borrowing the heavy slot when fast in-memory checks already establish no pass can run.
+    await using var scope = await MaintenanceLaneScope.CreateAsync(
+      _scopeFactory,
+      MaintenanceLaneSlot.Heavy,
+      nameof(OriginReattributionWorker),
+      shouldAcquireLane: static sp =>
+        sp.GetService<IWorkCoordinator>() is not null
+        && sp.GetOptionsValue<RoutingOptions>()?.OwnedDomains is { Count: > 0 },
+      cancellationToken).ConfigureAwait(false);
     var services = scope.ServiceProvider;
     if (!MaintainerDuty.IsThisInstancesTurn(services) || services.GetService<IWorkCoordinator>() is not { } coordinator) {
       return 0;

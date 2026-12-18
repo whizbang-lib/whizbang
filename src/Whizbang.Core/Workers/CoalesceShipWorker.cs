@@ -96,7 +96,10 @@ public sealed partial class CoalesceShipWorker(
     } catch (OperationCanceledException) {
       return;
     } catch (Exception ex) {
-      LogRecoveryFailed(_logger, ex);
+      WorkerLoopRecovery.Report(
+        ex,
+        (transient, e) => LogRecoveryTransientFailed(_logger, e, transient.Reason, transient.SqlStateOrNone),
+        e => LogRecoveryFailed(_logger, e));
     }
 
     // First tick runs immediately after recovery: a restart with an already-quiet backlog
@@ -108,7 +111,10 @@ public sealed partial class CoalesceShipWorker(
       } catch (OperationCanceledException) {
         break;
       } catch (Exception ex) {
-        LogTickFailed(_logger, ex);
+        WorkerLoopRecovery.Report(
+          ex,
+          (transient, e) => LogTickTransientFailed(_logger, e, transient.Reason, transient.SqlStateOrNone),
+          e => LogTickFailed(_logger, e));
       }
 
       try {
@@ -404,6 +410,14 @@ public sealed partial class CoalesceShipWorker(
   [LoggerMessage(EventId = 6, Level = LogLevel.Error,
     Message = "CoalesceShipWorker startup recovery release failed; per-tick backstop will retry")]
   static partial void LogRecoveryFailed(ILogger logger, Exception ex);
+
+  [LoggerMessage(EventId = 8, Level = LogLevel.Warning,
+    Message = "CoalesceShipWorker tick hit transient database failure ({Reason}, SQLSTATE {SqlState}); will retry next tick")]
+  static partial void LogTickTransientFailed(ILogger logger, Exception ex, string reason, string sqlState);
+
+  [LoggerMessage(EventId = 9, Level = LogLevel.Warning,
+    Message = "CoalesceShipWorker startup recovery hit transient database failure ({Reason}, SQLSTATE {SqlState}); per-tick backstop will retry")]
+  static partial void LogRecoveryTransientFailed(ILogger logger, Exception ex, string reason, string sqlState);
   /// <summary>The scope carried by a pending single, or null when it had none.</summary>
   private static ScopeDelta? _scopeOf(OutboxMessage message) =>
     message.Metadata.Hops.Count > 0 ? message.Metadata.Hops[0].Scope : null;

@@ -96,7 +96,7 @@ public sealed partial class SubscriptionBackfillWorker(
 
     // #2910: on the maintainer, the tick runs on a heavy maintenance-lane slot, behind any heavy step, since nothing
     // waits on it; it is light work, so it ends its cycle as light below and the slot recycles at its cap.
-    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, cancellationToken).ConfigureAwait(false);
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, nameof(SubscriptionBackfillWorker), cancellationToken).ConfigureAwait(false);
     var services = scope.ServiceProvider;
     if (!MaintainerDuty.IsThisInstancesTurn(services)) {
       return false;

@@ -49,6 +49,15 @@ public interface IMaintenanceLane {
   /// <exception cref="TimeoutException">No slot was free within the lane's bound.</exception>
   ValueTask<IMaintenanceLaneLease> AcquireAsync(MaintenanceLaneSlot slot, CancellationToken cancellationToken);
 
+  /// <summary>Borrows a slot on behalf of a named worker or operation, waiting a bounded time for one to be free.</summary>
+  /// <param name="slot">Heavy or light.</param>
+  /// <param name="borrower">Optional diagnostic name of the waiting worker or operation.</param>
+  /// <param name="cancellationToken">Cancels the wait.</param>
+  /// <returns>The lease; disposing it returns the slot.</returns>
+  /// <exception cref="TimeoutException">No slot was free within the lane's bound.</exception>
+  ValueTask<IMaintenanceLaneLease> AcquireAsync(MaintenanceLaneSlot slot, string? borrower, CancellationToken cancellationToken) =>
+    AcquireAsync(slot, cancellationToken);
+
   /// <summary>
   /// This instance does not have the maintainer's turn: close every idle slot's connection now, and every borrowed
   /// one when it is returned, so an instance that lost the role holds no maintenance connection. Never blocks on a
@@ -225,26 +234,55 @@ public sealed class MaintenanceLaneScope : IAsyncDisposable {
   /// <returns>The scope.</returns>
   /// <exception cref="TimeoutException">No slot was free within the lane's bound.</exception>
   public static ValueTask<MaintenanceLaneScope> CreateAsync(
-      IServiceScopeFactory scopeFactory, MaintenanceLaneSlot slot, CancellationToken cancellationToken) {
+      IServiceScopeFactory scopeFactory, MaintenanceLaneSlot slot, CancellationToken cancellationToken) =>
+    CreateAsync(scopeFactory, slot, borrower: null, cancellationToken);
+
+  /// <summary>
+  /// Opens a cycle's scope on the lane with a diagnostic borrower name.
+  /// </summary>
+  /// <param name="scopeFactory">The host's scope factory.</param>
+  /// <param name="slot">Heavy or light.</param>
+  /// <param name="borrower">Optional diagnostic name of the worker or operation.</param>
+  /// <param name="cancellationToken">Cancels waiting for a slot and opening its connection.</param>
+  /// <returns>The scope.</returns>
+  /// <exception cref="TimeoutException">No slot was free within the lane's bound.</exception>
+  public static ValueTask<MaintenanceLaneScope> CreateAsync(
+      IServiceScopeFactory scopeFactory, MaintenanceLaneSlot slot, string? borrower, CancellationToken cancellationToken) =>
+    CreateAsync(scopeFactory, slot, borrower, shouldAcquireLane: null, cancellationToken);
+
+  internal static ValueTask<MaintenanceLaneScope> CreateAsync(
+      IServiceScopeFactory scopeFactory,
+      MaintenanceLaneSlot slot,
+      string? borrower,
+      Func<IServiceProvider, bool>? shouldAcquireLane,
+      CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(scopeFactory);
     // Not async, so the link is entered in the caller's flow and stays ambient there after the await (an async method's
     // changes to an AsyncLocal end with it).
-    return _createAsync(scopeFactory, slot, MaintenanceLaneConnection.Enter(), cancellationToken);
+    return _createAsync(scopeFactory, slot, borrower, shouldAcquireLane, MaintenanceLaneConnection.Enter(), cancellationToken);
   }
 
   private static async ValueTask<MaintenanceLaneScope> _createAsync(
-      IServiceScopeFactory scopeFactory, MaintenanceLaneSlot slot, MaintenanceLaneConnection.Ambient ambient, CancellationToken cancellationToken) {
+      IServiceScopeFactory scopeFactory,
+      MaintenanceLaneSlot slot,
+      string? borrower,
+      Func<IServiceProvider, bool>? shouldAcquireLane,
+      MaintenanceLaneConnection.Ambient ambient,
+      CancellationToken cancellationToken) {
     var scope = scopeFactory.CreateAsyncScope();
     IMaintenanceLaneLease? lease = null;
     LaneConnections? lanes = null;
     try {
       var services = scope.ServiceProvider;
       // The lane is the holder's alone: an instance without the turn runs (and skips) on the pooled path, and the
-      // question itself tells a registered lane to let its connections go.
-      if (services.GetService<IMaintenanceLane>() is not { IsAvailable: true } lane || !MaintainerDuty.IsThisInstancesTurn(services)) {
+      // question itself tells a registered lane to let its connections go. When an optional fast in-memory predicate says
+      // the tick has no work, avoid occupying a lane slot at all.
+      if (services.GetService<IMaintenanceLane>() is not { IsAvailable: true } lane
+          || !MaintainerDuty.IsThisInstancesTurn(services)
+          || (shouldAcquireLane is not null && !shouldAcquireLane(services))) {
         return new MaintenanceLaneScope(scope, slot, lease: null, lanes: null) { _ambient = ambient };
       }
-      lease = await lane.AcquireAsync(slot, cancellationToken).ConfigureAwait(false);
+      lease = await lane.AcquireAsync(slot, borrower, cancellationToken).ConfigureAwait(false);
       lanes = new LaneConnections(lane, await lease.OpenAsync(cancellationToken).ConfigureAwait(false));
       await lanes.BindAsync(services, slot, cancellationToken).ConfigureAwait(false);
       ambient.Bind(lanes.HostConnection);

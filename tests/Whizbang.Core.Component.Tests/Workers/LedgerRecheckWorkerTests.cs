@@ -3,6 +3,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Data;
+using System.Data.Common;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -467,6 +469,19 @@ public class LedgerRecheckWorkerTests {
   }
 
   [Test]
+  public async Task RecheckTick_WithNoLearnedOriginsOrIdentity_SkipsHeavyLaneAcquisitionAsync() {
+    var origin = TrackedGuid.New().Value;
+    var lane = new RecordingLane();
+    var (worker, coordinator, _, _) = _build(new StreamIntegrityOptions(), origin, learnTopic: false, lane: lane);
+
+    await worker.RecheckTickAsync(_fixedNow, CancellationToken.None);
+
+    await Assert.That(coordinator.Claims).IsEmpty();
+    await Assert.That(lane.Acquired).IsEmpty()
+      .Because("without learned origin topics the worker returns before any database call");
+  }
+
+  [Test]
   public async Task TheWorker_IsRegisteredWithTheIntegrityWorkersAsync() {
     var services = new ServiceCollection();
     services.AddWhizbangWorkers();
@@ -479,13 +494,16 @@ public class LedgerRecheckWorkerTests {
 
   private static (IntegrityLedgerRecheckWorker Worker, RecheckCoordinator Coordinator, CaptureTransport Transport, MetricsProbe Metrics) _build(
       StreamIntegrityOptions options, Guid origin, bool learnTopic = true, HousekeepingCoordinator? housekeeping = null,
-      FakeTimeProvider? clock = null, bool withInstanceProvider = true, bool withMetrics = true) {
+      FakeTimeProvider? clock = null, bool withInstanceProvider = true, bool withMetrics = true, IMaintenanceLane? lane = null) {
     var coordinator = new RecheckCoordinator();
     var transport = new CaptureTransport();
     var tracker = new IntegrityGapTracker();
     tracker.RecordCheckpoint(origin, "origin-svc", _fixedNow, learnTopic ? "origin.requests" : null);
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
+    if (lane is not null) {
+      services.AddSingleton<IMaintenanceLane>(lane);
+    }
     services.AddMetrics();
     services.AddSingleton(sp => new WhizbangMetrics(meterFactory: sp.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
     if (withMetrics) {
@@ -655,5 +673,35 @@ public class LedgerRecheckWorkerTests {
       HostName = HostName,
       ProcessId = ProcessId
     };
+  }
+
+  private sealed class RecordingLane : IMaintenanceLane {
+    public bool IsAvailable => true;
+    public List<MaintenanceLaneSlot> Acquired { get; } = [];
+    public ValueTask<IMaintenanceLaneLease> AcquireAsync(MaintenanceLaneSlot slot, CancellationToken cancellationToken) {
+      Acquired.Add(slot);
+      return ValueTask.FromResult<IMaintenanceLaneLease>(new StubLease());
+    }
+    public void ReleaseOnRoleLoss() { }
+    private sealed class StubLease : IMaintenanceLaneLease {
+      private readonly StubDbConnection _connection = new();
+      public ValueTask<DbConnection> OpenAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromResult<DbConnection>(_connection);
+      public ValueTask<bool> EndCycleAsync(bool heavyCycleEnded) => ValueTask.FromResult(false);
+      public ValueTask DisposeAsync() => _connection.DisposeAsync();
+    }
+    private sealed class StubDbConnection : DbConnection {
+      [System.Diagnostics.CodeAnalysis.AllowNull]
+      public override string ConnectionString { get; set; } = string.Empty;
+      public override string Database => string.Empty;
+      public override string DataSource => string.Empty;
+      public override string ServerVersion => string.Empty;
+      public override ConnectionState State => ConnectionState.Open;
+      public override void ChangeDatabase(string databaseName) { }
+      public override void Close() { }
+      public override void Open() { }
+      protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => throw new NotSupportedException();
+      protected override DbCommand CreateDbCommand() => throw new NotSupportedException();
+    }
   }
 }
