@@ -10,6 +10,7 @@
 --      and p_in_flight_perspective_streams to __SCHEMA__.claim_work.
 --   2. Excludes those streams from the outbox, inbox, and perspective re-offer walks while leaving acquisition,
 --      renewal, and older callers passing NULL unchanged.
+-- Reversal: reversible (1486_AClaimDoesNotReOfferStreamsInFlight.down.sql restores claim_work without in-flight exclusion arrays).
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 

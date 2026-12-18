@@ -13,6 +13,7 @@
 --   4. wh_compute_stream_digests_window[_streams|_archived|_archived_streams]: use wh_unsettled_from + wh_arrived_unsettled.
 --   5. wh_verified_placement_place_subset & wh_verified_placement_place_window: use wh_unsettled_from + wh_arrived_unsettled.
 --   6. wh_unsequenced_received_type_digests: uses wh_arrived_unsettled(es.created_at, NOW() - p_settle) on the DB clock.
+-- Reversal: reversible (1485_DigestWindowsAskTheOneSettleRule.down.sql restores the prior 12 function definitions).
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 
