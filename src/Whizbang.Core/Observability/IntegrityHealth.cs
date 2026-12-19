@@ -53,6 +53,14 @@ public static class IntegrityHealthFacts {
   /// available through the identification and <c>wh_legacy_composite_children</c>.
   /// </remarks>
   public const string LEGACY_CHILD_ELIGIBLE_DUPLICATES = "legacy_child_eligible_duplicates";
+
+  /// <summary>
+  /// The sealed digest epochs (service-wide) whose deferred refold (#3205) has waited in the refold queue longer than two
+  /// maintenance intervals: a queue that is not draining, so those epochs' seals answer with folds that may be stale.
+  /// Recorded by every drain (<see cref="Whizbang.Core.Messaging.IWorkCoordinator.DrainSealedEpochRefoldsAsync"/>, #3219),
+  /// and back to zero once they drain.
+  /// </summary>
+  public const string SEALED_EPOCH_REFOLDS_UNDRAINED = "sealed_epoch_refolds_undrained";
 }
 
 /// <summary>One recorded health fact (#3164).</summary>

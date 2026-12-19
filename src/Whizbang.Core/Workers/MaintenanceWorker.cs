@@ -2368,6 +2368,17 @@ public sealed class MaintenanceWorkerOptions {
   public int FailedCyclesBeforeError { get; set; } = 3;
 
   /// <summary>
+  /// The most sealed digest epochs one maintenance tick of one instance drains from the sealed-epoch refold queue
+  /// (<c>Whizbang:Workers:Maintenance:SealedEpochRefoldsPerTick</c>, default 64, #3219). A commit that writes into a sealed
+  /// epoch while its lock is held queues the refold instead of waiting (#3205); every running instance drains the queue on
+  /// every tick, oldest first, whatever the integrity options and however busy the service is. An epoch left waiting
+  /// longer than two intervals is reported as a health fact. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#what-keeps-a-seal-true</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerSealedEpochRefoldDrainTests.cs:TheBudget_DefaultsTo64_BindsFromConfiguration_AndIsAtLeastOneAsync</tests>
+  public int SealedEpochRefoldsPerTick { get; set; } = 64;
+
+  /// <summary>
   /// v0.657 slice 5: structural stuck-row sentinel killswitch. When <c>true</c>
   /// (default), the maintenance worker calls
   /// <see cref="IWorkCoordinator.FindStuckOutboxRowsAsync"/> and

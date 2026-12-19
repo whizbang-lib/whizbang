@@ -1502,6 +1502,20 @@ public sealed class StreamIntegrityMetrics {
   public void UpdateIntegrityHealth(IntegrityHealthReading? reading) =>
     _health = reading ?? IntegrityHealthReading.NotReported;
 
+  /// <summary>
+  /// #3219: publishes one drain of the sealed-epoch refold queue: the epochs it drained and refolded are counted, and the
+  /// epochs still waiting and the oldest wait are gauged. A reading that was not reported (no queue, or a failed drain)
+  /// counts nothing and withdraws the gauges, so a drain that stopped reports no series rather than an empty queue.
+  /// </summary>
+  /// <param name="drain">The drain's reading; null withdraws it.</param>
+  /// <docs>resilience/stream-integrity#integrity-instruments</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/SealedEpochRefoldDrainMetricsTests.cs</tests>
+  public void UpdateSealedEpochRefoldDrain(Whizbang.Core.Messaging.SealedEpochRefoldDrain? drain) {
+    // RED (#3219): not yet published.
+    _ = drain;
+    _ = _health;
+  }
+
   /// <summary>The health reading the gauges would currently report.</summary>
   internal IntegrityHealthReading CurrentIntegrityHealthForTest => _health;
 

@@ -3765,6 +3765,26 @@ public interface IWorkCoordinator {
     Task.FromResult(-1);
 
   /// <summary>
+  /// #3219: drains the sealed-epoch refold queue (#3205): up to <paramref name="maxEpochs"/> distinct queued epochs, oldest
+  /// first, each under a lock it only tries (an epoch another transaction is refolding stays queued), refolding the ones
+  /// whose fold drifted and advancing the origin generation once when a local sealed epoch was rewritten. It reports what
+  /// it drained and what still waits, and records the epochs that waited longer than <paramref name="staleAfter"/> as the
+  /// service's health fact <see cref="Observability.IntegrityHealthFacts.SEALED_EPOCH_REFOLDS_UNDRAINED"/>. Called by
+  /// every running instance on every maintenance tick, whatever the integrity options and however busy the service is,
+  /// because a commit queues wherever a sealed epoch exists. Default: no reading, for engines without the queue.
+  /// </summary>
+  /// <param name="maxEpochs">The most distinct epochs this call drains.</param>
+  /// <param name="staleAfter">How long an epoch may wait before it counts as not draining.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The drain's reading, or <see cref="SealedEpochRefoldDrain.NotReported"/>.</returns>
+  /// <docs>resilience/stream-integrity#what-keeps-a-seal-true</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealedEpochLateWriteSqlTests.Drain.cs:TheDrain_RefoldsAQueuedReceivedEpoch_AndReportsWhatItDrainedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:DrainSealedEpochRefoldsAsync_WithoutProviderSupport_ReportsNothingAsync</tests>
+  Task<SealedEpochRefoldDrain> DrainSealedEpochRefoldsAsync(
+      int maxEpochs, TimeSpan staleAfter, CancellationToken cancellationToken = default) =>
+    Task.FromResult(SealedEpochRefoldDrain.NotReported);
+
+  /// <summary>
   /// #2363: whether a cut (a truncate, close the books, an archive, an end-of-life cut) waits until the history it removes
   /// is sealed here, and, for this service's own history, until every consumer reported having verified it. Written to
   /// the store's <c>integrity_cut_waits_for_seal</c> and <c>integrity_cut_waits_for_consumers</c> settings, only when
