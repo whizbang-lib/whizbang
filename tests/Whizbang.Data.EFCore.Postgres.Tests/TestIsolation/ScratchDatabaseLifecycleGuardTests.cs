@@ -23,6 +23,13 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.TestIsolation;
 /// assertion ran.
 /// </para>
 /// <para>
+/// The drop follows the same policy (#3174): a fixture drops its database with <c>PerTestDatabaseFactory.DropAsync</c>,
+/// which waits out a busy server under the setup guard, retries the contention and never fails a test for tidying up.
+/// Since PostgreSQL 15 a drop waits for every backend on the server to accept a barrier, so it takes as long as the
+/// slowest session in any database; on the Dapper project's build server three of one fixture's own drops sat waiting on
+/// another session's backend at once.
+/// </para>
+/// <para>
 /// The fixtures listed in <see cref="_notYetThroughTheFactory"/> predate the factory. The list only shrinks: a fixture
 /// that moves to the factory has to leave it, and a new fixture that issues its own statement fails here.
 /// </para>
@@ -38,6 +45,16 @@ public partial class ScratchDatabaseLifecycleGuardTests {
     // Re-creates a database the factory made and dropped, so a host can watch it come up late.
     "StartupParity/StartupParityTests.cs",
   ];
+
+  /// <summary>Fixtures and helpers that issue their own <c>DROP DATABASE</c> on purpose, relative to the project, in ordinal order.</summary>
+  private static readonly string[] _dropTheirOwnOnPurpose = [
+    // The template helper drops a scratch build it abandoned, on its own unpooled setup connection under the setup guard.
+    "EFCoreSchemaTemplate.cs",
+  ];
+
+  /// <summary>A <c>DROP DATABASE</c> the fixture runs itself: an interpolated statement naming the database.</summary>
+  [GeneratedRegex(@"\$""DROP DATABASE ")]
+  private static partial Regex _dropsADatabase();
 
   /// <summary>A <c>CREATE DATABASE</c> the fixture runs itself: an interpolated statement naming the database.</summary>
   [GeneratedRegex(@"\$""CREATE DATABASE ")]
@@ -57,13 +74,17 @@ public partial class ScratchDatabaseLifecycleGuardTests {
     throw new InvalidOperationException("Could not locate the whizbang repository root from AppContext.BaseDirectory");
   }
 
-  private static List<string> _fixturesThatCreateTheirOwnDatabase() {
+  private static List<string> _fixturesThatCreateTheirOwnDatabase() => _fixturesMatching(_createsADatabase());
+
+  private static List<string> _fixturesThatDropTheirOwnDatabase() => _fixturesMatching(_dropsADatabase());
+
+  private static List<string> _fixturesMatching(Regex statement) {
     var projectDirectory = _projectDirectory();
     var separator = Path.DirectorySeparatorChar;
     return [.. Directory.EnumerateFiles(projectDirectory, "*.cs", SearchOption.AllDirectories)
       .Where(path => !path.Contains($"{separator}obj{separator}", StringComparison.Ordinal)
         && !path.Contains($"{separator}bin{separator}", StringComparison.Ordinal)
-        && _createsADatabase().IsMatch(File.ReadAllText(path)))
+        && statement.IsMatch(File.ReadAllText(path)))
       .Select(path => Path.GetRelativePath(projectDirectory, path).Replace(separator, '/'))
       .Order(StringComparer.Ordinal)];
   }
@@ -88,5 +109,31 @@ public partial class ScratchDatabaseLifecycleGuardTests {
     var moved = _notYetThroughTheFactory.Except(found, StringComparer.Ordinal).ToList();
     await Assert.That(moved).IsEmpty()
       .Because($"these no longer issue their own CREATE DATABASE, so take them off the list: {string.Join(", ", moved)}");
+  }
+
+  /// <summary>
+  /// #3174: a fixture drops its database with <c>PerTestDatabaseFactory.DropAsync</c>, which waits out a busy server and
+  /// never fails a test for tidying up.
+  /// </summary>
+  [Test]
+  public async Task EveryFixtureDropsItsScratchDatabaseThroughTheFactoryAsync() {
+    var found = _fixturesThatDropTheirOwnDatabase();
+
+    await Assert.That(found).Contains("EFCoreSchemaTemplate.cs")
+      .Because("the scan must find the drop the template helper issues on purpose, or an empty answer proves nothing");
+
+    var offenders = found.Except(_dropTheirOwnOnPurpose, StringComparer.Ordinal).ToList();
+    await Assert.That(offenders).IsEmpty()
+      .Because("these issue their own DROP DATABASE on Npgsql's default timeouts, which a busy shared container outlasts, "
+        + $"failing a test that passed; drop the database with PerTestDatabaseFactory.DropAsync: {string.Join(", ", offenders)}");
+  }
+
+  [Test]
+  public async Task TheListOfFixturesDroppingTheirOwn_OnlyShrinksAsync() {
+    var found = _fixturesThatDropTheirOwnDatabase();
+
+    var moved = _dropTheirOwnOnPurpose.Except(found, StringComparer.Ordinal).ToList();
+    await Assert.That(moved).IsEmpty()
+      .Because($"these no longer issue their own DROP DATABASE, so take them off the list: {string.Join(", ", moved)}");
   }
 }

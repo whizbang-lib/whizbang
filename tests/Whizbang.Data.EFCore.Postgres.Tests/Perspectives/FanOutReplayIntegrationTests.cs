@@ -302,10 +302,10 @@ public partial class FanOutReplayIntegrationTests : EFCoreTestBase {
   }
 
   // A rename of the customer, committed and then applied by the collective sink's set-based update.
-  private async Task _renameAsync(ServiceProvider sp, Guid customer, string name) {
+  private async Task _renameAsync(ServiceProvider sp, Guid customer, string name, Guid? id = null, bool stamp = true) {
     var rename = new FanOutReplayCustomerRenamed { CustomerId = customer, Name = name };
-    var id = await _appendAsync(sp, customer, rename);
-    await _sinkAppliesAsync(sp, customer, rename, id);
+    var appended = await _appendAsync(sp, customer, rename, id, stamp);
+    await _sinkAppliesAsync(sp, customer, rename, appended);
   }
 
   // The collective sink's apply of a rename committed earlier.
@@ -322,9 +322,11 @@ public partial class FanOutReplayIntegrationTests : EFCoreTestBase {
   private Task<Guid> _appendRenameAsync(ServiceProvider sp, Guid customer, string name) =>
     _appendAsync(sp, customer, new FanOutReplayCustomerRenamed { CustomerId = customer, Name = name });
 
-  // Appended as its own type, as a producer appends it, so the store records the event's type.
-  private async Task<Guid> _appendAsync<TEvent>(ServiceProvider sp, Guid stream, TEvent payload) where TEvent : IEvent {
-    var id = Guid.CreateVersion7();
+  // Appended as its own type, as a producer appends it, so the store records the event's type. Without stamp, the
+  // stamper's pass is left out and the event waits unstamped (#3154).
+  private async Task<Guid> _appendAsync<TEvent>(ServiceProvider sp, Guid stream, TEvent payload, Guid? given = null, bool stamp = true)
+      where TEvent : IEvent {
+    var id = given ?? Guid.CreateVersion7();
     await using (var scope = sp.CreateAsyncScope()) {
       await scope.ServiceProvider.GetRequiredService<IEventStore>().AppendAsync(stream, new MessageEnvelope<TEvent> {
         MessageId = new MessageId(id),
@@ -341,7 +343,9 @@ public partial class FanOutReplayIntegrationTests : EFCoreTestBase {
     // Committed: the event takes its place in the store's commit order, as the live paths see it.
     // The scope column, as the store's emit chain writes it; a direct append leaves it to the hops.
     await _executeAsync($"UPDATE wh_event_store SET scope = jsonb_build_object('t', '{TENANT}') WHERE event_id = '{id}'");
-    await _executeAsync("SELECT stamp_pending_commit_sequences()");
+    if (stamp) {
+      await _executeAsync("SELECT stamp_pending_commit_sequences()");
+    }
     return id;
   }
 

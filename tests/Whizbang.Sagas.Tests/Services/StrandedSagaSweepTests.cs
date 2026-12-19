@@ -866,19 +866,20 @@ public class StrandedSagaSweepTests {
 
   [Test]
   [NotInParallel("ScopeContextAccessor")]
-  public async Task Sweep_SagaWithNoTenant_IsReadInTheWorkersOwnContextAsync() {
+  public async Task Sweep_SagaWithNoTenant_IsReadAsTheSystemForAllTenantsAsync() {
     _clearAmbientScope();
     var sagaId = _id(19);
     var old = _ago(TimeSpan.FromHours(2));
-    var repo = new TenantScopedItemRepository(new Dictionary<Guid, string?> { [sagaId] = null }, old);
+    const string ALL = Whizbang.Core.Lenses.TenantConstants.AllTenants;
+    var repo = new TenantScopedItemRepository(new Dictionary<Guid, string?> { [sagaId] = ALL }, old);
     var dispatcher = new RecordingDispatcher();
     var svc = new SweptSagaService(new DispatcherSagaEventEmitter(dispatcher), repo, [new IncompleteSaga(_saga(sagaId, old), null)]);
 
     var armed = await svc.ArmStrandedSagasAsync(new FixedWakes(new HashSet<Guid>()), CancellationToken.None);
 
     await Assert.That(armed).IsEqualTo(1);
-    await Assert.That(repo.Reads.Select(r => r.TenantId)).IsEquivalentTo(new string?[] { null, null })
-      .Because("a saga that is not tenant-scoped is read as it always was");
+    await Assert.That(repo.Reads.Select(r => r.TenantId)).IsEquivalentTo(new string?[] { ALL, ALL })
+      .Because("a run with no tenant is worked as the system for all tenants, the context its tick is published in (#3162)");
     await Assert.That(dispatcher.PublishOnceCalls.Single().Scope?.TenantId)
       .IsEqualTo(Whizbang.Core.Lenses.TenantConstants.AllTenants);
   }

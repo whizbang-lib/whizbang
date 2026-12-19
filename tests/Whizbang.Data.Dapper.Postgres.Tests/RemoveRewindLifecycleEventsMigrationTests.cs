@@ -49,13 +49,8 @@ public class RemoveRewindLifecycleEventsMigrationTests {
     if (_testDatabaseName is null) {
       return;
     }
-    try {
-      await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-      await admin.OpenAsync();
-      await admin.ExecuteAsync($"DROP DATABASE IF EXISTS {_testDatabaseName} WITH (FORCE)");
-    } catch (NpgsqlException) {
-      // teardown only; a leftover test database does not affect the outcome
-    }
+    // Ends the test's sessions and drops its database under the setup guard, never failing the test for tidying up (#3174).
+    await PerTestDatabaseFactory.DropAsync(_testDatabaseName);
     _testDatabaseName = null;
     _connectionString = null;
   }

@@ -17,9 +17,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 /// <summary>
 /// Locks the opt-in strict-ordering contract for <see cref="IVersionedApplyTarget"/>: a model that
 /// implements the marker gets a stricter UPSERT <c>WHERE</c> clause so a stale concurrent write
-/// with an older <c>metadata.EventId</c> (UUIDv7 lexicographic ordering) cannot overwrite a row
-/// that was already advanced by a newer event — even when both writes ship a null
-/// <c>metadata.CommitSequence</c>.
+/// of an event the stream holds before the row's own (#3153: by stream version, never by event id)
+/// cannot overwrite a row that was already advanced by a later event, even when both writes ship
+/// a null <c>metadata.CommitSequence</c>.
 ///
 /// <para>The default (non-opted-in) contract remains last-writer-wins under null CommitSequence
 /// — see <c>CrossPodStaleReadRegressionRaceTests</c>. Models opt in by implementing the marker;
@@ -54,6 +54,9 @@ public class VersionedApplyTargetTests : EFCoreTestBase {
     var id = TrackedGuid.New().Value;
     var strategy = new PostgresUpsertStrategy();
     var scope = new PerspectiveScope();
+    // #3153: the stream holds Started at version 1 and Completed at version 2.
+    await _storeEventAsync(id, _olderEventId, 1);
+    await _storeEventAsync(id, _newerEventId, 2);
 
     await using (var ctxA = CreateDbContext()) {
       await strategy.UpsertPerspectiveRowAsync(
@@ -78,9 +81,9 @@ public class VersionedApplyTargetTests : EFCoreTestBase {
 
     await Assert.That(row).IsNotNull();
     await Assert.That(row!.Data.State).IsEqualTo("Completed")
-      .Because("IVersionedApplyTarget opts into UUIDv7 strict-greater ordering at the UPSERT level. " +
-               "A stale concurrent write whose metadata.EventId is lexicographically older than the " +
-               "persisted row's EventId must be rejected — closes the production cross-pod strand on " +
+      .Because("IVersionedApplyTarget opts into stream ordering at the UPSERT level. " +
+               "A stale concurrent write of an event the stream holds before the persisted row's event " +
+               "must be rejected; this closes the production cross-pod strand on " +
                "SagaItemModel that survived even with v0.740's stream-affinity gate.");
     await Assert.That(row.Data.Value).IsEqualTo(2)
       .Because("Forward write's payload preserved end-to-end (Value tracks State to surface partial-revert bugs).");
@@ -162,11 +165,13 @@ public class VersionedApplyTargetTests : EFCoreTestBase {
 
   private const string VERSIONED_TABLE = "wh_per_versioned_item__store";
 
-  private async Task<bool> _writeAsync(Guid id, string state, Guid eventId, PerspectiveRowVersion expected) {
+  private async Task<bool> _writeAsync(Guid id, string state, Guid eventId, PerspectiveRowVersion expected, long? commitSequence = null) {
     await using var ctx = CreateDbContext();
+    var metadata = Meta("SagaItemEvent", eventId);
+    metadata.CommitSequence = commitSequence;
     return await new EFCorePostgresPerspectiveStore<VersionedItem>(ctx, VERSIONED_TABLE).TryUpsertAsync(
       id, new VersionedItem { Id = id, State = state, Value = 1 }, new PerspectiveScope(), false,
-      Meta("SagaItemEvent", eventId), expected);
+      metadata, expected);
   }
 
   private async Task<PerspectiveRowVersion> _versionAsync(Guid id) {
@@ -189,16 +194,22 @@ public class VersionedApplyTargetTests : EFCoreTestBase {
     }
   }
 
-  /// <summary>The live apply keeps its event-id ordering, on a checked write and an unchecked one alike.</summary>
+  /// <summary>
+  /// The live apply of an event the stream holds before the row's own is refused, on a checked write and an unchecked one
+  /// alike. The ids sort against the stream (#3153): the earlier event carries the higher id, so the refusal is by
+  /// stream position, never by id.
+  /// </summary>
   [Test]
   [Arguments(true)]
   [Arguments(false)]
-  public async Task LiveWriteWithAnEarlierEventId_OnVersionedTarget_IsRefusedAsync(bool checkedWrite) {
+  public async Task LiveWriteOfAnEarlierStreamEvent_OnVersionedTarget_IsRefusedAsync(bool checkedWrite) {
     var id = TrackedGuid.New().Value;
-    await _writeAsync(id, "Later", _newerEventId, PerspectiveRowVersion.Unchecked);
+    await _storeEventAsync(id, _newerEventId, 1);
+    await _storeEventAsync(id, _olderEventId, 2);
+    await _writeAsync(id, "Later", _olderEventId, PerspectiveRowVersion.Unchecked);
     var version = checkedWrite ? await _versionAsync(id) : PerspectiveRowVersion.Unchecked;
 
-    var written = await _writeAsync(id, "Earlier", _olderEventId, version);
+    var written = await _writeAsync(id, "Earlier", _newerEventId, version);
 
     await Assert.That(written).IsFalse();
     await Assert.That(await _stateAsync(id)).IsEqualTo("Later")
@@ -235,5 +246,73 @@ public class VersionedApplyTargetTests : EFCoreTestBase {
       .Throws<PerspectiveRowConflictException>()
       .Because("the rebuild folded onto a row that has since moved, which the row version refuses whatever the mode");
     await Assert.That(await _stateAsync(id)).IsEqualTo("Collective");
+  }
+  /// <summary>
+  /// #3153: an event appended after the row's own is applied live though its id sorts before it, as an event derived from
+  /// an older cause does (#2274). Ordered by the id, the write was refused and the stream rewound once per such event.
+  /// </summary>
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task LiveWriteOfALaterStreamEventWithAnOlderId_OnVersionedTarget_LandsAsync(bool checkedWrite) {
+    var id = TrackedGuid.New().Value;
+    await _storeEventAsync(id, _newerEventId, 1);
+    await _storeEventAsync(id, _olderEventId, 2);
+    await _writeAsync(id, "First", _newerEventId, PerspectiveRowVersion.Unchecked);
+    var version = checkedWrite ? await _versionAsync(id) : PerspectiveRowVersion.Unchecked;
+
+    var written = await _writeAsync(id, "Derived", _olderEventId, version);
+
+    await Assert.That(written).IsTrue()
+      .Because("the event is stored after the row's own, so the row has not moved past it, whatever its id says");
+    await Assert.That(await _stateAsync(id)).IsEqualTo("Derived");
+  }
+
+  /// <summary>
+  /// #3153: events of two different streams have no stream order between them, so the write falls back to the commit
+  /// sequence, and with none on either side it has no opinion: the write lands (a stale read is still refused on the row
+  /// version). The ids sort against the writes, so ordering on them would have refused it.
+  /// </summary>
+  [Test]
+  public async Task LiveWriteOfAnotherStreamsEvent_WithNoCommitSequence_OnVersionedTarget_LandsAsync() {
+    var id = TrackedGuid.New().Value;
+    await _storeEventAsync(id, _newerEventId, 5);
+    await _storeEventAsync(TrackedGuid.New().Value, _olderEventId, 9);
+    await _writeAsync(id, "Own", _newerEventId, PerspectiveRowVersion.Unchecked);
+
+    var written = await _writeAsync(id, "Other", _olderEventId, PerspectiveRowVersion.Unchecked);
+
+    await Assert.That(written).IsTrue();
+    await Assert.That(await _stateAsync(id)).IsEqualTo("Other");
+  }
+
+  /// <summary>
+  /// #3153: an event of another stream with a commit sequence on both sides is ordered by it: a write whose sequence sits
+  /// below the row's is refused, one at or above it lands.
+  /// </summary>
+  [Test]
+  public async Task LiveWriteOfAnotherStreamsEvent_IsOrderedByTheCommitSequence_OnVersionedTargetAsync() {
+    var id = TrackedGuid.New().Value;
+    var below = TrackedGuid.New().Value;
+    var above = TrackedGuid.New().Value;
+    await _storeEventAsync(id, _newerEventId, 1);
+    await _storeEventAsync(TrackedGuid.New().Value, below, 1);
+    await _storeEventAsync(TrackedGuid.New().Value, above, 1);
+    await _writeAsync(id, "Own", _newerEventId, PerspectiveRowVersion.Unchecked, commitSequence: 50);
+
+    var refused = await _writeAsync(id, "Below", below, PerspectiveRowVersion.Unchecked, commitSequence: 40);
+    var landed = await _writeAsync(id, "Above", above, PerspectiveRowVersion.Unchecked, commitSequence: 60);
+
+    await Assert.That(refused).IsFalse();
+    await Assert.That(landed).IsTrue();
+    await Assert.That(await _stateAsync(id)).IsEqualTo("Above");
+  }
+
+  /// <summary>Stores an event of <paramref name="streamId"/> at <paramref name="version"/>, as the event store holds it.</summary>
+  private async Task _storeEventAsync(Guid streamId, Guid eventId, int version) {
+    await using var ctx = CreateDbContext();
+    _ = await ctx.Database.ExecuteSqlRawAsync(
+      "INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version) "
+      + "VALUES ({0}, {1}, {1}, 'Tests', 'Tests.Event, Tests', {2})", eventId, streamId, version);
   }
 }

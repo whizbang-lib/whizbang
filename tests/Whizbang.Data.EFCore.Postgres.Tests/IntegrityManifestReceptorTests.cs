@@ -3825,6 +3825,15 @@ public partial class IntegrityManifestReceptorTests {
       return Task.FromResult(ArchivedChunkFold);
     }
 
+    /// <summary>#3164: the seal stops the receptor recorded, for the health report.</summary>
+    public List<(Guid Origin, string Reason, long From, long Until, DateTimeOffset At)> SealStops { get; } = [];
+
+    public Task IntegrityRecordSealStopAsync(
+        Guid originServiceId, string reason, long from, long until, DateTimeOffset at, CancellationToken cancellationToken = default) {
+      SealStops.Add((originServiceId, reason, from, until, at));
+      return Task.CompletedTask;
+    }
+
     /// <summary>#3014: how many held events a window placement places; 0 places nothing.</summary>
     public int HeldPlacedInWindow { get; set; }
     public List<(long Since, long Until, IReadOnlyList<StreamDigest> Buckets, int Bound)> HeldPlacements { get; } = [];
@@ -4368,6 +4377,9 @@ public partial class IntegrityManifestReceptorTests {
     await Assert.That(coordinator.SealAdvancedTo).IsNull()
       .Because("a seal never passes an event nobody positioned, placed or excluded (#3014, owner's decision 2A): the held "
         + "events may complete the window, but until they are placed in it the window is undecided");
+    var (_, reason, from, until, _) = coordinator.SealStops.Single();
+    await Assert.That((reason, from, until)).IsEqualTo((IntegritySealStops.HELD_EVENTS, 100L, 300L))
+      .Because("#3164: why the seal stops is recorded where it is logged, so the health report states it until the seal passes");
   }
 
   [Test]

@@ -249,11 +249,26 @@ public sealed class OriginPositionStore {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownBackoff.cs:Ask_PastTheBound_WaitsTheRecheckTimesTheFactorToThePowerOfTheAnswersPastIt_AndWithoutTheBoundAsBeforeAsync</tests>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
     Justification = "One call of wh_origin_position_ask: each value is one of its arguments, plus the cancellation.")]
+  public Task<OriginPositionAsk?> AskAsync(int batchSize, int maxRead, TimeSpan lapPause, TimeSpan? unknownRecheckAfter,
+      int? unknownBound, double? backoffFactor, DateTimeOffset now, CancellationToken cancellationToken) =>
+    AskAsync(batchSize, maxRead, lapPause, unknownRecheckAfter, unknownBound, backoffFactor, now,
+      suppressRecheckStampOrigins: null, cancellationToken);
+
+  /// <summary>
+  /// As <see cref="AskAsync(int, int, TimeSpan, TimeSpan?, int?, double?, DateTimeOffset, CancellationToken)"/>, skipping the
+  /// <c>wh_origin_position_unknown.recorded_at</c> update for any origin in <paramref name="suppressRecheckStampOrigins"/>
+  /// whose over-budget batch will not be sent over the wire (#3201).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownHeavy.cs:CatchUp_AnUnanswerableOriginOverOrdinaryBudget_DoesNotBumpUnknownRecheckWithoutSendingAsync</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "One call of wh_origin_position_ask: each value is one of its arguments, plus the cancellation.")]
   public async Task<OriginPositionAsk?> AskAsync(int batchSize, int maxRead, TimeSpan lapPause, TimeSpan? unknownRecheckAfter,
-      int? unknownBound, double? backoffFactor, DateTimeOffset now, CancellationToken cancellationToken) {
+      int? unknownBound, double? backoffFactor, DateTimeOffset now, IReadOnlyCollection<Guid>? suppressRecheckStampOrigins,
+      CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT origin_service_id, event_ids, lap_ended, passed_unknown, passed_ineligible FROM {_prefix}wh_origin_position_ask($1, $2, $3, $4, $5, $6, $7)",
+      $"SELECT origin_service_id, event_ids, lap_ended, passed_unknown, passed_ineligible FROM {_prefix}wh_origin_position_ask($1, $2, $3, $4, $5, $6, $7, $8)",
       connection);
     command.Parameters.AddWithValue(batchSize);
     command.Parameters.AddWithValue(lapPause);
@@ -262,6 +277,10 @@ public sealed class OriginPositionStore {
     command.Parameters.AddWithValue(maxRead);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = (object?)unknownBound ?? DBNull.Value });
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Double, Value = (object?)backoffFactor ?? DBNull.Value });
+    command.Parameters.Add(new NpgsqlParameter {
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+      Value = suppressRecheckStampOrigins is { Count: > 0 } origins ? origins.ToArray() : DBNull.Value,
+    });
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       return null;

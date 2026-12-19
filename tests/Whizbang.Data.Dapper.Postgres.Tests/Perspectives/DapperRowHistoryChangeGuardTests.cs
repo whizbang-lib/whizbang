@@ -63,9 +63,10 @@ public class DapperRowHistoryChangeGuardTests : PostgresTestBase {
       .Because("a write that consults no change point keeps the ordering guard as it is");
   }
 
-  // A model that orders on the event id: the change point admits an incoming event id at or above its own.
+  // #3153: a versioned model orders by stream position: the change point admits an incoming event at or after it in the
+  // stream. The ids sort against the versions, so ordering on them would decide the other way for both rows.
   [Test]
-  public async Task AReplayWriteOfAVersionedRow_LowersItsRecordedEventId_OnlyToOneAtOrAboveTheChangePointAsync() {
+  public async Task AReplayWriteOfAVersionedRow_LowersItsRecordedEvent_OnlyToOneAtOrAfterTheChangePointInTheStreamAsync() {
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
     await _executeAsync(conn, $"CREATE TABLE IF NOT EXISTS {VERSIONED_TABLE} (id UUID PRIMARY KEY, data JSONB NOT NULL, "
@@ -73,30 +74,33 @@ public class DapperRowHistoryChangeGuardTests : PostgresTestBase {
       + "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), version INT NOT NULL DEFAULT 1)");
     var store = new DapperPostgresPerspectiveStore<DapperPerspectiveRowVersionTests.VersionedTestModel>(ConnectionString, VERSIONED_TABLE, _jsonOptions());
     var (lowered, kept) = (Guid.CreateVersion7(), Guid.CreateVersion7());
-    var (changePoint, frontier, recorded) = (
-      Guid.Parse("019f0000-0000-7aaa-8000-000000000001"), Guid.Parse("019f0000-0000-7aaa-8000-000000000002"),
-      Guid.Parse("019f0000-0000-7aaa-8000-000000000003"));
-    foreach (var (row, point) in new[] { (lowered, changePoint), (kept, recorded) }) {
-      await _executeAsync(conn,
-        "INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version) "
-        + "VALUES ($1, $2, $2, 'Tests', 'Tests.Event, Tests', 1) ON CONFLICT DO NOTHING", point, row);
-      await store.UpsertAsync(row, new DapperPerspectiveRowVersionTests.VersionedTestModel { Name = "live" }, new PerspectiveScope(), false, _atEvent(recorded));
+    foreach (var (row, changeAt) in new[] { (lowered, 1), (kept, 3) }) {
+      // Each row's stream: versions 1 to 3, with ids running against them; the row is stamped at version 3.
+      var ids = new[] { _descendingId(row, 1), _descendingId(row, 2), _descendingId(row, 3) };
+      for (var v = 1; v <= 3; v++) {
+        await _executeAsync(conn,
+          "INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version) "
+          + "VALUES ($1, $2, $2, 'Tests', 'Tests.Event, Tests', $3)", ids[v - 1], row, v);
+      }
+      await store.UpsertAsync(row, new DapperPerspectiveRowVersionTests.VersionedTestModel { Name = "live" }, new PerspectiveScope(), false, _atEvent(ids[2]));
       await _executeAsync(conn,
         "INSERT INTO wh_perspective_cursors (stream_id, perspective_name, status, processed_at, rewind_trigger_event_id, history_changed_at) "
-        + "VALUES ($1, $2, 34, NOW(), $3, $3)", row, PERSPECTIVE, point);
-    }
-
-    foreach (var row in new[] { lowered, kept }) {
+        + "VALUES ($1, $2, 34, NOW(), $3, $3)", row, PERSPECTIVE, ids[changeAt - 1]);
       using (PerspectiveRowHistoryChange.Begin(row, PERSPECTIVE)) {
-        await store.UpsertAsync(row, new DapperPerspectiveRowVersionTests.VersionedTestModel { Name = "rewound" }, new PerspectiveScope(), false, _atEvent(frontier));
+        // The replay's frontier: version 2.
+        await store.UpsertAsync(row, new DapperPerspectiveRowVersionTests.VersionedTestModel { Name = "rewound" }, new PerspectiveScope(), false, _atEvent(ids[1]));
       }
     }
 
-    await Assert.That(await _eventIdAsync(conn, lowered)).IsEqualTo($"rewound@{frontier}")
-      .Because("the change point is below the frontier: the recorded event id is lowered to it");
-    await Assert.That(await _eventIdAsync(conn, kept)).IsEqualTo($"live@{recorded}")
-      .Because("a change point above the frontier admits nothing below it");
+    await Assert.That(await _eventIdAsync(conn, lowered)).IsEqualTo($"rewound@{_descendingId(lowered, 2)}")
+      .Because("the change point (version 1) is before the frontier (version 2): the recorded event is lowered to it");
+    await Assert.That(await _eventIdAsync(conn, kept)).IsEqualTo($"live@{_descendingId(kept, 3)}")
+      .Because("a change point after the frontier (version 3) admits nothing before it");
   }
+
+  // An id for a row's stream that sorts lower the higher the rank (the version): the stream's ids run against its versions.
+  private static Guid _descendingId(Guid row, int rank) =>
+    Guid.Parse($"019f000{9 - rank}-0000-7aaa-8000-{row.ToString("N")[^12..]}");
 
   private const string VERSIONED_TABLE = "wh_per_dapper_history_change_versioned__store";
 

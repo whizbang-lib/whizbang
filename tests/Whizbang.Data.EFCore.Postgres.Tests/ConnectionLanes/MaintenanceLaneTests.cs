@@ -234,6 +234,26 @@ public class MaintenanceLaneTests {
     await Assert.That(async () => await lane.AcquireAsync(MaintenanceLaneSlot.Heavy, CancellationToken.None)).Throws<InvalidOperationException>();
   }
 
+  [Test]
+  public async Task ALongWait_WithBorrowersNamed_LogsBothWaitingAndHoldingBorrowersAsync() {
+    var clock = new FakeTimeProvider();
+    var logger = new ListLogger();
+    await using var lane = _lane(size: 2, clock, logger);
+    await using var heavy = await lane.AcquireAsync(MaintenanceLaneSlot.Heavy, "IntegrityAuditWorker.Audit", CancellationToken.None);
+    var waiting = lane.AcquireAsync(MaintenanceLaneSlot.Heavy, "MaintenanceWorker", CancellationToken.None).AsTask();
+
+    clock.Advance(MaintenanceLane.LongWait);
+    await logger.FirstWarning.Task;
+
+    var warning = logger.Warnings.Single();
+    await Assert.That(warning).Contains("Heavy")
+      .And.Contains("MaintenanceWorker")
+      .And.Contains("IntegrityAuditWorker.Audit");
+
+    await heavy.DisposeAsync();
+    await using var served = await waiting;
+  }
+
   // ===== Helpers =====
 
   private static MaintenanceLane _lane(int size, TimeProvider? clock = null, ILogger? logger = null) =>

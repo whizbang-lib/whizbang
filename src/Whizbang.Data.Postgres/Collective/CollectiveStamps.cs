@@ -402,7 +402,8 @@ internal static class CollectiveStamps {
       // A collective the stamper has not reached yet has no commit sequence: it can only be newer than the departure (one that
       // reached the record before it left left a stamp), so it counts as after it, never passed over.
       + "AND (c.cs IS NULL OR c.cs > a.left_mark OR p.event_id = ANY(a.unfinished)) AND (c.cs IS NULL OR c.cs <= a.returned_mark) "
-      + "AND (p.completed OR p.through_id >= a.row_id) "
+      // #3156: whether the apply passed the record, asked of the one implementation.
+      + $"AND {PgIdentifier.Qualify(schema, "wh_collective_apply_passed")}(p.completed, p.through_id, a.row_id) "
       // #3028 D8: a collective an operator forced away is left out of every replay, so the return does not wait on it.
       + "AND p.payload_lost_at IS NULL "
       + "AND (a.caught_up_through IS NULL OR p.apply_id > a.caught_up_through) "

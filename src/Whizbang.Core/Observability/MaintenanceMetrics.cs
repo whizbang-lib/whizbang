@@ -215,6 +215,9 @@ public sealed class MaintenanceMetrics {
   public void UpdateCutsAwaitingSeal(CutsAwaitingSeal? reading) =>
     Volatile.Write(ref _cutsAwaitingSeal, reading ?? CutsAwaitingSeal.NotReported);
 
+  /// <summary>#3164: the reading the cut gauges report, for the integrity health report, which reads it and computes nothing.</summary>
+  internal CutsAwaitingSeal CurrentCutsAwaitingSeal => Volatile.Read(ref _cutsAwaitingSeal);
+
   private IEnumerable<Measurement<long>> _observeCutsAwaitingSeal() {
     foreach (var (task, rows) in Volatile.Read(ref _cutsAwaitingSeal).Tasks) {
       yield return new Measurement<long>(

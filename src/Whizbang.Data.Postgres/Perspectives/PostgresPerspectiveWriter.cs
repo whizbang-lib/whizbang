@@ -246,7 +246,8 @@ internal static class PostgresPerspectiveWriter {
     shape = shape with {
       KeyShape = await PerspectiveLifeKeys.ShapeAsync(context.Connection, context.Transaction, shape.Table, cancellationToken).ConfigureAwait(false),
     };
-    command.CommandText = PerspectiveWriteSql.RowStatement(shape, rows.Count, fence, cursorPrefix);
+    // #3153: a versioned row's ordering guard reads the stream positions from the framework schema's event store.
+    command.CommandText = PerspectiveWriteSql.RowStatement(shape, rows.Count, fence, cursorPrefix, context.FrameworkPrefix);
     command.Parameters.Add(new NpgsqlParameter("wb_sys", context.WriteClock));
     command.Parameters.Add(new NpgsqlParameter("wb_suppressactivity", shape.SuppressActivity));
     command.Parameters.Add(new NpgsqlParameter("wb_versionbump", shape.BumpVersion ? 1 : 0));

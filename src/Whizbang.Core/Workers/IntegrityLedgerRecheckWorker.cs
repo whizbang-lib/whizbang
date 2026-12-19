@@ -121,7 +121,13 @@ public sealed partial class IntegrityLedgerRecheckWorker(
       return;
     }
     // #2910: on the maintainer, the re-check runs on a heavy maintenance-lane slot, recycled after it.
-    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, cancellationToken).ConfigureAwait(false);
+    // Skip borrowing the heavy slot when fast in-memory prerequisites are unmet (e.g. no learned origins yet).
+    await using var scope = await MaintenanceLaneScope.CreateAsync(
+      _scopeFactory,
+      MaintenanceLaneSlot.Heavy,
+      nameof(IntegrityLedgerRecheckWorker),
+      shouldAcquireLane: _hasEligibleTargets,
+      cancellationToken).ConfigureAwait(false);
     var services = scope.ServiceProvider;
     if (!MaintainerDuty.IsThisInstancesTurn(services)) {
       return;   // another instance holds the maintainer duty and re-checks the ledger.
@@ -313,6 +319,21 @@ public sealed partial class IntegrityLedgerRecheckWorker(
     await asker.Transport.PublishAsync(serialized.JsonEnvelope,
       IntegrityControlDestination.For(ask.RequestTopic, envelope.MessageId.Value, typeof(RequestIntegrityManifest), _options),
       serialized.EnvelopeType, cancellationToken: cancellationToken).ConfigureAwait(false);
+  }
+
+  private bool _hasEligibleTargets(IServiceProvider services) {
+    var coordinator = services.GetService<IWorkCoordinator>();
+    var transport = services.GetService<ITransport>();
+    var serializer = services.GetService<IEnvelopeSerializer>();
+    var tracker = services.GetService<IntegrityGapTracker>();
+    var instanceProvider = services.GetService<IServiceInstanceProvider>();
+    var requester = instanceProvider?.ServiceName;
+    var replyTopic = RepairTopicResolver.Resolve(_options.RepairTopic, services);
+    if (coordinator is null || transport is null || serializer is null || tracker is null
+        || string.IsNullOrEmpty(requester) || string.IsNullOrEmpty(replyTopic)) {
+      return false;
+    }
+    return tracker.GetOrigins().Any(o => !string.IsNullOrEmpty(o.RequestTopic));
   }
 
   [LoggerMessage(Level = LogLevel.Warning,

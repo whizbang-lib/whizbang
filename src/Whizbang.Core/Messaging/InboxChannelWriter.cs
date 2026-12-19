@@ -80,7 +80,7 @@ public class InboxChannelWriter : IInboxChannelWriter {
 
   /// <summary>Holds the row unless it is already held; a held row's payload bytes count once (#1793).</summary>
   private void _track(InboxWork work) {
-    var held = new Held(work.MessageType, _timeProvider.GetUtcNow(), InboxPayload.Bytes(work.Envelope.Payload));
+    var held = new Held(work.MessageType, _timeProvider.GetUtcNow(), InboxPayload.Bytes(work.Envelope.Payload), work.StreamId);
     if (_inFlight.TryAdd(work.MessageId, held)) {
       Interlocked.Add(ref _heldBytes, held.Bytes);
     }
@@ -135,6 +135,17 @@ public class InboxChannelWriter : IInboxChannelWriter {
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/InboxChannelWriterHeldRowsTests.cs:AcquisitionIsDeferred_WhileHeldIsAboveTheMark_AndResumesOnTheRemovalThatReachesItAsync</tests>
   public bool InboxAcquisitionDeferred => HeldPayloadBytes > Interlocked.Read(ref _acquisitionMark);
+
+  /// <inheritdoc />
+  public IEnumerable<Guid> InFlightStreams {
+    get {
+      _evictLapsed();
+      return _inFlight.Values
+        .Select(h => h.StreamId)
+        .OfType<Guid>()
+        .Distinct();
+    }
+  }
 
 
   /// <inheritdoc />
@@ -210,8 +221,9 @@ public class InboxChannelWriter : IInboxChannelWriter {
   }
 
   /// <summary>One row this process holds: where it is, when its lease was last kept, and how many renewals it has used.</summary>
-  private sealed class Held(string messageType, DateTimeOffset trackedAt, long bytes) {
+  private sealed class Held(string messageType, DateTimeOffset trackedAt, long bytes, Guid? streamId) {
     public long Bytes { get; } = bytes;
+    public Guid? StreamId { get; } = streamId;
     public Lock Gate { get; } = new();
     public string MessageType { get; } = messageType;
     public DateTimeOffset TrackedAt { get; } = trackedAt;

@@ -70,23 +70,21 @@ public static class PerspectiveRowVersionCommands {
   }
 
   /// <summary>
-  /// Whether a write orders on the event id: a model marked <see cref="IVersionedApplyTarget"/>, written by
-  /// anything but a rebuild.
+  /// Whether a write takes the versioned guard (<see cref="OrderingGuard(string, string, bool, string)"/>): a model
+  /// marked <see cref="IVersionedApplyTarget"/>, written by anything but a rebuild. The name is historical: the
+  /// versioned guard orders by the stream position of the row's event, never by its id (#3153).
   /// </summary>
   /// <remarks>
-  /// A rebuild re-derives the row from every event of the stream, folded from an empty model in stream-version
-  /// order, so its write carries the event id of the stream's last event by version. Where events were appended out
-  /// of event-id order, that id sorts below the one the stored row records although the rebuild folded both, and
-  /// ordering on it refused the only write that could repair the row (#1819). The question the event-id guard asks,
-  /// "has the row already moved past this event?", has no meaning for a write that re-derived the row from every
-  /// event. A rebuild's write therefore takes the commit-sequence guard every other model's rebuild takes, on the
-  /// position a rebuild records as the highest among the events it folded (#1352). A stale read is not what either
-  /// guard stops: the checked write still refuses it on the row version, in every mode. The live apply and the
-  /// rewind keep ordering on the event id.
+  /// A rebuild re-derives the row from every event of the stream, folded from an empty model, so the question the
+  /// versioned guard asks, "has the row already moved past this event?", has no meaning for its write (#1819). A
+  /// rebuild's write therefore takes the commit-sequence guard every other model's rebuild takes, on the position a
+  /// rebuild records as the highest among the events it folded (#1352). A stale read is not what either guard stops:
+  /// the checked write still refuses it on the row version, in every mode. The live apply and the rewind take the
+  /// versioned guard.
   /// </remarks>
-  /// <param name="isVersionedTarget">Whether the model opts into event-id ordering.</param>
+  /// <param name="isVersionedTarget">Whether the model opts into the versioned guard.</param>
   /// <param name="mode">The ambient processing mode of the write, null for live processing.</param>
-  /// <returns>True when the write is ordered on the event id rather than the commit sequence.</returns>
+  /// <returns>True when the write takes the versioned guard rather than the commit-sequence guard.</returns>
   /// <docs>fundamentals/perspectives/versioned-apply</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/VersionedRebuildOrderingTests.cs:RebuildStreamsAsync_VersionedModelWithEventsAppendedOutOfIdOrder_WritesTheFoldedRowAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveRowVersionCommandsTests.cs</tests>
@@ -94,7 +92,7 @@ public static class PerspectiveRowVersionCommands {
     isVersionedTarget && mode is not ProcessingMode.Rebuild;
 
   /// <summary>
-  /// The clause a replay write adds to <see cref="OrderingGuard"/> when it consults its row's change point (#3028 I3): a
+  /// The clause a replay write adds to <see cref="OrderingGuard(string, string, bool, string)"/> when it consults its row's change point (#3028 I3): a
   /// removal that moved the row's cursor back below the row's recorded position flagged the rewind and recorded where the
   /// history changed (<c>history_changed_at</c>). While that flag is set, the write lowers the recorded position to an
   /// incoming one at or above the change point's, in its own statement. An ordinary late event's change point carries a
@@ -104,7 +102,10 @@ public static class PerspectiveRowVersionCommands {
   /// <param name="rowId">The SQL expression for the row's id: its stream.</param>
   /// <param name="perspective">The SQL expression for the perspective whose cursor records the change point.</param>
   /// <param name="incoming">The SQL expression for the incoming metadata.</param>
-  /// <param name="isVersionedTarget">Whether the write orders on the event id, as <see cref="OrderingGuard"/> takes it.</param>
+  /// <param name="isVersionedTarget">
+  /// Whether the write takes the versioned guard, as <see cref="OrderingGuard(string, string, bool, string)"/> takes it: the
+  /// change point then admits an incoming event at or after it in the stream (#3153), else at or above its commit sequence.
+  /// </param>
   /// <returns>A boolean SQL expression, true when the change point admits the write.</returns>
   /// <docs>fundamentals/messaging/collective-events#a-history-change-decides-again</docs>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperRowHistoryChangeGuardTests.cs</tests>
@@ -114,54 +115,98 @@ public static class PerspectiveRowVersionCommands {
     ArgumentException.ThrowIfNullOrWhiteSpace(rowId);
     ArgumentException.ThrowIfNullOrWhiteSpace(perspective);
     ArgumentException.ThrowIfNullOrWhiteSpace(incoming);
+    var bySequence = $"({incoming}->>'CommitSequence')::bigint >= he.commit_sequence";
+    // #3153: the incoming event's place in the stream against the change point's, by version; the commit sequence only
+    // when the incoming event is not one of the change point's stream.
     var admits = isVersionedTarget
-      ? $"{incoming}->>'EventId' >= hc.history_changed_at::text"
-      : $"({incoming}->>'CommitSequence')::bigint >= he.commit_sequence";
+      ? $"COALESCE((SELECT wb_in.version >= he.version FROM {prefix}wh_event_store wb_in "
+        + $"WHERE wb_in.event_id = {_eventIdOf(incoming)} AND wb_in.stream_id = he.stream_id), {bySequence})"
+      : bySequence;
     return $"EXISTS (SELECT 1 FROM {prefix}wh_perspective_cursors hc JOIN {prefix}wh_event_store he ON he.event_id = hc.history_changed_at "
       + $"WHERE hc.stream_id = {rowId} AND hc.perspective_name = {perspective} AND (hc.status & 32) <> 0 AND {admits})";
   }
 
   /// <summary>
   /// The ordering guard a write is conditioned on, so an event the row has already moved past is
+  /// skipped rather than applied backwards, with the event store read through the connection's search path.
+  /// </summary>
+  /// <param name="qualifiedTable">The quoted, schema-qualified perspective table.</param>
+  /// <param name="incoming">The SQL expression for the incoming metadata.</param>
+  /// <param name="isVersionedTarget">Whether the write takes the versioned guard; callers pass <see cref="OrdersOnEventId"/>.</param>
+  /// <returns>A boolean SQL expression, true when the write may proceed.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveRowVersionCommandsTests.cs:OrderingGuard_WithoutAPrefix_ReadsTheEventStoreThroughTheSearchPathAsync</tests>
+  public static string OrderingGuard(string qualifiedTable, string incoming, bool isVersionedTarget) =>
+    OrderingGuard(qualifiedTable, incoming, isVersionedTarget, string.Empty);
+
+  /// <summary>
+  /// The ordering guard a write is conditioned on, so an event the row has already moved past is
   /// skipped rather than applied backwards.
   /// </summary>
   /// <remarks>
-  /// A write that orders on the event id (see <see cref="OrdersOnEventId"/>: a model marked
-  /// <see cref="IVersionedApplyTarget"/>, outside a rebuild) is guarded on the event id; everything else
-  /// orders on the commit sequence and treats an absent sequence on either side as no opinion. The
-  /// guard is written against whatever expression carries the incoming metadata, which differs
-  /// between the two statement shapes: <c>EXCLUDED.metadata</c> in an upsert, the bound parameter in
-  /// a conditional update.
+  /// <para>
+  /// A write that takes the versioned guard (see <see cref="OrdersOnEventId"/>: a model marked
+  /// <see cref="IVersionedApplyTarget"/>, outside a rebuild) is ordered by the stream position in force (#3153): the
+  /// version the event store holds the incoming event at, against the version of the event the row is stamped at, when
+  /// both are events of one stream. That is the order the stream was written in and the order the live apply folds it
+  /// in, and the re-sequence of a received stream keeps it equal to the stream's one order. An event id is minted by
+  /// whoever produced the event: an event derived from an older cause (#2274) carries an id that sorts before events
+  /// stored ahead of it, so ordering on the id refused its live apply and rewound the stream once per such event. Where
+  /// the two events are not of one stream (or the store holds either no longer), the commit sequence orders them, and
+  /// an absent sequence on either side is no opinion, as for every other model.
+  /// </para>
+  /// <para>
+  /// The guard is written against whatever expression carries the incoming metadata, which differs between the two
+  /// statement shapes: <c>EXCLUDED.metadata</c> in an upsert, the bound parameter in a conditional update. The two
+  /// event store reads are probes of its key, made only when the write meets a stored row.
+  /// </para>
   /// <para>
   /// Both forms admit a write AT the stored position, not only past it (#1608). A rewind or a rebuild re-folds the
   /// stream and records the stream's frontier, which is the position the row already holds whenever the late event
-  /// sits below the newest one. Refusing it on the event id refused every correction of a row that had applied its
-  /// newest event first, and the late event was then reported applied while the row never received it. A stale
-  /// read is not what this guard stops: the checked write refuses it on the row version.
+  /// sits below the newest one. Refusing it refused every correction of a row that had applied its newest event first,
+  /// and the late event was then reported applied while the row never received it. A stale read is not what this
+  /// guard stops: the checked write refuses it on the row version.
   /// </para>
   /// <para>
-  /// A rebuild's write is never guarded on the event id (#1819): it ends on the stream's last event by version,
-  /// whose id can sort below the stored one when events were appended out of event-id order.
+  /// A rebuild's write never takes the versioned guard (#1819): it re-derived the row from every event.
   /// </para>
   /// </remarks>
   /// <param name="qualifiedTable">The quoted, schema-qualified perspective table.</param>
   /// <param name="incoming">The SQL expression for the incoming metadata.</param>
   /// <param name="isVersionedTarget">
-  /// Whether the write orders on the event id; callers pass <see cref="OrdersOnEventId"/>.
+  /// Whether the write takes the versioned guard; callers pass <see cref="OrdersOnEventId"/>.
+  /// </param>
+  /// <param name="eventStorePrefix">
+  /// The schema prefix of the event store the versioned guard reads positions from (empty for the search path).
   /// </param>
   /// <returns>A boolean SQL expression, true when the write may proceed.</returns>
+  /// <docs>fundamentals/perspectives/versioned-apply</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveLateEventApplyTests.cs:TheLaterEventCommitsFirst_EveryRowStillHoldsBothEventsAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/VersionedApplyTargetTests.cs:RebuildWriteWithAnEarlierEventId_OnVersionedTarget_LandsAsync</tests>
-  public static string OrderingGuard(string qualifiedTable, string incoming, bool isVersionedTarget) {
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/VersionedApplyTargetTests.cs:LiveWriteOfALaterStreamEventWithAnOlderId_OnVersionedTarget_LandsAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveRewindLoopTests.DerivedIdLiveApply.cs:AVersionedTarget_ADerivedEventAppendedAfterANewerId_IsAppliedLiveWithoutARewind_AndTheRowIsStampedAtItAsync</tests>
+  public static string OrderingGuard(string qualifiedTable, string incoming, bool isVersionedTarget, string eventStorePrefix) {
     ArgumentException.ThrowIfNullOrWhiteSpace(qualifiedTable);
     ArgumentException.ThrowIfNullOrWhiteSpace(incoming);
-    return isVersionedTarget
-      ? $"{qualifiedTable}.metadata->>'EventId' IS NULL "
-        + $"OR {incoming}->>'EventId' >= {qualifiedTable}.metadata->>'EventId'"
-      : $"{qualifiedTable}.metadata->>'CommitSequence' IS NULL "
-        + $"OR {incoming}->>'CommitSequence' IS NULL "
-        + $"OR ({incoming}->>'CommitSequence')::bigint >= ({qualifiedTable}.metadata->>'CommitSequence')::bigint";
+    ArgumentNullException.ThrowIfNull(eventStorePrefix);
+    var bySequence = $"{qualifiedTable}.metadata->>'CommitSequence' IS NULL "
+      + $"OR {incoming}->>'CommitSequence' IS NULL "
+      + $"OR ({incoming}->>'CommitSequence')::bigint >= ({qualifiedTable}.metadata->>'CommitSequence')::bigint";
+    if (!isVersionedTarget) {
+      return bySequence;
+    }
+    return $"{qualifiedTable}.metadata->>'EventId' IS NULL OR COALESCE("
+      + $"(SELECT wb_in.version >= wb_at.version FROM {eventStorePrefix}wh_event_store wb_at, {eventStorePrefix}wh_event_store wb_in "
+      + $"WHERE wb_at.event_id = {_eventIdOf(qualifiedTable + ".metadata")} AND wb_in.event_id = {_eventIdOf(incoming)} "
+      + $"AND wb_in.stream_id = wb_at.stream_id), {bySequence})";
   }
+
+  /// <summary>
+  /// The event id a metadata expression records, as a <c>uuid</c>; null when it records none or one that is not a
+  /// canonical id, so a hand-written metadata value never fails the write.
+  /// </summary>
+  private static string _eventIdOf(string metadata) =>
+    $"CASE WHEN {metadata}->>'EventId' ~* '^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$' "
+    + $"THEN ({metadata}->>'EventId')::uuid END";
 
   /// <summary>
   /// The apply read, mapped from a reader positioned on <see cref="ReadForApplySql"/>'s result.

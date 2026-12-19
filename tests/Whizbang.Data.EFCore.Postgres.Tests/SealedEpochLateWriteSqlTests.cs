@@ -28,7 +28,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>resilience/stream-integrity#what-keeps-a-seal-true</docs>
 [Category("Integration")]
 [Category("Shard5")]
-public class SealedEpochLateWriteSqlTests : EFCoreTestBase {
+public partial class SealedEpochLateWriteSqlTests : EFCoreTestBase {
   private const string TYPE = "Whizbang.Tests.SealedEpochLateWriteEvent, Whizbang.Tests";
   private const string LANE = "l";
   private const string EPOCH = "e";

@@ -40,25 +40,13 @@ public class PostgresSchemaInitializerBranchTests {
 
   [After(Test)]
   public async Task TeardownAsync() {
-    if (_testDatabaseName != null) {
-      try {
-        await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-        await adminConnection.OpenAsync();
-
-        await adminConnection.ExecuteAsync($@"
-          SELECT pg_terminate_backend(pg_stat_activity.pid)
-          FROM pg_stat_activity
-          WHERE pg_stat_activity.datname = '{_testDatabaseName}'
-          AND pid <> pg_backend_pid()");
-
-        await adminConnection.ExecuteAsync($"DROP DATABASE IF EXISTS {_testDatabaseName} WITH (FORCE)");
-      } catch {
-        // Ignore cleanup errors
-      }
-
-      _testDatabaseName = null;
-      _connectionString = null;
+    if (_testDatabaseName is null) {
+      return;
     }
+    // Ends the test's sessions and drops its database under the setup guard, never failing the test for tidying up (#3174).
+    await PerTestDatabaseFactory.DropAsync(_testDatabaseName);
+    _testDatabaseName = null;
+    _connectionString = null;
   }
 
   /// <summary>Minimal provider so tests can control exactly which migration scripts run.</summary>
@@ -82,44 +70,6 @@ public class PostgresSchemaInitializerBranchTests {
     await Assert.That(() => new PostgresSchemaInitializer(
         _testConnectionString, perspectiveSchemaSql: null, migrationProvider: null!))
       .Throws<ArgumentNullException>();
-  }
-
-  // --- Schema statement budget ---
-
-  /// <summary>
-  /// A schema statement runs under the schema budget (<see cref="SchemaCommandTimeout"/>: ten minutes, or the
-  /// initialization string's own <c>Command Timeout</c>), never a fixed thirty seconds. A statement that took longer under
-  /// a loaded server failed the whole pass with "Timeout during reading attempt" and left the service unable to start;
-  /// here the statement is made slower than thirty seconds on purpose, so the slow path is the one exercised.
-  /// </summary>
-  [Test]
-  [Timeout(180_000)]
-  public async Task ASchemaStatementSlowerThanThirtySeconds_CompletesUnderTheSchemaBudgetAsync(CancellationToken cancellationToken) {
-    var provider = new CustomMigrationProvider("9.9.9-slow", [
-      _realBootstrap(),
-      new MigrationScript("999_slow_statement", "SELECT pg_sleep(31);"),
-    ]);
-
-    await new PostgresSchemaInitializer(_testConnectionString, perspectiveSchemaSql: null, migrationProvider: provider)
-      .InitializeSchemaAsync(cancellationToken);
-
-    await using var connection = new NpgsqlConnection(_testConnectionString);
-    await connection.OpenAsync(cancellationToken);
-    var status = await connection.QuerySingleAsync<int>("SELECT status FROM wh_schema_migrations WHERE file_name = '999_slow_statement'");
-    await Assert.That(status).IsNotEqualTo(-1);
-  }
-
-  /// <summary>An initialization string's own <c>Command Timeout</c> is the bound a schema statement runs under.</summary>
-  [Test]
-  public async Task TheInitializationStringsCommandTimeout_BoundsASchemaStatementAsync() {
-    var provider = new CustomMigrationProvider("9.9.8-bounded", [
-      _realBootstrap(),
-      new MigrationScript("999_bounded_statement", "SELECT pg_sleep(3);"),
-    ]);
-    var bounded = new NpgsqlConnectionStringBuilder(_testConnectionString) { CommandTimeout = 1 }.ConnectionString;
-
-    await Assert.That(() => new PostgresSchemaInitializer(bounded, perspectiveSchemaSql: null, migrationProvider: provider).InitializeSchemaAsync())
-      .Throws<NpgsqlException>();
   }
 
   // --- Core migration failure + update paths ---

@@ -32,8 +32,9 @@ public static class IntegrityCompletion {
   }
 
   /// <summary>
-  /// The verified reading for a set of seals: each origin whose latest is known, and all of them weighted by what each
-  /// committed: <c>100 * sum(min(max(sealed_through - 1, 0), latest)) / sum(latest)</c>.
+  /// The verified reading for a set of seals: each origin whose latest is known, with its unverified lag
+  /// (<c>latest - min(max(sealed_through - 1, 0), latest)</c>, #3164), and all of them weighted by what each committed:
+  /// <c>100 * sum(min(max(sealed_through - 1, 0), latest)) / sum(latest)</c>.
   /// </summary>
   /// <param name="seals">The seals the ledger gauges read.</param>
   /// <returns>The reading, reported; its roll-up is null when no origin's latest is known.</returns>
@@ -46,9 +47,11 @@ public static class IntegrityCompletion {
       if (VerifiedPercent(seal.SealedThrough, seal.LatestCommitSequence) is not { } percent) {
         continue;
       }
-      origins.Add(new OriginVerifiedPercent(seal.OriginServiceId, percent));
       var latest = Math.Max(seal.LatestCommitSequence!.Value, 0);
-      verified += _verifiedThrough(seal.SealedThrough, latest);
+      var through = _verifiedThrough(seal.SealedThrough, latest);
+      // #3164: the unverified lag, from the same two numbers as the percentage, for unverified_sequences and the health log.
+      origins.Add(new OriginVerifiedPercent(seal.OriginServiceId, percent) { UnverifiedSequences = latest - through });
+      verified += through;
       committed += latest;
     }
     return new IntegrityVerifiedReading { Reported = true, Origins = origins, AllOrigins = _weighted(origins.Count, verified, committed) };

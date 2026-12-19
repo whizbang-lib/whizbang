@@ -59,6 +59,26 @@ internal static class ArchivedStreamHistorySql {
     $"COALESCE(e.version < (SELECT a.version FROM {prefix}wh_event_store a WHERE a.stream_id = {stream} AND a.event_id = {before}), "
     + $"e.event_id < {before})";
 
+  /// <summary>
+  /// #3193: the commit sequence of <c>@EventId</c> wherever the event lives: the hot store's (null while it is not stamped
+  /// yet), else the one the table archive kept, else the one an object archive's position index kept (#2701). A replay
+  /// that starts after an archived event reads where it starts here; read as unstamped, it would leave out every stamped
+  /// collective after it (#3154). Null for an event the store never held. Each lookup is a probe by the event id, and the
+  /// archives are read only for an event the hot store does not hold.
+  /// </summary>
+  /// <param name="prefix">The schema prefix (<see cref="PgIdentifier.QualifyPrefix"/>), empty for the search path.</param>
+  /// <returns>The statement; one nullable <c>bigint</c> column.</returns>
+  internal static string CommitSequenceOf(string prefix) => $"""
+    SELECT CASE
+             WHEN h.held THEN h.commit_sequence
+             ELSE COALESCE(
+               (SELECT a.commit_sequence FROM {prefix}wh_event_archive a WHERE a.event_id = @EventId),
+               (SELECT p.commit_sequence FROM {prefix}wh_archived_event_positions p WHERE p.event_id = @EventId))
+           END
+    FROM (SELECT count(*) > 0 AS held, max(e.commit_sequence) AS commit_sequence
+          FROM {prefix}wh_event_store e WHERE e.event_id = @EventId) h
+    """;
+
   /// <summary>Whether the stream holds a hot event ordered before <c>@BeforeEventId</c>, or has archived history.</summary>
   /// <param name="prefix">The schema prefix (<see cref="PgIdentifier.QualifyPrefix"/>), empty for the search path.</param>
   /// <returns>The statement; one <c>boolean</c> column.</returns>

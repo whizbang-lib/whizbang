@@ -87,6 +87,8 @@ public interface IInboxChannelWriter {
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerAcquisitionBoundsTests.cs:WorkingSetFull_ClaimsLeaseNoNewInboxRows_UntilItDrainsAsync</tests>
   bool InboxAcquisitionDeferred => false;
 
+  /// <summary>Distinct stream IDs for inbox rows currently held in flight (#3194).</summary>
+  IEnumerable<Guid> InFlightStreams => [];
 
   /// <summary>Signals that no more work will be written.</summary>
   void Complete();

@@ -216,14 +216,22 @@ internal sealed class LiveTraffic(LiveTrafficOptions options) : ConvergenceCapab
                 + $"{string.Join(", ", namedById.Concat(liveStreamsAsked).Concat(asked).Take(3))})");
     }
     // The first two cycles are the era's own history settling; from the third, a seal short of the head with nothing in the
-    // stores to explain it is the traffic's, when the pair seals once the traffic stops.
-    var lagging = _timeline.Where(t => t.Cycle >= 3 && t.Blockers == 0 && t.Seal < t.Sealable).ToList();
+    // stores to explain it for a whole cycle is the traffic's, when the pair seals once the traffic stops.
+    var lagging = LaggingCycles(_timeline);
     if (lagging.Count > 0 && census.Sealed) {
       found |= CapabilityFinding.SealFellBehindTheMovingHead;
       Notes.Add("the seal fell behind the moving head: " + string.Join("; ", lagging.Select(t => $"cycle {t.Cycle} at {t.Seal} of {t.Sealable}")));
     }
     return Task.FromResult(found);
   }
+
+  /// <summary>The cycles whose seal fell behind the moving head: from the third, a seal short of the sealable head when the
+  /// census names nothing to explain it, neither after this cycle nor after the one before. A census is taken after its cycle,
+  /// so a blocker it no longer names may have cleared after that cycle's audit ran; the seal can move only on the next audit,
+  /// and the cycle a blocker clears in is the history settling, not the traffic's lag.</summary>
+  internal static IReadOnlyList<(int Cycle, long Seal, long Sealable, int Blockers)> LaggingCycles(
+      IReadOnlyList<(int Cycle, long Seal, long Sealable, int Blockers)> timeline) =>
+    [.. timeline.Where((t, i) => t.Cycle >= 3 && t.Blockers == 0 && t.Seal < t.Sealable && i > 0 && timeline[i - 1].Blockers == 0)];
 
   private async Task _writeAsync(ConvergencePair pair, int cycle) {
     var h = pair.Harness;

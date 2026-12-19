@@ -1737,6 +1737,8 @@ public partial class DapperWorkCoordinator(
     __scope.Connection.Notice += OnClaimNotice;
     // #2611: a stale queue table the claim's statistics refresh could not analyze is counted and warned, once per back-off.
     var statisticsSkips = QueueStatisticsRefreshNotices.Watch(__scope.Connection, _metrics, _logger);
+    // #3155: a perspective claim that ran without its stream-order indexes is counted, and warned the first time.
+    var unindexedClaims = PerspectiveClaimIndexNotices.Watch(__scope.Connection, _metrics, _logger);
     // #2832: the inbox's copy into the event store runs inside the claim; a collision it refuses is counted here.
     using var collisions = DerivedIdCollisionNotices.Watch(__scope.Connection, _metrics, _logger);
     IEnumerable<ClaimWorkRow> rows;
@@ -1751,7 +1753,9 @@ public partial class DapperWorkCoordinator(
           prefix + "claim_work(@Id, @Svc, @Host, @Pid, @Max, @Part, @Lease, @Fresh, @Rows, @Steal, @Persp, "
           + "p_assignment_epoch => @AssignmentEpoch, p_assignment_revision => @AssignmentRevision, p_alive_lock_held => @AliveLockHeld, "
           + "p_lifecycle_phase => @LifecyclePhase, p_acquire_inbox => @AcquireInbox, p_derivation_scheme => @DerivationScheme, "
-          + "p_drain_stores => @DrainStores, p_minimum_share => @MinimumWorkShare, p_outbox_head_overfetch => @OutboxHeadOverfetch)",
+          + "p_drain_stores => @DrainStores, p_minimum_share => @MinimumWorkShare, p_outbox_head_overfetch => @OutboxHeadOverfetch, "
+          + "p_in_flight_outbox_streams => @InFlightOutboxStreams, p_in_flight_inbox_streams => @InFlightInboxStreams, "
+          + "p_in_flight_perspective_streams => @InFlightPerspectiveStreams)",
           "@Id", "@Part", epochColumn: "PartitionEpoch", partitionColumn: "TenurePartition"),
         new {
           Id = request.InstanceId,
@@ -1783,11 +1787,16 @@ public partial class DapperWorkCoordinator(
           request.MinimumWorkShare,
           // 1340 (#3104): how many candidate rows per outbox stream head the claim reads, as the host configured.
           request.OutboxHeadOverfetch,
+          // 1486 (#3194): leased streams whose drain/rewind/dispatch is actively in flight on this instance.
+          InFlightOutboxStreams = request.InFlightOutboxStreams?.Count > 0 ? request.InFlightOutboxStreams.ToArray() : null,
+          InFlightInboxStreams = request.InFlightInboxStreams?.Count > 0 ? request.InFlightInboxStreams.ToArray() : null,
+          InFlightPerspectiveStreams = request.InFlightPerspectiveStreams?.Count > 0 ? request.InFlightPerspectiveStreams.ToArray() : null,
         },
         commandTimeout: CoordinatorCommandTimeout.SECONDS);
     } finally {
       __scope.Connection.Notice -= OnClaimNotice;
       statisticsSkips.Dispose();
+      unindexedClaims.Dispose();
     }
     // #2554: a claim that waited for a map is counted, and warned once per streak; one that had a map ends the streak.
     CoordinatorOwnershipNotices.ReportPartitionMap(mapUnavailable, _metrics, _logger);

@@ -139,7 +139,7 @@ public sealed partial class IntegrityAuditWorker(
   /// </summary>
   private async Task _runSealRecheckAloneAsync(CancellationToken cancellationToken) {
     // #2910: on the maintainer, the sweep runs on a heavy maintenance-lane slot, recycled after it.
-    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, cancellationToken).ConfigureAwait(false);
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, $"{nameof(IntegrityAuditWorker)}.SealRecheck", cancellationToken).ConfigureAwait(false);
     using var priorityScope = Whizbang.Core.Priority.PriorityContext.Enter(Whizbang.Core.Priority.WorkPriority.BACKGROUND);
     var services = scope.ServiceProvider;
     var coordinator = services.GetService<IWorkCoordinator>();
@@ -278,7 +278,33 @@ public sealed partial class IntegrityAuditWorker(
       var reason = _withheldReason(decision);
       LogCoverageGapsNeedOperator(_logger, count, perspective, reason);
     }
+    await _recordCoverageGapStreamsAsync(services, coordinator, gaps, cancellationToken).ConfigureAwait(false);
   }
+
+  /// <summary>
+  /// #3164: records the streams this page of the coverage walk found a gap in as the service's
+  /// <see cref="IntegrityHealthFacts.COVERAGE_GAP_STREAMS"/> fact, for the health report: what the audit found, never a walk
+  /// of its own. A page found empty records zero. A failed write is logged and costs the report one audit's count; the
+  /// audit goes on.
+  /// </summary>
+  private async Task _recordCoverageGapStreamsAsync(
+      IServiceProvider services, IWorkCoordinator coordinator, IReadOnlyList<PerspectiveCoverageGap> gaps,
+      CancellationToken cancellationToken) {
+    var streams = gaps.Select(g => g.StreamId).Distinct().Count();
+    try {
+      await coordinator.IntegrityRecordHealthFactAsync(Guid.Empty, IntegrityHealthFacts.COVERAGE_GAP_STREAMS, streams,
+        (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow(), cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+      LogCoverageGapFactNotRecorded(_logger, streams, ex);
+    }
+  }
+
+  [LoggerMessage(EventId = 102, Level = LogLevel.Warning,
+    Message = "Integrity audit found {Streams} coverage-gap stream(s) but could not record the count for the integrity health " +
+              "report; the report states the previous audit's count until the next audit records one (#3164)")]
+  private static partial void LogCoverageGapFactNotRecorded(ILogger logger, int streams, Exception ex);
 
   private static readonly IReadOnlySet<(string Perspective, Guid Stream)> _noRefusals = new HashSet<(string, Guid)>();
 
@@ -318,7 +344,7 @@ public sealed partial class IntegrityAuditWorker(
   [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "One audit cycle runs the local half (verification, epoch drift, gap reports, optional rebuild) and the cross-service half (ask each reachable origin), and its return value distinguishes a cycle that asked nobody from a deployment with nobody to ask. Both halves feed that one answer.")]
   private async Task<bool> _runAuditCoreAsync(bool forceFullCompare, bool forceRecheck, CancellationToken cancellationToken) {
     // #2910: on the maintainer, the sweep runs on a heavy maintenance-lane slot, recycled after it.
-    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, cancellationToken).ConfigureAwait(false);
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, $"{nameof(IntegrityAuditWorker)}.Audit", cancellationToken).ConfigureAwait(false);
     using var priorityScope = Whizbang.Core.Priority.PriorityContext.Enter(Whizbang.Core.Priority.WorkPriority.BACKGROUND);   // system work nobody waits on: everything dispatched here inherits background
     var services = scope.ServiceProvider;
     var coordinator = services.GetService<IWorkCoordinator>();

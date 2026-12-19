@@ -1,0 +1,187 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Whizbang.Core.Messaging;
+
+namespace Whizbang.Core.Observability;
+
+/// <summary>
+/// Writes the integrity health report to the logs (#3164), for an operator who reads no metrics: one line per origin pair
+/// that is not healthy, at <see cref="IntegrityHealthLogOptions.Level"/>, every <see cref="IntegrityHealthLogOptions.Interval"/>;
+/// one Information line for the service when every pair is healthy; and, between reports, a line at once for a pair that
+/// became unhealthy or healthy again, and for the service turning healthy or not.
+/// </summary>
+/// <remarks>
+/// The maintenance tick of the instance holding the maintainer duty hands it each report it builds
+/// (<see cref="StreamIntegrityMetrics.HealthReport"/>), so only one instance reports. Every number it logs is a number of
+/// that report, which reads the gauges' readings: the log never computes one of its own. Output is bounded: at most one
+/// line per pair and one for the service per report, whatever the size of the backlog behind them.
+/// </remarks>
+/// <docs>resilience/stream-integrity#integrity-health-report</docs>
+/// <tests>tests/Whizbang.Core.Tests/Observability/IntegrityHealthLogTests.cs</tests>
+public sealed partial class IntegrityHealthLog {
+  private readonly IntegrityHealthLogOptions _options;
+  private readonly ILogger _logger;
+  private readonly Lock _gate = new();
+
+  // What the last report left: whether one was logged, when the last full one was, and what was unhealthy then.
+  private bool _known;
+  private DateTimeOffset _lastFull;
+  private HashSet<Guid> _unhealthyPairs = [];
+  private bool _serviceUnhealthy;
+
+  /// <summary>Creates the log.</summary>
+  /// <param name="options">The integrity options; <see cref="StreamIntegrityOptions.HealthLog"/> is read.</param>
+  /// <param name="logger">Where the report is written.</param>
+  public IntegrityHealthLog(IOptions<StreamIntegrityOptions> options, ILogger<IntegrityHealthLog> logger) {
+    ArgumentNullException.ThrowIfNull(options);
+    ArgumentNullException.ThrowIfNull(logger);
+    _options = options.Value.HealthLog;
+    _logger = logger;
+  }
+
+  /// <summary>
+  /// Logs what <paramref name="report"/> calls for at <paramref name="now"/>: the full report when none was logged yet or
+  /// the interval has passed since the last, otherwise only the changes of state. A report that was not taken logs nothing.
+  /// </summary>
+  /// <param name="report">The report the maintenance tick built.</param>
+  /// <param name="now">The tick's clock.</param>
+  public void Observe(IntegrityHealthReport report, DateTimeOffset now) {
+    ArgumentNullException.ThrowIfNull(report);
+    if (!_options.Enabled || !report.Reported) {
+      return;
+    }
+    var unhealthy = report.Pairs.Where(p => !p.Healthy).ToList();
+    var serviceUnhealthy = !report.ServiceHealthy;
+    lock (_gate) {
+      if (!_known || now - _lastFull >= _options.Interval) {
+        _logFull(report, unhealthy, serviceUnhealthy);
+        _lastFull = now;
+        _known = true;
+      } else {
+        _logChanges(report, unhealthy, serviceUnhealthy);
+      }
+      _unhealthyPairs = [.. unhealthy.Select(p => p.OriginServiceId)];
+      _serviceUnhealthy = serviceUnhealthy;
+    }
+  }
+
+  /// <summary>
+  /// Forgets what was logged, so the next report is logged in full at once: called when this instance stops holding the
+  /// maintainer duty, so the instance that holds it next (this one again, later) states the whole picture.
+  /// </summary>
+  public void Reset() {
+    lock (_gate) {
+      _known = false;
+      _unhealthyPairs = [];
+      _serviceUnhealthy = false;
+    }
+  }
+
+  private void _logFull(IntegrityHealthReport report, List<IntegrityPairReport> unhealthy, bool serviceUnhealthy) {
+    foreach (var pair in unhealthy) {
+      _logPair(report, pair);
+    }
+    if (serviceUnhealthy) {
+      _logService(report);
+    }
+    if (report.Healthy) {
+      _logHealthy(report);
+    }
+  }
+
+  private void _logChanges(IntegrityHealthReport report, List<IntegrityPairReport> unhealthy, bool serviceUnhealthy) {
+    foreach (var pair in unhealthy.Where(p => !_unhealthyPairs.Contains(p.OriginServiceId))) {
+      _logPair(report, pair);
+    }
+    foreach (var pair in report.Pairs.Where(p => p.Healthy && _unhealthyPairs.Contains(p.OriginServiceId))) {
+      LogPairRecovered(_logger, pair.OriginServiceName, pair.OriginServiceId, pair.SealedThrough);
+    }
+    if (serviceUnhealthy && !_serviceUnhealthy) {
+      _logService(report);
+    }
+    if (report.Healthy && (_unhealthyPairs.Count > 0 || _serviceUnhealthy)) {
+      _logHealthy(report);
+    }
+  }
+
+  private void _logPair(IntegrityHealthReport report, IntegrityPairReport pair) {
+    if (!_logger.IsEnabled(_options.Level)) {
+      return;
+    }
+    var why = _why(pair.Reason!);
+    var facts = _facts(pair.Facts);
+    var coverageGaps = report.CoverageGapStreams;
+    LogPairUnhealthy(_logger, _options.Level, pair.OriginServiceName, pair.OriginServiceId, pair.SealedThrough,
+      pair.LatestCommitSequence, pair.UnverifiedSequences, pair.VerifiedPercent, why, pair.UnhealableBuckets,
+      pair.ExhaustedBuckets, pair.UnplacedHeldEvents, pair.AwaitingOperator, pair.StreamsHeld, pair.StreamsHeldCapped,
+      coverageGaps, facts, IntegrityHealthReport.DOCS_LINK);
+  }
+
+  private void _logService(IntegrityHealthReport report) {
+    if (!_logger.IsEnabled(_options.Level)) {
+      return;
+    }
+    var facts = _facts(report.ServiceFacts);
+    var coverageGaps = report.CoverageGapStreams;
+    LogServiceUnhealthy(_logger, _options.Level, coverageGaps, facts, IntegrityHealthReport.DOCS_LINK);
+  }
+
+  private void _logHealthy(IntegrityHealthReport report) =>
+    LogAllHealthy(_logger, report.VerifiedPercentAllOrigins, report.RepairCloseRatioPercent, _options.Interval);
+
+  // Why a pair is not healthy, in words, with the reason's code an operator can search for.
+  private static string _why(string reason) => reason switch {
+    IntegrityPairReport.PINNED => "repair gave up on a discrepancy at or above it (pinned)",
+    IntegritySealStops.SEALED_EPOCH =>
+      "its first unproven position lies inside one of the origin's sealed epochs, which no narrower window can compare (sealed_epoch)",
+    IntegritySealStops.HELD_EVENTS =>
+      "the window above it matches only with events held without the origin's position that could not be placed in it (held_events)",
+    IntegrityPairReport.AWAITING_OPERATOR => "events held without the origin's position were escalated to an operator and are still unsettled (awaiting_operator)",
+    IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES =>
+      "legacy composite children held without the origin's position have the origin's copy beside them in their streams: " +
+      "duplicates an operator can clear now (" + IntegrityHealthReport.LEGACY_DUPLICATES_DOCS_LINK + ") (legacy_child_eligible_duplicates)",
+    _ => string.Create(CultureInfo.InvariantCulture, $"the health fact '{reason}' is above zero"),
+  };
+
+  // The facts as name=value, in the order recorded; "none" when there are none.
+  private static string _facts(IReadOnlyList<IntegrityHealthFact> facts) =>
+    facts.Count == 0
+      ? "none"
+      : string.Join(", ", facts.Select(f => string.Create(CultureInfo.InvariantCulture, $"{f.Name}={f.Value}")));
+
+  [SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "A source-generated log message: each parameter is a structured field an operator filters or alerts on (origin, positions, counts, reason), so a parameter object would hide them from the log.")]
+  [LoggerMessage(EventId = 31640,
+    Message = "Integrity health: data from origin '{OriginServiceName}' ({OriginServiceId}) is not verified past its seal, which " +
+              "stands at {SealedThrough} against the origin's last checkpoint at {LatestCommitSequence}: {UnverifiedSequences} " +
+              "sequences unverified ({VerifiedPercent}% verified). The seal stops because {Reason}. Repair gave up on " +
+              "{UnhealableBuckets} unhealable and {ExhaustedBuckets} exhausted discrepancies at or above the seal; " +
+              "{UnplacedHeldEvents} events are held without the origin's position ({AwaitingOperator} awaiting an operator); " +
+              "the seal holds {StreamsHeld} streams from archiving (capped: {StreamsHeldCapped}); this service has " +
+              "{CoverageGapStreams} coverage-gap streams; facts: {Facts}. What to do: {DocsLink} (#3164)")]
+  static partial void LogPairUnhealthy(ILogger logger, LogLevel level, string originServiceName, Guid originServiceId,
+    long? sealedThrough, long? latestCommitSequence, long? unverifiedSequences, double? verifiedPercent, string reason,
+    long unhealableBuckets, long exhaustedBuckets, long unplacedHeldEvents, long awaitingOperator, long? streamsHeld,
+    bool streamsHeldCapped, long coverageGapStreams, string facts, string docsLink);
+
+  [LoggerMessage(EventId = 31641,
+    Message = "Integrity health: this service is not healthy: {CoverageGapStreams} coverage-gap streams (settled history a " +
+              "registered perspective never folded, as the audit's last coverage walk found); facts: {Facts}. What to do: " +
+              "{DocsLink} (#3164)")]
+  static partial void LogServiceUnhealthy(ILogger logger, LogLevel level, long coverageGapStreams, string facts, string docsLink);
+
+  [LoggerMessage(EventId = 31642, Level = LogLevel.Information,
+    Message = "Integrity health: every origin pair is healthy: no seal is pinned or stopped, no held event awaits an operator, " +
+              "and no health fact is above zero ({VerifiedPercentAllOrigins}% of the history the origins announced is " +
+              "verified; repair close ratio {RepairCloseRatioPercent}%). The next report is in {Interval} (#3164)")]
+  static partial void LogAllHealthy(ILogger logger, double? verifiedPercentAllOrigins, double? repairCloseRatioPercent, TimeSpan interval);
+
+  [LoggerMessage(EventId = 31643, Level = LogLevel.Information,
+    Message = "Integrity health: origin '{OriginServiceName}' ({OriginServiceId}) is healthy again: nothing stops its seal, " +
+              "which stands at {SealedThrough} (#3164)")]
+  static partial void LogPairRecovered(ILogger logger, string originServiceName, Guid originServiceId, long? sealedThrough);
+}

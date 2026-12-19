@@ -51,4 +51,17 @@ public class IntegrityEpochGridTests {
   public async Task IsWithinOneEpoch_IsTrueOnlyForARangeInsideOneSealedEpochAsync(long from, long until, bool expected) {
     await Assert.That(_grid.IsWithinOneEpoch(from, until)).IsEqualTo(expected);
   }
+
+  // #3157: the grid's two operations, which the alignment above reads and SQL's wh_epoch_of and wh_epoch_start mirror.
+  [Test]
+  [Arguments(0L, 10L, 0L, 0L)]
+  [Arguments(9L, 10L, 0L, 0L)]     // the last position of the first epoch
+  [Arguments(10L, 10L, 1L, 10L)]   // a boundary is the first position of its epoch
+  [Arguments(16L, 10L, 1L, 10L)]
+  [Arguments(-1L, 10L, 0L, 0L)]    // the no-position mark: truncating division, as SQL's integer division
+  [Arguments(250L, 100L, 2L, 200L)]
+  public async Task EpochOf_AndEpochStart_MapAPositionToItsEpochAndBackAsync(long position, long width, long epoch, long start) {
+    await Assert.That(IntegrityEpochGrid.EpochOf(position, width)).IsEqualTo(epoch);
+    await Assert.That(IntegrityEpochGrid.EpochStart(epoch, width)).IsEqualTo(start);
+  }
 }

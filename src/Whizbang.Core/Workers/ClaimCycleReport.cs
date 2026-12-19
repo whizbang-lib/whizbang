@@ -72,7 +72,17 @@ public sealed partial class ClaimCycleReport {
   /// <param name="claimedAnything">Whether the cycle returned any work.</param>
   /// <param name="wasRepeat">Whether the returned work set matched the previous cycle's.</param>
   /// <param name="logger">Logger for the stall and recovery lines.</param>
-  public void Record(bool claimedAnything, bool wasRepeat, ILogger logger) {
+  public void Record(bool claimedAnything, bool wasRepeat, ILogger logger) =>
+    Record(claimedAnything, wasRepeat, logger, details: null);
+
+  /// <summary>
+  /// Records one claim cycle and reports a stall (with repeating stream diagnostics when provided) or a recovery when the state changes.
+  /// </summary>
+  /// <param name="claimedAnything">Whether the cycle returned any work.</param>
+  /// <param name="wasRepeat">Whether the returned work set matched the previous cycle's.</param>
+  /// <param name="logger">Logger for the stall and recovery lines.</param>
+  /// <param name="details">Optional summary of the repeating streams, oldest repeat age, and active perspectives.</param>
+  public void Record(bool claimedAnything, bool wasRepeat, ILogger logger, ClaimRepeatDetails? details) {
     ArgumentNullException.ThrowIfNull(logger);
 
     TotalCycles++;
@@ -87,7 +97,7 @@ public sealed partial class ClaimCycleReport {
     if (claimedAnything && wasRepeat) {
       _repeatStreak++;
       if (_repeatStreak >= _nextWarnAt) {
-        LogClaimStalled(logger, _repeatStreak, RepeatCycles, ProductiveCycles);
+        _emitStallWarning(logger, details);
         // Back off geometrically. A stalled loop keeps polling, so one line per cycle would bury
         // the incident in its own alert volume; going silent instead would hide how long it lasted.
         _nextWarnAt = _repeatStreak * 4;
@@ -106,6 +116,45 @@ public sealed partial class ClaimCycleReport {
     }
   }
 
+  private void _emitStallWarning(ILogger logger, ClaimRepeatDetails? details) {
+    if (details is null) {
+      LogClaimStalled(logger, _repeatStreak, RepeatCycles, ProductiveCycles);
+      return;
+    }
+
+    var ageSeconds = details.OldestLeaseAge is { } age ? (long)age.TotalSeconds : 0L;
+    var summary = string.Create(
+      System.Globalization.CultureInfo.InvariantCulture,
+      $"outbox={details.OutboxStreams.Count}, inbox={details.InboxStreams.Count}, perspective={details.PerspectiveStreams.Count}, oldestRepeatAgeSeconds={ageSeconds}");
+    var activePerspectives = details.Perspectives.Count > 0 ? string.Join(", ", details.Perspectives.Take(5)) : "none";
+    LogClaimStalledDetailed(
+      logger,
+      _repeatStreak,
+      RepeatCycles,
+      ProductiveCycles,
+      summary,
+      _formatSampleStreams(details),
+      activePerspectives);
+  }
+
+  private static string _formatSampleStreams(ClaimRepeatDetails details) {
+    const int MAX_SAMPLES = 5;
+    var samples = new List<string>(MAX_SAMPLES);
+    _appendSampleStreams(samples, "outbox", details.OutboxStreams, MAX_SAMPLES);
+    _appendSampleStreams(samples, "inbox", details.InboxStreams, MAX_SAMPLES);
+    _appendSampleStreams(samples, "perspective", details.PerspectiveStreams, MAX_SAMPLES);
+    return samples.Count > 0 ? string.Join(", ", samples) : "none";
+  }
+
+  private static void _appendSampleStreams(List<string> samples, string kind, IReadOnlyList<Guid> streams, int maxSamples) {
+    foreach (var id in streams) {
+      if (samples.Count >= maxSamples) {
+        return;
+      }
+      samples.Add($"{kind}:{id}");
+    }
+  }
+
   [LoggerMessage(
     EventId = 92,
     Level = LogLevel.Warning,
@@ -116,8 +165,39 @@ public sealed partial class ClaimCycleReport {
   static partial void LogClaimStalled(ILogger logger, int repeatStreak, long repeatCycles, long productiveCycles);
 
   [LoggerMessage(
+    EventId = 94,
+    Level = LogLevel.Warning,
+    Message = "Claim loop has re-offered the SAME work set {RepeatStreak} consecutive times: "
+            + "{Summary}, activePerspectives=[{ActivePerspectives}], sampleStreams=[{SampleStreams}]. "
+            + "Totals so far: {RepeatCycles} repeat cycles, {ProductiveCycles} productive cycles.")]
+  static partial void LogClaimStalledDetailed(
+    ILogger logger,
+    int repeatStreak,
+    long repeatCycles,
+    long productiveCycles,
+    string summary,
+    string sampleStreams,
+    string activePerspectives);
+
+  [LoggerMessage(
     EventId = 93,
     Level = LogLevel.Information,
-    Message = "Claim loop recovered after {RepeatStreak} repeated cycles — fresh work claimed.")]
+    Message = "Claim loop recovered after {RepeatStreak} repeated cycles: fresh work claimed.")]
   static partial void LogClaimRecovered(ILogger logger, int repeatStreak);
 }
+
+/// <summary>
+/// Diagnostic snapshot of the repeating streams in a stalled claim cycle (#3194).
+/// </summary>
+/// <param name="OutboxStreams">Repeating outbox stream IDs.</param>
+/// <param name="InboxStreams">Repeating inbox stream IDs.</param>
+/// <param name="PerspectiveStreams">Repeating perspective stream IDs.</param>
+/// <param name="OldestLeaseAge">Time elapsed since the earliest repeating stream first began repeating, if known.</param>
+/// <param name="Perspectives">Distinct perspective names currently draining on repeating perspective streams.</param>
+/// <docs>operations/workers/claim-worker</docs>
+public sealed record ClaimRepeatDetails(
+  IReadOnlyList<Guid> OutboxStreams,
+  IReadOnlyList<Guid> InboxStreams,
+  IReadOnlyList<Guid> PerspectiveStreams,
+  TimeSpan? OldestLeaseAge,
+  IReadOnlyList<string> Perspectives);

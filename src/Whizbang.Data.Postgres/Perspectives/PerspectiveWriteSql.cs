@@ -48,10 +48,11 @@ internal static class PerspectiveWriteSql {
   /// also binds <c>@fp</c><i>n</i> and <c>@fe</c><i>n</i>, and the statement holds each row's partition at that epoch
   /// (#2556): as the id of an insert or upsert, as a predicate of an update.
   /// </summary>
-  internal static string RowStatement(PerspectiveWriteShape shape, int rowCount, PerspectiveWriteFence? fence = null, string? cursorPrefix = null) =>
+  internal static string RowStatement(
+      PerspectiveWriteShape shape, int rowCount, PerspectiveWriteFence? fence = null, string? cursorPrefix = null, string eventStorePrefix = "") =>
     shape.Operation == PerspectiveWriteOperation.Update
-      ? _update(shape, rowCount, fence, cursorPrefix)
-      : _insert(shape, rowCount, fence, cursorPrefix);
+      ? _update(shape, rowCount, fence, cursorPrefix, eventStorePrefix)
+      : _insert(shape, rowCount, fence, cursorPrefix, eventStorePrefix);
 
   /// <summary>
   /// The purge of a table's rows, by id. With a fence it binds <c>@fps</c> and <c>@fes</c> beside <c>@ids</c> and holds
@@ -107,7 +108,7 @@ internal static class PerspectiveWriteSql {
     !string.IsNullOrWhiteSpace(storeType)
     && storeType.All(c => char.IsAsciiLetterOrDigit(c) || c is ' ' or '_' or '(' or ')' or ',' or '[' or ']' or '.');
 
-  private static string _insert(PerspectiveWriteShape shape, int rowCount, PerspectiveWriteFence? fence, string? cursorPrefix) {
+  private static string _insert(PerspectiveWriteShape shape, int rowCount, PerspectiveWriteFence? fence, string? cursorPrefix, string eventStorePrefix) {
     var t = shape.Table;
     var sql = new StringBuilder("INSERT INTO ").Append(t)
       .Append(" (id, data, metadata, scope, created_at, updated_at, sys_created_at, sys_updated_at, version");
@@ -152,7 +153,7 @@ internal static class PerspectiveWriteSql {
       sql.Append(", ").Append(quoted).Append(" = EXCLUDED.").Append(quoted);
     }
     return sql.Append(" WHERE ")
-      .Append(PerspectiveRowVersionCommands.OrderingGuard(t, "EXCLUDED.metadata", shape.OrdersOnEventId))
+      .Append(PerspectiveRowVersionCommands.OrderingGuard(t, "EXCLUDED.metadata", shape.OrdersOnEventId, eventStorePrefix))
       .Append(" RETURNING id").ToString();
   }
 
@@ -167,7 +168,7 @@ internal static class PerspectiveWriteSql {
       cursorPrefix, held, "@cn" + row + "::text", "@cg" + row + "::bigint", "@ch" + row + "::uuid");
   }
 
-  private static string _update(PerspectiveWriteShape shape, int rowCount, PerspectiveWriteFence? fence, string? cursorPrefix) {
+  private static string _update(PerspectiveWriteShape shape, int rowCount, PerspectiveWriteFence? fence, string? cursorPrefix, string eventStorePrefix) {
     var t = shape.Table;
     var sql = new StringBuilder("UPDATE ").Append(t)
       .Append(" SET data = r.data, metadata = r.metadata, updated_at = CASE WHEN @wb_suppressactivity THEN ")
@@ -201,7 +202,7 @@ internal static class PerspectiveWriteSql {
     }
     sql.Append(") WHERE ").Append(t).Append(".id = r.id").Append(PerspectiveLifeKeys.LivePredicate(shape.KeyShape, t + "."))
       .Append(" AND ").Append(t).Append(".xmin = r.expected AND (")
-      .Append(PerspectiveRowVersionCommands.OrderingGuard(t, "r.metadata", shape.OrdersOnEventId)).Append(')');
+      .Append(PerspectiveRowVersionCommands.OrderingGuard(t, "r.metadata", shape.OrdersOnEventId, eventStorePrefix)).Append(')');
     if (fence is not null) {
       sql.Append(SQL_AND).Append(fence.Hold("r.wb_fp", "r.wb_fe"));
     }

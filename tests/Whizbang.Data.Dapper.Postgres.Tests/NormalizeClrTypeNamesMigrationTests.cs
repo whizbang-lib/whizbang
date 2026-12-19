@@ -43,13 +43,8 @@ public class NormalizeClrTypeNamesMigrationTests {
     if (_testDatabaseName is null) {
       return;
     }
-    try {
-      await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-      await admin.OpenAsync();
-      await admin.ExecuteAsync($@"SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-        WHERE datname = '{_testDatabaseName}' AND pid <> pg_backend_pid()");
-      await admin.ExecuteAsync($"DROP DATABASE IF EXISTS {_testDatabaseName} WITH (FORCE)");
-    } catch { /* ignore */ }
+    // Ends the test's sessions and drops its database under the setup guard, never failing the test for tidying up (#3174).
+    await PerTestDatabaseFactory.DropAsync(_testDatabaseName);
     _testDatabaseName = null;
     _connectionString = null;
   }

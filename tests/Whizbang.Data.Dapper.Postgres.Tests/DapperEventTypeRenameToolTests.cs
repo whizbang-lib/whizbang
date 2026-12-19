@@ -8,7 +8,6 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core;
 using Whizbang.Data.Dapper.Postgres;
-using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 
@@ -21,47 +20,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// Verifies drift detection and the cross-table UPDATE executed in a single transaction.
 /// </summary>
 [Category("Integration")]
-public class DapperEventTypeRenameToolTests {
-  private string? _testDatabaseName;
-  private string? _connectionString;
-  private PostgresConnectionFactory? _connectionFactory;
-
-  [Before(Test)]
-  public async Task SetupAsync() {
-    await SharedPostgresContainer.InitializeAsync();
-
-    _testDatabaseName = (await PerTestDatabaseFactory.CreateAsync("dpeventrename")).Name;
-
-    var builder = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
-      Database = _testDatabaseName,
-      Timezone = "UTC",
-      IncludeErrorDetail = true
-    };
-    _connectionString = builder.ConnectionString;
-    _connectionFactory = new PostgresConnectionFactory(_connectionString);
-
-    var initializer = new PostgresSchemaInitializer(_connectionString);
-    await initializer.InitializeSchemaAsync();
-  }
-
-  [After(Test)]
-  public async Task TeardownAsync() {
-    if (_testDatabaseName != null) {
-      try {
-        await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-        await adminConnection.OpenAsync();
-        await adminConnection.ExecuteAsync($@"
-          SELECT pg_terminate_backend(pg_stat_activity.pid)
-          FROM pg_stat_activity
-          WHERE pg_stat_activity.datname = '{_testDatabaseName}'
-          AND pid <> pg_backend_pid()");
-        await adminConnection.ExecuteAsync($"DROP DATABASE IF EXISTS {_testDatabaseName} WITH (FORCE)");
-      } catch { /* ignore */ }
-      _testDatabaseName = null;
-      _connectionString = null;
-    }
-  }
-
+public class DapperEventTypeRenameToolTests : PostgresTestBase {
   [Test]
   public async Task DetectRenames_NoDrift_ReturnsEmptyAsync() {
     const string clr = "Old.Namespace.FooEvent, TestApp";
@@ -72,7 +31,7 @@ public class DapperEventTypeRenameToolTests {
     var catalog = new FakeCatalog([
       new MessageTypeCatalogEntry(typeof(SampleType), clr, "event", pinnedId)
     ]);
-    var tool = new DapperEventTypeRenameTool(catalog, _connectionFactory!);
+    var tool = new DapperEventTypeRenameTool(catalog, ConnectionFactory);
 
     var detected = await tool.DetectRenamesAsync();
 
@@ -90,7 +49,7 @@ public class DapperEventTypeRenameToolTests {
     var catalog = new FakeCatalog([
       new MessageTypeCatalogEntry(typeof(SampleType), newClr, "event", pinnedId)
     ]);
-    var tool = new DapperEventTypeRenameTool(catalog, _connectionFactory!);
+    var tool = new DapperEventTypeRenameTool(catalog, ConnectionFactory);
 
     var detected = await tool.DetectRenamesAsync();
 
@@ -115,7 +74,7 @@ public class DapperEventTypeRenameToolTests {
     var catalog = new FakeCatalog([
       new MessageTypeCatalogEntry(typeof(SampleType), newClr, "event", pinnedId)
     ]);
-    var tool = new DapperEventTypeRenameTool(catalog, _connectionFactory!);
+    var tool = new DapperEventTypeRenameTool(catalog, ConnectionFactory);
 
     await tool.ExecuteAsync();
 
@@ -153,7 +112,7 @@ public class DapperEventTypeRenameToolTests {
     var catalog = new FakeCatalog([
       new MessageTypeCatalogEntry(typeof(SampleType), newClr, "event", pinnedId)
     ]);
-    var tool = new DapperEventTypeRenameTool(catalog, _connectionFactory!);
+    var tool = new DapperEventTypeRenameTool(catalog, ConnectionFactory);
 
     await tool.ExecuteAsync();
     await tool.ExecuteAsync();
@@ -170,7 +129,7 @@ public class DapperEventTypeRenameToolTests {
     await _seedEventStoreAsync(oldClr);
 
     var catalog = new FakeCatalog([]);
-    var tool = new DapperEventTypeRenameTool(catalog, _connectionFactory!);
+    var tool = new DapperEventTypeRenameTool(catalog, ConnectionFactory);
 
     tool.Rename(oldClr, newClr);
     await tool.ExecuteAsync();
@@ -180,7 +139,7 @@ public class DapperEventTypeRenameToolTests {
   }
 
   private async Task _seedRegistryAsync(string clrTypeName, string pinnedId) {
-    await using var connection = new NpgsqlConnection(_connectionString);
+    await using var connection = new NpgsqlConnection(ConnectionString);
     await connection.OpenAsync();
     await connection.ExecuteAsync(
       @"INSERT INTO wh_message_type_registry (clr_type_name, pinned_id, kind, updated_at)
@@ -189,7 +148,7 @@ public class DapperEventTypeRenameToolTests {
   }
 
   private async Task _seedEventStoreAsync(string clrTypeName) {
-    await using var connection = new NpgsqlConnection(_connectionString);
+    await using var connection = new NpgsqlConnection(ConnectionString);
     await connection.OpenAsync();
     await connection.ExecuteAsync(
       @"INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, created_at)
@@ -198,7 +157,7 @@ public class DapperEventTypeRenameToolTests {
   }
 
   private async Task _seedInboxAsync(string clrTypeName) {
-    await using var connection = new NpgsqlConnection(_connectionString);
+    await using var connection = new NpgsqlConnection(ConnectionString);
     await connection.OpenAsync();
     await connection.ExecuteAsync(
       @"WITH m AS (
@@ -212,7 +171,7 @@ public class DapperEventTypeRenameToolTests {
   }
 
   private async Task _seedOutboxAsync(string clrTypeName) {
-    await using var connection = new NpgsqlConnection(_connectionString);
+    await using var connection = new NpgsqlConnection(ConnectionString);
     await connection.OpenAsync();
     await connection.ExecuteAsync(
       @"INSERT INTO wh_outbox (message_id, destination, message_type, envelope_type, event_data, metadata, stream_id, partition_number, is_event)
@@ -221,7 +180,7 @@ public class DapperEventTypeRenameToolTests {
   }
 
   private async Task _seedMessageAssociationsAsync(string clrTypeName) {
-    await using var connection = new NpgsqlConnection(_connectionString);
+    await using var connection = new NpgsqlConnection(ConnectionString);
     await connection.OpenAsync();
     await connection.ExecuteAsync(
       @"INSERT INTO wh_message_associations (message_type, association_type, target_name, service_name)
@@ -230,7 +189,7 @@ public class DapperEventTypeRenameToolTests {
   }
 
   private async Task<int> _countAsync(string table, string column, string value) {
-    await using var connection = new NpgsqlConnection(_connectionString);
+    await using var connection = new NpgsqlConnection(ConnectionString);
     await connection.OpenAsync();
     return await connection.ExecuteScalarAsync<int>(
       $"SELECT COUNT(*) FROM {table} WHERE {column} = @Value",

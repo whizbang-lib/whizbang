@@ -52,7 +52,11 @@ template's (`EFCoreSchemaTemplate`, #2167):
   alone matches a sibling's lock on its own copy of the table. Rule 8 (name the database) is not optional here.
 
 Fixtures that test the schema initializer itself still migrate an empty database through `PostgresSchemaInitializer`;
-that is what they test.
+that is what they test, and each says so on `SchemaTemplateGuardTests`' list. A fixture that only needs the migrated
+schema derives from `PostgresTestBase`: #3174 was `ClrTypeNameNormalizerParityTests` migrating an empty database in its
+own setup hook on Npgsql's default timeouts, which failed a test before its body ran (TUnit reports a failed
+`[Before(Test)]` as 0 ms) on a busy build server. It and four more fixtures that only read the migrated schema moved to
+the base class, and every fixture's teardown drops its database through `PerTestDatabaseFactory.DropAsync`.
 
 ## Classification (#2725)
 
@@ -99,9 +103,9 @@ Core shard, and the sum still fits.
 | Guard | Fails when |
 |---|---|
 | `TestIsolation/ParallelismPolicyGuardTests` | the base class serializes; any test holds the retired `PostgreSQL` key; a `[NotInParallel]` line has no reason; a class that serializes has a member that serializes too (TUnit ignores the member's keys); the assembly limit is missing; the live container's `max_connections` cannot hold the limit |
-| `TestIsolation/SchemaTemplateGuardTests` | the base class stops copying the template, applies the schema or migrations itself, or creates an empty database |
+| `TestIsolation/SchemaTemplateGuardTests` | the base class stops copying the template, applies the schema or migrations itself, or creates an empty database; a fixture creates an empty database and runs the schema initializer on it without being on the reasoned list of fixtures that test the initializer's pass (#3174), or the list names a fixture that no longer does |
 | `TestIsolation/BaseClassDatabaseOriginTests` | a base-class test's database lacks the current template's marker |
-| `TestIsolation/ScratchDatabaseLifecycleGuardTests` | a fixture issues its own `CREATE DATABASE` without being on the reasoned list (which only shrinks) |
+| `TestIsolation/ScratchDatabaseLifecycleGuardTests` | a fixture issues its own `CREATE DATABASE` or `DROP DATABASE` without being on the reasoned list (which only shrinks); drops go through `PerTestDatabaseFactory.DropAsync` (#3174) |
 | `Containers/DapperSchemaTemplateTests` | the template's steps, fingerprint, build, reuse, race, failure cleanup, sweep or per-copy values regress |
 
 ## Measured

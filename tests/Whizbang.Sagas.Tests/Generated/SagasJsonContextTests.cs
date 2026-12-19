@@ -266,4 +266,62 @@ public class SagasJsonContextTests {
     await Assert.That(((SagaCommittedEvent)commit!).FinalStatus).IsEqualTo(SagaStatus.Completed);
     await Assert.That(((SagaRolledBackEvent)cancel!).FinalStatus).IsNull();
   }
+
+  [Test]
+  [Arguments(typeof(SagaCompletionWatchdogTickEvent))]
+  [Arguments(typeof(SagaCompletionStalledEvent))]
+  [Arguments(typeof(SagaContinuationRequestedEvent))]
+  [Arguments(typeof(SagaCommittedEvent))]
+  [Arguments(typeof(SagaRolledBackEvent))]
+  [Arguments(typeof(SagaClosedEvent))]
+  [Arguments(typeof(SagaCanceledEvent))]
+  [Arguments(typeof(SagaAbandonedEvent))]
+  [Arguments(typeof(SagaAbandonDeadlineEvent))]
+  [Arguments(typeof(SagaReclaimDueEvent))]
+  [Arguments(typeof(SagaCancelAccepted))]
+  [Arguments(typeof(CancelSagaCommand))]
+  public async Task AllSagaFrameworkTypes_ResolveBothBareAndEnvelope_ViaRegistryAndBinderAsync(Type messageType) {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var binder = new Whizbang.Core.Messaging.MultiPassMessageTypeBinder();
+    var envelopeType = typeof(MessageEnvelope<>).MakeGenericType(messageType);
+
+    var bareWire = TypeNameFormatter.Format(messageType);
+    var bareVersioned = TypeNameFormatter.AssemblyQualifiedName(messageType);
+    var envWire = TypeNameFormatter.Format(envelopeType);
+    var envFormattedWithVersionedInner = Whizbang.Core.Messaging.EnvelopeTypeNameHelper.Format(bareVersioned);
+    var envVersioned = TypeNameFormatter.AssemblyQualifiedName(envelopeType);
+
+    await Assert.That(JsonContextRegistry.GetTypeInfoByName(bareWire, options)?.Type).IsEqualTo(messageType);
+    await Assert.That(JsonContextRegistry.GetTypeInfoByName(bareVersioned, options)?.Type).IsEqualTo(messageType);
+    await Assert.That(JsonContextRegistry.GetTypeInfoByName(envWire, options)?.Type).IsEqualTo(envelopeType);
+    await Assert.That(JsonContextRegistry.GetTypeInfoByName(envFormattedWithVersionedInner, options)?.Type).IsEqualTo(envelopeType);
+    await Assert.That(JsonContextRegistry.GetTypeInfoByName(envVersioned, options)?.Type).IsEqualTo(envelopeType);
+
+    await Assert.That(binder.Bind(bareWire)).IsEqualTo(messageType);
+    await Assert.That(binder.Bind(bareVersioned)).IsEqualTo(messageType);
+    await Assert.That(binder.Bind(envWire)).IsEqualTo(envelopeType);
+    await Assert.That(binder.Bind(envFormattedWithVersionedInner)).IsEqualTo(envelopeType);
+    await Assert.That(binder.Bind(envVersioned)).IsEqualTo(envelopeType);
+  }
+
+  [Test]
+  public async Task SagasAssembly_DeclaresTurnkeyRegistrar_AndRegisterIsIdempotentAsync() {
+    var attrs = typeof(Whizbang.Sagas.Generated.SagasJsonContextInitializer).Assembly
+      .GetCustomAttributes(typeof(WhizbangTurnkeyPackageAttribute), inherit: false)
+      .Cast<WhizbangTurnkeyPackageAttribute>()
+      .ToList();
+
+    await Assert.That(attrs.Any(a => a.Registrar == typeof(Whizbang.Sagas.Generated.SagasJsonContextInitializer))).IsTrue()
+      .Because("a host referencing Whizbang.Sagas without calling a Sagas API first must still load and register SagasJsonContextInitializer via its generated ModuleInitializer");
+
+    var registerMethod = typeof(Whizbang.Sagas.Generated.SagasJsonContextInitializer)
+      .GetMethod("Register", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static, Type.EmptyTypes);
+    await Assert.That(registerMethod).IsNotNull();
+
+    // Calling Register() multiple times must be idempotent and not duplicate registrations.
+    var beforeCount = JsonContextRegistry.RegisteredCount;
+    registerMethod!.Invoke(null, null);
+    registerMethod.Invoke(null, null);
+    await Assert.That(JsonContextRegistry.RegisteredCount).IsEqualTo(beforeCount);
+  }
 }

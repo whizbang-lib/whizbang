@@ -134,6 +134,9 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   /// <summary>True when the most recent claim re-offered the previous claim's work set.</summary>
   private bool _lastClaimWasRepeat;
 
+  /// <summary>First timestamp at which each repeating stream began its current repeat streak (#3194).</summary>
+  private readonly Dictionary<Guid, long> _repeatingStreamFirstSeen = [];
+
   /// <summary>
   /// Set once the work coordinator has been asked for outstanding work and answered that it cannot
   /// measure it. Latched rather than re-probed: a backend either implements the count or it does
@@ -539,7 +542,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         // so the backlog cannot drain even though the process is healthy and polling. From outside
         // that is indistinguishable from an idle service — modest CPU, no errors, no restarts — so
         // nothing reports it today. See ClaimCycleReport.
-        _cycleReport.Record(hadWork, _lastClaimWasRepeat, _logger);
+        var repeatDetails = _buildRepeatDetails(batch, hadWork, _lastClaimWasRepeat);
+        _cycleReport.Record(hadWork, _lastClaimWasRepeat, _logger, repeatDetails);
         _lastWorkSignature = signature;
 
         // Doorbell-liveness accounting (issue #505): on the empty→non-empty edge the store
@@ -1105,6 +1109,10 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     var acquireInbox = !_inboxChannel.InboxAcquisitionDeferred;
     _reportInboxAcquisition(acquireInbox);
 
+    var inFlightOutbox = _collectInFlightStreams(_outboxDrainChannel.InFlightStreams);
+    var inFlightInbox = _collectInFlightStreams(_inboxDrainChannel.InFlightStreams, _inboxChannel.InFlightStreams);
+    var inFlightPerspective = _collectInFlightStreams(_perspectiveDrainChannel.InFlightStreams);
+
     var claimStarted = _time.GetTimestamp();
     var batch = await coordinator.ClaimWorkAsync(new ClaimWorkRequest(
       InstanceId: _instanceProvider.InstanceId,
@@ -1138,6 +1146,10 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
       MinimumWorkShare = _options.MinimumWorkShare,
       // #2845: candidate outbox heads per head, so a claimer that loses a stream to a concurrent claim takes the next one.
       OutboxHeadOverfetch = Math.Max(1, _options.OutboxHeadOverfetch),
+      // #3194: skip re-offering leased streams whose drain, rewind, or dispatch is actively in flight on this instance.
+      InFlightOutboxStreams = inFlightOutbox,
+      InFlightInboxStreams = inFlightInbox,
+      InFlightPerspectiveStreams = inFlightPerspective,
     }, ct);
     var claimElapsed = _time.GetElapsedTime(claimStarted);
     _perspectiveMetrics?.ClaimDuration.Record(claimElapsed.TotalMilliseconds);
@@ -1434,6 +1446,84 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     foreach (var id in batch.InboxStreamIds) { hash.Add(id); }
     foreach (var id in batch.PerspectiveStreamIds) { hash.Add(id); }
     return hash.ToHashCode();
+  }
+
+  private static List<Guid>? _collectInFlightStreams(params IEnumerable<Guid>[] sources) {
+    HashSet<Guid>? seen = null;
+    List<Guid>? result = null;
+    foreach (var source in sources) {
+      foreach (var id in source) {
+        if (id == Guid.Empty) {
+          continue;
+        }
+        seen ??= [];
+        if (seen.Add(id)) {
+          result ??= [];
+          result.Add(id);
+        }
+      }
+    }
+    return result;
+  }
+
+  private ClaimRepeatDetails? _buildRepeatDetails(WorkBatch batch, bool hadWork, bool isRepeat) {
+    if (!hadWork) {
+      _repeatingStreamFirstSeen.Clear();
+      return null;
+    }
+
+    var now = _time.GetTimestamp();
+    if (!isRepeat) {
+      _repeatingStreamFirstSeen.Clear();
+      _seedFirstSeen(batch.OutboxStreamIds, now);
+      _seedFirstSeen(batch.InboxStreamIds, now);
+      _seedFirstSeen(batch.PerspectiveStreamIds, now);
+      return null;
+    }
+
+    var oldestAge = _oldestRepeatAge(batch, now);
+    var perspectives = _collectActivePerspectives(batch.PerspectiveStreamIds);
+    return new ClaimRepeatDetails(
+      batch.OutboxStreamIds,
+      batch.InboxStreamIds,
+      batch.PerspectiveStreamIds,
+      oldestAge,
+      perspectives);
+  }
+
+  private void _seedFirstSeen(IReadOnlyList<Guid> streams, long now) {
+    foreach (var id in streams) {
+      _repeatingStreamFirstSeen.TryAdd(id, now);
+    }
+  }
+
+  private TimeSpan? _oldestRepeatAge(WorkBatch batch, long now) {
+    TimeSpan? oldest = null;
+    _accumulateOldestAge(batch.OutboxStreamIds, now, ref oldest);
+    _accumulateOldestAge(batch.InboxStreamIds, now, ref oldest);
+    _accumulateOldestAge(batch.PerspectiveStreamIds, now, ref oldest);
+    return oldest;
+  }
+
+  private void _accumulateOldestAge(IReadOnlyList<Guid> streams, long now, ref TimeSpan? oldest) {
+    foreach (var id in streams) {
+      var firstSeen = _repeatingStreamFirstSeen.GetValueOrDefault(id, now);
+      var age = _time.GetElapsedTime(firstSeen);
+      if (oldest is null || age > oldest.Value) {
+        oldest = age;
+      }
+    }
+  }
+
+  private List<string> _collectActivePerspectives(IReadOnlyList<Guid> perspectiveStreams) {
+    var perspectives = new List<string>();
+    var seen = new HashSet<string>(StringComparer.Ordinal);
+    foreach (var sid in perspectiveStreams) {
+      if (_perspectiveDrainChannel.GetActivePerspective(sid) is { Length: > 0 } name && seen.Add(name)) {
+        perspectives.Add(name);
+      }
+    }
+    return perspectives;
   }
 
   private bool _withinDrainLinger() {

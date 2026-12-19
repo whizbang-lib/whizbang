@@ -84,6 +84,61 @@ public class VersionedRebuildOrderingTests : EFCoreTestBase {
       .Because("the row records the last event the rebuild folded by stream version");
   }
 
+  /// <summary>
+  /// #3153: a rewind of a versioned model writes the row stamped at its last event in the stream's order, not at the
+  /// highest id it replayed. Version 1 holds the later id and version 2 the earlier one; the row is stamped at version 2,
+  /// as the live apply of it leaves the row, but has lost that event's fold. The rewind folds both and its write must land
+  /// at version 2: stamped at the higher id (version 1) it named a position below the row's, which a write ordered by the
+  /// stream refuses, and the correction was lost.
+  /// </summary>
+  [Test]
+  public async Task RewindAndRunAsync_VersionedModelWithEventsAppendedOutOfIdOrder_StampsTheRowAtItsLastEventByVersionAsync() {
+    var streamId = Guid.CreateVersion7();
+    var minted = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    var earlier = Guid.CreateVersion7(minted);
+    var later = Guid.CreateVersion7(minted.AddSeconds(1));
+    await using var sp = _buildServices();
+
+    await using (var appendScope = sp.CreateAsyncScope()) {
+      var eventStore = appendScope.ServiceProvider.GetRequiredService<IEventStore>();
+      await eventStore.AppendAsync(streamId, _envelope(later, new ItemProgressStartedEvent { StreamId = streamId }));
+      await eventStore.AppendAsync(streamId, _envelope(earlier, new ItemProgressCompletedEvent { StreamId = streamId }));
+    }
+    await using (var seed = CreateDbContext()) {
+      var then = new DateTime(2025, 12, 31, 0, 0, 0, DateTimeKind.Utc);
+      seed.Set<PerspectiveRow<ItemProgress>>().Add(new PerspectiveRow<ItemProgress> {
+        Id = streamId,
+        // The row stamped at version 2 that lost its fold: Completed is missing.
+        Data = new ItemProgress { Id = streamId, Started = true, Attempts = 1, Completed = false },
+        Metadata = new PerspectiveMetadata {
+          EventId = earlier.ToString("D"),
+          EventType = typeof(ItemProgressCompletedEvent).FullName!,
+          CommitSequence = null,
+          Timestamp = then
+        },
+        Scope = new PerspectiveScope(),
+        CreatedAt = then,
+        UpdatedAt = then,
+        Version = 1
+      });
+      _ = await seed.SaveChangesAsync();
+    }
+
+    PerspectiveCursorCompletion completion;
+    await using (var rewindScope = sp.CreateAsyncScope()) {
+      var runner = sp.GetRequiredService<IPerspectiveRunnerRegistry>().GetRunner(PERSPECTIVE_NAME, rewindScope.ServiceProvider)!;
+      completion = await runner.RewindAndRunAsync(streamId, PERSPECTIVE_NAME, earlier, CancellationToken.None);
+    }
+
+    await using var verify = CreateDbContext();
+    var row = await verify.Set<PerspectiveRow<ItemProgress>>().AsNoTracking().SingleAsync(r => r.Id == streamId);
+    await Assert.That(row.Metadata.EventId).IsEqualTo(earlier.ToString("D"))
+      .Because("the row is stamped at its last event by stream version, never at the highest id the replay read");
+    await Assert.That(completion.RowChanged).IsTrue().Because("the rewind's correction is written");
+    await Assert.That(row.Data.Completed).IsTrue();
+    await Assert.That(row.Data.Attempts).IsEqualTo(1);
+  }
+
   private static MessageEnvelope<TEvent> _envelope<TEvent>(Guid id, TEvent payload) where TEvent : IEvent => new() {
     MessageId = MessageId.From(id),
     Payload = payload,
