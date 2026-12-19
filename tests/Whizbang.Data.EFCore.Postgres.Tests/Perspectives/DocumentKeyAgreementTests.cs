@@ -73,6 +73,27 @@ public class DocumentKeyAgreementTests {
       .Because("an element of a collection is every element, under the collection's model key");
   }
 
+  // Every walk today visits JSON-mapped types, where Entity Framework always returns a name (the member's own when
+  // nothing renames it), so the fallback to the member's name is the contract for a member outside any JSON document and
+  // is asserted here directly, through the helper, rather than through a walk that never reaches it.
+  [Test]
+  public async Task ModelKeyOf_AMemberOutsideAnyJsonDocument_IsItsOwnNameAsync() {
+    var model = DocumentKeyFixtures.Model(DocumentKeyFixtures.Agreed);
+    var id = model.FindEntityType(typeof(PerspectiveRow<KeyAgreedModel>))!.FindProperty(nameof(PerspectiveRow<>.Id))!;
+
+    await Assert.That(id.GetJsonPropertyName()).IsNull().Because("a column, not a JSON member, has no JSON name");
+    await Assert.That(DocumentKeyAgreement.ModelKeyOf(id)).IsEqualTo(nameof(PerspectiveRow<>.Id));
+  }
+
+  [Test]
+  public async Task ModelKeyOf_AMemberRenamedInItsDocument_IsTheModelsKeyAsync() {
+    var model = DocumentKeyFixtures.Model(DocumentKeyFixtures.Renamed);
+    var inner = model.FindEntityType(typeof(PerspectiveRow<KeyModel>))!
+      .FindComplexProperty(nameof(PerspectiveRow<>.Data))!.ComplexType.FindComplexProperty(nameof(KeyModel.Inner))!;
+
+    await Assert.That(DocumentKeyAgreement.ModelKeyOf(inner)).IsEqualTo("inr");
+  }
+
   [Test]
   public async Task AMismatch_OfARowTypeThatIsNotGeneric_IsNamedByTheTypeAsync() {
     var mismatch = new DocumentKeyMismatch(typeof(KeyModel), "data", "Inner", typeof(KeyInner), [], "inr", "Inner");

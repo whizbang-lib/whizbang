@@ -275,11 +275,11 @@ public static class DocumentKeyAgreement {
     }
 
     foreach (var property in type.GetProperties().Where(static p => !p.IsShadowProperty())) {
-      _compare(walk, info, type.ClrType, parent, path, property, property.GetJsonPropertyName() ?? property.Name);
+      _compare(walk, info, type.ClrType, parent, path, property, ModelKeyOf(property));
     }
 
     foreach (var complex in type.GetComplexProperties()) {
-      var modelKey = complex.GetJsonPropertyName() ?? complex.Name;
+      var modelKey = ModelKeyOf(complex);
       _compare(walk, info, type.ClrType, parent, path, complex, modelKey);
       var below = parent.Add(modelKey);
       if (complex.IsCollection) {
@@ -327,6 +327,26 @@ public static class DocumentKeyAgreement {
 
   private static string _join(string path, string name) => path.Length == 0 ? name : path + "." + name;
 
+  /// <summary>The key Entity Framework reads, queries and writes a member under: its JSON name, or else its own name.</summary>
+  /// <param name="member">A scalar or complex property.</param>
+  /// <returns>The key.</returns>
+  /// <remarks>
+  /// Every walk here visits JSON-mapped types, where Entity Framework always returns a name (the member's own when nothing
+  /// renames it), so the fallback is the contract for a member outside any JSON document; it is asserted directly by the
+  /// tests rather than through a walk that never reaches it.
+  /// </remarks>
+  /// <docs>fundamentals/perspectives/document-keys</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/DocumentKeyAgreementTests.cs:ModelKeyOf_AMemberOutsideAnyJsonDocument_IsItsOwnNameAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/DocumentKeyAgreementTests.cs:ModelKeyOf_AMemberRenamedInItsDocument_IsTheModelsKeyAsync</tests>
+  internal static string ModelKeyOf(IReadOnlyPropertyBase member) {
+    // Entity Framework answers for a scalar and for a complex property through separate extensions.
+    var jsonName = member switch {
+      IReadOnlyProperty property => property.GetJsonPropertyName(),
+      _ => ((IReadOnlyComplexProperty)member).GetJsonPropertyName(),
+    };
+    return jsonName ?? member.Name;
+  }
+
   /// <summary>
   /// Every nested member of every perspective document the options extension's convention renamed to its
   /// <c>[JsonPropertyName]</c>, with the C# name Entity Framework stored it under before (#3139). A member the context
@@ -350,7 +370,7 @@ public static class DocumentKeyAgreement {
   private static void _renames(
       Type rowType, string column, IReadOnlyComplexType type, ImmutableArray<string> parent, string path, List<AttributeRename> found) {
     foreach (var complex in type.GetComplexProperties()) {
-      var modelKey = complex.GetJsonPropertyName() ?? complex.Name;
+      var modelKey = ModelKeyOf(complex);
       var memberPath = _join(path, complex.Name);
       // An attribute naming the member by its own C# name moves nothing: a row holding both keys is left whole.
       if (complex.FindAnnotation(DocumentKeyAgreementConventionSetPlugin.RENAMED_FROM_ANNOTATION) is { } renamedFrom) {
