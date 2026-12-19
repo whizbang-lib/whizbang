@@ -4698,6 +4698,30 @@ public interface IWorkCoordinator {
     Task.FromResult(0);
 
   /// <summary>
+  /// #3223: decides again each type-lane row (the empty stream) recorded as a deficit over exactly the compared window when
+  /// the comparison finds its type no longer short there (an observation whose <see cref="IntegrityReportObservation.DeficitEvents"/>,
+  /// the origin's count less this service's, is zero or less): the row records the observation's digests and difference,
+  /// is no longer a deficit, and its repair ladder is cleared, so a deficit repair could never close no longer pins the
+  /// seal. A row over another window, a per-stream row, a row still short and a row that is no deficit are left as they
+  /// are; an unhealable mark, the given-up re-arms and a recorded loss stay. Returns the rows decided again. Default 0 (no
+  /// ledger).
+  /// </summary>
+  /// <param name="originServiceId">The origin the comparison was against.</param>
+  /// <param name="observations">The type lanes the comparison found not short, with its digests and difference (stream ids are ignored).</param>
+  /// <param name="windowFrom">The compared window's start (null: from the start, 0).</param>
+  /// <param name="windowUntil">The compared window's end.</param>
+  /// <param name="now">The comparison's clock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The rows decided again.</returns>
+  /// <docs>resilience/stream-integrity#a-type-lane-is-asked-for-the-window-it-is-short-in</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneRedecideSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRedecideTypeLanesAsync_WithoutProviderSupport_DecidesNothingAsync</tests>
+  Task<int> IntegrityRedecideTypeLanesAsync(
+    Guid originServiceId, IReadOnlyList<IntegrityReportObservation> observations, long? windowFrom, long windowUntil,
+    DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
+
+  /// <summary>
   /// #2723: claims up to <paramref name="limit"/> type-lane rows (the empty stream) of <paramref name="originIds"/> that
   /// repair gave up on (marked unhealable, exhausted, or at the attempt budget <paramref name="rearm"/> names) and that were not
   /// re-checked since <paramref name="recheckedBefore"/>, least recently re-checked first, stamping each as re-checked at
