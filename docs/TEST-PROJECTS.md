@@ -152,7 +152,7 @@ despite the name, a unit project),
 
 `samples/CustomerFanOut/`: `CustomerFanOut.Sample.Tests` (the fan-out sample through the public API).
 
-### Component (18)
+### Component (19)
 
 | Project | Purpose |
 |---------|---------|
@@ -166,6 +166,7 @@ despite the name, a unit project),
 | `Whizbang.Hosting.Azure.ServiceBus.Component.Tests` | Component tests of the Azure Service Bus hosting readiness check that drive it from a second thread, moved out of `Whizbang.Hosting.Azure.ServiceBus.Tests` |
 | `Whizbang.Migrate.Component.Tests` | Tests of the migration tool that read and write the real file system (temporary folders and files), moved out of `Whizbang.Migrate.Tests`; tests that start `git` moved to `Whizbang.Migrate.Integration.Tests` |
 | `Whizbang.Observability.Component.Tests` | Component tests of observability that drive shared state from several threads at once, moved out of `Whizbang.Observability.Tests` |
+| `Whizbang.Packages.Component.Tests` | A receiving service composed of every runtime package in `src/`, compiled with the generators: checks what holds across packages, such as every framework message type resolving by its wire name on receive (#3221). Component because it reads the project files under `src/` |
 | `Whizbang.Partitioning.Component.Tests` | Tests of the partition router, moved out of `Whizbang.Partitioning.Tests`: the router class runs a concurrency check on several threads, so it is Component; the partition assigner's unit tests stay in `Whizbang.Partitioning.Tests` |
 | `Whizbang.Sagas.Component.Tests` | Component tests of sagas that run watchdog delivery and routing through real hosted workers, moved out of `Whizbang.Sagas.Tests` |
 | `Whizbang.Sequencing.Component.Tests` | Tests of the in-memory sequence provider, formerly the Unit project `Whizbang.Sequencing.Tests`: its one test class checks thread safety with concurrent callers, so the class, and with it the whole project, is Component |

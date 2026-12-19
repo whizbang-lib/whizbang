@@ -144,6 +144,7 @@
     <Project Path="tests/Whizbang.NativeAot.GraphQL.Tests/Whizbang.NativeAot.GraphQL.Tests.csproj" />
     <Project Path="tests/Whizbang.NativeAot.Integration.Tests/Whizbang.NativeAot.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.Observability.Component.Tests/Whizbang.Observability.Component.Tests.csproj" />
+    <Project Path="tests/Whizbang.Packages.Component.Tests/Whizbang.Packages.Component.Tests.csproj" />
     <Project Path="tests/Whizbang.Partitioning.Tests/Whizbang.Partitioning.Tests.csproj" />
     <Project Path="tests/Whizbang.Partitioning.Component.Tests/Whizbang.Partitioning.Component.Tests.csproj" />
     <Project Path="tests/Whizbang.Policies.Tests/Whizbang.Policies.Tests.csproj" />

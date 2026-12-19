@@ -353,6 +353,9 @@ public class SagaLockTests {
   }
 
   [Test]
+  // AddWhizbangSagas sets the process-wide per-item stream namespace (first registration wins, #2021), so it runs apart
+  // from the tests that reset and assert on it (ProcessWideSagaNamespace).
+  [NotInParallel(ProcessWideSagaNamespace.NOT_IN_PARALLEL_KEY)]
   public async Task AddWhizbangSagas_GivesTheSagaOptionsTheLockEngineAsync() {
     var services = new ServiceCollection();
     services.AddLogging();

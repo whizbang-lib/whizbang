@@ -6,6 +6,7 @@ using System.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Whizbang.Core;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
 using Whizbang.Core.Serialization;
 
 [assembly: WhizbangTurnkeyPackage(typeof(Whizbang.Sagas.Generated.SagasJsonContextInitializer))]
@@ -24,10 +25,9 @@ namespace Whizbang.Sagas.Generated;
 /// the publish ↔ outbox ↔ transport ↔ consumer ↔ receptor pipeline.
 /// </summary>
 /// <remarks>
-/// Any new framework-published runtime event added to
-/// <see cref="SagasJsonContext"/> MUST also be added to the wire-name lookup and
-/// polymorphic dispatch registrations here, and to <see cref="SagasMessageTypeCatalog"/>, which this initializer
-/// registers as the assembly's message-type catalog (#2766).
+/// The wire-name lookup and polymorphic dispatch registrations come from <see cref="SagasMessageTypeCatalog"/>'s one list
+/// (#3221), which this initializer also registers as the assembly's message-type catalog (#2766): a new framework message
+/// type is added there and to <see cref="SagasJsonContext"/>, and nowhere else.
 /// </remarks>
 public static class SagasJsonContextInitializer {
   private const string SAGAS_ASSEMBLY = "Whizbang.Sagas";
@@ -60,94 +60,55 @@ public static class SagasJsonContextInitializer {
     ServiceRegistrationCallbacks.RegisterMessageTypeCatalog(SAGAS_ASSEMBLY, static services =>
       services.AddSingleton<IMessageTypeCatalog>(SagasMessageTypeCatalog.Instance));
 
-    _registerEventRoutes<SagaCompletionWatchdogTickEvent>("Whizbang.Sagas.SagaCompletionWatchdogTickEvent");
-    _registerEventRoutes<SagaCompletionStalledEvent>("Whizbang.Sagas.SagaCompletionStalledEvent");
-    // The stall event's former name, from when the stall limit was called abandonment: rows stored under it, and
-    // messages in flight under it during a rolling deploy, still load as the renamed type.
-    _registerFormerName<SagaCompletionStalledEvent>("Whizbang.Sagas.SagaCompletionAbandonedEvent, Whizbang.Sagas");
-    // Published when a finished saga declared a continuation; it crosses the outbox, the transport and
-    // the inbox like the tick, so an unregistered name left the continuation unresolvable on arrival.
-    _registerEventRoutes<SagaContinuationRequestedEvent>("Whizbang.Sagas.SagaContinuationRequestedEvent");
-    // The outcome signals cross the same boundaries; a rollback that does not resolve on arrival is a
-    // rollback nobody receives.
-    _registerEventRoutes<SagaCommittedEvent>("Whizbang.Sagas.SagaCommittedEvent");
-    _registerEventRoutes<SagaRolledBackEvent>("Whizbang.Sagas.SagaRolledBackEvent");
-    // The closing event crosses the same boundaries; a closing event that does not resolve on arrival is a
-    // run whose books no projection records.
-    _registerEventRoutes<SagaClosedEvent>("Whizbang.Sagas.SagaClosedEvent");
-    // The cancel decides a run's ending on its stream; a projection that cannot resolve it never records the cancel.
-    _registerEventRoutes<SagaCanceledEvent>("Whizbang.Sagas.SagaCanceledEvent");
-    // The abandonment decides a run's ending on its stream, and the deadline that causes it crosses the outbox, the
-    // transport and the inbox like the watchdog tick.
-    _registerEventRoutes<SagaAbandonedEvent>("Whizbang.Sagas.SagaAbandonedEvent");
-    _registerEventRoutes<SagaAbandonDeadlineEvent>("Whizbang.Sagas.SagaAbandonDeadlineEvent");
-    // The reclaim trigger crosses the same boundaries as the deadline: one that does not resolve on arrival is a closed
-    // run whose progress is never reclaimed.
-    _registerEventRoutes<SagaReclaimDueEvent>("Whizbang.Sagas.SagaReclaimDueEvent");
-    // The cross-service cancel and its answer: a command that does not resolve on arrival is a cancel nobody receives.
-    _registerEventRoutes<SagaCancelAccepted>("Whizbang.Sagas.SagaCancelAccepted");
-    _registerCommandRoutes<CancelSagaCommand>("Whizbang.Sagas.CancelSagaCommand");
-  }
-
-  /// <summary>Wire-name lookup (bare + MessageEnvelope) and polymorphic dispatch for a framework command, as for an event.</summary>
-  private static void _registerCommandRoutes<TCommand>(string fullName) where TCommand : class, ICommand {
-    JsonContextRegistry.RegisterTypeName(TypeNameFormatter.Format(typeof(TCommand)), typeof(TCommand), SagasJsonContext.Default);
-    JsonContextRegistry.RegisterTypeName(
-      TypeNameFormatter.Format(typeof(Whizbang.Core.Observability.MessageEnvelope<TCommand>)),
-      typeof(Whizbang.Core.Observability.MessageEnvelope<TCommand>),
-      SagasJsonContext.Default);
-    JsonContextRegistry.RegisterDerivedType<ICommand, TCommand>(fullName);
-    JsonContextRegistry.RegisterDerivedType<IMessage, TCommand>(fullName);
+    // #3221: every framework message type's wire names come from the one list the catalog serves, so a type in the catalog
+    // resolves on receive by construction (SagasMessageTypeCatalogTests fails when a declared type is not in it).
+    foreach (var message in SagasMessageTypeCatalog.Messages) {
+      message.RegisterWireNames(message.Entry);
+    }
   }
 
   /// <summary>
-  /// Registers a framework event's former type name as an alias of the event, bare and in its envelope, as the
-  /// pinned-type ledger's former names are registered for a consumer's own events.
-  /// </summary>
-  private static void _registerFormerName<TEvent>(string formerQualifiedName) where TEvent : class, IEvent {
-    var normalizedFormerName = EventTypeMatchingHelper.NormalizeTypeName(formerQualifiedName);
-    JsonContextRegistry.RegisterTypeName(normalizedFormerName, typeof(TEvent), SagasJsonContext.Default);
-    JsonContextRegistry.RegisterTypeName(
-      EnvelopeTypeNameHelper.Format(normalizedFormerName),
-      typeof(Whizbang.Core.Observability.MessageEnvelope<TEvent>), SagasJsonContext.Default);
-  }
-
-  /// <summary>
-  /// Wire-name lookup + polymorphic dispatch registration for a single framework-published
-  /// event type. Mirrors the per-event block <c>MessageJsonContextGenerator</c> emits for
-  /// consumer events.
+  /// Wire-name lookup + polymorphic dispatch registration for a single framework message type, from its catalog entry.
+  /// Mirrors the per-message block <c>MessageJsonContextGenerator</c> emits for consumer messages.
   /// </summary>
   /// <remarks>
   /// <para>
   /// Wire-name lookup: every <c>GetTypeInfoByName</c> call site
   /// (<c>Dispatcher._serializeToJsonEnvelope</c>, <c>TransportConsumerWorker.PublishBulk</c>,
   /// <c>ServiceBusConsumerWorker</c>, <c>JsonLifecycleMessageDeserializer</c>,
-  /// <c>EnvelopeSerializer</c>, <c>BodyClaimRehydrator</c>) passes an
-  /// assembly-qualified type name; the registry strips Version/Culture/PublicKeyToken via
-  /// <c>EventTypeMatchingHelper.NormalizeTypeName</c>, so the short "Full.Name, Asm" form
-  /// matches every variant.
+  /// <c>EnvelopeSerializer</c>, <c>BodyClaimRehydrator</c>) and the type binder pass an assembly-qualified type name; the
+  /// registry strips Version/Culture/PublicKeyToken via <c>EventTypeMatchingHelper.NormalizeTypeName</c>, so the short
+  /// "Full.Name, Asm" form matches every variant. The bare type and its <c>MessageEnvelope&lt;T&gt;</c> are both
+  /// registered (#3206: a receiver resolves the envelope by name), and each former name in both forms, so a message sent
+  /// under a name the type had before a rename still resolves.
   /// </para>
   /// <para>
   /// Polymorphic dispatch: <c>GetPolymorphicTypeInfo&lt;TBase&gt;</c> builds a
   /// <c>JsonTypeInfo&lt;TBase&gt;</c> that knows about each registered derived type as a
-  /// polymorphic alternative — required for reads of <c>MessageEnvelope&lt;IEvent&gt;</c>
-  /// or <c>MessageEnvelope&lt;IMessage&gt;</c> (event-store polymorphic reads, certain
-  /// lifecycle paths). Discriminator matches the consumer-side generator convention
-  /// (full namespace-qualified type name, no assembly).
+  /// polymorphic alternative, required for reads of <c>MessageEnvelope&lt;IEvent&gt;</c>, <c>MessageEnvelope&lt;ICommand&gt;</c>
+  /// or <c>MessageEnvelope&lt;IMessage&gt;</c>. The discriminator matches the consumer-side generator convention (the full
+  /// type name, no assembly).
   /// </para>
   /// </remarks>
-  private static void _registerEventRoutes<TEvent>(string fullName) where TEvent : class, IEvent {
+  /// <typeparam name="TMessage">The framework message type.</typeparam>
+  /// <typeparam name="TKind">Its kind's interface: <see cref="IEvent"/> or <see cref="ICommand"/>.</typeparam>
+  /// <param name="entry">The type's catalog entry.</param>
+  internal static void RegisterWireNames<TMessage, TKind>(MessageTypeCatalogEntry entry)
+      where TMessage : class, TKind where TKind : class, IMessage {
+    JsonContextRegistry.RegisterTypeName(TypeNameFormatter.Format(typeof(TMessage)), typeof(TMessage), SagasJsonContext.Default);
     JsonContextRegistry.RegisterTypeName(
-      // Shared formatter derives "FullName, AssemblyName" from the type itself rather than
-      // hardcoding the assembly — canonical '+'-nested form, consistent with every other wire key.
-      TypeNameFormatter.Format(typeof(TEvent)),
-      typeof(TEvent),
-      SagasJsonContext.Default);
-    JsonContextRegistry.RegisterTypeName(
-      TypeNameFormatter.Format(typeof(Whizbang.Core.Observability.MessageEnvelope<TEvent>)),
-      typeof(Whizbang.Core.Observability.MessageEnvelope<TEvent>),
-      SagasJsonContext.Default);
-    JsonContextRegistry.RegisterDerivedType<IEvent, TEvent>(fullName);
-    JsonContextRegistry.RegisterDerivedType<IMessage, TEvent>(fullName);
+      TypeNameFormatter.Format(typeof(MessageEnvelope<TMessage>)), typeof(MessageEnvelope<TMessage>), SagasJsonContext.Default);
+    foreach (var formerName in entry.FormerNames) {
+      var normalizedFormerName = EventTypeMatchingHelper.NormalizeTypeName(_qualified(formerName));
+      JsonContextRegistry.RegisterTypeName(normalizedFormerName, typeof(TMessage), SagasJsonContext.Default);
+      JsonContextRegistry.RegisterTypeName(
+        EnvelopeTypeNameHelper.Format(normalizedFormerName), typeof(MessageEnvelope<TMessage>), SagasJsonContext.Default);
+    }
+    JsonContextRegistry.RegisterDerivedType<TKind, TMessage>(entry.ClrTypeName);
+    JsonContextRegistry.RegisterDerivedType<IMessage, TMessage>(entry.ClrTypeName);
   }
+
+  // A catalog former name without an assembly is a name the type had in this assembly, as in the pinned-type ledger.
+  private static string _qualified(string formerName) =>
+    formerName.Contains(',', StringComparison.Ordinal) ? formerName : $"{formerName}, {SAGAS_ASSEMBLY}";
 }
