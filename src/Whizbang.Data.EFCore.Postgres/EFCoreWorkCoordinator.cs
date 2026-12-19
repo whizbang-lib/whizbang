@@ -2221,6 +2221,59 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <remarks>One call to <c>wh_integrity_redecide_type_lanes</c> (migration 1521), only for observations it can decide.
+  /// 0 on any failure (logged): the rows stay as recorded until the next comparison.</remarks>
+  public async Task<int> IntegrityRedecideTypeLanesAsync(
+      Guid originServiceId, IReadOnlyList<IntegrityReportObservation> observations, long? windowFrom, long windowUntil,
+      DateTimeOffset now, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(observations);
+    if (observations.Count == 0) {
+      return 0;
+    }
+    try {
+      return await _withCoordinatorCommandAsync(async (cmd, schema) => {
+        cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_redecide_type_lanes")}(@p_origin_service_id,@p_tenant_scopes,@p_event_types,@p_origin_los,@p_origin_his,@p_local_los,@p_local_his,@p_differences,@p_window_from,@p_window_until,@p_now)";
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_SERVICE_ID, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANT_SCOPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+          Value = observations.Select(o => o.Key.TenantScope ?? string.Empty).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+          Value = observations.Select(o => o.Key.EventType).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_LOS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = observations.Select(o => o.OriginLo).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_HIS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = observations.Select(o => o.OriginHi).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_local_los", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = observations.Select(o => o.LocalLo).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_local_his", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = observations.Select(o => o.LocalHi).ToArray()
+        });
+        // An observation that is a deficit, or whose size is unknown, is not one this can decide: it carries no difference.
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_differences", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+          Value = observations.Select(o => o.IsDeficit ? long.MaxValue : o.DeficitEvents ?? long.MaxValue).ToArray()
+        });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_window_from", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)windowFrom ?? DBNull.Value });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_window_until", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = windowUntil });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = now });
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
+      }, cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+#pragma warning disable CA1848 // Rare error path; the next comparison decides the rows again.
+      _log.LogWarning(ex,
+        "Integrity ledger wh_integrity_redecide_type_lanes failed for origin {OriginServiceId}; its type lanes keep the deficit they recorded until the next comparison.",
+        originServiceId);
+#pragma warning restore CA1848
+      return 0;
+    }
+  }
+
+  /// <inheritdoc />
   /// <remarks>One call to <c>wh_integrity_claim_type_lane_recheck_rearming</c> (migration 881; 856's claim with the #2742
   /// re-arm); each lifted unhealable mark is counted as a reopened bucket. A failure propagates: the re-check worker logs
   /// it and retries next tick. The keys speak the caller's form, an absent tenant as null.</remarks>
