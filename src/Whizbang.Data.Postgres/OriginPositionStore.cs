@@ -941,10 +941,12 @@ public sealed class OriginPositionStore {
   }
 
   // One row of wh_origin_position_fill_plan: an event of the answering origin, with its origin stream version (#2800), so a
-  // fill that lands where the version already placed the event changes nothing.
+  // fill that lands where the version already placed the event changes nothing, and (#3216, 1513) the composite an event
+  // without a position was expanded from, so a fill that lands where its composite already placed it changes nothing either.
   private static StoredStreamEvent _planned(NpgsqlDataReader reader, Guid origin) =>
     new(reader.GetGuid(1), reader.GetInt64(2), origin, reader.IsDBNull(3) ? 0 : reader.GetInt64(3)) {
       OriginStreamVersion = reader.IsDBNull(5) ? null : reader.GetInt64(5),
+      CompositeId = reader.IsDBNull(6) ? null : reader.GetGuid(6),
     };
 
   /// <summary>
@@ -972,7 +974,7 @@ public sealed class OriginPositionStore {
     var rule = await StreamOrderGate.RuleAsync(connection, transaction, _prefix, cancellationToken).ConfigureAwait(false);
     var streams = new Dictionary<Guid, List<(StoredStreamEvent Event, string Type)>>();
     await using (var plan = new WhizbangNpgsqlCommand(
-      $"SELECT stream_id, event_id, version, origin_commit_sequence, event_type, origin_stream_version FROM {_prefix}wh_origin_position_fill_plan($1, $2)",
+      $"SELECT stream_id, event_id, version, origin_commit_sequence, event_type, origin_stream_version, composite_id FROM {_prefix}wh_origin_position_fill_plan($1, $2)",
       connection, transaction)) {
       plan.Parameters.AddWithValue(answer.OriginServiceId);
       plan.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = fills.Keys.ToArray() });

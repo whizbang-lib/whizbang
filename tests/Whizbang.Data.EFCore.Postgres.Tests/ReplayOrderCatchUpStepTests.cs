@@ -116,6 +116,8 @@ public class ReplayOrderCatchUpStepTests : EFCoreTestBase {
     var stream = (Guid)TrackedGuid.New();
     var (created, composite, child0, child1) = _handlingWhoseFirstChildSortsBelowCreation();
     await _seedReceivedAsync(conn, stream, 1, created, originVersion: 1);
+    // The creating event arrived with its origin commit sequence, as a current origin sends it.
+    await _execAsync(conn, $"UPDATE wh_event_store SET origin_commit_sequence = 10 WHERE event_id = '{created}'");
     await _seedChildAsync(conn, stream, 2, child0, composite);
     await _seedChildAsync(conn, stream, 3, child1, composite);
     await _seedCursorAsync(conn, stream, ORDERS, child1);
