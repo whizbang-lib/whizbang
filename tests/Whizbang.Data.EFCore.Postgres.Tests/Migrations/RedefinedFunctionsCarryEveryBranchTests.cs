@@ -112,6 +112,9 @@ public class RedefinedFunctionsCarryEveryBranchTests {
       ["915_AFanOutsProducerOrderReadsItsOriginStreamVersion", "1205_AFanOutsProducerOrderFollowsTheStreamOrderRuleInForce"],
       "#3132: copied from 1205, its pairwise comparison of two fan-outs (915's versions, 1205's rule 2 branch) replaced by "
       + "the one order, wh_received_stream_order, which carries both rules"),
+    ("wh_partition_partman", "1533_PgPartmanSplitsOneIntervalPerPass", ["1470_PgPartmanSplitsDefaultPartitionBeforeCreateParent"],
+      "#3220: copied from 1470, its loop over every conflicting interval in epoch-second steps replaced by one interval's "
+      + "split per pass in interval arithmetic"),
   ];
 
   private static IReadOnlyList<LostRedefinitionChange> _lost(params (string Name, string Sql)[] migrations) =>
