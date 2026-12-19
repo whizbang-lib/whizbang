@@ -134,7 +134,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
       // A type the SQL created (pgvector's) is read by the connections opened after it.
       await connection.ReloadTypesAsync(cancellationToken);
     } finally {
-      try { dbContext.Database.SetCommandTimeout(null); } catch { /* best effort */ }
+      Whizbang.Data.EFCore.Postgres.SchemaContextCommandTimeout.Reset(dbContext.Database, logger, "__SCHEMA__");
       await dbContext.Database.CloseConnectionAsync();
     }
   }
@@ -723,7 +723,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
           logger?.LogDebug("Cleared Npgsql connection pools to refresh function OID mappings");
         } finally {
           // Reset command timeout to default
-          try { dbContext.Database.SetCommandTimeout(null); } catch { /* best effort */ }
+          Whizbang.Data.EFCore.Postgres.SchemaContextCommandTimeout.Reset(dbContext.Database, logger, "__SCHEMA__");
         }
 
         break; // Success — exit outer retry loop
