@@ -133,12 +133,17 @@ public class UnsettledEpochAgreementTests : EFCoreTestBase {
     await _eventAsync(connection, lane, 1, 10, ageSeconds: 3601);
     await _eventAsync(connection, lane, 2, 20, ageSeconds: 3600);
 
+    // #3220: EXPLAIN of a PL/pgSQL function shows a Function Scan, never the statements inside it, so a plan read that
+    // way cannot see whether the rule is inlined. The statements' real plans call no inlined function: the calls the
+    // server counts while the three run are the proof.
+    await using var transaction = await InlinedFunctionCalls.BeginAsync(connection);
     var settledMaxReceived = await _scalarAsync<long?>(connection,
       $"SELECT integrity_settled_max('{lane}', '{NOW}', {SETTLE_SECONDS})");
     var windowCount = await _scalarAsync<int>(connection,
       $"SELECT COALESCE(SUM(event_count), 0)::int FROM compute_type_digests_epoch_window('{lane}', ARRAY['{TYPE}']::text[], 0, 100, '{NOW}', {SETTLE_SECONDS})");
     var epochCount = await _scalarAsync<int>(connection,
       $"SELECT COALESCE(SUM(event_count), 0)::int FROM compute_type_digests_epoch('{lane}', ARRAY['{TYPE}']::text[], '{NOW}', {SETTLE_SECONDS})");
+    var calls = await InlinedFunctionCalls.CountAsync(connection, transaction, _ruleCallers.Concat(_rule).ToArray());
 
     await Assert.That(settledMaxReceived).IsEqualTo(10L)
       .Because("the event right at unsettled_from is unsettled and must not close the settled ceiling");
@@ -146,13 +151,44 @@ public class UnsettledEpochAgreementTests : EFCoreTestBase {
       .Because("the epoch window digest includes the settled event and excludes the boundary event");
     await Assert.That(epochCount).IsEqualTo(1)
       .Because("the epoch digest includes the settled event and excludes the boundary event");
-
-    var planEpochWindow = await _planAsync(connection,
-      $"SELECT * FROM compute_type_digests_epoch_window('{lane}', ARRAY['{TYPE}']::text[], 0, 100, '{NOW}', {SETTLE_SECONDS})");
-    await Assert.That(planEpochWindow).DoesNotContain("wh_arrived_unsettled(")
-      .Because("wh_arrived_unsettled must stay SQL-inlined inside hot digest paths");
-    await Assert.That(planEpochWindow).DoesNotContain("wh_unsettled_from(");
+    await Assert.That(_ruleCallers.Select(f => calls[f]).All(n => n > 0)).IsTrue()
+      .Because("precondition: calls are tracked, and each of the three ran its own statements");
+    await Assert.That((calls["wh_unsettled_from"], calls["wh_arrived_unsettled"])).IsEqualTo((0L, 0L))
+      .Because("the rule's two functions are inlined into the statements of the digest paths: never called, so never a plan boundary");
   }
+
+  // The check above can fail: the same three, with the rule made a function the planner cannot inline, count its calls.
+  [Test]
+  public async Task DigestWindowsAndSettledMax_WithTheRuleNotInlinable_CountItsCallsAsync() {
+    await using var connection = new NpgsqlConnection(ConnectionString);
+    await connection.OpenAsync();
+    var lane = Guid.Parse("3195c000-0000-4000-8000-00000000000c");
+    await _eventAsync(connection, lane, 1, 10, ageSeconds: 3601);
+    await _eventAsync(connection, lane, 2, 20, ageSeconds: 3600);
+    await using var transaction = await InlinedFunctionCalls.BeginAsync(connection);
+    // Rolled back with the transaction: PL/pgSQL is never inlined, and the answer is the same.
+    await _executeAsync(connection, """
+      CREATE OR REPLACE FUNCTION wh_arrived_unsettled(p_created_at TIMESTAMPTZ, p_unsettled_from TIMESTAMPTZ)
+      RETURNS BOOLEAN AS $$ BEGIN RETURN p_created_at >= p_unsettled_from; END; $$ LANGUAGE plpgsql STABLE
+      """);
+
+    var settledMaxReceived = await _scalarAsync<long?>(connection,
+      $"SELECT integrity_settled_max('{lane}', '{NOW}', {SETTLE_SECONDS})");
+    var windowCount = await _scalarAsync<int>(connection,
+      $"SELECT COALESCE(SUM(event_count), 0)::int FROM compute_type_digests_epoch_window('{lane}', ARRAY['{TYPE}']::text[], 0, 100, '{NOW}', {SETTLE_SECONDS})");
+    var calls = await InlinedFunctionCalls.CountAsync(connection, transaction, "wh_arrived_unsettled");
+
+    await Assert.That((settledMaxReceived, windowCount)).IsEqualTo(((long?)10L, 1)).Because("the answer does not depend on inlining");
+    await Assert.That(calls["wh_arrived_unsettled"]).IsGreaterThan(0L)
+      .Because("a rule the planner cannot inline is called once per row, and the count sees it");
+    await Assert.That(await _planAsync(connection,
+        $"SELECT * FROM compute_type_digests_epoch_window('{lane}', ARRAY['{TYPE}']::text[], 0, 100, '{NOW}', {SETTLE_SECONDS})"))
+      .DoesNotContain("wh_arrived_unsettled(")
+      .Because("EXPLAIN of the PL/pgSQL function, the check this replaced, cannot see the call even now that there is one");
+  }
+
+  private static readonly string[] _rule = ["wh_unsettled_from", "wh_arrived_unsettled"];
+  private static readonly string[] _ruleCallers = ["integrity_settled_max", "compute_type_digests_epoch_window", "compute_type_digests_epoch"];
 
   [Test]
   public async Task UnsequencedReceivedDigests_UsesTheOneArrivalRule_WithDatabaseClockAsync() {
