@@ -222,7 +222,9 @@ public class InboxDispatchWorkerUndeserializablePayloadTests {
   private static async Task _unregisteredThenRegisteredAsync() {
     var invoker = new CountingInvoker();
     var h1 = new Harness(deadLetters: NullDeadLetterStore.Instance, invoker: invoker);
-    var messageType = TypeNameFormatter.Format(typeof(LateRegisteredProbeMessage));
+    // A name of this run's own: the late registration below goes into the process-wide registry, and nothing removes a
+    // registration, so a name a run registered is never one another run starts from.
+    var messageType = $"{typeof(LateRegisteredProbeMessage).FullName}, LateRegisteredProbe.{(Guid)TrackedGuid.New():N}";
     var work = _work("""{"Value":"reprocess-me"}""", messageType);
 
     await h1.Worker.ProcessOneInnerAsync(work, CancellationToken.None);
@@ -235,8 +237,8 @@ public class InboxDispatchWorkerUndeserializablePayloadTests {
     await Assert.That(failure.Error).Contains("Failed to resolve message type");
     await Assert.That(invoker.Calls).IsEqualTo(0);
 
-    // Now register the late type (simulating a fixed/loaded assembly) and reprocess the same work item.
-    Whizbang.Core.Serialization.JsonContextRegistry.RegisterContext(LateRegisteredProbeJsonContext.Default);
+    // Now register the late type under this run's name (simulating a fixed/loaded assembly) and reprocess the same work
+    // item. The name carries its resolver, so no context is added to the registry's chain.
     Whizbang.Core.Serialization.JsonContextRegistry.RegisterTypeName(
       messageType, typeof(LateRegisteredProbeMessage), LateRegisteredProbeJsonContext.Default);
 
