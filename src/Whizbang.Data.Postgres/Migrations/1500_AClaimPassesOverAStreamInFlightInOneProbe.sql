@@ -23,6 +23,9 @@
 -- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
 --            Migrations/constants.txt at apply time (README rule 12).
 
+-- claim_work has had other parameter counts: a replay must not leave an older arity beside this one (rule 5).
+SELECT __SCHEMA__.drop_all_overloads('claim_work');
+
 -- <docs>fundamentals/work-coordinator/claim-loop</docs>
 -- <docs>fundamentals/identity/whizbang-ids#a-receptor-invoked-locally</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimDerivationSchemeSqlTests.cs</tests>
