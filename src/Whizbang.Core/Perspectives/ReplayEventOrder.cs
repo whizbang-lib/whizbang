@@ -140,9 +140,9 @@ public static class ReplayEventOrder {
   internal static T[] InOriginOrderWithinTheirSlots<T>(
       T[] local, Func<T, Guid> origin, Func<T, long> originSequence, Func<T, long?> originVersion, Func<T, Guid> id,
       StreamOrderRule rule, Func<T, Guid?> compositeOf) {
-    // #3216: the id an item without a position is placed by: its composite's, for a composite's child; its own otherwise.
-    Guid place(T item) =>
-      originSequence(item) <= 0 && originVersion(item) is not > 0 && compositeOf(item) is { } composite ? composite : id(item);
+    // #3216: the id an item without a commit sequence is placed by (asked only for such an item): its composite's, for a
+    // composite's child that carries no version either; its own otherwise.
+    Guid place(T item) => originVersion(item) is not > 0 && compositeOf(item) is { } composite ? composite : id(item);
     var slotsByOrigin = new Dictionary<Guid, List<int>>();
     for (var i = 0; i < local.Length; i++) {
       var from = origin(local[i]);
