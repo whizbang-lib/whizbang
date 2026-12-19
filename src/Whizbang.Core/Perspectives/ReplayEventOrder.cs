@@ -52,7 +52,11 @@ namespace Whizbang.Core.Perspectives;
 /// the rules above would place an event with no position by its id, a child the receiver expanded (its first hop names the
 /// composite, and its id is <see cref="CompositeChildIdentity.ForChild(Guid, int, Type)"/> of it) is placed by its
 /// composite's id instead, which carries the composite's own emission ordinal, and its own id (its ordinal among its
-/// siblings) breaks the tie. Its SQL twin recognizes the same children from the stored first hop and type.
+/// siblings) breaks the tie. Its SQL twin recognizes the same children from the stored first hop and type. The composite's
+/// id is raised to the top of its ordinal (<see cref="CompositeChildIdentity.PlaceOf"/>), so a child follows every event that
+/// shares its composite's prefix and ordinal: a composite emitted by a receptor of the stream's creating event shares both
+/// with it, and its children still follow creation. A producer of this release sends each child's own origin position,
+/// which places it exactly; this rule is for children from older producers and those stored before.
 /// </para>
 /// <para>
 /// Which of an origin's two positions decides first is the <see cref="StreamOrderRule"/> in force (#2994). Under
@@ -140,9 +144,11 @@ public static class ReplayEventOrder {
   internal static T[] InOriginOrderWithinTheirSlots<T>(
       T[] local, Func<T, Guid> origin, Func<T, long> originSequence, Func<T, long?> originVersion, Func<T, Guid> id,
       StreamOrderRule rule, Func<T, Guid?> compositeOf) {
-    // #3216: the id an item without a commit sequence is placed by (asked only for such an item): its composite's, for a
-    // composite's child that carries no version either; its own otherwise.
-    Guid place(T item) => originVersion(item) is not > 0 && compositeOf(item) is { } composite ? composite : id(item);
+    // #3216: the id an item without a commit sequence is placed by (asked only for such an item): its composite's place
+    // (the composite's id at the top of its ordinal, CompositeChildIdentity.PlaceOf), for a composite's child that carries
+    // no version either; its own otherwise.
+    Guid place(T item) =>
+      originVersion(item) is not > 0 && compositeOf(item) is { } composite ? CompositeChildIdentity.PlaceOf(composite) : id(item);
     var slotsByOrigin = new Dictionary<Guid, List<int>>();
     for (var i = 0; i < local.Length; i++) {
       var from = origin(local[i]);

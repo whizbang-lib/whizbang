@@ -40,7 +40,8 @@ public class CompositeChildOfSqlTests : EFCoreTestBase {
         composite = Guid.ParseExact(composite.ToString("N")[..12] + "4" + composite.ToString("N")[13..16] + "c" + composite.ToString("N")[17..], "N");
       }
       foreach (var type in _types) {
-        foreach (var ordinal in new[] { 0, 1, rng.Next(2, 4095), 4095 }) {
+        // #3216: 4095 is the saturated field, recognized by the composite's prefix whatever the type (below).
+        foreach (var ordinal in new[] { 0, 1, rng.Next(2, 4094), 4094 }) {
           var child = CompositeChildIdentity.ForChild(composite, ordinal, type);
           // The stored type name is the normalized one (normalize_event_type), the form the C# hash reads.
           var stored = EventTypeMatchingHelper.NormalizeTypeName(type);

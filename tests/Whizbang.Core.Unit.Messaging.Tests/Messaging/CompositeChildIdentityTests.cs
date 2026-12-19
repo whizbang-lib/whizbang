@@ -112,7 +112,8 @@ public class CompositeChildIdentityTests {
   /// </summary>
   [Test]
   public async Task IsDerivedChild_TheIdForChildDerives_IsRecognized_AndNothingElseAsync() {
-    foreach (var ordinal in new[] { 0, 1, 17, 4094, 4095 }) {
+    // #3216: 4095 is the saturated field, recognized by the composite's prefix whatever the type (its own test below).
+    foreach (var ordinal in new[] { 0, 1, 17, 4094 }) {
       var child = CompositeChildIdentity.ForChild(_composite, ordinal, typeof(ProbeChild));
       await Assert.That(CompositeChildIdentity.IsDerivedChild(child, _composite, typeof(ProbeChild))).IsTrue()
         .Because($"ordinal {ordinal}: the derivation is recognized from the ordinal the id carries");
