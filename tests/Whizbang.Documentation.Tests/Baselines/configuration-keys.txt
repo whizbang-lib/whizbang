@@ -226,6 +226,7 @@ Whizbang:DeadLetterRecovery:PolicyByReason:*:MaxRecoveryAttempts
 Whizbang:DeadLetterRecovery:PolicyByReason:*:Name
 Whizbang:DeadLetterRecovery:PressuredScanBatchSize
 Whizbang:DeadLetterRecovery:ReleaseStaggerMinutes
+Whizbang:DeadLetterRecovery:ReplayMissingRegistrationsAfterDeploy
 Whizbang:DeadLetterRecovery:RetryHeldOnStartup
 Whizbang:DeadLetterRecovery:ScanBatchChurnThreshold
 Whizbang:DeadLetterRecovery:ScanBatchIncreaseStep
