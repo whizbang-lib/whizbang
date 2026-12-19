@@ -230,6 +230,15 @@ public static class PostgresDriverExtensions {
                 sp.GetService<ILogger<Perspectives.StrongIdScalarRewriteStep>>(),
                 sp.GetService<TimeProvider>()));
 
+        // TURNKEY: the document-key rewrite carried on from where startup left it (#3139): for a context whose model is aligned
+        // (DocumentKeyAlignment.AlignWithModel, the default), a document written under the serializer's keys moves to the model's. One per
+        // DbContext; a context with nothing to move is settled at once.
+        selector.Services.AddScoped<Whizbang.Core.Workers.IMaintenanceStep>(sp =>
+            new Perspectives.DocumentKeyRewriteStep(
+                dbContextType,
+                sp.GetService<ILogger<Perspectives.DocumentKeyRewriteStep>>(),
+                sp.GetService<TimeProvider>()));
+
         // TURNKEY: the partition manager (#1611). It converts wh_log, wh_signals and wh_lifecycle_completions once
         // (#1646) and keeps the framework's partitioned tables while Whizbang:Workers:Maintenance:Partitioning:Enabled
         // is true, and is idle otherwise. One per DbContext, since each context's schema has its own tables.

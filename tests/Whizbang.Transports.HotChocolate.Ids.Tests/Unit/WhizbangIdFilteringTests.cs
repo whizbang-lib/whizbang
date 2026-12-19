@@ -79,20 +79,20 @@ public class WhizbangIdFilteringTests {
       .AddWhizbangLenses()
       .BuildRequestExecutorAsync();
 
-  private static async Task<IOperationResult> _executeAsync(string document, Dictionary<string, object?>? variables = null) {
+  private static async Task<OperationResult> _executeAsync(string document, Dictionary<string, object?>? variables = null) {
     var executor = await _executorAsync();
     var request = OperationRequestBuilder.New().SetDocument(document);
     if (variables is not null) {
       request.SetVariableValues(variables);
     }
 
-    return (IOperationResult)await executor.ExecuteAsync(request.Build());
+    return (OperationResult)await executor.ExecuteAsync(request.Build());
   }
 
   private static async Task<string> _namesAsync(string where) {
     var result = await _executeAsync($"{{ orders(where: {where}) {{ name }} }}");
 
-    await Assert.That(result.Errors).IsNull();
+    await Assert.That(result.Errors ?? []).IsEmpty();
     return result.ToJson();
   }
 
@@ -172,7 +172,7 @@ public class WhizbangIdFilteringTests {
       "query($id: GraphQLOrderId!) { orders(where: { id: { eq: $id } }) { name } }",
       new Dictionary<string, object?> { ["id"] = OrderRowQuery.Second.Value.ToString() });
 
-    await Assert.That(result.Errors).IsNull();
+    await Assert.That(result.Errors ?? []).IsEmpty();
     await Assert.That(result.ToJson()).Contains("\"second\"");
     await Assert.That(result.ToJson()).DoesNotContain("\"first\"");
   }
@@ -203,7 +203,7 @@ public class WhizbangIdFilteringTests {
     var result = await _executeAsync(
       $"{{ orderRows(where: {{ data: {{ id: {{ eq: \"{OrderRowQuery.Second.Value}\" }} }} }}) {{ data {{ id name }} }} }}");
 
-    await Assert.That(result.Errors).IsNull();
+    await Assert.That(result.Errors ?? []).IsEmpty();
     await Assert.That(result.ToJson()).Contains($"\"id\": \"{OrderRowQuery.Second.Value}\"");
     await Assert.That(result.ToJson()).DoesNotContain("\"first\"");
   }
@@ -212,10 +212,10 @@ public class WhizbangIdFilteringTests {
   public async Task Row_WithAnId_SortsByTheIdAsync() {
     var executor = await _executorAsync();
 
-    var result = (IOperationResult)await executor.ExecuteAsync("{ orders(order: { id: DESC }) { name } }");
+    var result = (OperationResult)await executor.ExecuteAsync("{ orders(order: { id: DESC }) { name } }");
 
     await Assert.That(executor.Schema.ToString()).Contains("id: SortEnumType");
-    await Assert.That(result.Errors).IsNull();
+    await Assert.That(result.Errors ?? []).IsEmpty();
     var json = result.ToJson();
     await Assert.That(json.IndexOf("\"second\"", StringComparison.Ordinal))
       .IsLessThan(json.IndexOf("\"first\"", StringComparison.Ordinal));

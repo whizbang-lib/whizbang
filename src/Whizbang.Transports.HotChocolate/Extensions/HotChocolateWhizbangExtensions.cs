@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics.CodeAnalysis;
 using HotChocolate.Execution.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -42,6 +43,10 @@ public static class HotChocolateWhizbangExtensions {
   /// <param name="builder">The HotChocolate request executor builder.</param>
   /// <param name="configure">Action to configure <see cref="WhizbangGraphQLOptions"/>.</param>
   /// <returns>The builder for chaining.</returns>
+  // AddFiltering<TConvention>() and AddSorting<TConvention>() register each convention by Type, and HotChocolate creates
+  // it with ActivatorUtilities, so a trimmed or native publish keeps the constructors only when they are declared (#3142).
+  [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(WhizbangFilterConvention))]
+  [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(WhizbangSortConvention))]
   public static IRequestExecutorBuilder AddWhizbangLenses(
       this IRequestExecutorBuilder builder,
       Action<WhizbangGraphQLOptions> configure) {
@@ -51,7 +56,7 @@ public static class HotChocolateWhizbangExtensions {
     builder.Services.AddSingleton(options);
 
     // The generated lens types read DefaultScope and the filter options while the schema is built.
-    builder.ConfigureSchema(schema => schema.SetContextData(GraphQLLensScopeResolver.OPTIONS_CONTEXT_KEY, options));
+    builder.ConfigureDescriptorContext(context => context.Features.Set(options));
 
     builder
         .AddFiltering<WhizbangFilterConvention>()
@@ -60,7 +65,9 @@ public static class HotChocolateWhizbangExtensions {
 
     // [FieldPermission] is enforced wherever a lens type is built: protected fields are masked for a caller
     // without the permission and are not offered for filtering or sorting.
-    builder.TryAddTypeInterceptor<FieldPermissionTypeInterceptor>();
+    // Created by a factory, not from its Type: HotChocolate activates a Type-registered interceptor through
+    // ActivatorUtilities, and a native AOT publish trims the constructor that needs (#3142).
+    builder.TryAddTypeInterceptor(_ => new FieldPermissionTypeInterceptor());
 
     // A [WhizbangId] the schema uses is a UUID-string scalar named after the id (#2073).
     builder.AddWhizbangIds();

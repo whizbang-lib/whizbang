@@ -65,14 +65,14 @@ public class GraphQLLensScopeResolverTests {
   }
 
   [Test]
-  public async Task ResolveFromContext_WithForeignValueUnderTheOptionsKey_UsesTheDefaultsAsync() {
-    // Something other than the options under the key is ignored: the defaults (data only) apply, never more.
+  public async Task ResolveFromContext_WithNoOptionsPublished_UsesTheDefaultsAsync() {
+    // A schema built without AddWhizbangLenses has no options on its descriptor context: the defaults (data only)
+    // apply, never more.
     var probe = new ScopeProbeType();
     _ = await new ServiceCollection()
         .AddGraphQL()
         .AddQueryType(d => d.Name("Query").Field("ping").Resolve("pong"))
         .AddType(probe)
-        .ConfigureSchema(builder => builder.SetContextData(GraphQLLensScopeResolver.OPTIONS_CONTEXT_KEY, "not options"))
         .BuildSchemaAsync();
 
     await Assert.That(probe.OutputScope).IsEqualTo(GraphQLLensScopes.Data);

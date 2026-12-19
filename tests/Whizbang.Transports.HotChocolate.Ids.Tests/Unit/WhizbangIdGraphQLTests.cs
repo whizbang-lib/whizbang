@@ -46,14 +46,14 @@ public class WhizbangIdGraphQLTests {
       .AddWhizbangIds()
       .BuildRequestExecutorAsync();
 
-  private static async Task<IOperationResult> _executeAsync(string document, Dictionary<string, object?>? variables = null) {
+  private static async Task<OperationResult> _executeAsync(string document, Dictionary<string, object?>? variables = null) {
     var executor = await _executorAsync();
     var request = OperationRequestBuilder.New().SetDocument(document);
     if (variables is not null) {
       request.SetVariableValues(variables);
     }
 
-    return (IOperationResult)await executor.ExecuteAsync(request.Build());
+    return (OperationResult)await executor.ExecuteAsync(request.Build());
   }
 
   [Test]
@@ -64,7 +64,8 @@ public class WhizbangIdGraphQLTests {
     await Assert.That(sdl).Contains("order(id: GraphQLOrderId!): String!");
     await Assert.That(sdl).Contains("orderId: GraphQLOrderId!");
     await Assert.That(sdl).Contains("user(id: GraphQLExternalUserId!): String!");
-    await Assert.That(sdl).Contains("scalar GraphQLOrderId @specifiedBy(url: \"https:\\/\\/www.rfc-editor.org\\/rfc\\/rfc9562\")");
+    // HotChocolate 16 writes a scalar's directives on the line after it, and the URL unescaped.
+    await Assert.That(sdl).Contains("scalar GraphQLOrderId\n  @specifiedBy(url: \"https://www.rfc-editor.org/rfc/rfc9562\")");
     await Assert.That(sdl).DoesNotContain("input GraphQLOrderIdInput");
   }
 
@@ -74,7 +75,7 @@ public class WhizbangIdGraphQLTests {
 
     var result = await _executeAsync($"{{ order(id: \"{guid}\") }}");
 
-    await Assert.That(result.Errors).IsNull();
+    await Assert.That(result.Errors ?? []).IsEmpty();
     await Assert.That(result.ToJson()).Contains($"\"order\": \"{guid}\"");
   }
 
@@ -86,7 +87,7 @@ public class WhizbangIdGraphQLTests {
       "query($id: GraphQLOrderId!) { order(id: $id) }",
       new Dictionary<string, object?> { ["id"] = guid.ToString() });
 
-    await Assert.That(result.Errors).IsNull();
+    await Assert.That(result.Errors ?? []).IsEmpty();
     await Assert.That(result.ToJson()).Contains($"\"order\": \"{guid}\"");
   }
 
@@ -96,7 +97,7 @@ public class WhizbangIdGraphQLTests {
 
     var result = await _executeAsync($"{{ orderFromInput(input: {{ orderId: \"{guid}\" }}) }}");
 
-    await Assert.That(result.Errors).IsNull();
+    await Assert.That(result.Errors ?? []).IsEmpty();
     await Assert.That(result.ToJson()).Contains($"\"orderFromInput\": \"{guid}\"");
   }
 
@@ -104,7 +105,7 @@ public class WhizbangIdGraphQLTests {
   public async Task OptionalArgument_LeftOut_ReachesTheResolverAsNullAsync() {
     var result = await _executeAsync("{ optionalOrder }");
 
-    await Assert.That(result.Errors).IsNull();
+    await Assert.That(result.Errors ?? []).IsEmpty();
     await Assert.That(result.ToJson()).Contains("\"optionalOrder\": \"none\"");
   }
 
@@ -112,7 +113,7 @@ public class WhizbangIdGraphQLTests {
   public async Task ListArgument_ReachesTheResolverAsIdsAsync() {
     var result = await _executeAsync($"{{ orderCount(ids: [\"{Guid.CreateVersion7()}\", \"{Guid.CreateVersion7()}\"]) }}");
 
-    await Assert.That(result.Errors).IsNull();
+    await Assert.That(result.Errors ?? []).IsEmpty();
     await Assert.That(result.ToJson()).Contains("\"orderCount\": 2");
   }
 
@@ -122,7 +123,7 @@ public class WhizbangIdGraphQLTests {
 
     var result = await _executeAsync($"{{ echoOrder(id: \"{guid}\") }}");
 
-    await Assert.That(result.Errors).IsNull();
+    await Assert.That(result.Errors ?? []).IsEmpty();
     await Assert.That(result.ToJson()).Contains($"\"echoOrder\": \"{guid}\"");
   }
 
@@ -160,7 +161,7 @@ public class WhizbangIdGraphQLTests {
   public async Task AnyVersionId_WithANonV7Guid_ReachesTheResolverAsync() {
     var result = await _executeAsync($"{{ user(id: \"{V4}\") }}");
 
-    await Assert.That(result.Errors).IsNull();
+    await Assert.That(result.Errors ?? []).IsEmpty();
     await Assert.That(result.ToJson()).Contains($"\"user\": \"{V4}\"");
   }
 
@@ -179,8 +180,8 @@ public class WhizbangIdGraphQLTests {
   }
 
   /// <summary>The whole message, so a C# detail such as " (Parameter 'value')" cannot reach a client unnoticed.</summary>
-  private static async Task _assertInvalidIdAsync(IOperationResult result, string message) {
-    await Assert.That(result.Data).IsNull();
+  private static async Task _assertInvalidIdAsync(OperationResult result, string message) {
+    await Assert.That(result.Data?.IsValueNull != false).IsTrue();
     await Assert.That(result.Errors).IsNotNull();
     await Assert.That(result.Errors!.Count).IsEqualTo(1);
     await Assert.That(result.Errors[0].Message).IsEqualTo(message);

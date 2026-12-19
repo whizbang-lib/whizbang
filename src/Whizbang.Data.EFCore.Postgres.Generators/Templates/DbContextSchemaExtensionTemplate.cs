@@ -345,7 +345,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
         var declaredKeys = await global::Whizbang.Data.Postgres.Perspectives.DeclaredKeySpellingPass.RewriteAsync(
           rewriteConnectionFactory, "__SCHEMA__",
           Whizbang.Data.EFCore.Postgres.Perspectives.DeclaredKeyShapes.ForModel(
-            dbContext.Model, Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.Options),
+            dbContext.Model, Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyAgreement.DocumentOptionsFor(dbContext.Model)),
           _schemaCommandTimeoutSeconds, startupClock, logger, cancellationToken);
 
         // The app's stored-form migrations first, so a value a rename moves is converted to the canonical temporal
@@ -363,12 +363,12 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
           global::System.Linq.Enumerable.Select(
             Whizbang.Data.EFCore.Postgres.Perspectives.DictionaryPairsRewrite.ForModel(
               dbContext.Model,
-              Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.Options,
+              Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyAgreement.DocumentOptionsFor(dbContext.Model),
               "__SCHEMA__"),
             t => (t.Name, t.Sql))),
           Whizbang.Data.EFCore.Postgres.Perspectives.CanonicalTemporalRewrite.ForModel(
             dbContext.Model,
-            Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.Options,
+            Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyAgreement.DocumentOptionsFor(dbContext.Model),
             "__SCHEMA__")),
           GetPhysicalColumnRewrites()));
         await Whizbang.Data.Postgres.CanonicalTemporalRewritePhase.ApplyAsync(
@@ -395,7 +395,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
               global::System.Linq.Enumerable.ToList(global::System.Linq.Enumerable.Select(
                 Whizbang.Data.EFCore.Postgres.Perspectives.StrongIdScalarRewrite.ForModel(
                   dbContext.Model,
-                  Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.Options,
+                  Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyAgreement.DocumentOptionsFor(dbContext.Model),
                   "__SCHEMA__"),
                 t => (t.Name, t.Sql))),
               _schemaCommandTimeoutSeconds),
@@ -408,6 +408,29 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
         } catch (Exception ex) when (ex is not OperationCanceledException) {
           logger?.LogWarning(ex,
             "The strong-id stored-form slice did not complete for {Schema}; the maintenance cycle carries it on",
+            "__SCHEMA__");
+        }
+        // Then, on its own too: for a model aligned with DocumentKeyAlignment.AlignWithModel (the default), a document the atomic upsert
+        // wrote under the serializer's keys before moves to the keys the model reads (#3139). The keys come from the model;
+        // one slice here, a batch at a time under the rewrite's own lock, and the maintenance cycle carries on. It waits
+        // while an instance of another release is live, so nothing writes the serializer's key behind it.
+        try {
+          await global::Whizbang.Data.Postgres.BatchedRewriteRunner.RunAsync(
+            new global::Whizbang.Data.Postgres.BatchedRewriteRequest(
+              rewriteConnectionFactory, "__SCHEMA__", global::Whizbang.Data.Postgres.BatchedRewriteLockKey.Compute("__SCHEMA__"),
+              global::System.Linq.Enumerable.ToList(global::System.Linq.Enumerable.Select(
+                Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyRewrite.ForModel(dbContext.Model, "__SCHEMA__"),
+                t => (t.Name, t.Sql))),
+              _schemaCommandTimeoutSeconds),
+            global::Whizbang.Data.Postgres.BatchedRewriteBudget.ForStartup(_schemaCommandTimeoutSeconds),
+            Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyRewrite.FleetHold(serviceProvider, "__SCHEMA__"),
+            global::Whizbang.Data.Postgres.StoredFormApplier.Current,
+            startupClock,
+            logger,
+            cancellationToken);
+        } catch (Exception ex) when (ex is not OperationCanceledException) {
+          logger?.LogWarning(ex,
+            "The document-key stored-form slice did not complete for {Schema}; the maintenance cycle carries it on",
             "__SCHEMA__");
         }
       } catch (Exception ex) when (ex is not OperationCanceledException
@@ -1069,7 +1092,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
         connection, "__SCHEMA__", GetManagedSchemaObjects(), cancellationToken)).Count > 0) {
       return false;
     }
-    var documentOptions = Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.Options;
+    var documentOptions = Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyAgreement.DocumentOptionsFor(dbContext.Model);
     return await global::Whizbang.Data.Postgres.StoredFormSettlement.IsSettledAsync(
       connection,
       "__SCHEMA__",
@@ -1117,7 +1140,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
     }
     // The stored-form conversions, by the gate's name for each, with the hash each records (#2553): the statement the
     // rewrite phase runs, or what a declared-key check declares. The same lists rewriteStoredFormsAsync builds.
-    var documentOptions = Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.Options;
+    var documentOptions = Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyAgreement.DocumentOptionsFor(dbContext.Model);
     foreach (var (name, sql) in global::Whizbang.Data.Postgres.StoredFormMigrationSql.ForPhase("__SCHEMA__", GetStoredFormMigrations())) {
       content["stored-form:" + name] = global::Whizbang.Data.Postgres.StoredFormApplier.ContentHash(sql);
     }
@@ -1133,6 +1156,10 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
     // #2518: the strong-id rewrite records the hash of its one-batch statement, which the maintenance cycle runs too.
     foreach (var strongIds in Whizbang.Data.EFCore.Postgres.Perspectives.StrongIdScalarRewrite.ForModel(dbContext.Model, documentOptions, "__SCHEMA__")) {
       content["stored-form:" + strongIds.Name] = global::Whizbang.Data.Postgres.StoredFormApplier.ContentHash(strongIds.Sql);
+    }
+    // #3139: the document-key rewrite, recorded the same way.
+    foreach (var documentKeys in Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyRewrite.ForModel(dbContext.Model, "__SCHEMA__")) {
+      content["stored-form:" + documentKeys.Name] = global::Whizbang.Data.Postgres.StoredFormApplier.ContentHash(documentKeys.Sql);
     }
     return content;
   }

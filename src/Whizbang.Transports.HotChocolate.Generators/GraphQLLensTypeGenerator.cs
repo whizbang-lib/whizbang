@@ -13,7 +13,7 @@ namespace Whizbang.Transports.HotChocolate.Generators;
 
 /// <summary>
 /// Source generator that discovers [GraphQLLens] attributes and generates
-/// HotChocolate query type extensions for Whizbang Lenses.
+/// HotChocolate query fields for Whizbang Lenses, declared through the descriptor so nothing is bound by reflection.
 /// </summary>
 [Generator]
 public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
@@ -149,10 +149,8 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
     var lensInfoProps = new StringBuilder();
 
     foreach (var lens in validLenses) {
-      // Generate query method
-      var methodCode = _generateQueryMethod(lens);
-      queryMethods.AppendLine(methodCode);
-      queryMethods.AppendLine();
+      // Generate the lens's query field
+      queryMethods.Append(_generateQueryField(lens));
 
       // Generate the lens's own row, filter and sort types, which carry its scope into the schema
       rowTypes.AppendLine(_generateRowTypes(lens));
@@ -185,41 +183,36 @@ public sealed class GraphQLLensTypeGenerator : IIncrementalGenerator {
   }
 
   /// <summary>
-  /// Generate a query method for a lens based on its configuration.
+  /// Generate the query field of a lens: its type, the paging, projection, filtering and sorting it enables, and a
+  /// resolver delegate that reads the lens from the request's services. The field is declared through the descriptor,
+  /// so HotChocolate binds nothing by reflection (#3142). The middleware is added in the order HotChocolate requires:
+  /// paging, projection, filtering, sorting.
   /// </summary>
-  private static string _generateQueryMethod(GraphQLLensInfo lens) {
+  private static string _generateQueryField(GraphQLLensInfo lens) {
     var sb = new StringBuilder();
     var pascalName = _pascalName(lens.QueryName);
-    var methodName = "Get" + pascalName;
-
-    sb.AppendLine("  /// <summary>");
-    sb.AppendLine($"  /// Query field for {lens.QueryName}.");
-    sb.AppendLine($"  /// Returns results from the {lens.InterfaceName} lens.");
-    sb.AppendLine("  /// </summary>");
-
-    // Add attributes based on configuration. Every attribute names the lens's own types, so the
-    // schema exposes only the row parts its scope declares, in the output and in filter and sort inputs.
+    var fieldName = char.ToLowerInvariant(pascalName[0]) + pascalName[1..];
     var rowType = pascalName + ROW_TYPE_SUFFIX;
+    var row = $"PerspectiveRow<{lens.ModelTypeName}>";
+
+    sb.AppendLine($"    // {lens.QueryName}: the {lens.InterfaceName} lens.");
+    sb.AppendLine($"    descriptor.Field(\"{fieldName}\")");
+    sb.AppendLine($"      .Description(\"Results from the {lens.InterfaceName} lens.\")");
     if (lens.EnablePaging) {
-      sb.AppendLine($"  [UsePaging(typeof({rowType}), DefaultPageSize = {lens.DefaultPageSize}, MaxPageSize = {lens.MaxPageSize})]");
+      sb.AppendLine($"      .UsePaging<{rowType}>(options: new PagingOptions {{ DefaultPageSize = {lens.DefaultPageSize.ToString(CultureInfo.InvariantCulture)}, MaxPageSize = {lens.MaxPageSize.ToString(CultureInfo.InvariantCulture)} }})");
     } else {
-      sb.AppendLine($"  [GraphQLType(typeof(NonNullType<ListType<NonNullType<{rowType}>>>))]");
+      sb.AppendLine($"      .Type<NonNullType<ListType<NonNullType<{rowType}>>>>()");
     }
     if (lens.EnableProjection) {
-      sb.AppendLine("  [UseProjection]");
+      sb.AppendLine($"      .UseProjection<{row}>()");
     }
     if (lens.EnableFiltering) {
-      sb.AppendLine($"  [UseFiltering(typeof({pascalName}{FILTER_TYPE_SUFFIX}))]");
+      sb.AppendLine($"      .UseFiltering<{pascalName}{FILTER_TYPE_SUFFIX}>()");
     }
     if (lens.EnableSorting) {
-      sb.AppendLine($"  [UseSorting(typeof({pascalName}{SORT_TYPE_SUFFIX}))]");
+      sb.AppendLine($"      .UseSorting<{pascalName}{SORT_TYPE_SUFFIX}>()");
     }
-
-    sb.AppendLine($"  public global::System.Linq.IQueryable<PerspectiveRow<{lens.ModelTypeName}>> {methodName}(");
-    sb.AppendLine($"      [Service] {lens.InterfaceName} lens) {{");
-    sb.AppendLine("    return lens.Query;");
-    sb.AppendLine("  }");
-
+    sb.AppendLine($"      .Resolve(context => context.Service<{lens.InterfaceName}>().Query);");
     return sb.ToString();
   }
 

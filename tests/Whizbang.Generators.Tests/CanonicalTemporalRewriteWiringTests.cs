@@ -73,8 +73,8 @@ public class CanonicalTemporalRewriteWiringTests {
       .Because("the model Entity Framework built and the serializer's metadata are what read a "
         + "document, so they are what the rewrite converts");
     await Assert.That(output).Contains(
-      "Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.Options", StringComparison.Ordinal)
-      .Because("an opaque document's paths come from the options it is read with");
+      "Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyAgreement.DocumentOptionsFor(dbContext.Model)", StringComparison.Ordinal)
+      .Because("an opaque document's paths come from the options it is read with, which are the context model's own (#3139)");
   }
 
   /// <summary>

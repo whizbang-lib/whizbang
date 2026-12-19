@@ -216,10 +216,68 @@ public class GraphQLLensScopeSchemaTests {
     await Assert.That(_dataInputFieldNames(schema, "items", "order")).IsEquivalentTo(_nameOnly);
   }
 
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task GeneratedLensField_BindsNoMemberAsync() {
+    // A field HotChocolate binds from a C# member compiles its resolver by reflection at run time, which native AOT
+    // cannot run (#3142). The generated lens field resolves the lens through a delegate the generator writes.
+    var schema = await _buildSchemaAsync("""[GraphQLLens(QueryName = "items")]""");
+
+    var field = schema.QueryType.Fields["items"];
+    await Assert.That(field.Member).IsNull();
+    await Assert.That(field.ResolverMember).IsNull();
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task GeneratedLensField_ResolvesTheLensQueryPagedFilteredAndSortedAsync() {
+    var executor = await _buildExecutorAsync("""[GraphQLLens(QueryName = "items", DefaultPageSize = 2)]""");
+
+    var result = await executor.ExecuteAsync(
+      "{ items(where: { data: { name: { neq: \"b\" } } }, order: { data: { name: DESC } }) { nodes { data { name } } pageInfo { hasNextPage } } }");
+
+    var json = result.ToJson(false);
+    await Assert.That(json).IsEqualTo(
+      "{\"data\":{\"items\":{\"nodes\":[{\"data\":{\"name\":\"d\"}},{\"data\":{\"name\":\"c\"}}],\"pageInfo\":{\"hasNextPage\":true}}}}");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task GeneratedLensField_Unpaged_ResolvesTheListAsync() {
+    var executor = await _buildExecutorAsync("""[GraphQLLens(QueryName = "items", EnablePaging = false, EnableFiltering = false, EnableSorting = false, EnableProjection = false)]""");
+
+    var result = await executor.ExecuteAsync("{ items { data { name } } }");
+
+    await Assert.That(result.ToJson(false)).IsEqualTo(
+      "{\"data\":{\"items\":[{\"data\":{\"name\":\"a\"}},{\"data\":{\"name\":\"b\"}},{\"data\":{\"name\":\"c\"}},{\"data\":{\"name\":\"d\"}}]}}");
+    // The descriptor declares the unpaged field's type; nothing infers it from a C# member, so the schema must carry
+    // the non-null list of non-null rows the reflected field had.
+    await Assert.That(executor.Schema.QueryType.Fields["items"].Type.Print()).IsEqualTo("[ItemsRow!]!");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task GeneratedLensFields_RegisteredTwice_AreAddedOnceAsync() {
+    const string declarations = """
+        [GraphQLLens(QueryName = "items")]
+        public interface IItemLens : ILensQuery<ItemModel> { }
+        """;
+    var assembly = _compileWithGenerator(_source(declarations, "", withLens: false));
+    var registration = _registration(assembly);
+    var builder = new ServiceCollection().AddGraphQL().AddQueryType(assembly.GetType("ScopeApp.Query", throwOnError: true)!)
+        .AddWhizbangLenses();
+    registration.Invoke(null, [builder]);
+    registration.Invoke(null, [builder]);
+
+    var schema = await builder.BuildSchemaAsync();
+
+    await Assert.That(schema.QueryType.Fields.Count(f => f.Name == "items")).IsEqualTo(1);
+  }
+
   // --- Harness --------------------------------------------------------------
 
   [RequiresAssemblyFiles]
-  private static async Task<ISchema> _buildSchemaAsync(
+  private static async Task<Schema> _buildSchemaAsync(
       string lensDeclaration,
       Action<WhizbangGraphQLOptions>? configure = null,
       bool registerWhizbangLenses = true,
@@ -228,8 +286,66 @@ public class GraphQLLensScopeSchemaTests {
     var declarations = declarationIsComplete
         ? lensDeclaration
         : lensDeclaration + "\npublic interface IItemLens : ILensQuery<ItemModel> { }";
-    var source = $$"""
+    var assembly = _compileWithGenerator(_source(declarations, modelMembers, withLens: false));
+    var queryClrType = assembly.GetType("ScopeApp.Query", throwOnError: true)!;
+
+    var builder = new ServiceCollection().AddGraphQL().AddQueryType(queryClrType);
+    builder = registerWhizbangLenses
+        ? builder.AddWhizbangLenses(configure ?? (_ => { }))
+        : builder.AddFiltering().AddSorting().AddProjections();
+    _registration(assembly).Invoke(null, [builder]);
+
+    return await builder.BuildSchemaAsync();
+  }
+
+  [RequiresAssemblyFiles]
+  private static async Task<IRequestExecutor> _buildExecutorAsync(string lensDeclaration) {
+    var declarations = lensDeclaration + "\npublic interface IItemLens : ILensQuery<ItemModel> { }";
+    var assembly = _compileWithGenerator(_source(declarations, "", withLens: true));
+    var services = new ServiceCollection();
+    services.AddSingleton(
+        assembly.GetType("ScopeApp.IItemLens", throwOnError: true)!,
+        assembly.GetType("ScopeApp.ItemLens", throwOnError: true)!);
+    var builder = services.AddGraphQL()
+        .AddQueryType(assembly.GetType("ScopeApp.Query", throwOnError: true)!)
+        .AddWhizbangLenses();
+    _registration(assembly).Invoke(null, [builder]);
+
+    return await builder.BuildRequestExecutorAsync();
+  }
+
+  private static System.Reflection.MethodInfo _registration(System.Reflection.Assembly assembly) =>
+    assembly
+        .GetType("ScopeApp.Generated.WhizbangLensRegistrationExtensions", throwOnError: true)!
+        .GetMethod("AddWhizbangLensQueries")!;
+
+  private static string _source(string declarations, string modelMembers, bool withLens) {
+    var lens = withLens
+        ? """
+          public sealed class ItemLens : IItemLens {
+            private static readonly PerspectiveRow<ItemModel>[] _rows = [_row("a"), _row("b"), _row("c"), _row("d")];
+
+            private static PerspectiveRow<ItemModel> _row(string name) => new() {
+              Id = Guid.Empty,
+              Data = new ItemModel { Name = name },
+              Metadata = new PerspectiveMetadata(),
+              Scope = new PerspectiveScope(),
+              CreatedAt = DateTime.UnixEpoch,
+              UpdatedAt = DateTime.UnixEpoch,
+              Version = 1,
+            };
+
+            public IQueryable<PerspectiveRow<ItemModel>> Query => _rows.AsQueryable();
+            public IScopedLensAccess<ItemModel> Scope(QueryScope scope) => throw new NotSupportedException();
+            public IScopedLensAccess<ItemModel> ScopeOverride(QueryScope scope, ScopeFilterOverride overrideValues) => throw new NotSupportedException();
+            public IScopedLensAccess<ItemModel> DefaultScope => throw new NotSupportedException();
+            public System.Threading.Tasks.Task<ItemModel?> GetByIdAsync(Guid id, System.Threading.CancellationToken cancellationToken = default) => throw new NotSupportedException();
+          }
+          """
+        : "";
+    return $$"""
         using System;
+        using System.Linq;
         using Whizbang.Core.Lenses;
         using Whizbang.Transports.HotChocolate;
 
@@ -245,21 +361,9 @@ public class GraphQLLensScopeSchemaTests {
         }
 
         {{declarations}}
+
+        {{lens}}
         """;
-
-    var assembly = _compileWithGenerator(source);
-    var queryClrType = assembly.GetType("ScopeApp.Query", throwOnError: true)!;
-    var registration = assembly
-        .GetType("ScopeApp.Generated.WhizbangLensRegistrationExtensions", throwOnError: true)!
-        .GetMethod("AddWhizbangLensQueries")!;
-
-    var builder = new ServiceCollection().AddGraphQL().AddQueryType(queryClrType);
-    builder = registerWhizbangLenses
-        ? builder.AddWhizbangLenses(configure ?? (_ => { }))
-        : builder.AddFiltering().AddSorting().AddProjections();
-    registration.Invoke(null, [builder]);
-
-    return await builder.BuildSchemaAsync();
   }
 
   [RequiresAssemblyFiles]
@@ -290,7 +394,7 @@ public class GraphQLLensScopeSchemaTests {
     return AssemblyLoadContext.Default.LoadFromStream(stream);
   }
 
-  private static ObjectType _rowType(ISchema schema, string queryField) {
+  private static ObjectType _rowType(Schema schema, string queryField) {
     var named = schema.QueryType.Fields[queryField].Type.NamedType();
     if (named is ObjectType connection && connection.Fields.ContainsField("nodes")) {
       named = connection.Fields["nodes"].Type.NamedType();
@@ -298,22 +402,22 @@ public class GraphQLLensScopeSchemaTests {
     return (ObjectType)named;
   }
 
-  private static string[] _rowFieldNames(ISchema schema, string queryField) =>
+  private static string[] _rowFieldNames(Schema schema, string queryField) =>
       [.. _rowType(schema, queryField).Fields.Where(f => !f.IsIntrospectionField).Select(f => f.Name).Order(StringComparer.Ordinal)];
 
-  private static string[] _dataInputFieldNames(ISchema schema, string queryField, string argument) {
+  private static string[] _dataInputFieldNames(Schema schema, string queryField, string argument) {
     var row = (InputObjectType)schema.QueryType.Fields[queryField].Arguments[argument].Type.NamedType();
     var data = (InputObjectType)row.Fields["data"].Type.NamedType();
     return [.. data.Fields.Select(f => f.Name).Where(n => n is not ("and" or "or")).Order(StringComparer.Ordinal)];
   }
 
-  private static string[] _filterFieldNames(ISchema schema, string queryField) =>
+  private static string[] _filterFieldNames(Schema schema, string queryField) =>
       _inputFieldNames(schema, queryField, "where", exclude: ["and", "or"]);
 
-  private static string[] _sortFieldNames(ISchema schema, string queryField) =>
+  private static string[] _sortFieldNames(Schema schema, string queryField) =>
       _inputFieldNames(schema, queryField, "order", exclude: []);
 
-  private static string[] _inputFieldNames(ISchema schema, string queryField, string argument, string[] exclude) {
+  private static string[] _inputFieldNames(Schema schema, string queryField, string argument, string[] exclude) {
     var input = (InputObjectType)schema.QueryType.Fields[queryField].Arguments[argument].Type.NamedType();
     return [.. input.Fields.Select(f => f.Name).Where(n => !exclude.Contains(n)).Order(StringComparer.Ordinal)];
   }

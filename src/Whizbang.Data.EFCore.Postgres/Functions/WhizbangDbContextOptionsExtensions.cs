@@ -285,6 +285,9 @@ internal sealed class WhizbangOptionsExtension : IDbContextOptionsExtension {
     services.AddSingleton<IConventionSetPlugin, CanonicalTemporalConventionSetPlugin>();
     // #2918: after the temporal convention, which would otherwise put its own reader back on a protected date or time.
     services.AddSingleton<IConventionSetPlugin, ProtectedDocumentMembersConventionSetPlugin>();
+    // #3139: a perspective document whose two writers (Entity Framework and the atomic upsert) would store a member
+    // under different keys fails when the model is built, unless the model opted into aligning them.
+    services.AddSingleton<IConventionSetPlugin, DocumentKeyAgreementConventionSetPlugin>();
 
     // A dictionary inside a perspective document is a value stored as an array of key/value objects (#1911). Entity
     // Framework asks the type mapping source while it discovers a complex type's members, so the mapping has to be

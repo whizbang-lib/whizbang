@@ -157,7 +157,14 @@ public class DiagnosticDescriptorsTests {
       .ToHashSet();
 
     await Assert.That(DiagnosticDescriptors.RETIRED_IDS.Where(declared.Contains).ToArray()).IsEmpty();
-    await Assert.That(DiagnosticDescriptors.RETIRED_IDS.Length).IsEqualTo(13);
+    await Assert.That(DiagnosticDescriptors.RETIRED_IDS.Length).IsEqualTo(14);
+  }
+
+  [Test]
+  public async Task Whiz813_IsRetired_TheAttributeConventionMakesBothWritersAgreeAsync() {
+    // #3139: the options extension's convention gives a nested object or collection its [JsonPropertyName], so the
+    // build error that refused such a model has nothing left to report. Its id is never reused.
+    await Assert.That(DiagnosticDescriptors.RETIRED_IDS).Contains("WHIZ813");
   }
 
   [Test]

@@ -102,6 +102,7 @@ public partial class DapperWorkCoordinator(
     var prefix = await _prefixAsync(connection, cancellationToken);
     // #2958: the release queues a doorbell for each live owner of what it released; rung after the call commits.
     using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
+    // upstream-workaround: DapperLib/DapperAOT#251
     // #3136: a command of its own, not Dapper: the call is cancellable and its SQL carries the schema, which Dapper.AOT
     // cannot generate together.
     await using (var deregister = __scope.Connection.CreateCoordinatorCommand()) {
@@ -1149,6 +1150,7 @@ public partial class DapperWorkCoordinator(
 
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var prefix = await _prefixAsync(__scope.Connection, cancellationToken);
+    // upstream-workaround: DapperLib/DapperAOT#251
     // #3136: a command of its own, not Dapper: the call is cancellable and its SQL carries the schema, which Dapper.AOT
     // cannot generate together.
     await using var flagged = __scope.Connection.CreateCoordinatorCommand();

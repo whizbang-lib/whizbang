@@ -102,7 +102,12 @@ public class FullLinqSupportTests {
         // This enables server-side translation of collection queries like Any(), Contains()
         entity.ComplexProperty(e => e.Data, d => d.ToJson("data"));
         entity.ComplexProperty(e => e.Metadata, m => m.ToJson("metadata"));
-        entity.ComplexProperty(e => e.Scope, s => s.ToJson("scope"));
+        // The scope's extensions are stored as "ex", as the generated contexts map them; without it the two writers of
+        // the document disagree and the context is refused (#3139).
+        entity.ComplexProperty(e => e.Scope, s => {
+          s.ToJson("scope");
+          s.ComplexCollection(p => p.Extensions, ex => ex.HasJsonPropertyName("ex"));
+        });
 
         // Physical fields as shadow properties for optimized queries
         entity.Property<string?>("customer_name").HasColumnName("customer_name").HasMaxLength(200);
