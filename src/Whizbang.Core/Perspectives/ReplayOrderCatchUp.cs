@@ -32,7 +32,7 @@ internal static class ReplayOrderCatchUp {
   internal static Guid? FirstOutOfPlace(IReadOnlyList<StoredEvent> inStreamOrder, StreamOrderRule rule) {
     var replay = ReplayEventOrder.InOriginOrderWithinTheirSlots(
       [.. inStreamOrder], static e => e.Origin, static e => e.OriginSequence, static e => e.OriginVersion, static e => e.EventId,
-      rule);
+      rule, static _ => null);   // #3216: the transitional walk reads no first hop, so it places a composite's child by its id
     for (var i = 0; i < replay.Length; i++) {
       if (replay[i].EventId != inStreamOrder[i].EventId) {
         return inStreamOrder[i].EventId;

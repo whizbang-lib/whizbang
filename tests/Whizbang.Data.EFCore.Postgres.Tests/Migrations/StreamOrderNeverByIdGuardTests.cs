@@ -77,15 +77,19 @@ public partial class StreamOrderNeverByIdGuardTests {
   /// </summary>
   // 1142 (#2958): the inbox store pass's body moved to _wh_emit_received_events, where its fallbacks are read.
   private static readonly (string Function, string Text, string Reason)[] _allowed = [
-    ("_wh_emit_received_events", "p.message_id > k.message_id",
+    // 1491 (#3216): the event is compared by the id it is placed by, its composite's for a composite's child.
+    ("_wh_emit_received_events", "p.message_id > k.place_message_id",
       "the replay's rule for an event that carries no origin position (#2379), after its origin stream version (#2800): "
       + "it goes before the first of its origin's positioned events it precedes, by id only when either carries no version"),
-    ("_wh_emit_received_events", "p.message_id > r.message_id",
+    ("_wh_emit_received_events", "p.message_id > r.place_message_id",
       "1201 (#2994): stream order rule 2 places an event without an origin version before the first versioned event it "
       + "precedes: by the commit sequences when both carry one, by id only otherwise (ReplayEventOrder)"),
     ("_wh_emit_received_events", "o.event_id > se.event_id",
       "the same fallback for the straggler: when neither a commit sequence nor an origin version orders the two (#2788, "
       + "#2800), the replay places the event by id among all of its origin's events"),
+    ("_wh_emit_received_events", "o.event_id > sp.low_event_id",
+      "1491 (#3216): the same fallback for an unpositioned straggler, against the lower of its own id and its composite's "
+      + "(the id the one order places a composite's child by), so the filter flags whatever either would; the one order confirms"),
   ];
 
   [Test]
