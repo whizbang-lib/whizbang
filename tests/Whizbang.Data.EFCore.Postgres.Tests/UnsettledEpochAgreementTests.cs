@@ -143,7 +143,7 @@ public class UnsettledEpochAgreementTests : EFCoreTestBase {
       $"SELECT COALESCE(SUM(event_count), 0)::int FROM compute_type_digests_epoch_window('{lane}', ARRAY['{TYPE}']::text[], 0, 100, '{NOW}', {SETTLE_SECONDS})");
     var epochCount = await _scalarAsync<int>(connection,
       $"SELECT COALESCE(SUM(event_count), 0)::int FROM compute_type_digests_epoch('{lane}', ARRAY['{TYPE}']::text[], '{NOW}', {SETTLE_SECONDS})");
-    var calls = await InlinedFunctionCalls.CountAsync(connection, transaction, _ruleCallers.Concat(_rule).ToArray());
+    var calls = await InlinedFunctionCalls.CountAsync(connection, transaction, [.. _ruleCallers, .. _rule]);
 
     await Assert.That(settledMaxReceived).IsEqualTo(10L)
       .Because("the event right at unsettled_from is unsettled and must not close the settled ceiling");
