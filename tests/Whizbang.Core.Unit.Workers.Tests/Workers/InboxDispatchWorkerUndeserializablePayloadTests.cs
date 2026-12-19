@@ -205,6 +205,21 @@ public class InboxDispatchWorkerUndeserializablePayloadTests {
   public async Task Dispatch_UnregisteredMessageType_NoDeadLetterStore_FailsAndReprocessesOnceRegisteredAsync() {
     // #3207 reproduction without DLQ: row fails via failure channel (never completed/deduplicated)
     // and succeeds once the message type is registered in JsonContextRegistry.
+    await _unregisteredThenRegisteredAsync();
+  }
+
+  /// <summary>
+  /// #3220: the scenario above writes its late registration into the process-wide registry, so it must hold however
+  /// often it runs in one process: a rerun (a retry, a repeat, the same scenario in another test) must still start from
+  /// a type no build has registered.
+  /// </summary>
+  [Test]
+  public async Task Dispatch_UnregisteredMessageType_RerunInTheSameProcess_StillStartsUnregisteredAsync() {
+    await _unregisteredThenRegisteredAsync();
+    await _unregisteredThenRegisteredAsync();
+  }
+
+  private static async Task _unregisteredThenRegisteredAsync() {
     var invoker = new CountingInvoker();
     var h1 = new Harness(deadLetters: NullDeadLetterStore.Instance, invoker: invoker);
     var messageType = TypeNameFormatter.Format(typeof(LateRegisteredProbeMessage));
