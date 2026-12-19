@@ -266,6 +266,9 @@ public class SagaAbandonmentTests {
   /// either form a saga declares it; a saga the configuration does not name keeps its declaration.
   /// </summary>
   [Test]
+  // AddWhizbangSagas sets the process-wide per-item stream namespace (first registration wins, #2021), so it runs apart
+  // from the tests that reset and assert on it (ProcessWideSagaNamespace).
+  [NotInParallel(ProcessWideSagaNamespace.NOT_IN_PARALLEL_KEY)]
   public async Task ConfiguredAbandonAfter_OverridesTheDeclarationAsync() {
     var generated = $"Generated-{Guid.CreateVersion7():N}";
     var handWritten = $"HandWritten-{Guid.CreateVersion7():N}";
@@ -293,6 +296,9 @@ public class SagaAbandonmentTests {
 
   /// <summary>A configured timeframe that is not greater than zero stops the host, naming the key.</summary>
   [Test]
+  // AddWhizbangSagas sets the process-wide per-item stream namespace (first registration wins, #2021), so it runs apart
+  // from the tests that reset and assert on it (ProcessWideSagaNamespace).
+  [NotInParallel(ProcessWideSagaNamespace.NOT_IN_PARALLEL_KEY)]
   public async Task ConfiguredAbandonAfter_NotPositive_FailsNamingTheKeyAsync() {
     var services = new ServiceCollection();
     services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
