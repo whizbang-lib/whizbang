@@ -45,7 +45,16 @@ public static class SagasJsonContextInitializer {
 #pragma warning restore CA2255
   public static void Initialize() => _guard.Run();
 
+  // #3220: run by the guard, which counts it only once it finished, so a failure part way is run again by the next call.
+  // The steps are ordered for that: the wire names (the step that touches every type, and a dictionary write per name)
+  // first, then the two that append to a list and could otherwise be appended twice, each of which only refuses null.
   private static void _register() {
+    // #3221: every framework message type's wire names come from the one list the catalog serves, so a type in the catalog
+    // resolves on receive by construction (SagasMessageTypeCatalogTests fails when a declared type is not in it).
+    foreach (var message in SagasMessageTypeCatalog.Messages) {
+      message.RegisterWireNames(message.Entry);
+    }
+
     // Register the JsonContext itself (carries bare + envelope JsonTypeInfo via the
     // [JsonSerializable] attributes on SagasJsonContext).
     JsonContextRegistry.RegisterContext(SagasJsonContext.Default);
@@ -54,12 +63,6 @@ public static class SagasJsonContextInitializer {
     // and so is part of every host's scope.
     ServiceRegistrationCallbacks.RegisterMessageTypeCatalog(SAGAS_ASSEMBLY, static services =>
       services.AddSingleton<IMessageTypeCatalog>(SagasMessageTypeCatalog.Instance));
-
-    // #3221: every framework message type's wire names come from the one list the catalog serves, so a type in the catalog
-    // resolves on receive by construction (SagasMessageTypeCatalogTests fails when a declared type is not in it).
-    foreach (var message in SagasMessageTypeCatalog.Messages) {
-      message.RegisterWireNames(message.Entry);
-    }
   }
 
   /// <summary>
