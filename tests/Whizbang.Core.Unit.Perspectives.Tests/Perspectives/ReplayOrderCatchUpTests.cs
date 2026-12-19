@@ -50,6 +50,28 @@ public class ReplayOrderCatchUpTests {
       .Because("the origin committed the version-4 event first; the event applied in its place is where the replay differs");
   }
 
+  /// <summary>
+  /// #3216: a composite's child without a position is placed by its composite's place, as the replay places it, never by
+  /// its own id: stored after the event its composite came after, it is in place though its own id sorts below that event.
+  /// </summary>
+  [Test]
+  [Arguments(StreamOrderRule.SequenceFirst)]
+  [Arguments(StreamOrderRule.VersionFirst)]
+  public async Task ACompositesChildWithoutAPosition_IsPlacedByItsComposite_NotByItsOwnIdAsync(StreamOrderRule rule) {
+    var created = Guid.Parse("0199c000-0000-7000-8000-000000500001");
+    var composite = Guid.Parse("0199c000-0000-7000-8001-000000500001");
+    var child = Guid.Parse("0199c000-0000-7000-8000-000000000001");
+
+    await Assert.That(FirstOutOfPlace([
+      new StoredEvent(created, _origin, 3, 1),
+      new StoredEvent(child, _origin, 0) { CompositeId = composite },
+    ], rule)).IsNull().Because("the child takes its composite's place, after the creating event");
+    await Assert.That(FirstOutOfPlace([
+      new StoredEvent(created, _origin, 3, 1),
+      new StoredEvent(child, _origin, 0),
+    ], rule)).IsEqualTo(created).Because("an event that is no composite's child is still placed by its own id");
+  }
+
   [Test]
   public async Task AnEventWithoutAPosition_IsPlacedByItsId_AmongItsOriginsEventsAsync() {
     var trigger = FirstOutOfPlace([

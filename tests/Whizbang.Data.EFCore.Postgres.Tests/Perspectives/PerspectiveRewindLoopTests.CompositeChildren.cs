@@ -95,6 +95,25 @@ public partial class PerspectiveRewindLoopTests {
   public async Task NestedCompositeChildren_SentWithTheirOriginPositions_AreKept_LiveThroughARewindAndThroughARebuildAsync() =>
     await _compositeChildrenAreKeptAsync(nested: true, withOriginPositions: true, fill: false);
 
+  /// <summary>
+  /// #3216, nested, from an older producer that sends no child positions: each note takes its composite's place at the top
+  /// of the composite's ordinal, which the creating event shares, so after creation whatever the hashes say.
+  /// </summary>
+  [Test]
+  [NotInParallel("IntegrityManifestGates")]   // the manifest receptors' per-process gates are shared state
+  public async Task NestedCompositeChildren_FromAnOlderProducer_AreKept_LiveThroughARewindAndThroughARebuildAsync() =>
+    await _compositeChildrenAreKeptAsync(nested: true, withOriginPositions: false, fill: false);
+
+  /// <summary>
+  /// #3216: children an older producer sent without positions are placed by their composite, and when the origin position
+  /// fill later gives them their positions, the fill reads the same place: it changes no perspective's order, so it
+  /// declares no rewind (reading each child by its own id, it declared one for the first child).
+  /// </summary>
+  [Test]
+  [NotInParallel("IntegrityManifestGates")]   // the manifest receptors' per-process gates are shared state
+  public async Task CompositeChildrenGivenTheirPositionsByTheFill_DeclareNoRewindAsync() =>
+    await _compositeChildrenAreKeptAsync(nested: false, withOriginPositions: false, fill: true);
+
   private async Task _compositeChildrenAreKeptAsync(bool nested, bool withOriginPositions, bool fill) {
     var ct = CancellationToken.None;
     var streamId = (Guid)TrackedGuid.New();

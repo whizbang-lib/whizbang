@@ -13,10 +13,11 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// #3216: <c>_wh_composite_child_of</c> recognizes a composite's derived child in SQL exactly as
 /// <see cref="CompositeChildIdentity.ForChild(Guid, int, string)"/> derives it in C#: the composite's first 80 bits, the
 /// ordinal the id carries, and the hash of the composite, the ordinal and the type. Any other id, cause or type answers
-/// NULL, and so does a child past the saturated ordinal, as the C# twin answers.
+/// NULL. A child past the saturated ordinal is recognized by its composite's prefix and the saturated field, as the C#
+/// twin recognizes it (#3216).
 /// </summary>
 /// <docs>fundamentals/event-store/origin-version-order#composite-children</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1490_ACompositeChildTakesItsCompositesPlace.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1511_ACompositeChildTakesTheTopOfItsCompositesPlace.sql</code-under-test>
 [Category("Shard3")]
 public class CompositeChildOfSqlTests : EFCoreTestBase {
   private static readonly string[] _types = [
@@ -55,11 +56,37 @@ public class CompositeChildOfSqlTests : EFCoreTestBase {
       var emission = EmissionIdentity.Derive(composite, "svc", "H", _types[0], 0);
       await Assert.That(await _childOfAsync(conn, emission, composite, _types[0])).IsNull()
         .Because("an emission of the same cause shares its 80 bits and is no child");
-      await Assert.That(await _childOfAsync(conn, CompositeChildIdentity.ForChild(composite, 5000, _types[0]), composite, _types[0])).IsNull()
-        .Because("past ordinal 4095 the id carries 4095, which no longer derives it (the C# twin answers the same)");
+      foreach (var saturated in new[] { 4096, 5000, 9999 }) {
+        await Assert.That(await _childOfAsync(conn, CompositeChildIdentity.ForChild(composite, saturated, _types[0]), composite, _types[0]))
+          .IsEqualTo(composite)
+          .Because("past ordinal 4095 the id carries the saturated field under the composite's prefix, which recognizes it (#3216)");
+        await Assert.That(await _childOfAsync(conn, CompositeChildIdentity.ForChild(composite, saturated, _types[0]), _v7(rng), _types[0]))
+          .IsNull();
+      }
     }
     await Assert.That(await _childOfAsync(conn, CompositeChildIdentity.ForChild(_v7(rng), 0, _types[0]), Guid.Empty, _types[0])).IsNull();
     await Assert.That(checkedCount).IsEqualTo(40 * 4 * 4);
+  }
+
+  /// <summary>
+  /// #3216: the id a composite's child without a position is placed by is its composite's, raised to the top of the
+  /// composite's ordinal (the last 36 bits set), in SQL exactly as in C#.
+  /// </summary>
+  [Test]
+  public async Task CompositePlace_IsTheCompositesIdAtTheTopOfItsOrdinal_AsInCSharpAsync() {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    var rng = new Random(3217);
+    for (var round = 0; round < 20; round++) {
+      var composite = _v7(rng);
+      await using var cmd = new NpgsqlCommand("SELECT _wh_composite_place(@c)", conn);
+      cmd.Parameters.AddWithValue("c", composite);
+      var place = (Guid)(await cmd.ExecuteScalarAsync())!;
+      await Assert.That(place.ToString("N")).IsEqualTo(composite.ToString("N")[..23] + "fffffffff")
+        .Because("CompositeChildIdentity.PlaceOf in C# is the same: the first 92 bits, every hash bit set (its own test)");
+    }
+    await using var none = new NpgsqlCommand("SELECT _wh_composite_place(NULL)", conn);
+    await Assert.That(await none.ExecuteScalarAsync()).IsEqualTo(DBNull.Value);
   }
 
   private static async Task<Guid?> _childOfAsync(NpgsqlConnection conn, Guid eventId, Guid causation, string type) {
