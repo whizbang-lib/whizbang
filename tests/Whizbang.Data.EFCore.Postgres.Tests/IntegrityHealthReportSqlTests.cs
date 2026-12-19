@@ -276,6 +276,30 @@ public class IntegrityHealthReportSqlTests : EFCoreTestBase {
       .IsEqualTo(0L);
   }
 
+  /// <summary>
+  /// #3220 item 7: 1481 recorded pinned_since when the first health reading saw the pin, which on an upgraded database is
+  /// the upgrade. The next reading takes it back to when repair gave up on the discrepancy.
+  /// </summary>
+  [Test]
+  public async Task PinAge_RecordedAtTheUpgrade_IsTakenBackToWhenRepairGaveUpAsync() {
+    await using var conn = await _openAsync();
+    var origin = (Guid)TrackedGuid.New();
+    await _auditAsync(conn, origin, sealedThrough: 10, name: "orders");
+    await _ledgerAsync(conn, origin, from: 12, until: 20, unhealable: true);
+    await _ledgerAsync(conn, origin, from: 22, until: 30, exhausted: true);
+    await _executeAsync(conn,
+      "UPDATE wh_integrity_ledger SET unhealable_at = @at - INTERVAL '3 days', exhausted_at = @at - INTERVAL '2 days' WHERE origin_service_id = @o",
+      ("o", origin), ("at", _at));
+    // As 1481 left it on an upgraded database: the pin recorded at the upgrade.
+    await _executeAsync(conn, "INSERT INTO wh_integrity_seal_stops (origin_service_id, pinned_since) VALUES (@o, @at)",
+      ("o", origin), ("at", _at));
+
+    var reading = (await _coordinator().GetIntegrityHealthAsync(MAX_ATTEMPTS)).Pairs.Single();
+
+    await Assert.That(reading.PinnedSince).IsEqualTo(_at.AddDays(-3))
+      .Because("the pin has stood since repair gave up on the earlier of its two discrepancies, not since the upgrade");
+  }
+
   [Test]
   public async Task SealStops_PrunesStopOnly_KeepingPinnedSince_WhilePinStandsAsync() {
     await using var conn = await _openAsync();
