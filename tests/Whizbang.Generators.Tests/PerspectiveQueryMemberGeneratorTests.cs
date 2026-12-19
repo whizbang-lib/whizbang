@@ -284,6 +284,27 @@ public class PerspectiveQueryMemberGeneratorTests {
   }
 
   [Test]
+  public async Task AnAbstractOrNonPublicSubtype_IsLeftOut_AsTheSerializerLeavesItOutAsync() {
+    var generated = _generate("""
+      [JsonDerivedType(typeof(Concrete))]
+      [JsonDerivedType(typeof(Partial))]
+      [JsonDerivedType(typeof(Hidden))]
+      public abstract record Root;
+      public sealed record Concrete : Root;
+      public abstract record Partial : Root;
+      internal sealed record Hidden : Root;
+      [Sortable]
+      public interface IHolderQuery : ILensQuery<Holder>;
+      [SuppressIndexAdvisory("generator fixture")]
+      public sealed class Holder { [StreamId] public Guid Id { get; init; } public Root? Root { get; init; } }
+      """);
+
+    await Assert.That(generated).Contains("PerspectiveQueryMemberSubtype(\"Concrete\", typeof(global::TestApp.Concrete), ");
+    await Assert.That(generated).DoesNotContain("typeof(global::TestApp.Partial)");
+    await Assert.That(generated).DoesNotContain("typeof(global::TestApp.Hidden)");
+  }
+
+  [Test]
   public async Task ARecursiveType_EndsWhereItMeetsItselfAsync() {
     var generated = _generate(EXPOSED);
 

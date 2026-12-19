@@ -198,4 +198,59 @@ public class GraphQLLensCustomQueryGeneratorTests {
     await Assert.That(_whiz066(diagnostics).Count()).IsEqualTo(1);
     await Assert.That(code).DoesNotContain("WhizbangLensQueryEngine.IsSql");
   }
+
+  [Test]
+  [System.Diagnostics.CodeAnalysis.RequiresAssemblyFiles]
+  public async Task AQueryInheritedFromAnotherAssembly_IsCustom_SinceItsGetterCannotBeReadAsync() {
+    // The base class is compiled on its own and referenced as metadata, as a library a consumer depends on would be.
+    var library = GeneratorTestHelper.CreateCompilationWithFullReferences("LensLibrary", """
+      using System;
+      using System.Linq;
+      using System.Threading;
+      using System.Threading.Tasks;
+      using Whizbang.Core.Lenses;
+
+      namespace Library;
+
+      public abstract class LibraryLens<TModel>(ILensQuery<TModel> inner) : ILensQuery<TModel> where TModel : class {
+        public IScopedLensAccess<TModel> Scope(QueryScope scope) => inner.Scope(scope);
+        public IScopedLensAccess<TModel> ScopeOverride(QueryScope scope, ScopeFilterOverride overrideValues) => inner.ScopeOverride(scope, overrideValues);
+        public IScopedLensAccess<TModel> DefaultScope => inner.DefaultScope;
+        public IQueryable<PerspectiveRow<TModel>> Query => inner.Query;
+        public Task<TModel?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) => inner.GetByIdAsync(id, cancellationToken);
+      }
+      """);
+    await using var image = new MemoryStream();
+    var emitted = library.Emit(image);
+    await Assert.That(emitted.Success).IsTrue().Because(string.Join("; ", emitted.Diagnostics));
+    var consumer = GeneratorTestHelper.CreateCompilationWithFullReferences("TestAssembly", PREAMBLE + Environment.NewLine + """
+      public sealed class ItemLens(ILensQuery<CatalogItem> inner) : Library.LibraryLens<CatalogItem>(inner), IItemLens;
+      """).AddReferences(MetadataReference.CreateFromImage(image.ToArray()));
+    await Assert.That(consumer.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error)).IsEmpty()
+      .Because("the consumer must compile against the library, or the generator sees no implementation at all");
+
+    var result = GeneratorTestHelper.RunGenerator<GraphQLLensTypeGenerator>(consumer, []);
+
+    await Assert.That(_whiz066(result.Diagnostics).Count()).IsEqualTo(1);
+  }
+
+  [Test]
+  [System.Diagnostics.CodeAnalysis.RequiresAssemblyFiles]
+  public async Task ALensOverTwoModels_HasNoModelLensQuery_AndIsReadAsCustomAsync() {
+    // The discovery reads every [GraphQLLens] interface a class implements; one without a single-model lens query has
+    // no Query to read, so it is taken as custom (and the generator offers no field for it).
+    var (_, diagnostics) = _generate("""
+      [GraphQLLens(QueryName = "pairs")]
+      public interface IPairLens : ILensQuery<CatalogItem, CatalogItem>;
+      public sealed class PairLens(ILensQuery<CatalogItem, CatalogItem> inner) : IPairLens {
+        public IScopedMultiLensAccess<CatalogItem, CatalogItem> Scope(QueryScope scope) => inner.Scope(scope);
+        public IScopedMultiLensAccess<CatalogItem, CatalogItem> ScopeOverride(QueryScope scope, ScopeFilterOverride overrideValues) => inner.ScopeOverride(scope, overrideValues);
+        public IScopedMultiLensAccess<CatalogItem, CatalogItem> DefaultScope => inner.DefaultScope;
+        [Obsolete("Use scope API")] public IQueryable<PerspectiveRow<T>> Query<T>() where T : class => inner.Query<T>();
+        public Task<T?> GetByIdAsync<T>(Guid id, CancellationToken cancellationToken = default) where T : class => inner.GetByIdAsync<T>(id, cancellationToken);
+      }
+      """);
+
+    await Assert.That(diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error && d.Id.StartsWith("WHIZ", StringComparison.Ordinal))).IsEmpty();
+  }
 }

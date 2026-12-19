@@ -29,11 +29,13 @@ public class PostgresPerspectiveSqlDialectTests {
     public DateTime When { get; init; }
     public string Sku { get; init; } = "";
     public List<string> Tags { get; init; } = [];
+    public List<string> Labels { get; init; } = [];
     public float[]? Embedding { get; init; }
   }
 
   static PostgresPerspectiveSqlDialectTests() {
     PerspectivePhysicalFieldRegistry.Register(typeof(DialectItem), nameof(DialectItem.Sku), "sku", FieldStorageMode.Extracted);
+    PerspectivePhysicalFieldRegistry.Register(typeof(DialectItem), nameof(DialectItem.Labels), "labels", FieldStorageMode.Extracted, columnType: "jsonb");
   }
 
   private static PerspectiveQueryMember _m(string name, Type type, PerspectiveQueryMemberShape shape = PerspectiveQueryMemberShape.Scalar) =>
@@ -363,5 +365,15 @@ public class PostgresPerspectiveSqlDialectTests {
     // An element stored as the id's object form or as the bare id reads the same.
     await Assert.That(_where(statement)).Contains("LIKE '{%' THEN jsonb_extract_path_text(");
     await Assert.That(_where(statement)).Contains("::uuid)");
+  }
+
+  [Test]
+  public async Task AMemberPromotedToAJsonbColumn_IsReadFromThatColumnAsync() {
+    var labels = new PerspectiveQueryMember("Labels", "Labels", typeof(List<string>), PerspectiveQueryMemberShape.List) { Element = _m("", typeof(string)) };
+
+    var statement = _select(new QueryNonEmpty(_data(labels), HasElements: true));
+
+    await Assert.That(_where(statement)).Contains("labels").And.DoesNotContain("'Labels'")
+      .Because(_where(statement));
   }
 }

@@ -4,6 +4,7 @@
 using System.Text.Json;
 using HotChocolate;
 using HotChocolate.Data.Filters;
+using HotChocolate.Data.Filters.Expressions;
 using HotChocolate.Data.Sorting;
 using HotChocolate.Execution;
 using HotChocolate.Language;
@@ -38,6 +39,27 @@ public abstract record EngineShape {
 /// <summary>A subtype of <see cref="EngineShape"/>.</summary>
 public sealed record EngineCircle : EngineShape {
   public double Radius { get; init; }
+}
+
+/// <summary>A host's own filter input for <see cref="EngineItem"/>: a computed field, which names no member.</summary>
+public sealed class HostEngineItemFilterInput : global::HotChocolate.Data.Filters.FilterInputType<EngineItem> {
+  protected override void Configure(IFilterInputTypeDescriptor<EngineItem> descriptor) =>
+    descriptor.Field(value => value.Name + "!").Name("shout");
+}
+
+/// <summary>A host's own sort input for <see cref="EngineItem"/>: a computed field, which names no member.</summary>
+public sealed class HostEngineItemSortInput : global::HotChocolate.Data.Sorting.SortInputType<EngineItem> {
+  protected override void Configure(ISortInputTypeDescriptor<EngineItem> descriptor) =>
+    descriptor.Field(value => value.Name + "!").Name("shout");
+}
+
+/// <summary>A host's own string operation (<c>like</c>), handled on the queryable path as equality.</summary>
+public sealed class HostLikeHandler(global::HotChocolate.Types.InputParser inputParser)
+    : global::HotChocolate.Data.Filters.Expressions.QueryableStringEqualsHandler(inputParser) {
+  /// <summary>The operation's id.</summary>
+  public const int LIKE = 1025;
+
+  protected override int Operation => LIKE;
 }
 
 /// <summary>The filter input of <see cref="EngineShape"/> with its subtype field, as the generator declares it.</summary>
@@ -125,13 +147,30 @@ public class WhizbangSqlEngineTranslationTests {
     };
   }
 
-  private static (ServiceProvider Provider, RecordingSource Source) _services(bool paged, string? defaultFilter) {
+  private static (ServiceProvider Provider, RecordingSource Source) _services(bool paged, string? defaultFilter) =>
+    _services(paged, defaultFilter, hostAdditions: false);
+
+  private static (ServiceProvider Provider, RecordingSource Source) _services(bool paged, string? defaultFilter, bool hostAdditions) {
     var source = new RecordingSource();
     var services = new ServiceCollection();
     services.AddGraphQL()
       .AddWhizbangLenses()
-      .AddConvention<IFilterConvention>(new FilterConventionExtension(d => d.BindRuntimeType<EngineShape, EngineShapeFilterInput>()))
-      .AddConvention<ISortConvention>(new SortConventionExtension(d => d.BindRuntimeType<EngineShape, EngineShapeSortInput>()))
+      .AddConvention<IFilterConvention>(new FilterConventionExtension(d => {
+        d.BindRuntimeType<EngineShape, EngineShapeFilterInput>();
+        if (hostAdditions) {
+          // What a host may add to the convention: a computed field, and an operation of its own.
+          d.BindRuntimeType<EngineItem, HostEngineItemFilterInput>();
+          d.Operation(HostLikeHandler.LIKE).Name("like");
+          d.Configure<StringOperationFilterInputType>(t => t.Operation(HostLikeHandler.LIKE).Type<StringType>());
+          d.AddProviderExtension(new QueryableFilterProviderExtension(p => p.AddFieldHandler(context => new HostLikeHandler(context.InputParser))));
+        }
+      }))
+      .AddConvention<ISortConvention>(new SortConventionExtension(d => {
+        d.BindRuntimeType<EngineShape, EngineShapeSortInput>();
+        if (hostAdditions) {
+          d.BindRuntimeType<EngineItem, HostEngineItemSortInput>();
+        }
+      }))
       .AddQueryType(d => {
         d.Name(OperationTypeNames.Query);
         var field = d.Field("items");
@@ -375,5 +414,23 @@ public class WhizbangSqlEngineTranslationTests {
     await Assert.That(provider.CanHandle(inspector.GetType(typeof(PerspectiveSqlLensQuery<EngineItem>)))).IsTrue();
     await Assert.That(provider.CanHandle(inspector.GetType(typeof(IQueryable<PerspectiveRow<EngineItem>>)))).IsFalse();
     await Assert.That(() => provider.CanHandle(null!)).Throws<ArgumentNullException>();
+  }
+
+  private static async Task<string> _hostAddedErrorAsync(string query) {
+    var (provider, _) = _services(paged: true, defaultFilter: null, hostAdditions: true);
+    await using var _ = provider;
+    var result = await (await provider.GetRequestExecutorAsync()).ExecuteAsync(query);
+    return result.ToJson();
+  }
+
+  [Test]
+  public async Task AFieldOrOperationAHostAddsWithoutAMemberOrATranslation_IsRefused_NotFallenBackOnAsync() {
+    var computedFilter = await _hostAddedErrorAsync("{ items(where: { data: { shout: { eq: \"a!\" } } }) { nodes { id } } }");
+    var computedOrder = await _hostAddedErrorAsync("{ items(order: [{ data: { shout: ASC } }]) { nodes { id } } }");
+    var ownOperation = await _hostAddedErrorAsync("{ items(where: { data: { name: { like: \"a\" } } }) { nodes { id } } }");
+
+    await Assert.That(computedFilter).Contains("it names no member").And.Contains("WHIZBANG_SQL_UNTRANSLATABLE");
+    await Assert.That(computedOrder).Contains("it names no member").And.Contains("WHIZBANG_SQL_UNTRANSLATABLE");
+    await Assert.That(ownOperation).Contains($"operation {HostLikeHandler.LIKE} has no translation").And.Contains("WHIZBANG_SQL_UNTRANSLATABLE");
   }
 }
