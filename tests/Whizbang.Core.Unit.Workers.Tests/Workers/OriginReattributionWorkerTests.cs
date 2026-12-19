@@ -80,13 +80,15 @@ public class OriginReattributionWorkerTests {
 
   private static async Task<Host> _hostAsync(
       bool? maintainer = true, string[]? ownedDomains = null, StreamIntegrityMetrics? metrics = null, bool routing = true,
-      IMaintenanceLane? lane = null) {
+      IMaintenanceLane? lane = null, bool withCoordinator = true) {
     var clock = new FakeTimeProvider(_origin);
     var coordinator = new WalkingCoordinator();
     var housekeeping = new HousekeepingCoordinator(
       new HousekeepingCoordinator.Settings { SettledCooldown = TimeSpan.Zero, MaxDeferral = TimeSpan.FromHours(1) }, clock);
     var services = new ServiceCollection();
-    services.AddScoped<IWorkCoordinator>(_ => coordinator);
+    if (withCoordinator) {
+      services.AddScoped<IWorkCoordinator>(_ => coordinator);
+    }
     services.AddSingleton(housekeeping);
     if (lane is not null) {
       services.AddSingleton<IMaintenanceLane>(lane);
@@ -336,6 +338,21 @@ public class OriginReattributionWorkerTests {
     await Assert.That(batches).IsEqualTo(0);
     await Assert.That(lane.Acquired).IsEmpty()
       .Because("without owned domains the worker returns immediately without touching the database");
+  }
+
+  [Test]
+  public async Task Pass_WithoutCoordinatorOrRouting_SkipsHeavyLaneAcquisitionAsync() {
+    var noCoordLane = new RecordingLane();
+    await using (var host = await _hostAsync(maintainer: true, lane: noCoordLane, withCoordinator: false)) {
+      await Assert.That(await _worker(host).RunPassAsync(CancellationToken.None)).IsEqualTo(0);
+    }
+    await Assert.That(noCoordLane.Acquired).IsEmpty();
+
+    var noRoutingLane = new RecordingLane();
+    await using (var host = await _hostAsync(maintainer: true, routing: false, lane: noRoutingLane)) {
+      await Assert.That(await _worker(host).RunPassAsync(CancellationToken.None)).IsEqualTo(0);
+    }
+    await Assert.That(noRoutingLane.Acquired).IsEmpty();
   }
 
   [Test]

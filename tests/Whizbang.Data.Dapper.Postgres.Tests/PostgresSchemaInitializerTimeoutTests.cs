@@ -108,4 +108,24 @@ public class PostgresSchemaInitializerTimeoutTests : PostgresTestBase {
       "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'wh_per_slow_probe')");
     await Assert.That(exists).IsTrue();
   }
+
+  [Test]
+  public async Task InitializeSchemaAsync_ExplicitCommandTimeoutOverride_SupersedesConnectionStringBudgetAsync() {
+    var slow = new MigrationScript("992_override_probe",
+      "SELECT pg_sleep(3); CREATE TABLE IF NOT EXISTS wh_override_probe (id INT PRIMARY KEY);");
+    var provider = new CustomMigrationProvider("9.9.99-override", [_bootstrapMigration(), slow]);
+
+    var initializer = new PostgresSchemaInitializer(ConnectionString, perspectiveSchemaSql: null, migrationProvider: provider) {
+      CommandTimeoutSeconds = 1,
+    };
+
+    Exception? failure = null;
+    try {
+      await initializer.InitializeSchemaAsync();
+    } catch (Exception ex) {
+      failure = ex;
+    }
+    await Assert.That(failure).IsNotNull()
+      .Because("explicit CommandTimeoutSeconds must override the 600s default resolved from the connection string");
+  }
 }

@@ -1507,10 +1507,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
 
   private void _accumulateOldestAge(IReadOnlyList<Guid> streams, long now, ref TimeSpan? oldest) {
     foreach (var id in streams) {
-      if (!_repeatingStreamFirstSeen.TryGetValue(id, out var firstSeen)) {
-        _repeatingStreamFirstSeen[id] = now;
-        firstSeen = now;
-      }
+      var firstSeen = _repeatingStreamFirstSeen.GetValueOrDefault(id, now);
       var age = _time.GetElapsedTime(firstSeen);
       if (oldest is null || age > oldest.Value) {
         oldest = age;

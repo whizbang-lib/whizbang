@@ -10,6 +10,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -482,6 +483,30 @@ public class LedgerRecheckWorkerTests {
   }
 
   [Test]
+  [Arguments(false, true, true, true, true, true)]
+  [Arguments(true, false, true, true, true, true)]
+  [Arguments(true, true, false, true, true, true)]
+  [Arguments(true, true, true, false, true, true)]
+  [Arguments(true, true, true, true, false, true)]
+  [Arguments(true, true, true, true, true, false)]
+  public async Task RecheckTick_MissingPrerequisite_SkipsHeavyLaneAcquisitionAsync(
+      bool withCoordinator, bool withTransport, bool withSerializer, bool withTracker,
+      bool withInstanceProvider, bool withReplyTopic) {
+    var origin = TrackedGuid.New().Value;
+    var lane = new RecordingLane();
+    var options = new StreamIntegrityOptions { RepairTopic = withReplyTopic ? null : "" };
+    var (worker, coordinator, _, _) = _build(
+      options, origin, learnTopic: true, withInstanceProvider: withInstanceProvider, lane: lane,
+      withCoordinator: withCoordinator, withTransport: withTransport, withSerializer: withSerializer,
+      withTracker: withTracker, withReplyTopic: withReplyTopic);
+
+    await worker.RecheckTickAsync(_fixedNow, CancellationToken.None);
+
+    await Assert.That(coordinator.Claims).IsEmpty();
+    await Assert.That(lane.Acquired).IsEmpty();
+  }
+
+  [Test]
   public async Task TheWorker_IsRegisteredWithTheIntegrityWorkersAsync() {
     var services = new ServiceCollection();
     services.AddWhizbangWorkers();
@@ -494,7 +519,8 @@ public class LedgerRecheckWorkerTests {
 
   private static (IntegrityLedgerRecheckWorker Worker, RecheckCoordinator Coordinator, CaptureTransport Transport, MetricsProbe Metrics) _build(
       StreamIntegrityOptions options, Guid origin, bool learnTopic = true, HousekeepingCoordinator? housekeeping = null,
-      FakeTimeProvider? clock = null, bool withInstanceProvider = true, bool withMetrics = true, IMaintenanceLane? lane = null) {
+      FakeTimeProvider? clock = null, bool withInstanceProvider = true, bool withMetrics = true, IMaintenanceLane? lane = null,
+      bool withCoordinator = true, bool withTransport = true, bool withSerializer = true, bool withTracker = true, bool withReplyTopic = true) {
     var coordinator = new RecheckCoordinator();
     var transport = new CaptureTransport();
     var tracker = new IntegrityGapTracker();
@@ -509,10 +535,20 @@ public class LedgerRecheckWorkerTests {
     if (withMetrics) {
       services.AddSingleton<StreamIntegrityMetrics>();
     }
-    services.AddScoped<IWorkCoordinator>(_ => coordinator);
-    services.AddSingleton<ITransport>(transport);
-    services.AddSingleton(tracker);
-    services.AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(JsonContextRegistry.CreateCombinedOptions()));
+    if (withCoordinator) {
+      services.AddScoped<IWorkCoordinator>(_ => coordinator);
+    }
+    if (withTransport) {
+      services.AddSingleton<ITransport>(transport);
+    }
+    if (withTracker) {
+      services.AddSingleton(tracker);
+    }
+    if (withSerializer) {
+      services.AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(JsonContextRegistry.CreateCombinedOptions()));
+    } else {
+      services.RemoveAll<IEnvelopeSerializer>();
+    }
     if (withInstanceProvider) {
       services.AddSingleton<IServiceInstanceProvider>(new InstanceProvider("rechecker-svc"));
     }
@@ -520,7 +556,9 @@ public class LedgerRecheckWorkerTests {
       services.AddSingleton(housekeeping);
     }
     var consumerOptions = new TransportConsumerOptions();
-    consumerOptions.Destinations.Add(new TransportDestination("inbox"));
+    if (withReplyTopic) {
+      consumerOptions.Destinations.Add(new TransportDestination("inbox"));
+    }
     services.AddSingleton(consumerOptions);
     var sp = services.BuildServiceProvider();
     var probe = new MetricsProbe(sp.GetService<StreamIntegrityMetrics>()

@@ -191,4 +191,28 @@ public class ClaimCycleReportTests {
       .And.Contains("42")
       .And.Contains("OrderSummaryPerspective");
   }
+
+  [Test]
+  public async Task ARepeatStreakWithMoreThanFiveStreams_CapsLoggedStreamSamplesAsync() {
+    var logger = new CapturingLogger();
+    var report = new ClaimCycleReport(repeatStreakThreshold: 2);
+    Guid[] outbox = [Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()];
+    Guid[] inbox = [Guid.NewGuid(), Guid.NewGuid()];
+    Guid[] perspective = [Guid.NewGuid(), Guid.NewGuid()];
+    var details = new ClaimRepeatDetails(
+      OutboxStreams: outbox,
+      InboxStreams: inbox,
+      PerspectiveStreams: perspective,
+      OldestLeaseAge: TimeSpan.FromSeconds(5),
+      Perspectives: []);
+
+    report.Record(claimedAnything: true, wasRepeat: true, logger, details);
+    report.Record(claimedAnything: true, wasRepeat: true, logger, details);
+
+    var warning = logger.Entries.Single(e => e.Level == LogLevel.Warning).Message;
+    await Assert.That(warning).Contains(outbox[0].ToString())
+      .And.Contains(inbox[1].ToString());
+    await Assert.That(warning).DoesNotContain(perspective[0].ToString())
+      .Because("sample formatting caps at five stream IDs across kinds");
+  }
 }

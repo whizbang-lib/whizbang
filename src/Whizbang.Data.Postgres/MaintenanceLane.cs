@@ -292,10 +292,10 @@ public sealed partial class MaintenanceLane : IMaintenanceLane, IAsyncDisposable
       for (var i = 0; i < Size; i++) {
         var number = i + 1;
         if (_busy[i] && _canServe(waitingSlot, number)) {
-          parts.Add($"slot {number}: {_holders[i] ?? "unknown"}");
+          parts.Add($"slot {number}: {_holders[i]}");
         }
       }
-      return parts.Count > 0 ? string.Join(", ", parts) : "none";
+      return string.Join(", ", parts);
     }
   }
 
