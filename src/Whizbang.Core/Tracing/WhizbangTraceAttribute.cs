@@ -37,7 +37,7 @@ namespace Whizbang.Core.Tracing;
 /// public sealed record ReseedSystemEvent : EventBase&lt;ReseedSystemEvent&gt; { }
 /// </code>
 /// </example>
-/// <docs>operations/observability/tracing#explicit-tracing</docs>
+/// <docs>operations/observability/tracing#explicit-tracing-with-whizbangtrace</docs>
 /// <tests>tests/Whizbang.Generators.Tests/ReceptorDiscoveryGeneratorTests.cs:Generator_WithWhizbangTraceAttribute_GeneratesTracingCodeAsync</tests>
 [AttributeUsage(
   AttributeTargets.Class,  // Receptors, Perspectives, Events, Commands

@@ -77,7 +77,7 @@ public class MustExistRuntimeTests {
       events,
       rows);
     var orderId = TrackedGuid.New().Value;
-    var shippedAt = DateTimeOffset.UtcNow;
+    var shippedAt = new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
 
     await events.AppendAsync(orderId, GeneratedRunners.Envelope(new MustExistOrderCreated {
       OrderId = orderId,
@@ -110,7 +110,7 @@ public class MustExistRuntimeTests {
       events,
       rows);
     var orderId = TrackedGuid.New().Value;
-    var shippedAt = DateTimeOffset.UtcNow;
+    var shippedAt = new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
 
     await events.AppendAsync(orderId, GeneratedRunners.Envelope(new MustExistOrderShipped {
       OrderId = orderId,
