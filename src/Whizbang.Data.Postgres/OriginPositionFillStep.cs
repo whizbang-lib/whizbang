@@ -61,7 +61,9 @@ public readonly record struct OriginPositionFillCycle(int Batches, long Requeste
 /// then takes up to <see cref="OriginPositionFillOptions.MaxBatchesPerCycle"/> batches of
 /// <see cref="OriginPositionFillOptions.BatchSize"/> held rows (<see cref="OriginPositionStore.AskAsync"/>), each one
 /// origin's next rows after its durable cursor, and sends each as a <see cref="RequestOriginPositions"/> directed at that
-/// origin's announced request address, the way the audit sends a manifest request. A batch asks only about events an
+/// origin's announced request address, the way the audit sends a manifest request. The re-ask sources (pending
+/// exclusions, place checks, placed children) send up to <see cref="OriginPositionFillOptions.MaxBatchesPerCycle"/>
+/// batches of their own first; they never spend the walk's batches (#3217). A batch asks only about events an
 /// integrity digest counts and not answered unknown within the recheck interval; it reads past the rest, up to
 /// <see cref="OriginPositionFillOptions.MaxRowsReadPerBatch"/> rows, and the cycle logs what it passed (#2862). Once one
 /// origin's count reaches <see cref="OriginPositionFillOptions.CatchUpBacklog"/>, the cycle sends what drains the whole
@@ -196,32 +198,55 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     var failures = new SourceFailures(_logger, metrics);
     var sources = new AskSources(exclusions, store, options, clock, failures);
     var wire = new Wire(store, transport, serializer, instanceProvider, clock, catalog, integrity, requester, topic, origins);
-    var status = BUDGET;
-    while (walk.Batches < budget) {
-      var overBudget = unanswerable.Count == 0
-        ? null
-        : unanswerable.Where(o => unanswerableBatches.GetValueOrDefault(o) >= options.MaxBatchesPerCycle).ToArray();
-      var ask = await sources.NextAsync(overBudget, cancellationToken).ConfigureAwait(false);
-      if (ask is null) {
-        status = CAUGHT_UP;
-        break;
-      }
-      walk.Count(ask);
-      if (ask.EventIds.Count == 0 || _overOrdinaryBudget(unanswerable, unanswerableBatches, ask.OriginServiceId, options.MaxBatchesPerCycle)) {
-        continue;
-      }
-      if (await _sendAsync(wire, ask, cancellationToken).ConfigureAwait(false) is { } origin) {
-        walk.Requested += ask.EventIds.Count;
-        metrics?.OriginPositionsRequested.Add(ask.EventIds.Count, new KeyValuePair<string, object?>("origin", origin));
-        LogAsked(_logger, ask.EventIds.Count, origin, ask.OriginServiceId, ask.LapEnded);
-      }
-    }
+    // #3217: the re-ask sources (exclusions, places, placed children) take their batches from a budget of their own,
+    // MaxBatchesPerCycle, and the position walk from `budget`. They shared one budget, re-asks first, so a large re-ask
+    // backlog spent every batch of the cycle and the walk, the only source that fills a missing position, asked nothing.
+    var takes = new Takes(wire, walk, unanswerable, unanswerableBatches, options.MaxBatchesPerCycle, metrics);
+    var reasksSpent = await _askWithinAsync(options.MaxBatchesPerCycle, () => sources.NextReaskAsync(cancellationToken), takes,
+      cancellationToken).ConfigureAwait(false);
+    var walkSpent = await _askWithinAsync(budget, () => sources.NextWalkAsync(_overOrdinary(takes), cancellationToken), takes,
+      cancellationToken).ConfigureAwait(false);
+    var status = reasksSpent || walkSpent ? BUDGET : CAUGHT_UP;
     _reportRepeats(sources, metrics);
     var versionsRequested = await _askStreamVersionsAsync(wire, options, sources.PlacementReasked, metrics, failures,
       services.GetService<OriginNotices>() ?? _notices, cancellationToken).ConfigureAwait(false);
     var cycle = _ended(walk, status) with { StreamVersionsRequested = versionsRequested };
     // A clean cycle keeps the default empty list, so it equals one described without failures.
     return failures.Failed.Count == 0 ? cycle : cycle with { FailedSources = failures.Failed };
+  }
+
+  // What one cycle's batches are taken with (#3217): the wire, the tally, and the ordinary budget of an origin that answers
+  // unknown for nearly everything (#3086).
+  private sealed record Takes(Wire Wire, WalkTally Walk, HashSet<Guid> Unanswerable, Dictionary<Guid, int> UnanswerableBatches,
+    int Ordinary, StreamIntegrityMetrics? Metrics);
+
+  // #3086: the unanswerable origins already at their ordinary budget this cycle, whose passed rows' recheck is not stamped.
+  private static Guid[]? _overOrdinary(Takes takes) => takes.Unanswerable.Count == 0
+    ? null
+    : [.. takes.Unanswerable.Where(o => takes.UnanswerableBatches.GetValueOrDefault(o) >= takes.Ordinary)];
+
+  // #3217: takes the batches `next` gives, at most `budget` of them; true when the budget ran out before `next` was done.
+  private async Task<bool> _askWithinAsync(int budget, Func<Task<OriginPositionAsk?>> next, Takes takes, CancellationToken cancellationToken) {
+    for (var taken = 0; taken < budget; taken++) {
+      if (await next().ConfigureAwait(false) is not { } ask) {
+        return false;
+      }
+      await _takeAsync(takes, ask, cancellationToken).ConfigureAwait(false);
+    }
+    return true;
+  }
+
+  // One batch a source took: counted, and sent unless it names nothing or its origin is past its ordinary budget (#3086).
+  private async Task _takeAsync(Takes takes, OriginPositionAsk ask, CancellationToken cancellationToken) {
+    takes.Walk.Count(ask);
+    if (ask.EventIds.Count == 0 || _overOrdinaryBudget(takes.Unanswerable, takes.UnanswerableBatches, ask.OriginServiceId, takes.Ordinary)) {
+      return;
+    }
+    if (await _sendAsync(takes.Wire, ask, cancellationToken).ConfigureAwait(false) is { } origin) {
+      takes.Walk.Requested += ask.EventIds.Count;
+      takes.Metrics?.OriginPositionsRequested.Add(ask.EventIds.Count, new KeyValuePair<string, object?>("origin", origin));
+      LogAsked(_logger, ask.EventIds.Count, origin, ask.OriginServiceId, ask.LapEnded);
+    }
   }
 
   /// <summary>
@@ -385,7 +410,9 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
   /// <summary>
   /// The batches one cycle asks for, in order: the pending exclusions first (#2588), then the copies counted at an
   /// inherited place their origin has not confirmed (#2865, whose answer carries the place), then the children placed
-  /// under their legacy ids without the origin's id (#3010), then the held rows the walk reaches. A source that answers nothing is not asked again in the cycle. #3016: a batch naming the same events of the
+  /// under their legacy ids without the origin's id (#3010), then the held rows the walk reaches. A source that answers nothing is not asked again in the cycle.
+  /// #3217: the first three are the re-ask sources, which share a budget of their own; the walk has its own, so a re-ask
+  /// backlog never takes the batches of the only source that fills a missing position. #3016: a batch naming the same events of the
   /// same origin as one the cycle already took (a walk whose lap pause passed inside the cycle starts over before the
   /// origin's answer to its first ask has arrived) comes back empty, so it is not sent, and is counted.
   /// </summary>
@@ -403,8 +430,15 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     /// <summary>#3010: the placed children this cycle asked again, which its stream-version asks leave out.</summary>
     public HashSet<Guid> PlacementReasked { get; } = [];
 
-    public async Task<OriginPositionAsk?> NextAsync(IReadOnlyCollection<Guid>? suppressRecheckStampOrigins, CancellationToken cancellationToken) {
-      var ask = await _nextAsync(suppressRecheckStampOrigins, cancellationToken).ConfigureAwait(false);
+    /// <summary>#3217: the next batch of the re-ask sources, in their order; null once every one is caught up.</summary>
+    public async Task<OriginPositionAsk?> NextReaskAsync(CancellationToken cancellationToken) =>
+      _unrepeated(await _nextReaskAsync(cancellationToken).ConfigureAwait(false));
+
+    /// <summary>#3217: the position walk's next batch; null once no origin is due.</summary>
+    public async Task<OriginPositionAsk?> NextWalkAsync(IReadOnlyCollection<Guid>? suppressRecheckStampOrigins, CancellationToken cancellationToken) =>
+      _unrepeated(await _nextWalkAsync(suppressRecheckStampOrigins, cancellationToken).ConfigureAwait(false));
+
+    private OriginPositionAsk? _unrepeated(OriginPositionAsk? ask) {
       if (ask is null || ask.EventIds.Count == 0
           || _taken.Add(ask.OriginServiceId.ToString("N") + ":" + string.Join(",", ask.EventIds.Select(id => id.ToString("N")).Order(StringComparer.Ordinal)))) {
         return ask;
@@ -415,8 +449,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
 
     // Round 11: each source asks through the cycle's isolation; one that fails answers nothing, so it is passed for the
     // rest of the cycle as one caught up is, and the next source is asked.
-    private async Task<OriginPositionAsk?> _nextAsync(
-        IReadOnlyCollection<Guid>? suppressRecheckStampOrigins, CancellationToken cancellationToken) {
+    private async Task<OriginPositionAsk?> _nextReaskAsync(CancellationToken cancellationToken) {
       if (!_exclusionsCaughtUp) {
         var exclusion = await failures.TryAsync(EXCLUSIONS, () =>
             exclusions.AskAsync(options.BatchSize, options.LapPause, clock.GetUtcNow(), cancellationToken))
@@ -449,13 +482,16 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
         }
         _placedChildrenCaughtUp = true;
       }
+      return null;
+    }
+
+    private Task<OriginPositionAsk?> _nextWalkAsync(IReadOnlyCollection<Guid>? suppressRecheckStampOrigins, CancellationToken cancellationToken) {
       // #2862: a batch reads past the held rows it does not ask about, up to MaxRowsReadPerBatch. #3015: an event its origin
       // keeps answering unknown is asked on a backoff from the resolution bound on.
-      return await failures.TryAsync(WALK, () =>
+      return failures.TryAsync(WALK, () =>
           store.AskAsync(options.BatchSize, options.MaxRowsReadPerBatch, options.LapPause, options.UnknownRecheckAfter,
             options.UnknownAnswersBeforeResolution, options.UnknownRecheckBackoffFactor, clock.GetUtcNow(),
-            suppressRecheckStampOrigins, cancellationToken))
-        .ConfigureAwait(false);
+            suppressRecheckStampOrigins, cancellationToken));
     }
   }
 

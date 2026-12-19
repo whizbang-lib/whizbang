@@ -171,7 +171,10 @@ public sealed class OriginPositionFillOptions {
   public int BatchSize { get; set; } = 500;
 
   /// <summary>Requests one maintenance cycle sends (<c>...:OriginPositionFill:MaxBatchesPerCycle</c>, default 10). At least 1.
-  /// With the batch size, it bounds the held rows one cycle reads to 5,000 index entries by default.</summary>
+  /// With the batch size, it bounds the held rows one cycle reads to 5,000 index entries by default. #3217: the position walk
+  /// and the re-ask sources (pending exclusions, place checks, placed children) each have this budget, so a re-ask backlog
+  /// never spends the walk's batches; the walk's grows to the catch-up budget while a backlog is caught up.</summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.WalkBudget.cs:Step_UnderDefaults_TheWalkAsksItsOwnBudget_WhileMorePlacedChildrenAreDueThanACycleSendsAsync</tests>
   public int MaxBatchesPerCycle { get; set; } = 10;
 
   /// <summary>

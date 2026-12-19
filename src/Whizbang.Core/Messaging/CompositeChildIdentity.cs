@@ -115,6 +115,28 @@ public static class CompositeChildIdentity {
     _derive(compositeMessageId, ordinal, wireTypeName, out fingerprint);
 
   /// <summary>
+  /// Whether <paramref name="childId"/> is the id <see cref="ForChild(Guid, int, Type)"/> derives for a child of
+  /// <paramref name="compositeMessageId"/> of type <paramref name="childType"/> (#3216): the ordinal is read back from the
+  /// id's own ordinal field, so a child at a saturated ordinal (4095 or more) is recognized only at 4095. The SQL twin,
+  /// <c>_wh_composite_child_of</c> (migration 1490), recomputes the same id from the stored type name, so a replay and the
+  /// received-stream order recognize the same children.
+  /// </summary>
+  /// <param name="childId">The stored event's id.</param>
+  /// <param name="compositeMessageId">The message its first hop names as its cause.</param>
+  /// <param name="childType">The event's type.</param>
+  /// <returns>True when the id is that derivation; false for any other id, an empty composite id or a null type.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CompositeChildIdentityTests.cs:IsDerivedChild_TheIdForChildDerives_IsRecognized_AndNothingElseAsync</tests>
+  internal static bool IsDerivedChild(Guid childId, Guid compositeMessageId, Type? childType) {
+    if (compositeMessageId == Guid.Empty || childType is null) {
+      return false;
+    }
+    Span<byte> bytes = stackalloc byte[16];
+    childId.TryWriteBytes(bytes, bigEndian: true, out _);
+    var ordinal = (bytes[10] << 4) | (bytes[11] >> 4);
+    return _derive(compositeMessageId, ordinal, HashedTypeName(childType)) == childId;
+  }
+
+  /// <summary>
   /// The id a composite's child was derived under before #2266 (#2868): the same layout and hash, over the type name exactly
   /// as the deriving path rendered it, with no normalization. A receiver's typed expansion hashed its own assembly-qualified
   /// name (<see cref="LegacyCompositeChildIds.LegacyTypeName"/>), version included, so an origin that recomputes it can
