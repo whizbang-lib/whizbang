@@ -11,7 +11,7 @@ namespace Whizbang.Core.Routing;
 /// the enum names are the wire format. Don't rename without a coordinated dashboard
 /// update.
 /// </remarks>
-/// <docs>internals/message-discard-policy</docs>
+/// <docs>extending/internals/message-discard-policy</docs>
 public enum MessageDiscardReason {
   /// <summary>Default — no reason to skip; the message proceeds.</summary>
   None,

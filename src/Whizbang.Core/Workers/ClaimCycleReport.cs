@@ -30,7 +30,7 @@ namespace Whizbang.Core.Workers;
 /// that is already the contended one, and no additional load on the path being diagnosed.
 /// </para>
 /// </remarks>
-/// <docs>operations/workers/claim-worker</docs>
+/// <docs>fundamentals/work-coordinator/claim-loop</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ClaimCycleReportTests.cs</tests>
 public sealed partial class ClaimCycleReport {
 
@@ -194,7 +194,7 @@ public sealed partial class ClaimCycleReport {
 /// <param name="PerspectiveStreams">Repeating perspective stream IDs.</param>
 /// <param name="OldestLeaseAge">Time elapsed since the earliest repeating stream first began repeating, if known.</param>
 /// <param name="Perspectives">Distinct perspective names currently draining on repeating perspective streams.</param>
-/// <docs>operations/workers/claim-worker</docs>
+/// <docs>fundamentals/work-coordinator/claim-loop</docs>
 public sealed record ClaimRepeatDetails(
   IReadOnlyList<Guid> OutboxStreams,
   IReadOnlyList<Guid> InboxStreams,

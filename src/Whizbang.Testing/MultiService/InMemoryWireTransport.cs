@@ -24,7 +24,7 @@ namespace Whizbang.Testing.MultiService;
 /// the boundary (flag derivation, TTL metadata, type-name resolution) reproduce here; a fake that
 /// hands the publisher's typed envelope straight to the subscriber hides them.
 /// </summary>
-/// <docs>testing/multi-service-harness</docs>
+/// <docs>operations/testing/multi-service-harness</docs>
 public sealed class InMemoryWireTransport : ITransport {
   private readonly Lock _lock = new();
   private readonly Dictionary<string, List<Func<IReadOnlyList<TransportMessage>, CancellationToken, Task>>> _subscribers = [];

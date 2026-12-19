@@ -37,7 +37,7 @@ namespace Whizbang.Core.Workers;
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The item type — typically a transport message envelope or work item.</typeparam>
-/// <docs>internals/stream-affinity</docs>
+/// <docs>extending/internals/stream-affinity</docs>
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerStreamSerializerTests.cs</tests>
 public sealed class PerStreamSerializer<T> : IAsyncDisposable {
   /// <summary>

@@ -6,7 +6,7 @@ namespace Whizbang.Core.Workers;
 /// <summary>
 /// Configuration for <see cref="PerStreamSerializer{T}"/>.
 /// </summary>
-/// <docs>internals/stream-affinity</docs>
+/// <docs>extending/internals/stream-affinity</docs>
 public sealed record PerStreamSerializerOptions {
   /// <summary>
   /// Bounded capacity of the per-stream channel. When a single stream's queue reaches this

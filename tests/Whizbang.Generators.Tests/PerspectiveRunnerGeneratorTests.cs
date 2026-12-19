@@ -1396,6 +1396,43 @@ namespace TestNamespace {
 
   [Test]
   [RequiresAssemblyFiles()]
+  public async Task PerspectiveRunnerGenerator_MustExistAttribute_NullModelThrowsAtRuntimeAsync() {
+    const string source = """
+using Whizbang.Core;
+using Whizbang.Core.Perspectives;
+using System;
+
+namespace TestNamespace {
+  public record OrderShippedEvent : IEvent {
+    [StreamId]
+    public Guid OrderId { get; init; }
+  }
+
+  public record OrderModel {
+    [StreamId]
+    public Guid OrderId { get; init; }
+    public string Status { get; init; } = "";
+  }
+
+  public class OrderPerspective : IPerspectiveFor<OrderModel, OrderShippedEvent> {
+    [MustExist]
+    public OrderModel Apply(OrderModel currentData, OrderShippedEvent @event) {
+      return currentData with { Status = "Shipped" };
+    }
+  }
+}
+""";
+
+    var (_, output) = GeneratorTestHelper.RunGeneratorWithFullReferences(
+      new PerspectiveRunnerGenerator(), source, "MustExistRuntimeCheck");
+    var errors = output.GetDiagnostics()
+      .Where(static d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)
+      .ToArray();
+    await Assert.That(errors).IsEmpty();
+  }
+
+  [Test]
+  [RequiresAssemblyFiles()]
   public async Task PerspectiveRunnerGenerator_NoMustExistAttribute_NoNullCheckGeneratedAsync() {
     // Arrange - No [MustExist] attributes at all
     const string source = @"

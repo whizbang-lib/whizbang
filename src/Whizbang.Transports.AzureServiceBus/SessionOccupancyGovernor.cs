@@ -22,7 +22,7 @@ namespace Whizbang.Transports.AzureServiceBus;
 /// is still being renewed.</para>
 /// </summary>
 /// <param name="maxAutoLockRenewalDuration">The processor's renewal window. Infinite disables rotation.</param>
-/// <docs>transports/azure-service-bus</docs>
+/// <docs>messaging/transports/azure-service-bus</docs>
 /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/SessionOccupancyGovernorTests.cs</tests>
 public sealed class SessionOccupancyGovernor(TimeSpan maxAutoLockRenewalDuration) {
   private readonly ConcurrentDictionary<string, DateTimeOffset> _occupiedSince = new();

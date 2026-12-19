@@ -30,7 +30,7 @@ namespace Whizbang.Core.Messaging;
 /// transport.
 /// </para>
 /// </remarks>
-/// <docs>fundamentals/transport/message-headers</docs>
+/// <docs>messaging/transports/message-headers</docs>
 public sealed record MessageHeaders {
   /// <summary>
   /// Globally-unique message identifier. Required — used for inbox dedup and lease tracking.

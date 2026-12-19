@@ -937,7 +937,7 @@ public static class JsonContextRegistry {
   /// which can only resolve that assembly's types — a composite defined in one assembly carrying
   /// another assembly's events would silently serialize them as empty base objects.
   /// </summary>
-  /// <docs>fundamentals/messages/json-serialization</docs>
+  /// <docs>extending/internals/json-serialization-customizations</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryCompositeWireSerializationTests.cs</tests>
   public static JsonTypeInfo<TBase>? GetLazyPolymorphicTypeInfo<TBase>(JsonSerializerOptions options)
     where TBase : notnull {
@@ -950,7 +950,7 @@ public static class JsonContextRegistry {
   /// see <see cref="GetLazyPolymorphicTypeInfo{TBase}"/> for why generated contexts bind nested
   /// interface-typed members to the serializing options rather than their own.
   /// </summary>
-  /// <docs>fundamentals/messages/json-serialization</docs>
+  /// <docs>extending/internals/json-serialization-customizations</docs>
   public static JsonTypeInfo<List<TBase>>? GetLazyPolymorphicListTypeInfo<TBase>(JsonSerializerOptions options)
     where TBase : notnull {
     ArgumentNullException.ThrowIfNull(options);
@@ -982,7 +982,7 @@ public static class JsonContextRegistry {
   /// Lazy counterpart of <see cref="GetPolymorphicEnvelopeTypeInfo{TBase}"/> bound to the given
   /// options — see <see cref="GetLazyPolymorphicTypeInfo{TBase}"/>.
   /// </summary>
-  /// <docs>fundamentals/messages/json-serialization</docs>
+  /// <docs>extending/internals/json-serialization-customizations</docs>
   public static JsonTypeInfo<MessageEnvelope<TBase>>? GetLazyPolymorphicEnvelopeTypeInfo<TBase>(JsonSerializerOptions options)
     where TBase : class {
     ArgumentNullException.ThrowIfNull(options);
@@ -1079,7 +1079,7 @@ public static class JsonContextRegistry {
   /// <param name="DerivedType">The excluded concrete type.</param>
   /// <param name="BaseType">The polymorphic base it was registered under.</param>
   /// <param name="Reason">The configure failure, verbatim — it names the missing metadata.</param>
-  /// <docs>fundamentals/messages/json-serialization</docs>
+  /// <docs>extending/internals/json-serialization-customizations</docs>
   public sealed record QuarantinedDerivedType(Type DerivedType, Type BaseType, string Reason);
 
   private static readonly ConcurrentDictionary<(Type derivedType, Type baseType, int optionsHash), QuarantinedDerivedType> _quarantined = new();
@@ -1119,7 +1119,7 @@ public static class JsonContextRegistry {
   /// healthy deployment — a non-empty reading names a contract defect precisely, instead of the
   /// whole wire failing with a generic serializer error.
   /// </summary>
-  /// <docs>fundamentals/messages/json-serialization</docs>
+  /// <docs>extending/internals/json-serialization-customizations</docs>
   public static IReadOnlyCollection<QuarantinedDerivedType> QuarantinedDerivedTypes => [.. _quarantined.Values];
 
   /// <summary>

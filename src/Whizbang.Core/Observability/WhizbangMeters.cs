@@ -33,7 +33,7 @@ namespace Whizbang.Core.Observability;
 /// locks its literal to the real constant so a rename cannot desync silently.
 /// </para>
 /// </remarks>
-/// <docs>fundamentals/observability</docs>
+/// <docs>operations/observability/metrics</docs>
 /// <tests>tests/Whizbang.Core.Tests/Observability/WhizbangMetersTests.cs</tests>
 public static class WhizbangMeters {
   private static readonly Lock _lock = new();

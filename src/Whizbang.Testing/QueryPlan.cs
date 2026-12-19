@@ -29,7 +29,7 @@ namespace Whizbang.Testing;
 /// without a database. <see cref="CaptureAsync"/> is the only member that needs a connection.
 /// </para>
 /// </remarks>
-/// <docs>fundamentals/testing/query-plans</docs>
+/// <docs>operations/testing/query-plans</docs>
 /// <tests>tests/Whizbang.Testing.Tests/QueryPlanTests.cs</tests>
 public sealed class QueryPlan {
   private readonly List<QueryPlanNode> _nodes;

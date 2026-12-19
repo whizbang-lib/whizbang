@@ -94,7 +94,7 @@ public sealed record MessageTypeCatalogEntry(
   /// <see cref="IsCollective"/> for the <c>EventFlags.Compacted</c> bit — a compaction summary crossing
   /// a service boundary must stay Compacted (guarded, never reaped) on the receiving side too.
   /// </summary>
-  /// <docs>fundamentals/events/carry-forward-tier2</docs>
+  /// <docs>fundamentals/events/ephemeral-events</docs>
   public bool IsCompacted { get; init; }
 
   /// <summary>

@@ -144,7 +144,7 @@ public interface ITransport {
   /// <param name="destination">DLQ destination (broker-specific resolution — e.g. "$DeadLetterQueue" subqueue on ASB).</param>
   /// <param name="cancellationToken">Caller cancellation.</param>
   /// <returns>Subscription handle; dispose to detach.</returns>
-  /// <docs>messaging/transports/dlq-push-subscription</docs>
+  /// <docs>messaging/transports/transports#dlq-push-subscription</docs>
   Task<ISubscription> SubscribeToDeadLetterAsync(
     Func<TransportMessage, CancellationToken, Task> handler,
     TransportDestination destination,
