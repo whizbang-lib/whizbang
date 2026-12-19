@@ -411,6 +411,10 @@ public sealed class DeadLetterRecoveryOptions {
     // #3079: a receiver that requires a security context refuses a stored envelope that carries none the same way on every
     // re-drive; the fix is at the sender or in the policy, so hold it for an operator rather than write a new row a retry.
     [MessageFailureReason.SecurityContextRequired] = new(HOLD_FOR_REVIEW, 0, TimeSpan.Zero, HoldForReviewAfterExhaustion: true),
+    // #3220: the build that had no serializer registration for the message fails it the same way on every retry, so it is
+    // held there; the first start of a later build replays it once (ReplayMissingRegistrationsAfterDeploy), and the worker
+    // gives that replay its one attempt.
+    [MessageFailureReason.SerializerRegistrationMissing] = new("HoldUntilDeploy", 0, TimeSpan.Zero, HoldForReviewAfterExhaustion: true),
   };
 }
 

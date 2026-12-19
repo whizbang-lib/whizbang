@@ -156,4 +156,9 @@ public sealed class EFCoreDeadLetterRecoveryService<TDbContext>(
   /// <inheritdoc />
   public Task<int> ResetForGenerationAsync(string currentGeneration, int staggerMinutes, CancellationToken ct = default) =>
     _recovery.ResetForGenerationAsync(currentGeneration, staggerMinutes, ct);
+
+  /// <inheritdoc />
+  public Task<int> ReplayHeldForGenerationAsync(
+      string currentGeneration, IReadOnlyList<MessageFailureReason> reasons, int staggerMinutes, CancellationToken ct = default) =>
+    _recovery.ReplayHeldForGenerationAsync(currentGeneration, reasons, staggerMinutes, ct);
 }

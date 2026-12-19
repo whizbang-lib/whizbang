@@ -135,6 +135,7 @@ Whizbang:DeadLetterRecovery:LoopBreakerFreshFraction=0.5
 Whizbang:DeadLetterRecovery:MinScanBatchSize=50
 Whizbang:DeadLetterRecovery:PressuredScanBatchSize=20
 Whizbang:DeadLetterRecovery:ReleaseStaggerMinutes=30
+Whizbang:DeadLetterRecovery:ReplayMissingRegistrationsAfterDeploy=true
 Whizbang:DeadLetterRecovery:RetryHeldOnStartup=Off
 Whizbang:DeadLetterRecovery:ScanBatchChurnThreshold=0.5
 Whizbang:DeadLetterRecovery:ScanBatchIncreaseStep=200

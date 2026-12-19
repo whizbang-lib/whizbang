@@ -903,13 +903,28 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   }
 
   /// <summary>
-  /// The dead-letter reason of a payload refusal (#3220).
+  /// The dead-letter reason of a payload refusal (#3220): <see cref="MessageFailureReason.SerializationError"/> when the
+  /// serializer refused the JSON itself (a <see cref="System.Text.Json.JsonException"/> anywhere in the chain), which no
+  /// build changes and which stays held for review; otherwise
+  /// <see cref="MessageFailureReason.SerializerRegistrationMissing"/>, the build's gap (a message type name it has not
+  /// registered, or metadata no registered context holds), which the first start of a later build replays once.
   /// </summary>
   /// <param name="refusal">The refusal <see cref="IsPayloadRefusal"/> found.</param>
   /// <returns>The reason the row is dead-lettered under.</returns>
-  internal static MessageFailureReason ClassifyPayloadRefusal(Exception refusal) {
-    ArgumentNullException.ThrowIfNull(refusal);
-    return MessageFailureReason.SerializationError;
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerUndeserializablePayloadTests.cs:ClassifyPayloadRefusal_SeparatesARegistrationGapFromAMalformedPayloadAsync</tests>
+  internal static MessageFailureReason ClassifyPayloadRefusal(Exception refusal) =>
+    _carriesMalformedJson(refusal) ? MessageFailureReason.SerializationError : MessageFailureReason.SerializerRegistrationMissing;
+
+  private static bool _carriesMalformedJson(Exception ex) {
+    for (Exception? current = ex; current is not null; current = current.InnerException) {
+      if (current is System.Text.Json.JsonException) {
+        return true;
+      }
+      if (current is AggregateException aggregate && aggregate.InnerExceptions.Any(_carriesMalformedJson)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// <summary>
@@ -922,10 +937,14 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// <docs>messaging/transports/transport-consumer#unreadable-messages</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerUndeserializablePayloadTests.cs</tests>
   private async Task _deadLetterUndeserializableAsync(InboxWork work, Exception refusal, CancellationToken ct) {
-    const MessageFailureReason reason = Whizbang.Core.Messaging.MessageFailureReason.SerializationError;
+    // #3220: the build's gap (an unregistered type) is replayed by a later build; a malformed payload is held for review.
+    var reason = ClassifyPayloadRefusal(refusal);
     var cause = refusal.GetBaseException();
+    var outlook = reason == MessageFailureReason.SerializerRegistrationMissing
+      ? "this build has no serializer registration for its type, so it is held until a build that registers it replays it"
+      : "which a retry will not change";
     var detail = $"The payload of inbox message {work.MessageId} ({work.MessageType}) could not be deserialized, "
-      + $"which a retry will not change: {TypeNameFormatter.ForLog(cause.GetType())}: {cause.Message}";
+      + $"{outlook}: {TypeNameFormatter.ForLog(cause.GetType())}: {cause.Message}";
     LogUndeserializablePayload(_logger, work.MessageId, work.MessageType, refusal);
     await _deadLetterOrFailAsync(work, reason, detail, refusal, ct);
   }
