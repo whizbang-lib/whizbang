@@ -16,6 +16,7 @@ using Whizbang.Core.Messaging;
 using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Signals;
+using Whizbang.Core.Tests.Observability;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
 
@@ -153,7 +154,7 @@ public class ClaimWorkerInFlightReofferTests {
   [Timeout(30000)]
   public async Task RepeatedNonInFlightPerspectiveStream_LogsDetailedClaimStalledWarningAsync(CancellationToken testToken) {
     var stalledStream = TrackedGuid.New().Value;
-    var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-06-01T12:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
+    var clock = new ArmedTimerClock();
     var logger = new CapturingClaimLogger();
     var pDrain = new PerspectiveDrainChannel(clock);
     // Perspective is recorded as active for stalledStream while stalledStream itself keeps returning from coordinator
@@ -165,11 +166,9 @@ public class ClaimWorkerInFlightReofferTests {
     using var cts = CancellationTokenSource.CreateLinkedTokenSource(testToken);
     await worker.StartAsync(cts.Token);
 
-    for (var i = 0; i < 100 && logger.Warnings.All(w => w.EventId is not (92 or 94)); i++) {
-      clock.Advance(TimeSpan.FromSeconds(5));
-      await Task.Yield();
-    }
-    await logger.TargetWarningLogged.Task.WaitAsync(TimeSpan.FromSeconds(5), testToken);
+    // #3218: every wait of the loop is on the clock, which runs each one out as it is armed, until the warning is
+    // logged: the test waits on the warning itself, never on time.
+    await clock.AdvancePastEachTimerUntilAsync(logger.TargetWarningLogged.Task, testToken);
 
     await cts.CancelAsync();
     await worker.StopAsync(CancellationToken.None);
@@ -180,6 +179,61 @@ public class ClaimWorkerInFlightReofferTests {
       .And.Contains("InventoryViewPerspective");
   }
 
+  /// <summary>
+  /// #3218: a claim that comes back empty only because every stream the instance holds is in flight is not an idle
+  /// service. The next claim, which offers the stream again once its drain ends, finds no new work, so it is no
+  /// discovery a doorbell should have announced, and is not recorded as a missed doorbell.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task AHeldStreamOfferedAgainAfterItsDrain_IsNotAMissedDoorbellAsync(CancellationToken testToken) {
+    var stream = TrackedGuid.New().Value;
+    var clock = new ArmedTimerClock();
+    var pDrain = new PerspectiveDrainChannel(clock);
+    var liveness = new SignalBusLivenessState();
+    var coord = new DrainCycleCoordinator(pDrain, stream, freshAfterDrain: null);
+
+    using var worker = _createWorker(
+      coord, NullLogger<ClaimWorker>.Instance, perspectiveDrain: pDrain, timeProvider: clock, busLiveness: liveness);
+    using var cts = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+    await worker.StartAsync(cts.Token);
+    // The claim after the re-offer begins only once the loop has judged the re-offer.
+    await clock.AdvancePastEachTimerUntilAsync(coord.FourthClaim.Task, testToken);
+    await cts.CancelAsync();
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(coord.InFlightOnSecondClaim).IsTrue()
+      .Because("precondition: the empty claim was empty because the held stream was in flight");
+    await Assert.That(liveness.ConsecutiveMissedDoorbells).IsEqualTo(0)
+      .Because("the stream offered after the empty claim was in flight on it, so its return is a re-offer, not work a doorbell missed");
+  }
+
+  /// <summary>
+  /// #3218: the re-offer of a stream that was in flight is set aside only when it is all the claim found. A stream that
+  /// was not in flight on the empty claim is new work found without a doorbell, and is recorded as a miss, as before.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task AStreamNotInFlightOnTheEmptyClaim_FoundWithoutADoorbell_IsStillAMissedDoorbellAsync(CancellationToken testToken) {
+    var stream = TrackedGuid.New().Value;
+    var fresh = TrackedGuid.New().Value;
+    var clock = new ArmedTimerClock();
+    var pDrain = new PerspectiveDrainChannel(clock);
+    var liveness = new SignalBusLivenessState();
+    var coord = new DrainCycleCoordinator(pDrain, stream, freshAfterDrain: fresh);
+
+    using var worker = _createWorker(
+      coord, NullLogger<ClaimWorker>.Instance, perspectiveDrain: pDrain, timeProvider: clock, busLiveness: liveness);
+    using var cts = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+    await worker.StartAsync(cts.Token);
+    await clock.AdvancePastEachTimerUntilAsync(coord.FourthClaim.Task, testToken);
+    await cts.CancelAsync();
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(liveness.ConsecutiveMissedDoorbells).IsEqualTo(1)
+      .Because("a stream that was not in flight on the empty claim is work the claim found without a doorbell");
+  }
+
   private static ClaimWorker _createWorker(
       IWorkCoordinator coordinator,
       ILogger<ClaimWorker> logger,
@@ -187,7 +241,8 @@ public class ClaimWorkerInFlightReofferTests {
       IPerspectiveDrainChannel? perspectiveDrain = null,
       IOutboxDrainChannel? outboxDrain = null,
       IInboxDrainChannel? inboxDrain = null,
-      TimeProvider? timeProvider = null) {
+      TimeProvider? timeProvider = null,
+      SignalBusLivenessState? busLiveness = null) {
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
     services.AddSingleton(coordinator);
@@ -203,6 +258,8 @@ public class ClaimWorkerInFlightReofferTests {
       options: Options.Create(new ClaimWorkerOptions {
         PollingIntervalMilliseconds = 15,
         PollingMaxIntervalMilliseconds = 30,
+        // No drain linger: inside it a poll-discovered edge is never judged, which would hide what the doorbell tests read.
+        NotifyDrainLingerSeconds = 0,
       }),
       logger: logger,
       outboxChannel: new WorkChannelWriter(),
@@ -211,9 +268,58 @@ public class ClaimWorkerInFlightReofferTests {
       perspectiveDrainChannel: perspectiveDrain ?? new PerspectiveDrainChannel(),
       outboxDrainChannel: outboxDrain ?? new OutboxDrainChannel(),
       inboxDrainChannel: inboxDrain ?? new InboxDrainChannel(),
-      signalingGate: NullNotifySignalingGate.Instance,
+      signalingGate: busLiveness is null ? NullNotifySignalingGate.Instance : new AvailableGate(),
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      busLiveness: busLiveness,
+      timeProvider: timeProvider);
+  }
+
+  /// <summary>A signaling gate that reports NOTIFY healthy, the only state in which a missed doorbell is judged.</summary>
+  private sealed class AvailableGate : INotifySignalingGate {
+    public bool IsAvailable => true;
+    public DateTimeOffset? LastVerifiedAt => null;
+    public DateTimeOffset? LastFailureAt => null;
+    public string? LastFailureReason => null;
+    public event Action<bool>? OnAvailabilityChanged { add { /* the fake never raises this event */ } remove { /* the fake never raises this event */ } }
+    public Task<bool> ProbeNowAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+  }
+
+  /// <summary>
+  /// A held stream through one drain: the first claim offers it and its drain starts; the second, told it is in flight,
+  /// offers nothing (as <c>claim_work</c> does), and its drain ends during that claim with rows still held; the third
+  /// offers it again, with <c>freshAfterDrain</c> beside it when one is given. Later claims offer nothing.
+  /// </summary>
+  private sealed class DrainCycleCoordinator(IPerspectiveDrainChannel drain, Guid stream, Guid? freshAfterDrain)
+      : NoOpWorkCoordinator, IWorkCoordinator {
+    private int _calls;
+    public bool InFlightOnSecondClaim { get; private set; }
+    public TaskCompletionSource FourthClaim { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public new Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) {
+      var call = Interlocked.Increment(ref _calls);
+      List<Guid> offered = [];
+      if (call == 1) {
+        offered.Add(stream);
+        drain.MarkDraining(stream);
+      } else if (call == 2) {
+        InFlightOnSecondClaim = request.InFlightPerspectiveStreams?.Contains(stream) ?? false;
+        drain.MarkDrained(stream);
+      } else if (call == 3) {
+        offered.Add(stream);
+        if (freshAfterDrain is { } fresh) {
+          offered.Add(fresh);
+        }
+      } else {
+        FourthClaim.TrySetResult();
+      }
+      return Task.FromResult(new WorkBatch {
+        OutboxWork = [],
+        InboxWork = [],
+        PerspectiveWork = [],
+        PerspectiveStreamIds = offered,
+      });
+    }
   }
 
   private sealed class StubInstanceProvider : IServiceInstanceProvider {
