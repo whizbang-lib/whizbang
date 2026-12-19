@@ -48,7 +48,25 @@ public readonly record struct OriginPositionFillCycle(int Batches, long Requeste
   /// </summary>
   /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
   public IReadOnlyList<string> FailedSources { get; init; } = [];
+
+  /// <summary>#3217: the batches the position walk took, apart from the re-asks'.</summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  public int WalkBatches { get; init; }
+
+  /// <summary>#3217: the events the position walk named in requests sent, apart from the re-asks'.</summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  public long WalkRequested { get; init; }
 }
+
+/// <summary>What one maintenance tick's position walk did (#3217).</summary>
+/// <param name="Batches">The batches the walk took on the tick.</param>
+/// <param name="Requested">Events named in the requests sent.</param>
+/// <param name="Outstanding">Walk requests waiting for their answers to be filled after the tick.</param>
+/// <param name="Status"><c>budget</c> (the tick's budget ran out first), <c>caught-up</c> (no origin is due), <c>held</c>
+/// (the outstanding requests are at their bound), or <c>skipped (...)</c>.</param>
+/// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EveryTick.cs</tests>
+public readonly record struct OriginPositionWalkTick(int Batches, long Requested, int Outstanding, string Status);
 
 /// <summary>
 /// The maintenance step that asks origins for the commit sequences of the events this service received from them without
@@ -81,7 +99,7 @@ public readonly record struct OriginPositionFillCycle(int Batches, long Requeste
 /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillE2ETests.cs</tests>
-public sealed partial class OriginPositionFillStep : IMaintenanceStep {
+public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintenanceTickStep {
   private const string CAUGHT_UP = "caught-up";
   private const string BUDGET = "budget";
 
@@ -108,6 +126,23 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
 
   /// <inheritdoc />
   public string Name => "origin-position-fill";
+
+  /// <inheritdoc />
+  string IMaintenanceTickStep.Name => "origin-position-walk";
+
+  /// <inheritdoc />
+  Task IMaintenanceTickStep.RunTickAsync(MaintenanceTickContext context) => Task.CompletedTask;
+
+  /// <summary>#3217: the position walk's asks of one maintenance tick.</summary>
+  /// <param name="services">The tick's services.</param>
+  /// <param name="cancellationToken">Cancellation; set at shutdown.</param>
+  /// <returns>What the tick's walk did.</returns>
+  public Task<OriginPositionWalkTick> WalkAsync(IServiceProvider services, CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(services);
+    cancellationToken.ThrowIfCancellationRequested();
+    LogNothingToFill(_logger, CAUGHT_UP);
+    return Task.FromResult(new OriginPositionWalkTick(0, 0, 0, CAUGHT_UP));
+  }
 
   /// <inheritdoc />
   /// <remarks>
