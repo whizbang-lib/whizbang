@@ -376,4 +376,14 @@ public class PostgresPerspectiveSqlDialectTests {
     await Assert.That(_where(statement)).Contains("labels").And.DoesNotContain("'Labels'")
       .Because(_where(statement));
   }
+
+  [Test]
+  public async Task AStrongIdComparedWithAGuidMember_BindsAsItsGuidAsync() {
+    var id = Guid.Parse("01900000-0000-7000-8000-0000000000a2");
+
+    var statement = _select(new QueryComparison(_data(_m("Reference", typeof(Guid))), QueryComparisonOperator.Equal, new DialectRefId(id)));
+
+    await Assert.That(statement.Parameters.Select(p => p.Value)).Contains(id)
+      .Because("the document stores the Guid, so the id binds as its Guid, not as the id object");
+  }
 }
