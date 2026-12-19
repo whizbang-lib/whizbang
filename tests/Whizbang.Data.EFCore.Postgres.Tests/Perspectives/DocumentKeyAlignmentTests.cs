@@ -159,6 +159,23 @@ public class DocumentKeyAlignmentTests {
   }
 
   [Test]
+  public async Task AMemberAlignedOntoAKeyAnotherMemberHolds_CannotBeAligned_AndIsRefusedAsync() {
+    // Note is renamed to "Address", the key Address keeps: one aligned contract would hold "Address" twice.
+    var model = DocumentKeyFixtures.Model(b => b.Entity<PerspectiveRow<KeyAgreedModel>>(entity => {
+      DocumentKeyFixtures.System(entity, DocumentKeyFixtures.AGREED_TABLE);
+      entity.ComplexProperty(e => e.Data, d => {
+        d.ToJson("data");
+        d.Property(p => p.Note).HasJsonPropertyName("Address");
+      });
+    }));
+
+    var refused = await Assert.That(() => DocumentKeyAgreement.DocumentOptionsFor(model)).Throws<DocumentKeyMismatchException>();
+
+    await Assert.That(refused!.Message).Contains("cannot be aligned", StringComparison.Ordinal);
+    await Assert.That(refused.Mismatches.Select(m => $"{m.MemberPath}={m.ModelKey}").ToList()).IsEquivalentTo(["Note=Address"]);
+  }
+
+  [Test]
   [NotInParallel("JsonContextRegistry")] // registers a resolver in the process-wide JsonContextRegistry, which rebuilds the persistence profile
   public async Task AModelsOptions_AreRebuiltWhenThePersistenceProfileIs_SoALateRegistrationIsSeenAsync() {
     var model = DocumentKeyFixtures.Model(_aligned);

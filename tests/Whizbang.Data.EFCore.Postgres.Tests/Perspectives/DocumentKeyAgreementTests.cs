@@ -74,6 +74,32 @@ public class DocumentKeyAgreementTests {
   }
 
   [Test]
+  public async Task AMismatch_OfARowTypeThatIsNotGeneric_IsNamedByTheTypeAsync() {
+    var mismatch = new DocumentKeyMismatch(typeof(KeyModel), "data", "Inner", typeof(KeyInner), [], "inr", "Inner");
+
+    await Assert.That(mismatch.ToString())
+      .IsEqualTo("KeyModel, column data: Inner (on KeyInner) is 'inr' to Entity Framework and 'Inner' to the serializer");
+  }
+
+  [Test]
+  public async Task ADocumentThatIsACollection_NamesEveryElementAsTheParentOfItsMembersAsync() {
+    // A perspective whose model is itself a list stores the document as a JSON array: a member of its elements is under
+    // every element, so its parent path starts with the element marker.
+    var model = DocumentKeyFixtures.Model(b => b.Entity<PerspectiveRow<List<KeyLine>>>(entity => {
+      DocumentKeyFixtures.System(entity, "wh_per_key_lines");
+      entity.ComplexCollection(e => e.Data, d => {
+        d.ToJson("data");
+        d.Property(p => p.Sku).HasJsonPropertyName("sk");
+      });
+    }));
+
+    var sku = DocumentKeyAgreement.MismatchesOf(model, DocumentKeyFixtures.WithProviders()).Single(m => m.MemberPath == "Sku");
+
+    await Assert.That(sku.ModelKey).IsEqualTo("sk");
+    await Assert.That(string.Join("/", sku.ModelParentPath)).IsEqualTo(TemporalPath.COLLECTION);
+  }
+
+  [Test]
   public async Task AModelWhoseWritersAgree_AndTheFrameworkScopeConfiguredAsGenerated_HaveNoMismatchAsync() {
     var model = DocumentKeyFixtures.Model(DocumentKeyFixtures.Agreed);
 

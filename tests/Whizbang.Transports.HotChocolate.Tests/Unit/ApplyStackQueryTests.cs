@@ -55,6 +55,17 @@ public class ApplyStackQueryTests {
   }
 
   [Test]
+  public async Task WhizbangApplyStacks_OnAHostWithNoQueryType_AddsTheQueryTypeItsFieldsExtendAsync() {
+    var schema = await new ServiceCollection()
+      .AddGraphQL()
+      .AddWhizbangApplyStacks()
+      .BuildSchemaAsync();
+
+    await Assert.That(schema.QueryType.Name).IsEqualTo("Query");
+    await Assert.That(schema.QueryType.Fields.ContainsField("whizbangApplyStacks")).IsTrue();
+  }
+
+  [Test]
   public async Task WhizbangApplyStacks_AlongsideAQueryTypeOfTheHostsOwn_AddsItsFieldsAsync() {
     var schema = await new ServiceCollection()
       .AddGraphQL()

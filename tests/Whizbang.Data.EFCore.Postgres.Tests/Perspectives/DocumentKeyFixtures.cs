@@ -85,6 +85,7 @@ public class KeyAgreedModel {
 /// </summary>
 [JsonSerializable(typeof(KeyModel))]
 [JsonSerializable(typeof(KeyAgreedModel))]
+[JsonSerializable(typeof(List<KeyLine>))]
 internal sealed partial class DocumentKeyFixtureJsonContext : JsonSerializerContext {
   [ModuleInitializer]
   internal static void Register() =>
