@@ -4,6 +4,7 @@
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.ValueObjects;
 
@@ -99,5 +100,36 @@ public class CompositeChildIdentityTests {
   [Test]
   public async Task Derive_RejectsAMissingTypeNameAsync() {
     await Assert.That(() => CompositeChildIdentity.Derive(_composite, 0, null!)).Throws<ArgumentNullException>();
+  }
+
+  private sealed record ProbeChild : IEvent;
+  private sealed record OtherChild : IEvent;
+
+  /// <summary>
+  /// #3216: a stored event is recognized as a composite's child exactly when its id is the id the receiver derives from
+  /// the composite, the ordinal its id carries and its type. An emission of the same cause (same 80 bits), another type,
+  /// another composite, an empty composite and a child past the saturated ordinal are not.
+  /// </summary>
+  [Test]
+  public async Task IsDerivedChild_TheIdForChildDerives_IsRecognized_AndNothingElseAsync() {
+    foreach (var ordinal in new[] { 0, 1, 17, 4094, 4095 }) {
+      var child = CompositeChildIdentity.ForChild(_composite, ordinal, typeof(ProbeChild));
+      await Assert.That(CompositeChildIdentity.IsDerivedChild(child, _composite, typeof(ProbeChild))).IsTrue()
+        .Because($"ordinal {ordinal}: the derivation is recognized from the ordinal the id carries");
+      await Assert.That(CompositeChildIdentity.IsDerivedChild(child, _composite, typeof(OtherChild))).IsFalse()
+        .Because("another type derives another id");
+      await Assert.That(CompositeChildIdentity.IsDerivedChild(child, Guid.CreateVersion7(), typeof(ProbeChild))).IsFalse()
+        .Because("another composite derives another id");
+    }
+    var emission = EmissionIdentity.Derive(_composite, "svc", "H", TypeNameFormatter.Format(typeof(ProbeChild)), 0);
+    await Assert.That(CompositeChildIdentity.IsDerivedChild(emission, _composite, typeof(ProbeChild))).IsFalse()
+      .Because("an emission of the same cause shares its 80 bits and is no child");
+    await Assert.That(CompositeChildIdentity.IsDerivedChild(
+      CompositeChildIdentity.ForChild(_composite, 0, typeof(ProbeChild)), Guid.Empty, typeof(ProbeChild))).IsFalse();
+    await Assert.That(CompositeChildIdentity.IsDerivedChild(
+      CompositeChildIdentity.ForChild(_composite, 0, typeof(ProbeChild)), _composite, null)).IsFalse();
+    await Assert.That(CompositeChildIdentity.IsDerivedChild(
+      CompositeChildIdentity.ForChild(_composite, 5000, typeof(ProbeChild)), _composite, typeof(ProbeChild))).IsFalse()
+      .Because("past ordinal 4095 the id carries 4095, which no longer derives it");
   }
 }
