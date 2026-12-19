@@ -86,11 +86,11 @@ public class MissingRegistrationReplayIntegrationTests : EFCoreTestBase {
         jsonOptions);
       await _dispatchUntilDeadLetteredAsync(provider, firstBuild, gapWork);
       await _dispatchUntilDeadLetteredAsync(provider, firstBuild, malformedWork);
-      var gapDeadLetter = await _deadLetterOfAsync(gap.Id);
-      var malformedDeadLetter = await _deadLetterOfAsync(malformedId);
-      await Assert.That(gapDeadLetter.Reason).IsEqualTo((int)MessageFailureReason.SerializerRegistrationMissing)
+      var (gapReason, _) = await _deadLetterOfAsync(gap.Id);
+      var (malformedReason, _) = await _deadLetterOfAsync(malformedId);
+      await Assert.That(gapReason).IsEqualTo((int)MessageFailureReason.SerializerRegistrationMissing)
         .Because("a type the build has not registered is the build's gap");
-      await Assert.That(malformedDeadLetter.Reason).IsEqualTo((int)MessageFailureReason.SerializationError)
+      await Assert.That(malformedReason).IsEqualTo((int)MessageFailureReason.SerializationError)
         .Because("JSON the serializer refuses is the payload's own fault");
 
       // The first build's recovery holds both: a retry on it fails the same way.

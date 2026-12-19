@@ -62,9 +62,9 @@ public class SchemaContextCommandTimeoutTests {
     var database = context.Database;
     await context.DisposeAsync();
 
-    var reset = () => SchemaContextCommandTimeout.Reset(database, null, "tenant_a");
+    void Reset() => SchemaContextCommandTimeout.Reset(database, null, "tenant_a");
 
-    await Assert.That(reset).ThrowsNothing();
+    await Assert.That(Reset).ThrowsNothing();
   }
 
   private sealed class RecordingLogger : ILogger {
