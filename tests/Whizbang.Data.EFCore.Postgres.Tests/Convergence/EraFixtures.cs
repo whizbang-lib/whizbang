@@ -609,10 +609,12 @@ internal static class EraFixtures {
 
   /// <summary>
   /// The migrations an upgrade from a release before round 11's digest repairs applies, in order, to a store that never ran
-  /// them: the doubled-bucket mark (1312) and what gives the doubled events' removal back.
+  /// them: the doubled-bucket mark (1312), what gives the doubled events' removal back, and the walk of the rolled-off
+  /// buckets alone (1520, #3223).
   /// </summary>
   internal static readonly string[] DigestRepairUpgrade = [
-    "1312_ABucketAnOlderRestoreCountedTwiceIsRepaired", "1319_ARestoredEventsRemovalIsGivenBackWhereItsCutPutIt"];
+    "1312_ABucketAnOlderRestoreCountedTwiceIsRepaired", "1319_ARestoredEventsRemovalIsGivenBackWhereItsCutPutIt",
+    "1520_TheDoubledBucketWalkVisitsOnlyRolledOffBuckets"];
 
   /// <summary>
   /// Era "received without positions, archived, then restored under the legacy uncarry" (#3074, the epoch half of #3072):
