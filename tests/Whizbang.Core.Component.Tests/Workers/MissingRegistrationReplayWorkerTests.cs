@@ -30,7 +30,7 @@ public class MissingRegistrationReplayWorkerTests {
 
   [Test]
   public async Task AtStartup_TheHeldRowsOfTheMissingRegistrationReason_AreReplayedOntoThisBuildAsync() {
-    var fake = new FakeStore { ReplayReturn = 2 };
+    var fake = new ReplayingFakeStore { ReplayReturn = 2 };
 
     var worker = await _startAndScanOnceAsync(fake, new DeadLetterRecoveryOptions { GenerationReplayStaggerMinutes = 17 });
 
@@ -98,7 +98,7 @@ public class MissingRegistrationReplayWorkerTests {
 
   [Test]
   public async Task WithTheSwitchOff_NothingIsReplayed_AndAnEarlierBuildsRowIsHeldAsync() {
-    var fake = new FakeStore();
+    var fake = new ReplayingFakeStore();
     var entry = _entry(EARLIER, recoveryAttempts: 0);
     fake.Batches.Enqueue([entry]);
 
@@ -111,7 +111,7 @@ public class MissingRegistrationReplayWorkerTests {
 
   [Test]
   public async Task WithTheGenerationReplayOff_NothingIsReplayedAsync() {
-    var fake = new FakeStore();
+    var fake = new ReplayingFakeStore();
 
     _ = await _startAndScanOnceAsync(fake, new DeadLetterRecoveryOptions { EnableGenerationReplay = false });
 
@@ -121,7 +121,7 @@ public class MissingRegistrationReplayWorkerTests {
 
   [Test]
   public async Task AReplayThatFails_IsLogged_AndRecoveryRunsOnAsync() {
-    var fake = new FakeStore { ReplayThrows = true };
+    var fake = new ReplayingFakeStore { ReplayThrows = true };
     var entry = _entry(CURRENT, recoveryAttempts: 0);
     fake.Batches.Enqueue([entry]);
 
@@ -130,6 +130,20 @@ public class MissingRegistrationReplayWorkerTests {
     await Assert.That(fake.HoldCalls).IsEquivalentTo([entry.DeadLetterId])
       .Because("a failed sweep never stops the scan loop");
     await Assert.That(worker.TotalGenerationReplays).IsEqualTo(0L);
+  }
+
+  [Test]
+  public async Task AServiceWithoutTheReplay_ReplaysNothing_AndRecoveryRunsOnAsync() {
+    // The interface's default replay answers 0, as a recovery service written before #3220 does.
+    var fake = new FakeStore();
+    var entry = _entry(EARLIER, recoveryAttempts: 0);
+    fake.Batches.Enqueue([entry]);
+
+    var worker = await _startAndScanOnceAsync(fake, new DeadLetterRecoveryOptions());
+
+    await Assert.That(worker.TotalGenerationReplays).IsEqualTo(0L);
+    await Assert.That(fake.RecoverCalls).IsEquivalentTo([entry.DeadLetterId])
+      .Because("a row of an earlier build still gets its one attempt whoever made it due");
   }
 
   // ===== Helpers =====
@@ -179,11 +193,8 @@ public class MissingRegistrationReplayWorkerTests {
     public string GetGeneration() => generation;
   }
 
-  /// <summary>The recovery service, recording what the worker asked of it.</summary>
-  private sealed class FakeStore : IDeadLetterRecoveryService {
-    public Queue<List<DeadLetterEntry>> Batches { get; } = new();
-    public List<Guid> RecoverCalls { get; } = [];
-    public List<Guid> HoldCalls { get; } = [];
+  /// <summary>A recovery service with the replay after a deploy, recording each call.</summary>
+  private sealed class ReplayingFakeStore : FakeStore, IDeadLetterRecoveryService {
     public List<(string Generation, IReadOnlyList<MessageFailureReason> Reasons, int Stagger)> ReplayCalls { get; } = [];
     public int ReplayReturn { get; init; }
     public bool ReplayThrows { get; init; }
@@ -196,6 +207,13 @@ public class MissingRegistrationReplayWorkerTests {
       ReplayCalls.Add((currentGeneration, reasons, staggerMinutes));
       return Task.FromResult(ReplayReturn);
     }
+  }
+
+  /// <summary>The recovery service, recording what the worker asked of it. It keeps the interface's default replay.</summary>
+  private class FakeStore : IDeadLetterRecoveryService {
+    public Queue<List<DeadLetterEntry>> Batches { get; } = new();
+    public List<Guid> RecoverCalls { get; } = [];
+    public List<Guid> HoldCalls { get; } = [];
 
     public Task<IReadOnlyList<DeadLetterEntry>> FetchDueAsync(int maxCount, CancellationToken ct = default) =>
       Task.FromResult<IReadOnlyList<DeadLetterEntry>>(Batches.Count > 0 ? Batches.Dequeue() : []);
