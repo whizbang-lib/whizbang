@@ -156,4 +156,22 @@ public partial class VerifiedPlacementSqlTests {
     await Assert.That(await _placedOfAsync(conn, singles)).IsEqualTo(0L);
     await Assert.That(await _windowAsync(conn, origin, 20, 30)).IsEqualTo(answer);
   }
+
+  [Test]
+  public async Task Subset_OverCap_TheOldestPrefixOfAHeldSet_IsPlacedFromTheOneReadAsync() {
+    await using var conn = await _openAsync();
+    var (origin, held) = await _subsetLaneAsync(conn, 8);
+    for (var i = 0; i < held.Length; i++) {
+      await _execAsync(conn, $"UPDATE wh_event_store SET created_at = TIMESTAMP WITH TIME ZONE '2026-01-01 00:00:00Z' + interval '{i} minutes' WHERE event_id = '{held[i]}'");
+    }
+    var oldestFour = held.Take(4).ToArray();
+    var answer = await _originWindowAsync(conn, origin, 20, 30, oldestFour);
+
+    var (outcome, placed) = await _placeSubsetAsync(conn, origin, 20, 30, answer, maxCandidates: 4);
+
+    await Assert.That((outcome, placed)).IsEqualTo(("placed", 4));
+    await Assert.That(await _placedOfAsync(conn, oldestFour)).IsEqualTo(4L);
+    await Assert.That(await _placedOfAsync(conn, [.. held.Skip(4)])).IsEqualTo(0L);
+    await Assert.That(await _windowAsync(conn, origin, 20, 30)).IsEqualTo(answer);
+  }
 }
