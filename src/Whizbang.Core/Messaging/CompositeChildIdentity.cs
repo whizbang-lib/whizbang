@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Whizbang.Core.Minting;
+
 namespace Whizbang.Core.Messaging;
 
 /// <summary>
@@ -113,6 +115,25 @@ public static class CompositeChildIdentity {
   /// <summary>The id <see cref="ForChild(Guid, int, string)"/> derives, and the fingerprint of its inputs (#2832).</summary>
   internal static Guid ForChild(Guid compositeMessageId, int ordinal, string wireTypeName, out int fingerprint) =>
     _derive(compositeMessageId, ordinal, wireTypeName, out fingerprint);
+
+  /// <summary>
+  /// #3216: the id each child of <paramref name="composite"/> is stored under, by ordinal, as the publishing service's own
+  /// fan-out and every receiver derive it: <see cref="ForChild(Guid, int, Type)"/> of the composite's id, the child's place
+  /// in the composite (a null inner keeps its place) and its type. Null at a null inner's place.
+  /// </summary>
+  /// <param name="composite">An ordinary composite (one that carries no ids of its own).</param>
+  /// <param name="compositeMessageId">The composite's message id.</param>
+  /// <returns>One id per inner event, in the composite's order.</returns>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.CompositeChildPositions.cs:AnOrdinaryComposite_GoesOutWithEachStoredChildsPosition_ByOrdinalAsync</tests>
+  internal static List<Guid?> IdsOf(ICompositeEvent composite, Guid compositeMessageId) {
+    var ids = new List<Guid?>();
+    var ordinal = 0;
+    foreach (var inner in composite.InnerEvents) {
+      ids.Add(inner is null ? null : ForChild(compositeMessageId, ordinal, inner.GetType()));
+      ordinal++;
+    }
+    return ids;
+  }
 
   /// <summary>
   /// Whether <paramref name="childId"/> is the id <see cref="ForChild(Guid, int, Type)"/> derives for a child of

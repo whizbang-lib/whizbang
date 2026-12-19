@@ -69,7 +69,7 @@ public class CompositeInboxFanoutInnerPositionsTests {
       Type = HopType.Current,
       Timestamp = DateTimeOffset.UnixEpoch,
       ServiceInstance = ServiceInstanceInfo.Unknown,
-      Metadata = new Dictionary<string, JsonElement> { ["AggregateId"] = JsonSerializer.SerializeToElement(Guid.NewGuid().ToString()) },
+      Metadata = new Dictionary<string, JsonElement> { ["AggregateId"] = JsonSerializer.SerializeToElement(((Guid)TrackedGuid.New()).ToString()) },
     }],
     SourceServiceId = _origin,
     SourceCommitSequence = 0,   // an ordinary composite has no row in its origin's store

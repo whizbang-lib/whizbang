@@ -35,11 +35,13 @@ public class EnvelopeInnerSourcePositionsWireTests {
   private static readonly List<long> _sequences = [41, 0, 43];
   private static readonly List<long> _versions = [2, 0, 3];
 
+  private static readonly Guid _stream = (Guid)TrackedGuid.New();
+
   private static MessageEnvelope<InnerPositionsWireProbeComposite> _typed(List<long>? sequences, List<long>? versions) => new() {
     MessageId = MessageId.New(),
     Payload = new InnerPositionsWireProbeComposite {
-      StreamId = Guid.Parse("0b6e3c1d-2f4a-4e5b-8c7d-6a5b4c3d2e1f"),
-      Inner = [new InnerPositionsWireProbeEvent(Guid.Parse("0b6e3c1d-2f4a-4e5b-8c7d-6a5b4c3d2e1f"), "one")],
+      StreamId = _stream,
+      Inner = [new InnerPositionsWireProbeEvent(_stream, "one")],
     },
     Hops = [],
     DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
@@ -135,7 +137,7 @@ public class EnvelopeInnerSourcePositionsWireTests {
   public async Task TheInterfaceTypedContract_RoundTripsThem_AndOmitsThemWhenThereAreNoneAsync() {
     var options = JsonContextRegistry.CreateCombinedOptions();
     var typeInfo = JsonContextRegistry.GetPolymorphicEnvelopeTypeInfo<IEvent>(options)!;
-    var payload = new InnerPositionsWireProbeEvent(Guid.NewGuid(), "polymorphic");
+    var payload = new InnerPositionsWireProbeEvent((Guid)TrackedGuid.New(), "polymorphic");
 
     var back = JsonSerializer.Deserialize(JsonSerializer.Serialize(
       new MessageEnvelope<IEvent>(MessageId.New(), payload, []) {

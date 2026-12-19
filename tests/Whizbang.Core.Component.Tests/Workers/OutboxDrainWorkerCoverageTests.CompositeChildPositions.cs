@@ -12,6 +12,7 @@ using Whizbang.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Minting;
 using Whizbang.Core.Observability;
+using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
 
 namespace Whizbang.Core.Tests.Workers;
@@ -91,7 +92,7 @@ public partial class OutboxDrainWorkerCoverageTests {
   private static async Task<MessageEnvelope<JsonElement>> _publishedAsync(object payload, ICompositeChildPositions? positions, bool bulk,
       Guid compositeId, ILogger<OutboxDrainWorker>? logger = null) {
     var (worker, single, many) = _compositeWorker(payload, positions, bulk, logger);
-    var row = _row(compositeId, Guid.NewGuid());
+    var row = _row(compositeId, (Guid)TrackedGuid.New());
     if (bulk) {
       await worker.PublishBulkAsync([row], CancellationToken.None);
       return (MessageEnvelope<JsonElement>)many.BatchCalls.Single().Single().Envelope;
@@ -104,7 +105,7 @@ public partial class OutboxDrainWorkerCoverageTests {
   [Arguments(true)]
   [Arguments(false)]
   public async Task AnOrdinaryComposite_GoesOutWithEachStoredChildsPosition_ByOrdinalAsync(bool bulk) {
-    var compositeId = Guid.Parse("01990000-0000-7000-8000-00000000c0de");
+    var compositeId = (Guid)TrackedGuid.New();
     var first = CompositeChildIdentity.ForChild(compositeId, 0, typeof(ChildNoted));
     var third = CompositeChildIdentity.ForChild(compositeId, 2, typeof(ChildNoted));
     var fourth = CompositeChildIdentity.ForChild(compositeId, 3, typeof(ChildNoted));
@@ -126,7 +127,7 @@ public partial class OutboxDrainWorkerCoverageTests {
 
   [Test]
   public async Task AnOrdinaryCompositeWithNoStoredChild_GoesOutUnchangedAsync() {
-    var compositeId = Guid.NewGuid();
+    var compositeId = (Guid)TrackedGuid.New();
 
     var envelope = await _publishedAsync(new OrdinaryComposite(new ChildNoted("a")),
       new FakeChildPositions(new Dictionary<Guid, CompositeChildPosition>()), bulk: true, compositeId);
@@ -140,8 +141,8 @@ public partial class OutboxDrainWorkerCoverageTests {
   public async Task AMessageThatIsNoOrdinaryComposite_IsNeverLookedUpAsync() {
     var positions = new FakeChildPositions(new Dictionary<Guid, CompositeChildPosition>());
 
-    foreach (var payload in new object[] { new ChildNoted("plain"), new IdentityComposite(new ChildNoted("x"), Guid.NewGuid()), new RawComposite() }) {
-      var envelope = await _publishedAsync(payload, positions, bulk: false, Guid.NewGuid());
+    foreach (var payload in new object[] { new ChildNoted("plain"), new IdentityComposite(new ChildNoted("x"), (Guid)TrackedGuid.New()), new RawComposite() }) {
+      var envelope = await _publishedAsync(payload, positions, bulk: false, (Guid)TrackedGuid.New());
       await Assert.That(envelope.InnerSourceCommitSequences).IsNull();
     }
 
@@ -151,7 +152,7 @@ public partial class OutboxDrainWorkerCoverageTests {
 
   [Test]
   public async Task WithNoPositionSourceRegistered_TheCompositeGoesOutUnchangedAsync() {
-    var envelope = await _publishedAsync(new OrdinaryComposite(new ChildNoted("a")), positions: null, bulk: true, Guid.NewGuid());
+    var envelope = await _publishedAsync(new OrdinaryComposite(new ChildNoted("a")), positions: null, bulk: true, (Guid)TrackedGuid.New());
 
     await Assert.That(envelope.InnerSourceCommitSequences).IsNull();
   }
@@ -162,7 +163,7 @@ public partial class OutboxDrainWorkerCoverageTests {
   /// </summary>
   [Test]
   public async Task ALookupThatFails_IsLogged_AndTheCompositeGoesOutWithoutPositionsAsync() {
-    var compositeId = Guid.NewGuid();
+    var compositeId = (Guid)TrackedGuid.New();
     var logger = new CapturingLogger();
 
     var envelope = await _publishedAsync(new OrdinaryComposite(new ChildNoted("a")),

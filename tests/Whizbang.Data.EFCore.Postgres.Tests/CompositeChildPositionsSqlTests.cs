@@ -55,6 +55,9 @@ public class CompositeChildPositionsSqlTests : EFCoreTestBase {
     await Assert.That(atTheConsumer).IsEmpty()
       .Because("a received event is another service's; its position there is not this service's to send");
     await Assert.That(await origin.PositionsOfAsync([])).IsEmpty();
+    var schemaQualified = new PostgresCompositeChildPositions(new PostgresArchiveConnection(_open(h.Origin.ConnectionString), Schema: "public"));
+    await Assert.That((await schemaQualified.PositionsOfAsync([ids[1]])).Keys).IsEquivalentTo(new[] { ids[1] })
+      .Because("a store in a named schema is read through that schema");
   }
 
   [Test]

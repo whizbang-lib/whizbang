@@ -137,6 +137,36 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   public int? DerivationFingerprint { get; init; }
 
   /// <summary>
+  /// #3216: for an ordinary composite, each child's commit sequence at <see cref="SourceServiceId"/>, by the child's
+  /// ordinal in the composite (zero where the child has none: a null inner, a child the origin had not stamped yet, or one
+  /// it does not hold). A composite has no row in its origin's event store, so it carries no position of its own; its
+  /// children do, under the ids every receiver derives for them, and the drain reads them back so a receiver stores each
+  /// child at its origin's position. Null for every other message and for a composite from an older producer, and omitted
+  /// from the wire when null, so such a wire reads as before. Settable, as the drain stamps it on the envelope it rebuilds
+  /// for the wire once the store has answered.
+  /// </summary>
+  /// <docs>fundamentals/messaging/composite-events#each-child-carries-its-origin-position</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EnvelopeInnerSourcePositionsWireTests.cs</tests>
+  [JsonPropertyName("iseq")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public List<long>? InnerSourceCommitSequences { get; set; }
+
+  /// <summary>
+  /// #3216: for an ordinary composite, the version each child was appended at in its stream at
+  /// <see cref="SourceServiceId"/>, by ordinal (zero where the child has none); see <see cref="InnerSourceCommitSequences"/>.
+  /// Known from the append, so it places a child its origin had not stamped yet. Omitted from the wire when null.
+  /// </summary>
+  /// <docs>fundamentals/messaging/composite-events#each-child-carries-its-origin-position</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EnvelopeInnerSourcePositionsWireTests.cs</tests>
+  [JsonPropertyName("iver")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public List<long>? InnerSourceStreamVersions { get; set; }
+
+  IReadOnlyList<long>? IMessageEnvelope.InnerSourceCommitSequences => InnerSourceCommitSequences;
+
+  IReadOnlyList<long>? IMessageEnvelope.InnerSourceStreamVersions => InnerSourceStreamVersions;
+
+  /// <summary>
   /// Slice 26 — optional causality reference. Populated when this event was emitted
   /// in response to another event (e.g., a handler reacted to an upstream event and
   /// emitted a new one). Forensic only; NOT consulted by cursor logic — projection
