@@ -52,7 +52,8 @@ public class InFlightDrainMarkersTests {
 
     await Assert.That(removed).IsTrue();
     await Assert.That(markers.Contains(stream)).IsFalse();
-    await Assert.That(evicted).IsEquivalentTo(new[] { stream });
+    await Assert.That(evicted).HasSingleItem();
+    await Assert.That(evicted[0]).IsEqualTo(stream);
   }
 
   [Test]
