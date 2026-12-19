@@ -448,6 +448,22 @@ public class MaintenanceLaneScopeTests {
     return MaintenanceLaneConnection.Current;
   }
 
+  [Test]
+  public async Task ABorrowerName_IsForwardedToTheLaneAsync() {
+    var lane = new FakeLane();
+    var holder = await MaintainerDutyHolders.ElectedAsync(grants: true);
+    await using var provider = _services(lane, holder).BuildServiceProvider();
+
+    await using var scope = await MaintenanceLaneScope.CreateAsync(
+      provider.GetRequiredService<IServiceScopeFactory>(),
+      MaintenanceLaneSlot.Heavy,
+      "OriginReattributionWorker",
+      CancellationToken.None);
+
+    await Assert.That(lane.Borrowers).Count().IsEqualTo(1);
+    await Assert.That(lane.Borrowers[0]).IsEqualTo("OriginReattributionWorker");
+  }
+
   // ===== Helpers =====
 
   private static ServiceCollection _services(FakeLane? lane, DutyHolderWorker? holder, IMaintenanceLaneBinder? binder = null) {
@@ -517,17 +533,23 @@ public class MaintenanceLaneScopeTests {
   private sealed class FakeLane : IMaintenanceLane {
     public bool IsAvailable { get; init; } = true;
     public List<MaintenanceLaneSlot> Acquired { get; } = [];
+    public List<string?> Borrowers { get; } = [];
     public List<FakeLease> Leases { get; } = [];
     public int ReleaseRequests { get; private set; }
     public bool AcquireThrows { get; init; }
     public bool OpenThrows { get; init; }
     public bool RecycleAnswer { get; init; }
 
-    public ValueTask<IMaintenanceLaneLease> AcquireAsync(MaintenanceLaneSlot slot, CancellationToken cancellationToken) {
+    public ValueTask<IMaintenanceLaneLease> AcquireAsync(MaintenanceLaneSlot slot, CancellationToken cancellationToken) =>
+      AcquireAsync(slot, borrower: null, cancellationToken);
+
+    public ValueTask<IMaintenanceLaneLease> AcquireAsync(MaintenanceLaneSlot slot, string? borrower, CancellationToken cancellationToken) {
+      _ = cancellationToken;
       if (AcquireThrows) {
         throw new TimeoutException("no slot");
       }
       Acquired.Add(slot);
+      Borrowers.Add(borrower);
       var lease = new FakeLease(OpenThrows, RecycleAnswer);
       Leases.Add(lease);
       return ValueTask.FromResult<IMaintenanceLaneLease>(lease);

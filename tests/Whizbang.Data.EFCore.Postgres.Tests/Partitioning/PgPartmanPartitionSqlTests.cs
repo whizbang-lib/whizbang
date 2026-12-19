@@ -66,6 +66,57 @@ public class PgPartmanPartitionSqlTests : EFCoreTestBase {
     $$ LANGUAGE sql;
     """;
 
+  // Same pg_partman 5.5 signatures, plus real child partition creation on create_parent so tests
+  // reproduce PostgreSQL's default-partition constraint check when attaching partitions.
+  private const string ATTACHING_PARTMAN = $$"""
+    CREATE SCHEMA {{PARTMAN}};
+    CREATE TABLE {{PARTMAN}}.part_config (
+      parent_table TEXT PRIMARY KEY, control TEXT NOT NULL, partition_interval TEXT NOT NULL, premake INT NOT NULL,
+      start_partition TEXT, default_table BOOLEAN, automatic_maintenance TEXT, jobmon BOOLEAN,
+      time_encoder TEXT, time_decoder TEXT, retention TEXT, infinite_time_partitions BOOLEAN NOT NULL DEFAULT false);
+    CREATE TABLE {{PARTMAN}}.calls (n SERIAL, fn TEXT NOT NULL, parent_table TEXT, jobmon BOOLEAN);
+    CREATE FUNCTION {{PARTMAN}}.create_parent(
+      p_parent_table text, p_control text, p_interval text, p_type text DEFAULT 'range', p_epoch text DEFAULT 'none',
+      p_premake integer DEFAULT 4, p_start_partition text DEFAULT NULL, p_default_table boolean DEFAULT true,
+      p_automatic_maintenance text DEFAULT 'on', p_constraint_cols text[] DEFAULT NULL, p_template_table text DEFAULT NULL,
+      p_jobmon boolean DEFAULT true, p_date_trunc_interval text DEFAULT NULL, p_control_not_null boolean DEFAULT true,
+      p_time_encoder text DEFAULT NULL, p_time_decoder text DEFAULT NULL, p_offset_id bigint DEFAULT 0)
+    RETURNS boolean AS $fn$
+    DECLARE
+      v_start TIMESTAMPTZ := COALESCE(p_start_partition::timestamptz, date_trunc('day', now()));
+      v_step INTERVAL := p_interval::interval;
+      v_lo TIMESTAMPTZ;
+      v_hi TIMESTAMPTZ;
+      v_key_type REGTYPE;
+      v_child TEXT;
+    BEGIN
+      INSERT INTO {{PARTMAN}}.calls (fn, parent_table, jobmon) VALUES ('create_parent', p_parent_table, p_jobmon);
+      INSERT INTO {{PARTMAN}}.part_config (parent_table, control, partition_interval, premake, start_partition,
+        default_table, automatic_maintenance, jobmon, time_encoder, time_decoder)
+      VALUES (p_parent_table, p_control, p_interval, p_premake, p_start_partition, p_default_table,
+        p_automatic_maintenance, p_jobmon, p_time_encoder, p_time_decoder);
+
+      SELECT a.atttypid::regtype INTO v_key_type
+      FROM pg_attribute a
+      WHERE a.attrelid = p_parent_table::regclass AND a.attname = p_control;
+
+      FOR i IN 0..p_premake LOOP
+        v_lo := v_start + i * v_step;
+        v_hi := v_start + (i + 1) * v_step;
+        v_child := split_part(p_parent_table, '.', 2) || '_pm_' || to_char(v_lo AT TIME ZONE 'UTC', 'YYYYMMDD');
+        EXECUTE format('CREATE TABLE %I PARTITION OF %s FOR VALUES FROM (%L) TO (%L)',
+          v_child, p_parent_table, _wh_partition_bound(v_lo, v_key_type), _wh_partition_bound(v_hi, v_key_type));
+      END LOOP;
+      RETURN true;
+    END;
+    $fn$ LANGUAGE plpgsql;
+    CREATE FUNCTION {{PARTMAN}}.run_maintenance(
+      p_parent_table text DEFAULT NULL, p_analyze boolean DEFAULT false, p_jobmon boolean DEFAULT true)
+    RETURNS void AS $fn$
+      INSERT INTO {{PARTMAN}}.calls (fn, parent_table, jobmon) VALUES ('run_maintenance', p_parent_table, p_jobmon);
+    $fn$ LANGUAGE sql;
+    """;
+
   private async Task<NpgsqlConnection> _openAsync() {
     var connection = new NpgsqlConnection(ConnectionString);
     await connection.OpenAsync();
@@ -276,5 +327,123 @@ public class PgPartmanPartitionSqlTests : EFCoreTestBase {
     var error = await Assert.That(async () => await _passAsync(connection, ahead: -1)).Throws<PostgresException>();
 
     await Assert.That(error!.SqlState).IsEqualTo(PostgresErrorCodes.InvalidParameterValue);
+  }
+
+  [Test]
+  public async Task AFreshTableWithDefaultHoldingTodaysRows_SucceedsOnFirstPass_AndMovesRowsIntoRangePartitionAsync() {
+    await using var connection = await _openAsync();
+    await connection.ExecuteAsync(ATTACHING_PARTMAN);
+    var eventId = Guid.CreateVersion7(DateTimeOffset.Parse("2026-10-21 09:00+00", CultureInfo.InvariantCulture));
+    await connection.ExecuteAsync(
+      """
+      INSERT INTO wh_event_metadata_staging (event_id, recorded_at, route_id, event_type, metadata)
+      VALUES (@eventId, @recordedAt::timestamptz, @routeId, 'Test.Event', '{}'::jsonb)
+      """,
+      new { eventId, recordedAt = "2026-10-21 09:00:00+00", routeId = Guid.NewGuid() });
+
+    await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_event_metadata_staging_default"))
+      .IsEqualTo(1L).Because("before maintenance runs, today's row lands in the default partition");
+
+    var results = await _passAsync(connection, "wh_event_metadata_staging");
+
+    await Assert.That(_actions(results)).Contains("registered").And.Contains(MAINTAINED);
+    await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_event_metadata_staging_default"))
+      .IsEqualTo(0L).Because("today's row moved out of _default into today's range partition");
+    await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_event_metadata_staging_p20261021"))
+      .IsEqualTo(1L);
+    await Assert.That(await connection.ExecuteScalarAsync<string>($"SELECT start_partition FROM {PARTMAN}.part_config"))
+      .IsEqualTo("2026-10-22 00:00:00+00")
+      .Because("create_parent starts at the first uncovered interval after today's split partition");
+  }
+
+  [Test]
+  public async Task AFreshUuidTableWithDefaultHoldingTodaysRows_SucceedsOnFirstPass_AndMovesRowsIntoRangePartitionAsync() {
+    await using var connection = await _openAsync();
+    await connection.ExecuteAsync(ATTACHING_PARTMAN);
+    var eventId = Guid.CreateVersion7(DateTimeOffset.Parse("2026-10-21 09:00+00", CultureInfo.InvariantCulture));
+    await connection.ExecuteAsync("INSERT INTO wh_receptor_handled (event_id) VALUES (@eventId)", new { eventId });
+
+    await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_receptor_handled_default"))
+      .IsEqualTo(1L);
+
+    var results = await _passAsync(connection, "wh_receptor_handled");
+
+    await Assert.That(_actions(results)).Contains("registered").And.Contains(MAINTAINED);
+    await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_receptor_handled_default"))
+      .IsEqualTo(0L);
+    await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_receptor_handled_p20261021"))
+      .IsEqualTo(1L);
+    await Assert.That(await connection.ExecuteScalarAsync<string>($"SELECT start_partition FROM {PARTMAN}.part_config"))
+      .IsEqualTo("2026-10-22 00:00:00+00");
+  }
+
+  [Test]
+  public async Task AFreshTableWithDefaultHoldingRows_WhileDefaultIsInUse_IsDeferred_WithoutCallingCreateParentAsync() {
+    await using var connection = await _openAsync();
+    await connection.ExecuteAsync(ATTACHING_PARTMAN);
+    await connection.ExecuteAsync(
+      """
+      INSERT INTO wh_event_metadata_staging (event_id, recorded_at, route_id, event_type, metadata)
+      VALUES (@eventId, @recordedAt::timestamptz, @routeId, 'Test.Event', '{}'::jsonb)
+      """,
+      new { eventId = Guid.CreateVersion7(), recordedAt = "2026-10-21 09:00:00+00", routeId = Guid.NewGuid() });
+
+    await using var reader = await _openAsync();
+    await using var transaction = await reader.BeginTransactionAsync();
+    await using (var hold = new NpgsqlCommand("SELECT count(*) FROM wh_event_metadata_staging_default", reader, transaction)) {
+      await hold.ExecuteScalarAsync();
+    }
+
+    var results = await _passAsync(connection, "wh_event_metadata_staging");
+
+    await Assert.That(_actions(results)).IsEquivalentTo(["deferred"]);
+    await Assert.That(await _callsAsync(connection, "create_parent")).IsEqualTo(0L);
+    await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_event_metadata_staging"))
+      .IsEqualTo(1L).Because("deferring never loses any row");
+  }
+
+  [Test]
+  public async Task AFreshTableWithDefaultHoldingAheadRows_SucceedsOnFirstPass_AndMovesAllConflictingRowsAsync() {
+    await using var connection = await _openAsync();
+    await connection.ExecuteAsync(ATTACHING_PARTMAN);
+    await connection.ExecuteAsync(
+      """
+      INSERT INTO wh_event_metadata_staging (event_id, recorded_at, route_id, event_type, metadata) VALUES
+      (@e1, '2026-10-21 09:00:00+00'::timestamptz, @r, 'Test.Event', '{}'::jsonb),
+      (@e2, '2026-10-23 09:00:00+00'::timestamptz, @r, 'Test.Event', '{}'::jsonb)
+      """,
+      new { e1 = Guid.CreateVersion7(), e2 = Guid.CreateVersion7(), r = Guid.NewGuid() });
+
+    var results = await _passAsync(connection, "wh_event_metadata_staging");
+
+    await Assert.That(_actions(results)).Contains("registered").And.Contains(MAINTAINED);
+    await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_event_metadata_staging_default"))
+      .IsEqualTo(0L);
+    await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_event_metadata_staging_p20261021"))
+      .IsEqualTo(1L);
+    await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_event_metadata_staging_p20261023"))
+      .IsEqualTo(1L);
+    await Assert.That(await connection.ExecuteScalarAsync<string>($"SELECT start_partition FROM {PARTMAN}.part_config"))
+      .IsEqualTo("2026-10-24 00:00:00+00");
+  }
+
+  [Test]
+  public async Task AFreshTableWithEmptyOrHistoricalOnlyDefault_DoesNotSplitBeforeCreateParentAsync() {
+    await using var connection = await _openAsync();
+    await connection.ExecuteAsync(ATTACHING_PARTMAN);
+    await connection.ExecuteAsync(
+      """
+      INSERT INTO wh_event_metadata_staging (event_id, recorded_at, route_id, event_type, metadata)
+      VALUES (@eventId, '2026-10-10 09:00:00+00'::timestamptz, @routeId, 'Test.Event', '{}'::jsonb)
+      """,
+      new { eventId = Guid.CreateVersion7(), routeId = Guid.NewGuid() });
+
+    var results = await _passAsync(connection, "wh_event_metadata_staging");
+
+    await Assert.That(_actions(results)).IsEquivalentTo(["registered", MAINTAINED]);
+    await Assert.That(await connection.ExecuteScalarAsync<long>("SELECT count(*) FROM wh_event_metadata_staging_default"))
+      .IsEqualTo(1L).Because("rows older than today stay in _default without blocking create_parent");
+    await Assert.That(await connection.ExecuteScalarAsync<string>($"SELECT start_partition FROM {PARTMAN}.part_config"))
+      .IsEqualTo("2026-10-21 00:00:00+00");
   }
 }

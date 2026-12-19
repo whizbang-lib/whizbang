@@ -2,9 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 using System.Runtime.CompilerServices;
+using System.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Whizbang.Core;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.Serialization;
+
+[assembly: WhizbangTurnkeyPackage(typeof(Whizbang.Sagas.Generated.SagasJsonContextInitializer))]
 
 namespace Whizbang.Sagas.Generated;
 
@@ -27,12 +31,26 @@ namespace Whizbang.Sagas.Generated;
 /// </remarks>
 public static class SagasJsonContextInitializer {
   private const string SAGAS_ASSEMBLY = "Whizbang.Sagas";
+  private static int _initialized;
+
+  /// <summary>
+  /// Ensures <see cref="SagasJsonContext"/>, its type-name mappings, and <see cref="SagasMessageTypeCatalog"/>
+  /// are registered with Whizbang's global registries. Safe to call multiple times; invoked automatically by
+  /// consumer assemblies compiled with <c>Whizbang.Generators</c> via <see cref="WhizbangTurnkeyPackageAttribute"/>.
+  /// </summary>
+  public static void Register() => _ensureInitialized();
 
   // CA2255: Intentional use of ModuleInitializer in library code for AOT-compatible JSON context registration.
 #pragma warning disable CA2255
   [ModuleInitializer]
 #pragma warning restore CA2255
-  public static void Initialize() {
+  public static void Initialize() => _ensureInitialized();
+
+  private static void _ensureInitialized() {
+    if (Interlocked.Exchange(ref _initialized, 1) != 0) {
+      return;
+    }
+
     // Register the JsonContext itself (carries bare + envelope JsonTypeInfo via the
     // [JsonSerializable] attributes on SagasJsonContext).
     JsonContextRegistry.RegisterContext(SagasJsonContext.Default);
@@ -71,9 +89,13 @@ public static class SagasJsonContextInitializer {
     _registerCommandRoutes<CancelSagaCommand>("Whizbang.Sagas.CancelSagaCommand");
   }
 
-  /// <summary>Wire-name lookup and polymorphic dispatch for a framework command, as for an event.</summary>
+  /// <summary>Wire-name lookup (bare + MessageEnvelope) and polymorphic dispatch for a framework command, as for an event.</summary>
   private static void _registerCommandRoutes<TCommand>(string fullName) where TCommand : class, ICommand {
     JsonContextRegistry.RegisterTypeName(TypeNameFormatter.Format(typeof(TCommand)), typeof(TCommand), SagasJsonContext.Default);
+    JsonContextRegistry.RegisterTypeName(
+      TypeNameFormatter.Format(typeof(Whizbang.Core.Observability.MessageEnvelope<TCommand>)),
+      typeof(Whizbang.Core.Observability.MessageEnvelope<TCommand>),
+      SagasJsonContext.Default);
     JsonContextRegistry.RegisterDerivedType<ICommand, TCommand>(fullName);
     JsonContextRegistry.RegisterDerivedType<IMessage, TCommand>(fullName);
   }
@@ -83,9 +105,10 @@ public static class SagasJsonContextInitializer {
   /// pinned-type ledger's former names are registered for a consumer's own events.
   /// </summary>
   private static void _registerFormerName<TEvent>(string formerQualifiedName) where TEvent : class, IEvent {
-    JsonContextRegistry.RegisterTypeName(formerQualifiedName, typeof(TEvent), SagasJsonContext.Default);
+    var normalizedFormerName = EventTypeMatchingHelper.NormalizeTypeName(formerQualifiedName);
+    JsonContextRegistry.RegisterTypeName(normalizedFormerName, typeof(TEvent), SagasJsonContext.Default);
     JsonContextRegistry.RegisterTypeName(
-      $"Whizbang.Core.Observability.MessageEnvelope`1[[{formerQualifiedName}]], Whizbang.Core",
+      EnvelopeTypeNameHelper.Format(normalizedFormerName),
       typeof(Whizbang.Core.Observability.MessageEnvelope<TEvent>), SagasJsonContext.Default);
   }
 
@@ -119,6 +142,10 @@ public static class SagasJsonContextInitializer {
       // hardcoding the assembly — canonical '+'-nested form, consistent with every other wire key.
       TypeNameFormatter.Format(typeof(TEvent)),
       typeof(TEvent),
+      SagasJsonContext.Default);
+    JsonContextRegistry.RegisterTypeName(
+      TypeNameFormatter.Format(typeof(Whizbang.Core.Observability.MessageEnvelope<TEvent>)),
+      typeof(Whizbang.Core.Observability.MessageEnvelope<TEvent>),
       SagasJsonContext.Default);
     JsonContextRegistry.RegisterDerivedType<IEvent, TEvent>(fullName);
     JsonContextRegistry.RegisterDerivedType<IMessage, TEvent>(fullName);

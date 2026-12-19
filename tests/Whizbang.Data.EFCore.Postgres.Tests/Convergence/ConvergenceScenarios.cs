@@ -79,6 +79,10 @@ internal static class ConvergenceScenarios {
       "the consumer holds the origin's copy of a legacy child beside the child, and nothing excludes the child until the "
       + "origin has answered it unknown three times, asked once a day",
       LegacyChildrenBesideADuplicateNotYetExcludedAsync),
+    new("legacy-children-placed-above-the-seal-beside-a-mismatch", "#3200",
+      "a type-level mismatch in the same tenant and type drills down to stream level over the window, whose chunk fold "
+      + "omits placed-child corrections, marks the already-placed children unhealable, re-arms them, and marks them again",
+      LegacyChildrenPlacedAboveTheSealBesideAMismatchAsync),
     new("stream-archived-before-its-history-arrived", "#2993, #3016",
       "the repair is refused by the archived stream, given up, re-armed and given up again (#2993)",
       StreamArchivedBeforeItsHistoryArrivedAsync),
@@ -283,6 +287,56 @@ internal static class ConvergenceScenarios {
     var (pair, _, copies, _) = await _legacyChildrenAsync("legacy-children-beside-a-duplicate-not-yet-excluded", connectionString, options);
     var h = pair.Harness;
     _ = await h.DeliverAsync([copies[1]], withStreamVersion: true);
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, "UPDATE wh_legacy_child_id_boundary SET written_before = NOW()");
+    return pair;
+  }
+
+  /// <summary>
+  /// #3200: placed composite children (<c>wh_placed_child_origin_ids</c>) sit in the same window and (tenant, type) as an
+  /// unexcluded duplicate (#3184). The type-level fold sees the duplicate's mismatch and drills down to stream level over
+  /// the window; if the chunk fold omits placed-child corrections, the already-placed children's streams are marked
+  /// unhealable, re-armed, and marked again even after the duplicate is excluded.
+  /// </summary>
+  public static async Task<ConvergencePair> LegacyChildrenPlacedAboveTheSealBesideAMismatchAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    var step = ConvergenceEmit.TypeOf<StepRecorded>();
+    string[] types = [step, ConvergenceEmit.TypeOf<EntryAppended>()];
+    var pair = await ConvergencePair.CreateAsync("legacy-children-placed-above-the-seal-beside-a-mismatch",
+      connectionString, options, types, o => o.MaxAuditWindowSequences = (int)WIDTH);
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+
+    var fillers = TrackedGuid.New().Value;
+    var delivered = new List<Guid>();
+    TwoServiceEmit filler(int n) => ConvergenceEmit.Of(fillers, new EntryAppended(fillers, n));
+    delivered.Add((await h.EmitAsync(filler(0)))[0]);
+    var b = ((await EraFixtures.OriginHeadAsync(h) / WIDTH) + 2) * WIDTH;
+    await EraFixtures.FillToAsync(h, b, filler, delivered);
+
+    // Composite 1: already placed under legacy ids with origin ids recorded in wh_placed_child_origin_ids, above the seal.
+    var command1 = TrackedGuid.New().Value;
+    var composite1 = TrackedGuid.New().Value;
+    var stream1 = TrackedGuid.New().Value;
+    var copies1 = await h.EmitAsync([.. Enumerable.Range(0, 3).Select(k =>
+      ConvergenceEmit.Of(stream1, new StepRecorded(stream1, k), Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite1, k, step)))]);
+
+    // Composite 2 in the SAME window [b, b + WIDTH) and SAME type (StepRecorded): holds an unexcluded duplicate beside the origin's copy.
+    var composite2 = TrackedGuid.New().Value;
+    var stream2 = TrackedGuid.New().Value;
+    var copies2 = await h.EmitAsync([.. Enumerable.Range(0, 3).Select(k =>
+      ConvergenceEmit.Of(stream2, new StepRecorded(stream2, k), Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite2, k, step)))]);
+
+    // Advance origin head cleanly past the next sealed epoch.
+    await EraFixtures.FillToAsync(h, b + 22, filler, delivered);
+    _ = await h.DeliverAsync(delivered, withStreamVersion: true);
+
+    var placedHeld = await EraFixtures.HoldChildrenUnderLegacyIdsAsync(h, command1, composite1, copies1,
+      ConvergenceEmit.OlderBuildOf<StepRecorded>(1, 65));
+    await EraFixtures.PlaceLegacyChildrenAsync(h, placedHeld);
+
+    _ = await h.DeliverAsync([.. copies2], withStreamVersion: true);
+    var dupId = EraFixtures.LegacyChildId(composite2, 1, ConvergenceEmit.OlderBuildOf<StepRecorded>(1, 65));
+    _ = await h.DeliverUnderAsync(copies2[1], dupId, withSequence: false);
     await TwoServiceHarness.ExecuteAsync(h.Consumer, "UPDATE wh_legacy_child_id_boundary SET written_before = NOW()");
     return pair;
   }

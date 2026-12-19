@@ -1003,7 +1003,8 @@ public static class ServiceCollectionExtensions {
     services.TryAddSingleton<Whizbang.Core.Perspectives.Sync.ISyncEventTracker, Whizbang.Core.Perspectives.Sync.SyncEventTracker>();
     services.TryAddSingleton<IGenerationProvider, DefaultGenerationProvider>();
     services.TryAddSingleton<IPerspectiveChannelWriter, PerspectiveChannelWriter>();
-    services.TryAddSingleton<IPerspectiveDrainChannel, PerspectiveDrainChannel>();
+    services.TryAddSingleton<IPerspectiveDrainChannel>(
+      sp => new PerspectiveDrainChannel(sp.GetService<TimeProvider>()));
     services.TryAddSingleton<Whizbang.Core.Workers.PerspectiveCompletionFlushWorker>();
     services.TryAddSingleton<Whizbang.Core.Workers.FailureFlushWorker>();
     services.TryAddSingleton<Whizbang.Core.Workers.LeaseRenewalWorker>();

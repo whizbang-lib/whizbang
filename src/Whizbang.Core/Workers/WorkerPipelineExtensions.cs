@@ -478,6 +478,12 @@ public static class WorkerPipelineExtensions {
     services.TryAddSingleton(sp => new Whizbang.Core.Observability.IntegrityHealthLog(
       sp.GetRequiredService<IOptions<Whizbang.Core.Messaging.StreamIntegrityOptions>>(),
       sp.GetLoggerOrNullLogger<Whizbang.Core.Observability.IntegrityHealthLog>()));
+    // TURNKEY (#3190): reports Degraded when any integrity pair has stayed pinned longer than
+    // Whizbang:StreamIntegrity:HealthLog:DegradedAfter, reading the canonical StreamIntegrityMetrics reading.
+    // <docs>resilience/stream-integrity#integrity-health-report</docs>
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<
+      Whizbang.Core.Health.IWhizbangHealthSource,
+      Whizbang.Core.Health.IntegrityPinAgeHealthSource>());
     services.TryAddSingleton<Whizbang.Core.Observability.MaintenanceMetrics>();
     services.TryAddSingleton<IntegrityCheckpointWorker>();
     services.TryAddSingleton<SubscriptionExpansionWorker>();
@@ -777,13 +783,16 @@ public static class WorkerPipelineExtensions {
     services.TryAddSingleton<Whizbang.Core.Messaging.IPerspectiveChannelWriter, Whizbang.Core.Messaging.PerspectiveChannelWriter>();
 
     // Drain-mode channel: stream IDs that claim_work flagged for batched (RunWithEventsAsync) processing.
-    services.TryAddSingleton<Whizbang.Core.Messaging.IPerspectiveDrainChannel, Whizbang.Core.Messaging.PerspectiveDrainChannel>();
+    services.TryAddSingleton<Whizbang.Core.Messaging.IPerspectiveDrainChannel>(
+      sp => new Whizbang.Core.Messaging.PerspectiveDrainChannel(sp.GetService<TimeProvider>()));
 
     // Per-stream-id outbox/inbox drain channels: ClaimWorker writes stream_ids; OutboxDrainWorker /
     // InboxDrainWorker read them and call FetchOutboxBatchAsync / FetchInboxBatchAsync to pull
     // payloads on demand. Restores archive design where the poller does not carry full bodies.
-    services.TryAddSingleton<Whizbang.Core.Messaging.IOutboxDrainChannel, Whizbang.Core.Messaging.OutboxDrainChannel>();
-    services.TryAddSingleton<Whizbang.Core.Messaging.IInboxDrainChannel, Whizbang.Core.Messaging.InboxDrainChannel>();
+    services.TryAddSingleton<Whizbang.Core.Messaging.IOutboxDrainChannel>(
+      sp => new Whizbang.Core.Messaging.OutboxDrainChannel(sp.GetService<TimeProvider>()));
+    services.TryAddSingleton<Whizbang.Core.Messaging.IInboxDrainChannel>(
+      sp => new Whizbang.Core.Messaging.InboxDrainChannel(sp.GetService<TimeProvider>()));
 
     // NoOp notification listener by default — driver-specific extensions
     // (e.g., AddWhizbangPostgresNotifications) replace it with the real listener.

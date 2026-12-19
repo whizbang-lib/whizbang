@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Threading.Channels;
+using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -114,6 +115,24 @@ public class DrainChannelTests {
 
     ch.MarkDrained(sid);
     await Assert.That(ch.IsInFlight(sid)).IsFalse();
+  }
+
+  [Test]
+  public async Task DrainChannels_NonPositiveMaxAge_FallsBackToDefaultExpiryAsync() {
+    var time = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+    var outbox = new OutboxDrainChannel(time, TimeSpan.Zero);
+    var inbox = new InboxDrainChannel(time, TimeSpan.Zero);
+    var sid = Guid.NewGuid();
+    outbox.MarkDraining(sid);
+    inbox.MarkDraining(sid);
+
+    time.Advance(TimeSpan.FromSeconds(599));
+    await Assert.That(outbox.IsInFlight(sid)).IsTrue();
+    await Assert.That(inbox.IsInFlight(sid)).IsTrue();
+
+    time.Advance(TimeSpan.FromSeconds(1));
+    await Assert.That(outbox.IsInFlight(sid)).IsFalse();
+    await Assert.That(inbox.IsInFlight(sid)).IsFalse();
   }
 
   [Test]

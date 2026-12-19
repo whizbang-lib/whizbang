@@ -183,6 +183,14 @@ public sealed class PostgresSchemaInitializer {
   internal IServiceProvider? Services { get; set; }
 
   /// <summary>
+  /// Optional command timeout override in seconds for schema initialization statements (#3199). When null, resolves
+  /// from <see cref="SchemaCommandTimeout.Resolve"/> on the connection string (600 seconds by default).
+  /// </summary>
+  internal int? CommandTimeoutSeconds { get; init; }
+
+  private int _schemaCommandTimeoutSeconds => CommandTimeoutSeconds ?? SchemaCommandTimeout.Resolve(_connectionString);
+
+  /// <summary>
   /// What the shared migrator election needs from this driver (#2561): the schema this initialization installs into
   /// (created when the connection string names one that does not exist), and the bootstrap closure: the core tables,
   /// then the marked regions of the library's migrations rendered for that schema, in order.
@@ -244,6 +252,7 @@ public sealed class PostgresSchemaInitializer {
   /// This method is idempotent - it can be called multiple times safely.
   /// </summary>
   public async Task InitializeSchemaAsync(CancellationToken cancellationToken = default) {
+    using var schemaTimeoutScope = SchemaCommandTimeout.ScopeTo(_schemaCommandTimeoutSeconds);
     // Generate schema SQL from C# schema definitions
     var schemaConfig = new SchemaConfiguration(
       InfrastructurePrefix: "wh_",
@@ -282,6 +291,7 @@ public sealed class PostgresSchemaInitializer {
   /// <returns>A task that completes once the instance is registered and the schema converged.</returns>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StartupParity/StartupParityTests.cs:ARestartOnACurrentSchema_TakesNoSchemaLock_AndSkipsElectAndMigrateAsync</tests>
   public async Task ConvergeCurrentAsync(CancellationToken cancellationToken = default) {
+    using var schemaTimeoutScope = SchemaCommandTimeout.ScopeTo(_schemaCommandTimeoutSeconds);
     await using var connection = new NpgsqlConnection(_connectionString);
     await connection.OpenAsync(cancellationToken);
     var schema = await _targetSchemaAsync(connection, cancellationToken);
@@ -350,6 +360,7 @@ public sealed class PostgresSchemaInitializer {
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperSchemaRollbackTests.cs:AnOwedRollback_RunsTheStoredReverseScripts_ThenThePassMigratesAsync</tests>
   public async Task<int> RollBackSchemaAsync(RollbackPlan plan, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(plan);
+    using var schemaTimeoutScope = SchemaCommandTimeout.ScopeTo(_schemaCommandTimeoutSeconds);
     await using var connection = new NpgsqlConnection(_connectionString);
     await connection.OpenAsync(cancellationToken);
     var schema = await _targetSchemaAsync(connection, cancellationToken);
@@ -358,7 +369,7 @@ public sealed class PostgresSchemaInitializer {
       new SchemaRollbackRequest(
         () => new NpgsqlConnection(_connectionString), schema, SchemaInitializationLockKey.Compute(schema),
         new Whizbang.Core.Versioning.VersionSighting(_migrationProvider.Version, _recordedApplicationVersion), plan,
-        SchemaCommandTimeout.Resolve(_connectionString), DefinedContent(schema)),
+        _schemaCommandTimeoutSeconds, DefinedContent(schema)),
       TimeProvider.System, Logger, cancellationToken);
   }
 
@@ -374,6 +385,7 @@ public sealed class PostgresSchemaInitializer {
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStartupAssessorTests.cs</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperSchemaCurrencyTests.cs:WithNoPerspectivesAtAll_AnInitializedSchemaIsCurrentAsync</tests>
   public async Task<bool> IsCurrentAsync(CancellationToken cancellationToken = default) {
+    using var schemaTimeoutScope = SchemaCommandTimeout.ScopeTo(_schemaCommandTimeoutSeconds);
     if (_perspectiveEntries is null && !string.IsNullOrWhiteSpace(_perspectiveSchemaSql)) {
       return false;
     }
@@ -384,7 +396,7 @@ public sealed class PostgresSchemaInitializer {
     var provider = _rendersForTargetSchema
       ? new PostgresMigrationProvider(typeof(PostgresMigrationProvider).Assembly, schema)
       : _migrationProvider;
-    var recorded = await _readLedgerAsync(connection, cancellationToken);
+    var recorded = await _readLedgerAsync(connection, _schemaCommandTimeoutSeconds, cancellationToken);
 
     var associations = DapperPerspectiveAssociations.BuildBatches(PerspectiveRunnerRegistry, Services, Instance)
       .Select(b => (b.LedgerKey, b.ContentHash, (string?)null));
@@ -450,12 +462,13 @@ public sealed class PostgresSchemaInitializer {
       .Concat((_applicationObjects?.AfterPerspectives ?? []).Select(o => ($"app:after:{o.Name}", _sha256(o.Sql), (string?)null)));
 
   private static async Task<Dictionary<string, (string Hash, string Version)>> _readLedgerAsync(
-      NpgsqlConnection connection, CancellationToken cancellationToken) {
+      NpgsqlConnection connection, int commandTimeoutSeconds, CancellationToken cancellationToken) {
     await using var command = connection.CreateWhizbangCommand();
     command.CommandText = """
       SELECT m.file_name, m.content_hash, v.library_version
       FROM wh_schema_migrations m JOIN wh_schema_versions v ON v.id = m.version_id
       """;
+    command.CommandTimeout = commandTimeoutSeconds;
     var rows = new Dictionary<string, (string Hash, string Version)>(StringComparer.Ordinal);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken);
     while (await reader.ReadAsync(cancellationToken)) {
@@ -488,7 +501,7 @@ public sealed class PostgresSchemaInitializer {
     // recorded done, so the next start tries again.
     _ = await work.RunAsync(FrameworkStartupWork.PERSPECTIVE_REGISTRY, StartupWorkInputs.Of(registry), async ct =>
       await PerspectiveRegistryCurrency.ConvergeAsync(
-        () => new NpgsqlConnection(_connectionString), schema, registry, SchemaCommandTimeout.Resolve(_connectionString),
+        () => new NpgsqlConnection(_connectionString), schema, registry, _schemaCommandTimeoutSeconds,
         services: null, Logger, ct).ConfigureAwait(false) != PerspectiveRegistryConvergence.Failed, cancellationToken)
       .ConfigureAwait(false);
     // #2608: every start reports what this instance declares, which the drop gate needs from each live instance; the
@@ -530,6 +543,7 @@ public sealed class PostgresSchemaInitializer {
 #pragma warning disable S2077 // A schema name cannot be a bind parameter; PgIdentifier.Quote quotes it.
       create.CommandText = $"CREATE SCHEMA IF NOT EXISTS {PgIdentifier.Quote(named)}";
 #pragma warning restore S2077
+      create.CommandTimeout = _schemaCommandTimeoutSeconds;
       await create.ExecuteNonQueryAsync(cancellationToken);
     }
     return await DapperCoordinatorSchema.CurrentAsync(connection, cancellationToken);
@@ -543,7 +557,7 @@ public sealed class PostgresSchemaInitializer {
     // column and index at every start, and each would otherwise take its table's lock to find it already there.
     await using var command = connection.CreateWhizbangCommand();
     command.CommandText = CatalogCheckedDdl.Guard(schemaSql);
-    command.CommandTimeout = 30; // 30 seconds should be plenty for schema creation
+    command.CommandTimeout = _schemaCommandTimeoutSeconds;
     await command.ExecuteNonQueryAsync(cancellationToken);
 
     // 464: wh_receptor_processing is created only until its drop has recorded the hash it has now, so migration 031,
@@ -553,7 +567,7 @@ public sealed class PostgresSchemaInitializer {
       retired.CommandText = RetiredReceptorTable.BootstrapSql(
         "\"" + schema.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"", drop,
         MigrationSqlNormalizer.ContentHash(_migrationProvider.GetMigrations().Single(m => m.Name == drop).Sql));
-      retired.CommandTimeout = 30;
+      retired.CommandTimeout = _schemaCommandTimeoutSeconds;
       await retired.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -604,7 +618,7 @@ public sealed class PostgresSchemaInitializer {
     } else if (!string.IsNullOrWhiteSpace(_perspectiveSchemaSql)) {
       await using var perspectiveCommand = connection.CreateWhizbangCommand();
       perspectiveCommand.CommandText = _perspectiveSchemaSql;
-      perspectiveCommand.CommandTimeout = 30;
+      perspectiveCommand.CommandTimeout = _schemaCommandTimeoutSeconds;
       await perspectiveCommand.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -616,7 +630,7 @@ public sealed class PostgresSchemaInitializer {
 
     // #2773: with no earlier release live, every read contract takes its final form now; otherwise the
     // read-contract-window maintenance step closes the window once the fleet reads contracts.
-    await _closeReadContractWindowAsync(connection, schema, cancellationToken);
+    await _closeReadContractWindowAsync(connection, schema, _schemaCommandTimeoutSeconds, cancellationToken);
 
     // Stored keys an earlier release wrote under a C# name that differs from the declared [JsonPropertyName] only in
     // case are moved to the declared name, and a required member still missing is reported (#1874). A row holding
@@ -626,7 +640,7 @@ public sealed class PostgresSchemaInitializer {
       using var applier = StoredFormApplier.ScopeTo(new StoredFormApplier(_migrationProvider.Version, _recordedApplicationVersion));
       await Whizbang.Data.Postgres.Perspectives.DeclaredKeySpellingPass.ApplyAsync(
         () => new NpgsqlConnection(_connectionString), schema, declaredKeyTables,
-        SchemaCommandTimeout.Resolve(_connectionString), Logger, cancellationToken);
+        _schemaCommandTimeoutSeconds, Logger, cancellationToken);
     }
 
     // And the objects that refer to a perspective's table, which can only be created now that the
@@ -655,7 +669,7 @@ public sealed class PostgresSchemaInitializer {
 #pragma warning restore S2077
       follow.Parameters.AddWithValue("p_perspectives", payload.Json);
       follow.Parameters.AddWithValue("p_service_name", payload.ServiceName);
-      follow.CommandTimeout = 30;
+      follow.CommandTimeout = _schemaCommandTimeoutSeconds;
       await using var reader = await follow.ExecuteReaderAsync(cancellationToken);
       while (await reader.ReadAsync(cancellationToken)) {
         var (action, model, oldTable, newTable) = (reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3));
@@ -677,25 +691,26 @@ public sealed class PostgresSchemaInitializer {
   /// </summary>
   /// <summary>Whether the function <paramref name="signature"/> (qualified, with its argument types) exists.</summary>
   private static async Task<bool> _functionExistsAsync(
-      NpgsqlConnection connection, string signature, CancellationToken cancellationToken) {
+      NpgsqlConnection connection, string signature, int commandTimeoutSeconds, CancellationToken cancellationToken) {
     await using var exists = connection.CreateWhizbangCommand();
     exists.CommandText = "SELECT to_regprocedure(@p_function) IS NOT NULL";
     exists.Parameters.AddWithValue("p_function", signature);
+    exists.CommandTimeout = commandTimeoutSeconds;
     return (bool)(await exists.ExecuteScalarAsync(cancellationToken))!;
   }
 
   private static async Task _closeReadContractWindowAsync(
-      NpgsqlConnection connection, string schema, CancellationToken cancellationToken) {
+      NpgsqlConnection connection, string schema, int commandTimeoutSeconds, CancellationToken cancellationToken) {
     var function = PgIdentifier.Qualify(schema, "wh_close_read_contract_window");
     // Only where migration 898 has run: an initializer given its own migration set (or none) has no window to close.
-    if (!await _functionExistsAsync(connection, function + "()", cancellationToken)) {
+    if (!await _functionExistsAsync(connection, function + "()", commandTimeoutSeconds, cancellationToken)) {
       return;
     }
     await using var close = connection.CreateWhizbangCommand();
 #pragma warning disable S2077 // The schema cannot be a bind parameter; PgIdentifier.Qualify quotes it.
     close.CommandText = $"SELECT {function}()";
 #pragma warning restore S2077
-    close.CommandTimeout = 30;
+    close.CommandTimeout = commandTimeoutSeconds;
     await close.ExecuteScalarAsync(cancellationToken);
   }
 
@@ -715,7 +730,7 @@ public sealed class PostgresSchemaInitializer {
 #pragma warning restore S2077
       reconcile.Parameters.AddWithValue("p_perspectives", payload.Json);
       reconcile.Parameters.AddWithValue("p_service_name", payload.ServiceName);
-      reconcile.CommandTimeout = 30;
+      reconcile.CommandTimeout = _schemaCommandTimeoutSeconds;
       await reconcile.ExecuteScalarAsync(cancellationToken);
     }
   }
@@ -732,11 +747,12 @@ public sealed class PostgresSchemaInitializer {
       return;
     }
 
+    var timeoutSeconds = _schemaCommandTimeoutSeconds;
     var versionId = await _upsertVersionAsync(connection, cancellationToken);
     foreach (var batch in batches) {
-      var existingHash = await _getExistingHashAsync(connection, batch.LedgerKey, cancellationToken);
+      var existingHash = await _getExistingHashAsync(connection, batch.LedgerKey, timeoutSeconds, cancellationToken);
       if (existingHash == batch.ContentHash) {
-        await _updateMigrationStatusAsync(connection, batch.LedgerKey, versionId, 3, SKIPPED_HASH_UNCHANGED_STATUS, cancellationToken);
+        await _updateMigrationStatusAsync(connection, batch.LedgerKey, versionId, 3, SKIPPED_HASH_UNCHANGED_STATUS, timeoutSeconds, cancellationToken);
         continue;
       }
 
@@ -751,20 +767,20 @@ public sealed class PostgresSchemaInitializer {
 #pragma warning restore S2077
         cmd.Parameters.AddWithValue("p_associations", batch.JsonPayload);
         cmd.Parameters.AddWithValue("p_service_name", batch.ServiceName);
-        cmd.CommandTimeout = 30;
+        cmd.CommandTimeout = timeoutSeconds;
         await cmd.ExecuteNonQueryAsync(cancellationToken);
 
         await _upsertMigrationAsync(connection,
           new MigrationRecord(batch.LedgerKey, batch.ContentHash, versionId, existingHash is null ? 1 : 2,
             existingHash is null ? FIRST_APPLY_STATUS : "Re-applied after change"),
-          cancellationToken, transaction);
+          timeoutSeconds, cancellationToken, transaction);
         // #2122/#3021: an older release reverses newer associations by registering its own again.
         await MigrationReversal.RecordAsync(connection, LEDGER, batch.LedgerKey, MigrationReversal.RegisteredAgain, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
       } catch (Exception ex) {
         failure = ex;
         await transaction.RollbackAsync(cancellationToken);
-        await _recordFailureAsync(connection, batch.LedgerKey, batch.ContentHash, versionId, ex, cancellationToken);
+        await _recordFailureAsync(connection, batch.LedgerKey, batch.ContentHash, versionId, ex, timeoutSeconds, cancellationToken);
       }
 
       if (failure is not null) {
@@ -795,15 +811,16 @@ public sealed class PostgresSchemaInitializer {
       return;
     }
 
+    var timeoutSeconds = _schemaCommandTimeoutSeconds;
     var versionId = await _upsertVersionAsync(connection, cancellationToken);
 
     foreach (var owned in objects) {
       var name = $"app:{slot}:{owned.Name}";
       var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(owned.Sql)));
-      var existingHash = await _getExistingHashAsync(connection, name, cancellationToken);
+      var existingHash = await _getExistingHashAsync(connection, name, timeoutSeconds, cancellationToken);
 
       if (existingHash == hash) {
-        await _updateMigrationStatusAsync(connection, name, versionId, 3, SKIPPED_HASH_UNCHANGED_STATUS, cancellationToken);
+        await _updateMigrationStatusAsync(connection, name, versionId, 3, SKIPPED_HASH_UNCHANGED_STATUS, timeoutSeconds, cancellationToken);
         continue;
       }
 
@@ -813,13 +830,13 @@ public sealed class PostgresSchemaInitializer {
         await using var cmd = connection.CreateWhizbangCommand();
         cmd.Transaction = transaction;
         cmd.CommandText = owned.Sql;
-        cmd.CommandTimeout = 30;
+        cmd.CommandTimeout = timeoutSeconds;
         await cmd.ExecuteNonQueryAsync(cancellationToken);
 
         await _upsertMigrationAsync(connection,
           new MigrationRecord(name, hash, versionId, existingHash is null ? 1 : 2,
             existingHash is null ? FIRST_APPLY_STATUS : "Re-applied after change"),
-          cancellationToken, transaction);
+          timeoutSeconds, cancellationToken, transaction);
         await transaction.CommitAsync(cancellationToken);
       } catch (Exception ex) {
         // Captured rather than rethrown here, for the reason the two migration paths above give:
@@ -828,7 +845,7 @@ public sealed class PostgresSchemaInitializer {
         // failure on the connection the rollback did not touch, propagate.
         failure = ex;
         await transaction.RollbackAsync(cancellationToken);
-        await _recordFailureAsync(connection, name, hash, versionId, ex, cancellationToken);
+        await _recordFailureAsync(connection, name, hash, versionId, ex, timeoutSeconds, cancellationToken);
       }
 
       if (failure is not null) {
@@ -845,6 +862,7 @@ public sealed class PostgresSchemaInitializer {
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>True if rollback succeeded, false if no backup found.</returns>
   public async Task<bool> RollbackAsync(string migrationKey, CancellationToken cancellationToken = default) {
+    var timeoutSeconds = _schemaCommandTimeoutSeconds;
     await using var connection = new NpgsqlConnection(_connectionString);
     await connection.OpenAsync(cancellationToken);
 
@@ -858,7 +876,7 @@ public sealed class PostgresSchemaInitializer {
       AND table_name LIKE '%\_bak\_%' ESCAPE '\'
       ORDER BY table_name DESC
       LIMIT 1";
-    cmd.CommandTimeout = 10;
+    cmd.CommandTimeout = timeoutSeconds;
 
     if (await cmd.ExecuteScalarAsync(cancellationToken) is not string backupTableName) {
       return false;
@@ -879,9 +897,9 @@ public sealed class PostgresSchemaInitializer {
       var discardedName = $"{originalTableName}_discarded_{DateTime.UtcNow:yyyyMMddHHmmss}";
 
       await _executeSqlAsync(connection, transaction,
-          $"ALTER TABLE IF EXISTS \"{originalTableName}\" RENAME TO \"{discardedName}\"", cancellationToken);
+          $"ALTER TABLE IF EXISTS \"{originalTableName}\" RENAME TO \"{discardedName}\"", timeoutSeconds, cancellationToken);
       await _executeSqlAsync(connection, transaction,
-          $"ALTER TABLE \"{backupTableName}\" RENAME TO \"{originalTableName}\"", cancellationToken);
+          $"ALTER TABLE \"{backupTableName}\" RENAME TO \"{originalTableName}\"", timeoutSeconds, cancellationToken);
 
       // Restore previous hash in wh_schema_migrations
       await using var restoreCmd = connection.CreateWhizbangCommand();
@@ -891,7 +909,7 @@ public sealed class PostgresSchemaInitializer {
         SET status = 2, status_description = 'Rolled back', updated_at = NOW()
         WHERE file_name = @name";
       restoreCmd.Parameters.AddWithValue("name", migrationKey);
-      restoreCmd.CommandTimeout = 10;
+      restoreCmd.CommandTimeout = timeoutSeconds;
       await restoreCmd.ExecuteNonQueryAsync(cancellationToken);
 
       await transaction.CommitAsync(cancellationToken);
@@ -921,20 +939,22 @@ public sealed class PostgresSchemaInitializer {
     await connection.OpenAsync(cancellationToken);
 
     var migrations = _migrationProvider.GetMigrations();
-    await _previewBootstrapAsync(connection, migrations, cancellationToken);
-    await _previewCoreMigrations(steps, connection, migrations, cancellationToken);
+    var timeoutSeconds = _schemaCommandTimeoutSeconds;
+    await _previewBootstrapAsync(connection, migrations, timeoutSeconds, cancellationToken);
+    await _previewCoreMigrations(steps, connection, migrations, timeoutSeconds, cancellationToken);
     await _previewPerspectiveMigrationsAsync(steps, connection, cancellationToken);
 
     return new MigrationPlan(steps);
   }
 
   private static async Task _previewBootstrapAsync(
-      NpgsqlConnection connection, IReadOnlyList<Core.Data.MigrationScript> migrations, CancellationToken cancellationToken) {
+      NpgsqlConnection connection, IReadOnlyList<Core.Data.MigrationScript> migrations,
+      int commandTimeoutSeconds, CancellationToken cancellationToken) {
     var bootstrap = migrations.FirstOrDefault(m => m.Name.StartsWith("000", StringComparison.Ordinal));
     if (bootstrap != null) {
       await using var bootstrapCmd = connection.CreateWhizbangCommand();
       bootstrapCmd.CommandText = bootstrap.Sql;
-      bootstrapCmd.CommandTimeout = 30;
+      bootstrapCmd.CommandTimeout = commandTimeoutSeconds;
       try {
         await bootstrapCmd.ExecuteNonQueryAsync(cancellationToken);
       } catch {
@@ -945,10 +965,10 @@ public sealed class PostgresSchemaInitializer {
 
   private static async Task _previewCoreMigrations(
       List<MigrationStep> steps, NpgsqlConnection connection,
-      IReadOnlyList<Core.Data.MigrationScript> migrations, CancellationToken cancellationToken) {
+      IReadOnlyList<Core.Data.MigrationScript> migrations, int commandTimeoutSeconds, CancellationToken cancellationToken) {
     foreach (var migration in migrations.Where(m => !m.Name.StartsWith("000", StringComparison.Ordinal))) {
       var hash = MigrationSqlNormalizer.ContentHash(migration.Sql);
-      var existingHash = await _getExistingHashAsync(connection, migration.Name, cancellationToken);
+      var existingHash = await _getExistingHashAsync(connection, migration.Name, commandTimeoutSeconds, cancellationToken);
 
       // A row still on a hash an earlier release recorded for this file is a file that did not change: the start
       // rewrites it and skips (#2125).
@@ -968,10 +988,11 @@ public sealed class PostgresSchemaInitializer {
       return;
     }
 
+    var timeoutSeconds = _schemaCommandTimeoutSeconds;
     foreach (var entry in _perspectiveEntries) {
       var perspectiveName = $"perspective:{entry.Key}";
       var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(entry.Value)));
-      var existingHash = await _getExistingHashAsync(connection, perspectiveName, cancellationToken);
+      var existingHash = await _getExistingHashAsync(connection, perspectiveName, timeoutSeconds, cancellationToken);
 
       if (existingHash == hash) {
         steps.Add(new MigrationStep(perspectiveName, MigrationAction.Skip, existingHash, hash, null, null));
@@ -983,7 +1004,7 @@ public sealed class PostgresSchemaInitializer {
     }
   }
 
-  private static async Task _previewChangedPerspectiveAsync(
+  private async Task _previewChangedPerspectiveAsync(
       List<MigrationStep> steps, NpgsqlConnection connection,
       KeyValuePair<string, string> entry, string perspectiveName,
       string existingHash, string hash, CancellationToken cancellationToken) {
@@ -993,14 +1014,15 @@ public sealed class PostgresSchemaInitializer {
       return;
     }
 
-    var strategy = await _detectStrategyAsync(connection, tableName, entry.Value, cancellationToken);
+    var timeoutSeconds = _schemaCommandTimeoutSeconds;
+    var strategy = await _detectStrategyAsync(connection, tableName, entry.Value, timeoutSeconds, cancellationToken);
     var action = strategy switch {
       MigrationStrategy.ColumnCopy => MigrationAction.BlueGreenColumnCopy,
       MigrationStrategy.EventReplay => MigrationAction.BlueGreenEventReplay,
       _ => MigrationAction.Update
     };
 
-    var oldCols = await _getTableColumnsAsync(connection, tableName, cancellationToken);
+    var oldCols = await _getTableColumnsAsync(connection, tableName, timeoutSeconds, cancellationToken);
     var newCols = _parseColumnsFromDdl(entry.Value);
     var added = newCols.Keys.Except(oldCols.Keys, StringComparer.OrdinalIgnoreCase).ToArray();
     var removed = oldCols.Keys.Except(newCols.Keys, StringComparer.OrdinalIgnoreCase).ToArray();
@@ -1018,6 +1040,7 @@ public sealed class PostgresSchemaInitializer {
   /// <returns>List of backup table names that were dropped.</returns>
   public async Task<IReadOnlyList<string>> CleanupBackupsAsync(int olderThanDays = 30, CancellationToken cancellationToken = default) {
     var dropped = new List<string>();
+    var timeoutSeconds = _schemaCommandTimeoutSeconds;
 
     await using var connection = new NpgsqlConnection(_connectionString);
     await connection.OpenAsync(cancellationToken);
@@ -1029,7 +1052,7 @@ public sealed class PostgresSchemaInitializer {
       FROM information_schema.tables
       WHERE table_schema = current_schema()
       AND table_name LIKE '%\_bak\_%' ESCAPE '\'";
-    cmd.CommandTimeout = 10;
+    cmd.CommandTimeout = timeoutSeconds;
 
     var backupTables = new List<string>();
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
@@ -1061,7 +1084,7 @@ public sealed class PostgresSchemaInitializer {
 #pragma warning disable S2077 // Table name is validated against _isSafeIdentifier (alphanumeric/underscore only) and sourced from information_schema
         dropCmd.CommandText = $"DROP TABLE IF EXISTS \"{tableName}\"";
 #pragma warning restore S2077
-        dropCmd.CommandTimeout = 30;
+        dropCmd.CommandTimeout = timeoutSeconds;
         await dropCmd.ExecuteNonQueryAsync(cancellationToken);
         dropped.Add(tableName);
       }
@@ -1078,12 +1101,13 @@ public sealed class PostgresSchemaInitializer {
       return;
     }
 
+    var timeoutSeconds = _schemaCommandTimeoutSeconds;
     // Step 1: Execute bootstrap migration (000) unconditionally — creates tracking tables
     var bootstrap = migrations.FirstOrDefault(m => m.Name.StartsWith("000", StringComparison.Ordinal));
     if (bootstrap != null) {
       await using var bootstrapCmd = connection.CreateWhizbangCommand();
       bootstrapCmd.CommandText = CatalogCheckedDdl.Guard(bootstrap.Sql);
-      bootstrapCmd.CommandTimeout = 30;
+      bootstrapCmd.CommandTimeout = timeoutSeconds;
       await bootstrapCmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -1107,7 +1131,7 @@ public sealed class PostgresSchemaInitializer {
     var orderedObjects = new List<(string Name, IReadOnlyCollection<string> Objects)>();
     foreach (var migration in ordered) {
       var preHash = MigrationSqlNormalizer.ContentHash(migration.Sql);
-      var preExisting = await _getExistingHashAsync(connection, migration.Name, cancellationToken);
+      var preExisting = await _getExistingHashAsync(connection, migration.Name, timeoutSeconds, cancellationToken);
       hashCache[migration.Name] = (preHash, preExisting);
       if (preExisting != preHash) {
         toRun.Add(migration.Name);
@@ -1126,7 +1150,7 @@ public sealed class PostgresSchemaInitializer {
       if (existingHash == hash && !inClosure) {
         // Hash matches — skip execution, record as Skipped
         pass.Skip(migration.Name);
-        await _updateMigrationStatusAsync(connection, migration.Name, versionId, 3, SKIPPED_HASH_UNCHANGED_STATUS, cancellationToken);
+        await _updateMigrationStatusAsync(connection, migration.Name, versionId, 3, SKIPPED_HASH_UNCHANGED_STATUS, timeoutSeconds, cancellationToken);
         continue;
       }
 
@@ -1148,7 +1172,7 @@ public sealed class PostgresSchemaInitializer {
       if (failure is not null) {
         pass.Failed(migration.Name, failure, retryDelay: null);
         // Recorded on the connection with no ambient transaction, so it survives the rollback.
-        await _recordFailureAsync(connection, migration.Name, hash, versionId, failure, cancellationToken);
+        await _recordFailureAsync(connection, migration.Name, hash, versionId, failure, timeoutSeconds, cancellationToken);
         ExceptionDispatchInfo.Capture(failure).Throw();   // halt migration
       }
       pass.Succeeded(migration.Name, started);
@@ -1186,6 +1210,7 @@ public sealed class PostgresSchemaInitializer {
       NpgsqlConnection connection, Core.Data.MigrationScript migration, string hash, string? existingHash, int versionId,
       int executionOrder, CancellationToken cancellationToken) {
     var isUpdate = existingHash != null;
+    var commandTimeoutSeconds = _schemaCommandTimeoutSeconds;
     // ONE TRANSACTION PER FILE, which is the contract the migrations are written against -- 123
     // says so in as many words, and explains that CREATE INDEX CONCURRENTLY is therefore
     // unavailable to them. The EF Core runner ran every file inside the one transaction its whole
@@ -1206,7 +1231,7 @@ public sealed class PostgresSchemaInitializer {
     try {
       await using var cmd = connection.CreateWhizbangCommand();
       cmd.Transaction = transaction;
-      cmd.CommandTimeout = 30;
+      cmd.CommandTimeout = commandTimeoutSeconds;
 
       // Sent in segments, the same way the EF Core runner sends them. A migration that marks a
       // batched region is several commands (the marked one repeatedly, until it reports no rows)
@@ -1235,7 +1260,7 @@ public sealed class PostgresSchemaInitializer {
       var previousContent = isUpdate ? migration.Sql : null;
       await _upsertMigrationAsync(connection,
           new MigrationRecord(migration.Name, hash, versionId, status, desc, previousContent, executionOrder),
-          cancellationToken, transaction);
+          commandTimeoutSeconds, cancellationToken, transaction);
       // #2122: how the migration is reversed, as it declares, in the transaction that applied it. A provider that is not
       // the library's own has no reverse scripts to offer, and its migrations record nothing.
       await MigrationReversal.RecordAsync(connection, LEDGER, migration.Name,
@@ -1308,9 +1333,10 @@ public sealed class PostgresSchemaInitializer {
       NpgsqlConnection connection, IReadOnlyDictionary<string, string> renames, MigrationPassProgress pass,
       CancellationToken cancellationToken) {
     var versionId = await _upsertVersionAsync(connection, cancellationToken);
+    var timeoutSeconds = _schemaCommandTimeoutSeconds;
 
     foreach (var entry in _perspectiveEntries!) {
-      await _executeSinglePerspectiveMigrationAsync(connection, entry, versionId, renames, pass, cancellationToken);
+      await _executeSinglePerspectiveMigrationAsync(connection, entry, versionId, renames, pass, timeoutSeconds, cancellationToken);
     }
   }
 
@@ -1333,14 +1359,15 @@ public sealed class PostgresSchemaInitializer {
 
   private static async Task _executeSinglePerspectiveMigrationAsync(
       NpgsqlConnection connection, KeyValuePair<string, string> entry,
-      int versionId, IReadOnlyDictionary<string, string> renames, MigrationPassProgress pass, CancellationToken cancellationToken) {
+      int versionId, IReadOnlyDictionary<string, string> renames, MigrationPassProgress pass,
+      int commandTimeoutSeconds, CancellationToken cancellationToken) {
     var perspectiveName = $"perspective:{entry.Key}";
     var hash = _sha256(entry.Value);
-    var existingHash = await _getExistingHashAsync(connection, perspectiveName, cancellationToken);
+    var existingHash = await _getExistingHashAsync(connection, perspectiveName, commandTimeoutSeconds, cancellationToken);
 
     if (existingHash == hash) {
       pass.Skip(perspectiveName);
-      await _updateMigrationStatusAsync(connection, perspectiveName, versionId, 3, SKIPPED_HASH_UNCHANGED_STATUS, cancellationToken);
+      await _updateMigrationStatusAsync(connection, perspectiveName, versionId, 3, SKIPPED_HASH_UNCHANGED_STATUS, commandTimeoutSeconds, cancellationToken);
       return;
     }
     pass.Next();
@@ -1360,7 +1387,7 @@ public sealed class PostgresSchemaInitializer {
           && existingHash == _sha256(AsNamed(entry.Value, tableName, previous))) {
         renamedFrom = previous;
       } else {
-        strategy = await _detectStrategyAsync(connection, tableName, entry.Value, cancellationToken);
+        strategy = await _detectStrategyAsync(connection, tableName, entry.Value, commandTimeoutSeconds, cancellationToken);
       }
     }
 
@@ -1372,12 +1399,12 @@ public sealed class PostgresSchemaInitializer {
       // copies of the execute block from drifting apart, and drops an early return that left the
       // branch it closed with a line the async rewriter emits after the return and nothing reaches.
       if (strategy == MigrationStrategy.ColumnCopy) {
-        await _migrateTableColumnCopyAsync(connection, transaction, entry.Value, tableName!, cancellationToken);
+        await _migrateTableColumnCopyAsync(connection, transaction, entry.Value, tableName!, commandTimeoutSeconds, cancellationToken);
       } else {
         await using var cmd = connection.CreateWhizbangCommand();
         cmd.Transaction = transaction;
         cmd.CommandText = entry.Value;
-        cmd.CommandTimeout = 30;
+        cmd.CommandTimeout = commandTimeoutSeconds;
         await cmd.ExecuteNonQueryAsync(cancellationToken);
       }
 
@@ -1395,7 +1422,7 @@ public sealed class PostgresSchemaInitializer {
 
       await _upsertMigrationAsync(connection,
         new MigrationRecord(perspectiveName, hash, versionId, status, desc),
-        cancellationToken, transaction);
+        commandTimeoutSeconds, cancellationToken, transaction);
       // #2122: this driver knows a perspective by its key, not by its table, so it cannot generate the drop that would
       // reverse a table it created; every perspective change it applies is recorded as irreversible.
       await MigrationReversal.RecordAsync(connection, LEDGER, perspectiveName, MigrationReversal.Irreversible, cancellationToken);
@@ -1410,7 +1437,7 @@ public sealed class PostgresSchemaInitializer {
       failure = ex;
       pass.Failed(perspectiveName, ex, retryDelay: null);
       await transaction.RollbackAsync(cancellationToken);
-      await _recordFailureAsync(connection, perspectiveName, hash, versionId, ex, cancellationToken);
+      await _recordFailureAsync(connection, perspectiveName, hash, versionId, ex, commandTimeoutSeconds, cancellationToken);
     }
 
     if (failure is not null) {
@@ -1429,23 +1456,26 @@ public sealed class PostgresSchemaInitializer {
     // #2027: the ledger records the application version; never NULL, which would add a row on every pass.
     cmd.Parameters.AddWithValue("appVersion", _recordedApplicationVersion);
     cmd.Parameters.AddWithValue("notes", (object?)_migrationProvider.ReleaseNotes ?? DBNull.Value);
-    cmd.CommandTimeout = 10;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
 
     var result = await cmd.ExecuteScalarAsync(cancellationToken);
     return (int)result!;
   }
 
-  private static async Task<string?> _getExistingHashAsync(NpgsqlConnection connection, string fileName, CancellationToken cancellationToken) {
+  private static async Task<string?> _getExistingHashAsync(
+      NpgsqlConnection connection, string fileName, int commandTimeoutSeconds, CancellationToken cancellationToken) {
     await using var cmd = connection.CreateWhizbangCommand();
     cmd.CommandText = "SELECT content_hash FROM wh_schema_migrations WHERE file_name = @name";
     cmd.Parameters.AddWithValue("name", fileName);
-    cmd.CommandTimeout = 10;
+    cmd.CommandTimeout = commandTimeoutSeconds;
 
     var result = await cmd.ExecuteScalarAsync(cancellationToken);
     return result as string;
   }
 
-  private static async Task _updateMigrationStatusAsync(NpgsqlConnection connection, string fileName, int versionId, int status, string desc, CancellationToken cancellationToken) {
+  private static async Task _updateMigrationStatusAsync(
+      NpgsqlConnection connection, string fileName, int versionId, int status, string desc,
+      int commandTimeoutSeconds, CancellationToken cancellationToken) {
     await using var cmd = connection.CreateWhizbangCommand();
     cmd.CommandText = @"
       UPDATE wh_schema_migrations
@@ -1455,7 +1485,7 @@ public sealed class PostgresSchemaInitializer {
     cmd.Parameters.AddWithValue(nameof(status), (short)status);
     cmd.Parameters.AddWithValue(nameof(desc), desc);
     cmd.Parameters.AddWithValue(nameof(versionId), versionId);
-    cmd.CommandTimeout = 10;
+    cmd.CommandTimeout = commandTimeoutSeconds;
     await cmd.ExecuteNonQueryAsync(cancellationToken);
   }
 
@@ -1473,7 +1503,7 @@ public sealed class PostgresSchemaInitializer {
     int? ExecutionOrder = null);
 
   private static async Task _upsertMigrationAsync(
-      NpgsqlConnection connection, MigrationRecord record,
+      NpgsqlConnection connection, MigrationRecord record, int commandTimeoutSeconds,
       CancellationToken cancellationToken, NpgsqlTransaction? transaction = null) {
     await using var cmd = connection.CreateWhizbangCommand();
     if (transaction != null) {
@@ -1495,7 +1525,7 @@ public sealed class PostgresSchemaInitializer {
     cmd.Parameters.AddWithValue("desc", record.Description);
     cmd.Parameters.AddWithValue("prevContent", (object?)record.PreviousContent ?? DBNull.Value);
     cmd.Parameters.AddWithValue("execOrder", (object?)record.ExecutionOrder ?? DBNull.Value);
-    cmd.CommandTimeout = 10;
+    cmd.CommandTimeout = commandTimeoutSeconds;
     await cmd.ExecuteNonQueryAsync(cancellationToken);
   }
 
@@ -1507,7 +1537,7 @@ public sealed class PostgresSchemaInitializer {
   /// </summary>
   private static async Task _recordFailureAsync(
       NpgsqlConnection connection, string fileName, string hash, int versionId, Exception failure,
-      CancellationToken cancellationToken) {
+      int commandTimeoutSeconds, CancellationToken cancellationToken) {
     await using var cmd = connection.CreateWhizbangCommand();
     cmd.CommandText = @"
       INSERT INTO wh_schema_migrations AS m (file_name, content_hash, version_id, status, status_description)
@@ -1520,7 +1550,7 @@ public sealed class PostgresSchemaInitializer {
     cmd.Parameters.AddWithValue(nameof(hash), hash);
     cmd.Parameters.AddWithValue(nameof(versionId), versionId);
     cmd.Parameters.AddWithValue("desc", $"Failed: {failure.Message}");
-    cmd.CommandTimeout = 10;
+    cmd.CommandTimeout = commandTimeoutSeconds;
     await cmd.ExecuteNonQueryAsync(cancellationToken);
   }
 
@@ -1536,9 +1566,9 @@ public sealed class PostgresSchemaInitializer {
   /// against the new DDL definition.
   /// </summary>
   private static async Task<MigrationStrategy> _detectStrategyAsync(
-      NpgsqlConnection connection, string tableName, string newDdl, CancellationToken ct) {
+      NpgsqlConnection connection, string tableName, string newDdl, int commandTimeoutSeconds, CancellationToken ct) {
 
-    var oldColumns = await _getTableColumnsAsync(connection, tableName, ct);
+    var oldColumns = await _getTableColumnsAsync(connection, tableName, commandTimeoutSeconds, ct);
     var newColumns = _parseColumnsFromDdl(newDdl);
 
     if (oldColumns.Count == 0) {
@@ -1570,7 +1600,7 @@ public sealed class PostgresSchemaInitializer {
   /// </summary>
   private static async Task _migrateTableColumnCopyAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction,
-      string ddlSql, string tableName, CancellationToken ct) {
+      string ddlSql, string tableName, int commandTimeoutSeconds, CancellationToken ct) {
 
     var tempName = $"{tableName}_new";
     var backupName = $"{tableName}_bak_{DateTime.UtcNow:yyyyMMddHHmmss}";
@@ -1580,33 +1610,33 @@ public sealed class PostgresSchemaInitializer {
     //    release left it: a promoted field is armed while its column is still missing, then the column is
     //    added, and the copy below carries it across (#1010).
     if (!string.IsNullOrWhiteSpace(preTableSql)) {
-      await _executeSqlAsync(connection, transaction, preTableSql, ct);
+      await _executeSqlAsync(connection, transaction, preTableSql, commandTimeoutSeconds, ct);
     }
 
     // 1. Create new table with temp name
     var tempCreateSql = createTableSql.Replace(tableName, tempName);
-    await _executeSqlAsync(connection, transaction, tempCreateSql, ct);
+    await _executeSqlAsync(connection, transaction, tempCreateSql, commandTimeoutSeconds, ct);
 
     // 2. Get shared columns, copy data
-    var oldCols = await _getTableColumnsAsync(connection, tableName, ct);
-    var newCols = await _getTableColumnsAsync(connection, tempName, ct);
+    var oldCols = await _getTableColumnsAsync(connection, tableName, commandTimeoutSeconds, ct);
+    var newCols = await _getTableColumnsAsync(connection, tempName, commandTimeoutSeconds, ct);
     var shared = oldCols.Keys.Intersect(newCols.Keys).ToList();
 
     if (shared.Count > 0) {
       var colList = string.Join(", ", shared.Select(c => $"\"{c}\""));
       await _executeSqlAsync(connection, transaction,
-          $"INSERT INTO \"{tempName}\" ({colList}) SELECT {colList} FROM \"{tableName}\"", ct);
+          $"INSERT INTO \"{tempName}\" ({colList}) SELECT {colList} FROM \"{tableName}\"", commandTimeoutSeconds, ct);
     }
 
     // 3. Swap: old → backup, new → active
     await _executeSqlAsync(connection, transaction,
-        $"ALTER TABLE \"{tableName}\" RENAME TO \"{backupName}\"", ct);
+        $"ALTER TABLE \"{tableName}\" RENAME TO \"{backupName}\"", commandTimeoutSeconds, ct);
     await _executeSqlAsync(connection, transaction,
-        $"ALTER TABLE \"{tempName}\" RENAME TO \"{tableName}\"", ct);
+        $"ALTER TABLE \"{tempName}\" RENAME TO \"{tableName}\"", commandTimeoutSeconds, ct);
 
     // 4. Execute post-table DDL (indexes reference final table name)
     if (!string.IsNullOrWhiteSpace(postTableSql)) {
-      await _executeSqlAsync(connection, transaction, postTableSql, ct);
+      await _executeSqlAsync(connection, transaction, postTableSql, commandTimeoutSeconds, ct);
     }
   }
 
@@ -1618,7 +1648,7 @@ public sealed class PostgresSchemaInitializer {
   /// </summary>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PostgresSchemaInitializerTypeCompareTests.cs</tests>
   private static async Task<Dictionary<string, string>> _getTableColumnsAsync(
-      NpgsqlConnection connection, string tableName, CancellationToken ct) {
+      NpgsqlConnection connection, string tableName, int commandTimeoutSeconds, CancellationToken ct) {
 
     var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -1632,7 +1662,7 @@ public sealed class PostgresSchemaInitializer {
         AND a.attnum > 0 AND NOT a.attisdropped
       ORDER BY a.attnum";
     cmd.Parameters.AddWithValue(nameof(tableName), tableName);
-    cmd.CommandTimeout = 10;
+    cmd.CommandTimeout = commandTimeoutSeconds;
 
     await using var reader = await cmd.ExecuteReaderAsync(ct);
     while (await reader.ReadAsync(ct)) {
@@ -1719,11 +1749,12 @@ public sealed class PostgresSchemaInitializer {
       : (string.Empty, ddlSql, string.Empty);
   }
 
-  private static async Task _executeSqlAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string sql, CancellationToken ct) {
+  private static async Task _executeSqlAsync(
+      NpgsqlConnection connection, NpgsqlTransaction transaction, string sql, int commandTimeoutSeconds, CancellationToken ct) {
     await using var cmd = connection.CreateWhizbangCommand();
     cmd.Transaction = transaction;
     cmd.CommandText = sql;
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = commandTimeoutSeconds;
     await cmd.ExecuteNonQueryAsync(ct);
   }
 

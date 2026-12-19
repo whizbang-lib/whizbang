@@ -1976,34 +1976,45 @@ public partial class PerspectiveWorker(
       CancellationToken cancellationToken) {
     var workCoordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
 
-    var fetchResult = await _tryFetchAndDeserializeDrainModeEventsAsync(
-      scope, workCoordinator, streamIds, lifecycleCoordinator, cancellationToken);
-    if (fetchResult is null) {
-      return;
+    // #3194: bracket the whole drain batch (fetch + cursor prefetch + apply) so claim cycles do not
+    // re-offer streams whose fetch/rewind/apply is already actively in flight on this instance.
+    foreach (var sid in streamIds) {
+      _perspectiveDrainChannel.MarkDraining(sid);
     }
-    var (typedEvents, rawByEventId) = fetchResult.Value;
+    try {
+      var fetchResult = await _tryFetchAndDeserializeDrainModeEventsAsync(
+        scope, workCoordinator, streamIds, lifecycleCoordinator, cancellationToken);
+      if (fetchResult is null) {
+        return;
+      }
+      var (typedEvents, rawByEventId) = fetchResult.Value;
 
-    var typeNameCache = _buildDrainModeTypeNameCache(typedEvents);
-    var eventsByStream = _groupAndDedupeDrainModeEventsByStream(typedEvents, rawByEventId);
+      var typeNameCache = _buildDrainModeTypeNameCache(typedEvents);
+      var eventsByStream = _groupAndDedupeDrainModeEventsByStream(typedEvents, rawByEventId);
 
-    var cursorsReadFor = await _prefetchMissingDrainModeCursorsAsync(scope, eventsByStream.Keys, cancellationToken);
+      var cursorsReadFor = await _prefetchMissingDrainModeCursorsAsync(scope, eventsByStream.Keys, cancellationToken);
 
-    var drainBatchContext = new DrainBatchContext(
-      rawByEventId, typeNameCache, batchProcessedEvents, batchIsNewByEventId, lifecycleCoordinator, appliedGroups, cursorsReadFor);
-    if (eventsByStream.Any(stream => _collectDrainModePerspectiveNames(stream.Value, typeNameCache)
-          .Any(name => _isBatched(_writeModeOf(name))))) {
-      // #2246: the first lap of every stream is applied as one set-based batch; later laps run per pair.
-      await _processDrainModeStreamsSetBasedAsync(scope, workCoordinator, eventsByStream, drainBatchContext, cancellationToken).ConfigureAwait(false);
-      return;
+      var drainBatchContext = new DrainBatchContext(
+        rawByEventId, typeNameCache, batchProcessedEvents, batchIsNewByEventId, lifecycleCoordinator, appliedGroups, cursorsReadFor);
+      if (eventsByStream.Any(stream => _collectDrainModePerspectiveNames(stream.Value, typeNameCache)
+            .Any(name => _isBatched(_writeModeOf(name))))) {
+        // #2246: the first lap of every stream is applied as one set-based batch; later laps run per pair.
+        await _processDrainModeStreamsSetBasedAsync(scope, workCoordinator, eventsByStream, drainBatchContext, cancellationToken).ConfigureAwait(false);
+        return;
+      }
+      await Parallel.ForEachAsync(
+        eventsByStream,
+        new ParallelOptions {
+          MaxDegreeOfParallelism = _effectiveWidth(),
+          CancellationToken = cancellationToken
+        },
+        (streamGroup, ct) => new ValueTask(_processDrainModeStreamAsync(
+          scope, workCoordinator, streamGroup.Key, streamGroup.Value, drainBatchContext, ct)));
+    } finally {
+      foreach (var sid in streamIds) {
+        _perspectiveDrainChannel.MarkDrained(sid);
+      }
     }
-    await Parallel.ForEachAsync(
-      eventsByStream,
-      new ParallelOptions {
-        MaxDegreeOfParallelism = _effectiveWidth(),
-        CancellationToken = cancellationToken
-      },
-      (streamGroup, ct) => new ValueTask(_processDrainModeStreamAsync(
-        scope, workCoordinator, streamGroup.Key, streamGroup.Value, drainBatchContext, ct)));
   }
 
   /// <summary>
@@ -2674,6 +2685,7 @@ public partial class PerspectiveWorker(
       Guid streamId,
       DrainBatchContext sharedContext,
       CancellationToken ct) {
+    _perspectiveDrainChannel.MarkDraining(streamId);
     // Create a fresh scope per refetch — the parent _processDrainModeStreamsAsync's scope
     // hosts the initial workCoordinator that handed events to ALL parallel streams; if N
     // streams' refetches share it we get Npgsql command-already-in-progress on the shared

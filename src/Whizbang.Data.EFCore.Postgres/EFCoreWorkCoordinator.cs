@@ -4475,7 +4475,29 @@ public class EFCoreWorkCoordinator<TDbContext>(
             AND {DigestRuleSql.SlotCountsEs(schema)}
             AND es.created_at < COALESCE(@p_settled_before::timestamptz, NOW() - @p_settle::interval)
           UNION ALL
+          SELECT c_tenant, c_type, c_stream, c_l0, c_l1, 0, c_l2, c_l3
+          FROM {schema}._wh_placed_child_corrections(@p_origin, COALESCE(@p_since::bigint, 0), COALESCE(@p_until::bigint, 9223372036854775807), NULL,
+                 COALESCE(@p_settled_before::timestamptz, NOW() - @p_settle::interval), @p_streams)
+          UNION ALL
           {CarriedDigestSql(schema, "d.origin_service_id = @p_origin AND d.stream_id = ANY(@p_streams::uuid[]) AND (@p_since::bigint) IS NULL AND (@p_until::bigint) IS NULL", byType: false)}
+          UNION ALL
+          SELECT COALESCE(p.scope_tenant, ''), p.event_type, p.stream_id,
+                 {schema}._wh_digest_lane(p.event_id, 0) # {schema}._wh_digest_lane(p.origin_event_id, 0),
+                 {schema}._wh_digest_lane(p.event_id, 1) # {schema}._wh_digest_lane(p.origin_event_id, 1),
+                 0,
+                 {schema}._wh_digest_lane(p.event_id, 2) # {schema}._wh_digest_lane(p.origin_event_id, 2),
+                 {schema}._wh_digest_lane(p.event_id, 3) # {schema}._wh_digest_lane(p.origin_event_id, 3)
+          FROM {schema}.wh_placed_child_origin_ids p
+          WHERE (@p_since::bigint) IS NULL AND (@p_until::bigint) IS NULL
+            AND p.origin_service_id = @p_origin
+            AND p.stream_id = ANY(@p_streams::uuid[])
+            AND p.event_type IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM {schema}.wh_event_store es WHERE es.event_id = p.event_id)
+            AND NOT EXISTS (SELECT 1 FROM {schema}.wh_integrity_exclusions x WHERE x.event_id = p.event_id)
+            AND EXISTS (SELECT 1 FROM {schema}.wh_stream_digests d
+                        WHERE d.origin_service_id = @p_origin AND d.scope_tenant = COALESCE(p.scope_tenant, '')
+                          AND d.event_type = p.event_type AND d.stream_id = p.stream_id
+                          AND (d.carried_count <> 0 OR (d.carried_at IS NOT NULL AND d.carried_count IS NULL)))
         ) f
         GROUP BY 1, 2, 3
         ORDER BY 1, 2, 3
@@ -4559,6 +4581,25 @@ public class EFCoreWorkCoordinator<TDbContext>(
             AND a.origin_commit_sequence >= @p_since AND a.origin_commit_sequence < @p_until
             AND {archiveEligible}
             AND a.created_at < NOW() - @p_settle::interval
+          UNION ALL
+          SELECT c_tenant, c_type, c_stream, c_l0, c_l1, 0, c_l2, c_l3
+          FROM {schema}._wh_placed_child_corrections(@p_origin, @p_since, @p_until, NULL, NOW() - @p_settle::interval, @p_streams)
+          UNION ALL
+          SELECT COALESCE(a.scope->>'t', ''), a.event_type::text, a.stream_id,
+                 {schema}._wh_digest_lane(a.event_id, 0) # {schema}._wh_digest_lane(p.origin_event_id, 0),
+                 {schema}._wh_digest_lane(a.event_id, 1) # {schema}._wh_digest_lane(p.origin_event_id, 1),
+                 0,
+                 {schema}._wh_digest_lane(a.event_id, 2) # {schema}._wh_digest_lane(p.origin_event_id, 2),
+                 {schema}._wh_digest_lane(a.event_id, 3) # {schema}._wh_digest_lane(p.origin_event_id, 3)
+          FROM {schema}.wh_placed_child_origin_ids p
+          JOIN {schema}.wh_event_archive a ON a.event_id = p.event_id
+          WHERE p.origin_service_id = @p_origin
+            AND p.origin_commit_sequence >= @p_since AND p.origin_commit_sequence < @p_until
+            AND a.origin_service_id = @p_origin
+            AND a.origin_commit_sequence = p.origin_commit_sequence
+            AND a.stream_id = ANY(@p_streams::uuid[])
+            AND {archiveEligible}
+            AND a.created_at < NOW() - @p_settle::interval
         ) f
         WHERE f.stream_id <> ALL(@p_unfoldable::uuid[])
         GROUP BY 1, 2, 3
@@ -4623,6 +4664,28 @@ public class EFCoreWorkCoordinator<TDbContext>(
     } else {
       where = windowed ? "es.origin_commit_sequence IS NULL" : SQL_NO_ROW;
     }
+    var placedCorrections = placed
+      ? $"""
+          UNION ALL
+          SELECT COALESCE(es.scope->>'t', '') AS tenant, es.event_type AS event_type, es.stream_id,
+                 {schema}._wh_digest_lane(p.event_id, 0) # {schema}._wh_digest_lane(p.origin_event_id, 0) AS lo,
+                 {schema}._wh_digest_lane(p.event_id, 1) # {schema}._wh_digest_lane(p.origin_event_id, 1) AS hi,
+                 0 AS n,
+                 {schema}._wh_digest_lane(p.event_id, 2) # {schema}._wh_digest_lane(p.origin_event_id, 2) AS ilo,
+                 {schema}._wh_digest_lane(p.event_id, 3) # {schema}._wh_digest_lane(p.origin_event_id, 3) AS ihi
+          FROM unnest(@p_streams::uuid[], @p_floors::bigint[], @p_below::bigint[]) AS c(stream_id, through_version, below_sequence)
+          JOIN {schema}.wh_event_store es ON es.stream_id = c.stream_id
+          JOIN {schema}.wh_placed_child_origin_ids p ON p.event_id = es.event_id
+          WHERE es.origin_service_id = @p_origin
+            AND p.origin_service_id = @p_origin
+            AND es.origin_commit_sequence = p.origin_commit_sequence
+            AND es.supersede_key IS NULL AND es.supersede_slot_at IS NULL
+            AND (c.below_sequence IS NULL OR es.origin_commit_sequence < c.below_sequence)
+            AND {where}
+            AND {DigestRuleSql.EligibleEs}
+            AND es.created_at < NOW() - @p_settle::interval
+        """
+      : "";
 #pragma warning disable S2077 // Built from the validated schema and constant rule fragments; every value is bound.
     cmd.CommandText = $"""
       SELECT f.tenant, f.event_type, f.stream_id, bit_xor(f.lo), bit_xor(f.hi), SUM(f.n)::int, bit_xor(f.ilo), bit_xor(f.ihi)
@@ -4645,6 +4708,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
           AND {DigestRuleSql.EligibleEs}
           AND {DigestRuleSql.SlotCountsEs(schema)}
           AND es.created_at < NOW() - @p_settle::interval
+        {placedCorrections}
       ) f
       GROUP BY 1, 2, 3
       ORDER BY 1, 2, 3
@@ -5109,18 +5173,22 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
   /// <inheritdoc />
   /// <remarks>
-  /// One call to <c>wh_integrity_health_findings</c> (migration 1420): one row per audited origin, then the service's own
-  /// facts under the empty id. A failure propagates, so the maintenance tick logs what failed and withdraws the reading;
-  /// a swallowed failure would read as a healthy service.
+  /// Syncs pin timestamps (<c>wh_integrity_sync_seal_pins</c>, migration 1481) and reads
+  /// <c>wh_integrity_health_findings</c> (migration 1420, extended in 1481): one row per audited origin, then the
+  /// service's own facts under the empty id. A failure propagates, so the maintenance tick logs what failed and
+  /// withdraws the reading; a swallowed failure would read as a healthy service.
   /// </remarks>
   public Task<Whizbang.Core.Observability.IntegrityHealthReading> GetIntegrityHealthAsync(
       int maxRepairAttempts, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
 #pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
-      cmd.CommandText = "SELECT origin_service_id, origin_service_name, unhealable_buckets, exhausted_buckets, stop_reason, " +
-        $"fact_names, fact_values, fact_recorded_at FROM {BuildSchemaQualifiedName(schema, "wh_integrity_health_findings")}(@p_max)";
-#pragma warning restore S2077
+      cmd.CommandText = $"SELECT {BuildSchemaQualifiedName(schema, "wh_integrity_sync_seal_pins")}(@p_max, NOW())";
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX, maxRepairAttempts));
+      _ = await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+      cmd.CommandText = "SELECT origin_service_id, origin_service_name, unhealable_buckets, exhausted_buckets, stop_reason, " +
+        $"fact_names, fact_values, fact_recorded_at, pinned_since, pin_age_seconds FROM {BuildSchemaQualifiedName(schema, "wh_integrity_health_findings")}(@p_max)";
+#pragma warning restore S2077
       var pairs = new List<Whizbang.Core.Observability.IntegrityPairHealth>();
       IReadOnlyList<Whizbang.Core.Observability.IntegrityHealthFact> serviceFacts = [];
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -5137,6 +5205,12 @@ public class EFCoreWorkCoordinator<TDbContext>(
           ExhaustedBuckets = reader.GetInt64(3),
           StopReason = await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(4),
           Facts = facts,
+          PinnedSince = await reader.IsDBNullAsync(8, cancellationToken).ConfigureAwait(false)
+            ? null
+            : reader.GetFieldValue<DateTimeOffset>(8),
+          PinAgeSeconds = await reader.IsDBNullAsync(9, cancellationToken).ConfigureAwait(false)
+            ? null
+            : reader.GetDouble(9),
         });
       }
       return new Whizbang.Core.Observability.IntegrityHealthReading { Reported = true, Pairs = pairs, ServiceFacts = serviceFacts };
@@ -5748,6 +5822,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 #pragma warning restore RCS1158
 
+  private static object _toUuidArrayOrDbNull(IReadOnlyList<Guid>? streams) =>
+    streams is { Count: > 0 } ? (streams as Guid[] ?? [.. streams]) : DBNull.Value;
+
   /// <inheritdoc />
   [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Reads the claim's result set column by column into a work batch and then, when outstanding counts were requested, the second result set as well. The column reads dominate the count.")]
   public async Task<WorkBatch> ClaimWorkAsync(
@@ -5772,7 +5849,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       "c.source, c.work_id, c.work_stream_id, c.partition_number, c.destination, c.message_type, c.envelope_type, "
       + "c.message_data, c.metadata, c.status, c.attempts, c.is_newly_stored, c.is_orphaned, c.perspective_name, c.priority, "
       + "c.received_at",
-      $"{functionName}(@p_id, @p_svc, @p_host, @p_pid, @p_max, @p_part, @p_lease, @p_fresh, @p_rows, @p_steal, @p_persp, @p_idle_settled, @p_idle_trickle_after, @p_idle_trickle_slice, @p_idle_force_after, @p_outbox_rows, @p_outbox_run, @p_assignment_epoch, @p_assignment_revision, @p_alive_lock_held, @p_lifecycle_phase, @p_acquire_inbox, @p_derivation_scheme, @p_drain_stores, @p_minimum_share, @p_outbox_head_overfetch)",
+      $"{functionName}(@p_id, @p_svc, @p_host, @p_pid, @p_max, @p_part, @p_lease, @p_fresh, @p_rows, @p_steal, @p_persp, @p_idle_settled, @p_idle_trickle_after, @p_idle_trickle_slice, @p_idle_force_after, @p_outbox_rows, @p_outbox_run, @p_assignment_epoch, @p_assignment_revision, @p_alive_lock_held, @p_lifecycle_phase, @p_acquire_inbox, @p_derivation_scheme, @p_drain_stores, @p_minimum_share, @p_outbox_head_overfetch, @p_in_flight_outbox, @p_in_flight_inbox, @p_in_flight_perspective)",
       "@p_id", "@p_part");
     if (request.IncludeOutstanding) {
       // #635: the outstanding-budget counts ride the claim's round trip as a second result set,
@@ -5835,6 +5912,16 @@ public class EFCoreWorkCoordinator<TDbContext>(
     cmd.Parameters.Add(new NpgsqlParameter("p_minimum_share", NpgsqlTypes.NpgsqlDbType.Double) { Value = request.MinimumWorkShare });
     // 1340 (#2845): candidate outbox heads per head the acquisition may take.
     cmd.Parameters.Add(new NpgsqlParameter("p_outbox_head_overfetch", NpgsqlTypes.NpgsqlDbType.Integer) { Value = request.OutboxHeadOverfetch });
+    // 1486 (#3194): leased streams whose drain/rewind/dispatch is actively in flight on this instance.
+    cmd.Parameters.Add(new NpgsqlParameter("p_in_flight_outbox", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+      Value = _toUuidArrayOrDbNull(request.InFlightOutboxStreams)
+    });
+    cmd.Parameters.Add(new NpgsqlParameter("p_in_flight_inbox", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+      Value = _toUuidArrayOrDbNull(request.InFlightInboxStreams)
+    });
+    cmd.Parameters.Add(new NpgsqlParameter("p_in_flight_perspective", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) {
+      Value = _toUuidArrayOrDbNull(request.InFlightPerspectiveStreams)
+    });
 
     var rows = new List<WorkBatchRow>();
     OutstandingWork? outstanding = null;
