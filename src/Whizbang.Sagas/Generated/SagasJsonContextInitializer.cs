@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using System.Runtime.CompilerServices;
-using System.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Whizbang.Core;
 using Whizbang.Core.Messaging;
@@ -31,26 +30,22 @@ namespace Whizbang.Sagas.Generated;
 /// </remarks>
 public static class SagasJsonContextInitializer {
   private const string SAGAS_ASSEMBLY = "Whizbang.Sagas";
-  private static int _initialized;
+  private static readonly InitializationGuard _guard = new(_register);
 
   /// <summary>
   /// Ensures <see cref="SagasJsonContext"/>, its type-name mappings, and <see cref="SagasMessageTypeCatalog"/>
   /// are registered with Whizbang's global registries. Safe to call multiple times; invoked automatically by
   /// consumer assemblies compiled with <c>Whizbang.Generators</c> via <see cref="WhizbangTurnkeyPackageAttribute"/>.
   /// </summary>
-  public static void Register() => _ensureInitialized();
+  public static void Register() => _guard.Run();
 
   // CA2255: Intentional use of ModuleInitializer in library code for AOT-compatible JSON context registration.
 #pragma warning disable CA2255
   [ModuleInitializer]
 #pragma warning restore CA2255
-  public static void Initialize() => _ensureInitialized();
+  public static void Initialize() => _guard.Run();
 
-  private static void _ensureInitialized() {
-    if (Interlocked.Exchange(ref _initialized, 1) != 0) {
-      return;
-    }
-
+  private static void _register() {
     // Register the JsonContext itself (carries bare + envelope JsonTypeInfo via the
     // [JsonSerializable] attributes on SagasJsonContext).
     JsonContextRegistry.RegisterContext(SagasJsonContext.Default);
