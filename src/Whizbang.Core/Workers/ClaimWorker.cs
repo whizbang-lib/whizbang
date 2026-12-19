@@ -1943,6 +1943,32 @@ public sealed class ClaimWorkerOptions {
   /// <summary>Lease duration applied to claimed work. Default 300 s.</summary>
   public int LeaseSeconds { get; set; } = 300;
 
+  /// <summary>The default <see cref="InFlightDrainMaxAgeSeconds"/>: two minutes.</summary>
+  public const int DEFAULT_IN_FLIGHT_DRAIN_MAX_AGE_SECONDS = 120;
+
+  /// <summary>
+  /// How long, in seconds, a stream whose drain marked it in flight stays out of the claim's re-offer while the drain
+  /// neither refreshes nor clears its marker (#3218). At least 1; default 120.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// The claim tells <c>claim_work</c> which streams the outbox, inbox and perspective drains are working on, and those
+  /// are not re-offered (#3194). A drain marks its stream when it starts, refreshes the mark as it fetches again, and
+  /// clears it when it ends. A drain that hangs, or a task that dies before clearing its mark, leaves the stream out of
+  /// the re-offer until the mark lapses, so this is the longest such a stream waits to be offered again.
+  /// </para>
+  /// <para>
+  /// Too short costs little: a drain that runs past it has its stream re-offered on every poll, as every held stream was
+  /// before #3194, and the drain's own in-flight checks skip the rows it is already working on. Too long stalls a stream
+  /// behind a hung drain for the whole age. The default sits far above a healthy drain pass, which takes seconds, and
+  /// well inside the claim's lease.
+  /// </para>
+  /// </remarks>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ClaimWorkerOptionsValidatorTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InFlightDrainMaxAgeBindingTests.cs</tests>
+  public int InFlightDrainMaxAgeSeconds { get; set; } = DEFAULT_IN_FLIGHT_DRAIN_MAX_AGE_SECONDS;
+
   /// <summary>The default <see cref="MinimumWorkShare"/>: a quarter.</summary>
   public const double DEFAULT_MINIMUM_WORK_SHARE = 0.25;
 

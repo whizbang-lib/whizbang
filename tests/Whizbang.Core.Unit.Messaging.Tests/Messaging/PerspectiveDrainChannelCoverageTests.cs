@@ -57,7 +57,7 @@ public class PerspectiveDrainChannelCoverageTests {
     var sid = Guid.NewGuid();
     ch.MarkDraining(sid);
 
-    time.Advance(TimeSpan.FromSeconds(599));
+    time.Advance(TimeSpan.FromSeconds(Whizbang.Core.Workers.ClaimWorkerOptions.DEFAULT_IN_FLIGHT_DRAIN_MAX_AGE_SECONDS - 1));
     await Assert.That(ch.IsInFlight(sid)).IsTrue();
 
     time.Advance(TimeSpan.FromSeconds(1));
