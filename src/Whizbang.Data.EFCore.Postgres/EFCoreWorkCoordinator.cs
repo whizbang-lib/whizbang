@@ -4244,6 +4244,31 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken);
 
   /// <inheritdoc />
+  /// <remarks>One call to <c>wh_drain_sealed_epoch_refolds</c> (migration 1505), which also records the
+  /// <c>sealed_epoch_refolds_undrained</c> health fact.</remarks>
+  public Task<SealedEpochRefoldDrain> DrainSealedEpochRefoldsAsync(
+      int maxEpochs, TimeSpan staleAfter, CancellationToken cancellationToken = default) =>
+    _withCoordinatorCommandAsync(async (cmd, schema) => {
+#pragma warning disable S2077 // Schema-qualified function name built from validated schema constant
+      cmd.CommandText = "SELECT d.epochs_drained, d.epochs_refolded, d.epochs_waiting, d.oldest_age_seconds, d.epochs_undrained " +
+        $"FROM {BuildSchemaQualifiedName(schema, "wh_drain_sealed_epoch_refolds")}(@p_max, @p_stale_after) d";
+#pragma warning restore S2077
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX, maxEpochs));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_stale_after", NpgsqlTypes.NpgsqlDbType.Interval) { Value = staleAfter });
+      await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      // A function returning one row answers exactly one.
+      _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+      return new SealedEpochRefoldDrain {
+        Reported = true,
+        Drained = reader.GetInt32(0),
+        Refolded = reader.GetInt32(1),
+        Waiting = reader.GetInt64(2),
+        OldestAgeSeconds = await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : reader.GetDouble(3),
+        Undrained = reader.GetInt64(4),
+      };
+    }, cancellationToken);
+
+  /// <inheritdoc />
   public Task SetCutGatesAsync(bool waitForSeal, bool waitForConsumers, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
       // #2363: one statement for both settings, and a row is rewritten only when its value changed, so a maintenance

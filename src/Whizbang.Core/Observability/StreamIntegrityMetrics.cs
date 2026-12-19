@@ -510,6 +510,15 @@ public sealed class StreamIntegrityMetrics {
   /// <docs>resilience/stream-integrity#sealing</docs>
   public PassiveCounter<long> EpochsSealed { get; }
 
+  /// <summary>#3219: sealed epochs the refold-queue drain took off the queue, drifted or not; its rate is the entries
+  /// drained per tick.</summary>
+  /// <docs>resilience/stream-integrity#integrity-instruments</docs>
+  public PassiveCounter<long> SealedEpochRefoldsDrained { get; }
+
+  /// <summary>#3219: of the drained epochs, those whose fold had drifted and was rewritten.</summary>
+  /// <docs>resilience/stream-integrity#integrity-instruments</docs>
+  public PassiveCounter<long> SealedEpochRefoldsRewritten { get; }
+
   /// <summary>Sealed epochs the re-check recomputed; tagged by check (#2353).</summary>
   /// <docs>resilience/stream-integrity#seal-re-check</docs>
   public PassiveCounter<long> EpochsRechecked { get; }
@@ -565,6 +574,21 @@ public sealed class StreamIntegrityMetrics {
     EpochsSealed = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.epochs_sealed",
       description: "Digest epochs the maintenance closure pass sealed");
+    SealedEpochRefoldsDrained = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.sealed_epoch_refolds_drained",
+      description: "Sealed digest epochs the refold-queue drain took off the queue (#3219); its rate is the entries drained per tick");
+    SealedEpochRefoldsRewritten = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.sealed_epoch_refolds_rewritten",
+      description: "Of the drained epochs, those whose fold had drifted and was rewritten (#3219)");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.sealed_epoch_refolds_waiting",
+      _refoldsWaiting,
+      description: "Sealed digest epochs still queued for a deferred refold after the latest drain (#3219); no series until a drain reports, and none after a failed one");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.sealed_epoch_refold_oldest_age_seconds",
+      _refoldOldestAge,
+      unit: "s",
+      description: "How long the oldest entry still in the sealed-epoch refold queue has waited (#3219); no series while nothing waits");
     EpochsRechecked = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.epochs_rechecked",
       description: "Sealed epochs the sealed-history re-check recomputed; tagged by check");
@@ -1511,10 +1535,22 @@ public sealed class StreamIntegrityMetrics {
   /// <docs>resilience/stream-integrity#integrity-instruments</docs>
   /// <tests>tests/Whizbang.Core.Tests/Observability/SealedEpochRefoldDrainMetricsTests.cs</tests>
   public void UpdateSealedEpochRefoldDrain(Whizbang.Core.Messaging.SealedEpochRefoldDrain? drain) {
-    // RED (#3219): not yet published.
-    _ = drain;
-    _ = _health;
+    var reading = drain ?? Whizbang.Core.Messaging.SealedEpochRefoldDrain.NotReported;
+    if (reading.Reported) {
+      SealedEpochRefoldsDrained.Add(reading.Drained);
+      SealedEpochRefoldsRewritten.Add(reading.Refolded);
+    }
+    _refoldDrain = reading;
   }
+
+  private volatile Whizbang.Core.Messaging.SealedEpochRefoldDrain _refoldDrain = Whizbang.Core.Messaging.SealedEpochRefoldDrain.NotReported;
+
+  // #3219: the queue the latest drain left; no series until a drain reported, and none after one that did not.
+  private Measurement<long>[] _refoldsWaiting() =>
+    _refoldDrain is { Reported: true } drain ? [new Measurement<long>(drain.Waiting)] : [];
+
+  private Measurement<double>[] _refoldOldestAge() =>
+    _refoldDrain is { Reported: true, OldestAgeSeconds: { } age } ? [new Measurement<double>(age)] : [];
 
   /// <summary>The health reading the gauges would currently report.</summary>
   internal IntegrityHealthReading CurrentIntegrityHealthForTest => _health;

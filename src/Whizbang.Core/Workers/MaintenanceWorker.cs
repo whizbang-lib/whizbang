@@ -345,6 +345,50 @@ public sealed partial class MaintenanceWorker(
     }
   }
 
+  /// <summary>
+  /// #3219: drains the sealed-epoch refold queue (#3205) and publishes the drain's reading, on every running instance and
+  /// every tick, ahead of the maintainer check and the idle gate, whatever the integrity options say.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// A commit that writes into a sealed digest epoch while another transaction holds the epoch's lock queues the refold
+  /// instead of waiting for it, wherever a sealed epoch exists. The drain used to ride the closure, which runs only with
+  /// sealing on and only once the idle gate lets the cycle through, so a host with sealing off never drained, and a busy
+  /// host, the one whose contention fills the queue, deferred it. Draining is not the fleet-wide sweep the duty guards:
+  /// each epoch is drained under a lock the drain only tries, so instances draining together never wait on each other or
+  /// refold an epoch twice, and an instance of an older release holding the duty during a rolling deploy leaves nothing
+  /// behind. A paused instance drains nothing.
+  /// </para>
+  /// <para>
+  /// An epoch still queued after two intervals outlived at least one whole tick of every instance: the drain records it
+  /// as the health fact <see cref="Observability.IntegrityHealthFacts.SEALED_EPOCH_REFOLDS_UNDRAINED"/>. A failed drain
+  /// is logged with what failed and withdraws the gauges; a canceled one is a stopping host and propagates.
+  /// </para>
+  /// </remarks>
+  /// <docs>resilience/stream-integrity#what-keeps-a-seal-true</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerSealedEpochRefoldDrainTests.cs</tests>
+  private async Task _drainSealedEpochRefoldsAsync(IServiceProvider sp, CancellationToken ct) {
+    if (sp.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>() is { IsRunning: false }) {
+      return;
+    }
+    var integrityMetrics = sp.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>();
+    try {
+      var drain = await sp.GetRequiredService<IWorkCoordinator>().DrainSealedEpochRefoldsAsync(
+        _options.SealedEpochRefoldsPerTick, 2 * TimeSpan.FromMinutes(_options.IntervalMinutes), ct).ConfigureAwait(false);
+      integrityMetrics?.UpdateSealedEpochRefoldDrain(drain);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+      integrityMetrics?.UpdateSealedEpochRefoldDrain(null);
+      LogSealedEpochRefoldDrainFailed(_logger, ex);
+    }
+  }
+
+  [LoggerMessage(EventId = 90, Level = LogLevel.Warning,
+    Message = "Draining the sealed-epoch refold queue failed; the epochs it holds keep their stale folds, and a cut that " +
+              "reaches them waits, until a later maintenance tick drains it (#3219)")]
+  static partial void LogSealedEpochRefoldDrainFailed(ILogger logger, Exception ex);
+
   internal async Task RunMaintenanceOnceAsync(CancellationToken ct) {
     // #2910: on the maintainer, the pass and every step run on a heavy maintenance-lane slot, whose connection is closed
     // after the pass, so the backend that compiled the maintenance functions exits. Elsewhere, a plain scope.
@@ -354,6 +398,8 @@ public sealed partial class MaintenanceWorker(
     await _refreshLedgerGaugesAsync(sp, ct).ConfigureAwait(false);
     // #2261: this instance's opened and closed buckets into the service's tally, whoever reports it.
     await _flushLedgerTallyAsync(sp, ct).ConfigureAwait(false);
+    // #3219: the sealed-epoch refold queue, on every running instance and ahead of the idle gate, whatever is configured.
+    await _drainSealedEpochRefoldsAsync(sp, ct).ConfigureAwait(false);
     // The sweep is fleet-wide work on shared tables: with the maintainer duty assigned, its holder does it
     // once, rather than every instance sweeping the same rows (#1377), as the vacuum already does
     if (!_isThisInstancesTurn(sp)) {
