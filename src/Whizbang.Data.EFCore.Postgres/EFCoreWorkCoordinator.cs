@@ -8464,7 +8464,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// Deserializes an orphaned event row from the event store into a MessageEnvelope with JsonElement payload.
   /// Falls back to JsonElement.Parse when the type resolver returns incompatible type info.
   /// </summary>
-  /// <docs>fundamentals/events/event-store-serialization</docs>
+  /// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
   private MessageEnvelope<JsonElement> _deserializeEventEnvelope(OrphanedEventRow row) =>
     OrphanedLifecycleEventsSql.ToEnvelope(row.EventId, row.EventData, row.Scope, _jsonOptions,
       ex => EFCoreWorkCoordinatorLog.ReconcileScopeParseFailed(_logger ?? NullLogger<EFCoreWorkCoordinator<TDbContext>>.Instance, ex));

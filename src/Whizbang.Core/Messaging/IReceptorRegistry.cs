@@ -95,7 +95,7 @@ public interface IReceptorRegistry {
   /// without runtime registration support change nothing).
   /// </summary>
   /// <param name="clrTypeName">The payload CLR type name as carried on the wire/rows.</param>
-  /// <docs>internals/message-discard-policy</docs>
+  /// <docs>extending/internals/message-discard-policy</docs>
   bool HasRuntimeConsumerFor(string clrTypeName) => false;
 
   /// <summary>

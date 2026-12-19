@@ -449,7 +449,7 @@ public interface IWorkCoordinator {
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>Total number of distinct streams woken across outbox + inbox. Zero when no
   /// scheduled retries are due.</returns>
-  /// <docs>fundamentals/work-coordinator/scheduled-retries</docs>
+  /// <docs>fundamentals/work-coordinator/failure-and-recovery#scheduled-retries</docs>
   Task<int> NotifyScheduledRetryDueAsync(CancellationToken cancellationToken = default)
     => throw new NotImplementedException(
       $"{TypeNameFormatter.ForLog(GetType())} does not implement NotifyScheduledRetryDueAsync. Override in your IWorkCoordinator implementation.");
@@ -1118,7 +1118,7 @@ public interface IWorkCoordinator {
   /// </summary>
   /// <param name="eventId">The event ID that completed PostLifecycle.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <docs>fundamentals/lifecycle/lifecycle-reconciliation</docs>
+  /// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
   Task RecordLifecycleCompletionAsync(
     Guid eventId,
     CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -1135,7 +1135,7 @@ public interface IWorkCoordinator {
   /// past its liveness budget on a large store.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>Orphaned events with their envelopes for PostLifecycle replay.</returns>
-  /// <docs>fundamentals/lifecycle/lifecycle-reconciliation</docs>
+  /// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
   Task<IReadOnlyList<OrphanedLifecycleEvent>> GetOrphanedLifecycleEventsAsync(
     Dictionary<string, IReadOnlyList<string>> perspectivesPerEventType,
     TimeSpan lookbackWindow,
@@ -1149,7 +1149,7 @@ public interface IWorkCoordinator {
   /// <param name="retentionPeriod">How long to keep completion markers.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>Number of entries deleted.</returns>
-  /// <docs>fundamentals/lifecycle/lifecycle-reconciliation</docs>
+  /// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
   Task<int> CleanupLifecycleCompletionsAsync(
     TimeSpan retentionPeriod,
     CancellationToken cancellationToken = default) => Task.FromResult(0);
@@ -1704,7 +1704,7 @@ public interface IWorkCoordinator {
   /// <param name="storageKey">The provider-minted storage key from the upload's claim ticket.</param>
   /// <param name="providerName">The keyed <c>IMessageBodyStore</c> registration that holds the blob.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <docs>fundamentals/messaging/body-offload</docs>
+  /// <docs>fundamentals/offloads/message-body-store</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OffloadClaimLedgerSqlTests.cs</tests>
   Task RecordOffloadClaimAsync(
     string storageKey,
@@ -5353,7 +5353,7 @@ public interface IWorkCoordinator {
   /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>Results for each maintenance task with row counts and durations.</returns>
-  /// <docs>operations/maintenance</docs>
+  /// <docs>operations/infrastructure/maintenance</docs>
   Task<IReadOnlyList<MaintenanceResult>> PerformMaintenanceAsync(
     CancellationToken cancellationToken = default)
     => Task.FromResult<IReadOnlyList<MaintenanceResult>>([]);
@@ -5627,7 +5627,7 @@ public sealed record PurgedOrphanInboxRow(Guid MessageId, string MessageType, st
 /// <param name="RowsAffected">Number of rows affected by the task.</param>
 /// <param name="DurationMs">Duration of the task in milliseconds.</param>
 /// <param name="Status">Status of the task (e.g., "ok").</param>
-/// <docs>operations/maintenance</docs>
+/// <docs>operations/infrastructure/maintenance</docs>
 public sealed record MaintenanceResult(string TaskName, long RowsAffected, double DurationMs, string Status);
 
 /// <summary>
@@ -5659,7 +5659,7 @@ public readonly record struct FlaggedRewindCarry(int Carried, int Cleared);
 /// <param name="EventId">The event's unique identifier.</param>
 /// <param name="StreamId">The stream the event belongs to.</param>
 /// <param name="Envelope">The deserialized message envelope for receptor invocation.</param>
-/// <docs>fundamentals/lifecycle/lifecycle-reconciliation</docs>
+/// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
 public sealed record OrphanedLifecycleEvent(Guid EventId, Guid StreamId, IMessageEnvelope Envelope);
 
 /// <summary>
@@ -5706,7 +5706,7 @@ public sealed record PerspectiveRetentionDeclaration(
 /// store that holds it. The passive sweep resolves the provider per claim, deletes the blob, and
 /// removes the row only on success.
 /// </summary>
-/// <docs>fundamentals/messaging/body-offload</docs>
+/// <docs>fundamentals/offloads/message-body-store</docs>
 public sealed record OffloadClaimRecord(string StorageKey, string ProviderName);
 
 /// <summary>Outcome of one perspective-row retention sweep invocation.</summary>

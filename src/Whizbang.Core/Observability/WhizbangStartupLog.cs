@@ -16,7 +16,7 @@ namespace Whizbang.Core.Observability;
 /// The version log line always fires regardless of banner setting.
 /// Logger category: Whizbang.Startup
 /// </summary>
-/// <docs>operations/observability/logging#startup</docs>
+/// <docs>operations/observability/logging-categories#startup</docs>
 public sealed partial class WhizbangStartupLogger(
   ILoggerFactory loggerFactory,
   IServiceInstanceProvider instanceProvider,

@@ -26,7 +26,7 @@ namespace Whizbang.Core.Workers;
 /// service-collection extensions when the relevant driver is registered.
 /// </para>
 /// </remarks>
-/// <docs>fundamentals/work-coordinator/idle-activity-tracking</docs>
+/// <docs>fundamentals/work-coordinator/backup-tick-coordinator#idle-activity-tracking</docs>
 public sealed class IdleActivityTouchHookBinder(
   IIdleActivityTracker tracker,
   ClaimWorker claimWorker,
