@@ -42,6 +42,11 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it is the streams one query of the coverage walk visits, and a page below one stream walks nothing (#3087)");
     _atLeastOne(failures, "ControlMessageTimeToLiveMinutes", options.ControlMessageTimeToLiveMinutes,
       "it is how long a directed integrity request lives at the broker, and below a minute it expires before its addressee reads it (#2078)");
+    if (options.ControlMessageHeadroomBytes < 0) {
+      failures.Add(
+        $"Whizbang:StreamIntegrity:ControlMessageHeadroomBytes must be zero or more (was {options.ControlMessageHeadroomBytes}); " +
+        "it is the room kept under the transport's message size limit for the broker's headers (#3215).");
+    }
     _atLeastOne(failures, "ReattributionIntervalSeconds", options.ReattributionIntervalSeconds,
       "it is the wait between re-attribution passes, and a wait below one second spins the loop");
     _atLeastOne(failures, "ReattributionBatchSize", options.ReattributionBatchSize,

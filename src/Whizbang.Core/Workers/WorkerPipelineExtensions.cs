@@ -505,6 +505,8 @@ public static class WorkerPipelineExtensions {
     services.TryAddSingleton<IIntegritySweepRunner>(sp => sp.GetRequiredService<IntegrityAuditWorker>());
     services.TryAddSingleton<IntegritySweepScheduleState>();
     services.TryAddSingleton<Whizbang.Core.Messaging.IntegrityGapTracker>();
+    // #3215: counts the integrity messages that could not be made to fit the transport, for the health report.
+    services.TryAddSingleton<Whizbang.Core.Messaging.IntegrityWireHealth>();
     // #2362: this service's eligibility rules, from the generated catalog and the stream lifecycle settings, and the pair
     // guard every integrity receptor asks before comparing, repairing or redelivering.
     services.TryAddSingleton<Whizbang.Core.Messaging.IRuleFingerprintSource>(sp => new Whizbang.Core.Messaging.CatalogRuleFingerprintSource(

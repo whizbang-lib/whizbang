@@ -63,4 +63,74 @@ public partial class IntegrityManifestReceptorTests {
     await Assert.That(answers.TrueForAll(a => a.StreamStarts is not null)).IsTrue()
       .Because("a part without the field would read, to the asker, as an origin that cannot answer the starts at all");
   }
+
+  [Test]
+  public async Task TheAsker_SettlesTheStartsOfEveryPart_AndNoPartReadsAsAnOriginThatCannotAnswerAsync() {
+    var (coordinator, receptor) = _cutConsumer();
+    var request = TrackedGuid.New().Value;
+    var starts = Enumerable.Range(0, 4).Select(_ => new StreamStartAnswer(TrackedGuid.New().Value, 1, null)).ToList();
+    var answer = _windowed(_manifest(coordinator, [], ManifestLevel.Types)) with { RequestId = request, StreamStarts = starts };
+    // The parts an origin on this release sends when the answer does not fit: the digest answer, then the starts alone,
+    // halved. A consumer on an earlier release (#3044 or later) reads them with this same receptor code.
+    var parts = IntegrityWireRules.SplitManifest(answer)!;
+    var alone = IntegrityWireRules.SplitManifest(parts[1])!;
+
+    foreach (var part in new[] { parts[0], alone[0], alone[1] }) {
+      await receptor.HandleAsync(part);
+    }
+
+    await Assert.That(coordinator.StreamStartSettles.Select(s => s.Request).Distinct()).IsEquivalentTo([request]);
+    await Assert.That(coordinator.StreamStartSettles.TrueForAll(s => s.Answers is not null)).IsTrue()
+      .Because("an answer without the field leaves every start asked open as one the origin cannot answer");
+    await Assert.That(coordinator.StreamStartSettles.SelectMany(s => s.Answers!)).IsEquivalentTo(starts)
+      .Because("each start is answered by exactly one part");
+  }
+
+  [Test]
+  public async Task RequestReceptor_ATypeLevelWindowWithinOneChunkButOverTheTransportLimit_IsShortenedUntilItFitsAsync() {
+    // 400 type digests over [0, 1000): one chunk by count (500), but about 60 KB, over a 64 KiB transport less its headroom.
+    var coordinator = new AuditCoordinator {
+      WindowedTypeFor = (since, until) => {
+        var end = Math.Min(until ?? long.MaxValue, 5_000);
+        return new WindowedDigestResult { Digests = _manyTypes((int)((end - since) * 0.4), "Contracts.Orders.Fulfillment.Events.Type"), ComputedThrough = end };
+      },
+    };
+    var transport = new CaptureTransport { MaxMessageSizeBytes = 64L * 1024 };
+    var sp = _provider(coordinator, transport, new StreamIntegrityOptions { MaxAuditWindowSequences = 1_000 });
+    await new IntegrityManifestRequestReceptor(
+      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance).HandleAsync(_windowedAsk(since: 0));
+
+    var answer = _answers(transport).Single();
+    await Assert.That(answer.ChunkCount).IsEqualTo(1)
+      .Because("a window shortened to fit one message still arrives whole, so it seals");
+    await Assert.That(answer.ComputedThrough!.Value).IsLessThan(1_000L);
+    await Assert.That(answer.WindowCapped).IsTrue().Because("more settled history follows, so the consumer walks on from its end");
+    await Assert.That(CaptureTransport.WireSize(transport.Published.Single().Envelope)).IsLessThanOrEqualTo((64L * 1024) - 16_384);
+    await Assert.That(coordinator.WindowedTypeUntilsSeen[0]).IsEqualTo((long?)1_000L);
+  }
+
+  [Test]
+  public async Task RequestReceptor_AnswersEachHalfOfASplitTypeRecheck_ForItsOwnTypes_AsAnOlderOriginDoesAsync() {
+    // A sliced ask is an ask of a shape every release since #2928 answers: the origin path it takes is unchanged here.
+    var ask = _windowedAsk(since: 0) with {
+      Windowed = false,
+      Recheck = true,
+      EventTypes = ["Contracts.A, Contracts", "Contracts.B, Contracts", "Contracts.C, Contracts"],
+    };
+    var coordinator = new AuditCoordinator();
+    var transport = new CaptureTransport();
+    var sp = _provider(coordinator, transport);
+    var receptor = new IntegrityManifestRequestReceptor(
+      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
+
+    foreach (var half in IntegrityWireRules.SplitManifestRequest(ask)!) {
+      await receptor.HandleAsync(half);
+    }
+
+    var answers = _answers(transport);
+    await Assert.That(answers.Select(a => a.RequestedEventTypes!.Count)).IsEquivalentTo([1, 2])
+      .Because("each half is answered whole for the types it names, so the asker judges each type once");
+    await Assert.That(answers.SelectMany(a => a.RequestedEventTypes!)).IsEquivalentTo(ask.EventTypes!);
+    await Assert.That(answers.TrueForAll(a => a.ChunkCount == 1 && a.Recheck)).IsTrue();
+  }
 }

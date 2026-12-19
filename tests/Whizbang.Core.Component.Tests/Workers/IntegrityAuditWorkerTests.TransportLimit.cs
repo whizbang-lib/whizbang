@@ -53,6 +53,29 @@ public partial class IntegrityAuditWorkerTests {
       .Because("the questions that did not fit stay unclaimed, so the next audit asks them first");
   }
 
+  [Test]
+  public async Task AnAskThatCannotFitEvenWithoutQuestions_IsNotSent_ClaimsNoQuestion_AndIsAHealthFactAsync() {
+    var coordinator = new AuditCoordinator { OpenStreamStarts = [TrackedGuid.New().Value] };
+    var tracker = new IntegrityGapTracker();
+    tracker.RecordCheckpoint(TrackedGuid.New().Value, "origin-a", DateTimeOffset.UtcNow, "origin-a.requests");
+    var transport = new CaptureTransport { MaxMessageSizeBytes = 64L * 1024 };
+    var health = new IntegrityWireHealth();
+    var worker = _buildWorker(coordinator, new CaptureDispatcher(), transport, new StreamIntegrityOptions(), tracker,
+      consumers: new ManyTypesConsumer(TYPE_RICH_CONSUMER_TYPES), wireHealth: health);
+
+    await worker.RunAuditOnceAsync(CancellationToken.None);
+
+    await Assert.That(transport.Published).IsEmpty()
+      .Because("the transport would refuse it; it is never handed over, so the audit cycle does not fail on it");
+    await Assert.That(coordinator.StreamStartClaims.Single().Limit).IsEqualTo(0)
+      .Because("no question is claimed for an ask that cannot be sent, so none waits a week to be asked again");
+    await Assert.That(coordinator.OpenStreamStarts.Count).IsEqualTo(1);
+    var fact = coordinator.HealthFacts.Single(f => f.Fact == Whizbang.Core.Observability.IntegrityHealthFacts.OVERSIZED_INTEGRITY_MESSAGES);
+    await Assert.That((fact.Origin, fact.Value)).IsEqualTo((Guid.Empty, 1L))
+      .Because("an ask that cannot fit fails loudly as a health fact, not as an audit cycle that throws");
+    await Assert.That(health.Failing).IsEqualTo(1);
+  }
+
   /// <summary>A consumer of many event types, each named in the wire form a real contract assembly gives it.</summary>
   private sealed class ManyTypesConsumer(int count) : IConsumerRegistry {
     private readonly List<ConsumedMessageInfo> _types = [.. Enumerable.Range(0, count)

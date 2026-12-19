@@ -850,8 +850,11 @@ public partial class IntegrityAuditWorkerTests {
       ILogger<IntegrityAuditWorker>? logger = null,
       TimeProvider? clock = null,
       Whizbang.Core.Perspectives.IPerspectiveRebuildRequestHandler? rebuilds = null,
-      IConsumerRegistry? consumers = null) {
+      IConsumerRegistry? consumers = null, IntegrityWireHealth? wireHealth = null) {
     var services = new ServiceCollection();
+    if (wireHealth is not null) {
+      services.AddSingleton(wireHealth);
+    }
     if (rebuilds is not null) {
       services.AddSingleton(rebuilds);
     }

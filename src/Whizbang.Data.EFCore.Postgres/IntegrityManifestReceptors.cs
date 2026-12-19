@@ -179,6 +179,8 @@ public sealed partial class IntegrityManifestRequestReceptor(
       return;
     }
 
+    // #3215: every part of the answer is measured against the transport's message size limit before it is sent.
+    var wire = IntegrityWire.From(services, transport, serializer, options);
     var settle = TimeSpan.FromMinutes(options.AuditSettleWindowMinutes);
     var eventTypes = await _requestedTypesAsync(coordinator, message, cancellationToken).ConfigureAwait(false);
     // #2362: answer only while the pair applies the same rules to the types it shares. A requester that sent its rules is
@@ -296,7 +298,23 @@ public sealed partial class IntegrityManifestRequestReceptor(
       }
       if (windowed is { Digests.Count: > 0 } && message.Level == ManifestLevel.Types) {
         // #2813: a window seals only from an answer that arrives whole, in one chunk; shorten it until it fits one.
-        var fitted = await _fitOneChunkAsync(services, coordinator, options, eventTypes, since, windowed, settle, grid,
+        // #3215: and until it fits one message of the transport, measured with the digests and the rules, which no part of
+        // the answer can leave out.
+        bool FitsOne(IReadOnlyList<StreamDigest> owned) => owned.Count <= options.MaxDigestsPerManifest
+          && wire.Fits(new IntegrityManifest {
+            ManifestStreamId = Guid.Empty,
+            OriginServiceId = Guid.Empty,
+            OriginServiceName = services.GetService<IServiceInstanceProvider>()?.ServiceName ?? string.Empty,
+            Digests = [.. owned],
+            Level = ManifestLevel.Types,
+            SinceSequence = long.MaxValue,
+            ComputedThrough = long.MaxValue,
+            ChunkCount = 1,
+            RuleFingerprint = rules,
+            RequestId = message.RequestId,
+            TraceParent = IntegrityTracing.CurrentTraceParent,
+          }, message.RequesterService);
+        var fitted = await _fitOneChunkAsync(services, coordinator, FitsOne, eventTypes, since, windowed, settle, grid,
           cancellationToken).ConfigureAwait(false);
         shortened = !ReferenceEquals(fitted, windowed);
         windowed = fitted;
@@ -372,7 +390,6 @@ public sealed partial class IntegrityManifestRequestReceptor(
     // All chunks of one manifest share the manifest stream (the origin id) as their session —
     // session-enabled subscriptions dead-letter sessionless deliveries, and a shared session
     // keeps chunk order.
-    var destination = Whizbang.Core.Transports.IntegrityControlDestination.For(message.Topic, originServiceId, typeof(IntegrityManifest), options);
     var chunks = 0;
     // #2927: the cuts this origin made before cuts carried their digest, which its answer describes without.
     var cutFloors = await _cutFloorsAsync(coordinator, message.Level, digests, cancellationToken).ConfigureAwait(false);
@@ -389,67 +406,56 @@ public sealed partial class IntegrityManifestRequestReceptor(
     var offset = 0;
     do {
       var chunk = digests.Skip(offset).Take(options.MaxDigestsPerManifest).ToList();
-      var envelope = new MessageEnvelope<IntegrityManifest> {
-        Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-        MessageId = new MessageId(TrackedGuid.New()),
-        Payload = new IntegrityManifest {
-          ManifestStreamId = originServiceId,
-          OriginServiceId = originServiceId,
-          OriginServiceName = originName,
-          Digests = chunk,
-          Level = message.Level,
-          Recomputed = recomputed,
-          SinceSequence = answeredWindowed ? since : null,
-          ComputedThrough = computedThrough,
-          ResumeAfterStreamId = resumeAfter,
-          ChunkCount = totalChunks,
-          OriginGeneration = originGeneration,
-          RewrittenSinceGeneration = rewrite?.SinceGeneration,
-          RewrittenFrom = rewrite?.RewrittenFrom,
-          // #2964: and by type, so a consumer lowers its seal only for a rewrite of a type it consumes.
-          RewriteScope = rewrite?.Scope,
-          HistoryMovedReason = historyMovedReason,
-          WindowCapped = windowCapped,
-          WindowNumber = message.WindowNumber,
-          Recheck = message.Recheck,
-          // #2225: the walk's types, so each follow-up page asks for all of them, not only those this page held. #2928: and a
-          // type-level re-check's, so the asker can tell a type this origin holds nothing of from one it was not asked.
-          RequestedEventTypes = message.Level == ManifestLevel.Streams || message.Recheck ? eventTypes : null,
-          NothingSettledAbove = nothingSettledAbove,
-          ReceivedFromRequester = receivedFromRequester.Received,
-          RequesterLaneDigests = receivedFromRequester.Lanes,
-          OriginOwnEventIds = receivedFromRequester.Own,
-          SettledBefore = settledBefore,
-          // #2815: the stream this page starts after, so a re-check knows which streams the page's silence covers.
-          PageAfterStreamId = answeredWindowed && message.Level == ManifestLevel.Streams
-            ? message.ResumeAfterStreamId ?? Guid.Empty
-            : null,
-          RequestedStreamIds = answeredStreams,
-          Shortened = shortened,
-          // #3034: this window counts this service's archived history of each stream it names.
-          CountsArchivedHistory = countedArchive,
-          AuditPositionsWalked = message.AuditPositionsWalked,
-          // #2865: a narrowed ask covers part of a window that did not match; its answer says so.
-          NarrowingUntil = message.NarrowingUntil,
-          EpochWidth = answeredWindowed ? grid?.Width : null,
-          EpochSealedEnd = answeredWindowed ? grid?.SealedEnd : null,
-          CutFloors = _floorsFor(cutFloors, message.Level, chunk),
-          StreamStarts = streamStarts,
-          UncomparableStreamIds = _uncomparableIn(uncomparable, chunk),
-          RuleFingerprint = rules,
-          RequestId = message.RequestId,
-          TraceParent = IntegrityTracing.CurrentTraceParent,
-        },
-        Hops = [
-          Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(IntegrityManifest), instanceProvider, DateTimeOffset.UtcNow)
-        ],
-        DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-        Target = message.RequesterService,
-      };
-      var serialized = serializer.SerializeEnvelope(envelope);
-      await transport.PublishAsync(serialized.JsonEnvelope, destination, serialized.EnvelopeType,
-        cancellationToken: cancellationToken).ConfigureAwait(false);
-      chunks++;
+      var sent = await wire.PublishAsync(new IntegrityManifest {
+        ManifestStreamId = originServiceId,
+        OriginServiceId = originServiceId,
+        OriginServiceName = originName,
+        Digests = chunk,
+        Level = message.Level,
+        Recomputed = recomputed,
+        SinceSequence = answeredWindowed ? since : null,
+        ComputedThrough = computedThrough,
+        ResumeAfterStreamId = resumeAfter,
+        ChunkCount = totalChunks,
+        OriginGeneration = originGeneration,
+        RewrittenSinceGeneration = rewrite?.SinceGeneration,
+        RewrittenFrom = rewrite?.RewrittenFrom,
+        // #2964: and by type, so a consumer lowers its seal only for a rewrite of a type it consumes.
+        RewriteScope = rewrite?.Scope,
+        HistoryMovedReason = historyMovedReason,
+        WindowCapped = windowCapped,
+        WindowNumber = message.WindowNumber,
+        Recheck = message.Recheck,
+        // #2225: the walk's types, so each follow-up page asks for all of them, not only those this page held. #2928: and a
+        // type-level re-check's, so the asker can tell a type this origin holds nothing of from one it was not asked.
+        RequestedEventTypes = message.Level == ManifestLevel.Streams || message.Recheck ? eventTypes : null,
+        NothingSettledAbove = nothingSettledAbove,
+        ReceivedFromRequester = receivedFromRequester.Received,
+        RequesterLaneDigests = receivedFromRequester.Lanes,
+        OriginOwnEventIds = receivedFromRequester.Own,
+        SettledBefore = settledBefore,
+        // #2815: the stream this page starts after, so a re-check knows which streams the page's silence covers.
+        PageAfterStreamId = answeredWindowed && message.Level == ManifestLevel.Streams
+          ? message.ResumeAfterStreamId ?? Guid.Empty
+          : null,
+        RequestedStreamIds = answeredStreams,
+        Shortened = shortened,
+        // #3034: this window counts this service's archived history of each stream it names.
+        CountsArchivedHistory = countedArchive,
+        AuditPositionsWalked = message.AuditPositionsWalked,
+        // #2865: a narrowed ask covers part of a window that did not match; its answer says so.
+        NarrowingUntil = message.NarrowingUntil,
+        EpochWidth = answeredWindowed ? grid?.Width : null,
+        EpochSealedEnd = answeredWindowed ? grid?.SealedEnd : null,
+        CutFloors = _floorsFor(cutFloors, message.Level, chunk),
+        StreamStarts = streamStarts,
+        UncomparableStreamIds = _uncomparableIn(uncomparable, chunk),
+        RuleFingerprint = rules,
+        RequestId = message.RequestId,
+        TraceParent = IntegrityTracing.CurrentTraceParent,
+      }, new IntegrityWireAddress(message.RequesterService, message.Topic, originServiceId), cancellationToken)
+        .ConfigureAwait(false);
+      chunks += sent.Parts;
       offset += options.MaxDigestsPerManifest;
     } while (offset < digests.Count);
     var answerMetrics = services.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>();
@@ -521,34 +527,22 @@ public sealed partial class IntegrityManifestRequestReceptor(
     }
     var originServiceId = await coordinator.GetLocalServiceIdAsync(cancellationToken).ConfigureAwait(false);
     var instanceProvider = services.GetService<IServiceInstanceProvider>();
-    var envelope = new MessageEnvelope<IntegrityManifest> {
-      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-      MessageId = new MessageId(TrackedGuid.New()),
-      Payload = new IntegrityManifest {
-        ManifestStreamId = originServiceId,
-        OriginServiceId = originServiceId,
-        OriginServiceName = instanceProvider?.ServiceName ?? string.Empty,
-        Level = message.Level,
-        ChunkCount = 1,
-        WindowNumber = message.WindowNumber,
-        Recheck = message.Recheck,
-        ReceivedFromRequester = proof.Received,
-        RequesterLaneDigests = proof.Lanes,
-        OriginOwnEventIds = proof.Own,
-        RuleFingerprint = rules,
-        RequestId = message.RequestId,
-        TraceParent = IntegrityTracing.CurrentTraceParent,
-      },
-      Hops = [
-        Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(IntegrityManifest), instanceProvider, DateTimeOffset.UtcNow)
-      ],
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-      Target = message.RequesterService,
-    };
-    var serialized = serializer.SerializeEnvelope(envelope);
-    await transport.PublishAsync(serialized.JsonEnvelope,
-      Whizbang.Core.Transports.IntegrityControlDestination.For(message.Topic, originServiceId, typeof(IntegrityManifest), options),
-      serialized.EnvelopeType, cancellationToken: cancellationToken).ConfigureAwait(false);
+    // #3215: bounded by the transport's message size limit, as every integrity message is.
+    await IntegrityWire.From(services, transport, serializer, options).PublishAsync(new IntegrityManifest {
+      ManifestStreamId = originServiceId,
+      OriginServiceId = originServiceId,
+      OriginServiceName = instanceProvider?.ServiceName ?? string.Empty,
+      Level = message.Level,
+      ChunkCount = 1,
+      WindowNumber = message.WindowNumber,
+      Recheck = message.Recheck,
+      ReceivedFromRequester = proof.Received,
+      RequesterLaneDigests = proof.Lanes,
+      OriginOwnEventIds = proof.Own,
+      RuleFingerprint = rules,
+      RequestId = message.RequestId,
+      TraceParent = IntegrityTracing.CurrentTraceParent,
+    }, new IntegrityWireAddress(message.RequesterService, message.Topic, originServiceId), cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -562,32 +556,20 @@ public sealed partial class IntegrityManifestRequestReceptor(
       StreamIntegrityOptions options, RequestIntegrityManifest message, RuleFingerprint rules, CancellationToken cancellationToken) {
     var originServiceId = await coordinator.GetLocalServiceIdAsync(cancellationToken).ConfigureAwait(false);
     var instanceProvider = services.GetService<IServiceInstanceProvider>();
-    var envelope = new MessageEnvelope<IntegrityManifest> {
-      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-      MessageId = new MessageId(TrackedGuid.New()),
-      Payload = new IntegrityManifest {
-        ManifestStreamId = originServiceId,
-        OriginServiceId = originServiceId,
-        OriginServiceName = instanceProvider?.ServiceName ?? string.Empty,
-        Level = message.Level,
-        ChunkCount = 1,
-        WindowNumber = message.WindowNumber,
-        Recheck = message.Recheck,
-        PairHalted = true,
-        RuleFingerprint = rules,
-        RequestId = message.RequestId,
-        TraceParent = IntegrityTracing.CurrentTraceParent,
-      },
-      Hops = [
-        Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(IntegrityManifest), instanceProvider, DateTimeOffset.UtcNow)
-      ],
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-      Target = message.RequesterService,
-    };
-    var serialized = serializer.SerializeEnvelope(envelope);
-    await transport.PublishAsync(serialized.JsonEnvelope,
-      Whizbang.Core.Transports.IntegrityControlDestination.For(message.Topic, originServiceId, typeof(IntegrityManifest), options),
-      serialized.EnvelopeType, cancellationToken: cancellationToken).ConfigureAwait(false);
+    // #3215: bounded by the transport's message size limit, as every integrity message is.
+    await IntegrityWire.From(services, transport, serializer, options).PublishAsync(new IntegrityManifest {
+      ManifestStreamId = originServiceId,
+      OriginServiceId = originServiceId,
+      OriginServiceName = instanceProvider?.ServiceName ?? string.Empty,
+      Level = message.Level,
+      ChunkCount = 1,
+      WindowNumber = message.WindowNumber,
+      Recheck = message.Recheck,
+      PairHalted = true,
+      RuleFingerprint = rules,
+      RequestId = message.RequestId,
+      TraceParent = IntegrityTracing.CurrentTraceParent,
+    }, new IntegrityWireAddress(message.RequesterService, message.Topic, originServiceId), cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -676,7 +658,8 @@ public sealed partial class IntegrityManifestRequestReceptor(
 
   /// <summary>
   /// #2813: a type-level window whose answer would take more than one chunk, shortened by halves from its start until
-  /// the answer (the digests this origin reports) fits one. Chunks carry no assembly protocol, and a partial set must
+  /// the answer (the digests this origin reports) fits one: no more digests than a chunk holds, and (#3215) a message the
+  /// transport takes (<paramref name="fitsOne"/>). Chunks carry no assembly protocol, and a partial set must
   /// never seal, so only a one-chunk answer seals its window; a type-rich origin's whole window never did. Shortening at
   /// the origin keeps the consumer stateless: a lost, skipped or reordered answer is simply asked again. The fold is
   /// repeated at most once per halving, each over half the positions of the last. The window is answered as it was when
@@ -686,12 +669,13 @@ public sealed partial class IntegrityManifestRequestReceptor(
   /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.OneChunkWindow.cs</tests>
   [SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
-    Justification = "One fold of the asked window: the scope's services, the coordinator, the options, the asked types and start, the fold to shorten, the settle horizon, the epoch grid it shortens on (#2927) and cancellation.")]
+    Justification = "One fold of the asked window: the scope's services, the coordinator, what one chunk holds, the asked types and start, the fold to shorten, the settle horizon, the epoch grid it shortens on (#2927) and cancellation.")]
   private static async Task<WindowedDigestResult> _fitOneChunkAsync(
-      IServiceProvider services, IWorkCoordinator coordinator, StreamIntegrityOptions options, IReadOnlyList<string>? eventTypes,
-      long since, WindowedDigestResult windowed, TimeSpan settle, IntegrityEpochGrid? grid, CancellationToken cancellationToken) {
+      IServiceProvider services, IWorkCoordinator coordinator, Func<IReadOnlyList<StreamDigest>, bool> fitsOne,
+      IReadOnlyList<string>? eventTypes, long since, WindowedDigestResult windowed, TimeSpan settle, IntegrityEpochGrid? grid,
+      CancellationToken cancellationToken) {
     var fitted = windowed;
-    while (_ownedOnly(services, fitted.Digests).Count > options.MaxDigestsPerManifest && fitted.ComputedThrough - since > 1) {
+    while (!fitsOne(_ownedOnly(services, fitted.Digests)) && fitted.ComputedThrough - since > 1) {
       var half = since + ((fitted.ComputedThrough - since) / 2);
       // #2927: on the epoch grid, a window shortens to an epoch boundary, and no further than one epoch.
       var end = grid?.AlignEnd(since, half) ?? half;
@@ -1722,7 +1706,7 @@ public sealed partial class IntegrityManifestReceptor(
     if (due.Count == 0 || sender is null || string.IsNullOrEmpty(originRequestTopic)) {
       return;
     }
-    var (transport, serializer, instanceProvider, requester, topic) = sender;
+    var (transport, serializer, _, requester, topic) = sender;
     if (_wholeStreamsAsked.Count > 4096) {
       _wholeStreamsAsked.Clear();   // the bound is a pace, not state: a cleared entry only lets one stream be asked again.
     }
@@ -1730,35 +1714,23 @@ public sealed partial class IntegrityManifestReceptor(
       _wholeStreamsAsked[(message.OriginServiceId, d.StreamId)] = now;
     }
     var types = due.Select(d => d.EventType).Distinct(StringComparer.Ordinal).ToList();
-    var envelope = new MessageEnvelope<RequestIntegrityManifest> {
-      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-      MessageId = new MessageId(TrackedGuid.New()),
-      Payload = new RequestIntegrityManifest {
-        RequestId = TrackedGuid.New(),
-        TraceParent = IntegrityTracing.CurrentTraceParent,
-        RequesterService = requester,
-        Topic = topic,
-        EventTypes = types,
-        Level = ManifestLevel.Streams,
-        UseRecompute = true,
-        Windowed = true,
-        SinceSequence = 0,
-        StreamIds = [.. due.Select(d => d.StreamId).Distinct()],
-        WholeStreams = true,
-        MaxDigests = options.MaxDigestsPerManifest,
-        KnownOriginGeneration = message.OriginGeneration,
-        RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(message.OriginServiceName, IntegrityPairSide.Consumer, types),
-      },
-      Hops = [
-        Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(RequestIntegrityManifest), instanceProvider, now)
-      ],
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-      Target = message.OriginServiceName,
-    };
-    var serialized = serializer.SerializeEnvelope(envelope);
-    await transport.PublishAsync(serialized.JsonEnvelope,
-      Whizbang.Core.Transports.IntegrityControlDestination.For(originRequestTopic, envelope.MessageId.Value, typeof(RequestIntegrityManifest), options), serialized.EnvelopeType,
-      cancellationToken: cancellationToken).ConfigureAwait(false);
+    // #3215: bounded by the transport's message size limit, as every integrity message is.
+    await IntegrityWire.From(services, transport, serializer, options).PublishAsync(new RequestIntegrityManifest {
+      RequestId = TrackedGuid.New(),
+      TraceParent = IntegrityTracing.CurrentTraceParent,
+      RequesterService = requester,
+      Topic = topic,
+      EventTypes = types,
+      Level = ManifestLevel.Streams,
+      UseRecompute = true,
+      Windowed = true,
+      SinceSequence = 0,
+      StreamIds = [.. due.Select(d => d.StreamId).Distinct()],
+      WholeStreams = true,
+      MaxDigests = options.MaxDigestsPerManifest,
+      KnownOriginGeneration = message.OriginGeneration,
+      RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(message.OriginServiceName, IntegrityPairSide.Consumer, types),
+    }, new IntegrityWireAddress(message.OriginServiceName, originRequestTopic, null), cancellationToken).ConfigureAwait(false);
     LogWholeStreamsAsked(logger, due.Count, message.OriginServiceName);
   }
 
@@ -1818,43 +1790,31 @@ public sealed partial class IntegrityManifestReceptor(
     _countPageFollowed(key, now);
     services.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()?.ManifestPagesFollowed.Add(1,
       new KeyValuePair<string, object?>(IntegrityManifestTags.ORIGIN, message.OriginServiceName));
-    var envelope = new MessageEnvelope<RequestIntegrityManifest> {
-      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-      MessageId = new MessageId(TrackedGuid.New()),
-      Payload = new RequestIntegrityManifest {
-        // #2365: a follow-up ask carries the comparison's trace link, so its answer joins the same trace.
-        RequestId = TrackedGuid.New(),
-        TraceParent = IntegrityTracing.CurrentTraceParent,
-        RequesterService = requester,
-        Topic = topic,
-        EventTypes = types,
-        Level = ManifestLevel.Streams,
-        UseRecompute = message.Recomputed,
-        // The follow-up stays inside the SAME window — a shifted window compares incomparable
-        // folds — resuming exactly where the origin's answer stopped.
-        Windowed = true,
-        SinceSequence = message.SinceSequence ?? 0,
-        UntilSequence = through,
-        MaxDigests = options.MaxDigestsPerManifest,
-        ResumeAfterStreamId = cursor,
-        // #2115: the rest of a re-check's window is a re-check too.
-        Recheck = message.Recheck,
-        // #3034: the pages of one walk compare one way.
-        CountsArchivedHistory = message.CountsArchivedHistory,
-        // #2262: the answer passed the generation guard, so its generation is the one recorded.
-        KnownOriginGeneration = message.OriginGeneration,
-        RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(message.OriginServiceName, IntegrityPairSide.Consumer, types),
-      },
-      Hops = [
-        Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(RequestIntegrityManifest), instanceProvider, now)
-      ],
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-      Target = message.OriginServiceName,
-    };
-    var serialized = serializer.SerializeEnvelope(envelope);
-    await transport.PublishAsync(serialized.JsonEnvelope,
-      Whizbang.Core.Transports.IntegrityControlDestination.For(originRequestTopic, envelope.MessageId.Value, typeof(RequestIntegrityManifest), options), serialized.EnvelopeType,
-      cancellationToken: cancellationToken).ConfigureAwait(false);
+    // #3215: bounded by the transport's message size limit, as every integrity message is.
+    await IntegrityWire.From(services, transport, serializer, options).PublishAsync(new RequestIntegrityManifest {
+      // #2365: a follow-up ask carries the comparison's trace link, so its answer joins the same trace.
+      RequestId = TrackedGuid.New(),
+      TraceParent = IntegrityTracing.CurrentTraceParent,
+      RequesterService = requester,
+      Topic = topic,
+      EventTypes = types,
+      Level = ManifestLevel.Streams,
+      UseRecompute = message.Recomputed,
+      // The follow-up stays inside the SAME window — a shifted window compares incomparable
+      // folds — resuming exactly where the origin's answer stopped.
+      Windowed = true,
+      SinceSequence = message.SinceSequence ?? 0,
+      UntilSequence = through,
+      MaxDigests = options.MaxDigestsPerManifest,
+      ResumeAfterStreamId = cursor,
+      // #2115: the rest of a re-check's window is a re-check too.
+      Recheck = message.Recheck,
+      // #3034: the pages of one walk compare one way.
+      CountsArchivedHistory = message.CountsArchivedHistory,
+      // #2262: the answer passed the generation guard, so its generation is the one recorded.
+      KnownOriginGeneration = message.OriginGeneration,
+      RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(message.OriginServiceName, IntegrityPairSide.Consumer, types),
+    }, new IntegrityWireAddress(message.OriginServiceName, originRequestTopic, null), cancellationToken).ConfigureAwait(false);
     LogCursorFollowed(logger, pages + 1, message.OriginServiceName);
   }
 
@@ -2250,7 +2210,7 @@ public sealed partial class IntegrityManifestReceptor(
     if (sender is null) {
       return true;   // no drill-down infrastructure: the mismatch re-audits next cycle.
     }
-    var (transport, serializer, instanceProvider, requester, topic) = sender;
+    var (transport, serializer, _, requester, topic) = sender;
 
     // Bulk-deficit escalation: a windowed (tenant, type) deficit at or past the threshold skips
     // the stream drill-down entirely — one state-only, range-bounded redelivery of the whole
@@ -2362,41 +2322,29 @@ public sealed partial class IntegrityManifestReceptor(
       resumeAfter = await coordinator.IntegrityTakeDrillCursorAsync(message.OriginServiceId, since, drillDown, cancellationToken)
         .ConfigureAwait(false);
     }
-    var envelope = new MessageEnvelope<RequestIntegrityManifest> {
-      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-      MessageId = new MessageId(TrackedGuid.New()),
-      Payload = new RequestIntegrityManifest {
-        // #2365: a follow-up ask carries the comparison's trace link, so its answer joins the same trace.
-        RequestId = TrackedGuid.New(),
-        TraceParent = IntegrityTracing.CurrentTraceParent,
-        RequesterService = requester,
-        Topic = topic,
-        EventTypes = drillDown,
-        Level = ManifestLevel.Streams,
-        UseRecompute = message.Recomputed,
-        // #80-C: the drill-down inherits the window that disagreed — the stream-level exchange
-        // (and the repairs it spawns) stay bounded to that range instead of re-shipping history.
-        Windowed = windowed,
-        SinceSequence = since,
-        UntilSequence = message.ComputedThrough,
-        MaxDigests = windowed ? options.MaxDigestsPerManifest : null,
-        ResumeAfterStreamId = resumeAfter,
-        // #3034: count each side's archived history in the window, when this store counts its own the same way.
-        CountsArchivedHistory = windowed && coordinator.CountsArchivedHistoryInWindows,
-        // #2262: the answer passed the generation guard, so its generation is the one recorded.
-        KnownOriginGeneration = message.OriginGeneration,
-        RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(message.OriginServiceName, IntegrityPairSide.Consumer, drillDown),
-      },
-      Hops = [
-        Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(RequestIntegrityManifest), instanceProvider, DateTimeOffset.UtcNow)
-      ],
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-      Target = message.OriginServiceName,
-    };
-    var serialized = serializer.SerializeEnvelope(envelope);
-    await transport.PublishAsync(serialized.JsonEnvelope,
-      Whizbang.Core.Transports.IntegrityControlDestination.For(originRequestTopic, envelope.MessageId.Value, typeof(RequestIntegrityManifest), options), serialized.EnvelopeType,
-      cancellationToken: cancellationToken).ConfigureAwait(false);
+    // #3215: bounded by the transport's message size limit, as every integrity message is.
+    await IntegrityWire.From(services, transport, serializer, options).PublishAsync(new RequestIntegrityManifest {
+      // #2365: a follow-up ask carries the comparison's trace link, so its answer joins the same trace.
+      RequestId = TrackedGuid.New(),
+      TraceParent = IntegrityTracing.CurrentTraceParent,
+      RequesterService = requester,
+      Topic = topic,
+      EventTypes = drillDown,
+      Level = ManifestLevel.Streams,
+      UseRecompute = message.Recomputed,
+      // #80-C: the drill-down inherits the window that disagreed — the stream-level exchange
+      // (and the repairs it spawns) stay bounded to that range instead of re-shipping history.
+      Windowed = windowed,
+      SinceSequence = since,
+      UntilSequence = message.ComputedThrough,
+      MaxDigests = windowed ? options.MaxDigestsPerManifest : null,
+      ResumeAfterStreamId = resumeAfter,
+      // #3034: count each side's archived history in the window, when this store counts its own the same way.
+      CountsArchivedHistory = windowed && coordinator.CountsArchivedHistoryInWindows,
+      // #2262: the answer passed the generation guard, so its generation is the one recorded.
+      KnownOriginGeneration = message.OriginGeneration,
+      RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(message.OriginServiceName, IntegrityPairSide.Consumer, drillDown),
+    }, new IntegrityWireAddress(message.OriginServiceName, originRequestTopic, null), cancellationToken).ConfigureAwait(false);
     services.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()?.DrillDownsRequested.Add(1,
       new KeyValuePair<string, object?>(IntegrityManifestTags.ORIGIN, message.OriginServiceName));
     LogDrillDown(logger, drillDown.Count, mismatched.Count, message.OriginServiceName);
@@ -2964,43 +2912,31 @@ public sealed partial class IntegrityManifestReceptor(
     // #2816: the seal this service holds on the origin, which a walk past an unverified window has not moved.
     var sealedThrough = await services.GetRequiredService<IWorkCoordinator>()
       .GetIntegritySealAsync(message.OriginServiceId, cancellationToken).ConfigureAwait(false);
-    var envelope = new MessageEnvelope<RequestIntegrityManifest> {
-      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-      MessageId = new MessageId(TrackedGuid.New()),
-      Payload = new RequestIntegrityManifest {
-        // #2365: a follow-up ask carries the comparison's trace link, so its answer joins the same trace.
-        RequestId = TrackedGuid.New(),
-        TraceParent = IntegrityTracing.CurrentTraceParent,
-        RequesterService = requester,
-        Topic = topic,
-        // The same ask the scheduled audit makes: the whole consumed surface, type level.
-        EventTypes = consumed,
-        EventNamespaces = absorbed.Count > 0 ? absorbed : null,
-        Level = ManifestLevel.Types,
-        Windowed = true,
-        // #2927: read as asked when the origin aligns it to its epoch grid.
-        AlignsToEpochs = true,
-        SinceSequence = ask.Since,
-        UntilSequence = ask.Until,
-        WindowNumber = ask.Window,
-        WindowWidthHint = ask.WidthHint,
-        AuditPositionsWalked = ask.PositionsWalked,
-        NarrowingUntil = ask.NarrowingUntil,
-        ConsumerSealedThrough = sealedThrough,
-        // #2262: the answer passed the generation guard, so its generation is the one recorded.
-        KnownOriginGeneration = message.OriginGeneration,
-        RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(message.OriginServiceName, IntegrityPairSide.Consumer, consumed),
-      },
-      Hops = [
-        Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(RequestIntegrityManifest), instanceProvider, DateTimeOffset.UtcNow)
-      ],
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-      Target = message.OriginServiceName,
-    };
-    var serialized = serializer.SerializeEnvelope(envelope);
-    await transport.PublishAsync(serialized.JsonEnvelope,
-      Whizbang.Core.Transports.IntegrityControlDestination.For(originRequestTopic, envelope.MessageId.Value, typeof(RequestIntegrityManifest), options), serialized.EnvelopeType,
-      cancellationToken: cancellationToken).ConfigureAwait(false);
+    // #3215: bounded by the transport's message size limit, as every integrity message is.
+    await IntegrityWire.From(services, transport, serializer, options).PublishAsync(new RequestIntegrityManifest {
+      // #2365: a follow-up ask carries the comparison's trace link, so its answer joins the same trace.
+      RequestId = TrackedGuid.New(),
+      TraceParent = IntegrityTracing.CurrentTraceParent,
+      RequesterService = requester,
+      Topic = topic,
+      // The same ask the scheduled audit makes: the whole consumed surface, type level.
+      EventTypes = consumed,
+      EventNamespaces = absorbed.Count > 0 ? absorbed : null,
+      Level = ManifestLevel.Types,
+      Windowed = true,
+      // #2927: read as asked when the origin aligns it to its epoch grid.
+      AlignsToEpochs = true,
+      SinceSequence = ask.Since,
+      UntilSequence = ask.Until,
+      WindowNumber = ask.Window,
+      WindowWidthHint = ask.WidthHint,
+      AuditPositionsWalked = ask.PositionsWalked,
+      NarrowingUntil = ask.NarrowingUntil,
+      ConsumerSealedThrough = sealedThrough,
+      // #2262: the answer passed the generation guard, so its generation is the one recorded.
+      KnownOriginGeneration = message.OriginGeneration,
+      RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(message.OriginServiceName, IntegrityPairSide.Consumer, consumed),
+    }, new IntegrityWireAddress(message.OriginServiceName, originRequestTopic, null), cancellationToken).ConfigureAwait(false);
     return true;
   }
 
@@ -3056,7 +2992,7 @@ public sealed partial class IntegrityManifestReceptor(
       IServiceProvider services, StreamIntegrityOptions options, ControlPlaneSender sender,
       IntegrityManifest manifest, string? tenantScope, string eventType,
       CancellationToken cancellationToken) {
-    var (transport, serializer, instanceProvider, requester, topic) = sender;
+    var (transport, serializer, _, requester, topic) = sender;
     var originRequestTopic = services.GetRequiredService<IntegrityGapTracker>().GetRequestTopic(manifest.OriginServiceId)!;
 
     var (fromSequence, toSequence) = IntegrityRepairSupport.RedeliveryWindow(manifest);
@@ -3064,37 +3000,25 @@ public sealed partial class IntegrityManifestReceptor(
     var requestId = (Guid)TrackedGuid.New();
     using var span = IntegrityTracing.StartRepairRequest(IntegrityTracing.KIND_INLINE, manifest.OriginServiceName, requestId);
     var link = IntegrityTracing.LinkFrom(span, requestId);
-    var envelope = new MessageEnvelope<RequestRedeliveryCommand> {
-      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-      MessageId = new MessageId(TrackedGuid.New()),
-      Payload = new RequestRedeliveryCommand {
-        TenantScope = tenantScope,
-        EventTypes = [eventType],
-        // No stream filter — the whole type's window backfills; a stream list IS the drip this
-        // path exists to skip. The origin's pump pages the selection and caps bytes per bundle.
-        StreamIds = null,
-        RequesterService = requester,
-        Topic = topic,
-        // Same [since, until) → exclusive-floor/inclusive-ceiling mapping as the per-stream
-        // repair — the bulk ask stays bounded to the window that disagreed.
-        FromCommitSequence = fromSequence,
-        ToCommitSequence = toSequence,
-        StateOnly = true,
-        AcceptsStreamSpanningBundles = true,
-        RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(manifest.OriginServiceName, IntegrityPairSide.Consumer, [eventType]),
-        RequestId = link.RequestId,
-        TraceParent = link.TraceParent,
-      },
-      Hops = [
-        Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(RequestRedeliveryCommand), instanceProvider, DateTimeOffset.UtcNow)
-      ],
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-      Target = manifest.OriginServiceName,
-    };
-    var serialized = serializer.SerializeEnvelope(envelope);
-    await transport.PublishAsync(serialized.JsonEnvelope,
-      Whizbang.Core.Transports.IntegrityControlDestination.For(originRequestTopic, envelope.MessageId.Value, typeof(RequestRedeliveryCommand), options), serialized.EnvelopeType,
-      cancellationToken: cancellationToken).ConfigureAwait(false);
+    // #3215: bounded by the transport's message size limit, as every integrity message is.
+    await IntegrityWire.From(services, transport, serializer, options).PublishAsync(new RequestRedeliveryCommand {
+      TenantScope = tenantScope,
+      EventTypes = [eventType],
+      // No stream filter — the whole type's window backfills; a stream list IS the drip this
+      // path exists to skip. The origin's pump pages the selection and caps bytes per bundle.
+      StreamIds = null,
+      RequesterService = requester,
+      Topic = topic,
+      // Same [since, until) → exclusive-floor/inclusive-ceiling mapping as the per-stream
+      // repair — the bulk ask stays bounded to the window that disagreed.
+      FromCommitSequence = fromSequence,
+      ToCommitSequence = toSequence,
+      StateOnly = true,
+      AcceptsStreamSpanningBundles = true,
+      RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(manifest.OriginServiceName, IntegrityPairSide.Consumer, [eventType]),
+      RequestId = link.RequestId,
+      TraceParent = link.TraceParent,
+    }, new IntegrityWireAddress(manifest.OriginServiceName, originRequestTopic, null), cancellationToken).ConfigureAwait(false);
   }
 
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "One repair request: where it is answered (services, options, manifest), what it asks for (tenant, type, streams, named events) and its cancellation. A request object would only restate these fields.")]
@@ -3126,37 +3050,25 @@ public sealed partial class IntegrityManifestReceptor(
     var requestId = (Guid)TrackedGuid.New();
     using var span = IntegrityTracing.StartRepairRequest(IntegrityTracing.KIND_INLINE, manifest.OriginServiceName, requestId);
     var link = IntegrityTracing.LinkFrom(span, requestId);
-    var envelope = new MessageEnvelope<RequestRedeliveryCommand> {
-      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-      MessageId = new MessageId(TrackedGuid.New()),
-      Payload = new RequestRedeliveryCommand {
-        TenantScope = tenantScope,
-        EventTypes = [eventType],
-        StreamIds = streamIds,
-        EventIds = eventIds,
-        RequesterService = requester,
-        Topic = topic,
-        // #80-C range-bounded backfill: a deficit found comparing a WINDOW is a deficit in that
-        // window — the origin re-ships the slice, not the streams' whole history. [since, until)
-        // maps to the command's exclusive-floor / inclusive-ceiling pair; legacy (unwindowed)
-        // manifests leave both null, the pre-existing whole-history semantics.
-        FromCommitSequence = fromSequence,
-        ToCommitSequence = toSequence,
-        AcceptsStreamSpanningBundles = true,
-        RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(manifest.OriginServiceName, IntegrityPairSide.Consumer, [eventType]),
-        RequestId = link.RequestId,
-        TraceParent = link.TraceParent,
-      },
-      Hops = [
-        Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(RequestRedeliveryCommand), instanceProvider, DateTimeOffset.UtcNow)
-      ],
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-      Target = manifest.OriginServiceName,
-    };
-    var serialized = serializer.SerializeEnvelope(envelope);
-    await transport.PublishAsync(serialized.JsonEnvelope,
-      Whizbang.Core.Transports.IntegrityControlDestination.For(originRequestTopic, streamIds[0], typeof(RequestRedeliveryCommand), options), serialized.EnvelopeType,
-      cancellationToken: cancellationToken).ConfigureAwait(false);
+    // #3215: bounded by the transport's message size limit, as every integrity message is.
+    await IntegrityWire.From(services, transport, serializer, options).PublishAsync(new RequestRedeliveryCommand {
+      TenantScope = tenantScope,
+      EventTypes = [eventType],
+      StreamIds = streamIds,
+      EventIds = eventIds,
+      RequesterService = requester,
+      Topic = topic,
+      // #80-C range-bounded backfill: a deficit found comparing a WINDOW is a deficit in that
+      // window — the origin re-ships the slice, not the streams' whole history. [since, until)
+      // maps to the command's exclusive-floor / inclusive-ceiling pair; legacy (unwindowed)
+      // manifests leave both null, the pre-existing whole-history semantics.
+      FromCommitSequence = fromSequence,
+      ToCommitSequence = toSequence,
+      AcceptsStreamSpanningBundles = true,
+      RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(manifest.OriginServiceName, IntegrityPairSide.Consumer, [eventType]),
+      RequestId = link.RequestId,
+      TraceParent = link.TraceParent,
+    }, new IntegrityWireAddress(manifest.OriginServiceName, originRequestTopic, streamIds[0]), cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
