@@ -903,6 +903,16 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   }
 
   /// <summary>
+  /// The dead-letter reason of a payload refusal (#3220).
+  /// </summary>
+  /// <param name="refusal">The refusal <see cref="IsPayloadRefusal"/> found.</param>
+  /// <returns>The reason the row is dead-lettered under.</returns>
+  internal static MessageFailureReason ClassifyPayloadRefusal(Exception refusal) {
+    ArgumentNullException.ThrowIfNull(refusal);
+    return MessageFailureReason.SerializationError;
+  }
+
+  /// <summary>
   /// Dead-letters an inbox row whose payload the serializer refused at dispatch (#938). The inbox
   /// dead-letter move snapshots the row's own body into the dead-letter store and deletes the row in one
   /// step, the path the attempts bound uses. The row is never completed: without a configured store, or

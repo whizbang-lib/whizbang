@@ -102,7 +102,8 @@ public class InboxDispatchWorkerUndeserializablePayloadTests {
 
     await h.Worker.ProcessOneInnerAsync(work, CancellationToken.None);
 
-    await Assert.That(h.DeadLetters.Moves.Single().Reason).IsEqualTo(MessageFailureReason.SerializationError);
+    await Assert.That(h.DeadLetters.Moves.Single().Reason).IsEqualTo(MessageFailureReason.SerializerRegistrationMissing)
+      .Because("metadata no registered context holds is a gap in this build, which a build that registers the type replays (#3220)");
     await Assert.That(h.Commits.All).IsEmpty();
   }
 
@@ -177,6 +178,36 @@ public class InboxDispatchWorkerUndeserializablePayloadTests {
       .Because("non-resolution, non-serializer InvalidOperationException faults keep existing fallback behavior");
   }
 
+  /// <summary>
+  /// #3220: a refusal is the build's gap (a type name it has not registered, metadata no registered context holds) or the
+  /// payload's own fault (JSON the serializer refuses). Only the gap is replayed by a later build; a malformed payload stays
+  /// held for review, and a chain that carries both is the payload's.
+  /// </summary>
+  [Test]
+  public async Task ClassifyPayloadRefusal_SeparatesARegistrationGapFromAMalformedPayloadAsync() {
+    await Assert.That(InboxDispatchWorker.ClassifyPayloadRefusal(new System.Text.Json.JsonException("bad")))
+      .IsEqualTo(MessageFailureReason.SerializationError);
+    await Assert.That(InboxDispatchWorker.ClassifyPayloadRefusal(new InvalidOperationException("wrapped", new System.Text.Json.JsonException("bad"))))
+      .IsEqualTo(MessageFailureReason.SerializationError);
+    await Assert.That(InboxDispatchWorker.ClassifyPayloadRefusal(new NotSupportedException("no metadata")))
+      .IsEqualTo(MessageFailureReason.SerializerRegistrationMissing);
+    await Assert.That(InboxDispatchWorker.ClassifyPayloadRefusal(new InvalidOperationException("Failed to resolve message type 'X, Y'.")))
+      .IsEqualTo(MessageFailureReason.SerializerRegistrationMissing);
+    await Assert.That(InboxDispatchWorker.ClassifyPayloadRefusal(
+      new InvalidOperationException("outer", new InvalidOperationException("Failed to resolve message type 'X, Y'."))))
+      .IsEqualTo(MessageFailureReason.SerializerRegistrationMissing);
+    await Assert.That(InboxDispatchWorker.ClassifyPayloadRefusal(
+      new InvalidOperationException("outer", new AggregateException(new TimeoutException(), new NotSupportedException("no metadata")))))
+      .IsEqualTo(MessageFailureReason.SerializerRegistrationMissing);
+    await Assert.That(InboxDispatchWorker.ClassifyPayloadRefusal(
+      new AggregateException(new NotSupportedException("no metadata"), new System.Text.Json.JsonException("bad"))))
+      .IsEqualTo(MessageFailureReason.SerializationError)
+      .Because("a malformed payload stays held for review even when a gap was reported beside it");
+    await Assert.That(InboxDispatchWorker.ClassifyPayloadRefusal(
+      new NotSupportedException("outer", new System.Text.Json.JsonException("bad"))))
+      .IsEqualTo(MessageFailureReason.SerializationError);
+  }
+
   [Test]
   public async Task Dispatch_UnregisteredMessageType_DeadLettersWithBody_AndNeverCompletesAsync() {
     // #3207 reproduction: when JsonLifecycleMessageDeserializer cannot resolve work.MessageType,
@@ -190,7 +221,8 @@ public class InboxDispatchWorkerUndeserializablePayloadTests {
     var (sourceTable, sourceId, reason, errorText) = h.DeadLetters.Moves.Single();
     await Assert.That(sourceTable).IsEqualTo(DeadLetterSourceTable.INBOX);
     await Assert.That(sourceId).IsEqualTo(work.MessageId);
-    await Assert.That(reason).IsEqualTo(MessageFailureReason.SerializationError);
+    await Assert.That(reason).IsEqualTo(MessageFailureReason.SerializerRegistrationMissing)
+      .Because("a type this build has not registered is the build's gap, not the message's: a fixed build replays it (#3220)");
     await Assert.That(errorText).Contains("Failed to resolve message type");
     await Assert.That(errorText).Contains(missingType);
     await Assert.That(h.Commits.All).IsEmpty()
@@ -233,7 +265,7 @@ public class InboxDispatchWorkerUndeserializablePayloadTests {
       .Because("without a DLQ store, an unresolvable row must fail and stay un-deduplicated rather than complete");
     var failure = h1.Failures.All.Single();
     await Assert.That(failure.MessageId).IsEqualTo(work.MessageId);
-    await Assert.That(failure.Reason).IsEqualTo(MessageFailureReason.SerializationError);
+    await Assert.That(failure.Reason).IsEqualTo(MessageFailureReason.SerializerRegistrationMissing);
     await Assert.That(failure.Error).Contains("Failed to resolve message type");
     await Assert.That(invoker.Calls).IsEqualTo(0);
 

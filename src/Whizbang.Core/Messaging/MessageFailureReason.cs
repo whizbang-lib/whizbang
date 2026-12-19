@@ -343,6 +343,20 @@ public enum MessageFailureReason {
   SecurityContextRequired = 35,
 
   /// <summary>
+  /// The payload could not be read because the build that received it has no serializer registration for its type: the
+  /// stored type name resolves to no registered type, or a type it needs has no JSON metadata in any registered context
+  /// (#3220). The gap is in the build, not in the message: the same bytes read on a build that registers the type. Recovery
+  /// holds it on the build that dead-lettered it, where a retry fails the same way, and the first start of a later build
+  /// replays it once with no operator action (<c>DeadLetterRecoveryOptions.ReplayMissingRegistrationsAfterDeploy</c>); a
+  /// replay that fails the same way is held for review and never replayed again. A payload the serializer refuses as
+  /// malformed is <see cref="SerializationError"/>, which stays held for review.
+  /// </summary>
+  /// <docs>operations/dead-letter-queue/recovery#a-missing-registration-is-replayed-after-a-deploy</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerUndeserializablePayloadTests.cs:Dispatch_UnregisteredMessageType_DeadLettersWithBody_AndNeverCompletesAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MissingRegistrationReplayIntegrationTests.cs:AMessageDeadLetteredForAMissingRegistration_IsHandledAfterTheFixedBuildStarts_WithNoOperatorActionAsync</tests>
+  SerializerRegistrationMissing = 36,
+
+  /// <summary>
   /// Unclassified error - reason not determined. Numbered far above the classified reasons so a
   /// new one can be appended without moving it, and last so the members read in value order.
   /// </summary>

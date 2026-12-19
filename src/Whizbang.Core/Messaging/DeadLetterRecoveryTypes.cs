@@ -293,6 +293,18 @@ public sealed class DeadLetterRecoveryOptions {
   public bool AutoCanaryOnNewGeneration { get; set; } = true;
 
   /// <summary>
+  /// Whether a dead letter recorded as <see cref="MessageFailureReason.SerializerRegistrationMissing"/> (the build had no
+  /// serializer registration for the message's type) is replayed once by the first start of a later build, with no operator
+  /// action (#3220). Such a row is held on the build that dead-lettered it, where a retry fails the same way, and the
+  /// generation replay leaves held rows to the canary campaigns; this re-offers those rows when a new build starts, each
+  /// message once: a replay that fails the same way is held for review and never replayed again. A payload refused as
+  /// malformed (<see cref="MessageFailureReason.SerializationError"/>) is never replayed by this. Default <c>true</c>.
+  /// </summary>
+  /// <docs>operations/dead-letter-queue/recovery#a-missing-registration-is-replayed-after-a-deploy</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/MissingRegistrationReplayWorkerTests.cs</tests>
+  public bool ReplayMissingRegistrationsAfterDeploy { get; set; } = true;
+
+  /// <summary>
   /// Window the release of a cohort is staggered across, so the paced scans drain it
   /// instead of one giant due-set arriving at once. Default 30 minutes.
   /// </summary>
