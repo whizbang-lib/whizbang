@@ -488,6 +488,7 @@ Whizbang:Workers:Claim:ClaimWindowGrowthStep=25
 Whizbang:Workers:Claim:Enabled=true
 Whizbang:Workers:Claim:EnableSafetyNetPoll=true
 Whizbang:Workers:Claim:FreshWorkShare=0.5
+Whizbang:Workers:Claim:InFlightDrainMaxAgeSeconds=120
 Whizbang:Workers:Claim:LeaseSeconds=300
 Whizbang:Workers:Claim:MaxOutboxRowsPerBatch=1000
 Whizbang:Workers:Claim:MaxOutstandingInboxRows=10000

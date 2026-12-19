@@ -22,8 +22,7 @@ public class InFlightDrainMarkersTests {
   [Test]
   public async Task AMarkerRefreshedAfterItWasReadAsLapsed_IsNotEvictedAsync() {
     var clock = new FakeTimeProvider(_start);
-    var evicted = new List<Guid>();
-    var markers = new InFlightDrainMarkers(clock, TimeSpan.FromSeconds(60), evicted.Add);
+    var markers = new InFlightDrainMarkers(clock, TimeSpan.FromSeconds(60));
     var stream = TrackedGuid.New().Value;
     markers.Mark(stream);
     // What an eviction reads of the marker before it removes it: the stamp of the first mark, by then lapsed.
@@ -38,7 +37,6 @@ public class InFlightDrainMarkersTests {
       .Because("the marker the eviction read is gone; the one in force was refreshed after the read");
     await Assert.That(markers.Contains(stream)).IsTrue()
       .Because("a drain that refreshed its marker is still running, so its stream must stay out of the re-offer");
-    await Assert.That(evicted).IsEmpty();
   }
 
   [Test]

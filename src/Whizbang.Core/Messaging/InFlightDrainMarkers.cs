@@ -23,8 +23,9 @@ namespace Whizbang.Core.Messaging;
 /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/InFlightDrainMarkersTests.cs</tests>
 internal sealed class InFlightDrainMarkers {
-  /// <summary>The maximum age a channel built without one uses.</summary>
-  internal static readonly TimeSpan DefaultMaxAge = TimeSpan.FromSeconds(600);
+  /// <summary>The maximum age a channel built without one uses: <see cref="Workers.ClaimWorkerOptions.InFlightDrainMaxAgeSeconds"/>'s default.</summary>
+  internal static readonly TimeSpan DefaultMaxAge =
+    TimeSpan.FromSeconds(Workers.ClaimWorkerOptions.DEFAULT_IN_FLIGHT_DRAIN_MAX_AGE_SECONDS);
 
   private readonly ConcurrentDictionary<Guid, long> _markers = new();
   private readonly TimeProvider _time;
@@ -77,9 +78,14 @@ internal sealed class InFlightDrainMarkers {
   /// <summary>
   /// Evicts the marker <paramref name="observed"/> was read from, unless a drain refreshed it after the read.
   /// </summary>
+  /// <remarks>
+  /// Removed by key and value (#3218). An eviction reads a marker, finds it lapsed and removes it; a drain that refreshed
+  /// the marker between the read and the removal is still running, and removing by key alone threw its fresh marker
+  /// away, so its stream was offered again while it drained.
+  /// </remarks>
   /// <returns>Whether the marker was evicted.</returns>
   internal bool RemoveIfUnchanged(KeyValuePair<Guid, long> observed) {
-    if (!_markers.TryRemove(observed.Key, out _)) {
+    if (!_markers.TryRemove(observed)) {
       return false;
     }
     _evicted?.Invoke(observed.Key);

@@ -813,6 +813,7 @@ Whizbang:Workers:Claim:ClaimWindowGrowthStep
 Whizbang:Workers:Claim:Enabled
 Whizbang:Workers:Claim:EnableSafetyNetPoll
 Whizbang:Workers:Claim:FreshWorkShare
+Whizbang:Workers:Claim:InFlightDrainMaxAgeSeconds
 Whizbang:Workers:Claim:LeaseSeconds
 Whizbang:Workers:Claim:MaxOutboxRowsPerBatch
 Whizbang:Workers:Claim:MaxOutstandingInboxRows
