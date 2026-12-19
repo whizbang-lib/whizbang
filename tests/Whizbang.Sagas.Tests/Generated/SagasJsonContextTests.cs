@@ -8,6 +8,7 @@ using Whizbang.Core;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Serialization;
 using Whizbang.Sagas;
+using Whizbang.Sagas.Generated;
 
 namespace Whizbang.Sagas.Tests.Generated;
 
@@ -323,5 +324,31 @@ public class SagasJsonContextTests {
     registerMethod!.Invoke(null, null);
     registerMethod.Invoke(null, null);
     await Assert.That(JsonContextRegistry.RegisteredCount).IsEqualTo(beforeCount);
+  }
+
+  [Test]
+  public async Task EveryCatalogedFrameworkMessage_RegistersItsWireNames_FromTheCatalogListAsync() {
+    // #3221: the one list the catalog serves is the list the initializer registers wire names from.
+    var binder = new Whizbang.Core.Messaging.MultiPassMessageTypeBinder();
+
+    foreach (var message in SagasMessageTypeCatalog.Messages.Where(m => m.Entry.Type != typeof(SagaEventBase))) {
+      var envelopeType = typeof(MessageEnvelope<>).MakeGenericType(message.Entry.Type);
+      await Assert.That(binder.Bind(TypeNameFormatter.AssemblyQualifiedName(envelopeType))).IsEqualTo(envelopeType);
+    }
+  }
+
+  [Test]
+  public async Task AFormerNameRecordedWithItsAssembly_RegistersAsRecorded_BareAndInItsEnvelopeAsync() {
+    // A former name with an assembly is a type that moved from another assembly: its old messages carry that name.
+    const string formerName = "Whizbang.Sagas.Tests.Moved.SagaCommittedEventBeforeTheMove, Whizbang.Sagas.Tests.MovedFrom";
+    var entry = SagasMessageTypeCatalog.Messages.Single(m => m.Entry.Type == typeof(SagaCommittedEvent)).Entry
+      with { FormerNames = [formerName] };
+
+    SagasJsonContextInitializer.RegisterWireNames<SagaCommittedEvent, IEvent>(entry);
+
+    var binder = new Whizbang.Core.Messaging.MultiPassMessageTypeBinder();
+    await Assert.That(binder.Bind(formerName)).IsEqualTo(typeof(SagaCommittedEvent));
+    await Assert.That(binder.Bind(Whizbang.Core.Messaging.EnvelopeTypeNameHelper.Format(formerName)))
+      .IsEqualTo(typeof(MessageEnvelope<SagaCommittedEvent>));
   }
 }

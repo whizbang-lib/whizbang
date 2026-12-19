@@ -2,18 +2,18 @@
 // SPDX-License-Identifier: MIT
 
 using System.Reflection;
-using Assembly = System.Reflection.Assembly;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.Extensions.DependencyInjection;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
-using Microsoft.Extensions.DependencyInjection;
 using TUnit.Core;
 using Whizbang.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Serialization;
+using Assembly = System.Reflection.Assembly;
 
 namespace Whizbang.Packages.Component.Tests;
 
@@ -30,7 +30,8 @@ namespace Whizbang.Packages.Component.Tests;
 /// message type is one no consumer can name or handle: the framework's own are in-memory carriers that are never sent
 /// (a placeholder for an unresolvable composite child, the collective events a perspective sink builds). Interface and
 /// <see cref="object"/> envelopes are left out: they are deliberately unregistered by name, so a receiver falls back to
-/// the polymorphic envelope (WhizbangJsonContextTests).
+/// the polymorphic envelope (WhizbangJsonContextTests). So is a polymorphic base another message type derives from
+/// (the default saga event base): it is not sent as itself.
 /// </remarks>
 [Category("Component")]
 [Category("Serialization")]
@@ -63,6 +64,8 @@ public sealed class FrameworkWireNameTests {
   public async Task TheEnumeration_FindsTheKnownFrameworkWireTypesAsync() {
     // An independent fact: a discovery that silently finds too few would pass every check below.
     var found = _wireTypes().Select(w => w.Type).ToHashSet();
+    await Assert.That(found.Contains(typeof(Whizbang.Sagas.SagaEventBase))).IsFalse()
+      .Because("the default saga event base is the polymorphic base of the saga events, not a type sent as itself");
 
     foreach (var known in _knownWireTypes) {
       await Assert.That(found.Contains(known)).IsTrue().Because($"{known} is a framework wire type the enumeration missed");
@@ -160,16 +163,21 @@ public sealed class FrameworkWireNameTests {
     return comma < 0 ? string.Empty : full[comma..];
   }
 
-  private static IEnumerable<(string Package, Type Type)> _wireTypes() {
+  private static List<(string Package, Type Type)> _wireTypes() {
+    var found = new List<(string Package, Type Type)>();
     var seen = new HashSet<Type>();
     foreach (var package in _runtimePackageNames()) {
       var assembly = Assembly.Load(new AssemblyName(package));
       foreach (var type in _messageTypes(assembly).Concat(_envelopePayloads(assembly))) {
         if (seen.Add(type)) {
-          yield return (package, type);
+          found.Add((package, type));
         }
       }
     }
+    // A message type another one derives from is a polymorphic base, not sent as itself: its metadata, with its derived
+    // types, is the consuming service's generated context's to own (a framework registration of the base alone would
+    // shadow it).
+    return [.. found.Where(w => !found.Any(other => other.Type != w.Type && w.Type.IsAssignableFrom(other.Type)))];
   }
 
   private static IEnumerable<Type> _messageTypes(Assembly assembly) =>
@@ -223,9 +231,7 @@ public sealed class FrameworkWireNameTests {
     var services = new ServiceCollection();
     ServiceRegistrationCallbacks.MessageTypeCatalog!(services);
     using var provider = services.BuildServiceProvider();
-    return provider.GetRequiredService<IMessageTypeCatalog>().GetAll()
-      .SelectMany(entry => entry.FormerNames.Select(former => (entry.Type, _qualify(former, entry.Type.Assembly.GetName().Name!))))
-      .ToList();
+    return [.. provider.GetRequiredService<IMessageTypeCatalog>().GetAll().SelectMany(entry => entry.FormerNames.Select(former => (entry.Type, _qualify(former, entry.Type.Assembly.GetName().Name!))))];
   }
 
   private static string _qualify(string formerName, string assemblyName) =>
