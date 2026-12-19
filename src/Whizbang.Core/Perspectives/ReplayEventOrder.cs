@@ -45,6 +45,16 @@ namespace Whizbang.Core.Perspectives;
 /// newer one it preceded.
 /// </para>
 /// <para>
+/// <b>A composite's child takes its composite's place (#3216).</b> An ordinary composite carries no origin position, so its
+/// children are received without one, and each child's id is derived from the composite's: the composite's first 80 bits,
+/// then the child's ordinal, then a hash. Every event the composite's handling emitted shares those 80 bits, so a child's
+/// own id sorts at random against them, and a first child could be folded before the event that created its stream. Where
+/// the rules above would place an event with no position by its id, a child the receiver expanded (its first hop names the
+/// composite, and its id is <see cref="CompositeChildIdentity.ForChild(Guid, int, Type)"/> of it) is placed by its
+/// composite's id instead, which carries the composite's own emission ordinal, and its own id (its ordinal among its
+/// siblings) breaks the tie. Its SQL twin recognizes the same children from the stored first hop and type.
+/// </para>
+/// <para>
 /// Which of an origin's two positions decides first is the <see cref="StreamOrderRule"/> in force (#2994). Under
 /// <see cref="StreamOrderRule.VersionFirst"/> two events that both carry an origin stream version are ordered by it,
 /// whatever their commit sequences say: sequences stamped before the stamper followed a stream's versions can be inverted
@@ -94,7 +104,20 @@ public static class ReplayEventOrder {
   // an event of the origin with no origin position takes its place among them by its origin stream version, else its id.
   private static MessageEnvelope<IEvent>[] _inOriginOrderWithinTheirSlots(MessageEnvelope<IEvent>[] local, StreamOrderRule rule) =>
     InOriginOrderWithinTheirSlots(local, e => e.SourceServiceId, e => e.SourceCommitSequence, e => e.SourceStreamVersion,
-      e => e.MessageId.Value, rule);
+      e => e.MessageId.Value, rule, CompositeOf);
+
+  /// <summary>
+  /// The composite <paramref name="envelope"/> was expanded from (#3216): the message its first hop names as its cause,
+  /// when its id is the child id derived from that message, its ordinal and its type; otherwise null.
+  /// </summary>
+  /// <param name="envelope">A stored event.</param>
+  /// <returns>The composite's id, or null when the event is not a composite's derived child.</returns>
+  internal static Guid? CompositeOf(MessageEnvelope<IEvent> envelope) =>
+    envelope.Hops.Count > 0
+      && envelope.Hops[0].CausationId is { } cause
+      && CompositeChildIdentity.IsDerivedChild(envelope.MessageId.Value, cause.Value, envelope.Payload?.GetType())
+      ? cause.Value
+      : null;
 
   /// <summary>
   /// Deals each origin's items, in the origin's order, into the places that origin holds in <paramref name="local"/>
@@ -111,10 +134,15 @@ public static class ReplayEventOrder {
   /// <param name="originVersion">Its stream version at the origin; null (or zero or less) when it carries none.</param>
   /// <param name="id">Its id.</param>
   /// <param name="rule">The stream order rule in force.</param>
+  /// <param name="compositeOf">#3216: the composite an item was expanded from, or null when it is not a composite's derived
+  /// child. An item with no origin position that has one is placed by the composite's id, its own id breaking the tie.</param>
   /// <returns><paramref name="local"/>, each origin's items now in the origin's order.</returns>
   internal static T[] InOriginOrderWithinTheirSlots<T>(
       T[] local, Func<T, Guid> origin, Func<T, long> originSequence, Func<T, long?> originVersion, Func<T, Guid> id,
-      StreamOrderRule rule) {
+      StreamOrderRule rule, Func<T, Guid?> compositeOf) {
+    // #3216: the id an item without a position is placed by: its composite's, for a composite's child; its own otherwise.
+    Guid place(T item) =>
+      originSequence(item) <= 0 && originVersion(item) is not > 0 && compositeOf(item) is { } composite ? composite : id(item);
     var slotsByOrigin = new Dictionary<Guid, List<int>>();
     for (var i = 0; i < local.Length; i++) {
       var from = origin(local[i]);
@@ -129,7 +157,7 @@ public static class ReplayEventOrder {
     var ordered = local;
     foreach (var slots in slotsByOrigin.Values.Where(s => s.Count > 1)) {
       // Read before any write: each origin's slots are its own, so dealing one origin never moves another's events.
-      var inOriginOrder = _inOriginOrder([.. slots.Select(i => local[i])], originSequence, originVersion, id, rule);
+      var inOriginOrder = _inOriginOrder([.. slots.Select(i => local[i])], originSequence, originVersion, id, place, rule);
       for (var k = 0; k < slots.Count; k++) {
         ordered[slots[k]] = inOriginOrder[k];
       }
@@ -154,38 +182,43 @@ public static class ReplayEventOrder {
   /// <param name="originSequence">An event's commit sequence at the origin.</param>
   /// <param name="originVersion">An event's stream version at the origin.</param>
   /// <param name="id">An event's id.</param>
+  /// <param name="place">The id an event without a position is placed by (#3216).</param>
   /// <param name="rule">The stream order rule in force.</param>
   /// <returns>The same events in the origin's order.</returns>
   private static List<T> _inOriginOrder<T>(
-      List<T> events, Func<T, long> originSequence, Func<T, long?> originVersion, Func<T, Guid> id, StreamOrderRule rule) {
+      List<T> events, Func<T, long> originSequence, Func<T, long?> originVersion, Func<T, Guid> id, Func<T, Guid> place,
+      StreamOrderRule rule) {
     if (rule != StreamOrderRule.VersionFirst) {
-      return _bySequenceFirst(events, originSequence, originVersion, id);
+      return _bySequenceFirst(events, originSequence, originVersion, id, place);
     }
     List<T> backbone = [.. events
       .Where(e => originVersion(e) is > 0)
       .OrderBy(e => originVersion(e)!.Value)
       .ThenBy(e => id(e).ToString("D"), StringComparer.Ordinal)];
     if (backbone.Count == 0) {
-      return _bySequenceFirst(events, originSequence, originVersion, id);
+      return _bySequenceFirst(events, originSequence, originVersion, id, place);
     }
-    var others = _bySequenceFirst([.. events.Where(e => originVersion(e) is not > 0)], originSequence, static _ => null, id);
-    return others.Count == 0 ? backbone : _dealtAmongTheBackbone(backbone, others, originSequence, id);
+    var others = _bySequenceFirst([.. events.Where(e => originVersion(e) is not > 0)], originSequence, static _ => null, id, place);
+    return others.Count == 0 ? backbone : _dealtAmongTheBackbone(backbone, others, originSequence, id, place);
   }
 
   // Rule 2: each event without a version, in the order they have among themselves, just before the first backbone event
   // it precedes: by the commit sequences when both carry one, by id otherwise; after the backbone when it precedes none.
-  private static List<T> _dealtAmongTheBackbone<T>(List<T> backbone, List<T> others, Func<T, long> originSequence, Func<T, Guid> id) {
+  // #3216: an event with no position at all is compared by the id it is placed by (its composite's, for a composite's child).
+  private static List<T> _dealtAmongTheBackbone<T>(
+      List<T> backbone, List<T> others, Func<T, long> originSequence, Func<T, Guid> id, Func<T, Guid> place) {
     var (maxSequence, maxIdWithoutSequence, maxId) = _backboneMaxima(backbone, originSequence, id);
     var places = new List<T>?[backbone.Count + 1];
     foreach (var item in others) {
       var text = id(item).ToString("D");
       var sequence = originSequence(item);
-      var place = sequence > 0
+      var placeText = sequence > 0 ? text : place(item).ToString("D");
+      var at = sequence > 0
         ? Math.Min(
             _firstAbove(maxSequence, m => m > sequence),
             _firstAbove(maxIdWithoutSequence, m => string.CompareOrdinal(m, text) > 0))
-        : _firstAbove(maxId, m => string.CompareOrdinal(m, text) > 0);
-      (places[place] ??= []).Add(item);
+        : _firstAbove(maxId, m => string.CompareOrdinal(m, placeText) > 0);
+      (places[at] ??= []).Add(item);
     }
     var ordered = new List<T>(backbone.Count + others.Count);
     for (var i = 0; i <= backbone.Count; i++) {
@@ -238,9 +271,11 @@ public static class ReplayEventOrder {
   /// <param name="originSequence">An event's commit sequence at the origin.</param>
   /// <param name="originVersion">An event's stream version at the origin.</param>
   /// <param name="id">An event's id.</param>
+  /// <param name="place">The id an event without a position is placed by (#3216): its composite's, for a composite's child.
+  /// Events placed before the same one break a tie by it, then by their own id.</param>
   /// <returns>The same events in the origin's order.</returns>
   private static List<T> _bySequenceFirst<T>(
-      List<T> events, Func<T, long> originSequence, Func<T, long?> originVersion, Func<T, Guid> id) {
+      List<T> events, Func<T, long> originSequence, Func<T, long?> originVersion, Func<T, Guid> id, Func<T, Guid> place) {
     var positioned = new List<T>();
     var unpositioned = new List<T>();
     foreach (var item in events) {
@@ -253,30 +288,33 @@ public static class ReplayEventOrder {
     var (maxVersion, maxIdWithoutVersion, maxId) = _runningMaxima(positioned, versionOf, tieBreak);
 
     // A null running maximum (no positioned event without a version yet) compares below every id (CompareOrdinal).
-    int keyOf(T item) {
+    int keyOf(T item, string placeText) {
       var text = tieBreak(item);
       if (versionOf(item) is { } version) {
         return Math.Min(
           _firstAbove(maxVersion, v => v > version),
           _firstAbove(maxIdWithoutVersion, m => string.CompareOrdinal(m, text) > 0));
       }
-      return _firstAbove(maxId, m => string.CompareOrdinal(m, text) > 0);
+      return _firstAbove(maxId, m => string.CompareOrdinal(m, placeText) > 0);
     }
 
-    var keyed = new List<(int Key, bool Positioned, bool Versioned, long Version, string Id, T Item)>(
+    var keyed = new List<(int Key, bool Positioned, bool Versioned, long Version, string Place, string Id, T Item)>(
       positioned.Count + unpositioned.Count);
     for (var i = 0; i < positioned.Count; i++) {
-      keyed.Add((i, true, false, 0, tieBreak(positioned[i]), positioned[i]));
+      var text = tieBreak(positioned[i]);
+      keyed.Add((i, true, false, 0, text, text, positioned[i]));
     }
     foreach (var item in unpositioned) {
       var version = versionOf(item);
-      keyed.Add((keyOf(item), false, version.HasValue, version.GetValueOrDefault(), tieBreak(item), item));
+      var placeText = place(item).ToString("D");
+      keyed.Add((keyOf(item, placeText), false, version.HasValue, version.GetValueOrDefault(), placeText, tieBreak(item), item));
     }
     return [.. keyed
       .OrderBy(k => k.Key)
       .ThenBy(k => k.Positioned)
       .ThenBy(k => k.Versioned)
       .ThenBy(k => k.Version)
+      .ThenBy(k => k.Place, StringComparer.Ordinal)
       .ThenBy(k => k.Id, StringComparer.Ordinal)
       .Select(k => k.Item)];
   }

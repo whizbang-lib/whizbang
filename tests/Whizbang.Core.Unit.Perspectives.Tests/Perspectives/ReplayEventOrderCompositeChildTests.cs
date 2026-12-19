@@ -108,4 +108,49 @@ public class ReplayEventOrderCompositeChildTests {
 
     await _assertOrderAsync(ordered, h.Created, h.Child0, h.Child1, h.Renamed);
   }
+
+  /// <summary>
+  /// Only a composite's derived child takes its composite's place. An emission of the same cause without a position (its
+  /// first hop names the cause, and it shares the cause's 80 bits) keeps its own id, which already carries its emission
+  /// ordinal; so does a child that carries a position, which places it.
+  /// </summary>
+  [Test]
+  [Arguments(StreamOrderRule.VersionFirst)]
+  [Arguments(StreamOrderRule.SequenceFirst)]
+  public async Task Order_AnEmissionWithoutAPosition_AndAPositionedChild_KeepTheirOwnPlacesAsync(StreamOrderRule rule) {
+    var h = _handlingWhoseFirstChildSortsBelowCreation();
+    var emitted = new MessageEnvelope<IEvent>(MessageId.From(h.Renamed), new StreamRenamed(), [_hop(h.Cause)]) {
+      LocalStreamVersion = 1,
+      SourceServiceId = _origin,
+    };
+    var positionedChild = new MessageEnvelope<IEvent>(MessageId.From(h.Child0), new LineAdded(), [_hop(h.Composite)]) {
+      LocalStreamVersion = 2,
+      SourceServiceId = _origin,
+      SourceCommitSequence = 5,
+      SourceStreamVersion = 1,
+    };
+
+    var ordered = ReplayEventOrder.Order([
+      emitted,
+      positionedChild,
+      _positioned(h.Created, new StreamCreated(), local: 3, sequence: 10, version: 2, h.Cause)], rule);
+
+    await _assertOrderAsync(ordered, h.Child0, h.Created, h.Renamed);
+  }
+
+  [Test]
+  public async Task CompositeOf_NamesTheComposite_OnlyForItsDerivedChildAsync() {
+    var h = _handlingWhoseFirstChildSortsBelowCreation();
+
+    await Assert.That(ReplayEventOrder.CompositeOf(_child(h.Child0, h.Composite, local: 1))).IsEqualTo(h.Composite);
+    await Assert.That(ReplayEventOrder.CompositeOf(_child(h.Child0, h.Cause, local: 1))).IsNull()
+      .Because("a first hop naming another message is not the composite the id was derived from");
+    await Assert.That(ReplayEventOrder.CompositeOf(new MessageEnvelope<IEvent>(MessageId.From(h.Child0), new LineAdded(), []))).IsNull()
+      .Because("no first hop, no composite");
+    await Assert.That(ReplayEventOrder.CompositeOf(new MessageEnvelope<IEvent>(MessageId.From(h.Child0), new LineAdded(),
+      [new MessageHop { ServiceInstance = ServiceInstanceInfo.Unknown }]))).IsNull()
+      .Because("a first hop that names no cause names no composite");
+    await Assert.That(ReplayEventOrder.CompositeOf(new MessageEnvelope<IEvent>(MessageId.From(h.Child0), null!, [_hop(h.Composite)]))).IsNull()
+      .Because("an event whose payload is not read has no type to derive the id from");
+  }
 }
