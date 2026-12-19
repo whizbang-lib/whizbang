@@ -1003,8 +1003,11 @@ public static class ServiceCollectionExtensions {
     services.TryAddSingleton<Whizbang.Core.Perspectives.Sync.ISyncEventTracker, Whizbang.Core.Perspectives.Sync.SyncEventTracker>();
     services.TryAddSingleton<IGenerationProvider, DefaultGenerationProvider>();
     services.TryAddSingleton<IPerspectiveChannelWriter, PerspectiveChannelWriter>();
+    // #3218: the in-flight marker's age is the claim's setting, as where the worker pipeline registers the channel.
     services.TryAddSingleton<IPerspectiveDrainChannel>(
-      sp => new PerspectiveDrainChannel(sp.GetService<TimeProvider>()));
+      sp => new PerspectiveDrainChannel(
+        sp.GetService<TimeProvider>(),
+        TimeSpan.FromSeconds(sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Workers.ClaimWorkerOptions>>().Value.InFlightDrainMaxAgeSeconds)));
     services.TryAddSingleton<Whizbang.Core.Workers.PerspectiveCompletionFlushWorker>();
     services.TryAddSingleton<Whizbang.Core.Workers.FailureFlushWorker>();
     services.TryAddSingleton<Whizbang.Core.Workers.LeaseRenewalWorker>();

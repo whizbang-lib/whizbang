@@ -59,23 +59,19 @@ public interface IPerspectiveDrainChannel {
 /// <summary>Default unbounded channel implementation.</summary>
 /// <docs>operations/workers/perspective-worker#the-perspective-work-pipeline</docs>
 public sealed class PerspectiveDrainChannel : IPerspectiveDrainChannel {
-  private static readonly TimeSpan _defaultInFlightMaxAge = TimeSpan.FromSeconds(600);
   private readonly Channel<Guid> _channel;
-  private readonly ConcurrentDictionary<Guid, long> _inFlight = new();
+  private readonly InFlightDrainMarkers _inFlight;
   private readonly ConcurrentDictionary<Guid, string> _activePerspectives = new();
-  private readonly TimeProvider _timeProvider;
-  private readonly TimeSpan _inFlightMaxAge;
 
   /// <summary>Creates an unbounded channel — drain stream IDs are small and infrequent.</summary>
-  public PerspectiveDrainChannel() : this(null, _defaultInFlightMaxAge) { }
+  public PerspectiveDrainChannel() : this(null, InFlightDrainMarkers.DefaultMaxAge) { }
 
   /// <summary>Creates an unbounded channel with a custom clock.</summary>
-  public PerspectiveDrainChannel(TimeProvider? timeProvider) : this(timeProvider, _defaultInFlightMaxAge) { }
+  public PerspectiveDrainChannel(TimeProvider? timeProvider) : this(timeProvider, InFlightDrainMarkers.DefaultMaxAge) { }
 
   /// <summary>Creates an unbounded channel with a custom clock and in-flight marker expiration.</summary>
   public PerspectiveDrainChannel(TimeProvider? timeProvider, TimeSpan inFlightMaxAge) {
-    _timeProvider = timeProvider ?? TimeProvider.System;
-    _inFlightMaxAge = inFlightMaxAge > TimeSpan.Zero ? inFlightMaxAge : _defaultInFlightMaxAge;
+    _inFlight = new InFlightDrainMarkers(timeProvider, inFlightMaxAge, evicted: streamId => _activePerspectives.TryRemove(streamId, out _));
     _channel = Channel.CreateUnbounded<Guid>(new UnboundedChannelOptions {
       SingleReader = false,
       SingleWriter = false,
@@ -94,20 +90,14 @@ public sealed class PerspectiveDrainChannel : IPerspectiveDrainChannel {
   public bool TryWrite(Guid streamId) => _channel.Writer.TryWrite(streamId);
 
   /// <inheritdoc />
-  public bool IsInFlight(Guid streamId) {
-    _evictLapsed();
-    return _inFlight.ContainsKey(streamId);
-  }
+  public bool IsInFlight(Guid streamId) => _inFlight.Contains(streamId);
 
   /// <inheritdoc />
-  public void MarkDraining(Guid streamId) {
-    _evictLapsed();
-    _inFlight[streamId] = _timeProvider.GetUtcNow().UtcTicks;
-  }
+  public void MarkDraining(Guid streamId) => _inFlight.Mark(streamId);
 
   /// <inheritdoc />
   public void MarkDrained(Guid streamId) {
-    _inFlight.TryRemove(streamId, out _);
+    _inFlight.Clear(streamId);
     _activePerspectives.TryRemove(streamId, out _);
   }
 
@@ -126,20 +116,5 @@ public sealed class PerspectiveDrainChannel : IPerspectiveDrainChannel {
     _activePerspectives.TryGetValue(streamId, out var name) ? name : null;
 
   /// <inheritdoc />
-  public IEnumerable<Guid> InFlightStreams {
-    get {
-      _evictLapsed();
-      return _inFlight.Keys;
-    }
-  }
-
-  private void _evictLapsed() {
-    var cutoffTicks = (_timeProvider.GetUtcNow() - _inFlightMaxAge).UtcTicks;
-    foreach (var entry in _inFlight) {
-      if (entry.Value <= cutoffTicks) {
-        _inFlight.TryRemove(entry.Key, out _);
-        _activePerspectives.TryRemove(entry.Key, out _);
-      }
-    }
-  }
+  public IEnumerable<Guid> InFlightStreams => _inFlight.Streams;
 }
