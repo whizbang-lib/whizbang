@@ -75,18 +75,20 @@ public partial class PackedVectorExportInventoryTests {
       "#3077: reads a closing event's entity id, in the database, to arm again a run whose reclaim trigger dead-lettered"),
     ["wh_archive_stream"] = (Use.StorageCopy, "moves an archived stream's bodies to wh_event_archive in the stored form"),
     ["wh_truncate_stream_prefix"] = (Use.StorageCopy, "moves a truncated prefix's bodies to wh_event_archive in the stored form"),
-    ["wh_origin_position_resolve_unknown"] = (Use.InProcess,
-      "#2818: compares an event the origin answered unknown with its stream's positioned copies, in the database"),
     ["wh_trace_metadata"] = (Use.Export, "the trace store hands the payload to consumer code as a JsonElement"),
+    ["_wh_origin_copy_held"] = (Use.InProcess,
+      "#3184: the one legacy-child predicate compares a child's body with its stream's positioned origin copy, in the database"),
   };
 
   /// <summary>Every driver source whose SQL names a stored-body table, with how many times, and why its form is right.</summary>
   private static readonly Dictionary<string, (int Count, Use Use, string Reason)> _sources = new(StringComparer.Ordinal) {
-    ["src/Whizbang.Data.EFCore.Postgres/EFCoreWorkCoordinator.cs"] = (6, Use.Export,
+    ["src/Whizbang.Data.Postgres/ArchivedStreamHistorySql.cs"] = (1, Use.InProcess,
+      "#3193: reads an archived event's commit sequence by id, never a body"),
+    ["src/Whizbang.Data.EFCore.Postgres/EFCoreWorkCoordinator.cs"] = (7, Use.Export,
       "the redelivery selection sends bodies to a peer (integrity repair) and to the audit rebuild, both onto the "
       + "transport, so it reads the wire form; its other reads are the orphaned-lifecycle probe, (#3034) the window "
-      + "fold that counts archived history and (#3054) its probe for archived rows without a place, which read ids, "
-      + "flags and positions, never a body"),
+      + "fold that counts archived history, (#3054) its probe for archived rows without a place, and (#3200) the "
+      + "archived placed-child chunk fold, which read ids, flags, and positions, never a body"),
     ["src/Whizbang.Data.Dapper.Postgres/DapperPostgresEventStore.cs"] = (5, Use.InProcess,
       "the Dapper event store's reads and writes: typed through the generated readers, and its append writes through wh_append_event"),
     ["src/Whizbang.Data.EFCore.Postgres/Configuration/WhizbangModelBuilderExtensions.cs"] = (1, Use.InProcess,

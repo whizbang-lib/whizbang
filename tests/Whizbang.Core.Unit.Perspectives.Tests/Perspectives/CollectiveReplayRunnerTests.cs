@@ -962,25 +962,50 @@ public class CollectiveReplayRunnerTests {
     await Assert.That(start.Follows(before)).IsFalse().Because("the start's own position is not after it");
   }
 
+  // #3154: an event is placed by its commit sequence only. The stamper numbers an event after every event it numbered
+  // before (migration 197), so an unstamped collective follows a stamped start, and a stamped one precedes an unstamped
+  // start, whatever their ids say: a derived id keeps its cause's timestamp (#2274), so an id is never a commit order.
   [Test]
-  public async Task AStart_ComparesMessageIds_WhenTheCollectiveCarriesNoCommitSequenceAsync() {
-    var earlier = _collective(commitSequence: null);
-    var start = new CollectiveReplayStart("tenant-a", TrackedGuid.New().Value, AfterCommitSequence: 10);
-    var later = _collective(commitSequence: null);
+  public async Task AStart_IsFollowedByEveryUnstampedCollective_WhateverItsIdAsync() {
+    var start = new CollectiveReplayStart("tenant-a", _newerId, AfterCommitSequence: 10);
+    var derived = _collective(commitSequence: null, _olderId);
 
-    await Assert.That(start.Follows(earlier)).IsFalse();
-    await Assert.That(start.Follows(later)).IsTrue();
+    await Assert.That(start.Follows(derived)).IsTrue()
+      .Because("an unstamped collective is numbered after every stamped event, the start's included, though its id sorts before it");
   }
 
   [Test]
-  public async Task AStart_ComparesMessageIds_WhenItCarriesNoCommitSequenceAsync() {
-    var earlier = _collective(commitSequence: 5);
-    var start = new CollectiveReplayStart("tenant-a", TrackedGuid.New().Value, AfterCommitSequence: null);
-    var later = _collective(commitSequence: 1);
+  public async Task AnUnstampedStart_IsFollowedByNoStampedCollective_WhateverItsIdAsync() {
+    var start = new CollectiveReplayStart("tenant-a", _olderId, AfterCommitSequence: null);
+    var stamped = _collective(commitSequence: 1, _newerId);
 
-    await Assert.That(start.Follows(earlier)).IsFalse();
-    await Assert.That(start.Follows(later)).IsTrue().Because("without the start's sequence the ids decide, whatever the collective's");
+    await Assert.That(start.Follows(stamped)).IsFalse()
+      .Because("a stamped collective was numbered before the start's event, which is still waiting for its number");
   }
+
+  [Test]
+  public async Task AnUnstampedStart_IsFollowedByAnUnstampedCollective_WhateverItsIdAsync() {
+    var start = new CollectiveReplayStart("tenant-a", _newerId, AfterCommitSequence: null);
+    var derived = _collective(commitSequence: null, _olderId);
+
+    await Assert.That(start.Follows(derived)).IsTrue()
+      .Because("neither is numbered yet; the collective folds, as one past a snapshot's mark does, and never by its id");
+  }
+
+  // #3154: a start is named by its sequence as well as by its event, as the missed fan-out lookup names it (FanOutKeyTaken),
+  // so the two read the same start the same way.
+  [Test]
+  public async Task AStartNamingOnlyACommitSequence_IsPlacedByItAsync() {
+    var start = new CollectiveReplayStart("tenant-a", AfterEventId: null, AfterCommitSequence: 10);
+
+    await Assert.That(start.NamesAStart).IsTrue();
+    await Assert.That(start.Follows(_collective(commitSequence: 10))).IsFalse().Because("the start's own position is not after it");
+    await Assert.That(start.Follows(_collective(commitSequence: 11))).IsTrue();
+  }
+
+  // A derived id keeps an older cause's timestamp, so it sorts before an id minted for the start.
+  private static readonly Guid _olderId = Guid.CreateVersion7(DateTimeOffset.UnixEpoch.AddYears(40));
+  private static readonly Guid _newerId = Guid.CreateVersion7(DateTimeOffset.UnixEpoch.AddYears(50));
 
   // #1963: a snapshot that records how far its row's collectives were complete is started from that mark, not from its
   // event: a collective in flight when it was taken counts as after it, whatever its position against the event.
@@ -1009,8 +1034,8 @@ public class CollectiveReplayRunnerTests {
     await Assert.That(() => new CollectiveReplayStart(null).Follows(null!)).ThrowsExactly<ArgumentNullException>();
   }
 
-  private static MessageEnvelope<IEvent> _collective(long? commitSequence) {
-    var envelope = GeneratedRunners.Envelope(new PermissionsBulkGranted());
+  private static MessageEnvelope<IEvent> _collective(long? commitSequence, Guid? id = null) {
+    var envelope = GeneratedRunners.Envelope(new PermissionsBulkGranted(), messageId: id is Guid given ? new MessageId(given) : null);
     envelope.LocalCommitSequence = commitSequence;
     return envelope;
   }

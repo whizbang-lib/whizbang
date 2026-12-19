@@ -128,12 +128,13 @@ public interface ISagaEventEmitter {
   /// <remarks>
   /// For background work with no request of its own that must read a tenant's records before it
   /// publishes, such as the stranded-saga sweep: a repository reading through a tenant-scoped lens
-  /// refuses to run without an ambient tenant. <see langword="null"/> runs the work in the caller's own
-  /// context, unchanged. The default ignores the tenant and runs the work as is, for an emitter with no
-  /// notion of scope.
+  /// refuses to run without an ambient tenant. <see langword="null"/> runs the work as the system for all
+  /// tenants (#3162), the context <see cref="PublishOnceInTenantAsync{TEvent}"/> publishes in with no tenant,
+  /// so a trigger the work publishes carries a scope its receiver accepts. The default ignores the tenant
+  /// and runs the work as is, for an emitter with no notion of scope.
   /// </remarks>
   /// <typeparam name="TResult">What the work returns.</typeparam>
-  /// <param name="tenantId">The tenant to run in, or <see langword="null"/> for the caller's context.</param>
+  /// <param name="tenantId">The tenant to run in, or <see langword="null"/> for all tenants.</param>
   /// <param name="work">The work to run; receives <paramref name="cancellationToken"/>.</param>
   /// <param name="cancellationToken">Passed to the work.</param>
   /// <returns>The work's result.</returns>

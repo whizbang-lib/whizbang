@@ -50,11 +50,22 @@ public interface IOutboxDrainChannel {
 /// <summary>Default unbounded channel implementation.</summary>
 /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
 public sealed class OutboxDrainChannel : IOutboxDrainChannel {
+  private static readonly TimeSpan _defaultInFlightMaxAge = TimeSpan.FromSeconds(600);
   private readonly Channel<Guid> _channel;
-  private readonly ConcurrentDictionary<Guid, byte> _inFlight = new();
+  private readonly ConcurrentDictionary<Guid, long> _inFlight = new();
+  private readonly TimeProvider _timeProvider;
+  private readonly TimeSpan _inFlightMaxAge;
 
   /// <summary>Unbounded channel — drain stream IDs are small (16 bytes each) and bounded by the active stream set.</summary>
-  public OutboxDrainChannel() {
+  public OutboxDrainChannel() : this(null, _defaultInFlightMaxAge) { }
+
+  /// <summary>Unbounded channel with a custom clock.</summary>
+  public OutboxDrainChannel(TimeProvider? timeProvider) : this(timeProvider, _defaultInFlightMaxAge) { }
+
+  /// <summary>Unbounded channel with a custom clock and in-flight marker expiration.</summary>
+  public OutboxDrainChannel(TimeProvider? timeProvider, TimeSpan inFlightMaxAge) {
+    _timeProvider = timeProvider ?? TimeProvider.System;
+    _inFlightMaxAge = inFlightMaxAge > TimeSpan.Zero ? inFlightMaxAge : _defaultInFlightMaxAge;
     _channel = Channel.CreateUnbounded<Guid>(new UnboundedChannelOptions {
       SingleReader = false,
       SingleWriter = false,
@@ -73,14 +84,34 @@ public sealed class OutboxDrainChannel : IOutboxDrainChannel {
   public bool TryWrite(Guid streamId) => _channel.Writer.TryWrite(streamId);
 
   /// <inheritdoc />
-  public bool IsInFlight(Guid streamId) => _inFlight.ContainsKey(streamId);
+  public bool IsInFlight(Guid streamId) {
+    _evictLapsed();
+    return _inFlight.ContainsKey(streamId);
+  }
 
   /// <inheritdoc />
-  public void MarkDraining(Guid streamId) => _inFlight[streamId] = 1;
+  public void MarkDraining(Guid streamId) {
+    _evictLapsed();
+    _inFlight[streamId] = _timeProvider.GetUtcNow().UtcTicks;
+  }
 
   /// <inheritdoc />
   public void MarkDrained(Guid streamId) => _inFlight.TryRemove(streamId, out _);
 
   /// <inheritdoc />
-  public IEnumerable<Guid> InFlightStreams => _inFlight.Keys;
+  public IEnumerable<Guid> InFlightStreams {
+    get {
+      _evictLapsed();
+      return _inFlight.Keys;
+    }
+  }
+
+  private void _evictLapsed() {
+    var cutoffTicks = (_timeProvider.GetUtcNow() - _inFlightMaxAge).UtcTicks;
+    foreach (var entry in _inFlight) {
+      if (entry.Value <= cutoffTicks) {
+        _inFlight.TryRemove(entry.Key, out _);
+      }
+    }
+  }
 }

@@ -54,29 +54,61 @@ public class FanOutMissedRewindSqlTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task AStartWithNoCommitSequence_IsComparedById_AndNoStartFollowsEveryEventAsync() {
+  public async Task AKeyWithNoStart_FollowsEveryEventAsync() {
     var (customer, order) = (Guid.CreateVersion7(), Guid.CreateVersion7());
     var early = await _appendAsync(customer, _renamed(customer, "early"));
     var placed = await _appendAsync(order, new FanOutReplayOrderShipped { OrderId = order, Status = "Placed" });
     await _cursorAsync(order, placed);
 
-    await Assert.That(await _lookupAsync(order, placed, customer, folded: [], new FanOutKeyTaken(customer, null, placed))).IsEqualTo(0)
-      .Because("by id the rename was minted before the event that took the key");
     await Assert.That(await _lookupAsync(order, placed, customer, folded: [], new FanOutKeyTaken(customer, null, null))).IsEqualTo(1)
       .Because($"a key with no start follows every event, {early} included");
   }
 
+  /// <summary>
+  /// #3154: the key's event is not stamped yet. A stamped rename was numbered before it, so it does not follow the key,
+  /// though its id was minted after the key's event; an unstamped one will be numbered after it, so it does, though its id
+  /// was derived from an older cause (#2274). The order is the commit sequence's alone, never the ids'.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/multi-stream#live-comes-out-as-replay</docs>
   [Test]
-  public async Task AnUnstampedForeignEvent_IsComparedById_AgainstTheStartAsync() {
+  public async Task AKeyTakenAtAnUnstampedEvent_IsFollowedByAnUnstampedFanOut_AndByNoStampedOne_WhateverTheirIdsAsync() {
     var (customer, order) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    var derivedId = Guid.CreateVersion7(DateTimeOffset.UnixEpoch.AddYears(40));
+    var placed = await _appendAsync(order, new FanOutReplayOrderShipped { OrderId = order, Status = "Placed" });
+    var stamped = await _appendAsync(customer, _renamed(customer, "stamped"));
+    await _unstampAsync(placed);
+    await _cursorAsync(order, placed);
+    var key = new FanOutKeyTaken(customer, null, placed);
+
+    await Assert.That(stamped.CompareTo(placed)).IsGreaterThan(0).Because("the control: by id the stamped rename sorts after the key's event");
+    await Assert.That(await _lookupAsync(order, placed, customer, folded: [], key)).IsEqualTo(0)
+      .Because("a stamped rename was numbered before the key's event, which is still waiting for its number");
+
+    var derived = await _appendAsync(customer, _renamed(customer, "derived"), id: derivedId);
+    await _unstampAsync(derived);
+    await Assert.That(derived.CompareTo(placed)).IsLessThan(0).Because("the control: by id the derived rename sorts before the key's event");
+    await Assert.That(await _lookupAsync(order, placed, customer, folded: [], key)).IsEqualTo(1)
+      .Because("an unstamped rename the sink applied is numbered after every stamped event, and is not placed before the key by its id");
+  }
+
+  /// <summary>#3154: a stamped key is followed by an unstamped fan-out whose id was derived from an older cause.</summary>
+  /// <docs>fundamentals/perspectives/multi-stream#live-comes-out-as-replay</docs>
+  [Test]
+  public async Task AStampedKey_IsFollowedByAnUnstampedFanOut_WhoseIdSortsBeforeItAsync() {
+    var (customer, order) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    var derivedId = Guid.CreateVersion7(DateTimeOffset.UnixEpoch.AddYears(40));
     var placed = await _appendAsync(order, new FanOutReplayOrderShipped { OrderId = order, Status = "Placed" });
     await _cursorAsync(order, placed);
-    var late = await _appendAsync(customer, _renamed(customer, "late"));
-    await _executeAsync($"UPDATE wh_event_store SET commit_sequence = NULL WHERE event_id = '{late}'");
+    var late = await _appendAsync(customer, _renamed(customer, "late"), id: derivedId);
+    await _unstampAsync(late);
 
+    await Assert.That(late.CompareTo(placed)).IsLessThan(0).Because("the control: by id the rename sorts before the key's event");
     await Assert.That(await _lookupAsync(order, placed, customer, folded: [])).IsEqualTo(1)
-      .Because("with no commit sequence the rename is placed by its id, minted after the event that took the key");
+      .Because("the rename will be numbered after the stamped event that took the key, whatever its id");
   }
+
+  private Task _unstampAsync(Guid eventId) =>
+    _executeAsync($"UPDATE wh_event_store SET commit_sequence = NULL WHERE event_id = '{eventId}'");
 
   private static FanOutReplayCustomerRenamed _renamed(Guid customer, string name) => new() { CustomerId = customer, Name = name };
 
@@ -91,11 +123,11 @@ public class FanOutMissedRewindSqlTests : EFCoreTestBase {
       CancellationToken.None);
   }
 
-  private async Task<Guid> _appendAsync<TEvent>(Guid stream, TEvent payload, string tenant = TENANT) where TEvent : IEvent {
-    var id = Guid.CreateVersion7();
+  private async Task<Guid> _appendAsync<TEvent>(Guid stream, TEvent payload, string tenant = TENANT, Guid? id = null) where TEvent : IEvent {
+    id ??= Guid.CreateVersion7();
     await using (var context = new WorkCoordinationDbContext(DbContextOptions)) {
       await new EFCoreEventStore<WorkCoordinationDbContext>(context).AppendAsync(stream, new MessageEnvelope<TEvent> {
-        MessageId = new MessageId(id),
+        MessageId = new MessageId(id.Value),
         Payload = payload,
         DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
         Hops = [new MessageHop {
@@ -109,7 +141,7 @@ public class FanOutMissedRewindSqlTests : EFCoreTestBase {
     // The scope column, as the store's emit chain writes it; a direct append leaves it to the hops.
     await _executeAsync($"UPDATE wh_event_store SET scope = jsonb_build_object('t', '{tenant}') WHERE event_id = '{id}'");
     await _executeAsync("SELECT stamp_pending_commit_sequences()");
-    return id;
+    return id.Value;
   }
 
   private Task _cursorAsync(Guid order, Guid last) =>

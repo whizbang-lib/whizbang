@@ -59,6 +59,7 @@ public sealed partial class MaintenanceLane : IMaintenanceLane, IAsyncDisposable
   private readonly Func<int, RecyclingLaneConnection> _slotFactory;
   private readonly RecyclingLaneConnection?[] _slots;
   private readonly bool[] _busy;
+  private readonly string?[] _holders;
   private readonly LinkedList<Waiter> _waiters = new();
   private readonly ILogger _logger;
   private readonly TimeProvider _timeProvider;
@@ -70,6 +71,7 @@ public sealed partial class MaintenanceLane : IMaintenanceLane, IAsyncDisposable
     _slotFactory = slotFactory;
     _slots = new RecyclingLaneConnection?[size];
     _busy = new bool[size];
+    _holders = new string?[size];
     _logger = logger;
     _timeProvider = timeProvider;
   }
@@ -108,8 +110,13 @@ public sealed partial class MaintenanceLane : IMaintenanceLane, IAsyncDisposable
   }
 
   /// <inheritdoc />
-  public async ValueTask<IMaintenanceLaneLease> AcquireAsync(MaintenanceLaneSlot slot, CancellationToken cancellationToken) {
+  public ValueTask<IMaintenanceLaneLease> AcquireAsync(MaintenanceLaneSlot slot, CancellationToken cancellationToken) =>
+    AcquireAsync(slot, borrower: null, cancellationToken);
+
+  /// <inheritdoc />
+  public async ValueTask<IMaintenanceLaneLease> AcquireAsync(MaintenanceLaneSlot slot, string? borrower, CancellationToken cancellationToken) {
     cancellationToken.ThrowIfCancellationRequested();
+    var normalizedBorrower = _normalizeBorrower(borrower);
     Waiter waiter;
     lock (_lock) {
       ObjectDisposedException.ThrowIf(_disposed, this);
@@ -118,10 +125,11 @@ public sealed partial class MaintenanceLane : IMaintenanceLane, IAsyncDisposable
       foreach (var candidate in _candidates(slot)) {
         if (!_busy[candidate - 1]) {
           _busy[candidate - 1] = true;
+          _holders[candidate - 1] = normalizedBorrower;
           return new Lease(this, candidate);
         }
       }
-      waiter = new Waiter(slot);
+      waiter = new Waiter(slot, normalizedBorrower);
       _waiters.AddLast(waiter);
     }
     return new Lease(this, await _waitAsync(waiter, cancellationToken).ConfigureAwait(false));
@@ -138,6 +146,7 @@ public sealed partial class MaintenanceLane : IMaintenanceLane, IAsyncDisposable
       for (var i = 0; i < Size; i++) {
         if (!_busy[i] && _slots[i] is { HoldsConnection: true } open) {
           _busy[i] = true;
+          _holders[i] = "role-release";
           idle.Add((i + 1, open));
         }
       }
@@ -207,7 +216,7 @@ public sealed partial class MaintenanceLane : IMaintenanceLane, IAsyncDisposable
       try {
         return await waiter.Served.Task.WaitAsync(LongWait, _timeProvider, cancellationToken).ConfigureAwait(false);
       } catch (TimeoutException) {
-        LogLongWait(_logger, waiter.Slot, (int)LongWait.TotalSeconds, Size);
+        LogLongWait(_logger, waiter.Slot, waiter.Borrower, (int)LongWait.TotalSeconds, Size, _describeHolders(waiter.Slot));
         return await waiter.Served.Task.WaitAsync(MaxWait - LongWait, _timeProvider, cancellationToken).ConfigureAwait(false);
       }
     } catch (Exception ex) when (ex is TimeoutException or OperationCanceledException) {
@@ -267,20 +276,39 @@ public sealed partial class MaintenanceLane : IMaintenanceLane, IAsyncDisposable
       for (var node = _waiters.First; node is not null; node = node.Next) {
         if (_canServe(node.Value.Slot, number)) {
           _waiters.Remove(node);
+          _holders[number - 1] = node.Value.Borrower;
           node.Value.Served.TrySetResult(number);
           return;
         }
       }
+      _holders[number - 1] = null;
       _busy[number - 1] = false;
     }
   }
 
-  [LoggerMessage(Level = LogLevel.Warning,
-    Message = "A {Slot} borrower has waited {Seconds} s for a maintenance lane slot ({Size} slots); every slot it may use is busy")]
-  private static partial void LogLongWait(ILogger logger, MaintenanceLaneSlot slot, int seconds, int size);
+  private string _describeHolders(MaintenanceLaneSlot waitingSlot) {
+    lock (_lock) {
+      var parts = new List<string>();
+      for (var i = 0; i < Size; i++) {
+        var number = i + 1;
+        if (_busy[i] && _canServe(waitingSlot, number)) {
+          parts.Add($"slot {number}: {_holders[i]}");
+        }
+      }
+      return string.Join(", ", parts);
+    }
+  }
 
-  private sealed class Waiter(MaintenanceLaneSlot slot) {
+  private static string _normalizeBorrower(string? borrower) =>
+    string.IsNullOrWhiteSpace(borrower) ? "unknown" : borrower;
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "A {Slot} borrower ({WaitingBorrower}) has waited {Seconds} s for a maintenance lane slot ({Size} slots); every slot it may use is busy (held by: {HoldingBorrowers})")]
+  private static partial void LogLongWait(ILogger logger, MaintenanceLaneSlot slot, string waitingBorrower, int seconds, int size, string holdingBorrowers);
+
+  private sealed class Waiter(MaintenanceLaneSlot slot, string borrower) {
     public MaintenanceLaneSlot Slot { get; } = slot;
+    public string Borrower { get; } = borrower;
     public TaskCompletionSource<int> Served { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
   }
 

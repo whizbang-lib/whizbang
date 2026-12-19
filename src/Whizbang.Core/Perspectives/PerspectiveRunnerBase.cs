@@ -1757,7 +1757,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       state.Events[0].MessageId.Value,
       [.. held.Select(key => {
         var start = taken.StartOf(key);
-        return new global::Whizbang.Core.Perspectives.FanOutKeyTaken(key, start.AfterCommitSequence, start.AfterEventId);
+        // #3154: where the row took the key, as CollectiveReplayStart.Follows reads it: the start's sequence (a snapshot's
+        // mark included), so the lookup decides "after the key" by the same rule.
+        return new global::Whizbang.Core.Perspectives.FanOutKeyTaken(key, start.StartSequence, start.AfterEventId);
       })],
       (IReadOnlyCollection<Guid>?)state.FoldedFanOuts ?? []);
     _ = await _collectiveReplayApplier!.RewindIfFanOutsMissedAsync(typeof(TModel), check, cancellationToken);
@@ -4342,10 +4344,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     var unchangedReason = global::Whizbang.Core.Perspectives.PerspectiveRowUnchangedReason.Unreported;
 
     // Single atomic write at the end - lenses see pre-replay data until this point.
-    // Checkpoint at the replay FRONTIER (max id / max local sequence applied): the floor's
-    // meaning is "everything at or below is applied", and a frontier below the stored floor
-    // would be refused by the upsert's cross-pod lost-update guard - discarding the very
-    // correction the rewind computed.
+    // Checkpoint at the replay's last event by stream version (#3153; the id frontier only where the store gives no
+    // versions) and the max local sequence applied: a position below the stored one would be refused by the upsert's
+    // ordering guard, discarding the very correction the rewind computed.
     if (eventsProcessed > 0) {
       (rowChanged, unchangedReason, var writtenSnapshot) = await _writeReplayRowAsync(outcome, cancellationToken);
       _reportPurgedEventsSkipped(perspectiveName, streamId, outcome.PurgedEventsSkipped);
@@ -4563,11 +4564,13 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     var unchangedReason = global::Whizbang.Core.Perspectives.PerspectiveRowUnchangedReason.Unreported;
     var rebuilding = global::Whizbang.Core.Messaging.ProcessingModeAccessor.Current
         is global::Whizbang.Core.Messaging.ProcessingMode.Rebuild;
-    // #2519: the row holds the floor's events as well as the ones replayed after it, so its stamp is the id frontier of
-    // both. Taken from the replayed events alone, it named the highest id read after the floor; when the floor's event
-    // has the stream's highest id (events derived from an older cause, stored after a newer one), that sat below the id
-    // the row is stamped at, and a versioned-apply row refused the replay's write.
-    var checkpointEventId = _idFrontierWithFloor(outcome.FrontierEventId ?? lastSuccessfulEventId!.Value, outcome.ReplayFromEventId);
+    // #3153: the row is stamped at its last event in the stream's order, the replayed event with the highest version, which
+    // is the position the store's versioned guard compares. Stamped at the highest id, a replay of a stream whose ids run
+    // against its versions named a position below the row's own, and the write that carried the correction was refused.
+    // The id frontier stays only for a store that gives no versions, where the id is the one order left; it is taken with
+    // the floor's event (#2519), which the restored snapshot holds and whose id can sort above every one replayed after it.
+    var checkpointEventId = outcome.LastInStream.Position
+        ?? _idFrontierWithFloor(outcome.FrontierEventId ?? lastSuccessfulEventId!.Value, outcome.ReplayFromEventId);
     var replayCheckpointCommitSequence = outcome.FrontierCommitSequence
         ?? await _eventStore.GetCommitSequenceAsync(checkpointEventId, cancellationToken);
     // Issue #1002: the snapshot below follows every rewind that applied something, when snapshots are on.

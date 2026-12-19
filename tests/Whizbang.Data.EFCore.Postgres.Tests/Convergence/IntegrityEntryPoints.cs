@@ -24,6 +24,9 @@ internal enum EntryPointRole {
 /// <param name="Era">The era it settles, for a step that settles old data.</param>
 /// <param name="Why">What it does, for a step that settles an era, and why, for every role but the cycle and the wire.</param>
 internal sealed record EntryPointClass(EntryPointRole Role, IntegrityMechanism? Mechanism, IntegrityEra? Era, string? Why) {
+  /// <summary>#3169: further mechanisms the same entry point drives, as one run of it (the audit's local half).</summary>
+  public IReadOnlyList<IntegrityMechanism> Also { get; init; } = [];
+
   public static EntryPointClass Cycle(IntegrityMechanism m) => new(EntryPointRole.Cycle, m, null, null);
 
   public static EntryPointClass Wire(IntegrityMechanism m) => new(EntryPointRole.Wire, m, null, null);
@@ -56,7 +59,8 @@ internal static class IntegrityEntryPoints {
     // ── driven by the convergence cycle ──
     ["MaintenanceWorker"] = EntryPointClass.Cycle(IntegrityMechanism.Folds),
     ["IntegrityCheckpointWorker"] = EntryPointClass.Cycle(IntegrityMechanism.Checkpoint),
-    ["IntegrityAuditWorker"] = EntryPointClass.Cycle(IntegrityMechanism.AuditSealAndReAnswer),
+    // #3169: one audit cycle runs the local half too: the coverage walk and its capped rebuilds.
+    ["IntegrityAuditWorker"] = EntryPointClass.Cycle(IntegrityMechanism.AuditSealAndReAnswer) with { Also = [IntegrityMechanism.LocalRebuild] },
     ["RepairDrainWorker"] = EntryPointClass.Cycle(IntegrityMechanism.RepairAndRedelivery),
     ["IntegrityLedgerRecheckWorker"] = EntryPointClass.Cycle(IntegrityMechanism.Recheck),
     ["OriginPositionFillStep"] = EntryPointClass.Cycle(IntegrityMechanism.PositionFill),
@@ -200,6 +204,8 @@ internal static class IntegrityEntryPoints {
     ["EventTypeBytesSampler"] = EntryPointClass.NotIntegrity(METRICS),
     // #3087: counts the live instances by the integrity level each heartbeat says, for a gauge; it reads the registry only.
     ["IntegrityLevelReportStep"] = EntryPointClass.NotIntegrity(METRICS),
+    ["LegacyCompositeChildHealthStep"] = EntryPointClass.NotIntegrity(
+      "records the identification's count of legacy duplicates as a health fact for the report (#3184); it moves no history"),
     ["NotifyDebounceStatsCollector"] = EntryPointClass.NotIntegrity(METRICS),
     ["PendingReclamationSampler"] = EntryPointClass.NotIntegrity(METRICS),
     ["TableStatisticsCollector"] = EntryPointClass.NotIntegrity(METRICS),

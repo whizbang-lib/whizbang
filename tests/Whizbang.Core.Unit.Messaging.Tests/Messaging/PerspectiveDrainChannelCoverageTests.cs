@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Threading.Channels;
+using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -46,6 +47,20 @@ public class PerspectiveDrainChannelCoverageTests {
     await Assert.That(ch.IsInFlight(sid)).IsTrue();
 
     ch.MarkDrained(sid);
+    await Assert.That(ch.IsInFlight(sid)).IsFalse();
+  }
+
+  [Test]
+  public async Task PerspectiveDrainChannel_NonPositiveMaxAge_FallsBackToDefaultExpiryAsync() {
+    var time = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+    var ch = new PerspectiveDrainChannel(time, TimeSpan.Zero);
+    var sid = Guid.NewGuid();
+    ch.MarkDraining(sid);
+
+    time.Advance(TimeSpan.FromSeconds(599));
+    await Assert.That(ch.IsInFlight(sid)).IsTrue();
+
+    time.Advance(TimeSpan.FromSeconds(1));
     await Assert.That(ch.IsInFlight(sid)).IsFalse();
   }
 

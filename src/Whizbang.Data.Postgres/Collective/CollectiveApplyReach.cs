@@ -57,12 +57,27 @@ public sealed class CollectiveApplyReach {
   /// <returns>True when the replay folds the collective into the row through the handler.</returns>
   public bool Reaches(string entryKey, Guid rowId) {
     if (_entries.TryGetValue(entryKey, out var entry)) {
-      return entry.Completed
-        || (entry.Through is Guid through
-            && string.CompareOrdinal(rowId.ToString("D"), through.ToString("D")) <= 0);
+      return Passed(entry.Completed, entry.Through, rowId);
     }
     return !(Queued || _nothingElseApplied);
   }
+
+  /// <summary>
+  /// Whether an apply has passed the record <paramref name="rowId"/> (#3156): it completed, or the record's id sorts at
+  /// or below <paramref name="throughId"/>, the greatest id its committed batches reached, in uuid order. Uuid order is the
+  /// order of the ids' text, the order the sink's batches take the rows in; never the order of the bytes .NET lays an id
+  /// out in (<see cref="Guid.ToByteArray()"/>, its first three fields little-endian). The one C# implementation of the rule; SQL asks
+  /// <c>wh_collective_apply_passed</c>, and <c>CollectiveApplyPassedGuardTests</c> fails on any other.
+  /// </summary>
+  /// <param name="completed">Whether every batch of the apply committed.</param>
+  /// <param name="throughId">The greatest record id the apply reached, or null when it reached none.</param>
+  /// <param name="rowId">The record.</param>
+  /// <returns>True when the apply has passed the record.</returns>
+  /// <docs>fundamentals/messaging/collective-events#absences</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveApplyPassedAgreementTests.cs:ThePassedRule_InTheReachTheCatchUpAndTheDeparture_AgreesOverGeneratedRecordsAsync</tests>
+  internal static bool Passed(bool completed, Guid? throughId, Guid rowId) =>
+    completed
+    || (throughId is Guid through && string.CompareOrdinal(rowId.ToString("D"), through.ToString("D")) <= 0);
 
   /// <summary>Reads the reach of each of <paramref name="eventIds"/> that has a record or a pending work row.</summary>
   /// <param name="database">The service's database.</param>

@@ -169,8 +169,69 @@ public class InboxDispatchWorkerUndeserializablePayloadTests {
       new InvalidOperationException("outer", new AggregateException(new TimeoutException(), new JsonException("inner"))))).IsTrue()
       .Because("a refusal inside an aggregate is still the payload's");
     await Assert.That(InboxDispatchWorker.IsPayloadRefusal(new AggregateException(new TimeoutException()))).IsFalse();
-    await Assert.That(InboxDispatchWorker.IsPayloadRefusal(new InvalidOperationException("Failed to resolve message type"))).IsFalse()
-      .Because("a type name this build does not register is not the payload refusing; it keeps the existing continue-and-log behavior");
+    await Assert.That(InboxDispatchWorker.IsPayloadRefusal(new InvalidOperationException("Failed to resolve message type 'X, Y'."))).IsTrue()
+      .Because("an unresolvable message type must not silently complete and deduplicate the inbox row (#3207)");
+    await Assert.That(InboxDispatchWorker.IsPayloadRefusal(
+      new InvalidOperationException("outer", new InvalidOperationException("Failed to resolve message type 'X, Y'.")))).IsTrue();
+    await Assert.That(InboxDispatchWorker.IsPayloadRefusal(new InvalidOperationException("simulated deserialize fault"))).IsFalse()
+      .Because("non-resolution, non-serializer InvalidOperationException faults keep existing fallback behavior");
+  }
+
+  [Test]
+  public async Task Dispatch_UnregisteredMessageType_DeadLettersWithBody_AndNeverCompletesAsync() {
+    // #3207 reproduction: when JsonLifecycleMessageDeserializer cannot resolve work.MessageType,
+    // InboxDispatchWorker must dead-letter (never complete EventStored, never write deduplication).
+    var h = new Harness();
+    const string missingType = "Unregistered.Domain.SomeMissingEvent, MissingAssembly";
+    var work = _work("""{"Value":"hello"}""", missingType);
+
+    await h.Worker.ProcessOneInnerAsync(work, CancellationToken.None);
+
+    var (sourceTable, sourceId, reason, errorText) = h.DeadLetters.Moves.Single();
+    await Assert.That(sourceTable).IsEqualTo(DeadLetterSourceTable.INBOX);
+    await Assert.That(sourceId).IsEqualTo(work.MessageId);
+    await Assert.That(reason).IsEqualTo(MessageFailureReason.SerializationError);
+    await Assert.That(errorText).Contains("Failed to resolve message type");
+    await Assert.That(errorText).Contains(missingType);
+    await Assert.That(h.Commits.All).IsEmpty()
+      .Because("completing an unresolvable row deletes it and writes wh_message_deduplication, permanently dropping it");
+    await Assert.That(h.Inbox.Released).Contains(work.MessageId);
+    await Assert.That(h.Logs.Any(l => l.EventId == 1901 && l.Level == LogLevel.Error && l.Message.Contains(missingType, StringComparison.Ordinal))).IsTrue();
+    await Assert.That(h.Logs.Any(l => l.EventId == 76 && l.Level == LogLevel.Warning && l.Message.Contains(missingType, StringComparison.Ordinal))).IsTrue();
+    await Assert.That(h.Logs.Any(l => l.Message.Contains("(continuing)", StringComparison.Ordinal))).IsFalse();
+  }
+
+  [Test]
+  public async Task Dispatch_UnregisteredMessageType_NoDeadLetterStore_FailsAndReprocessesOnceRegisteredAsync() {
+    // #3207 reproduction without DLQ: row fails via failure channel (never completed/deduplicated)
+    // and succeeds once the message type is registered in JsonContextRegistry.
+    var invoker = new CountingInvoker();
+    var h1 = new Harness(deadLetters: NullDeadLetterStore.Instance, invoker: invoker);
+    var messageType = TypeNameFormatter.Format(typeof(LateRegisteredProbeMessage));
+    var work = _work("""{"Value":"reprocess-me"}""", messageType);
+
+    await h1.Worker.ProcessOneInnerAsync(work, CancellationToken.None);
+
+    await Assert.That(h1.Commits.All).IsEmpty()
+      .Because("without a DLQ store, an unresolvable row must fail and stay un-deduplicated rather than complete");
+    var failure = h1.Failures.All.Single();
+    await Assert.That(failure.MessageId).IsEqualTo(work.MessageId);
+    await Assert.That(failure.Reason).IsEqualTo(MessageFailureReason.SerializationError);
+    await Assert.That(failure.Error).Contains("Failed to resolve message type");
+    await Assert.That(invoker.Calls).IsEqualTo(0);
+
+    // Now register the late type (simulating a fixed/loaded assembly) and reprocess the same work item.
+    Whizbang.Core.Serialization.JsonContextRegistry.RegisterContext(LateRegisteredProbeJsonContext.Default);
+    Whizbang.Core.Serialization.JsonContextRegistry.RegisterTypeName(
+      messageType, typeof(LateRegisteredProbeMessage), LateRegisteredProbeJsonContext.Default);
+
+    var h2 = new Harness(deadLetters: NullDeadLetterStore.Instance, invoker: invoker);
+    await h2.Worker.ProcessOneInnerAsync(work, CancellationToken.None);
+
+    await Assert.That(h2.Failures.All).IsEmpty();
+    var commit = h2.Commits.All.Single();
+    await Assert.That((commit.InboxCompletion.Status & (int)MessageProcessingStatus.EventStored) != 0).IsTrue();
+    await Assert.That(invoker.Calls).IsGreaterThan(0);
   }
 
   // ------------------------------------------------------------------------------------------
@@ -316,3 +377,8 @@ public class InboxDispatchWorkerUndeserializablePayloadTests {
   }
 
 }
+
+public sealed record LateRegisteredProbeMessage(string Value);
+
+[System.Text.Json.Serialization.JsonSerializable(typeof(LateRegisteredProbeMessage))]
+internal sealed partial class LateRegisteredProbeJsonContext : System.Text.Json.Serialization.JsonSerializerContext;

@@ -312,6 +312,66 @@ public abstract class LockStoreContractTests {
     await Assert.That(await store.IsHeldAsync(carried.Grants[0].Token, default)).IsTrue();
   }
 
+  /// <summary>
+  /// #3152: the fence and the reaper ask one rule, so a holding whose lease ran out while live work still carries its
+  /// grant is held to both, whichever asks first: the fence before the sweep that renews it, and after. One holding is an
+  /// operation's and one a saga's, the two holders live work renews.
+  /// </summary>
+  [Test]
+  public async Task AnExpiredHolding_LiveWorkCarries_IsHeldByTheFence_AsTheReaperJudgesItAsync() {
+    var store = await CreateStoreAsync();
+    var definition = _exclusive();
+    var fencedFirst = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default)).Grants[0].Token;
+    var sagaCall = _call((Guid)TrackedGuid.New(), _request(definition, key: "k2")) with {
+      HolderKind = LockHolderKind.Saga,
+      SagaName = "Saga",
+      SagaId = (Guid)TrackedGuid.New(),
+    };
+    var reapedFirst = (await store.AcquireAsync(sagaCall, default)).Grants[0].Token;
+    await CarryAsync(store, fencedFirst);
+    await CarryAsync(store, reapedFirst);
+    await AgeAsync(store, _lease + TimeSpan.FromSeconds(1));
+
+    var heldBeforeTheSweep = await store.IsHeldAsync(fencedFirst, default);
+    var reaped = await store.ReapAsync(100, TimeSpan.FromSeconds(30), default);
+    var heldAfterTheSweep = await store.IsHeldAsync(reapedFirst, default);
+
+    var byToken = reaped.Holdings.Where(h => h.LockName == definition.Name).ToDictionary(h => h.Token, h => h.Reason);
+    await Assert.That(heldBeforeTheSweep).IsTrue().Because("the reaper renews it, so the fence must not call it lost first");
+    await Assert.That(byToken[fencedFirst]).IsEqualTo(LockReasons.RENEWED);
+    await Assert.That(byToken[reapedFirst]).IsEqualTo(LockReasons.RENEWED);
+    await Assert.That(heldAfterTheSweep).IsTrue();
+  }
+
+  /// <summary>
+  /// #3152: a holder's own renewal (by token, or of every holding of its operation, as a saga's watchdog renews) renews a
+  /// holding whose lease ran out while live work still carries its grant, as the reaper would, and still refuses one
+  /// nothing carries.
+  /// </summary>
+  [Test]
+  public async Task AnExpiredHolding_LiveWorkCarries_IsRenewedByItsHolder_AsTheReaperWouldAsync() {
+    var store = await CreateStoreAsync();
+    var definition = _exclusive();
+    var byOperation = (Guid)TrackedGuid.New();
+    var lapsedOperation = (Guid)TrackedGuid.New();
+    var carried = (await store.AcquireAsync(_call((Guid)TrackedGuid.New(), _request(definition)), default)).Grants[0].Token;
+    var carriedOfOperation = (await store.AcquireAsync(_call(byOperation, _request(definition, key: "k2")), default)).Grants[0].Token;
+    var lapsed = (await store.AcquireAsync(_call(lapsedOperation, _request(definition, key: "k3")), default)).Grants[0].Token;
+    await CarryAsync(store, carried);
+    await CarryAsync(store, carriedOfOperation);
+    await AgeAsync(store, _lease + TimeSpan.FromSeconds(1));
+
+    var renewed = await store.RenewAsync([carried, lapsed], default);
+    var renewedOfOperation = await store.RenewOperationAsync(byOperation, default);
+    var renewedOfLapsedOperation = await store.RenewOperationAsync(lapsedOperation, default);
+
+    await Assert.That(renewed.Count).IsEqualTo(1);
+    await Assert.That(renewed.ContainsKey(carried)).IsTrue();
+    await Assert.That(renewedOfOperation).IsEqualTo(1);
+    await Assert.That(renewedOfLapsedOperation).IsEqualTo(0);
+    await Assert.That(await store.IsHeldAsync(lapsed, default)).IsFalse();
+  }
+
   [Test]
   public async Task Waiting_IsFifo_ANewcomerIsQueuedBehindAWaiter_AndReleaseHandsOffAsync() {
     var store = await CreateStoreAsync();

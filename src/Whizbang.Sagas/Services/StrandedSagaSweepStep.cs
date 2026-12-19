@@ -95,6 +95,7 @@ public sealed partial class StrandedSagaSweepStep(ILogger<StrandedSagaSweepStep>
   /// <docs>fundamentals/sagas/closing-the-books#a-trigger-that-dead-lettered</docs>
   /// <tests>tests/Whizbang.Sagas.Tests/Services/ClosedRunReclaimSweepTests.cs:Sweep_ClosedRunWhoseTriggerDeadLettered_IsArmedAgainInItsTenantAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/Services/ClosedRunReclaimSweepTests.cs:Sweep_ReleaseFails_IsLogged_AndTheScanStillRunsAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaBackgroundTriggerSecurityTests.cs:DeadLetteredTriggerOfARunWithNoTenant_IsArmedAgain_AndTheRunIsReclaimedAsync</tests>
   private async Task _armRunsWhoseTriggerDeadLetteredAsync(IServiceProvider services, CancellationToken cancellationToken) {
     if (services.GetService<SagaOptions>() is not { } options || services.GetService<ISagaEventEmitter>() is not { } emitter) {
       return;

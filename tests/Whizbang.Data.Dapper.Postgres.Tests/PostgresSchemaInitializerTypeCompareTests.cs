@@ -55,16 +55,13 @@ public class PostgresSchemaInitializerTypeCompareTests {
 
   [After(Test)]
   public async Task TeardownAsync() {
-    if (_testDatabaseName != null) {
-      await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-      await adminConnection.OpenAsync();
-#pragma warning disable S2077 // The database name is the test's own generated test_<guid>; a database name cannot be a query parameter.
-      await adminConnection.ExecuteAsync($"DROP DATABASE IF EXISTS {_testDatabaseName} WITH (FORCE)");
-#pragma warning restore S2077
-
-      _testDatabaseName = null;
-      _connectionString = null;
+    if (_testDatabaseName is null) {
+      return;
     }
+    // Ends the test's sessions and drops its database under the setup guard, never failing the test for tidying up (#3174).
+    await PerTestDatabaseFactory.DropAsync(_testDatabaseName);
+    _testDatabaseName = null;
+    _connectionString = null;
   }
 
   private static KeyValuePair<string, string>[] _perspective(string table, string columns) =>

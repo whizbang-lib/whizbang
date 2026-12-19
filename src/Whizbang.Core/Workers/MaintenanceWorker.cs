@@ -240,6 +240,43 @@ public sealed partial class MaintenanceWorker(
     }
   }
 
+  /// <summary>
+  /// #3164: reads the integrity health findings, publishes them to their gauges, and hands the report built from the
+  /// gauges' readings to the health log, on the instance holding the maintainer duty, ahead of the idle gate, so a service
+  /// too busy for the sweep still states its health.
+  /// </summary>
+  /// <remarks>
+  /// Its own read, after the backlog's, so a failure withdraws only this reading: logged with what failed, and nothing is
+  /// reported for the tick. A canceled read is a stopping host and propagates.
+  /// </remarks>
+  /// <docs>resilience/stream-integrity#integrity-health-report</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerIntegrityHealthTests.cs</tests>
+  private async Task _reportIntegrityHealthAsync(IServiceProvider sp, CancellationToken ct) {
+    var integrity = sp.GetService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Messaging.StreamIntegrityOptions>>()?.Value;
+    var integrityMetrics = sp.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>();
+    if (integrity is null || integrityMetrics is null) {
+      return;
+    }
+    try {
+      integrityMetrics.UpdateIntegrityHealth(await sp.GetRequiredService<IWorkCoordinator>()
+        .GetIntegrityHealthAsync(integrity.MaxRepairAttemptsPerBucket, ct).ConfigureAwait(false));
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+      integrityMetrics.UpdateIntegrityHealth(null);
+      LogIntegrityHealthReadFailed(_logger, ex);
+      return;
+    }
+    sp.GetService<Whizbang.Core.Observability.IntegrityHealthLog>()?.Observe(
+      integrityMetrics.HealthReport(sp.GetService<Whizbang.Core.Observability.MaintenanceMetrics>()),
+      (sp.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow());
+  }
+
+  [LoggerMessage(EventId = 89, Level = LogLevel.Warning,
+    Message = "Integrity health read failed; the health gauges report nothing and no integrity health report is logged until a " +
+              "later maintenance tick reads it (#3164)")]
+  static partial void LogIntegrityHealthReadFailed(ILogger logger, Exception ex);
+
   // #2261, #2317: the close ratio and ETA over the rolling window, from the service's shared tally; null (no reading) when both are
   // switched off or the tally cannot be read.
   private static async Task<Whizbang.Core.Observability.RepairRatesReading?> _readRepairRatesAsync(
@@ -311,7 +348,7 @@ public sealed partial class MaintenanceWorker(
   internal async Task RunMaintenanceOnceAsync(CancellationToken ct) {
     // #2910: on the maintainer, the pass and every step run on a heavy maintenance-lane slot, whose connection is closed
     // after the pass, so the backend that compiled the maintenance functions exits. Elsewhere, a plain scope.
-    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, ct).ConfigureAwait(false);
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, nameof(MaintenanceWorker), ct).ConfigureAwait(false);
     var sp = scope.ServiceProvider;
     // #2024: the integrity gauges first, on every instance and every tick, ahead of the duty check and the idle gate.
     await _refreshLedgerGaugesAsync(sp, ct).ConfigureAwait(false);
@@ -326,10 +363,17 @@ public sealed partial class MaintenanceWorker(
       withdrawn?.UpdateRepairRates(null);
       withdrawn?.UpdateSealReading(null);
       sp.GetService<Whizbang.Core.Observability.MaintenanceMetrics>()?.UpdateCutsAwaitingSeal(null);
+      // #3164: the health report is the holder's too; what this instance logged is forgotten, so it states the whole
+      // picture at once when it holds the duty again.
+      withdrawn?.UpdateIntegrityHealth(null);
+      sp.GetService<Whizbang.Core.Observability.IntegrityHealthLog>()?.Reset();
       LogSkippedNotMaintainer(_logger);
       return;
     }
     await _refreshLedgerBacklogAsync(sp, ct).ConfigureAwait(false);
+    // #3164: the integrity health report, read and logged by the holder ahead of the idle gate, after the backlog and
+    // seal readings it states.
+    await _reportIntegrityHealthAsync(sp, ct).ConfigureAwait(false);
     var coordinator = sp.GetRequiredService<IWorkCoordinator>();
 
     // #1738: the append-to-archived policies, on every tick and ahead of the idle gate below. A background write to an

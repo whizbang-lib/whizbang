@@ -931,6 +931,34 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task GetIntegrityHealthAsync_WithoutProviderSupport_ReportsNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var result = await coordinator.GetIntegrityHealthAsync(8);
+
+    await Assert.That(result.Reported).IsFalse()
+      .Because("#3164: an engine with no ledger has no health to report, and an empty reading would read as a healthy service");
+  }
+
+  [Test]
+  public async Task IntegrityRecordSealStopAsync_WithoutProviderSupport_IsANoOpAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var task = coordinator.IntegrityRecordSealStopAsync(Guid.Empty, "sealed_epoch", 1, 2, DateTimeOffset.UnixEpoch);
+
+    await Assert.That(task.IsCompletedSuccessfully).IsTrue();
+  }
+
+  [Test]
+  public async Task IntegrityRecordHealthFactAsync_WithoutProviderSupport_IsANoOpAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    var task = coordinator.IntegrityRecordHealthFactAsync(Guid.Empty, "coverage_gap_streams", 3, DateTimeOffset.UnixEpoch);
+
+    await Assert.That(task.IsCompletedSuccessfully).IsTrue();
+  }
+
+  [Test]
   public async Task IntegrityRecordTraceAsync_WithoutProviderSupport_IsANoOpAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

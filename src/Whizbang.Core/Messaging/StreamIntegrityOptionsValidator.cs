@@ -93,6 +93,13 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it is how often one epoch may be re-checked, and an empty interval re-checks the same epochs on every run (#2353)");
     _positive(failures, "FullHistoryCompare:Lookback", options.FullHistoryCompare.Lookback,
       "it is how far back the full-history compare reaches, and an empty lookback compares nothing (#2361)");
+    _positive(failures, "HealthLog:Interval", options.HealthLog.Interval,
+      "it is how often the integrity health report is logged in full, and an empty interval logs it on every maintenance tick (#3164)");
+    if (options.HealthLog.DegradedAfter < TimeSpan.Zero) {
+      failures.Add(
+        $"Whizbang:StreamIntegrity:HealthLog:DegradedAfter must not be negative (was {options.HealthLog.DegradedAfter}); " +
+        "it is how long an integrity pair may stay pinned before health reports Degraded, and zero turns the check off (#3190).");
+    }
     _positive(failures, "PairGuard:HaltedAlertAfter", options.PairGuard.HaltedAlertAfter,
       "it is how long a service pair may stay halted before the guard alerts, and an empty threshold alerts on every halt, "
       + "including the brief ones every rollout makes (#2362)");
@@ -154,6 +161,13 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it is the events one maintenance batch marks or unmarks, and a batch below one applies nothing (#2588)");
     _positive(failures, "Exclusions:LogRetention", options.Exclusions.LogRetention,
       "it is how long the exclusion audit log is kept, and an empty retention removes every entry as it is written (#2588)");
+    _atLeastOne(failures, "LegacyCompositeChildren:MaxRowsRead", options.LegacyCompositeChildren.MaxRowsRead,
+      "it is the rows one identification of legacy composite children reads of each source, and a bound below one reads none (#3184)");
+    if (options.LegacyCompositeChildren.SampleSize is < 0 or > LegacyCompositeChildOptions.MAX_SAMPLE_SIZE) {
+      failures.Add(
+        $"Whizbang:StreamIntegrity:LegacyCompositeChildren:SampleSize must be from 0 to {LegacyCompositeChildOptions.MAX_SAMPLE_SIZE} " +
+        $"(was {options.LegacyCompositeChildren.SampleSize}); it is the ids each group of legacy composite children names (#3184).");
+    }
     if (options.Exclusions.InlineLimit < 0) {
       failures.Add(
         $"Whizbang:StreamIntegrity:Exclusions:InlineLimit must not be negative (was {options.Exclusions.InlineLimit}); " +

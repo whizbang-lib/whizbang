@@ -149,6 +149,30 @@ public partial class VerifiedPlacementSqlTests {
   }
 
   [Test]
+  public async Task Subset_OverCap_PlacesUnambiguousTotalOrChronologicalPrefix_By128BitDigestProofAsync() {
+    await using var conn = await _openAsync();
+    var (origin, held) = await _subsetLaneAsync(conn, 6);
+
+    // 1. All bound-reached candidates together match deficit over cap (e.g., maxCandidates lowered to 4 with deficit=6).
+    var allAnswer = await _originWindowAsync(conn, origin, 20, 30, held);
+    var (allOutcome, allPlaced) = await _placeSubsetAsync(conn, origin, 20, 30, allAnswer, maxCandidates: 4);
+    await Assert.That((allOutcome, allPlaced)).IsEqualTo(("placed", 6));
+
+    // 2. Chronological newest prefix of size 4 (> 3 subset cap) matches over cap cleanly.
+    var (origin2, held2) = await _subsetLaneAsync(conn, 8);
+    // Space created_at monotonically so oldest 4 and newest 4 are strictly ordered.
+    for (var i = 0; i < held2.Length; i++) {
+      await _execAsync(conn, $"UPDATE wh_event_store SET created_at = TIMESTAMP WITH TIME ZONE '2026-01-01 00:00:00Z' + interval '{i} minutes' WHERE event_id = '{held2[i]}'");
+    }
+    var newestFour = held2.Skip(4).ToArray();
+    var newestAnswer = await _originWindowAsync(conn, origin2, 20, 30, newestFour);
+    var (newOutcome, newPlaced) = await _placeSubsetAsync(conn, origin2, 20, 30, newestAnswer, maxCandidates: 4);
+    await Assert.That((newOutcome, newPlaced)).IsEqualTo(("placed", 4));
+    await Assert.That(await _placedOfAsync(conn, newestFour)).IsEqualTo(4L);
+    await Assert.That(await _placedOfAsync(conn, [.. held2.Take(4)])).IsEqualTo(0L);
+  }
+
+  [Test]
   public async Task Subset_AWindowWiderThanOneEpoch_PlacesNothingAsync() {
     await using var conn = await _openAsync();
     var (origin, held) = await _subsetLaneAsync(conn, 3);

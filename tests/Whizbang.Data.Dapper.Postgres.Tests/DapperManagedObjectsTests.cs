@@ -25,7 +25,7 @@ public class DapperManagedObjectsTests {
     CREATE INDEX IF NOT EXISTS ix_{TABLE}_status ON {TABLE} ((data ->> 'Status'));
     """;
 
-  private string _databaseName = null!;
+  private string? _databaseName;
   private string _connectionString = null!;
 
   [Before(Test)]
@@ -39,9 +39,12 @@ public class DapperManagedObjectsTests {
 
   [After(Test)]
   public async Task TeardownAsync() {
-    await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await admin.OpenAsync();
-    await admin.ExecuteAsync($"DROP DATABASE IF EXISTS {_databaseName} WITH (FORCE)");
+    if (_databaseName is null) {
+      return;
+    }
+    // Ends the test's sessions and drops its database under the setup guard, never failing the test for tidying up (#3174).
+    await PerTestDatabaseFactory.DropAsync(_databaseName);
+    _databaseName = null;
   }
 
   private Task _initializeAsync() => new PostgresSchemaInitializer(

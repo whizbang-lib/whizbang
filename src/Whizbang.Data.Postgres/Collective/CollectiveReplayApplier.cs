@@ -377,7 +377,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
       CollectivePositions(_eventStoreQuery.Query, typeNames, tenantId),
       cancellationToken).ConfigureAwait(false);
     // #2936: a stream none of whose collectives follows the start has nothing to fold, so it is not read.
-    var streamIds = positions.Where(p => start.Follows(p.EventId, p.CommitSequence)).Select(p => p.StreamId).Distinct().ToList();
+    var streamIds = positions.Where(p => start.FollowsCommitSequence(p.CommitSequence)).Select(p => p.StreamId).Distinct().ToList();
     if (_archivedStreams is not null) {
       // A collective stream archived whole has no hot row; the ledger lists it, and the read below goes through the
       // archive. A stream the hot store already named is read once. Every replay reads them, a rebuild too (#3028 D12):
@@ -400,12 +400,12 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     var legacy = byStream.ConvertAll(collectives => collectives.Where(c => !_foldsThroughStampsOnly(modelType, c, stamping)).ToList());
     var legacyCollectives = legacy.SelectMany(static c => c).ToList();
 
-    // Collectives of different streams share no stream position: the merge below places each by its commit sequence, and
-    // one without a commit sequence by its id (#2449), the replay's one fallback for an unstamped event (#2551). This
-    // starting order is that fallback, by the id's canonical text, the order Postgres gives a uuid; a key stream's own
-    // collectives are then put in its commit order.
-    var orderedCollectives = legacyCollectives.OrderBy(static e => e.MessageId.Value.ToString("D"), StringComparer.Ordinal).ToList();
-    _putSharedStreamsInCommitOrder(orderedCollectives, legacy, positions);
+    // #3192: collectives of different streams share no stream position, so they are put in commit order alone, the order
+    // the merge below places them in (CollectiveReplayStart.FollowsStart): an unstamped one after every stamped one, as the
+    // stamper numbers it (197). A key stream's own collectives are then put in its commit order.
+    var commitOf = _commitSequences(legacy, positions);
+    var orderedCollectives = _inCommitOrder(legacyCollectives, commitOf);
+    _putSharedStreamsInCommitOrder(orderedCollectives, legacy, commitOf);
     var folds = await _stampedFoldsAsync(modelType, streamEvents, start, stamping, allCollectives, cancellationToken).ConfigureAwait(false);
     // #3028 addendum A.5: each stamped apply is compared with today's code and defaults once per process, and reported.
     await _compareFingerprintsAsync(modelType, folds, cancellationToken).ConfigureAwait(false);
@@ -416,7 +416,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     if (orderedCollectives.Count == 0 && placed.Count == 0) {
       return streamEvents;
     }
-    var merged = _mergeIntoStreamOrder(streamEvents, orderedCollectives);
+    var merged = _mergeIntoStreamOrder(streamEvents, orderedCollectives, commitOf);
     return placed.Count == 0 ? merged : _placeFolds(merged, streamEvents, placed);
   }
 
@@ -576,7 +576,7 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
     var fanOuts = ReplayEventOrder.Order(read, rule).Select(e => _asFanOut(e, keyStreamId, tenantId)).ToList();
     _rememberIds(fanOuts);
     await _readReachAsync(fanOuts, cancellationToken).ConfigureAwait(false);
-    return _mergeIntoStreamOrder(remaining, fanOuts);
+    return _mergeIntoStreamOrder(remaining, fanOuts, static e => e.LocalCommitSequence);
   }
 
   /// <inheritdoc/>
@@ -862,22 +862,31 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
   /// them over already in replay order (origin, then commit, then id), and re-sorting the whole list by id folded a
   /// stream whose first event carried its highest id with that event last, so the rebuild's write carried a stale
   /// commit sequence and the store's ordering guard refused it (#1346). A collective goes after every stream event it
-  /// was committed after (by commit sequence when both carry one, by message id otherwise), wherever the replay put that
-  /// event. The replay order need not rise with the commit sequence: a late-arriving event replays at its origin
-  /// position (#2257, #2379), and placing a collective before the first event committed after it put it ahead of that
-  /// late event and of the older events replaying after it, which then overwrote it (#2449). So a collective precedes a
-  /// stream event only when it precedes that event and every event after it, read from <see cref="_suffixFloors"/>.
+  /// was committed after, wherever the replay put that event. The replay order need not rise with the commit sequence: a
+  /// late-arriving event replays at its origin position (#2257, #2379), and placing a collective before the first event
+  /// committed after it put it ahead of that late event and of the older events replaying after it, which then overwrote
+  /// it (#2449). So a collective precedes a stream event only when it precedes that event and every event after it, read
+  /// from <see cref="_suffixFloors"/>. "Committed after" is <see cref="CollectiveReplayStart.FollowsStart"/>'s rule, by
+  /// commit sequences alone (#3192): an unstamped collective follows every stream event, stamped or not, so it folds
+  /// last, and an id never places it (a derived id keeps its cause's timestamp, #2274).
   /// </summary>
+  /// <param name="streamEvents">The stream's events, in replay order.</param>
+  /// <param name="collectives">The collectives, in commit order (<see cref="_inCommitOrder"/>).</param>
+  /// <param name="commitOf">Each collective's commit sequence, null while unstamped.</param>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplayApplierCoverageTests.cs:InterleaveAfterAsync_WithALateEventReplayedAtItsOrigin_KeepsEachCollectiveAfterEveryEventItFollowedAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplayApplierCoverageTests.cs:InterleaveAfterAsync_WithAnUnsequencedLateEvent_KeepsEachCollectiveAfterEveryEventItFollowedAsync</tests>
-  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveReplayApplierCoverageTests.cs:InterleaveAfterAsync_WhenOnlyUnsequencedEventsFollow_PlacesASequencedCollectiveByTheirIdsAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/FanOutReplayIntegrationTests.Interleaving.cs:Rebuild_WithTheStamperBehind_FoldsAnUnstampedRenameAfterTheStampedEventItCommittedAfter_AsLiveAsync</tests>
   private static List<MessageEnvelope<IEvent>> _mergeIntoStreamOrder(
-      IReadOnlyList<MessageEnvelope<IEvent>> streamEvents, List<MessageEnvelope<IEvent>> collectives) {
+      IReadOnlyList<MessageEnvelope<IEvent>> streamEvents, List<MessageEnvelope<IEvent>> collectives,
+      Func<MessageEnvelope<IEvent>, long?> commitOf) {
     var floors = _suffixFloors(streamEvents);
     var merged = new List<MessageEnvelope<IEvent>>(streamEvents.Count + collectives.Count);
     var next = 0;
     foreach (var collective in collectives) {
-      while (next < streamEvents.Count && !_precedesAll(collective, floors[next])) {
+      // It precedes every event the suffix holds when it follows none of them: it follows a stamped event only past its
+      // sequence, so the lowest stamped sequence of the suffix decides, and every unstamped one it follows (#3192).
+      while (next < streamEvents.Count
+          && CollectiveReplayStart.FollowsStart(startNamed: true, floors[next], commitOf(collective))) {
         merged.Add(streamEvents[next++]);
       }
       merged.Add(collective);
@@ -887,44 +896,49 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
   }
 
   /// <summary>
-  /// The lowest positions among a stream event and every event after it in replay order: the lowest commit sequence of
-  /// those that carry one, the lowest id of those that carry none, and the lowest id of all of them.
+  /// The lowest commit sequence among a stream event and every event after it in replay order, of those that carry one;
+  /// null where none of them does. A collective that follows none of those events precedes all of them.
   /// </summary>
-  private readonly record struct SuffixFloor(long? Sequence, Guid? UnsequencedId, Guid Id);
-
-  /// <summary>The <see cref="SuffixFloor"/> at each position of <paramref name="streamEvents"/>, built from the end.</summary>
-  private static SuffixFloor[] _suffixFloors(IReadOnlyList<MessageEnvelope<IEvent>> streamEvents) {
-    var floors = new SuffixFloor[streamEvents.Count];
+  private static long?[] _suffixFloors(IReadOnlyList<MessageEnvelope<IEvent>> streamEvents) {
+    var floors = new long?[streamEvents.Count];
     long? sequence = null;
-    Guid? unsequencedId = null;
-    Guid? id = null;
     for (var i = streamEvents.Count - 1; i >= 0; i--) {
-      var streamEvent = streamEvents[i];
-      var eventId = streamEvent.MessageId.Value;
-      if (streamEvent.LocalCommitSequence is long eventSequence) {
+      if (streamEvents[i].LocalCommitSequence is long eventSequence) {
         sequence = sequence is long lowest && lowest <= eventSequence ? lowest : eventSequence;
-      } else {
-        unsequencedId = _lower(unsequencedId, eventId);
       }
-      id = _lower(id, eventId);
-      floors[i] = new SuffixFloor(sequence, unsequencedId, id.Value);
+      floors[i] = sequence;
     }
     return floors;
   }
 
-  private static Guid _lower(Guid? current, Guid candidate) =>
-    current is Guid lowest && lowest.CompareTo(candidate) <= 0 ? lowest : candidate;
+  /// <summary>
+  /// #3192: collectives in commit order, the order <see cref="_mergeIntoStreamOrder"/> places them in: stamped ones by
+  /// their sequence, then the unstamped ones, which the stamper numbers after every stamped event. Collectives of
+  /// different streams share no other position, so an unstamped one is put by its version on its stream and, between
+  /// streams, by its id's canonical text, a deterministic tie-break that places nothing before a stamped event.
+  /// </summary>
+  private static List<MessageEnvelope<IEvent>> _inCommitOrder(
+      List<MessageEnvelope<IEvent>> collectives, Func<MessageEnvelope<IEvent>, long?> commitOf) =>
+    [.. collectives
+      .OrderBy(c => commitOf(c) is null)
+      .ThenBy(commitOf)
+      .ThenBy(static c => c.LocalStreamVersion)
+      .ThenBy(static c => c.MessageId.Value.ToString("D"), StringComparer.Ordinal)];
 
   /// <summary>
-  /// Whether <paramref name="collective"/> was committed before every stream event <paramref name="floor"/> covers: by
-  /// commit sequence against those that carry one when it does, and by message id against the rest.
+  /// Each collective's commit sequence: where the positions read placed it, else the one its event carries back (a
+  /// collective whose stream is archived whole has no hot position, #1932).
   /// </summary>
-  private static bool _precedesAll(MessageEnvelope<IEvent> collective, SuffixFloor floor) {
-    var id = collective.MessageId.Value;
-    return collective.LocalCommitSequence is long sequence
-      ? (floor.Sequence is not long lowest || sequence < lowest)
-        && (floor.UnsequencedId is not Guid unsequenced || id.CompareTo(unsequenced) < 0)
-      : id.CompareTo(floor.Id) < 0;
+  private static Func<MessageEnvelope<IEvent>, long?> _commitSequences(
+      List<List<MessageEnvelope<IEvent>>> byStream, List<CollectivePosition> positions) {
+    var commitSequence = new Dictionary<Guid, long?>();
+    foreach (var position in positions) {
+      commitSequence.TryAdd(position.EventId, position.CommitSequence);
+    }
+    foreach (var collective in byStream.SelectMany(c => c)) {
+      commitSequence.TryAdd(collective.MessageId.Value, collective.LocalCommitSequence);
+    }
+    return collective => commitSequence.GetValueOrDefault(collective.MessageId.Value);
   }
 
   /// <summary>
@@ -936,18 +950,8 @@ public sealed partial class CollectiveReplayApplier : ICollectiveReplayApplier {
   /// is archived whole has no hot position, and its commit sequence is the one its event carries back from the archive.
   /// </summary>
   private static void _putSharedStreamsInCommitOrder(
-      List<MessageEnvelope<IEvent>> ordered, List<List<MessageEnvelope<IEvent>>> byStream, List<CollectivePosition> positions) {
-    var commitSequence = new Dictionary<Guid, long?>();
-    foreach (var position in positions) {
-      commitSequence.TryAdd(position.EventId, position.CommitSequence);
-    }
-    // A collective with no hot row, read back through the archive (#1932), carries its commit sequence on its event.
-    foreach (var collective in byStream.SelectMany(c => c)) {
-      commitSequence.TryAdd(collective.MessageId.Value, collective.LocalCommitSequence);
-    }
-
-    long? commitOf(MessageEnvelope<IEvent> collective) => commitSequence.GetValueOrDefault(collective.MessageId.Value);
-
+      List<MessageEnvelope<IEvent>> ordered, List<List<MessageEnvelope<IEvent>>> byStream,
+      Func<MessageEnvelope<IEvent>, long?> commitOf) {
     foreach (var collectives in byStream.Where(c => c.Count > 1)) {
       var members = new HashSet<Guid>(collectives.Select(e => e.MessageId.Value));
       var slots = new List<int>();

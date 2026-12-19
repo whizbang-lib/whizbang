@@ -13,8 +13,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 /// #2991 (b): who reads the placed children's record. The windowed folds read it through one helper,
 /// <c>_wh_placed_child_corrections</c>, or, for a type-level fold that also counts what a cut carried, its epoch variant
 /// <c>_wh_placed_child_epoch_corrections</c> (#3035); the stored digest's readers through
-/// <c>wh_placed_child_stored_corrections</c> (#3035); the exclusion adjustment by its mark's primary key (#3035); and the
-/// fill writes it. Nothing else names the table. The write paths that run on
+/// <c>wh_placed_child_stored_corrections</c> (#3035); the exclusion adjustment by its mark's primary key (#3035); the
+/// operator's identification of legacy composite children counts it by its origin index (#3184); and the fill writes it. Nothing else names the table. The write paths that run on
 /// every emit, claim and inbox store (the stored-digest fold, the held-totals triggers, the claim, the inbox store, the emit
 /// chains and the sealed-epoch touch) never read it at all: the only read reachable from them is the epoch fold a commit
 /// refolds when a write lands in a sealed epoch. Each check reads each function's latest definition across the migrations,
@@ -73,10 +73,11 @@ public partial class PlacedChildOriginIdReadGuardTests {
                                                        && !latest[f].Contains(EPOCH_HELPER + "(", StringComparison.Ordinal))];
 
     await Assert.That(namesTheTable).IsEquivalentTo(
-        [HELPER, EPOCH_HELPER, STORED_HELPER, "wh_integrity_exclusion_adjustment", "wh_placed_child_reask_ask",
-          "wh_record_placed_child_origin_ids"])
+        [HELPER, EPOCH_HELPER, STORED_HELPER, "wh_integrity_exclusion_adjustment", "wh_legacy_composite_children",
+          "wh_placed_child_reask_ask", "wh_record_placed_child_origin_ids"])
       .Because("the helpers are the record's readers, the exclusion adjustment reads one mark's child by its key, the "
-        + "re-ask reads only whether a child's id is recorded (#3010), and the fill's record function is its one writer");
+        + "re-ask reads only whether a child's id is recorded (#3010), the operator's identification counts the placed "
+        + "children by the record's origin index and folds nothing (#3184), and the fill's record function is its one writer");
     await Assert.That(missing).IsEmpty()
       .Because("each windowed fold hashing an event id reads the correction, or it folds a placed child under its legacy id: "
         + string.Join(", ", missing));

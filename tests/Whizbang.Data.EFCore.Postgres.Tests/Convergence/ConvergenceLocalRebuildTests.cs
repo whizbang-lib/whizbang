@@ -1,0 +1,116 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using Whizbang.Core.Messaging;
+using Whizbang.Core.Workers;
+using Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
+using Whizbang.Data.Postgres;
+
+namespace Whizbang.Data.EFCore.Postgres.Tests.Convergence;
+
+/// <summary>
+/// The local rebuild (#3169, <see cref="IntegrityMechanism.LocalRebuild"/>): a perspective registered after its history
+/// owes every settled stream of it a row it never folded (a LOCAL coverage gap), and the audit's local half repairs them
+/// by rebuilding a few (stream, perspective) pairs per audit, in this service. Liveness: under the per-audit rebuild cap
+/// the gaps reach zero within the cycles the cap allows (the gaps over the cap, rounded up), each cycle repairing as many
+/// as the cap lets it, one stream's history ending in a soft delete among them: its record lives on as a deleted life.
+/// The service hosts two perspectives of the streams (the accounts and the ledgers), so each stream is two gaps.
+/// </summary>
+/// <docs>resilience/stream-integrity#phase-l-local-perspective-coverage-audit</docs>
+[Category("Integration")]
+[Category("Shard15")]
+public class ConvergenceLocalRebuildTests {
+  private const int CAP = 2;
+
+  [Test]
+  public async Task APerspectiveAddedAfterItsHistory_UnderThePerAuditRebuildCap_ReachesNoGapWithinTheCyclesTheCapAllowsAsync() {
+    await using var h = await CollectiveHarness.CreateAsync(_auditServices);
+    var streams = new List<Guid>();
+    for (var i = 0; i < 6; i++) {
+      streams.Add((await h.OpenCreditedAsync(10m * (i + 1))).Account);
+    }
+    var (deleted, deletedHistory) = await h.OpenCreditedAsync(5m);
+    var closed = await h.AppendAsync(deleted, new StampClosed(deleted));
+    streams.Add(deleted);
+    // The perspectives are registered now: their associations are written as a host writes them at start, over history
+    // they never folded (no cursor, no pending work).
+    await h.ExecuteAsync("""
+      INSERT INTO wh_message_associations (message_type, normalized_message_type, association_type, target_name, service_name)
+      SELECT DISTINCT es.event_type, es.event_type, 'perspective', p.name, 'svc-local-rebuild'
+      FROM wh_event_store es CROSS JOIN (VALUES (@accounts), (@ledgers)) AS p(name)
+      ON CONFLICT DO NOTHING
+      """, ("accounts", CollectiveHarness.ACCOUNTS), ("ledgers", CollectiveHarness.LEDGERS));
+    var gaps = new List<long> { await _gapsAsync(h) };
+    var bound = (int)Math.Ceiling(gaps[0] / (double)CAP);
+    var worker = new IntegrityAuditWorker(h.Services.GetRequiredService<IServiceScopeFactory>(),
+      Microsoft.Extensions.Options.Options.Create(new StreamIntegrityOptions {
+        RepairMode = IntegrityRepairMode.AutoRepairCapped,
+        MaxAutoRebuildsPerAudit = CAP,
+        AuditSettleWindowMinutes = 0,
+      }),
+      NullLogger<IntegrityAuditWorker>.Instance);
+
+    var reports = h.Services.GetRequiredService<PublishedEventLog>();
+    var log = new List<string>();
+    // Twice the bound, so a run that misses it says how far it got rather than stopping where the assertion looks.
+    for (var cycle = 1; cycle <= 2 * bound; cycle++) {
+      var reportedBefore = reports.OfKind<PerspectiveCoverageGapDetected>().Count;
+      // Each call is one audit cycle: the cycle claim is released first, as the claim window's passing releases it.
+      await h.ExecuteAsync("DELETE FROM wh_settings WHERE setting_key = 'integrity_audit_last_run'");
+      await worker.RunAuditOnceAsync(CancellationToken.None);
+      gaps.Add(await _gapsAsync(h));
+      var reported = reports.OfKind<PerspectiveCoverageGapDetected>().Skip(reportedBefore).ToList();
+      log.Add($"cycle {cycle}: {reported.Count} gap(s) reported, {reported.Count(r => r.AutoRebuildRequested)} rebuild(s) "
+        + $"requested, {gaps[^1]} gap(s) left");
+    }
+    log.Add("rebuilds recorded: " + await h.ScalarAsync<string>("""
+      SELECT COALESCE(string_agg(format('%s %s rebuilt %s already-correct %s refused %s failed %s %s', stream_ids, state,
+        outcome_rebuilt, outcome_already_correct, outcome_refused, outcome_failed, COALESCE(last_reason, '')), '; '
+        ORDER BY requested_at), 'none')
+      FROM wh_operations
+      """));
+
+    long[] expected = [.. Enumerable.Range(0, gaps.Count).Select(c => Math.Max(0, gaps[0] - (c * CAP)))];
+    await Assert.That(gaps[0]).IsEqualTo(2L * streams.Count).Because("precondition: every stream of the history is a gap of each perspective");
+    await Assert.That(string.Join(", ", gaps)).IsEqualTo(string.Join(", ", expected))
+      .Because($"each audit repairs {CAP} gaps, so {gaps[0]} gaps reach zero in {bound} cycles and stay there; "
+        + $"gaps after each cycle: [{string.Join(", ", gaps)}]\n{string.Join("\n", log)}");
+    var lives = await h.LivesAsync(deleted);
+    await Assert.That(lives.Select(l => l.DeletedId).ToList()).IsEquivalentTo([closed])
+      .Because("the stream's history ends in a soft delete, so its rebuilt record lives on as a deleted life (history "
+        + $"{string.Join(", ", deletedHistory)}, closed by {closed})");
+    foreach (var stream in streams.Where(s => s != deleted)) {
+      await Assert.That(await h.RowAsync(stream)).IsNotNull().Because($"{stream} is rebuilt into a live record");
+    }
+  }
+
+  /// <summary>What the audit's local half resolves beside the harness's perspectives: the coordinator its coverage walk
+  /// runs on, a dispatcher for its reports, and the rebuild handling with its operations ledger.</summary>
+  private static void _auditServices(IServiceCollection services) {
+    services.AddScoped<IWorkCoordinator>(sp => new EFCoreWorkCoordinator<WorkCoordinationDbContext>(
+      sp.GetRequiredService<WorkCoordinationDbContext>(), Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions()));
+    services.AddSingleton(new PublishedEventLog());
+    services.AddScoped<Whizbang.Core.IDispatcher>(sp => new RecordingRebuildDispatcher(sp.GetRequiredService<PublishedEventLog>()));
+    services.AddSingleton<Whizbang.Core.Observability.IServiceInstanceProvider>(
+      new Whizbang.Core.Observability.ServiceInstanceProvider(Whizbang.Core.ValueObjects.TrackedGuid.New().Value, "svc-local-rebuild", "test-host", 1));
+    services.AddRebuildCommandHandling();
+  }
+
+  /// <summary>
+  /// The gaps, read from the store and not from the engine: (stream, perspective) pairs whose stream holds an event of a
+  /// type associated with one of the two perspectives, and that have no cursor.
+  /// </summary>
+  private static Task<long> _gapsAsync(CollectiveHarness h) => h.ScalarAsync<long>("""
+    SELECT count(*) FROM (
+      SELECT DISTINCT es.stream_id, ma.target_name FROM wh_event_store es
+      JOIN wh_message_associations ma ON ma.normalized_message_type = es.event_type AND ma.association_type = 'perspective'
+      WHERE ma.target_name IN (@accounts, @ledgers)
+        AND NOT EXISTS (
+          SELECT 1 FROM wh_perspective_cursors c WHERE c.stream_id = es.stream_id AND c.perspective_name = ma.target_name)) g
+    """, ("accounts", CollectiveHarness.ACCOUNTS), ("ledgers", CollectiveHarness.LEDGERS));
+}

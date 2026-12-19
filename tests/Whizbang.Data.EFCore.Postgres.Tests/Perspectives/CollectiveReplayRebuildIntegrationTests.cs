@@ -248,6 +248,9 @@ public class CollectiveReplayRebuildIntegrationTests : EFCoreTestBase {
       await _appendCollectiveAsync(eventStore, _reset(streamA, 0m));
       lastCredit = await _appendMintedAsync(eventStore, streamA, new RebuildCreditedEvent { StreamId = streamA, Amount = 5m });
     }
+    // #3192: a replay places a collective by commit sequences alone, so the store numbers its events as a deployed store's
+    // stamper does; unstamped, the reset would fold after every credit.
+    await _stampAsync();
 
     var completion = await _rewindAsync(sp, streamA, lastCredit);
 
@@ -270,6 +273,9 @@ public class CollectiveReplayRebuildIntegrationTests : EFCoreTestBase {
       await _appendCollectiveAsync(eventStore, _reset(streamA, 1m));
       await _appendAsync(eventStore, streamA, new RebuildCreditedEvent { StreamId = streamA, Amount = 2m });
     }
+    // #3192: a replay places a collective by commit sequences alone, so the store numbers its events as a deployed store's
+    // stamper does; unstamped, the reset would fold after every credit.
+    await _stampAsync();
     // The snapshot says 1000 where the events say 100, so the row shows the rewind started from it.
     await _snapshotAsync(streamA, atSnapshot, new RebuildBalanceModel { Id = streamA, Balance = 1000m });
 
@@ -294,6 +300,9 @@ public class CollectiveReplayRebuildIntegrationTests : EFCoreTestBase {
       atSnapshot = await _appendMintedAsync(eventStore, streamA, new RebuildCreditedEvent { StreamId = streamA, Amount = 5m });
       trigger = await _appendMintedAsync(eventStore, streamA, new RebuildCreditedEvent { StreamId = streamA, Amount = 7m });
     }
+    // #3154: "committed before" is the commit sequences' order alone, so the store numbers its events as a deployed store's
+    // stamper does. An id is never compared: unstamped, the reset would count as committed after the snapshot's event.
+    await _stampAsync();
     await _snapshotAsync(streamA, atSnapshot, new RebuildBalanceModel { Id = streamA, Balance = 1000m });
 
     _ = await _rewindAsync(sp, streamA, trigger);
@@ -315,6 +324,9 @@ public class CollectiveReplayRebuildIntegrationTests : EFCoreTestBase {
       await _appendCollectiveAsync(eventStore, _reset(streamA, 0m));
       await _appendAsync(eventStore, streamA, new RebuildCreditedEvent { StreamId = streamA, Amount = 2m });
     }
+    // #3192: a replay places a collective by commit sequences alone, so the store numbers its events as a deployed store's
+    // stamper does; unstamped, the reset would fold after every credit.
+    await _stampAsync();
     await Assert.That((await _archive().WriteAsync(ArchiveBatch.Prefix(streamA, 1))).Status).IsEqualTo(ArchiveStatus.ARCHIVED);
     await _snapshotAsync(streamA, atSnapshot, new RebuildBalanceModel { Id = streamA, Balance = 1000m });
 
@@ -325,6 +337,38 @@ public class CollectiveReplayRebuildIntegrationTests : EFCoreTestBase {
     await Assert.That(result.StreamsSkipped).IsEqualTo(0).Because("the control: the stream started from its snapshot");
     await Assert.That(await _balanceAsync(sp, streamA)).IsEqualTo(2m)
       .Because("the reset committed after the snapshot folds before the credit of 2 committed after it");
+  }
+
+  /// <summary>
+  /// #3193: the same, every event stamped. The snapshot records no collectives mark and its event is archived, so the
+  /// replay reads where it starts from the archive: read as unstamped, it would leave out the stamped reset committed after
+  /// it (#3154 decides "after" by commit sequences alone).
+  /// </summary>
+  [Test]
+  public async Task Rebuild_FromASnapshotWithNoMark_WhoseEventIsArchived_FoldsAStampedCollectiveCommittedAfterItAsync() {
+    await using var sp = _buildServices(withArchive: true, withSnapshots: true);
+    var streamA = Guid.NewGuid();
+    Guid atSnapshot;
+    await using (var scope = sp.CreateAsyncScope()) {
+      var eventStore = scope.ServiceProvider.GetRequiredService<IEventStore>();
+      await _appendAsync(eventStore, streamA, new RebuildCreditedEvent { StreamId = streamA, Amount = 10m });
+      atSnapshot = await _appendMintedAsync(eventStore, streamA, new RebuildCreditedEvent { StreamId = streamA, Amount = 30m });
+      await _appendCollectiveAsync(eventStore, _reset(streamA, 0m));
+      await _appendAsync(eventStore, streamA, new RebuildCreditedEvent { StreamId = streamA, Amount = 2m });
+    }
+    await _stampAsync();
+    // Through the snapshot's event, the stream's second.
+    await Assert.That((await _archive().WriteAsync(ArchiveBatch.Prefix(streamA, 2))).Status).IsEqualTo(ArchiveStatus.ARCHIVED);
+    await _snapshotAsync(streamA, atSnapshot, new RebuildBalanceModel { Id = streamA, Balance = 1000m });
+    await Assert.That(await _scalarAsync<long>($"SELECT count(*) FROM wh_event_store WHERE event_id = '{atSnapshot}'")).IsEqualTo(0L)
+      .Because("the control: the snapshot's event is archived");
+
+    var result = await sp.GetRequiredService<IPerspectiveRebuilder>().RebuildStreamsAsync(
+      RebuildBalancePerspectiveName, [streamA], CancellationToken.None);
+
+    await Assert.That(result.Success).IsTrue().Because(result.Error ?? "rebuild should succeed");
+    await Assert.That(await _balanceAsync(sp, streamA)).IsEqualTo(2m)
+      .Because("the stamped reset committed after the archived snapshot event folds before the credit of 2 committed after it");
   }
 
   [Test]

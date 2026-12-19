@@ -65,6 +65,9 @@ public sealed class WhizbangNpgsqlCommand : NpgsqlCommand {
 #pragma warning restore RS0030
     _attributed = attributed;
     _dataSource = dataSource;
+    if (SchemaCommandTimeout.Ambient is { } schemaTimeoutSeconds) {
+      CommandTimeout = schemaTimeoutSeconds;
+    }
   }
 
   /// <summary>

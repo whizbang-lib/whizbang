@@ -347,13 +347,15 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
   }
 
   private void _wait(Task task) {
+    // Count every uncached fetch that entered the wait path before polling IsCompleted: an async store read can
+    // finish between pending.IsCompletedSuccessfully == false and here under scheduler contention.
+    Interlocked.Increment(ref _blockingFetches);
     if (task.IsCompleted) {
 #pragma warning disable VSTHRD002 // completed: observes the result or its exception without blocking
       task.GetAwaiter().GetResult();
 #pragma warning restore VSTHRD002
       return;
     }
-    Interlocked.Increment(ref _blockingFetches);
 #pragma warning disable VSTHRD002, S4462, MA0045 // a synchronous serializer cannot await; the wait is bounded
     if (Task.WaitAny([task], KeyFetchTimeout) < 0) {
 #pragma warning restore VSTHRD002, S4462, MA0045

@@ -107,8 +107,6 @@ public class PostgresConnectionRetryTests {
 
     // Create a test database with full schema
     var testDbName = (await PerTestDatabaseFactory.CreateAsync("dpconnretry")).Name;
-    await using var adminConnection = new Npgsql.NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await adminConnection.OpenAsync();
 
     try {
       var builder = new Npgsql.NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
@@ -134,11 +132,8 @@ public class PostgresConnectionRetryTests {
       await Assert.That(sw.ElapsedMilliseconds).IsLessThan(1000)
         .Because("Schema check should succeed on first attempt when schema is ready");
     } finally {
-      // Cleanup
-      await adminConnection.ExecuteAsync($@"
-        SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-        WHERE datname = '{testDbName}' AND pid <> pg_backend_pid()");
-      await adminConnection.ExecuteAsync($"DROP DATABASE IF EXISTS {testDbName} WITH (FORCE)");
+      // Ends the test's sessions and drops its database under the setup guard, never failing the test (#3174).
+      await PerTestDatabaseFactory.DropAsync(testDbName);
     }
   }
 
@@ -148,8 +143,6 @@ public class PostgresConnectionRetryTests {
     await SharedPostgresContainer.InitializeAsync();
 
     var testDbName = (await PerTestDatabaseFactory.CreateAsync("dpconnretry")).Name;
-    await using var adminConnection = new Npgsql.NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await adminConnection.OpenAsync();
 
     try {
       var builder = new Npgsql.NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
@@ -172,11 +165,8 @@ public class PostgresConnectionRetryTests {
         .Throws<OperationCanceledException>()
         .Because("Should retry until canceled when schema is missing");
     } finally {
-      // Cleanup
-      await adminConnection.ExecuteAsync($@"
-        SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-        WHERE datname = '{testDbName}' AND pid <> pg_backend_pid()");
-      await adminConnection.ExecuteAsync($"DROP DATABASE IF EXISTS {testDbName} WITH (FORCE)");
+      // Ends the test's sessions and drops its database under the setup guard, never failing the test (#3174).
+      await PerTestDatabaseFactory.DropAsync(testDbName);
     }
   }
 
@@ -190,8 +180,6 @@ public class PostgresConnectionRetryTests {
     await SharedPostgresContainer.InitializeAsync();
 
     var testDbName = (await PerTestDatabaseFactory.CreateAsync("dpconnretry")).Name;
-    await using var adminConnection = new Npgsql.NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await adminConnection.OpenAsync();
 
     try {
       var builder = new Npgsql.NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
@@ -219,11 +207,8 @@ public class PostgresConnectionRetryTests {
       await Assert.That(tableCount).IsEqualTo(3)
         .Because("WaitForDatabaseReadyAsync should complete when all tables exist");
     } finally {
-      // Cleanup
-      await adminConnection.ExecuteAsync($@"
-        SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-        WHERE datname = '{testDbName}' AND pid <> pg_backend_pid()");
-      await adminConnection.ExecuteAsync($"DROP DATABASE IF EXISTS {testDbName} WITH (FORCE)");
+      // Ends the test's sessions and drops its database under the setup guard, never failing the test (#3174).
+      await PerTestDatabaseFactory.DropAsync(testDbName);
     }
   }
 

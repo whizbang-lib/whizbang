@@ -194,6 +194,29 @@ public sealed class WorkCoordinatorMetrics {
   private int _partitionMapUnavailable;
 
   /// <summary>
+  /// Perspective claims that ran without their stream-order indexes (#3155): <c>idx_perspective_stream_order</c> or
+  /// <c>idx_perspective_stream_probe</c> missing or not valid. Such a claim still takes each stream's work in the stream's
+  /// order, reading each selected stream's pending rows to do so. Every such claim is counted; the warning is written once.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveClaimIndexNoticesTests.cs:AClaimWithoutTheIndexes_IsCountedEachTime_AndWarnedOnceAsync</tests>
+  public PassiveCounter<long> PerspectiveClaimsUnindexed { get; }
+
+  // 1 once a claim of this process ran without the stream-order indexes, so the warning is written once.
+  private int _perspectiveClaimUnindexed;
+
+  /// <summary>
+  /// Counts one perspective claim that ran without its stream-order indexes, and answers whether it is the first this
+  /// process has counted, the one to warn about (#3155).
+  /// </summary>
+  /// <returns>True for the first such claim.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveClaimIndexNoticesTests.cs:AClaimWithoutTheIndexes_IsCountedEachTime_AndWarnedOnceAsync</tests>
+  public bool RecordPerspectiveClaimUnindexed() {
+    PerspectiveClaimsUnindexed.Add(1);
+    return Interlocked.Exchange(ref _perspectiveClaimUnindexed, 1) == 0;
+  }
+
+  /// <summary>
   /// Records whether a claim found a valid partition map, and answers whether it starts a streak without one: the first
   /// claim with no map after one that had a map (or the first ever), which is the one to warn about.
   /// </summary>
@@ -306,6 +329,8 @@ public sealed class WorkCoordinatorMetrics {
       description: "Messages refused because their derived id is already stored for a different emission; tagged by store");
     PartitionMapUnavailableClaims = meter.CreatePassiveCounter<long>("whizbang.work_coordinator.partition_map_unavailable",
       description: "Claims that claimed nothing because no valid partition map was published (ownership by map)");
+    PerspectiveClaimsUnindexed = meter.CreatePassiveCounter<long>("whizbang.work_coordinator.perspective_claims_unindexed",
+      description: "Perspective claims that ran without their stream-order indexes: claimed in the stream's order, at the cost of each selected stream's depth");
     QueueStatisticsRefreshSkips = meter.CreatePassiveCounter<long>("whizbang.work_coordinator.queue_statistics.refresh_skipped",
       description: "Queue tables whose stale planner statistics a claim could not refresh, once per back-off; tagged by table and reason");
   }

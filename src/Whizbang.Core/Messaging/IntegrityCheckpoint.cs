@@ -1039,6 +1039,13 @@ public sealed class StreamIntegrityOptions {
   public OriginPositionFillOptions OriginPositionFill { get; set; } = new();
 
   /// <summary>
+  /// The integrity health report in the logs (<c>Whizbang:StreamIntegrity:HealthLog</c>, #3164). On by default.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#integrity-health-report</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityHealthLogOptionsTests.cs</tests>
+  public IntegrityHealthLogOptions HealthLog { get; set; } = new();
+
+  /// <summary>
   /// Recording the positions of events archived to an object store before the archive kept them
   /// (<c>Whizbang:StreamIntegrity:ArchivedPositionIndex</c>, #2708).
   /// </summary>
@@ -1062,6 +1069,14 @@ public sealed class StreamIntegrityOptions {
   /// <docs>resilience/integrity-exclusions#configuration</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityExclusionOptionsTests.cs</tests>
   public IntegrityExclusionOptions Exclusions { get; set; } = new();
+
+  /// <summary>
+  /// Identifying a store's legacy composite children by state (<c>Whizbang:StreamIntegrity:LegacyCompositeChildren</c>,
+  /// #3184): the most rows one identification reads of each source, and the ids named per group.
+  /// </summary>
+  /// <docs>resilience/legacy-composite-children#configuration</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/LegacyCompositeChildOptionsTests.cs</tests>
+  public LegacyCompositeChildOptions LegacyCompositeChildren { get; set; } = new();
 
   /// <summary>
   /// Publish <see cref="IntegrityDivergenceDetected"/> / <see cref="IntegrityGapDetected"/> as

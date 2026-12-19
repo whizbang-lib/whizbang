@@ -393,16 +393,16 @@ public class CollectiveReplayApplierCoverageTests {
       typeof(ProbeModel), [late, sequenced], new CollectiveReplayStart("tenant-a"), CancellationToken.None);
 
     await Assert.That(merged.Select(e => e.MessageId)).IsEquivalentTo(
-      [collectives[0].MessageId, collectives[1].MessageId, late.MessageId, sequenced.MessageId, collectives[2].MessageId],
+      [collectives[1].MessageId, late.MessageId, sequenced.MessageId, collectives[0].MessageId, collectives[2].MessageId],
       TUnit.Assertions.Enums.CollectionOrdering.Matching)
-      .Because("the first two collectives precede both events, and the unsequenced one minted after the event at 10 "
-             + "follows it, which replays after the late one");
+      .Because("#3192: the collective at 5 precedes both events (the late one is unstamped, so after every stamped one), "
+             + "and the unstamped collectives follow every event whatever their ids, the stamper numbering them last");
   }
 
-  // #2449: a sequenced collective compared with an unsequenced event goes by id, and the events after that one in the
-  // replay have no sequence to compare with at all.
+  // #3192: a stamped collective compared with an unstamped event precedes it, whatever their ids: the stamper numbers the
+  // unstamped one after every stamped one. Placed by id (#2449) it went after both events here.
   [Test]
-  public async Task InterleaveAfterAsync_WhenOnlyUnsequencedEventsFollow_PlacesASequencedCollectiveByTheirIdsAsync() {
+  public async Task InterleaveAfterAsync_AStampedCollectiveBelowTheStampedEvent_PrecedesItAndTheUnstampedOneAfterIt_WhateverTheIdsAsync() {
     var (applier, collectives) = _collectivesAt((_id(0x35), 1));
     var sequenced = _streamEvent(_id(0x20), 10);
     var unsequenced = _streamEvent(_id(0x30), null);
@@ -411,9 +411,9 @@ public class CollectiveReplayApplierCoverageTests {
       typeof(ProbeModel), [sequenced, unsequenced], new CollectiveReplayStart("tenant-a"), CancellationToken.None);
 
     await Assert.That(merged.Select(e => e.MessageId)).IsEquivalentTo(
-      [sequenced.MessageId, unsequenced.MessageId, collectives[0].MessageId],
+      [collectives[0].MessageId, sequenced.MessageId, unsequenced.MessageId],
       TUnit.Assertions.Enums.CollectionOrdering.Matching)
-      .Because("the collective's id follows the unsequenced event's, which replays after the event at 10");
+      .Because("the collective at 1 was committed before the event at 10 and before the unstamped one, though its id sorts after both");
   }
 
   /// <summary>A fixed UUIDv7-shaped id whose order among the others is its last byte.</summary>
