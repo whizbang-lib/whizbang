@@ -68,9 +68,9 @@ public partial class SealedEpochLateWriteSqlTests {
     return [.. assembly.GetManifestResourceNames()
       .Where(n => n.StartsWith(reversals, StringComparison.Ordinal) && n.EndsWith(".down.sql", StringComparison.Ordinal))
       .Select(n => n[reversals.Length..^".down.sql".Length])
+      .OrderDescending(Whizbang.Data.Postgres.MigrationFileOrder.Instance)
       .Select(name => (Name: name, Number: int.Parse(_migrationNumber().Match(name).Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)))
       .Where(m => m.Number >= 1480 && _resource($"Migrations.{m.Name}.sql").Contains(REFOLD_QUEUE, StringComparison.Ordinal))
-      .OrderByDescending(m => m.Number)
       .Select(m => (m.Number, _resource($"MigrationReversals.{m.Name}.down.sql")))];
   }
 
