@@ -263,6 +263,58 @@ public class IntegrityWireTests {
   }
 
   [Test]
+  public async Task From_StampsTheScopesInstance_AndPrefersTheSendersOwnClockAsync() {
+    var registered = new FakeTimeProvider(new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero));
+    var own = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 8, 30, 0, TimeSpan.Zero));
+    var instance = new ServiceInstanceProvider(TrackedGuid.New().Value, "origin-b", "host-b", 7);
+    var services = new ServiceCollection()
+      .AddLogging()
+      .AddSingleton<TimeProvider>(registered)
+      .AddSingleton<IServiceInstanceProvider>(instance)
+      .BuildServiceProvider();
+    var transport = new LimitedTransport();
+
+    await IntegrityWire.From(services, transport, _serializer, new StreamIntegrityOptions(), own).PublishAsync(_positionsAsk(1), _origin);
+
+    var hop = transport.Published.Single().Envelope.Hops.Single();
+    await Assert.That(hop.ServiceInstance.ServiceName).IsEqualTo("origin-b");
+    await Assert.That(hop.ServiceInstance.InstanceId).IsEqualTo(instance.InstanceId);
+    await Assert.That(hop.Timestamp).IsEqualTo(own.GetUtcNow());
+  }
+
+  [Test]
+  public async Task From_AnEmptyContainer_StampsAnUnknownInstanceOnTheSystemClockAsync() {
+    var services = new ServiceCollection().BuildServiceProvider();
+    var transport = new LimitedTransport();
+    var before = TimeProvider.System.GetUtcNow();
+
+    var sent = await IntegrityWire.From(services, transport, _serializer, new StreamIntegrityOptions())
+      .PublishAsync(_positionsAsk(1), _origin);
+
+    var hop = transport.Published.Single().Envelope.Hops.Single();
+    await Assert.That(sent.Parts).IsEqualTo(1);
+    await Assert.That(hop.ServiceInstance.ServiceName).IsEqualTo(ServiceInstanceInfo.Unknown.ServiceName);
+    await Assert.That(hop.ServiceInstance.InstanceId).IsEqualTo(ServiceInstanceInfo.Unknown.InstanceId);
+    await Assert.That(hop.Timestamp).IsGreaterThanOrEqualTo(before);
+    await Assert.That(hop.Timestamp).IsLessThanOrEqualTo(TimeProvider.System.GetUtcNow());
+  }
+
+  [Test]
+  public async Task Constructor_RequiresTheInstance_Clock_AndLogAsync() {
+    var transport = new LimitedTransport();
+    var options = new StreamIntegrityOptions();
+    var unknown = UnknownServiceInstanceProvider.Instance;
+    var log = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+
+    await Assert.That(() => new IntegrityWire(transport, _serializer, options, null!, TimeProvider.System, null, null, log))
+      .Throws<ArgumentNullException>().WithParameterName("instanceProvider");
+    await Assert.That(() => new IntegrityWire(transport, _serializer, options, unknown, null!, null, null, log))
+      .Throws<ArgumentNullException>().WithParameterName("clock");
+    await Assert.That(() => new IntegrityWire(transport, _serializer, options, unknown, TimeProvider.System, null, null, null!))
+      .Throws<ArgumentNullException>().WithParameterName("logger");
+  }
+
+  [Test]
   public async Task ArgumentsAreCheckedAsync() {
     var wire = _wire(new LimitedTransport());
 
@@ -279,7 +331,8 @@ public class IntegrityWireTests {
 
   private static IntegrityWire _wire(LimitedTransport transport, StreamIntegrityOptions? options = null,
       IntegrityWireHealth? health = null, IWorkCoordinator? coordinator = null, ILogger? logger = null) =>
-    new(transport, _serializer, options ?? new StreamIntegrityOptions(), health: health, coordinator: coordinator, logger: logger);
+    new(transport, _serializer, options ?? new StreamIntegrityOptions(), UnknownServiceInstanceProvider.Instance, TimeProvider.System,
+      health, coordinator, logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
 
   private static RequestOriginPositions _positionsAsk(int events) => new() {
     RequesterService = "consumer-a",
