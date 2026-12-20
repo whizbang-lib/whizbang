@@ -100,8 +100,11 @@ public partial class StreamOrderOneImplementationGuardTests {
       "the receive placement's last resort for an event without an origin position, after the positions and versions "
       + "(StreamOrderNeverByIdGuardTests allows it for the same reason)"),
     ("_wh_emit_received_events", "p.message_id > r.place_message_id", "the same, under rule 2"),
-    ("_wh_emit_received_events", "o.event_id > se.event_id",
+    // 1512 (#3216): an applied event without a position is compared as the whole of its 80-bit prefix.
+    ("_wh_emit_received_events", "o.event_id >= spf.floor_event_id",
       "the same, for the straggler screen, which the one order confirms (#3165)"),
+    ("_wh_emit_received_events", "o.event_id >= spf.low_floor_event_id",
+      "1512 (#3216): the same screen, for an applied event without a position against a newcomer without one"),
     ("_wh_emit_received_events", "o.event_id > sp.low_event_id",
       "1491 (#3216): the same screen for a newcomer without a position, against the lower of its own id and its "
       + "composite's; the one order confirms"),

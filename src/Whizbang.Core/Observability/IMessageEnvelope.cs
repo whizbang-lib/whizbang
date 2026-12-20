@@ -122,6 +122,22 @@ public interface IMessageEnvelope : Whizbang.Core.Priority.IPrioritized {
   int? DerivationFingerprint => null;
 
   /// <summary>
+  /// #3216: for an ordinary composite, each child's commit sequence at its origin, by ordinal (zero for none); null by
+  /// default (any other message, or a composite from an older producer).
+  /// </summary>
+  /// <docs>fundamentals/messaging/composite-events#each-child-carries-its-origin-position</docs>
+  [JsonPropertyName("iseq")]
+  IReadOnlyList<long>? InnerSourceCommitSequences => null;
+
+  /// <summary>
+  /// #3216: for an ordinary composite, each child's stream version at its origin, by ordinal (zero for none); null by
+  /// default.
+  /// </summary>
+  /// <docs>fundamentals/messaging/composite-events#each-child-carries-its-origin-position</docs>
+  [JsonPropertyName("iver")]
+  IReadOnlyList<long>? InnerSourceStreamVersions => null;
+
+  /// <summary>
   /// Slice 26 — optional causality reference (forensic only, not enforced).
   /// </summary>
   /// <docs>fundamentals/work-coordinator/commit-sequence</docs>

@@ -602,6 +602,9 @@ public static class PostgresDriverExtensions {
         // (#3184), which queues an integrity exclusion the step below applies. Never run by the framework itself.
         // <docs>resilience/legacy-composite-children</docs>
         selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.ILegacyCompositeChildren>(PostgresLegacyCompositeChildren.FromServices);
+        // TURNKEY: the drain sends an ordinary composite with each child's origin position, read from this store (#3216).
+        // <docs>fundamentals/messaging/composite-events#each-child-carries-its-origin-position</docs>
+        selector.Services.TryAddSingleton<global::Whizbang.Core.Messaging.ICompositeChildPositions>(PostgresCompositeChildPositions.FromServices);
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityExclusionStep>(
           IntegrityExclusionStep.FromServices));
         // TURNKEY: #3184 into #3164: each cycle states the legacy duplicates an operator can clear in the integrity health

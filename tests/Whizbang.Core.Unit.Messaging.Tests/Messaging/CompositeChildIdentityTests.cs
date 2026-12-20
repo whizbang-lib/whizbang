@@ -112,7 +112,8 @@ public class CompositeChildIdentityTests {
   /// </summary>
   [Test]
   public async Task IsDerivedChild_TheIdForChildDerives_IsRecognized_AndNothingElseAsync() {
-    foreach (var ordinal in new[] { 0, 1, 17, 4094, 4095 }) {
+    // #3216: 4095 is the saturated field, recognized by the composite's prefix whatever the type (its own test below).
+    foreach (var ordinal in new[] { 0, 1, 17, 4094 }) {
       var child = CompositeChildIdentity.ForChild(_composite, ordinal, typeof(ProbeChild));
       await Assert.That(CompositeChildIdentity.IsDerivedChild(child, _composite, typeof(ProbeChild))).IsTrue()
         .Because($"ordinal {ordinal}: the derivation is recognized from the ordinal the id carries");
@@ -129,7 +130,76 @@ public class CompositeChildIdentityTests {
     await Assert.That(CompositeChildIdentity.IsDerivedChild(
       CompositeChildIdentity.ForChild(_composite, 0, typeof(ProbeChild)), _composite, null)).IsFalse();
     await Assert.That(CompositeChildIdentity.IsDerivedChild(
-      CompositeChildIdentity.ForChild(_composite, 5000, typeof(ProbeChild)), _composite, typeof(ProbeChild))).IsFalse()
-      .Because("past ordinal 4095 the id carries 4095, which no longer derives it");
+      CompositeChildIdentity.ForChild(_composite, 5000, typeof(ProbeChild)), _composite, typeof(ProbeChild))).IsTrue()
+      .Because("past ordinal 4095 the id carries the saturated field and the composite's prefix, which recognize it (#3216)");
+  }
+
+  /// <summary>
+  /// #3216, children derived before #2266: their ids hashed the child's type name as the deriving path rendered it, the
+  /// assembly version included (<see cref="CompositeChildIdentity.LegacyForChild"/>). No store keeps that rendering (the
+  /// stored type is version-free, and the slim stored form keeps no causation type), so the hash cannot be recomputed from
+  /// what is stored: two builds render two names and derive two ids, neither of them the version-free derivation. Without
+  /// the hash, what is left (the composite's prefix, the ordinal field, a first hop naming the cause) is exactly what an
+  /// ordinary emission of a handling of that cause carries, so recognizing such a child by it would move an older
+  /// producer's emissions to their cause's place. Such a child is therefore not recognized and keeps its own id's place,
+  /// until the origin position fill places it by its correspondence with the origin's copy (#2962) and gives it a position.
+  /// </summary>
+  [Test]
+  public async Task IsDerivedChild_AChildDerivedBefore2266_IsNotRecognized_AndNothingStoredCanTellItFromAnEmissionAsync() {
+    const string versionFree = "Orders.Contracts.LineAdded, Orders.Contracts";
+    const string builtAsOne = "Orders.Contracts.LineAdded, Orders.Contracts, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null";
+    const string builtAsTwo = "Orders.Contracts.LineAdded, Orders.Contracts, Version=2.0.0.0, Culture=neutral, PublicKeyToken=null";
+    var legacy = CompositeChildIdentity.LegacyForChild(_composite, 0, builtAsOne);
+    var emission = EmissionIdentity.Derive(_composite, "svc", "H", versionFree, 0);
+
+    await Assert.That(CompositeChildIdentity.IsDerivedChild(legacy, _composite, typeof(ProbeChild))).IsFalse();
+    await Assert.That(legacy).IsNotEqualTo(CompositeChildIdentity.ForChild(_composite, 0, versionFree))
+      .Because("the stored, version-free name derives another id");
+    await Assert.That(legacy).IsNotEqualTo(CompositeChildIdentity.LegacyForChild(_composite, 0, builtAsTwo))
+      .Because("each build's rendering derives its own id, and the store kept none of them");
+    await Assert.That(legacy.ToString("N")[..23]).IsEqualTo(emission.ToString("N")[..23])
+      .Because("the prefix and the ordinal field are an emission's too: only the hash told them apart");
+  }
+
+  /// <summary>
+  /// #3216: a composite's child without a position is placed by its composite's id raised to the top of the composite's
+  /// ordinal: its first 92 bits (prefix and ordinal field), every hash bit set. So it sorts after every id that shares the
+  /// composite's prefix and ordinal (the creating event a nested composite shares them with) and before the next ordinal.
+  /// </summary>
+  [Test]
+  public async Task PlaceOf_IsTheCompositesPrefixAndOrdinal_WithEveryHashBitSetAsync() {
+    var cause = Guid.Parse("0199c000-0000-7000-8000-000000003216");
+    var created = EmissionIdentity.Derive(cause, "svc", "H", "Ns.Created, Asm", 0);
+    var nested = EmissionIdentity.Derive(created, "svc", "CreatedHandler", "Ns.Composite, Asm", 0);
+    var next = EmissionIdentity.Derive(cause, "svc", "H", "Ns.Renamed, Asm", 1);
+
+    var place = CompositeChildIdentity.PlaceOf(nested);
+
+    await Assert.That(place.ToString("N")).IsEqualTo(nested.ToString("N")[..23] + "fffffffff");
+    await Assert.That(string.CompareOrdinal(place.ToString("D"), created.ToString("D"))).IsGreaterThan(0)
+      .Because("the creating event shares the nested composite's prefix and ordinal, and its hash can never reach every bit set");
+    await Assert.That(string.CompareOrdinal(place.ToString("D"), next.ToString("D"))).IsLessThan(0)
+      .Because("the next ordinal sorts above the whole of this one");
+  }
+
+  /// <summary>
+  /// #3216: a child past ordinal 4095 carries the saturated ordinal field, so its hash cannot be recomputed without its true
+  /// ordinal. It is recognized by its composite's prefix and the saturated field alone, for every ordinal from 4095 on and
+  /// whatever its type; an id under another prefix, below the saturated field, or with no type is not.
+  /// </summary>
+  [Test]
+  public async Task IsDerivedChild_PastTheSaturatedOrdinal_IsRecognizedByItsCompositesPrefixAsync() {
+    foreach (var ordinal in new[] { 4095, 4096, 5000, 9999 }) {
+      var child = CompositeChildIdentity.ForChild(_composite, ordinal, typeof(ProbeChild));
+      await Assert.That(CompositeChildIdentity.IsDerivedChild(child, _composite, typeof(ProbeChild))).IsTrue();
+      await Assert.That(CompositeChildIdentity.IsDerivedChild(child, _composite, typeof(OtherChild))).IsTrue()
+        .Because("past the field the hash is not recomputed, so the type does not decide");
+      await Assert.That(CompositeChildIdentity.IsDerivedChild(child, Guid.CreateVersion7(), typeof(ProbeChild))).IsFalse()
+        .Because("another composite's prefix is not this one's");
+      await Assert.That(CompositeChildIdentity.IsDerivedChild(child, _composite, null)).IsFalse();
+    }
+    await Assert.That(CompositeChildIdentity.IsDerivedChild(
+      CompositeChildIdentity.ForChild(_composite, 4094, typeof(ProbeChild)), _composite, typeof(OtherChild))).IsFalse()
+      .Because("below the saturated field the hash decides");
   }
 }

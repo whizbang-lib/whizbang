@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Whizbang.Core.Minting;
+
 namespace Whizbang.Core.Messaging;
 
 /// <summary>
@@ -41,6 +43,9 @@ namespace Whizbang.Core.Messaging;
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CompositeChildIdentityTests.cs</tests>
 public static class CompositeChildIdentity {
   private const string PREFIX = "whizbang.composite-child.v2";
+
+  /// <summary>The ordinal field's saturated value: an id at an ordinal of 4095 or more carries it (<see cref="DerivedIdentity"/>).</summary>
+  private const int SATURATED_ORDINAL = 0xFFF;
 
   /// <summary>
   /// The child id for the <paramref name="ordinal"/>th inner event of <paramref name="compositeMessageId"/>, from the
@@ -115,17 +120,44 @@ public static class CompositeChildIdentity {
     _derive(compositeMessageId, ordinal, wireTypeName, out fingerprint);
 
   /// <summary>
-  /// Whether <paramref name="childId"/> is the id <see cref="ForChild(Guid, int, Type)"/> derives for a child of
-  /// <paramref name="compositeMessageId"/> of type <paramref name="childType"/> (#3216): the ordinal is read back from the
-  /// id's own ordinal field, so a child at a saturated ordinal (4095 or more) is recognized only at 4095. The SQL twin,
-  /// <c>_wh_composite_child_of</c> (migration 1490), recomputes the same id from the stored type name, so a replay and the
-  /// received-stream order recognize the same children.
+  /// #3216: the id each child of <paramref name="composite"/> is stored under, by ordinal, as the publishing service's own
+  /// fan-out and every receiver derive it: <see cref="ForChild(Guid, int, Type)"/> of the composite's id, the child's place
+  /// in the composite (a null inner keeps its place) and its type. Null at a null inner's place.
   /// </summary>
+  /// <param name="composite">An ordinary composite (one that carries no ids of its own).</param>
+  /// <param name="compositeMessageId">The composite's message id.</param>
+  /// <returns>One id per inner event, in the composite's order.</returns>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.CompositeChildPositions.cs:AnOrdinaryComposite_GoesOutWithEachStoredChildsPosition_ByOrdinalAsync</tests>
+  internal static List<Guid?> IdsOf(ICompositeEvent composite, Guid compositeMessageId) {
+    var ids = new List<Guid?>();
+    var ordinal = 0;
+    foreach (var inner in composite.InnerEvents) {
+      ids.Add(inner is null ? null : ForChild(compositeMessageId, ordinal, inner.GetType()));
+      ordinal++;
+    }
+    return ids;
+  }
+
+  /// <summary>
+  /// Whether <paramref name="childId"/> is the id <see cref="ForChild(Guid, int, Type)"/> derives for a child of
+  /// <paramref name="compositeMessageId"/> of type <paramref name="childType"/> (#3216). The ordinal is read back from the
+  /// id's own ordinal field and the hash recomputed. Past ordinal 4094 the field saturates at 4095 and no longer carries
+  /// the true ordinal, so the hash cannot be recomputed; such an id is recognized by what it does carry, the composite's
+  /// first 80 bits and the saturated field, whatever its type. The SQL twin, <c>_wh_composite_child_of</c> (migrations 1490
+  /// and 1511), answers the same, so a replay and the received-stream order recognize the same children.
+  /// </summary>
+  /// <remarks>
+  /// A child derived before #2266 is not recognized: its hash covered the type name as its deriving build rendered it, the
+  /// assembly version included, which no store keeps, and without the hash it carries nothing an ordinary emission of a
+  /// handling of the same cause does not. It keeps its own id's place until the origin position fill places it (#2962).
+  /// </remarks>
   /// <param name="childId">The stored event's id.</param>
   /// <param name="compositeMessageId">The message its first hop names as its cause.</param>
   /// <param name="childType">The event's type.</param>
   /// <returns>True when the id is that derivation; false for any other id, an empty composite id or a null type.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CompositeChildIdentityTests.cs:IsDerivedChild_TheIdForChildDerives_IsRecognized_AndNothingElseAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CompositeChildIdentityTests.cs:IsDerivedChild_PastTheSaturatedOrdinal_IsRecognizedByItsCompositesPrefixAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CompositeChildIdentityTests.cs:IsDerivedChild_AChildDerivedBefore2266_IsNotRecognized_AndNothingStoredCanTellItFromAnEmissionAsync</tests>
   internal static bool IsDerivedChild(Guid childId, Guid compositeMessageId, Type? childType) {
     if (compositeMessageId == Guid.Empty || childType is null) {
       return false;
@@ -133,7 +165,37 @@ public static class CompositeChildIdentity {
     Span<byte> bytes = stackalloc byte[16];
     childId.TryWriteBytes(bytes, bigEndian: true, out _);
     var ordinal = (bytes[10] << 4) | (bytes[11] >> 4);
+    if (ordinal == SATURATED_ORDINAL) {
+      // The first 80 bits of every id derived from the composite, the version and variant forced as the derivation forces them.
+      Span<byte> composite = stackalloc byte[16];
+      compositeMessageId.TryWriteBytes(composite, bigEndian: true, out _);
+      composite[6] = (byte)(0x70 | (composite[6] & 0x0F));
+      composite[8] = (byte)(0x80 | (composite[8] & 0x3F));
+      return bytes[..10].SequenceEqual(composite[..10]);
+    }
     return _derive(compositeMessageId, ordinal, HashedTypeName(childType)) == childId;
+  }
+
+  /// <summary>
+  /// #3216: the id a composite's child without an origin position is placed by: its composite's id raised to the top of the
+  /// composite's own ordinal (its first 92 bits, the prefix and the ordinal field, then every hash bit set). Every event
+  /// that shares the composite's prefix and ordinal sorts at or below it, so a child is placed after them (the creating
+  /// event a nested composite shares them with: a receptor of that event emitted the composite), and before the next
+  /// ordinal. Its own id, which carries its ordinal, breaks the tie among its siblings. The SQL twin is
+  /// <c>_wh_composite_place</c> (migration 1511).
+  /// </summary>
+  /// <param name="compositeMessageId">The composite's id.</param>
+  /// <returns>The id its children are placed by.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CompositeChildIdentityTests.cs:PlaceOf_IsTheCompositesPrefixAndOrdinal_WithEveryHashBitSetAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CompositeChildOfSqlTests.cs:CompositePlace_IsTheCompositesIdAtTheTopOfItsOrdinal_AsInCSharpAsync</tests>
+  internal static Guid PlaceOf(Guid compositeMessageId) {
+    // A sort key, never an id: it is compared with ids and never stored or sent, so it mints no message identity. It keeps
+    // the composite's version 7 prefix.
+    Span<byte> key = stackalloc byte[16];
+    compositeMessageId.TryWriteBytes(key, bigEndian: true, out _);
+    key[11] |= 0x0F;
+    key[12..].Fill(0xFF);
+    return new Guid(key, bigEndian: true);
   }
 
   /// <summary>
