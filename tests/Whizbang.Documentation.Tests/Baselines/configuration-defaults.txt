@@ -610,6 +610,7 @@ Whizbang:Workers:Maintenance:RowCapSweepClaimWindowMinutes=60
 Whizbang:Workers:Maintenance:RowCascadeDrainLimit=1000
 Whizbang:Workers:Maintenance:RowGuardCollectLimit=500
 Whizbang:Workers:Maintenance:RowReapBatchSize=5000
+Whizbang:Workers:Maintenance:SealedEpochRefoldsPerTick=64
 Whizbang:Workers:Maintenance:SettledFoldBatchSize=1000
 Whizbang:Workers:Maintenance:SettledFoldClaimWindowHours=24
 Whizbang:Workers:Maintenance:SettledFoldIdleDays=90
