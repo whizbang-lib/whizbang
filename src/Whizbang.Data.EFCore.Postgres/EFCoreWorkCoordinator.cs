@@ -68,6 +68,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
   // spells them inline as @p_..., because a parameter marker inside a query string is
   // part of the query, not a value.
   private const string P_EVENT_IDS = "p_event_ids";
+  private const string P_LOCAL_LOS = "p_local_los";
+  private const string P_LOCAL_HIS = "p_local_his";
+  private const string P_WINDOW_FROM = "p_window_from";
+  private const string P_WINDOW_UNTIL = "p_window_until";
   private const string P_IDS = "p_ids";
   private const string P_KEY = "p_key";
   private const string P_TENANT_SCOPES = "p_tenant_scopes";
@@ -991,10 +995,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_HIS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = observations.Select(o => o.OriginHi).ToArray()
       });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_local_los", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_LOCAL_LOS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = observations.Select(o => o.LocalLo).ToArray()
       });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_local_his", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_LOCAL_HIS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = observations.Select(o => o.LocalHi).ToArray()
       });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_is_deficits", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Boolean) {
@@ -1055,8 +1059,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
           (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
       await using var cmd = __scope.Connection.CreateCoordinatorCommand();
       _bindDivergenceKeyArrays(cmd, originServiceId, keys);
-      cmd.Parameters.AddWithValue("p_window_from", windowFrom);
-      cmd.Parameters.AddWithValue("p_window_until", windowUntil);
+      cmd.Parameters.AddWithValue(P_WINDOW_FROM, windowFrom);
+      cmd.Parameters.AddWithValue(P_WINDOW_UNTIL, windowUntil);
       // #2861: the origin's digest of the window, per key; null (a caller that does not say) records none.
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_LOS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = (object?)digests?.Select(o => o.OriginLo).ToArray() ?? DBNull.Value
@@ -1072,10 +1076,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
         Value = (object?)reportedAt ?? DBNull.Value
       });
       // #2861 (979): this service's digest of the window, per key, so each window the row joins keeps its own state.
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_local_los", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_LOCAL_LOS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = (object?)digests?.Select(o => o.LocalLo).ToArray() ?? DBNull.Value
       });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_local_his", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_LOCAL_HIS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
         Value = (object?)digests?.Select(o => o.LocalHi).ToArray() ?? DBNull.Value
       });
 #pragma warning disable S2077 // Function name is a compile-time constant; every argument is bound.
@@ -2198,8 +2202,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_EVENT_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
           Value = typeKeys.Select(k => k.EventType).ToArray()
         });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_window_from", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)windowFrom ?? DBNull.Value });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_window_until", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = windowUntil });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_WINDOW_FROM, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)windowFrom ?? DBNull.Value });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_WINDOW_UNTIL, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = windowUntil });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_MAX_ATTEMPTS, NpgsqlTypes.NpgsqlDbType.Integer) { Value = maxRepairAttempts });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = now });
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -2246,18 +2250,18 @@ public class EFCoreWorkCoordinator<TDbContext>(
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN_HIS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
           Value = observations.Select(o => o.OriginHi).ToArray()
         });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_local_los", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_LOCAL_LOS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
           Value = observations.Select(o => o.LocalLo).ToArray()
         });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_local_his", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_LOCAL_HIS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
           Value = observations.Select(o => o.LocalHi).ToArray()
         });
         // An observation that is a deficit, or whose size is unknown, is not one this can decide: it carries no difference.
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_differences", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
           Value = observations.Select(o => o.IsDeficit ? long.MaxValue : o.DeficitEvents ?? long.MaxValue).ToArray()
         });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_window_from", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)windowFrom ?? DBNull.Value });
-        cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_window_until", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = windowUntil });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_WINDOW_FROM, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)windowFrom ?? DBNull.Value });
+        cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_WINDOW_UNTIL, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = windowUntil });
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = now });
         return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
       }, cancellationToken).ConfigureAwait(false);
@@ -2507,8 +2511,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
       });
       cmd.Parameters.Add(_bigintArray(P_ORIGIN_LOS, originDigests.Select(d => d.DigestLo)));
       cmd.Parameters.Add(_bigintArray(P_ORIGIN_HIS, originDigests.Select(d => d.DigestHi)));
-      cmd.Parameters.Add(_bigintArray("p_local_los", originDigests.Select((_, i) => _localAt(localDigests, i)?.DigestLo ?? 0L)));
-      cmd.Parameters.Add(_bigintArray("p_local_his", originDigests.Select((_, i) => _localAt(localDigests, i)?.DigestHi ?? 0L)));
+      cmd.Parameters.Add(_bigintArray(P_LOCAL_LOS, originDigests.Select((_, i) => _localAt(localDigests, i)?.DigestLo ?? 0L)));
+      cmd.Parameters.Add(_bigintArray(P_LOCAL_HIS, originDigests.Select((_, i) => _localAt(localDigests, i)?.DigestHi ?? 0L)));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, windowSince));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, windowUntil));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, now));
@@ -2757,8 +2761,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
           (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
       await using var cmd = __scope.Connection.CreateCoordinatorCommand();
       _bindDivergenceKeyArrays(cmd, originServiceId, keys);
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_window_from", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)windowFrom ?? DBNull.Value });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_window_until", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)windowUntil ?? DBNull.Value });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_WINDOW_FROM, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)windowFrom ?? DBNull.Value });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_WINDOW_UNTIL, NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)windowUntil ?? DBNull.Value });
       cmd.Parameters.AddWithValue(P_NOW, now);
       cmd.Parameters.AddWithValue("p_timeout_secs", _wholeSeconds(timeout));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_walk_request_id", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = (object?)walkRequestId ?? DBNull.Value });
