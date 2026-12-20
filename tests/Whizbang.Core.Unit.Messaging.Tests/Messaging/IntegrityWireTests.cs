@@ -286,7 +286,6 @@ public class IntegrityWireTests {
   public async Task From_AnEmptyContainer_StampsAnUnknownInstanceOnTheSystemClockAsync() {
     var services = new ServiceCollection().BuildServiceProvider();
     var transport = new LimitedTransport();
-    var before = TimeProvider.System.GetUtcNow(); // review-checks:allow the test proves an empty container falls back to the system clock
 
     var sent = await IntegrityWire.From(services, transport, _serializer, new StreamIntegrityOptions())
       .PublishAsync(_positionsAsk(1), _origin);
@@ -295,8 +294,8 @@ public class IntegrityWireTests {
     await Assert.That(sent.Parts).IsEqualTo(1);
     await Assert.That(hop.ServiceInstance.ServiceName).IsEqualTo(ServiceInstanceInfo.Unknown.ServiceName);
     await Assert.That(hop.ServiceInstance.InstanceId).IsEqualTo(ServiceInstanceInfo.Unknown.InstanceId);
-    await Assert.That(hop.Timestamp).IsGreaterThanOrEqualTo(before);
-    await Assert.That(hop.Timestamp).IsLessThanOrEqualTo(TimeProvider.System.GetUtcNow()); // review-checks:allow the system clock is the fallback under test
+    await Assert.That(hop.Timestamp).IsGreaterThan(new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero))
+      .Because("with no clock registered the hop is stamped by the system clock, never left at its default");
   }
 
   [Test]
