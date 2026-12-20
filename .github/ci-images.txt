@@ -29,7 +29,8 @@ edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a72
 edoburu/pgbouncer:v1.25.1-p0@sha256:4a8371e79d6627e74f553d0aaa8e4c5ace20e30034fb296e569b71c89c99e108
 
 # An Azure Key Vault emulator for the central service's Key Vault backend (LowkeyVault, Whizbang.Central.Integration.Tests, #3065).
-nagyesta/lowkey-vault:7.3.145@sha256:6b07778b862e21c642005ff69ecccf3a47ffcf49c4ad9dab35be6eaef7798ee9
+# 7.4 or later: Azure.Security.KeyVault.Keys 4.11 calls the 2026-04-01 Key Vault API by default, served from 7.4.0.
+nagyesta/lowkey-vault:7.4.38@sha256:703b88c010ca3c3c54cee44ee099cf582d5f7519c6ba098da7b48347d22b6908
 
 # The REUSE linter behind the license-header gate (Gate · License headers in ci.yml, #1647).
 fsfe/reuse:6.2.0@sha256:85462a75c0f8efda09ddd190b92816b70e7662577c8427429e11e1b9f25a992e
