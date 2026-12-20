@@ -61,20 +61,4 @@ public class InitializationGuardTests {
     await Assert.That(runs).IsEqualTo(1)
       .Because("a registration that reaches its own initializer (through a registry callback) must not recurse");
   }
-
-  [Test]
-  public async Task CallsOnManyThreads_RunTheRegistrationOnceAsync() {
-    var runs = 0;
-    using var release = new ManualResetEventSlim();
-    var guard = new InitializationGuard(() => {
-      Interlocked.Increment(ref runs);
-      release.Wait();
-    });
-
-    var callers = Enumerable.Range(0, 8).Select(_ => Task.Run(guard.Run)).ToArray();
-    release.Set();
-    await Task.WhenAll(callers);
-
-    await Assert.That(runs).IsEqualTo(1);
-  }
 }

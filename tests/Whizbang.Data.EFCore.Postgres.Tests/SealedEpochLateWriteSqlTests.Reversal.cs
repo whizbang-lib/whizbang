@@ -42,8 +42,8 @@ public partial class SealedEpochLateWriteSqlTests {
 
     var reversed = _reversesOfTheQueuesMigrations();
     await using (var tx = await conn.BeginTransactionAsync()) {
-      foreach (var script in reversed) {
-        await _execAsync(conn, script.Sql);
+      foreach (var (_, sql) in reversed) {
+        await _execAsync(conn, sql);
       }
       await tx.CommitAsync();
     }

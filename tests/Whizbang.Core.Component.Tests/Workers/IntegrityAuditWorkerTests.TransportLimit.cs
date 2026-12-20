@@ -40,18 +40,18 @@ public partial class IntegrityAuditWorkerTests {
 
     await worker.RunAuditOnceAsync(CancellationToken.None);
 
-    var published = transport.Published.Single();
-    await Assert.That(CaptureTransport.WireSize(published.Envelope)).IsLessThanOrEqualTo(SERVICE_BUS_LIMIT)
+    var (envelope, _, _) = transport.Published.Single();
+    await Assert.That(CaptureTransport.WireSize(envelope)).IsLessThanOrEqualTo(SERVICE_BUS_LIMIT)
       .Because("the ask is measured serialized against the transport's limit before it is sent");
-    var ask = _deserializeRequest(published.Envelope);
+    var ask = _deserializeRequest(envelope);
     await Assert.That(ask.EventTypes!.Count).IsEqualTo(TYPE_RICH_CONSUMER_TYPES)
       .Because("the pair is audited in full: every consumed type is asked about");
-    var claim = coordinator.StreamStartClaims.Single();
-    await Assert.That(claim.Limit).IsLessThan(RequestIntegrityManifest.MAX_STREAM_START_QUESTIONS)
+    var (_, limit, claimed) = coordinator.StreamStartClaims.Single();
+    await Assert.That(limit).IsLessThan(RequestIntegrityManifest.MAX_STREAM_START_QUESTIONS)
       .Because("the audit claims only as many questions as fit beside the types, measured with the real serializer");
-    await Assert.That(ask.StreamStartQuestions!.Count).IsEqualTo(claim.Limit).And.IsGreaterThan(0);
-    await Assert.That(ask.StreamStartQuestions).IsEquivalentTo(claim.Claimed);
-    await Assert.That(coordinator.OpenStreamStarts).IsEquivalentTo(open.Skip(claim.Limit))
+    await Assert.That(ask.StreamStartQuestions!.Count).IsEqualTo(limit).And.IsGreaterThan(0);
+    await Assert.That(ask.StreamStartQuestions).IsEquivalentTo(claimed);
+    await Assert.That(coordinator.OpenStreamStarts).IsEquivalentTo(open.Skip(limit))
       .Because("the questions that did not fit stay unclaimed, so the next audit asks them first");
   }
 
@@ -72,8 +72,8 @@ public partial class IntegrityAuditWorkerTests {
     await Assert.That(coordinator.StreamStartClaims.Single().Limit).IsEqualTo(0)
       .Because("no question is claimed for an ask that cannot be sent, so none waits a week to be asked again");
     await Assert.That(coordinator.OpenStreamStarts.Count).IsEqualTo(1);
-    var fact = coordinator.HealthFacts.Single(f => f.Fact == Whizbang.Core.Observability.IntegrityHealthFacts.OVERSIZED_INTEGRITY_MESSAGES);
-    await Assert.That((fact.Origin, fact.Value)).IsEqualTo((Guid.Empty, 1L))
+    var (origin, _, value, _) = coordinator.HealthFacts.Single(f => f.Fact == Whizbang.Core.Observability.IntegrityHealthFacts.OVERSIZED_INTEGRITY_MESSAGES);
+    await Assert.That((origin, value)).IsEqualTo((Guid.Empty, 1L))
       .Because("an ask that cannot fit fails loudly as a health fact, not as an audit cycle that throws");
     await Assert.That(health.Failing).IsEqualTo(1);
   }

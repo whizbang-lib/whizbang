@@ -90,8 +90,8 @@ public class IntegrityWireTests {
     await Assert.That(transport.Published).IsEmpty()
       .Because("the transport would refuse it; it is never handed over to be retried and dropped");
     await Assert.That(health.Failing).IsEqualTo(1);
-    var fact = coordinator.Facts.Single();
-    await Assert.That((fact.Origin, fact.Fact, fact.Value)).IsEqualTo((Guid.Empty, IntegrityHealthFacts.OVERSIZED_INTEGRITY_MESSAGES, 1L))
+    var (origin, fact, value, _) = coordinator.Facts.Single();
+    await Assert.That((origin, fact, value)).IsEqualTo((Guid.Empty, IntegrityHealthFacts.OVERSIZED_INTEGRITY_MESSAGES, 1L))
       .Because("a service-wide fact: the number of addressees whose last message of a kind could not be sent");
     var line = logger.Collector.GetSnapshot().Single();
     await Assert.That(line.Level).IsEqualTo(LogLevel.Warning);
