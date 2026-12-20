@@ -51,6 +51,7 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.IntegrityRecordWalkStoppedAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.CloseDigestEpochsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.HealQueuedDigestEpochsAsync)] = INTEGRITY,
+    [nameof(IWorkCoordinator.DrainSealedEpochRefoldsAsync)] = REFOLD_QUEUE_DRAIN,
     [nameof(IWorkCoordinator.CompleteIntegrityDeliveryAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.ComputeStreamDigestsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.ComputeStreamDigestsForChunkAsync)] = INTEGRITY,
@@ -182,6 +183,9 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.ComputeStreamDigestsWindowedForStreamsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityRearmTypeLanesForWindowAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityClaimTypeLaneRecheckAsync)] = INTEGRITY,
+    // #3223: the re-decision of a type-lane row its window no longer finds short is called only by the integrity
+    // comparison, as the re-arm beside it is.
+    [nameof(IWorkCoordinator.IntegrityRedecideTypeLanesAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.WithdrawSubscriptionBackfillWindowRequestAsync)] = INTEGRITY,
     // #2363: the cut gate, the consumer seals and the carried detail's resting period only matter to the integrity
     // compares, which a Dapper host never runs; its cuts still carry (the SQL is shared), and nothing reads the detail.
@@ -195,6 +199,13 @@ public class WorkCoordinatorDriverParityTests {
   /// being reworked; the Dapper driver refuses every integrity switch at startup instead (DapperStreamIntegrityRefusal).
   /// </summary>
   private const string INTEGRITY = "stream integrity runs on EF Core only; a Dapper host that turns it on is refused at startup";
+
+  /// <summary>
+  /// #3219: the sealed-epoch refold queue fills only when a commit writes into a sealed digest epoch, and only the EF Core
+  /// closure seals one, so on Dapper the queue stays empty and the maintenance tick's drain reports no reading.
+  /// </summary>
+  private const string REFOLD_QUEUE_DRAIN =
+    "the refold queue fills only under an epoch the EF Core closure sealed; on Dapper it stays empty and the drain reports no reading";
 
   /// <summary>
   /// Convenience overloads whose default body forwards to another overload of the same name (the one taking

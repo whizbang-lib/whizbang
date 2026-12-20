@@ -148,8 +148,8 @@ public sealed partial class StreamRedeliveryRequester(
         $"The topic '{request.OriginService}' takes requests on is not known here: it is learned from that service's integrity " +
         "checkpoints, and none has arrived. Name it as the origin request topic.");
 
-    var now = _time.GetUtcNow();
     var metrics = services.GetService<StreamIntegrityMetrics>();
+    var wire = IntegrityWire.From(services, transport, serializer, integrity, _time);
     var requests = 0;
     foreach (var chunk in streams.Chunk(MAX_STREAMS_PER_REQUEST)) {
       // #2365: an operator's request is a span of its own, under whatever the operator's call runs in.
@@ -171,10 +171,9 @@ public sealed partial class StreamRedeliveryRequester(
         RequestId = link.RequestId,
         TraceParent = link.TraceParent,
       };
-      await RedeliveryRequestDispatch.PublishAsync(
-        transport, serializer, instanceProvider, command, request.OriginService,
-        IntegrityControlDestination.For(requestTopic, chunk[0], typeof(RequestRedeliveryCommand), integrity), now,
-        cancellationToken).ConfigureAwait(false);
+      // #3215: bounded by the transport's message size limit, as every integrity message is.
+      await wire.PublishAsync(command, new IntegrityWireAddress(request.OriginService, requestTopic, chunk[0]), cancellationToken)
+        .ConfigureAwait(false);
       requests++;
       metrics?.RepairsRequested.Add(chunk.Length,
         new KeyValuePair<string, object?>("source", "operator"),

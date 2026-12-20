@@ -257,6 +257,12 @@ public static partial class ConcurrentIndexBuild {
       "(arrival_position)",
       CARRIES_A_LOCK_GRANT,
       "Inbox rows that carry a named-lock grant, by arrival position (#3185): the lock reaper's carried check walks the rows that arrived since a grant. A row that carries no grant has no entry. Built concurrently after the migrations."),
+    new ConcurrentIndexDefinition(
+      "wh_stream_digests",
+      "idx_stream_digests_rolled_off",
+      "(stream_id)",
+      "carried_at IS NOT NULL AND carried_lo IS NULL",
+      "Digest buckets whose cut's carried detail rolled off, by stream (#3223): the walk that finds the buckets a restore before 1255 counted twice visits these alone (1520), so a pass is set by how many buckets rolled off, not by the size of the store. Built concurrently after the migrations."),
   ];
 
   // #3185: the rows whose metadata carries any named-lock grant (some hop names whizbang.locks). The carried check in

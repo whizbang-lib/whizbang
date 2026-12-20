@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Whizbang.Core.Lifecycle;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Minting;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Security;
 
@@ -896,6 +897,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         lifecycleScopes.Add(scope);
         var typedEnvelope = _tryResolveTypedEnvelope(work);
         LogTypedEnvelopeResolved(_logger, row.MessageId, typedEnvelope is not null, work.Destination ?? "<null>");
+        await _stampChildPositionsAsync(work, typedEnvelope, scope.ServiceProvider, ct);
         IReceptorInvoker? receptorInvoker = null;
         if (typedEnvelope is not null && OutboxLifecycleReach.Reaches(work)) {
           LogSecurityContextStart(_logger, row.MessageId);
@@ -1057,6 +1059,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     // for event store persistence and shouldn't fire transport-side lifecycle stages.
     await using var scope = _scopeFactory.CreateAsyncScope();
     var typedEnvelope = _tryResolveTypedEnvelope(work);
+    await _stampChildPositionsAsync(work, typedEnvelope, scope.ServiceProvider, ct);
     IReceptorInvoker? receptorInvoker = null;
     if (typedEnvelope is not null && OutboxLifecycleReach.Reaches(work)) {
       if (!await _trySecurityContextOrEnqueueTimeoutAsync(work, row, scope.ServiceProvider, ct)) {
@@ -1460,6 +1463,46 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     return true;
   }
 
+  /// <summary>
+  /// #3216: an ordinary composite goes out with each child's origin position. The composite has no row in this service's
+  /// event store, but this service's own fan-out stored each child under the id every receiver derives
+  /// (<see cref="CompositeChildIdentity.IdsOf"/>), so the store answers their commit sequences and stream versions and the
+  /// wire envelope carries them by ordinal (zero where a child has none). A composite that carries its children's ids
+  /// carries their positions itself (#1628) and is left alone, as is any other message. The positions improve what a
+  /// receiver can work out alone and are never a condition of sending: a lookup that fails is logged and the composite goes
+  /// out as an older producer sends it. One read per composite, by primary key.
+  /// </summary>
+  private async ValueTask _stampChildPositionsAsync(OutboxWork work, IMessageEnvelope? typedEnvelope, IServiceProvider services,
+      CancellationToken ct) {
+    if (typedEnvelope?.Payload is not ICompositeEvent composite
+        || composite is IIdentityPreservingComposite or IRawInnerComposite
+        || services.GetService<ICompositeChildPositions>() is not { } lookup) {
+      return;
+    }
+    var ids = CompositeChildIdentity.IdsOf(composite, work.MessageId);
+    IReadOnlyDictionary<Guid, CompositeChildPosition> positions;
+    try {
+      positions = await lookup.PositionsOfAsync([.. ids.OfType<Guid>()], ct).ConfigureAwait(false);
+    } catch (Exception ex) when (ex is not OperationCanceledException) {
+      LogChildPositionsLookupFailed(_logger, ex, work.MessageId, ids.Count);
+      return;
+    }
+    if (positions.Count == 0) {
+      return;
+    }
+    var sequences = new List<long>(ids.Count);
+    var versions = new List<long>(ids.Count);
+    foreach (var id in ids) {
+      var position = id is { } childId && positions.TryGetValue(childId, out var found) ? found : default;
+      sequences.Add(position.CommitSequence);
+      versions.Add(position.StreamVersion);
+    }
+    // The envelope _toOutboxWork rebuilt for the wire: always a MessageEnvelope<JsonElement> of its own.
+    var wire = (MessageEnvelope<JsonElement>)work.Envelope;
+    wire.InnerSourceCommitSequences = sequences;
+    wire.InnerSourceStreamVersions = versions;
+  }
+
   // #2825: whether the envelope _toOutboxWork built for this row carries no commit sequence: an event whose row was
   // fetched before the stamper reached it (and not received with its origin's). The completion records it, so a stamp
   // that lands before the completion does not leave the event marked as published with its sequence.
@@ -1533,6 +1576,10 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     };
   }
 
+
+  [LoggerMessage(EventId = 62, Level = LogLevel.Warning,
+    Message = "Could not read the positions of composite {CompositeId}'s {Children} children; it is sent without them, and each receiver places them itself (#3216)")]
+  static partial void LogChildPositionsLookupFailed(ILogger logger, Exception ex, Guid compositeId, int children);
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,
     Message = "OutboxDrainWorker started: maxPerStream={MaxPerStream}")]

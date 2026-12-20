@@ -283,7 +283,7 @@ public static class OperationalTableRegistry {
     _state("wh_schedules", "configuration: schedules"),
     _state("wh_schema_migrations", "migrations"),
     _state("wh_schema_versions", "library releases applied"),
-    _state("wh_sealed_epoch_refold_queue", "work in flight: sealed epochs touched under lock contention, refolded once per epoch and removed (#3205)"),
+    _state("wh_sealed_epoch_refold_queue", "work in flight: sealed epochs touched under lock contention, drained once per epoch on every maintenance tick and removed (#3205, #3219)"),
     _state("wh_sealed_epoch_touches", "work in flight: the sealed epochs a transaction changed, removed at its commit (#2572)"),
     _state("wh_sequences", "sequence names"),
     _state("wh_service_config", "one row"),

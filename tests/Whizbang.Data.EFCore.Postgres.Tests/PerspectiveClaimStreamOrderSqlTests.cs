@@ -220,27 +220,33 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// #3155: measured, the indexed claim reads what 1231's did: one claim under 1231's definition, one under 1430's and one
-  /// under 1231's again, each rolled back and vacuumed after. Successive rolled-back claims on one table were seen to read
-  /// a few more probe entries each time (763, 773 and 783 rows for the three), so the 1430 reading is held between the two
-  /// 1231 readings rather than to one of them, and it raises no notice.
+  /// #3155: measured, the indexed claim reads exactly what 1231's did: one claim under 1231's definition, one under 1430's
+  /// and one under 1231's again, each on the same table state, and it raises no notice.
   /// </summary>
+  /// <remarks>
+  /// Each measured claim is rolled back, and its update is not a HOT update (the indexes cover the lease columns), so it
+  /// leaves dead entries in the indexes the next claim walks. A plain <c>VACUUM</c> skips index vacuuming when that few
+  /// pages hold dead rows, so the next measurement read them: 10 more probe entries each time, the primary key twice its
+  /// first reading, and the window's index 80 or 90 by where the dead entries fell. The readings then drifted by the
+  /// order they were taken in, and a band between the two 1231 readings failed whenever the drift did not rise steadily.
+  /// The measurement vacuums with <c>INDEX_CLEANUP ON</c>, which removes those entries, so every claim reads the same
+  /// state and the three readings are equal: the 1231 pair proves the measurement repeats, and 1430 is held to it exactly.
+  /// </remarks>
   [Test]
   public async Task WithTheIndexesBuilt_TheClaimReadsWhat1231Read_AndRaisesNoNoticeAsync() {
     await using var s = await _scenarioAsync();
     await s.QueueAsync(s.Stream, [.. Enumerable.Range(1, 300).Select(v => (long)v)]);
     await s.ExecAsync(BACKGROUND_QUEUE);
 
-    // The first measurement in a fresh schema reads differently from every later one; it is taken and discarded.
-    _ = await s.MeasureClaimAsync("1231_APerspectiveRowItsClaimerStillHoldsIsRetakenWithoutAnAttempt", maxRows: 10);
     var before = await s.MeasureClaimAsync("1231_APerspectiveRowItsClaimerStillHoldsIsRetakenWithoutAnAttempt", maxRows: 10);
     var after = await s.MeasureClaimAsync("1430_APerspectiveClaimKeepsTheStreamOrderWithoutItsIndexes", maxRows: 10);
     var beforeAgain = await s.MeasureClaimAsync("1231_APerspectiveRowItsClaimerStillHoldsIsRetakenWithoutAnAttempt", maxRows: 10);
     Console.WriteLine($"indexed claim under 1231: {before}\nindexed claim under 1430: {after}\nindexed claim under 1231 again: {beforeAgain}");
 
-    await Assert.That(after.Total).IsGreaterThanOrEqualTo(Math.Min(before.Total, beforeAgain.Total))
-      .And.IsLessThanOrEqualTo(Math.Max(before.Total, beforeAgain.Total))
-      .Because($"1231: {before}; 1430: {after}; 1231 again: {beforeAgain}");
+    await Assert.That(beforeAgain.ToString()).IsEqualTo(before.ToString())
+      .Because($"a control: the same definition on the same state reads the same rows; 1231: {before}; 1231 again: {beforeAgain}");
+    await Assert.That(after.ToString()).IsEqualTo(before.ToString())
+      .Because($"1430 runs 1231's query, so it reads the same rows of each index; 1231: {before}; 1430: {after}");
     await Assert.That(after.Total).IsGreaterThan(0).Because("a positive control: the measurement saw the claim");
     await Assert.That(s.Notices).DoesNotContain(PerspectiveClaimIndexNotices.UNINDEXED);
   }
@@ -417,8 +423,9 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
         await ExecAsync(MigrationConstants.Apply((await reader.ReadToEndAsync()).Replace("__SCHEMA__", "public", StringComparison.Ordinal)));
       }
       // The whole schema: a measured claim is rolled back, and the rows its writes left dead in any table (the ledger too)
-      // would be read again by the next measurement (RowsRead).
-      await ExecAsync("VACUUM (ANALYZE)");
+      // would be read again by the next measurement (RowsRead). INDEX_CLEANUP ON, because by default a vacuum skips the
+      // indexes when few pages hold dead rows, as after one claim, and leaves the claim's dead index entries to be read.
+      await ExecAsync("VACUUM (ANALYZE, INDEX_CLEANUP ON)");
       return await RowsRead.MeasureAsync(conn, () => ClaimAsync(maxRows), commit: false, CancellationToken.None);
     }
 

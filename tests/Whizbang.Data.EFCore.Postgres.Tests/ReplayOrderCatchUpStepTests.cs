@@ -104,6 +104,64 @@ public class ReplayOrderCatchUpStepTests : EFCoreTestBase {
     await Assert.That(trigger).IsEqualTo(late2).Because("the origin wrote version 1 second; the replay folds it first");
   }
 
+  /// <summary>
+  /// #3216: the walk places a composite's child the replay places: a child received without a position takes its
+  /// composite's place (read from the first hop it stored), never its own id's. A stream holding the creating event and then
+  /// the children of a composite its handling emitted after it, stored in that order, is in the replay's order though the
+  /// first child's own id sorts below the creating event's; reading the child by its own id declared a rewind it did not need.
+  /// </summary>
+  [Test]
+  public async Task ACompositesChildren_StoredWhereTheirCompositeWasEmitted_AreInTheReplaysOrder_WhateverTheirIdsAsync() {
+    await using var conn = await _openAsync();
+    var stream = (Guid)TrackedGuid.New();
+    var (created, composite, child0, child1) = _handlingWhoseFirstChildSortsBelowCreation();
+    await _seedReceivedAsync(conn, stream, 1, created, originVersion: 1);
+    // The creating event arrived with its origin commit sequence, as a current origin sends it.
+    await _execAsync(conn, $"UPDATE wh_event_store SET origin_commit_sequence = 10 WHERE event_id = '{created}'");
+    await _seedChildAsync(conn, stream, 2, child0, composite);
+    await _seedChildAsync(conn, stream, 3, child1, composite);
+    await _seedCursorAsync(conn, stream, ORDERS, child1);
+    await using var declare = _services(new ReplayOrderCatchUpOptions { Mode = ReplayOrderCatchUpMode.Declare });
+
+    var result = await new ReplayOrderCatchUpStep(NullLogger.Instance).CatchUpAsync(declare, CancellationToken.None);
+
+    await Assert.That((result.Walked, result.OutOfOrder, result.Declared)).IsEqualTo((1, 0, 0));
+    await Assert.That((await _cursorAsync(conn, stream, ORDERS)).Status & REWIND_REQUIRED).IsEqualTo(0);
+  }
+
+  private static (Guid Created, Guid Composite, Guid Child0, Guid Child1) _handlingWhoseFirstChildSortsBelowCreation() {
+    var prefix = ((Guid)TrackedGuid.New()).ToString("D")[..19];
+    for (var i = 1; i < 10_000; i++) {
+      var cause = Guid.Parse($"{prefix}8000-{i:D12}");
+      var created = Whizbang.Core.Messaging.EmissionIdentity.Derive(cause, "origin", "H", EVENT_TYPE, 0);
+      var composite = Whizbang.Core.Messaging.EmissionIdentity.Derive(cause, "origin", "H", "Probe.Contracts.OrdersPlaced, Probe.Contracts", 1);
+      var child0 = Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 0, EVENT_TYPE);
+      if (string.CompareOrdinal(child0.ToString("D"), created.ToString("D")) < 0) {
+        return (created, composite, child0, Whizbang.Core.Messaging.CompositeChildIdentity.ForChild(composite, 1, EVENT_TYPE));
+      }
+    }
+    throw new InvalidOperationException("no cause derives a first child below its creating event");
+  }
+
+  // A composite's child as the receiver stores it: no origin position, the slim stored form's first hop naming the composite.
+  private static async Task _seedChildAsync(NpgsqlConnection conn, Guid streamId, int version, Guid id, Guid composite) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = """
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, scope, created_at,
+                                  commit_sequence, flags, origin_service_id, origin_commit_sequence, origin_stream_version)
+      VALUES (@id, @sid, @sid, 'Order', @v, @type, NULL, NOW(), nextval('wh_commit_seq'), 0, @origin, NULL, NULL);
+      INSERT INTO wh_event_body (event_id, event_data, metadata)
+      VALUES (@id, '{}'::jsonb, jsonb_build_object('Hops', jsonb_build_array(jsonb_build_object('ca', @composite::text))));
+      """;
+    cmd.Parameters.AddWithValue(nameof(id), id);
+    cmd.Parameters.AddWithValue("sid", streamId);
+    cmd.Parameters.AddWithValue("v", version);
+    cmd.Parameters.AddWithValue("type", EVENT_TYPE);
+    cmd.Parameters.AddWithValue("origin", _origin);
+    cmd.Parameters.AddWithValue(nameof(composite), composite);
+    await cmd.ExecuteNonQueryAsync();
+  }
+
   [Test]
   public async Task Declare_AfterADryRun_RewalksAndDeclaresARewindAtTheEarliestOutOfPlaceEventAsync() {
     await using var conn = await _openAsync();

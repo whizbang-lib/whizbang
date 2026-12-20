@@ -123,6 +123,19 @@ public class StreamIntegrityOptionsValidatorTests {
   }
 
   [Test]
+  public async Task Validate_ANegativeControlMessageHeadroom_FailsNamingTheKey_AndZeroIsAllowedAsync() {
+    var validator = new StreamIntegrityOptionsValidator();
+
+    var negative = validator.Validate(null, new StreamIntegrityOptions { ControlMessageHeadroomBytes = -1 });
+    var zero = validator.Validate(null, new StreamIntegrityOptions { ControlMessageHeadroomBytes = 0 });
+
+    await Assert.That(negative.Failed).IsTrue()
+      .Because("#3215: the headroom is room kept under the transport's limit; a negative one would add room the broker lacks");
+    await Assert.That(negative.FailureMessage).Contains("Whizbang:StreamIntegrity:ControlMessageHeadroomBytes");
+    await Assert.That(zero.Succeeded).IsTrue();
+  }
+
+  [Test]
   public async Task Validate_BothSettingsWrong_NamesBothKeysAsync() {
     var result = new StreamIntegrityOptionsValidator().Validate(
       null, new StreamIntegrityOptions { MaxRepairDrainBacklog = 0, RepairAnswerTimeoutMinutes = 0 });

@@ -1,4 +1,4 @@
-const string PerspectiveTablesSchema = @"-- Perspective Tables (auto-generated from PerspectiveRow<TModel> types)
+string perspectiveTablesSchema = global::System.Text.Encoding.UTF8.GetString(@"-- Perspective Tables (auto-generated from PerspectiveRow<TModel> types)
 -- Generated: generator v<version>
 -- Schema: perspectives
 
@@ -62,8 +62,8 @@ SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_doc
 
 SELECT ""perspectives"".wh_define_read_contract('wh_per_document__store', 'wh_per_document', NULL);
 
-";
-("wh_per_document", @"DO $wb$
+"u8);
+("wh_per_document", global::System.Text.Encoding.UTF8.GetString(@"DO $wb$
       BEGIN
         IF to_regclass('""perspectives"".wh_per_document__store') IS NULL AND to_regclass('""perspectives"".wh_perspective_forms') IS NOT NULL THEN
           INSERT INTO ""perspectives"".wh_perspective_forms (table_name, temporal_form, applied_at, settled_at)
@@ -117,4 +117,4 @@ SELECT ""perspectives"".wh_define_read_contract('wh_per_document__store', 'wh_pe
       SELECT ""perspectives"".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_document_embedding_vec ON ""perspectives"".wh_per_document__store USING ivfflat (""embedding"" vector_cosine_ops)$wbix$);
       SELECT ""perspectives"".wh_define_read_contract('wh_per_document__store', 'wh_per_document', NULL);
 
-      ")
+      "u8)

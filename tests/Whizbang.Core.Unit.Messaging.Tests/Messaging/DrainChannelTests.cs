@@ -126,7 +126,7 @@ public class DrainChannelTests {
     outbox.MarkDraining(sid);
     inbox.MarkDraining(sid);
 
-    time.Advance(TimeSpan.FromSeconds(599));
+    time.Advance(TimeSpan.FromSeconds(Whizbang.Core.Workers.ClaimWorkerOptions.DEFAULT_IN_FLIGHT_DRAIN_MAX_AGE_SECONDS - 1));
     await Assert.That(outbox.IsInFlight(sid)).IsTrue();
     await Assert.That(inbox.IsInFlight(sid)).IsTrue();
 

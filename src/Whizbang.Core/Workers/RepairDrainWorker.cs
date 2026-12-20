@@ -165,6 +165,8 @@ public sealed partial class RepairDrainWorker(
     // put on this store. While the cap's worth of buckets await an answer, nothing new is claimed.
     var cap = _options.MaxOutstandingRepairAnswers;
     var metrics = services.GetService<StreamIntegrityMetrics>();
+    // #3215: every request is bounded by the transport's message size limit, as every integrity message is.
+    var wire = IntegrityWire.From(services, transport, serializer, _options, _time);
     var pending = 0;
     if (cap > 0) {
       pending = await coordinator.IntegrityCountAnswerPendingAsync(now, cap, cancellationToken).ConfigureAwait(false);
@@ -259,10 +261,9 @@ public sealed partial class RepairDrainWorker(
           now, answerTimeout, cancellationToken)
         .ConfigureAwait(false);
       try {
-        await RedeliveryRequestDispatch.PublishAsync(
-          transport, serializer, instanceProvider, command, origin.OriginServiceName,
-          IntegrityControlDestination.For(origin.RequestTopic!, typeLane ? requestId : items[0].StreamId, typeof(RequestRedeliveryCommand), _options),
-          now, cancellationToken).ConfigureAwait(false);
+        await wire.PublishAsync(command,
+          new IntegrityWireAddress(origin.OriginServiceName, origin.RequestTopic!, typeLane ? requestId : items[0].StreamId),
+          cancellationToken).ConfigureAwait(false);
       } catch (OperationCanceledException) {
         throw;
       } catch (Exception ex) {

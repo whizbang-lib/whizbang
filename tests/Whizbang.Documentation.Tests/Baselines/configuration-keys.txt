@@ -226,6 +226,7 @@ Whizbang:DeadLetterRecovery:PolicyByReason:*:MaxRecoveryAttempts
 Whizbang:DeadLetterRecovery:PolicyByReason:*:Name
 Whizbang:DeadLetterRecovery:PressuredScanBatchSize
 Whizbang:DeadLetterRecovery:ReleaseStaggerMinutes
+Whizbang:DeadLetterRecovery:ReplayMissingRegistrationsAfterDeploy
 Whizbang:DeadLetterRecovery:RetryHeldOnStartup
 Whizbang:DeadLetterRecovery:ScanBatchChurnThreshold
 Whizbang:DeadLetterRecovery:ScanBatchIncreaseStep
@@ -526,6 +527,7 @@ Whizbang:StreamIntegrity:CheckpointHeartbeatMinutes
 Whizbang:StreamIntegrity:CheckpointIntervalSeconds
 Whizbang:StreamIntegrity:CheckpointsEnabled
 Whizbang:StreamIntegrity:CompletionWindowMinutes
+Whizbang:StreamIntegrity:ControlMessageHeadroomBytes
 Whizbang:StreamIntegrity:ControlMessageTimeToLiveMinutes
 Whizbang:StreamIntegrity:DivergenceReportCooldownMinutes
 Whizbang:StreamIntegrity:DoubledDigestBucketRepair:GroupsPerCycle
@@ -592,8 +594,10 @@ Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCandidates
 Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCombinations
 Whizbang:StreamIntegrity:OriginPositionFill:LapPause
 Whizbang:StreamIntegrity:OriginPositionFill:MaxBatchesPerCycle
+Whizbang:StreamIntegrity:OriginPositionFill:MaxOutstandingWalkAsks
 Whizbang:StreamIntegrity:OriginPositionFill:MaxPlacementAsksPerCycle
 Whizbang:StreamIntegrity:OriginPositionFill:MaxRowsReadPerBatch
+Whizbang:StreamIntegrity:OriginPositionFill:OutstandingWalkAskExpiry
 Whizbang:StreamIntegrity:OriginPositionFill:PlacedChildReaskMaxRowsRead
 Whizbang:StreamIntegrity:OriginPositionFill:PlaceVerified
 Whizbang:StreamIntegrity:OriginPositionFill:StreamVersionBatchesPerCycle
@@ -603,6 +607,7 @@ Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyMinAnswers
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyRatio
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckAfter
 Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckBackoffFactor
+Whizbang:StreamIntegrity:OriginPositionFill:WalkBatchesPerTick
 Whizbang:StreamIntegrity:PairGuard:BroadcastVersionLookback
 Whizbang:StreamIntegrity:PairGuard:HaltedAlertAfter
 Whizbang:StreamIntegrity:PublishReportEvents
@@ -813,6 +818,7 @@ Whizbang:Workers:Claim:ClaimWindowGrowthStep
 Whizbang:Workers:Claim:Enabled
 Whizbang:Workers:Claim:EnableSafetyNetPoll
 Whizbang:Workers:Claim:FreshWorkShare
+Whizbang:Workers:Claim:InFlightDrainMaxAgeSeconds
 Whizbang:Workers:Claim:LeaseSeconds
 Whizbang:Workers:Claim:MaxOutboxRowsPerBatch
 Whizbang:Workers:Claim:MaxOutstandingInboxRows
@@ -949,6 +955,7 @@ Whizbang:Workers:Maintenance:RowCapSweepClaimWindowMinutes
 Whizbang:Workers:Maintenance:RowCascadeDrainLimit
 Whizbang:Workers:Maintenance:RowGuardCollectLimit
 Whizbang:Workers:Maintenance:RowReapBatchSize
+Whizbang:Workers:Maintenance:SealedEpochRefoldsPerTick
 Whizbang:Workers:Maintenance:SettledFoldBatchSize
 Whizbang:Workers:Maintenance:SettledFoldClaimWindowHours
 Whizbang:Workers:Maintenance:SettledFoldIdleDays

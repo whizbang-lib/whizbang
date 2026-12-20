@@ -207,6 +207,48 @@ public class OriginPositionFillOptionsTests {
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyMinAnswers");
   }
 
+  /// <summary>
+  /// #3217: the walk asks ten requests on every maintenance tick, at most 200 wait for their answers to be filled, and one
+  /// whose answer never came stops counting after four hours; each is bound from its key, and a bound below its floor
+  /// fails host start naming the key. Zero requests a tick is allowed: it leaves the walk to the gated pass.
+  /// </summary>
+  [Test]
+  public async Task OriginPositionFill_TheWalksTickBudget_ItsOutstandingBound_AndItsExpiry_HaveDefaults_BindAndAreCheckedAsync() {
+    var fill = new StreamIntegrityOptions().OriginPositionFill;
+    await Assert.That(fill.WalkBatchesPerTick).IsEqualTo(10)
+      .Because("the walk asks on every tick as many requests as a pass's base budget");
+    await Assert.That(fill.MaxOutstandingWalkAsks).IsEqualTo(200)
+      .Because("at most 200 answers (100,000 events) wait for the gated drain to fill them");
+    await Assert.That(fill.OutstandingWalkAskExpiry).IsEqualTo(TimeSpan.FromHours(4))
+      .Because("a lost answer stops holding the bound after a busy round trip's worst case");
+
+    var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
+      ["Whizbang:StreamIntegrity:OriginPositionFill:WalkBatchesPerTick"] = "0",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:MaxOutstandingWalkAsks"] = "35",
+      ["Whizbang:StreamIntegrity:OriginPositionFill:OutstandingWalkAskExpiry"] = "01:30:00",
+    }).Build();
+    var services = new ServiceCollection();
+    services.TryAddWhizbangDefaults();
+    services.AddSingleton<IConfiguration>(configuration);
+    services.AddWhizbangWorkers();
+    await using var provider = services.BuildServiceProvider();
+    var bound = provider.GetRequiredService<IOptions<StreamIntegrityOptions>>().Value;
+    await Assert.That(bound.OriginPositionFill.WalkBatchesPerTick).IsEqualTo(0);
+    await Assert.That(bound.OriginPositionFill.MaxOutstandingWalkAsks).IsEqualTo(35);
+    await Assert.That(bound.OriginPositionFill.OutstandingWalkAskExpiry).IsEqualTo(TimeSpan.FromMinutes(90));
+    await Assert.That(new StreamIntegrityOptionsValidator().Validate(null, bound).Succeeded).IsTrue()
+      .Because("no asks on the tick is a valid setting: the gated pass still asks");
+
+    var below = new StreamIntegrityOptions {
+      OriginPositionFill = { WalkBatchesPerTick = -1, MaxOutstandingWalkAsks = 0, OutstandingWalkAskExpiry = TimeSpan.Zero },
+    };
+    var result = new StreamIntegrityOptionsValidator().Validate(null, below);
+    await Assert.That(result.Failed).IsTrue();
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:WalkBatchesPerTick");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:MaxOutstandingWalkAsks");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:OriginPositionFill:OutstandingWalkAskExpiry");
+  }
+
   [Test]
   public async Task TheRequestAndItsAnswer_AreControlPlaneTrafficAsync() {
     await Assert.That(ControlPlaneTypeRegistry.IsControlPlane(TypeNameFormatter.Format(typeof(RequestOriginPositions)))).IsTrue();
