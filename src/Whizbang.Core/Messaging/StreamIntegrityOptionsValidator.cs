@@ -147,6 +147,14 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
     }
     _atLeastOne(failures, "OriginPositionFill:UnknownHeavyMinAnswers", options.OriginPositionFill.UnknownHeavyMinAnswers,
       "it is the fewest recent answers an origin's unknown share is judged over, and a sample below one judges on nothing (#3086)");
+    if (options.OriginPositionFill.WalkBatchesPerTick < 0) {
+      failures.Add($"Whizbang:StreamIntegrity:OriginPositionFill:WalkBatchesPerTick must be 0 or more (was {options.OriginPositionFill.WalkBatchesPerTick}); " +
+        "it is the position walk's requests on each maintenance tick, and 0 leaves the walk to the gated pass (#3217).");
+    }
+    _atLeastOne(failures, "OriginPositionFill:MaxOutstandingWalkAsks", options.OriginPositionFill.MaxOutstandingWalkAsks,
+      "it bounds the walk requests that wait for their answers to be filled, and a bound below one never lets a tick ask (#3217)");
+    _positive(failures, "OriginPositionFill:OutstandingWalkAskExpiry", options.OriginPositionFill.OutstandingWalkAskExpiry,
+      "it is how long a walk request whose answer never came holds the bound, and an empty expiry never holds it (#3217)");
     _atLeastOne(failures, "ArchivedPositionIndex:BatchSize", options.ArchivedPositionIndex.BatchSize,
       "it bounds the archived objects one maintenance cycle reads back, and a bound below one reads none, so their positions are never recorded (#2708)");
     _positive(failures, "ArchivedPositionIndex:MaxCycleDuration", options.ArchivedPositionIndex.MaxCycleDuration,

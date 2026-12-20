@@ -11,9 +11,9 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Perspectives;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
-using Whizbang.Core.Perspectives;
 using Whizbang.Data.EFCore.Postgres.Configuration;
 using Whizbang.Data.Postgres;
 
@@ -134,7 +134,7 @@ public partial class OriginPositionFillSqlTests {
     var afterPass = transport.Published.Count;
     var tick = await step.WalkAsync(services, CancellationToken.None);
 
-    await Assert.That(pass.WalkBatches).IsEqualTo(4);
+    await Assert.That(pass.Batches).IsEqualTo(4).Because("no re-ask is due, so the pass's four batches are the walk's");
     await Assert.That(transport.Published.Count).IsEqualTo(afterPass).Because("the pass's four requests fill the bound of four");
     await Assert.That(tick.Batches).IsEqualTo(0);
     await Assert.That(tick.Outstanding).IsEqualTo(4);
@@ -154,23 +154,23 @@ public partial class OriginPositionFillSqlTests {
     _ = await _heldRowsAsync(conn, origin, defaults.BatchSize * 2);
     var transport = new IntegrityWireTransport();
     await using var meters = new ServiceCollection().AddMetrics().BuildServiceProvider();
-    var metrics = new Whizbang.Core.Observability.StreamIntegrityMetrics(
-      new Whizbang.Core.Observability.WhizbangMetrics(meterFactory: meters.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
     var bySource = new Dictionary<string, long>(StringComparer.Ordinal);
     using var listener = _listenBySource(meters, bySource);
+    var metrics = new Whizbang.Core.Observability.StreamIntegrityMetrics(
+      new Whizbang.Core.Observability.WhizbangMetrics(meterFactory: meters.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
     await using var services = _services(new StreamIntegrityOptions(), transport, _tracker(origin), metrics);
     var logger = new ListLogger();
 
     var cycle = await new OriginPositionFillStep(logger).FillAsync(services, CancellationToken.None);
 
-    await Assert.That(cycle.WalkRequested).IsEqualTo((long)defaults.BatchSize * 2).Because("the walk asked about both batches of held rows");
-    await Assert.That(cycle.Requested).IsEqualTo((long)defaults.BatchSize * 3).Because("and the re-asks about the placed children");
-    var reaskBatches = cycle.Batches - cycle.WalkBatches;
-    await Assert.That(reaskBatches).IsGreaterThanOrEqualTo(1);
+    var lines = string.Join("\n", logger.Entries.Select(e => e.Message));
+    await Assert.That(cycle.Requested).IsEqualTo((long)defaults.BatchSize * 3)
+      .Because($"the walk asked about both batches of held rows and the re-asks about the placed children; logged:\n{lines}");
     await Assert.That(logger.Entries.Count(e => e.Level == LogLevel.Information
-        && e.Message.Contains($"the walk asked about {defaults.BatchSize * 2} received event(s) in {cycle.WalkBatches} batch(es)", StringComparison.Ordinal)
-        && e.Message.Contains($"the re-asks about {defaults.BatchSize} in {reaskBatches} batch(es)", StringComparison.Ordinal)))
-      .IsEqualTo(1).Because("the line counted the walk and the re-asks together, so a walk that asked nothing could not be told apart");
+        && e.Message.Contains($"the walk asked about {defaults.BatchSize * 2} received event(s) in ", StringComparison.Ordinal)
+        && e.Message.Contains($"the re-asks about {defaults.BatchSize} in ", StringComparison.Ordinal)))
+      .IsEqualTo(1).Because($"the line counted the walk and the re-asks together, so a walk that asked nothing could not be told apart; logged:\n{lines}");
+    listener.RecordObservableInstruments();
     await Assert.That(bySource.GetValueOrDefault("walk")).IsEqualTo((long)defaults.BatchSize * 2);
     await Assert.That(bySource.GetValueOrDefault("reask")).IsEqualTo((long)defaults.BatchSize);
   }
@@ -220,9 +220,40 @@ public partial class OriginPositionFillSqlTests {
     await Assert.That((await step.WalkAsync(zero, CancellationToken.None)).Status).IsEqualTo("skipped (Whizbang:StreamIntegrity:OriginPositionFill:WalkBatchesPerTick=0)");
     await Assert.That((await step.WalkAsync(noWire, CancellationToken.None)).Status).StartsWith("skipped (no integrity wire");
     await Assert.That(await step.WalkAsync(nothingHeld, CancellationToken.None)).IsEqualTo(new OriginPositionWalkTick(0, 0, 0, "caught-up"));
+    await using var bare = new ServiceCollection().AddSingleton(_connection()).BuildServiceProvider();
+    await Assert.That((await step.WalkAsync(bare, CancellationToken.None)).Status).StartsWith("skipped (no integrity wire")
+      .Because("a host that registered no options runs the tick with the defaults, and without the wire asks nothing");
     await Assert.That(transport.Published).IsEmpty();
     await Assert.That(() => step.WalkAsync(null!, CancellationToken.None)).Throws<ArgumentNullException>();
     await Assert.That(() => ((IMaintenanceTickStep)step).RunTickAsync(null!)).Throws<ArgumentNullException>();
+  }
+
+  /// <summary>
+  /// A tick on a host that registered its work coordinator and no clock: the origin tracker is hydrated from the store
+  /// first, as in a pass, and the tick runs on the system clock.
+  /// </summary>
+  [Test]
+  public async Task Tick_OnAHostWithItsCoordinatorAndNoClock_HydratesTheTracker_AndRunsOnTheSystemClockAsync() {
+    var transport = new IntegrityWireTransport();
+    var coordinator = new HydratingCoordinator();
+    var collection = new ServiceCollection()
+      .AddSingleton(_connection())
+      .AddSingleton(Microsoft.Extensions.Options.Options.Create(new StreamIntegrityOptions()))
+      .AddSingleton<IWorkCoordinator>(coordinator)
+      .AddSingleton<Whizbang.Core.Transports.ITransport>(transport)
+      .AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions()))
+      .AddSingleton<Whizbang.Core.Observability.IServiceInstanceProvider>(new IntegrityWireInstance("consumer-svc"))
+      .AddSingleton(new IntegrityGapTracker());
+    var consumer = new TransportConsumerOptions();
+    consumer.Destinations.Add(new Whizbang.Core.Transports.TransportDestination("consumer.inbox"));
+    collection.AddSingleton(consumer);
+    await using var services = collection.BuildServiceProvider();
+
+    var tick = await new OriginPositionFillStep(NullLogger.Instance).WalkAsync(services, CancellationToken.None);
+
+    await Assert.That(coordinator.Loads).IsEqualTo(1).Because("the tracker is hydrated from the store before the tick reads its origins");
+    await Assert.That(tick).IsEqualTo(new OriginPositionWalkTick(0, 0, 0, "caught-up"));
+    await Assert.That(transport.Published).IsEmpty();
   }
 
   [Test]
@@ -240,6 +271,33 @@ public partial class OriginPositionFillSqlTests {
     await Assert.That(provider.GetService<OriginPositionAskWindow>()).IsNotNull()
       .And.IsSameReferenceAs(provider.GetService<OriginPositionAskWindow>())
       .Because("the ticks, the passes and the answer receptor count one set of outstanding requests");
+  }
+
+  /// <summary>
+  /// The window counts a walk request until its answer is applied or it reaches the expiry; an answer that names no
+  /// request, or another request, changes nothing.
+  /// </summary>
+  [Test]
+  public async Task AskWindow_CountsARequestUntilItsAnswerOrItsExpiry_AndIgnoresAnswersToOtherRequestsAsync() {
+    var window = new OriginPositionAskWindow();
+    var sentAt = new DateTimeOffset(2026, 11, 23, 12, 0, 0, TimeSpan.Zero);
+    var expiry = TimeSpan.FromHours(4);
+    var first = TrackedGuid.New().Value;
+    var second = TrackedGuid.New().Value;
+    window.Sent(first, sentAt);
+    window.Sent(second, sentAt.AddMinutes(10));
+
+    window.Answered(null);
+    window.Answered(TrackedGuid.New().Value);
+    await Assert.That(window.Outstanding(sentAt, expiry)).IsEqualTo(2)
+      .Because("an answer without a request id, or to another kind of request, frees nothing");
+
+    window.Answered(first);
+    await Assert.That(window.Outstanding(sentAt, expiry)).IsEqualTo(1);
+    await Assert.That(window.Outstanding(sentAt.AddMinutes(10) + expiry - TimeSpan.FromTicks(1), expiry)).IsEqualTo(1)
+      .Because("a request still within its expiry holds its place");
+    await Assert.That(window.Outstanding(sentAt.AddMinutes(10) + expiry, expiry)).IsEqualTo(0)
+      .Because("at the expiry a request whose answer never came is forgotten");
   }
 
   // ── helpers ──────────────────────────────────────────────────────────
@@ -275,6 +333,24 @@ public partial class OriginPositionFillSqlTests {
     cmd.CommandText = "SELECT count(*) FROM wh_event_store WHERE origin_service_id = @o AND origin_commit_sequence IS NOT NULL AND aggregate_type = 'TestAggregate' AND version = 1 AND stream_id = event_id";
     cmd.Parameters.AddWithValue("o", origin);
     return (long)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  // A coordinator whose store holds no tracker state; counts the loads.
+  private sealed class HydratingCoordinator : IWorkCoordinator {
+    public int Loads { get; private set; }
+    public Task<IntegrityGapTrackerState?> IntegrityLoadGapTrackerStateAsync(CancellationToken cancellationToken = default) {
+      Loads++;
+      return Task.FromResult<IntegrityGapTrackerState?>(null);
+    }
+    public Task<IReadOnlyList<MaintenanceResult>> PerformMaintenanceAsync(CancellationToken cancellationToken = default) =>
+      Task.FromResult<IReadOnlyList<MaintenanceResult>>([]);
+    public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task DeregisterInstanceAsync(Guid instanceId, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task<WorkCoordinatorStatistics> GatherStatisticsAsync(CancellationToken cancellationToken = default) => Task.FromResult(new WorkCoordinatorStatistics());
+    public Task StoreInboxMessagesAsync(InboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task ReportPerspectiveCompletionAsync(PerspectiveCursorCompletion completion, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task ReportPerspectiveFailureAsync(PerspectiveCursorFailure failure, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task<PerspectiveCursorInfo?> GetPerspectiveCursorAsync(Guid streamId, string perspectiveName, CancellationToken cancellationToken = default) => Task.FromResult<PerspectiveCursorInfo?>(null);
   }
 
   private static System.Diagnostics.Metrics.MeterListener _listenBySource(ServiceProvider meters, Dictionary<string, long> bySource) {

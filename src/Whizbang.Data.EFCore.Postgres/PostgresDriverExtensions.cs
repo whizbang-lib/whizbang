@@ -567,6 +567,12 @@ public static class PostgresDriverExtensions {
         // <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, OriginPositionFillStep>(
           OriginPositionFillStep.FromServices));
+        // TURNKEY (#3217): the same walk's asks on every maintenance tick, ahead of the idle gate, bounded per tick and by the
+        // walk requests still waiting for their answers to be filled, which one singleton counts for the ticks, the passes
+        // and the answer receptor. Applying the answers stays on the idle-gated integrity drain.
+        selector.Services.TryAddSingleton<OriginPositionAskWindow>();
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceTickStep, OriginPositionFillStep>(
+          OriginPositionFillStep.FromServices));
         // TURNKEY (#3067): this driver's receptors answer a position ask with the id a child placed by correspondence is held
         // under, so the addressed-delivery hello announces it, and consumers ask its placed children for their ids.
         // <docs>messaging/addressed-delivery#the-integrity-capability</docs>

@@ -388,6 +388,10 @@ public sealed partial class MaintenanceWorker(
     // #2958: the safety sweep, for the same reason: a lease a release missed matters most while the service is busy,
     // which is exactly when the gated sweep below waits.
     await _releaseLapsedLeasesAsync(coordinator, ct).ConfigureAwait(false);
+    // #3217: the tick steps, on every tick and ahead of the idle gate below: light, bounded work that has to keep moving
+    // while the service is busy, such as the origin-position walk's asks. Resolved inside the isolation, so a step that
+    // cannot be built fails this task by name and never the tick.
+    await _isolatedAsync("maintenance_tick_steps", () => _runTickStepsAsync(sp, ct)).ConfigureAwait(false);
 
     if (_housekeeping is null) {
       await _runMaintenanceCycleAsync(coordinator, sp, MaintenanceRunAdmission.Ungated, ct).ConfigureAwait(false);
@@ -842,6 +846,30 @@ public sealed partial class MaintenanceWorker(
       throw;
     } catch (Exception ex) {
       LogHandledLedgerSweepFailed(_logger, keep, ex);
+    }
+  }
+
+  /// <summary>
+  /// #3217: runs the registered tick steps (<see cref="IMaintenanceTickStep"/>), in registration order, each given the
+  /// tick's context and isolated by its name: one that throws is logged and counted as a failed task, and the next runs;
+  /// cancellation is shutdown and propagates.
+  /// </summary>
+  /// <docs>fundamentals/workers/maintenance-steps#maintenance-steps</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTickStepTests.cs:ATickStep_RunsOnEveryTick_WhileTheIdleGateDefers_AndAPassStepOnlyInTheAdmittedPassAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTickStepTests.cs:ATickStepThatThrows_IsLoggedByName_AndTheNextTickStepAndThePassStillRunAsync</tests>
+  private async Task _runTickStepsAsync(IServiceProvider sp, CancellationToken ct) {
+    var steps = sp.GetServices<IMaintenanceTickStep>().ToList();
+    if (steps.Count == 0) {
+      return;
+    }
+    var context = new MaintenanceTickContext {
+      Services = sp,
+      StartedAt = (sp.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow(),
+      Interval = TimeSpan.FromMinutes(_options.IntervalMinutes),
+      CancellationToken = ct,
+    };
+    foreach (var step in steps) {
+      await _isolatedAsync(step.Name, () => step.RunTickAsync(context)).ConfigureAwait(false);
     }
   }
 

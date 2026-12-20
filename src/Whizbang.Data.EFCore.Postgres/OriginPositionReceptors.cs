@@ -154,6 +154,8 @@ public sealed partial class OriginPositionsAnswerReceptor(
     }
     message = await _resolveRepeatedUnknownAsync(services, store, message, unanswerable, now, cancellationToken).ConfigureAwait(false);
     var result = await store.FillAsync(message, now, cancellationToken).ConfigureAwait(false);
+    // #3217: the answer is applied, so the walk request it answers no longer holds the walk's bound of outstanding asks.
+    services.GetService<OriginPositionAskWindow>()?.Answered(message.RequestId);
     if (result.PlacedChildReasksGivenBack > 0) {
       _countIncompatible(services, INCOMPATIBLE_PLACED_CHILD_IDS);
     }
