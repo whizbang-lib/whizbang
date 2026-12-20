@@ -125,7 +125,7 @@ internal static class IntegrityEraMatrix {
       No("a legacy child is held without a position, which the checkpoint counts as it counts any (era ReceivedWithoutOriginPosition)"),
       S("legacy-children-beside-an-excluded-duplicate"),
       Gap("a redelivery of a stream whose children the consumer holds under legacy ids stores the origin's copies beside them; only the #2818 rule that follows is tested"),
-      Gap("the re-check of a window holding legacy children is untested"),
+      S("legacy-children-placed-above-the-seal-beside-a-mismatch"),
       T(P + "OriginPositionFillSqlTests.cs:Step_SendsEveryEventHeldFromTheOriginUnderThePrefixOfEachUnknownAnswer_AndLeavesOutAPrefixAtTheBoundAsync"),
       T(P + "LegacyChildPlacementE2ETests.cs:TheNullGapShape_AnsweredUnknownThreeTimes_IsPlacedChildByChildOnTheNextDailyAskAsync"),
       S("legacy-children-beside-an-excluded-duplicate"));

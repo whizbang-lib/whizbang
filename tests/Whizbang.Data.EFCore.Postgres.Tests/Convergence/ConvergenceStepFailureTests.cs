@@ -82,7 +82,7 @@ public class ConvergenceStepFailureTests : EFCoreTestBase {
         }
         await TwoServiceHarness.ExecuteAsync(pair.Harness.Consumer, """
           CREATE OR REPLACE FUNCTION wh_doubled_digest_bucket_counts()
-          RETURNS TABLE(pending BIGINT, refused BIGINT, scan_done BOOLEAN) AS $$
+          RETURNS TABLE(pending BIGINT, refused BIGINT, scan_done BOOLEAN, unwalked BIGINT) AS $$
           BEGIN
             RAISE EXCEPTION 'the statement fails as one past the command timeout does' USING ERRCODE = '57014';
           END;

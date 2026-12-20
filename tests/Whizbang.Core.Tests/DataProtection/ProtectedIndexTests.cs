@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using System.Threading.Tasks.Sources;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Time.Testing;
 using Whizbang.Core.Attributes;
@@ -206,5 +207,47 @@ public class ProtectedIndexTests {
     await Assert.That(defaults.KeyFetchTimeout).IsEqualTo(TimeSpan.FromSeconds(10));
     await Assert.That(() => new ProtectedDocumentFieldConverter<string?>(null!, info)).Throws<ArgumentNullException>();
     await Assert.That(() => new ProtectedDocumentFieldConverter<string?>(_email, null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task ASynchronousRead_WhoseUncachedFetchFinishesBeforeWaitChecks_StillCountsAsABlockingFetchAsync() {
+    var leases = new ProtectedPayloadLeases(new RacedMissCache(), new AesGcmFieldCipher());
+
+    var key = leases.KeyForRead(new SubjectKeyRef(Guid.CreateVersion7(), DataClass.Health));
+
+    await Assert.That(key).IsNull();
+    await Assert.That(leases.BlockingFetches).IsEqualTo(1)
+      .Because("every cache miss that enters the wait path must be counted even if the async store completes before Task.IsCompleted is polled");
+  }
+
+  private sealed class RacedMissCache : ISubjectKeyCache {
+    public ValueTask<IKeyLease> AcquireAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) =>
+      new(new RacedLeaseSource(), 0);
+
+    public ValueTask<IKeyLease> AcquireOrCreateAsync(IReadOnlyCollection<SubjectKeyRef> refs, CancellationToken cancellationToken = default) =>
+      new(new RacedLeaseSource(), 0);
+
+    public void Revoke(IReadOnlyCollection<SubjectKeyRef> refs) { }
+  }
+
+  private sealed class RacedLeaseSource : IValueTaskSource<IKeyLease> {
+    private bool _completed;
+
+    public IKeyLease GetResult(short token) => new EmptyLease();
+
+    public ValueTaskSourceStatus GetStatus(short token) =>
+      _completed ? ValueTaskSourceStatus.Succeeded : ValueTaskSourceStatus.Pending;
+
+    public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) {
+      _completed = true;
+      continuation(state);
+    }
+  }
+
+  private sealed class EmptyLease : IKeyLease {
+    public SubjectKey? this[SubjectKeyRef key] => null;
+    public SubjectKey? FindByDekId(Guid dekId) => null;
+    public void Dispose() { }
+    public ValueTask DisposeAsync() => default;
   }
 }

@@ -66,9 +66,13 @@
     <PackageVersion Include="FastEndpoints" Version="7.2.0" />
     <PackageVersion Include="FastEndpoints.Swagger" Version="7.2.0" />
     <PackageVersion Include="FsCheck" Version="3.4.0" />
-    <PackageVersion Include="HotChocolate" Version="15.1.14" />
-    <PackageVersion Include="HotChocolate.AspNetCore" Version="15.1.14" />
-    <PackageVersion Include="HotChocolate.Data" Version="15.1.14" />
+    <!-- MIT. HotChocolate 16 (#3142): its source generator (HotChocolate.Types.Analyzers) writes the resolvers and the
+         type registrations of [QueryType], [MutationType] and [ObjectType<T>] classes at compile time, which is the
+         path that runs under native AOT. -->
+    <PackageVersion Include="HotChocolate" Version="16.8.2" />
+    <PackageVersion Include="HotChocolate.AspNetCore" Version="16.8.2" />
+    <PackageVersion Include="HotChocolate.Data" Version="16.8.2" />
+    <PackageVersion Include="HotChocolate.Types.Analyzers" Version="16.8.2" />
     <PackageVersion Include="ILRepack.Lib.MSBuild.Task" Version="2.0.44.1" />
     <!-- Transitive via Aspire.Hosting -> StreamJsonRpc. Pinned to patch CVE-2026-48109
          (GHSA-hv8m-jj95-wg3x, LZ4 OOB read); 2.5.192 is vulnerable, 2.5.301 is the patched

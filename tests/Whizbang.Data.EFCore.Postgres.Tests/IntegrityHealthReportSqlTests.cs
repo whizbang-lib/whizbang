@@ -89,6 +89,27 @@ public class IntegrityHealthReportSqlTests : EFCoreTestBase {
     await _executeAsync(conn, "UPDATE wh_integrity_seals SET sealed_through = 16 WHERE origin_service_id = @o", ("o", origin));
     await Assert.That((await coordinator.GetIntegrityHealthAsync(MAX_ATTEMPTS)).Pairs.Single().StopReason).IsNull()
       .Because("a seal that passed the stop says the stop no longer holds it");
+    await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_integrity_seal_stops WHERE origin_service_id = @o", ("o", origin)))
+      .IsEqualTo(0L)
+      .Because("#3209: once the seal advances past stop_from, the resolved stop row is pruned");
+  }
+
+  [Test]
+  public async Task SealStops_ArePruned_WhenSealAdvancesPastStopFromAsync() {
+    await using var conn = await _openAsync();
+    var origin = (Guid)TrackedGuid.New();
+    await _auditAsync(conn, origin, sealedThrough: 10, name: "billing");
+    var coordinator = _coordinator();
+
+    await coordinator.IntegrityRecordSealStopAsync(origin, IntegritySealStops.SEALED_EPOCH, 10, 20, _at);
+    await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_integrity_seal_stops WHERE origin_service_id = @o", ("o", origin)))
+      .IsEqualTo(1L);
+
+    await coordinator.AdvanceIntegritySealAsync(origin, 11);
+
+    await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_integrity_seal_stops WHERE origin_service_id = @o", ("o", origin)))
+      .IsEqualTo(0L)
+      .Because("#3209: advancing the seal past stop_from prunes the resolved wh_integrity_seal_stops row");
   }
 
   [Test]
@@ -212,6 +233,93 @@ public class IntegrityHealthReportSqlTests : EFCoreTestBase {
     await Assert.That(rows).IsEmpty().Because("bounded by origins: nothing audited, nothing to say, and no walk of the store");
     await Assert.That((await _coordinator().GetIntegrityHealthAsync(MAX_ATTEMPTS)).Reported).IsTrue()
       .Because("an empty reading is a real one: nothing is unhealthy");
+  }
+
+  [Test]
+  public async Task PinAge_IsRecordedWhenFirstSeen_KeptAcrossTicks_AndClearedWhenPinClearsAsync() {
+    await using var conn = await _openAsync();
+    var origin = (Guid)TrackedGuid.New();
+    await _auditAsync(conn, origin, sealedThrough: 10, name: "orders");
+    await _ledgerAsync(conn, origin, from: 12, until: 20, unhealable: true);
+    var coordinator = _coordinator();
+
+    // First reading records pinned_since.
+    var first = (await coordinator.GetIntegrityHealthAsync(MAX_ATTEMPTS)).Pairs.Single();
+    await Assert.That(first.PinnedSince.HasValue).IsTrue();
+    await Assert.That(first.PinAgeSeconds.HasValue).IsTrue();
+    var originalPinnedSince = first.PinnedSince!.Value;
+
+    // Backdate pinned_since to simulate a pin standing for 25 hours; a subsequent read keeps it and reports age >= 25h.
+    await _executeAsync(conn, "UPDATE wh_integrity_seal_stops SET pinned_since = NOW() - INTERVAL '25 hours' WHERE origin_service_id = @o",
+      ("o", origin));
+    var second = (await coordinator.GetIntegrityHealthAsync(MAX_ATTEMPTS)).Pairs.Single();
+    await Assert.That(second.PinnedSince!.Value).IsLessThan(originalPinnedSince.AddMinutes(-1));
+    await Assert.That(second.PinAgeSeconds!.Value).IsGreaterThanOrEqualTo(TimeSpan.FromHours(25).TotalSeconds - 60);
+
+    // wh_integrity_health_report returns the same pinned_since and pin_age_seconds from wh_integrity_health_findings.
+    await using (var reportCmd = conn.CreateCommand()) {
+      reportCmd.CommandText = "SELECT pinned_since, pin_age_seconds FROM wh_integrity_health_report(@max, 100) WHERE origin_service_id = @o";
+      reportCmd.Parameters.AddWithValue("max", MAX_ATTEMPTS);
+      reportCmd.Parameters.AddWithValue("o", origin);
+      await using var reader = await reportCmd.ExecuteReaderAsync();
+      await Assert.That(await reader.ReadAsync()).IsTrue();
+      await Assert.That(reader.GetFieldValue<DateTimeOffset>(0)).IsEqualTo(second.PinnedSince!.Value);
+      await Assert.That(reader.GetDouble(1)).IsGreaterThanOrEqualTo(TimeSpan.FromHours(25).TotalSeconds - 60);
+    }
+
+    // Clear the pin (advance seal past window_until) -> pinned_since and pin_age_seconds clear and stop row is gone.
+    await coordinator.AdvanceIntegritySealAsync(origin, 25);
+    var third = (await coordinator.GetIntegrityHealthAsync(MAX_ATTEMPTS)).Pairs.Single();
+    await Assert.That(third.PinnedSince).IsNull();
+    await Assert.That(third.PinAgeSeconds).IsNull();
+    await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_integrity_seal_stops WHERE origin_service_id = @o", ("o", origin)))
+      .IsEqualTo(0L);
+  }
+
+  /// <summary>
+  /// #3220 item 7: 1481 recorded pinned_since when the first health reading saw the pin, which on an upgraded database is
+  /// the upgrade. The next reading takes it back to when repair gave up on the discrepancy.
+  /// </summary>
+  [Test]
+  public async Task PinAge_RecordedAtTheUpgrade_IsTakenBackToWhenRepairGaveUpAsync() {
+    await using var conn = await _openAsync();
+    var origin = (Guid)TrackedGuid.New();
+    await _auditAsync(conn, origin, sealedThrough: 10, name: "orders");
+    await _ledgerAsync(conn, origin, from: 12, until: 20, unhealable: true);
+    await _ledgerAsync(conn, origin, from: 22, until: 30, exhausted: true);
+    await _executeAsync(conn,
+      "UPDATE wh_integrity_ledger SET unhealable_at = @at - INTERVAL '3 days', exhausted_at = @at - INTERVAL '2 days' WHERE origin_service_id = @o",
+      ("o", origin), ("at", _at));
+    // As 1481 left it on an upgraded database: the pin recorded at the upgrade.
+    await _executeAsync(conn, "INSERT INTO wh_integrity_seal_stops (origin_service_id, pinned_since) VALUES (@o, @at)",
+      ("o", origin), ("at", _at));
+
+    var reading = (await _coordinator().GetIntegrityHealthAsync(MAX_ATTEMPTS)).Pairs.Single();
+
+    await Assert.That(reading.PinnedSince).IsEqualTo(_at.AddDays(-3))
+      .Because("the pin has stood since repair gave up on the earlier of its two discrepancies, not since the upgrade");
+  }
+
+  [Test]
+  public async Task SealStops_PrunesStopOnly_KeepingPinnedSince_WhilePinStandsAsync() {
+    await using var conn = await _openAsync();
+    var origin = (Guid)TrackedGuid.New();
+    await _auditAsync(conn, origin, sealedThrough: 10, name: "orders");
+    await _ledgerAsync(conn, origin, from: 20, until: 30, exhausted: true);
+    var coordinator = _coordinator();
+
+    await coordinator.IntegrityRecordSealStopAsync(origin, IntegritySealStops.SEALED_EPOCH, 10, 15, _at);
+    var initial = (await coordinator.GetIntegrityHealthAsync(MAX_ATTEMPTS)).Pairs.Single();
+    await Assert.That(initial.StopReason).IsEqualTo(IntegritySealStops.SEALED_EPOCH);
+    await Assert.That(initial.PinnedSince.HasValue).IsTrue();
+
+    // Advance seal past the stop (15), still below the pin (20..30): stop clears, pinned_since remains intact.
+    await coordinator.AdvanceIntegritySealAsync(origin, 16);
+    var afterStopCleared = (await coordinator.GetIntegrityHealthAsync(MAX_ATTEMPTS)).Pairs.Single();
+    await Assert.That(afterStopCleared.StopReason).IsNull();
+    await Assert.That(afterStopCleared.PinnedSince).IsEqualTo(initial.PinnedSince);
+    await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_integrity_seal_stops WHERE origin_service_id = @o AND reason IS NULL AND pinned_since IS NOT NULL", ("o", origin)))
+      .IsEqualTo(1L);
   }
 
   // ===== helpers =====

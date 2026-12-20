@@ -36,4 +36,13 @@ public sealed class IntegrityHealthLogOptions {
   /// </summary>
   /// <docs>resilience/stream-integrity#integrity-health-report</docs>
   public LogLevel Level { get; set; } = LogLevel.Warning;
+
+  /// <summary>
+  /// How long an integrity pair may stay pinned (unhealable or exhausted at or above the seal) before the service
+  /// health check reports <see cref="Whizbang.Core.Health.ComponentState.Degraded"/>
+  /// (<c>Whizbang:StreamIntegrity:HealthLog:DegradedAfter</c>, default 24 hours, #3190).
+  /// <see cref="TimeSpan.Zero"/> turns the degraded check off; negative values fail validation at host start.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#integrity-health-report</docs>
+  public TimeSpan DegradedAfter { get; set; } = TimeSpan.FromHours(24);
 }

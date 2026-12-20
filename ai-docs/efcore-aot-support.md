@@ -53,6 +53,20 @@ Those are design decisions recorded on #3105, not mechanical fixes. `EF.CompileA
 guard (it compiles the shaper with `Expression.Compile()`, interpreted under AOT), but EF does not support that, so it
 is not a workaround to reach for.
 
+<!-- upstream-workaround: dotnet/efcore#40022 -->
+<!-- upstream-workaround: dotnet/efcore#40023 -->
+<!-- upstream-workaround: dotnet/efcore#39428 -->
+**EF Core precompiler defects generated queries must avoid** (found by the #3105 spike; each is listed in
+`.github/upstream-workarounds.txt`, so the weekly upstream check says when its rule can go):
+
+- dotnet/efcore#40022: an entity type that is generic, or derives from a generic class, gets `UnsafeAccessor` names
+  with a backtick and the precompiled code does not compile (CS1056). Query a non-generic row class.
+- dotnet/efcore#40023: a `List<string>` property gets a by-value field accessor that throws
+  `BadImageFormatException` at run time. Use an array in what a precompiled query materializes.
+- dotnet/efcore#39428: the precompiler folds a conditional on a captured variable using a stand-in default value and
+  drops a SQL branch, so a null-switched predicate returns different rows natively than under the JIT. Do not branch
+  on a captured variable inside a precompiled chain; choose the chain outside it.
+
 **Warnings that remain, and why none is suppressed.**
 
 - `DbContext(DbContextOptions)`: EF Core puts `[RequiresUnreferencedCode]` and `[RequiresDynamicCode]` on both

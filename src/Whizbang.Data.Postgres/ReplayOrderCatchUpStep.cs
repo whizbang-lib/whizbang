@@ -240,7 +240,7 @@ public sealed partial class ReplayOrderCatchUpStep : IMaintenanceStep {
   private static async Task<Dictionary<int, List<ReplayOrderCatchUp.StoredEvent>>> _eventsAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, Pass pass, List<Cursor> cursors, CancellationToken cancellationToken) {
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT cursor_ordinal, event_id, origin_service_id, origin_commit_sequence, origin_stream_version FROM {pass.Prefix}wh_replay_order_catch_up_events($1, $2, $3)",
+      $"SELECT cursor_ordinal, event_id, origin_service_id, origin_commit_sequence, origin_stream_version, composite_id FROM {pass.Prefix}wh_replay_order_catch_up_events($1, $2, $3)",
       connection, transaction);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = cursors.Select(c => c.StreamId).ToArray() });
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = cursors.Select(c => c.Perspective).ToArray() });
@@ -256,7 +256,10 @@ public sealed partial class ReplayOrderCatchUpStep : IMaintenanceStep {
         reader.GetGuid(1),
         reader.IsDBNull(2) ? Guid.Empty : reader.GetGuid(2),
         reader.IsDBNull(3) ? 0 : reader.GetInt64(3),
-        reader.IsDBNull(4) ? null : reader.GetInt64(4)));
+        reader.IsDBNull(4) ? null : reader.GetInt64(4)) {
+        // #3216 (1513): a composite's child without a position is placed by its composite, as the replay places it.
+        CompositeId = reader.IsDBNull(5) ? null : reader.GetGuid(5),
+      });
     }
     return events;
   }

@@ -14,7 +14,9 @@ namespace Whizbang.Core.Messaging;
 public sealed class DoubledDigestBucketRepairOptions {
   /// <summary>
   /// The most streams one cycle's walk visits (<c>...:DoubledDigestBucketRepair:ScanStreamsPerCycle</c>, default 2000).
-  /// A stream with no bucket whose carried detail rolled off costs one index probe. At least 1.
+  /// Once the framework index step has built the index of rolled-off buckets, the walk visits only the streams holding one
+  /// (#3223); until then every stream, and a stream with no bucket whose carried detail rolled off costs one index probe.
+  /// At least 1.
   /// </summary>
   /// <docs>resilience/stream-integrity#a-bucket-an-older-restore-counted-twice</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/DoubledDigestBucketRepairOptionsTests.cs:DoubledDigestBucketRepair_WalksTwoThousandStreams_AndRepairsAHundredBucketsPerCycle_ByDefaultAsync</tests>

@@ -28,6 +28,7 @@ public partial class ReceivedStreamResequenceSqlTests {
   private const string CASCADED_TYPE = "Test.Cascaded, Test";
   private const string TYPE_A = "Test.EventA, Test";
   private const string TYPE_B = "Test.EventB, Test";
+  private const string COMPOSITE_TYPE = "Test.Composite, Test";
 
   [Test]
   public async Task Window_ARuleOneStreamInCommitOrder_WithADerivedIdAtItsTail_IsNotMarked_AndTwoPassesMoveNothingAsync() {
@@ -105,7 +106,7 @@ public partial class ReceivedStreamResequenceSqlTests {
     foreach (var rule in new[] { StreamOrderRule.SequenceFirst, StreamOrderRule.VersionFirst }) {
       var expected = streams.ToDictionary(s => s.Key, s => ReplayOrderMoves.Of(s.Value, rule));
       var planned = await _sqlPlansAsync(conn, [.. streams.Keys], rule);
-      var expectedOfA = streams.ToDictionary(s => s.Key, s => ReplayOrderMoves.Of([.. s.Value.Where(e => _typeOf(e.EventId) == TYPE_A)], rule));
+      var expectedOfA = streams.ToDictionary(s => s.Key, s => ReplayOrderMoves.Of([.. s.Value.Where(e => _typeOf(e) == TYPE_A)], rule));
       var plannedOfA = await _sqlPlansAsync(conn, [.. streams.Keys], rule, [TYPE_A]);
       if (rule == StreamOrderRule.VersionFirst) {
         await _ruleTwoAsync(conn);
@@ -128,6 +129,8 @@ public partial class ReceivedStreamResequenceSqlTests {
       await Assert.That(expected.Where(e => marked[e.Key] != (e.Value.Count > 0)).Select(e => e.Key)).IsEmpty()
         .Because($"under {rule} the window marks exactly the streams the plan moves");
       await Assert.That(expected.Count(e => e.Value.Count > 0)).IsGreaterThan(50).Because("a positive control");
+      await Assert.That(expected.Count(e => e.Value.Any(m => streams[e.Key].Any(c => c.EventId == m.EventId && c.CompositeId is not null))))
+        .IsGreaterThan(20).Because("#3216: composite children without a position are among the events the order moves");
       await Assert.That(expected.Count(e => e.Value.Count == 0 && _idsRunAgainstTheStoredOrder(streams[e.Key]))).IsGreaterThan(5)
         .Because("streams in order whose ids run against it are the case the window used to mark");
     }
@@ -162,7 +165,20 @@ public partial class ReceivedStreamResequenceSqlTests {
       }
       long sequence = origin == Guid.Empty || rng.Next(4) == 0 ? 0 : rng.Next(1, 40);
       long? originVersion = origin == Guid.Empty || rng.Next(3) == 0 ? null : rng.Next(1, 20);
-      stream.Add(new StoredStreamEvent(id, versions[i], origin, sequence) { OriginStreamVersion = originVersion });
+      // #3216: a received composite's child: no position, its id derived from a composite that is an emission of an event of
+      // the stream (so it shares that event's 80 bits) or of a message outside it, its first hop naming the composite.
+      Guid? composite = null;
+      if (origin != Guid.Empty && rng.Next(4) == 0) {
+        var cause = stream.Count > 0 && rng.Next(2) == 0 ? stream[rng.Next(stream.Count)].EventId : _generatedId(rng);
+        composite = EmissionIdentity.Derive(cause, ORIGIN_SERVICE, CASCADE_HANDLER, COMPOSITE_TYPE, rng.Next(4));
+        var child = CompositeChildIdentity.ForChild(composite.Value, rng.Next(3), ReplayOrderMoves.ChildTypeName);
+        if (stream.All(e => e.EventId != child)) {
+          (id, sequence, originVersion) = (child, 0, null);
+        } else {
+          composite = null;
+        }
+      }
+      stream.Add(new StoredStreamEvent(id, versions[i], origin, sequence) { OriginStreamVersion = originVersion, CompositeId = composite });
     }
     return stream;
   }
@@ -199,12 +215,28 @@ public partial class ReceivedStreamResequenceSqlTests {
       Value = rows.Select(r => r.Event.OriginStreamVersion is { } v ? (object)v : DBNull.Value).ToArray(),
       NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint,
     });
-    insert.Parameters.Add(new NpgsqlParameter { Value = rows.Select(r => _typeOf(r.Event.EventId)).ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text });
+    insert.Parameters.Add(new NpgsqlParameter { Value = rows.Select(r => _typeOf(r.Event)).ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text });
     await insert.ExecuteNonQueryAsync();
+    // #3216: each composite child's body, its stored metadata's first hop naming the composite (the slim form keeps it).
+    var children = rows.Where(r => r.Event.CompositeId is not null).ToList();
+    await using var bodies = new NpgsqlCommand("""
+      INSERT INTO wh_event_body (event_id, event_data, metadata)
+      SELECT c.event_id, '{}'::jsonb, jsonb_build_object('Hops', jsonb_build_array(jsonb_build_object('ca', c.composite)))
+      FROM unnest($1::uuid[], $2::uuid[]) AS c(event_id, composite)
+      """, conn);
+    bodies.Parameters.Add(new NpgsqlParameter { Value = children.Select(r => r.Event.EventId).ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
+    bodies.Parameters.Add(new NpgsqlParameter { Value = children.Select(r => r.Event.CompositeId!.Value).ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });
+    await bodies.ExecuteNonQueryAsync();
   }
 
-  /// <summary>A generated event's type, fixed by its id so the seed and the expectation agree.</summary>
-  private static string _typeOf(Guid eventId) => eventId.ToByteArray()[15] % 2 == 0 ? TYPE_A : TYPE_B;
+  /// <summary>A generated event's type, fixed by its id so the seed and the expectation agree; a composite's child is
+  /// stored under the type its id was derived with (#3216).</summary>
+  private static string _typeOf(StoredStreamEvent e) {
+    if (e.CompositeId is not null) {
+      return ReplayOrderMoves.ChildTypeName;
+    }
+    return e.EventId.ToByteArray()[15] % 2 == 0 ? TYPE_A : TYPE_B;
+  }
 
   /// <summary>The moves <c>wh_received_stream_order</c> makes for each stream under <paramref name="rule"/>, of the types given.</summary>
   private static async Task<Dictionary<Guid, List<ResequencedEvent>>> _sqlPlansAsync(

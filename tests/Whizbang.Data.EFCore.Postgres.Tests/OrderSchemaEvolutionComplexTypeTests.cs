@@ -268,6 +268,7 @@ public class OrderSchemaEvolutionComplexTypeTests {
   // initializer), NOT an empty list. So any code that touches the newly-added nested collection on a
   // pre-existing row throws NullReferenceException until the row is rewritten. This is the schema-evolution
   // hazard behind the incident, and it still reproduces on the latest Whizbang / EF Core 10.0.2.
+  // upstream-workaround: dotnet/efcore#38625
   // CANARY: the fix is proposed in https://github.com/dotnet/efcore/pull/39014. When an EF Core bump makes this
   // test go RED (the absent field reads back as [] instead of null), the fix has shipped: remove the workaround
   // (grep "WORKAROUND(dotnet/efcore#38625)") and flip this assertion to an empty collection.

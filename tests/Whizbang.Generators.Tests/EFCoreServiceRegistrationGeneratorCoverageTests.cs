@@ -1112,6 +1112,7 @@ public class EFCoreServiceRegistrationGeneratorCoverageTests {
   #endregion
 
   #region Perspective data coalescing (dotnet/efcore#38625 workaround)
+  // upstream-workaround: dotnet/efcore#38625
 
   // EF Core 10 materializes a JSON-absent complex collection as null rather than empty. That
   // happens on every row written before a collection property was added, so a schema evolution

@@ -94,6 +94,8 @@ public partial class PerspectiveWorker {
     // on this stream. The single perspective's lease-handle catch already routes
     // failure-mode OCEs; anything that bubbles is either expected shutdown propagation
     // or an unhandled edge case, neither of which should poison sibling perspectives.
+    _perspectiveDrainChannel.MarkDraining(streamId);
+    _perspectiveDrainChannel.SetActivePerspective(streamId, perspectiveName);
     try {
       // Intra-pod stream-affinity gate, serialize apply for this (stream, perspective) across
       // the parallel consumer loops AND against the standard path, closing the same-pod
@@ -118,6 +120,8 @@ public partial class PerspectiveWorker {
 #pragma warning disable CA1848
       _logger.LogWarning(ex, "Drain mode: unhandled OCE from {Perspective} on stream {StreamId}, skipping to next perspective", perspectiveName, streamId);
 #pragma warning restore CA1848
+    } finally {
+      _perspectiveDrainChannel.ClearActivePerspective(streamId);
     }
   }
 

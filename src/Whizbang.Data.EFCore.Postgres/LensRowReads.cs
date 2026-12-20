@@ -18,6 +18,7 @@ internal static class LensRowReads {
   /// <param name="row">The row the read found, or null.</param>
   /// <returns>The row's model, or null.</returns>
   internal static TModel? DataOf<TModel>(PerspectiveRow<TModel>? row) where TModel : class {
+    // upstream-workaround: dotnet/efcore#38625
     return row is null ? null : PerspectiveDataCoalescer.CoalescedData(row); // WORKAROUND(dotnet/efcore#38625)
   }
 }

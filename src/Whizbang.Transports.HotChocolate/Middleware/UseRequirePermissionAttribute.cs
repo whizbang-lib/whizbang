@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Reflection;
+using HotChocolate;
 using HotChocolate.Types;
 using HotChocolate.Types.Descriptors;
 using Whizbang.Core.Security.Attributes;
@@ -41,7 +42,14 @@ public sealed class UseRequirePermissionAttribute : ObjectFieldDescriptorAttribu
   protected override void OnConfigure(
       IDescriptorContext context,
       IObjectFieldDescriptor descriptor,
-      MemberInfo member) {
+      MemberInfo? member) {
+    // HotChocolate passes no member when the attribute reaches a field it did not read from a C# member. There are
+    // then no [RequirePermission] declarations to read, and a guard that let every caller through would fail open.
+    if (member is null) {
+      throw new SchemaException(SchemaErrorBuilder.New()
+        .SetMessage("[UseRequirePermission] was applied to a field that has no C# member, so its [RequirePermission] declarations cannot be read. Apply it to a resolver method or property.")
+        .Build());
+    }
     var attrs = _collectAttributes(member);
     descriptor.Use(RequirePermissionMiddleware.Create(attrs));
   }

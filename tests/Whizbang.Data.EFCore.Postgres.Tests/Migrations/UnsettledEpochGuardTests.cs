@@ -50,25 +50,12 @@ public partial class UnsettledEpochGuardTests {
   [GeneratedRegex(@"\bwh_arrived_unsettled\(")]
   private static partial Regex ArrivalAsked();
 
-  private const string WINDOW_REASON = "a digest window's settled cut: the same instant, asked of a window rather than an "
-    + "epoch, by a function that predates the one rule; bringing the windows onto wh_unsettled_from is a follow-up of #3158";
+  private const string DB_CLOCK_REASON = "uses the database clock NOW() with an INTERVAL settle window (not the "
+    + "caller's p_now + integer seconds), held to wh_arrived_unsettled via UnsettledEpochAgreementTests";
 
   /// <summary>Sites allowed by exact text: the function, the text, and why it is not a second rule.</summary>
   private static readonly (string Where, string Text, string Reason)[] _allowed = [
-    ("compute_type_digests_epoch", "p_now - make_interval(secs => p_settle_seconds)", WINDOW_REASON),
-    ("compute_type_digests_epoch_window", "p_now - make_interval(secs => p_settle_seconds)", WINDOW_REASON),
-    ("integrity_settled_max", "p_now - make_interval(secs => p_settle_seconds)",
-      "a lane's settled head for a windowed answer (092, 1090), which also reaches removed history: a window's question"),
-    ("wh_compute_stream_digests_window", "v_settled TIMESTAMPTZ := p_now - make_interval(secs => p_settle_seconds)", WINDOW_REASON),
-    ("wh_compute_stream_digests_window_streams", "v_settled TIMESTAMPTZ := p_now - make_interval(secs => p_settle_seconds)", WINDOW_REASON),
-    ("wh_compute_stream_digests_window_archived", "v_settled TIMESTAMPTZ := p_now - make_interval(secs => p_settle_seconds)", WINDOW_REASON),
-    ("wh_compute_stream_digests_window_archived_streams", "v_settled TIMESTAMPTZ := p_now - make_interval(secs => p_settle_seconds)", WINDOW_REASON),
-    ("wh_verified_placement_place_subset", "v_settled TIMESTAMPTZ := p_now - make_interval(secs => p_settle_seconds)",
-      "a placement takes only settled events, so a placed event never holds an epoch open: the window it completes is its cut"),
-    ("wh_verified_placement_place_window", "v_settled TIMESTAMPTZ := p_now - make_interval(secs => p_settle_seconds)",
-      "the same, for a placement by the window it completes"),
-    ("wh_unsequenced_received_type_digests", "es.created_at >= NOW() - p_settle",
-      "a type-level answer's unsequenced arrivals, on the database clock with an interval window (662): a window's question"),
+    ("wh_unsequenced_received_type_digests", "NOW() - p_settle", DB_CLOCK_REASON),
     ("wh_heal_stream_digests_slice", "d.updated_at < NOW() - p_settle",
       "a digest bucket's last write, not an event's arrival: whether a bucket is quiet enough to heal"),
     ("wh_fill_physical_columns", "armed_at < now() - p_settle", "a physical field move's settle, not an event's arrival"),
@@ -102,6 +89,25 @@ public partial class UnsettledEpochGuardTests {
     await Assert.That(functions["wh_recheck_digest_epochs"]).Contains(INSTANT + "(").And.Contains("_wh_read_epoch_buckets(")
       .And.DoesNotContain("created_at")
       .Because("the re-check asks the fold's read the closure asks, and compares no arrival itself");
+
+    string[] windowsAndPlacements = [
+      "_wh_placed_child_corrections",
+      "_wh_placed_child_epoch_corrections",
+      "integrity_settled_max",
+      "compute_type_digests_epoch",
+      "compute_type_digests_epoch_window",
+      "wh_compute_stream_digests_window",
+      "wh_compute_stream_digests_window_streams",
+      "wh_compute_stream_digests_window_archived",
+      "wh_compute_stream_digests_window_archived_streams",
+      "wh_verified_placement_place_subset",
+      "wh_verified_placement_place_window",
+      "wh_unsequenced_received_type_digests",
+    ];
+    foreach (var fn in windowsAndPlacements) {
+      await Assert.That(functions[fn]).Contains(ARRIVAL + "(")
+        .Because($"{fn} must ask {ARRIVAL} rather than comparing created_at inline (#3195)");
+    }
   }
 
   [Test]

@@ -59,7 +59,9 @@ public static class HotChocolateWhizbangIdExtensions {
     }
 
     builder.Services.AddSingleton(new WhizbangIdsAdded(builder.Name));
-    builder.TryAddTypeInterceptor<WhizbangIdFilterTypeInterceptor>();
+    // Created by a factory, not from its Type, so a native AOT publish keeps what it needs (#3142); a new one for each
+    // schema build, since it caches the filter types it creates.
+    builder.TryAddTypeInterceptor(_ => new WhizbangIdFilterTypeInterceptor());
     return builder.AddTypeDiscoveryHandler(_ => new WhizbangIdTypeDiscoveryHandler());
   }
 

@@ -11,7 +11,7 @@ internal static class PerspectiveSchemas
     /// <summary>
     /// SQL DDL for creating perspective tables.
     /// </summary>
-    public const string Sql = @"
+    public static readonly string Sql = global::System.Text.Encoding.UTF8.GetString(@"
 -- Whizbang Perspective Tables - Auto-Generated
 -- 3-Column JSONB Pattern: data (projection state), metadata (correlation/causation), scope (tenant/user)
 
@@ -77,14 +77,14 @@ SELECT wh_arm_physical_column('wh_per_document__store', 'embedding', 'Embedding'
 SELECT * FROM wh_demote_physical_columns('wh_per_document__store', '{""title"": ""Title""}'::jsonb, ARRAY['embedding']::text[]);
 SELECT wh_define_read_contract('wh_per_document__store', 'wh_per_document', NULL);
 
-";
+"u8);
 
     /// <summary>
     /// Per-perspective SQL entries for individual hash tracking.
     /// Each entry maps a perspective name to its DDL (CREATE TABLE + indexes).
     /// </summary>
     public static readonly global::System.Collections.Generic.KeyValuePair<string, string>[] Entries = new global::System.Collections.Generic.KeyValuePair<string, string>[] {
-        new global::System.Collections.Generic.KeyValuePair<string, string>("DocumentPerspective", @"SELECT wh_arm_physical_column('wh_per_document__store', 'embedding', 'Embedding', NULL, false);
+        new global::System.Collections.Generic.KeyValuePair<string, string>("DocumentPerspective", global::System.Text.Encoding.UTF8.GetString(@"SELECT wh_arm_physical_column('wh_per_document__store', 'embedding', 'Embedding', NULL, false);
 ALTER TABLE IF EXISTS wh_per_document__store ADD COLUMN IF NOT EXISTS ""embedding"" vector(1536);
 -- Perspective: DocumentPerspective
 -- Estimated size: ~140 bytes
@@ -145,7 +145,7 @@ CREATE INDEX IF NOT EXISTS ix_wh_per_document_embedding_vec ON wh_per_document__
 SELECT wh_arm_physical_column('wh_per_document__store', 'embedding', 'Embedding', NULL, false);
 SELECT * FROM wh_demote_physical_columns('wh_per_document__store', '{""title"": ""Title""}'::jsonb, ARRAY['embedding']::text[]);
 SELECT wh_define_read_contract('wh_per_document__store', 'wh_per_document', NULL);
-"),
+"u8)),
     };
 
     /// <summary>

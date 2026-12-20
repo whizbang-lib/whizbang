@@ -1240,6 +1240,9 @@ public static class JsonContextRegistry {
       _createProperty<long?, MessageEnvelope<TBase>>(_options, "SourceStreamVersion", obj => obj.SourceStreamVersion, null),
       // #2832: the fingerprint of the inputs a derived id came from, omitted when null like the attribute-honoring shape.
       _createProperty<int?, MessageEnvelope<TBase>>(_options, "DerivationFingerprint", obj => obj.DerivationFingerprint, null),
+      // #3216: an ordinary composite's child positions by ordinal, omitted when null like the attribute-honoring shape.
+      _createProperty<List<long>?, MessageEnvelope<TBase>>(_options, "InnerSourceCommitSequences", obj => obj.InnerSourceCommitSequences, null),
+      _createProperty<List<long>?, MessageEnvelope<TBase>>(_options, "InnerSourceStreamVersions", obj => obj.InnerSourceStreamVersions, null),
     };
     properties[3].ShouldSerialize = static (_, value) => value is int priority && priority != 0;
     properties[4].ShouldSerialize = static (_, value) => value is not null;
@@ -1249,6 +1252,8 @@ public static class JsonContextRegistry {
     properties[14].ShouldSerialize = static (_, value) => value is not null;
     properties[15].ShouldSerialize = static (_, value) => value is not null;
     properties[16].ShouldSerialize = static (_, value) => value is not null;
+    properties[17].ShouldSerialize = static (_, value) => value is not null;
+    properties[18].ShouldSerialize = static (_, value) => value is not null;
 
     // Constructor parameters for deserialization. Version and DispatchContext bind through the constructor
     // (which supplies the v1 dispatch context when absent); the origin and causality pairs are init-only
@@ -1267,6 +1272,8 @@ public static class JsonContextRegistry {
       _ctorParam("PredecessorType", typeof(string), 10),
       _ctorParam("SourceStreamVersion", typeof(long?), 11),
       _ctorParam("DerivationFingerprint", typeof(int?), 12),
+      _ctorParam("InnerSourceCommitSequences", typeof(List<long>), 13),
+      _ctorParam("InnerSourceStreamVersions", typeof(List<long>), 14),
     };
 
     var objectInfo = new JsonObjectInfoValues<MessageEnvelope<TBase>> {
@@ -1285,6 +1292,8 @@ public static class JsonContextRegistry {
         PredecessorType = (string?)args[10],
         SourceStreamVersion = (long?)args[11],
         DerivationFingerprint = (int?)args[12],
+        InnerSourceCommitSequences = (List<long>?)args[13],
+        InnerSourceStreamVersions = (List<long>?)args[14],
       },
       ConstructorParameterMetadataInitializer = () => ctorParams,
       PropertyMetadataInitializer = _ => properties

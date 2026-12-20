@@ -409,26 +409,17 @@ public sealed partial class IntegrityCheckpointReceptor(
     var requestId = (Guid)TrackedGuid.New();
     using var span = IntegrityTracing.StartRepairRequest(IntegrityTracing.KIND_INLINE, pending.OriginServiceName, requestId);
     var link = IntegrityTracing.LinkFrom(span, requestId);
-    var envelope = new MessageEnvelope<RequestRedeliveryCommand> {
-      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-      MessageId = new MessageId(TrackedGuid.New()),
-      Payload = new RequestRedeliveryCommand {
-        TenantScope = pending.TenantScope,
-        EventTypes = [pending.EventType],
-        FromCommitSequence = pending.FromCommitSequence,
-        ToCommitSequence = pending.ToCommitSequence,
-        RequesterService = requester,
-        Topic = topic,
-        AcceptsStreamSpanningBundles = true,
-        RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(pending.OriginServiceName, IntegrityPairSide.Consumer, [pending.EventType]),
-        RequestId = link.RequestId,
-        TraceParent = link.TraceParent,
-      },
-      Hops = [
-        Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(RequestRedeliveryCommand), services.GetService<IServiceInstanceProvider>(), DateTimeOffset.UtcNow)
-      ],
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-      Target = pending.OriginServiceName,
+    var command = new RequestRedeliveryCommand {
+      TenantScope = pending.TenantScope,
+      EventTypes = [pending.EventType],
+      FromCommitSequence = pending.FromCommitSequence,
+      ToCommitSequence = pending.ToCommitSequence,
+      RequesterService = requester,
+      Topic = topic,
+      AcceptsStreamSpanningBundles = true,
+      RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(pending.OriginServiceName, IntegrityPairSide.Consumer, [pending.EventType]),
+      RequestId = link.RequestId,
+      TraceParent = link.TraceParent,
     };
     var originRequestTopic = tracker.GetRequestTopic(pending.OriginServiceId)!;
     // #2034: the whole-window request answers the type lane and the per-stream drain rows of the type inside it. The
@@ -439,10 +430,9 @@ public sealed partial class IntegrityCheckpointReceptor(
       [new IntegrityRepairLedger.DivergenceKey(pending.OriginServiceId, pending.TenantScope, pending.EventType, Guid.Empty)],
       pending.FromCommitSequence + 1, pending.ToCommitSequence + 1, now,
       TimeSpan.FromMinutes(options.RepairAnswerTimeoutMinutes), cancellationToken).ConfigureAwait(false);
-    var serialized = serializer.SerializeEnvelope(envelope);
-    await transport.PublishAsync(serialized.JsonEnvelope,
-      Whizbang.Core.Transports.IntegrityControlDestination.For(originRequestTopic, envelope.MessageId.Value, typeof(RequestRedeliveryCommand), options), serialized.EnvelopeType,
-      cancellationToken: cancellationToken).ConfigureAwait(false);
+    // #3215: bounded by the transport's message size limit, as every integrity message is.
+    await IntegrityWire.From(services, transport, serializer, options).PublishAsync(command,
+      new IntegrityWireAddress(pending.OriginServiceName, originRequestTopic, null), cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>

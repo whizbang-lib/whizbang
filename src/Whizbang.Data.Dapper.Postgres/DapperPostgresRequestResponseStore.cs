@@ -69,7 +69,9 @@ public class DapperPostgresRequestResponseStore(
     DELETE FROM wh_request_response
     WHERE expires_at < @Now";
 
-  // #3150: the base's statements run as PostgresStatements, on the framework's command (#3019).
+  // upstream-workaround: DapperLib/DapperAOT#251
+  // #3150: the base's statements run as PostgresStatements, on the framework's command (#3019); Dapper.AOT cannot
+  // generate a cancellable call with this class's SQL.
 
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresRequestResponseStoreTests.cs</tests>

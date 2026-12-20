@@ -277,6 +277,7 @@ public class SagaClaimPruneStepTests {
   /// </summary>
   /// <docs>fundamentals/sagas/closing-the-books#design-reclaim-claim-kept-for-good</docs>
   [Test]
+  [NotInParallel(ProcessWideSagaNamespace.NOT_IN_PARALLEL_KEY)]
   public async Task ReclaimClaims_AreNeverPrunedAsync() {
     using var namespaceScope = SagaItemStreams.ResetAppDefaultNamespaceForTesting();
     var clock = new ManualClock(_now);

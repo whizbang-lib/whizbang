@@ -8,7 +8,7 @@ using HotChocolate.Data.Sorting;
 using HotChocolate.Language;
 using HotChocolate.Resolvers;
 using HotChocolate.Types.Descriptors;
-using HotChocolate.Types.Descriptors.Definitions;
+using HotChocolate.Types.Descriptors.Configurations;
 using Whizbang.Core.Security.Attributes;
 using Whizbang.Transports.HotChocolate.Middleware;
 
@@ -23,7 +23,7 @@ namespace Whizbang.Transports.HotChocolate;
 /// <para>
 /// <c>AddWhizbangLenses()</c> registers it, so it covers the generated lens row types' <c>data</c> fields and
 /// every model type nested inside them. A schema built without <c>AddWhizbangLenses()</c> registers it with
-/// <c>TryAddTypeInterceptor&lt;FieldPermissionTypeInterceptor&gt;()</c>.
+/// <c>TryAddTypeInterceptor(_ =&gt; new FieldPermissionTypeInterceptor())</c>.
 /// </para>
 /// <para>
 /// A protected field is nullable in the schema, because a hidden value is returned as <c>null</c>. The
@@ -39,30 +39,30 @@ namespace Whizbang.Transports.HotChocolate;
 /// <tests>tests/Whizbang.Transports.HotChocolate.Tests/Unit/FieldPermissionTypeInterceptorTests.cs</tests>
 public sealed class FieldPermissionTypeInterceptor : TypeInterceptor {
   /// <inheritdoc />
-  public override void OnAfterInitialize(ITypeDiscoveryContext discoveryContext, DefinitionBase definition) {
+  public override void OnAfterInitialize(ITypeDiscoveryContext discoveryContext, TypeSystemConfiguration configuration) {
     var typeInspector = discoveryContext.DescriptorContext.TypeInspector;
-    switch (definition) {
-      case ObjectTypeDefinition objectType:
+    switch (configuration) {
+      case ObjectTypeConfiguration objectType:
         foreach (var field in objectType.Fields) {
           if (_protection(field.Member) is { } protection) {
             field.Type = _nullable(field.Type, typeInspector);
-            field.FormatterDefinitions.Add(new ResultFormatterDefinition(_mask(protection)));
+            field.FormatterConfigurations.Add(new ResultFormatterConfiguration(_mask(protection)));
           }
         }
         break;
-      case InterfaceTypeDefinition interfaceType:
+      case InterfaceTypeConfiguration interfaceType:
         // An implementing object type's protected field becomes nullable, so the interface's must as well.
         foreach (var field in interfaceType.Fields.Where(f => _protection(f.Member) is not null)) {
           field.Type = _nullable(field.Type, typeInspector);
         }
         break;
-      case FilterInputTypeDefinition filterType:
-        foreach (var field in filterType.Fields.OfType<FilterFieldDefinition>().Where(f => _protection(f.Member) is not null)) {
+      case FilterInputTypeConfiguration filterType:
+        foreach (var field in filterType.Fields.OfType<FilterFieldConfiguration>().Where(f => _protection(f.Member) is not null)) {
           field.Ignore = true;
         }
         break;
-      case SortInputTypeDefinition sortType:
-        foreach (var field in sortType.Fields.OfType<SortFieldDefinition>().Where(f => _protection(f.Member) is not null)) {
+      case SortInputTypeConfiguration sortType:
+        foreach (var field in sortType.Fields.OfType<SortFieldConfiguration>().Where(f => _protection(f.Member) is not null)) {
           field.Ignore = true;
         }
         break;

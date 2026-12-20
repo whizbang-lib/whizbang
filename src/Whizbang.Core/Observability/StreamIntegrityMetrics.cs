@@ -510,6 +510,15 @@ public sealed class StreamIntegrityMetrics {
   /// <docs>resilience/stream-integrity#sealing</docs>
   public PassiveCounter<long> EpochsSealed { get; }
 
+  /// <summary>#3219: sealed epochs the refold-queue drain took off the queue, drifted or not; its rate is the entries
+  /// drained per tick.</summary>
+  /// <docs>resilience/stream-integrity#integrity-instruments</docs>
+  public PassiveCounter<long> SealedEpochRefoldsDrained { get; }
+
+  /// <summary>#3219: of the drained epochs, those whose fold had drifted and was rewritten.</summary>
+  /// <docs>resilience/stream-integrity#integrity-instruments</docs>
+  public PassiveCounter<long> SealedEpochRefoldsRewritten { get; }
+
   /// <summary>Sealed epochs the re-check recomputed; tagged by check (#2353).</summary>
   /// <docs>resilience/stream-integrity#seal-re-check</docs>
   public PassiveCounter<long> EpochsRechecked { get; }
@@ -565,6 +574,21 @@ public sealed class StreamIntegrityMetrics {
     EpochsSealed = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.epochs_sealed",
       description: "Digest epochs the maintenance closure pass sealed");
+    SealedEpochRefoldsDrained = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.sealed_epoch_refolds_drained",
+      description: "Sealed digest epochs the refold-queue drain took off the queue (#3219); its rate is the entries drained per tick");
+    SealedEpochRefoldsRewritten = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.sealed_epoch_refolds_rewritten",
+      description: "Of the drained epochs, those whose fold had drifted and was rewritten (#3219)");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.sealed_epoch_refolds_waiting",
+      _refoldsWaiting,
+      description: "Sealed digest epochs still queued for a deferred refold after the latest drain (#3219); no series until a drain reports, and none after a failed one");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.sealed_epoch_refold_oldest_age_seconds",
+      _refoldOldestAge,
+      unit: "s",
+      description: "How long the oldest entry still in the sealed-epoch refold queue has waited (#3219); no series while nothing waits");
     EpochsRechecked = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.epochs_rechecked",
       description: "Sealed epochs the sealed-history re-check recomputed; tagged by check");
@@ -791,7 +815,7 @@ public sealed class StreamIntegrityMetrics {
     _ = meter.CreateObservableGauge(
       "whizbang.stream_integrity.doubled_digest_buckets",
       _observeDoubledDigestBuckets,
-      description: "Digest buckets marked as counted twice by a restore before migration 1255 (#3072), by state: pending (waiting for the repair) or refused (kept marked, never written)");
+      description: "Digest buckets marked as counted twice by a restore before migration 1255 (#3072), by state: pending (waiting for the repair) or refused (kept marked, never written); and unwalked, the rolled-off buckets the walk that marks them has still to visit (#3223)");
     IncompatibleAnswers = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.incompatible_answers",
       description: "Integrity answers that were not evidence because the answering instance's level could not answer the question; tagged by kind: composite_child_unknown or placed_child_ids");
@@ -1057,6 +1081,11 @@ public sealed class StreamIntegrityMetrics {
       _observeSealPinning,
       description: "Per audited origin and state (unhealable | exhausted), the discrepancies repair gave up on at or above the seal, which pin it (#3164); reported by the maintainer duty's holder only");
     _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.seal_pin_age_seconds",
+      _observeSealPinAge,
+      unit: "s",
+      description: "Per pinned audited origin, seconds since the pin (unhealable or exhausted at or above the seal) was first seen (#3190); reported by the maintainer duty's holder only");
+    _ = meter.CreateObservableGauge(
       "whizbang.stream_integrity.seal_stopped",
       _observeSealStopped,
       description: "1 per audited origin whose seal the audit found cannot advance, tagged by reason (sealed_epoch | held_events), while the seal has not passed the stop (#3164); reported by the maintainer duty's holder only");
@@ -1209,10 +1238,27 @@ public sealed class StreamIntegrityMetrics {
   public void UpdateDoubledDigestBuckets(long pending, long refused) =>
     _doubledDigestBuckets = [pending, refused];
 
+  private long _doubledDigestBucketsUnwalked = -1;   // -1: not known (the walk's index is not built yet)
+
+  /// <summary>
+  /// #3223: publishes how many rolled-off buckets the walk that marks doubled buckets has still to visit, read after each
+  /// repair cycle, as the <c>unwalked</c> state of <c>whizbang.stream_integrity.doubled_digest_buckets</c>. Null (the
+  /// framework has not built the index of rolled-off buckets, so the walk reads every stream) publishes no reading.
+  /// </summary>
+  /// <param name="unwalked">The rolled-off buckets past the walk's cursor; 0 once the walk is done; null when not known.</param>
+  /// <docs>resilience/stream-integrity#a-bucket-an-older-restore-counted-twice</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.DoubledBucketWalk.cs:TheStep_ReportsHowFarTheWalkHasGot_AndGaugesWhatIsLeft_UntilItReachesTheDoubledBucketAsync</tests>
+  public void UpdateDoubledDigestBucketWalk(long? unwalked) =>
+    Interlocked.Exchange(ref _doubledDigestBucketsUnwalked, unwalked ?? -1);
+
   private Measurement<long>[] _observeDoubledDigestBuckets() {
     var reading = _doubledDigestBuckets;
-    return [new Measurement<long>(reading[0], new KeyValuePair<string, object?>(STATE_TAG, "pending")),
-            new Measurement<long>(reading[1], new KeyValuePair<string, object?>(STATE_TAG, "refused"))];
+    var unwalked = Interlocked.Read(ref _doubledDigestBucketsUnwalked);
+    Measurement<long> pending = new(reading[0], new KeyValuePair<string, object?>(STATE_TAG, "pending"));
+    Measurement<long> refused = new(reading[1], new KeyValuePair<string, object?>(STATE_TAG, "refused"));
+    return unwalked < 0
+      ? [pending, refused]
+      : [pending, refused, new Measurement<long>(unwalked, new KeyValuePair<string, object?>(STATE_TAG, "unwalked"))];
   }
 
   private volatile long[] _removedRowFindings = [0, 0];   // held-live, unbalanced: replaced whole, so a reading is never torn
@@ -1497,6 +1543,32 @@ public sealed class StreamIntegrityMetrics {
   public void UpdateIntegrityHealth(IntegrityHealthReading? reading) =>
     _health = reading ?? IntegrityHealthReading.NotReported;
 
+  /// <summary>
+  /// #3219: publishes one drain of the sealed-epoch refold queue: the epochs it drained and refolded are counted, and the
+  /// epochs still waiting and the oldest wait are gauged. A reading that was not reported (no queue, or a failed drain)
+  /// counts nothing and withdraws the gauges, so a drain that stopped reports no series rather than an empty queue.
+  /// </summary>
+  /// <param name="drain">The drain's reading; null withdraws it.</param>
+  /// <docs>resilience/stream-integrity#integrity-instruments</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/SealedEpochRefoldDrainMetricsTests.cs</tests>
+  public void UpdateSealedEpochRefoldDrain(Whizbang.Core.Messaging.SealedEpochRefoldDrain? drain) {
+    var reading = drain ?? Whizbang.Core.Messaging.SealedEpochRefoldDrain.NotReported;
+    if (reading.Reported) {
+      SealedEpochRefoldsDrained.Add(reading.Drained);
+      SealedEpochRefoldsRewritten.Add(reading.Refolded);
+    }
+    _refoldDrain = reading;
+  }
+
+  private volatile Whizbang.Core.Messaging.SealedEpochRefoldDrain _refoldDrain = Whizbang.Core.Messaging.SealedEpochRefoldDrain.NotReported;
+
+  // #3219: the queue the latest drain left; no series until a drain reported, and none after one that did not.
+  private Measurement<long>[] _refoldsWaiting() =>
+    _refoldDrain is { Reported: true } drain ? [new Measurement<long>(drain.Waiting)] : [];
+
+  private Measurement<double>[] _refoldOldestAge() =>
+    _refoldDrain is { Reported: true, OldestAgeSeconds: { } age } ? [new Measurement<double>(age)] : [];
+
   /// <summary>The health reading the gauges would currently report.</summary>
   internal IntegrityHealthReading CurrentIntegrityHealthForTest => _health;
 
@@ -1539,6 +1611,8 @@ public sealed class StreamIntegrityMetrics {
         StreamsHeld = streams?.Rows,
         StreamsHeldCapped = streams?.Capped ?? false,
         Facts = pair.Facts,
+        PinnedSince = pair.PinnedSince,
+        PinAgeSeconds = pair.PinAgeSeconds,
       });
     }
     return new IntegrityHealthReport {
@@ -1571,6 +1645,10 @@ public sealed class StreamIntegrityMetrics {
     _verified.Origins.Select(o => new Measurement<long>(o.UnverifiedSequences, _originTag(o.OriginServiceId)));
 
   private IEnumerable<Measurement<long>> _observeSealPinning() => _health.Pairs.SelectMany(_pinningOf);
+
+  private IEnumerable<Measurement<double>> _observeSealPinAge() =>
+    _health.Pairs.Where(p => p.PinAgeSeconds.HasValue)
+      .Select(p => new Measurement<double>(p.PinAgeSeconds!.Value, _originTag(p.OriginServiceId)));
 
   // Both states for every pair, zero when none, so a pin that clears falls to zero rather than vanishing.
   private static Measurement<long>[] _pinningOf(IntegrityPairHealth pair) => [

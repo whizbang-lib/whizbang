@@ -23,7 +23,7 @@ namespace Whizbang.Core.Tests.Messaging;
 /// so report-only services on both sides serve and apply it.
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Messaging/StreamRedeliveryRequester.cs</code-under-test>
-/// <code-under-test>src/Whizbang.Core/Messaging/RedeliveryRequestDispatch.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Messaging/IntegrityWire.cs</code-under-test>
 [Category("Unit")]
 [Category("StreamIntegrity")]
 public class StreamRedeliveryRequesterTests {

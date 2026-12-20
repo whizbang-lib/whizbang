@@ -45,16 +45,33 @@ public interface IPerspectiveDrainChannel {
   /// <summary>The streams being drained now (#2557): a partition is handed over only once none of its streams is.</summary>
   /// <docs>fundamentals/work-coordinator/partition-assignment#handover</docs>
   IEnumerable<Guid> InFlightStreams => [];
+
+  /// <summary>Records the perspective name currently draining on <paramref name="streamId"/> for diagnostics (#3194).</summary>
+  void SetActivePerspective(Guid streamId, string perspectiveName) { }
+
+  /// <summary>Clears any recorded active perspective name on <paramref name="streamId"/> (#3194).</summary>
+  void ClearActivePerspective(Guid streamId) { }
+
+  /// <summary>Returns the recorded active perspective name on <paramref name="streamId"/>, if any (#3194).</summary>
+  string? GetActivePerspective(Guid streamId) => null;
 }
 
 /// <summary>Default unbounded channel implementation.</summary>
 /// <docs>operations/workers/perspective-worker#the-perspective-work-pipeline</docs>
 public sealed class PerspectiveDrainChannel : IPerspectiveDrainChannel {
   private readonly Channel<Guid> _channel;
-  private readonly ConcurrentDictionary<Guid, byte> _inFlight = new();
+  private readonly InFlightDrainMarkers _inFlight;
+  private readonly ConcurrentDictionary<Guid, string> _activePerspectives = new();
 
   /// <summary>Creates an unbounded channel — drain stream IDs are small and infrequent.</summary>
-  public PerspectiveDrainChannel() {
+  public PerspectiveDrainChannel() : this(null, InFlightDrainMarkers.DefaultMaxAge) { }
+
+  /// <summary>Creates an unbounded channel with a custom clock.</summary>
+  public PerspectiveDrainChannel(TimeProvider? timeProvider) : this(timeProvider, InFlightDrainMarkers.DefaultMaxAge) { }
+
+  /// <summary>Creates an unbounded channel with a custom clock and in-flight marker expiration.</summary>
+  public PerspectiveDrainChannel(TimeProvider? timeProvider, TimeSpan inFlightMaxAge) {
+    _inFlight = new InFlightDrainMarkers(timeProvider, inFlightMaxAge, evicted: streamId => _activePerspectives.TryRemove(streamId, out _));
     _channel = Channel.CreateUnbounded<Guid>(new UnboundedChannelOptions {
       SingleReader = false,
       SingleWriter = false,
@@ -73,14 +90,31 @@ public sealed class PerspectiveDrainChannel : IPerspectiveDrainChannel {
   public bool TryWrite(Guid streamId) => _channel.Writer.TryWrite(streamId);
 
   /// <inheritdoc />
-  public bool IsInFlight(Guid streamId) => _inFlight.ContainsKey(streamId);
+  public bool IsInFlight(Guid streamId) => _inFlight.Contains(streamId);
 
   /// <inheritdoc />
-  public void MarkDraining(Guid streamId) => _inFlight[streamId] = 1;
+  public void MarkDraining(Guid streamId) => _inFlight.Mark(streamId);
 
   /// <inheritdoc />
-  public void MarkDrained(Guid streamId) => _inFlight.TryRemove(streamId, out _);
+  public void MarkDrained(Guid streamId) {
+    _inFlight.Clear(streamId);
+    _activePerspectives.TryRemove(streamId, out _);
+  }
 
   /// <inheritdoc />
-  public IEnumerable<Guid> InFlightStreams => _inFlight.Keys;
+  public void SetActivePerspective(Guid streamId, string perspectiveName) {
+    if (!string.IsNullOrEmpty(perspectiveName)) {
+      _activePerspectives[streamId] = perspectiveName;
+    }
+  }
+
+  /// <inheritdoc />
+  public void ClearActivePerspective(Guid streamId) => _activePerspectives.TryRemove(streamId, out _);
+
+  /// <inheritdoc />
+  public string? GetActivePerspective(Guid streamId) =>
+    _activePerspectives.TryGetValue(streamId, out var name) ? name : null;
+
+  /// <inheritdoc />
+  public IEnumerable<Guid> InFlightStreams => _inFlight.Streams;
 }

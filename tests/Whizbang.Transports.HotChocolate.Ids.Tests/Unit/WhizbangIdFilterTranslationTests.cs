@@ -131,9 +131,9 @@ public class WhizbangIdFilterTranslationTests {
     await using var provider = services.BuildServiceProvider();
     var executor = await provider.GetRequestExecutorAsync();
 
-    var result = (IOperationResult)await executor.ExecuteAsync(document);
+    var result = (OperationResult)await executor.ExecuteAsync(document);
 
-    await Assert.That(result.Errors).IsNull();
+    await Assert.That(result.Errors ?? []).IsEmpty();
     return provider.GetRequiredService<CapturedSql>().Text;
   }
 

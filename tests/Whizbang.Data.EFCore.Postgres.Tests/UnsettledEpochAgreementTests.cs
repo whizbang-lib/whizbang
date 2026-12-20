@@ -123,6 +123,99 @@ public class UnsettledEpochAgreementTests : EFCoreTestBase {
     await Assert.That(byRule).IsEqualTo(inline).Because("the rule's functions are inlined, and NOT (at or after) is planned as before");
   }
 
+  [Test]
+  public async Task DigestWindowsAndSettledMax_AgreeWithTheOneRule_OnExactBoundary_AndKeepInlinedPlansAsync() {
+    await using var connection = new NpgsqlConnection(ConnectionString);
+    await connection.OpenAsync();
+    var lane = Guid.Parse("3195c000-0000-4000-8000-00000000000c");
+    // Two events straddling the exact unsettled boundary (NOW - 3600s = 2026-06-01T11:00:00Z):
+    // position 10 at 10:59:59Z (settled, age 3601s) and position 20 at 11:00:00Z (at unsettled_from, age 3600s).
+    await _eventAsync(connection, lane, 1, 10, ageSeconds: 3601);
+    await _eventAsync(connection, lane, 2, 20, ageSeconds: 3600);
+
+    // #3220: EXPLAIN of a PL/pgSQL function shows a Function Scan, never the statements inside it, so a plan read that
+    // way cannot see whether the rule is inlined. The statements' real plans call no inlined function: the calls the
+    // server counts while the three run are the proof.
+    await using var transaction = await InlinedFunctionCalls.BeginAsync(connection);
+    var settledMaxReceived = await _scalarAsync<long?>(connection,
+      $"SELECT integrity_settled_max('{lane}', '{NOW}', {SETTLE_SECONDS})");
+    var windowCount = await _scalarAsync<int>(connection,
+      $"SELECT COALESCE(SUM(event_count), 0)::int FROM compute_type_digests_epoch_window('{lane}', ARRAY['{TYPE}']::text[], 0, 100, '{NOW}', {SETTLE_SECONDS})");
+    var epochCount = await _scalarAsync<int>(connection,
+      $"SELECT COALESCE(SUM(event_count), 0)::int FROM compute_type_digests_epoch('{lane}', ARRAY['{TYPE}']::text[], '{NOW}', {SETTLE_SECONDS})");
+    var calls = await InlinedFunctionCalls.CountAsync(connection, transaction, [.. _ruleCallers, .. _rule]);
+
+    await Assert.That(settledMaxReceived).IsEqualTo(10L)
+      .Because("the event right at unsettled_from is unsettled and must not close the settled ceiling");
+    await Assert.That(windowCount).IsEqualTo(1)
+      .Because("the epoch window digest includes the settled event and excludes the boundary event");
+    await Assert.That(epochCount).IsEqualTo(1)
+      .Because("the epoch digest includes the settled event and excludes the boundary event");
+    await Assert.That(_ruleCallers.Select(f => calls[f]).All(n => n > 0)).IsTrue()
+      .Because("precondition: calls are tracked, and each of the three ran its own statements");
+    await Assert.That((calls["wh_unsettled_from"], calls["wh_arrived_unsettled"])).IsEqualTo((0L, 0L))
+      .Because("the rule's two functions are inlined into the statements of the digest paths: never called, so never a plan boundary");
+  }
+
+  // The check above can fail: the same three, with the rule made a function the planner cannot inline, count its calls.
+  [Test]
+  public async Task DigestWindowsAndSettledMax_WithTheRuleNotInlinable_CountItsCallsAsync() {
+    await using var connection = new NpgsqlConnection(ConnectionString);
+    await connection.OpenAsync();
+    var lane = Guid.Parse("3195c000-0000-4000-8000-00000000000c");
+    await _eventAsync(connection, lane, 1, 10, ageSeconds: 3601);
+    await _eventAsync(connection, lane, 2, 20, ageSeconds: 3600);
+    await using var transaction = await InlinedFunctionCalls.BeginAsync(connection);
+    // Rolled back with the transaction: PL/pgSQL is never inlined, and the answer is the same.
+    await _executeAsync(connection, """
+      CREATE OR REPLACE FUNCTION wh_arrived_unsettled(p_created_at TIMESTAMPTZ, p_unsettled_from TIMESTAMPTZ)
+      RETURNS BOOLEAN AS $$ BEGIN RETURN p_created_at >= p_unsettled_from; END; $$ LANGUAGE plpgsql STABLE
+      """);
+
+    var settledMaxReceived = await _scalarAsync<long?>(connection,
+      $"SELECT integrity_settled_max('{lane}', '{NOW}', {SETTLE_SECONDS})");
+    var windowCount = await _scalarAsync<int>(connection,
+      $"SELECT COALESCE(SUM(event_count), 0)::int FROM compute_type_digests_epoch_window('{lane}', ARRAY['{TYPE}']::text[], 0, 100, '{NOW}', {SETTLE_SECONDS})");
+    var calls = await InlinedFunctionCalls.CountAsync(connection, transaction, "wh_arrived_unsettled");
+
+    await Assert.That((settledMaxReceived, windowCount)).IsEqualTo(((long?)10L, 1)).Because("the answer does not depend on inlining");
+    await Assert.That(calls["wh_arrived_unsettled"]).IsGreaterThan(0L)
+      .Because("a rule the planner cannot inline is called once per row, and the count sees it");
+    await Assert.That(await _planAsync(connection,
+        $"SELECT * FROM compute_type_digests_epoch_window('{lane}', ARRAY['{TYPE}']::text[], 0, 100, '{NOW}', {SETTLE_SECONDS})"))
+      .DoesNotContain("wh_arrived_unsettled(")
+      .Because("EXPLAIN of the PL/pgSQL function, the check this replaced, cannot see the call even now that there is one");
+  }
+
+  private static readonly string[] _rule = ["wh_unsettled_from", "wh_arrived_unsettled"];
+  private static readonly string[] _ruleCallers = ["integrity_settled_max", "compute_type_digests_epoch_window", "compute_type_digests_epoch"];
+
+  [Test]
+  public async Task UnsequencedReceivedDigests_UsesTheOneArrivalRule_WithDatabaseClockAsync() {
+    await using var connection = new NpgsqlConnection(ConnectionString);
+    await connection.OpenAsync();
+    var lane = Guid.Parse("3195d000-0000-4000-8000-00000000000d");
+    var oldId = _id(lane, 1);
+    var freshId = _id(lane, 2);
+    // NULL origin_commit_sequence (unsequenced received event): one 2h old, one 10s old, settle window 1h.
+    await _executeAsync(connection, $"""
+      INSERT INTO wh_event_store
+        (event_id, stream_id, aggregate_id, aggregate_type, event_type, scope, version,
+         commit_sequence, flags, created_at, origin_service_id, origin_commit_sequence)
+      VALUES
+        ('{oldId}', '{_id(lane, 0)}', '{_id(lane, 0)}', 'TestAggregate', '{TYPE}', 'null'::jsonb, 1,
+         nextval('wh_commit_seq'), 0, NOW() - INTERVAL '2 hours', '{lane}', NULL),
+        ('{freshId}', '{_id(lane, 0)}', '{_id(lane, 0)}', 'TestAggregate', '{TYPE}', 'null'::jsonb, 2,
+         nextval('wh_commit_seq'), 0, NOW() - INTERVAL '10 seconds', '{lane}', NULL)
+      """);
+
+    var count = await _scalarAsync<int>(connection,
+      $"SELECT COALESCE(SUM(event_count), 0)::int FROM wh_unsequenced_received_type_digests('{lane}', ARRAY['{TYPE}']::text[], INTERVAL '1 hour')");
+
+    await Assert.That(count).IsEqualTo(1)
+      .Because("only the settled unsequenced event counts when filtered by wh_arrived_unsettled(created_at, NOW() - p_settle)");
+  }
+
   private static async Task<string> _planAsync(NpgsqlConnection connection, string sql) {
     await using var command = new NpgsqlCommand("EXPLAIN (VERBOSE, COSTS OFF) " + sql, connection);
     var lines = new List<string>();

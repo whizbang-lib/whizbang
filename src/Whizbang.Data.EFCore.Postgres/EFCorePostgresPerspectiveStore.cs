@@ -88,7 +88,8 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     if (!await reader.ReadAsync(cancellationToken)) {
       return (null, null);
     }
-    var options = Perspectives.PerspectiveDocumentSerialization.Options;
+    // #3139: the document is read as this context's model writes it, aligned keys included.
+    var options = Perspectives.DocumentKeyAgreement.DocumentOptionsFor(_context.Model);
     var stored = reader.GetString(0);
     // #2918: the keys a protected model's sealed members name are cached before the synchronous converter reads them.
     await Whizbang.Core.DataProtection.ProtectedDocuments.PrefetchStoredKeysAsync(typeof(TModel), stored, cancellationToken);
@@ -226,6 +227,7 @@ public class EFCorePostgresPerspectiveStore<TModel>(
     }
     if (!SplitPhysicalFieldRegistry.TryGet<TModel>(out var split)) {
       var document = await _readRowAsync(id, tracked: false, cancellationToken);
+      // upstream-workaround: dotnet/efcore#38625: this and the other CoalescedData calls in this file.
       return PerspectiveDataCoalescer.CoalescedData(document); // WORKAROUND(dotnet/efcore#38625)
     }
 
@@ -360,7 +362,7 @@ public class EFCorePostgresPerspectiveStore<TModel>(
       CancellationToken cancellationToken) {
     var store = PerspectiveRowVersionSql.MappedTable<TModel>(_context);
     return Whizbang.Data.Postgres.Perspectives.PerspectiveLifeSql.ReadArchivedAsync<TModel>(
-      connection, transaction, store, streamId, Perspectives.PerspectiveDocumentSerialization.Options,
+      connection, transaction, store, streamId, Perspectives.DocumentKeyAgreement.DocumentOptionsFor(_context.Model),
       c => _selectColumn(c, connection.Database, store), latestOnly, cancellationToken);
   }
 

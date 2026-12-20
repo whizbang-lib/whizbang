@@ -42,6 +42,8 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it is the streams one query of the coverage walk visits, and a page below one stream walks nothing (#3087)");
     _atLeastOne(failures, "ControlMessageTimeToLiveMinutes", options.ControlMessageTimeToLiveMinutes,
       "it is how long a directed integrity request lives at the broker, and below a minute it expires before its addressee reads it (#2078)");
+    _notNegative(failures, "ControlMessageHeadroomBytes", options.ControlMessageHeadroomBytes,
+      "it is the room kept under the transport's message size limit for the broker's headers (#3215)");
     _atLeastOne(failures, "ReattributionIntervalSeconds", options.ReattributionIntervalSeconds,
       "it is the wait between re-attribution passes, and a wait below one second spins the loop");
     _atLeastOne(failures, "ReattributionBatchSize", options.ReattributionBatchSize,
@@ -95,6 +97,11 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it is how far back the full-history compare reaches, and an empty lookback compares nothing (#2361)");
     _positive(failures, "HealthLog:Interval", options.HealthLog.Interval,
       "it is how often the integrity health report is logged in full, and an empty interval logs it on every maintenance tick (#3164)");
+    if (options.HealthLog.DegradedAfter < TimeSpan.Zero) {
+      failures.Add(
+        $"Whizbang:StreamIntegrity:HealthLog:DegradedAfter must not be negative (was {options.HealthLog.DegradedAfter}); " +
+        "it is how long an integrity pair may stay pinned before health reports Degraded, and zero turns the check off (#3190).");
+    }
     _positive(failures, "PairGuard:HaltedAlertAfter", options.PairGuard.HaltedAlertAfter,
       "it is how long a service pair may stay halted before the guard alerts, and an empty threshold alerts on every halt, "
       + "including the brief ones every rollout makes (#2362)");
@@ -142,6 +149,12 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
     }
     _atLeastOne(failures, "OriginPositionFill:UnknownHeavyMinAnswers", options.OriginPositionFill.UnknownHeavyMinAnswers,
       "it is the fewest recent answers an origin's unknown share is judged over, and a sample below one judges on nothing (#3086)");
+    _notNegative(failures, "OriginPositionFill:WalkBatchesPerTick", options.OriginPositionFill.WalkBatchesPerTick,
+      "it is the position walk's requests on each maintenance tick, and 0 leaves the walk to the gated pass (#3217)");
+    _atLeastOne(failures, "OriginPositionFill:MaxOutstandingWalkAsks", options.OriginPositionFill.MaxOutstandingWalkAsks,
+      "it bounds the walk requests that wait for their answers to be filled, and a bound below one never lets a tick ask (#3217)");
+    _positive(failures, "OriginPositionFill:OutstandingWalkAskExpiry", options.OriginPositionFill.OutstandingWalkAskExpiry,
+      "it is how long a walk request whose answer never came holds the bound, and an empty expiry never holds it (#3217)");
     _atLeastOne(failures, "ArchivedPositionIndex:BatchSize", options.ArchivedPositionIndex.BatchSize,
       "it bounds the archived objects one maintenance cycle reads back, and a bound below one reads none, so their positions are never recorded (#2708)");
     _positive(failures, "ArchivedPositionIndex:MaxCycleDuration", options.ArchivedPositionIndex.MaxCycleDuration,
@@ -179,6 +192,12 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
         "it is how far back a repaired event can be proven never handled, and zero turns receptors on repair off (#2273).");
     }
     return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
+  }
+
+  private static void _notNegative(List<string> failures, string key, long value, string reason) {
+    if (value < 0) {
+      failures.Add($"Whizbang:StreamIntegrity:{key} must be 0 or more (was {value}); {reason}.");
+    }
   }
 
   private static void _atLeastOne(List<string> failures, string key, long value, string reason) {

@@ -249,11 +249,26 @@ public sealed class OriginPositionStore {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownBackoff.cs:Ask_PastTheBound_WaitsTheRecheckTimesTheFactorToThePowerOfTheAnswersPastIt_AndWithoutTheBoundAsBeforeAsync</tests>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
     Justification = "One call of wh_origin_position_ask: each value is one of its arguments, plus the cancellation.")]
+  public Task<OriginPositionAsk?> AskAsync(int batchSize, int maxRead, TimeSpan lapPause, TimeSpan? unknownRecheckAfter,
+      int? unknownBound, double? backoffFactor, DateTimeOffset now, CancellationToken cancellationToken) =>
+    AskAsync(batchSize, maxRead, lapPause, unknownRecheckAfter, unknownBound, backoffFactor, now,
+      suppressRecheckStampOrigins: null, cancellationToken);
+
+  /// <summary>
+  /// As <see cref="AskAsync(int, int, TimeSpan, TimeSpan?, int?, double?, DateTimeOffset, CancellationToken)"/>, skipping the
+  /// <c>wh_origin_position_unknown.recorded_at</c> update for any origin in <paramref name="suppressRecheckStampOrigins"/>
+  /// whose over-budget batch will not be sent over the wire (#3201).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownHeavy.cs:CatchUp_AnUnanswerableOriginOverOrdinaryBudget_DoesNotBumpUnknownRecheckWithoutSendingAsync</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "One call of wh_origin_position_ask: each value is one of its arguments, plus the cancellation.")]
   public async Task<OriginPositionAsk?> AskAsync(int batchSize, int maxRead, TimeSpan lapPause, TimeSpan? unknownRecheckAfter,
-      int? unknownBound, double? backoffFactor, DateTimeOffset now, CancellationToken cancellationToken) {
+      int? unknownBound, double? backoffFactor, DateTimeOffset now, IReadOnlyCollection<Guid>? suppressRecheckStampOrigins,
+      CancellationToken cancellationToken) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT origin_service_id, event_ids, lap_ended, passed_unknown, passed_ineligible FROM {_prefix}wh_origin_position_ask($1, $2, $3, $4, $5, $6, $7)",
+      $"SELECT origin_service_id, event_ids, lap_ended, passed_unknown, passed_ineligible FROM {_prefix}wh_origin_position_ask($1, $2, $3, $4, $5, $6, $7, $8)",
       connection);
     command.Parameters.AddWithValue(batchSize);
     command.Parameters.AddWithValue(lapPause);
@@ -262,6 +277,10 @@ public sealed class OriginPositionStore {
     command.Parameters.AddWithValue(maxRead);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = (object?)unknownBound ?? DBNull.Value });
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Double, Value = (object?)backoffFactor ?? DBNull.Value });
+    command.Parameters.Add(new NpgsqlParameter {
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+      Value = suppressRecheckStampOrigins is { Count: > 0 } origins ? origins.ToArray() : DBNull.Value,
+    });
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       return null;
@@ -922,10 +941,12 @@ public sealed class OriginPositionStore {
   }
 
   // One row of wh_origin_position_fill_plan: an event of the answering origin, with its origin stream version (#2800), so a
-  // fill that lands where the version already placed the event changes nothing.
+  // fill that lands where the version already placed the event changes nothing, and (#3216, 1513) the composite an event
+  // without a position was expanded from, so a fill that lands where its composite already placed it changes nothing either.
   private static StoredStreamEvent _planned(NpgsqlDataReader reader, Guid origin) =>
     new(reader.GetGuid(1), reader.GetInt64(2), origin, reader.IsDBNull(3) ? 0 : reader.GetInt64(3)) {
       OriginStreamVersion = reader.IsDBNull(5) ? null : reader.GetInt64(5),
+      CompositeId = reader.IsDBNull(6) ? null : reader.GetGuid(6),
     };
 
   /// <summary>
@@ -953,7 +974,7 @@ public sealed class OriginPositionStore {
     var rule = await StreamOrderGate.RuleAsync(connection, transaction, _prefix, cancellationToken).ConfigureAwait(false);
     var streams = new Dictionary<Guid, List<(StoredStreamEvent Event, string Type)>>();
     await using (var plan = new WhizbangNpgsqlCommand(
-      $"SELECT stream_id, event_id, version, origin_commit_sequence, event_type, origin_stream_version FROM {_prefix}wh_origin_position_fill_plan($1, $2)",
+      $"SELECT stream_id, event_id, version, origin_commit_sequence, event_type, origin_stream_version, composite_id FROM {_prefix}wh_origin_position_fill_plan($1, $2)",
       connection, transaction)) {
       plan.Parameters.AddWithValue(answer.OriginServiceId);
       plan.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = fills.Keys.ToArray() });

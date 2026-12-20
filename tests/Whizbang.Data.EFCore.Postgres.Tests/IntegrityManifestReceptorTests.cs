@@ -3905,12 +3905,21 @@ public partial class IntegrityManifestReceptorTests {
     public List<(IMessageEnvelope Envelope, TransportDestination Destination, string? EnvelopeType)> Published { get; } = [];
     /// <summary>#2658: when set, every publish throws it, as a broker that refuses the send would.</summary>
     public Exception? Fail { get; set; }
+    /// <summary>
+    /// #3215: the broker's message size limit. A publish whose serialized envelope is larger throws, as Azure Service Bus
+    /// refuses it (MessageSizeExceeded); null (the default) enforces nothing.
+    /// </summary>
+    public long? MaxMessageSizeBytes { get; init; }
     public bool IsInitialized => true;
     public TransportCapabilities Capabilities => TransportCapabilities.PublishSubscribe;
     public Task InitializeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task PublishAsync(IMessageEnvelope envelope, TransportDestination destination, string? envelopeType = null, ReadOnlyMemory<byte>? preSerializedBytes = null, CancellationToken cancellationToken = default) {
       if (Fail is { } failure) {
         return Task.FromException(failure);
+      }
+      if (MaxMessageSizeBytes is long max && WireSize(envelope) is var size && size > max) {
+        return Task.FromException(new InvalidOperationException(
+          $"The message (id:{envelope.MessageId.Value}, size:{size} bytes) is larger than is currently allowed ({max} bytes). (MessageSizeExceeded)"));
       }
       lock (Published) {
         Published.Add((envelope, destination, envelopeType));
@@ -3919,6 +3928,10 @@ public partial class IntegrityManifestReceptorTests {
     }
     public Task<ISubscription> SubscribeBatchAsync(Func<IReadOnlyList<TransportMessage>, CancellationToken, Task> batchHandler, TransportDestination destination, TransportBatchOptions batchOptions, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<IMessageEnvelope> SendAsync<TRequest, TResponse>(IMessageEnvelope requestEnvelope, TransportDestination destination, CancellationToken cancellationToken = default) where TRequest : notnull where TResponse : notnull => throw new NotSupportedException();
+
+    /// <summary>#3215: the envelope's body as a broker receives it: the serialized JSON, in bytes.</summary>
+    public static long WireSize(IMessageEnvelope envelope) =>
+      JsonSerializer.SerializeToUtf8Bytes(envelope, JsonContextRegistry.CreateCombinedOptions().GetTypeInfo(envelope.GetType())).Length;
   }
 
   private sealed class RecordingRegistry : IReceptorRegistry {

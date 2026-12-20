@@ -121,9 +121,20 @@ public static class PerspectiveDocumentSerialization {
   /// <param name="type">The document type.</param>
   /// <param name="member">The member's CLR name.</param>
   /// <returns>The stored name.</returns>
-  public static string StoredName(Type type, string member) {
+  public static string StoredName(Type type, string member) => StoredName(Options, type, member);
+
+  /// <summary>
+  /// The name a member of <paramref name="type"/> is stored under in a document written with <paramref name="options"/>,
+  /// such as a context's document options (<see cref="DocumentKeyAgreement.DocumentOptionsFor"/>).
+  /// </summary>
+  /// <param name="options">The options the document is written with.</param>
+  /// <param name="type">The document type.</param>
+  /// <param name="member">The member's CLR name.</param>
+  /// <returns>The stored name.</returns>
+  public static string StoredName(JsonSerializerOptions options, Type type, string member) {
+    ArgumentNullException.ThrowIfNull(options);
     ArgumentNullException.ThrowIfNull(type);
-    if (Options.TryGetTypeInfo(type, out var info)) {
+    if (options.TryGetTypeInfo(type, out var info)) {
       foreach (var property in info.Properties) {
         if (property.AttributeProvider is System.Reflection.MemberInfo declared
             && string.Equals(declared.Name, member, StringComparison.Ordinal)) {

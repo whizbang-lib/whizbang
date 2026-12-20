@@ -29,6 +29,7 @@ dependencies | 0366d6 | Pull requests that update a dependency file
 automated | ededed | Opened by automation
 release | 5319e7 | Release automation
 ci-nightly | b60205 | A nightly CI check is failing (opened and closed by the check itself)
+upstream-fixed | 0e8a16 | An upstream fix may let a Whizbang workaround go (opened by the weekly upstream check)
 github-actions | 000000 | Pull requests that update GitHub Actions code
 nuget | 004cc4 | Pull requests that update NuGet packages
 javascript | 168700 | Pull requests that update JavaScript code

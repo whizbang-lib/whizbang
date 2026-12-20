@@ -419,7 +419,10 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
       return null;
     }
 
-    var options = Perspectives.PerspectiveDocumentSerialization.Options;
+    // The model's document options (#3139): the persistence profile itself when Entity Framework and the serializer agree
+    // on every key, the profile aligned with the model's keys when it opted in, and a refusal otherwise, so a key one
+    // writer stores and the other never finds is never written. Built once per model; here a lookup.
+    var options = Perspectives.DocumentKeyAgreement.DocumentOptionsFor(context.Model);
 
     // Graceful fallback: the atomic path is an optimization. If the persistence union
     // can't resolve a type — e.g. an ad-hoc model not registered in any source-gen context — defer to the
@@ -1171,12 +1174,13 @@ public abstract class BaseUpsertStrategy : IDbUpsertStrategy {
     }
 
     var document = "data";
+    var options = DocumentKeyAgreement.DocumentOptionsFor(context.Model);
     foreach (var field in PerspectivePhysicalFieldRegistry.JsonbDocumentFields(typeof(TModel))) {
       if (!physicalFieldValues.ContainsKey(field.ColumnName)) {
         continue;
       }
 
-      var key = PerspectiveDocumentSerialization.StoredName(typeof(TModel), field.PropertyName).Replace("'", "''");
+      var key = PerspectiveDocumentSerialization.StoredName(options, typeof(TModel), field.PropertyName).Replace("'", "''");
       var column = Whizbang.Data.Postgres.PgIdentifier.QuoteFolded(field.ColumnName);
       document = $"CASE WHEN {column} IS NULL THEN ({document}) - '{key}' "
         + $"ELSE jsonb_set({document}, ARRAY['{key}'], {column}) END";

@@ -89,6 +89,8 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
       # Whether the change reaches the native AOT host (Test · Native AOT): .github/native-aot-paths.txt.
       native-aot: ${{ steps.filter.outputs.native-aot }}
+      # Whether the change reaches the native AOT GraphQL host (Test · Native AOT GraphQL): .github/native-aot-graphql-paths.txt.
+      native-aot-graphql: ${{ steps.filter.outputs.native-aot-graphql }}
       placeholder-version: ${{ steps.placeholder.outputs.version }}
     steps:
       - name: Checkout
@@ -153,23 +155,29 @@ jobs:
           # even when the push changes nothing: an empty fix merged into the branch once left the
           # release PR's Quality with no coverage and the publish with no packages.
           #
-          # native-aot: whether the change reaches the native AOT host (#3121), from .github/native-aot-paths.txt. Only
-          # a code change is classified; wherever code is forced true, so is native-aot, and an unreadable diff counts
-          # as reaching it. When false, Test · Native AOT is skipped and the gate counts the skip as a pass.
+          # native-aot and native-aot-graphql: whether the change reaches the native AOT host (#3121), from
+          # .github/native-aot-paths.txt, and the native AOT GraphQL host (#3142), from .github/native-aot-graphql-paths.txt.
+          # Only a code change is classified; wherever code is forced true, so are both, and an unreadable diff counts as
+          # reaching a host. When one is false, that host's job is skipped and the gate counts the skip as a pass.
           if [ "$EVENT" = push ] && [[ "$GITHUB_REF" == refs/heads/release/v* ]]; then
             echo "Release-branch push: always built and packed."
-            { echo "code=true"; echo "native-aot=true"; } >> "$GITHUB_OUTPUT"
+            { echo "code=true"; echo "native-aot=true"; echo "native-aot-graphql=true"; } >> "$GITHUB_OUTPUT"
           elif [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
             echo "No base to compare against ($EVENT): treating as code."
-            { echo "code=true"; echo "native-aot=true"; } >> "$GITHUB_OUTPUT"
+            { echo "code=true"; echo "native-aot=true"; echo "native-aot-graphql=true"; } >> "$GITHUB_OUTPUT"
           elif pwsh -NoProfile -File .github/scripts/Test-InertDiff.ps1 -Base "$BASE" -Head "$HEAD"; then
-            { echo "code=false"; echo "native-aot=false"; } >> "$GITHUB_OUTPUT"
+            { echo "code=false"; echo "native-aot=false"; echo "native-aot-graphql=false"; } >> "$GITHUB_OUTPUT"
           else
             echo "code=true" >> "$GITHUB_OUTPUT"
             if pwsh -NoProfile -File .github/scripts/Test-DiffTouchesPathList.ps1 -Base "$BASE" -Head "$HEAD" -List .github/native-aot-paths.txt; then
               echo "native-aot=true" >> "$GITHUB_OUTPUT"
             else
               echo "native-aot=false" >> "$GITHUB_OUTPUT"
+            fi
+            if pwsh -NoProfile -File .github/scripts/Test-DiffTouchesPathList.ps1 -Base "$BASE" -Head "$HEAD" -List .github/native-aot-graphql-paths.txt; then
+              echo "native-aot-graphql=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "native-aot-graphql=false" >> "$GITHUB_OUTPUT"
             fi
           fi
 
@@ -1241,7 +1249,7 @@ jobs:
           WHIZBANG_NATIVEAOT_POSTGRES: Host=localhost;Port=5432;Database=whizbang;Username=whizbang;Password=whizbang
           RESULTS: ${{ github.workspace }}/TestResults
         run: >-
-          "$OUTPUT/Whizbang.NativeAot.Integration.Tests" --minimum-expected-tests 17
+          "$OUTPUT/Whizbang.NativeAot.Integration.Tests" --minimum-expected-tests 19
           --report-trx --results-directory "$RESULTS"
 
       # The drift guard: a Docker Hub image the manifest does not list was pulled unmirrored.
@@ -1255,6 +1263,87 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: trx-native-aot-${{ github.run_attempt }}
+          path: TestResults/*.trx
+          if-no-files-found: warn
+          retention-days: 7
+
+  # The native AOT GraphQL host (#3142): tests/Whizbang.NativeAot.GraphQL.Tests published with PublishAot and run as a
+  # native executable. Whizbang.Transports.HotChocolate runs on HotChocolate 16, which is not yet clean under native AOT,
+  # so this host proves what a consumer's native binary gets: schema creation with the transport's own fields (held up
+  # by the HotChocolate trimming roots the package ships in buildTransitive, imported by the project as NuGet imports
+  # them), a query, a Whizbang-generated mutation, string filters and sorts, a [WhizbangId] equality filter and a
+  # DataLoader, and, as expected-failure tests that fail once HotChocolate fixes them, the value-type filters it cannot
+  # run natively yet.
+  #
+  # HotChocolate's assemblies produce trim and AOT warnings, so the publish cannot fail on them: the step after it
+  # compares the publish log's warnings with the host's baseline (Test-NativeAotWarningBaseline.ps1), failing on a
+  # warning the baseline does not list and on an entry no longer reported. Whizbang's and the host's own code report
+  # each warning at its call site and must have none.
+  #
+  # Gated exactly like Test · Native AOT, from its own path list (.github/native-aot-graphql-paths.txt, answered as
+  # native-aot-graphql), and required by the gate when the change reaches it. No database: everything runs in memory.
+  native-aot-graphql:
+    name: Test · Native AOT GraphQL
+    needs: [changes, queue-validated, ff-validated, release-pr]
+    if: >-
+      ${{ !failure() && !cancelled() && needs.changes.outputs.native-aot-graphql == 'true' &&
+      needs.queue-validated.outputs.validated != 'true' && needs.ff-validated.outputs.skip != 'true' &&
+      needs.release-pr.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+      OUTPUT: ${{ github.workspace }}/artifacts/native-aot-graphql
+      PUBLISH_LOG: ${{ github.workspace }}/artifacts/native-aot-graphql-publish.log
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: ./.github/actions/setup-dotnet-retry
+        with:
+          dotnet-version: '11.0.x'
+
+      # ILC links the native executable with clang, and the runtime it links needs zlib's headers.
+      - name: Install the native toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clang zlib1g-dev
+          clang --version
+
+      # Restores, builds with the AOT and trim analyzers and compiles the executable with ILC. IL2026, IL2046, IL2075
+      # and IL3050 from Whizbang or the host fail it; every trim and AOT warning goes to the log the next step reads.
+      - name: Publish with native AOT
+        run: |
+          mkdir -p "$(dirname "$PUBLISH_LOG")"
+          dotnet publish tests/Whizbang.NativeAot.GraphQL.Tests -c Release -f net11.0 -r linux-x64 \
+            -o "$OUTPUT" -fileLoggerParameters:"Verbosity=minimal;LogFile=$PUBLISH_LOG"
+
+      # Runs after a failed publish too, so every warning it reported is listed with the error.
+      - name: Check the trim and AOT warnings against the baseline
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./.github/scripts/Test-NativeAotWarningBaseline.ps1 -Log "$env:PUBLISH_LOG" -Baseline tests/Whizbang.NativeAot.GraphQL.Tests/native-aot-warnings.txt
+
+      # The executable is the TUnit test host. --minimum-expected-tests is the number of tests the host ships, so a run
+      # that collected fewer fails (CiChangeGating.Tests.ps1 keeps the two equal).
+      - name: Run the native tests
+        env:
+          RESULTS: ${{ github.workspace }}/TestResults
+        run: >-
+          "$OUTPUT/Whizbang.NativeAot.GraphQL.Tests" --minimum-expected-tests 12
+          --report-trx --results-directory "$RESULTS"
+
+      - name: Upload TRX results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trx-native-aot-graphql-${{ github.run_attempt }}
           path: TestResults/*.trx
           if-no-files-found: warn
           retention-days: 7
@@ -2068,7 +2157,7 @@ jobs:
     # no such proof fails, which is what a release PR once got through with no suite results (#905).
     # The rules live in .github/scripts/Test-CiResult.ps1, tested by script-tests.
     # Requiring only this check also means suites can be renamed or sharded without a ruleset change.
-    needs: [changes, queue-prs, version, pr-version, format, build, compile-net10, native-aot, analyzers, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, quality-build, quality, queue-quality, pack, queue-validated, verify-rebuild, reupload-reports, ff-validated, release-pr, alpha-floor, script-tests, dco, linked-issue, pipeline-owner, pr-type, dependency-review, license-headers, review-checks]
+    needs: [changes, queue-prs, version, pr-version, format, build, compile-net10, native-aot, native-aot-graphql, analyzers, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, quality-build, quality, queue-quality, pack, queue-validated, verify-rebuild, reupload-reports, ff-validated, release-pr, alpha-floor, script-tests, dco, linked-issue, pipeline-owner, pr-type, dependency-review, license-headers, review-checks]
     if: always()
     runs-on: ubuntu-latest
     # Covers the wait for a yielded-to run's gate (90 minutes at most, usually minutes: Quality has
@@ -2204,13 +2293,14 @@ jobs:
 
   prerelease-publish:
     name: Publish · Alpha (develop)
-    needs: [version, pack, format, analyzers, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, native-aot, queue-validated, verify-rebuild, alpha-floor]
+    needs: [version, pack, format, analyzers, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, native-aot, native-aot-graphql, queue-validated, verify-rebuild, alpha-floor]
     # The explicit per-suite results replace the old implicit success() (which a
     # skipped suite would poison). Publish requires pack + format green AND either
     # the full same-run matrix (the analyzers included) or the queue-validated + verified-rebuild
     # pair, AND a version that
-    # does not sort below anything already on nuget.org (alpha-floor). native-aot is path-filtered, so it may be
-    # skipped here; it is in the needs so that a failed native AOT run makes failure() true and stops the publish.
+    # does not sort below anything already on nuget.org (alpha-floor). native-aot and native-aot-graphql are
+    # path-filtered, so either may be skipped here; they are in the needs so that a failed native AOT run makes
+    # failure() true and stops the publish.
     if: >-
       !failure() && !cancelled() &&
       github.event_name == 'push' && github.ref == 'refs/heads/develop' &&
@@ -2375,14 +2465,15 @@ jobs:
 
   release-publish:
     name: Publish · Hotfix (older line)
-    needs: [version, pack, format, analyzers, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, native-aot, release-guard]
+    needs: [version, pack, format, analyzers, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, native-aot, native-aot-graphql, release-guard]
     # EXPLICIT gate, mirroring prerelease-publish. GitHub applies success() implicitly only while an
     # `if` contains no status-check function, so the old plain `if` gated on every need implicitly
     # — and adding the `!failure() && !cancelled()` every other job opens with would have silently
     # deleted the whole test gate on the path that publishes STABLE releases. Naming each result
     # makes the gate survive that edit. Every suite runs on a release/v push (the queue-validated
-    # and release-pr skips never apply to one), so every suite must be green. The native AOT host too: the
-    # change detector always answers native-aot=true on a release-branch push, so it always runs there.
+    # and release-pr skips never apply to one), so every suite must be green. The native AOT hosts too: the
+    # change detector always answers native-aot=true and native-aot-graphql=true on a release-branch push, so both
+    # always run there.
     if: >-
       !failure() && !cancelled() &&
       github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/v') && !github.event.created &&
@@ -2391,7 +2482,7 @@ jobs:
       needs.analyzers.result == 'success' && needs.unit-tests.result == 'success' && needs.component-tests.result == 'success' && needs.postgres-integration.result == 'success' &&
       needs.inmemory-integration.result == 'success' && needs.rabbitmq-integration.result == 'success' &&
       needs.servicebus-integration.result == 'success' && needs.azureblob-integration.result == 'success' && needs.general-integration.result == 'success' &&
-      needs.native-aot.result == 'success'
+      needs.native-aot.result == 'success' && needs.native-aot-graphql.result == 'success'
     permissions:
       contents: write       # nuget-publish creates the tag + GitHub release
       id-token: write       # NuGet OIDC trusted publishing
@@ -2502,7 +2593,7 @@ jobs:
 
   notify-cancelled:
     name: Notify · Canceled
-    needs: [build, analyzers, format, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, native-aot, quality-build, quality, queue-quality]
+    needs: [build, analyzers, format, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, native-aot, native-aot-graphql, quality-build, quality, queue-quality]
     permissions:
       contents: read
     # merge_group is excluded for a different reason than success: the queue cancels its own runs
