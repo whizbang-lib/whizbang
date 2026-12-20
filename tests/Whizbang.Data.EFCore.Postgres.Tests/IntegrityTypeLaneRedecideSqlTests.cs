@@ -113,6 +113,16 @@ public class IntegrityTypeLaneRedecideSqlTests : EFCoreTestBase {
     await Assert.That((await _rowAsync(conn, origin, "")).IsDeficit).IsTrue();
   }
 
+  [Test]
+  public async Task Redecide_WhenCanceled_ThrowsAsync() {
+    var (coordinator, _) = await _arrangeAsync();
+    var lane = new IntegrityRepairLedger.DivergenceKey(TrackedGuid.New().Value, null, TYPE, Guid.Empty);
+
+    await Assert.That(async () => await ((IWorkCoordinator)coordinator).IntegrityRedecideTypeLanesAsync(lane.OriginServiceId,
+      [new IntegrityReportObservation(lane, 1, 2, 3, 4, IsDeficit: false, DeficitEvents: -1)], 0, 10, _t0, new CancellationToken(true)))
+      .Throws<OperationCanceledException>().Because("a canceled comparison is not a failure to log: it stops");
+  }
+
   // ===== helpers =====
 
   private sealed record Row(bool IsDeficit, long? Deficit, long OriginLo, long OriginHi, long LocalLo, long LocalHi, int Attempts,

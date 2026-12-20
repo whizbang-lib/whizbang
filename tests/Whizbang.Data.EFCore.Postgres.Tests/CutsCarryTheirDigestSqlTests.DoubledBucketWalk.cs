@@ -153,6 +153,38 @@ public partial class CutsCarryTheirDigestSqlTests {
     await Assert.That(gauge).Contains((0L, "unwalked")).Because("nothing is left to visit");
   }
 
+  [Test]
+  public async Task TheStep_BeforeTheIndexIsBuilt_SaysItReadsEveryStream_AndPublishesNoUnwalkedReadingAsync() {
+    await using var conn = await _openAsync();
+    var (ordinary, resting, doubled) = _streamsInWalkOrder();
+    await _emitAsync(conn, ordinary[0], 2);
+    await _emitAsync(conn, resting, 2);
+    await _emitAsync(conn, doubled, 2);
+    await _sealAsync(conn, width: 2);
+    await _archiveAndRollOffAsync(conn, resting, doubled);
+    await _restartTheWalkAsync(conn);
+    await using var meters = new ServiceCollection().AddMetrics().BuildServiceProvider();
+    var factory = meters.GetRequiredService<IMeterFactory>();
+    var repairs = new List<(long Value, string? Outcome)>();
+    var gauge = new List<(long Value, string? State)>();
+    using var listener = _listen(factory, repairs, gauge);
+    var metrics = new StreamIntegrityMetrics(new WhizbangMetrics(meterFactory: factory));
+    await using var context = CreateDbContext();
+    await using var provider = new ServiceCollection().AddSingleton(context).AddSingleton(metrics)
+      .AddSingleton(Options.Create(new StreamIntegrityOptions { DoubledDigestBucketRepair = { ScanStreamsPerCycle = 1 } }))
+      .BuildServiceProvider();
+    var logger = new StepLogger();
+
+    await new DoubledDigestBucketRepairMaintenanceStep(typeof(WorkCoordinationDbContext), logger).RunAsync(provider, CancellationToken.None);
+    listener.RecordObservableInstruments();
+
+    await Assert.That(logger.Entries.Count(e => e.Level == LogLevel.Information && e.Message.Contains("visited 1", StringComparison.Ordinal)
+        && e.Message.Contains("reads every stream", StringComparison.Ordinal))).IsEqualTo(1)
+      .Because("a pass before the index is built says so, since what it has left cannot be counted cheaply");
+    await Assert.That(gauge.Any(g => g.State == "unwalked")).IsFalse()
+      .Because("what the walk has left is not known, so no reading is published");
+  }
+
   // ===== helpers =====
 
   /// <summary>
