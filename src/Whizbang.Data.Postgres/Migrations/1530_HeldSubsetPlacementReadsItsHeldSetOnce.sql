@@ -21,7 +21,7 @@
 -- Dependencies: 1485 (wh_verified_placement_place_subset, wh_unsettled_from, wh_arrived_unsettled),
 --               1311 (_wh_held_subset_match), 336 (_wh_digest_lane)
 -- Objects: wh_verified_placement_place_subset
--- Constants: the double-underscore tokens in this file (for example __DIGEST_ELIGIBLE_V2__) are substituted at apply time
+-- Constants: the double-underscore tokens in this file (the digest eligibility rule among them) are substituted at apply time
 --            (README rule 12).
 
 SELECT __SCHEMA__.drop_all_overloads('wh_verified_placement_place_subset');
