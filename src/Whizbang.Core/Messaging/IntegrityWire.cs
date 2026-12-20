@@ -4,7 +4,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
+using Whizbang.Core.DependencyInjection;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Serialization;
@@ -45,36 +45,42 @@ public readonly record struct IntegrityWireSent(int Parts, int Oversized);
 /// never. The destination is built here, stamped with the integrity time to live
 /// (<see cref="IntegrityControlDestination"/>); the analyzer bans building it anywhere else, so no integrity message can
 /// bypass the bound.
-/// The constructor creates the wire over a transport and serializer.
+/// The constructor creates the wire over a transport and serializer. Every parameter is required, so a wire built by hand
+/// cannot silently lose this instance's identity or its log; a host resolves them all through <see cref="From"/>. The
+/// health tracker and the store are the two that may be absent, and are passed as null explicitly: the store comes from a
+/// storage driver, and a host without one has nowhere to record the fact.
 /// </remarks>
 /// <docs>resilience/stream-integrity#integrity-messages-fit-the-transport</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityWireTests.cs</tests>
 /// <param name="transport">The transport every part is published on.</param>
 /// <param name="serializer">The envelope serializer the transport's input comes from.</param>
 /// <param name="options">The stream-integrity options (time to live, headroom).</param>
-/// <param name="instanceProvider">This instance, for the message's creation hop; null when none is registered.</param>
-/// <param name="clock">The clock for the creation hop and the health fact; null for the system clock.</param>
+/// <param name="instanceProvider">This instance, for the message's creation hop
+/// (<see cref="UnknownServiceInstanceProvider.Instance"/> for a host with no identity).</param>
+/// <param name="clock">The clock for the creation hop and the health fact.</param>
 /// <param name="health">What counts the messages that could not be made to fit; null records no health fact.</param>
-/// <param name="coordinator">The store the health fact is recorded in; null records none.</param>
-/// <param name="logger">The log a part that cannot fit is reported on; null logs nothing.</param>
+/// <param name="coordinator">The store the health fact is recorded in; null (a host with no storage driver) records none.</param>
+/// <param name="logger">The log a part that cannot fit is reported on.</param>
 [method: System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
-    Justification = "The wire's collaborators, each optional past the first three; hosts resolve them all through From(services).")]
+    Justification = "The wire's collaborators, all required; hosts resolve them through From(services).")]
 public sealed partial class IntegrityWire(ITransport transport, IEnvelopeSerializer serializer, StreamIntegrityOptions options,
-    IServiceInstanceProvider? instanceProvider = null, TimeProvider? clock = null, IntegrityWireHealth? health = null,
-    IWorkCoordinator? coordinator = null, ILogger? logger = null) {
+    IServiceInstanceProvider instanceProvider, TimeProvider clock, IntegrityWireHealth? health, IWorkCoordinator? coordinator,
+    ILogger logger) {
   private readonly ITransport _transport = ArgumentGuard.NotNull(transport);
   private readonly IEnvelopeSerializer _serializer = ArgumentGuard.NotNull(serializer);
   private readonly StreamIntegrityOptions _options = ArgumentGuard.NotNull(options);
-  private readonly IServiceInstanceProvider? _instanceProvider = instanceProvider;
-  private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+  private readonly IServiceInstanceProvider _instanceProvider = ArgumentGuard.NotNull(instanceProvider);
+  private readonly TimeProvider _clock = ArgumentGuard.NotNull(clock);
   private readonly IntegrityWireHealth? _health = health;
   private readonly IWorkCoordinator? _coordinator = coordinator;
-  private readonly ILogger _logger = logger ?? NullLogger.Instance;
+  private readonly ILogger _logger = ArgumentGuard.NotNull(logger);
   private readonly JsonSerializerOptions _json = JsonContextRegistry.WithCompleteChain(null);
 
   /// <summary>
   /// The wire for a scope's services: the given transport and serializer, with this instance, the clock, the health
-  /// tracker, the store and the log resolved from <paramref name="services"/>.
+  /// tracker, the store and the log resolved from <paramref name="services"/>. AddWhizbang, the worker pipeline and the
+  /// storage drivers register the instance identity, logging and the health tracker (TryAdd); a container without them
+  /// gets <see cref="UnknownServiceInstanceProvider.Instance"/>, the system clock, a discarding log, and no health fact.
   /// </summary>
   /// <param name="services">The scope's services.</param>
   /// <param name="transport">The transport.</param>
@@ -87,9 +93,10 @@ public sealed partial class IntegrityWire(ITransport transport, IEnvelopeSeriali
       TimeProvider? clock = null) {
     ArgumentNullException.ThrowIfNull(services);
     return new IntegrityWire(transport, serializer, options,
-      services.GetService<IServiceInstanceProvider>(), clock ?? services.GetService<TimeProvider>(),
+      services.GetService<IServiceInstanceProvider>() ?? UnknownServiceInstanceProvider.Instance,
+      clock ?? services.GetService<TimeProvider>() ?? TimeProvider.System,
       services.GetService<IntegrityWireHealth>(), services.GetService<IWorkCoordinator>(),
-      services.GetService<ILogger<IntegrityWire>>());
+      services.GetLoggerOrNullLogger<IntegrityWire>());
   }
 
   /// <summary>
