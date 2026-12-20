@@ -50,6 +50,16 @@ public readonly record struct OriginPositionFillCycle(int Batches, long Requeste
   public IReadOnlyList<string> FailedSources { get; init; } = [];
 }
 
+/// <summary>What one maintenance tick's position walk did (#3217).</summary>
+/// <param name="Batches">The batches the walk took on the tick.</param>
+/// <param name="Requested">Events named in the requests sent.</param>
+/// <param name="Outstanding">Walk requests waiting for their answers to be filled after the tick.</param>
+/// <param name="Status"><c>budget</c> (the tick's budget ran out first), <c>caught-up</c> (no origin is due), <c>held</c>
+/// (the outstanding requests are at their bound), or <c>skipped (...)</c>.</param>
+/// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EveryTick.cs</tests>
+public readonly record struct OriginPositionWalkTick(int Batches, long Requested, int Outstanding, string Status);
+
 /// <summary>
 /// The maintenance step that asks origins for the commit sequences of the events this service received from them without
 /// one (#2544). Such an event sits in no audit window, so the windows it belongs to stay undecided and the seal for the
@@ -74,14 +84,18 @@ public readonly record struct OriginPositionFillCycle(int Batches, long Requeste
 /// </para>
 /// <para>
 /// It runs in the maintenance cycle, so it is idle-gated and runs only on the maintainer turn: under a bulk import the
-/// cycle is deferred like the rest of maintenance, and once admitted its read is bounded by its batch budget. Off with
-/// <see cref="OriginPositionFillOptions.Enabled"/> set to <see langword="false"/>.
+/// cycle is deferred like the rest of maintenance, and once admitted its read is bounded by its batch budget. #3217: the
+/// walk's asks also run on every maintenance tick, ahead of the idle gate, as a tick step (<see cref="WalkAsync"/>), up to
+/// <see cref="OriginPositionFillOptions.WalkBatchesPerTick"/> requests a tick and none while
+/// <see cref="OriginPositionFillOptions.MaxOutstandingWalkAsks"/> wait for their answers to be filled; applying the answers
+/// stays on the idle-gated integrity drain. Off with <see cref="OriginPositionFillOptions.Enabled"/> set to
+/// <see langword="false"/>.
 /// </para>
 /// </remarks>
 /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillE2ETests.cs</tests>
-public sealed partial class OriginPositionFillStep : IMaintenanceStep {
+public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintenanceTickStep {
   private const string CAUGHT_UP = "caught-up";
   private const string BUDGET = "budget";
 
@@ -108,6 +122,82 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
 
   /// <inheritdoc />
   public string Name => "origin-position-fill";
+
+  /// <inheritdoc />
+  string IMaintenanceTickStep.Name => "origin-position-walk";
+
+  /// <inheritdoc />
+  /// <remarks>#3217: the walk's asks of the tick (<see cref="WalkAsync"/>), on every tick, ahead of the idle gate.</remarks>
+  async Task IMaintenanceTickStep.RunTickAsync(MaintenanceTickContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    _ = await WalkAsync(context.Services, context.CancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// #3217: the position walk's asks of one maintenance tick. Runs on every tick, also while the housekeeping idle gate
+  /// defers the pass: up to <see cref="OriginPositionFillOptions.WalkBatchesPerTick"/> requests of at most
+  /// <see cref="OriginPositionFillOptions.BatchSize"/> events each, and none while
+  /// <see cref="OriginPositionFillOptions.MaxOutstandingWalkAsks"/> walk requests wait for their answers to be filled. It only
+  /// asks: the answers are applied, and the rewinds they cause flagged, on the idle-gated integrity drain.
+  /// </summary>
+  /// <param name="services">The tick's services, as for <see cref="FillAsync(IServiceProvider, TimeSpan, CancellationToken)"/>.</param>
+  /// <param name="cancellationToken">Cancellation; set at shutdown.</param>
+  /// <returns>What the tick's walk did.</returns>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.EveryTick.cs:Ticks_WhileTheGateDefers_AskEveryTick_UpToTheOutstandingBound_AndAgainAsTheDrainFillsAnswersAsync</tests>
+  public async Task<OriginPositionWalkTick> WalkAsync(IServiceProvider services, CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(services);
+    var integrity = services.GetService<IOptions<StreamIntegrityOptions>>()?.Value ?? new StreamIntegrityOptions();
+    var options = integrity.OriginPositionFill;
+    if (!options.Enabled) {
+      return _skippedTick("skipped (Whizbang:StreamIntegrity:OriginPositionFill:Enabled=false)");
+    }
+    if (options.WalkBatchesPerTick <= 0) {
+      return _skippedTick("skipped (Whizbang:StreamIntegrity:OriginPositionFill:WalkBatchesPerTick=0)");
+    }
+    var store = new OriginPositionStore(PostgresArchiveConnection.For(services));
+    if (await _wireAsync(services, integrity, store, cancellationToken).ConfigureAwait(false) is not { } wire) {
+      return _skippedTick(NO_WIRE);
+    }
+    var window = services.GetService<OriginPositionAskWindow>() ?? _window;
+    var outstanding = window.Outstanding(wire.Clock.GetUtcNow(), options.OutstandingWalkAskExpiry);
+    var budget = Math.Min(options.WalkBatchesPerTick, options.MaxOutstandingWalkAsks - outstanding);
+    if (budget <= 0) {
+      LogWalkHeld(_logger, outstanding, options.MaxOutstandingWalkAsks);
+      return new OriginPositionWalkTick(0, 0, outstanding, HELD);
+    }
+    var metrics = services.GetService<StreamIntegrityMetrics>();
+    var failures = new SourceFailures(_logger, metrics);
+    var sources = new AskSources(new IntegrityExclusionStore(PostgresArchiveConnection.For(services)), store, options, wire.Clock, failures);
+    var walk = new WalkTally();
+    // #3086: an origin that answers unknown for nearly everything keeps to the ordinary budget here too.
+    var takes = new Takes(wire, walk, await _unanswerableAsync(store, wire.Origins, cancellationToken).ConfigureAwait(false),
+      [], options.MaxBatchesPerCycle, metrics, window);
+    var spent = await _askWithinAsync(budget, () => sources.NextWalkAsync(_overOrdinary(takes), cancellationToken), takes, walk: true,
+      cancellationToken).ConfigureAwait(false);
+    _reportRepeats(sources, metrics);
+    var tick = new OriginPositionWalkTick(walk.WalkBatches, walk.WalkRequested,
+      window.Outstanding(wire.Clock.GetUtcNow(), options.OutstandingWalkAskExpiry), spent ? BUDGET : CAUGHT_UP);
+    if (tick.Batches == 0) {
+      LogWalkNothingToAsk(_logger, tick.Status);
+    } else {
+      LogWalkTick(_logger, tick.Status, tick.Requested, tick.Batches, tick.Outstanding, options.MaxOutstandingWalkAsks);
+    }
+    return tick;
+  }
+
+  private OriginPositionWalkTick _skippedTick(string status) {
+    LogSkipped(_logger, status);
+    return new OriginPositionWalkTick(0, 0, 0, status);
+  }
+
+  private const string HELD = "held";
+
+  private const string NO_WIRE =
+    "skipped (no integrity wire: an origin tracker, transport, serializer, service name and reply address are all needed)";
+
+  // #3217: the walk requests outstanding when the host registered no OriginPositionAskWindow to share.
+  private readonly OriginPositionAskWindow _window = new();
 
   /// <inheritdoc />
   /// <remarks>
@@ -164,25 +254,11 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     _nameUnannouncedOrigins(unresolved, options.UnannouncedOriginWarnAfter,
       (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow(), services.GetService<OriginNotices>() ?? _notices);
 
-    var tracker = services.GetService<IntegrityGapTracker>();
-    var transport = services.GetService<ITransport>();
-    var serializer = services.GetService<IEnvelopeSerializer>();
-    var instanceProvider = services.GetService<IServiceInstanceProvider>();
-    var requester = instanceProvider?.ServiceName;
-    var topic = RepairTopicResolver.Resolve(integrity.RepairTopic, services);
-    if (tracker is null || transport is null || serializer is null || string.IsNullOrEmpty(requester) || string.IsNullOrEmpty(topic)) {
-      return _skipped("skipped (no integrity wire: an origin tracker, transport, serializer, service name and reply address are all needed)");
+    if (await _wireAsync(services, integrity, store, cancellationToken).ConfigureAwait(false) is not { } wire) {
+      return _skipped(NO_WIRE);
     }
-    var coordinator = services.GetService<IWorkCoordinator>();
-    if (coordinator is not null) {
-      await tracker.EnsureHydratedAsync(coordinator, cancellationToken).ConfigureAwait(false);
-    }
-    var origins = tracker.GetOrigins()
-      .Where(o => !string.IsNullOrEmpty(o.RequestTopic))
-      .ToDictionary(o => o.OriginServiceId, o => (Name: o.OriginServiceName, Topic: o.RequestTopic!));
-    var clock = services.GetService<TimeProvider>() ?? TimeProvider.System;
-    // #2868: the asker's own rendering of the asked events' types rides each ask, for an origin on another build.
-    var catalog = services.GetService<IMessageTypeCatalog>();
+    var origins = wire.Origins;
+    var clock = wire.Clock;
 
     // #3086: an origin that answers unknown for nearly everything is named once, and is not caught up with: its backlog
     // does not size the catch-up, and its asks keep to the ordinary budget even while another origin's backlog is.
@@ -197,16 +273,17 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     // Round 11: one source's failure costs that source the cycle, never the walk or the version asks after it.
     var failures = new SourceFailures(_logger, metrics);
     var sources = new AskSources(exclusions, store, options, clock, failures);
-    // #3215: every ask is bounded by the transport's message size limit, as every integrity message is.
-    var wire = new Wire(store, IntegrityWire.From(services, transport, serializer, integrity, clock), clock, catalog, integrity, requester, topic, origins);
     // #3217: the re-ask sources (exclusions, places, placed children) take their batches from a budget of their own,
     // MaxBatchesPerCycle, and the position walk from `budget`. They shared one budget, re-asks first, so a large re-ask
     // backlog spent every batch of the cycle and the walk, the only source that fills a missing position, asked nothing.
-    var takes = new Takes(wire, walk, unanswerable, unanswerableBatches, options.MaxBatchesPerCycle, metrics);
+    // #3217: the walk's requests are counted as outstanding until the drain fills their answers, so the ticks' asks wait
+    // for a pass's too.
+    var takes = new Takes(wire, walk, unanswerable, unanswerableBatches, options.MaxBatchesPerCycle, metrics,
+      services.GetService<OriginPositionAskWindow>() ?? _window);
     var reasksSpent = await _askWithinAsync(options.MaxBatchesPerCycle, () => sources.NextReaskAsync(cancellationToken), takes,
-      cancellationToken).ConfigureAwait(false);
+      walk: false, cancellationToken).ConfigureAwait(false);
     var walkSpent = await _askWithinAsync(budget, () => sources.NextWalkAsync(_overOrdinary(takes), cancellationToken), takes,
-      cancellationToken).ConfigureAwait(false);
+      walk: true, cancellationToken).ConfigureAwait(false);
     var status = reasksSpent || walkSpent ? BUDGET : CAUGHT_UP;
     _reportRepeats(sources, metrics);
     var versionsRequested = await _askStreamVersionsAsync(wire, options, sources.PlacementReasked, metrics, failures,
@@ -216,10 +293,36 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     return failures.Failed.Count == 0 ? cycle : cycle with { FailedSources = failures.Failed };
   }
 
-  // What one cycle's batches are taken with (#3217): the wire, the tally, and the ordinary budget of an origin that answers
-  // unknown for nearly everything (#3086).
+  // What one cycle's batches are taken with (#3217): the wire, the tally, the ordinary budget of an origin that answers
+  // unknown for nearly everything (#3086), and the walk requests outstanding.
   private sealed record Takes(Wire Wire, WalkTally Walk, HashSet<Guid> Unanswerable, Dictionary<Guid, int> UnanswerableBatches,
-    int Ordinary, StreamIntegrityMetrics? Metrics);
+    int Ordinary, StreamIntegrityMetrics? Metrics, OriginPositionAskWindow Window);
+
+  // #3217: the wire a cycle or a tick sends with, or null when a part of it is not registered.
+  private static async Task<Wire?> _wireAsync(IServiceProvider services, StreamIntegrityOptions integrity, OriginPositionStore store,
+      CancellationToken cancellationToken) {
+    var tracker = services.GetService<IntegrityGapTracker>();
+    var transport = services.GetService<ITransport>();
+    var serializer = services.GetService<IEnvelopeSerializer>();
+    var instanceProvider = services.GetService<IServiceInstanceProvider>();
+    var requester = instanceProvider?.ServiceName;
+    var topic = RepairTopicResolver.Resolve(integrity.RepairTopic, services);
+    if (tracker is null || transport is null || serializer is null || string.IsNullOrEmpty(requester) || string.IsNullOrEmpty(topic)) {
+      return null;
+    }
+    var coordinator = services.GetService<IWorkCoordinator>();
+    if (coordinator is not null) {
+      await tracker.EnsureHydratedAsync(coordinator, cancellationToken).ConfigureAwait(false);
+    }
+    var origins = tracker.GetOrigins()
+      .Where(o => !string.IsNullOrEmpty(o.RequestTopic))
+      .ToDictionary(o => o.OriginServiceId, o => (Name: o.OriginServiceName, Topic: o.RequestTopic!));
+    var clock = services.GetService<TimeProvider>() ?? TimeProvider.System;
+    // #2868: the asker's own rendering of the asked events' types rides each ask, for an origin on another build.
+    // #3215: every ask is bounded by the transport's message size limit, as every integrity message is.
+    return new Wire(store, IntegrityWire.From(services, transport, serializer, integrity, clock), clock,
+      services.GetService<IMessageTypeCatalog>(), integrity, requester, topic, origins);
+  }
 
   // #3086: the unanswerable origins already at their ordinary budget this cycle, whose passed rows' recheck is not stamped.
   private static Guid[]? _overOrdinary(Takes takes) => takes.Unanswerable.Count == 0
@@ -227,25 +330,34 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     : [.. takes.Unanswerable.Where(o => takes.UnanswerableBatches.GetValueOrDefault(o) >= takes.Ordinary)];
 
   // #3217: takes the batches `next` gives, at most `budget` of them; true when the budget ran out before `next` was done.
-  private async Task<bool> _askWithinAsync(int budget, Func<Task<OriginPositionAsk?>> next, Takes takes, CancellationToken cancellationToken) {
+  // `walk` says whether `next` is the position walk's, counted apart from the re-asks'.
+  private async Task<bool> _askWithinAsync(int budget, Func<Task<OriginPositionAsk?>> next, Takes takes, bool walk,
+      CancellationToken cancellationToken) {
     for (var taken = 0; taken < budget; taken++) {
       if (await next().ConfigureAwait(false) is not { } ask) {
         return false;
       }
-      await _takeAsync(takes, ask, cancellationToken).ConfigureAwait(false);
+      await _takeAsync(takes, ask, walk, cancellationToken).ConfigureAwait(false);
     }
     return true;
   }
 
   // One batch a source took: counted, and sent unless it names nothing or its origin is past its ordinary budget (#3086).
-  private async Task _takeAsync(Takes takes, OriginPositionAsk ask, CancellationToken cancellationToken) {
-    takes.Walk.Count(ask);
+  // #3217: a walk request goes under a request id of its own, outstanding until the drain fills its answer; the requested
+  // counter's source tag tells the walk's asks from the re-asks'.
+  private async Task _takeAsync(Takes takes, OriginPositionAsk ask, bool walk, CancellationToken cancellationToken) {
+    takes.Walk.Count(ask, walk);
     if (ask.EventIds.Count == 0 || _overOrdinaryBudget(takes.Unanswerable, takes.UnanswerableBatches, ask.OriginServiceId, takes.Ordinary)) {
       return;
     }
-    if (await _sendAsync(takes.Wire, ask, cancellationToken).ConfigureAwait(false) is { } origin) {
-      takes.Walk.Requested += ask.EventIds.Count;
-      takes.Metrics?.OriginPositionsRequested.Add(ask.EventIds.Count, new KeyValuePair<string, object?>("origin", origin));
+    var requestId = ask.RequestId ?? TrackedGuid.New();
+    if (await _sendAsync(takes.Wire, ask with { RequestId = requestId }, cancellationToken).ConfigureAwait(false) is { } origin) {
+      takes.Walk.Asked(ask.EventIds.Count, walk);
+      if (walk) {
+        takes.Window.Sent(requestId, takes.Wire.Clock.GetUtcNow());
+      }
+      takes.Metrics?.OriginPositionsRequested.Add(ask.EventIds.Count, new KeyValuePair<string, object?>("origin", origin),
+        new KeyValuePair<string, object?>("source", walk ? WALK : REASK));
       LogAsked(_logger, ask.EventIds.Count, origin, ask.OriginServiceId, ask.LapEnded);
     }
   }
@@ -370,17 +482,25 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     LogRepeatsDropped(_logger, sources.Repeats);
   }
 
-  // What the cycle's batches took and passed (#2862).
+  // What the cycle's batches took and passed (#2862); #3217: the position walk's apart from the re-asks'.
   private sealed class WalkTally {
     public int Batches { get; private set; }
-    public long Requested { get; set; }
+    public long Requested { get; private set; }
+    public int WalkBatches { get; private set; }
+    public long WalkRequested { get; private set; }
     public int PassedUnknown { get; private set; }
     public int PassedIneligible { get; private set; }
 
-    public void Count(OriginPositionAsk ask) {
+    public void Count(OriginPositionAsk ask, bool walk) {
       Batches++;
+      WalkBatches += walk ? 1 : 0;
       PassedUnknown += ask.PassedUnknown;
       PassedIneligible += ask.PassedIneligible;
+    }
+
+    public void Asked(int events, bool walk) {
+      Requested += events;
+      WalkRequested += walk ? events : 0;
     }
   }
 
@@ -390,7 +510,8 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     if (walk.Requested == 0 && walk.PassedUnknown == 0 && walk.PassedIneligible == 0) {
       LogNothingToFill(_logger, status);
     } else {
-      LogCycle(_logger, status, walk.Requested, walk.Batches, walk.PassedUnknown, walk.PassedIneligible);
+      LogCycle(_logger, status, walk.WalkRequested, walk.WalkBatches, walk.Requested - walk.WalkRequested, walk.Batches - walk.WalkBatches,
+        walk.PassedUnknown, walk.PassedIneligible);
     }
     return new OriginPositionFillCycle(walk.Batches, walk.Requested, status) {
       PassedUnknown = walk.PassedUnknown,
@@ -491,6 +612,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
   private const string PLACES = "places";
   private const string PLACED_CHILDREN = "placed-children";
   private const string WALK = "walk";
+  private const string REASK = "reask";
   private const string STREAM_VERSIONS = "stream-versions";
 
   /// <summary>
@@ -620,12 +742,30 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
   static partial void LogCatchingUp(ILogger logger, int budget, Guid originServiceId, long unfilled, long catchUpBacklog, long backlog,
     TimeSpan catchUpTarget);
 
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "A generated structured log message: each value is its own searchable property.")]
   [LoggerMessage(EventId = 5, Level = LogLevel.Information,
-    Message = "Origin position fill {Status}: asked about {Requested} received event(s) in {Batches} batch(es); passed " +
+    Message = "Origin position fill {Status}: the walk asked about {WalkRequested} received event(s) in {WalkBatches} batch(es), " +
+              "the re-asks about {ReaskRequested} in {ReaskBatches} batch(es); passed " +
               "{PassedUnknown} already answered unknown (asked again after the recheck interval, which grows past the " +
               "resolution bound) and {PassedIneligible} " +
-              "that no integrity comparison reads (never asked) (#2862)")]
-  static partial void LogCycle(ILogger logger, string status, long requested, int batches, int passedUnknown, int passedIneligible);
+              "that no integrity comparison reads (never asked) (#2862, #3217)")]
+  static partial void LogCycle(ILogger logger, string status, long walkRequested, int walkBatches, long reaskRequested, int reaskBatches,
+    int passedUnknown, int passedIneligible);
+
+  [LoggerMessage(EventId = 15, Level = LogLevel.Information,
+    Message = "Origin position walk tick {Status}: the walk asked about {Requested} received event(s) in {Batches} batch(es); " +
+              "{Outstanding} walk request(s) wait for their answers to be filled, of at most {MaxOutstanding} (#3217)")]
+  static partial void LogWalkTick(ILogger logger, string status, long requested, int batches, int outstanding, int maxOutstanding);
+
+  [LoggerMessage(EventId = 16, Level = LogLevel.Information,
+    Message = "Origin position walk asked nothing this tick: {Outstanding} walk request(s) wait for their answers to be filled, " +
+              "at the bound of {MaxOutstanding} (Whizbang:StreamIntegrity:OriginPositionFill:MaxOutstandingWalkAsks); it asks " +
+              "again as the integrity drain fills them (#3217)")]
+  static partial void LogWalkHeld(ILogger logger, int outstanding, int maxOutstanding);
+
+  [LoggerMessage(EventId = 17, Level = LogLevel.Debug, Message = "Origin position walk tick {Status}: nothing to ask (#3217)")]
+  static partial void LogWalkNothingToAsk(ILogger logger, string status);
 
   [LoggerMessage(EventId = 6, Level = LogLevel.Debug,
     Message = "Origin position fill {Status}: nothing to fill (#2862)")]
