@@ -1770,6 +1770,17 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task IntegrityRedecideTypeLanesAsync_WithoutProviderSupport_DecidesNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+    var lane = new IntegrityRepairLedger.DivergenceKey(Guid.Empty, null, "Contracts.TypeA", Guid.Empty);
+
+    var decided = await coordinator.IntegrityRedecideTypeLanesAsync(Guid.Empty,
+      [new IntegrityReportObservation(lane, 1, 2, 3, 4, IsDeficit: false, DeficitEvents: -1)], null, 10, DateTimeOffset.UnixEpoch);
+
+    await Assert.That(decided).IsEqualTo(0).Because("#3223: an engine with no ledger has no row to decide again");
+  }
+
+  [Test]
   public async Task IntegrityProveRecheckWindowAsync_WithoutProviderSupport_ProvesNothingAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

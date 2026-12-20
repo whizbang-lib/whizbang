@@ -815,7 +815,7 @@ public sealed class StreamIntegrityMetrics {
     _ = meter.CreateObservableGauge(
       "whizbang.stream_integrity.doubled_digest_buckets",
       _observeDoubledDigestBuckets,
-      description: "Digest buckets marked as counted twice by a restore before migration 1255 (#3072), by state: pending (waiting for the repair) or refused (kept marked, never written)");
+      description: "Digest buckets marked as counted twice by a restore before migration 1255 (#3072), by state: pending (waiting for the repair) or refused (kept marked, never written); and unwalked, the rolled-off buckets the walk that marks them has still to visit (#3223)");
     IncompatibleAnswers = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.incompatible_answers",
       description: "Integrity answers that were not evidence because the answering instance's level could not answer the question; tagged by kind: composite_child_unknown or placed_child_ids");
@@ -1238,10 +1238,27 @@ public sealed class StreamIntegrityMetrics {
   public void UpdateDoubledDigestBuckets(long pending, long refused) =>
     _doubledDigestBuckets = [pending, refused];
 
+  private long _doubledDigestBucketsUnwalked = -1;   // -1: not known (the walk's index is not built yet)
+
+  /// <summary>
+  /// #3223: publishes how many rolled-off buckets the walk that marks doubled buckets has still to visit, read after each
+  /// repair cycle, as the <c>unwalked</c> state of <c>whizbang.stream_integrity.doubled_digest_buckets</c>. Null (the
+  /// framework has not built the index of rolled-off buckets, so the walk reads every stream) publishes no reading.
+  /// </summary>
+  /// <param name="unwalked">The rolled-off buckets past the walk's cursor; 0 once the walk is done; null when not known.</param>
+  /// <docs>resilience/stream-integrity#a-bucket-an-older-restore-counted-twice</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.DoubledBucketWalk.cs:TheStep_ReportsHowFarTheWalkHasGot_AndGaugesWhatIsLeft_UntilItReachesTheDoubledBucketAsync</tests>
+  public void UpdateDoubledDigestBucketWalk(long? unwalked) =>
+    Interlocked.Exchange(ref _doubledDigestBucketsUnwalked, unwalked ?? -1);
+
   private Measurement<long>[] _observeDoubledDigestBuckets() {
     var reading = _doubledDigestBuckets;
-    return [new Measurement<long>(reading[0], new KeyValuePair<string, object?>(STATE_TAG, "pending")),
-            new Measurement<long>(reading[1], new KeyValuePair<string, object?>(STATE_TAG, "refused"))];
+    var unwalked = Interlocked.Read(ref _doubledDigestBucketsUnwalked);
+    Measurement<long> pending = new(reading[0], new KeyValuePair<string, object?>(STATE_TAG, "pending"));
+    Measurement<long> refused = new(reading[1], new KeyValuePair<string, object?>(STATE_TAG, "refused"));
+    return unwalked < 0
+      ? [pending, refused]
+      : [pending, refused, new Measurement<long>(unwalked, new KeyValuePair<string, object?>(STATE_TAG, "unwalked"))];
   }
 
   private volatile long[] _removedRowFindings = [0, 0];   // held-live, unbalanced: replaced whole, so a reading is never torn

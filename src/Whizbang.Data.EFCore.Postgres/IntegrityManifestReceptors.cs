@@ -2141,6 +2141,11 @@ public sealed partial class IntegrityManifestReceptor(
       }
     }
     placements.Record(services, logger, message);
+    // #3223: a type lane recorded short over exactly this window, which the window now finds even or over, is decided
+    // again, so a deficit repair could never close stops pinning the seal as one repair gave up on.
+    if (windowed) {
+      await _redecideTypeLanesAsync(services, coordinator, message, mismatchedBuckets, cancellationToken).ConfigureAwait(false);
+    }
     await _healProvenTypeLanesAsync(services, coordinator, message, matched, cancellationToken).ConfigureAwait(false);
     if (message.Recheck) {
       // #2723: a re-check of type lanes repair gave up on is a compare over the type's whole history: the heal above is all
@@ -2600,6 +2605,38 @@ public sealed partial class IntegrityManifestReceptor(
       metrics?.BucketHealSeconds.Record(age);
     }
   }
+
+  /// <summary>
+  /// #3223: the type lanes of a windowed comparison that are not short (this service holds as many events of the type in
+  /// the window as the origin, or more), recorded as such on a row the ledger holds as a deficit over exactly this window.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-type-lane-is-asked-for-the-window-it-is-short-in</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceTypeRowDecidedAgainTests.cs:ATypeRowRepairGaveUpOn_ItsWindowNowHoldingMoreHere_IsNoLongerADeficit_AndItsLadderIsClearedAsync</tests>
+  private async Task _redecideTypeLanesAsync(
+      IServiceProvider services, IWorkCoordinator coordinator, IntegrityManifest message,
+      List<(StreamDigest Origin, StreamDigest? Mine)> mismatched, CancellationToken cancellationToken) {
+    var notShort = new List<IntegrityReportObservation>();
+    foreach (var (origin, mine) in mismatched) {
+      if (mine is not null && mine.EventCount >= origin.EventCount) {
+        notShort.Add(new IntegrityReportObservation(
+          new IntegrityRepairLedger.DivergenceKey(message.OriginServiceId, origin.TenantScope, origin.EventType, Guid.Empty),
+          origin.DigestLo, origin.DigestHi, mine.DigestLo, mine.DigestHi, IsDeficit: false, origin.EventCount - mine.EventCount));
+      }
+    }
+    if (notShort.Count == 0) {
+      return;
+    }
+    var through = message.ComputedThrough.GetValueOrDefault();
+    var decided = await coordinator.IntegrityRedecideTypeLanesAsync(message.OriginServiceId, notShort, message.SinceSequence,
+      through, _clock(services).GetUtcNow(), cancellationToken).ConfigureAwait(false);
+    if (decided > 0) {
+      LogTypeLanesDecidedAgain(logger, decided, message.OriginServiceName, message.SinceSequence ?? 0, through);
+    }
+  }
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Integrity vs origin '{OriginServiceName}': {Count} type lane(s) recorded short over window [{WindowFrom}, {WindowUntil}) are no longer short there and were decided again: each records the window's difference, and its spent repair ladder no longer pins the seal (#3223)")]
+  private static partial void LogTypeLanesDecidedAgain(ILogger logger, int count, string originServiceName, long windowFrom, long windowUntil);
 
   /// <summary>
   /// #2207: heals the type-lane ledger row (the empty stream) of every (tenant, type) this answer proves complete, so a
