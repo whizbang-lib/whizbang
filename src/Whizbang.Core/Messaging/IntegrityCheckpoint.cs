@@ -417,6 +417,16 @@ public sealed class StreamIntegrityOptions {
   public int ControlMessageTimeToLiveMinutes { get; set; } = 60;
 
   /// <summary>
+  /// #3215: bytes kept free under the transport's message size limit (<c>ITransport.MaxMessageSizeBytes</c>) for what the
+  /// broker sends beside a directed integrity control message's body: its headers and the destination's properties. Every
+  /// manifest ask and answer, origin-position ask and answer and redelivery request is measured serialized and split until
+  /// each part fits the limit less this; a part that cannot fit is not sent and is counted in the
+  /// <c>oversized_integrity_messages</c> health fact. Default 16 KiB. Ignored for a transport with no limit.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#integrity-messages-fit-the-transport</docs>
+  public int ControlMessageHeadroomBytes { get; set; } = 16_384;
+
+  /// <summary>
   /// Phase S: when the consumed-type set GROWS (a later boot adds event types), broadcast a
   /// state-only re-delivery request for the new types' history (default true). Disabling still
   /// RECORDS the expansion as Pending — the audit reports "pending backfill", not divergence.

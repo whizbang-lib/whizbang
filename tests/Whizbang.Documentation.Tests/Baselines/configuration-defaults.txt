@@ -283,6 +283,7 @@ Whizbang:StreamIntegrity:CheckpointHeartbeatMinutes=15
 Whizbang:StreamIntegrity:CheckpointIntervalSeconds=60
 Whizbang:StreamIntegrity:CheckpointsEnabled=true
 Whizbang:StreamIntegrity:CompletionWindowMinutes=60
+Whizbang:StreamIntegrity:ControlMessageHeadroomBytes=16384
 Whizbang:StreamIntegrity:ControlMessageTimeToLiveMinutes=60
 Whizbang:StreamIntegrity:DivergenceReportCooldownMinutes=60
 Whizbang:StreamIntegrity:DoubledDigestBucketRepair:GroupsPerCycle=4

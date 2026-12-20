@@ -80,18 +80,9 @@ public sealed partial class RequestOriginPositionsReceptor(
       // #3087: this instance's level, from the one source its hello and heartbeat read.
       IntegrityLevel = IntegrityCapability.LevelOf(services.GetService<IntegrityCapabilityAnnouncement>()),
     };
-    var envelope = new MessageEnvelope<OriginPositionsAnswer> {
-      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-      MessageId = new MessageId(TrackedGuid.New()),
-      Payload = answer,
-      Hops = [ControlPlaneHop.Create(typeof(OriginPositionsAnswer), instanceProvider, DateTimeOffset.UtcNow)],
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-      Target = message.RequesterService,
-    };
-    var serialized = serializer.SerializeEnvelope(envelope);
-    await transport.PublishAsync(serialized.JsonEnvelope,
-      IntegrityControlDestination.For(message.Topic, originServiceId, typeof(OriginPositionsAnswer), options),
-      serialized.EnvelopeType, cancellationToken: cancellationToken).ConfigureAwait(false);
+    // #3215: bounded by the transport's message size limit, as every integrity message is.
+    await IntegrityWire.From(services, transport, serializer, options).PublishAsync(answer,
+      new IntegrityWireAddress(message.RequesterService, message.Topic, originServiceId), cancellationToken).ConfigureAwait(false);
     LogAnswered(logger, message.RequesterService, answer.Positions.Count, answer.NotYetStamped.Count, answer.Unknown.Count);
   }
 

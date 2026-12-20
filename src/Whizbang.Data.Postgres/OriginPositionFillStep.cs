@@ -197,7 +197,8 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     // Round 11: one source's failure costs that source the cycle, never the walk or the version asks after it.
     var failures = new SourceFailures(_logger, metrics);
     var sources = new AskSources(exclusions, store, options, clock, failures);
-    var wire = new Wire(store, transport, serializer, instanceProvider, clock, catalog, integrity, requester, topic, origins);
+    // #3215: every ask is bounded by the transport's message size limit, as every integrity message is.
+    var wire = new Wire(store, IntegrityWire.From(services, transport, serializer, integrity, clock), clock, catalog, integrity, requester, topic, origins);
     // #3217: the re-ask sources (exclusions, places, placed children) take their batches from a budget of their own,
     // MaxBatchesPerCycle, and the position walk from `budget`. They shared one budget, re-asks first, so a large re-ask
     // backlog spent every batch of the cycle and the walk, the only source that fills a missing position, asked nothing.
@@ -310,8 +311,7 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
 
   // What one cycle sends its requests with.
   private sealed record Wire(
-    OriginPositionStore Store, ITransport Transport, IEnvelopeSerializer Serializer, IServiceInstanceProvider? InstanceProvider,
-    TimeProvider Clock, IMessageTypeCatalog? Catalog, StreamIntegrityOptions Integrity, string Requester, string Topic,
+    OriginPositionStore Store, IntegrityWire Bounded, TimeProvider Clock, IMessageTypeCatalog? Catalog, StreamIntegrityOptions Integrity, string Requester, string Topic,
     Dictionary<Guid, (string Name, string Topic)> Origins);
 
   /// <summary>
@@ -331,28 +331,19 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep {
     if (held.PrefixesLeftOut > 0) {
       LogHeldPrefixesLeftOut(_logger, held.PrefixesLeftOut, origin.Name, ask.OriginServiceId, OriginPositionStore.MAX_HELD_PER_PREFIX);
     }
-    var envelope = new MessageEnvelope<RequestOriginPositions> {
-      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-      MessageId = new MessageId(TrackedGuid.New()),
-      Payload = new RequestOriginPositions {
-        RequesterService = wire.Requester,
-        Topic = wire.Topic,
-        EventIds = ask.EventIds,
-        // #3087: a placed-child re-ask goes under the request its rows recorded; any other ask under one of its own.
-        RequestId = ask.RequestId ?? TrackedGuid.New(),
-        TypeRenderings = wire.Catalog is null
-          ? null
-          : await wire.Store.TypeRenderingsAsync(ask.EventIds, wire.Catalog, cancellationToken).ConfigureAwait(false),
-        HeldUnderAskedPrefixes = held.Held,
-      },
-      Hops = [ControlPlaneHop.Create(typeof(RequestOriginPositions), wire.InstanceProvider, wire.Clock.GetUtcNow())],
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-      Target = origin.Name,
-    };
-    var serialized = wire.Serializer.SerializeEnvelope(envelope);
-    await wire.Transport.PublishAsync(serialized.JsonEnvelope,
-      IntegrityControlDestination.For(origin.Topic, ask.OriginServiceId, typeof(RequestOriginPositions), wire.Integrity),
-      serialized.EnvelopeType, cancellationToken: cancellationToken).ConfigureAwait(false);
+    // #3215: an ask that does not fit the transport is asked in halves, each with the held events under its own prefixes.
+    await wire.Bounded.PublishAsync(new RequestOriginPositions {
+      RequesterService = wire.Requester,
+      Topic = wire.Topic,
+      EventIds = ask.EventIds,
+      // #3087: a placed-child re-ask goes under the request its rows recorded; any other ask under one of its own.
+      RequestId = ask.RequestId ?? TrackedGuid.New(),
+      TypeRenderings = wire.Catalog is null
+        ? null
+        : await wire.Store.TypeRenderingsAsync(ask.EventIds, wire.Catalog, cancellationToken).ConfigureAwait(false),
+      HeldUnderAskedPrefixes = held.Held,
+    }, new IntegrityWireAddress(origin.Name, origin.Topic, ask.OriginServiceId), cancellationToken)
+      .ConfigureAwait(false);
     return origin.Name;
   }
 

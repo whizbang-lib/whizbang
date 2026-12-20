@@ -61,6 +61,13 @@ public static class IntegrityHealthFacts {
   /// and back to zero once they drain.
   /// </summary>
   public const string SEALED_EPOCH_REFOLDS_UNDRAINED = "sealed_epoch_refolds_undrained";
+
+  /// <summary>
+  /// The addressees (an origin asked, or a requester answered) whose last integrity message of a kind could not be made
+  /// to fit the transport's message size limit, service-wide (#3215): a part of it that cannot be split further was not
+  /// sent (<see cref="Whizbang.Core.Messaging.IntegrityWire"/>). Recorded by the sending instance when the count changes.
+  /// </summary>
+  public const string OVERSIZED_INTEGRITY_MESSAGES = "oversized_integrity_messages";
 }
 
 /// <summary>One recorded health fact (#3164).</summary>
