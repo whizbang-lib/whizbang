@@ -126,7 +126,7 @@ public class MissingRegistrationReplayIntegrationTests : EFCoreTestBase {
       Payload = payload,
       Hops = [new MessageHop {
         Type = HopType.Current,
-        Timestamp = DateTimeOffset.UtcNow,
+        Timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
         ServiceInstance = new ServiceInstanceInfo {
           InstanceId = (Guid)TrackedGuid.New(), ServiceName = "upstream-service", HostName = "upstream-host", ProcessId = 1,
         },

@@ -17,6 +17,8 @@ namespace Whizbang.Core.Tests.Workers;
 /// </summary>
 /// <docs>resilience/stream-integrity#integrity-messages-fit-the-transport</docs>
 public partial class IntegrityAuditWorkerTests {
+  private static readonly DateTimeOffset _checkpointAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
   /// <summary>Azure Service Bus's standard-tier limit, as its transport reports it.</summary>
   private const long SERVICE_BUS_LIMIT = 256L * 1024;
 
@@ -31,7 +33,7 @@ public partial class IntegrityAuditWorkerTests {
     List<Guid> open = [.. Enumerable.Range(0, RequestIntegrityManifest.MAX_STREAM_START_QUESTIONS).Select(_ => TrackedGuid.New().Value)];
     var coordinator = new AuditCoordinator { OpenStreamStarts = [.. open] };
     var tracker = new IntegrityGapTracker();
-    tracker.RecordCheckpoint(TrackedGuid.New().Value, "origin-a", DateTimeOffset.UtcNow, "origin-a.requests");
+    tracker.RecordCheckpoint(TrackedGuid.New().Value, "origin-a", _checkpointAt, "origin-a.requests");
     var transport = new CaptureTransport { MaxMessageSizeBytes = SERVICE_BUS_LIMIT };
     var worker = _buildWorker(coordinator, new CaptureDispatcher(), transport, new StreamIntegrityOptions(), tracker,
       consumers: new ManyTypesConsumer(TYPE_RICH_CONSUMER_TYPES));
@@ -57,7 +59,7 @@ public partial class IntegrityAuditWorkerTests {
   public async Task AnAskThatCannotFitEvenWithoutQuestions_IsNotSent_ClaimsNoQuestion_AndIsAHealthFactAsync() {
     var coordinator = new AuditCoordinator { OpenStreamStarts = [TrackedGuid.New().Value] };
     var tracker = new IntegrityGapTracker();
-    tracker.RecordCheckpoint(TrackedGuid.New().Value, "origin-a", DateTimeOffset.UtcNow, "origin-a.requests");
+    tracker.RecordCheckpoint(TrackedGuid.New().Value, "origin-a", _checkpointAt, "origin-a.requests");
     var transport = new CaptureTransport { MaxMessageSizeBytes = 64L * 1024 };
     var health = new IntegrityWireHealth();
     var worker = _buildWorker(coordinator, new CaptureDispatcher(), transport, new StreamIntegrityOptions(), tracker,

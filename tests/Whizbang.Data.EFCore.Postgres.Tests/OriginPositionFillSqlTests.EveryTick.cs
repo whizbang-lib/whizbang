@@ -304,7 +304,7 @@ public partial class OriginPositionFillSqlTests {
 
   private static MaintenanceTickContext _tick(IServiceProvider services, TimeProvider? clock = null) => new() {
     Services = services,
-    StartedAt = (clock ?? TimeProvider.System).GetUtcNow(),
+    StartedAt = clock?.GetUtcNow() ?? new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
     Interval = TimeSpan.FromMinutes(10),
     CancellationToken = CancellationToken.None,
   };

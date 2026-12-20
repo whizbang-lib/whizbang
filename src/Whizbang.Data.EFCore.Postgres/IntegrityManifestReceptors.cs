@@ -1799,8 +1799,8 @@ public sealed partial class IntegrityManifestReceptor(
       EventTypes = types,
       Level = ManifestLevel.Streams,
       UseRecompute = message.Recomputed,
-      // The follow-up stays inside the SAME window — a shifted window compares incomparable
-      // folds — resuming exactly where the origin's answer stopped.
+      // The follow-up stays inside the SAME window (a shifted window compares incomparable
+      // folds), resuming exactly where the origin's answer stopped.
       Windowed = true,
       SinceSequence = message.SinceSequence ?? 0,
       UntilSequence = through,
@@ -2336,7 +2336,7 @@ public sealed partial class IntegrityManifestReceptor(
       EventTypes = drillDown,
       Level = ManifestLevel.Streams,
       UseRecompute = message.Recomputed,
-      // #80-C: the drill-down inherits the window that disagreed — the stream-level exchange
+      // #80-C: the drill-down inherits the window that disagreed; the stream-level exchange
       // (and the repairs it spawns) stay bounded to that range instead of re-shipping history.
       Windowed = windowed,
       SinceSequence = since,
@@ -3040,13 +3040,13 @@ public sealed partial class IntegrityManifestReceptor(
     await IntegrityWire.From(services, transport, serializer, options).PublishAsync(new RequestRedeliveryCommand {
       TenantScope = tenantScope,
       EventTypes = [eventType],
-      // No stream filter — the whole type's window backfills; a stream list IS the drip this
+      // No stream filter: the whole type's window backfills; a stream list IS the drip this
       // path exists to skip. The origin's pump pages the selection and caps bytes per bundle.
       StreamIds = null,
       RequesterService = requester,
       Topic = topic,
       // Same [since, until) → exclusive-floor/inclusive-ceiling mapping as the per-stream
-      // repair — the bulk ask stays bounded to the window that disagreed.
+      // repair; the bulk ask stays bounded to the window that disagreed.
       FromCommitSequence = fromSequence,
       ToCommitSequence = toSequence,
       StateOnly = true,
@@ -3095,7 +3095,7 @@ public sealed partial class IntegrityManifestReceptor(
       RequesterService = requester,
       Topic = topic,
       // #80-C range-bounded backfill: a deficit found comparing a WINDOW is a deficit in that
-      // window — the origin re-ships the slice, not the streams' whole history. [since, until)
+      // window: the origin re-ships the slice, not the streams' whole history. [since, until)
       // maps to the command's exclusive-floor / inclusive-ceiling pair; legacy (unwindowed)
       // manifests leave both null, the pre-existing whole-history semantics.
       FromCommitSequence = fromSequence,
