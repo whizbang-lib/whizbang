@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Diagnostics;
 using Npgsql;
 using NpgsqlTypes;
 using TUnit.Assertions;
@@ -46,14 +45,12 @@ public partial class OriginPositionFillSqlTests {
       SET client_min_messages = log;
       """);
 
-    var clock = Stopwatch.StartNew();
     var asked = await _askOnAsync(conn);
-    var elapsed = clock.Elapsed;
 
     var plans = string.Join("\n----\n", notices);
     await Assert.That(asked).IsEqualTo(500).Because("setup: the ask takes a full batch of the held rows");
     await Assert.That(notices.Where(n => n.Contains("JIT:", StringComparison.Ordinal)).ToList()).IsEmpty()
-      .Because($"no statement of one ask costs enough to compile; the ask took {elapsed.TotalMilliseconds:F0} ms. Plans:\n{plans}");
+      .Because($"no statement of one ask costs enough to compile. Plans:\n{plans}");
     var walkSelection = notices.Single(n => n.Contains("wh_origin_position_walk w", StringComparison.Ordinal)
       && n.Contains("SKIP LOCKED", StringComparison.Ordinal));
     await Assert.That(walkSelection).DoesNotContain("wh_unsequenced_digest_changes")

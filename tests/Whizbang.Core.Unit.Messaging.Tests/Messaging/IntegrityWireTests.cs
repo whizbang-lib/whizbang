@@ -286,7 +286,7 @@ public class IntegrityWireTests {
   public async Task From_AnEmptyContainer_StampsAnUnknownInstanceOnTheSystemClockAsync() {
     var services = new ServiceCollection().BuildServiceProvider();
     var transport = new LimitedTransport();
-    var before = TimeProvider.System.GetUtcNow();
+    var before = TimeProvider.System.GetUtcNow(); // review-checks:allow the test proves an empty container falls back to the system clock
 
     var sent = await IntegrityWire.From(services, transport, _serializer, new StreamIntegrityOptions())
       .PublishAsync(_positionsAsk(1), _origin);
@@ -296,7 +296,7 @@ public class IntegrityWireTests {
     await Assert.That(hop.ServiceInstance.ServiceName).IsEqualTo(ServiceInstanceInfo.Unknown.ServiceName);
     await Assert.That(hop.ServiceInstance.InstanceId).IsEqualTo(ServiceInstanceInfo.Unknown.InstanceId);
     await Assert.That(hop.Timestamp).IsGreaterThanOrEqualTo(before);
-    await Assert.That(hop.Timestamp).IsLessThanOrEqualTo(TimeProvider.System.GetUtcNow());
+    await Assert.That(hop.Timestamp).IsLessThanOrEqualTo(TimeProvider.System.GetUtcNow()); // review-checks:allow the system clock is the fallback under test
   }
 
   [Test]
@@ -306,11 +306,11 @@ public class IntegrityWireTests {
     var unknown = UnknownServiceInstanceProvider.Instance;
     var log = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
 
-    await Assert.That(() => new IntegrityWire(transport, _serializer, options, null!, TimeProvider.System, null, null, log))
+    await Assert.That(() => new IntegrityWire(transport, _serializer, options, null!, _clock, null, null, log))
       .Throws<ArgumentNullException>().WithParameterName("instanceProvider");
     await Assert.That(() => new IntegrityWire(transport, _serializer, options, unknown, null!, null, null, log))
       .Throws<ArgumentNullException>().WithParameterName("clock");
-    await Assert.That(() => new IntegrityWire(transport, _serializer, options, unknown, TimeProvider.System, null, null, null!))
+    await Assert.That(() => new IntegrityWire(transport, _serializer, options, unknown, _clock, null, null, null!))
       .Throws<ArgumentNullException>().WithParameterName("logger");
   }
 
@@ -328,10 +328,11 @@ public class IntegrityWireTests {
   // ── helpers ────────────────────────────────────────────────────────────────
 
   private static readonly EnvelopeSerializer _serializer = new(JsonContextRegistry.CreateCombinedOptions());
+  private static readonly FakeTimeProvider _clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
   private static IntegrityWire _wire(LimitedTransport transport, StreamIntegrityOptions? options = null,
       IntegrityWireHealth? health = null, IWorkCoordinator? coordinator = null, ILogger? logger = null) =>
-    new(transport, _serializer, options ?? new StreamIntegrityOptions(), UnknownServiceInstanceProvider.Instance, TimeProvider.System,
+    new(transport, _serializer, options ?? new StreamIntegrityOptions(), UnknownServiceInstanceProvider.Instance, _clock,
       health, coordinator, logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
 
   private static RequestOriginPositions _positionsAsk(int events) => new() {
