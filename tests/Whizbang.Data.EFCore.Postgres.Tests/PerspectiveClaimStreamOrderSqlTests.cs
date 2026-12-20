@@ -423,8 +423,9 @@ public partial class PerspectiveClaimStreamOrderSqlTests : EFCoreTestBase {
         await ExecAsync(MigrationConstants.Apply((await reader.ReadToEndAsync()).Replace("__SCHEMA__", "public", StringComparison.Ordinal)));
       }
       // The whole schema: a measured claim is rolled back, and the rows its writes left dead in any table (the ledger too)
-      // would be read again by the next measurement (RowsRead).
-      await ExecAsync("VACUUM (ANALYZE)");
+      // would be read again by the next measurement (RowsRead). INDEX_CLEANUP ON, because by default a vacuum skips the
+      // indexes when few pages hold dead rows, as after one claim, and leaves the claim's dead index entries to be read.
+      await ExecAsync("VACUUM (ANALYZE, INDEX_CLEANUP ON)");
       return await RowsRead.MeasureAsync(conn, () => ClaimAsync(maxRows), commit: false, CancellationToken.None);
     }
 
