@@ -2982,7 +2982,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       // Note: CORE_INFRASTRUCTURE_SCHEMA is no longer replaced - template calls PostgresSchemaBuilder at runtime
 
       // Replace PERSPECTIVE_TABLES_SCHEMA placeholder with embedded perspective tables SQL
-      // Note: perspectiveTablesSchema already includes @"..." wrapping from _generatePerspectiveTablesSchema
+      // Note: perspectiveTablesSchema is already the expression that decodes the script from its UTF-8 literal
       template = template.Replace("__PERSPECTIVE_TABLES_SCHEMA__", perspectiveTablesSchema);
       // What the schema requires, and the creation of pgvector before the whole-script path applies its tables.
       template = template.Replace("__VECTOR_COLUMNS__", _vectorColumns(matchingPerspectives));
@@ -3132,7 +3132,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// <param name="escapedForVerbatim">The text, already escaped for a verbatim literal.</param>
   /// <tests>tests/Whizbang.Generators.Tests/MigrationUtf8LiteralGenerationTests.cs</tests>
   private static string _decodedUtf8Literal(string escapedForVerbatim) =>
-    $"global::System.Text.Encoding.UTF8.GetString(@\"{escapedForVerbatim}\"u8)";
+    Whizbang.Generators.Shared.Utilities.Utf8Literals.DecodedVerbatim(escapedForVerbatim);
 
   /// <summary>
   /// Emits the marked bootstrap regions, in migration order.
@@ -3325,7 +3325,8 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
     );
     context.ReportDiagnostic(Diagnostic.Create(descriptor, Location.None, uniqueTables.Count, sql.Length));
 
-    return $"@\"{sql}\"";
+    // A UTF-8 literal, out of the capped user-string heap: the script grows with every perspective the context maps.
+    return _decodedUtf8Literal(sql);
   }
 
   /// <summary>
@@ -4002,7 +4003,9 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       // compared first always read as changed and every start re-applied the DDL under the lock.
       var perspectiveName = perspective.TableName;
 
-      sb.Append($"      (\"{perspectiveName}\", @\"{escapedSql}\")");
+      // A UTF-8 literal, out of the capped user-string heap, decoding to the text the verbatim literal carried, so each
+      // recorded perspective hash is unchanged.
+      sb.Append($"      (\"{perspectiveName}\", {_decodedUtf8Literal(escapedSql)})");
       if (i < uniqueTables.Count - 1) {
         sb.AppendLine(",");
       }

@@ -132,7 +132,7 @@ public class SharedVectorFieldGenerationTests {
 
     // The header names the generator's build version, which differs between a local build and CI; the schema is the rest.
     var tables = string.Join("\n",
-      (_section(schema, "const string PerspectiveTablesSchema = @\"", "\n\";") + "\n" + _section(schema, $"(\"{TABLE}\", @\"", "\")"))
+      (_section(schema, "string perspectiveTablesSchema = global::System.Text.Encoding.UTF8.GetString(@\"", "\n\"u8);") + "\n" + _section(schema, $"(\"{TABLE}\", global::System.Text.Encoding.UTF8.GetString(@\"", "\"u8)"))
         .Split('\n')
         .Select(line => line.StartsWith("-- Generated: generator v", StringComparison.Ordinal) ? "-- Generated: generator v<version>" : line));
 

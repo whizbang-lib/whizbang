@@ -1499,11 +1499,12 @@ END $$;
     if (perspectiveEntries.Length == 0) {
       // Backward compat: the whole perspective script as one step, recorded like the core tables.
       await _runRecordedStepAsync(steps, connection, pass, _perspectiveTablesStep, async ct => {
-        const string PerspectiveTablesSchema = __PERSPECTIVE_TABLES_SCHEMA__;
-        if (!string.IsNullOrWhiteSpace(PerspectiveTablesSchema)) {
+        // Decoded from a UTF-8 literal by the generator, so the script stays out of the capped user-string heap.
+        string perspectiveTablesSchema = __PERSPECTIVE_TABLES_SCHEMA__;
+        if (!string.IsNullOrWhiteSpace(perspectiveTablesSchema)) {
           // __ENSURE_REQUIRED_EXTENSIONS__
           await _underSavepointAsync(connection, "whizbang_perspective_tables",
-            () => _applySchemaSqlAsync(dbContext, segmentConnectionFactory, PerspectiveTablesSchema, logger, ct),
+            () => _applySchemaSqlAsync(dbContext, segmentConnectionFactory, perspectiveTablesSchema, logger, ct),
             ex => {
               if (ex is Npgsql.PostgresException { SqlState: "42P07" } existing) {
                 logger?.LogDebug("Perspective tables already exist (expected): {Table}", existing.TableName ?? "unknown");
