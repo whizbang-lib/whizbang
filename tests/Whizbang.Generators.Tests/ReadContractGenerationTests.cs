@@ -61,7 +61,7 @@ public class ReadContractGenerationTests {
     await Assert.That(sql).Contains($"CREATE INDEX IF NOT EXISTS ix_{CONTRACT}_tenant ON {STORE}(");
     await Assert.That(sql).Contains($"CREATE INDEX IF NOT EXISTS ix_{CONTRACT}_title ON {STORE}(");
     await Assert.That(sql).DoesNotContain($" ON {CONTRACT}(").Because("no statement addresses the contract view");
-    await Assert.That(entry.TrimEnd()).Contains($"SELECT wh_define_read_contract('{STORE}', '{CONTRACT}', NULL);\n\"),");
+    await Assert.That(entry.TrimEnd()).Contains($"SELECT wh_define_read_contract('{STORE}', '{CONTRACT}', NULL);\n\"u8)),");
   }
 
   [Test]
