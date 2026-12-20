@@ -129,7 +129,7 @@ public class GraphQLMutationTypeGeneratorTests {
 
   [Test]
   [RequiresAssemblyFiles]
-  public async Task Generator_AddsExtendObjectTypeAttributeAsync() {
+  public async Task Generator_DeclaresTheFieldOnAMutationTypeExtensionAsync() {
     // Arrange
     const string source = """
       using Whizbang.Core;
@@ -149,7 +149,12 @@ public class GraphQLMutationTypeGeneratorTests {
     // Assert
     var code = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangGraphQLMutations.g.cs");
     await Assert.That(code).IsNotNull();
-    await Assert.That(code).Contains("[ExtendObjectType(HotChocolate.Language.OperationTypeNames.Mutation)]");
+    // The field is declared through the descriptor rather than read from the class by reflection (#3142).
+    await Assert.That(code).DoesNotContain("[ExtendObjectType");
+    await Assert.That(code).Contains("public sealed class ConfirmOrderCommandMutationType : ObjectTypeExtension");
+    await Assert.That(code).Contains("descriptor.Name(OperationTypeNames.Mutation);");
+    await Assert.That(code).Contains("descriptor.Field(\"confirmOrder\")");
+    await Assert.That(code).Contains("builder.AddTypeExtension(new ConfirmOrderCommandMutationType());");
   }
 
   [Test]

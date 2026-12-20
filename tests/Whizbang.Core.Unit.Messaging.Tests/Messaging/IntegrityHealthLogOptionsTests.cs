@@ -29,6 +29,8 @@ public class IntegrityHealthLogOptionsTests {
     await Assert.That(log.Interval).IsEqualTo(TimeSpan.FromHours(1));
     await Assert.That(log.Level).IsEqualTo(LogLevel.Warning)
       .Because("an unverified pair needs attention, and default filters drop Information");
+    await Assert.That(log.DegradedAfter).IsEqualTo(TimeSpan.FromHours(24))
+      .Because("#3190: a pair pinned longer than 24 hours degrades the service health check by default");
   }
 
   [Test]
@@ -37,6 +39,7 @@ public class IntegrityHealthLogOptionsTests {
       ["Whizbang:StreamIntegrity:HealthLog:Enabled"] = "false",
       ["Whizbang:StreamIntegrity:HealthLog:Interval"] = "00:15:00",
       ["Whizbang:StreamIntegrity:HealthLog:Level"] = "Error",
+      ["Whizbang:StreamIntegrity:HealthLog:DegradedAfter"] = "02:00:00",
     }).Build();
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -49,6 +52,24 @@ public class IntegrityHealthLogOptionsTests {
     await Assert.That(log.Enabled).IsFalse();
     await Assert.That(log.Interval).IsEqualTo(TimeSpan.FromMinutes(15));
     await Assert.That(log.Level).IsEqualTo(LogLevel.Error);
+    await Assert.That(log.DegradedAfter).IsEqualTo(TimeSpan.FromHours(2));
+  }
+
+  [Test]
+  public async Task HealthLog_ZeroDegradedAfter_IsValidAndDisablesDegradedCheckAsync() {
+    var result = new StreamIntegrityOptionsValidator().Validate(
+      null, new StreamIntegrityOptions { HealthLog = { DegradedAfter = TimeSpan.Zero } });
+
+    await Assert.That(result.Succeeded).IsTrue();
+  }
+
+  [Test]
+  public async Task HealthLog_NegativeDegradedAfter_FailsNamingTheKeyAsync() {
+    var result = new StreamIntegrityOptionsValidator().Validate(
+      null, new StreamIntegrityOptions { HealthLog = { DegradedAfter = TimeSpan.FromMinutes(-1) } });
+
+    await Assert.That(result.Failed).IsTrue();
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:HealthLog:DegradedAfter");
   }
 
   [Test]

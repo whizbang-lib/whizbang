@@ -693,6 +693,8 @@ public static class ServiceCollectionExtensions {
     // A store's legacy composite children by state, and the operator's cleanup of the duplicates among them (#3184), which
     // queues an integrity exclusion the step below applies.
     services.TryAddSingleton<global::Whizbang.Core.Messaging.ILegacyCompositeChildren>(PostgresLegacyCompositeChildren.FromServices);
+    // The drain sends an ordinary composite with each child's origin position, read from this store (#3216).
+    services.TryAddSingleton<global::Whizbang.Core.Messaging.ICompositeChildPositions>(PostgresCompositeChildPositions.FromServices);
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityExclusionStep>(
       IntegrityExclusionStep.FromServices));
     // #3184 into #3164: each cycle states the legacy duplicates an operator can clear in the integrity health report, as a
@@ -1003,7 +1005,11 @@ public static class ServiceCollectionExtensions {
     services.TryAddSingleton<Whizbang.Core.Perspectives.Sync.ISyncEventTracker, Whizbang.Core.Perspectives.Sync.SyncEventTracker>();
     services.TryAddSingleton<IGenerationProvider, DefaultGenerationProvider>();
     services.TryAddSingleton<IPerspectiveChannelWriter, PerspectiveChannelWriter>();
-    services.TryAddSingleton<IPerspectiveDrainChannel, PerspectiveDrainChannel>();
+    // #3218: the in-flight marker's age is the claim's setting, as where the worker pipeline registers the channel.
+    services.TryAddSingleton<IPerspectiveDrainChannel>(
+      sp => new PerspectiveDrainChannel(
+        sp.GetService<TimeProvider>(),
+        TimeSpan.FromSeconds(sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Workers.ClaimWorkerOptions>>().Value.InFlightDrainMaxAgeSeconds)));
     services.TryAddSingleton<Whizbang.Core.Workers.PerspectiveCompletionFlushWorker>();
     services.TryAddSingleton<Whizbang.Core.Workers.FailureFlushWorker>();
     services.TryAddSingleton<Whizbang.Core.Workers.LeaseRenewalWorker>();

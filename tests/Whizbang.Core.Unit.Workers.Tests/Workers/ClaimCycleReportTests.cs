@@ -166,4 +166,53 @@ public class ClaimCycleReportTests {
       .Because("a zero threshold would warn on the first ordinary re-offer; a negative one would "
              + "never warn at all, silently disabling the detector this type exists to be");
   }
+
+  [Test]
+  public async Task ARepeatStreakWithDetails_NamesRepeatingStreamsKindsOldestAgeAndPerspectiveAsync() {
+    var logger = new CapturingLogger();
+    var report = new ClaimCycleReport(repeatStreakThreshold: 2);
+    var streamA = Guid.Parse("11111111-1111-7111-8111-111111111111");
+    var streamB = Guid.Parse("22222222-2222-7222-8222-222222222222");
+    var details = new ClaimRepeatDetails(
+      OutboxStreams: [],
+      InboxStreams: [streamA],
+      PerspectiveStreams: [streamB],
+      OldestLeaseAge: TimeSpan.FromSeconds(42),
+      Perspectives: ["OrderSummaryPerspective"]);
+
+    report.Record(claimedAnything: true, wasRepeat: true, logger, details);
+    report.Record(claimedAnything: true, wasRepeat: true, logger, details);
+
+    var warning = logger.Entries.Single(e => e.Level == LogLevel.Warning).Message;
+    await Assert.That(warning).Contains(streamA.ToString())
+      .And.Contains(streamB.ToString())
+      .And.Contains("inbox=1")
+      .And.Contains("perspective=1")
+      .And.Contains("42")
+      .And.Contains("OrderSummaryPerspective");
+  }
+
+  [Test]
+  public async Task ARepeatStreakWithMoreThanFiveStreams_CapsLoggedStreamSamplesAsync() {
+    var logger = new CapturingLogger();
+    var report = new ClaimCycleReport(repeatStreakThreshold: 2);
+    Guid[] outbox = [Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()];
+    Guid[] inbox = [Guid.NewGuid(), Guid.NewGuid()];
+    Guid[] perspective = [Guid.NewGuid(), Guid.NewGuid()];
+    var details = new ClaimRepeatDetails(
+      OutboxStreams: outbox,
+      InboxStreams: inbox,
+      PerspectiveStreams: perspective,
+      OldestLeaseAge: TimeSpan.FromSeconds(5),
+      Perspectives: []);
+
+    report.Record(claimedAnything: true, wasRepeat: true, logger, details);
+    report.Record(claimedAnything: true, wasRepeat: true, logger, details);
+
+    var warning = logger.Entries.Single(e => e.Level == LogLevel.Warning).Message;
+    await Assert.That(warning).Contains(outbox[0].ToString())
+      .And.Contains(inbox[1].ToString());
+    await Assert.That(warning).DoesNotContain(perspective[0].ToString())
+      .Because("sample formatting caps at five stream IDs across kinds");
+  }
 }

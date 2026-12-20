@@ -183,6 +183,8 @@ public static partial class CompositeInboxFanout {
     // origin commit sequence), so repaired children must recount inside their original window.
     var identitySequences = identityComposite?.InnerCommitSequences;
     var originOverride = identityComposite?.OriginServiceId ?? Guid.Empty;
+    // #3216: an ordinary composite's envelope carries each child's origin position by ordinal.
+    var (carriedSequences, carriedVersions) = _carriedPositions(identityComposite, source);
     var children = new List<InboxMessage>();
     var count = 0;
     var droppedCount = 0;
@@ -246,7 +248,8 @@ public static partial class CompositeInboxFanout {
         // its position in the kept set, so two consumers of one composite derive the same id for one child
         // whatever each of them drops.
         var child = _buildChildInbox(
-          inner, composite, source, childHops, identityIds?[count - 1], count - 1, originOverride, identitySequences?[count - 1],
+          inner, composite, source, childHops, identityIds?[count - 1], count - 1, originOverride,
+          identitySequences?[count - 1] ?? _carried(carriedSequences, count - 1), _carried(carriedVersions, count - 1),
           serializer, eventTypeProvider, eventMarkerResolver, ephemeralModeResolver, streamIdExtractor);
         if (hasConsumer is not null && !hasConsumer(child.MessageType)) {
           // A child nobody here subscribes to would be stored, leased, fetched and then discarded at
@@ -322,6 +325,8 @@ public static partial class CompositeInboxFanout {
     // #2832: and the fingerprint each child's id was derived with, so a carried id is compared like a direct delivery.
     var identityFingerprints = identityComposite?.InnerDerivationFingerprints;
     var originOverride = identityComposite?.OriginServiceId ?? Guid.Empty;
+    // #3216: an ordinary composite's envelope carries each child's origin position by ordinal.
+    var (carriedSequences, carriedVersions) = _carriedPositions(identityComposite, source);
     var isRedelivery = composite is RedeliveryComposite;
     // #2867: a bundle its writer answered stores each child with the writer's claim, which the origin correction counts.
     var claim = composite is RedeliveryComposite { AnsweredByWriter: true } ? EventFlags.AnsweredByWriter : EventFlags.None;
@@ -390,8 +395,8 @@ public static partial class CompositeInboxFanout {
       }
 
       var sourceServiceId = originOverride != Guid.Empty ? originOverride : source.SourceServiceId;
-      var sourceCommitSequence = identitySequences?[i] ?? source.SourceCommitSequence;
-      var sourceStreamVersion = identityVersions?[i];
+      var sourceCommitSequence = identitySequences?[i] ?? _carried(carriedSequences, i) ?? source.SourceCommitSequence;
+      var sourceStreamVersion = identityVersions?[i] ?? _carried(carriedVersions, i);
       // A bundle that carries its children's original ids keeps them; otherwise the id is derived from
       // the composite, the ordinal and the wire type, so a repeated expansion is a repeat at the key. #2832: a derived
       // child carries the fingerprint of that derivation; a carried id carries the one its composite carries for it, or none.
@@ -494,6 +499,7 @@ public static partial class CompositeInboxFanout {
       int ordinal,
       Guid originOverride,
       long? sequenceOverride,
+      long? streamVersion,
       IEnvelopeSerializer serializer,
       IEventTypeProvider? eventTypeProvider,
       IEventMarkerResolver? eventMarkerResolver,
@@ -530,6 +536,7 @@ public static partial class CompositeInboxFanout {
       Hops = childHops,
       SourceServiceId = sourceServiceId,
       SourceCommitSequence = sourceCommitSequence,
+      SourceStreamVersion = streamVersion,   // #3216: the version its origin appended it at, when the composite carries it
       CausedByServiceId = source.CausedByServiceId,
       CausedByCommitSequence = source.CausedByCommitSequence,
       // Phase S: a state-only bundle's children are state-only too — event-stored and projected,
@@ -589,8 +596,22 @@ public static partial class CompositeInboxFanout {
       MessageType = messageTypeName,
       SourceServiceId = sourceServiceId,
       SourceCommitSequence = sourceCommitSequence,
+      SourceStreamVersion = streamVersion,
     };
   }
+
+  /// <summary>
+  /// #3216: the child positions an ordinary composite's envelope carries by ordinal (its children's commit sequences and
+  /// stream versions at the origin). A composite that carries its children's identity carries their positions itself, so
+  /// its envelope's are not read.
+  /// </summary>
+  private static (IReadOnlyList<long>? Sequences, IReadOnlyList<long>? Versions) _carriedPositions(
+      IIdentityPreservingComposite? identityComposite, IMessageEnvelope source) =>
+    identityComposite is null ? (source.InnerSourceCommitSequences, source.InnerSourceStreamVersions) : (null, null);
+
+  /// <summary>The position carried for the child at <paramref name="ordinal"/>, or null when none is (zero is none).</summary>
+  private static long? _carried(IReadOnlyList<long>? positions, int ordinal) =>
+    positions is not null && ordinal < positions.Count && positions[ordinal] > 0 ? positions[ordinal] : null;
 
   /// <summary>
   /// Builds the hop chain every fan-out child shares: a fresh creation hop whose <c>CausationId</c> is

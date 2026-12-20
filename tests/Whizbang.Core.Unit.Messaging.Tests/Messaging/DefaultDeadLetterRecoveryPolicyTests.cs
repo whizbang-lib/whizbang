@@ -109,6 +109,25 @@ public class DefaultDeadLetterRecoveryPolicyTests {
   }
 
   /// <summary>
+  /// A message the build had no serializer registration for fails the same way on every retry of that build, so recovery
+  /// holds it there (#3220); the replay after a deploy, not the rule, gives it its one attempt on a later build.
+  /// </summary>
+  [Test]
+  public async Task GetPolicy_SerializerRegistrationMissing_HoldsOnTheBuildThatFailedAsync() {
+    var policy = _newPolicy();
+    var result = policy.GetPolicy(_entry(MessageFailureReason.SerializerRegistrationMissing));
+    await Assert.That(result.Name).IsEqualTo("HoldUntilDeploy");
+    await Assert.That(result.MaxRecoveryAttempts).IsEqualTo(0);
+    await Assert.That(result.HoldForReviewAfterExhaustion).IsTrue();
+  }
+
+  [Test]
+  public async Task Options_ReplayMissingRegistrationsAfterDeploy_DefaultsOnAsync() {
+    await Assert.That(new DeadLetterRecoveryOptions().ReplayMissingRegistrationsAfterDeploy).IsTrue()
+      .Because("turn-key: a fixed build heals its registration-gap dead letters with no operator action");
+  }
+
+  /// <summary>
   /// A timeout establishing the context is transient, so it keeps the retry it had: it is not folded into the refusal.
   /// </summary>
   [Test]

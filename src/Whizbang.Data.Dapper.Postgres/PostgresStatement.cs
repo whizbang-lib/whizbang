@@ -8,6 +8,7 @@ using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.Dapper.Postgres;
 
+// upstream-workaround: DapperLib/DapperAOT#251
 /// <summary>
 /// The driver's statements run without Dapper: a <see cref="DbStatement"/> on the framework's command (#3136, #3150).
 /// </summary>

@@ -38,4 +38,45 @@ public class SchemaCommandTimeoutTests {
   public async Task OtherwiseTheSchemaKeepsItsOwnTenMinutesAsync(string? initConnectionString) {
     await Assert.That(SchemaCommandTimeout.Resolve(initConnectionString)).IsEqualTo(600);
   }
+
+  [Test]
+  public async Task ScopeTo_PropagatesToCommandsAndRestoresPreviousBudgetAsync() {
+    await Assert.That(SchemaCommandTimeout.Current).IsEqualTo(SchemaCommandTimeout.DEFAULT_SECONDS);
+
+    using (var outer = SchemaCommandTimeout.ScopeTo(120)) {
+      await Assert.That(SchemaCommandTimeout.Current).IsEqualTo(120);
+      await using var outerCommand = new WhizbangNpgsqlCommand("SELECT 1", null);
+      await Assert.That(outerCommand.CommandTimeout).IsEqualTo(120);
+
+      using (SchemaCommandTimeout.ScopeTo(5)) {
+        await Assert.That(SchemaCommandTimeout.Current).IsEqualTo(5);
+        await using var innerCommand = new WhizbangNpgsqlCommand("SELECT 1", null);
+        await Assert.That(innerCommand.CommandTimeout).IsEqualTo(5);
+      }
+
+      await Assert.That(SchemaCommandTimeout.Current).IsEqualTo(120);
+      outer.Dispose();
+      await Assert.That(SchemaCommandTimeout.Current).IsEqualTo(SchemaCommandTimeout.DEFAULT_SECONDS);
+    }
+
+    await Assert.That(SchemaCommandTimeout.Current).IsEqualTo(SchemaCommandTimeout.DEFAULT_SECONDS);
+  }
+
+  [Test]
+  public async Task ScopeTo_NegativeSeconds_ThrowsArgumentOutOfRangeExceptionAsync() {
+    await Assert.That(() => SchemaCommandTimeout.ScopeTo(-1)).Throws<ArgumentOutOfRangeException>();
+  }
+
+  [Test]
+  public async Task Apply_SetsCurrentSchemaBudgetOnCommandAsync() {
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT 1", null) { CommandTimeout = 30 };
+    var returned = SchemaCommandTimeout.Apply(cmd);
+    await Assert.That(returned).IsSameReferenceAs(cmd);
+    await Assert.That(cmd.CommandTimeout).IsEqualTo(SchemaCommandTimeout.DEFAULT_SECONDS);
+
+    using (SchemaCommandTimeout.ScopeTo(45)) {
+      SchemaCommandTimeout.Apply(cmd);
+      await Assert.That(cmd.CommandTimeout).IsEqualTo(45);
+    }
+  }
 }

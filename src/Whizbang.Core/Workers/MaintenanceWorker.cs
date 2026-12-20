@@ -345,15 +345,61 @@ public sealed partial class MaintenanceWorker(
     }
   }
 
+  /// <summary>
+  /// #3219: drains the sealed-epoch refold queue (#3205) and publishes the drain's reading, on every running instance and
+  /// every tick, ahead of the maintainer check and the idle gate, whatever the integrity options say.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// A commit that writes into a sealed digest epoch while another transaction holds the epoch's lock queues the refold
+  /// instead of waiting for it, wherever a sealed epoch exists. The drain used to ride the closure, which runs only with
+  /// sealing on and only once the idle gate lets the cycle through, so a host with sealing off never drained, and a busy
+  /// host, the one whose contention fills the queue, deferred it. Draining is not the fleet-wide sweep the duty guards:
+  /// each epoch is drained under a lock the drain only tries, so instances draining together never wait on each other or
+  /// refold an epoch twice, and an instance of an older release holding the duty during a rolling deploy leaves nothing
+  /// behind. A paused instance drains nothing.
+  /// </para>
+  /// <para>
+  /// An epoch still queued after two intervals outlived at least one whole tick of every instance: the drain records it
+  /// as the health fact <see cref="Observability.IntegrityHealthFacts.SEALED_EPOCH_REFOLDS_UNDRAINED"/>. A failed drain
+  /// is logged with what failed and withdraws the gauges; a canceled one is a stopping host and propagates.
+  /// </para>
+  /// </remarks>
+  /// <docs>resilience/stream-integrity#what-keeps-a-seal-true</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerSealedEpochRefoldDrainTests.cs</tests>
+  private async Task _drainSealedEpochRefoldsAsync(IServiceProvider sp, CancellationToken ct) {
+    if (sp.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>() is { IsRunning: false }) {
+      return;
+    }
+    var integrityMetrics = sp.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>();
+    try {
+      var drain = await sp.GetRequiredService<IWorkCoordinator>().DrainSealedEpochRefoldsAsync(
+        _options.SealedEpochRefoldsPerTick, 2 * TimeSpan.FromMinutes(_options.IntervalMinutes), ct).ConfigureAwait(false);
+      integrityMetrics?.UpdateSealedEpochRefoldDrain(drain);
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+      integrityMetrics?.UpdateSealedEpochRefoldDrain(null);
+      LogSealedEpochRefoldDrainFailed(_logger, ex);
+    }
+  }
+
+  [LoggerMessage(EventId = 90, Level = LogLevel.Warning,
+    Message = "Draining the sealed-epoch refold queue failed; the epochs it holds keep their stale folds, and a cut that " +
+              "reaches them waits, until a later maintenance tick drains it (#3219)")]
+  static partial void LogSealedEpochRefoldDrainFailed(ILogger logger, Exception ex);
+
   internal async Task RunMaintenanceOnceAsync(CancellationToken ct) {
     // #2910: on the maintainer, the pass and every step run on a heavy maintenance-lane slot, whose connection is closed
     // after the pass, so the backend that compiled the maintenance functions exits. Elsewhere, a plain scope.
-    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, ct).ConfigureAwait(false);
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, nameof(MaintenanceWorker), ct).ConfigureAwait(false);
     var sp = scope.ServiceProvider;
     // #2024: the integrity gauges first, on every instance and every tick, ahead of the duty check and the idle gate.
     await _refreshLedgerGaugesAsync(sp, ct).ConfigureAwait(false);
     // #2261: this instance's opened and closed buckets into the service's tally, whoever reports it.
     await _flushLedgerTallyAsync(sp, ct).ConfigureAwait(false);
+    // #3219: the sealed-epoch refold queue, on every running instance and ahead of the idle gate, whatever is configured.
+    await _drainSealedEpochRefoldsAsync(sp, ct).ConfigureAwait(false);
     // The sweep is fleet-wide work on shared tables: with the maintainer duty assigned, its holder does it
     // once, rather than every instance sweeping the same rows (#1377), as the vacuum already does
     if (!_isThisInstancesTurn(sp)) {
@@ -388,6 +434,10 @@ public sealed partial class MaintenanceWorker(
     // #2958: the safety sweep, for the same reason: a lease a release missed matters most while the service is busy,
     // which is exactly when the gated sweep below waits.
     await _releaseLapsedLeasesAsync(coordinator, ct).ConfigureAwait(false);
+    // #3217: the tick steps, on every tick and ahead of the idle gate below: light, bounded work that has to keep moving
+    // while the service is busy, such as the origin-position walk's asks. Resolved inside the isolation, so a step that
+    // cannot be built fails this task by name and never the tick.
+    await _isolatedAsync("maintenance_tick_steps", () => _runTickStepsAsync(sp, ct)).ConfigureAwait(false);
 
     if (_housekeeping is null) {
       await _runMaintenanceCycleAsync(coordinator, sp, MaintenanceRunAdmission.Ungated, ct).ConfigureAwait(false);
@@ -842,6 +892,30 @@ public sealed partial class MaintenanceWorker(
       throw;
     } catch (Exception ex) {
       LogHandledLedgerSweepFailed(_logger, keep, ex);
+    }
+  }
+
+  /// <summary>
+  /// #3217: runs the registered tick steps (<see cref="IMaintenanceTickStep"/>), in registration order, each given the
+  /// tick's context and isolated by its name: one that throws is logged and counted as a failed task, and the next runs;
+  /// cancellation is shutdown and propagates.
+  /// </summary>
+  /// <docs>fundamentals/workers/maintenance-steps#maintenance-steps</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTickStepTests.cs:ATickStep_RunsOnEveryTick_WhileTheIdleGateDefers_AndAPassStepOnlyInTheAdmittedPassAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTickStepTests.cs:ATickStepThatThrows_IsLoggedByName_AndTheNextTickStepAndThePassStillRunAsync</tests>
+  private async Task _runTickStepsAsync(IServiceProvider sp, CancellationToken ct) {
+    var steps = sp.GetServices<IMaintenanceTickStep>().ToList();
+    if (steps.Count == 0) {
+      return;
+    }
+    var context = new MaintenanceTickContext {
+      Services = sp,
+      StartedAt = (sp.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow(),
+      Interval = TimeSpan.FromMinutes(_options.IntervalMinutes),
+      CancellationToken = ct,
+    };
+    foreach (var step in steps) {
+      await _isolatedAsync(step.Name, () => step.RunTickAsync(context)).ConfigureAwait(false);
     }
   }
 
@@ -2366,6 +2440,17 @@ public sealed class MaintenanceWorkerOptions {
   /// <docs>operations/infrastructure/maintenance#a-task-that-keeps-failing-is-reported</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AStepThatRecovers_ReportsItsRecovery_AndAFreshRunCountsFromOneAsync</tests>
   public int FailedCyclesBeforeError { get; set; } = 3;
+
+  /// <summary>
+  /// The most sealed digest epochs one maintenance tick of one instance drains from the sealed-epoch refold queue
+  /// (<c>Whizbang:Workers:Maintenance:SealedEpochRefoldsPerTick</c>, default 64, #3219). A commit that writes into a sealed
+  /// epoch while its lock is held queues the refold instead of waiting (#3205); every running instance drains the queue on
+  /// every tick, oldest first, whatever the integrity options and however busy the service is. An epoch left waiting
+  /// longer than two intervals is reported as a health fact. At least 1.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#what-keeps-a-seal-true</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerSealedEpochRefoldDrainTests.cs:TheBudget_DefaultsTo64_BindsFromConfiguration_AndIsAtLeastOneAsync</tests>
+  public int SealedEpochRefoldsPerTick { get; set; } = 64;
 
   /// <summary>
   /// v0.657 slice 5: structural stuck-row sentinel killswitch. When <c>true</c>

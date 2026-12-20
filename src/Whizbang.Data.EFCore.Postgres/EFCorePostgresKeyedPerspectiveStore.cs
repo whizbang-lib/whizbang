@@ -313,10 +313,11 @@ public sealed class EFCorePostgresKeyedPerspectiveStore<TModel> : IKeyedPerspect
     return index >= 0 ? _toColumn[index](value) : value;
   }
 
-  private static string _serialize(PerspectiveMetadata metadata) =>
+  // #3139: written as this context's model writes the metadata document, aligned keys included.
+  private string _serialize(PerspectiveMetadata metadata) =>
     System.Text.Json.JsonSerializer.Serialize(
       metadata,
-      Perspectives.PerspectiveDocumentSerialization.Options.GetTypeInfo(typeof(PerspectiveMetadata)));
+      Perspectives.DocumentKeyAgreement.DocumentOptionsFor(_context.Model).GetTypeInfo(typeof(PerspectiveMetadata)));
 
   private IQueryable<PerspectiveRow<TModel>> _rows() => _context.Set<PerspectiveRow<TModel>>().AsNoTracking();
 

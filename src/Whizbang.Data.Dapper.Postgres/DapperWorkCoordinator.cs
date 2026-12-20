@@ -102,6 +102,7 @@ public partial class DapperWorkCoordinator(
     var prefix = await _prefixAsync(connection, cancellationToken);
     // #2958: the release queues a doorbell for each live owner of what it released; rung after the call commits.
     using var doorbells = Whizbang.Data.Postgres.DoorbellRinger.Watch(__scope.Connection);
+    // upstream-workaround: DapperLib/DapperAOT#251
     // #3136: a command of its own, not Dapper: the call is cancellable and its SQL carries the schema, which Dapper.AOT
     // cannot generate together.
     await using (var deregister = __scope.Connection.CreateCoordinatorCommand()) {
@@ -1149,6 +1150,7 @@ public partial class DapperWorkCoordinator(
 
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var prefix = await _prefixAsync(__scope.Connection, cancellationToken);
+    // upstream-workaround: DapperLib/DapperAOT#251
     // #3136: a command of its own, not Dapper: the call is cancellable and its SQL carries the schema, which Dapper.AOT
     // cannot generate together.
     await using var flagged = __scope.Connection.CreateCoordinatorCommand();
@@ -1753,7 +1755,9 @@ public partial class DapperWorkCoordinator(
           prefix + "claim_work(@Id, @Svc, @Host, @Pid, @Max, @Part, @Lease, @Fresh, @Rows, @Steal, @Persp, "
           + "p_assignment_epoch => @AssignmentEpoch, p_assignment_revision => @AssignmentRevision, p_alive_lock_held => @AliveLockHeld, "
           + "p_lifecycle_phase => @LifecyclePhase, p_acquire_inbox => @AcquireInbox, p_derivation_scheme => @DerivationScheme, "
-          + "p_drain_stores => @DrainStores, p_minimum_share => @MinimumWorkShare, p_outbox_head_overfetch => @OutboxHeadOverfetch)",
+          + "p_drain_stores => @DrainStores, p_minimum_share => @MinimumWorkShare, p_outbox_head_overfetch => @OutboxHeadOverfetch, "
+          + "p_in_flight_outbox_streams => @InFlightOutboxStreams, p_in_flight_inbox_streams => @InFlightInboxStreams, "
+          + "p_in_flight_perspective_streams => @InFlightPerspectiveStreams)",
           "@Id", "@Part", epochColumn: "PartitionEpoch", partitionColumn: "TenurePartition"),
         new {
           Id = request.InstanceId,
@@ -1785,6 +1789,10 @@ public partial class DapperWorkCoordinator(
           request.MinimumWorkShare,
           // 1340 (#3104): how many candidate rows per outbox stream head the claim reads, as the host configured.
           request.OutboxHeadOverfetch,
+          // 1486 (#3194): leased streams whose drain/rewind/dispatch is actively in flight on this instance.
+          InFlightOutboxStreams = request.InFlightOutboxStreams?.Count > 0 ? request.InFlightOutboxStreams.ToArray() : null,
+          InFlightInboxStreams = request.InFlightInboxStreams?.Count > 0 ? request.InFlightInboxStreams.ToArray() : null,
+          InFlightPerspectiveStreams = request.InFlightPerspectiveStreams?.Count > 0 ? request.InFlightPerspectiveStreams.ToArray() : null,
         },
         commandTimeout: CoordinatorCommandTimeout.SECONDS);
     } finally {

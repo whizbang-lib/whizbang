@@ -20,12 +20,25 @@
          GraphQL over HTTP (MapGraphQL). -->
     <PackageReference Include="HotChocolate" />
     <PackageReference Include="HotChocolate.Data" />
+    <!-- HotChocolate's source generator (#3142): it writes the resolvers of the transport's own query fields, so none is
+         bound by reflection, which native AOT cannot run. A build-time tool only; consumers add it for their own types. -->
+    <PackageReference Include="HotChocolate.Types.Analyzers" PrivateAssets="all" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../Whizbang.Core/Whizbang.Core.csproj" />
     <ProjectReference Include="../Whizbang.Transports.Mutations/Whizbang.Transports.Mutations.csproj" />
+  </ItemGroup>
+
+  <!-- upstream-workaround: ChilliCream/graphql-platform#10566
+       The trimming roots HotChocolate 16 needs under native AOT, shipped to every consumer (#3142): buildTransitive is
+       imported for a direct and a transitive reference alike. They root whole HotChocolate and GreenDonut assemblies, so
+       a native binary is bigger; they go once https://github.com/ChilliCream/graphql-platform/issues/10566 is fixed. -->
+  <ItemGroup>
+    <None Include="buildTransitive\SoftwareExtravaganza.Whizbang.Transports.HotChocolate.targets" Pack="true" PackagePath="buildTransitive\SoftwareExtravaganza.Whizbang.Transports.HotChocolate.targets" CopyToOutputDirectory="Never" />
+    <None Include="buildTransitive\Whizbang.Transports.HotChocolate.ILLink.xml" Pack="true" PackagePath="buildTransitive\Whizbang.Transports.HotChocolate.ILLink.xml" CopyToOutputDirectory="Never" />
+    <None Include="buildTransitive\Whizbang.Transports.HotChocolate.AspNetCore.ILLink.xml" Pack="true" PackagePath="buildTransitive\Whizbang.Transports.HotChocolate.AspNetCore.ILLink.xml" CopyToOutputDirectory="Never" />
   </ItemGroup>
 
   <ItemGroup>

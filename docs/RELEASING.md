@@ -128,7 +128,9 @@ job fails it on every path. The rules are `.github/scripts/Test-CiResult.ps1`, t
 changes` answers `native-aot` from `.github/native-aot-paths.txt`: when no changed file is listed there, the job is
 skipped and the gate counts the skip as a pass, so an unrelated change is not held up; when one is (and in the merge
 queue, on a dispatch, on a release-branch push, or when the diff cannot be read), it must be green. A failed run fails
-the gate on every path. The hotfix publish requires it too, and a failed run stops the alpha publish.
+the gate on every path. The hotfix publish requires it too, and a failed run stops the alpha publish. `Test · Native
+AOT GraphQL` (#3142) follows the same rules with its own answer, `native-aot-graphql`, from
+`.github/native-aot-graphql-paths.txt`.
 
 **A release-branch push always builds and packs** (#1208). Its run is the one the stable publish
 promotes packages from and the release PR takes coverage from, so `Plan · Detect changes` treats every

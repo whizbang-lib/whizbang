@@ -5,24 +5,30 @@
 // DO NOT EDIT - Changes will be overwritten
 #endregion
 
+using System.Linq;
 using HotChocolate;
 using HotChocolate.Data;
 using HotChocolate.Execution.Configuration;
 using HotChocolate.Types;
+using HotChocolate.Types.Pagination;
 using Microsoft.Extensions.DependencyInjection;
 using Whizbang.Core.Lenses;
 
 namespace __NAMESPACE__;
 
 /// <summary>
-/// Generated GraphQL query type extension for Whizbang Lenses.
-/// Provides query fields for each lens marked with [GraphQLLens].
+/// Generated GraphQL query fields for Whizbang Lenses: one field for each lens marked with [GraphQLLens], added to
+/// the query type. Each field resolves its lens through a delegate written here, so HotChocolate binds nothing by
+/// reflection, which native AOT cannot run.
 /// </summary>
-[ExtendObjectType(typeof(Query))]
-public sealed class WhizbangLensQueryTypeExtension {
-  #region LENS_QUERY_METHODS
-  // Lens query methods will be generated here
-  #endregion
+public sealed class WhizbangLensQueryTypeExtension : ObjectTypeExtension {
+  /// <inheritdoc />
+  protected override void Configure(IObjectTypeDescriptor descriptor) {
+    descriptor.Name(OperationTypeNames.Query);
+    #region LENS_QUERY_METHODS
+    // Lens query fields will be generated here
+    #endregion
+  }
 }
 
 #region LENS_ROW_TYPES
@@ -41,7 +47,13 @@ public static class WhizbangLensRegistrationExtensions {
   /// <returns>The builder for chaining.</returns>
   public static IRequestExecutorBuilder AddWhizbangLensQueries(
       this IRequestExecutorBuilder builder) {
-    builder.AddTypeExtension<WhizbangLensQueryTypeExtension>();
+    // Added once, however often this is called: a second copy of the extension would declare every field twice.
+    if (builder.Services.Any(service => service.ServiceType == typeof(WhizbangLensQueriesAdded)
+        && ((WhizbangLensQueriesAdded)service.ImplementationInstance!).SchemaName == builder.Name)) {
+      return builder;
+    }
+    builder.Services.AddSingleton(new WhizbangLensQueriesAdded(builder.Name));
+    builder.AddTypeExtension(new WhizbangLensQueryTypeExtension());
 
     #region LENS_TYPE_REGISTRATIONS
     // Additional type registrations will be generated here
@@ -49,6 +61,8 @@ public static class WhizbangLensRegistrationExtensions {
 
     return builder;
   }
+
+  private sealed record WhizbangLensQueriesAdded(string SchemaName);
 }
 
 /// <summary>

@@ -1,0 +1,62 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    A receiving service composed of every package Whizbang ships (#3221): compiled with the Whizbang generators and
+    referencing each runtime package, as a consumer service that takes them all is. Its tests check what holds across
+    packages, which no package's own suite can see: that every framework message type, and every payload the transports
+    put in an envelope, resolves by its wire name on receive. FrameworkWireNameTests also fails when a runtime package
+    in src/ is missing from the references below, so a new package cannot be left out of the check.
+  -->
+  <PropertyGroup>
+    <!-- HotChocolate.AspNetCore adds global usings (HotChocolate, GreenDonut) to a project that references it directly,
+         which make System.IO.Path and KeyNotFoundException ambiguous here. -->
+    <HotChocolateImplicitUsings>disable</HotChocolateImplicitUsings>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <WhizbangTestTags>Component</WhizbangTestTags>
+    <!-- Component: the package check reads the project files under src/ from the real file system (docs/TEST-PROJECTS.md). -->
+    <WhizbangTestType>Component</WhizbangTestType>
+    <!-- Suppress CA1707: Test method names use underscores for readability (Given_When_Then pattern) -->
+    <NoWarn>$(NoWarn);CA1707</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The consumer-side generators, as a receiving service has them: its generated module initializer activates every
+         referenced turnkey package (Whizbang.Core's analyzer reference does not flow transitively). -->
+    <ProjectReference Include="../../src/Whizbang.Generators/Whizbang.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Every runtime package in src/ (packable, not an analyzer). FrameworkWireNameTests fails when one is missing. -->
+    <ProjectReference Include="../../src/Whizbang.Archive.AzureBlob/Whizbang.Archive.AzureBlob.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Central.AzureKeyVault/Whizbang.Central.AzureKeyVault.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Central.Client/Whizbang.Central.Client.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Central/Whizbang.Central.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Core/Whizbang.Core.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Data.Dapper.Custom/Whizbang.Data.Dapper.Custom.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Data.Dapper.Postgres/Whizbang.Data.Dapper.Postgres.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Data.Dapper.Sqlite/Whizbang.Data.Dapper.Sqlite.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Data.EFCore.Custom/Whizbang.Data.EFCore.Custom.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Data.EFCore.Postgres/Whizbang.Data.EFCore.Postgres.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Data.Postgres/Whizbang.Data.Postgres.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Data.Schema/Whizbang.Data.Schema.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Hosting.AspNet/Whizbang.Hosting.AspNet.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Hosting.Azure.ServiceBus/Whizbang.Hosting.Azure.ServiceBus.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Hosting.RabbitMQ/Whizbang.Hosting.RabbitMQ.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Observability/Whizbang.Observability.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Offloads.AzureBlob/Whizbang.Offloads.AzureBlob.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Offloads.InMemory/Whizbang.Offloads.InMemory.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Rules/Whizbang.Rules.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Sagas.Contracts/Whizbang.Sagas.Contracts.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Sagas/Whizbang.Sagas.csproj" />
+    <ProjectReference Include="../../src/Whizbang.SignalR/Whizbang.SignalR.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Storage.AzureBlob/Whizbang.Storage.AzureBlob.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Transports.AzureServiceBus/Whizbang.Transports.AzureServiceBus.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Transports.FastEndpoints/Whizbang.Transports.FastEndpoints.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Transports.HotChocolate/Whizbang.Transports.HotChocolate.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Transports.Mutations/Whizbang.Transports.Mutations.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Transports.RabbitMQ/Whizbang.Transports.RabbitMQ.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
+    <PackageReference Include="TUnit" />
+  </ItemGroup>
+</Project>

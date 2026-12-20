@@ -197,6 +197,11 @@ public partial class DeadLetterRecoveryWorker(
           _logNoRecoveryServiceOnce();
         } else {
           var scheduled = await svc.ResetForGenerationAsync(current, _options.GenerationReplayStaggerMinutes, stoppingToken).ConfigureAwait(false);
+          // #3220: held rows whose failure a new build can fix are re-offered once, beside the pending rows.
+          if (_options.ReplayMissingRegistrationsAfterDeploy) {
+            scheduled += await svc.ReplayHeldForGenerationAsync(
+              current, _replayedAfterDeploy, _options.GenerationReplayStaggerMinutes, stoppingToken).ConfigureAwait(false);
+          }
           if (scheduled > 0) {
             Interlocked.Add(ref _totalGenerationReplays, scheduled);
             LogGenerationReplay(_logger, scheduled, current);
@@ -663,7 +668,10 @@ public partial class DeadLetterRecoveryWorker(
         // transition to terminal state per HoldForReviewAfterExhaustion. #3080: a probe of a running campaign gets one
         // attempt whatever its reason's rule allows, since it is the campaign's evidence; a rule of no attempts re-held
         // every probe before it ran, and the campaign never concluded.
-        var maxAttempts = probes.Contains(entry.DeadLetterId) ? Math.Max(rule.MaxRecoveryAttempts, 1) : rule.MaxRecoveryAttempts;
+        // #3220: so does a row the replay after a deploy re-offered, dead-lettered by an earlier build for a gap this one may fix.
+        var maxAttempts = probes.Contains(entry.DeadLetterId) || _isReplayedAfterDeploy(entry)
+          ? Math.Max(rule.MaxRecoveryAttempts, 1)
+          : rule.MaxRecoveryAttempts;
         if (entry.RecoveryAttempts >= maxAttempts) {
           // #681: a proven-safe cohort keeps its fresh attempt instead of re-quarantining.
           // Failure still paces itself: a failed re-drive schedules the policy cooldown, so
@@ -742,6 +750,21 @@ public partial class DeadLetterRecoveryWorker(
       }
     }
   }
+
+  /// <summary>The failure reasons whose held rows the first start of a later build replays once (#3220).</summary>
+  private static readonly IReadOnlyList<MessageFailureReason> _replayedAfterDeploy = [MessageFailureReason.SerializerRegistrationMissing];
+
+  /// <summary>
+  /// Whether the entry is a row the replay after a deploy gives one attempt (#3220): one of its reasons, dead-lettered by
+  /// an earlier build. Its own build's rows are held by their rule, as a retry there fails the same way.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/MissingRegistrationReplayWorkerTests.cs:AReplayedRowOfAnEarlierBuild_IsGivenItsOneAttempt_ThoughItsRuleAllowsNoneAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/MissingRegistrationReplayWorkerTests.cs:ARowOfThisBuild_IsHeld_NotRetriedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/MissingRegistrationReplayWorkerTests.cs:WithTheSwitchOff_NothingIsReplayed_AndAnEarlierBuildsRowIsHeldAsync</tests>
+  private bool _isReplayedAfterDeploy(DeadLetterEntry entry) =>
+    _options.ReplayMissingRegistrationsAfterDeploy
+    && _replayedAfterDeploy.Contains(entry.FailureReason)
+    && !string.Equals(entry.Generation, _generationProvider.GetGeneration(), StringComparison.Ordinal);
 
   /// <summary>Whether the entry is an inbox or broker dead letter, which re-enters through the inbox's arrival path.</summary>
   private static bool _reentersThroughTheInbox(DeadLetterEntry entry) =>

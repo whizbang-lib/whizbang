@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Copyright (c) whizbang-lib contributors.
      SPDX-License-Identifier: MIT -->
+<!-- upstream-workaround: ChilliCream/graphql-platform#10566 -->
 <!-- Roots for HotChocolate 16 under native AOT (#3138). HotChocolate creates its schema type interceptors from a Type it
      keeps without trimming annotations, so the native compiler drops their constructors and schema creation fails
      ("A suitable constructor for type 'HotChocolate.Fetching.DataLoaderRootFieldTypeInterceptor' could not be

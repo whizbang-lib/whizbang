@@ -96,7 +96,7 @@ public sealed partial class SubscriptionBackfillWorker(
 
     // #2910: on the maintainer, the tick runs on a heavy maintenance-lane slot, behind any heavy step, since nothing
     // waits on it; it is light work, so it ends its cycle as light below and the slot recycles at its cap.
-    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, cancellationToken).ConfigureAwait(false);
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Heavy, nameof(SubscriptionBackfillWorker), cancellationToken).ConfigureAwait(false);
     var services = scope.ServiceProvider;
     if (!MaintainerDuty.IsThisInstancesTurn(services)) {
       return false;
@@ -156,7 +156,8 @@ public sealed partial class SubscriptionBackfillWorker(
     }
 
     var claims = await coordinator.GetIntegrityDomainClaimsAsync(cancellationToken).ConfigureAwait(false);
-    var sender = new BackfillSender(transport, serializer, instanceProvider, requester, replyTopic);
+    // #3215: bounded by the transport's message size limit, as every integrity message is.
+    var sender = new BackfillSender(IntegrityWire.From(services, transport, serializer, _options, _time), requester, replyTopic);
     var window = _options.BackfillWindowSize;
     var slots = _options.BackfillMaxConcurrentWindows - inFlight;
     var sent = 0;
@@ -182,8 +183,7 @@ public sealed partial class SubscriptionBackfillWorker(
   }
 
   /// <summary>What the tick sends windows with, resolved once per tick.</summary>
-  private readonly record struct BackfillSender(
-    ITransport Transport, IEnvelopeSerializer Serializer, IServiceInstanceProvider InstanceProvider, string Requester, string ReplyTopic);
+  private readonly record struct BackfillSender(IntegrityWire Wire, string Requester, string ReplyTopic);
 
   /// <summary>Ends a backfill whose window went unanswered through every attempt.</summary>
   private async Task _endUnansweredAsync(
@@ -226,10 +226,7 @@ public sealed partial class SubscriptionBackfillWorker(
     await coordinator.MarkSubscriptionBackfillWindowRequestedAsync(
       backfill.BackfillId, number, now, now.AddMinutes(_options.RepairAnswerTimeoutMinutes), cancellationToken).ConfigureAwait(false);
     try {
-      await RedeliveryRequestDispatch.PublishAsync(
-        sender.Transport, sender.Serializer, sender.InstanceProvider, command, destination.Value.Target, destination.Value.Destination, now,
-        cancellationToken)
-        .ConfigureAwait(false);
+      await sender.Wire.PublishAsync(command, destination.Value, cancellationToken).ConfigureAwait(false);
     } catch (OperationCanceledException) {
       throw;
     } catch (Exception ex) {
@@ -246,19 +243,18 @@ public sealed partial class SubscriptionBackfillWorker(
   /// Where a backfill's window goes: the owner's announced request address, directed at it; for a backfill with no known
   /// owner, the shared topic every service reads, broadcast. Null when the owner has no address to send to.
   /// </summary>
-  private (string? Target, TransportDestination Destination)? _destination(
+  private IntegrityWireAddress? _destination(
       SubscriptionBackfillCursor backfill, IReadOnlyList<IntegrityDomainClaim> claims, IServiceProvider services) {
     if (backfill.OwnerServiceId == Guid.Empty) {
       // Never null: the reply topic resolved, so the service consumes a destination to broadcast on.
       var broadcast = RepairTopicResolver.ResolveBroadcast(_options.RepairTopic, services)!;
-      return (null, IntegrityControlDestination.For(broadcast, backfill.BackfillId, typeof(RequestRedeliveryCommand), _options));
+      return new IntegrityWireAddress(null, broadcast, backfill.BackfillId);
     }
     var claim = claims.FirstOrDefault(c => c.OwnerServiceId == backfill.OwnerServiceId && !string.IsNullOrEmpty(c.RequestTopic));
     if (claim is null) {
       return null;
     }
-    return (backfill.OwnerServiceName,
-      IntegrityControlDestination.For(claim.RequestTopic!, backfill.BackfillId, typeof(RequestRedeliveryCommand), _options));
+    return new IntegrityWireAddress(backfill.OwnerServiceName, claim.RequestTopic!, backfill.BackfillId);
   }
 
   [LoggerMessage(Level = LogLevel.Information,

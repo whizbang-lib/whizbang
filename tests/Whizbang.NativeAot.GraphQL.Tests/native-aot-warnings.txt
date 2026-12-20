@@ -1,0 +1,39 @@
+# Copyright (c) whizbang-lib contributors.
+# SPDX-License-Identifier: MIT
+#
+# The trim and AOT warnings the native publish of this host reports today (#3142), compared with the publish log by
+# .github/scripts/Test-NativeAotWarningBaseline.ps1 in Test · Native AOT GraphQL. A warning not listed here fails the
+# job, and so does an entry the publish no longer reports: this list only shrinks. Never add an entry to get a change
+# through; a new warning from Whizbang or from this host is a reflection path to fix.
+#
+# Format: one warning per line as "ILnnnn: text", with the file, line, project and help link removed (the script's
+# ConvertTo-IlWarningKey), sorted. Derived from a native publish on linux-x64 (dotnet publish -fileLoggerParameters).
+#
+# What each one is:
+# - IL2104 and IL3053: HotChocolate 16 and GreenDonut are not annotated for trimming and native AOT. With the default
+#   TrimmerSingleWarn each package assembly is reported once; the assemblies are kept whole by the package's
+#   buildTransitive trimming roots (ChilliCream/graphql-platform#10566), and what still fails at run time is asserted by
+#   ValueTypeFilterKnownFailureTests (ChilliCream/graphql-platform#11410).
+# - IL3000 and IL3002: HotChocolate's XML documentation lookup reads Assembly.Location and CodeBase, which a native
+#   binary does not have; it finds no documentation file and goes on. Reported per call site: single-file warnings are
+#   not folded into a per-assembly one.
+# - IL2080 in Whizbang.NativeAot.GraphQL.Tests.CatalogQueries: HotChocolate's source generator output, not this host's
+#   code. The Initialize it writes for a [QueryType] method with [UseFiltering] or [UseSorting] calls Type.GetMethod on
+#   a Type it holds without annotations; every consumer that writes such a query gets this warning in its own assembly.
+
+IL2080: Whizbang.NativeAot.GraphQL.Tests.CatalogQueries.<>c.<Initialize>b__2_1(IDescriptorExtension`1<ObjectFieldConfiguration>,ValueTuple`2<CatalogQueries.__Resolvers,Type>): 'this' argument does not satisfy 'DynamicallyAccessedMemberTypes.PublicMethods', 'DynamicallyAccessedMemberTypes.NonPublicMethods' in call to 'System.Type.GetMethod(String,BindingFlags,Type[])'. The field 'System.ValueTuple`2<CatalogQueries.__Resolvers,Type>.Item2' does not have matching annotations. The source value must declare at least the same requirements as those declared on the target location it is assigned to.
+IL2104: Assembly 'GreenDonut.Data' produced trim warnings.
+IL2104: Assembly 'GreenDonut' produced trim warnings.
+IL2104: Assembly 'HotChocolate.Data' produced trim warnings.
+IL2104: Assembly 'HotChocolate.Execution.Projections' produced trim warnings.
+IL2104: Assembly 'HotChocolate.Types.CursorPagination' produced trim warnings.
+IL2104: Assembly 'HotChocolate.Types.Errors' produced trim warnings.
+IL2104: Assembly 'HotChocolate.Types' produced trim warnings.
+IL3000: HotChocolate.Types.Descriptors.XmlDocumentationFileResolver.GetXmlDocumentationPath(Assembly): 'System.Reflection.Assembly.Location.get' always returns an empty string for assemblies embedded in a single-file app. If the path to the app directory is needed, consider calling 'System.AppContext.BaseDirectory'.
+IL3002: HotChocolate.Types.Descriptors.XmlDocumentationFileResolver.GetXmlDocumentationPath(Assembly): Using member 'System.Reflection.Assembly.CodeBase.get' which has 'RequiresAssemblyFilesAttribute' can break functionality when embedded in a single-file app. This member throws an exception for assemblies embedded in a single-file app.
+IL3053: Assembly 'GreenDonut.Data' produced AOT analysis warnings.
+IL3053: Assembly 'HotChocolate.Data' produced AOT analysis warnings.
+IL3053: Assembly 'HotChocolate.Execution.Projections' produced AOT analysis warnings.
+IL3053: Assembly 'HotChocolate.Types.CursorPagination' produced AOT analysis warnings.
+IL3053: Assembly 'HotChocolate.Types.Errors' produced AOT analysis warnings.
+IL3053: Assembly 'HotChocolate.Types' produced AOT analysis warnings.

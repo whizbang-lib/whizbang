@@ -126,7 +126,7 @@ public sealed partial class IntegrityDeliveryWorker(
   internal async Task<Pass> RunPassAsync(CancellationToken cancellationToken) {
     // #2910: on the maintainer, the drain runs on the reserved light slot, so a heavy step never delays it; each
     // delivery's own scope is a child on the same slot.
-    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Light, cancellationToken).ConfigureAwait(false);
+    await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Light, nameof(IntegrityDeliveryWorker), cancellationToken).ConfigureAwait(false);
     var services = scope.ServiceProvider;
     if (!MaintainerDuty.IsThisInstancesTurn(services)) {
       return new Pass(PassOutcome.NotThisInstancesTurn);

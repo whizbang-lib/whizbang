@@ -44,13 +44,16 @@ public static class DeclaredKeyShapes {
 
     // Every perspective row has a table, and at least its scope column.
     return [.. model.GetEntityTypes()
-      .Where(e => _isPerspectiveRow(e.ClrType))
+      .Where(e => IsPerspectiveRow(e.ClrType))
       .Select(e => new DeclaredKeyTable(PerspectiveRowTables.TableOf(e)!, _columnsOf(e, documentOptions)))
       .Where(t => t.Columns.Count > 0)
       .OrderBy(t => t.Table, StringComparer.Ordinal)];
   }
 
-  private static bool _isPerspectiveRow(Type type) =>
+  /// <summary>Whether <paramref name="type"/> is a <see cref="PerspectiveRow{TModel}"/>.</summary>
+  /// <param name="type">The entity's CLR type.</param>
+  /// <returns>True for a perspective row.</returns>
+  internal static bool IsPerspectiveRow(Type type) =>
     type.IsGenericType && type.GetGenericTypeDefinition() == typeof(PerspectiveRow<>);
 
   private static List<DeclaredKeyColumn> _columnsOf(IEntityType rowType, JsonSerializerOptions documentOptions) {

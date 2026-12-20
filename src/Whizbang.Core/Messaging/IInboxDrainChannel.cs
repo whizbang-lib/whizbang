@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Collections.Concurrent;
 using System.Threading.Channels;
 
 namespace Whizbang.Core.Messaging;
@@ -46,10 +45,17 @@ public interface IInboxDrainChannel {
 /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
 public sealed class InboxDrainChannel : IInboxDrainChannel {
   private readonly Channel<Guid> _channel;
-  private readonly ConcurrentDictionary<Guid, byte> _inFlight = new();
+  private readonly InFlightDrainMarkers _inFlight;
 
   /// <summary>Unbounded channel — drain stream IDs are small and bounded by the active stream set.</summary>
-  public InboxDrainChannel() {
+  public InboxDrainChannel() : this(null, InFlightDrainMarkers.DefaultMaxAge) { }
+
+  /// <summary>Unbounded channel with a custom clock.</summary>
+  public InboxDrainChannel(TimeProvider? timeProvider) : this(timeProvider, InFlightDrainMarkers.DefaultMaxAge) { }
+
+  /// <summary>Unbounded channel with a custom clock and in-flight marker expiration.</summary>
+  public InboxDrainChannel(TimeProvider? timeProvider, TimeSpan inFlightMaxAge) {
+    _inFlight = new InFlightDrainMarkers(timeProvider, inFlightMaxAge);
     _channel = Channel.CreateUnbounded<Guid>(new UnboundedChannelOptions {
       SingleReader = false,
       SingleWriter = false,
@@ -68,14 +74,14 @@ public sealed class InboxDrainChannel : IInboxDrainChannel {
   public bool TryWrite(Guid streamId) => _channel.Writer.TryWrite(streamId);
 
   /// <inheritdoc />
-  public bool IsInFlight(Guid streamId) => _inFlight.ContainsKey(streamId);
+  public bool IsInFlight(Guid streamId) => _inFlight.Contains(streamId);
 
   /// <inheritdoc />
-  public void MarkDraining(Guid streamId) => _inFlight[streamId] = 1;
+  public void MarkDraining(Guid streamId) => _inFlight.Mark(streamId);
 
   /// <inheritdoc />
-  public void MarkDrained(Guid streamId) => _inFlight.TryRemove(streamId, out _);
+  public void MarkDrained(Guid streamId) => _inFlight.Clear(streamId);
 
   /// <inheritdoc />
-  public IEnumerable<Guid> InFlightStreams => _inFlight.Keys;
+  public IEnumerable<Guid> InFlightStreams => _inFlight.Streams;
 }

@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- https://learn.microsoft.com/dotnet/fundamentals/package-validation/diagnostic-ids -->
+<!-- #3142: WhizbangStartupQueries and WhizbangApplyStackQueries are written by HotChocolate's source generator now and
+     are internal: AddWhizbangStartupStatus() and AddWhizbangApplyStacks() are the way to add their fields.
+     GraphQLLensScopeResolver.OPTIONS_CONTEXT_KEY is gone with HotChocolate 15's schema context data; the options are
+     on the descriptor context's features. The upgrade note is in changelog.d/3142.md. -->
+<Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:Whizbang.Transports.HotChocolate.WhizbangApplyStackQueries</Target>
+    <Left>lib/net10.0/Whizbang.Transports.HotChocolate.dll</Left>
+    <Right>lib/net10.0/Whizbang.Transports.HotChocolate.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:Whizbang.Transports.HotChocolate.WhizbangApplyStackQueries</Target>
+    <Left>lib/net11.0/Whizbang.Transports.HotChocolate.dll</Left>
+    <Right>lib/net11.0/Whizbang.Transports.HotChocolate.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:Whizbang.Transports.HotChocolate.WhizbangStartupQueries</Target>
+    <Left>lib/net10.0/Whizbang.Transports.HotChocolate.dll</Left>
+    <Right>lib/net10.0/Whizbang.Transports.HotChocolate.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:Whizbang.Transports.HotChocolate.WhizbangStartupQueries</Target>
+    <Left>lib/net11.0/Whizbang.Transports.HotChocolate.dll</Left>
+    <Right>lib/net11.0/Whizbang.Transports.HotChocolate.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>F:Whizbang.Transports.HotChocolate.GraphQLLensScopeResolver.OPTIONS_CONTEXT_KEY</Target>
+    <Left>lib/net10.0/Whizbang.Transports.HotChocolate.dll</Left>
+    <Right>lib/net10.0/Whizbang.Transports.HotChocolate.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>F:Whizbang.Transports.HotChocolate.GraphQLLensScopeResolver.OPTIONS_CONTEXT_KEY</Target>
+    <Left>lib/net11.0/Whizbang.Transports.HotChocolate.dll</Left>
+    <Right>lib/net11.0/Whizbang.Transports.HotChocolate.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+</Suppressions>

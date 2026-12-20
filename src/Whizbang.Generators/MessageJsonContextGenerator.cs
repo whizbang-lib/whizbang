@@ -2407,7 +2407,14 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     // #2832: the fingerprint of the inputs a derived id came from, so a receiver's store can tell a retry from a
     // collision. Omitted when null, so a message with a minted id puts nothing new on the wire.
     ("DerivationFingerprint", "DerivationFingerprint", "dfp", "int?", true),
+    // #3216: an ordinary composite's child positions by ordinal. Omitted when null, so every other message puts nothing
+    // new on the wire.
+    ("InnerSourceCommitSequences", "InnerSourceCommitSequences", "iseq", POSITION_LIST_TYPE, true),
+    ("InnerSourceStreamVersions", "InnerSourceStreamVersions", "iver", POSITION_LIST_TYPE, true),
   ];
+
+  /// <summary>The type of an envelope's list of child positions (#3216), as generated code spells it.</summary>
+  private const string POSITION_LIST_TYPE = "global::System.Collections.Generic.List<long>?";
 
   /// <summary>Appends the init-only envelope fields as read-only properties (indices 6 onward).</summary>
   private static void _appendInitOnlyEnvelopeProperties(StringBuilder sb, string propertyCreationSnippet) {
@@ -2442,7 +2449,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       sb.AppendLine($"  ctorParams[{position}] = new JsonParameterInfoValues {{");
       sb.AppendLine($"    Name = \"{field.ParameterName}\",");
       // typeof() takes no nullable reference annotation: string? is typeof(string).
-      var parameterType = field.Type == "string?" ? "string" : field.Type;
+      var parameterType = field.Type is "string?" or POSITION_LIST_TYPE ? field.Type.TrimEnd('?') : field.Type;
       sb.AppendLine($"    ParameterType = typeof({parameterType}),");
       sb.AppendLine($"    Position = {position},");
       sb.AppendLine($"    HasDefaultValue = {(isVersion ? "true" : "false")},");

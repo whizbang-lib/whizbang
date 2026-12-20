@@ -47,7 +47,7 @@ public class WhizbangIdSchemaTimingTests {
     await Assert.That(sdl).Contains("scalar UntouchedOrderId");
     await Assert.That(sdl).DoesNotContain("input UntouchedOrderIdInput");
 
-    var result = (IOperationResult)await executor.ExecuteAsync($"{{ untouched(id: \"{V4}\") }}");
+    var result = (OperationResult)await executor.ExecuteAsync($"{{ untouched(id: \"{V4}\") }}");
 
     await Assert.That(result.ToJson()).Contains("UntouchedOrderId requires UUIDv7");
     await Assert.That(result.ToJson()).Contains("WHIZBANG_INVALID_ID");
