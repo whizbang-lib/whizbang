@@ -19,9 +19,9 @@ builder.Services.AddWhizbangDispatcher();
 var app = builder.Build();
 
 // 3. Minimal API RequestDelegate depends solely on IDispatcher and AOT JSON contexts.
-app.MapPost("/quotes", (RequestDelegate)(async http => {
+app.MapPost("/cart/discount", (RequestDelegate)(async http => {
   var request = await http.Request.ReadFromJsonAsync(
-    StorefrontJsonContext.Default.CalculateQuote,
+    StorefrontJsonContext.Default.ApplyDiscount,
     http.RequestAborted);
   if (request is null) {
     http.Response.StatusCode = StatusCodes.Status400BadRequest;
@@ -29,10 +29,10 @@ app.MapPost("/quotes", (RequestDelegate)(async http => {
   }
 
   var dispatcher = http.RequestServices.GetRequiredService<IDispatcher>();
-  var quote = await dispatcher.LocalInvokeAsync<CalculateQuote, QuoteCalculated>(request);
+  var updated = await dispatcher.LocalInvokeAsync<ApplyDiscount, DiscountApplied>(request);
   await http.Response.WriteAsJsonAsync(
-    quote,
-    StorefrontJsonContext.Default.QuoteCalculated,
+    updated,
+    StorefrontJsonContext.Default.DiscountApplied,
     cancellationToken: http.RequestAborted);
 }));
 

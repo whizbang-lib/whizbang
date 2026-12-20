@@ -14,9 +14,9 @@ using Whizbang.Core.Observability;
 namespace Storefront.Api.Tests;
 
 /// <summary>
-/// Verifies the Tutorial 01 e-commerce storefront quote sample using TUnit.
+/// Verifies the Tutorial 01 e-commerce storefront promo discount sample using TUnit.
 /// </summary>
-public class QuoteTests {
+public class DiscountTests {
   private static IDispatcher _createDispatcher() {
     var services = new ServiceCollection();
     services.AddSingleton<IServiceInstanceProvider>(
@@ -29,36 +29,36 @@ public class QuoteTests {
   [Test]
   public async Task LocalInvokeAsync_Welcome10Promo_Applies10PercentDiscountAsync() {
     var dispatcher = _createDispatcher();
-    var customerId = Guid.NewGuid();
+    var cartId = Guid.NewGuid();
 
-    var quote = await dispatcher.LocalInvokeAsync<QuoteCalculated>(
-      new CalculateQuote(customerId, Subtotal: 100m, PromoCode: "WELCOME10"));
+    var updated = await dispatcher.LocalInvokeAsync<DiscountApplied>(
+      new ApplyDiscount(cartId, Subtotal: 100m, PromoCode: "WELCOME10"));
 
-    await Assert.That(quote.CustomerId).IsEqualTo(customerId);
-    await Assert.That(quote.Subtotal).IsEqualTo(100m);
-    await Assert.That(quote.Discount).IsEqualTo(10m);
-    await Assert.That(quote.Total).IsEqualTo(90m);
+    await Assert.That(updated.CartId).IsEqualTo(cartId);
+    await Assert.That(updated.Subtotal).IsEqualTo(100m);
+    await Assert.That(updated.Discount).IsEqualTo(10m);
+    await Assert.That(updated.Total).IsEqualTo(90m);
   }
 
   [Test]
   public async Task LocalInvokeAsync_LowercasePromo_IsCaseInsensitiveAsync() {
     var dispatcher = _createDispatcher();
 
-    var quote = await dispatcher.LocalInvokeAsync<QuoteCalculated>(
-      new CalculateQuote(Guid.NewGuid(), Subtotal: 100m, PromoCode: "welcome10"));
+    var updated = await dispatcher.LocalInvokeAsync<DiscountApplied>(
+      new ApplyDiscount(Guid.NewGuid(), Subtotal: 100m, PromoCode: "welcome10"));
 
-    await Assert.That(quote.Discount).IsEqualTo(10m);
-    await Assert.That(quote.Total).IsEqualTo(90m);
+    await Assert.That(updated.Discount).IsEqualTo(10m);
+    await Assert.That(updated.Total).IsEqualTo(90m);
   }
 
   [Test]
   public async Task LocalInvokeAsync_UnknownPromo_AppliesZeroDiscountAsync() {
     var dispatcher = _createDispatcher();
 
-    var quote = await dispatcher.LocalInvokeAsync<QuoteCalculated>(
-      new CalculateQuote(Guid.NewGuid(), Subtotal: 100m, PromoCode: "NONE"));
+    var updated = await dispatcher.LocalInvokeAsync<DiscountApplied>(
+      new ApplyDiscount(Guid.NewGuid(), Subtotal: 100m, PromoCode: "NONE"));
 
-    await Assert.That(quote.Discount).IsEqualTo(0m);
-    await Assert.That(quote.Total).IsEqualTo(100m);
+    await Assert.That(updated.Discount).IsEqualTo(0m);
+    await Assert.That(updated.Total).IsEqualTo(100m);
   }
 }

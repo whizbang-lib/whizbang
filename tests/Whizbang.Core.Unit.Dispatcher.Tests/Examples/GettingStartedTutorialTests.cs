@@ -21,18 +21,18 @@ namespace Whizbang.Core.Tests.Dispatcher.Examples;
 /// <docs>learn/tutorials/01-in-process-mediator</docs>
 public class GettingStartedTutorialTests {
   // Tutorial 1: In-Process Mediator (no message broker or database required)
-  public sealed record CalculateQuote(Guid CustomerId, decimal Subtotal, string PromoCode);
-  public sealed record QuoteCalculated(Guid CustomerId, decimal Subtotal, decimal Discount, decimal Total);
+  public sealed record ApplyDiscount(Guid CartId, decimal Subtotal, string PromoCode);
+  public sealed record DiscountApplied(Guid CartId, decimal Subtotal, decimal Discount, decimal Total);
 
-  public sealed class CalculateQuoteReceptor : IReceptor<CalculateQuote, QuoteCalculated> {
-    public ValueTask<QuoteCalculated> HandleAsync(
-        CalculateQuote message,
+  public sealed class ApplyDiscountReceptor : IReceptor<ApplyDiscount, DiscountApplied> {
+    public ValueTask<DiscountApplied> HandleAsync(
+        ApplyDiscount message,
         CancellationToken cancellationToken = default) {
       var discount = string.Equals(message.PromoCode, "WELCOME10", StringComparison.OrdinalIgnoreCase)
         ? message.Subtotal * 0.10m
         : 0m;
-      return ValueTask.FromResult(new QuoteCalculated(
-        message.CustomerId,
+      return ValueTask.FromResult(new DiscountApplied(
+        message.CartId,
         message.Subtotal,
         discount,
         message.Subtotal - discount));
@@ -82,11 +82,11 @@ public class GettingStartedTutorialTests {
   public async Task Tutorial01_InProcessMediator_ReturnsTypedResultWithoutBrokerAsync() {
     var dispatcher = _createInProcessDispatcher();
 
-    var quote = await dispatcher.LocalInvokeAsync<QuoteCalculated>(
-      new CalculateQuote(Guid.NewGuid(), 100m, "WELCOME10"));
+    var result = await dispatcher.LocalInvokeAsync<DiscountApplied>(
+      new ApplyDiscount(Guid.NewGuid(), 100m, "WELCOME10"));
 
-    await Assert.That(quote.Discount).IsEqualTo(10m);
-    await Assert.That(quote.Total).IsEqualTo(90m);
+    await Assert.That(result.Discount).IsEqualTo(10m);
+    await Assert.That(result.Total).IsEqualTo(90m);
   }
 
   [Test]
