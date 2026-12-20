@@ -183,6 +183,9 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.ComputeStreamDigestsWindowedForStreamsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityRearmTypeLanesForWindowAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityClaimTypeLaneRecheckAsync)] = INTEGRITY,
+    // #3223: the re-decision of a type-lane row its window no longer finds short is called only by the integrity
+    // comparison, as the re-arm beside it is.
+    [nameof(IWorkCoordinator.IntegrityRedecideTypeLanesAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.WithdrawSubscriptionBackfillWindowRequestAsync)] = INTEGRITY,
     // #2363: the cut gate, the consumer seals and the carried detail's resting period only matter to the integrity
     // compares, which a Dapper host never runs; its cuts still carry (the SQL is shared), and nothing reads the detail.
