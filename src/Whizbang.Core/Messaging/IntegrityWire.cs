@@ -131,7 +131,8 @@ public sealed partial class IntegrityWire {
   /// </summary>
   /// <typeparam name="TMessage">The message type.</typeparam>
   /// <param name="most">The most the message would carry.</param>
-  /// <param name="payloadWith">The message carrying a given count. The count must only add to its size.</param>
+  /// <param name="payloadWith">The message carrying a given count, from one to <paramref name="most"/>: zero is never built,
+  /// since nothing is measured for it. The count must only add to its size.</param>
   /// <param name="target">The addressee's name, as the envelope carries it.</param>
   /// <returns>The largest count that fits.</returns>
   public int MostThatFit<TMessage>(int most, Func<int, TMessage> payloadWith, string? target) where TMessage : class, IControlPlaneMessage {

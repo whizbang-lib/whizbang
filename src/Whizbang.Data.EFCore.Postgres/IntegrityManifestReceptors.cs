@@ -181,6 +181,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
 
     // #3215: every part of the answer is measured against the transport's message size limit before it is sent.
     var wire = IntegrityWire.From(services, transport, serializer, options);
+    var originName = services.GetService<IServiceInstanceProvider>()?.ServiceName ?? string.Empty;
     var settle = TimeSpan.FromMinutes(options.AuditSettleWindowMinutes);
     var eventTypes = await _requestedTypesAsync(coordinator, message, cancellationToken).ConfigureAwait(false);
     // #2362: answer only while the pair applies the same rules to the types it shares. A requester that sent its rules is
@@ -304,7 +305,7 @@ public sealed partial class IntegrityManifestRequestReceptor(
           && wire.Fits(new IntegrityManifest {
             ManifestStreamId = Guid.Empty,
             OriginServiceId = Guid.Empty,
-            OriginServiceName = services.GetService<IServiceInstanceProvider>()?.ServiceName ?? string.Empty,
+            OriginServiceName = originName,
             Digests = [.. owned],
             Level = ManifestLevel.Types,
             SinceSequence = long.MaxValue,
@@ -385,8 +386,6 @@ public sealed partial class IntegrityManifestRequestReceptor(
     var rulesChangedAt = await coordinator.IntegrityNoteRulesAsync(pairGuard.ServiceFingerprint, originGeneration, cancellationToken)
       .ConfigureAwait(false);
     var historyMovedReason = IntegrityHistoryMoved.Reason(message.KnownOriginGeneration, originGeneration, rulesChangedAt);
-    var instanceProvider = services.GetService<IServiceInstanceProvider>();
-    var originName = instanceProvider?.ServiceName ?? string.Empty;
     // All chunks of one manifest share the manifest stream (the origin id) as their session —
     // session-enabled subscriptions dead-letter sessionless deliveries, and a shared session
     // keeps chunk order.

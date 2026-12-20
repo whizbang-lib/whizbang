@@ -519,7 +519,7 @@ public sealed partial class IntegrityAuditWorker(
       var probe = _ask(requester, topic, consumed, eventNamespaces, sweep, long.MaxValue, long.MaxValue, long.MaxValue,
         pairGuard.StampFor(originName, IntegrityPairSide.Consumer, consumed), askLink);
       var questionsThatFit = wire.MostThatFit(RequestIntegrityManifest.MAX_STREAM_START_QUESTIONS,
-        count => probe with { StreamStartQuestions = count > 0 ? [.. Enumerable.Repeat(Guid.Empty, count)] : null }, originName);
+        count => probe with { StreamStartQuestions = [.. Enumerable.Repeat(Guid.Empty, count)] }, originName);
       var startQuestions = await coordinator.IntegrityClaimStreamStartQuestionsAsync(originId, requestId,
         auditClock.GetUtcNow(), STREAM_START_REASK_AFTER, questionsThatFit, cancellationToken)
         .ConfigureAwait(false);
