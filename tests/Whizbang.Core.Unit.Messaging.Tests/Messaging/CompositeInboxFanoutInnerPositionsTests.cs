@@ -113,6 +113,32 @@ public class CompositeInboxFanoutInnerPositionsTests {
       .IsEquivalentTo(new long?[] { 3, null });
   }
 
+  private sealed class IdentityRawBundle(IReadOnlyList<Guid> ids, IReadOnlyList<long?> sequences, IReadOnlyList<long?> versions)
+      : IRawInnerComposite, IIdentityPreservingComposite {
+    public IEnumerable<IMessage> InnerEvents => [];
+    public IReadOnlyList<JsonElement> InnerPayloads { get; } = [.. ids.Select(_ => JsonElement.Parse("{}"))];
+    public IReadOnlyList<string> InnerTypeNames { get; } = [.. ids.Select(_ => "Ns.Noted, Asm")];
+    public IReadOnlyList<Guid> InnerEventIds => ids;
+    public IReadOnlyList<long?>? InnerCommitSequences => sequences;
+    public IReadOnlyList<long?>? InnerStreamVersions => versions;
+  }
+
+  /// <summary>
+  /// A bundle that carries its children's identity carries their positions itself (#1628): its own sequence wins, and the
+  /// composite envelope's lists are not read for it, even where it carries none for a child.
+  /// </summary>
+  [Test]
+  public async Task AnIdentityPreservingBundle_KeepsItsOwnPositions_AndIgnoresTheEnvelopesListsAsync() {
+    await using var scope = new ServiceCollection().AddSingleton<IEnvelopeSerializer>(new CapturingSerializer()).BuildServiceProvider();
+    var bundle = new IdentityRawBundle([(Guid)TrackedGuid.New(), (Guid)TrackedGuid.New()], [7, null], [3, null]);
+
+    var result = CompositeInboxFanout.TryExpand(bundle, _source([90, 91], [5, 6]), scope);
+
+    await Assert.That(result.Children.Select(c => (c.SourceCommitSequence, c.SourceStreamVersion)))
+      .IsEquivalentTo(new (long, long?)[] { (7, 3), (0, null) })
+      .Because("the bundle's own sequence places its child; with none, the composite's own position (none) stands");
+  }
+
   [Test]
   public async Task AnOlderProducersComposite_CarriesNone_AndItsChildrenAreExpandedAsBeforeAsync() {
     await using var scope = new ServiceCollection().AddSingleton<IEnvelopeSerializer>(new CapturingSerializer()).BuildServiceProvider();

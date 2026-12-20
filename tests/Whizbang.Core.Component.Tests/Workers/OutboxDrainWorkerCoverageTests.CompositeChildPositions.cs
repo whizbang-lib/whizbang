@@ -117,7 +117,7 @@ public partial class OutboxDrainWorkerCoverageTests {
     var envelope = await _publishedAsync(
       new OrdinaryComposite(new ChildNoted("a"), null, new ChildNoted("c"), new ChildNoted("d")), positions, bulk, compositeId);
 
-    await Assert.That(positions.Asked.Single()).IsEquivalentTo(new[] { first, third, fourth })
+    await Assert.That(positions.Asked.Single()).IsEquivalentTo([first, third, fourth])
       .Because("the children are asked for by the ids the origin's fan-out stored them under; a null inner has none");
     await Assert.That(envelope.InnerSourceCommitSequences).IsEquivalentTo(new long[] { 101, 0, 0, 0 });
     await Assert.That(envelope.InnerSourceStreamVersions).IsEquivalentTo(new long[] { 4, 0, 6, 0 })
@@ -171,8 +171,8 @@ public partial class OutboxDrainWorkerCoverageTests {
       bulk: true, compositeId, logger);
 
     await Assert.That(envelope.InnerSourceCommitSequences).IsNull();
-    var logged = logger.Entries.Single(e => e.Error?.Message == "store down");
-    await Assert.That(logged.Level).IsEqualTo(LogLevel.Warning);
-    await Assert.That(logged.Message).Contains(compositeId.ToString());
+    var (level, message, _) = logger.Entries.Single(e => e.Error?.Message == "store down");
+    await Assert.That(level).IsEqualTo(LogLevel.Warning);
+    await Assert.That(message).Contains(compositeId.ToString());
   }
 }

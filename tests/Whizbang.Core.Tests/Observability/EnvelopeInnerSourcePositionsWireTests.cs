@@ -184,7 +184,7 @@ public class EnvelopeInnerSourcePositionsWireTests {
 
   [Test]
   public async Task APositionListOfAnotherShape_IsStoredAsACopy_AndTheEnvelopesOwnListAsItselfAsync() {
-    IReadOnlyList<long> array = new long[] { 3, 0, 5 };
+    IReadOnlyList<long> array = [3, 0, 5];
     var list = new List<long> { 1 };
 
     await Assert.That(array.AsPositionList()).IsEquivalentTo(new long[] { 3, 0, 5 });

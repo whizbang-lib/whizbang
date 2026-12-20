@@ -189,11 +189,13 @@ public static class CompositeChildIdentity {
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CompositeChildIdentityTests.cs:PlaceOf_IsTheCompositesPrefixAndOrdinal_WithEveryHashBitSetAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CompositeChildOfSqlTests.cs:CompositePlace_IsTheCompositesIdAtTheTopOfItsOrdinal_AsInCSharpAsync</tests>
   internal static Guid PlaceOf(Guid compositeMessageId) {
-    Span<byte> bytes = stackalloc byte[16];
-    compositeMessageId.TryWriteBytes(bytes, bigEndian: true, out _);
-    bytes[11] |= 0x0F;
-    bytes[12..].Fill(0xFF);
-    return new Guid(bytes, bigEndian: true);
+    // A sort key, never an id: it is compared with ids and never stored or sent, so it mints no message identity. It keeps
+    // the composite's version 7 prefix.
+    Span<byte> key = stackalloc byte[16];
+    compositeMessageId.TryWriteBytes(key, bigEndian: true, out _);
+    key[11] |= 0x0F;
+    key[12..].Fill(0xFF);
+    return new Guid(key, bigEndian: true);
   }
 
   /// <summary>

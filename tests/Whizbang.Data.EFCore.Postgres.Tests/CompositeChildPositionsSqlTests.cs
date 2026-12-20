@@ -7,9 +7,9 @@ using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Perspectives;
+using Whizbang.Core.ValueObjects;
 using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
@@ -47,7 +47,7 @@ public class CompositeChildPositionsSqlTests : EFCoreTestBase {
     var atTheConsumer = await consumer.PositionsOfAsync([received]);
 
     var stored = await _storedAsync(h.Origin.ConnectionString, ids);
-    await Assert.That(answered.Keys).IsEquivalentTo(new[] { ids[0], ids[1], ids[2] });
+    await Assert.That(answered.Keys).IsEquivalentTo([ids[0], ids[1], ids[2]]);
     await Assert.That(answered[ids[0]]).IsEqualTo(new CompositeChildPosition(stored[0].Sequence!.Value, stored[0].Version));
     await Assert.That(answered[ids[1]]).IsEqualTo(new CompositeChildPosition(stored[1].Sequence!.Value, stored[1].Version));
     await Assert.That(answered[ids[2]]).IsEqualTo(new CompositeChildPosition(0, stored[2].Version))
@@ -56,7 +56,7 @@ public class CompositeChildPositionsSqlTests : EFCoreTestBase {
       .Because("a received event is another service's; its position there is not this service's to send");
     await Assert.That(await origin.PositionsOfAsync([])).IsEmpty();
     var schemaQualified = new PostgresCompositeChildPositions(new PostgresArchiveConnection(_open(h.Origin.ConnectionString), Schema: "public"));
-    await Assert.That((await schemaQualified.PositionsOfAsync([ids[1]])).Keys).IsEquivalentTo(new[] { ids[1] })
+    await Assert.That((await schemaQualified.PositionsOfAsync([ids[1]])).Keys).IsEquivalentTo([ids[1]])
       .Because("a store in a named schema is read through that schema");
   }
 
