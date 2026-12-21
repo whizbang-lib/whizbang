@@ -17,13 +17,18 @@
 --                                             pairs (meet in the middle) for four; the set left out instead when it is
 --                                             smaller. Bounded by the pairs a search of three or four reads
 --                                             (p_max_pairs): past it, search-over-bound. One match, none, or more than one.
---              wh_verified_placement_place_subset   past a cap, the bucket's whole held set (the one read of 1530) is
+--              wh_verified_placement_place_subset_within   (new) 1530's placement with the pair bound: past a cap, the
+--                                             bucket's whole held set (the one read of 1530) is
 --                                             searched by digest before the O(N) checks, which stay for a subset larger
 --                                             than four either way and for a search past its bound. Each bucket's
 --                                             deficit is recorded beside its candidates, which past a cap are the whole
 --                                             held set, and the origin's searches stopped at the bound in epochs its
 --                                             seal has not passed are kept as the held_subset_search_over_bound health
 --                                             fact (#3164).
+--              wh_verified_placement_place_subset   the previous release's thirteen-argument call, now the search
+--                                             above at the default bound, with its four columns. A new name rather than
+--                                             a fourteenth argument, because 1442 redefines this one without clearing
+--                                             overloads: a second arity would leave a replay with two functions.
 --              wh_verified_placement_subset_outcomes   (altered) a deficit column.
 --
 --              The proof is unchanged: the subset's size is the deficit and its 128-bit digest is the difference, so the
@@ -35,15 +40,15 @@
 --              generic plan); 1,000 held events (500,000 pairs) deficit four 1.4 s. A deficit of one or two reads no pairs
 --              and costs about 2 ms at 1,000 held events. Nothing on the emit, claim, inbox or apply path.
 --
---              Rolling deploys: p_max_pairs has a default, so the previous release's thirteen-argument call reaches the new
---              definition and gains the search; it reads the four columns it names and ignores the two added. It writes
---              no deficit, which stays null on its rows.
+--              Rolling deploys: the previous release's thirteen-argument call keeps its signature and its four columns and
+--              reaches the search through it at the default bound; this release calls the new name with its own bound.
 --
 -- Reversal: reversible (the down file restores 1530's definition verbatim, drops the search and the column; placements
 --           made stay, as every verified placement's does).
 -- Dependencies: 1530 (wh_verified_placement_place_subset), 1311 (wh_verified_placement_subset_outcomes),
 --               1420 (wh_integrity_record_health_fact), 336 (_wh_digest_lane)
--- Objects: wh_verified_placement_subset_outcomes, _wh_held_subset_digest_match, wh_verified_placement_place_subset
+-- Objects: wh_verified_placement_subset_outcomes, _wh_held_subset_digest_match, wh_verified_placement_place_subset_within,
+--          wh_verified_placement_place_subset
 -- Constants: the double-underscore tokens in this file (the digest eligibility rule among them) are substituted at apply time
 --            (README rule 12).
 
@@ -151,12 +156,14 @@ COMMENT ON FUNCTION __SCHEMA__._wh_held_subset_digest_match(BIGINT[], BIGINT[], 
 '1560 (#3243): among digest lanes, the one subset of p_size (1-based picks) whose XOR is the target, found by hashing the subset or the set it leaves out when that is smaller, of at most four, reading at most p_max_pairs pairs: one, none, ambiguous (more than one), subset-size-over-cap or search-over-bound.';
 
 -- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
-SELECT __SCHEMA__.drop_all_overloads('wh_verified_placement_place_subset');
+SELECT __SCHEMA__.drop_all_overloads('wh_verified_placement_place_subset_within');
 
--- 1530's wh_verified_placement_place_subset, which past a cap first searches the bucket's whole held set by digest
--- (_wh_held_subset_digest_match) for the one subset the epoch lacks, bounded by p_max_pairs (#3243), records each bucket's
--- deficit beside its candidates, and keeps the held_subset_search_over_bound health fact of the origin. p_max_pairs has a
--- default, so the previous release's thirteen-argument call reaches this definition.
+-- 1530's wh_verified_placement_place_subset under a name of its own, with the pair bound: past a cap it first searches the
+-- bucket's whole held set by digest (_wh_held_subset_digest_match) for the one subset the epoch lacks, bounded by
+-- p_max_pairs (#3243), records and returns each bucket's deficit beside its candidates, and keeps the
+-- held_subset_search_over_bound health fact of the origin. A name of its own, not a fourteenth argument: an earlier file
+-- (1442) redefines the thirteen-argument function without clearing overloads, so a second arity would leave a replay with
+-- two functions and every call ambiguous.
 -- <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Subset.cs:Subset_TheOneHeldEventTheDifferenceNames_IsPlacedInTheEpoch_AndTheOthersStayHeldAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Subset.cs:Subset_AllButOneHeldEvent_IsPlacedByTheOneItLeavesOutAsync</tests>
@@ -173,7 +180,9 @@ SELECT __SCHEMA__.drop_all_overloads('wh_verified_placement_place_subset');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.SubsetOneRead.cs:Subset_OverCap_AnEventResolvedWhileTheUniqueStreamIsProven_IsNotPlacedWithoutProofAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.SubsetOneRead.cs:Subset_OverCap_TheOldestPrefixOfAHeldSet_IsPlacedFromTheOneReadAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceHeldSealTests.cs:ASealHeldInsideASealedEpoch_WithHeldEventsSpreadAcrossEpochsAndOverSubsetCap_PlacesThemAndAdvancesTheSealAsync</tests>
-CREATE OR REPLACE FUNCTION __SCHEMA__.wh_verified_placement_place_subset(
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceHeldSealTests.DigestSearch.cs:ASealHeldInsideASealedEpoch_ShortByAFewOfManyHeldEventsOnePerStream_PlacesEachEpochsByDigest_AndReachesTheHeadAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.DigestSearch.cs:Coordinator_PassesThePairBound_AndReadsEachBucketsCandidatesAndDeficit_NoneOutsideOneEpochAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_verified_placement_place_subset_within(
   p_origin           UUID,
   p_since            BIGINT,
   p_until            BIGINT,
@@ -187,7 +196,7 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_verified_placement_place_subset(
   p_max_candidates   INTEGER,
   p_max_combinations INTEGER,
   p_now              TIMESTAMPTZ,
-  p_max_pairs        INTEGER DEFAULT 100000
+  p_max_pairs        INTEGER
 ) RETURNS TABLE (scope_tenant TEXT, event_type TEXT, outcome TEXT, placed INTEGER, candidates INTEGER, deficit INTEGER) AS $$
 #variable_conflict use_column
 DECLARE
@@ -433,12 +442,46 @@ BEGIN
       SELECT COUNT(*)
       FROM __SCHEMA__.wh_verified_placement_subset_outcomes o
       WHERE o.origin_service_id = p_origin AND o.outcome = 'search-over-bound'
-        AND (o.epoch_id + 1) * v_width > COALESCE(
+        AND __SCHEMA__.wh_epoch_start(o.epoch_id + 1, v_width) > COALESCE(
           (SELECT s.sealed_through FROM __SCHEMA__.wh_integrity_seals s WHERE s.origin_service_id = p_origin), 0)
     ), p_now);
   END IF;
 END;
 $$ LANGUAGE plpgsql;
 
-COMMENT ON FUNCTION __SCHEMA__.wh_verified_placement_place_subset(UUID, BIGINT, BIGINT, TEXT[], TEXT[], BIGINT[], BIGINT[], INTEGER[], INTEGER, INTEGER, INTEGER, INTEGER, TIMESTAMPTZ, INTEGER) IS
+COMMENT ON FUNCTION __SCHEMA__.wh_verified_placement_place_subset_within(UUID, BIGINT, BIGINT, TEXT[], TEXT[], BIGINT[], BIGINT[], INTEGER[], INTEGER, INTEGER, INTEGER, INTEGER, TIMESTAMPTZ, INTEGER) IS
 '1476 (#3201), #3195, 1530 (#3220), 1560 (#3243): held-subset placement; past a cap the whole held set is searched by digest within p_max_pairs, then the O(N) 128-bit digest-verified checks; each bucket''s held set is read once, every check and placement is taken from that one read, and each bucket''s deficit and candidates are recorded.';
+
+-- ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+SELECT __SCHEMA__.drop_all_overloads('wh_verified_placement_place_subset');
+
+-- The thirteen-argument held-subset placement the previous release calls, with its four columns: now the search above at
+-- the default pair bound (100,000, OriginPositionFillOptions.DEFAULT_HELD_SUBSET_MAX_PAIRS), so that release gains the
+-- search by digest too. Same arity and columns as every earlier definition, so a replay of any of them replaces it.
+-- <docs>resilience/stream-integrity#a-held-subset-is-found-by-its-digest-past-the-caps</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.DigestSearch.cs:Subset_TheThirteenArgumentCallOfThePreviousRelease_SearchesByDigestWithTheDefaultBoundAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Subset.cs:Subset_MoreCandidatesThanTheCap_IsSearchedByDigest_AndPlacesTheOneTheDifferenceNamesAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Subset.cs:Subset_TheOneHeldEventTheDifferenceNames_IsPlacedInTheEpoch_AndTheOthersStayHeldAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_verified_placement_place_subset(
+  p_origin           UUID,
+  p_since            BIGINT,
+  p_until            BIGINT,
+  p_tenants          TEXT[],
+  p_types            TEXT[],
+  p_lo               BIGINT[],
+  p_hi               BIGINT[],
+  p_counts           INTEGER[],
+  p_unknown_answers  INTEGER,
+  p_settle_seconds   INTEGER,
+  p_max_candidates   INTEGER,
+  p_max_combinations INTEGER,
+  p_now              TIMESTAMPTZ
+) RETURNS TABLE (scope_tenant TEXT, event_type TEXT, outcome TEXT, placed INTEGER) AS $$
+  SELECT w.scope_tenant, w.event_type, w.outcome, w.placed
+  FROM __SCHEMA__.wh_verified_placement_place_subset_within(p_origin, p_since, p_until, p_tenants, p_types, p_lo, p_hi, p_counts,
+    p_unknown_answers, p_settle_seconds, p_max_candidates, p_max_combinations, p_now, 100000) w;
+$$ LANGUAGE sql;
+
+COMMENT ON FUNCTION __SCHEMA__.wh_verified_placement_place_subset(UUID, BIGINT, BIGINT, TEXT[], TEXT[], BIGINT[], BIGINT[], INTEGER[], INTEGER, INTEGER, INTEGER, INTEGER, TIMESTAMPTZ) IS
+'1311 (#3071, #3075), 1560 (#3243): the previous release''s held-subset placement, now wh_verified_placement_place_subset_within at the default pair bound of 100,000; its four columns.';
+

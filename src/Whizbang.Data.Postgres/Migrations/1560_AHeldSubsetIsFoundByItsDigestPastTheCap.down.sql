@@ -2,9 +2,11 @@
 -- SPDX-License-Identifier: MIT
 
 -- Down migration for 1560_AHeldSubsetIsFoundByItsDigestPastTheCap.sql (#3243): restores 1530's
--- wh_verified_placement_place_subset verbatim, drops _wh_held_subset_digest_match and the outcome table's deficit column.
+-- wh_verified_placement_place_subset verbatim, drops wh_verified_placement_place_subset_within, _wh_held_subset_digest_match
+-- and the outcome table's deficit column.
 -- Placements made stay, as every verified placement's does; the held_subset_search_over_bound health fact is removed.
--- Objects: wh_verified_placement_subset_outcomes, _wh_held_subset_digest_match, wh_verified_placement_place_subset
+-- Objects: wh_verified_placement_subset_outcomes, _wh_held_subset_digest_match, wh_verified_placement_place_subset_within,
+--          wh_verified_placement_place_subset
 -- Constants: the double-underscore tokens in this file (the digest eligibility rule among them) are substituted at apply time
 --            (README rule 12).
 
@@ -250,6 +252,7 @@ $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__.wh_verified_placement_place_subset(UUID, BIGINT, BIGINT, TEXT[], TEXT[], BIGINT[], BIGINT[], INTEGER[], INTEGER, INTEGER, INTEGER, INTEGER, TIMESTAMPTZ) IS
 '1476 (#3201), #3195, 1530 (#3220): held-subset placement with deterministic O(N) 128-bit digest-verified checks past a cap; each bucket''s held set is read once, and every check and placement is taken from that one read.';
 
+SELECT __SCHEMA__.drop_all_overloads('wh_verified_placement_place_subset_within');
 SELECT __SCHEMA__.drop_all_overloads('_wh_held_subset_digest_match');
 -- RECLAIM: not required: wh_verified_placement_subset_outcomes holds one row per origin, tenant, type and epoch searched,
 --          and the dropped column is one nullable integer per row.

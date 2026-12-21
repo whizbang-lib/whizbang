@@ -27,7 +27,7 @@ public partial class VerifiedPlacementSqlTests {
       Guid origin, (long Lo, long Hi, int Count) answer, int maxPairs) {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = """
-      SELECT outcome, placed, candidates, deficit FROM wh_verified_placement_place_subset(@o, 20, 30, @te, @ty, @lo, @hi, @n, @bound,
+      SELECT outcome, placed, candidates, deficit FROM wh_verified_placement_place_subset_within(@o, 20, 30, @te, @ty, @lo, @hi, @n, @bound,
         0, @candidates, @combinations, @now, @pairs)
       """;
     cmd.Parameters.AddWithValue("o", origin);
