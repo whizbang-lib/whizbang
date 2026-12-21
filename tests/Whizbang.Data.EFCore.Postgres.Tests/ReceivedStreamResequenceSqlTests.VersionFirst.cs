@@ -266,6 +266,75 @@ public partial class ReceivedStreamResequenceSqlTests {
     await Assert.That(await _cursorStatusAsync(conn, stream, P1) & REWIND_REQUIRED).IsEqualTo(0);
   }
 
+  /// <summary>
+  /// #3250: the shape of the streams a deployment held. One origin, every event positioned with no ties, some events
+  /// versioned and some not, the versioned events' commit sequences out of order when read by version. Under rule 2 the
+  /// re-sequence stores it once, and then the window no longer marks it and a second pass moves nothing.
+  /// </summary>
+  [Test]
+  public async Task Resequence_UnderRuleTwo_AMixedStreamWhoseVersionedEventsAreOutOfCommitOrder_IsStoredOnce_AndNotMarkedAgainAsync() {
+    await using var conn = await _openAsync();
+    await _ruleTwoAsync(conn);
+    var stream = _newId();
+    (long Sequence, long? OriginVersion)[] shape = [
+      (308_000, null), (309_043, 2), (309_500, null), (310_039, 6), (310_500, null), (311_845, 1), (312_000, null),
+      (315_933, 5), (316_000, null), (316_944, 3), (318_000, null), (320_496, 4), (321_000, null), (330_000, null)];
+    var ids = _ids(shape.Length);
+    // Stored in commit order, as most of the deployment's held streams were.
+    await _seedVersionedAsync(conn, stream, _originA,
+      [.. shape.Select((e, i) => new Versioned(ids[i], i + 1, e.Sequence, e.OriginVersion))]);
+    await _cursorAsync(conn, stream, P1, ids[0]);
+
+    var first = await _resequencer().ResequenceAsync(_request());
+    var markedAfter = await _markedStreamsAsync(conn);
+    var second = await _resequencer().ResequenceAsync(_request());
+
+    await Assert.That(first.Resequenced.Select(s => s.StreamId)).IsEquivalentTo([stream])
+      .Because("precondition: stored in commit order, the stream is out of rule 2's order");
+    await Assert.That(markedAfter).IsEmpty().Because("a stream stored in the plan's order is no candidate");
+    await Assert.That(second.Resequenced).IsEmpty().Because("so the next pass moves nothing and rewinds nothing");
+  }
+
+  /// <summary>
+  /// #3250: over generated single-origin streams that mix versioned and unversioned events, with the versions' commit
+  /// sequences in any order, one rule 2 pass leaves no stream the window marks.
+  /// </summary>
+  [Test]
+  public async Task Resequence_UnderRuleTwo_GeneratedMixedStreams_ReachAFixedPointInOnePassAsync() {
+    await using var conn = await _openAsync();
+    await _ruleTwoAsync(conn);
+    var rng = new Random(3250);
+    var streams = new List<Guid>();
+    for (var round = 0; round < 40; round++) {
+      var count = rng.Next(4, 14);
+      var ids = _ids(count);
+      var versions = Enumerable.Range(1, count).OrderBy(_ => rng.Next()).ToArray();
+      var sequences = Enumerable.Range(1, count).Select(n => (long)n * 10).OrderBy(_ => rng.Next()).ToArray();
+      var stream = _newId();
+      streams.Add(stream);
+      await _seedVersionedAsync(conn, stream, _originA,
+        [.. Enumerable.Range(0, count).Select(i => new Versioned(ids[i], i + 1, sequences[i], rng.Next(3) > 0 ? versions[i] : null))]);
+    }
+
+    var first = await _resequencer().ResequenceAsync(_request());
+    var markedAfter = await _markedStreamsAsync(conn);
+
+    await Assert.That(first.Resequenced.Count).IsGreaterThan(20).Because("a check over streams already in order proves nothing");
+    await Assert.That(markedAfter).IsEmpty().Because("every stream the pass stored is in the order the window asks");
+  }
+
+  // The streams the re-sequence window marks: what its next pass would re-sequence.
+  private static async Task<List<Guid>> _markedStreamsAsync(NpgsqlConnection conn) {
+    var marked = new List<Guid>();
+    await using var window = new NpgsqlCommand("SELECT stream_id FROM wh_received_stream_order_window($1, 100000) WHERE out_of_order", conn);
+    window.Parameters.AddWithValue(Guid.Empty);
+    await using var reader = await window.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      marked.Add(reader.GetGuid(0));
+    }
+    return marked;
+  }
+
   private static Task _ruleTwoAsync(NpgsqlConnection conn) => _executeAsync(conn,
     "INSERT INTO wh_settings (setting_key, setting_value, value_type) VALUES ('stream_order_rule', '2', 'integer')");
 
