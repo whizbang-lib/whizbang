@@ -330,8 +330,7 @@ internal static class EraFixtures {
   /// <summary>
   /// Era "legacy composite child ids" (#2962), both sides: the origin's copies of a composite's children are written before
   /// the boundary with first hops naming <paramref name="command"/>, and the consumer holds each under the id it derived
-  /// before #2266 from <paramref name="olderRendering"/>, without a position. Each is stamped as composite fan-out stamps
-  /// every child it expands (<c>EventFlags.NoRebroadcast</c>). Returns the consumer's ids.
+  /// before #2266 from <paramref name="olderRendering"/>, without a position. Returns the consumer's ids.
   /// </summary>
   public static async Task<Guid[]> HoldChildrenUnderLegacyIdsAsync(
       TwoServiceHarness h, Guid command, Guid composite, IReadOnlyList<Guid> copies, string olderRendering) {
@@ -341,7 +340,6 @@ internal static class EraFixtures {
       held[k] = LegacyChildId(composite, k, olderRendering);
       _ = await h.DeliverUnderAsync(copies[k], held[k], withSequence: false);
     }
-    await _stampAsCompositeChildrenAsync(h, held);
     return held;
   }
 
@@ -351,8 +349,8 @@ internal static class EraFixtures {
   /// <see cref="HoldChildrenUnderLegacyIdsAsync(TwoServiceHarness, Guid, Guid, IReadOnlyList{Guid}, string)"/>, for the children
   /// <paramref name="held"/> names, each under the id the receiver derived before #2266 from its own older rendering of the
   /// child's type. A child given a receiver body is stored with that body: the one the receiver rendered from the composite
-  /// as published, which differs from the origin's stored body in the fields the origin stamped at store time. Each is
-  /// stamped as composite fan-out stamps every child. Returns the consumer's ids in the order of <paramref name="held"/>.
+  /// as published, which differs from the origin's stored body in the fields the origin stamped at store time. Returns the
+  /// consumer's ids in the order of <paramref name="held"/>.
   /// </summary>
   public static async Task<Guid[]> HoldChildrenUnderLegacyIdsWithReceiverBodiesAsync(
       TwoServiceHarness h, Guid command, Guid composite, IReadOnlyList<Guid> copies,
@@ -364,14 +362,8 @@ internal static class EraFixtures {
       ids[i] = LegacyChildId(composite, ordinal, rendering);
       _ = await h.DeliverUnderAsync(copies[ordinal], ids[i], withSequence: false, payload: body);
     }
-    await _stampAsCompositeChildrenAsync(h, ids);
     return ids;
   }
-
-  // Composite fan-out stamps every child it expands EventFlags.NoRebroadcast (4), a legacy child as much as any (#3244).
-  private static Task _stampAsCompositeChildrenAsync(TwoServiceHarness h, Guid[] ids) =>
-    TwoServiceHarness.ExecuteAsync(h.Consumer,
-      "UPDATE wh_event_store SET flags = COALESCE(flags, 0) | 4 WHERE event_id = ANY(@ids)", ("ids", ids));
 
   /// <summary>
   /// Era "legacy composite child ids", placed before migration 1192 kept origin ids (#2991, #3067): the origin's copies of a

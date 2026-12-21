@@ -13,8 +13,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
 /// #3244: the identification says which legacy children await an operator (escalated, so no answer from the origin will
-/// change them), says when a waiting group is asked again, and counts only the composite children the epoch fold counts,
-/// so neither an audit event nor any other event integrity never compares is reported, or fills the read's bound.
+/// change them), says when a waiting group is asked again, and counts only what the epoch fold counts, so neither an audit
+/// event nor any other event integrity never compares is reported, or fills the read's bound.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1551_TheLegacyChildrenReportSaysWhatAwaitsAnOperator.sql</code-under-test>
 public partial class LegacyCompositeChildSqlTests {
@@ -48,7 +48,7 @@ public partial class LegacyCompositeChildSqlTests {
   }
 
   [Test]
-  public async Task Identify_CountsOnlyCompositeChildrenTheEpochFoldCounts_AndItsBoundCountsOnlyThemAsync() {
+  public async Task Identify_CountsOnlyWhatTheEpochFoldCounts_AndItsBoundCountsOnlyThatAsync() {
     await using var conn = await _openAsync();
     var origin = TrackedGuid.New().Value;
     await _boundaryAsync(conn);
@@ -60,16 +60,13 @@ public partial class LegacyCompositeChildSqlTests {
       flags: COMPOSITE_CHILD | 32, createdAt: earlier);
     _ = await _storeAsync(conn, Guid.CreateVersion7(_legacyAt.AddSeconds(2)), origin, TrackedGuid.New().Value, 1, null, TENANT,
       flags: COMPOSITE_CHILD | 8, createdAt: earlier);
-    _ = await _storeAsync(conn, Guid.CreateVersion7(_legacyAt.AddSeconds(3)), origin, TrackedGuid.New().Value, 1, null, TENANT,
-      flags: 0, createdAt: earlier);
     var child = await _legacyAsync(conn, origin, TENANT, ordinal: 0);
 
     var rows = await _identifyAsync(conn, origin, 1, 5);
 
     await Assert.That(rows.ConvertAll(r => r.Key)).IsEquivalentTo([$"{origin}|{TENANT}|{TYPE}|waiting|1|{child.Id}|False"])
-      .Because("an audit event, an event delivered at most once, an ephemeral event and an event that is no composite child "
-               + "are none the epoch fold compares as a composite child, so none is reported, and a bound of one reads the "
-               + "one child past them, complete");
+      .Because("an audit event, an event delivered at most once and an ephemeral event are none the epoch fold compares, "
+               + "so none is reported, and a bound of one reads the one child past them, complete");
   }
 
   // ── fixture ──

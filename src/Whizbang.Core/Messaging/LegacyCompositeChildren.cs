@@ -38,8 +38,8 @@ public interface ILegacyCompositeChildren {
   /// with nothing for an operator to do); their count is available here and through <c>wh_legacy_composite_children</c>.
   /// #3244: the children awaiting an operator are a health fact per origin
   /// (<see cref="Observability.IntegrityHealthFacts.LEGACY_CHILD_AWAITING_OPERATOR"/>), and a read that stopped at its bound
-  /// is one service-wide (<see cref="Observability.IntegrityHealthFacts.LEGACY_CHILD_REPORT_TRUNCATED"/>). Only the
-  /// composite children integrity counts are read: an audit event or any other event no fold compares is none.
+  /// is one service-wide (<see cref="Observability.IntegrityHealthFacts.LEGACY_CHILD_REPORT_TRUNCATED"/>). Only what
+  /// integrity counts is read: an audit event or any other event no fold compares is none.
   /// </summary>
   /// <docs>resilience/legacy-composite-children#in-the-integrity-health-report</docs>
   /// <param name="originServiceId">One origin, or null for every origin.</param>

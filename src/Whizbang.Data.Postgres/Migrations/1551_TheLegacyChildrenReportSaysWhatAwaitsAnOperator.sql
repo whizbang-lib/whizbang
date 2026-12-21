@@ -11,8 +11,8 @@
 --                a child answered unknown to the bound and escalated to an operator (wh_origin_position_unknown.escalated_at)
 --                  read as waiting, though no answer from the origin will change it;
 --                the held read took every held event whose id embeds a time before the legacy boundary, including events no
---                  digest folds (audit events, events delivered at most once, ephemeral ones) and events that are no
---                  composite child, which the origin is never asked about;
+--                  digest folds (audit events, events delivered at most once, ephemeral ones), which integrity never
+--                  compares and the origin is never asked about;
 --                those uncounted events filled the read's bound, so a read that stopped there undercounted the children.
 --
 --                wh_legacy_composite_children: last word 1400, copied whole, with
@@ -20,9 +20,8 @@
 --                  waiting now means the origin will be asked again, and each waiting group says when it next is
 --                    (next_ask_at: the earliest of its asked children's next asks, the ask's own backoff given its
 --                    recheck interval, bound and factor; null when none was answered unknown yet, or no interval is given);
---                  the held read keeps only what the epoch fold counts, through the fold's own eligibility rule, and
---                    composite children only (EventFlags.NoRebroadcast, which composite fan-out stamps on every child), so
---                    its bound counts children.
+--                  the held read keeps only what the epoch fold counts, through the fold's own eligibility rule, so its
+--                    bound counts only events integrity compares.
 --
 --              Cost: nothing on the emit, claim, inbox or apply paths. The held read filters on columns of the row it
 --              reads; it reads past held events integrity does not count to fill its bound, at most the origin's held
@@ -49,7 +48,7 @@
 -- three sources is read through its own index, at most p_max_rows rows (and one more, to know it stopped there):
 --   placed    wh_placed_child_origin_ids by idx_placed_child_origin_ids_position (an excluded one counts as excluded);
 --   excluded  wh_integrity_exclusions by idx_integrity_exclusions_origin, legacy ids only;
---   held      the origin's composite children held without a position that the epoch fold counts (1551, #3244), by
+--   held      the origin's events held without a position that the epoch fold counts (1551, #3244), by
 --             idx_event_store_unsequenced_received, legacy ids only, not excluded and received: eligible_duplicate when
 --             _wh_origin_copy_held, awaiting_operator when escalated to an operator (1551), waiting otherwise.
 -- truncated on every row says a read stopped at its bound, so the counts are floors; when a read stopped there and nothing
@@ -67,7 +66,7 @@ SELECT __SCHEMA__.drop_all_overloads('wh_legacy_composite_children');
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LegacyCompositeChildSqlTests.cs:Identify_ReadsEachSourceUpToItsBound_AndSaysWhenItStoppedThereAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LegacyCompositeChildSqlTests.cs:Identify_OnALargeStore_ReadsItsBoundThroughTheIndexes_NeverTheStoreAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LegacyCompositeChildSqlTests.States.cs:Identify_AnEscalatedChild_AwaitsAnOperator_AndAWaitingGroupSaysWhenItIsAskedAgainAsync</tests>
--- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LegacyCompositeChildSqlTests.States.cs:Identify_CountsOnlyCompositeChildrenTheEpochFoldCounts_AndItsBoundCountsOnlyThemAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LegacyCompositeChildSqlTests.States.cs:Identify_CountsOnlyWhatTheEpochFoldCounts_AndItsBoundCountsOnlyThatAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/OriginCopyPredicateGuardTests.cs:TheLegacyChildrenReport_CountsByTheEpochFoldsOwnRuleAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.wh_legacy_composite_children(
   p_origin UUID DEFAULT NULL,
@@ -106,9 +105,8 @@ CREATE OR REPLACE FUNCTION __SCHEMA__.wh_legacy_composite_children(
           FROM __SCHEMA__.wh_event_store es
           WHERE es.origin_service_id IS NOT NULL AND es.origin_commit_sequence IS NULL
             AND (p_origin IS NULL OR es.origin_service_id = p_origin)
-            -- 1551 (#3244): what the epoch fold counts, and composite children only, so the bound counts children.
+            -- 1551 (#3244): only what the epoch fold counts, so the bound counts only events integrity compares.
             AND __DIGEST_ELIGIBLE_V2__(es)
-            AND COALESCE(es.flags, 0) & 4 <> 0
           ORDER BY es.origin_service_id, es.created_at
           LIMIT GREATEST(p_max_rows, 1) + 1) r
   ),
@@ -160,4 +158,4 @@ SET enable_seqscan = off
 SET enable_bitmapscan = off;
 
 COMMENT ON FUNCTION __SCHEMA__.wh_legacy_composite_children(UUID, INTEGER, INTEGER, INTERVAL, INTEGER, DOUBLE PRECISION) IS
-'1400 (#3184): a store''s legacy composite children by state, per origin, tenant and type: placed (by correspondence, corrected by design, never re-keyed), excluded (settled), eligible_duplicate (its stream holds the origin''s copy, so the cleanup may exclude it now) and waiting (on the origin''s answer), each with its count and the first p_sample ids. Read-only; each of three sources is read through its own index, at most p_max_rows rows; truncated says a read stopped at its bound. 1551 (#3244): awaiting_operator (escalated to an operator and unsettled), next_ask_at on a waiting group, and the held read keeps only the composite children the epoch fold counts.';
+'1400 (#3184): a store''s legacy composite children by state, per origin, tenant and type: placed (by correspondence, corrected by design, never re-keyed), excluded (settled), eligible_duplicate (its stream holds the origin''s copy, so the cleanup may exclude it now) and waiting (on the origin''s answer), each with its count and the first p_sample ids. Read-only; each of three sources is read through its own index, at most p_max_rows rows; truncated says a read stopped at its bound. 1551 (#3244): awaiting_operator (escalated to an operator and unsettled), next_ask_at on a waiting group, and the held read keeps only the events the epoch fold counts.';
