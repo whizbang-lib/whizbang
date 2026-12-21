@@ -113,6 +113,17 @@ public class FrameworkNonTimeOrderedIdsTests {
   }
 
   [Test]
+  public async Task StorageChangeStreams_IsAV5OfTheLocation_AndListedAsAStreamIdAsync() {
+    var location = new Whizbang.Core.StorageChanges.StorageObjectLocation("azure-blob", "account1", "uploads", "a/b.txt");
+    var id = Whizbang.Core.StorageChanges.StorageChangeStreams.For(location);
+
+    await Assert.That(id.Version).IsEqualTo(5);
+    await Assert.That(Whizbang.Core.StorageChanges.StorageChangeStreams.For(location with { })).IsEqualTo(id)
+      .Because("every instance appends an object's changes to the same stream");
+    await Assert.That(_entry("src/Whizbang.Core/StorageChanges/StorageObjectLocation.cs:For").Use).IsEqualTo(NonTimeOrderedIdUse.StreamId);
+  }
+
+  [Test]
   public async Task AddressedDeliveryStream_IsAV5OfTheServiceName_AndListedAsAStreamIdAsync() {
     var id = Whizbang.Core.Addressing.AddressedDeliveryControlTopic.StreamFor("Orders");
 
