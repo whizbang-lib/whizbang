@@ -4321,9 +4321,10 @@ public interface IWorkCoordinator {
   /// <summary>
   /// #3071, #3075: for each bucket of a one-epoch window whose held events cover the deficit without all belonging there,
   /// places the one subset of them whose size is the deficit and whose digest is the difference, by verification: the
-  /// epoch's fold here with it placed equals the origin's. A bucket holding more than <paramref name="maxCandidates"/>
-  /// candidates, a subset larger than three either way, more than <paramref name="maxCombinations"/> combinations, no match
-  /// or more than one places nothing, and the outcome says why. The default places nothing.
+  /// epoch's fold here with it placed equals the origin's. Within <paramref name="maxCandidates"/> candidates and
+  /// <paramref name="maxCombinations"/> combinations the subset is tried in combinations; past either, the bucket's whole
+  /// held set is searched by digest, reading at most <paramref name="maxPairs"/> pairs (#3243). No match, more than one,
+  /// or a search past its bound places nothing, and the outcome says why. The default places nothing.
   /// </summary>
   /// <param name="originServiceId">The origin the events were received from.</param>
   /// <param name="sinceSequence">The window's inclusive start.</param>
@@ -4333,15 +4334,16 @@ public interface IWorkCoordinator {
   /// <param name="settleWindow">Only events older than this count, matching the windowed folds.</param>
   /// <param name="maxCandidates">The most held events of a bucket searched (<see cref="OriginPositionFillOptions.HeldSubsetMaxCandidates"/>).</param>
   /// <param name="maxCombinations">The most combinations evaluated for a bucket (<see cref="OriginPositionFillOptions.HeldSubsetMaxCombinations"/>).</param>
+  /// <param name="maxPairs">The most pairs a search by digest reads for a bucket (<see cref="OriginPositionFillOptions.HeldSubsetMaxPairs"/>).</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>One outcome per bucket searched; empty when nothing was.</returns>
   /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityPlaceHeldSubsetsInWindowAsync_WithoutProviderSupport_PlacesNothingAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Subset.cs</tests>
-  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The window, the origin's digests, the unknown-answer bound, the settle horizon and the two search caps: a request object would become public API in Core and would have to be versioned alongside the method.")]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The window, the origin's digests, the unknown-answer bound, the settle horizon and the three search bounds: a request object would become public API in Core and would have to be versioned alongside the method.")]
   Task<IReadOnlyList<HeldSubsetOutcome>> IntegrityPlaceHeldSubsetsInWindowAsync(
     Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
-    int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations,
+    int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations, int maxPairs,
     CancellationToken cancellationToken = default) =>
     Task.FromResult<IReadOnlyList<HeldSubsetOutcome>>([]);
 

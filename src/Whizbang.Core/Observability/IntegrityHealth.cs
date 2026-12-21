@@ -68,6 +68,15 @@ public static class IntegrityHealthFacts {
   /// sent (<see cref="Whizbang.Core.Messaging.IntegrityWire"/>). Recorded by the sending instance when the count changes.
   /// </summary>
   public const string OVERSIZED_INTEGRITY_MESSAGES = "oversized_integrity_messages";
+
+  /// <summary>
+  /// Per origin, the sealed epochs its seal has not passed whose held-subset search by digest stopped at its work bound
+  /// (<c>OriginPositionFill:HeldSubsetMaxPairs</c>, #3243): more held events could hold what the epoch lacks than the bound
+  /// lets one search read, so nothing is placed and the seal stays at the epoch. Each such epoch is recorded with its
+  /// deficit and candidates in <c>wh_verified_placement_subset_outcomes</c>. Recorded by every held-subset search of the
+  /// origin, and back to zero once a wider bound, a position or an exclusion settles them.
+  /// </summary>
+  public const string HELD_SUBSET_SEARCH_OVER_BOUND = "held_subset_search_over_bound";
 }
 
 /// <summary>One recorded health fact (#3164).</summary>

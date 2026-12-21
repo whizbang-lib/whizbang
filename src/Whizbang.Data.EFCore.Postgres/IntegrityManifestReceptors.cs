@@ -2688,7 +2688,7 @@ public sealed partial class IntegrityManifestReceptor(
     var fill = options.OriginPositionFill;
     var outcomes = await coordinator.IntegrityPlaceHeldSubsetsInWindowAsync(message.OriginServiceId, since, through,
       [.. buckets.Select(b => b.Origin)], fill.UnknownAnswersBeforeResolution, settle, fill.HeldSubsetMaxCandidates,
-      fill.HeldSubsetMaxCombinations, cancellationToken).ConfigureAwait(false);
+      fill.HeldSubsetMaxCombinations, fill.HeldSubsetMaxPairs, cancellationToken).ConfigureAwait(false);
     var metrics = services.GetService<StreamIntegrityMetrics>();
     var placed = new HashSet<(string Tenant, string Type)>();
     foreach (var outcome in outcomes) {
@@ -2697,9 +2697,23 @@ public sealed partial class IntegrityManifestReceptor(
         placed.Add((outcome.TenantScope, outcome.EventType));
       }
       LogHeldSubset(logger, message.OriginServiceName, outcome.EventType, since, through, outcome.Outcome, outcome.Placed);
+      if (outcome.Outcome == HeldSubsetOutcome.SEARCH_OVER_BOUND) {
+        LogHeldSubsetSearchOverBound(logger, message.OriginServiceName, outcome.EventType, outcome.TenantScope, since, through,
+          outcome.Deficit, outcome.Candidates, fill.HeldSubsetMaxPairs);
+      }
     }
     return placed;
   }
+
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "A source-generated log message: each parameter is a structured field an operator filters on (origin, bucket, epoch, deficit, candidates, bound).")]
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Integrity vs origin '{OriginServiceName}': the held-subset search of {EventType} (tenant '{TenantScope}') in the " +
+              "epoch [{Since}, {Through}) stopped at its work bound: {Candidates} held events could hold the {Deficit} the epoch " +
+              "lacks, which reads more pairs than Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxPairs ({MaxPairs}) " +
+              "allows. Nothing is placed and the seal stays at the epoch until a wider bound, a position or an exclusion settles " +
+              "it (#3243)")]
+  private static partial void LogHeldSubsetSearchOverBound(ILogger logger, string originServiceName, string eventType, string tenantScope,
+    long since, long through, int? deficit, int candidates, int maxPairs);
 
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Integrity vs origin '{OriginServiceName}': the held-subset search of {EventType} in the window [{Since}, {Through}) " +

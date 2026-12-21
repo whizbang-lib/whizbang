@@ -145,6 +145,10 @@ public sealed partial class IntegrityHealthLog {
     IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES =>
       "legacy composite children held without the origin's position have the origin's copy beside them in their streams: " +
       "duplicates an operator can clear now (" + IntegrityHealthReport.LEGACY_DUPLICATES_DOCS_LINK + ") (legacy_child_eligible_duplicates)",
+    IntegrityHealthFacts.HELD_SUBSET_SEARCH_OVER_BOUND =>
+      "the search by digest for the events a sealed epoch lacks among those held without the origin's position stopped at its " +
+      "work bound (Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxPairs); wh_verified_placement_subset_outcomes " +
+      "names each epoch with its deficit and candidates (held_subset_search_over_bound)",
     _ => string.Create(CultureInfo.InvariantCulture, $"the health fact '{reason}' is above zero"),
   };
 
