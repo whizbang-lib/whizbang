@@ -69,7 +69,7 @@ public class IntegrityHealthLogTests {
     await Assert.That(pinned).Contains("50 sequences unverified").Because("the unverified lag");
     await Assert.That(pinned).Contains("(pinned)");
     await Assert.That(pinned).Contains("2 unhealable and 3 exhausted");
-    await Assert.That(pinned).Contains("7 events are held without the origin's position (0 awaiting an operator)");
+    await Assert.That(pinned).Contains("7 events are held without the origin's position (0 awaiting an operator; ");
     await Assert.That(pinned).Contains("holds 12 streams from archiving");
     await Assert.That(pinned).Contains("3 coverage-gap streams");
     await Assert.That(pinned).Contains(IntegrityHealthReport.DOCS_LINK).Because("the line says where to read what to do");
@@ -120,9 +120,9 @@ public class IntegrityHealthLogTests {
     await Assert.That(line).Contains("facts: legacy_child_eligible_duplicates=3").Because("the count is stated with the reason");
   }
 
-  /// <summary>#3245: a held count this instance has not read is stated as not read in the line, never as 0.</summary>
+  /// <summary>#3245: a held count this instance has not read is left blank in the line and said to be not read, never 0.</summary>
   [Test]
-  public async Task AHeldCountNotReadYet_IsStatedAsNull_NeverAsZeroAsync() {
+  public async Task AHeldCountNotReadYet_IsStatedAsNotRead_NeverAsZeroAsync() {
     var integrity = new StreamIntegrityMetrics(new WhizbangMetrics(
       meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
     integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
@@ -134,7 +134,9 @@ public class IntegrityHealthLogTests {
     log.Observe(integrity.HealthReport(), _start);
 
     var line = logger.Entries.Single(e => e.EventId == UNHEALTHY_PAIR).Message;
-    await Assert.That(line).Contains("(null) events are held without the origin's position ((null) awaiting an operator; a count not read yet is null, never 0)");
+    await Assert.That(line).Contains("seal;  events are held without the origin's position ( awaiting an operator; a blank count was not read yet, never 0)")
+      .Because("a count not read is left blank and said to be not read");
+    await Assert.That(line).DoesNotContain("0 events are held").Because("a count not read is never stated as 0");
   }
 
   /// <summary>#3243: a held-subset search stopped at its work bound is named as such, with the setting that bounds it.</summary>

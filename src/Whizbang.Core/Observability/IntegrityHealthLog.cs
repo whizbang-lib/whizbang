@@ -164,12 +164,13 @@ public sealed partial class IntegrityHealthLog {
               "stands at {SealedThrough} against the origin's last checkpoint at {LatestCommitSequence}: {UnverifiedSequences} " +
               "sequences unverified ({VerifiedPercent}% verified). The seal stops because {Reason}. Repair gave up on " +
               "{UnhealableBuckets} unhealable and {ExhaustedBuckets} exhausted discrepancies at or above the seal; " +
-              "{UnplacedHeldEvents} events are held without the origin's position ({AwaitingOperator} awaiting an operator); " +
+              "{UnplacedHeldEvents} events are held without the origin's position ({AwaitingOperator} awaiting an operator; a " +
+              "blank count was not read yet, never 0); " +
               "the seal holds {StreamsHeld} streams from archiving (capped: {StreamsHeldCapped}); this service has " +
               "{CoverageGapStreams} coverage-gap streams; facts: {Facts}. What to do: {DocsLink} (#3164)")]
   static partial void LogPairUnhealthy(ILogger logger, LogLevel level, string originServiceName, Guid originServiceId,
     long? sealedThrough, long? latestCommitSequence, long? unverifiedSequences, double? verifiedPercent, string reason,
-    long unhealableBuckets, long exhaustedBuckets, long unplacedHeldEvents, long awaitingOperator, long? streamsHeld,
+    long unhealableBuckets, long exhaustedBuckets, long? unplacedHeldEvents, long? awaitingOperator, long? streamsHeld,
     bool streamsHeldCapped, long coverageGapStreams, string facts, string docsLink);
 
   [LoggerMessage(EventId = 31641,

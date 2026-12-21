@@ -157,7 +157,9 @@ public class IntegrityHealthReportTests {
   public async Task AReadingNotTaken_PublishesNoHeldCountAsync() {
     var integrity = new StreamIntegrityMetrics(_whizbang());
     integrity.UpdateIntegrityHealth(new IntegrityHealthReading {
-      Reported = false, UnfilledOriginPositions = [(Awaiting, 5L)], OriginPositionsAwaitingOperator = [(Awaiting, 2L)],
+      Reported = false,
+      UnfilledOriginPositions = [(Awaiting, 5L)],
+      OriginPositionsAwaitingOperator = [(Awaiting, 2L)],
     });
     integrity.UpdateIntegrityHealth(new IntegrityHealthReading { Reported = true, Pairs = [new IntegrityPairHealth(Awaiting, "shipping")] });
 

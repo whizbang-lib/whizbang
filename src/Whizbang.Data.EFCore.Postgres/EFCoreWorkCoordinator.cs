@@ -5261,9 +5261,12 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <remarks>
   /// Syncs pin timestamps (<c>wh_integrity_sync_seal_pins</c>, migration 1481) and reads
   /// <c>wh_integrity_health_findings</c> (migration 1420, extended in 1481): one row per audited origin, then the
-  /// service's own facts under the empty id. A failure propagates, so the maintenance tick logs what failed and
-  /// withdraws the reading; a swallowed failure would read as a healthy service.
+  /// service's own facts under the empty id. #3245: then the held counts per origin, from the same functions the gauges and
+  /// the SQL report read (<c>wh_origin_positions_unfilled</c>, <c>wh_origin_positions_awaiting_operator</c>), so the report
+  /// states them on an instance whose position fill has not run yet. A failure propagates, so the maintenance tick logs
+  /// what failed and withdraws the reading; a swallowed failure would read as a healthy service.
   /// </remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealthReportSqlTests.cs:AHealthReportOnANewMaintainer_BeforeItsFirstFillCycle_StatesTheHeldCountsTheDatabaseHoldsAsync</tests>
   public Task<Whizbang.Core.Observability.IntegrityHealthReading> GetIntegrityHealthAsync(
       int maxRepairAttempts, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
@@ -5299,8 +5302,36 @@ public class EFCoreWorkCoordinator<TDbContext>(
             : reader.GetDouble(9),
         });
       }
-      return new Whizbang.Core.Observability.IntegrityHealthReading { Reported = true, Pairs = pairs, ServiceFacts = serviceFacts };
+      await reader.CloseAsync().ConfigureAwait(false);
+      var unfilled = await _countsPerOriginAsync(cmd,
+        $"SELECT origin_service_id, unfilled FROM {BuildSchemaQualifiedName(schema, "wh_origin_positions_unfilled")}()", cancellationToken)
+        .ConfigureAwait(false);
+      var awaiting = await _countsPerOriginAsync(cmd,
+        $"SELECT origin_service_id, awaiting FROM {BuildSchemaQualifiedName(schema, "wh_origin_positions_awaiting_operator")}()", cancellationToken)
+        .ConfigureAwait(false);
+      return new Whizbang.Core.Observability.IntegrityHealthReading {
+        Reported = true,
+        Pairs = pairs,
+        ServiceFacts = serviceFacts,
+        UnfilledOriginPositions = unfilled,
+        OriginPositionsAwaitingOperator = awaiting,
+      };
     }, cancellationToken);
+
+  // #3245: one (origin, count) row per origin from a per-origin count function, on the reading's command.
+  private static async Task<List<(Guid OriginServiceId, long Count)>> _countsPerOriginAsync(
+      System.Data.Common.DbCommand cmd, string sql, CancellationToken cancellationToken) {
+#pragma warning disable S2077 // Schema-qualified function names built from validated schema constants
+    cmd.CommandText = sql;
+#pragma warning restore S2077
+    cmd.Parameters.Clear();
+    var counts = new List<(Guid, long)>();
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      counts.Add((reader.GetGuid(0), reader.GetInt64(1)));
+    }
+    return counts;
+  }
 
   // The facts one findings row carries, three arrays of one length in name order.
   private static Whizbang.Core.Observability.IntegrityHealthFact[] _healthFacts(string[] names, long[] values, DateTimeOffset[] at) {

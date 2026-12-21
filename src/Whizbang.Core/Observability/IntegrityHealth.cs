@@ -130,4 +130,17 @@ public sealed record IntegrityHealthReading {
 
   /// <summary>The facts recorded for the whole service, such as <see cref="IntegrityHealthFacts.COVERAGE_GAP_STREAMS"/>.</summary>
   public IReadOnlyList<IntegrityHealthFact> ServiceFacts { get; init; } = [];
+
+  /// <summary>
+  /// Per origin, the events held without its position (<c>wh_origin_positions_unfilled</c>), read with the findings on the
+  /// same tick (#3245); null when the reading did not read them. Published to the <c>origin_positions_unfilled</c> gauge, so
+  /// an instance that has just taken the maintainer duty reports the count before its first position fill.
+  /// </summary>
+  public IReadOnlyList<(Guid OriginServiceId, long Unfilled)>? UnfilledOriginPositions { get; init; }
+
+  /// <summary>
+  /// Per origin, the held events escalated to an operator and still unsettled (<c>wh_origin_positions_awaiting_operator</c>),
+  /// read with the findings on the same tick (#3245); null when the reading did not read them.
+  /// </summary>
+  public IReadOnlyList<(Guid OriginServiceId, long Awaiting)>? OriginPositionsAwaitingOperator { get; init; }
 }
