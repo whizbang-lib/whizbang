@@ -312,25 +312,33 @@ index 4444444..5555555 100644
       $script:changedSql = { param($OldPath, $NewPath) [pscustomobject]@{ Old = 'CREATE TABLE whizbang_inbox (id TEXT);'; New = 'CREATE TABLE wh_inbox (id TEXT);' } }
     }
 
-    It 'does not flag an executable edit to the SQLite initial schema, the one recorded exception' {
-      $d = New-MigrationEditDiff 'src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.sqlite.sql'
+    It 'does not flag an executable edit to <path>, a recorded exception' -ForEach @(
+      @{ path = 'src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.sqlite.sql' },
+      @{ path = 'src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.postgresql.sql' },
+      @{ path = 'src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.sqlserver.sql' }
+    ) {
+      $d = New-MigrationEditDiff $path
       @(Find-DiffFindings -DiffText $d -ReadMigrationVersions $changedSql | Where-Object Rule -EQ 'migrations.edited').Count | Should -Be 0
     }
 
     It 'still flags the same edit to <path>' -ForEach @(
-      @{ path = 'src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.postgresql.sql' },
-      @{ path = 'src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.sqlserver.sql' },
       @{ path = 'src/Whizbang.Data.Postgres/Migrations/001_Initial.sql' },
-      @{ path = 'src/Whizbang.Data.Dapper.Custom/Migrations/002_initial_schema.sqlite.sql' }
+      @{ path = 'src/Whizbang.Data.Dapper.Custom/Migrations/002_initial_schema.sqlite.sql' },
+      @{ path = 'src/Whizbang.Data.Dapper.Custom/Migrations/002_initial_schema.postgresql.sql' }
     ) {
       $d = New-MigrationEditDiff $path
       @(Find-DiffFindings -DiffText $d -ReadMigrationVersions $changedSql | Where-Object Rule -EQ 'migrations.edited').Count | Should -Be 1
     }
 
-    It 'records exactly one exception, with its reason and issue' {
+    It 'records exactly the three starter-schema exceptions, each with its reason and issue' {
       $exceptions = @(Get-MigrationEditException)
-      $exceptions.Path | Should -Be @('src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.sqlite.sql')
+      $exceptions.Path | Should -Be @(
+        'src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.sqlite.sql',
+        'src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.postgresql.sql',
+        'src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.sqlserver.sql')
       $exceptions[0].Reason | Should -Match 'SQLite assumed unused before this change; owner decision, #3247'
+      $exceptions[1].Reason | Should -Match 'never shipped or applied.*#3254'
+      $exceptions[2].Reason | Should -Match 'never shipped or applied.*#3254'
     }
 
     It 'still runs the other checks on an excepted file' {
