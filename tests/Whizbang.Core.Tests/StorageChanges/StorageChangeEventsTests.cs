@@ -139,6 +139,11 @@ public class StorageChangeEventsTests {
     await Assert.That(() => _change(StorageChangeKind.ObjectCreated).ToEvent(" ")).Throws<ArgumentException>();
     await Assert.That(() => _change((StorageChangeKind)StorageChangeCapabilities.Ordered).ToEvent("source-a"))
       .Throws<InvalidOperationException>().WithMessageMatching("*Ordered*");
+    await Assert.That(() => _change((StorageChangeKind)3).ToEvent("source-a"))
+      .Throws<InvalidOperationException>().WithMessageMatching("*ObjectCreated, ObjectContentUpdated*is not a kind*")
+      .Because("two kinds at once are not one kind");
+    await Assert.That(() => _change((StorageChangeKind)0).ToEvent("source-a")).Throws<InvalidOperationException>();
+    await Assert.That(() => _change((StorageChangeKind)128).ToEvent("source-a")).Throws<InvalidOperationException>();
   }
 
   [Test]

@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-
 using System.Globalization;
 using Whizbang.Core.StorageChanges;
 

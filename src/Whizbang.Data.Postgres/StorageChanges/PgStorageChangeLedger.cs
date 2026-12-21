@@ -1,10 +1,9 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-
+using System.Globalization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
-using System.Globalization;
 using Npgsql;
 using NpgsqlTypes;
 using Whizbang.Core.Notifications;

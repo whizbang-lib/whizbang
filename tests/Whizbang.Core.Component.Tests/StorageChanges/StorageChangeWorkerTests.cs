@@ -72,8 +72,8 @@ public class StorageChangeWorkerTests {
     private void _add(StorageChangePass pass) {
       lock (_passes) {
         _passes.Add(pass);
-        foreach (var waiter in _waiters.Where(w => w.Count == _passes.Count)) {
-          waiter.Done.TrySetResult(pass);
+        foreach (var (_, done) in _waiters.Where(w => w.Count == _passes.Count)) {
+          done.TrySetResult(pass);
         }
       }
     }

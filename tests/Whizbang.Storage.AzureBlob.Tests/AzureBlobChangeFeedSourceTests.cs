@@ -151,10 +151,17 @@ public class AzureBlobChangeFeedSourceTests {
     await Assert.That(batch.Cursor).IsEqualTo("4");
   }
 
+  // A feed whose one page carries no continuation token, whatever position it is read from.
   private sealed class UntokenedFeed(Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedEvent record) : Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedClient {
-    public override Azure.AsyncPageable<Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedEvent> GetChangesAsync(string continuationToken) =>
-      Azure.AsyncPageable<Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedEvent>.FromPages(
-        [Azure.Page<Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedEvent>.FromValues([record], null, new NoResponse())]);
+    public override Azure.AsyncPageable<Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedEvent> GetChangesAsync(string continuationToken) => new OnePage(record);
+  }
+
+  private sealed class OnePage(Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedEvent record) : Azure.AsyncPageable<Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedEvent> {
+    public override async IAsyncEnumerable<Azure.Page<Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedEvent>> AsPages(
+        string? continuationToken = null, int? pageSizeHint = null) {
+      await Task.CompletedTask;
+      yield return Azure.Page<Azure.Storage.Blobs.ChangeFeed.BlobChangeFeedEvent>.FromValues([record], null, new NoResponse());
+    }
   }
 
   [Test]

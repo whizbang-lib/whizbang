@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -128,13 +127,19 @@ public sealed partial class StorageChangeWorker : BackgroundService, RunControl.
         }
         continue;
       }
-      await using (session.ConfigureAwait(false)) {
-        LogReading(_logger, name);
-        ReadingStarted(name);
-        if (!await _readWhileHeldAsync(reader, session, stoppingToken).ConfigureAwait(false)) {
-          return;
-        }
+      var askAgain = await _readUnderAsync(reader, session, stoppingToken).ConfigureAwait(false);
+      if (!askAgain) {
+        return;
       }
+    }
+  }
+
+  // Reads while holding the session, then releases it. Returns whether to ask for the lock again.
+  private async Task<bool> _readUnderAsync(StorageChangeReader reader, ILockSession session, CancellationToken stoppingToken) {
+    await using (session.ConfigureAwait(false)) {
+      LogReading(_logger, reader.Source.Name);
+      ReadingStarted(reader.Source.Name);
+      return await _readWhileHeldAsync(reader, session, stoppingToken).ConfigureAwait(false);
     }
   }
 

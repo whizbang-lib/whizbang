@@ -16,7 +16,10 @@ namespace Whizbang.Storage.AzureBlob;
 internal static class AzureBlobChangeFeedMapping {
   internal static StorageChange? ToChange(BlobChangeFeedEvent record, string account, bool blobVersioning) {
     var data = record.EventData;
-    if (_kind(record, blobVersioning) is not { } kind || AzureBlobChangeSubjects.Parse(record.Subject, account) is not { } location) {
+    if (_kind(record, blobVersioning) is not { } kind) {
+      return null;
+    }
+    if (AzureBlobChangeSubjects.Parse(record.Subject, account) is not { } location) {
       return null;
     }
     return new StorageChange {
