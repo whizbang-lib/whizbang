@@ -398,6 +398,53 @@ public class WhizbangSqlEngineTranslationTests {
   }
 
   [Test]
+  public async Task ANamedFragment_AloneChoosesThePartsItNamesAsync() {
+    var (result, source) = await _runAsync("""
+      { items { ...Row } }
+      fragment Row on PerspectiveRowOfEngineItem { id metadata { eventType } }
+      """, paged: false);
+
+    await Assert.That(_error(result)).IsEmpty();
+    await Assert.That(source.Queries.Single().Select).IsEqualTo(PerspectiveRowParts.Metadata);
+  }
+
+  [Test]
+  public async Task AnInlineFragment_AloneChoosesThePartsItNamesAsync() {
+    var (result, source) = await _runAsync("{ items { ... on PerspectiveRowOfEngineItem { data { name } } } }", paged: false);
+
+    await Assert.That(_error(result)).IsEmpty();
+    await Assert.That(source.Queries.Single().Select).IsEqualTo(PerspectiveRowParts.Data);
+  }
+
+  [Test]
+  public async Task ANestedFragment_ChoosesThePartsTheInnerFragmentNamesAsync() {
+    var (result, source) = await _runAsync("""
+      { items { ...Outer } }
+      fragment Outer on PerspectiveRowOfEngineItem { id ...Inner }
+      fragment Inner on PerspectiveRowOfEngineItem { ... on PerspectiveRowOfEngineItem { scope { tenantId } } }
+      """, paged: false);
+
+    await Assert.That(_error(result)).IsEmpty();
+    await Assert.That(source.Queries.Single().Select).IsEqualTo(PerspectiveRowParts.Scope);
+  }
+
+  [Test]
+  public async Task AConnectionsEdges_ChooseThePartsTheirNodesNameAsync() {
+    var (result, source) = await _runAsync("{ items(first: 1) { edges { cursor node { data { name } metadata { eventType } } } } }");
+
+    await Assert.That(_error(result)).IsEmpty();
+    await Assert.That(source.Queries.First(q => q.Take is > 0).Select).IsEqualTo(PerspectiveRowParts.Data | PerspectiveRowParts.Metadata);
+  }
+
+  [Test]
+  public async Task ASelectionNamingNoPart_ReadsOnlyTheRowsOwnColumnsAsync() {
+    var (result, source) = await _runAsync("{ items { id version createdAt } }", paged: false);
+
+    await Assert.That(_error(result)).IsEmpty();
+    await Assert.That(source.Queries.Single().Select).IsEqualTo(PerspectiveRowParts.None);
+  }
+
+  [Test]
   public async Task AskingOnlyForTheCount_ReadsTheCountAloneAsync() {
     var (result, source) = await _runAsync("{ items { totalCount } }");
 
