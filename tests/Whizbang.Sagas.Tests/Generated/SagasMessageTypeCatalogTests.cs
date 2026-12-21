@@ -15,9 +15,9 @@ namespace Whizbang.Sagas.Tests.Generated;
 
 /// <summary>
 /// Every message the saga framework publishes is in the message-type catalog of a host that loads it (#2766), with no
-/// application step: <c>Whizbang.Sagas</c> is compiled without the message generators, so its catalog is registered by its
-/// own module initializer, and this guard fails when a message type in the assembly is missing from it or described
-/// differently from its declaration. Without an entry the receive path cannot derive a framework event's flags, and under
+/// application step: <c>Whizbang.Sagas</c> is compiled with the framework-package build of the message generators (#3248),
+/// so its catalog is generated and registered by its own module initializer, and this guard fails when a message type in
+/// the assembly is missing from it or described differently from its declaration. Without an entry the receive path cannot derive a framework event's flags, and under
 /// the OptIn audit mode its events are not audited because the type cannot be resolved.
 /// </summary>
 /// <docs>fundamentals/sagas/closing-the-books#the-closing-event</docs>

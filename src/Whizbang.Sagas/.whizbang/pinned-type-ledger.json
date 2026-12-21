@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "types": [
+    {
+      "pinnedId": "41d93ba4-84c1-42b9-a103-4c117eca8a3f",
+      "clrTypeName": "Whizbang.Sagas.CancelSagaCommand",
+      "kind": "command",
+      "assembly": "Whizbang.Sagas",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "e84b1bfc-4e54-4728-90e3-10bfd34e9c13",
+      "clrTypeName": "Whizbang.Sagas.SagaAbandonDeadlineEvent",
+      "kind": "event",
+      "assembly": "Whizbang.Sagas",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "1131f35e-b596-4a6e-a8c4-b24ead6e3fc6",
+      "clrTypeName": "Whizbang.Sagas.SagaAbandonedEvent",
+      "kind": "event",
+      "assembly": "Whizbang.Sagas",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "41617afe-5ab2-4385-bdc3-84d98a30c7f0",
+      "clrTypeName": "Whizbang.Sagas.SagaCancelAccepted",
+      "kind": "event",
+      "assembly": "Whizbang.Sagas",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "157619bb-a579-40aa-9736-8cbb7d6340ed",
+      "clrTypeName": "Whizbang.Sagas.SagaCanceledEvent",
+      "kind": "event",
+      "assembly": "Whizbang.Sagas",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "6c1f0e9a-4b7d-4e2a-9f35-8d0b2c7e5a41",
+      "clrTypeName": "Whizbang.Sagas.SagaClosedEvent",
+      "kind": "event",
+      "assembly": "Whizbang.Sagas",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "0c9f6448-9aaf-499b-a254-a2c91e13ac76",
+      "clrTypeName": "Whizbang.Sagas.SagaCompletionStalledEvent",
+      "kind": "event",
+      "assembly": "Whizbang.Sagas",
+      "formerNames": [
+        "Whizbang.Sagas.SagaCompletionAbandonedEvent"
+      ]
+    },
+    {
+      "pinnedId": "f85a2e45-24cf-4d3f-97b0-1e0525272d13",
+      "clrTypeName": "Whizbang.Sagas.SagaReclaimDueEvent",
+      "kind": "event",
+      "assembly": "Whizbang.Sagas",
+      "formerNames": []
+    }
+  ]
+}

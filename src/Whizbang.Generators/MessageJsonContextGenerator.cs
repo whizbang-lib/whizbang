@@ -797,13 +797,43 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     var models = allMessages.Where(static m => m.IsPerspectiveModel).Select(static m => m.FullyQualifiedName);
     var reading = _requiredMemberReadings(messages, allTypes, polymorphicTypes, [.. models]);
 
-    return new JsonContextAnalysis(
+    var analysis = new JsonContextAnalysis(
         compilation.AssemblyName,
         [.. messages.Select(m => _withReading(m, reading))],
         [.. nestedTypes.Select(t => _withReading(t, reading))],
         [.. _discoverEnumTypes(allTypes, compilation)],
         [.. polymorphicTypes]);
+    // #3248: the framework-package build (Whizbang.Generators.FrameworkPackage, which defines the symbol) leaves the bases
+    // consumers extend to their own contexts; the consumer build generates from the analysis as read.
+#if WHIZBANG_FRAMEWORK_PACKAGE
+    return _leavingOpenBasesToConsumers(analysis, [.. propertyPolymorphicTypes.Select(static p => p.BaseTypeName)]);
+#else
+    return analysis;
+#endif
   }
+
+#if WHIZBANG_FRAMEWORK_PACKAGE
+  /// <summary>
+  /// The analysis without the package's open bases (#3248): a base its own messages derive from, which consumers extend
+  /// (the default saga event base, the saga contract interfaces). A consumer's generated context describes such a base
+  /// with the consumer's derived types; the package's context describing it too, knowing only the package's derived
+  /// types, would answer first and read a consumer's event through the base as the base. So the package describes
+  /// neither the base polymorphically nor, when it is a message itself, the base's own metadata and wire names: a base is
+  /// never sent as itself. A polymorphic property's declared derived types are the package's own and are kept. The
+  /// catalog is a separate generator and still lists the base.
+  /// </summary>
+  /// <tests>tests/Whizbang.Generators.Tests/FrameworkPackageGeneratorsTests.cs:AnOpenBaseThePackageDeclares_IsLeftToItsConsumersContexts_AndStaysCatalogedAsync</tests>
+  private static JsonContextAnalysis _leavingOpenBasesToConsumers(
+      JsonContextAnalysis analysis, HashSet<string> propertyPolymorphicBases) {
+    var openBases = new HashSet<string>(
+      analysis.PolymorphicTypes.Select(static p => p.BaseTypeName).Where(b => !propertyPolymorphicBases.Contains(b)),
+      StringComparer.Ordinal);
+    return analysis with {
+      Messages = [.. analysis.Messages.Where(m => !openBases.Contains(m.FullyQualifiedName))],
+      PolymorphicTypes = [.. analysis.PolymorphicTypes.Where(p => !openBases.Contains(p.BaseTypeName))],
+    };
+  }
+#endif
 
   private static JsonMessageTypeInfo _withReading(JsonMessageTypeInfo type, Dictionary<string, RequiredMemberReading> reading) =>
     reading.TryGetValue(type.FullyQualifiedName, out var r) ? type with { RequiredMembers = r } : type;

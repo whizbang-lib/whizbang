@@ -1007,6 +1007,9 @@
       "SoftwareExtravaganza.Whizbang.Generators.CodeFixes.RoslynBaseline": {
         "type": "Project"
       },
+      "SoftwareExtravaganza.Whizbang.Generators.FrameworkPackage.RoslynBaseline": {
+        "type": "Project"
+      },
       "SoftwareExtravaganza.Whizbang.Generators.RoslynBaseline": {
         "type": "Project"
       },
@@ -2088,6 +2091,9 @@
         "type": "Project"
       },
       "SoftwareExtravaganza.Whizbang.Generators.CodeFixes": {
+        "type": "Project"
+      },
+      "SoftwareExtravaganza.Whizbang.Generators.FrameworkPackage": {
         "type": "Project"
       },
       "SoftwareExtravaganza.Whizbang.Generators.Shared": {

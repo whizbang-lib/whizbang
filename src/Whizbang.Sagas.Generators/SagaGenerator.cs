@@ -571,8 +571,8 @@ public sealed class SagaGenerator : IIncrementalGenerator {
   /// <remarks>
   /// A module initializer rather than the DI extension, so the chain is registered even for a saga
   /// generated with <c>GenerateService = false</c>, and so it does not depend on the host remembering
-  /// to call an Add method. This is the same shape <c>SagasJsonContextInitializer</c> uses to register
-  /// the framework's own serialization context.
+  /// to call an Add method. This is the same shape the generated message registration of every Whizbang
+  /// package uses.
   /// </remarks>
   private static void _emitContinuationRegistration(StringBuilder sb, SagaInfo info) {
     sb.AppendLine();

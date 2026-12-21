@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Whizbang.Core;
+using Whizbang.Core.Attributes;
 
 namespace Whizbang.Sagas;
 
@@ -18,13 +19,14 @@ namespace Whizbang.Sagas;
 /// </para>
 /// <para>
 /// Formerly <c>SagaCompletionAbandonedEvent</c>. Rows stored under that name, and messages in flight under it, still
-/// load as this type: the former name is registered as an alias of this one when the assembly loads
-/// (<c>SagasJsonContextInitializer</c>).
+/// load as this type: the package's committed pinned-type ledger (<c>.whizbang/pinned-type-ledger.json</c>) records the
+/// former name, and the build registers it as an alias of this one (#3248). Pinned so the ledger can record it.
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/sagas/closing-the-books#stalled-runs</docs>
 /// <tests>tests/Whizbang.Sagas.Tests/Services/TryRecoverViaWatchdogTickAsyncTests.cs:StallLimit_RunIsStalledNotFinalAsync</tests>
 /// <tests>tests/Whizbang.Sagas.Tests/SagaAbandonmentTests.cs:StalledEvent_StoredUnderTheFormerName_StillLoadsAsync</tests>
+[PinnedId("0c9f6448-9aaf-499b-a254-a2c91e13ac76")]
 public class SagaCompletionStalledEvent : SagaEventBase, ISagaCompletionStalledEvent {
 
   /// <summary>The name of the saga whose run stalled.</summary>

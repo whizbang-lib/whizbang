@@ -65,6 +65,9 @@ public class FrameworkPackageGeneratorsTests {
       ] }
       """;
 
+  private static readonly string[] _expectedGenerators =
+    ["MessageJsonContextGenerator", "MessageTypeCatalogGenerator", "WhizbangIdGenerator"];
+
   // The generators the framework-package build carries, as the generator set a package compiles with.
   private static IIncrementalGenerator[] _frameworkPackageGenerators() => [
     new framework_package::Whizbang.Generators.MessageJsonContextGenerator(),
@@ -81,8 +84,7 @@ public class FrameworkPackageGeneratorsTests {
       .OrderBy(n => n, StringComparer.Ordinal)
       .ToList();
 
-    await Assert.That(generators).IsEquivalentTo(
-      new[] { "MessageJsonContextGenerator", "MessageTypeCatalogGenerator", "WhizbangIdGenerator" })
+    await Assert.That(generators).IsEquivalentTo(_expectedGenerators)
       .Because("a framework package is not a service: a dispatcher, receptor, service or service-assembly registration " +
                "from it would change how every host that loads it is composed");
     await Assert.That(typeof(framework_package::Whizbang.Generators.MessageJsonContextGenerator).Assembly)
@@ -143,5 +145,39 @@ public class FrameworkPackageGeneratorsTests {
     var catalog = GeneratorTestHelper.GetRequiredGeneratedSource(result, "MessageTypeCatalog.g.cs");
     await Assert.That(catalog).Contains("FormerNames = new string[] { \"Acme.Framework.RunAbandonedEvent\" }")
       .Because("the receive path and the audit resolve the former name through the catalog too");
+  }
+
+  /// <summary>
+  /// A base the package's messages derive from is open: consumers extend it (a saga's generated events derive from the
+  /// default saga event base), and their own generated contexts describe it with their derived types. The package's
+  /// context must not describe it too, or its metadata, which knows only the package's derived types, would answer
+  /// first and a consumer's event read through the base would come back as the base. It stays in the catalog.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AnOpenBaseThePackageDeclares_IsLeftToItsConsumersContexts_AndStaysCatalogedAsync() {
+    var (result, output) = GeneratorTestHelper.RunGeneratorsWithFullReferences(
+      _frameworkPackageGenerators(), PACKAGE_SOURCE, PACKAGE, additionalFiles: [(LEDGER_PATH, LEDGER)]);
+    var (consumerResult, _) = GeneratorTestHelper.RunGeneratorsWithFullReferences(
+      [new MessageJsonContextGenerator(), new WhizbangIdGenerator()], PACKAGE_SOURCE, PACKAGE);
+
+    await Assert.That(GeneratorTestHelper.GetRequiredGeneratedSource(consumerResult, "MessageJsonContext.g.cs"))
+      .Contains("CreatePolymorphic_Acme_Framework_FrameworkEventBase")
+      .Because("the control: a consumer's own build describes the base polymorphically");
+
+    await Assert.That(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error)).IsEmpty();
+    var context = GeneratorTestHelper.GetRequiredGeneratedSource(result, "MessageJsonContext.g.cs");
+    await Assert.That(context).DoesNotContain("CreatePolymorphic_Acme_Framework_FrameworkEventBase")
+      .Because("the package's metadata for the base would shadow its consumers'");
+    await Assert.That(context).DoesNotContain("typeof(global::Acme.Framework.FrameworkEventBase)")
+      .Because("the base is never sent as itself, and its own metadata would shadow its consumers' just the same");
+    var initializer = GeneratorTestHelper.GetRequiredGeneratedSource(result, "MessageJsonContextInitializer.g.cs");
+    await Assert.That(initializer).DoesNotContain("global::Acme.Framework.FrameworkEventBase>");
+    await Assert.That(context).Contains("\"Acme.Framework.RunStalledEvent, Acme.Framework\"")
+      .Because("the messages derived from the base are still the package's to describe");
+
+    await Assert.That(GeneratorTestHelper.GetRequiredGeneratedSource(result, "MessageTypeCatalog.g.cs"))
+      .Contains("typeof(global::Acme.Framework.FrameworkEventBase)")
+      .Because("the host's catalog still knows the base");
   }
 }
