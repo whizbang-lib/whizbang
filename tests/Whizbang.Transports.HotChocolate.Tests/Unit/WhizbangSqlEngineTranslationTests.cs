@@ -74,6 +74,15 @@ public sealed class EngineShapeSortInput : global::HotChocolate.Data.Sorting.Sor
     descriptor.Field(value => value as EngineCircle).Name("asEngineCircle");
 }
 
+/// <summary>
+/// A model whose member map holds less than <see cref="EngineItem"/>'s filter and sort types offer: a list without its
+/// element, and no <c>Count</c>. The translators are given <see cref="EngineItem"/>'s types with this model.
+/// </summary>
+public sealed record EnginePartialMap;
+
+/// <summary>A model with no member map at all.</summary>
+public sealed record EngineUnmapped;
+
 /// <summary>An enumeration the engine binds by name.</summary>
 public enum EngineMood { Calm, Loud }
 
@@ -122,6 +131,17 @@ public class WhizbangSqlEngineTranslationTests {
         Subtypes = [new PerspectiveQueryMemberSubtype("EngineCircle", typeof(EngineCircle), [_scalar("Radius", typeof(double)), _scalar("Label", typeof(string))])],
       },
     ]);
+  }
+
+  // Registered beside EngineItem's map, so the translators can be shown a map that does not place what a type offers.
+  private static readonly bool _partialRegistered = _registerPartial();
+
+  private static bool _registerPartial() {
+    PerspectiveQueryMemberRegistry.Register<EnginePartialMap>([
+      _scalar("Name", typeof(string)),
+      new PerspectiveQueryMember("Tags", "Tags", typeof(List<string>), PerspectiveQueryMemberShape.List),
+    ]);
+    return true;
   }
 
   private sealed class RecordingSource : IPerspectiveQuerySource<EngineItem> {
@@ -479,5 +499,72 @@ public class WhizbangSqlEngineTranslationTests {
     await Assert.That(computedFilter).Contains("it names no member").And.Contains("WHIZBANG_SQL_UNTRANSLATABLE");
     await Assert.That(computedOrder).Contains("it names no member").And.Contains("WHIZBANG_SQL_UNTRANSLATABLE");
     await Assert.That(ownOperation).Contains($"operation {HostLikeHandler.LIKE} has no translation").And.Contains("WHIZBANG_SQL_UNTRANSLATABLE");
+  }
+
+  private static async Task<(IFilterInputType Filter, ISortInputType Sort, ServiceProvider Provider)> _rowTypesAsync() {
+    var (provider, _) = _services(paged: true, defaultFilter: null);
+    var schema = (await provider.GetRequestExecutorAsync()).Schema;
+    return ((IFilterInputType)schema.Types["PerspectiveRowOfEngineItemFilterInput"],
+      (ISortInputType)schema.Types["PerspectiveRowOfEngineItemSortInput"], provider);
+  }
+
+  private static string _refusal(Func<object?> translate) {
+    try {
+      translate();
+    } catch (GraphQLException refused) {
+      return refused.Errors[0].Code + ": " + refused.Errors[0].Message;
+    }
+    return "";
+  }
+
+  [Test]
+  public async Task WhatTheMemberMapCannotPlace_IsRefused_NotFallenBackOnAsync() {
+    var (filter, sort, provider) = await _rowTypesAsync();
+    await using var _ = provider;
+    await Assert.That(_partialRegistered).IsTrue();
+
+    // A model with no member map: nothing under data can be named.
+    await Assert.That(_refusal(() => PerspectiveFilterTranslator.Translate(typeof(EngineUnmapped), filter, _literal("{ data: { name: { eq: \"a\" } } }"))))
+      .Contains("WHIZBANG_SQL_UNTRANSLATABLE").And.Contains("EngineUnmapped has no registered members");
+    await Assert.That(_refusal(() => PerspectiveSortTranslator.Translate(typeof(EngineUnmapped), sort, _literal("{ data: { name: ASC } }"))))
+      .Contains("WHIZBANG_SQL_UNTRANSLATABLE").And.Contains("EngineUnmapped has no registered members");
+
+    // A member the map does not hold.
+    await Assert.That(_refusal(() => PerspectiveFilterTranslator.Translate(typeof(EnginePartialMap), filter, _literal("{ data: { count: { eq: 1 } } }"))))
+      .Contains("it is not in the member map");
+    await Assert.That(_refusal(() => PerspectiveSortTranslator.Translate(typeof(EnginePartialMap), sort, _literal("{ data: { count: ASC } }"))))
+      .Contains("it is not in the member map");
+
+    // A list the map holds without its element cannot be ranged over.
+    await Assert.That(_refusal(() => PerspectiveFilterTranslator.Translate(typeof(EnginePartialMap), filter, _literal("{ data: { tags: { some: { eq: \"a\" } } } }"))))
+      .Contains("the member map holds no element for it");
+  }
+
+  [Test]
+  public async Task ALoneObjectWhereAndOrOrDeclareAList_IsReadAsAListOfOneAsync() {
+    var (filter, _, provider) = await _rowTypesAsync();
+    await using var _ = provider;
+
+    var any = PerspectiveFilterTranslator.Translate(typeof(EngineItem), filter, _literal("{ or: { data: { name: { eq: \"a\" } } } }"));
+    var all = PerspectiveFilterTranslator.Translate(typeof(EngineItem), filter, _literal("{ and: { data: { count: { gt: 1 } } } }"));
+
+    await Assert.That(((QueryAnyOf)any!).Operands.Single()).IsTypeOf<QueryComparison>();
+    await Assert.That(((QueryAllOf)all!).Operands.Single()).IsTypeOf<QueryComparison>();
+  }
+
+  [Test]
+  public async Task TheFilterMerge_AndsBothSides_OrKeepsWhicheverIsSetAsync() {
+    // Asserted below GraphQL: the request's where translates to no predicate only for a literal that is not an object,
+    // and validation and the provider's own null check keep every such literal from the merge, so the side where the
+    // field already holds a filter and the request adds none cannot be reached through a request.
+    QueryPredicate existing = QueryNever.Instance;
+    QueryPredicate requested = new QueryAllOf([]);
+
+    var both = WhizbangSqlFilterProvider.Merge(existing, requested);
+
+    await Assert.That(((QueryAllOf)both!).Operands).IsEquivalentTo(new[] { existing, requested });
+    await Assert.That(WhizbangSqlFilterProvider.Merge(existing, null)).IsSameReferenceAs(existing);
+    await Assert.That(WhizbangSqlFilterProvider.Merge(null, requested)).IsSameReferenceAs(requested);
+    await Assert.That(WhizbangSqlFilterProvider.Merge(null, null)).IsNull();
   }
 }

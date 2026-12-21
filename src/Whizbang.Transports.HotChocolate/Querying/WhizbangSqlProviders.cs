@@ -44,11 +44,26 @@ public sealed class WhizbangSqlFilterProvider(Action<IFilterProviderDescriptor<Q
       }
       var type = (IFilterInputType)context.Selection.Field.Arguments[argumentName].Type.NamedType();
       var filter = PerspectiveFilterTranslator.Translate(query.ModelType, type, literal);
-      query.Filter = query.Filter is { } existing && filter is not null
-        ? new Core.Querying.QueryAllOf([existing, filter])
-        : filter ?? query.Filter;
+      query.Filter = Merge(query.Filter, filter);
     }
   }
+
+  /// <summary>
+  /// The filter a field reads: the one it already holds (a lens's default filter) and the request's, both when both are
+  /// set, otherwise whichever is.
+  /// </summary>
+  /// <param name="existing">The filter the field already holds.</param>
+  /// <param name="requested">The request's translated filter.</param>
+  /// <returns>The merged filter, or null for none.</returns>
+  /// <remarks>
+  /// Internal so its contract is asserted directly: the request's filter translates to null only for a literal that is
+  /// not an object, which validation and the null check before the translation keep from here, so a held filter with
+  /// no requested one cannot be reached through a request.
+  /// </remarks>
+  internal static Core.Querying.QueryPredicate? Merge(Core.Querying.QueryPredicate? existing, Core.Querying.QueryPredicate? requested) =>
+    existing is not null && requested is not null
+      ? new Core.Querying.QueryAllOf([existing, requested])
+      : requested ?? existing;
 }
 
 /// <summary>
