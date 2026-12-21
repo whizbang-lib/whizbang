@@ -77,16 +77,19 @@ public sealed partial class StorageChangeWorker : BackgroundService, RunControl.
   public RunControl.WhizbangRunPermit RunPermit { get; } = new();
 
   /// <summary>Raised with a source's name when this instance took the source's lock and starts reading it.</summary>
-  public event Action<string>? ReadingStarted;
+  public event Action<string> ReadingStarted = static _ => { };
 
   /// <summary>Raised with a source's name when another instance holds its lock; this one asks again after the poll interval.</summary>
-  public event Action<string>? HeldElsewhere;
+  public event Action<string> HeldElsewhere = static _ => { };
 
   /// <summary>Raised after every read, with what it did: the signal a test or a monitor waits on.</summary>
-  public event Action<StorageChangePass>? Dispatched;
+  public event Action<StorageChangePass> Dispatched = static _ => { };
 
-  /// <summary>Raised with a source's name and why, after a read that failed; it is read again after the poll interval.</summary>
-  public event Action<string, Exception>? ReadFailed;
+  /// <summary>
+  /// Raised with a source's name and why, after a read that failed, or after asking for its lock failed (the lock store
+  /// could not be reached); it is tried again after the poll interval.
+  /// </summary>
+  public event Action<string, Exception> ReadFailed = static (_, _) => { };
 
   /// <inheritdoc />
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
@@ -106,23 +109,28 @@ public sealed partial class StorageChangeWorker : BackgroundService, RunControl.
     while (true) {
       // Armed before the request, so an instance told the lock is held waits a whole interval from here.
       wakes.StartTimeout(_options.PollInterval);
-      ILockSession session;
+      ILockSession? session = null;
       try {
+        // A rejecting acquire never waits, so the stop does not cancel it; the loop sees the stop as it waits.
         session = await _locks.AcquireSessionAsync<StorageChangeReaderLock>(
-          name, new LockAcquireOptions { OnContention = LockContention.Reject }, stoppingToken).ConfigureAwait(false);
+          name, new LockAcquireOptions { OnContention = LockContention.Reject }, CancellationToken.None).ConfigureAwait(false);
       } catch (LockContendedException) {
         LogHeldElsewhere(_logger, name);
-        HeldElsewhere?.Invoke(name);
+        HeldElsewhere(name);
+      } catch (Exception ex) {
+        // The lock store could not be reached: nothing was read, and the lock is asked for again after the interval.
+        LogAcquireFailed(_logger, ex, name, _options.PollInterval.TotalSeconds);
+        ReadFailed(name, ex);
+      }
+      if (session is null) {
         if ((await wakes.WaitAsync().ConfigureAwait(false)).IsStopped) {
           return;
         }
         continue;
-      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
-        return;
       }
       await using (session.ConfigureAwait(false)) {
         LogReading(_logger, name);
-        ReadingStarted?.Invoke(name);
+        ReadingStarted(name);
         if (!await _readWhileHeldAsync(reader, session, stoppingToken).ConfigureAwait(false)) {
           return;
         }
@@ -145,14 +153,14 @@ public sealed partial class StorageChangeWorker : BackgroundService, RunControl.
         using (await RunPermit.EnterAsync(held.Token).ConfigureAwait(false)) {
           pass = await reader.ReadNextAsync(held.Token).ConfigureAwait(false);
         }
-        Dispatched?.Invoke(pass);
+        Dispatched(pass);
         // A push source's read waits for a change itself; any other source is read again once the interval passes.
         idle = pass.Read == 0 && !push;
       } catch (OperationCanceledException) when (held.IsCancellationRequested) {
         return !stoppingToken.IsCancellationRequested;
       } catch (Exception ex) {
         LogReadFailed(_logger, ex, name, _options.PollInterval.TotalSeconds);
-        ReadFailed?.Invoke(name, ex);
+        ReadFailed(name, ex);
         idle = true;
       }
       if (idle && (await wakes.WaitAsync().ConfigureAwait(false)).IsStopped) {
@@ -168,6 +176,10 @@ public sealed partial class StorageChangeWorker : BackgroundService, RunControl.
   [LoggerMessage(EventId = 2, Level = LogLevel.Debug,
     Message = "Storage changes: another instance reads source {Source}; this one asks again after the poll interval")]
   static partial void LogHeldElsewhere(ILogger logger, string source);
+
+  [LoggerMessage(EventId = 4, Level = LogLevel.Warning,
+    Message = "Storage changes: asking for the reader lock of source {Source} failed; it is asked for again in {Seconds}s")]
+  static partial void LogAcquireFailed(ILogger logger, Exception exception, string source, double seconds);
 
   [LoggerMessage(EventId = 3, Level = LogLevel.Warning,
     Message = "Storage changes: reading source {Source} failed; it is read again from its saved position in {Seconds}s")]
