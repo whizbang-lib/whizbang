@@ -296,6 +296,57 @@ rename to src/Whizbang.Data.Postgres/Migrations/150_New.sql
     $script:seen | Should -Be @('src/Whizbang.Data.Postgres/Migrations/150_Old.sql', 'src/Whizbang.Data.Postgres/Migrations/150_New.sql')
   }
 
+  Context 'the recorded exceptions (#3247)' {
+    BeforeAll {
+      function script:New-MigrationEditDiff([string]$Path) {
+        @"
+diff --git a/$Path b/$Path
+index 4444444..5555555 100644
+--- a/$Path
++++ b/$Path
+@@ -1,1 +1,1 @@
+-CREATE TABLE IF NOT EXISTS whizbang_inbox (id TEXT);
++CREATE TABLE IF NOT EXISTS wh_inbox (id TEXT);
+"@
+      }
+      $script:changedSql = { param($OldPath, $NewPath) [pscustomobject]@{ Old = 'CREATE TABLE whizbang_inbox (id TEXT);'; New = 'CREATE TABLE wh_inbox (id TEXT);' } }
+    }
+
+    It 'does not flag an executable edit to the SQLite initial schema, the one recorded exception' {
+      $d = New-MigrationEditDiff 'src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.sqlite.sql'
+      @(Find-DiffFindings -DiffText $d -ReadMigrationVersions $changedSql | Where-Object Rule -EQ 'migrations.edited').Count | Should -Be 0
+    }
+
+    It 'still flags the same edit to <path>' -ForEach @(
+      @{ path = 'src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.postgresql.sql' },
+      @{ path = 'src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.sqlserver.sql' },
+      @{ path = 'src/Whizbang.Data.Postgres/Migrations/001_Initial.sql' },
+      @{ path = 'src/Whizbang.Data.Dapper.Custom/Migrations/002_initial_schema.sqlite.sql' }
+    ) {
+      $d = New-MigrationEditDiff $path
+      @(Find-DiffFindings -DiffText $d -ReadMigrationVersions $changedSql | Where-Object Rule -EQ 'migrations.edited').Count | Should -Be 1
+    }
+
+    It 'records exactly one exception, with its reason and issue' {
+      $exceptions = @(Get-MigrationEditException)
+      $exceptions.Path | Should -Be @('src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.sqlite.sql')
+      $exceptions[0].Reason | Should -Match 'SQLite assumed unused before this change; owner decision, #3247'
+    }
+
+    It 'still runs the other checks on an excepted file' {
+      $d = @'
+diff --git a/src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.sqlite.sql b/src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.sqlite.sql
+index 4444444..5555555 100644
+--- a/src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.sqlite.sql
++++ b/src/Whizbang.Data.Dapper.Custom/Migrations/001_initial_schema.sqlite.sql
+@@ -1,1 +1,1 @@
+-SELECT 1;
++SELECT 2; -- the behaviour
+'@
+      @(Find-DiffFindings -DiffText $d -ReadMigrationVersions $changedSql).Rule | Should -Be @('style.en-us')
+    }
+  }
+
   Context 'a rename git did not pair (#1799)' {
     # git pairs a rename only above 50% similarity. Below it, the same move reads as a deleted file and
     # a new one, and every line the file carried over would read as added: a release pull request
