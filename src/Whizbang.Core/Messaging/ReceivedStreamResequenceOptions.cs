@@ -75,6 +75,9 @@ public sealed class ReceivedStreamResequenceOptions {
   /// (<c>whizbang.perspective.received_stream_resequence.repeats</c>) and logged as a warning naming the stream; a stream
   /// that comes back past the bound is held: counted (<c>whizbang.perspective.received_stream_resequence.held</c>),
   /// named in a warning the first time, left in its stored order and not rewound, until a new received event reaches it.
+  /// An origin position the origin-position fill gives one of its received events (a commit sequence or an origin stream
+  /// version, #3250) counts as a new received event does: it is new evidence of the origin's order, and a stream whose
+  /// history is given its versions a batch at a time is re-sequenced after each batch that moves it, never held for it.
   /// A local event, such as one a replay appends, does not count. Zero holds a stream the first time it comes back. At
   /// least 0. An operator's run (<see cref="IReceivedStreamResequencer"/> with no bound) is never held.
   /// </summary>
