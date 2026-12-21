@@ -36,7 +36,7 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
   /// <summary>The label every dedicated server carries, so the sweep finds them.</summary>
   internal const string LABEL = "whizbang.dedicated-postgres";
 
-  /// <summary>The label naming the machine and process that started the server. RED skeleton (#3257).</summary>
+  /// <summary>The label naming the machine and process that started the server, as <c>machine:process-id</c>.</summary>
   internal const string OWNER_LABEL = "whizbang.dedicated-postgres.owner";
   private readonly string _name = $"whizbang-dedicated-{Guid.NewGuid():N}";
   private readonly string _password = Guid.NewGuid().ToString("N");
@@ -60,12 +60,14 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
   /// </param>
   /// <returns>The running server, which the caller disposes.</returns>
   public static async Task<DedicatedPostgresServer> StartAsync(CancellationToken ct, params string[] settings) {
+    await SweepAbandonedAsync(ct);
     var server = new DedicatedPostgresServer();
     using (var probe = new TcpListener(IPAddress.Loopback, 0)) {
       probe.Start();
       server._port = ((IPEndPoint)probe.LocalEndpoint).Port;
     }
     string[] run = ["run", "--detach", "--name", server._name,
+      "--label", LABEL, "--label", $"{OWNER_LABEL}={Environment.MachineName}:{Environment.ProcessId}",
       "-e", $"POSTGRES_USER={USER}", "-e", $"POSTGRES_PASSWORD={server._password}", "-e", $"POSTGRES_DB={DATABASE}",
       "--publish", $"127.0.0.1:{server._port}:5432", _image];
     _ = await _dockerAsync(ct, [.. run, .. settings.SelectMany(static s => new[] { "-c", s })]);
@@ -79,6 +81,50 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
       throw;
     }
     return server;
+  }
+
+  /// <summary>
+  /// Removes the dedicated servers on this Docker host that a process on this machine started and that process is gone.
+  /// </summary>
+  /// <param name="ct">Cancellation token.</param>
+  /// <returns>A task that completes when the sweep is done; it never fails the caller.</returns>
+  /// <remarks>
+  /// <para>
+  /// A test session removes its server when it ends, but a process that is killed (a timeout, a crash, a canceled run)
+  /// never gets there, and the container would run until someone removes it by hand. So every start first removes those:
+  /// a server whose owner label names this machine and a process id that is no longer running.
+  /// </para>
+  /// <para>
+  /// A server another machine started is left alone, since its process id means nothing here; so is one whose process
+  /// is running, which removes its own. A reused process id can only make the sweep keep a server, never remove a live
+  /// one. Tidying never fails a test: a Docker error is left for the next start.
+  /// </para>
+  /// </remarks>
+  internal static async Task SweepAbandonedAsync(CancellationToken ct) {
+    try {
+      var listed = await _dockerAsync(ct, "ps", "--all", "--filter", $"label={LABEL}",
+        "--format", $"{{{{.ID}}}} {{{{.Label \"{OWNER_LABEL}\"}}}}");
+      var thisMachine = Environment.MachineName + ":";
+      foreach (var line in listed.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) {
+        var parts = line.Split(' ', 2);
+        if (parts.Length == 2 && parts[1].StartsWith(thisMachine, StringComparison.Ordinal)
+            && int.TryParse(parts[1][thisMachine.Length..], out var owner) && !_isRunning(owner)) {
+          _ = await _dockerAsync(ct, "rm", "--force", parts[0]);
+        }
+      }
+    } catch (InvalidOperationException ex) {
+      // Docker refused the listing or the removal; the next start tries again.
+      Console.WriteLine($"[DedicatedPostgresServer] Could not remove abandoned dedicated servers: {ex.Message}");
+    }
+  }
+
+  private static bool _isRunning(int processId) {
+    try {
+      using var process = Process.GetProcessById(processId);
+      return !process.HasExited;
+    } catch (ArgumentException) {
+      return false;
+    }
   }
 
   /// <summary>Restarts the server and returns once it accepts connections again, on the same address.</summary>
