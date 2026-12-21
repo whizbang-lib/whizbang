@@ -486,6 +486,9 @@
           "SoftwareExtravaganza.Whizbang.Rules": "[0.100.0-local.111, )"
         }
       },
+      "SoftwareExtravaganza.Whizbang.Data.Schema": {
+        "type": "Project"
+      },
       "SoftwareExtravaganza.Whizbang.Migrate": {
         "type": "Project",
         "dependencies": {
@@ -1023,6 +1026,9 @@
           "Microsoft.Extensions.Http": "[11.0.0, )",
           "SoftwareExtravaganza.Whizbang.Rules": "[0.100.0-local.111, )"
         }
+      },
+      "SoftwareExtravaganza.Whizbang.Data.Schema": {
+        "type": "Project"
       },
       "SoftwareExtravaganza.Whizbang.Migrate": {
         "type": "Project",

@@ -11,6 +11,24 @@
      MaintenanceRunContext of its pass instead of a service provider and a token, and the framework's steps follow; the
      old two-argument call remains as the MaintenanceStepExtensions.RunAsync extension. Upgrade note in changelog.d/2752.md. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+<!-- #3248 (pre-1.0 break, the design is better): the hand-kept SagasJsonContext is removed. The JSON metadata of every
+     Sagas message is generated at build time into Whizbang.Sagas.Generated.MessageJsonContext, with its wire names,
+     former names and catalog, so adding a message needs no hand edit. A host never named the context: it is registered
+     with the combined options when the package loads, as before. -->
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:Whizbang.Sagas.Generated.SagasJsonContext</Target>
+    <Left>lib/net10.0/Whizbang.Sagas.dll</Left>
+    <Right>lib/net10.0/Whizbang.Sagas.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:Whizbang.Sagas.Generated.SagasJsonContext</Target>
+    <Left>lib/net11.0/Whizbang.Sagas.dll</Left>
+    <Right>lib/net11.0/Whizbang.Sagas.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Sagas.Services.BaseSagaService`9.#ctor(System.String,Whizbang.Sagas.Services.ISagaEventEmitter,Microsoft.Extensions.Logging.ILogger)</Target>
@@ -77,34 +95,6 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>F:Whizbang.Sagas.Services.WatchdogTickOutcome.Abandoned</Target>
-    <Left>lib/net11.0/Whizbang.Sagas.dll</Left>
-    <Right>lib/net11.0/Whizbang.Sagas.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:Whizbang.Sagas.Generated.SagasJsonContext.get_MessageEnvelopeSagaCompletionAbandonedEvent</Target>
-    <Left>lib/net10.0/Whizbang.Sagas.dll</Left>
-    <Right>lib/net10.0/Whizbang.Sagas.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:Whizbang.Sagas.Generated.SagasJsonContext.get_MessageEnvelopeSagaCompletionAbandonedEvent</Target>
-    <Left>lib/net11.0/Whizbang.Sagas.dll</Left>
-    <Right>lib/net11.0/Whizbang.Sagas.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:Whizbang.Sagas.Generated.SagasJsonContext.get_SagaCompletionAbandonedEvent</Target>
-    <Left>lib/net10.0/Whizbang.Sagas.dll</Left>
-    <Right>lib/net10.0/Whizbang.Sagas.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:Whizbang.Sagas.Generated.SagasJsonContext.get_SagaCompletionAbandonedEvent</Target>
     <Left>lib/net11.0/Whizbang.Sagas.dll</Left>
     <Right>lib/net11.0/Whizbang.Sagas.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

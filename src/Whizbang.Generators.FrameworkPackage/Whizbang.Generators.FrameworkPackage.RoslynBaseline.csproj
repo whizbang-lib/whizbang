@@ -1,0 +1,9 @@
+<Project>
+  <!-- The framework-package build of the generators built against the baseline Roslyn (#2989), for the generator tests'
+       baseline run: the same project and source, with the versions and paths Directory.Build.props and
+       Directory.Build.targets give a <name>.RoslynBaseline.csproj. -->
+  <Import Project="Whizbang.Generators.FrameworkPackage.csproj" />
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>

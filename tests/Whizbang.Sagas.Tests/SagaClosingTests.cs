@@ -284,8 +284,8 @@ public class SagaClosingTests {
       FailuresOmitted = 1,
     };
 
-    var json = JsonSerializer.Serialize(closed, SagasJsonContext.Default.SagaClosedEvent);
-    var back = JsonSerializer.Deserialize(json, SagasJsonContext.Default.SagaClosedEvent)!;
+    var json = JsonSerializer.Serialize(closed, Whizbang.Sagas.Tests.Generated.FrameworkContextJson.Of<SagaClosedEvent>());
+    var back = JsonSerializer.Deserialize(json, Whizbang.Sagas.Tests.Generated.FrameworkContextJson.Of<SagaClosedEvent>())!;
 
     await Assert.That(back.FinalStatus).IsEqualTo(closed.FinalStatus);
     await Assert.That(back.Outcome).IsEqualTo(closed.Outcome);

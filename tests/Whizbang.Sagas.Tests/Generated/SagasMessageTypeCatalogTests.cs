@@ -15,13 +15,13 @@ namespace Whizbang.Sagas.Tests.Generated;
 
 /// <summary>
 /// Every message the saga framework publishes is in the message-type catalog of a host that loads it (#2766), with no
-/// application step: <c>Whizbang.Sagas</c> is compiled without the message generators, so its catalog is registered by its
-/// own module initializer, and this guard fails when a message type in the assembly is missing from it or described
-/// differently from its declaration. Without an entry the receive path cannot derive a framework event's flags, and under
+/// application step: <c>Whizbang.Sagas</c> is compiled with the framework-package build of the message generators (#3248),
+/// so its catalog is generated and registered by its own module initializer, and this guard fails when a message type in
+/// the assembly is missing from it or described differently from its declaration. Without an entry the receive path cannot derive a framework event's flags, and under
 /// the OptIn audit mode its events are not audited because the type cannot be resolved.
 /// </summary>
 /// <docs>fundamentals/sagas/closing-the-books#the-closing-event</docs>
-/// <code-under-test>src/Whizbang.Sagas/Generated/SagasMessageTypeCatalog.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Sagas/Whizbang.Sagas.csproj</code-under-test>
 [Category("Unit")]
 [Category("Saga")]
 public class SagasMessageTypeCatalogTests {
@@ -55,6 +55,44 @@ public class SagasMessageTypeCatalogTests {
       await Assert.That(entry.Ephemeral).IsEqualTo(_declaredEphemeral(type))
         .Because($"{TypeNameFormatter.FormatClrTypeName(type)}'s ephemeral mode decides whether the receive path reaps it");
     }
+  }
+
+  /// <summary>
+  /// The catalog is the one the build generates (#3248), not a list kept by hand: every entry carries the fingerprint
+  /// hashes only the generator computes, so the type-definition reconciler covers the framework's types too.
+  /// </summary>
+  [Test]
+  public async Task EveryFrameworkMessageEntry_CarriesItsDefinitionFingerprint_AsTheGeneratedCatalogDoesAsync() {
+    var catalog = _hostCatalog().GetAll();
+    var entries = _frameworkMessageTypes().Select(type => catalog.Single(e => e.Type == type)).ToList();
+    await Assert.That(entries).IsNotEmpty().Because("the control: the scan finds the framework's own events");
+
+    foreach (var entry in entries) {
+      await Assert.That(entry.SchemaHash).IsNotNull().And.IsNotEmpty()
+        .Because($"{entry.ClrTypeName} is cataloged by the build, which hashes its schema");
+      await Assert.That(entry.SettingsHash).IsNotNull().And.IsNotEmpty()
+        .Because($"{entry.ClrTypeName} is cataloged by the build, which hashes its settings");
+    }
+  }
+
+  /// <summary>
+  /// Whizbang.Sagas is compiled with the framework-package generators (#3248): its catalog and JSON context are
+  /// generated, and nothing that composes a host is, since a framework package is not a service.
+  /// </summary>
+  [Test]
+  public async Task TheSagasAssembly_GeneratesItsMessageRegistration_AndNothingThatComposesAHostAsync() {
+    var assembly = typeof(SagaClosedEvent).Assembly;
+
+    await Assert.That(assembly.GetType("Whizbang.Sagas.Generated.GeneratedMessageTypeCatalog")).IsNotNull()
+      .Because("the catalog is generated at build time");
+    await Assert.That(assembly.GetType("Whizbang.Sagas.Generated.MessageJsonContext")).IsNotNull()
+      .Because("the JSON metadata and wire names are generated at build time");
+    await Assert.That(assembly.GetType("Whizbang.Sagas.Generated.DispatcherRegistrations")).IsNull()
+      .Because("a dispatcher registered from a framework package would join every host's dispatcher");
+    await Assert.That(assembly.GetType("Whizbang.Sagas.Generated.ServiceRegistrations")).IsNull()
+      .Because("lens and perspective registrations belong to a service");
+    await Assert.That(assembly.GetCustomAttributes(typeof(WhizbangServiceAssemblyAttribute), inherit: false)).IsEmpty()
+      .Because("recording service facts would change which assemblies make up a host's service");
   }
 
   /// <summary>The receive path finds the closing event's flags by its wire name, and the stall event's former name too.</summary>
