@@ -117,6 +117,7 @@ public class FrameworkNonTimeOrderedIdsTests {
     var location = new Whizbang.Core.StorageChanges.StorageObjectLocation("azure-blob", "account1", "uploads", "a/b.txt");
     var id = Whizbang.Core.StorageChanges.StorageChangeStreams.For(location);
 
+    await Assert.That(id).IsEqualTo(Guid.Parse("6814a8eb-d76b-5184-9e85-1d1ac2a70055"));
     await Assert.That(id.Version).IsEqualTo(5);
     await Assert.That(Whizbang.Core.StorageChanges.StorageChangeStreams.For(location with { })).IsEqualTo(id)
       .Because("every instance appends an object's changes to the same stream");

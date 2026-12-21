@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable S1144, RCS1213, S2325, CS9113, RCS1163 // RED: stubs until the GREEN commit
-
 namespace Whizbang.Core.StorageChanges;
 
 /// <summary>
@@ -56,11 +54,29 @@ public enum StorageChangeCapabilities {
 /// <docs>fundamentals/storage/storage-change-events#capabilities</docs>
 /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeCapabilitiesTests.cs</tests>
 public static class StorageChangeCapabilityNames {
+  // Every single flag, in declaration order: the names a refusal writes and configuration reads.
+  private static readonly (StorageChangeCapabilities Flag, string Name)[] _flags = [
+    (StorageChangeCapabilities.ObjectCreated, nameof(StorageChangeCapabilities.ObjectCreated)),
+    (StorageChangeCapabilities.ObjectContentUpdated, nameof(StorageChangeCapabilities.ObjectContentUpdated)),
+    (StorageChangeCapabilities.ObjectPropertiesChanged, nameof(StorageChangeCapabilities.ObjectPropertiesChanged)),
+    (StorageChangeCapabilities.ObjectDeleted, nameof(StorageChangeCapabilities.ObjectDeleted)),
+    (StorageChangeCapabilities.ObjectRenamed, nameof(StorageChangeCapabilities.ObjectRenamed)),
+    (StorageChangeCapabilities.ContainerCreated, nameof(StorageChangeCapabilities.ContainerCreated)),
+    (StorageChangeCapabilities.ContainerDeleted, nameof(StorageChangeCapabilities.ContainerDeleted)),
+    (StorageChangeCapabilities.Ordered, nameof(StorageChangeCapabilities.Ordered)),
+    (StorageChangeCapabilities.Replayable, nameof(StorageChangeCapabilities.Replayable)),
+    (StorageChangeCapabilities.Push, nameof(StorageChangeCapabilities.Push)),
+  ];
+
+  /// <summary>Every name configuration accepts, as the refusal of an unknown one lists them.</summary>
+  internal static readonly string AcceptedNames =
+    string.Join(", ", _flags.Select(static f => f.Name)) + ", " + nameof(StorageChangeCapabilities.AllKinds) + " and " + nameof(StorageChangeCapabilities.None);
+
   /// <summary>The kinds of change among <paramref name="capabilities"/>, without the delivery flags.</summary>
   /// <param name="capabilities">The capabilities.</param>
   /// <returns>The kinds alone.</returns>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeCapabilitiesTests.cs:Kinds_KeepsOnlyTheKindsOfChangeAsync</tests>
-  public static StorageChangeCapabilities Kinds(StorageChangeCapabilities capabilities) => throw new NotImplementedException();
+  public static StorageChangeCapabilities Kinds(StorageChangeCapabilities capabilities) => capabilities & StorageChangeCapabilities.AllKinds;
 
   /// <summary>
   /// The flags of <paramref name="capabilities"/>, one by one, as they are written in configuration (for example
@@ -69,7 +85,10 @@ public static class StorageChangeCapabilityNames {
   /// <param name="capabilities">The capabilities.</param>
   /// <returns>The names, comma separated.</returns>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeCapabilitiesTests.cs:Describe_NamesEachFlag_InDeclarationOrderAsync</tests>
-  public static string Describe(StorageChangeCapabilities capabilities) => throw new NotImplementedException();
+  public static string Describe(StorageChangeCapabilities capabilities) {
+    var names = _flags.Where(f => (capabilities & f.Flag) != 0).Select(static f => f.Name).ToList();
+    return names.Count == 0 ? nameof(StorageChangeCapabilities.None) : string.Join(", ", names);
+  }
 
   /// <summary>
   /// Reads capabilities written as in configuration: names separated by commas, in any case, for example
@@ -79,5 +98,36 @@ public static class StorageChangeCapabilityNames {
   /// <param name="capabilities">The capabilities read.</param>
   /// <returns>Whether every name is a capability.</returns>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeCapabilitiesTests.cs:TryParse_ReadsNamesInAnyCase_AndRefusesAnUnknownOneAsync</tests>
-  public static bool TryParse(string? text, out StorageChangeCapabilities capabilities) => throw new NotImplementedException();
+  public static bool TryParse(string? text, out StorageChangeCapabilities capabilities) {
+    capabilities = StorageChangeCapabilities.None;
+    if (string.IsNullOrWhiteSpace(text)) {
+      return false;
+    }
+    var read = StorageChangeCapabilities.None;
+    foreach (var part in text.Split(',')) {
+      var name = part.Trim();
+      if (_named(name) is not { } flag) {
+        return false;
+      }
+      read |= flag;
+    }
+    capabilities = read;
+    return true;
+  }
+
+  // The flag a name stands for, in any case; null for anything else (a number included, which Enum.TryParse would take).
+  private static StorageChangeCapabilities? _named(string name) {
+    if (string.Equals(name, nameof(StorageChangeCapabilities.AllKinds), StringComparison.OrdinalIgnoreCase)) {
+      return StorageChangeCapabilities.AllKinds;
+    }
+    if (string.Equals(name, nameof(StorageChangeCapabilities.None), StringComparison.OrdinalIgnoreCase)) {
+      return StorageChangeCapabilities.None;
+    }
+    foreach (var (flag, flagName) in _flags) {
+      if (string.Equals(name, flagName, StringComparison.OrdinalIgnoreCase)) {
+        return flag;
+      }
+    }
+    return null;
+  }
 }

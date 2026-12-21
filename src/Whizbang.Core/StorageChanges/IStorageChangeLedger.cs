@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable S1144, RCS1213, S2325, CS9113, RCS1163 // RED: stubs until the GREEN commit
-
 using System.Collections.Concurrent;
 
 namespace Whizbang.Core.StorageChanges;
@@ -63,20 +61,33 @@ public sealed class InMemoryStorageChangeLedger : IStorageChangeLedger {
   private readonly ConcurrentDictionary<(string Source, string Id), DateTimeOffset> _dispatched = new();
 
   /// <inheritdoc />
-  public Task<string?> ReadCursorAsync(string source, CancellationToken cancellationToken) => throw new NotImplementedException();
+  public Task<string?> ReadCursorAsync(string source, CancellationToken cancellationToken) =>
+    Task.FromResult(_cursors.TryGetValue(source, out var cursor) ? cursor : null);
 
   /// <inheritdoc />
-  public Task SaveCursorAsync(string source, string cursor, CancellationToken cancellationToken) => throw new NotImplementedException();
+  public Task SaveCursorAsync(string source, string cursor, CancellationToken cancellationToken) {
+    _cursors[source] = cursor;
+    return Task.CompletedTask;
+  }
 
   /// <inheritdoc />
   public Task<IReadOnlyCollection<string>> FindDispatchedAsync(
-      string source, IReadOnlyCollection<string> providerEventIds, CancellationToken cancellationToken) => throw new NotImplementedException();
+      string source, IReadOnlyCollection<string> providerEventIds, CancellationToken cancellationToken) =>
+    Task.FromResult<IReadOnlyCollection<string>>([.. providerEventIds.Where(id => _dispatched.ContainsKey((source, id))).Distinct(StringComparer.Ordinal)]);
 
   /// <inheritdoc />
-  public Task MarkDispatchedAsync(string source, string providerEventId, DateTimeOffset dispatchedAt, CancellationToken cancellationToken) =>
-    throw new NotImplementedException();
+  public Task MarkDispatchedAsync(string source, string providerEventId, DateTimeOffset dispatchedAt, CancellationToken cancellationToken) {
+    _dispatched[(source, providerEventId)] = dispatchedAt;
+    return Task.CompletedTask;
+  }
 
   /// <inheritdoc />
-  public Task<int> ForgetDispatchedAsync(string source, DateTimeOffset before, CancellationToken cancellationToken) =>
-    throw new NotImplementedException();
+  public Task<int> ForgetDispatchedAsync(string source, DateTimeOffset before, CancellationToken cancellationToken) {
+    var stale = _dispatched.Where(e => string.Equals(e.Key.Source, source, StringComparison.Ordinal) && e.Value < before)
+      .Select(static e => e.Key).ToList();
+    foreach (var key in stale) {
+      _dispatched.TryRemove(key, out _);
+    }
+    return Task.FromResult(stale.Count);
+  }
 }

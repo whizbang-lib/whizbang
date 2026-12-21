@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable S1144, RCS1213, S2325, CS9113, RCS1163 // RED: stubs until the GREEN commit
-
 namespace Whizbang.Core.StorageChanges;
 
 /// <summary>
@@ -83,7 +81,92 @@ public sealed record StorageChange {
   /// <returns>The event.</returns>
   /// <exception cref="InvalidOperationException">A rename names no previous location.</exception>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeEventsTests.cs:ToEvent_IsTheEventOfEachKind_OnItsObjectsStreamAsync</tests>
-  public IStorageChangeEvent ToEvent(string source) => throw new NotImplementedException();
+  public IStorageChangeEvent ToEvent(string source) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(source);
+    var stream = StorageChangeStreams.For(Location);
+    return Kind switch {
+      StorageChangeKind.ObjectCreated => new StorageObjectCreated {
+        StreamId = stream,
+        Location = Location,
+        Source = source,
+        OccurredAt = OccurredAt,
+        ProviderEventId = ProviderEventId,
+        Position = Position,
+        ETag = ETag,
+        VersionId = VersionId,
+        Size = Size,
+        ContentType = ContentType,
+      },
+      StorageChangeKind.ObjectContentUpdated => new StorageObjectContentUpdated {
+        StreamId = stream,
+        Location = Location,
+        Source = source,
+        OccurredAt = OccurredAt,
+        ProviderEventId = ProviderEventId,
+        Position = Position,
+        ETag = ETag,
+        VersionId = VersionId,
+        Size = Size,
+        ContentType = ContentType,
+      },
+      StorageChangeKind.ObjectPropertiesChanged => new StorageObjectPropertiesChanged {
+        StreamId = stream,
+        Location = Location,
+        Source = source,
+        OccurredAt = OccurredAt,
+        ProviderEventId = ProviderEventId,
+        Position = Position,
+        Change = PropertyChange,
+        ETag = ETag,
+        VersionId = VersionId,
+        Size = Size,
+        ContentType = ContentType,
+      },
+      StorageChangeKind.ObjectDeleted => new StorageObjectDeleted {
+        StreamId = stream,
+        Location = Location,
+        Source = source,
+        OccurredAt = OccurredAt,
+        ProviderEventId = ProviderEventId,
+        Position = Position,
+        ETag = ETag,
+        VersionId = VersionId,
+        ContentType = ContentType,
+      },
+      StorageChangeKind.ObjectRenamed => new StorageObjectRenamed {
+        StreamId = stream,
+        Location = Location,
+        PreviousLocation = PreviousLocation ?? throw new InvalidOperationException(
+          $"The rename of {Location} (provider event {ProviderEventId}) names no previous location; a source reports a rename with both ends."),
+        Source = source,
+        OccurredAt = OccurredAt,
+        ProviderEventId = ProviderEventId,
+        Position = Position,
+        ETag = ETag,
+        ContentType = ContentType,
+      },
+      StorageChangeKind.ContainerCreated => new StorageContainerCreated {
+        StreamId = stream,
+        Location = Location,
+        Source = source,
+        OccurredAt = OccurredAt,
+        ProviderEventId = ProviderEventId,
+        Position = Position,
+        ETag = ETag,
+      },
+      StorageChangeKind.ContainerDeleted => new StorageContainerDeleted {
+        StreamId = stream,
+        Location = Location,
+        Source = source,
+        OccurredAt = OccurredAt,
+        ProviderEventId = ProviderEventId,
+        Position = Position,
+        ETag = ETag,
+      },
+      _ => throw new InvalidOperationException(
+        $"'{StorageChangeCapabilityNames.Describe((StorageChangeCapabilities)Kind)}' is not a kind of storage change (provider event {ProviderEventId})."),
+    };
+  }
 }
 
 /// <summary>

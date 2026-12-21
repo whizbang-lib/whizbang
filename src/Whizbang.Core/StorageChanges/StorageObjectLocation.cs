@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable S1144, RCS1213, S2325, CS9113, RCS1163 // RED: stubs until the GREEN commit
-
 using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Core.StorageChanges;
@@ -23,7 +21,8 @@ public sealed record StorageObjectLocation(string Provider, string Account, stri
 
   /// <summary>The location as <c>provider://account/container/path</c>, for logs and messages.</summary>
   /// <returns>The location.</returns>
-  public override string ToString() => throw new NotImplementedException();
+  public override string ToString() =>
+    IsContainer ? $"{Provider}://{Account}/{Container}" : $"{Provider}://{Account}/{Container}/{Path}";
 }
 
 /// <summary>

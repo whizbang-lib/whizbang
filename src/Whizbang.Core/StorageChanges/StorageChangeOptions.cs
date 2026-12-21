@@ -1,8 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable S1144, RCS1213, S2325, CS9113, RCS1163 // RED: stubs until the GREEN commit
-
+using System.Globalization;
 using Microsoft.Extensions.Configuration;
 
 namespace Whizbang.Core.StorageChanges;
@@ -42,7 +41,11 @@ public sealed class StorageChangeWatch {
   /// <param name="source">The watch's source.</param>
   /// <returns>The kinds.</returns>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeWatchTests.cs:KindsFrom_IsWhatTheWatchAsks_OrEveryKindTheSourceReportsAsync</tests>
-  public StorageChangeCapabilities KindsFrom(IStorageChangeSource source) => throw new NotImplementedException();
+  public StorageChangeCapabilities KindsFrom(IStorageChangeSource source) {
+    ArgumentNullException.ThrowIfNull(source);
+    var asked = StorageChangeCapabilityNames.Kinds(Kinds);
+    return asked == StorageChangeCapabilities.None ? StorageChangeCapabilityNames.Kinds(source.Capabilities) : asked;
+  }
 
   /// <summary>
   /// Whether <paramref name="change"/> is one this watch wants: of one of <paramref name="kinds"/>, in a watched container,
@@ -52,7 +55,21 @@ public sealed class StorageChangeWatch {
   /// <param name="kinds">The kinds the watch dispatches (<see cref="KindsFrom"/>).</param>
   /// <returns>Whether it matches.</returns>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeWatchTests.cs</tests>
-  public bool Matches(StorageChange change, StorageChangeCapabilities kinds) => throw new NotImplementedException();
+  public bool Matches(StorageChange change, StorageChangeCapabilities kinds) {
+    ArgumentNullException.ThrowIfNull(change);
+    if ((kinds & change.Capability) == 0) {
+      return false;
+    }
+    return _watches(change.Location) || (change.PreviousLocation is { } previous && _watches(previous));
+  }
+
+  // Whether a location is in a watched container and, for an object, under the prefix.
+  private bool _watches(StorageObjectLocation location) {
+    if (Containers.Count > 0 && !Containers.Contains(location.Container, StringComparer.Ordinal)) {
+      return false;
+    }
+    return location.IsContainer || string.IsNullOrEmpty(PathPrefix) || location.Path.StartsWith(PathPrefix, StringComparison.Ordinal);
+  }
 }
 
 /// <summary>
@@ -93,15 +110,61 @@ public sealed class StorageChangeOptions {
   /// <param name="sources">The registered sources.</param>
   /// <returns>The refusal, or <see langword="null"/>.</returns>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeOptionsTests.cs</tests>
-  public string? Refusal(IReadOnlyCollection<IStorageChangeSource> sources) => throw new NotImplementedException();
+  public string? Refusal(IReadOnlyCollection<IStorageChangeSource> sources) {
+    ArgumentNullException.ThrowIfNull(sources);
+    if (BatchSize <= 0) {
+      return _notPositive(nameof(BatchSize), BatchSize.ToString(CultureInfo.InvariantCulture), COUNT);
+    }
+    if (PollInterval <= TimeSpan.Zero) {
+      return _notPositive(nameof(PollInterval), PollInterval.ToString("c", CultureInfo.InvariantCulture), TIME_SPAN);
+    }
+    if (DeduplicationWindow <= TimeSpan.Zero) {
+      return _notPositive(nameof(DeduplicationWindow), DeduplicationWindow.ToString("c", CultureInfo.InvariantCulture), TIME_SPAN);
+    }
+    foreach (var (name, watch) in Watches) {
+      if (_refusal(name, watch, sources) is { } refusal) {
+        return refusal;
+      }
+    }
+    return null;
+  }
+
+  // Why one watch cannot run with the registered sources, or null.
+  private static string? _refusal(string name, StorageChangeWatch watch, IReadOnlyCollection<IStorageChangeSource> sources) {
+    var key = $"{SECTION}:{nameof(Watches)}:{name}";
+    if (sources.Count == 0) {
+      return $"{key} watches for storage changes, and no storage change source is registered. Reference a storage provider that "
+        + "reports changes (Whizbang.Storage.AzureBlob, with Whizbang:Storage:AzureBlob:Changes:Source set), or register an "
+        + $"{nameof(IStorageChangeSource)}.";
+    }
+    var registered = string.Join(", ", sources.Select(static s => s.Name));
+    if (SourceFor(watch, sources) is not { } source) {
+      return watch.Source is null
+        ? $"{key} names no {nameof(StorageChangeWatch.Source)}, and {sources.Count} storage change sources are registered ({registered}). "
+          + $"Set {key}:{nameof(StorageChangeWatch.Source)} to one of them."
+        : $"{key}:{nameof(StorageChangeWatch.Source)} is '{watch.Source}', and no storage change source of that name is registered "
+          + $"(registered: {registered}).";
+    }
+    var missing = watch.Kinds & ~source.Capabilities;
+    return missing == StorageChangeCapabilities.None
+      ? null
+      : $"{key} asks for {StorageChangeCapabilityNames.Describe(missing)}, which the storage change source '{source.Name}' (provider "
+        + $"{source.Provider}, account {source.Account}) cannot report. {source.DescribeFix(missing)}";
+  }
 
   /// <summary>The source <paramref name="watch"/> reads, or <see langword="null"/> when it names none that is registered.</summary>
   /// <param name="watch">The watch.</param>
   /// <param name="sources">The registered sources.</param>
   /// <returns>The source.</returns>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeOptionsTests.cs:SourceFor_IsTheNamedSource_OrTheOnlyOneAsync</tests>
-  public static IStorageChangeSource? SourceFor(StorageChangeWatch watch, IReadOnlyCollection<IStorageChangeSource> sources) =>
-    throw new NotImplementedException();
+  public static IStorageChangeSource? SourceFor(StorageChangeWatch watch, IReadOnlyCollection<IStorageChangeSource> sources) {
+    ArgumentNullException.ThrowIfNull(watch);
+    ArgumentNullException.ThrowIfNull(sources);
+    if (watch.Source is null) {
+      return sources.Count == 1 ? sources.First() : null;
+    }
+    return sources.FirstOrDefault(s => string.Equals(s.Name, watch.Source, StringComparison.Ordinal));
+  }
 
   /// <summary>
   /// Binds every key of <c>Whizbang:StorageChanges</c> in <paramref name="configuration"/> into these options: a key that
@@ -110,5 +173,60 @@ public sealed class StorageChangeOptions {
   /// <param name="configuration">The configuration (its root).</param>
   /// <exception cref="InvalidOperationException">A value cannot be read, naming the key.</exception>
   /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeOptionsTests.cs</tests>
-  public void Bind(IConfiguration configuration) => throw new NotImplementedException();
+  public void Bind(IConfiguration configuration) {
+    ArgumentNullException.ThrowIfNull(configuration);
+    var section = configuration.GetSection(SECTION);
+    if (section[nameof(BatchSize)] is { Length: > 0 } batch) {
+      BatchSize = int.TryParse(batch, NumberStyles.Integer, CultureInfo.InvariantCulture, out var size) && size > 0
+        ? size
+        : throw new InvalidOperationException(_notPositive(nameof(BatchSize), batch, COUNT));
+    }
+    PollInterval = _timeSpan(section, nameof(PollInterval), PollInterval);
+    DeduplicationWindow = _timeSpan(section, nameof(DeduplicationWindow), DeduplicationWindow);
+    foreach (var child in section.GetSection(nameof(Watches)).GetChildren()) {
+      if (!Watches.TryGetValue(child.Key, out var watch)) {
+        watch = new StorageChangeWatch();
+        Watches[child.Key] = watch;
+      }
+      _bindWatch(child, watch);
+    }
+  }
+
+  // One watch's keys over what code set: a key present replaces the value, a key absent leaves it.
+  private static void _bindWatch(IConfigurationSection section, StorageChangeWatch watch) {
+    if (section[nameof(StorageChangeWatch.Source)] is { Length: > 0 } source) {
+      watch.Source = source;
+    }
+    var containers = section.GetSection(nameof(StorageChangeWatch.Containers)).GetChildren()
+      .Select(static c => c.Value).OfType<string>().Where(static c => c.Length > 0).ToList();
+    if (containers.Count > 0) {
+      watch.Containers.Clear();
+      foreach (var container in containers) {
+        watch.Containers.Add(container);
+      }
+    }
+    if (section[nameof(StorageChangeWatch.PathPrefix)] is { Length: > 0 } prefix) {
+      watch.PathPrefix = prefix;
+    }
+    if (section[nameof(StorageChangeWatch.Kinds)] is { Length: > 0 } kinds) {
+      watch.Kinds = StorageChangeCapabilityNames.TryParse(kinds, out var read)
+        ? read
+        : throw new InvalidOperationException(
+          $"{section.Path}:{nameof(StorageChangeWatch.Kinds)} is '{kinds}'; it is a comma-separated list of {StorageChangeCapabilityNames.AcceptedNames}.");
+    }
+  }
+
+  private const string COUNT = "count";
+  private const string TIME_SPAN = "time span";
+
+  private static TimeSpan _timeSpan(IConfigurationSection section, string key, TimeSpan current) {
+    if (section[key] is not { Length: > 0 } text) {
+      return current;
+    }
+    return TimeSpan.TryParse(text, CultureInfo.InvariantCulture, out var value) && value > TimeSpan.Zero
+      ? value
+      : throw new InvalidOperationException(_notPositive(key, text, TIME_SPAN));
+  }
+
+  private static string _notPositive(string key, string value, string what) => $"{SECTION}:{key} is '{value}', which is not a positive {what}.";
 }

@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-#pragma warning disable S1144, RCS1213, S2325, CS9113, RCS1163 // RED: stubs until the GREEN commit
-
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Whizbang.Core.StorageChanges;
@@ -29,7 +27,28 @@ public interface IStorageChangePublisher {
 public sealed class DispatcherStorageChangePublisher(IServiceScopeFactory scopes) : IStorageChangePublisher {
   /// <inheritdoc />
   /// <exception cref="InvalidOperationException">No <see cref="IDispatcher"/> is registered.</exception>
-  public Task PublishAsync(IStorageChangeEvent change, CancellationToken cancellationToken) => throw new NotImplementedException();
+  public async Task PublishAsync(IStorageChangeEvent change, CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(change);
+    await using var scope = scopes.CreateAsyncScope();
+    var dispatcher = scope.ServiceProvider.GetService<IDispatcher>() ?? throw new InvalidOperationException(
+      $"No {nameof(IDispatcher)} is registered, so the storage change {change.ProviderEventId} of {change.Location} cannot be published. "
+      + "Register Whizbang with AddWhizbang().");
+    _ = await _publishAsync(dispatcher, change).ConfigureAwait(false);
+  }
+
+  /// <summary>Publishes by the concrete type (no reflection), so routing and the event store see the real event.</summary>
+  private static Task<IDeliveryReceipt> _publishAsync(IDispatcher dispatcher, IStorageChangeEvent change) => change switch {
+    StorageObjectCreated e => dispatcher.PublishAsync(e),
+    StorageObjectContentUpdated e => dispatcher.PublishAsync(e),
+    StorageObjectPropertiesChanged e => dispatcher.PublishAsync(e),
+    StorageObjectDeleted e => dispatcher.PublishAsync(e),
+    StorageObjectRenamed e => dispatcher.PublishAsync(e),
+    StorageContainerCreated e => dispatcher.PublishAsync(e),
+    StorageContainerDeleted e => dispatcher.PublishAsync(e),
+    _ => throw new ArgumentException(
+      "Unknown storage change event " + TypeNameFormatter.DisplayName(change.GetType()) + "; a source reports a StorageChange, and the reader makes its event.",
+      nameof(change)),
+  };
 }
 
 /// <summary>What one read of a source did (#3241), raised by the worker after every read.</summary>
@@ -52,6 +71,13 @@ public sealed record StorageChangePass(string Source, int Read, int Dispatched, 
 /// <docs>fundamentals/storage/storage-change-events#checkpoints-and-deduplication</docs>
 /// <tests>tests/Whizbang.Core.Tests/StorageChanges/StorageChangeReaderTests.cs</tests>
 public sealed class StorageChangeReader {
+  private readonly StorageChangeOptions _options;
+  private readonly IStorageChangeLedger _ledger;
+  private readonly IStorageChangePublisher _publisher;
+  private readonly TimeProvider _time;
+  private readonly (StorageChangeWatch Watch, StorageChangeCapabilities Kinds)[] _watches;
+  private DateTimeOffset _lastPrune = DateTimeOffset.MinValue;
+
   /// <summary>How often the dispatched ids older than the deduplication window are forgotten.</summary>
   public static readonly TimeSpan PruneInterval = TimeSpan.FromHours(1);
 
@@ -70,16 +96,69 @@ public sealed class StorageChangeReader {
     ArgumentNullException.ThrowIfNull(ledger);
     ArgumentNullException.ThrowIfNull(publisher);
     Source = source;
+    _options = options;
+    _ledger = ledger;
+    _publisher = publisher;
+    _time = timeProvider ?? TimeProvider.System;
+    var all = sources ?? [source];
+    _watches = [.. options.Watches.Values
+      .Where(w => ReferenceEquals(StorageChangeOptions.SourceFor(w, all), source))
+      .Select(w => (w, w.KindsFrom(source)))];
   }
 
   /// <summary>The source read.</summary>
   public IStorageChangeSource Source { get; }
 
   /// <summary>Whether any watch reads this source; a reader with none is never run.</summary>
-  public bool HasWatches => throw new NotImplementedException();
+  public bool HasWatches => _watches.Length > 0;
 
   /// <summary>Reads and dispatches the next batch.</summary>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>What the read did.</returns>
-  public Task<StorageChangePass> ReadNextAsync(CancellationToken cancellationToken) => throw new NotImplementedException();
+  public async Task<StorageChangePass> ReadNextAsync(CancellationToken cancellationToken) {
+    var name = Source.Name;
+    var cursor = await _ledger.ReadCursorAsync(name, cancellationToken).ConfigureAwait(false);
+    var batch = await Source.ReadAsync(cursor, _options.BatchSize, cancellationToken).ConfigureAwait(false);
+    var wanted = batch.Changes.Where(_isWatched).ToList();
+    var seen = new HashSet<string>(
+      wanted.Count == 0 ? [] : await _ledger.FindDispatchedAsync(name, [.. wanted.Select(static c => c.ProviderEventId).Distinct(StringComparer.Ordinal)],
+        cancellationToken).ConfigureAwait(false),
+      StringComparer.Ordinal);
+    var dispatched = 0;
+    foreach (var change in wanted) {
+      // Seen: dispatched before (a redelivery, or the batch read again after a failure), or earlier in this batch.
+      if (!seen.Add(change.ProviderEventId)) {
+        continue;
+      }
+      await _publisher.PublishAsync(change.ToEvent(name), cancellationToken).ConfigureAwait(false);
+      // Remembered as soon as it is published, so a failure later in the batch does not publish it again on the retry.
+      await _ledger.MarkDispatchedAsync(name, change.ProviderEventId, _time.GetUtcNow(), cancellationToken).ConfigureAwait(false);
+      dispatched++;
+    }
+    await Source.AcknowledgeAsync(batch, cancellationToken).ConfigureAwait(false);
+    if (batch.Cursor is { } next && !string.Equals(next, cursor, StringComparison.Ordinal)) {
+      await _ledger.SaveCursorAsync(name, next, cancellationToken).ConfigureAwait(false);
+    }
+    await _pruneAsync(cancellationToken).ConfigureAwait(false);
+    return new StorageChangePass(name, batch.Changes.Count, dispatched, wanted.Count - dispatched, batch.Changes.Count - wanted.Count, batch.Cursor);
+  }
+
+  private bool _isWatched(StorageChange change) {
+    foreach (var (watch, kinds) in _watches) {
+      if (watch.Matches(change, kinds)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Forgets the ids dispatched before the deduplication window, at most once per PruneInterval.
+  private async Task _pruneAsync(CancellationToken cancellationToken) {
+    var now = _time.GetUtcNow();
+    if (now - _lastPrune < PruneInterval) {
+      return;
+    }
+    _lastPrune = now;
+    _ = await _ledger.ForgetDispatchedAsync(Source.Name, now - _options.DeduplicationWindow, cancellationToken).ConfigureAwait(false);
+  }
 }
