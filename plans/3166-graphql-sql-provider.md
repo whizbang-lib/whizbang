@@ -407,3 +407,19 @@ Also found:
   compiler accepts that, since the canonical temporal rewrite settles rows at startup). For GraphQL that is an error
   for the request, never a wrong answer; the stored-form settlement is the remedy, not a text fallback.
 - Reads target the read-contract name (#2773), not the store, as the EF lens does.
+
+## Closing the coverage gap (2026-12-21)
+
+- The 33 uncovered new branches are closed: refusal tests below GraphQL for each `?? throw` in both translators, a
+  host row type test for the row fields with no column or no member, contract tests on three internal seams no request
+  reaches (the provider's filter merge, a value's coercion for text matches and non-leaf operations, a field without a
+  runtime type naming no subtype, and the dialect's Guid check), and dialect tests for the row columns, undescribed
+  elements and promoted columns. One member-level exclusion: the lens implementation discovery's getter lookup, whose
+  null accessor list the parser never produces (pinned by a test).
+- Found on the way and fixed with TDD: an ordering against null and an `any` given null were answered instead of
+  refused (HotChocolate refuses both; baseline cases now hold both engines to it); an `any` on a list-of-lists element
+  handed the dialect a path with no member; the dialect failed with a NullReferenceException on a quantifier or
+  subtype test with nothing to range over.
+- The branch and develop have two merge bases (4cc6c7bc6 and 4e3662fbe, from #3142). Against the first, the gate lists
+  ten lines and one branch of #3142's HotChocolate 16 code, byte-identical to develop; merging develop into the branch
+  removes them from the diff.
