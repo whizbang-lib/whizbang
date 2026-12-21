@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Text.Json.Serialization;
-
 namespace Storefront.Api.Contracts;
 
 /// <summary>
@@ -18,7 +16,3 @@ public sealed record DiscountApplied(
     decimal Subtotal,
     decimal Discount,
     decimal Total);
-
-[JsonSerializable(typeof(ApplyDiscount))]
-[JsonSerializable(typeof(DiscountApplied))]
-internal sealed partial class StorefrontJsonContext : JsonSerializerContext;

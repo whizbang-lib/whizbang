@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Text.Json.Serialization;
 using Whizbang.Core;
 using Whizbang.Core.Attributes;
 using Whizbang.Core.Dispatch;
@@ -33,8 +32,3 @@ public sealed record CartSubmittedEvent(
     [property: StreamId] Guid CartId,
     int ItemCount,
     decimal Total) : IEvent;
-
-[JsonSerializable(typeof(SubmitCartCommand))]
-[JsonSerializable(typeof(CartAcceptedReceipt))]
-[JsonSerializable(typeof(CartRefusedResponse))]
-internal sealed partial class StorefrontJsonContext : JsonSerializerContext;
