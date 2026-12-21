@@ -354,7 +354,7 @@ internal static class EraFixtures {
   /// as published, which differs from the origin's stored body in the fields the origin stamped at store time. Each is
   /// stamped as composite fan-out stamps every child. Returns the consumer's ids in the order of <paramref name="held"/>.
   /// </summary>
-  public static async Task<Guid[]> HoldChildrenUnderLegacyIdsAsync(
+  public static async Task<Guid[]> HoldChildrenUnderLegacyIdsWithReceiverBodiesAsync(
       TwoServiceHarness h, Guid command, Guid composite, IReadOnlyList<Guid> copies,
       IReadOnlyList<(int Ordinal, string OlderRendering, string? ReceiverBody)> held) {
     await ChildrenWrittenBeforeTheLegacyBoundaryAsync(h, command, copies);

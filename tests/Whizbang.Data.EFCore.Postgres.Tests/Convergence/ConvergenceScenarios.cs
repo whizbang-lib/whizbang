@@ -348,7 +348,7 @@ internal static class ConvergenceScenarios {
       held.Insert(0, (0, ConvergenceEmit.OlderBuildOf<StepRecorded>(1, 65), null));
       held.Add((2, ConvergenceEmit.OlderBuildOf<ItemCompleted>(1, 65), null));
     }
-    _ = await EraFixtures.HoldChildrenUnderLegacyIdsAsync(h, command, composite, [.. copies], held);
+    _ = await EraFixtures.HoldChildrenUnderLegacyIdsWithReceiverBodiesAsync(h, command, composite, [.. copies], held);
     _ = await h.DeliverAsync([copies[1]], withStreamVersion: true);
     await TwoServiceHarness.ExecuteAsync(h.Consumer, "UPDATE wh_legacy_child_id_boundary SET written_before = NOW()");
     return pair;
