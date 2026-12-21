@@ -149,6 +149,9 @@ public sealed partial class IntegrityHealthLog {
       "the search by digest for the events a sealed epoch lacks among those held without the origin's position stopped at its " +
       "work bound (Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxPairs); wh_verified_placement_subset_outcomes " +
       "names each epoch with its deficit and candidates (held_subset_search_over_bound)",
+    IntegrityHealthFacts.LEGACY_CHILD_AWAITING_OPERATOR =>
+      "legacy composite children held without the origin's position were escalated to an operator, and no answer from the " +
+      "origin will change them (" + IntegrityHealthReport.LEGACY_DUPLICATES_DOCS_LINK + ") (legacy_child_awaiting_operator)",
     _ => string.Create(CultureInfo.InvariantCulture, $"the health fact '{reason}' is above zero"),
   };
 

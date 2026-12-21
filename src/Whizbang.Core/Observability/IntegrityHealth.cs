@@ -55,6 +55,21 @@ public static class IntegrityHealthFacts {
   public const string LEGACY_CHILD_ELIGIBLE_DUPLICATES = "legacy_child_eligible_duplicates";
 
   /// <summary>
+  /// Per origin, the legacy composite children (#3244) escalated to an operator and still unsettled: the origin answered each
+  /// unknown to the bound, and no further answer will change it (<c>resilience/legacy-composite-children#awaiting-an-operator</c>).
+  /// Recorded each maintenance cycle from the identification's counts, as
+  /// <see cref="LEGACY_CHILD_ELIGIBLE_DUPLICATES"/> is.
+  /// </summary>
+  public const string LEGACY_CHILD_AWAITING_OPERATOR = "legacy_child_awaiting_operator";
+
+  /// <summary>
+  /// Service-wide, 1 when the last identification of the legacy composite children (#3244) stopped at its bound
+  /// (<see cref="Whizbang.Core.Messaging.LegacyCompositeChildOptions.MaxRowsRead"/>), so its counts are floors and the
+  /// origins it did not reach keep their earlier counts; 0 after a complete read. Raise the bound until it reads 0.
+  /// </summary>
+  public const string LEGACY_CHILD_REPORT_TRUNCATED = "legacy_child_report_truncated";
+
+  /// <summary>
   /// The sealed digest epochs (service-wide) whose deferred refold (#3205) has waited in the refold queue longer than two
   /// maintenance intervals: a queue that is not draining, so those epochs' seals answer with folds that may be stale.
   /// Recorded by every drain (<see cref="Whizbang.Core.Messaging.IWorkCoordinator.DrainSealedEpochRefoldsAsync"/>, #3219),

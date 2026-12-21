@@ -27,7 +27,10 @@ namespace Whizbang.Data.Postgres;
 /// <para>
 /// The children waiting for the origin's answer are not recorded: waiting is their normal state between the origin's daily
 /// re-asks, with nothing for an operator to do, so a fact for them would warn for days. Their count stays available through
-/// <see cref="ILegacyCompositeChildren.IdentifyAsync"/> and <c>wh_legacy_composite_children</c>.
+/// <see cref="ILegacyCompositeChildren.IdentifyAsync"/> and <c>wh_legacy_composite_children</c>. The children escalated to
+/// an operator are recorded per origin (<see cref="IntegrityHealthFacts.LEGACY_CHILD_AWAITING_OPERATOR"/>, #3244), and
+/// whether the read stopped at its bound service-wide (<see cref="IntegrityHealthFacts.LEGACY_CHILD_REPORT_TRUNCATED"/>), so
+/// a truncated read is not an operator's only view of the counts.
 /// </para>
 /// <para>
 /// An origin the identification no longer names is recorded at zero, but only after a complete read: a read that stopped at
@@ -58,20 +61,28 @@ public sealed class LegacyCompositeChildHealthStep : IMaintenanceStep {
     var report = await services.GetRequiredService<ILegacyCompositeChildren>().IdentifyAsync(null, cancellationToken).ConfigureAwait(false);
     var origins = report.Counts.Select(c => c.OriginServiceId).Distinct().Order().ToArray();
     var eligible = Array.ConvertAll(origins, o => _count(report, o, LegacyCompositeChildState.EligibleDuplicate));
+    var awaiting = Array.ConvertAll(origins, o => _count(report, o, LegacyCompositeChildState.AwaitingOperator));
 
     var database = PostgresArchiveConnection.For(services);
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
     // One fact for every origin the identification counted; after a complete read, zero for every other origin.
-    await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT {prefix}wh_integrity_replace_health_fact($1, $2, $3, $4, $5)", connection);
-    command.Parameters.AddWithValue(IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES);
-    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = origins });
-    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = eligible });
-    command.Parameters.AddWithValue(!report.Truncated);
-    command.Parameters.AddWithValue(at);
-    _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    await replaceAsync(IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES, origins, eligible, !report.Truncated).ConfigureAwait(false);
+    await replaceAsync(IntegrityHealthFacts.LEGACY_CHILD_AWAITING_OPERATOR, origins, awaiting, !report.Truncated).ConfigureAwait(false);
+    // #3244: service-wide, whether the read stopped at its bound; it is the only origin the fact has, so the read is complete.
+    await replaceAsync(IntegrityHealthFacts.LEGACY_CHILD_REPORT_TRUNCATED, [Guid.Empty], [report.Truncated ? 1L : 0L], true).ConfigureAwait(false);
     return report;
+
+    async Task replaceAsync(string fact, Guid[] factOrigins, long[] values, bool complete) {
+      await using var command = new WhizbangNpgsqlCommand(
+        $"SELECT {prefix}wh_integrity_replace_health_fact($1, $2, $3, $4, $5)", connection);
+      command.Parameters.AddWithValue(fact);
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = factOrigins });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = values });
+      command.Parameters.AddWithValue(complete);
+      command.Parameters.AddWithValue(at);
+      _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
   }
 
   private static long _count(LegacyCompositeChildReport report, Guid origin, LegacyCompositeChildState state) =>

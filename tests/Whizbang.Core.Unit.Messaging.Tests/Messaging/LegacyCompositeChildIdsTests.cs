@@ -226,6 +226,105 @@ public class LegacyCompositeChildIdsTests {
     await Assert.That(matches.Count).IsEqualTo(2);
   }
 
+  /// <summary>
+  /// #3242: the receiver holds the origin's copy of the middle child under the origin's id, beside its own legacy copy of
+  /// it, and legacy copies of the two other children, of three types. The legacy copy is the same child by structure (same
+  /// prefix, ordinal field and version-free type) as the origin's copy it holds: a duplicate, set aside, so the rest
+  /// corresponds and both siblings are placed. The duplicate itself is not placed: the origin holds no other copy of it.
+  /// </summary>
+  [Test]
+  public async Task MatchByCorrespondence_ALegacyCopyBesideTheOriginsCopyOfTheSameChild_IsSetAside_AndItsSiblingsArePlacedAsync() {
+    LegacyChildCandidate[] copies = [_copyAt(0, 11), _copyAt(1, 12, INT), _copyAt(2, 13, LONG)];
+    Guid[] legacy = [_olderBuild(0), _olderBuild(1), _olderBuild(2)];
+    HeldEvent[] held = [_heldOf(legacy[0]), _heldOf(legacy[1], INT), _heldOf(legacy[2], LONG), _heldOf(copies[1].EventId, INT)];
+
+    var matches = LegacyCompositeChildIds.MatchByCorrespondence(legacy, held, _read(copies));
+
+    await Assert.That(matches.Count).IsEqualTo(2).Because("the duplicate is set aside and never placed");
+    await Assert.That(matches[legacy[0]]).IsEqualTo(copies[0]);
+    await Assert.That(matches[legacy[2]]).IsEqualTo(copies[2]);
+  }
+
+  /// <summary>#3242: the same with every child of one type, the shape the harness's earlier duplicate scenario holds.</summary>
+  [Test]
+  public async Task MatchByCorrespondence_ALegacyDuplicateAmongChildrenOfOneType_IsSetAside_AndItsSiblingsArePlacedAsync() {
+    LegacyChildCandidate[] copies = [_copyAt(0, 11), _copyAt(1, 12), _copyAt(2, 13)];
+    Guid[] legacy = [_olderBuild(0), _olderBuild(1), _olderBuild(2)];
+
+    var matches = LegacyCompositeChildIds.MatchByCorrespondence(legacy, [.. legacy.Select(h => _heldOf(h)), _heldOf(copies[1].EventId)],
+      _read(copies));
+
+    await Assert.That(matches.Count).IsEqualTo(2);
+    await Assert.That(matches[legacy[0]]).IsEqualTo(copies[0]);
+    await Assert.That(matches[legacy[2]]).IsEqualTo(copies[2]);
+  }
+
+  /// <summary>
+  /// #3242, the null-gap guard: a composite of [null, B, C] of one type. The origin numbered its copies over the non-null
+  /// children (B at 0, C at 1), the receiver by place (B at 1, C at 2), and the receiver holds the origin's copy of C, which
+  /// sits at the ordinal of its legacy copy of B. Setting aside the legacy copy at that ordinal would pair B with C's copy
+  /// and then place C at B's copy. The duplicate must take the rank of the copy it duplicates in the whole correspondence;
+  /// here it does not, so the prefix stays unknown, as it is without the set-aside.
+  /// </summary>
+  [Test]
+  public async Task MatchByCorrespondence_ASetAsideThatWouldShiftTheRanks_LeavesThePrefixUnknownAsync() {
+    LegacyChildCandidate[] copies = [_copyAt(0, 11), _copyAt(1, 12)];
+    Guid[] legacy = [_olderBuild(1), _olderBuild(2)];
+
+    var matches = LegacyCompositeChildIds.MatchByCorrespondence(legacy, [.. legacy.Select(h => _heldOf(h)), _heldOf(copies[1].EventId)],
+      _read(copies));
+
+    await Assert.That(matches).IsEmpty().Because("a misplaced event is worse than an unknown one");
+  }
+
+  /// <summary>#3242: with the duplicate set aside, the rest must still correspond exactly, or the prefix stays unknown.</summary>
+  [Test]
+  public async Task MatchByCorrespondence_ASetAsideWhoseRestDoesNotCorrespond_LeavesThePrefixUnknownAsync() {
+    // The origin wrote a fourth child of a kept type the receiver lacks.
+    LegacyChildCandidate[] copies = [_copyAt(0, 11), _copyAt(1, 12), _copyAt(2, 13), _copyAt(3, 14)];
+    Guid[] legacy = [_olderBuild(0), _olderBuild(1), _olderBuild(2)];
+
+    var matches = LegacyCompositeChildIds.MatchByCorrespondence(legacy, [.. legacy.Select(h => _heldOf(h)), _heldOf(copies[1].EventId)],
+      _read(copies));
+
+    await Assert.That(matches).IsEmpty();
+  }
+
+  /// <summary>
+  /// #3242: a held origin copy is no twin of a legacy copy of another type at its ordinal, nor of one at another ordinal;
+  /// neither is set aside, so the counts differ and the prefix stays unknown.
+  /// </summary>
+  [Test]
+  [Arguments("another type at the ordinal")]
+  [Arguments("the type at another ordinal")]
+  public async Task MatchByCorrespondence_AnOriginCopyOfAnotherChild_SetsNothingAsideAsync(string shape) {
+    LegacyChildCandidate[] copies = shape == "another type at the ordinal"
+      ? [_copyAt(0, 11), _copyAt(1, 12, INT), _copyAt(2, 13)]
+      : [_copyAt(0, 11), _copyAt(1, 12), _copyAt(3, 13)];
+    Guid[] legacy = [_olderBuild(0), _olderBuild(1), _olderBuild(2)];
+    var heldCopy = shape == "another type at the ordinal" ? copies[1] : copies[2];
+
+    var matches = LegacyCompositeChildIds.MatchByCorrespondence(legacy,
+      [.. legacy.Select(h => _heldOf(h)), _heldOf(heldCopy.EventId, heldCopy.EventType)], _read(copies));
+
+    await Assert.That(matches).IsEmpty().Because(shape);
+  }
+
+  /// <summary>
+  /// #3242: two held origin copies at one ordinal of one type: neither is the legacy copy's twin, so nothing is set aside.
+  /// </summary>
+  [Test]
+  public async Task MatchByCorrespondence_TwoHeldOriginCopiesAtOneOrdinal_AreNoTwin_AndSetNothingAsideAsync() {
+    var again = _candidate(DerivedIdentity.FromCanonical(_composite, 1, "again"), STORED, 14);
+    LegacyChildCandidate[] copies = [_copyAt(0, 11), _copyAt(1, 12), again, _copyAt(2, 13)];
+    Guid[] legacy = [_olderBuild(0), _olderBuild(1), _olderBuild(2)];
+
+    var matches = LegacyCompositeChildIds.MatchByCorrespondence(legacy,
+      [.. legacy.Select(h => _heldOf(h)), _heldOf(copies[1].EventId), _heldOf(again.EventId)], _read(copies));
+
+    await Assert.That(matches).IsEmpty();
+  }
+
   /// <summary>#2962: every way the two sets can fail to correspond exactly leaves the whole prefix unknown.</summary>
   [Test]
   [Arguments("a child the receiver lacks: the counts differ")]
@@ -282,6 +381,7 @@ public class LegacyCompositeChildIdsTests {
   private static Guid _olderBuild(int ordinal) => _byHand(_composite, ordinal, OLDER);
 
   private const string INT = "System.Int32, System.Private.CoreLib";
+  private const string LONG = "System.Int64, System.Private.CoreLib";
   private const string OLDER = "System.String, System.Private.CoreLib, Version=1.65.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e";
 
   // The origin's copy at its own ordinal, its first hop naming the command.

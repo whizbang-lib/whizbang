@@ -25,13 +25,15 @@ public sealed partial class PostgresLegacyCompositeChildren : ILegacyCompositeCh
   private readonly PostgresArchiveConnection _database;
   private readonly IIntegrityExclusions _exclusions;
   private readonly LegacyCompositeChildOptions _options;
+  private readonly OriginPositionFillOptions _fill;
   private readonly ILogger _logger;
   private readonly string _prefix;
 
   /// <summary>Creates the legacy children over the service's store.</summary>
   /// <param name="database">How to reach the store.</param>
   /// <param name="exclusions">The exclusion path the cleanup goes through.</param>
-  /// <param name="options">The integrity options; <see cref="StreamIntegrityOptions.LegacyCompositeChildren"/> is read.</param>
+  /// <param name="options">The integrity options; <see cref="StreamIntegrityOptions.LegacyCompositeChildren"/> is read, and
+  /// <see cref="StreamIntegrityOptions.OriginPositionFill"/> says when a waiting child is asked again.</param>
   /// <param name="logger">Logs each cleanup.</param>
   public PostgresLegacyCompositeChildren(PostgresArchiveConnection database, IIntegrityExclusions exclusions,
       StreamIntegrityOptions options, ILogger logger) {
@@ -42,6 +44,7 @@ public sealed partial class PostgresLegacyCompositeChildren : ILegacyCompositeCh
     _database = database;
     _exclusions = exclusions;
     _options = options.LegacyCompositeChildren;
+    _fill = options.OriginPositionFill;
     _logger = logger;
     _prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
   }
@@ -65,11 +68,15 @@ public sealed partial class PostgresLegacyCompositeChildren : ILegacyCompositeCh
   public async Task<LegacyCompositeChildReport> IdentifyAsync(Guid? originServiceId = null, CancellationToken cancellationToken = default) {
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     await using var command = new WhizbangNpgsqlCommand(
-      "SELECT origin_service_id, tenant_scope, event_type, state, event_count, sample_event_ids, truncated " +
-      $"FROM {_prefix}wh_legacy_composite_children($1, $2, $3)", connection);
+      "SELECT origin_service_id, tenant_scope, event_type, state, event_count, sample_event_ids, truncated, next_ask_at " +
+      $"FROM {_prefix}wh_legacy_composite_children($1, $2, $3, $4, $5, $6)", connection);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)originServiceId ?? DBNull.Value });
     command.Parameters.AddWithValue(_options.MaxRowsRead);
     command.Parameters.AddWithValue(_options.SampleSize);
+    // #3244: the fill's own backoff, so a waiting group says when it is next asked.
+    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = _fill.UnknownRecheckAfter });
+    command.Parameters.AddWithValue(_fill.UnknownAnswersBeforeResolution);
+    command.Parameters.AddWithValue(_fill.UnknownRecheckBackoffFactor);
     List<LegacyCompositeChildCount> counts = [];
     var truncated = false;
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -80,7 +87,9 @@ public sealed partial class PostgresLegacyCompositeChildren : ILegacyCompositeCh
         continue;
       }
       counts.Add(new LegacyCompositeChildCount(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), state, reader.GetInt64(4),
-        reader.GetFieldValue<Guid[]>(5)));
+        reader.GetFieldValue<Guid[]>(5)) {
+        NextAskAt = reader.IsDBNull(7) ? null : reader.GetFieldValue<DateTimeOffset>(7),
+      });
     }
     return new LegacyCompositeChildReport { Counts = counts, Truncated = truncated };
   }
@@ -122,6 +131,7 @@ public sealed partial class PostgresLegacyCompositeChildren : ILegacyCompositeCh
       "excluded" => (true, LegacyCompositeChildState.Excluded),
       "eligible_duplicate" => (true, LegacyCompositeChildState.EligibleDuplicate),
       "waiting" => (true, LegacyCompositeChildState.Waiting),
+      "awaiting_operator" => (true, LegacyCompositeChildState.AwaitingOperator),
       _ => (false, default),
     };
     return known;
