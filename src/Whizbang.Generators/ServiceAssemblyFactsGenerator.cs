@@ -5,6 +5,7 @@ using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Whizbang.Generators.Shared.Utilities;
+using Whizbang.Generators.Utilities;
 
 namespace Whizbang.Generators;
 
@@ -114,6 +115,5 @@ public sealed class ServiceAssemblyFactsGenerator : IIncrementalGenerator {
   }
 
   /// <summary>A C# string literal for an assembly name.</summary>
-  public static string Literal(string value) =>
-    "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+  public static string Literal(string value) => CSharpStringLiteral.Of(value);
 }

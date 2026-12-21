@@ -66,6 +66,11 @@
     <ProjectReference Include="../../src/Whizbang.Transports.FastEndpoints.Generators/Whizbang.Transports.FastEndpoints.Generators.csproj">
       <Aliases>global,fastendpoints_generators</Aliases>
     </ProjectReference>
+    <!-- The framework-package build of the generators (#3248), under its own alias only: it compiles the same generator
+         sources, so its types would otherwise collide with Whizbang.Generators' -->
+    <ProjectReference Include="../../src/Whizbang.Generators.FrameworkPackage/Whizbang.Generators.FrameworkPackage.csproj">
+      <Aliases>framework_package</Aliases>
+    </ProjectReference>
     <!-- The build-cost benchmark: its corpus is shared with the build-cost tests, and its deterministic parts are tested here -->
     <ProjectReference Include="../../benchmarks/Whizbang.BuildCost.Benchmarks/Whizbang.BuildCost.Benchmarks.csproj" />
     <!-- Core for interfaces like ICommand, IEvent, etc. -->

@@ -102,6 +102,8 @@ Describe 'every ILRepack merge' {
   It 'is what each generator package ships: the build output the tests load, not a copy of its own' {
     foreach ($project in $script:Projects) {
       [xml]$xml = Get-Content -Raw -LiteralPath $project.FullName
+      # A generator built only for this repository's own packages (Whizbang.Generators.FrameworkPackage, #3248) ships nothing.
+      if ($xml.SelectSingleNode('//*[local-name()="IsPackable"]').InnerText -eq 'false') { continue }
       $analyzers = @($xml.SelectNodes('//*[@PackagePath]') | Where-Object {
           $_.GetAttribute('PackagePath') -like 'analyzers/dotnet/cs*' -and $_.GetAttribute('Include') -notlike '*CodeFixes*' })
       $analyzers.Count | Should -Be 1 -Because "$($project.Name) packs its generator assembly once"
