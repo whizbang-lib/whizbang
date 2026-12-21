@@ -145,6 +145,9 @@ public sealed partial class IntegrityHealthLog {
     IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES =>
       "legacy composite children held without the origin's position have the origin's copy beside them in their streams: " +
       "duplicates an operator can clear now (" + IntegrityHealthReport.LEGACY_DUPLICATES_DOCS_LINK + ") (legacy_child_eligible_duplicates)",
+    IntegrityHealthFacts.LEGACY_CHILD_AWAITING_OPERATOR =>
+      "legacy composite children held without the origin's position were escalated to an operator, and no answer from the " +
+      "origin will change them (" + IntegrityHealthReport.LEGACY_DUPLICATES_DOCS_LINK + ") (legacy_child_awaiting_operator)",
     _ => string.Create(CultureInfo.InvariantCulture, $"the health fact '{reason}' is above zero"),
   };
 

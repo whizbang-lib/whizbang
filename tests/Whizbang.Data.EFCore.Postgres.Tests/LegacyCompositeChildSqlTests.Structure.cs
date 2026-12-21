@@ -146,8 +146,9 @@ public partial class LegacyCompositeChildSqlTests {
       "SELECT event_id FROM wh_origin_position_resolve_unknown($1, $2, 3, 'receiver-svc', $3) WHERE excluded",
       origin, new[] { duplicate }, _now);
 
-    await Assert.That(before.Single(r => r.Sample.Contains(duplicate)).State).IsEqualTo("waiting")
-      .Because("while its sibling is held unplaced, the composite may not correspond, so the duplicate is not judged by structure");
+    await Assert.That(before.Single(r => r.Sample.Contains(duplicate)).State).IsEqualTo("awaiting_operator")
+      .Because("while its sibling is held unplaced, the composite may not correspond, so the escalated duplicate is not judged "
+               + "by structure and still awaits an operator");
     await Assert.That(due).IsEquivalentTo([duplicate]).Because("its composite's settlement changed, so it is asked again at once");
     await Assert.That(excluded).IsEquivalentTo([duplicate]).Because("with its sibling placed, the next answer past the bound excludes it");
   }
