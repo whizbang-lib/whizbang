@@ -66,6 +66,8 @@
     <Project Path="src/Whizbang.Data.Schema/Whizbang.Data.Schema.csproj" />
     <Project Path="src/Whizbang.Generators.CodeFixes/Whizbang.Generators.CodeFixes.csproj" />
     <Project Path="src/Whizbang.Generators.CodeFixes/Whizbang.Generators.CodeFixes.RoslynBaseline.csproj" />
+    <Project Path="src/Whizbang.Generators.FrameworkPackage/Whizbang.Generators.FrameworkPackage.csproj" />
+    <Project Path="src/Whizbang.Generators.FrameworkPackage/Whizbang.Generators.FrameworkPackage.RoslynBaseline.csproj" />
     <Project Path="src/Whizbang.Generators.Shared/Whizbang.Generators.Shared.csproj" />
     <Project Path="src/Whizbang.Generators.Shared/Whizbang.Generators.Shared.RoslynBaseline.csproj" />
     <Project Path="src/Whizbang.Generators/Whizbang.Generators.csproj" />

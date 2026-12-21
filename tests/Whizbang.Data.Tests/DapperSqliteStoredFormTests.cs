@@ -41,7 +41,7 @@ public sealed class DapperSqliteStoredFormTests {
 
     await store.AppendAsync(streamId, new TestEvent { StreamId = streamId, Payload = "stored" });
 
-    var (idType, id, atType, at) = await _readAsync("SELECT typeof(stream_id), stream_id, typeof(created_at), created_at FROM whizbang_event_store");
+    var (idType, id, atType, at) = await _readAsync("SELECT typeof(stream_id), stream_id, typeof(created_at), created_at FROM wh_event_store");
     await Assert.That(idType).IsEqualTo("text");
     await Assert.That(id).IsEqualTo(streamId.ToString().ToUpperInvariant());
     await Assert.That(atType).IsEqualTo("text");
@@ -55,7 +55,7 @@ public sealed class DapperSqliteStoredFormTests {
 
     await store.SaveRequestAsync(correlationId, MessageId.New(), TimeSpan.FromMinutes(5));
 
-    var (idType, id, atType, at) = await _readAsync("SELECT typeof(correlation_id), correlation_id, typeof(expires_at), expires_at FROM whizbang_request_response");
+    var (idType, id, atType, at) = await _readAsync("SELECT typeof(correlation_id), correlation_id, typeof(expires_at), expires_at FROM wh_request_response");
     await Assert.That(idType).IsEqualTo("text");
     await Assert.That(id).IsEqualTo(correlationId.Value.ToString().ToUpperInvariant());
     await Assert.That(atType).IsEqualTo("text");
@@ -68,7 +68,7 @@ public sealed class DapperSqliteStoredFormTests {
 
     await provider.GetNextAsync("stored-form");
 
-    var (_, _, atType, at) = await _readAsync("SELECT 'text', sequence_key, typeof(last_updated_at), last_updated_at FROM whizbang_sequences");
+    var (_, _, atType, at) = await _readAsync("SELECT 'text', sequence_key, typeof(last_updated_at), last_updated_at FROM wh_sequences");
     await Assert.That(atType).IsEqualTo("text");
     await Assert.That(_isSqliteText(at)).IsTrue().Because($"'{at}' is written as SQLite text");
   }

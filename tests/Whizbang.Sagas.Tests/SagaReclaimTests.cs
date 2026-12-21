@@ -325,8 +325,8 @@ public class SagaReclaimTests {
   public async Task ReclaimDueEvent_RoundTripsThroughTheFrameworkContextAsync() {
     var due = new SagaReclaimDueEvent { SagaName = "S", EntityId = Guid.CreateVersion7(), StreamId = Guid.CreateVersion7(), ClosedAt = _start, Attempt = 2 };
 
-    var json = JsonSerializer.Serialize(due, SagasJsonContext.Default.SagaReclaimDueEvent);
-    var back = JsonSerializer.Deserialize(json, SagasJsonContext.Default.SagaReclaimDueEvent)!;
+    var json = JsonSerializer.Serialize(due, Whizbang.Sagas.Tests.Generated.FrameworkContextJson.Of<SagaReclaimDueEvent>());
+    var back = JsonSerializer.Deserialize(json, Whizbang.Sagas.Tests.Generated.FrameworkContextJson.Of<SagaReclaimDueEvent>())!;
 
     await Assert.That((back.SagaName, back.EntityId, back.StreamId, back.ClosedAt, back.Attempt))
       .IsEqualTo((due.SagaName, due.EntityId, due.StreamId, due.ClosedAt, due.Attempt));

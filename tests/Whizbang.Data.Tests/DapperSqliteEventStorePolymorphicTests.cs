@@ -497,7 +497,7 @@ public sealed class DapperSqliteEventStorePolymorphicTests {
   private async Task _seedRawEnvelopeRowAsync(Guid streamId, long sequenceNumber, string envelopeJson) {
     await using var command = _testBase.Connection.CreateCommand();
     command.CommandText = @"
-      INSERT INTO whizbang_event_store (stream_id, sequence_number, envelope, created_at)
+      INSERT INTO wh_event_store (stream_id, sequence_number, envelope, created_at)
       VALUES (@StreamId, @SequenceNumber, @Envelope, datetime('now'))";
     command.Parameters.AddWithValue("@StreamId", streamId.ToString());
     command.Parameters.AddWithValue("@SequenceNumber", sequenceNumber);
@@ -507,7 +507,7 @@ public sealed class DapperSqliteEventStorePolymorphicTests {
 
   private async Task<long> _countRowsAsync(Guid streamId) {
     await using var command = _testBase.Connection.CreateCommand();
-    command.CommandText = "SELECT COUNT(*) FROM whizbang_event_store WHERE stream_id = @StreamId";
+    command.CommandText = "SELECT COUNT(*) FROM wh_event_store WHERE stream_id = @StreamId";
     command.Parameters.AddWithValue("@StreamId", streamId.ToString());
     var result = await command.ExecuteScalarAsync();
     return (long)result!;
