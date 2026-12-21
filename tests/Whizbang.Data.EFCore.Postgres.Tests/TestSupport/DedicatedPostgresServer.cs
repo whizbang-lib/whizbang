@@ -32,6 +32,12 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
   private const string USER = "whizbang_user";
   private const string DATABASE = "whizbang_dedicated";
   private const string READY = "database system is ready to accept connections";
+
+  /// <summary>The label every dedicated server carries, so the sweep finds them.</summary>
+  internal const string LABEL = "whizbang.dedicated-postgres";
+
+  /// <summary>The label naming the machine and process that started the server. RED skeleton (#3257).</summary>
+  internal const string OWNER_LABEL = "whizbang.dedicated-postgres.owner";
   private readonly string _name = $"whizbang-dedicated-{Guid.NewGuid():N}";
   private readonly string _password = Guid.NewGuid().ToString("N");
   private int _port;
