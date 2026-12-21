@@ -17,16 +17,37 @@ public sealed class OriginPositionFillProgress {
   public const int STALLED_AFTER_CYCLES = 3;
 
   private readonly Lock _gate = new();
-  private readonly Dictionary<Guid, (long Unfilled, DateTimeOffset Since, int Cycles)> _readings = [];
+  private readonly Dictionary<Guid, Reading> _readings = [];
+
+  /// <summary>One origin's count, the cycle that first read it, and the cycles in a row that read it.</summary>
+  private readonly record struct Reading(long Unfilled, DateTimeOffset Since, int Cycles);
 
   /// <summary>Records one cycle's counts and returns the origins stalled at it.</summary>
   /// <param name="unfilled">Each origin's count of received events without a position, read this cycle.</param>
   /// <param name="now">The cycle's clock.</param>
   /// <returns>The stalled origins, in id order.</returns>
   public IReadOnlyList<OriginPositionFillStall> Observe(IReadOnlyList<(Guid OriginServiceId, long Unfilled)> unfilled, DateTimeOffset now) {
-    _ = _gate;
-    _ = _readings;
-    return unfilled.Where(u => u.Unfilled < 0).Select(u => new OriginPositionFillStall(u.OriginServiceId, u.Unfilled, now, 0)).ToList();
+    ArgumentNullException.ThrowIfNull(unfilled);
+    lock (_gate) {
+      var seen = new HashSet<Guid>();
+      var stalls = new List<OriginPositionFillStall>();
+      foreach (var (origin, count) in unfilled) {
+        if (count <= 0 || !seen.Add(origin)) {
+          continue;
+        }
+        var reading = _readings.TryGetValue(origin, out var last) && last.Unfilled == count
+          ? last with { Cycles = last.Cycles + 1 }
+          : new Reading(count, now, 1);
+        _readings[origin] = reading;
+        if (reading.Cycles >= STALLED_AFTER_CYCLES) {
+          stalls.Add(new OriginPositionFillStall(origin, count, reading.Since, reading.Cycles));
+        }
+      }
+      foreach (var gone in _readings.Keys.Where(origin => !seen.Contains(origin)).ToList()) {
+        _readings.Remove(gone);
+      }
+      return [.. stalls.OrderBy(s => s.OriginServiceId)];
+    }
   }
 }
 

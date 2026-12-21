@@ -594,6 +594,8 @@ public static class PostgresDriverExtensions {
           IntegrityLevelReportStep.FromServices));
         // TURNKEY (#3070, #3084): the notices the fill gives about an origin, each once per process.
         selector.Services.TryAddSingleton<OriginNotices>();
+        // TURNKEY (#3256): the fill's progress across cycles, so a count that does not move is reported as no progress.
+        selector.Services.TryAddSingleton<OriginPositionFillProgress>();
         // TURNKEY: the maintenance step that settles, by verification, the received events an origin purged before it kept
         // positions (#2979): it proves their streams, asks the origin's digest of each epoch they belong to, and places them
         // only when the epoch verifies. Idle-gated and under the maintainer turn.

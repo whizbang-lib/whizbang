@@ -42,6 +42,7 @@ public partial class ReceivedStreamResequenceStepTests {
       .BuildServiceProvider();
 
     _ = await new ReceivedStreamResequenceStep(logger).ResequenceAsync(services, CancellationToken.None);
+    listener.RecordObservableInstruments();
 
     await Assert.That(declared.GroupBy(d => d.Perspective ?? "(untagged)").Select(g => $"{g.Key}={g.Sum(d => d.Value)}").Order(StringComparer.Ordinal).ToList())
       .IsEquivalentTo(["(untagged)=1", "Orders.Lines=1", "Orders.Summary=2"]);
@@ -69,9 +70,32 @@ public partial class ReceivedStreamResequenceStepTests {
       .BuildServiceProvider();
 
     _ = await new ReceivedStreamResequenceStep(logger).ResequenceAsync(services, CancellationToken.None);
+    listener.RecordObservableInstruments();
 
-    await Assert.That(declared).IsEmpty();
+    await Assert.That(declared.Sum(d => d.Value)).IsEqualTo(0L).Because("a dry run declares no rewind");
     await Assert.That(logger.Entries.Any(e => e.Message.Contains("by perspective", StringComparison.Ordinal))).IsFalse();
+  }
+
+  [Test]
+  public async Task ALoggerBelowInformation_WritesNoPerPerspectiveLine_AndTheCounterStillCountsAsync() {
+    var resequencer = new ScriptedResequencer(request => new ReceivedStreamResequenceReport(
+      request.RunId, request.DryRun, 5, [_resequenced(rewinds: 1) with { RewoundPerspectives = ["Orders.Summary"] }], [], null));
+    await using var meters = new ServiceCollection().AddMetrics().BuildServiceProvider();
+    var declared = new List<(long Value, string? Perspective)>();
+    using var listener = _listenDeclared(meters, declared);
+    var services = new ServiceCollection()
+      .AddSingleton<IReceivedStreamResequencer>(resequencer)
+      .AddSingleton<TimeProvider>(new FakeTimeProvider(_t0))
+      .AddSingleton(new Whizbang.Core.Observability.PerspectiveMetrics(
+        new Whizbang.Core.Observability.WhizbangMetrics(meterFactory: meters.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>())))
+      .AddSingleton<IOptions<ReceivedStreamResequenceOptions>>(Options.Create(new ReceivedStreamResequenceOptions()))
+      .BuildServiceProvider();
+
+    _ = await new ReceivedStreamResequenceStep(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance)
+      .ResequenceAsync(services, CancellationToken.None);
+    listener.RecordObservableInstruments();
+
+    await Assert.That(declared.Where(d => d.Value > 0).Select(d => $"{d.Perspective}={d.Value}").ToList()).IsEquivalentTo(["Orders.Summary=1"]);
   }
 
   private static System.Diagnostics.Metrics.MeterListener _listenDeclared(ServiceProvider meters, List<(long Value, string? Perspective)> declared) {

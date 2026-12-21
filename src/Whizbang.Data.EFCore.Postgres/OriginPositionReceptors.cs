@@ -180,7 +180,7 @@ public sealed partial class OriginPositionsAnswerReceptor(
     // #2862: an unknown answer the fill did not record was recorded before: the origin answered it unknown again.
     LogFilled(logger, result.Filled, message.Positions.Count, message.OriginServiceName, message.OriginServiceId,
       message.NotYetStamped.Count, result.UnknownRecorded, message.Unknown.Count - result.UnknownRecorded,
-      result.StreamsReordered, result.PerspectivesRewound);
+      result.StreamsReordered, result.PerspectivesRewound, result.StreamVersionsFilled);
   }
 
   /// <summary>
@@ -310,9 +310,10 @@ public sealed partial class OriginPositionsAnswerReceptor(
     Message = "Filled {Filled} of {Answered} origin position(s) answered by '{OriginServiceName}' ({OriginServiceId}); " +
               "{NotYet} not stamped there yet (asked again next lap), {Unknown} newly unknown there, {Repeated} answered " +
               "unknown again (each asked again only after the recheck interval); " +
-              "{Reordered} stream(s) reordered, {Rewound} perspective cursor(s) rewound (#2544, #2862)")]
+              "{Reordered} stream(s) reordered, {Rewound} perspective cursor(s) rewound; {VersionsGiven} given their origin " +
+              "stream version, which a position already held does not stop (#2544, #2862, #3256)")]
   static partial void LogFilled(ILogger logger, int filled, int answered, string? originServiceName, Guid originServiceId,
-    int notYet, int unknown, int repeated, int reordered, int rewound);
+    int notYet, int unknown, int repeated, int reordered, int rewound, int versionsGiven);
 
   [LoggerMessage(EventId = 3, Level = LogLevel.Warning,
     Message = "Skipped {Count} rewind(s) the filled positions asked for: no event at or after the changed version that the " +

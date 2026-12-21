@@ -23,9 +23,10 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.Postgres/OriginPositionFillStep.cs</code-under-test>
 public partial class OriginPositionFillSqlTests {
   [Test]
-  [Arguments(false)]
-  [Arguments(true)]
-  public async Task Step_ACountThatDoesNotMove_IsReportedAsNoProgress_WarnedOnce_AndCountedEveryCycleAsync(bool sharedProgress) {
+  [Arguments(false, true)]
+  [Arguments(true, true)]
+  [Arguments(false, false)]
+  public async Task Step_ACountThatDoesNotMove_IsReportedAsNoProgress_WarnedOnce_AndCountedEveryCycleAsync(bool sharedProgress, bool withMetrics) {
     await using var conn = await _openAsync();
     var origin = TrackedGuid.New().Value;
     _ = await _seedAsync(conn, origin, null, minutesAgo: 30);
@@ -36,7 +37,7 @@ public partial class OriginPositionFillSqlTests {
     var metrics = new StreamIntegrityMetrics(new WhizbangMetrics(meterFactory: meters.GetRequiredService<IMeterFactory>()));
     // Shared by the host, the progress spans cycles even though each cycle may run a new step, as a scoped step does; without
     // it, one step keeps its own.
-    await using var services = _services(new StreamIntegrityOptions(), null, null, metrics,
+    await using var services = _services(new StreamIntegrityOptions(), null, null, withMetrics ? metrics : null,
       progress: sharedProgress ? new OriginPositionFillProgress() : null);
     var logger = new ListLogger();
     var step = new OriginPositionFillStep(logger);
@@ -49,6 +50,7 @@ public partial class OriginPositionFillSqlTests {
       && e.Message.Contains($"making no progress for origin {origin}", StringComparison.Ordinal)).ToList();
     await Assert.That(warnings.Count).IsEqualTo(1).Because("once per stall, the cycle it is first judged stalled");
     await Assert.That(warnings[0].Message).Contains("still holds 2 received event(s) without a position, the same count for 3 cycles");
-    await Assert.That(noProgress.Sum()).IsEqualTo(2L).Because("the third and the fourth cycle read the same count");
+    listener.RecordObservableInstruments();
+    await Assert.That(noProgress.Sum()).IsEqualTo(withMetrics ? 2L : 0L).Because("the third and the fourth cycle read the same count");
   }
 }

@@ -104,6 +104,29 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintena
   // #3070, #3084: the notices given in this step's life, when the host registered no OriginNotices to share.
   private readonly OriginNotices _notices = new();
 
+  // #3256: the fill's progress across cycles, when the host registered no OriginPositionFillProgress to share.
+  private readonly OriginPositionFillProgress _progress = new();
+
+  // #3256: each origin whose count of received events without a position has not moved is counted every cycle, and named in
+  // a warning the cycle it is first judged stalled.
+  private void _reportStalls(IServiceProvider services, IReadOnlyList<(Guid OriginServiceId, long Unfilled)> unfilled,
+      StreamIntegrityMetrics? metrics) {
+    var now = (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
+    foreach (var stall in (services.GetService<OriginPositionFillProgress>() ?? _progress).Observe(unfilled, now)) {
+      metrics?.OriginPositionFillNoProgress.Add(1, new KeyValuePair<string, object?>("origin", stall.OriginServiceId.ToString()));
+      if (stall.NewlyStalled) {
+        LogNoProgress(_logger, stall.OriginServiceId, stall.Unfilled, stall.Cycles, stall.Since);
+      }
+    }
+  }
+
+  [LoggerMessage(EventId = 18, Level = LogLevel.Warning,
+    Message = "Origin position fill is making no progress for origin {OriginServiceId}: it still holds {Unfilled} received " +
+              "event(s) without a position, the same count for {Cycles} cycles in a row, since {Since}. The fill keeps asking and " +
+              "nothing is filled; the per-cycle line says how many it passed as answered unknown or as read by no integrity " +
+              "comparison. Stream-version answers (\"Gave N received event(s) the origin stream version\") do not move this count (#3256)")]
+  private static partial void LogNoProgress(ILogger logger, Guid originServiceId, long unfilled, int cycles, DateTimeOffset since);
+
   /// <summary>Creates the step.</summary>
   /// <param name="logger">Logs each batch.</param>
   public OriginPositionFillStep(ILogger logger) {
@@ -246,6 +269,8 @@ public sealed partial class OriginPositionFillStep : IMaintenanceStep, IMaintena
     var metrics = services.GetService<StreamIntegrityMetrics>();
     var unfilled = await store.UnfilledAsync(cancellationToken).ConfigureAwait(false);
     metrics?.UpdateUnfilledOriginPositions(unfilled);
+    // #3256: a count that does not move is reported as no progress, not left to read as work under way.
+    _reportStalls(services, unfilled, metrics);
     // #3015: the operator's view of what was escalated to them and is still unsettled; read only when it is published.
     metrics?.UpdateOriginPositionsAwaitingOperator(await store.AwaitingOperatorAsync(cancellationToken).ConfigureAwait(false));
     // #3070: the unresolved identity rows per origin, and an origin that never announced it names ids, named once.

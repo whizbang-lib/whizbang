@@ -156,11 +156,14 @@ public sealed partial class PostgresReceivedStreamResequencer(
     var guards = await _guardAsync(connection, null, [.. plans.Keys], cancellationToken).ConfigureAwait(false);
     var result = new List<StreamResequence>(plans.Count);
     var held = new List<StreamLeftAlone>();
-    foreach (var (stream, (rewinds, snapshots)) in await _wouldRewindAsync(connection, null, plans, cancellationToken).ConfigureAwait(false)) {
+    foreach (var (stream, would) in await _wouldRewindAsync(connection, null, plans, cancellationToken).ConfigureAwait(false)) {
       if (_holds(request, guards[stream])) {
         held.Add(_held(stream, guards[stream]));
       } else {
-        result.Add(new StreamResequence(stream, plans[stream], rewinds, snapshots) { Repeats = guards[stream].NextRepeats });
+        result.Add(new StreamResequence(stream, plans[stream], would.Rewinds, would.Snapshots) {
+          Repeats = guards[stream].NextRepeats,
+          RewoundPerspectives = would.Perspectives,
+        });
       }
     }
     return (result, held);
@@ -214,19 +217,23 @@ public sealed partial class PostgresReceivedStreamResequencer(
     await record.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 
+  /// <summary>What re-sequencing one stream rewinds and removes (<see cref="_wouldRewindAsync"/>).</summary>
+  private readonly record struct WouldRewind(int Rewinds, int Snapshots, IReadOnlyList<string> Perspectives);
+
   /// <summary>
-  /// What re-sequencing each stream rewinds and removes: its perspective cursors, and (#3134) its snapshots at the lowest
-  /// version its plan moves or above, or with no version, the ones the apply removes.
+  /// What re-sequencing each stream rewinds and removes: its perspective cursors, by name (#3256), and (#3134) its
+  /// snapshots at the lowest version its plan moves or above, or with no version, the ones the apply removes.
   /// </summary>
-  private async Task<SortedDictionary<Guid, (int Rewinds, int Snapshots)>> _wouldRewindAsync(
+  private async Task<SortedDictionary<Guid, WouldRewind>> _wouldRewindAsync(
       NpgsqlConnection connection, NpgsqlTransaction? transaction, Dictionary<Guid, IReadOnlyList<ResequencedEvent>> plans,
       CancellationToken cancellationToken) {
-    var counts = new SortedDictionary<Guid, (int Rewinds, int Snapshots)>();
+    var counts = new SortedDictionary<Guid, WouldRewind>();
     if (plans.Count == 0) {
       return counts;
     }
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT t.s, (SELECT count(*)::int FROM {_prefix}wh_perspective_cursors c WHERE c.stream_id = t.s AND c.perspective_name <> '__collective__'), "
+      $"SELECT t.s, ARRAY(SELECT c.perspective_name::text FROM {_prefix}wh_perspective_cursors c WHERE c.stream_id = t.s "
+      + "AND c.perspective_name <> '__collective__' ORDER BY c.perspective_name), "
       + $"(SELECT count(*)::int FROM {_prefix}wh_perspective_snapshots sn WHERE sn.stream_id = t.s "
       + "AND (sn.snapshot_version IS NULL OR sn.snapshot_version >= t.first_moved)) FROM unnest($1, $2) AS t(s, first_moved)",
       connection, transaction);
@@ -237,7 +244,8 @@ public sealed partial class PostgresReceivedStreamResequencer(
     });
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      counts[reader.GetGuid(0)] = (reader.GetInt32(1), reader.GetInt32(2));
+      var perspectives = reader.GetFieldValue<string[]>(1);
+      counts[reader.GetGuid(0)] = new WouldRewind(perspectives.Length, reader.GetInt32(2), perspectives);
     }
     return counts;
   }
@@ -262,9 +270,8 @@ public sealed partial class PostgresReceivedStreamResequencer(
     // #2994: planned by the stream order rule in force, which the apply checks again under each stream's lock.
     var rule = await StreamOrderGate.RuleAsync(connection, transaction, _prefix, cancellationToken).ConfigureAwait(false);
     var plans = await _plansAsync(connection, transaction, [.. locked], rule, cancellationToken).ConfigureAwait(false);
-    var wouldRewind = run.Request.MaxRewinds is null
-      ? null
-      : await _wouldRewindAsync(connection, transaction, plans, cancellationToken).ConfigureAwait(false);
+    // #3256: read for every declaring batch, so each stream it re-sequences names the perspectives it rewinds.
+    var wouldRewind = await _wouldRewindAsync(connection, transaction, plans, cancellationToken).ConfigureAwait(false);
     // #3133: read under the streams' locks, so no received event can arrive between the guard's read and its record.
     var guards = await _guardAsync(connection, transaction, [.. plans.Keys], cancellationToken).ConfigureAwait(false);
     var held = new List<StreamLeftAlone>();
@@ -275,13 +282,16 @@ public sealed partial class PostgresReceivedStreamResequencer(
         held.Add(_held(stream, guards[stream]));
         continue;
       }
-      if (wouldRewind is not null && _passesTheCap(run, done, wouldRewind[stream].Rewinds)) {
+      if (run.Request.MaxRewinds is not null && _passesTheCap(run, done, wouldRewind[stream].Rewinds)) {
         run.CapReached = true;
         break;
       }
       run.ResumeAtCap = stream;
       if (await _applyAsync(connection, transaction, stream, moves, rule, cancellationToken).ConfigureAwait(false) is { } applied) {
-        done.Add(applied with { Repeats = guards[stream].NextRepeats });
+        done.Add(applied with {
+          Repeats = guards[stream].NextRepeats,
+          RewoundPerspectives = applied.PerspectivesRewound > 0 ? wouldRewind[stream].Perspectives : [],
+        });
       } else {
         left.Add(new StreamLeftAlone(stream, ResequenceSkipReason.Changed));
       }
