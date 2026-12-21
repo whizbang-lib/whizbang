@@ -249,7 +249,7 @@ public partial class ReceivedStreamResequenceSqlTests {
     var (stream, _) = await _guardedStreamAsync(conn);
     var (a, b, c) = await _inOriginOrderAsync(conn, stream);
     var guardDigest = await _scalarAsync<long>(conn,
-      "SELECT positions_digest FROM wh_received_stream_resequence_guard(ARRAY[$1]::uuid[])", stream);
+      "SELECT positions_digest FROM wh_received_stream_resequence_guard_with_positions(ARRAY[$1]::uuid[])", stream);
 
     // What an earlier release does: apply its plan, then record through the six-argument call.
     await _storeInOrderAsync(conn, stream, [a, b, c]);
@@ -263,6 +263,27 @@ public partial class ReceivedStreamResequenceSqlTests {
     await Assert.That(recorded).IsEqualTo(guardDigest).Because("the earlier release's record reads the digest the guard reads");
     await Assert.That(next.Skipped.Single().Reason).IsEqualTo(ResequenceSkipReason.Held)
       .Because("nothing the order reads changed since the earlier release's re-sequence");
+  }
+
+  /// <summary>
+  /// #3250, rolling deploys: an instance of an earlier release asks the guard through the call it knows, which returns no
+  /// digest. It decides by the same evidence: after a version is filled the stream's next re-sequence is a first answer,
+  /// and with nothing new it is a repeat.
+  /// </summary>
+  [Test]
+  public async Task Guard_AnEarlierReleasesGuard_JudgesTheSameEvidenceAsync() {
+    await using var conn = await _openAsync();
+    await _ruleTwoAsync(conn);
+    var (stream, stored) = await _guardedStreamAsync(conn);
+    _ = await _resequencer().ResequenceAsync(_request());
+    var earlierCall = "SELECT next_repeats FROM wh_received_stream_resequence_guard(ARRAY[$1]::uuid[])";
+
+    var withNothingNew = await _scalarAsync<int>(conn, earlierCall, stream);
+    await _fillVersionsAsync(conn, _originA, (stored[2], 1));
+    var afterAFill = await _scalarAsync<int>(conn, earlierCall, stream);
+
+    await Assert.That(withNothingNew).IsEqualTo(1).Because("nothing the order reads changed since the re-sequence");
+    await Assert.That(afterAFill).IsEqualTo(0).Because("a version filled since is new evidence, whichever release asks");
   }
 
   // ---------------------------------------------------------------------------------------------
