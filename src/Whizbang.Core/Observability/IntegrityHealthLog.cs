@@ -145,6 +145,10 @@ public sealed partial class IntegrityHealthLog {
     IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES =>
       "legacy composite children held without the origin's position have the origin's copy beside them in their streams: " +
       "duplicates an operator can clear now (" + IntegrityHealthReport.LEGACY_DUPLICATES_DOCS_LINK + ") (legacy_child_eligible_duplicates)",
+    IntegrityHealthFacts.HELD_SUBSET_SEARCH_OVER_BOUND =>
+      "the search by digest for the events a sealed epoch lacks among those held without the origin's position stopped at its " +
+      "work bound (Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxPairs); wh_verified_placement_subset_outcomes " +
+      "names each epoch with its deficit and candidates (held_subset_search_over_bound)",
     _ => string.Create(CultureInfo.InvariantCulture, $"the health fact '{reason}' is above zero"),
   };
 
@@ -160,12 +164,13 @@ public sealed partial class IntegrityHealthLog {
               "stands at {SealedThrough} against the origin's last checkpoint at {LatestCommitSequence}: {UnverifiedSequences} " +
               "sequences unverified ({VerifiedPercent}% verified). The seal stops because {Reason}. Repair gave up on " +
               "{UnhealableBuckets} unhealable and {ExhaustedBuckets} exhausted discrepancies at or above the seal; " +
-              "{UnplacedHeldEvents} events are held without the origin's position ({AwaitingOperator} awaiting an operator); " +
+              "{UnplacedHeldEvents} events are held without the origin's position ({AwaitingOperator} awaiting an operator; a " +
+              "blank count was not read yet, never 0); " +
               "the seal holds {StreamsHeld} streams from archiving (capped: {StreamsHeldCapped}); this service has " +
               "{CoverageGapStreams} coverage-gap streams; facts: {Facts}. What to do: {DocsLink} (#3164)")]
   static partial void LogPairUnhealthy(ILogger logger, LogLevel level, string originServiceName, Guid originServiceId,
     long? sealedThrough, long? latestCommitSequence, long? unverifiedSequences, double? verifiedPercent, string reason,
-    long unhealableBuckets, long exhaustedBuckets, long unplacedHeldEvents, long awaitingOperator, long? streamsHeld,
+    long unhealableBuckets, long exhaustedBuckets, long? unplacedHeldEvents, long? awaitingOperator, long? streamsHeld,
     bool streamsHeldCapped, long coverageGapStreams, string facts, string docsLink);
 
   [LoggerMessage(EventId = 31641,

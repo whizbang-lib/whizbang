@@ -348,6 +348,7 @@ Whizbang:StreamIntegrity:OriginPositionFill:CatchUpTarget=02:00:00
 Whizbang:StreamIntegrity:OriginPositionFill:Enabled=true
 Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCandidates=24
 Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCombinations=4096
+Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxPairs=100000
 Whizbang:StreamIntegrity:OriginPositionFill:LapPause=00:30:00
 Whizbang:StreamIntegrity:OriginPositionFill:MaxBatchesPerCycle=10
 Whizbang:StreamIntegrity:OriginPositionFill:MaxOutstandingWalkAsks=200

@@ -144,6 +144,8 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it bounds the held events a held-subset search considers, and a bound below one searches none (#3071, #3075)");
     _atLeastOne(failures, "OriginPositionFill:HeldSubsetMaxCombinations", options.OriginPositionFill.HeldSubsetMaxCombinations,
       "it bounds the combinations a held-subset search evaluates, and a bound below one evaluates none (#3071, #3075)");
+    _atLeastOne(failures, "OriginPositionFill:HeldSubsetMaxPairs", options.OriginPositionFill.HeldSubsetMaxPairs,
+      "it bounds the pairs of held events a held-subset search by digest reads, and a bound below one reads none, so no epoch short by three or four is placed (#3243)");
     if (!(options.OriginPositionFill.UnknownHeavyRatio > 0 && options.OriginPositionFill.UnknownHeavyRatio <= 1)) {
       failures.Add($"Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyRatio must be greater than 0 and at most 1 (was {options.OriginPositionFill.UnknownHeavyRatio}); it is the share of unknown answers from which an origin is judged to answer unknown for nearly everything (#3086).");
     }

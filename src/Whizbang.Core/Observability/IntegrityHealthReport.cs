@@ -82,11 +82,13 @@ public sealed record IntegrityPairReport(Guid OriginServiceId, string OriginServ
   /// <summary>Why the audit recorded the seal stops (<c>seal_stopped</c>), one of <see cref="IntegritySealStops"/>; else null.</summary>
   public string? StopReason { get; init; }
 
-  /// <summary>Events from the origin held without its position (<c>origin_positions_unfilled</c>).</summary>
-  public long UnplacedHeldEvents { get; init; }
+  /// <summary>Events from the origin held without its position (<c>origin_positions_unfilled</c>); null when this instance has
+  /// not read the count yet (#3245), never 0 for a count it did not read.</summary>
+  public long? UnplacedHeldEvents { get; init; }
 
-  /// <summary>Of those, the events escalated to an operator and still unsettled (<c>origin_positions_awaiting_operator</c>).</summary>
-  public long AwaitingOperator { get; init; }
+  /// <summary>Of those, the events escalated to an operator and still unsettled (<c>origin_positions_awaiting_operator</c>);
+  /// null when this instance has not read the count yet (#3245).</summary>
+  public long? AwaitingOperator { get; init; }
 
   /// <summary>Streams the origin's seal holds from a cut (<c>eligible_not_yet_deleted_by_origin</c>); null when not read.</summary>
   public long? StreamsHeld { get; init; }
