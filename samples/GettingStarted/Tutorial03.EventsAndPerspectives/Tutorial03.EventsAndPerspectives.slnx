@@ -1,0 +1,14 @@
+<Solution>
+  <Project Path="../../../src/Whizbang.Core/Whizbang.Core.csproj" />
+  <Project Path="../../../src/Whizbang.Data.EFCore.Custom/Whizbang.Data.EFCore.Custom.csproj" />
+  <Project Path="../../../src/Whizbang.Data.EFCore.Postgres/Whizbang.Data.EFCore.Postgres.csproj" />
+  <Project Path="../../../src/Whizbang.Data.EFCore.Postgres.Generators/Whizbang.Data.EFCore.Postgres.Generators.csproj" />
+  <Project Path="../../../src/Whizbang.Generators.Shared/Whizbang.Generators.Shared.csproj" />
+  <Project Path="../../../src/Whizbang.Generators.Shared/Whizbang.Generators.Shared.RoslynBaseline.csproj" />
+  <Project Path="../../../src/Whizbang.Generators/Whizbang.Generators.csproj" />
+  <Project Path="../../../src/Whizbang.Generators/Whizbang.Generators.RoslynBaseline.csproj" />
+  <Project Path="../../../src/Whizbang.Rules/Whizbang.Rules.csproj" />
+  <Project Path="../../../tools/Whizbang.RepoAnalyzers/Whizbang.RepoAnalyzers.csproj" />
+  <Project Path="Storefront.Api.Tests/Storefront.Api.Tests.csproj" />
+  <Project Path="Storefront.Api/Storefront.Api.csproj" />
+</Solution>
