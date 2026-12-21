@@ -4,7 +4,7 @@
        loads it as an analyzer, so its message registration is generated at build time by the same code every consumer's
        messages get: the JSON metadata, the wire names (bare, envelope, former names from the committed pinned-type
        ledger), the polymorphic routes and the message-type catalog. It compiles the Whizbang.Generators sources of the
-       message generators and nothing else: a framework package is not a service, and the generators that compose a host
+       message generators and the pinned-type rename analyzer, and nothing else: a framework package is not a service, and the generators that compose a host
        (dispatcher, receptors, lens and perspective services, service-assembly facts, stream id extractors) would join
        every host that loads the package. FrameworkPackageGeneratorsTests fails when the set changes.
        Never packed: it exists only to build the framework's own packages. -->
@@ -61,6 +61,8 @@
     <Compile Include="../Whizbang.Generators/PathResolver.cs" Link="Linked/%(Filename)%(Extension)" />
     <Compile Include="../Whizbang.Generators/UuidVersionMask.cs" Link="Linked/%(Filename)%(Extension)" />
     <Compile Include="../Whizbang.Generators/RoslynGuards.cs" Link="Linked/%(Filename)%(Extension)" />
+    <!-- Rename governance (WHIZ120/121/122/119) over the package's committed ledger, as a consumer's pinned types get. -->
+    <Compile Include="../Whizbang.Generators/Analyzers/PinnedTypeRenameAnalyzer.cs" Link="Linked/Analyzers/%(Filename)%(Extension)" />
     <EmbeddedResource Include="../Whizbang.Generators/Templates/**/*.cs" Link="Templates/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
